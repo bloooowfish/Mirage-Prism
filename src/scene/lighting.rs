@@ -112,20 +112,20 @@ pub(super) fn convert_light(
     let p = (falloff_type as i32) + 1;
     let range_rate = light.range.max(0.1);
     // Matches Render::Light::ComputeRange (0x26a4b0): c/255 squared for gamma-2.0 color,
-    // attenuation_scale = range_rate * world_scale^p, threshold = 5/255 (~0.01960784)
+    // attenuation_scale = world_scale^p / range_rate, threshold = 5/255 (~0.01960784)
     let color_linear = [
         (light.color.red as f32 / 255.0).powi(2),
         (light.color.green as f32 / 255.0).powi(2),
         (light.color.blue as f32 / 255.0).powi(2),
     ];
-    let attenuation_scale = (range_rate * world_scale.powi(p)).max(0.05);
+    let attenuation_scale = (world_scale.powi(p) / range_rate).max(1e-4);
     let max_rgb = color_linear[0]
         .max(color_linear[1])
         .max(color_linear[2])
         .max(0.01);
     let effective_range = ((max_rgb * light.color.intensity * attenuation_scale) / (5.0 / 255.0))
         .powf(1.0 / p as f32)
-        .clamp(0.75, 36.0);
+        .clamp(0.5, 36.0);
 
     let texture_path = {
         let s = normalize_path(&light.texture_path.value);
@@ -148,6 +148,7 @@ pub(super) fn convert_light(
         effective_range,
         attenuation_scale,
         spot_angle_deg: light.spot_angle,
+        spot_cone_falloff_deg: light.attenuation_cone_coefficient,
         flat_skew_rad: light.flat_light_skew_angle,
         specular_enabled: light.enable_specular_highlights,
         bg_shadow_enabled: light.enable_bg_part_shadows,

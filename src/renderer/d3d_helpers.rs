@@ -7,9 +7,9 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_DEPTH_STENCIL, D3D11_BIND_RENDER_TARGET,
     D3D11_BIND_SHADER_RESOURCE, D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE,
     D3D11_BLEND_OP_ADD, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_ZERO, D3D11_BUFFER_DESC,
-    D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_COMPARISON_ALWAYS, D3D11_COMPARISON_GREATER_EQUAL,
-    D3D11_COMPARISON_LESS, D3D11_COMPARISON_LESS_EQUAL, D3D11_COMPARISON_NEVER,
-    D3D11_COMPARISON_NOT_EQUAL, D3D11_CPU_ACCESS_READ, D3D11_CPU_ACCESS_WRITE, D3D11_CULL_MODE,
+    D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_COMPARISON_ALWAYS, D3D11_COMPARISON_EQUAL,
+    D3D11_COMPARISON_FUNC, D3D11_COMPARISON_GREATER_EQUAL, D3D11_COMPARISON_LESS,
+    D3D11_COMPARISON_LESS_EQUAL, D3D11_COMPARISON_NEVER, D3D11_COMPARISON_NOT_EQUAL, D3D11_CPU_ACCESS_READ, D3D11_CPU_ACCESS_WRITE, D3D11_CULL_MODE,
     D3D11_DEPTH_STENCIL_DESC, D3D11_DEPTH_STENCIL_VIEW_DESC, D3D11_DEPTH_STENCILOP_DESC,
     D3D11_DEPTH_WRITE_MASK_ALL, D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_DSV_DIMENSION_TEXTURE2D,
     D3D11_FILL_MODE, D3D11_FILTER, D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT,
@@ -533,6 +533,114 @@ pub(super) fn create_depth_read_only_ds(device: &ID3D11Device) -> Result<ID3D11D
         DepthFunc: D3D11_COMPARISON_GREATER_EQUAL,
         StencilEnable: false.into(),
         StencilReadMask: 0,
+        StencilWriteMask: 0,
+        FrontFace: op,
+        BackFace: op,
+    };
+    let mut ds = None;
+    unsafe {
+        device.CreateDepthStencilState(&desc, Some(&mut ds))?;
+    }
+    Ok(ds.unwrap())
+}
+
+pub(crate) fn dxbc_ps_uses_discard(bytecode: &[u8]) -> bool {
+    if bytecode.len() < 36 || &bytecode[0..4] != b"DXBC" {
+        return true;
+    }
+    let chunk_count = u32::from_le_bytes(bytecode[28..32].try_into().unwrap_or([0; 4])) as usize;
+    for i in 0..chunk_count {
+        let off_pos = 32 + i * 4;
+        let Some(off_bytes) = bytecode.get(off_pos..off_pos + 4) else {
+            return true;
+        };
+        let chunk_off = u32::from_le_bytes(off_bytes.try_into().unwrap()) as usize;
+        let Some(tag) = bytecode.get(chunk_off..chunk_off + 4) else {
+            continue;
+        };
+        if tag != b"SHEX" && tag != b"SHDR" {
+            continue;
+        }
+        let Some(sz_bytes) = bytecode.get(chunk_off + 4..chunk_off + 8) else {
+            return true;
+        };
+        let chunk_size = u32::from_le_bytes(sz_bytes.try_into().unwrap()) as usize;
+        let code_start = chunk_off + 8;
+        let Some(code_end) = code_start.checked_add(chunk_size) else {
+            return true;
+        };
+        if code_end > bytecode.len() || chunk_size < 8 {
+            return true;
+        }
+        let total_dwords =
+            u32::from_le_bytes(bytecode[code_start + 4..code_start + 8].try_into().unwrap())
+                as usize;
+        let max_dwords = total_dwords.min(chunk_size / 4);
+        let mut idx = 2usize;
+        while idx < max_dwords {
+            let tok_off = code_start + idx * 4;
+            let tok = u32::from_le_bytes(bytecode[tok_off..tok_off + 4].try_into().unwrap());
+            let opcode = tok & 0x7FF;
+            // D3D10_SB_OPCODE_DISCARD = 13, D3D10_SB_OPCODE_CUSTOMDATA = 103
+            if opcode == 13 {
+                return true;
+            }
+            if opcode == 103 {
+                let custom_len = bytecode
+                    .get(tok_off + 4..tok_off + 8)
+                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
+                    .unwrap_or(2);
+                idx += custom_len.max(2);
+            } else {
+                let inst_len = ((tok >> 24) & 0x7F) as usize;
+                idx += inst_len.max(1);
+            }
+        }
+        return false;
+    }
+    true
+}
+
+pub(super) fn create_gbuffer_equal_ds(device: &ID3D11Device) -> Result<ID3D11DepthStencilState> {
+    let op = D3D11_DEPTH_STENCILOP_DESC {
+        StencilFailOp: D3D11_STENCIL_OP_KEEP,
+        StencilDepthFailOp: D3D11_STENCIL_OP_KEEP,
+        StencilPassOp: D3D11_STENCIL_OP_KEEP,
+        StencilFunc: D3D11_COMPARISON_ALWAYS,
+    };
+    let desc = D3D11_DEPTH_STENCIL_DESC {
+        DepthEnable: true.into(),
+        DepthWriteMask: D3D11_DEPTH_WRITE_MASK_ZERO,
+        DepthFunc: D3D11_COMPARISON_EQUAL,
+        StencilEnable: false.into(),
+        StencilReadMask: 0,
+        StencilWriteMask: 0,
+        FrontFace: op,
+        BackFace: op,
+    };
+    let mut ds = None;
+    unsafe {
+        device.CreateDepthStencilState(&desc, Some(&mut ds))?;
+    }
+    Ok(ds.unwrap())
+}
+
+pub(super) fn create_local_light_depth_ds(
+    device: &ID3D11Device,
+    func: D3D11_COMPARISON_FUNC,
+) -> Result<ID3D11DepthStencilState> {
+    let op = D3D11_DEPTH_STENCILOP_DESC {
+        StencilFailOp: D3D11_STENCIL_OP_KEEP,
+        StencilDepthFailOp: D3D11_STENCIL_OP_KEEP,
+        StencilPassOp: D3D11_STENCIL_OP_KEEP,
+        StencilFunc: D3D11_COMPARISON_NOT_EQUAL,
+    };
+    let desc = D3D11_DEPTH_STENCIL_DESC {
+        DepthEnable: true.into(),
+        DepthWriteMask: D3D11_DEPTH_WRITE_MASK_ZERO,
+        DepthFunc: func,
+        StencilEnable: true.into(),
+        StencilReadMask: 0x10,
         StencilWriteMask: 0,
         FrontFace: op,
         BackFace: op,

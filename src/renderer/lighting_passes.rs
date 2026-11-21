@@ -6,14 +6,16 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CLEAR_DEPTH, D3D11_VIEWPORT, ID3D11ShaderResourceView,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
+use windows::core::Interface;
 
-use super::Renderer;
+use super::culling::{Frustum, transform_aabb};
 use super::d3d_helpers::{unbind_ps_srvs, update_dynamic_buffer};
 use super::params::{
-    compute_light_scissor, compute_shadow_matrices, pack_directional_light_param,
-    pack_directional_shadow_param, pack_local_light_param,
+    compute_light_scissor, compute_shadow_focus_and_band, compute_shadow_matrices_from_focus,
+    pack_directional_light_param, pack_directional_shadow_param, pack_local_light_param,
 };
 use super::types::{RenderOptions, SHADOW_MAP_SIZE};
+use super::{CachedDirShadow, Renderer};
 use crate::assets::env::EvaluatedEnv;
 use crate::renderer::camera::{Camera, pack_common_parameter};
 use crate::renderer::omni_shadow::{BakedShadowKind, pack_omni_shadow_param};
@@ -34,113 +36,161 @@ impl Renderer {
         unbind_ps_srvs(&self.ctx);
         let key_dir = eval_env.sun_dir;
         if options.enable_shadows {
-            let (shadow_view, shadow_proj) = compute_shadow_matrices(
+            let (focus, ext, eye_dist, far_z, band) = compute_shadow_focus_and_band(
                 camera,
                 key_dir,
                 self.bounds_min,
                 self.bounds_max,
                 self.territory_id,
             );
-            let shadow_proj_t = shadow_proj.transpose();
-            update_dynamic_buffer(
-                &self.ctx,
-                &self.cb_shadow_proj,
-                cast_slice(&shadow_proj_t.to_cols_array()),
-            )?;
+            let cache_hit = self.cached_dir_shadow.as_ref().is_some_and(|c| {
+                c.show_furniture == options.show_furniture
+                    && c.floor_band == band
+                    && c.key_dir.dot(key_dir) >= 0.99999
+                    && c.focus.distance(focus) <= 1.25
+            });
 
-            let shadow_vp = D3D11_VIEWPORT {
-                TopLeftX: 0.0,
-                TopLeftY: 0.0,
-                Width: SHADOW_MAP_SIZE as f32,
-                Height: SHADOW_MAP_SIZE as f32,
-                MinDepth: 0.0,
-                MaxDepth: 1.0,
-            };
-            unsafe {
-                self.ctx
-                    .ClearDepthStencilView(&self.shadow_dsv, D3D11_CLEAR_DEPTH.0, 1.0, 0);
-                self.ctx.RSSetViewports(Some(&[shadow_vp]));
-                self.ctx.OMSetRenderTargets(None, Some(&self.shadow_dsv));
-                self.ctx.OMSetDepthStencilState(&self.ds_shadow_depth, 0);
-                self.ctx.VSSetShader(&self.shaders.shadow_depth_vs, None);
-                self.ctx.PSSetShader(None, None);
-                self.ctx.VSSetConstantBuffers(
-                    0,
-                    Some(&[
-                        Some(self.cb_shadow_proj.clone()),
-                        Some(self.cb_instancing.clone()),
-                    ]),
-                );
-                self.ctx
-                    .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            }
+            let (shadow_view, shadow_proj) = if let Some(cached) = self
+                .cached_dir_shadow
+                .as_ref()
+                .filter(|_| cache_hit)
+            {
+                (cached.shadow_view, cached.shadow_proj)
+            } else {
+                let (sv, sp) =
+                    compute_shadow_matrices_from_focus(focus, ext, eye_dist, far_z, key_dir);
+                let sp_t = sp.transpose();
+                update_dynamic_buffer(&self.ctx, &self.cb_shadow_proj, cast_slice(&sp_t.to_cols_array()))?;
 
-            for batch in &self.batches {
-                if batch.mesh_index_count == 0 || batch.is_transparent {
-                    continue;
-                }
-                let active_indices: Vec<usize> = batch
-                    .instances
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, inst)| options.show_furniture || !inst.is_furniture)
-                    .map(|(i, _)| i)
-                    .collect();
-                if active_indices.is_empty() {
-                    continue;
-                }
-                let rs = if batch.two_sided {
-                    &self.rs_shadow_none
-                } else {
-                    &self.rs_shadow_back
+                let shadow_frustum = Frustum::from_view_proj(sp * sv);
+                let shadow_vp = D3D11_VIEWPORT {
+                    TopLeftX: 0.0,
+                    TopLeftY: 0.0,
+                    Width: SHADOW_MAP_SIZE as f32,
+                    Height: SHADOW_MAP_SIZE as f32,
+                    MinDepth: 0.0,
+                    MaxDepth: 1.0,
                 };
                 unsafe {
-                    self.ctx.RSSetState(rs);
-                    self.ctx.IASetInputLayout(&batch.shadow_layout);
-                    let vbs = [
-                        Some(batch.vb.clone()),
-                        Some(batch.vb.clone()),
-                        Some(batch.vb.clone()),
-                    ];
-                    self.ctx.IASetVertexBuffers(
+                    self.ctx
+                        .ClearDepthStencilView(&self.shadow_dsv, D3D11_CLEAR_DEPTH.0, 1.0, 0);
+                    self.ctx.RSSetViewports(Some(&[shadow_vp]));
+                    self.ctx.OMSetRenderTargets(None, Some(&self.shadow_dsv));
+                    self.ctx.OMSetDepthStencilState(&self.ds_shadow_depth, 0);
+                    self.ctx.VSSetShader(&self.shaders.shadow_depth_vs, None);
+                    self.ctx.PSSetShader(None, None);
+                    self.ctx.VSSetConstantBuffers(
                         0,
-                        3,
-                        Some(vbs.as_ptr()),
-                        Some(batch.vb_strides.as_ptr()),
-                        Some(batch.vb_offsets.as_ptr()),
+                        Some(&[
+                            Some(self.cb_shadow_proj.clone()),
+                            Some(self.cb_instancing.clone()),
+                        ]),
                     );
                     self.ctx
-                        .IASetIndexBuffer(&batch.ib, DXGI_FORMAT_R16_UINT, 0);
+                        .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 }
 
-                for chunk in active_indices.chunks(33) {
-                    self.instance_scratch.fill(0.0);
-                    for (ci, &inst_idx) in chunk.iter().enumerate() {
-                        let inst = &batch.instances[inst_idx];
-                        let mv_t = (shadow_view * inst.world).transpose();
-                        let off = ci * 24;
-                        self.instance_scratch[off..off + 4].copy_from_slice(&mv_t.x_axis.to_array());
-                        self.instance_scratch[off + 4..off + 8]
-                            .copy_from_slice(&mv_t.y_axis.to_array());
-                        self.instance_scratch[off + 8..off + 12]
-                            .copy_from_slice(&mv_t.z_axis.to_array());
+                for batch_idx in 0..self.batches.len() {
+                    self.active_indices_scratch.clear();
+                    {
+                        let batch = &self.batches[batch_idx];
+                        if batch.mesh_index_count == 0 || batch.is_transparent {
+                            continue;
+                        }
+                        if !batch.any_always_visible
+                            && !shadow_frustum
+                                .intersects_aabb(batch.batch_aabb_min, batch.batch_aabb_max)
+                        {
+                            continue;
+                        }
+                        for (i, inst) in batch.instances.iter().enumerate() {
+                            if (options.show_furniture || !inst.is_furniture)
+                                && (inst.always_visible
+                                    || shadow_frustum.intersects_aabb(inst.aabb_min, inst.aabb_max))
+                            {
+                                self.active_indices_scratch.push(i);
+                            }
+                        }
                     }
-                    update_dynamic_buffer(
-                        &self.ctx,
-                        &self.cb_instancing,
-                        cast_slice(&self.instance_scratch),
-                    )?;
-                    unsafe {
-                        self.ctx.DrawIndexedInstanced(
-                            batch.mesh_index_count,
-                            chunk.len() as u32,
-                            batch.mesh_start_index,
-                            0,
-                            0,
-                        );
+                    let active_len = self.active_indices_scratch.len();
+                    if active_len == 0 {
+                        continue;
+                    }
+                    let (mesh_index_count, mesh_start_index) = {
+                        let batch = &self.batches[batch_idx];
+                        let rs = if batch.two_sided {
+                            &self.rs_shadow_none
+                        } else {
+                            &self.rs_shadow_back
+                        };
+                        unsafe {
+                            self.ctx.RSSetState(rs);
+                            self.ctx.IASetInputLayout(&batch.shadow_layout);
+                            let vbs = [
+                                Some(batch.vb.clone()),
+                                Some(batch.vb.clone()),
+                                Some(batch.vb.clone()),
+                            ];
+                            self.ctx.IASetVertexBuffers(
+                                0,
+                                3,
+                                Some(vbs.as_ptr()),
+                                Some(batch.vb_strides.as_ptr()),
+                                Some(batch.vb_offsets.as_ptr()),
+                            );
+                            self.ctx
+                                .IASetIndexBuffer(&batch.ib, DXGI_FORMAT_R16_UINT, 0);
+                        }
+                        (batch.mesh_index_count, batch.mesh_start_index)
+                    };
+
+                    let mut off = 0usize;
+                    while off < active_len {
+                        let count = (active_len - off).min(33);
+                        self.instance_scratch.fill(0.0);
+                        {
+                            let batch = &self.batches[batch_idx];
+                            for (ci, &inst_idx) in
+                                self.active_indices_scratch[off..off + count].iter().enumerate()
+                            {
+                                let inst = &batch.instances[inst_idx];
+                                let mv_t = (sv * inst.world).transpose();
+                                let s_off = ci * 24;
+                                self.instance_scratch[s_off..s_off + 4]
+                                    .copy_from_slice(&mv_t.x_axis.to_array());
+                                self.instance_scratch[s_off + 4..s_off + 8]
+                                    .copy_from_slice(&mv_t.y_axis.to_array());
+                                self.instance_scratch[s_off + 8..s_off + 12]
+                                    .copy_from_slice(&mv_t.z_axis.to_array());
+                            }
+                        }
+                        update_dynamic_buffer(
+                            &self.ctx,
+                            &self.cb_instancing,
+                            cast_slice(&self.instance_scratch),
+                        )?;
+                        unsafe {
+                            self.ctx.DrawIndexedInstanced(
+                                mesh_index_count,
+                                count as u32,
+                                mesh_start_index,
+                                0,
+                                0,
+                            );
+                        }
+                        off += count;
                     }
                 }
-            }
+                self.cached_dir_shadow = Some(CachedDirShadow {
+                    shadow_view: sv,
+                    shadow_proj: sp,
+                    focus,
+                    floor_band: band,
+                    key_dir,
+                    show_furniture: options.show_furniture,
+                });
+                (sv, sp)
+            };
 
             let tex_bias = Mat4::from_cols(
                 Vec4::new(0.5, 0.0, 0.0, 0.0),
@@ -410,6 +460,8 @@ impl Renderer {
     pub(super) fn render_local_lights(
         &mut self,
         camera: &Camera,
+        frustum: &Frustum,
+        use_hiz: bool,
         view: Mat4,
         proj: Mat4,
         eval_env: &EvaluatedEnv,
@@ -433,19 +485,6 @@ impl Renderer {
                 .OMSetRenderTargets(Some(&light_rtvs), Some(&self.targets.depth_dsv));
             self.ctx
                 .OMSetBlendState(&self.bs_additive, Some(&[0.0; 4]), 0xFFFF_FFFF);
-            self.ctx.OMSetDepthStencilState(&self.ds_local_light, 0);
-            self.ctx.RSSetState(&self.rs_cull_back_scissor);
-            let vb_stride = 12u32;
-            let vb_off = 0u32;
-            self.ctx.IASetVertexBuffers(
-                0,
-                1,
-                Some(&Some(self.native.quad_vb.clone())),
-                Some(&vb_stride),
-                Some(&vb_off),
-            );
-            self.ctx
-                .IASetIndexBuffer(&self.native.quad_ib, DXGI_FORMAT_R16_UINT, 0);
             self.ctx
                 .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             self.ctx.PSSetShaderResources(
@@ -482,6 +521,29 @@ impl Renderer {
         let common_light = pack_common_parameter(w, h, 0.9999);
         update_dynamic_buffer(&self.ctx, &self.cb_common, &common_light)?;
         let inv_view = view.inverse();
+        let vp_mat = proj * view;
+        let cam_margin = camera.near * 3.0 + 0.15;
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum VolMeshKind {
+            Quad,
+            Sphere,
+            Cone,
+        }
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum DepthSideMode {
+            Quad,
+            Front,
+            Back,
+        }
+
+        let mut cur_mesh: Option<VolMeshKind> = None;
+        let mut cur_depth_mode: Option<DepthSideMode> = None;
+        let mut cur_vs_ptr = 0usize;
+        let mut cur_ps_ptr = 0usize;
+        let mut cur_layout_ptr = 0usize;
+        let mut cur_vs_cb_vol: Option<bool> = None;
+        let mut cur_use_shadow_cbs: Option<bool> = None;
 
         for (light_idx, l) in self.scene_lights.iter().enumerate() {
             if l.from_furniture && !options.show_furniture {
@@ -518,6 +580,71 @@ impl Renderer {
             if l_scale <= 0.001 {
                 continue;
             }
+
+            // Frustum + conservative Hi-Z culling
+            let (bound_min, bound_max, bs_center, bs_radius) = if l.shape == SceneLightShape::Spot
+            {
+                let outer_deg = (l.spot_angle_deg.clamp(1.0, 178.0)
+                    + l.spot_cone_falloff_deg.max(0.5))
+                .clamp(1.5, 179.0);
+                let half_outer = (outer_deg * 0.5).to_radians();
+                if half_outer < 72.0f32.to_radians() {
+                    let fwd = l.direction.normalize_or(Vec3::NEG_Y);
+                    let ref_up = if fwd.abs_diff_eq(Vec3::Y, 1e-3) || fwd.abs_diff_eq(Vec3::NEG_Y, 1e-3) {
+                        Vec3::Z
+                    } else {
+                        Vec3::Y
+                    };
+                    let right = fwd.cross(ref_up).normalize();
+                    let up = right.cross(fwd);
+                    let cone_len = l.effective_range * 1.04;
+                    let cone_rad = cone_len * half_outer.tan() * 1.06;
+                    let cone_mat = Mat4::from_cols(
+                        (right * cone_rad).extend(0.0),
+                        (up * cone_rad).extend(0.0),
+                        (fwd * cone_len).extend(0.0),
+                        l.position.extend(1.0),
+                    );
+                    let (bmin, bmax) = transform_aabb(
+                        Vec3::new(-1.0, -1.0, 0.0),
+                        Vec3::new(1.0, 1.0, 1.0),
+                        cone_mat,
+                        0.15,
+                    );
+                    let c = l.position + fwd * (cone_len * 0.5);
+                    let r = (cone_len * 0.5).hypot(cone_rad);
+                    (bmin, bmax, c, r)
+                } else {
+                    let r = l.effective_range * 1.07;
+                    (
+                        l.position - Vec3::splat(r),
+                        l.position + Vec3::splat(r),
+                        l.position,
+                        r,
+                    )
+                }
+            } else {
+                let r = l.effective_range * 1.07;
+                (
+                    l.position - Vec3::splat(r),
+                    l.position + Vec3::splat(r),
+                    l.position,
+                    r,
+                )
+            };
+
+            if !frustum.intersects_sphere(bs_center, bs_radius)
+                || !frustum.intersects_aabb(bound_min, bound_max)
+            {
+                continue;
+            }
+            if use_hiz
+                && camera.pos.distance(bs_center) > bs_radius + 0.5
+                && self.hiz.is_aabb_occluded(bound_min, bound_max, camera.pos)
+            {
+                continue;
+            }
+
             let pos_v = (view * Vec4::from((l.position, 1.0))).truncate();
             let Some(scissor) = compute_light_scissor(
                 pos_v,
@@ -530,7 +657,87 @@ impl Renderer {
                 continue;
             };
 
-            let lp_bytes = pack_local_light_param(l, eval_env, view, inv_view, l_scale, 0.08);
+            // Determine native 3D light volume vs boundary quad fallback
+            let (vol_mesh, depth_mode, vol_world) = match l.shape {
+                SceneLightShape::Point | SceneLightShape::Line => {
+                    let r = l.effective_range * 1.07;
+                    let cam_dist = camera.pos.distance(l.position);
+                    let vw = Mat4::from_translation(l.position) * Mat4::from_scale(Vec3::splat(r));
+                    if cam_dist > r + cam_margin {
+                        (VolMeshKind::Sphere, DepthSideMode::Front, vw)
+                    } else if cam_dist + r < camera.far * 0.92 && cam_dist < r - cam_margin {
+                        (VolMeshKind::Sphere, DepthSideMode::Back, vw)
+                    } else {
+                        (VolMeshKind::Quad, DepthSideMode::Quad, Mat4::IDENTITY)
+                    }
+                }
+                SceneLightShape::Spot => {
+                    let outer_deg = (l.spot_angle_deg.clamp(1.0, 178.0)
+                        + l.spot_cone_falloff_deg.max(0.5))
+                    .clamp(1.5, 179.0);
+                    let half_outer = (outer_deg * 0.5).to_radians();
+                    if half_outer < 72.0f32.to_radians() {
+                        let fwd = l.direction.normalize_or(Vec3::NEG_Y);
+                        let ref_up = if fwd.abs_diff_eq(Vec3::Y, 1e-3)
+                            || fwd.abs_diff_eq(Vec3::NEG_Y, 1e-3)
+                        {
+                            Vec3::Z
+                        } else {
+                            Vec3::Y
+                        };
+                        let right = fwd.cross(ref_up).normalize();
+                        let up = right.cross(fwd);
+                        let cone_len = l.effective_range * 1.04;
+                        let cone_rad = cone_len * half_outer.tan() * 1.06;
+                        let vw = Mat4::from_cols(
+                            (right * cone_rad).extend(0.0),
+                            (up * cone_rad).extend(0.0),
+                            (fwd * cone_len).extend(0.0),
+                            l.position.extend(1.0),
+                        );
+
+                        let cam_rel = camera.pos - l.position;
+                        let z = cam_rel.dot(fwd);
+                        let perp = (cam_rel - fwd * z).length();
+                        let (sin_o, cos_o) = half_outer.sin_cos();
+                        let signed_side_out = perp * cos_o - z * sin_o;
+                        let strictly_outside = z < -cam_margin
+                            || z > cone_len + cam_margin
+                            || (signed_side_out > cam_margin && cam_rel.length() > cam_margin);
+                        let strictly_inside = z > cam_margin
+                            && z < cone_len - cam_margin
+                            && (-signed_side_out > cam_margin)
+                            && (cam_rel.length() + cone_len < camera.far * 0.92);
+
+                        if strictly_outside {
+                            (VolMeshKind::Cone, DepthSideMode::Front, vw)
+                        } else if strictly_inside {
+                            (VolMeshKind::Cone, DepthSideMode::Back, vw)
+                        } else {
+                            (VolMeshKind::Quad, DepthSideMode::Quad, Mat4::IDENTITY)
+                        }
+                    } else {
+                        let r = l.effective_range * 1.07;
+                        let cam_dist = camera.pos.distance(l.position);
+                        let vw =
+                            Mat4::from_translation(l.position) * Mat4::from_scale(Vec3::splat(r));
+                        if cam_dist > r + cam_margin {
+                            (VolMeshKind::Sphere, DepthSideMode::Front, vw)
+                        } else if cam_dist + r < camera.far * 0.92 && cam_dist < r - cam_margin {
+                            (VolMeshKind::Sphere, DepthSideMode::Back, vw)
+                        } else {
+                            (VolMeshKind::Quad, DepthSideMode::Quad, Mat4::IDENTITY)
+                        }
+                    }
+                }
+                // Keep window Flat lights on full-screen quad + scissor so skewed window sunbeams never clip.
+                SceneLightShape::Flat => (VolMeshKind::Quad, DepthSideMode::Quad, Mat4::IDENTITY),
+            };
+
+            let is_volume = vol_mesh != VolMeshKind::Quad;
+            let vol_wvp = if is_volume { vp_mat * vol_world } else { Mat4::IDENTITY };
+            let lp_bytes =
+                pack_local_light_param(l, eval_env, view, inv_view, vol_wvp, l_scale, 0.08);
             update_dynamic_buffer(&self.ctx, &self.cb_dir_light, &lp_bytes)?;
 
             let falloff_idx = l.falloff_type as usize;
@@ -547,9 +754,17 @@ impl Renderer {
                     update_dynamic_buffer(&self.ctx, &self.cb_omni_shadow, &omni_bytes)?;
                     match entry.kind {
                         BakedShadowKind::Omni => (
-                            &self.native.point_vs,
+                            if is_volume {
+                                &self.native.point_vol_vs
+                            } else {
+                                &self.native.point_vs
+                            },
                             &self.native.point_shadow_ps[falloff_idx],
-                            &self.native.point_layout,
+                            if is_volume {
+                                &self.native.point_vol_layout
+                            } else {
+                                &self.native.point_layout
+                            },
                             true,
                             Some(entry.srv.clone()),
                             Some(self.omni_shadows.index_cube_srv.clone()),
@@ -557,9 +772,17 @@ impl Renderer {
                             &self.point_clamp,
                         ),
                         BakedShadowKind::Spot => (
-                            &self.native.spot_vs,
+                            if is_volume {
+                                &self.native.spot_vol_vs
+                            } else {
+                                &self.native.spot_vs
+                            },
                             &self.native.spot_shadow_ps[falloff_idx],
-                            &self.native.spot_layout,
+                            if is_volume {
+                                &self.native.spot_vol_layout
+                            } else {
+                                &self.native.spot_layout
+                            },
                             true,
                             Some(entry.srv.clone()),
                             None,
@@ -595,9 +818,17 @@ impl Renderer {
                 } else {
                     match l.shape {
                         SceneLightShape::Spot => (
-                            &self.native.spot_vs,
+                            if is_volume {
+                                &self.native.spot_vol_vs
+                            } else {
+                                &self.native.spot_vs
+                            },
                             &self.native.spot_ps[falloff_idx],
-                            &self.native.spot_layout,
+                            if is_volume {
+                                &self.native.spot_vol_layout
+                            } else {
+                                &self.native.spot_layout
+                            },
                             false,
                             None,
                             None,
@@ -630,9 +861,17 @@ impl Renderer {
                             }
                         }
                         SceneLightShape::Point | SceneLightShape::Line => (
-                            &self.native.point_vs,
+                            if is_volume {
+                                &self.native.point_vol_vs
+                            } else {
+                                &self.native.point_vs
+                            },
                             &self.native.point_ps[falloff_idx],
-                            &self.native.point_layout,
+                            if is_volume {
+                                &self.native.point_vol_layout
+                            } else {
+                                &self.native.point_layout
+                            },
                             false,
                             None,
                             None,
@@ -644,36 +883,93 @@ impl Renderer {
 
             unsafe {
                 self.ctx.RSSetScissorRects(Some(&[scissor]));
-                self.ctx.IASetInputLayout(layout);
-                self.ctx.VSSetShader(vs, None);
-                self.ctx.PSSetShader(ps, None);
+                if cur_depth_mode != Some(depth_mode) {
+                    let (rs, ds) = match depth_mode {
+                        DepthSideMode::Front => (&self.rs_cull_back_scissor, &self.ds_local_light_front),
+                        DepthSideMode::Back => (&self.rs_cull_front_scissor, &self.ds_local_light_back),
+                        DepthSideMode::Quad => (&self.rs_cull_back_scissor, &self.ds_local_light),
+                    };
+                    self.ctx.RSSetState(rs);
+                    self.ctx.OMSetDepthStencilState(ds, 0);
+                    cur_depth_mode = Some(depth_mode);
+                }
+                if cur_mesh != Some(vol_mesh) {
+                    let (vb, ib) = match vol_mesh {
+                        VolMeshKind::Quad => (&self.native.quad_vb, &self.native.quad_ib),
+                        VolMeshKind::Sphere => (&self.native.sphere_vb, &self.native.sphere_ib),
+                        VolMeshKind::Cone => (&self.native.cone_vb, &self.native.cone_ib),
+                    };
+                    let vb_stride = 12u32;
+                    let vb_off = 0u32;
+                    self.ctx.IASetVertexBuffers(
+                        0,
+                        1,
+                        Some(&Some(vb.clone())),
+                        Some(&vb_stride),
+                        Some(&vb_off),
+                    );
+                    self.ctx.IASetIndexBuffer(ib, DXGI_FORMAT_R16_UINT, 0);
+                    cur_mesh = Some(vol_mesh);
+                }
+                let layout_ptr = layout.as_raw() as usize;
+                if cur_layout_ptr != layout_ptr {
+                    self.ctx.IASetInputLayout(layout);
+                    cur_layout_ptr = layout_ptr;
+                }
+                let vs_ptr = vs.as_raw() as usize;
+                if cur_vs_ptr != vs_ptr {
+                    self.ctx.VSSetShader(vs, None);
+                    cur_vs_ptr = vs_ptr;
+                }
+                let ps_ptr = ps.as_raw() as usize;
+                if cur_ps_ptr != ps_ptr {
+                    self.ctx.PSSetShader(ps, None);
+                    cur_ps_ptr = ps_ptr;
+                }
+                if cur_vs_cb_vol != Some(is_volume) {
+                    let vs_cb = if is_volume {
+                        self.cb_dir_light.clone()
+                    } else {
+                        self.cb_common.clone()
+                    };
+                    self.ctx.VSSetConstantBuffers(0, Some(&[Some(vs_cb)]));
+                    cur_vs_cb_vol = Some(is_volume);
+                }
                 self.ctx
                     .PSSetSamplers(8, Some(&[Some(s8.clone()), Some(s9.clone())]));
-                if use_shadow_cbs {
-                    self.ctx.PSSetConstantBuffers(
-                        0,
-                        Some(&[
-                            Some(self.cb_common.clone()),
-                            Some(self.cb_camera.clone()),
-                            Some(self.cb_dir_light.clone()),
-                            Some(self.cb_dir_draw_zero.clone()),
-                            Some(self.cb_shadow_bias.clone()),
-                            Some(self.cb_omni_shadow.clone()),
-                        ]),
-                    );
-                } else {
-                    self.ctx.PSSetConstantBuffers(
-                        0,
-                        Some(&[
-                            Some(self.cb_common.clone()),
-                            Some(self.cb_camera.clone()),
-                            Some(self.cb_dir_light.clone()),
-                            Some(self.cb_dir_draw_zero.clone()),
-                        ]),
-                    );
+                if cur_use_shadow_cbs != Some(use_shadow_cbs) {
+                    if use_shadow_cbs {
+                        self.ctx.PSSetConstantBuffers(
+                            0,
+                            Some(&[
+                                Some(self.cb_common.clone()),
+                                Some(self.cb_camera.clone()),
+                                Some(self.cb_dir_light.clone()),
+                                Some(self.cb_dir_draw_zero.clone()),
+                                Some(self.cb_shadow_bias.clone()),
+                                Some(self.cb_omni_shadow.clone()),
+                            ]),
+                        );
+                    } else {
+                        self.ctx.PSSetConstantBuffers(
+                            0,
+                            Some(&[
+                                Some(self.cb_common.clone()),
+                                Some(self.cb_camera.clone()),
+                                Some(self.cb_dir_light.clone()),
+                                Some(self.cb_dir_draw_zero.clone()),
+                            ]),
+                        );
+                    }
+                    cur_use_shadow_cbs = Some(use_shadow_cbs);
                 }
                 self.ctx.PSSetShaderResources(9, Some(&[t9, t10]));
-                self.ctx.DrawIndexed(6, 0, 0);
+                let idx_count = match vol_mesh {
+                    VolMeshKind::Quad => 6,
+                    VolMeshKind::Sphere => self.native.sphere_index_count,
+                    VolMeshKind::Cone => self.native.cone_index_count,
+                };
+                self.ctx.DrawIndexed(idx_count, 0, 0);
             }
         }
         unsafe {

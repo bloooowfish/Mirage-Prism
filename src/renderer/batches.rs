@@ -7,9 +7,11 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11Buffer, ID3D11Device, ID3D11SamplerState, ID3D11ShaderResourceView,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
+use windows::core::Interface;
 
 use super::Renderer;
-use super::d3d_helpers::{dxbc_ps_output_count, update_dynamic_buffer};
+use super::culling::{Frustum, HiZOcclusion, dist_sq_point_to_aabb, transform_aabb};
+use super::d3d_helpers::{dxbc_ps_output_count, dxbc_ps_uses_discard, update_dynamic_buffer};
 use super::types::{BatchInstance, BatchPass, PreparedBatch, RenderOptions};
 use crate::assets::GameAssets;
 use crate::assets::env::EvaluatedEnv;
@@ -17,6 +19,24 @@ use crate::renderer::camera::write_mat4_rows;
 use crate::renderer::gpu_cache::{CbRole, GpuCache, SysTexRole};
 use crate::renderer::shaders::ShaderCache;
 use crate::scene::Scene;
+
+#[derive(Clone, Copy)]
+pub(super) struct VisibleBatchSpan {
+    pub batch_idx: usize,
+    pub start: usize,
+    pub len: usize,
+    pub dist_sq: f32,
+}
+
+#[derive(Default)]
+struct PipelineBindCache {
+    rs_ptr: usize,
+    layout_ptr: usize,
+    vs_ptr: usize,
+    ps_ptr: usize,
+    vb_key: (usize, [u32; 3], [u32; 3]),
+    ib_ptr: usize,
+}
 
 pub(super) fn build_prepared_batches(
     device: &ID3D11Device,
@@ -35,6 +55,17 @@ pub(super) fn build_prepared_batches(
             .enumerate()
             .map(|(mi, m)| (mi, m.material_index))
             .collect();
+        let meta = scene.mdl_meta(&item.mdl_path);
+        let (aabb_min, aabb_max, always_visible) = if let Some(m) = meta
+            && m.bounds_min.is_finite()
+            && m.bounds_max.is_finite()
+            && (m.bounds_max - m.bounds_min).length_squared() >= 1e-4
+        {
+            let (bmin, bmax) = transform_aabb(m.bounds_min, m.bounds_max, item.world, 0.15);
+            (bmin, bmax, !bmin.is_finite() || !bmax.is_finite())
+        } else {
+            (Vec3::splat(-10000.0), Vec3::splat(10000.0), true)
+        };
         for (mi, mat_idx) in mesh_metas {
             let Some(mtrl_path) = scene.resolved_material_path(item, usize::from(mat_idx)) else {
                 continue;
@@ -50,19 +81,44 @@ pub(super) fn build_prepared_batches(
                     stain_linear: item.stain_linear,
                     is_furniture: item.is_furniture,
                     is_chandelier: item.is_chandelier,
+                    aabb_min,
+                    aabb_max,
+                    always_visible,
                 });
         }
     }
 
     let mut batches = Vec::with_capacity(grouped.len());
     let mut total_triangles = 0usize;
-    for ((mtrl_path, mdl_path, mesh_idx), instances) in grouped {
+    for ((mtrl_path, mdl_path, mesh_idx), mut instances) in grouped {
         let Some(mat) = gpu
             .get_or_load_material(device, assets, shaders, &mtrl_path)?
             .cloned()
         else {
             continue;
         };
+        if mat.is_lightshaft {
+            for inst in &mut instances {
+                inst.aabb_min -= Vec3::splat(4.5);
+                inst.aabb_max += Vec3::splat(4.5);
+            }
+        }
+        let mut batch_aabb_min = Vec3::splat(f32::INFINITY);
+        let mut batch_aabb_max = Vec3::splat(f32::NEG_INFINITY);
+        let mut any_always_visible = false;
+        for inst in &instances {
+            if inst.always_visible {
+                any_always_visible = true;
+            }
+            batch_aabb_min = batch_aabb_min.min(inst.aabb_min);
+            batch_aabb_max = batch_aabb_max.max(inst.aabb_max);
+        }
+        if !batch_aabb_min.is_finite() || !batch_aabb_max.is_finite() {
+            any_always_visible = true;
+            batch_aabb_min = Vec3::splat(-10000.0);
+            batch_aabb_max = Vec3::splat(10000.0);
+        }
+
         let vb = gpu.models[&mdl_path].vb.clone();
         let ib = gpu.models[&mdl_path].ib.clone();
         let mesh = &gpu.models[&mdl_path].meshes[mesh_idx];
@@ -73,11 +129,16 @@ pub(super) fn build_prepared_batches(
             &mesh.elements,
         )?;
         let shadow_layout = shaders.get_or_create_shadow_input_layout(device, &mesh.elements)?;
-        let ps_rt_count = shaders
+        let (ps_rt_count, uses_discard) = shaders
             .get_shpk(&mat.shpk_path)
             .and_then(|pkg| pkg.pixel_shaders.get(mat.ps_index as usize))
-            .map(|stage| dxbc_ps_output_count(&stage.bytecode))
-            .unwrap_or(0);
+            .map(|stage| {
+                (
+                    dxbc_ps_output_count(&stage.bytecode),
+                    dxbc_ps_uses_discard(&stage.bytecode),
+                )
+            })
+            .unwrap_or((0, true));
 
         total_triangles += (mesh.index_count as usize / 3) * instances.len();
         batches.push(PreparedBatch {
@@ -93,6 +154,7 @@ pub(super) fn build_prepared_batches(
             vs: mat.vs,
             ps: mat.ps,
             two_sided: mat.two_sided,
+            uses_discard,
             is_transparent: mat.is_transparent,
             is_water: mat.is_water,
             is_lightshaft: mat.is_lightshaft,
@@ -105,10 +167,75 @@ pub(super) fn build_prepared_batches(
             max_sampler_slot: mat.max_sampler_slot,
             vs_cbs: mat.vs_cbs,
             ps_cbs: mat.ps_cbs,
+            batch_aabb_min,
+            batch_aabb_max,
+            any_always_visible,
             instances,
         });
     }
     Ok((batches, total_triangles))
+}
+
+fn fill_instance_chunk(
+    indices: &[usize],
+    instances: &[BatchInstance],
+    scratch: &mut [f32],
+    view: Mat4,
+    level_scale: f32,
+    sky_vis: f32,
+    elapsed_sec: f32,
+) {
+    scratch.fill(0.0);
+    for (ci, &inst_idx) in indices.iter().enumerate() {
+        let inst = &instances[inst_idx];
+        let mv_t = (view * inst.world).transpose();
+        let off = ci * 24;
+        scratch[off..off + 4].copy_from_slice(&mv_t.x_axis.to_array());
+        scratch[off + 4..off + 8].copy_from_slice(&mv_t.y_axis.to_array());
+        scratch[off + 8..off + 12].copy_from_slice(&mv_t.z_axis.to_array());
+        scratch[off + 12] = sky_vis; // m_SkyVisibility
+        scratch[off + 13] = elapsed_sec; // m_WavingAnimTime (`bguvscroll.shpk`)
+        scratch[off + 14] = 1.0; // m_WavingAnimNoize
+        scratch[off + 15] = 1.0; // m_DitherAlpha
+        scratch[off + 16..off + 19].copy_from_slice(&inst.stain_linear);
+        scratch[off + 19] = if inst.is_chandelier { level_scale } else { 1.0 }; // m_EmissivePower
+    }
+}
+
+fn collect_filtered_indices(
+    batch: &PreparedBatch,
+    frustum: &Frustum,
+    hiz: &HiZOcclusion,
+    cam_pos: Vec3,
+    use_hiz: bool,
+    show_furniture: bool,
+    out: &mut Vec<usize>,
+) {
+    out.clear();
+    if !batch.any_always_visible {
+        if !frustum.intersects_aabb(batch.batch_aabb_min, batch.batch_aabb_max) {
+            return;
+        }
+        if use_hiz
+            && hiz.is_aabb_occluded(batch.batch_aabb_min, batch.batch_aabb_max, cam_pos)
+        {
+            return;
+        }
+    }
+    for (i, inst) in batch.instances.iter().enumerate() {
+        if !show_furniture && inst.is_furniture {
+            continue;
+        }
+        if !inst.always_visible {
+            if !frustum.intersects_aabb(inst.aabb_min, inst.aabb_max) {
+                continue;
+            }
+            if use_hiz && hiz.is_aabb_occluded(inst.aabb_min, inst.aabb_max, cam_pos) {
+                continue;
+            }
+        }
+        out.push(i);
+    }
 }
 
 impl Renderer {
@@ -133,7 +260,7 @@ impl Renderer {
         }
     }
 
-    pub(super) fn bind_batch_cbs(&self, batch: &PreparedBatch) {
+    pub(super) fn bind_batch_vs_cbs(&self, batch: &PreparedBatch) {
         let mut vs_cbs_arr: [Option<ID3D11Buffer>; 8] = Default::default();
         let mut max_vs_cb = 0u32;
         for &(slot, role) in &batch.vs_cbs {
@@ -148,6 +275,10 @@ impl Renderer {
                     .VSSetConstantBuffers(0, Some(&vs_cbs_arr[..max_vs_cb as usize]));
             }
         }
+    }
+
+    pub(super) fn bind_batch_cbs(&self, batch: &PreparedBatch) {
+        self.bind_batch_vs_cbs(batch);
 
         let mut ps_cbs_arr: [Option<ID3D11Buffer>; 8] = Default::default();
         let mut max_ps_cb = 0u32;
@@ -192,7 +323,13 @@ impl Renderer {
         }
     }
 
-    fn prepare_batch_pipeline(&self, batch: &PreparedBatch, options: RenderOptions) {
+    fn prepare_batch_pipeline_cached(
+        &self,
+        batch: &PreparedBatch,
+        options: RenderOptions,
+        bind_ps: bool,
+        cache: &mut PipelineBindCache,
+    ) {
         let rs = if options.debug_mode == 7 {
             &self.rs_wireframe
         } else if batch.two_sided {
@@ -201,104 +338,220 @@ impl Renderer {
             &self.rs_cull_back
         };
 
+        let rs_ptr = rs.as_raw() as usize;
+        let layout_ptr = batch.layout.as_raw() as usize;
+        let vs_ptr = batch.vs.as_raw() as usize;
+        let ps_ptr = if bind_ps {
+            batch.ps.as_raw() as usize
+        } else {
+            0
+        };
+        let vb_key = (
+            batch.vb.as_raw() as usize,
+            batch.vb_offsets,
+            batch.vb_strides,
+        );
+        let ib_ptr = batch.ib.as_raw() as usize;
+
         unsafe {
-            self.ctx.RSSetState(rs);
-            self.ctx.IASetInputLayout(&batch.layout);
-            let vbs = [
-                Some(batch.vb.clone()),
-                Some(batch.vb.clone()),
-                Some(batch.vb.clone()),
-            ];
-            self.ctx.IASetVertexBuffers(
-                0,
-                3,
-                Some(vbs.as_ptr()),
-                Some(batch.vb_strides.as_ptr()),
-                Some(batch.vb_offsets.as_ptr()),
-            );
-            self.ctx
-                .IASetIndexBuffer(&batch.ib, DXGI_FORMAT_R16_UINT, 0);
-            self.ctx.VSSetShader(&batch.vs, None);
-            self.ctx.PSSetShader(&batch.ps, None);
+            if cache.rs_ptr != rs_ptr {
+                self.ctx.RSSetState(rs);
+                cache.rs_ptr = rs_ptr;
+            }
+            if cache.layout_ptr != layout_ptr {
+                self.ctx.IASetInputLayout(&batch.layout);
+                cache.layout_ptr = layout_ptr;
+            }
+            if cache.vb_key != vb_key {
+                let vbs = [
+                    Some(batch.vb.clone()),
+                    Some(batch.vb.clone()),
+                    Some(batch.vb.clone()),
+                ];
+                self.ctx.IASetVertexBuffers(
+                    0,
+                    3,
+                    Some(vbs.as_ptr()),
+                    Some(batch.vb_strides.as_ptr()),
+                    Some(batch.vb_offsets.as_ptr()),
+                );
+                cache.vb_key = vb_key;
+            }
+            if cache.ib_ptr != ib_ptr {
+                self.ctx
+                    .IASetIndexBuffer(&batch.ib, DXGI_FORMAT_R16_UINT, 0);
+                cache.ib_ptr = ib_ptr;
+            }
+            if cache.vs_ptr != vs_ptr {
+                self.ctx.VSSetShader(&batch.vs, None);
+                cache.vs_ptr = vs_ptr;
+            }
+            if bind_ps && cache.ps_ptr != ps_ptr {
+                self.ctx.PSSetShader(&batch.ps, None);
+                cache.ps_ptr = ps_ptr;
+            }
         }
 
-        self.bind_batch_cbs(batch);
+        if bind_ps {
+            self.bind_batch_cbs(batch);
+        } else {
+            self.bind_batch_vs_cbs(batch);
+        }
     }
 
-    fn fill_instance_chunk(
+    pub(super) fn collect_visible_opaque_batches(
         &mut self,
-        chunk: &[usize],
-        batch_idx: usize,
-        view: Mat4,
-        level_scale: f32,
-        sky_vis: f32,
-        elapsed_sec: f32,
+        frustum: &Frustum,
+        cam_pos: Vec3,
+        use_hiz: bool,
+        show_furniture: bool,
     ) {
-        let batch = &self.batches[batch_idx];
-        self.instance_scratch.fill(0.0);
-        for (ci, &inst_idx) in chunk.iter().enumerate() {
-            let inst = &batch.instances[inst_idx];
-            let mv_t = (view * inst.world).transpose();
-            let off = ci * 24;
-            self.instance_scratch[off..off + 4].copy_from_slice(&mv_t.x_axis.to_array());
-            self.instance_scratch[off + 4..off + 8].copy_from_slice(&mv_t.y_axis.to_array());
-            self.instance_scratch[off + 8..off + 12].copy_from_slice(&mv_t.z_axis.to_array());
-            self.instance_scratch[off + 12] = sky_vis; // m_SkyVisibility
-            self.instance_scratch[off + 13] = elapsed_sec; // m_WavingAnimTime (`bguvscroll.shpk`)
-            self.instance_scratch[off + 14] = 1.0; // m_WavingAnimNoize
-            self.instance_scratch[off + 15] = 1.0; // m_DitherAlpha
-            self.instance_scratch[off + 16..off + 19].copy_from_slice(&inst.stain_linear);
-            self.instance_scratch[off + 19] = if inst.is_chandelier {
-                level_scale
-            } else {
-                1.0
-            }; // m_EmissivePower
+        self.visible_inst_pool.clear();
+        self.visible_prepass_spans.clear();
+        self.visible_discard_spans.clear();
+
+        for (batch_idx, batch) in self.batches.iter().enumerate() {
+            if batch.mesh_index_count == 0 || batch.is_transparent {
+                continue;
+            }
+            if !batch.any_always_visible {
+                if !frustum.intersects_aabb(batch.batch_aabb_min, batch.batch_aabb_max) {
+                    continue;
+                }
+                if use_hiz
+                    && self
+                        .hiz
+                        .is_aabb_occluded(batch.batch_aabb_min, batch.batch_aabb_max, cam_pos)
+                {
+                    continue;
+                }
+            }
+
+            let start = self.visible_inst_pool.len();
+            let mut min_dist_sq = f32::INFINITY;
+            for (ii, inst) in batch.instances.iter().enumerate() {
+                if !show_furniture && inst.is_furniture {
+                    continue;
+                }
+                if !inst.always_visible {
+                    if !frustum.intersects_aabb(inst.aabb_min, inst.aabb_max) {
+                        continue;
+                    }
+                    if use_hiz && self.hiz.is_aabb_occluded(inst.aabb_min, inst.aabb_max, cam_pos)
+                    {
+                        continue;
+                    }
+                }
+                self.visible_inst_pool.push(ii);
+                let d2 = dist_sq_point_to_aabb(cam_pos, inst.aabb_min, inst.aabb_max);
+                if d2 < min_dist_sq {
+                    min_dist_sq = d2;
+                }
+            }
+            let len = self.visible_inst_pool.len() - start;
+            if len > 0 {
+                let span = VisibleBatchSpan {
+                    batch_idx,
+                    start,
+                    len,
+                    dist_sq: min_dist_sq,
+                };
+                if batch.uses_discard {
+                    self.visible_discard_spans.push(span);
+                } else {
+                    self.visible_prepass_spans.push(span);
+                }
+            }
         }
+
+        self.visible_prepass_spans.sort_by(|a, b| {
+            a.dist_sq
+                .total_cmp(&b.dist_sq)
+                .then_with(|| a.batch_idx.cmp(&b.batch_idx))
+        });
+        self.visible_discard_spans.sort_by(|a, b| {
+            a.dist_sq
+                .total_cmp(&b.dist_sq)
+                .then_with(|| a.batch_idx.cmp(&b.batch_idx))
+        });
     }
 
-    pub(super) fn draw_material_batches(
+    pub(super) fn draw_depth_prepass_batches(
         &mut self,
         view: Mat4,
         level_scale: f32,
         sky_vis: f32,
         elapsed_sec: f32,
         options: RenderOptions,
-        pass_kind: BatchPass,
     ) -> Result<usize> {
         let mut draws = 0usize;
-        for batch_idx in 0..self.batches.len() {
-            let active_indices: Vec<usize> = {
-                let batch = &self.batches[batch_idx];
-                if batch.mesh_index_count == 0 {
-                    continue;
-                }
-                let matches_pass = match pass_kind {
-                    BatchPass::Opaque => !batch.is_transparent,
-                    BatchPass::Transparent => {
-                        batch.is_transparent
-                            && !batch.is_water
-                            && !batch.is_lightshaft
-                            && batch.ps_rt_count == 1
-                    }
-                };
-                if !matches_pass {
-                    continue;
-                }
-                batch
-                    .instances
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, inst)| options.show_furniture || !inst.is_furniture)
-                    .map(|(i, _)| i)
-                    .collect()
+        let mut cache = PipelineBindCache::default();
+        let span_count = self.visible_prepass_spans.len();
+        for span_i in 0..span_count {
+            let span = self.visible_prepass_spans[span_i];
+            let (mesh_index_count, mesh_start_index) = {
+                let batch = &self.batches[span.batch_idx];
+                self.prepare_batch_pipeline_cached(batch, options, false, &mut cache);
+                (batch.mesh_index_count, batch.mesh_start_index)
             };
-            if active_indices.is_empty() {
-                continue;
+            let mut off = 0usize;
+            while off < span.len {
+                let count = (span.len - off).min(33);
+                fill_instance_chunk(
+                    &self.visible_inst_pool[span.start + off..span.start + off + count],
+                    &self.batches[span.batch_idx].instances,
+                    &mut self.instance_scratch,
+                    view,
+                    level_scale,
+                    sky_vis,
+                    elapsed_sec,
+                );
+                update_dynamic_buffer(
+                    &self.ctx,
+                    &self.cb_instancing,
+                    cast_slice(&self.instance_scratch),
+                )?;
+                unsafe {
+                    self.ctx.DrawIndexedInstanced(
+                        mesh_index_count,
+                        count as u32,
+                        mesh_start_index,
+                        0,
+                        0,
+                    );
+                }
+                draws += 1;
+                off += count;
             }
+        }
+        Ok(draws)
+    }
 
-            {
-                let batch = &self.batches[batch_idx];
-                self.prepare_batch_pipeline(batch, options);
+    pub(super) fn draw_gbuffer_span_list(
+        &mut self,
+        prepass_list: bool,
+        view: Mat4,
+        level_scale: f32,
+        sky_vis: f32,
+        elapsed_sec: f32,
+        options: RenderOptions,
+    ) -> Result<usize> {
+        let mut draws = 0usize;
+        let mut cache = PipelineBindCache::default();
+        let span_count = if prepass_list {
+            self.visible_prepass_spans.len()
+        } else {
+            self.visible_discard_spans.len()
+        };
+        for span_i in 0..span_count {
+            let span = if prepass_list {
+                self.visible_prepass_spans[span_i]
+            } else {
+                self.visible_discard_spans[span_i]
+            };
+            let (mesh_index_count, mesh_start_index) = {
+                let batch = &self.batches[span.batch_idx];
+                self.prepare_batch_pipeline_cached(batch, options, true, &mut cache);
                 if batch.max_srv_slot > 0 {
                     unsafe {
                         self.ctx.PSSetShaderResources(
@@ -315,14 +568,15 @@ impl Renderer {
                         );
                     }
                 }
-            }
-
-            let mesh_index_count = self.batches[batch_idx].mesh_index_count;
-            let mesh_start_index = self.batches[batch_idx].mesh_start_index;
-            for chunk in active_indices.chunks(33) {
-                self.fill_instance_chunk(
-                    chunk,
-                    batch_idx,
+                (batch.mesh_index_count, batch.mesh_start_index)
+            };
+            let mut off = 0usize;
+            while off < span.len {
+                let count = (span.len - off).min(33);
+                fill_instance_chunk(
+                    &self.visible_inst_pool[span.start + off..span.start + off + count],
+                    &self.batches[span.batch_idx].instances,
+                    &mut self.instance_scratch,
                     view,
                     level_scale,
                     sky_vis,
@@ -336,20 +590,184 @@ impl Renderer {
                 unsafe {
                     self.ctx.DrawIndexedInstanced(
                         mesh_index_count,
-                        chunk.len() as u32,
+                        count as u32,
                         mesh_start_index,
                         0,
                         0,
                     );
                 }
                 draws += 1;
+                off += count;
             }
         }
         Ok(draws)
     }
 
+    pub(super) fn has_visible_forward_batches(
+        &self,
+        frustum: &Frustum,
+        cam_pos: Vec3,
+        use_hiz: bool,
+        show_furniture: bool,
+        kind: &str,
+    ) -> bool {
+        for batch in &self.batches {
+            if batch.mesh_index_count == 0 {
+                continue;
+            }
+            let matches = match kind {
+                "water" => batch.is_water && batch.ps_rt_count == 1,
+                "transparent" => {
+                    batch.is_transparent
+                        && !batch.is_water
+                        && !batch.is_lightshaft
+                        && batch.ps_rt_count == 1
+                }
+                "lightshaft" => batch.is_lightshaft,
+                _ => false,
+            };
+            if !matches {
+                continue;
+            }
+            if !batch.any_always_visible {
+                if !frustum.intersects_aabb(batch.batch_aabb_min, batch.batch_aabb_max) {
+                    continue;
+                }
+                if use_hiz
+                    && self
+                        .hiz
+                        .is_aabb_occluded(batch.batch_aabb_min, batch.batch_aabb_max, cam_pos)
+                {
+                    continue;
+                }
+            }
+            for inst in &batch.instances {
+                if !show_furniture && inst.is_furniture {
+                    continue;
+                }
+                if inst.always_visible
+                    || (frustum.intersects_aabb(inst.aabb_min, inst.aabb_max)
+                        && (!use_hiz
+                            || !self
+                                .hiz
+                                .is_aabb_occluded(inst.aabb_min, inst.aabb_max, cam_pos)))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_material_batches(
+        &mut self,
+        frustum: &Frustum,
+        cam_pos: Vec3,
+        use_hiz: bool,
+        view: Mat4,
+        level_scale: f32,
+        sky_vis: f32,
+        elapsed_sec: f32,
+        options: RenderOptions,
+        pass_kind: BatchPass,
+    ) -> Result<usize> {
+        let mut draws = 0usize;
+        let mut cache = PipelineBindCache::default();
+        for batch_idx in 0..self.batches.len() {
+            {
+                let batch = &self.batches[batch_idx];
+                if batch.mesh_index_count == 0 {
+                    continue;
+                }
+                let matches_pass = match pass_kind {
+                    BatchPass::Opaque => !batch.is_transparent,
+                    BatchPass::Transparent => {
+                        batch.is_transparent
+                            && !batch.is_water
+                            && !batch.is_lightshaft
+                            && batch.ps_rt_count == 1
+                    }
+                };
+                if !matches_pass {
+                    continue;
+                }
+                collect_filtered_indices(
+                    batch,
+                    frustum,
+                    &self.hiz,
+                    cam_pos,
+                    use_hiz,
+                    options.show_furniture,
+                    &mut self.active_indices_scratch,
+                );
+            }
+            let active_len = self.active_indices_scratch.len();
+            if active_len == 0 {
+                continue;
+            }
+
+            let (mesh_index_count, mesh_start_index) = {
+                let batch = &self.batches[batch_idx];
+                self.prepare_batch_pipeline_cached(batch, options, true, &mut cache);
+                if batch.max_srv_slot > 0 {
+                    unsafe {
+                        self.ctx.PSSetShaderResources(
+                            0,
+                            Some(&batch.ps_srvs[..batch.max_srv_slot as usize]),
+                        );
+                    }
+                }
+                if batch.max_sampler_slot > 0 {
+                    unsafe {
+                        self.ctx.PSSetSamplers(
+                            0,
+                            Some(&batch.ps_samplers[..batch.max_sampler_slot as usize]),
+                        );
+                    }
+                }
+                (batch.mesh_index_count, batch.mesh_start_index)
+            };
+
+            let mut off = 0usize;
+            while off < active_len {
+                let count = (active_len - off).min(33);
+                fill_instance_chunk(
+                    &self.active_indices_scratch[off..off + count],
+                    &self.batches[batch_idx].instances,
+                    &mut self.instance_scratch,
+                    view,
+                    level_scale,
+                    sky_vis,
+                    elapsed_sec,
+                );
+                update_dynamic_buffer(
+                    &self.ctx,
+                    &self.cb_instancing,
+                    cast_slice(&self.instance_scratch),
+                )?;
+                unsafe {
+                    self.ctx.DrawIndexedInstanced(
+                        mesh_index_count,
+                        count as u32,
+                        mesh_start_index,
+                        0,
+                        0,
+                    );
+                }
+                draws += 1;
+                off += count;
+            }
+        }
+        Ok(draws)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_water_batches(
         &mut self,
+        frustum: &Frustum,
+        cam_pos: Vec3,
+        use_hiz: bool,
         view: Mat4,
         level_scale: f32,
         sky_vis: f32,
@@ -357,27 +775,31 @@ impl Renderer {
         options: RenderOptions,
     ) -> Result<usize> {
         let mut draws = 0usize;
+        let mut cache = PipelineBindCache::default();
         for batch_idx in 0..self.batches.len() {
-            let active_indices: Vec<usize> = {
+            {
                 let batch = &self.batches[batch_idx];
                 if !batch.is_water || batch.ps_rt_count != 1 || batch.mesh_index_count == 0 {
                     continue;
                 }
-                batch
-                    .instances
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, inst)| options.show_furniture || !inst.is_furniture)
-                    .map(|(i, _)| i)
-                    .collect()
-            };
-            if active_indices.is_empty() {
+                collect_filtered_indices(
+                    batch,
+                    frustum,
+                    &self.hiz,
+                    cam_pos,
+                    use_hiz,
+                    options.show_furniture,
+                    &mut self.active_indices_scratch,
+                );
+            }
+            let active_len = self.active_indices_scratch.len();
+            if active_len == 0 {
                 continue;
             }
 
             let uses_single_inst = {
                 let batch = &self.batches[batch_idx];
-                self.prepare_batch_pipeline(batch, options);
+                self.prepare_batch_pipeline_cached(batch, options, true, &mut cache);
 
                 let mut srvs = batch.ps_srvs.clone();
                 let mut samps = batch.ps_samplers.clone();
@@ -416,7 +838,8 @@ impl Renderer {
             let mesh_index_count = self.batches[batch_idx].mesh_index_count;
             let mesh_start_index = self.batches[batch_idx].mesh_start_index;
             if uses_single_inst {
-                for inst_idx in active_indices {
+                for si in 0..active_len {
+                    let inst_idx = self.active_indices_scratch[si];
                     let inst_world = self.batches[batch_idx].instances[inst_idx].world;
                     let mv_t = (view * inst_world).transpose();
                     let mut rows = [[0.0f32; 4]; 10];
@@ -435,10 +858,13 @@ impl Renderer {
                     draws += 1;
                 }
             } else {
-                for chunk in active_indices.chunks(33) {
-                    self.fill_instance_chunk(
-                        chunk,
-                        batch_idx,
+                let mut off = 0usize;
+                while off < active_len {
+                    let count = (active_len - off).min(33);
+                    fill_instance_chunk(
+                        &self.active_indices_scratch[off..off + count],
+                        &self.batches[batch_idx].instances,
+                        &mut self.instance_scratch,
                         view,
                         level_scale,
                         sky_vis,
@@ -452,21 +878,26 @@ impl Renderer {
                     unsafe {
                         self.ctx.DrawIndexedInstanced(
                             mesh_index_count,
-                            chunk.len() as u32,
+                            count as u32,
                             mesh_start_index,
                             0,
                             0,
                         );
                     }
                     draws += 1;
+                    off += count;
                 }
             }
         }
         Ok(draws)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_lightshaft_batches(
-        &self,
+        &mut self,
+        frustum: &Frustum,
+        cam_pos: Vec3,
+        use_hiz: bool,
         eval_env: &EvaluatedEnv,
         shaft_gain: f32,
         elapsed_sec: f32,
@@ -479,61 +910,73 @@ impl Renderer {
             0.24 + (0.93 - 0.24) * d,
             0.40 + (0.80 - 0.40) * d,
         ];
-        for batch in &self.batches {
-            if !batch.is_lightshaft || batch.mesh_index_count == 0 {
-                continue;
-            }
-            let active_indices: Vec<usize> = batch
-                .instances
-                .iter()
-                .enumerate()
-                .filter(|(_, inst)| show_furniture || !inst.is_furniture)
-                .map(|(i, _)| i)
-                .collect();
-            if active_indices.is_empty() {
-                continue;
-            }
-            unsafe {
-                self.ctx.IASetInputLayout(&batch.layout);
-                let vbs = [
-                    Some(batch.vb.clone()),
-                    Some(batch.vb.clone()),
-                    Some(batch.vb.clone()),
-                ];
-                self.ctx.IASetVertexBuffers(
-                    0,
-                    3,
-                    Some(vbs.as_ptr()),
-                    Some(batch.vb_strides.as_ptr()),
-                    Some(batch.vb_offsets.as_ptr()),
+        for batch_idx in 0..self.batches.len() {
+            {
+                let batch = &self.batches[batch_idx];
+                if !batch.is_lightshaft || batch.mesh_index_count == 0 {
+                    continue;
+                }
+                collect_filtered_indices(
+                    batch,
+                    frustum,
+                    &self.hiz,
+                    cam_pos,
+                    use_hiz,
+                    show_furniture,
+                    &mut self.active_indices_scratch,
                 );
-                self.ctx
-                    .IASetIndexBuffer(&batch.ib, DXGI_FORMAT_R16_UINT, 0);
-                self.ctx.VSSetShader(&batch.vs, None);
-                self.ctx.PSSetShader(&batch.ps, None);
             }
-            self.bind_batch_cbs(batch);
-            if batch.max_srv_slot > 0 {
+            let active_len = self.active_indices_scratch.len();
+            if active_len == 0 {
+                continue;
+            }
+            {
+                let batch = &self.batches[batch_idx];
                 unsafe {
-                    self.ctx.PSSetShaderResources(
+                    self.ctx.IASetInputLayout(&batch.layout);
+                    let vbs = [
+                        Some(batch.vb.clone()),
+                        Some(batch.vb.clone()),
+                        Some(batch.vb.clone()),
+                    ];
+                    self.ctx.IASetVertexBuffers(
                         0,
-                        Some(&batch.ps_srvs[..batch.max_srv_slot as usize]),
+                        3,
+                        Some(vbs.as_ptr()),
+                        Some(batch.vb_strides.as_ptr()),
+                        Some(batch.vb_offsets.as_ptr()),
                     );
+                    self.ctx
+                        .IASetIndexBuffer(&batch.ib, DXGI_FORMAT_R16_UINT, 0);
+                    self.ctx.VSSetShader(&batch.vs, None);
+                    self.ctx.PSSetShader(&batch.ps, None);
+                }
+                self.bind_batch_cbs(batch);
+                if batch.max_srv_slot > 0 {
+                    unsafe {
+                        self.ctx.PSSetShaderResources(
+                            0,
+                            Some(&batch.ps_srvs[..batch.max_srv_slot as usize]),
+                        );
+                    }
+                }
+                if batch.max_sampler_slot > 0 {
+                    unsafe {
+                        self.ctx.PSSetSamplers(
+                            0,
+                            Some(&batch.ps_samplers[..batch.max_sampler_slot as usize]),
+                        );
+                    }
                 }
             }
-            if batch.max_sampler_slot > 0 {
-                unsafe {
-                    self.ctx.PSSetSamplers(
-                        0,
-                        Some(&batch.ps_samplers[..batch.max_sampler_slot as usize]),
-                    );
-                }
-            }
-            for inst_idx in active_indices {
-                let inst = &batch.instances[inst_idx];
-                let c0 = inst.world.x_axis.truncate();
-                let c1 = inst.world.y_axis.truncate();
-                let c2 = inst.world.z_axis.truncate();
+            let mesh_index_count = self.batches[batch_idx].mesh_index_count;
+            let mesh_start_index = self.batches[batch_idx].mesh_start_index;
+            for si in 0..active_len {
+                let inst_idx = self.active_indices_scratch[si];
+                let inst_world = self.batches[batch_idx].instances[inst_idx].world;
+                let c0 = inst_world.x_axis.truncate();
+                let c1 = inst_world.y_axis.truncate();
+                let c2 = inst_world.z_axis.truncate();
                 let sx_inst = c0.length().max(0.01);
                 let sy_inst = c1.length().max(0.01);
                 let sz_inst = c2.length().max(0.01);
@@ -564,7 +1007,7 @@ impl Renderer {
                 )?;
 
                 let mut rows = [[0.0f32; 4]; 10];
-                write_mat4_rows(&mut rows, 0, inst.world, 3);
+                write_mat4_rows(&mut rows, 0, inst_world, 3);
                 write_mat4_rows(&mut rows, 3, rot, 3);
                 rows[6] = [sx_inst, sy_inst, sz_inst, 4.0];
                 rows[7] = [
@@ -578,7 +1021,7 @@ impl Renderer {
                 update_dynamic_buffer(&self.ctx, &self.cb_lightshaft_inst, cast_slice(&rows))?;
                 unsafe {
                     self.ctx
-                        .DrawIndexed(batch.mesh_index_count, batch.mesh_start_index, 0);
+                        .DrawIndexed(mesh_index_count, mesh_start_index, 0);
                 }
                 draws += 1;
             }

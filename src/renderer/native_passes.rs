@@ -17,6 +17,12 @@ use crate::renderer::shaders::ShaderCache;
 pub(super) struct NativePasses {
     pub quad_vb: ID3D11Buffer,
     pub quad_ib: ID3D11Buffer,
+    pub sphere_vb: ID3D11Buffer,
+    pub sphere_ib: ID3D11Buffer,
+    pub sphere_index_count: u32,
+    pub cone_vb: ID3D11Buffer,
+    pub cone_ib: ID3D11Buffer,
+    pub cone_index_count: u32,
     pub comp_vb: ID3D11Buffer,
     pub viewpos_vs: ID3D11VertexShader,
     pub viewpos_ps: ID3D11PixelShader,
@@ -29,10 +35,14 @@ pub(super) struct NativePasses {
     pub dir_shadow_masked_ps: ID3D11PixelShader,
     pub dir_layout: ID3D11InputLayout,
     pub point_vs: ID3D11VertexShader,
+    pub point_vol_vs: ID3D11VertexShader,
+    pub point_vol_layout: ID3D11InputLayout,
     pub point_ps: [ID3D11PixelShader; 3],
     pub point_shadow_ps: [ID3D11PixelShader; 3],
     pub point_layout: ID3D11InputLayout,
     pub spot_vs: ID3D11VertexShader,
+    pub spot_vol_vs: ID3D11VertexShader,
+    pub spot_vol_layout: ID3D11InputLayout,
     pub spot_ps: [ID3D11PixelShader; 3],
     pub spot_shadow_ps: [ID3D11PixelShader; 3],
     pub spot_layout: ID3D11InputLayout,
@@ -45,6 +55,64 @@ pub(super) struct NativePasses {
     pub comp_vs: ID3D11VertexShader,
     pub comp_ps: ID3D11PixelShader,
     pub comp_layout: ID3D11InputLayout,
+}
+
+/// Generates a unit sphere (`radius = 1.0`) with outward CCW triangle winding.
+pub(crate) fn build_unit_sphere_mesh() -> (Vec<[f32; 3]>, Vec<u16>) {
+    const STACKS: usize = 12;
+    const SLICES: usize = 16;
+    let mut verts = Vec::with_capacity((STACKS + 1) * (SLICES + 1));
+    let mut indices = Vec::with_capacity(STACKS * SLICES * 6);
+
+    for st in 0..=STACKS {
+        let phi = std::f32::consts::PI * (st as f32 / STACKS as f32);
+        let (sp, cp) = phi.sin_cos();
+        for sl in 0..=SLICES {
+            let theta = std::f32::consts::TAU * (sl as f32 / SLICES as f32);
+            let (stheta, ctheta) = theta.sin_cos();
+            verts.push([sp * ctheta, cp, sp * stheta]);
+        }
+    }
+
+    let stride = (SLICES + 1) as u16;
+    for st in 0..STACKS as u16 {
+        for sl in 0..SLICES as u16 {
+            let v00 = st * stride + sl;
+            let v01 = v00 + 1;
+            let v10 = (st + 1) * stride + sl;
+            let v11 = v10 + 1;
+            if st != 0 {
+                indices.extend_from_slice(&[v00, v01, v11]);
+            }
+            if st != (STACKS as u16 - 1) {
+                indices.extend_from_slice(&[v00, v11, v10]);
+            }
+        }
+    }
+    (verts, indices)
+}
+
+/// Generates a unit cone (`apex = (0,0,0)`, base disk at `z = +1.0` with `radius = 1.0`)
+/// using outward CCW triangle winding.
+pub(crate) fn build_unit_cone_mesh() -> (Vec<[f32; 3]>, Vec<u16>) {
+    const SEGMENTS: usize = 16;
+    let mut verts = Vec::with_capacity(SEGMENTS + 2);
+    verts.push([0.0, 0.0, 0.0]); // 0: apex
+    verts.push([0.0, 0.0, 1.0]); // 1: base center
+    for i in 0..SEGMENTS {
+        let a = std::f32::consts::TAU * (i as f32 / SEGMENTS as f32);
+        let (sa, ca) = a.sin_cos();
+        verts.push([ca, sa, 1.0]);
+    }
+    let mut indices = Vec::with_capacity(SEGMENTS * 6);
+    for i in 0..SEGMENTS {
+        let i0 = 2 + i as u16;
+        let i1 = 2 + ((i + 1) % SEGMENTS) as u16;
+        // Outward side face & outward (+Z) base cap
+        indices.extend_from_slice(&[0, i1, i0]);
+        indices.extend_from_slice(&[1, i0, i1]);
+    }
+    (verts, indices)
 }
 
 pub(super) fn create_native_passes(
@@ -70,6 +138,40 @@ pub(super) fn create_native_passes(
         0,
         0,
     )?;
+    let (sphere_verts, sphere_indices) = build_unit_sphere_mesh();
+    let sphere_vb = create_immutable_buffer(
+        device,
+        cast_slice(&sphere_verts),
+        D3D11_BIND_VERTEX_BUFFER.0 as u32,
+        0,
+        0,
+    )?;
+    let sphere_ib = create_immutable_buffer(
+        device,
+        cast_slice(&sphere_indices),
+        D3D11_BIND_INDEX_BUFFER.0 as u32,
+        0,
+        0,
+    )?;
+    let sphere_index_count = sphere_indices.len() as u32;
+
+    let (cone_verts, cone_indices) = build_unit_cone_mesh();
+    let cone_vb = create_immutable_buffer(
+        device,
+        cast_slice(&cone_verts),
+        D3D11_BIND_VERTEX_BUFFER.0 as u32,
+        0,
+        0,
+    )?;
+    let cone_ib = create_immutable_buffer(
+        device,
+        cast_slice(&cone_indices),
+        D3D11_BIND_INDEX_BUFFER.0 as u32,
+        0,
+        0,
+    )?;
+    let cone_index_count = cone_indices.len() as u32;
+
     let comp_vb = create_immutable_buffer(
         device,
         cast_slice(&comp_verts),
@@ -143,7 +245,11 @@ pub(super) fn create_native_passes(
     let point_vs_bc = shaders.get_shpk("pointlighting.shpk").unwrap().vertex_shaders[0]
         .bytecode
         .clone();
+    let point_vol_vs_bc = shaders.get_shpk("pointlighting.shpk").unwrap().vertex_shaders[2]
+        .bytecode
+        .clone();
     let point_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/pointlighting.shpk", 0)?;
+    let point_vol_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/pointlighting.shpk", 2)?;
     let point_ps = [
         shaders.get_or_create_ps(device, "shader/sm5/shpk/pointlighting.shpk", 242)?,
         shaders.get_or_create_ps(device, "shader/sm5/shpk/pointlighting.shpk", 249)?,
@@ -155,23 +261,29 @@ pub(super) fn create_native_passes(
         shaders.get_or_create_ps(device, "shader/sm5/shpk/pointlighting.shpk", 261)?,
     ];
     let point_layout = create_pos3_layout(&point_vs_bc)?;
+    let point_vol_layout = create_pos3_layout(&point_vol_vs_bc)?;
 
     shaders.load_shpk(assets, "spotlighting.shpk")?;
     let spot_vs_bc = shaders.get_shpk("spotlighting.shpk").unwrap().vertex_shaders[0]
         .bytecode
         .clone();
+    let spot_vol_vs_bc = shaders.get_shpk("spotlighting.shpk").unwrap().vertex_shaders[2]
+        .bytecode
+        .clone();
     let spot_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/spotlighting.shpk", 0)?;
+    let spot_vol_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/spotlighting.shpk", 2)?;
     let spot_ps = [
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 446)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 453)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 460)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 467)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 474)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 481)?,
     ];
     let spot_shadow_ps = [
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 451)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 458)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 465)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 472)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 479)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 486)?,
     ];
     let spot_layout = create_pos3_layout(&spot_vs_bc)?;
+    let spot_vol_layout = create_pos3_layout(&spot_vol_vs_bc)?;
 
     shaders.load_shpk(assets, "planelighting.shpk")?;
     let plane_vs_bc = shaders.get_shpk("planelighting.shpk").unwrap().vertex_shaders[0]
@@ -211,6 +323,12 @@ pub(super) fn create_native_passes(
     Ok(NativePasses {
         quad_vb,
         quad_ib,
+        sphere_vb,
+        sphere_ib,
+        sphere_index_count,
+        cone_vb,
+        cone_ib,
+        cone_index_count,
         comp_vb,
         viewpos_vs,
         viewpos_ps,
@@ -223,10 +341,14 @@ pub(super) fn create_native_passes(
         dir_shadow_masked_ps,
         dir_layout,
         point_vs,
+        point_vol_vs,
+        point_vol_layout,
         point_ps,
         point_shadow_ps,
         point_layout,
         spot_vs,
+        spot_vol_vs,
+        spot_vol_layout,
         spot_ps,
         spot_shadow_ps,
         spot_layout,

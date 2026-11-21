@@ -61,6 +61,7 @@ pub(super) fn pack_local_light_param(
     eval_env: &EvaluatedEnv,
     view: Mat4,
     inv_cam_view: Mat4,
+    vol_wvp: Mat4,
     scale: f32,
     shadow_fade: f32,
 ) -> [u8; 400] {
@@ -80,7 +81,11 @@ pub(super) fn pack_local_light_param(
         [0.0; 4]
     };
 
-    let cos_half_spot = (light.spot_angle_deg.to_radians() * 0.5).cos();
+    let inner_deg = light.spot_angle_deg.clamp(1.0, 178.0);
+    let outer_deg =
+        (inner_deg + light.spot_cone_falloff_deg.max(0.5)).clamp(inner_deg + 0.5, 179.0);
+    let cos_inner_spot = (inner_deg * 0.5).to_radians().cos();
+    let cos_outer_spot = (outer_deg * 0.5).to_radians().cos().min(cos_inner_spot - 1e-4);
     let inv_range_sq = 1.0 / (light.effective_range * light.effective_range).max(0.01);
 
     if light.shape == SceneLightShape::Flat {
@@ -115,13 +120,16 @@ pub(super) fn pack_local_light_param(
     rows[1] = [dir_view.x, dir_view.y, dir_view.z, 0.0];
     rows[2] = diff;
     rows[3] = spec;
-    rows[4] = [0.0, cos_half_spot, inv_range_sq, light.attenuation_scale];
+    rows[4] = [cos_inner_spot, cos_outer_spot, inv_range_sq, light.attenuation_scale];
     rows[5] = [10000.0, 10000.0, light.effective_range, 10000.0];
     rows[6] = [-10000.0; 4];
 
     // m_WorldViewInversMatrix (`cb2[13..15]`): view-space -> world-relative-to-light-position
     let view_to_light_local = Mat4::from_translation(-light.position) * inv_cam_view;
     write_mat4_rows(&mut rows, 13, view_to_light_local, 3);
+
+    // m_WorldViewProjectionMatrix (`cb0[20..23]` in `VS[2]`): transforms 3D light volume mesh vertices
+    write_mat4_rows(&mut rows, 20, vol_wvp, 4);
 
     // m_LightFadeValueStatic (`cb2[24].x`): `lerp(shadow, 1.0, fade)`
     rows[24] = [shadow_fade, 0.0, 0.0, 0.0];
@@ -141,31 +149,40 @@ pub(super) fn pack_directional_shadow_param(shadow_from_view: Mat4) -> [u8; 128]
     out
 }
 
-pub(super) fn compute_shadow_matrices(
+pub(super) fn compute_shadow_focus_and_band(
     camera: &Camera,
     key_dir: Vec3,
     bounds_min: Vec3,
     bounds_max: Vec3,
     territory_id: u16,
-) -> (Mat4, Mat4) {
-    let (focus, ext, eye_dist, far_z) = if territory_id == 0 {
+) -> (Vec3, f32, f32, f32, u8) {
+    if territory_id == 0 {
         let center = 0.5 * (bounds_min + bounds_max);
         let radius = ((bounds_max - bounds_min).length() * 0.65).clamp(1.2, 16.0);
-        (center, radius, 8.0, 20.0)
+        (center, radius, 8.0, 20.0, 0)
     } else {
         let f_xz = camera.pos + camera.forward() * 6.5;
-        let (focus_y, y_ceil) = if camera.pos.y < -0.5 {
-            (-4.5, -1.6)
+        let (focus_y, y_ceil, band) = if camera.pos.y < -0.5 {
+            (-4.5, -1.6, 0u8)
         } else if camera.pos.y < 6.8 {
-            (2.0, 4.6)
+            (2.0, 4.6, 1u8)
         } else {
-            (9.0, 12.0)
+            (9.0, 12.0, 2u8)
         };
         let focus = Vec3::new(f_xz.x, focus_y, f_xz.z);
         // Place near plane just below ceiling height y_ceil so overhead ceiling/roof slabs clip out.
         let dist = ((y_ceil - focus.y) / key_dir.y.max(0.2)).max(2.0);
-        (focus, 16.0, dist, dist + 14.0)
-    };
+        (focus, 16.0, dist, dist + 14.0, band)
+    }
+}
+
+pub(super) fn compute_shadow_matrices_from_focus(
+    focus: Vec3,
+    ext: f32,
+    eye_dist: f32,
+    far_z: f32,
+    key_dir: Vec3,
+) -> (Mat4, Mat4) {
     let eye = focus + key_dir * eye_dist;
     let shadow_view = shadow_look_at_rh(eye, focus, Vec3::Z);
     let shadow_proj = shadow_ortho_rh(-ext, ext, -ext, ext, 0.25, far_z);

@@ -1,22 +1,27 @@
 mod batches;
 pub mod camera;
+pub mod culling;
 mod d3d_helpers;
 pub mod gpu_cache;
 pub mod gtao;
 mod lighting_passes;
-mod native_passes;
-pub mod omni_shadow;
+pub(crate) mod native_passes;
 mod params;
 mod passes;
+pub mod omni_shadow;
 pub mod posteffect;
 pub mod shaders;
 mod types;
 pub mod vfx;
 
 #[cfg(test)]
+pub(crate) use d3d_helpers::dxbc_ps_uses_discard;
+#[cfg(test)]
+pub(crate) use native_passes::{build_unit_cone_mesh, build_unit_sphere_mesh};
+#[cfg(test)]
 pub use params::pack_water_parameter;
 pub(crate) use types::PreparedBatch;
-pub use types::{RenderOptions, RenderStats, light_level_scale};
+pub use types::{GtaoQuality, RenderOptions, RenderStats, light_level_scale};
 
 use std::time::Instant;
 
@@ -29,14 +34,15 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_VERTEX_BUFFER,
-    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CULL_BACK, D3D11_CULL_NONE, D3D11_FILL_SOLID,
-    D3D11_FILL_WIREFRAME, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FILTER_MIN_MAG_MIP_POINT,
-    D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,
-    D3D11_SDK_VERSION, D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SUBRESOURCE_DATA,
-    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_WRAP, D3D11_VIEWPORT, D3D11CreateDevice,
-    ID3D11BlendState, ID3D11Buffer, ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device,
-    ID3D11DeviceContext, ID3D11Query, ID3D11RasterizerState, ID3D11RenderTargetView,
-    ID3D11SamplerState, ID3D11ShaderResourceView,
+    D3D11_COMPARISON_GREATER_EQUAL, D3D11_COMPARISON_LESS_EQUAL, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_CULL_BACK, D3D11_CULL_FRONT, D3D11_CULL_NONE, D3D11_FILL_SOLID, D3D11_FILL_WIREFRAME,
+    D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FILTER_MIN_MAG_MIP_POINT, D3D11_QUERY_DESC,
+    D3D11_QUERY_EVENT, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, D3D11_SDK_VERSION,
+    D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE_ADDRESS_CLAMP,
+    D3D11_TEXTURE_ADDRESS_WRAP, D3D11_VIEWPORT, D3D11CreateDevice, ID3D11BlendState, ID3D11Buffer,
+    ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device, ID3D11DeviceContext,
+    ID3D11Query, ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState,
+    ID3D11ShaderResourceView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R32G32B32A32_FLOAT,
@@ -48,12 +54,15 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::core::Interface;
 
+use self::batches::VisibleBatchSpan;
+use self::culling::{Frustum, HiZOcclusion};
 use self::d3d_helpers::{
     FrameTargets, create_alpha_blend_state, create_black_cube_array_srv, create_blend_state,
     create_composite_ds, create_depth_read_only_ds, create_dir_light_ds, create_disabled_ds,
-    create_dynamic_cb, create_frame_targets, create_gbuffer_ds, create_local_light_ds,
-    create_rasterizer_state, create_shadow_cmp_sampler, create_shadow_depth_ds,
-    create_shadow_depth_target, create_simple_sampler, update_dynamic_buffer,
+    create_dynamic_cb, create_frame_targets, create_gbuffer_ds, create_gbuffer_equal_ds,
+    create_local_light_depth_ds, create_local_light_ds, create_rasterizer_state,
+    create_shadow_cmp_sampler, create_shadow_depth_ds, create_shadow_depth_target,
+    create_simple_sampler, update_dynamic_buffer,
 };
 use self::native_passes::{NativePasses, create_native_passes};
 use self::types::SHADOW_MAP_SIZE;
@@ -145,6 +154,7 @@ pub struct Renderer {
     // Pipeline states
     rs_cull_back: ID3D11RasterizerState,
     rs_cull_back_scissor: ID3D11RasterizerState,
+    rs_cull_front_scissor: ID3D11RasterizerState,
     rs_cull_none: ID3D11RasterizerState,
     rs_wireframe: ID3D11RasterizerState,
     rs_shadow_back: ID3D11RasterizerState,
@@ -155,13 +165,20 @@ pub struct Renderer {
     bs_additive: ID3D11BlendState,
     bs_alpha: ID3D11BlendState,
     ds_gbuffer: ID3D11DepthStencilState,
+    ds_gbuffer_equal: ID3D11DepthStencilState,
     ds_disabled: ID3D11DepthStencilState,
     ds_shadow_depth: ID3D11DepthStencilState,
     ds_dir_light: ID3D11DepthStencilState,
     ds_local_light: ID3D11DepthStencilState,
+    ds_local_light_front: ID3D11DepthStencilState,
+    ds_local_light_back: ID3D11DepthStencilState,
     ds_composite: ID3D11DepthStencilState,
     ds_depth_read_only: ID3D11DepthStencilState,
     frame_query: ID3D11Query,
+
+    // Culling & shadow caching
+    hiz: HiZOcclusion,
+    cached_dir_shadow: Option<CachedDirShadow>,
 
     // Temporal / timing state
     prev_view: Option<Mat4>,
@@ -177,7 +194,20 @@ pub struct Renderer {
 
     // Staging CPU scratch to minimize allocs per frame
     instance_scratch: Vec<f32>,
+    active_indices_scratch: Vec<usize>,
+    visible_inst_pool: Vec<usize>,
+    visible_prepass_spans: Vec<VisibleBatchSpan>,
+    visible_discard_spans: Vec<VisibleBatchSpan>,
     last_draw_calls: usize,
+}
+
+pub(super) struct CachedDirShadow {
+    pub shadow_view: Mat4,
+    pub shadow_proj: Mat4,
+    pub focus: Vec3,
+    pub floor_band: u8,
+    pub key_dir: Vec3,
+    pub show_furniture: bool,
 }
 
 impl Renderer {
@@ -471,6 +501,8 @@ impl Renderer {
             create_rasterizer_state(&device, D3D11_FILL_SOLID, D3D11_CULL_BACK, true, false, 0, 0.0, 0.0)?;
         let rs_cull_back_scissor =
             create_rasterizer_state(&device, D3D11_FILL_SOLID, D3D11_CULL_BACK, true, true, 0, 0.0, 0.0)?;
+        let rs_cull_front_scissor =
+            create_rasterizer_state(&device, D3D11_FILL_SOLID, D3D11_CULL_FRONT, true, true, 0, 0.0, 0.0)?;
         let rs_cull_none =
             create_rasterizer_state(&device, D3D11_FILL_SOLID, D3D11_CULL_NONE, true, false, 0, 0.0, 0.0)?;
         let rs_wireframe = create_rasterizer_state(
@@ -527,12 +559,18 @@ impl Renderer {
         let bs_additive = create_blend_state(&device, true)?;
         let bs_alpha = create_alpha_blend_state(&device)?;
         let ds_gbuffer = create_gbuffer_ds(&device)?;
+        let ds_gbuffer_equal = create_gbuffer_equal_ds(&device)?;
         let ds_disabled = create_disabled_ds(&device)?;
         let ds_shadow_depth = create_shadow_depth_ds(&device)?;
         let ds_dir_light = create_dir_light_ds(&device)?;
         let ds_local_light = create_local_light_ds(&device)?;
+        let ds_local_light_front =
+            create_local_light_depth_ds(&device, D3D11_COMPARISON_GREATER_EQUAL)?;
+        let ds_local_light_back =
+            create_local_light_depth_ds(&device, D3D11_COMPARISON_LESS_EQUAL)?;
         let ds_composite = create_composite_ds(&device)?;
         let ds_depth_read_only = create_depth_read_only_ds(&device)?;
+        let hiz = HiZOcclusion::new(&device)?;
         let omni_shadows = OmniShadowBank::new(&device, &scene.point_lights)?;
 
         let mut frame_query = None;
@@ -607,6 +645,7 @@ impl Renderer {
             cb_present,
             rs_cull_back,
             rs_cull_back_scissor,
+            rs_cull_front_scissor,
             rs_cull_none,
             rs_wireframe,
             rs_shadow_back,
@@ -617,13 +656,18 @@ impl Renderer {
             bs_additive,
             bs_alpha,
             ds_gbuffer,
+            ds_gbuffer_equal,
             ds_disabled,
             ds_shadow_depth,
             ds_dir_light,
             ds_local_light,
+            ds_local_light_front,
+            ds_local_light_back,
             ds_composite,
             ds_depth_read_only,
             frame_query: frame_query.unwrap(),
+            hiz,
+            cached_dir_shadow: None,
             prev_view: None,
             prev_proj: None,
             prev_jitter: [0.0, 0.0],
@@ -635,6 +679,10 @@ impl Renderer {
             last_plane_shadow_hour: None,
             light_flicker_amp,
             instance_scratch: vec![0.0f32; 33 * 24],
+            active_indices_scratch: Vec::with_capacity(128),
+            visible_inst_pool: Vec::with_capacity(2048),
+            visible_prepass_spans: Vec::with_capacity(256),
+            visible_discard_spans: Vec::with_capacity(128),
             last_draw_calls: draw_calls,
         })
     }
@@ -685,6 +733,7 @@ impl Renderer {
         self.targets = create_frame_targets(&self.device, self.swap_chain.as_ref(), width, height)?;
         self.gtao.resize(&self.device, width, height)?;
         self.post.resize(&self.device, width, height)?;
+        self.hiz.invalidate();
         self.prev_view = None;
         self.prev_proj = None;
         self.prev_jitter = [0.0, 0.0];
@@ -729,8 +778,12 @@ impl Renderer {
             [0.0, 0.0]
         };
 
+        self.hiz.try_readback(&self.ctx);
+
         let view = camera.view_matrix();
         let proj = camera.projection_matrix_jittered(aspect, jitter_ndc);
+        let vp_mat = proj * view;
+        let frustum = Frustum::from_view_proj(vp_mat);
 
         let cam_jumped = self.prev_view.is_none()
             || camera.pos.distance(self.prev_cam_pos) > 2.5
@@ -738,9 +791,14 @@ impl Renderer {
         if cam_jumped {
             self.gtao.reset_history();
             self.post.reset_history();
+            self.hiz.invalidate();
         } else if !taa_active {
             self.post.reset_history();
         }
+        let use_hiz = options.debug_mode != 7
+            && self
+                .hiz
+                .is_active_for(camera.pos, camera.forward(), options.show_furniture);
 
         let (prev_view, prev_proj, prev_jitter) = if cam_jumped {
             (view, proj, jitter_ndc)
@@ -827,7 +885,17 @@ impl Renderer {
             level_scale.clamp(0.01, 1.0)
         };
 
-        self.render_gbuffer_pass(view, level_scale, sky_vis, elapsed_sec, options)?;
+        self.render_gbuffer_pass(
+            camera,
+            &frustum,
+            use_hiz,
+            view,
+            vp_mat,
+            level_scale,
+            sky_vis,
+            elapsed_sec,
+            options,
+        )?;
         let active_occlusion_srv = self.render_viewpos_and_gtao(camera, options)?;
         self.render_directional_shadow_and_lighting(
             camera,
@@ -840,6 +908,8 @@ impl Renderer {
         )?;
         self.render_local_lights(
             camera,
+            &frustum,
+            use_hiz,
             view,
             proj,
             &eval_env,
@@ -852,6 +922,8 @@ impl Renderer {
         )?;
         self.render_composite_and_forward(
             camera,
+            &frustum,
+            use_hiz,
             view,
             proj,
             &eval_env,

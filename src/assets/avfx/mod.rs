@@ -168,6 +168,7 @@ pub struct AvfxParticleDesc {
     pub color: [f32; 3],
     pub brightness: f32,
     pub additive: bool,
+    pub depth_offset: f32,
     pub count: u8,
     pub blend_mode: i32,
     pub life_frames: f32,

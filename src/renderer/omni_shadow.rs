@@ -21,6 +21,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use crate::assets::env::EvaluatedEnv;
 use crate::renderer::PreparedBatch;
 use crate::renderer::camera::write_mat4_rows;
+use crate::renderer::culling::Frustum;
 use crate::scene::{SceneLight, SceneLightShape};
 
 pub const MAX_OMNI_SHADOWS: usize = 48;
@@ -66,6 +67,7 @@ pub struct BakedLocalShadow {
     pub plane_half_extents: [f32; 2],
     pub near: f32,
     pub far: f32,
+    pub is_chandelier: bool,
 }
 
 pub struct OmniShadowBank {
@@ -166,7 +168,9 @@ impl OmniShadowBank {
             );
         }
 
+        let mut active_indices = Vec::with_capacity(64);
         for entry in &self.baked {
+            let include_furniture = show_furniture && !entry.is_chandelier;
             unsafe {
                 ctx.ClearDepthStencilView(&entry.dsv, D3D11_CLEAR_DEPTH.0, 1.0, 0);
                 ctx.OMSetRenderTargets(None, Some(&entry.dsv));
@@ -198,8 +202,9 @@ impl OmniShadowBank {
                             cb_shadow_proj,
                             cb_instancing,
                             instance_scratch,
+                            &mut active_indices,
                             batches,
-                            show_furniture,
+                            include_furniture,
                         )?;
                     }
                 }
@@ -225,8 +230,9 @@ impl OmniShadowBank {
                         cb_shadow_proj,
                         cb_instancing,
                         instance_scratch,
+                        &mut active_indices,
                         batches,
-                        show_furniture,
+                        include_furniture,
                     )?;
                 }
                 BakedShadowKind::Plane => {
@@ -252,8 +258,9 @@ impl OmniShadowBank {
                         cb_shadow_proj,
                         cb_instancing,
                         instance_scratch,
+                        &mut active_indices,
                         batches,
-                        show_furniture,
+                        include_furniture,
                     )?;
                 }
             }
@@ -300,6 +307,7 @@ impl OmniShadowBank {
             Vec4::new(0.5, 0.5, 0.0, 1.0),
         );
 
+        let mut active_indices = Vec::with_capacity(64);
         for entry in &mut self.baked {
             if entry.kind != BakedShadowKind::Plane {
                 continue;
@@ -337,6 +345,7 @@ impl OmniShadowBank {
                 cb_shadow_proj,
                 cb_instancing,
                 instance_scratch,
+                &mut active_indices,
                 batches,
                 show_furniture,
             )?;
@@ -529,6 +538,7 @@ fn create_omni_shadow_entry(
         plane_half_extents: [1.0, 1.0],
         near,
         far,
+        is_chandelier: l.is_chandelier,
     })
 }
 
@@ -540,7 +550,8 @@ fn create_spot_shadow_entry(
     let (dsv, srv) = create_depth_target(device, SPOT_SHADOW_SIZE)?;
     let near = 0.25f32;
     let far = l.effective_range.clamp(2.0, 36.0);
-    let spot_fov_rad = (l.spot_angle_deg.clamp(15.0, 150.0) + 4.0).to_radians();
+    let outer_deg = (l.spot_angle_deg + l.spot_cone_falloff_deg.max(0.0)).clamp(15.0, 150.0);
+    let spot_fov_rad = (outer_deg + 4.0).to_radians();
     let proj = perspective_rh_d3d11(spot_fov_rad, 1.0, near, far);
     let view = shadow_look_at_rh_dir(l.position, l.direction, Vec3::Y);
     let tex_bias = Mat4::from_cols(
@@ -576,6 +587,7 @@ fn create_spot_shadow_entry(
         plane_half_extents: [1.0, 1.0],
         near,
         far,
+        is_chandelier: l.is_chandelier,
     })
 }
 
@@ -627,6 +639,7 @@ fn create_plane_shadow_entry(
         plane_half_extents: [hx, hy],
         near,
         far,
+        is_chandelier: l.is_chandelier,
     })
 }
 
@@ -752,11 +765,13 @@ fn render_depth_batches(
     cb_shadow_proj: &ID3D11Buffer,
     cb_instancing: &ID3D11Buffer,
     instance_scratch: &mut [f32],
+    active_indices: &mut Vec<usize>,
     batches: &[PreparedBatch],
     show_furniture: bool,
 ) -> Result<()> {
     let proj_t = light_proj.transpose();
     update_dyn(ctx, cb_shadow_proj, cast_slice(&proj_t.to_cols_array()))?;
+    let light_frustum = Frustum::from_view_proj(light_proj * light_view);
     unsafe {
         ctx.RSSetViewports(Some(&[vp]));
         ctx.VSSetShader(shadow_depth_vs, None);
@@ -770,13 +785,20 @@ fn render_depth_batches(
         if batch.mesh_index_count == 0 || batch.is_transparent {
             continue;
         }
-        let active_indices: Vec<usize> = batch
-            .instances
-            .iter()
-            .enumerate()
-            .filter(|(_, inst)| !inst.is_chandelier && (show_furniture || !inst.is_furniture))
-            .map(|(i, _)| i)
-            .collect();
+        if !batch.any_always_visible
+            && !light_frustum.intersects_aabb(batch.batch_aabb_min, batch.batch_aabb_max)
+        {
+            continue;
+        }
+        active_indices.clear();
+        for (i, inst) in batch.instances.iter().enumerate() {
+            if !inst.is_chandelier
+                && (show_furniture || !inst.is_furniture)
+                && (inst.always_visible || light_frustum.intersects_aabb(inst.aabb_min, inst.aabb_max))
+            {
+                active_indices.push(i);
+            }
+        }
         if active_indices.is_empty() {
             continue;
         }

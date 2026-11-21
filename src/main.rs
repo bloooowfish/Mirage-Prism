@@ -17,7 +17,7 @@ use anyhow::{Context, Result};
 
 use crate::assets::GameAssets;
 use crate::cli::{default_camera, parse_args};
-use crate::renderer::{RenderOptions, Renderer};
+use crate::renderer::{GtaoQuality, RenderOptions, Renderer};
 use crate::scene::Scene;
 
 fn main() -> Result<()> {
@@ -62,7 +62,12 @@ fn main() -> Result<()> {
         light_level: args.light_level.unwrap_or(scene.default_light_level),
         show_furniture: !args.empty_room,
         enable_point_lights: !args.no_point_lights,
-        enable_gtao: !args.no_gtao,
+        enable_gtao: !args.no_gtao && args.gtao_quality != GtaoQuality::Off,
+        gtao_quality: if args.no_gtao {
+            GtaoQuality::High
+        } else {
+            args.gtao_quality
+        },
         enable_shadows: !args.no_shadows,
         enable_omni_shadows: !args.no_omni_shadows,
         enable_vfx: !args.no_vfx,
@@ -72,6 +77,7 @@ fn main() -> Result<()> {
         enable_taa: !args.no_taa,
         enable_fxaa: !args.no_fxaa,
         enable_auto_exposure: args.auto_exposure,
+        max_fps: args.max_fps,
         eorzea_hour: args.eorzea_time,
         exposure: args.exposure,
     };

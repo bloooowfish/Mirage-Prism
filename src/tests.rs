@@ -568,3 +568,183 @@ fn avfx_r7_holodisplay_emits_and_rmt() {
         "expected TBUT/TBVT MIRROR wrap_u==2, wrap_v==2 on hologram frame particle"
     );
 }
+
+#[test]
+fn avfx_r8_holodisplay_emit9_loop_scale_and_dpof() {
+    let dir = Path::new(GAME_DIR);
+    if !dir.exists() {
+        println!("Skipping test: game dir not present");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    let bytes = assets
+        .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene1397b_y.avfx")
+        .unwrap();
+    let parsed = crate::assets::avfx::parse_avfx(&bytes);
+
+    let kbd = parsed
+        .particles
+        .iter()
+        .find(|p| {
+            p.texture_path.contains("i1397_b_y.atex")
+                && matches!(p.kind, crate::assets::avfx::AvfxParticleKind::Model { model_index: 8 })
+        })
+        .expect("expected keyboard graphic particle Ptcl[19] (Modl[8], i1397_b_y.atex)");
+    assert!(
+        kbd.emit_scale[1] > 0.95 && kbd.emit_scale[1] <= 1.05,
+        "expected Emit[9] steady-state loop emit_scale[1] ~ 1.0, got {}",
+        kbd.emit_scale[1]
+    );
+    assert!(
+        (kbd.depth_offset - 0.01).abs() < 1e-4,
+        "expected DpOf ~ 0.01 on keyboard Ptcl[19], got {}",
+        kbd.depth_offset
+    );
+
+    let bg_plate = parsed
+        .particles
+        .iter()
+        .find(|p| {
+            p.texture_path.contains("cybr008_y_bc1.atex")
+                && !p.additive
+                && matches!(p.kind, crate::assets::avfx::AvfxParticleKind::Model { model_index: 9 })
+        })
+        .expect("expected alpha background plate Ptcl[22] on Modl[9]");
+    assert!(
+        bg_plate.depth_offset.abs() < 1e-5,
+        "expected DpOf == 0.0 on background plate, got {}",
+        bg_plate.depth_offset
+    );
+}
+
+#[test]
+fn faerie_door_light_range_rate_and_cone() {
+    let dir = Path::new(GAME_DIR);
+    let db = Path::new(DB_PATH);
+    if !dir.exists() || !db.exists() {
+        println!("Skipping test: game/db missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    let scene = Scene::build_estate(&mut assets, Some(db), 34_000_003, false, None).unwrap();
+
+    let faerie = scene
+        .point_lights
+        .iter()
+        .find(|l| {
+            l.shape == crate::scene::SceneLightShape::Spot && (l.range_rate - 300.0).abs() < 1.0
+        })
+        .expect("expected RangeRate=300 spot light (faerie door) in estate 34000003");
+    assert!(
+        faerie.effective_range <= 1.2,
+        "expected RangeRate=300 effective_range <= 1.2m, got {}",
+        faerie.effective_range
+    );
+    assert!(
+        faerie.attenuation_scale < 0.01,
+        "expected attenuation_scale < 0.01 for RangeRate=300, got {}",
+        faerie.attenuation_scale
+    );
+    assert!(
+        faerie.spot_cone_falloff_deg > 7.0,
+        "expected spot_cone_falloff_deg > 7.0 on faerie door light, got {}",
+        faerie.spot_cone_falloff_deg
+    );
+}
+
+#[test]
+fn frustum_culling_reverse_z_and_forward_z() {
+    use crate::renderer::camera::Camera;
+    use crate::renderer::culling::Frustum;
+    use crate::renderer::omni_shadow::{perspective_rh_d3d11, shadow_look_at_rh_dir};
+    use glam::Vec3;
+
+    let cam = Camera::look_at(Vec3::ZERO, Vec3::new(0.0, 0.0, -5.0));
+    let view = cam.view_matrix();
+    let rev_proj = cam.projection_matrix(16.0 / 9.0);
+    let rev_f = Frustum::from_view_proj(rev_proj * view);
+
+    // Forward inside frustum
+    assert!(rev_f.intersects_aabb(Vec3::new(-0.5, -0.5, -10.5), Vec3::new(0.5, 0.5, -9.5)));
+    assert!(rev_f.intersects_sphere(Vec3::new(0.0, 0.0, -10.0), 1.0));
+    // Behind camera
+    assert!(!rev_f.intersects_aabb(Vec3::new(-1.0, -1.0, 2.0), Vec3::new(1.0, 1.0, 4.0)));
+    assert!(!rev_f.intersects_sphere(Vec3::new(0.0, 0.0, 3.0), 1.0));
+    // Beyond far (500m)
+    assert!(!rev_f.intersects_aabb(Vec3::new(-1.0, -1.0, -520.0), Vec3::new(1.0, 1.0, -510.0)));
+    // Far left/right outside
+    assert!(!rev_f.intersects_aabb(Vec3::new(20.0, -1.0, -6.0), Vec3::new(22.0, 1.0, -4.0)));
+    // Boundary-straddling
+    assert!(rev_f.intersects_aabb(Vec3::new(3.0, -1.0, -6.0), Vec3::new(8.0, 1.0, -4.0)));
+
+    // Forward-Z D3D11 perspective
+    let fwd_view = shadow_look_at_rh_dir(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
+    let fwd_proj = perspective_rh_d3d11(60.0f32.to_radians(), 1.0, 0.25, 20.0);
+    let fwd_f = Frustum::from_view_proj(fwd_proj * fwd_view);
+    assert!(fwd_f.intersects_aabb(Vec3::new(-0.5, -0.5, -10.0), Vec3::new(0.5, 0.5, -9.0)));
+    assert!(!fwd_f.intersects_aabb(Vec3::new(-0.5, -0.5, -25.0), Vec3::new(0.5, 0.5, -22.0)));
+    assert!(!fwd_f.intersects_aabb(Vec3::new(-0.5, -0.5, 1.0), Vec3::new(0.5, 0.5, 2.0)));
+}
+
+#[test]
+fn dxbc_discard_scanner_matches_retail_shaders() {
+    let dir = Path::new(GAME_DIR);
+    if !dir.exists() {
+        println!("Skipping test: game dir not present");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    let bg_bytes = assets.read_bytes("shader/sm5/shpk/bg.shpk").unwrap();
+    let bg = ShpkPackage::parse("shader/sm5/shpk/bg.shpk", &bg_bytes).unwrap();
+    let bgcc_bytes = assets
+        .read_bytes("shader/sm5/shpk/bgcolorchange.shpk")
+        .unwrap();
+    let bgcc = ShpkPackage::parse("shader/sm5/shpk/bgcolorchange.shpk", &bgcc_bytes).unwrap();
+
+    assert!(
+        !crate::renderer::dxbc_ps_uses_discard(&bg.pixel_shaders[0].bytecode),
+        "bg.shpk PS[0] should not use discard"
+    );
+    assert!(
+        !crate::renderer::dxbc_ps_uses_discard(&bgcc.pixel_shaders[3].bytecode),
+        "bgcolorchange.shpk PS[3] should not use discard"
+    );
+    assert!(
+        crate::renderer::dxbc_ps_uses_discard(&bgcc.pixel_shaders[5].bytecode),
+        "bgcolorchange.shpk PS[5] should use discard"
+    );
+}
+
+#[test]
+fn light_volume_meshes_have_outward_ccw_winding() {
+    use glam::Vec3;
+
+    let (sv, si) = crate::renderer::build_unit_sphere_mesh();
+    assert!(!sv.is_empty() && si.len() % 3 == 0);
+    for tri in si.chunks_exact(3) {
+        let p0 = Vec3::from(sv[usize::from(tri[0])]);
+        let p1 = Vec3::from(sv[usize::from(tri[1])]);
+        let p2 = Vec3::from(sv[usize::from(tri[2])]);
+        let n = (p1 - p0).cross(p2 - p0);
+        let centroid = (p0 + p1 + p2) / 3.0;
+        assert!(
+            n.dot(centroid) > 0.0,
+            "sphere triangle {tri:?} has inward normal {n:?} at {centroid:?}"
+        );
+    }
+
+    let (cv, ci) = crate::renderer::build_unit_cone_mesh();
+    assert!(!cv.is_empty() && ci.len() % 3 == 0);
+    let cone_center = Vec3::new(0.0, 0.0, 0.75);
+    for tri in ci.chunks_exact(3) {
+        let p0 = Vec3::from(cv[usize::from(tri[0])]);
+        let p1 = Vec3::from(cv[usize::from(tri[1])]);
+        let p2 = Vec3::from(cv[usize::from(tri[2])]);
+        let n = (p1 - p0).cross(p2 - p0);
+        let centroid = (p0 + p1 + p2) / 3.0;
+        assert!(
+            n.dot(centroid - cone_center) > 0.0,
+            "cone triangle {tri:?} has inward normal {n:?} at {centroid:?}"
+        );
+    }
+}

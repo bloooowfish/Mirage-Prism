@@ -220,11 +220,30 @@ pub fn run_interactive(
             }
         }
 
-        renderer.present(true)?;
-        if !state.window_active && state.limit_inactive_fps {
-            const INACTIVE_FRAME_TIME: Duration = Duration::from_nanos(66_666_667);
-            if let Some(remaining) = INACTIVE_FRAME_TIME.checked_sub(frame_start.elapsed()) {
-                std::thread::sleep(remaining);
+        let use_vsync =
+            (!state.window_active && state.limit_inactive_fps) || matches!(state.options.max_fps, 1..=60);
+        renderer.present(use_vsync)?;
+
+        let target_fps = if !state.window_active && state.limit_inactive_fps {
+            Some(15u32)
+        } else if state.options.max_fps > 0 {
+            Some(state.options.max_fps)
+        } else {
+            None
+        };
+        if let Some(fps) = target_fps {
+            let target = Duration::from_secs_f64(1.0 / f64::from(fps));
+            loop {
+                let elapsed = frame_start.elapsed();
+                if elapsed >= target {
+                    break;
+                }
+                let rem = target - elapsed;
+                if rem > Duration::from_millis(3) {
+                    std::thread::sleep(rem - Duration::from_millis(2));
+                } else {
+                    std::hint::spin_loop();
+                }
             }
         }
 
@@ -240,13 +259,15 @@ pub fn run_interactive(
             let et_h = (et_total_min / 60) % 24;
             let et_m = et_total_min % 60;
             let ui_light = 5u8.saturating_sub(state.options.light_level.min(5));
-            let bg_tag = if !state.window_active && state.limit_inactive_fps {
-                " [BG 15 FPS]"
+            let cap_tag = if !state.window_active && state.limit_inactive_fps {
+                " [BG 15 FPS]".to_string()
+            } else if state.options.max_fps > 0 {
+                format!(" [{} FPS]", state.options.max_fps)
             } else {
-                ""
+                String::new()
             };
             let text = format!(
-                "Mirage Prism | {fps:.1} FPS ({ms:.2} ms) | draws={} | UI_L={ui_light} (pkt {}) | ET={et_h:02}:{et_m:02} | {mode_name} | F={} P={} OSH={} VFX={} LS={} AO={} SH={} BL={} TAA={} FX={} | cam=({:.1},{:.1},{:.1}){bg_tag}",
+                "Mirage Prism | {fps:.1} FPS ({ms:.2} ms) | draws={} | UI_L={ui_light} (pkt {}) | ET={et_h:02}:{et_m:02} | {mode_name} | F={} P={} OSH={} VFX={} LS={} AO={} SH={} BL={} TAA={} FX={} | cam=({:.1},{:.1},{:.1}){cap_tag}",
                 renderer.last_draw_calls(),
                 state.options.light_level,
                 if state.options.show_furniture { "on" } else { "off" },

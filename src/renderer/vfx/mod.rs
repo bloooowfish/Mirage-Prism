@@ -6,44 +6,53 @@ use std::mem::size_of;
 use anyhow::{Result, anyhow};
 use bytemuck::cast_slice;
 use glam::{EulerRot, Mat4, Vec3, Vec4};
-use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+use windows::Win32::Graphics::Direct3D::{
+    D3D_SRV_DIMENSION_BUFFER, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
+};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_INDEX_BUFFER, D3D11_BIND_VERTEX_BUFFER,
-    D3D11_BUFFER_DESC, D3D11_COMPARISON_NEVER, D3D11_CPU_ACCESS_WRITE,
-    D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_VERTEX_DATA,
-    D3D11_SAMPLER_DESC, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_MIRROR,
+    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_INDEX_BUFFER, D3D11_BIND_SHADER_RESOURCE,
+    D3D11_BIND_VERTEX_BUFFER, D3D11_BUFFER_DESC, D3D11_COMPARISON_NEVER, D3D11_CPU_ACCESS_WRITE,
+    D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_INSTANCE_DATA,
+    D3D11_INPUT_PER_VERTEX_DATA, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, D3D11_SAMPLER_DESC,
+    D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_MIRROR,
     D3D11_TEXTURE_ADDRESS_MODE, D3D11_TEXTURE_ADDRESS_WRAP, D3D11_USAGE_DYNAMIC, ID3D11BlendState,
     ID3D11Buffer, ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext, ID3D11InputLayout,
     ID3D11PixelShader, ID3D11RasterizerState, ID3D11SamplerState, ID3D11ShaderResourceView,
     ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32B32_FLOAT,
-    DXGI_FORMAT_R32G32B32A32_FLOAT,
+    DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32G32_FLOAT,
+    DXGI_FORMAT_R32G32B32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_UNKNOWN,
 };
-use windows::core::s;
+use windows::core::{Interface, s};
 
 use crate::assets::GameAssets;
 use crate::assets::avfx::{
     AvfxModel, AvfxParticleDesc, AvfxParticleKind, AvfxUvSet, ParsedAvfx, parse_avfx,
 };
 use crate::renderer::camera::write_mat4_rows;
+use crate::renderer::culling::{Frustum, HiZOcclusion};
 use crate::renderer::gpu_cache::{GpuCache, create_1x1_bgra_srv, create_immutable_buffer};
 use crate::renderer::shaders::compile_hlsl;
 use crate::scene::VfxInstance;
 
-use shader::{MAX_QUAD_VERTS, VFX_HLSL, VfxDrawCb, VfxVertex, upload_cb, upload_verts};
+use shader::{
+    MAX_QUAD_VERTS, MAX_VFX_DRAWS, VFX_HLSL, VfxDrawData, VfxFrameCb, VfxVertex, upload_frame_cb,
+    upload_slice,
+};
 
 #[derive(Clone)]
 struct VfxGpuMesh {
     vb: ID3D11Buffer,
     ib: ID3D11Buffer,
     index_count: u32,
+    local_radius: f32,
 }
 
 struct VfxModelDraw {
     inst_world: Mat4,
     world_origin: Vec3,
+    bound_radius: f32,
     mesh: VfxGpuMesh,
     tc1_srv: ID3D11ShaderResourceView,
     tc2_srv: Option<ID3D11ShaderResourceView>,
@@ -57,6 +66,7 @@ struct VfxModelDraw {
 struct VfxQuadEmitter {
     inst_world: Mat4,
     world_pos: Vec3,
+    bound_radius: f32,
     inst_scale_x: f32,
     inst_scale_y: f32,
     tc1_srv: ID3D11ShaderResourceView,
@@ -69,6 +79,20 @@ struct VfxQuadEmitter {
     phase: f32,
 }
 
+#[derive(Clone, Copy)]
+struct ModelDrawCmd {
+    md_idx: usize,
+    draw_idx: u32,
+}
+
+#[derive(Clone, Copy)]
+struct QuadDrawCmd {
+    em_idx: usize,
+    draw_idx: u32,
+    start_vert: u32,
+    vert_count: u32,
+}
+
 struct CachedAvfxGpu {
     parsed: ParsedAvfx,
     meshes: Vec<Option<VfxGpuMesh>>,
@@ -79,13 +103,19 @@ pub struct VfxRenderer {
     ps: ID3D11PixelShader,
     layout: ID3D11InputLayout,
     dynamic_vb: ID3D11Buffer,
-    cb_draw: ID3D11Buffer,
+    draw_id_vb: ID3D11Buffer,
+    cb_frame: ID3D11Buffer,
+    draw_buf: ID3D11Buffer,
+    draw_srv: ID3D11ShaderResourceView,
     white_srv: ID3D11ShaderResourceView,
     flat_dist_srv: ID3D11ShaderResourceView,
     samplers: [[ID3D11SamplerState; 3]; 3],
     model_draws: Vec<VfxModelDraw>,
     quad_emitters: Vec<VfxQuadEmitter>,
     scratch_verts: Vec<VfxVertex>,
+    draw_data_scratch: Vec<VfxDrawData>,
+    model_cmd_scratch: Vec<ModelDrawCmd>,
+    quad_cmd_scratch: Vec<QuadDrawCmd>,
     pub emitter_count: usize,
 }
 
@@ -145,6 +175,15 @@ impl VfxRenderer {
                 InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
                 InstanceDataStepRate: 0,
             },
+            D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: s!("TEXCOORD"),
+                SemanticIndex: 2,
+                Format: DXGI_FORMAT_R32_UINT,
+                InputSlot: 1,
+                AlignedByteOffset: 0,
+                InputSlotClass: D3D11_INPUT_PER_INSTANCE_DATA,
+                InstanceDataStepRate: 1,
+            },
         ];
         let mut layout = None;
         unsafe {
@@ -166,19 +205,51 @@ impl VfxRenderer {
         }
         let dynamic_vb = dynamic_vb.ok_or_else(|| anyhow!("Failed creating VFX dynamic VB"))?;
 
+        let draw_ids: Vec<u32> = (0..MAX_VFX_DRAWS as u32).collect();
+        let draw_id_vb = create_immutable_buffer(
+            device,
+            cast_slice(&draw_ids),
+            D3D11_BIND_VERTEX_BUFFER.0 as u32,
+            0,
+            0,
+        )?;
+
         let cb_desc = D3D11_BUFFER_DESC {
-            ByteWidth: size_of::<VfxDrawCb>() as u32,
+            ByteWidth: size_of::<VfxFrameCb>() as u32,
             Usage: D3D11_USAGE_DYNAMIC,
             BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
             CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
             MiscFlags: 0,
             StructureByteStride: 0,
         };
-        let mut cb_draw = None;
+        let mut cb_frame = None;
         unsafe {
-            device.CreateBuffer(&cb_desc, None, Some(&mut cb_draw))?;
+            device.CreateBuffer(&cb_desc, None, Some(&mut cb_frame))?;
         }
-        let cb_draw = cb_draw.ok_or_else(|| anyhow!("Failed creating VFX CB"))?;
+        let cb_frame = cb_frame.ok_or_else(|| anyhow!("Failed creating VFX frame CB"))?;
+
+        let draw_buf_desc = D3D11_BUFFER_DESC {
+            ByteWidth: (MAX_VFX_DRAWS * size_of::<VfxDrawData>()) as u32,
+            Usage: D3D11_USAGE_DYNAMIC,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+            MiscFlags: D3D11_RESOURCE_MISC_BUFFER_STRUCTURED.0 as u32,
+            StructureByteStride: size_of::<VfxDrawData>() as u32,
+        };
+        let mut draw_buf = None;
+        let mut draw_srv = None;
+        unsafe {
+            device.CreateBuffer(&draw_buf_desc, None, Some(&mut draw_buf))?;
+            let db = draw_buf.unwrap();
+            let mut srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
+                Format: DXGI_FORMAT_UNKNOWN,
+                ViewDimension: D3D_SRV_DIMENSION_BUFFER,
+                ..Default::default()
+            };
+            srv_desc.Anonymous.Buffer.Anonymous2.NumElements = MAX_VFX_DRAWS as u32;
+            device.CreateShaderResourceView(&db, Some(&srv_desc), Some(&mut draw_srv))?;
+            draw_buf = Some(db);
+        }
 
         let white_srv = create_1x1_bgra_srv(device, [255, 255, 255, 255])?;
         let flat_dist_srv = create_1x1_bgra_srv(device, [128, 128, 128, 255])?;
@@ -240,12 +311,21 @@ impl VfxRenderer {
                     * Mat4::from_scale(Vec3::from(desc.emit_scale));
                 let emitter_world = eff_world * emit_mat;
                 let world_origin = (emitter_world * Vec4::W).truncate();
+                let axis_max_scale = emitter_world
+                    .x_axis
+                    .truncate()
+                    .length()
+                    .max(emitter_world.y_axis.truncate().length())
+                    .max(emitter_world.z_axis.truncate().length())
+                    .clamp(0.1, 8.0);
 
                 if let AvfxParticleKind::Model { model_index } = desc.kind {
                     if let Some(Some(mesh)) = cached.meshes.get(model_index) {
+                        let bound_radius = (axis_max_scale * mesh.local_radius * 2.5 + 1.5).max(1.5);
                         model_draws.push(VfxModelDraw {
                             inst_world: emitter_world,
                             world_origin,
+                            bound_radius,
                             mesh: mesh.clone(),
                             tc1_srv,
                             tc2_srv,
@@ -266,9 +346,11 @@ impl VfxRenderer {
                     * Vec4::new(desc.offset[0], desc.offset[1], desc.offset[2], 1.0))
                 .truncate();
                 let spawn_count = desc.count.max(desc.emit_count).clamp(1, 8);
+                let bound_radius = (inst_scale_x.max(inst_scale_y) * 2.5 + 1.5).max(1.5);
                 quad_emitters.push(VfxQuadEmitter {
                     inst_world: emitter_world,
                     world_pos,
+                    bound_radius,
                     inst_scale_x,
                     inst_scale_y,
                     tc1_srv,
@@ -284,22 +366,38 @@ impl VfxRenderer {
             }
         }
 
-        // Draw alpha-blended VFX first, additive glow VFX on top
-        model_draws.sort_by_key(|d| d.desc.additive);
-        quad_emitters.sort_by_key(|e| e.desc.additive);
+        // Draw alpha-blended VFX first (sorted by DpOf ascending), additive glow VFX on top
+        model_draws.sort_by(|a, b| {
+            a.desc
+                .additive
+                .cmp(&b.desc.additive)
+                .then_with(|| a.desc.depth_offset.total_cmp(&b.desc.depth_offset))
+        });
+        quad_emitters.sort_by(|a, b| {
+            a.desc
+                .additive
+                .cmp(&b.desc.additive)
+                .then_with(|| a.desc.depth_offset.total_cmp(&b.desc.depth_offset))
+        });
 
         Ok(Self {
             vs,
             ps,
             layout,
             dynamic_vb,
-            cb_draw,
+            draw_id_vb,
+            cb_frame,
+            draw_buf: draw_buf.unwrap(),
+            draw_srv: draw_srv.unwrap(),
             white_srv,
             flat_dist_srv,
             samplers,
             model_draws,
             quad_emitters,
-            scratch_verts: Vec::with_capacity(64),
+            scratch_verts: Vec::with_capacity(512),
+            draw_data_scratch: Vec::with_capacity(512),
+            model_cmd_scratch: Vec::with_capacity(256),
+            quad_cmd_scratch: Vec::with_capacity(256),
             emitter_count,
         })
     }
@@ -311,6 +409,8 @@ impl VfxRenderer {
         camera_pos: Vec3,
         inv_view: Mat4,
         vp_mat: Mat4,
+        frustum: &Frustum,
+        hiz: Option<&HiZOcclusion>,
         cam_near: f32,
         cam_far: f32,
         width: f32,
@@ -322,40 +422,43 @@ impl VfxRenderer {
         bs_alpha: &ID3D11BlendState,
         elapsed_sec: f32,
         show_furniture: bool,
-    ) -> Result<()> {
+    ) -> Result<usize> {
         if self.model_draws.is_empty() && self.quad_emitters.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
 
-        let proj_params = [
-            cam_near,
-            cam_far,
-            1.0 / width.max(1.0),
-            1.0 / height.max(1.0),
-        ];
-        let mut vp_rows = [[0.0f32; 4]; 4];
-        write_mat4_rows(&mut vp_rows, 0, vp_mat, 4);
+        self.draw_data_scratch.clear();
+        self.model_cmd_scratch.clear();
+        self.quad_cmd_scratch.clear();
+        self.scratch_verts.clear();
 
-        unsafe {
-            ctx.IASetInputLayout(&self.layout);
-            ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            ctx.RSSetState(rs_cull_none);
-            ctx.OMSetDepthStencilState(ds_read_only, 0);
-            ctx.VSSetShader(&self.vs, None);
-            ctx.PSSetShader(&self.ps, None);
-        }
-
-        let mut cur_add: Option<bool> = None;
-
-        // 1. Embedded 3D AVFX Modl draws (waterfalls, flame ribbons, holograms, water rings)
-        for md in &self.model_draws {
+        // Phase 1: CPU gather, curve evaluation, frustum & conservative Hi-Z culling
+        for (md_idx, md) in self.model_draws.iter().enumerate() {
+            if self.draw_data_scratch.len() >= MAX_VFX_DRAWS {
+                break;
+            }
             if md.from_furniture && !show_furniture {
                 continue;
             }
             if (md.world_origin - camera_pos).length_squared() > 68.0 * 68.0 {
                 continue;
             }
+            if !frustum.intersects_sphere(md.world_origin, md.bound_radius) {
+                continue;
+            }
+            if let Some(hz) = hiz {
+                let r = Vec3::splat(md.bound_radius);
+                if hz.is_aabb_occluded(md.world_origin - r, md.world_origin + r, camera_pos) {
+                    continue;
+                }
+            }
+
             let (frame, life_fade) = eval_life_frame(&md.desc, elapsed_sec, md.phase);
+            let tint_rgba = compute_tint_rgba(&md.desc, md.tint_rgba, frame, life_fade, true);
+            if tint_rgba[3] <= 0.005 {
+                continue;
+            }
+
             let px = md.desc.pos_curves[0].eval(frame, 0.0);
             let py = md.desc.pos_curves[1].eval(frame, 0.0);
             let pz = md.desc.pos_curves[2].eval(frame, 0.0);
@@ -373,55 +476,21 @@ impl VfxRenderer {
 
             let mut world_rows = [[0.0f32; 4]; 3];
             write_mat4_rows(&mut world_rows, 0, world_mat, 3);
-
-            let tint_rgba = compute_tint_rgba(&md.desc, md.tint_rgba, frame, life_fade, true);
-            if tint_rgba[3] <= 0.005 {
-                continue;
-            }
             let (uv1_st, uv2_st, uvd_st, fx_params) =
                 eval_fx_params(&md.desc, &md.tc2_srv, &md.td_srv, frame, true);
 
-            let cb = VfxDrawCb {
+            let draw_idx = self.draw_data_scratch.len() as u32;
+            self.draw_data_scratch.push(VfxDrawData {
                 world_rows,
-                vp_rows,
                 uv1_st,
                 uv2_st,
                 uvd_st,
                 tint_rgba,
                 fx_params,
-                proj_params,
-            };
-            upload_cb(ctx, &self.cb_draw, &cb)?;
-
-            let t2_srv = md.tc2_srv.as_ref().unwrap_or(&self.white_srv);
-            let td_srv = md.td_srv.as_ref().unwrap_or(&self.flat_dist_srv);
-            unsafe {
-                if cur_add != Some(md.desc.additive) {
-                    let bs = if md.desc.additive { bs_additive } else { bs_alpha };
-                    ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
-                    cur_add = Some(md.desc.additive);
-                }
-                let stride = size_of::<VfxVertex>() as u32;
-                let offset = 0u32;
-                ctx.IASetVertexBuffers(0, 1, Some(&Some(md.mesh.vb.clone())), Some(&stride), Some(&offset));
-                ctx.IASetIndexBuffer(&md.mesh.ib, DXGI_FORMAT_R16_UINT, 0);
-                ctx.VSSetConstantBuffers(0, Some(&[Some(self.cb_draw.clone())]));
-                ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb_draw.clone())]));
-                ctx.PSSetShaderResources(
-                    0,
-                    Some(&[
-                        Some(md.tc1_srv.clone()),
-                        Some(t2_srv.clone()),
-                        Some(td_srv.clone()),
-                        Some(depth_copy_srv.clone()),
-                    ]),
-                );
-                bind_vfx_samplers(ctx, &self.samplers, &md.desc);
-                ctx.DrawIndexed(md.mesh.index_count, 0, 0);
-            }
+            });
+            self.model_cmd_scratch.push(ModelDrawCmd { md_idx, draw_idx });
         }
 
-        // 2. Animated billboard / windmill / quad emitters
         let cam_right = inv_view.x_axis.truncate().normalize_or(Vec3::X);
         let cam_up = inv_view
             .y_axis
@@ -431,12 +500,24 @@ impl VfxRenderer {
         let mut id_world_rows = [[0.0f32; 4]; 3];
         write_mat4_rows(&mut id_world_rows, 0, Mat4::IDENTITY, 3);
 
-        for em in &self.quad_emitters {
+        for (em_idx, em) in self.quad_emitters.iter().enumerate() {
+            if self.draw_data_scratch.len() >= MAX_VFX_DRAWS {
+                break;
+            }
             if em.from_furniture && !show_furniture {
                 continue;
             }
             if (em.world_pos - camera_pos).length_squared() > 68.0 * 68.0 {
                 continue;
+            }
+            if !frustum.intersects_sphere(em.world_pos, em.bound_radius) {
+                continue;
+            }
+            if let Some(hz) = hiz {
+                let r = Vec3::splat(em.bound_radius);
+                if hz.is_aabb_occluded(em.world_pos - r, em.world_pos + r, camera_pos) {
+                    continue;
+                }
             }
 
             let (frame, life_fade) = eval_life_frame(&em.desc, elapsed_sec, em.phase);
@@ -444,10 +525,14 @@ impl VfxRenderer {
             if tint_rgba[3] <= 0.005 {
                 continue;
             }
+            let verts_needed = usize::from(em.count) * 6;
+            if self.scratch_verts.len() + verts_needed > MAX_QUAD_VERTS {
+                break;
+            }
+
             let (uv1_st, uv2_st, uvd_st, fx_params) =
                 eval_fx_params(&em.desc, &em.tc2_srv, &em.td_srv, frame, false);
 
-            self.scratch_verts.clear();
             let base_sx = (em.desc.scl_curves[0].eval(frame, em.desc.scale[0]).abs()
                 * em.inst_scale_x)
                 .clamp(0.04, 2.0);
@@ -455,6 +540,7 @@ impl VfxRenderer {
                 * em.inst_scale_y)
                 .clamp(0.04, 2.0);
 
+            let start_vert = self.scratch_verts.len() as u32;
             for sub_i in 0..em.count {
                 let p = em.phase + f32::from(sub_i) * 1.91;
                 let flicker = if em.count == 1 {
@@ -482,7 +568,8 @@ impl VfxRenderer {
                         let rx_e = em.desc.rot_curves[0].eval(frame, 0.0);
                         let ry_e = em.desc.rot_curves[1].eval(frame, 0.0);
                         let rz_e = em.desc.rot_curves[2].eval(frame, 0.0);
-                        let q_mat = em.inst_world * Mat4::from_euler(EulerRot::YXZ, ry_e, rx_e, rz_e);
+                        let q_mat =
+                            em.inst_world * Mat4::from_euler(EulerRot::YXZ, ry_e, rx_e, rz_e);
                         let rx = q_mat.x_axis.truncate().normalize_or(Vec3::X);
                         let ry = q_mat.y_axis.truncate().normalize_or(Vec3::Y);
                         (rx, ry)
@@ -520,56 +607,181 @@ impl VfxRenderer {
                 ]);
             }
 
-            if self.scratch_verts.is_empty() {
+            let vert_count = self.scratch_verts.len() as u32 - start_vert;
+            if vert_count == 0 {
                 continue;
             }
-
-            let cb = VfxDrawCb {
+            let draw_idx = self.draw_data_scratch.len() as u32;
+            self.draw_data_scratch.push(VfxDrawData {
                 world_rows: id_world_rows,
-                vp_rows,
                 uv1_st,
                 uv2_st,
                 uvd_st,
                 tint_rgba,
                 fx_params,
-                proj_params,
-            };
-            upload_cb(ctx, &self.cb_draw, &cb)?;
-            upload_verts(ctx, &self.dynamic_vb, &self.scratch_verts)?;
+            });
+            self.quad_cmd_scratch.push(QuadDrawCmd {
+                em_idx,
+                draw_idx,
+                start_vert,
+                vert_count,
+            });
+        }
 
-            let t2_srv = em.tc2_srv.as_ref().unwrap_or(&self.white_srv);
-            let td_srv = em.td_srv.as_ref().unwrap_or(&self.flat_dist_srv);
+        if self.model_cmd_scratch.is_empty() && self.quad_cmd_scratch.is_empty() {
+            return Ok(0);
+        }
+
+        // Phase 2: Upload frame CB + all draw structs + all quad vertices ONCE
+        let mut vp_rows = [[0.0f32; 4]; 4];
+        write_mat4_rows(&mut vp_rows, 0, vp_mat, 4);
+        let frame_cb = VfxFrameCb {
+            vp_rows,
+            proj_params: [
+                cam_near,
+                cam_far,
+                1.0 / width.max(1.0),
+                1.0 / height.max(1.0),
+            ],
+        };
+        upload_frame_cb(ctx, &self.cb_frame, &frame_cb)?;
+        upload_slice(ctx, &self.draw_buf, &self.draw_data_scratch, MAX_VFX_DRAWS)?;
+        upload_slice(ctx, &self.dynamic_vb, &self.scratch_verts, MAX_QUAD_VERTS)?;
+
+        unsafe {
+            ctx.IASetInputLayout(&self.layout);
+            ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx.RSSetState(rs_cull_none);
+            ctx.OMSetDepthStencilState(ds_read_only, 0);
+            ctx.VSSetShader(&self.vs, None);
+            ctx.PSSetShader(&self.ps, None);
+            ctx.VSSetConstantBuffers(0, Some(&[Some(self.cb_frame.clone())]));
+            ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb_frame.clone())]));
+            ctx.VSSetShaderResources(4, Some(&[Some(self.draw_srv.clone())]));
+            ctx.PSSetShaderResources(
+                3,
+                Some(&[Some(depth_copy_srv.clone()), Some(self.draw_srv.clone())]),
+            );
+            let id_stride = 4u32;
+            let id_offset = 0u32;
+            ctx.IASetVertexBuffers(
+                1,
+                1,
+                Some(&Some(self.draw_id_vb.clone())),
+                Some(&id_stride),
+                Some(&id_offset),
+            );
+        }
+
+        let mut draws = 0usize;
+        let mut cur_add: Option<bool> = None;
+        let mut cur_vb0_ptr = 0usize;
+        let mut cur_t0 = 0usize;
+        let mut cur_t1 = 0usize;
+        let mut cur_t2 = 0usize;
+        let mut cur_samps: Option<[(u8, u8); 3]> = None;
+
+        // 1. Embedded 3D AVFX Modl draws
+        for &cmd in &self.model_cmd_scratch {
+            let md = &self.model_draws[cmd.md_idx];
+            let t2_srv = md.tc2_srv.as_ref().unwrap_or(&self.white_srv);
+            let td_srv = md.td_srv.as_ref().unwrap_or(&self.flat_dist_srv);
             unsafe {
-                if cur_add != Some(em.desc.additive) {
-                    let bs = if em.desc.additive { bs_additive } else { bs_alpha };
+                if cur_add != Some(md.desc.additive) {
+                    let bs = if md.desc.additive { bs_additive } else { bs_alpha };
                     ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
-                    cur_add = Some(em.desc.additive);
+                    cur_add = Some(md.desc.additive);
                 }
+                let vb_ptr = md.mesh.vb.as_raw() as usize;
+                if cur_vb0_ptr != vb_ptr {
+                    let stride = size_of::<VfxVertex>() as u32;
+                    let offset = 0u32;
+                    ctx.IASetVertexBuffers(
+                        0,
+                        1,
+                        Some(&Some(md.mesh.vb.clone())),
+                        Some(&stride),
+                        Some(&offset),
+                    );
+                    ctx.IASetIndexBuffer(&md.mesh.ib, DXGI_FORMAT_R16_UINT, 0);
+                    cur_vb0_ptr = vb_ptr;
+                }
+                let t0_ptr = md.tc1_srv.as_raw() as usize;
+                let t1_ptr = t2_srv.as_raw() as usize;
+                let t2_ptr = td_srv.as_raw() as usize;
+                if cur_t0 != t0_ptr || cur_t1 != t1_ptr || cur_t2 != t2_ptr {
+                    ctx.PSSetShaderResources(
+                        0,
+                        Some(&[
+                            Some(md.tc1_srv.clone()),
+                            Some(t2_srv.clone()),
+                            Some(td_srv.clone()),
+                        ]),
+                    );
+                    cur_t0 = t0_ptr;
+                    cur_t1 = t1_ptr;
+                    cur_t2 = t2_ptr;
+                }
+                bind_vfx_samplers_cached(ctx, &self.samplers, &md.desc, &mut cur_samps);
+                ctx.DrawIndexedInstanced(md.mesh.index_count, 1, 0, 0, cmd.draw_idx);
+            }
+            draws += 1;
+        }
+
+        // 2. Animated billboard / windmill / quad emitters (single dynamic VB bound once)
+        if !self.quad_cmd_scratch.is_empty() {
+            unsafe {
                 let stride = size_of::<VfxVertex>() as u32;
                 let offset = 0u32;
-                ctx.IASetVertexBuffers(0, 1, Some(&Some(self.dynamic_vb.clone())), Some(&stride), Some(&offset));
-                ctx.VSSetConstantBuffers(0, Some(&[Some(self.cb_draw.clone())]));
-                ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb_draw.clone())]));
-                ctx.PSSetShaderResources(
+                ctx.IASetVertexBuffers(
                     0,
-                    Some(&[
-                        Some(em.tc1_srv.clone()),
-                        Some(t2_srv.clone()),
-                        Some(td_srv.clone()),
-                        Some(depth_copy_srv.clone()),
-                    ]),
+                    1,
+                    Some(&Some(self.dynamic_vb.clone())),
+                    Some(&stride),
+                    Some(&offset),
                 );
-                bind_vfx_samplers(ctx, &self.samplers, &em.desc);
-                ctx.Draw(self.scratch_verts.len() as u32, 0);
+            }
+            for &cmd in &self.quad_cmd_scratch {
+                let em = &self.quad_emitters[cmd.em_idx];
+                let t2_srv = em.tc2_srv.as_ref().unwrap_or(&self.white_srv);
+                let td_srv = em.td_srv.as_ref().unwrap_or(&self.flat_dist_srv);
+                unsafe {
+                    if cur_add != Some(em.desc.additive) {
+                        let bs = if em.desc.additive { bs_additive } else { bs_alpha };
+                        ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
+                        cur_add = Some(em.desc.additive);
+                    }
+                    let t0_ptr = em.tc1_srv.as_raw() as usize;
+                    let t1_ptr = t2_srv.as_raw() as usize;
+                    let t2_ptr = td_srv.as_raw() as usize;
+                    if cur_t0 != t0_ptr || cur_t1 != t1_ptr || cur_t2 != t2_ptr {
+                        ctx.PSSetShaderResources(
+                            0,
+                            Some(&[
+                                Some(em.tc1_srv.clone()),
+                                Some(t2_srv.clone()),
+                                Some(td_srv.clone()),
+                            ]),
+                        );
+                        cur_t0 = t0_ptr;
+                        cur_t1 = t1_ptr;
+                        cur_t2 = t2_ptr;
+                    }
+                    bind_vfx_samplers_cached(ctx, &self.samplers, &em.desc, &mut cur_samps);
+                    ctx.DrawInstanced(cmd.vert_count, 1, cmd.start_vert, cmd.draw_idx);
+                }
+                draws += 1;
             }
         }
 
         unsafe {
-            let empty: [Option<ID3D11ShaderResourceView>; 4] = Default::default();
-            ctx.PSSetShaderResources(0, Some(&empty));
+            let empty_ps: [Option<ID3D11ShaderResourceView>; 5] = Default::default();
+            let empty_vs: [Option<ID3D11ShaderResourceView>; 1] = [None];
+            ctx.PSSetShaderResources(0, Some(&empty_ps));
+            ctx.VSSetShaderResources(4, Some(&empty_vs));
         }
 
-        Ok(())
+        Ok(draws)
     }
 }
 
@@ -695,7 +907,9 @@ fn upload_avfx_model(device: &ID3D11Device, mdl: &AvfxModel) -> Result<Option<Vf
         return Ok(None);
     }
     let mut verts = Vec::with_capacity(mdl.vertices.len());
+    let mut max_r2 = 0.0f32;
     for v in &mdl.vertices {
+        max_r2 = max_r2.max(Vec3::from(v.pos).length_squared());
         verts.push(VfxVertex {
             pos: v.pos,
             uv1: v.uv1,
@@ -721,6 +935,7 @@ fn upload_avfx_model(device: &ID3D11Device, mdl: &AvfxModel) -> Result<Option<Vf
         vb,
         ib,
         index_count: mdl.indices.len() as u32,
+        local_radius: max_r2.sqrt().max(0.25),
     }))
 }
 
@@ -758,15 +973,25 @@ fn build_vfx_samplers(device: &ID3D11Device) -> Result<[[ID3D11SamplerState; 3];
     ])
 }
 
-unsafe fn bind_vfx_samplers(
+unsafe fn bind_vfx_samplers_cached(
     ctx: &ID3D11DeviceContext,
     samplers: &[[ID3D11SamplerState; 3]; 3],
     desc: &AvfxParticleDesc,
+    cache: &mut Option<[(u8, u8); 3]>,
 ) {
-    let s0 = &samplers[usize::from(desc.tc1.wrap_u.min(2))][usize::from(desc.tc1.wrap_v.min(2))];
-    let s1 = &samplers[usize::from(desc.tc2.wrap_u.min(2))][usize::from(desc.tc2.wrap_v.min(2))];
-    let s2 = &samplers[usize::from(desc.td.wrap_u.min(2))][usize::from(desc.td.wrap_v.min(2))];
+    let key = [
+        (desc.tc1.wrap_u.min(2), desc.tc1.wrap_v.min(2)),
+        (desc.tc2.wrap_u.min(2), desc.tc2.wrap_v.min(2)),
+        (desc.td.wrap_u.min(2), desc.td.wrap_v.min(2)),
+    ];
+    if *cache == Some(key) {
+        return;
+    }
+    let s0 = &samplers[usize::from(key[0].0)][usize::from(key[0].1)];
+    let s1 = &samplers[usize::from(key[1].0)][usize::from(key[1].1)];
+    let s2 = &samplers[usize::from(key[2].0)][usize::from(key[2].1)];
     unsafe {
         ctx.PSSetSamplers(0, Some(&[Some(s0.clone()), Some(s1.clone()), Some(s2.clone())]));
     }
+    *cache = Some(key);
 }

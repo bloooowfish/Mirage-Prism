@@ -442,9 +442,11 @@ fn parse_col_block(
 }
 
 fn parse_emit_chunk(data: &[u8], start: usize, end: usize) -> (EmitTransform, Vec<EmitItemLink>) {
-    let mut emit_pos = [0.0f32; 3];
-    let mut emit_rot = [0.0f32; 3];
-    let mut emit_scale = [1.0f32; 3];
+    let mut lp_st = 0i32;
+    let mut lp_ed = 0i32;
+    let mut pos_curves: [AvfxCurve1; 3] = Default::default();
+    let mut rot_curves: [AvfxCurve1; 3] = Default::default();
+    let mut scl_curves: [AvfxCurve1; 3] = Default::default();
     let mut emit_crc = 1.0f32;
     let mut last_itpr: Option<(usize, usize)> = None;
     let mut pos = start;
@@ -459,31 +461,12 @@ fn parse_emit_chunk(data: &[u8], start: usize, end: usize) -> (EmitTransform, Ve
         let pe = (ps + sz).min(end);
         let next_pos = ps.saturating_add((sz + 3) & !3);
         match tag.as_str() {
+            "LpSt" => lp_st = read_i32_le(data, ps).unwrap_or(0),
+            "LpEd" => lp_ed = read_i32_le(data, ps).unwrap_or(0),
             "CrC" => emit_crc = parse_curve_1(data, ps, pe).eval(0.0, 1.0),
-            "Pos" => {
-                let axes = parse_axis_curves(data, ps, pe);
-                emit_pos = [
-                    axes[0].eval(120.0, 0.0).clamp(-4.0, 4.0),
-                    axes[1].eval(120.0, 0.0).clamp(-4.0, 4.0),
-                    axes[2].eval(120.0, 0.0).clamp(-4.0, 4.0),
-                ];
-            }
-            "Rot" => {
-                let axes = parse_axis_curves(data, ps, pe);
-                emit_rot = [
-                    axes[0].eval(120.0, 0.0),
-                    axes[1].eval(120.0, 0.0),
-                    axes[2].eval(120.0, 0.0),
-                ];
-            }
-            "Scl" => {
-                let axes = parse_axis_curves(data, ps, pe);
-                emit_scale = [
-                    axes[0].eval(120.0, 1.0).abs().clamp(0.05, 6.0),
-                    axes[1].eval(120.0, 1.0).abs().clamp(0.05, 6.0),
-                    axes[2].eval(120.0, 1.0).abs().clamp(0.05, 6.0),
-                ];
-            }
+            "Pos" => pos_curves = parse_axis_curves(data, ps, pe),
+            "Rot" => rot_curves = parse_axis_curves(data, ps, pe),
+            "Scl" => scl_curves = parse_axis_curves(data, ps, pe),
             "ItPr" => last_itpr = Some((ps, pe)),
             _ => {}
         }
@@ -492,6 +475,27 @@ fn parse_emit_chunk(data: &[u8], start: usize, end: usize) -> (EmitTransform, Ve
         }
         pos = next_pos;
     }
+
+    let eval_frame = if lp_ed > lp_st {
+        (lp_st as f32 + lp_ed as f32) * 0.5
+    } else {
+        120.0
+    };
+    let emit_pos = [
+        pos_curves[0].eval(eval_frame, 0.0).clamp(-4.0, 4.0),
+        pos_curves[1].eval(eval_frame, 0.0).clamp(-4.0, 4.0),
+        pos_curves[2].eval(eval_frame, 0.0).clamp(-4.0, 4.0),
+    ];
+    let emit_rot = [
+        rot_curves[0].eval(eval_frame, 0.0),
+        rot_curves[1].eval(eval_frame, 0.0),
+        rot_curves[2].eval(eval_frame, 0.0),
+    ];
+    let emit_scale = [
+        scl_curves[0].eval(eval_frame, 1.0).abs().clamp(0.05, 6.0),
+        scl_curves[1].eval(eval_frame, 1.0).abs().clamp(0.05, 6.0),
+        scl_curves[2].eval(eval_frame, 1.0).abs().clamp(0.05, 6.0),
+    ];
 
     let mut links = Vec::new();
     let crc_count = emit_crc.round().clamp(1.0, 8.0) as u8;
@@ -575,6 +579,7 @@ fn parse_ptcl_chunk(
 ) -> Option<AvfxParticleDesc> {
     let mut prvt = 0i32;
     let mut rmt = 0i32;
+    let mut depth_offset = 0.0f32;
     let mut lp_st = 0i32;
     let mut lp_ed = 0i32;
     let mut life_frames = -1.0f32;
@@ -606,6 +611,7 @@ fn parse_ptcl_chunk(
         match tag.as_str() {
             "PrVT" => prvt = read_i32_le(data, ps).unwrap_or(0),
             "RMT" => rmt = read_i32_le(data, ps).unwrap_or(0),
+            "DpOf" => depth_offset = read_f32_le(data, ps).unwrap_or(0.0),
             "LpSt" => lp_st = read_i32_le(data, ps).unwrap_or(0),
             "LpEd" => lp_ed = read_i32_le(data, ps).unwrap_or(0),
             "Life" => life_frames = parse_life_frames(data, ps, pe),
@@ -724,6 +730,7 @@ fn parse_ptcl_chunk(
         color,
         brightness,
         additive,
+        depth_offset,
         count,
         blend_mode: rmt,
         life_frames,

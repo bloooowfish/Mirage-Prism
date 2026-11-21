@@ -12,9 +12,10 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
 
 use super::Renderer;
+use super::culling::Frustum;
 use super::d3d_helpers::{unbind_ps_srvs, update_dynamic_buffer};
 use super::params::{pack_ambient_param_array, pack_water_parameter};
-use super::types::{BatchPass, PresentParam, RenderOptions};
+use super::types::{BatchPass, GtaoQuality, PresentParam, RenderOptions};
 use crate::assets::env::EvaluatedEnv;
 use crate::renderer::camera::{Camera, pack_common_parameter};
 
@@ -37,14 +38,26 @@ impl Renderer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_gbuffer_pass(
         &mut self,
+        camera: &Camera,
+        frustum: &Frustum,
+        use_hiz: bool,
         view: Mat4,
+        vp_mat: Mat4,
         level_scale: f32,
         sky_vis: f32,
         elapsed_sec: f32,
         options: RenderOptions,
     ) -> Result<()> {
+        self.collect_visible_opaque_batches(
+            frustum,
+            camera.pos,
+            use_hiz,
+            options.show_furniture,
+        );
+
         let rtvs: [Option<ID3D11RenderTargetView>; 5] = [
             Some(self.targets.gbuf_rtv[0].clone()),
             Some(self.targets.gbuf_rtv[1].clone()),
@@ -63,23 +76,77 @@ impl Renderer {
                 0,
             );
             self.ctx
-                .OMSetRenderTargets(Some(&rtvs), Some(&self.targets.depth_dsv));
-            self.ctx
                 .OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
-            self.ctx.OMSetDepthStencilState(&self.ds_gbuffer, 0x10);
             self.ctx
                 .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         }
         self.bind_dummy_vbs();
 
-        let frame_draws = self.draw_material_batches(
-            view,
-            level_scale,
-            sky_vis,
-            elapsed_sec,
-            options,
-            BatchPass::Opaque,
-        )?;
+        let mut frame_draws = 0usize;
+        if options.debug_mode != 7 {
+            // 1a. Non-discard Depth Pre-Pass (depth/stencil write only -> eliminates G-Buffer 5xMRT overdraw)
+            unsafe {
+                self.ctx
+                    .OMSetRenderTargets(None, Some(&self.targets.depth_dsv));
+                self.ctx.OMSetDepthStencilState(&self.ds_gbuffer, 0x10);
+                self.ctx.PSSetShader(None, None);
+            }
+            frame_draws += self.draw_depth_prepass_batches(
+                view,
+                level_scale,
+                sky_vis,
+                elapsed_sec,
+                options,
+            )?;
+
+            // 1b. G-Buffer shading: pre-passed batches use EQUAL (zero overdraw), discard batches use GREATER_EQUAL
+            unsafe {
+                self.ctx
+                    .OMSetRenderTargets(Some(&rtvs), Some(&self.targets.depth_dsv));
+                self.ctx.OMSetDepthStencilState(&self.ds_gbuffer_equal, 0);
+            }
+            frame_draws += self.draw_gbuffer_span_list(
+                true,
+                view,
+                level_scale,
+                sky_vis,
+                elapsed_sec,
+                options,
+            )?;
+            unsafe {
+                self.ctx.OMSetDepthStencilState(&self.ds_gbuffer, 0x10);
+            }
+            frame_draws += self.draw_gbuffer_span_list(
+                false,
+                view,
+                level_scale,
+                sky_vis,
+                elapsed_sec,
+                options,
+            )?;
+        } else {
+            unsafe {
+                self.ctx
+                    .OMSetRenderTargets(Some(&rtvs), Some(&self.targets.depth_dsv));
+                self.ctx.OMSetDepthStencilState(&self.ds_gbuffer, 0x10);
+            }
+            frame_draws += self.draw_gbuffer_span_list(
+                true,
+                view,
+                level_scale,
+                sky_vis,
+                elapsed_sec,
+                options,
+            )?;
+            frame_draws += self.draw_gbuffer_span_list(
+                false,
+                view,
+                level_scale,
+                sky_vis,
+                elapsed_sec,
+                options,
+            )?;
+        }
         self.last_draw_calls = frame_draws;
 
         unbind_ps_srvs(&self.ctx);
@@ -87,6 +154,20 @@ impl Renderer {
             self.ctx.OMSetRenderTargets(None, None);
             self.ctx
                 .CopyResource(&self.targets.depth_copy_tex, &self.targets.depth_tex);
+        }
+        if options.debug_mode != 7 {
+            self.hiz.dispatch_and_copy(
+                &self.ctx,
+                &self.targets.depth_copy_srv,
+                self.targets.width,
+                self.targets.height,
+                vp_mat,
+                camera.pos,
+                camera.forward(),
+                options.show_furniture,
+            )?;
+        } else {
+            self.hiz.invalidate();
         }
         Ok(())
     }
@@ -96,7 +177,8 @@ impl Renderer {
         camera: &Camera,
         options: RenderOptions,
     ) -> Result<ID3D11ShaderResourceView> {
-        let active_occlusion_srv = if options.enable_gtao {
+        let gtao_active = options.enable_gtao && options.gtao_quality != GtaoQuality::Off;
+        let active_occlusion_srv = if gtao_active {
             self.gtao.dispatch(
                 &self.ctx,
                 camera,
@@ -108,11 +190,17 @@ impl Renderer {
                 &self.linear_clamp,
                 self.frame_index,
                 options.enable_taa,
+                options.gtao_quality,
             )?;
             self.gtao.ao_srv().clone()
         } else {
-            self.gtao
-                .dispatch_velocity(&self.ctx, &self.cb_camera, &self.targets.depth_copy_srv)?;
+            if options.enable_taa {
+                self.gtao.dispatch_velocity(
+                    &self.ctx,
+                    &self.cb_camera,
+                    &self.targets.depth_copy_srv,
+                )?;
+            }
             self.dummy_occlusion_srv.clone()
         };
 
@@ -156,6 +244,8 @@ impl Renderer {
     pub(super) fn render_composite_and_forward(
         &mut self,
         camera: &Camera,
+        frustum: &Frustum,
+        use_hiz: bool,
         view: Mat4,
         proj: Mat4,
         eval_env: &EvaluatedEnv,
@@ -242,11 +332,13 @@ impl Renderer {
         }
 
         // 7b. WATER PASS
-        if self
-            .batches
-            .iter()
-            .any(|b| b.is_water && b.ps_rt_count == 1 && b.mesh_index_count > 0)
-        {
+        if self.has_visible_forward_batches(
+            frustum,
+            camera.pos,
+            use_hiz,
+            options.show_furniture,
+            "water",
+        ) {
             unbind_ps_srvs(&self.ctx);
             let water_bytes = pack_water_parameter(w, h, elapsed_sec);
             update_dynamic_buffer(&self.ctx, &self.cb_water, &water_bytes)?;
@@ -265,18 +357,26 @@ impl Renderer {
                     .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             }
             self.bind_dummy_vbs();
-            self.last_draw_calls +=
-                self.draw_water_batches(view, level_scale, sky_vis, elapsed_sec, options)?;
+            self.last_draw_calls += self.draw_water_batches(
+                frustum,
+                camera.pos,
+                use_hiz,
+                view,
+                level_scale,
+                sky_vis,
+                elapsed_sec,
+                options,
+            )?;
         }
 
         // 7c. FORWARD TRANSPARENT PASS
-        if self.batches.iter().any(|b| {
-            b.is_transparent
-                && !b.is_water
-                && !b.is_lightshaft
-                && b.ps_rt_count == 1
-                && b.mesh_index_count > 0
-        }) {
+        if self.has_visible_forward_batches(
+            frustum,
+            camera.pos,
+            use_hiz,
+            options.show_furniture,
+            "transparent",
+        ) {
             unbind_ps_srvs(&self.ctx);
             unsafe {
                 self.ctx.OMSetRenderTargets(
@@ -291,6 +391,9 @@ impl Renderer {
             }
             self.bind_dummy_vbs();
             self.last_draw_calls += self.draw_material_batches(
+                frustum,
+                camera.pos,
+                use_hiz,
                 view,
                 level_scale,
                 sky_vis,
@@ -302,10 +405,13 @@ impl Renderer {
 
         // 7d. ADDITIVE LIGHTSHAFT PASS (window sunbeams -> HDR)
         if options.enable_lightshafts
-            && self
-                .batches
-                .iter()
-                .any(|b| b.is_lightshaft && b.mesh_index_count > 0)
+            && self.has_visible_forward_batches(
+                frustum,
+                camera.pos,
+                use_hiz,
+                options.show_furniture,
+                "lightshaft",
+            )
         {
             unbind_ps_srvs(&self.ctx);
             unsafe {
@@ -323,6 +429,9 @@ impl Renderer {
             self.bind_dummy_vbs();
             let shaft_gain = 0.06 + 0.34 * eval_env.daylight_factor;
             self.last_draw_calls += self.draw_lightshaft_batches(
+                frustum,
+                camera.pos,
+                use_hiz,
                 eval_env,
                 shaft_gain,
                 elapsed_sec,
@@ -339,11 +448,14 @@ impl Renderer {
                     Some(&self.targets.depth_dsv),
                 );
             }
-            self.vfx.render(
+            let hiz_opt = if use_hiz { Some(&self.hiz) } else { None };
+            self.last_draw_calls += self.vfx.render(
                 &self.ctx,
                 camera.pos,
                 view.inverse(),
                 proj * view,
+                frustum,
+                hiz_opt,
                 camera.near,
                 camera.far,
                 w,

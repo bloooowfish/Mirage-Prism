@@ -1,4 +1,4 @@
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Buffer, ID3D11InputLayout, ID3D11PixelShader, ID3D11SamplerState,
     ID3D11ShaderResourceView, ID3D11VertexShader,
@@ -8,6 +8,14 @@ use crate::renderer::gpu_cache::{CbRole, SysTexRole};
 
 pub(super) const SHADOW_MAP_SIZE: u32 = 2048;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum GtaoQuality {
+    #[default]
+    High,
+    Medium,
+    Off,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct RenderOptions {
     pub debug_mode: u32,
@@ -15,6 +23,7 @@ pub struct RenderOptions {
     pub show_furniture: bool,
     pub enable_point_lights: bool,
     pub enable_gtao: bool,
+    pub gtao_quality: GtaoQuality,
     pub enable_shadows: bool,
     pub enable_omni_shadows: bool,
     pub enable_vfx: bool,
@@ -24,6 +33,7 @@ pub struct RenderOptions {
     pub enable_taa: bool,
     pub enable_fxaa: bool,
     pub enable_auto_exposure: bool,
+    pub max_fps: u32,
     pub eorzea_hour: f32,
     pub exposure: f32,
 }
@@ -36,6 +46,7 @@ impl Default for RenderOptions {
             show_furniture: true,
             enable_point_lights: true,
             enable_gtao: true,
+            gtao_quality: GtaoQuality::High,
             enable_shadows: true,
             enable_omni_shadows: true,
             enable_vfx: true,
@@ -45,6 +56,7 @@ impl Default for RenderOptions {
             enable_taa: true,
             enable_fxaa: true,
             enable_auto_exposure: false,
+            max_fps: 60,
             eorzea_hour: 12.0,
             exposure: 1.0,
         }
@@ -81,6 +93,9 @@ pub(crate) struct BatchInstance {
     pub(crate) stain_linear: [f32; 3],
     pub(crate) is_furniture: bool,
     pub(crate) is_chandelier: bool,
+    pub(crate) aabb_min: Vec3,
+    pub(crate) aabb_max: Vec3,
+    pub(crate) always_visible: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -102,6 +117,7 @@ pub(crate) struct PreparedBatch {
     pub(crate) vs: ID3D11VertexShader,
     pub(crate) ps: ID3D11PixelShader,
     pub(crate) two_sided: bool,
+    pub(crate) uses_discard: bool,
     pub(crate) is_transparent: bool,
     pub(crate) is_water: bool,
     pub(crate) is_lightshaft: bool,
@@ -114,6 +130,9 @@ pub(crate) struct PreparedBatch {
     pub(crate) max_sampler_slot: u32,
     pub(crate) vs_cbs: Vec<(u32, CbRole)>,
     pub(crate) ps_cbs: Vec<(u32, CbRole)>,
+    pub(crate) batch_aabb_min: Vec3,
+    pub(crate) batch_aabb_max: Vec3,
+    pub(crate) any_always_visible: bool,
     pub(crate) instances: Vec<BatchInstance>,
 }
 

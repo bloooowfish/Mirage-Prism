@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID
 
 use self::d3d_backend::{UiD3dBackend, vk_to_egui_key};
 use crate::renderer::camera::Camera;
-use crate::renderer::{RenderOptions, RenderStats};
+use crate::renderer::{GtaoQuality, RenderOptions, RenderStats};
 
 #[derive(Clone, Copy, Debug)]
 pub struct CameraPreset {
@@ -284,6 +284,28 @@ impl UiOverlay {
                         ui.end_row();
                         ui.checkbox(limit_inactive_fps, "비활성 15 FPS 제한");
                         ui.end_row();
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("XeGTAO 품질:");
+                        ui.add_enabled_ui(options.enable_gtao, |ui| {
+                            ui.selectable_value(
+                                &mut options.gtao_quality,
+                                GtaoQuality::High,
+                                "High",
+                            );
+                            ui.selectable_value(
+                                &mut options.gtao_quality,
+                                GtaoQuality::Medium,
+                                "Medium",
+                            );
+                        });
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("FPS 상한:");
+                        for (val, label) in [(30u32, "30"), (60, "60"), (120, "120"), (0, "무제한")]
+                        {
+                            ui.selectable_value(&mut options.max_fps, val, label);
+                        }
                     });
                     ui.separator();
 

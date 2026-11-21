@@ -86,6 +86,7 @@ pub struct SceneLight {
     pub effective_range: f32,
     pub attenuation_scale: f32,
     pub spot_angle_deg: f32,
+    pub spot_cone_falloff_deg: f32,
     pub flat_skew_rad: [f32; 2],
     pub specular_enabled: bool,
     pub bg_shadow_enabled: bool,

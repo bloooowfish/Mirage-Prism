@@ -18,6 +18,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 
 use crate::assets::GameAssets;
 use crate::assets::shcd::ShcdProgram;
+use crate::renderer::GtaoQuality;
 use crate::renderer::camera::Camera;
 use crate::renderer::gpu_cache::create_2d_srv;
 use crate::renderer::shaders::compile_hlsl;
@@ -55,11 +56,12 @@ pub struct GtaoTargets {
     prev_depth_srv: ID3D11ShaderResourceView,
 }
 
-/// Native FFXIV 7.58 Intel XeGTAO High + `ScreenSpaceVelocity` + `GtaoTAA` pipeline.
+/// Native FFXIV 7.58 Intel XeGTAO High/Medium + `ScreenSpaceVelocity` + `GtaoTAA` pipeline.
 pub struct GtaoPass {
     cs_velocity: ID3D11ComputeShader,
     cs_prefilter: ID3D11ComputeShader,
-    cs_main: ID3D11ComputeShader,
+    cs_main_high: ID3D11ComputeShader,
+    cs_main_med: ID3D11ComputeShader,
     cs_denoise: ID3D11ComputeShader,
     cs_denoise_last: ID3D11ComputeShader,
     cs_taa: ID3D11ComputeShader,
@@ -83,7 +85,8 @@ impl GtaoPass {
     ) -> Result<Self> {
         let cs_velocity = load_cs(device, assets, "shader/sm5/compute/ScreenSpaceVelocity.shcd")?;
         let cs_prefilter = load_cs(device, assets, "shader/sm5/compute/GtaoPrefilterDepth.shcd")?;
-        let cs_main = load_cs(device, assets, "shader/sm5/compute/GtaoMainPass_High.shcd")?;
+        let cs_main_high = load_cs(device, assets, "shader/sm5/compute/GtaoMainPass_High.shcd")?;
+        let cs_main_med = load_cs(device, assets, "shader/sm5/compute/GtaoMainPass.shcd")?;
         let cs_denoise = load_cs(device, assets, "shader/sm5/compute/GtaoDenoise.shcd")?;
         let cs_denoise_last =
             load_cs(device, assets, "shader/sm5/compute/GtaoDenoiseLastPass.shcd")?;
@@ -108,7 +111,8 @@ impl GtaoPass {
         Ok(Self {
             cs_velocity,
             cs_prefilter,
-            cs_main,
+            cs_main_high,
+            cs_main_med,
             cs_denoise,
             cs_denoise_last,
             cs_taa,
@@ -207,6 +211,7 @@ impl GtaoPass {
         linear_clamp: &ID3D11SamplerState,
         frame_index: u32,
         enable_taa: bool,
+        quality: GtaoQuality,
     ) -> Result<()> {
         self.dispatch_velocity(ctx, cb_camera, depth_copy_srv)?;
 
@@ -272,8 +277,12 @@ impl GtaoPass {
             ctx.CSSetUnorderedAccessViews(0, 8, Some(empty_uavs.as_ptr()), None);
             ctx.CSSetShaderResources(0, Some(&empty_srvs));
 
-            // 2. Main XeGTAO High pass -> writes AO (u5) + Edge flags (u6)
-            ctx.CSSetShader(&self.cs_main, None);
+            // 2. Main XeGTAO pass (High or Medium) -> writes AO (u5) + Edge flags (u6)
+            let cs_main = match quality {
+                GtaoQuality::Medium => &self.cs_main_med,
+                GtaoQuality::High | GtaoQuality::Off => &self.cs_main_high,
+            };
+            ctx.CSSetShader(cs_main, None);
             ctx.CSSetConstantBuffers(
                 0,
                 Some(&[Some(cb_camera.clone()), Some(self.cb_const.clone())]),

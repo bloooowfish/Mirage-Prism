@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use anyhow::{Result, anyhow, bail};
 use glam::Vec3;
 
+use crate::renderer::GtaoQuality;
 use crate::renderer::camera::Camera;
 
 pub const DEFAULT_GAME_DIR: &str = r"D:\SquareEnix\FINAL FANTASY XIV - A Realm Reborn\game";
@@ -30,6 +31,7 @@ pub struct CliArgs {
     pub exposure: f32,
     pub no_point_lights: bool,
     pub no_gtao: bool,
+    pub gtao_quality: GtaoQuality,
     pub no_shadows: bool,
     pub no_omni_shadows: bool,
     pub no_vfx: bool,
@@ -39,6 +41,7 @@ pub struct CliArgs {
     pub no_taa: bool,
     pub no_fxaa: bool,
     pub auto_exposure: bool,
+    pub max_fps: u32,
     pub eorzea_time: f32,
 }
 
@@ -70,6 +73,8 @@ OPTIONS:
   --eorzea-time <0..24>  Set Eorzea time of day in hours (default: 12.0)
   --debug-mode <1..9>    1=Lit, 2=Albedo, 3=Normal, 4=Spec/Rough, 5=LightDiff, 6=Depth, 7=Wire, 8=GTAO, 9=Shadow
   --exposure <f>         Display exposure multiplier (default: 1.0)
+  --max-fps <N>          Interactive FPS cap (default: 60, 0=unlimited)
+  --gtao-quality <mode>  XeGTAO quality: high (default), medium, or off
   --no-point-lights      Disable deferred SGB local lights
   --no-gtao              Disable XeGTAO ambient occlusion compute pass
   --no-shadows           Disable directional shadow map pass
@@ -133,6 +138,7 @@ pub fn parse_args() -> Result<CliArgs> {
         exposure: 1.0,
         no_point_lights: false,
         no_gtao: false,
+        gtao_quality: GtaoQuality::High,
         no_shadows: false,
         no_omni_shadows: false,
         no_vfx: false,
@@ -142,6 +148,7 @@ pub fn parse_args() -> Result<CliArgs> {
         no_taa: false,
         no_fxaa: false,
         auto_exposure: false,
+        max_fps: 60,
         eorzea_time: 12.0,
     };
 
@@ -195,6 +202,20 @@ pub fn parse_args() -> Result<CliArgs> {
             "--exposure" => args.exposure = next("--exposure", &mut it)?.parse()?,
             "--no-point-lights" => args.no_point_lights = true,
             "--no-gtao" => args.no_gtao = true,
+            "--gtao-quality" => {
+                let q = next("--gtao-quality", &mut it)?;
+                if q.eq_ignore_ascii_case("high") {
+                    args.gtao_quality = GtaoQuality::High;
+                } else if q.eq_ignore_ascii_case("medium") {
+                    args.gtao_quality = GtaoQuality::Medium;
+                } else if q.eq_ignore_ascii_case("off") {
+                    args.gtao_quality = GtaoQuality::Off;
+                    args.no_gtao = true;
+                } else {
+                    bail!("Invalid --gtao-quality value: {q} (expected high|medium|off)");
+                }
+            }
+            "--max-fps" => args.max_fps = next("--max-fps", &mut it)?.parse()?,
             "--no-shadows" => args.no_shadows = true,
             "--no-omni-shadows" => args.no_omni_shadows = true,
             "--no-vfx" => args.no_vfx = true,
