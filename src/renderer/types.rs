@@ -1,0 +1,129 @@
+use glam::Mat4;
+use windows::Win32::Graphics::Direct3D11::{
+    ID3D11Buffer, ID3D11InputLayout, ID3D11PixelShader, ID3D11SamplerState,
+    ID3D11ShaderResourceView, ID3D11VertexShader,
+};
+
+use crate::renderer::gpu_cache::{CbRole, SysTexRole};
+
+pub(super) const SHADOW_MAP_SIZE: u32 = 2048;
+
+#[derive(Clone, Copy, Debug)]
+pub struct RenderOptions {
+    pub debug_mode: u32,
+    pub light_level: u8,
+    pub show_furniture: bool,
+    pub enable_point_lights: bool,
+    pub enable_gtao: bool,
+    pub enable_shadows: bool,
+    pub enable_omni_shadows: bool,
+    pub enable_vfx: bool,
+    pub enable_lightshafts: bool,
+    pub enable_light_flicker: bool,
+    pub enable_bloom: bool,
+    pub enable_taa: bool,
+    pub enable_fxaa: bool,
+    pub enable_auto_exposure: bool,
+    pub eorzea_hour: f32,
+    pub exposure: f32,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self {
+            debug_mode: 1,
+            light_level: 0,
+            show_furniture: true,
+            enable_point_lights: true,
+            enable_gtao: true,
+            enable_shadows: true,
+            enable_omni_shadows: true,
+            enable_vfx: true,
+            enable_lightshafts: true,
+            enable_light_flicker: true,
+            enable_bloom: true,
+            enable_taa: true,
+            enable_fxaa: true,
+            enable_auto_exposure: false,
+            eorzea_hour: 12.0,
+            exposure: 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RenderStats {
+    pub unique_mdls: usize,
+    pub unique_mtrls: usize,
+    pub unique_texs: usize,
+    pub total_tex_bytes: usize,
+    pub shpk_count: usize,
+    pub vs_count: usize,
+    pub ps_count: usize,
+    pub skipped_materials: usize,
+    pub draw_calls: usize,
+    pub triangles: usize,
+    pub has_cubemap: bool,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(super) struct PresentParam {
+    pub mode: u32,
+    pub exposure: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+#[derive(Clone)]
+pub(crate) struct BatchInstance {
+    pub(crate) world: Mat4,
+    pub(crate) stain_linear: [f32; 3],
+    pub(crate) is_furniture: bool,
+    pub(crate) is_chandelier: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BatchPass {
+    Opaque,
+    Transparent,
+}
+
+pub(crate) struct PreparedBatch {
+    pub(crate) vb: ID3D11Buffer,
+    pub(crate) ib: ID3D11Buffer,
+    pub(crate) layout: ID3D11InputLayout,
+    pub(crate) shadow_layout: ID3D11InputLayout,
+    pub(crate) mesh_start_index: u32,
+    pub(crate) mesh_index_count: u32,
+    pub(crate) vb_offsets: [u32; 3],
+    pub(crate) vb_strides: [u32; 3],
+    pub(crate) material_cb: ID3D11Buffer,
+    pub(crate) vs: ID3D11VertexShader,
+    pub(crate) ps: ID3D11PixelShader,
+    pub(crate) two_sided: bool,
+    pub(crate) is_transparent: bool,
+    pub(crate) is_water: bool,
+    pub(crate) is_lightshaft: bool,
+    pub(crate) sys_tex_slots: Vec<(u32, SysTexRole)>,
+    pub(crate) sys_sampler_slots: Vec<(u32, SysTexRole)>,
+    pub(crate) ps_rt_count: u32,
+    pub(crate) ps_srvs: [Option<ID3D11ShaderResourceView>; 16],
+    pub(crate) max_srv_slot: u32,
+    pub(crate) ps_samplers: [Option<ID3D11SamplerState>; 16],
+    pub(crate) max_sampler_slot: u32,
+    pub(crate) vs_cbs: Vec<(u32, CbRole)>,
+    pub(crate) ps_cbs: Vec<(u32, CbRole)>,
+    pub(crate) instances: Vec<BatchInstance>,
+}
+
+pub fn light_level_scale(light_level: u8) -> f32 {
+    match light_level {
+        0 => 1.0,
+        1 => 0.8,
+        2 => 0.6,
+        3 => 0.4,
+        4 => 0.2,
+        _ => 0.0,
+    }
+}

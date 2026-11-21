@@ -1,0 +1,561 @@
+use std::collections::HashMap;
+use std::ffi::CString;
+
+use anyhow::{Context, Result, anyhow, bail};
+use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
+use windows::Win32::Graphics::Direct3D::ID3DBlob;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_APPEND_ALIGNED_ELEMENT, D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_VERTEX_DATA,
+    ID3D11Device, ID3D11InputLayout, ID3D11PixelShader, ID3D11VertexShader,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UINT, DXGI_FORMAT_R8G8B8A8_UNORM,
+    DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16G16_SINT, DXGI_FORMAT_R16G16_SNORM,
+    DXGI_FORMAT_R16G16_UINT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_SINT,
+    DXGI_FORMAT_R16G16B16A16_SNORM, DXGI_FORMAT_R16G16B16A16_UINT, DXGI_FORMAT_R32_FLOAT,
+    DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32B32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
+    DXGI_FORMAT_R32G32B32A32_SINT, DXGI_FORMAT_R32G32B32A32_UINT,
+};
+use windows::core::PCSTR;
+
+use crate::assets::GameAssets;
+use crate::assets::mdl::RawVertexElement;
+use crate::assets::shpk::ShpkPackage;
+use crate::assets::{read_u32, read_u8};
+
+#[derive(Clone, Debug)]
+pub struct DxbcInputElement {
+    pub semantic_name: String,
+    pub semantic_index: u32,
+    pub system_value_type: u32,
+    pub component_type: u32,
+}
+
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct LayoutKey {
+    shpk_name: String,
+    vs_index: u32,
+    elements: Vec<RawVertexElement>,
+}
+
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct ShadowLayoutKey {
+    vertex_type: u8,
+    stream: u8,
+    offset: u8,
+}
+
+pub struct ShaderCache {
+    shpks: HashMap<String, ShpkPackage>,
+    vs_cache: HashMap<(String, u32), ID3D11VertexShader>,
+    ps_cache: HashMap<(String, u32), ID3D11PixelShader>,
+    isgn_cache: HashMap<(String, u32), Vec<DxbcInputElement>>,
+    layout_cache: HashMap<LayoutKey, ID3D11InputLayout>,
+    shadow_layout_cache: HashMap<ShadowLayoutKey, ID3D11InputLayout>,
+    semantic_names: Vec<CString>,
+    pub shadow_depth_vs: ID3D11VertexShader,
+    shadow_depth_vs_bc: Vec<u8>,
+    pub present_vs: ID3D11VertexShader,
+    pub present_ps: ID3D11PixelShader,
+}
+
+impl ShaderCache {
+    pub fn new(device: &ID3D11Device) -> Result<Self> {
+        let shadow_vs_bc = compile_hlsl(SHADOW_DEPTH_VS_HLSL, "VSMain", "vs_5_0")?;
+        let pr_vs_bc = compile_hlsl(PRESENT_HLSL, "VSMain", "vs_5_0")?;
+        let pr_ps_bc = compile_hlsl(PRESENT_HLSL, "PSMain", "ps_5_0")?;
+
+        let mut shadow_depth_vs = None;
+        let mut present_vs = None;
+        let mut present_ps = None;
+        unsafe {
+            device.CreateVertexShader(&shadow_vs_bc, None, Some(&mut shadow_depth_vs))?;
+            device.CreateVertexShader(&pr_vs_bc, None, Some(&mut present_vs))?;
+            device.CreatePixelShader(&pr_ps_bc, None, Some(&mut present_ps))?;
+        }
+
+        let initial_semantics = [
+            "POSITION",
+            "BLENDWEIGHT",
+            "BLENDINDICES",
+            "NORMAL",
+            "TEXCOORD",
+            "BINORMAL",
+            "TANGENT",
+            "COLOR",
+        ];
+        let semantic_names = initial_semantics
+            .into_iter()
+            .map(|s| CString::new(s).unwrap())
+            .collect();
+
+        Ok(Self {
+            shpks: HashMap::new(),
+            vs_cache: HashMap::new(),
+            ps_cache: HashMap::new(),
+            isgn_cache: HashMap::new(),
+            layout_cache: HashMap::new(),
+            shadow_layout_cache: HashMap::new(),
+            semantic_names,
+            shadow_depth_vs: shadow_depth_vs.unwrap(),
+            shadow_depth_vs_bc: shadow_vs_bc,
+            present_vs: present_vs.unwrap(),
+            present_ps: present_ps.unwrap(),
+        })
+    }
+
+    pub fn get_or_create_shadow_input_layout(
+        &mut self,
+        device: &ID3D11Device,
+        mesh_elements: &[RawVertexElement],
+    ) -> Result<ID3D11InputLayout> {
+        let pos_el = mesh_elements
+            .iter()
+            .find(|el| el.vertex_usage == 0 && el.usage_index == 0)
+            .ok_or_else(|| anyhow!("Mesh missing POSITION element for shadow pass"))?;
+        let key = ShadowLayoutKey {
+            vertex_type: pos_el.vertex_type,
+            stream: pos_el.stream,
+            offset: pos_el.offset,
+        };
+        if let Some(layout) = self.shadow_layout_cache.get(&key) {
+            return Ok(layout.clone());
+        }
+        let desc = D3D11_INPUT_ELEMENT_DESC {
+            SemanticName: self.intern_semantic("POSITION"),
+            SemanticIndex: 0,
+            Format: vertex_type_to_dxgi(pos_el.vertex_type)?,
+            InputSlot: u32::from(pos_el.stream),
+            AlignedByteOffset: u32::from(pos_el.offset),
+            InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+            InstanceDataStepRate: 0,
+        };
+        let mut layout = None;
+        unsafe {
+            device.CreateInputLayout(&[desc], &self.shadow_depth_vs_bc, Some(&mut layout))?;
+        }
+        let layout = layout.ok_or_else(|| anyhow!("CreateInputLayout (shadow) returned null"))?;
+        self.shadow_layout_cache.insert(key, layout.clone());
+        Ok(layout)
+    }
+
+    pub fn load_shpk(&mut self, assets: &mut GameAssets, shpk_name: &str) -> Result<&ShpkPackage> {
+        let full_path = if shpk_name.starts_with("shader/") {
+            shpk_name.to_string()
+        } else {
+            format!("shader/sm5/shpk/{shpk_name}")
+        };
+        if !self.shpks.contains_key(&full_path) {
+            let bytes = assets
+                .read_bytes(&full_path)
+                .with_context(|| format!("Reading ShPk {full_path}"))?;
+            let pkg = ShpkPackage::parse(&full_path, &bytes)?;
+            self.shpks.insert(full_path.clone(), pkg);
+        }
+        Ok(self.shpks.get(&full_path).unwrap())
+    }
+
+    pub fn get_shpk(&self, shpk_path: &str) -> Option<&ShpkPackage> {
+        let full_path = if shpk_path.starts_with("shader/") {
+            shpk_path.to_string()
+        } else {
+            format!("shader/sm5/shpk/{shpk_path}")
+        };
+        self.shpks.get(&full_path)
+    }
+
+    pub fn shpk_count(&self) -> usize {
+        self.shpks.len()
+    }
+
+    pub fn shader_stage_counts(&self) -> (usize, usize) {
+        (self.vs_cache.len(), self.ps_cache.len())
+    }
+
+    pub fn get_or_create_vs(
+        &mut self,
+        device: &ID3D11Device,
+        shpk_path: &str,
+        vs_index: u32,
+    ) -> Result<ID3D11VertexShader> {
+        let key = (shpk_path.to_string(), vs_index);
+        if let Some(vs) = self.vs_cache.get(&key) {
+            return Ok(vs.clone());
+        }
+        let pkg = self
+            .get_shpk(shpk_path)
+            .ok_or_else(|| anyhow!("ShPk not loaded: {shpk_path}"))?;
+        let stage = pkg
+            .vertex_shaders
+            .get(vs_index as usize)
+            .ok_or_else(|| anyhow!("VS index {vs_index} out of bounds in {shpk_path}"))?;
+        let mut vs = None;
+        unsafe {
+            device.CreateVertexShader(&stage.bytecode, None, Some(&mut vs))?;
+        }
+        let vs = vs.ok_or_else(|| anyhow!("CreateVertexShader returned null"))?;
+        self.vs_cache.insert(key, vs.clone());
+        Ok(vs)
+    }
+
+    pub fn get_or_create_ps(
+        &mut self,
+        device: &ID3D11Device,
+        shpk_path: &str,
+        ps_index: u32,
+    ) -> Result<ID3D11PixelShader> {
+        let key = (shpk_path.to_string(), ps_index);
+        if let Some(ps) = self.ps_cache.get(&key) {
+            return Ok(ps.clone());
+        }
+        let pkg = self
+            .get_shpk(shpk_path)
+            .ok_or_else(|| anyhow!("ShPk not loaded: {shpk_path}"))?;
+        let stage = pkg
+            .pixel_shaders
+            .get(ps_index as usize)
+            .ok_or_else(|| anyhow!("PS index {ps_index} out of bounds in {shpk_path}"))?;
+        let mut ps = None;
+        unsafe {
+            device.CreatePixelShader(&stage.bytecode, None, Some(&mut ps))?;
+        }
+        let ps = ps.ok_or_else(|| anyhow!("CreatePixelShader returned null"))?;
+        self.ps_cache.insert(key, ps.clone());
+        Ok(ps)
+    }
+
+    pub fn get_or_create_input_layout(
+        &mut self,
+        device: &ID3D11Device,
+        shpk_path: &str,
+        vs_index: u32,
+        mesh_elements: &[RawVertexElement],
+    ) -> Result<ID3D11InputLayout> {
+        let key = LayoutKey {
+            shpk_name: shpk_path.to_string(),
+            vs_index,
+            elements: mesh_elements.to_vec(),
+        };
+        if let Some(layout) = self.layout_cache.get(&key) {
+            return Ok(layout.clone());
+        }
+
+        let pkg = self
+            .get_shpk(shpk_path)
+            .ok_or_else(|| anyhow!("ShPk not loaded: {shpk_path}"))?;
+        let vs_bytecode = pkg
+            .vertex_shaders
+            .get(vs_index as usize)
+            .ok_or_else(|| anyhow!("VS index {vs_index} out of bounds in {shpk_path}"))?
+            .bytecode
+            .clone();
+
+        let isgn_key = (shpk_path.to_string(), vs_index);
+        if !self.isgn_cache.contains_key(&isgn_key) {
+            let parsed = parse_dxbc_isgn(&vs_bytecode)?;
+            self.isgn_cache.insert(isgn_key.clone(), parsed);
+        }
+        let isgn = self.isgn_cache.get(&isgn_key).unwrap().clone();
+
+        let mut descs = Vec::with_capacity(isgn.len());
+        for sig in &isgn {
+            if sig.system_value_type != 0 || sig.semantic_name.starts_with("SV_") {
+                continue;
+            }
+            let sem_ptr = self.intern_semantic(&sig.semantic_name);
+            let matched = mesh_elements.iter().find(|el| {
+                vertex_usage_to_semantic(el.vertex_usage) == sig.semantic_name
+                    && u32::from(el.usage_index) == sig.semantic_index
+            });
+            if let Some(el) = matched {
+                descs.push(D3D11_INPUT_ELEMENT_DESC {
+                    SemanticName: sem_ptr,
+                    SemanticIndex: sig.semantic_index,
+                    Format: vertex_type_to_dxgi(el.vertex_type)?,
+                    InputSlot: u32::from(el.stream),
+                    AlignedByteOffset: u32::from(el.offset),
+                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                    InstanceDataStepRate: 0,
+                });
+            } else {
+                // Missing attribute from mesh decl -> bind dummy VB slot 3 (white for COLOR) or slot 4 (0,0,0,1)
+                let slot = if sig.semantic_name == "COLOR" { 3 } else { 4 };
+                let fmt = match sig.component_type {
+                    1 => DXGI_FORMAT_R32G32B32A32_UINT,
+                    2 => DXGI_FORMAT_R32G32B32A32_SINT,
+                    _ => DXGI_FORMAT_R32G32B32A32_FLOAT,
+                };
+                descs.push(D3D11_INPUT_ELEMENT_DESC {
+                    SemanticName: sem_ptr,
+                    SemanticIndex: sig.semantic_index,
+                    Format: fmt,
+                    InputSlot: slot,
+                    AlignedByteOffset: 0,
+                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                    InstanceDataStepRate: 0,
+                });
+            }
+        }
+
+        if descs.is_empty() {
+            descs.push(D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: self.intern_semantic("POSITION"),
+                SemanticIndex: 0,
+                Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+                InputSlot: 0,
+                AlignedByteOffset: D3D11_APPEND_ALIGNED_ELEMENT,
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            });
+        }
+
+        let mut layout = None;
+        unsafe {
+            device
+                .CreateInputLayout(&descs, &vs_bytecode, Some(&mut layout))
+                .with_context(|| {
+                    format!("CreateInputLayout failed for {shpk_path} vs={vs_index}")
+                })?;
+        }
+        let layout = layout.ok_or_else(|| anyhow!("CreateInputLayout returned null"))?;
+        self.layout_cache.insert(key, layout.clone());
+        Ok(layout)
+    }
+
+    fn intern_semantic(&mut self, name: &str) -> PCSTR {
+        if let Some(pos) = self
+            .semantic_names
+            .iter()
+            .position(|c| c.to_string_lossy() == name)
+        {
+            return PCSTR(self.semantic_names[pos].as_ptr().cast());
+        }
+        let cs = CString::new(name).unwrap_or_else(|_| CString::new("TEXCOORD").unwrap());
+        let ptr = PCSTR(cs.as_ptr().cast());
+        self.semantic_names.push(cs);
+        ptr
+    }
+}
+
+pub fn vertex_usage_to_semantic(usage: u8) -> &'static str {
+    // FFXIV swaps HLSL BINORMAL / TANGENT semantics relative to raw MDL usage 5 / 6
+    match usage {
+        0 => "POSITION",
+        1 => "BLENDWEIGHT",
+        2 => "BLENDINDICES",
+        3 => "NORMAL",
+        4 => "TEXCOORD",
+        5 => "BINORMAL",
+        6 => "TANGENT",
+        7 => "COLOR",
+        _ => "TEXCOORD",
+    }
+}
+
+pub fn vertex_type_to_dxgi(vtype: u8) -> Result<DXGI_FORMAT> {
+    Ok(match vtype {
+        0 => DXGI_FORMAT_R32_FLOAT,
+        1 => DXGI_FORMAT_R32G32_FLOAT,
+        2 => DXGI_FORMAT_R32G32B32_FLOAT,
+        3 => DXGI_FORMAT_R32G32B32A32_FLOAT,
+        5 => DXGI_FORMAT_R8G8B8A8_UINT,
+        6 => DXGI_FORMAT_R16G16_SINT,
+        7 => DXGI_FORMAT_R16G16B16A16_SINT,
+        8 => DXGI_FORMAT_R8G8B8A8_UNORM,
+        9 => DXGI_FORMAT_R16G16_SNORM,
+        10 => DXGI_FORMAT_R16G16B16A16_SNORM,
+        13 => DXGI_FORMAT_R16G16_FLOAT,
+        14 => DXGI_FORMAT_R16G16B16A16_FLOAT,
+        16 => DXGI_FORMAT_R16G16_UINT,
+        17 => DXGI_FORMAT_R16G16B16A16_UINT,
+        _ => bail!("Unsupported MDL vertex_type {vtype}"),
+    })
+}
+
+pub fn parse_dxbc_isgn(dxbc: &[u8]) -> Result<Vec<DxbcInputElement>> {
+    if dxbc.len() < 32 || &dxbc[0..4] != b"DXBC" {
+        bail!("Invalid DXBC bytecode");
+    }
+    let chunk_count = read_u32(dxbc, 28)? as usize;
+    for i in 0..chunk_count {
+        let off = read_u32(dxbc, 32 + i * 4)? as usize;
+        if off + 8 > dxbc.len() {
+            continue;
+        }
+        let fourcc = &dxbc[off..off + 4];
+        let size = read_u32(dxbc, off + 4)? as usize;
+        if fourcc == b"ISGN" {
+            let payload = dxbc
+                .get(off + 8..off + 8 + size)
+                .context("ISGN chunk out of bounds")?;
+            let count = read_u32(payload, 0)? as usize;
+            let mut elems = Vec::with_capacity(count);
+            for ei in 0..count {
+                let rec = 8 + ei * 24;
+                let name_off = read_u32(payload, rec)? as usize;
+                let semantic_index = read_u32(payload, rec + 4)?;
+                let system_value_type = read_u32(payload, rec + 8)?;
+                let component_type = read_u32(payload, rec + 12)?;
+                let mut name_end = name_off;
+                while name_end < payload.len() && read_u8(payload, name_end)? != 0 {
+                    name_end += 1;
+                }
+                let semantic_name =
+                    String::from_utf8_lossy(payload.get(name_off..name_end).unwrap_or(b""))
+                        .into_owned();
+                elems.push(DxbcInputElement {
+                    semantic_name,
+                    semantic_index,
+                    system_value_type,
+                    component_type,
+                });
+            }
+            return Ok(elems);
+        }
+    }
+    Ok(Vec::new())
+}
+
+pub fn compile_hlsl(source: &str, entry: &str, target: &str) -> Result<Vec<u8>> {
+    let entry_c = CString::new(entry)?;
+    let target_c = CString::new(target)?;
+    let mut code: Option<ID3DBlob> = None;
+    let mut errors: Option<ID3DBlob> = None;
+    let hr = unsafe {
+        D3DCompile(
+            source.as_ptr().cast(),
+            source.len(),
+            PCSTR::null(),
+            None,
+            None,
+            PCSTR(entry_c.as_ptr().cast()),
+            PCSTR(target_c.as_ptr().cast()),
+            1 << 15, // D3DCOMPILE_OPTIMIZATION_LEVEL3
+            0,
+            &mut code,
+            Some(&mut errors),
+        )
+    };
+    if let Err(err) = hr {
+        let msg = errors
+            .as_ref()
+            .map(|b| unsafe {
+                let slice = std::slice::from_raw_parts(b.GetBufferPointer().cast::<u8>(), b.GetBufferSize());
+                String::from_utf8_lossy(slice).into_owned()
+            })
+            .unwrap_or_default();
+        bail!("D3DCompile {entry} ({target}) failed: {err:?}\n{msg}");
+    }
+    let blob = code.ok_or_else(|| anyhow!("D3DCompile returned null blob"))?;
+    let bytes = unsafe {
+        std::slice::from_raw_parts(
+            blob.GetBufferPointer().cast::<u8>(),
+            blob.GetBufferSize(),
+        )
+        .to_vec()
+    };
+    Ok(bytes)
+}
+
+const SHADOW_DEPTH_VS_HLSL: &str = r#"
+cbuffer ShadowCamera : register(b0) {
+    row_major float4x4 m_ShadowProj;
+};
+
+cbuffer ShadowInstances : register(b1) {
+    float4 g_InstRows[33 * 6];
+};
+
+float4 VSMain(float4 pos : POSITION, uint instId : SV_InstanceID) : SV_Position {
+    uint baseIdx = instId * 6;
+    float4 p = float4(pos.xyz, 1.0);
+    float3 viewPos = float3(
+        dot(g_InstRows[baseIdx + 0], p),
+        dot(g_InstRows[baseIdx + 1], p),
+        dot(g_InstRows[baseIdx + 2], p)
+    );
+    return mul(m_ShadowProj, float4(viewPos, 1.0));
+}
+"#;
+
+const PRESENT_HLSL: &str = r#"
+cbuffer PresentParam : register(b0) {
+    uint g_Mode;
+    float g_Exposure;
+    float g_Width;
+    float g_Height;
+};
+
+Texture2D<float4> tHdr        : register(t0);
+Texture2D<float4> tGBuf0      : register(t1);
+Texture2D<float4> tGBuf1      : register(t2);
+Texture2D<float4> tGBuf2      : register(t3);
+Texture2D<float4> tLightDif   : register(t4);
+Texture2D<float>  tDepth      : register(t5);
+Texture2D<float>  tOcclusion  : register(t6);
+Texture2D<float>  tShadowMask : register(t7);
+
+struct VSOut {
+    float4 pos : SV_Position;
+    float2 uv  : TEXCOORD0;
+};
+
+VSOut VSMain(uint id : SV_VertexID) {
+    VSOut o;
+    float2 p = float2((id == 1) ? 3.0 : -1.0, (id == 2) ? 3.0 : -1.0);
+    o.pos = float4(p, 0.5, 1.0);
+    o.uv = float2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    return o;
+}
+
+float3 ACESFilm(float3 x) {
+    float a = 2.51;
+    float b = 0.03;
+    float c = 2.43;
+    float d = 0.59;
+    float e = 0.14;
+    return saturate((x * (a * x + b)) / (x * (c * x + d) + e));
+}
+
+float4 PSMain(VSOut input) : SV_Target {
+    int3 coord = int3((int2)input.pos.xy, 0);
+    float d = tDepth.Load(coord);
+
+    if (d <= 0.000001) {
+        if (g_Mode == 6) {
+            return float4(0.0, 0.0, 0.0, 1.0);
+        }
+        if (g_Mode == 8 || g_Mode == 9) {
+            return float4(1.0, 1.0, 1.0, 1.0);
+        }
+        float3 bg = lerp(float3(0.08, 0.09, 0.12), float3(0.16, 0.19, 0.25), saturate(input.uv.y));
+        return float4(bg, 1.0);
+    }
+
+    if (g_Mode == 2) {
+        return float4(tGBuf2.Load(coord).rgb, 1.0);
+    } else if (g_Mode == 3) {
+        return float4(tGBuf0.Load(coord).rgb, 1.0);
+    } else if (g_Mode == 4) {
+        return float4(tGBuf1.Load(coord).rgb, 1.0);
+    } else if (g_Mode == 5) {
+        float3 ld = ACESFilm(max(tLightDif.Load(coord).rgb, 0.0));
+        return float4(pow(ld, 1.0 / 2.2), 1.0);
+    } else if (g_Mode == 6) {
+        float vis = pow(saturate(d), 0.25);
+        return float4(vis, vis, vis, 1.0);
+    } else if (g_Mode == 8) {
+        float ao = saturate(tOcclusion.Load(coord));
+        return float4(ao, ao, ao, 1.0);
+    } else if (g_Mode == 9) {
+        float sh = saturate(tShadowMask.Load(coord));
+        return float4(sh, sh, sh, 1.0);
+    }
+
+    // bg_composite writes sqrt(linear) into hdr_composite
+    float3 compSqrt = max(tHdr.Load(coord).rgb, 0.0);
+    float3 hdrLinear = (compSqrt * compSqrt) * g_Exposure;
+    float3 mapped = ACESFilm(hdrLinear);
+    return float4(pow(mapped, 1.0 / 2.2), 1.0);
+}
+"#;

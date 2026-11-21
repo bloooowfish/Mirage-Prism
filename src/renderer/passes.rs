@@ -1,0 +1,492 @@
+use std::fs::File;
+use std::io::BufWriter;
+use std::path::Path;
+
+use anyhow::{Result, anyhow};
+use glam::Mat4;
+use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_CLEAR_DEPTH, D3D11_CLEAR_STENCIL, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
+    D3D11_VIEWPORT, ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D,
+};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
+
+use super::Renderer;
+use super::d3d_helpers::{unbind_ps_srvs, update_dynamic_buffer};
+use super::params::{pack_ambient_param_array, pack_water_parameter};
+use super::types::{BatchPass, PresentParam, RenderOptions};
+use crate::assets::env::EvaluatedEnv;
+use crate::renderer::camera::{Camera, pack_common_parameter};
+
+impl Renderer {
+    fn bind_dummy_vbs(&self) {
+        let dummy_zero_strides = [0u32, 0u32];
+        let dummy_zero_offsets = [0u32, 0u32];
+        let dummy_bufs = [
+            Some(self.dummy_vb_white.clone()),
+            Some(self.dummy_vb_zero.clone()),
+        ];
+        unsafe {
+            self.ctx.IASetVertexBuffers(
+                3,
+                2,
+                Some(dummy_bufs.as_ptr()),
+                Some(dummy_zero_strides.as_ptr()),
+                Some(dummy_zero_offsets.as_ptr()),
+            );
+        }
+    }
+
+    pub(super) fn render_gbuffer_pass(
+        &mut self,
+        view: Mat4,
+        level_scale: f32,
+        sky_vis: f32,
+        elapsed_sec: f32,
+        options: RenderOptions,
+    ) -> Result<()> {
+        let rtvs: [Option<ID3D11RenderTargetView>; 5] = [
+            Some(self.targets.gbuf_rtv[0].clone()),
+            Some(self.targets.gbuf_rtv[1].clone()),
+            Some(self.targets.gbuf_rtv[2].clone()),
+            Some(self.targets.gbuf_rtv[3].clone()),
+            Some(self.targets.gbuf_rtv[4].clone()),
+        ];
+        unsafe {
+            for r in &self.targets.gbuf_rtv {
+                self.ctx.ClearRenderTargetView(r, &[0.0, 0.0, 0.0, 0.0]);
+            }
+            self.ctx.ClearDepthStencilView(
+                &self.targets.depth_dsv,
+                D3D11_CLEAR_DEPTH.0 | D3D11_CLEAR_STENCIL.0,
+                0.0, // Reverse-Z far plane
+                0,
+            );
+            self.ctx
+                .OMSetRenderTargets(Some(&rtvs), Some(&self.targets.depth_dsv));
+            self.ctx
+                .OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            self.ctx.OMSetDepthStencilState(&self.ds_gbuffer, 0x10);
+            self.ctx
+                .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        }
+        self.bind_dummy_vbs();
+
+        let frame_draws = self.draw_material_batches(
+            view,
+            level_scale,
+            sky_vis,
+            elapsed_sec,
+            options,
+            BatchPass::Opaque,
+        )?;
+        self.last_draw_calls = frame_draws;
+
+        unbind_ps_srvs(&self.ctx);
+        unsafe {
+            self.ctx.OMSetRenderTargets(None, None);
+            self.ctx
+                .CopyResource(&self.targets.depth_copy_tex, &self.targets.depth_tex);
+        }
+        Ok(())
+    }
+
+    pub(super) fn render_viewpos_and_gtao(
+        &mut self,
+        camera: &Camera,
+        options: RenderOptions,
+    ) -> Result<ID3D11ShaderResourceView> {
+        let active_occlusion_srv = if options.enable_gtao {
+            self.gtao.dispatch(
+                &self.ctx,
+                camera,
+                &self.cb_camera,
+                &self.targets.depth_copy_tex,
+                &self.targets.depth_copy_srv,
+                &self.targets.gbuf_srv[0],
+                &self.point_clamp,
+                &self.linear_clamp,
+                self.frame_index,
+                options.enable_taa,
+            )?;
+            self.gtao.ao_srv().clone()
+        } else {
+            self.gtao
+                .dispatch_velocity(&self.ctx, &self.cb_camera, &self.targets.depth_copy_srv)?;
+            self.dummy_occlusion_srv.clone()
+        };
+
+        unsafe {
+            self.ctx
+                .OMSetRenderTargets(Some(&[Some(self.targets.view_pos_rtv.clone())]), None);
+            self.ctx
+                .OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            self.ctx.OMSetDepthStencilState(&self.ds_disabled, 0);
+            self.ctx.RSSetState(&self.rs_cull_back);
+            self.ctx.IASetInputLayout(&self.native.viewpos_layout);
+            let vb_stride = 12u32;
+            let vb_off = 0u32;
+            self.ctx.IASetVertexBuffers(
+                0,
+                1,
+                Some(&Some(self.native.quad_vb.clone())),
+                Some(&vb_stride),
+                Some(&vb_off),
+            );
+            self.ctx
+                .IASetIndexBuffer(&self.native.quad_ib, DXGI_FORMAT_R16_UINT, 0);
+            self.ctx
+                .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            self.ctx.VSSetShader(&self.native.viewpos_vs, None);
+            self.ctx.PSSetShader(&self.native.viewpos_ps, None);
+            self.ctx.PSSetConstantBuffers(
+                0,
+                Some(&[Some(self.cb_common.clone()), Some(self.cb_camera.clone())]),
+            );
+            self.ctx
+                .PSSetShaderResources(0, Some(&[Some(self.targets.depth_copy_srv.clone())]));
+            self.ctx
+                .PSSetSamplers(0, Some(&[Some(self.point_clamp.clone())]));
+            self.ctx.DrawIndexed(6, 0, 0);
+        }
+        Ok(active_occlusion_srv)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_composite_and_forward(
+        &mut self,
+        camera: &Camera,
+        view: Mat4,
+        proj: Mat4,
+        eval_env: &EvaluatedEnv,
+        active_occlusion_srv: &ID3D11ShaderResourceView,
+        level_scale: f32,
+        sky_vis: f32,
+        elapsed_sec: f32,
+        w: f32,
+        h: f32,
+        options: RenderOptions,
+    ) -> Result<()> {
+        // 7. BG COMPOSITE PASS
+        unbind_ps_srvs(&self.ctx);
+        let common_comp = pack_common_parameter(w, h, 1.0);
+        update_dynamic_buffer(&self.ctx, &self.cb_common, &common_comp)?;
+        let amb_bytes =
+            pack_ambient_param_array(&self.env, eval_env, view, level_scale, self.has_cubemap);
+        update_dynamic_buffer(&self.ctx, &self.cb_ambient_array, &amb_bytes)?;
+
+        unsafe {
+            self.ctx
+                .ClearRenderTargetView(&self.targets.hdr_rtv, &[0.18, 0.20, 0.24, 1.0]);
+            self.ctx.OMSetRenderTargets(
+                Some(&[Some(self.targets.hdr_rtv.clone())]),
+                Some(&self.targets.depth_dsv),
+            );
+            self.ctx
+                .OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            self.ctx.OMSetDepthStencilState(&self.ds_composite, 0);
+            self.ctx.RSSetState(&self.rs_cull_back);
+            self.ctx.IASetInputLayout(&self.native.comp_layout);
+            let comp_stride = 16u32;
+            let comp_off = 0u32;
+            self.ctx.IASetVertexBuffers(
+                0,
+                1,
+                Some(&Some(self.native.comp_vb.clone())),
+                Some(&comp_stride),
+                Some(&comp_off),
+            );
+            self.ctx
+                .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            self.ctx.VSSetShader(&self.native.comp_vs, None);
+            self.ctx.PSSetShader(&self.native.comp_ps, None);
+            self.ctx
+                .VSSetConstantBuffers(0, Some(&[Some(self.cb_common.clone())]));
+            self.ctx.PSSetConstantBuffers(
+                0,
+                Some(&[
+                    Some(self.cb_common.clone()),
+                    Some(self.cb_camera.clone()),
+                    Some(self.cb_ambient_array.clone()),
+                    Some(self.cb_bg_ambient.clone()),
+                ]),
+            );
+            let comp_srvs = [
+                Some(self.reflection_srv.clone()),
+                Some(active_occlusion_srv.clone()),
+                Some(self.spm_srv.clone()),
+                Some(self.targets.light_diff_srv.clone()),
+                Some(self.targets.light_spec_srv.clone()),
+                Some(self.targets.gbuf_srv[0].clone()),
+                Some(self.targets.gbuf_srv[1].clone()),
+                Some(self.targets.gbuf_srv[2].clone()),
+                Some(self.targets.gbuf_srv[3].clone()),
+                Some(self.targets.gbuf_srv[4].clone()),
+                Some(self.targets.view_pos_srv.clone()),
+            ];
+            let comp_samps = [
+                Some(self.linear_clamp.clone()),
+                Some(self.linear_clamp.clone()),
+                Some(self.point_wrap.clone()),
+                Some(self.point_wrap.clone()),
+                Some(self.point_clamp.clone()),
+                Some(self.point_clamp.clone()),
+                Some(self.point_clamp.clone()),
+                Some(self.point_clamp.clone()),
+                Some(self.point_clamp.clone()),
+                Some(self.linear_clamp.clone()),
+            ];
+            self.ctx.PSSetShaderResources(0, Some(&comp_srvs));
+            self.ctx.PSSetSamplers(0, Some(&comp_samps));
+            self.ctx.Draw(3, 0);
+        }
+
+        // 7b. WATER PASS
+        if self
+            .batches
+            .iter()
+            .any(|b| b.is_water && b.ps_rt_count == 1 && b.mesh_index_count > 0)
+        {
+            unbind_ps_srvs(&self.ctx);
+            let water_bytes = pack_water_parameter(w, h, elapsed_sec);
+            update_dynamic_buffer(&self.ctx, &self.cb_water, &water_bytes)?;
+            unsafe {
+                self.ctx.OMSetRenderTargets(None, None);
+                self.ctx
+                    .CopyResource(&self.targets.hdr_copy_tex, &self.targets.hdr_tex);
+                self.ctx.OMSetRenderTargets(
+                    Some(&[Some(self.targets.hdr_rtv.clone())]),
+                    Some(&self.targets.depth_dsv),
+                );
+                self.ctx
+                    .OMSetBlendState(&self.bs_alpha, Some(&[0.0; 4]), 0xFFFF_FFFF);
+                self.ctx.OMSetDepthStencilState(&self.ds_depth_read_only, 0);
+                self.ctx
+                    .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            }
+            self.bind_dummy_vbs();
+            self.last_draw_calls +=
+                self.draw_water_batches(view, level_scale, sky_vis, elapsed_sec, options)?;
+        }
+
+        // 7c. FORWARD TRANSPARENT PASS
+        if self.batches.iter().any(|b| {
+            b.is_transparent
+                && !b.is_water
+                && !b.is_lightshaft
+                && b.ps_rt_count == 1
+                && b.mesh_index_count > 0
+        }) {
+            unbind_ps_srvs(&self.ctx);
+            unsafe {
+                self.ctx.OMSetRenderTargets(
+                    Some(&[Some(self.targets.hdr_rtv.clone())]),
+                    Some(&self.targets.depth_dsv),
+                );
+                self.ctx
+                    .OMSetBlendState(&self.bs_alpha, Some(&[0.0; 4]), 0xFFFF_FFFF);
+                self.ctx.OMSetDepthStencilState(&self.ds_depth_read_only, 0);
+                self.ctx
+                    .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            }
+            self.bind_dummy_vbs();
+            self.last_draw_calls += self.draw_material_batches(
+                view,
+                level_scale,
+                sky_vis,
+                elapsed_sec,
+                options,
+                BatchPass::Transparent,
+            )?;
+        }
+
+        // 7d. ADDITIVE LIGHTSHAFT PASS (window sunbeams -> HDR)
+        if options.enable_lightshafts
+            && self
+                .batches
+                .iter()
+                .any(|b| b.is_lightshaft && b.mesh_index_count > 0)
+        {
+            unbind_ps_srvs(&self.ctx);
+            unsafe {
+                self.ctx.OMSetRenderTargets(
+                    Some(&[Some(self.targets.hdr_rtv.clone())]),
+                    Some(&self.targets.depth_dsv),
+                );
+                self.ctx
+                    .OMSetBlendState(&self.bs_additive, Some(&[0.0; 4]), 0xFFFF_FFFF);
+                self.ctx.OMSetDepthStencilState(&self.ds_depth_read_only, 0);
+                self.ctx.RSSetState(&self.rs_cull_none);
+                self.ctx
+                    .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            }
+            self.bind_dummy_vbs();
+            let shaft_gain = 0.06 + 0.34 * eval_env.daylight_factor;
+            self.last_draw_calls += self.draw_lightshaft_batches(
+                eval_env,
+                shaft_gain,
+                elapsed_sec,
+                options.show_furniture,
+            )?;
+        }
+
+        // 7e. .AVFX FURNITURE PARTICLE BILLBOARDS / RIBBONS / MODELS
+        if options.enable_vfx {
+            unbind_ps_srvs(&self.ctx);
+            unsafe {
+                self.ctx.OMSetRenderTargets(
+                    Some(&[Some(self.targets.hdr_rtv.clone())]),
+                    Some(&self.targets.depth_dsv),
+                );
+            }
+            self.vfx.render(
+                &self.ctx,
+                camera.pos,
+                view.inverse(),
+                proj * view,
+                camera.near,
+                camera.far,
+                w,
+                h,
+                &self.targets.depth_copy_srv,
+                &self.ds_depth_read_only,
+                &self.rs_cull_none,
+                &self.bs_additive,
+                &self.bs_alpha,
+                elapsed_sec,
+                options.show_furniture,
+            )?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_post_or_debug(
+        &mut self,
+        eval_env: &EvaluatedEnv,
+        active_occlusion_srv: &ID3D11ShaderResourceView,
+        vp: &D3D11_VIEWPORT,
+        dt_sec: f32,
+        w: f32,
+        h: f32,
+        options: RenderOptions,
+    ) -> Result<()> {
+        unbind_ps_srvs(&self.ctx);
+        if options.debug_mode == 1 || options.debug_mode == 7 {
+            self.post.execute(
+                &self.ctx,
+                &self.targets.hdr_srv,
+                &self.targets.depth_copy_srv,
+                self.gtao.velocity_srv(),
+                &self.targets.present_rtv,
+                &self.linear_clamp,
+                &self.point_clamp,
+                &self.rs_cull_none,
+                eval_env,
+                options.exposure,
+                dt_sec,
+                options.enable_auto_exposure,
+                options.enable_bloom,
+                options.enable_taa,
+                options.enable_fxaa,
+            )?;
+        } else {
+            let present_param = PresentParam {
+                mode: options.debug_mode,
+                exposure: options.exposure,
+                width: w,
+                height: h,
+            };
+            update_dynamic_buffer(&self.ctx, &self.cb_present, bytemuck::bytes_of(&present_param))?;
+
+            unsafe {
+                self.ctx.RSSetViewports(Some(&[*vp]));
+                self.ctx
+                    .OMSetRenderTargets(Some(&[Some(self.targets.present_rtv.clone())]), None);
+                self.ctx
+                    .OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+                self.ctx.OMSetDepthStencilState(&self.ds_disabled, 0);
+                self.ctx.RSSetState(&self.rs_cull_none);
+                self.ctx.IASetInputLayout(None);
+                self.ctx
+                    .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                self.ctx.VSSetShader(&self.shaders.present_vs, None);
+                self.ctx.PSSetShader(&self.shaders.present_ps, None);
+                self.ctx
+                    .PSSetConstantBuffers(0, Some(&[Some(self.cb_present.clone())]));
+                self.ctx.PSSetShaderResources(
+                    0,
+                    Some(&[
+                        Some(self.targets.hdr_srv.clone()),
+                        Some(self.targets.gbuf_srv[0].clone()),
+                        Some(self.targets.gbuf_srv[1].clone()),
+                        Some(self.targets.gbuf_srv[2].clone()),
+                        Some(self.targets.light_diff_srv.clone()),
+                        Some(self.targets.depth_copy_srv.clone()),
+                        Some(active_occlusion_srv.clone()),
+                        Some(self.targets.shadow_mask_srv.clone()),
+                    ]),
+                );
+                self.ctx.Draw(3, 0);
+            }
+        }
+        unbind_ps_srvs(&self.ctx);
+        unsafe {
+            self.ctx.OMSetRenderTargets(None, None);
+        }
+        Ok(())
+    }
+
+    pub fn save_png(&self, out_path: &Path) -> Result<()> {
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+
+        let src_tex: ID3D11Texture2D = if let Some(t) = &self.targets.present_tex {
+            t.clone()
+        } else if let Some(sc) = &self.swap_chain {
+            unsafe { sc.GetBuffer(0)? }
+        } else {
+            return Err(anyhow!("No present texture available for readback"));
+        };
+
+        let w = self.targets.width as usize;
+        let h = self.targets.height as usize;
+        let mut rgba = vec![0u8; w * h * 4];
+
+        unsafe {
+            self.ctx
+                .CopyResource(&self.targets.staging_readback, &src_tex);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.ctx.Map(
+                &self.targets.staging_readback,
+                0,
+                D3D11_MAP_READ,
+                0,
+                Some(&mut mapped),
+            )?;
+            let src_ptr = mapped.pData.cast::<u8>();
+            let pitch = mapped.RowPitch as usize;
+            for y in 0..h {
+                let row = std::slice::from_raw_parts(src_ptr.add(y * pitch), w * 4);
+                let dst = &mut rgba[y * w * 4..(y + 1) * w * 4];
+                dst.copy_from_slice(row);
+                for x in 0..w {
+                    dst[x * 4 + 3] = 255;
+                }
+            }
+            self.ctx.Unmap(&self.targets.staging_readback, 0);
+        }
+
+        let file = File::create(out_path)?;
+        let bw = BufWriter::new(file);
+        let mut encoder = png::Encoder::new(bw, self.targets.width, self.targets.height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(&rgba)?;
+        Ok(())
+    }
+}

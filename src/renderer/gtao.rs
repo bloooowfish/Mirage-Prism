@@ -1,0 +1,646 @@
+use anyhow::{Context, Result, anyhow};
+use bytemuck::{Pod, Zeroable, cast_slice};
+use windows::Win32::Graphics::Direct3D::D3D11_SRV_DIMENSION_TEXTURE2D;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_UNORDERED_ACCESS,
+    D3D11_BUFFER_DESC, D3D11_CPU_ACCESS_WRITE, D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE,
+    D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
+    D3D11_UAV_DIMENSION_TEXTURE2D, D3D11_UNORDERED_ACCESS_VIEW_DESC, D3D11_USAGE_DEFAULT,
+    D3D11_USAGE_DYNAMIC, ID3D11Buffer, ID3D11ComputeShader, ID3D11Device,
+    ID3D11DeviceContext, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D,
+    ID3D11UnorderedAccessView,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16_FLOAT,
+    DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R24_UNORM_X8_TYPELESS,
+    DXGI_FORMAT_R24G8_TYPELESS, DXGI_SAMPLE_DESC,
+};
+
+use crate::assets::GameAssets;
+use crate::assets::shcd::ShcdProgram;
+use crate::renderer::camera::Camera;
+use crate::renderer::gpu_cache::create_2d_srv;
+use crate::renderer::shaders::compile_hlsl;
+
+const HILBERT_WIDTH: u32 = 64;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ScreenParam {
+    backbuffer_size: [f32; 2],
+    inv_backbuffer_size: [f32; 2],
+    viewport_size: [f32; 2],
+    inv_viewport_size: [f32; 2],
+    dyn_res_scale: [f32; 2],
+    dyn_res_change_scale: [f32; 2],
+}
+
+pub struct GtaoTargets {
+    pub width: u32,
+    pub height: u32,
+    prefilter_srv: ID3D11ShaderResourceView,
+    prefilter_uavs: [ID3D11UnorderedAccessView; 5],
+    ao_a_srv: ID3D11ShaderResourceView,
+    ao_a_uav: ID3D11UnorderedAccessView,
+    ao_b_srv: ID3D11ShaderResourceView,
+    ao_b_uav: ID3D11UnorderedAccessView,
+    edges_srv: ID3D11ShaderResourceView,
+    edges_uav: ID3D11UnorderedAccessView,
+    occ_srv: [ID3D11ShaderResourceView; 2],
+    occ_uav: [ID3D11UnorderedAccessView; 2],
+    velocity_srv: ID3D11ShaderResourceView,
+    velocity_uav: ID3D11UnorderedAccessView,
+    static_vel_sentinel_srv: ID3D11ShaderResourceView,
+    prev_depth_tex: ID3D11Texture2D,
+    prev_depth_srv: ID3D11ShaderResourceView,
+}
+
+/// Native FFXIV 7.58 Intel XeGTAO High + `ScreenSpaceVelocity` + `GtaoTAA` pipeline.
+pub struct GtaoPass {
+    cs_velocity: ID3D11ComputeShader,
+    cs_prefilter: ID3D11ComputeShader,
+    cs_main: ID3D11ComputeShader,
+    cs_denoise: ID3D11ComputeShader,
+    cs_denoise_last: ID3D11ComputeShader,
+    cs_taa: ID3D11ComputeShader,
+    cs_pack: ID3D11ComputeShader,
+    hilbert_srv: ID3D11ShaderResourceView,
+    cb_const: ID3D11Buffer,
+    cb_taa: ID3D11Buffer,
+    cb_screen: ID3D11Buffer,
+    cb_vel_param: ID3D11Buffer,
+    curr_idx: usize,
+    history_valid: bool,
+    targets: GtaoTargets,
+}
+
+impl GtaoPass {
+    pub fn new(
+        device: &ID3D11Device,
+        assets: &mut GameAssets,
+        width: u32,
+        height: u32,
+    ) -> Result<Self> {
+        let cs_velocity = load_cs(device, assets, "shader/sm5/compute/ScreenSpaceVelocity.shcd")?;
+        let cs_prefilter = load_cs(device, assets, "shader/sm5/compute/GtaoPrefilterDepth.shcd")?;
+        let cs_main = load_cs(device, assets, "shader/sm5/compute/GtaoMainPass_High.shcd")?;
+        let cs_denoise = load_cs(device, assets, "shader/sm5/compute/GtaoDenoise.shcd")?;
+        let cs_denoise_last =
+            load_cs(device, assets, "shader/sm5/compute/GtaoDenoiseLastPass.shcd")?;
+        let cs_taa = load_cs(device, assets, "shader/sm5/compute/GtaoTAA.shcd")?;
+
+        let pack_bc = compile_hlsl(GTAO_PACK_CS_HLSL, "CSMain", "cs_5_0")?;
+        let mut cs_pack = None;
+        unsafe {
+            device
+                .CreateComputeShader(&pack_bc, None, Some(&mut cs_pack))
+                .context("CreateComputeShader failed for GTAO_PACK_CS_HLSL")?;
+        }
+        let cs_pack = cs_pack.ok_or_else(|| anyhow!("CreateComputeShader returned null for pack"))?;
+
+        let hilbert_srv = create_hilbert_lut_srv(device)?;
+        let cb_const = create_dyn_cb(device, 96)?;
+        let cb_taa = create_dyn_cb(device, 32)?;
+        let cb_screen = create_dyn_cb(device, 48)?;
+        let cb_vel_param = create_dyn_cb(device, 16)?;
+
+        let targets = GtaoTargets::new(device, width, height)?;
+        Ok(Self {
+            cs_velocity,
+            cs_prefilter,
+            cs_main,
+            cs_denoise,
+            cs_denoise_last,
+            cs_taa,
+            cs_pack,
+            hilbert_srv,
+            cb_const,
+            cb_taa,
+            cb_screen,
+            cb_vel_param,
+            curr_idx: 0,
+            history_valid: false,
+            targets,
+        })
+    }
+
+    pub fn resize(&mut self, device: &ID3D11Device, width: u32, height: u32) -> Result<()> {
+        if self.targets.width == width && self.targets.height == height {
+            return Ok(());
+        }
+        self.targets = GtaoTargets::new(device, width, height)?;
+        self.curr_idx = 0;
+        self.history_valid = false;
+        Ok(())
+    }
+
+    pub fn reset_history(&mut self) {
+        self.history_valid = false;
+    }
+
+    pub fn ao_srv(&self) -> &ID3D11ShaderResourceView {
+        &self.targets.occ_srv[self.curr_idx]
+    }
+
+    pub fn velocity_srv(&self) -> &ID3D11ShaderResourceView {
+        &self.targets.velocity_srv
+    }
+
+    pub fn dispatch_velocity(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        cb_camera: &ID3D11Buffer,
+        depth_copy_srv: &ID3D11ShaderResourceView,
+    ) -> Result<()> {
+        let w = self.targets.width as f32;
+        let h = self.targets.height as f32;
+        let screen = ScreenParam {
+            backbuffer_size: [w, h],
+            inv_backbuffer_size: [1.0 / w, 1.0 / h],
+            viewport_size: [w, h],
+            inv_viewport_size: [1.0 / w, 1.0 / h],
+            dyn_res_scale: [1.0, 1.0],
+            dyn_res_change_scale: [1.0, 1.0],
+        };
+        write_dyn_cb(ctx, &self.cb_screen, bytemuck::bytes_of(&screen))?;
+        write_dyn_cb(ctx, &self.cb_vel_param, cast_slice(&[1.0f32, 1.0, 0.0, 0.0]))?;
+
+        let empty_srvs: [Option<ID3D11ShaderResourceView>; 5] = Default::default();
+        let empty_uavs: [Option<ID3D11UnorderedAccessView>; 8] = Default::default();
+        unsafe {
+            ctx.CSSetShader(&self.cs_velocity, None);
+            ctx.CSSetConstantBuffers(
+                0,
+                Some(&[
+                    Some(cb_camera.clone()),
+                    Some(self.cb_screen.clone()),
+                    Some(self.cb_vel_param.clone()),
+                ]),
+            );
+            ctx.CSSetShaderResources(
+                0,
+                Some(&[
+                    Some(depth_copy_srv.clone()),
+                    Some(self.targets.static_vel_sentinel_srv.clone()),
+                ]),
+            );
+            let vel_uav = [Some(self.targets.velocity_uav.clone())];
+            ctx.CSSetUnorderedAccessViews(0, 1, Some(vel_uav.as_ptr()), None);
+            ctx.Dispatch(self.targets.width.div_ceil(8), self.targets.height.div_ceil(8), 1);
+
+            ctx.CSSetUnorderedAccessViews(0, 8, Some(empty_uavs.as_ptr()), None);
+            ctx.CSSetShaderResources(0, Some(&empty_srvs));
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch(
+        &mut self,
+        ctx: &ID3D11DeviceContext,
+        camera: &Camera,
+        cb_camera: &ID3D11Buffer,
+        depth_copy_tex: &ID3D11Texture2D,
+        depth_copy_srv: &ID3D11ShaderResourceView,
+        normal_srv: &ID3D11ShaderResourceView,
+        point_clamp: &ID3D11SamplerState,
+        linear_clamp: &ID3D11SamplerState,
+        frame_index: u32,
+        enable_taa: bool,
+    ) -> Result<()> {
+        self.dispatch_velocity(ctx, cb_camera, depth_copy_srv)?;
+
+        let prev_idx = self.curr_idx;
+        let next_idx = 1 - self.curr_idx;
+        self.curr_idx = next_idx;
+
+        let w = self.targets.width as f32;
+        let h = self.targets.height as f32;
+        let aspect = w / h;
+        let tan_y = (camera.fov_y_rad * 0.5).tan();
+        let tan_x = tan_y * aspect;
+        let near = camera.near;
+        let far = camera.far;
+        let span = (far - near).max(0.01);
+
+        let noise_idx = if enable_taa {
+            (frame_index % 64) as f32
+        } else {
+            0.0
+        };
+        let c_data: [[f32; 4]; 6] = [
+            // EffectRadius, RadiusMultiplier, EffectFalloffRange, DenoiseBlurBeta
+            [0.75, 1.457, 0.615, 1.2],
+            // DepthLinearizeMul, DepthLinearizeAdd (finite rev-Z RH), SampleDistributionPower, ThinOccluderComp
+            [-(near * far) / span, -near / span, 2.0, 0.0],
+            // ViewportSize, ViewportPixelSize
+            [w, h, 1.0 / w, 1.0 / h],
+            // NDCToViewMul.xy, NDCToViewAdd.xy
+            [2.0 * tan_x, -2.0 * tan_y, -tan_x, tan_y],
+            // NoiseIndex, FinalValuePower, NDCToViewMul_x_PixelSize, pad
+            [noise_idx, 2.2, (2.0 * tan_x) / w, 0.0],
+            // UV scale for GtaoTAA.shcd (cb0[5].zw)
+            [0.0, 0.0, 1.0, 1.0],
+        ];
+        write_dyn_cb(ctx, &self.cb_const, cast_slice(&c_data))?;
+
+        let taa_params: [[f32; 4]; 2] = [
+            [0.0, 0.0, 0.0, 0.0],
+            [0.92, 1.0, 1.25, 2.5],
+        ];
+        write_dyn_cb(ctx, &self.cb_taa, cast_slice(&taa_params))?;
+
+        let empty_srvs: [Option<ID3D11ShaderResourceView>; 5] = Default::default();
+        let empty_uavs: [Option<ID3D11UnorderedAccessView>; 8] = Default::default();
+        let prefilter_uav_opts: [Option<ID3D11UnorderedAccessView>; 5] = [
+            Some(self.targets.prefilter_uavs[0].clone()),
+            Some(self.targets.prefilter_uavs[1].clone()),
+            Some(self.targets.prefilter_uavs[2].clone()),
+            Some(self.targets.prefilter_uavs[3].clone()),
+            Some(self.targets.prefilter_uavs[4].clone()),
+        ];
+
+        unsafe {
+            // 1. Prefilter depth into 5-mip R16_FLOAT hierarchy
+            ctx.CSSetShader(&self.cs_prefilter, None);
+            ctx.CSSetConstantBuffers(0, Some(&[Some(self.cb_const.clone())]));
+            ctx.CSSetShaderResources(0, Some(&[Some(depth_copy_srv.clone())]));
+            ctx.CSSetSamplers(0, Some(&[Some(point_clamp.clone())]));
+            ctx.CSSetUnorderedAccessViews(0, 5, Some(prefilter_uav_opts.as_ptr()), None);
+            ctx.Dispatch(self.targets.width.div_ceil(16), self.targets.height.div_ceil(16), 1);
+
+            ctx.CSSetUnorderedAccessViews(0, 8, Some(empty_uavs.as_ptr()), None);
+            ctx.CSSetShaderResources(0, Some(&empty_srvs));
+
+            // 2. Main XeGTAO High pass -> writes AO (u5) + Edge flags (u6)
+            ctx.CSSetShader(&self.cs_main, None);
+            ctx.CSSetConstantBuffers(
+                0,
+                Some(&[Some(cb_camera.clone()), Some(self.cb_const.clone())]),
+            );
+            ctx.CSSetShaderResources(
+                0,
+                Some(&[
+                    Some(self.targets.prefilter_srv.clone()),
+                    Some(self.hilbert_srv.clone()),
+                    Some(normal_srv.clone()),
+                ]),
+            );
+            ctx.CSSetSamplers(
+                0,
+                Some(&[Some(point_clamp.clone()), Some(point_clamp.clone())]),
+            );
+            let main_uavs = [
+                Some(self.targets.ao_a_uav.clone()),
+                Some(self.targets.edges_uav.clone()),
+            ];
+            ctx.CSSetUnorderedAccessViews(5, 2, Some(main_uavs.as_ptr()), None);
+            ctx.Dispatch(self.targets.width.div_ceil(8), self.targets.height.div_ceil(8), 1);
+
+            ctx.CSSetUnorderedAccessViews(0, 8, Some(empty_uavs.as_ptr()), None);
+            ctx.CSSetShaderResources(0, Some(&empty_srvs));
+
+            // 3. Denoise Pass 1: ao_a -> ao_b (u5)
+            ctx.CSSetShader(&self.cs_denoise, None);
+            ctx.CSSetConstantBuffers(0, Some(&[Some(self.cb_const.clone())]));
+            ctx.CSSetShaderResources(
+                0,
+                Some(&[
+                    Some(self.targets.ao_a_srv.clone()),
+                    Some(self.targets.edges_srv.clone()),
+                ]),
+            );
+            ctx.CSSetSamplers(0, Some(&[Some(point_clamp.clone())]));
+            let denoise1_uavs = [Some(self.targets.ao_b_uav.clone())];
+            ctx.CSSetUnorderedAccessViews(5, 1, Some(denoise1_uavs.as_ptr()), None);
+            ctx.Dispatch(self.targets.width.div_ceil(16), self.targets.height.div_ceil(8), 1);
+
+            ctx.CSSetUnorderedAccessViews(0, 8, Some(empty_uavs.as_ptr()), None);
+            ctx.CSSetShaderResources(0, Some(&empty_srvs));
+
+            // 4. Denoise Last Pass: ao_b -> ao_a (u5)
+            ctx.CSSetShader(&self.cs_denoise_last, None);
+            ctx.CSSetConstantBuffers(0, Some(&[Some(self.cb_const.clone())]));
+            ctx.CSSetShaderResources(
+                0,
+                Some(&[
+                    Some(self.targets.ao_b_srv.clone()),
+                    Some(self.targets.edges_srv.clone()),
+                ]),
+            );
+            ctx.CSSetSamplers(0, Some(&[Some(point_clamp.clone())]));
+            let denoise2_uavs = [Some(self.targets.ao_a_uav.clone())];
+            ctx.CSSetUnorderedAccessViews(5, 1, Some(denoise2_uavs.as_ptr()), None);
+            ctx.Dispatch(self.targets.width.div_ceil(16), self.targets.height.div_ceil(8), 1);
+
+            ctx.CSSetUnorderedAccessViews(0, 8, Some(empty_uavs.as_ptr()), None);
+            ctx.CSSetShaderResources(0, Some(&empty_srvs));
+
+            // 5. Temporal accumulation (native GtaoTAA.shcd -> u7) or cold-start RGBA8 pack
+            if enable_taa && self.history_valid {
+                ctx.CSSetShader(&self.cs_taa, None);
+                ctx.CSSetConstantBuffers(
+                    0,
+                    Some(&[Some(self.cb_const.clone()), Some(self.cb_taa.clone())]),
+                );
+                ctx.CSSetShaderResources(
+                    0,
+                    Some(&[
+                        Some(self.targets.velocity_srv.clone()),
+                        Some(self.targets.ao_a_srv.clone()),
+                        Some(self.targets.occ_srv[prev_idx].clone()),
+                        Some(depth_copy_srv.clone()),
+                        Some(self.targets.prev_depth_srv.clone()),
+                    ]),
+                );
+                ctx.CSSetSamplers(
+                    0,
+                    Some(&[
+                        Some(point_clamp.clone()),
+                        Some(linear_clamp.clone()),
+                        Some(point_clamp.clone()),
+                        Some(point_clamp.clone()),
+                    ]),
+                );
+                let taa_uav = [Some(self.targets.occ_uav[next_idx].clone())];
+                ctx.CSSetUnorderedAccessViews(7, 1, Some(taa_uav.as_ptr()), None);
+                ctx.Dispatch(self.targets.width.div_ceil(8), self.targets.height.div_ceil(8), 1);
+            } else {
+                ctx.CSSetShader(&self.cs_pack, None);
+                ctx.CSSetShaderResources(0, Some(&[Some(self.targets.ao_a_srv.clone())]));
+                let pack_uavs = [Some(self.targets.occ_uav[next_idx].clone())];
+                ctx.CSSetUnorderedAccessViews(0, 1, Some(pack_uavs.as_ptr()), None);
+                ctx.Dispatch(self.targets.width.div_ceil(8), self.targets.height.div_ceil(8), 1);
+            }
+
+            ctx.CSSetUnorderedAccessViews(0, 8, Some(empty_uavs.as_ptr()), None);
+            ctx.CSSetShaderResources(0, Some(&empty_srvs));
+
+            ctx.CopyResource(&self.targets.prev_depth_tex, depth_copy_tex);
+        }
+        self.history_valid = true;
+        Ok(())
+    }
+}
+
+impl GtaoTargets {
+    fn new(device: &ID3D11Device, width: u32, height: u32) -> Result<Self> {
+        let pre_desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 5,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R16_FLOAT,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_UNORDERED_ACCESS.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut pre_tex = None;
+        unsafe {
+            device.CreateTexture2D(&pre_desc, None, Some(&mut pre_tex))?;
+        }
+        let pre_tex = pre_tex.ok_or_else(|| anyhow!("CreateTexture2D prefilter_depth failed"))?;
+
+        let mut pre_srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_R16_FLOAT,
+            ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2D,
+            ..Default::default()
+        };
+        pre_srv_desc.Anonymous.Texture2D.MipLevels = 5;
+        let mut prefilter_srv = None;
+        unsafe {
+            device.CreateShaderResourceView(&pre_tex, Some(&pre_srv_desc), Some(&mut prefilter_srv))?;
+        }
+        let prefilter_srv = prefilter_srv.unwrap();
+
+        let mut uavs: Vec<ID3D11UnorderedAccessView> = Vec::with_capacity(5);
+        for mip in 0..5u32 {
+            let mut uav_desc = D3D11_UNORDERED_ACCESS_VIEW_DESC {
+                Format: DXGI_FORMAT_R16_FLOAT,
+                ViewDimension: D3D11_UAV_DIMENSION_TEXTURE2D,
+                ..Default::default()
+            };
+            uav_desc.Anonymous.Texture2D.MipSlice = mip;
+            let mut uav = None;
+            unsafe {
+                device.CreateUnorderedAccessView(&pre_tex, Some(&uav_desc), Some(&mut uav))?;
+            }
+            uavs.push(uav.unwrap());
+        }
+        let prefilter_uavs: [ID3D11UnorderedAccessView; 5] = uavs
+            .try_into()
+            .map_err(|_| anyhow!("Failed collecting 5 prefilter UAVs"))?;
+
+        let (ao_a_srv, ao_a_uav) = create_rw_2d(device, width, height, DXGI_FORMAT_R8_UNORM)?;
+        let (ao_b_srv, ao_b_uav) = create_rw_2d(device, width, height, DXGI_FORMAT_R8_UNORM)?;
+        let (edges_srv, edges_uav) = create_rw_2d(device, width, height, DXGI_FORMAT_R8_UNORM)?;
+        let (occ0_srv, occ0_uav) = create_rw_2d(device, width, height, DXGI_FORMAT_R8G8B8A8_UNORM)?;
+        let (occ1_srv, occ1_uav) = create_rw_2d(device, width, height, DXGI_FORMAT_R8G8B8A8_UNORM)?;
+        let (velocity_srv, velocity_uav) =
+            create_rw_2d(device, width, height, DXGI_FORMAT_R16G16_FLOAT)?;
+
+        // Sentinel GBuffer4 buffer [f16::MAX, 0.0] across the viewport so ScreenSpaceVelocity.shcd
+        // takes the camera-reprojection path for all static pixels.
+        let sentinel_pair: [u16; 2] = [0x7BFFu16, 0u16];
+        let sentinel_data = vec![sentinel_pair; (width * height) as usize];
+        let static_vel_sentinel_srv = create_2d_srv(
+            device,
+            DXGI_FORMAT_R16G16_FLOAT,
+            width,
+            height,
+            &[D3D11_SUBRESOURCE_DATA {
+                pSysMem: sentinel_data.as_ptr().cast(),
+                SysMemPitch: width * 4,
+                SysMemSlicePitch: 0,
+            }],
+        )?;
+
+        let prev_depth_desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R24G8_TYPELESS,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut prev_depth_tex = None;
+        let mut prev_depth_srv = None;
+        unsafe {
+            device.CreateTexture2D(&prev_depth_desc, None, Some(&mut prev_depth_tex))?;
+            let pd = prev_depth_tex.unwrap();
+            let mut pd_srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
+                Format: DXGI_FORMAT_R24_UNORM_X8_TYPELESS,
+                ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2D,
+                ..Default::default()
+            };
+            pd_srv_desc.Anonymous.Texture2D.MipLevels = 1;
+            device.CreateShaderResourceView(&pd, Some(&pd_srv_desc), Some(&mut prev_depth_srv))?;
+            prev_depth_tex = Some(pd);
+        }
+
+        Ok(Self {
+            width,
+            height,
+            prefilter_srv,
+            prefilter_uavs,
+            ao_a_srv,
+            ao_a_uav,
+            ao_b_srv,
+            ao_b_uav,
+            edges_srv,
+            edges_uav,
+            occ_srv: [occ0_srv, occ1_srv],
+            occ_uav: [occ0_uav, occ1_uav],
+            velocity_srv,
+            velocity_uav,
+            static_vel_sentinel_srv,
+            prev_depth_tex: prev_depth_tex.unwrap(),
+            prev_depth_srv: prev_depth_srv.unwrap(),
+        })
+    }
+}
+
+fn load_cs(
+    device: &ID3D11Device,
+    assets: &mut GameAssets,
+    path: &str,
+) -> Result<ID3D11ComputeShader> {
+    let bytes = assets
+        .read_bytes(path)
+        .with_context(|| format!("Reading compute ShCd {path}"))?;
+    let prog = ShcdProgram::parse(path, &bytes)?;
+    let mut cs = None;
+    unsafe {
+        device
+            .CreateComputeShader(&prog.bytecode, None, Some(&mut cs))
+            .with_context(|| format!("CreateComputeShader failed for {path}"))?;
+    }
+    cs.ok_or_else(|| anyhow!("CreateComputeShader returned null for {path}"))
+}
+
+fn create_dyn_cb(device: &ID3D11Device, byte_width: u32) -> Result<ID3D11Buffer> {
+    let desc = D3D11_BUFFER_DESC {
+        ByteWidth: byte_width,
+        Usage: D3D11_USAGE_DYNAMIC,
+        BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+        CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+        MiscFlags: 0,
+        StructureByteStride: 0,
+    };
+    let mut buf = None;
+    unsafe {
+        device.CreateBuffer(&desc, None, Some(&mut buf))?;
+    }
+    buf.ok_or_else(|| anyhow!("CreateBuffer (gtao CB) returned null"))
+}
+
+fn write_dyn_cb(ctx: &ID3D11DeviceContext, buf: &ID3D11Buffer, data: &[u8]) -> Result<()> {
+    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    unsafe {
+        ctx.Map(buf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
+        std::ptr::copy_nonoverlapping(data.as_ptr(), mapped.pData.cast::<u8>(), data.len());
+        ctx.Unmap(buf, 0);
+    }
+    Ok(())
+}
+
+fn create_rw_2d(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+    format: DXGI_FORMAT,
+) -> Result<(ID3D11ShaderResourceView, ID3D11UnorderedAccessView)> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: format,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_UNORDERED_ACCESS.0) as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let mut tex: Option<ID3D11Texture2D> = None;
+    unsafe {
+        device.CreateTexture2D(&desc, None, Some(&mut tex))?;
+    }
+    let tex = tex.unwrap();
+
+    let mut srv = None;
+    let mut uav = None;
+    unsafe {
+        device.CreateShaderResourceView(&tex, None, Some(&mut srv))?;
+        device.CreateUnorderedAccessView(&tex, None, Some(&mut uav))?;
+    }
+    Ok((srv.unwrap(), uav.unwrap()))
+}
+
+fn hilbert_index(mut x: u32, mut y: u32) -> u16 {
+    let mut index = 0u32;
+    let mut cur_level = HILBERT_WIDTH / 2;
+    while cur_level > 0 {
+        let region_x = u32::from((x & cur_level) > 0);
+        let region_y = u32::from((y & cur_level) > 0);
+        index += cur_level * cur_level * ((3 * region_x) ^ region_y);
+        if region_y == 0 {
+            if region_x == 1 {
+                x = (HILBERT_WIDTH - 1) - x;
+                y = (HILBERT_WIDTH - 1) - y;
+            }
+            std::mem::swap(&mut x, &mut y);
+        }
+        cur_level /= 2;
+    }
+    index as u16
+}
+
+fn create_hilbert_lut_srv(device: &ID3D11Device) -> Result<ID3D11ShaderResourceView> {
+    let mut data = vec![0u16; (HILBERT_WIDTH * HILBERT_WIDTH) as usize];
+    for y in 0..HILBERT_WIDTH {
+        for x in 0..HILBERT_WIDTH {
+            data[(y * HILBERT_WIDTH + x) as usize] = hilbert_index(x, y);
+        }
+    }
+    create_2d_srv(
+        device,
+        DXGI_FORMAT_R16_UNORM,
+        HILBERT_WIDTH,
+        HILBERT_WIDTH,
+        &[D3D11_SUBRESOURCE_DATA {
+            pSysMem: data.as_ptr().cast(),
+            SysMemPitch: HILBERT_WIDTH * 2,
+            SysMemSlicePitch: 0,
+        }],
+    )
+}
+
+const GTAO_PACK_CS_HLSL: &str = r#"
+Texture2D<float> tAo : register(t0);
+RWTexture2D<unorm float4> uOut : register(u0);
+
+[numthreads(8, 8, 1)]
+void CSMain(uint3 id : SV_DispatchThreadID) {
+    uint w, h;
+    uOut.GetDimensions(w, h);
+    if (id.x >= w || id.y >= h) return;
+    float ao = tAo.Load(int3(id.xy, 0));
+    uOut[id.xy] = float4(ao, ao, 0.5, 0.0);
+}
+"#;

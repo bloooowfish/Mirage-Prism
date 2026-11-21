@@ -1,0 +1,223 @@
+use std::path::PathBuf;
+
+use anyhow::{Result, anyhow, bail};
+use glam::Vec3;
+
+use crate::renderer::camera::Camera;
+
+pub const DEFAULT_GAME_DIR: &str = r"D:\SquareEnix\FINAL FANTASY XIV - A Realm Reborn\game";
+pub const DEFAULT_DB_PATH: &str = r"E:\FF14\Repos\PrivateTest\Foundation\world.db";
+
+#[derive(Debug)]
+pub struct CliArgs {
+    pub game_dir: PathBuf,
+    pub db_path: Option<PathBuf>,
+    pub estate_id: i64,
+    pub territory: Option<u16>,
+    pub table_only: bool,
+    pub catalog: Option<u16>,
+    pub stain: u8,
+    pub empty_room: bool,
+    pub screenshot: Option<PathBuf>,
+    pub cam: Option<Vec3>,
+    pub look: Option<Vec3>,
+    pub width: u32,
+    pub height: u32,
+    pub frames: u32,
+    pub benchmark: Option<u32>,
+    pub light_level: Option<u8>,
+    pub debug_mode: u32,
+    pub exposure: f32,
+    pub no_point_lights: bool,
+    pub no_gtao: bool,
+    pub no_shadows: bool,
+    pub no_omni_shadows: bool,
+    pub no_vfx: bool,
+    pub no_lightshafts: bool,
+    pub no_flicker: bool,
+    pub no_bloom: bool,
+    pub no_taa: bool,
+    pub no_fxaa: bool,
+    pub auto_exposure: bool,
+    pub eorzea_time: f32,
+}
+
+fn print_help() {
+    println!(
+        "\
+Mirage Prism — FFXIV 7.58 Standalone Housing Renderer (D3D11 + SqPack + Original DXBC)
+
+USAGE:
+  mirage-prism [OPTIONS]
+
+OPTIONS:
+  --game <path>          FFXIV game directory containing sqpack/
+                         (default: {DEFAULT_GAME_DIR})
+  --db <path>            SQLite world.db path (default: {DEFAULT_DB_PATH})
+  --estate <id>          land_ident from housing_estates (default: 34000003)
+  --territory <id>       Override TerritoryType ID (e.g. 1251)
+  --table-only           Render single furniture item only (no house shell)
+  --catalog <id>         HousingFurniture catalog_id for --table-only
+  --stain <id>           Stain dye ID (0..255) for --table-only (default: 0)
+  --empty-room           Render territory shell + interior fixtures without furniture
+  --screenshot <png>     Render offscreen, write PNG, and exit
+  --cam <x,y,z>          Initial camera position
+  --look <x,y,z>         Initial camera look target
+  --size <WxH>           Window/render resolution (default: 1280x720)
+  --frames <N>           Number of warmup frames before screenshot (default: 8)
+  --benchmark <N>        Run N offscreen frames with GPU sync and report timings
+  --light-level <0..5>   Override estate light_level (0=brightest, 5=dimmest)
+  --eorzea-time <0..24>  Set Eorzea time of day in hours (default: 12.0)
+  --debug-mode <1..9>    1=Lit, 2=Albedo, 3=Normal, 4=Spec/Rough, 5=LightDiff, 6=Depth, 7=Wire, 8=GTAO, 9=Shadow
+  --exposure <f>         Display exposure multiplier (default: 1.0)
+  --no-point-lights      Disable deferred SGB local lights
+  --no-gtao              Disable XeGTAO ambient occlusion compute pass
+  --no-shadows           Disable directional shadow map pass
+  --no-omni-shadows      Disable static omni/spot local light shadow maps
+  --no-vfx               Disable furniture .avfx particle/ribbon/model emitters
+  --no-lightshafts       Disable window sunbeam lightshaft meshes
+  --no-flicker           Disable flame/candle point light flicker modulation
+  --no-bloom             Disable bloom glare pass
+  --no-taa               Disable Halton jitter + GtaoTAA + full-frame TAA
+  --no-fxaa              Disable FXAA antialiasing pass
+  --auto-exposure        Enable native MeasureLum + AdaptLum eye adaptation
+  -h, --help             Show this help
+"
+    );
+}
+
+fn parse_vec3(s: &str) -> Result<Vec3> {
+    let parts: Vec<&str> = s.split(',').collect();
+    if parts.len() != 3 {
+        bail!("Expected x,y,z vector, got: {s}");
+    }
+    Ok(Vec3::new(
+        parts[0].trim().parse()?,
+        parts[1].trim().parse()?,
+        parts[2].trim().parse()?,
+    ))
+}
+
+fn parse_size(s: &str) -> Result<(u32, u32)> {
+    let parts: Vec<&str> = s.split(['x', 'X']).collect();
+    if parts.len() != 2 {
+        bail!("Expected WxH size, got: {s}");
+    }
+    let w: u32 = parts[0].trim().parse()?;
+    let h: u32 = parts[1].trim().parse()?;
+    if w < 64 || h < 64 || w > 7680 || h > 4320 {
+        bail!("Invalid viewport dimensions: {w}x{h}");
+    }
+    Ok((w, h))
+}
+
+pub fn parse_args() -> Result<CliArgs> {
+    let mut args = CliArgs {
+        game_dir: PathBuf::from(DEFAULT_GAME_DIR),
+        db_path: Some(PathBuf::from(DEFAULT_DB_PATH)),
+        estate_id: 34_000_003,
+        territory: None,
+        table_only: false,
+        catalog: None,
+        stain: 0,
+        empty_room: false,
+        screenshot: None,
+        cam: None,
+        look: None,
+        width: 1280,
+        height: 720,
+        frames: 8,
+        benchmark: None,
+        light_level: None,
+        debug_mode: 1,
+        exposure: 1.0,
+        no_point_lights: false,
+        no_gtao: false,
+        no_shadows: false,
+        no_omni_shadows: false,
+        no_vfx: false,
+        no_lightshafts: false,
+        no_flicker: false,
+        no_bloom: false,
+        no_taa: false,
+        no_fxaa: false,
+        auto_exposure: false,
+        eorzea_time: 12.0,
+    };
+
+    let mut it = std::env::args().skip(1);
+    while let Some(flag) = it.next() {
+        let next = |f: &str, it: &mut dyn Iterator<Item = String>| -> Result<String> {
+            it.next().ok_or_else(|| anyhow!("Missing value for {f}"))
+        };
+        match flag.as_str() {
+            "-h" | "--help" => {
+                print_help();
+                std::process::exit(0);
+            }
+            "--game" => args.game_dir = PathBuf::from(next("--game", &mut it)?),
+            "--db" => {
+                let val = next("--db", &mut it)?;
+                args.db_path = if val.eq_ignore_ascii_case("none") {
+                    None
+                } else {
+                    Some(PathBuf::from(val))
+                };
+            }
+            "--estate" => args.estate_id = next("--estate", &mut it)?.parse()?,
+            "--territory" => args.territory = Some(next("--territory", &mut it)?.parse()?),
+            "--table-only" => args.table_only = true,
+            "--catalog" => args.catalog = Some(next("--catalog", &mut it)?.parse()?),
+            "--stain" => args.stain = next("--stain", &mut it)?.parse()?,
+            "--empty-room" => args.empty_room = true,
+            "--screenshot" => args.screenshot = Some(PathBuf::from(next("--screenshot", &mut it)?)),
+            "--cam" => args.cam = Some(parse_vec3(&next("--cam", &mut it)?)?),
+            "--look" => args.look = Some(parse_vec3(&next("--look", &mut it)?)?),
+            "--size" => {
+                let (w, h) = parse_size(&next("--size", &mut it)?)?;
+                args.width = w;
+                args.height = h;
+            }
+            "--frames" => args.frames = next("--frames", &mut it)?.parse()?,
+            "--benchmark" => args.benchmark = Some(next("--benchmark", &mut it)?.parse()?),
+            "--light-level" => {
+                let ll: u8 = next("--light-level", &mut it)?.parse()?;
+                args.light_level = Some(ll.min(5));
+            }
+            "--eorzea-time" => {
+                let et: f32 = next("--eorzea-time", &mut it)?.parse()?;
+                args.eorzea_time = et.rem_euclid(24.0);
+            }
+            "--debug-mode" => {
+                let m: u32 = next("--debug-mode", &mut it)?.parse()?;
+                args.debug_mode = m.clamp(1, 9);
+            }
+            "--exposure" => args.exposure = next("--exposure", &mut it)?.parse()?,
+            "--no-point-lights" => args.no_point_lights = true,
+            "--no-gtao" => args.no_gtao = true,
+            "--no-shadows" => args.no_shadows = true,
+            "--no-omni-shadows" => args.no_omni_shadows = true,
+            "--no-vfx" => args.no_vfx = true,
+            "--no-lightshafts" => args.no_lightshafts = true,
+            "--no-flicker" => args.no_flicker = true,
+            "--no-bloom" => args.no_bloom = true,
+            "--no-taa" => args.no_taa = true,
+            "--no-fxaa" => args.no_fxaa = true,
+            "--auto-exposure" => args.auto_exposure = true,
+            other => bail!("Unknown CLI flag: {other}"),
+        }
+    }
+    Ok(args)
+}
+
+pub fn default_camera(args: &CliArgs) -> Camera {
+    if args.table_only {
+        let pos = args.cam.unwrap_or(Vec3::new(1.2, 1.1, 1.2));
+        let look = args.look.unwrap_or(Vec3::new(0.0, 0.4, 0.0));
+        Camera::look_at(pos, look)
+    } else {
+        let pos = args.cam.unwrap_or(Vec3::new(0.0, 3.2, 10.5));
+        let look = args.look.unwrap_or(Vec3::new(0.0, 2.5, -6.0));
+        Camera::look_at(pos, look)
+    }
+}

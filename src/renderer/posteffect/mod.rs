@@ -1,0 +1,796 @@
+mod resources;
+mod shaders;
+
+use anyhow::Result;
+use bytemuck::cast_slice;
+use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BLEND_ONE, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_ZERO, D3D11_COLOR_WRITE_ENABLE_ALL,
+    D3D11_COLOR_WRITE_ENABLE_BLUE, D3D11_COLOR_WRITE_ENABLE_GREEN, D3D11_COLOR_WRITE_ENABLE_RED,
+    D3D11_SUBRESOURCE_DATA, D3D11_VIEWPORT, ID3D11BlendState, ID3D11Buffer,
+    ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
+    ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
+    ID3D11Texture2D, ID3D11VertexShader,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
+};
+
+use self::resources::{
+    BlurStepParam, LumTarget, PostTargets, build_color_filter_cb, create_blend, create_color_lut_tex,
+    create_disabled_ds, create_dyn_cb, create_dynamic_rgba16f_tex, create_ps, create_rt, create_vs,
+    load_shcd_ps, write_cb,
+};
+use self::shaders::{
+    BLOOM_BLUR_VS_HLSL, COPY_PS_HLSL, LUM_VS_HLSL, LUMA_PREP_PS_HLSL, POST_VS_HLSL,
+    TAA_RESOLVE_PS_HLSL,
+};
+use crate::assets::GameAssets;
+use crate::assets::env::{EvaluatedEnv, ZoneEnvironment};
+use crate::renderer::gpu_cache::create_2d_srv;
+
+/// Native FFXIV 7.58 post-processing chain:
+/// `ToneMapLut` -> `ToneMapping` (fixing `bg_composite` `sqrt` encoding) ->
+/// optional Bloom (`BrightPassFilterUpdate` -> 2x `BloomBlur_Linear` -> `GlareComposite`) ->
+/// optional `ColorFilter` -> Temporal Anti-Aliasing (`TAA_RESOLVE_PS_HLSL` + CAS sharpen) ->
+/// Luma pack -> `FXAA`.
+pub struct PostEffectPipeline {
+    post_vs: ID3D11VertexShader,
+    bloom_vs: ID3D11VertexShader,
+    lum_vs: ID3D11VertexShader,
+    luma_ps: ID3D11PixelShader,
+    copy_ps: ID3D11PixelShader,
+    taa_ps: ID3D11PixelShader,
+    ps_measure_lum_init: ID3D11PixelShader,
+    ps_measure_lum_iter: ID3D11PixelShader,
+    ps_measure_lum_final: ID3D11PixelShader,
+    ps_adapt_lum: ID3D11PixelShader,
+    ps_tonemap_lut: ID3D11PixelShader,
+    ps_tonemapping: ID3D11PixelShader,
+    ps_brightpass: ID3D11PixelShader,
+    ps_bloom_blur: ID3D11PixelShader,
+    ps_glare_comp: ID3D11PixelShader,
+    ps_color_filter: ID3D11PixelShader,
+    ps_fxaa: ID3D11PixelShader,
+
+    tonemap_lut_rtv: ID3D11RenderTargetView,
+    tonemap_lut_srv: ID3D11ShaderResourceView,
+    adapted_lum_tex: ID3D11Texture2D,
+    adapted_lum_srv: ID3D11ShaderResourceView,
+    lum_chain: [LumTarget; 4],
+    adapted_auto: [LumTarget; 2],
+    adapt_idx: usize,
+    adapt_valid: bool,
+    bright_geom_srv: ID3D11ShaderResourceView,
+    color_lut_srv: ID3D11ShaderResourceView,
+
+    cb_common_tex: ID3D11Buffer,
+    cb_lum_step: ID3D11Buffer,
+    cb_lum_mul: ID3D11Buffer,
+    cb_adapt: ID3D11Buffer,
+    cb_tonemap: ID3D11Buffer,
+    cb_brightpass: ID3D11Buffer,
+    cb_blur_step: ID3D11Buffer,
+    cb_glare: ID3D11Buffer,
+    cb_cf_mat: ID3D11Buffer,
+    cb_cf_lut: ID3D11Buffer,
+    cb_taa: ID3D11Buffer,
+    cb_fxaa_res: ID3D11Buffer,
+    cb_fxaa_param: ID3D11Buffer,
+
+    bs_opaque: ID3D11BlendState,
+    bs_glare_add: ID3D11BlendState,
+    bs_rgb_only: ID3D11BlendState,
+    ds_disabled: ID3D11DepthStencilState,
+    last_exposure_lum: f32,
+    taa_curr: usize,
+    taa_history_valid: bool,
+    targets: PostTargets,
+}
+
+impl PostEffectPipeline {
+    pub fn new(
+        device: &ID3D11Device,
+        assets: &mut GameAssets,
+        env: &ZoneEnvironment,
+        width: u32,
+        height: u32,
+    ) -> Result<Self> {
+        let post_vs = create_vs(device, POST_VS_HLSL, "VSMain")?;
+        let bloom_vs = create_vs(device, BLOOM_BLUR_VS_HLSL, "VSMain")?;
+        let lum_vs = create_vs(device, LUM_VS_HLSL, "VSMain")?;
+        let luma_ps = create_ps(device, LUMA_PREP_PS_HLSL, "PSMain")?;
+        let copy_ps = create_ps(device, COPY_PS_HLSL, "PSMain")?;
+        let taa_ps = create_ps(device, TAA_RESOLVE_PS_HLSL, "PSMain")?;
+
+        let ps_measure_lum_init =
+            load_shcd_ps(device, assets, "shader/sm5/posteffect/MeasureLumInitial.shcd")?;
+        let ps_measure_lum_iter = load_shcd_ps(
+            device,
+            assets,
+            "shader/sm5/posteffect/MeasureLumIterative.shcd",
+        )?;
+        let ps_measure_lum_final =
+            load_shcd_ps(device, assets, "shader/sm5/posteffect/MeasureLumFinal.shcd")?;
+        let ps_adapt_lum = load_shcd_ps(device, assets, "shader/sm5/posteffect/AdaptLum.shcd")?;
+        let ps_tonemap_lut = load_shcd_ps(device, assets, "shader/sm5/posteffect/ToneMapLut.shcd")?;
+        let ps_tonemapping = load_shcd_ps(device, assets, "shader/sm5/posteffect/ToneMapping.shcd")?;
+        let ps_brightpass =
+            load_shcd_ps(device, assets, "shader/sm5/posteffect/BrightPassFilterUpdate.shcd")?;
+        let ps_bloom_blur =
+            load_shcd_ps(device, assets, "shader/sm5/posteffect/BloomBlur_Linear.shcd")?;
+        let ps_glare_comp =
+            load_shcd_ps(device, assets, "shader/sm5/posteffect/GlareComposite.shcd")?;
+        let ps_color_filter =
+            load_shcd_ps(device, assets, "shader/sm5/posteffect/ColorFilter.shcd")?;
+        let ps_fxaa = load_shcd_ps(device, assets, "shader/sm5/posteffect/FXAA.shcd")?;
+
+        let (_, tonemap_lut_rtv, tonemap_lut_srv) =
+            create_rt(device, 256, 1, DXGI_FORMAT_R16G16B16A16_FLOAT)?;
+
+        let (adapted_lum_tex, adapted_lum_srv) = create_dynamic_rgba16f_tex(device, 1, 1)?;
+        let lum_chain = [
+            LumTarget::new(device, 64)?,
+            LumTarget::new(device, 16)?,
+            LumTarget::new(device, 4)?,
+            LumTarget::new(device, 1)?,
+        ];
+        let adapted_auto = [LumTarget::new(device, 1)?, LumTarget::new(device, 1)?];
+
+        // Dummy geometry depth tag for BrightPassFilterUpdate ([1.0, 1.0, 0.0, 1.0])
+        let bright_geom_bytes = [255u8, 255, 0, 255];
+        let bright_geom_srv = create_2d_srv(
+            device,
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+            1,
+            1,
+            &[D3D11_SUBRESOURCE_DATA {
+                pSysMem: bright_geom_bytes.as_ptr().cast(),
+                SysMemPitch: 4,
+                SysMemSlicePitch: 0,
+            }],
+        )?;
+
+        let (_, color_lut_srv) = create_color_lut_tex(device, env)?;
+
+        let cb_common_tex = create_dyn_cb(device, 16)?;
+        let cb_lum_step = create_dyn_cb(device, 16)?;
+        let cb_lum_mul = create_dyn_cb(device, 16)?;
+        let cb_adapt = create_dyn_cb(device, 16)?;
+        let cb_tonemap = create_dyn_cb(device, 32)?;
+        let cb_brightpass = create_dyn_cb(device, 16)?;
+        let cb_blur_step = create_dyn_cb(device, 16)?;
+        let cb_glare = create_dyn_cb(device, 16)?;
+        let cb_cf_mat = create_dyn_cb(device, 48)?;
+        let cb_cf_lut = create_dyn_cb(device, 16)?;
+        let cb_taa = create_dyn_cb(device, 32)?;
+        let cb_fxaa_res = create_dyn_cb(device, 32)?;
+        let cb_fxaa_param = create_dyn_cb(device, 16)?;
+
+        let bs_opaque = create_blend(
+            device,
+            false,
+            D3D11_BLEND_ONE,
+            D3D11_BLEND_ZERO,
+            D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+        )?;
+        let bs_glare_add = create_blend(
+            device,
+            true,
+            D3D11_BLEND_SRC_ALPHA,
+            D3D11_BLEND_ONE,
+            D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+        )?;
+        let rgb_mask = (D3D11_COLOR_WRITE_ENABLE_RED.0
+            | D3D11_COLOR_WRITE_ENABLE_GREEN.0
+            | D3D11_COLOR_WRITE_ENABLE_BLUE.0) as u8;
+        let bs_rgb_only =
+            create_blend(device, false, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, rgb_mask)?;
+
+        let ds_disabled = create_disabled_ds(device)?;
+        let targets = PostTargets::new(device, width, height)?;
+
+        Ok(Self {
+            post_vs,
+            bloom_vs,
+            lum_vs,
+            luma_ps,
+            copy_ps,
+            taa_ps,
+            ps_measure_lum_init,
+            ps_measure_lum_iter,
+            ps_measure_lum_final,
+            ps_adapt_lum,
+            ps_tonemap_lut,
+            ps_tonemapping,
+            ps_brightpass,
+            ps_bloom_blur,
+            ps_glare_comp,
+            ps_color_filter,
+            ps_fxaa,
+            tonemap_lut_rtv,
+            tonemap_lut_srv,
+            adapted_lum_tex,
+            adapted_lum_srv,
+            lum_chain,
+            adapted_auto,
+            adapt_idx: 0,
+            adapt_valid: false,
+            bright_geom_srv,
+            color_lut_srv,
+            cb_common_tex,
+            cb_lum_step,
+            cb_lum_mul,
+            cb_adapt,
+            cb_tonemap,
+            cb_brightpass,
+            cb_blur_step,
+            cb_glare,
+            cb_cf_mat,
+            cb_cf_lut,
+            cb_taa,
+            cb_fxaa_res,
+            cb_fxaa_param,
+            bs_opaque,
+            bs_glare_add,
+            bs_rgb_only,
+            ds_disabled,
+            last_exposure_lum: -1.0,
+            taa_curr: 0,
+            taa_history_valid: false,
+            targets,
+        })
+    }
+
+    pub fn resize(&mut self, device: &ID3D11Device, width: u32, height: u32) -> Result<()> {
+        if self.targets.width == width && self.targets.height == height {
+            return Ok(());
+        }
+        self.targets = PostTargets::new(device, width, height)?;
+        self.taa_curr = 0;
+        self.taa_history_valid = false;
+        Ok(())
+    }
+
+    pub fn reset_history(&mut self) {
+        self.taa_history_valid = false;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn execute(
+        &mut self,
+        ctx: &ID3D11DeviceContext,
+        hdr_srv: &ID3D11ShaderResourceView,
+        depth_copy_srv: &ID3D11ShaderResourceView,
+        velocity_srv: &ID3D11ShaderResourceView,
+        present_rtv: &ID3D11RenderTargetView,
+        linear_clamp: &ID3D11SamplerState,
+        point_clamp: &ID3D11SamplerState,
+        rs_cull_none: &ID3D11RasterizerState,
+        env: &EvaluatedEnv,
+        exposure: f32,
+        dt_sec: f32,
+        enable_auto_exposure: bool,
+        enable_bloom: bool,
+        enable_taa: bool,
+        enable_fxaa: bool,
+    ) -> Result<()> {
+        let w = self.targets.width as f32;
+        let h = self.targets.height as f32;
+        unsafe {
+            ctx.OMSetDepthStencilState(&self.ds_disabled, 0);
+            ctx.RSSetState(rs_cull_none);
+            ctx.IASetInputLayout(None);
+            ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx.OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+        }
+
+        let active_lum_srv = self.run_eye_adaptation(
+            ctx,
+            hdr_srv,
+            linear_clamp,
+            point_clamp,
+            env,
+            w,
+            h,
+            exposure,
+            dt_sec,
+            enable_auto_exposure,
+        )?;
+        self.run_tonemapping(ctx, hdr_srv, &active_lum_srv, linear_clamp, point_clamp, env, w, h)?;
+
+        if enable_bloom {
+            self.run_bloom(ctx, hdr_srv, linear_clamp, point_clamp, w, h)?;
+        }
+
+        let use_cf = self.run_color_filter(ctx, linear_clamp, env)?;
+        self.run_taa_and_fxaa(
+            ctx,
+            depth_copy_srv,
+            velocity_srv,
+            present_rtv,
+            linear_clamp,
+            point_clamp,
+            w,
+            h,
+            use_cf,
+            enable_taa,
+            enable_fxaa,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_eye_adaptation(
+        &mut self,
+        ctx: &ID3D11DeviceContext,
+        hdr_srv: &ID3D11ShaderResourceView,
+        linear_clamp: &ID3D11SamplerState,
+        point_clamp: &ID3D11SamplerState,
+        env: &EvaluatedEnv,
+        w: f32,
+        h: f32,
+        exposure: f32,
+        dt_sec: f32,
+        enable_auto_exposure: bool,
+    ) -> Result<ID3D11ShaderResourceView> {
+        let empty_srvs: [Option<ID3D11ShaderResourceView>; 4] = Default::default();
+        if !enable_auto_exposure {
+            self.adapt_valid = false;
+            let adapted = (exposure * env.tonemap_exposure).clamp(0.05, 8.0);
+            if (adapted - self.last_exposure_lum).abs() > 1e-4 {
+                let half_vals = [
+                    half::f16::from_f32(adapted).to_bits(),
+                    half::f16::from_f32(adapted).to_bits(),
+                    half::f16::from_f32(adapted).to_bits(),
+                    half::f16::from_f32(1.0).to_bits(),
+                ];
+                unsafe {
+                    ctx.UpdateSubresource(
+                        &self.adapted_lum_tex,
+                        0,
+                        None,
+                        half_vals.as_ptr().cast(),
+                        8,
+                        0,
+                    );
+                }
+                self.last_exposure_lum = adapted;
+            }
+            return Ok(self.adapted_lum_srv.clone());
+        }
+
+        let stages: [(&ID3D11PixelShader, &ID3D11ShaderResourceView, f32, f32, usize); 4] = [
+            (&self.ps_measure_lum_init, hdr_srv, w, h, 0),
+            (&self.ps_measure_lum_iter, &self.lum_chain[0].srv, 64.0, 64.0, 1),
+            (&self.ps_measure_lum_iter, &self.lum_chain[1].srv, 16.0, 16.0, 2),
+            (&self.ps_measure_lum_final, &self.lum_chain[2].srv, 4.0, 4.0, 3),
+        ];
+        write_cb(ctx, &self.cb_lum_mul, cast_slice(&[1.0f32; 4]))?;
+        for (idx, (ps, src_srv, sw, sh, dst_idx)) in stages.into_iter().enumerate() {
+            let dst = &self.lum_chain[dst_idx];
+            write_cb(ctx, &self.cb_lum_step, cast_slice(&[1.0 / sw, 1.0 / sh, 0.0, 0.0]))?;
+            let sz = dst.size as f32;
+            unsafe {
+                ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                    TopLeftX: 0.0,
+                    TopLeftY: 0.0,
+                    Width: sz,
+                    Height: sz,
+                    MinDepth: 0.0,
+                    MaxDepth: 1.0,
+                }]));
+                ctx.OMSetRenderTargets(Some(&[Some(dst.rtv.clone())]), None);
+                ctx.VSSetShader(&self.lum_vs, None);
+                ctx.VSSetConstantBuffers(0, Some(&[Some(self.cb_lum_step.clone())]));
+                ctx.PSSetShader(ps, None);
+                if idx == 0 {
+                    ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb_lum_mul.clone())]));
+                }
+                ctx.PSSetShaderResources(0, Some(&[Some(src_srv.clone())]));
+                ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
+                ctx.Draw(3, 0);
+                ctx.PSSetShaderResources(0, Some(&empty_srvs));
+            }
+        }
+
+        let prev_idx = self.adapt_idx;
+        let next_idx = 1 - prev_idx;
+        let adapt_rate = if !self.adapt_valid {
+            1.0
+        } else {
+            (dt_sec * 3.0).clamp(0.05, 1.0)
+        };
+        let adapt_cb = [0.65f32, 1.65, adapt_rate, 0.18 * exposure];
+        write_cb(ctx, &self.cb_adapt, cast_slice(&adapt_cb))?;
+        unsafe {
+            ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: 1.0,
+                Height: 1.0,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            }]));
+            ctx.OMSetRenderTargets(Some(&[Some(self.adapted_auto[next_idx].rtv.clone())]), None);
+            ctx.VSSetShader(&self.post_vs, None);
+            ctx.PSSetShader(&self.ps_adapt_lum, None);
+            ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb_adapt.clone())]));
+            ctx.PSSetShaderResources(
+                0,
+                Some(&[
+                    Some(self.lum_chain[3].srv.clone()),
+                    Some(self.adapted_auto[prev_idx].srv.clone()),
+                ]),
+            );
+            ctx.PSSetSamplers(
+                0,
+                Some(&[Some(point_clamp.clone()), Some(point_clamp.clone())]),
+            );
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&empty_srvs));
+        }
+        self.adapt_idx = next_idx;
+        self.adapt_valid = true;
+        Ok(self.adapted_auto[next_idx].srv.clone())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_tonemapping(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        hdr_srv: &ID3D11ShaderResourceView,
+        active_lum_srv: &ID3D11ShaderResourceView,
+        linear_clamp: &ID3D11SamplerState,
+        point_clamp: &ID3D11SamplerState,
+        env: &EvaluatedEnv,
+        w: f32,
+        h: f32,
+    ) -> Result<()> {
+        let empty_srvs: [Option<ID3D11ShaderResourceView>; 4] = Default::default();
+        // cToneMapParam[2]: max_lum = 8.0, LUT width = 256
+        let max_lum = 8.0f32;
+        let lut_w = 256.0f32;
+        let tm_params: [[f32; 4]; 2] = [
+            [1.0, env.tonemap_curve_blend.clamp(0.0, 1.0), 1.0 / max_lum, 0.0],
+            [
+                0.5 / lut_w,
+                1.0 - 0.5 / lut_w,
+                max_lum / (1.0 - 1.0 / lut_w),
+                max_lum * 0.5 / (lut_w - 1.0),
+            ],
+        ];
+        write_cb(ctx, &self.cb_tonemap, cast_slice(&tm_params))?;
+        write_cb(ctx, &self.cb_common_tex, cast_slice(&[1.0f32, 1.0, 0.0, 0.0]))?;
+
+        unsafe {
+            // 1. ToneMapLut.shcd -> 256x1 R16G16B16A16_FLOAT LUT
+            ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: lut_w,
+                Height: 1.0,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            }]));
+            ctx.OMSetRenderTargets(Some(&[Some(self.tonemap_lut_rtv.clone())]), None);
+            ctx.OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            ctx.VSSetShader(&self.post_vs, None);
+            ctx.PSSetShader(&self.ps_tonemap_lut, None);
+            ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb_tonemap.clone())]));
+            ctx.PSSetShaderResources(0, Some(&[Some(active_lum_srv.clone())]));
+            ctx.PSSetSamplers(0, Some(&[Some(point_clamp.clone())]));
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&empty_srvs));
+
+            // 2. ToneMapping.shcd (squares sqrt HDR -> applies LUT -> sqrt)
+            ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: w,
+                Height: h,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            }]));
+            ctx.OMSetRenderTargets(Some(&[Some(self.targets.post_a_rtv.clone())]), None);
+            ctx.PSSetShader(&self.ps_tonemapping, None);
+            ctx.PSSetConstantBuffers(
+                0,
+                Some(&[Some(self.cb_common_tex.clone()), Some(self.cb_tonemap.clone())]),
+            );
+            ctx.PSSetShaderResources(
+                0,
+                Some(&[Some(hdr_srv.clone()), Some(self.tonemap_lut_srv.clone())]),
+            );
+            ctx.PSSetSamplers(
+                0,
+                Some(&[Some(linear_clamp.clone()), Some(linear_clamp.clone())]),
+            );
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&empty_srvs));
+        }
+        Ok(())
+    }
+
+    fn run_bloom(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        hdr_srv: &ID3D11ShaderResourceView,
+        linear_clamp: &ID3D11SamplerState,
+        point_clamp: &ID3D11SamplerState,
+        w: f32,
+        h: f32,
+    ) -> Result<()> {
+        let empty_srvs: [Option<ID3D11ShaderResourceView>; 4] = Default::default();
+        let bloom_dims = self.targets.bloom_dims;
+        let (bw0, bh0) = (bloom_dims[0].0 as f32, bloom_dims[0].1 as f32);
+        write_cb(ctx, &self.cb_brightpass, cast_slice(&[0.72f32, 0.0, 0.0, 0.0]))?;
+
+        unsafe {
+            let vp0 = D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: bw0,
+                Height: bh0,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            };
+            ctx.RSSetViewports(Some(&[vp0]));
+
+            // 3a. BrightPassFilterUpdate (quarter-res mip0)
+            ctx.OMSetRenderTargets(
+                Some(&[Some(self.targets.bloom_a_rtv[0].clone())]),
+                None,
+            );
+            ctx.VSSetShader(&self.post_vs, None);
+            ctx.PSSetShader(&self.ps_brightpass, None);
+            ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb_brightpass.clone())]));
+            ctx.PSSetShaderResources(
+                0,
+                Some(&[Some(hdr_srv.clone()), Some(self.bright_geom_srv.clone())]),
+            );
+            ctx.PSSetSamplers(
+                0,
+                Some(&[Some(linear_clamp.clone()), Some(point_clamp.clone())]),
+            );
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&empty_srvs));
+
+            // 3b. Progressive 3-mip Gaussian H+V pyramid (quarter -> eighth -> sixteenth)
+            ctx.VSSetShader(&self.bloom_vs, None);
+            ctx.PSSetShader(&self.ps_bloom_blur, None);
+            ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
+            for (mip, &(dim_w, dim_h)) in bloom_dims.iter().enumerate() {
+                let (mw, mh) = (dim_w as f32, dim_h as f32);
+                let src_srv = if mip == 0 {
+                    &self.targets.bloom_a_srv[0]
+                } else {
+                    &self.targets.bloom_a_srv[mip - 1]
+                };
+                ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                    TopLeftX: 0.0,
+                    TopLeftY: 0.0,
+                    Width: mw,
+                    Height: mh,
+                    MinDepth: 0.0,
+                    MaxDepth: 1.0,
+                }]));
+                let step_h = BlurStepParam {
+                    step: [1.0 / mw, 0.0],
+                    pad: [0.0; 2],
+                };
+                write_cb(ctx, &self.cb_blur_step, bytemuck::bytes_of(&step_h))?;
+                ctx.OMSetRenderTargets(
+                    Some(&[Some(self.targets.bloom_b_rtv[mip].clone())]),
+                    None,
+                );
+                ctx.VSSetConstantBuffers(0, Some(&[Some(self.cb_blur_step.clone())]));
+                ctx.PSSetShaderResources(0, Some(&[Some(src_srv.clone())]));
+                ctx.Draw(3, 0);
+                ctx.PSSetShaderResources(0, Some(&empty_srvs));
+
+                let step_v = BlurStepParam {
+                    step: [0.0, 1.0 / mh],
+                    pad: [0.0; 2],
+                };
+                write_cb(ctx, &self.cb_blur_step, bytemuck::bytes_of(&step_v))?;
+                ctx.OMSetRenderTargets(
+                    Some(&[Some(self.targets.bloom_a_rtv[mip].clone())]),
+                    None,
+                );
+                ctx.VSSetConstantBuffers(0, Some(&[Some(self.cb_blur_step.clone())]));
+                ctx.PSSetShaderResources(
+                    0,
+                    Some(&[Some(self.targets.bloom_b_srv[mip].clone())]),
+                );
+                ctx.Draw(3, 0);
+                ctx.PSSetShaderResources(0, Some(&empty_srvs));
+            }
+
+            // 3c. GlareComposite all 3 bloom tiers additively onto post_a (full-res)
+            ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: w,
+                Height: h,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            }]));
+            ctx.OMSetRenderTargets(Some(&[Some(self.targets.post_a_rtv.clone())]), None);
+            ctx.OMSetBlendState(&self.bs_glare_add, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            ctx.VSSetShader(&self.post_vs, None);
+            ctx.PSSetShader(&self.ps_glare_comp, None);
+            ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
+            const WEIGHTS: [f32; 3] = [0.10, 0.07, 0.05];
+            for (mip, &(dim_w, dim_h)) in bloom_dims.iter().enumerate() {
+                let (mw, mh) = (dim_w as f32, dim_h as f32);
+                write_cb(
+                    ctx,
+                    &self.cb_glare,
+                    cast_slice(&[1.0 / mw, 1.0 / mh, 0.0, WEIGHTS[mip]]),
+                )?;
+                ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb_glare.clone())]));
+                ctx.PSSetShaderResources(
+                    0,
+                    Some(&[Some(self.targets.bloom_a_srv[mip].clone())]),
+                );
+                ctx.Draw(3, 0);
+                ctx.PSSetShaderResources(0, Some(&empty_srvs));
+            }
+            ctx.OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+        }
+        Ok(())
+    }
+
+    fn run_color_filter(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        linear_clamp: &ID3D11SamplerState,
+        env: &EvaluatedEnv,
+    ) -> Result<bool> {
+        if env.color_filter_strength <= 0.001 {
+            return Ok(false);
+        }
+        let empty_srvs: [Option<ID3D11ShaderResourceView>; 4] = Default::default();
+        let cf_cb = build_color_filter_cb(env);
+        write_cb(ctx, &self.cb_cf_mat, cast_slice(&cf_cb.matrix))?;
+        write_cb(ctx, &self.cb_cf_lut, cast_slice(&cf_cb.lut_param))?;
+        unsafe {
+            ctx.OMSetRenderTargets(Some(&[Some(self.targets.post_b_rtv.clone())]), None);
+            ctx.VSSetShader(&self.post_vs, None);
+            ctx.PSSetShader(&self.ps_color_filter, None);
+            ctx.PSSetConstantBuffers(
+                0,
+                Some(&[Some(self.cb_cf_mat.clone()), Some(self.cb_cf_lut.clone())]),
+            );
+            ctx.PSSetShaderResources(
+                0,
+                Some(&[Some(self.targets.post_a_srv.clone()), Some(self.color_lut_srv.clone())]),
+            );
+            ctx.PSSetSamplers(
+                0,
+                Some(&[Some(linear_clamp.clone()), Some(linear_clamp.clone())]),
+            );
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&empty_srvs));
+        }
+        Ok(true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_taa_and_fxaa(
+        &mut self,
+        ctx: &ID3D11DeviceContext,
+        depth_copy_srv: &ID3D11ShaderResourceView,
+        velocity_srv: &ID3D11ShaderResourceView,
+        present_rtv: &ID3D11RenderTargetView,
+        linear_clamp: &ID3D11SamplerState,
+        point_clamp: &ID3D11SamplerState,
+        w: f32,
+        h: f32,
+        use_cf: bool,
+        enable_taa: bool,
+        enable_fxaa: bool,
+    ) -> Result<()> {
+        let empty_srvs: [Option<ID3D11ShaderResourceView>; 4] = Default::default();
+        let current_color_srv = if use_cf {
+            &self.targets.post_b_srv
+        } else {
+            &self.targets.post_a_srv
+        };
+
+        let resolved_color_srv: &ID3D11ShaderResourceView = if enable_taa {
+            let prev_idx = self.taa_curr;
+            let next_idx = 1 - self.taa_curr;
+            self.taa_curr = next_idx;
+            let reset_flag = if self.taa_history_valid { 0.0f32 } else { 1.0f32 };
+            let taa_cb: [[f32; 4]; 2] = [
+                [w, h, 1.0 / w, 1.0 / h],
+                [reset_flag, 0.16, 1.25, 0.0],
+            ];
+            write_cb(ctx, &self.cb_taa, cast_slice(&taa_cb))?;
+            unsafe {
+                ctx.OMSetRenderTargets(
+                    Some(&[Some(self.targets.taa_rtv[next_idx].clone())]),
+                    None,
+                );
+                ctx.VSSetShader(&self.post_vs, None);
+                ctx.PSSetShader(&self.taa_ps, None);
+                ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb_taa.clone())]));
+                ctx.PSSetShaderResources(
+                    0,
+                    Some(&[
+                        Some(current_color_srv.clone()),
+                        Some(self.targets.taa_srv[prev_idx].clone()),
+                        Some(velocity_srv.clone()),
+                        Some(depth_copy_srv.clone()),
+                    ]),
+                );
+                ctx.PSSetSamplers(
+                    0,
+                    Some(&[Some(linear_clamp.clone()), Some(point_clamp.clone())]),
+                );
+                ctx.Draw(3, 0);
+                ctx.PSSetShaderResources(0, Some(&empty_srvs));
+            }
+            self.taa_history_valid = true;
+            &self.targets.taa_srv[next_idx]
+        } else {
+            self.taa_history_valid = false;
+            current_color_srv
+        };
+
+        let (luma_dst_rtv, fxaa_input_srv) = if use_cf && !enable_taa {
+            (&self.targets.post_a_rtv, &self.targets.post_a_srv)
+        } else {
+            (&self.targets.post_b_rtv, &self.targets.post_b_srv)
+        };
+        unsafe {
+            ctx.OMSetRenderTargets(Some(&[Some(luma_dst_rtv.clone())]), None);
+            ctx.VSSetShader(&self.post_vs, None);
+            ctx.PSSetShader(&self.luma_ps, None);
+            ctx.PSSetShaderResources(0, Some(&[Some(resolved_color_srv.clone())]));
+            ctx.PSSetSamplers(0, Some(&[Some(point_clamp.clone())]));
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&empty_srvs));
+
+            ctx.ClearRenderTargetView(present_rtv, &[0.0, 0.0, 0.0, 1.0]);
+            ctx.OMSetRenderTargets(Some(&[Some(present_rtv.clone())]), None);
+        }
+
+        if enable_fxaa {
+            let res_cb: [[f32; 4]; 2] = [
+                [1.0 / w, 1.0 / h, 1.0 - 0.5 / w, 1.0 - 0.5 / h],
+                [0.0; 4],
+            ];
+            let fxaa_param: [f32; 4] = [1.0 / w, 1.0 / h, 0.25, 0.166];
+            write_cb(ctx, &self.cb_fxaa_res, cast_slice(&res_cb))?;
+            write_cb(ctx, &self.cb_fxaa_param, cast_slice(&fxaa_param))?;
+            unsafe {
+                ctx.OMSetBlendState(&self.bs_rgb_only, Some(&[0.0; 4]), 0xFFFF_FFFF);
+                ctx.VSSetShader(&self.post_vs, None);
+                ctx.PSSetShader(&self.ps_fxaa, None);
+                ctx.PSSetConstantBuffers(
+                    0,
+                    Some(&[Some(self.cb_fxaa_res.clone()), Some(self.cb_fxaa_param.clone())]),
+                );
+                ctx.PSSetShaderResources(0, Some(&[Some(fxaa_input_srv.clone())]));
+                ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
+                ctx.Draw(3, 0);
+                ctx.OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            }
+        } else {
+            unsafe {
+                ctx.OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+                ctx.VSSetShader(&self.post_vs, None);
+                ctx.PSSetShader(&self.copy_ps, None);
+                ctx.PSSetShaderResources(0, Some(&[Some(fxaa_input_srv.clone())]));
+                ctx.PSSetSamplers(0, Some(&[Some(point_clamp.clone())]));
+                ctx.Draw(3, 0);
+            }
+        }
+        unsafe {
+            ctx.PSSetShaderResources(0, Some(&empty_srvs));
+        }
+        Ok(())
+    }
+}

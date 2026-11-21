@@ -1,0 +1,187 @@
+use bytemuck::cast_slice;
+use glam::{Mat4, Vec3, Vec4};
+
+#[derive(Clone, Debug)]
+pub struct Camera {
+    pub pos: Vec3,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub fov_y_rad: f32,
+    pub near: f32,
+    pub far: f32,
+    pub move_speed: f32,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self::look_at(Vec3::new(0.0, 3.2, 13.5), Vec3::new(0.0, 2.5, -4.0))
+    }
+}
+
+impl Camera {
+    pub fn look_at(pos: Vec3, target: Vec3) -> Self {
+        let dir = (target - pos).normalize_or_zero();
+        let dir = if dir.length_squared() < 1e-6 {
+            -Vec3::Z
+        } else {
+            dir
+        };
+        let pitch = dir.y.clamp(-0.999, 0.999).asin();
+        let yaw = dir.x.atan2(-dir.z);
+        Self {
+            pos,
+            yaw,
+            pitch,
+            fov_y_rad: 50.0f32.to_radians(),
+            near: 0.1,
+            far: 500.0,
+            move_speed: 6.0,
+        }
+    }
+
+    pub fn forward(&self) -> Vec3 {
+        let cp = self.pitch.cos();
+        Vec3::new(cp * self.yaw.sin(), self.pitch.sin(), -cp * self.yaw.cos()).normalize()
+    }
+
+    pub fn right(&self) -> Vec3 {
+        self.forward().cross(Vec3::Y).normalize()
+    }
+
+    pub fn rotate(&mut self, dx_pixels: f32, dy_pixels: f32) {
+        const SENSITIVITY: f32 = 0.0035;
+        self.yaw += dx_pixels * SENSITIVITY;
+        self.pitch = (self.pitch - dy_pixels * SENSITIVITY).clamp(-1.54, 1.54);
+    }
+
+    pub fn view_matrix(&self) -> Mat4 {
+        let f = self.forward();
+        let s = f.cross(Vec3::Y).normalize();
+        let u = s.cross(f);
+        Mat4::from_rows(
+            Vec4::new(s.x, s.y, s.z, -s.dot(self.pos)),
+            Vec4::new(u.x, u.y, u.z, -u.dot(self.pos)),
+            Vec4::new(-f.x, -f.y, -f.z, f.dot(self.pos)),
+            Vec4::new(0.0, 0.0, 0.0, 1.0),
+        )
+    }
+
+    /// Finite reverse-Z right-handed D3D11 projection: `-near -> 1.0`, `-far -> 0.0`.
+    pub fn projection_matrix(&self, aspect: f32) -> Mat4 {
+        let f = 1.0 / (self.fov_y_rad * 0.5).tan();
+        let near = self.near;
+        let far = self.far;
+        let inv_span = 1.0 / (far - near);
+        Mat4::from_cols(
+            Vec4::new(f / aspect.max(0.01), 0.0, 0.0, 0.0),
+            Vec4::new(0.0, f, 0.0, 0.0),
+            Vec4::new(0.0, 0.0, near * inv_span, -1.0),
+            Vec4::new(0.0, 0.0, near * far * inv_span, 0.0),
+        )
+    }
+
+    pub fn projection_matrix_jittered(&self, aspect: f32, jitter_ndc: [f32; 2]) -> Mat4 {
+        let mut p = self.projection_matrix(aspect);
+        p.z_axis.x -= jitter_ndc[0];
+        p.z_axis.y -= jitter_ndc[1];
+        p
+    }
+}
+
+pub fn halton_jitter_ndc(frame_index: u32, width: f32, height: f32) -> [f32; 2] {
+    const HALTON8: [[f32; 2]; 8] = [
+        [0.0, -0.1666667],
+        [-0.25, 0.1666667],
+        [0.25, -0.3888889],
+        [-0.375, -0.0555556],
+        [0.125, 0.2777778],
+        [-0.125, -0.2777778],
+        [0.375, 0.0555556],
+        [-0.4375, 0.3888889],
+    ];
+    let s = HALTON8[(frame_index as usize) % HALTON8.len()];
+    [s[0] * 2.0 / width.max(1.0), -s[1] * 2.0 / height.max(1.0)]
+}
+
+pub fn write_mat4_rows(dst: &mut [[f32; 4]], start_row: usize, mat: Mat4, row_count: usize) {
+    let t = mat.transpose();
+    let cols = [
+        t.x_axis.to_array(),
+        t.y_axis.to_array(),
+        t.z_axis.to_array(),
+        t.w_axis.to_array(),
+    ];
+    dst[start_row..(row_count + start_row)].copy_from_slice(&cols[..row_count]);
+}
+
+/// Packs the 944-byte (`59 * float4`) `g_CameraParameter` constant buffer used by FFXIV 7.58 shaders.
+pub fn pack_camera_parameter(
+    view: Mat4,
+    proj: Mat4,
+    prev_view: Mat4,
+    prev_proj: Mat4,
+    jitter_ndc: [f32; 2],
+    prev_jitter_ndc: [f32; 2],
+) -> [u8; 944] {
+    let mut rows = [[0.0f32; 4]; 59];
+    let inv_view = view.inverse();
+    let vp = proj * view;
+    let inv_vp = vp.inverse();
+    let inv_proj = proj.inverse();
+
+    let prev_inv_view = prev_view.inverse();
+    let prev_vp = prev_proj * prev_view;
+    let prev_inv_vp = prev_vp.inverse();
+    let prev_inv_proj = prev_proj.inverse();
+
+    write_mat4_rows(&mut rows, 0, view, 3);
+    write_mat4_rows(&mut rows, 3, inv_view, 3);
+    write_mat4_rows(&mut rows, 6, vp, 4);
+    write_mat4_rows(&mut rows, 10, inv_vp, 4);
+    write_mat4_rows(&mut rows, 14, inv_proj, 4);
+    write_mat4_rows(&mut rows, 18, proj, 4);
+    write_mat4_rows(&mut rows, 22, proj, 4);
+
+    // Previous frame matrices (rows 26..48)
+    write_mat4_rows(&mut rows, 26, prev_view, 3);
+    write_mat4_rows(&mut rows, 29, prev_inv_view, 3);
+    write_mat4_rows(&mut rows, 32, prev_vp, 4);
+    write_mat4_rows(&mut rows, 36, prev_inv_vp, 4);
+    write_mat4_rows(&mut rows, 40, prev_proj, 4);
+    write_mat4_rows(&mut rows, 44, prev_inv_proj, 4);
+
+    // m_ProjToProjPrevMatrix (offset 768 = row 48): used by ScreenSpaceVelocity.shcd (cb0[48..51])
+    let proj_to_prev_proj = prev_vp * inv_vp;
+    write_mat4_rows(&mut rows, 48, proj_to_prev_proj, 4);
+
+    // m_ViewToViewPrevMatrix (offset 832 = row 52)
+    write_mat4_rows(&mut rows, 52, prev_view * inv_view, 3);
+
+    // m_MainViewToWorldMatrix (offset 880 = row 55)
+    write_mat4_rows(&mut rows, 55, inv_view, 3);
+
+    // m_JitterVelocity (offset 928 = row 58)
+    rows[58] = [
+        jitter_ndc[0] - prev_jitter_ndc[0],
+        jitter_ndc[1] - prev_jitter_ndc[1],
+        jitter_ndc[0],
+        jitter_ndc[1],
+    ];
+
+    let mut out = [0u8; 944];
+    out.copy_from_slice(cast_slice(&rows));
+    out
+}
+
+/// Packs the 64-byte (`4 * float4`) `g_CommonParameter` constant buffer.
+pub fn pack_common_parameter(w: f32, h: f32, clip_z_w: f32) -> [u8; 64] {
+    let rows = [
+        [1.0 / w, 1.0 / h, 0.0, 0.0],
+        [2.0 / w, -2.0 / h, -1.0 - 1.0 / w, 1.0 + 1.0 / h],
+        [0.5, 1.0, 4.0, 0.2],
+        [1.0, 1.0, f32::MAX, clip_z_w],
+    ];
+    let mut out = [0u8; 64];
+    out.copy_from_slice(cast_slice(&rows));
+    out
+}

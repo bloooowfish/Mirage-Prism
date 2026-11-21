@@ -1,0 +1,174 @@
+#![allow(dead_code)]
+
+mod assets;
+mod cli;
+mod db;
+mod renderer;
+mod scene;
+#[cfg(test)]
+mod tests;
+mod ui;
+mod window;
+
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use anyhow::{Context, Result};
+
+use crate::assets::GameAssets;
+use crate::cli::{default_camera, parse_args};
+use crate::renderer::{RenderOptions, Renderer};
+use crate::scene::Scene;
+
+fn main() -> Result<()> {
+    let args = parse_args()?;
+    let t_start = Instant::now();
+
+    let mut assets = GameAssets::open(&args.game_dir)
+        .with_context(|| format!("Opening game assets at {}", args.game_dir.display()))?;
+    let t_assets = t_start.elapsed();
+
+    let db_ref: Option<&Path> = if args.table_only {
+        None
+    } else {
+        args.db_path.as_deref().filter(|p| p.exists())
+    };
+    if !args.table_only
+        && db_ref.is_none()
+        && let Some(dbp) = &args.db_path
+    {
+        eprintln!(
+            "[mirage-prism] warning: world.db not found at {}, falling back to empty shell",
+            dbp.display()
+        );
+    }
+
+    let scene = if args.table_only {
+        Scene::build_table_only(&mut assets, args.catalog, args.stain)?
+    } else {
+        Scene::build_estate(
+            &mut assets,
+            db_ref,
+            args.estate_id,
+            args.empty_room,
+            args.territory,
+        )?
+    };
+    let t_scene = t_start.elapsed();
+
+    let camera = default_camera(&args);
+    let options = RenderOptions {
+        debug_mode: args.debug_mode,
+        light_level: args.light_level.unwrap_or(scene.default_light_level),
+        show_furniture: !args.empty_room,
+        enable_point_lights: !args.no_point_lights,
+        enable_gtao: !args.no_gtao,
+        enable_shadows: !args.no_shadows,
+        enable_omni_shadows: !args.no_omni_shadows,
+        enable_vfx: !args.no_vfx,
+        enable_lightshafts: !args.no_lightshafts,
+        enable_light_flicker: !args.no_flicker,
+        enable_bloom: !args.no_bloom,
+        enable_taa: !args.no_taa,
+        enable_fxaa: !args.no_fxaa,
+        enable_auto_exposure: args.auto_exposure,
+        eorzea_hour: args.eorzea_time,
+        exposure: args.exposure,
+    };
+
+    println!("[mirage-prism] scene: {}", scene.summary);
+    println!(
+        "[mirage-prism] env: envb={:?} amb={:?} envmap={:?}",
+        scene.env.envb_path, scene.env.amb_path, scene.env.env_map_path
+    );
+    println!(
+        "[mirage-prism] load: assets={:.0} ms, scene={:.0} ms | bounds=[{:.1},{:.1},{:.1}]..[{:.1},{:.1},{:.1}]",
+        t_assets.as_secs_f64() * 1000.0,
+        (t_scene - t_assets).as_secs_f64() * 1000.0,
+        scene.bounds_min.x,
+        scene.bounds_min.y,
+        scene.bounds_min.z,
+        scene.bounds_max.x,
+        scene.bounds_max.y,
+        scene.bounds_max.z,
+    );
+
+    if let Some(bench_frames) = args.benchmark {
+        let frames = bench_frames.max(1);
+        let mut renderer = Renderer::new(None, args.width, args.height, &mut assets, &scene)?;
+        let t_total_load = t_start.elapsed();
+        print_renderer_stats(&renderer, t_total_load.as_secs_f64() * 1000.0);
+
+        for _ in 0..5 {
+            renderer.render(&camera, options)?;
+            renderer.finish_gpu();
+        }
+
+        let mut frame_ms = Vec::with_capacity(frames as usize);
+        let t_bench = Instant::now();
+        for _ in 0..frames {
+            let tf = Instant::now();
+            renderer.render(&camera, options)?;
+            renderer.finish_gpu();
+            frame_ms.push(tf.elapsed().as_secs_f64() * 1000.0);
+        }
+        let wall_ms = t_bench.elapsed().as_secs_f64() * 1000.0;
+        frame_ms.sort_by(|a, b| a.total_cmp(b));
+        let mean_ms = frame_ms.iter().sum::<f64>() / frame_ms.len() as f64;
+        let p95_idx = ((frame_ms.len() as f64) * 0.95).ceil() as usize;
+        let p95_ms = frame_ms[p95_idx.min(frame_ms.len()).saturating_sub(1)];
+        let fps = 1000.0 / mean_ms.max(1e-4);
+
+        println!(
+            "[benchmark] {}x{}, frames={frames}: mean={mean_ms:.3} ms ({fps:.1} FPS), p95={p95_ms:.3} ms, min={:.3} ms, max={:.3} ms, wall={wall_ms:.1} ms",
+            args.width,
+            args.height,
+            frame_ms[0],
+            *frame_ms.last().unwrap(),
+        );
+        return Ok(());
+    }
+
+    if let Some(out_png) = &args.screenshot {
+        let mut renderer = Renderer::new(None, args.width, args.height, &mut assets, &scene)?;
+        let t_total_load = t_start.elapsed();
+        print_renderer_stats(&renderer, t_total_load.as_secs_f64() * 1000.0);
+
+        for _ in 0..args.frames.max(1) {
+            renderer.render(&camera, options)?;
+        }
+        renderer.finish_gpu();
+        renderer.save_png(out_png)?;
+        println!("[screenshot] wrote {}", out_png.display());
+        return Ok(());
+    }
+
+    window::run_interactive(
+        args.width,
+        args.height,
+        &mut assets,
+        &scene,
+        camera,
+        options,
+        PathBuf::from("captures"),
+    )
+}
+
+fn print_renderer_stats(renderer: &Renderer, total_load_ms: f64) {
+    let s = &renderer.stats;
+    println!(
+        "[gpu] load_total={:.0} ms | mdls={} mtrls={} (skipped={}) texs={} ({:.1} MiB) cubemap={} shpks={} (vs={}, ps={}) | batches/draws={} tris={}",
+        total_load_ms,
+        s.unique_mdls,
+        s.unique_mtrls,
+        s.skipped_materials,
+        s.unique_texs,
+        s.total_tex_bytes as f64 / (1024.0 * 1024.0),
+        s.has_cubemap,
+        s.shpk_count,
+        s.vs_count,
+        s.ps_count,
+        s.draw_calls,
+        s.triangles,
+    );
+}
