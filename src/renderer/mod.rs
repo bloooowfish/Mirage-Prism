@@ -14,6 +14,7 @@ pub mod shaders;
 pub mod ssr;
 mod types;
 pub mod vfx;
+pub mod water_caustics;
 
 #[cfg(test)]
 pub(crate) use types::encode_instance_sky_vis;
@@ -28,16 +29,17 @@ pub use omni_shadow::{
 };
 #[cfg(test)]
 pub use params::{
-    pack_ambient_param_array, pack_fake_specular_param, pack_local_light_param,
-    pack_local_light_param_with_slot, pack_water_parameter, pack_water_parameter_ex,
-    pack_waving_param, pack_wetness_param,
+    pack_ambient_param_array, pack_ambient_param_array_multi, pack_caustics_material_param,
+    pack_decal_parameter, pack_fake_specular_param, pack_local_light_param,
+    pack_local_light_param_with_slot, pack_water_parameter, pack_water_parameter_dynamic,
+    pack_water_parameter_ex, pack_waving_param, pack_wetness_param,
 };
 #[cfg(test)]
 pub use crate::assets::avfx::{ApricotRenderBucket, bucket_from_avfx_layer};
 #[cfg(test)]
 pub use crate::assets::shpk::build_bg_scene_overrides;
 #[cfg(test)]
-pub use crate::renderer::gpu_cache::SYSTEM_TEXTURE_PATHS;
+pub use crate::renderer::gpu_cache::{BLUE_NOISE_PATHS, SYSTEM_TEXTURE_PATHS};
 #[cfg(test)]
 pub use crate::renderer::posteffect::{
     build_color_filter_matrix, build_dark_filter_matrix, generate_cf_lut_test, is_cf_active_test,
@@ -118,6 +120,7 @@ use crate::renderer::posteffect::PostEffectPipeline;
 use crate::renderer::shaders::ShaderCache;
 use crate::renderer::ssr::SsrPipeline;
 use crate::renderer::vfx::VfxRenderer;
+use crate::renderer::water_caustics::WaterCausticsPipeline;
 use crate::scene::{Scene, SceneLight, SceneLightShape, eval_anim_chain};
 
 pub struct Renderer {
@@ -128,6 +131,7 @@ pub struct Renderer {
     bank1: Bank1Targets,
     bank1_active: bool,
     ssr: SsrPipeline,
+    water_caustics: WaterCausticsPipeline,
     shaders: ShaderCache,
     native: NativePasses,
     gtao: GtaoPass,
@@ -173,10 +177,12 @@ pub struct Renderer {
     cb_common: ID3D11Buffer,
     cb_camera: ID3D11Buffer,
     cb_instancing: ID3D11Buffer,
+    cb_prev_instancing: ID3D11Buffer,
     cb_pbr_common: ID3D11Buffer,
     cb_pbr_zero: ID3D11Buffer,
     cb_wetness: ID3D11Buffer,
     cb_waving: ID3D11Buffer,
+    cb_prev_waving: ID3D11Buffer,
     cb_decal: ID3D11Buffer,
     cb_dir_light: ID3D11Buffer,
     cb_dir_draw_zero: ID3D11Buffer,
@@ -230,6 +236,7 @@ pub struct Renderer {
     prev_view: Option<Mat4>,
     prev_proj: Option<Mat4>,
     prev_jitter: [f32; 2],
+    prev_waving_bytes: Option<[u8; 48]>,
     prev_cam_pos: Vec3,
     prev_cam_forward: Vec3,
     frame_index: u32,
@@ -244,6 +251,7 @@ pub struct Renderer {
 
     // Staging CPU scratch to minimize allocs per frame
     instance_scratch: Vec<f32>,
+    prev_instance_scratch: Vec<f32>,
     active_indices_scratch: Vec<usize>,
     visible_inst_pool: Vec<usize>,
     visible_prepass_spans: Vec<VisibleBatchSpan>,
@@ -461,6 +469,7 @@ impl Renderer {
         let sys_tex = SystemTextures::load(&device, assets, &mut gpu)?;
         let bank1 = create_bank1_targets(&device, width, height)?;
         let ssr = SsrPipeline::new(&device, &ctx, assets, width, height)?;
+        let water_caustics = WaterCausticsPipeline::new(&device, assets, width, height)?;
 
         let attenuation_lut_srv =
             gpu.get_or_load_texture(&device, assets, "common/graphics/texture/-attenuation.tex")?;
@@ -486,6 +495,7 @@ impl Renderer {
         let cb_common = create_dynamic_cb(&device, 64)?;
         let cb_camera = create_dynamic_cb(&device, 944)?;
         let cb_instancing = create_dynamic_cb(&device, 3168)?;
+        let cb_prev_instancing = create_dynamic_cb(&device, 2112)?;
         let cb_pbr_common = create_dynamic_cb(&device, 80)?;
         let cb_pbr_zero = create_immutable_buffer(
             &device,
@@ -496,6 +506,7 @@ impl Renderer {
         )?;
         let cb_wetness = create_dynamic_cb(&device, 32)?;
         let cb_waving = create_dynamic_cb(&device, 48)?;
+        let cb_prev_waving = create_dynamic_cb(&device, 48)?;
         let cb_decal = create_dynamic_cb(&device, 272)?;
         let cb_dir_light = create_dynamic_cb(&device, 400)?;
         let cb_dir_draw_zero =
@@ -533,6 +544,7 @@ impl Renderer {
             &mut gpu,
             scene,
             &ssr.water_refl_vs_bytecode,
+            water_caustics.prism_vs_bytecode(),
         )?;
 
         let mut animated_batch_instances = Vec::new();
@@ -705,6 +717,7 @@ impl Renderer {
             bank1,
             bank1_active: false,
             ssr,
+            water_caustics,
             shaders,
             native,
             gtao,
@@ -742,10 +755,12 @@ impl Renderer {
             cb_common,
             cb_camera,
             cb_instancing,
+            cb_prev_instancing,
             cb_pbr_common,
             cb_pbr_zero,
             cb_wetness,
             cb_waving,
+            cb_prev_waving,
             cb_decal,
             cb_dir_light,
             cb_dir_draw_zero,
@@ -793,6 +808,7 @@ impl Renderer {
             prev_view: None,
             prev_proj: None,
             prev_jitter: [0.0, 0.0],
+            prev_waving_bytes: None,
             prev_cam_pos: Vec3::ZERO,
             prev_cam_forward: Vec3::NEG_Z,
             frame_index: 0,
@@ -805,6 +821,7 @@ impl Renderer {
             animated_batch_instances,
             animated_lights,
             instance_scratch: vec![0.0f32; 33 * 24],
+            prev_instance_scratch: vec![0.0f32; 33 * 16],
             active_indices_scratch: Vec::with_capacity(128),
             visible_inst_pool: Vec::with_capacity(2048),
             visible_prepass_spans: Vec::with_capacity(256),
@@ -821,7 +838,12 @@ impl Renderer {
         self.synthetic_elapsed_sec = sec;
     }
 
-    fn update_animated_instances(&mut self, elapsed_sec: f32, options: RenderOptions) {
+    fn update_animated_instances(
+        &mut self,
+        elapsed_sec: f32,
+        cam_jumped: bool,
+        options: RenderOptions,
+    ) {
         if self.animated_batch_instances.is_empty() && self.animated_lights.is_empty() {
             return;
         }
@@ -834,12 +856,19 @@ impl Renderer {
             .last_sgb_anim_eval
             .is_some_and(|(en, lt)| en == options.enable_sgb_anim && (lt - t).abs() < 1e-6)
         {
+            // Keep previous-frame transform synced when animation is paused or timestamp unchanged.
+            for &(bi, ii) in &self.animated_batch_instances {
+                let inst = &mut self.batches[bi].instances[ii];
+                inst.prev_world = inst.world;
+            }
             return;
         }
+        let first_eval = self.last_sgb_anim_eval.is_none();
         self.last_sgb_anim_eval = Some((options.enable_sgb_anim, t));
 
         for &(bi, ii) in &self.animated_batch_instances {
             let inst = &mut self.batches[bi].instances[ii];
+            let old_world = inst.world;
             let (new_world, new_em, _, new_vis) = eval_anim_chain(
                 inst.root_world,
                 &inst.anim_chain,
@@ -848,6 +877,11 @@ impl Renderer {
                 true,
                 true,
             );
+            inst.prev_world = if cam_jumped || first_eval {
+                new_world
+            } else {
+                old_world
+            };
             inst.world = new_world;
             inst.emissive_enabled = new_em;
             inst.visible = new_vis;
@@ -916,12 +950,14 @@ impl Renderer {
         self.bank1 = create_bank1_targets(&self.device, width, height)?;
         self.gtao.resize(&self.device, width, height)?;
         self.ssr.resize(&self.device, &self.ctx, width, height)?;
+        self.water_caustics.resize(&self.device, width, height)?;
         self.post.resize(&self.device, width, height)?;
         self.vfx.resize(&self.device, width, height)?;
         self.hiz.invalidate();
         self.prev_view = None;
         self.prev_proj = None;
         self.prev_jitter = [0.0, 0.0];
+        self.prev_waving_bytes = None;
         self.frame_index = 0;
         Ok(())
     }
@@ -1001,14 +1037,19 @@ impl Renderer {
         let elapsed_sec = self
             .synthetic_elapsed_sec
             .unwrap_or_else(|| self.start_time.elapsed().as_secs_f32());
-        self.update_animated_instances(elapsed_sec, options);
+        let prev_elapsed_for_vel = if cam_jumped {
+            elapsed_sec
+        } else {
+            self.prev_elapsed_sec
+        };
+        self.update_animated_instances(elapsed_sec, cam_jumped, options);
         let dt_sec = (elapsed_sec - self.prev_elapsed_sec).clamp(0.001, 0.1);
         let mut pbr_floats = [0.0f32; 20];
         pbr_floats[0] = elapsed_sec;
         pbr_floats[1] = self.prev_elapsed_sec;
         update_dynamic_buffer(&self.ctx, &self.cb_pbr_common, cast_slice(&pbr_floats))?;
 
-        let eval_env = self.env.evaluate(options.eorzea_hour);
+        let eval_env = self.env.evaluate_at(options.eorzea_hour, camera.pos);
         let waving_bytes = params::pack_waving_param(
             eval_env.wind_dir_world,
             eval_env.wind_strength,
@@ -1017,6 +1058,13 @@ impl Renderer {
             elapsed_sec,
         );
         update_dynamic_buffer(&self.ctx, &self.cb_waving, &waving_bytes)?;
+        let prev_waving = if cam_jumped {
+            waving_bytes
+        } else {
+            self.prev_waving_bytes.unwrap_or(waving_bytes)
+        };
+        update_dynamic_buffer(&self.ctx, &self.cb_prev_waving, &prev_waving)?;
+        self.prev_waving_bytes = Some(waving_bytes);
         let wetness_bytes = params::pack_wetness_param(eval_env.wetness_0, eval_env.wetness_1);
         update_dynamic_buffer(&self.ctx, &self.cb_wetness, &wetness_bytes)?;
 
@@ -1102,11 +1150,13 @@ impl Renderer {
             &frustum,
             use_hiz,
             view,
+            prev_view,
             proj,
             vp_mat,
             level_scale,
             sky_vis,
             elapsed_sec,
+            prev_elapsed_for_vel,
             options,
         )?;
         let active_occlusion_srv = self.render_viewpos_and_gtao(camera, options)?;
@@ -1153,12 +1203,14 @@ impl Renderer {
             &frustum,
             use_hiz,
             view,
+            prev_view,
             proj,
             &eval_env,
             &active_occlusion_srv,
             level_scale,
             sky_vis,
             elapsed_sec,
+            prev_elapsed_for_vel,
             w,
             h,
             options,

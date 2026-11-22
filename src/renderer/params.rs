@@ -8,7 +8,25 @@ use crate::renderer::omni_shadow::compute_plane_skew;
 use crate::scene::{SceneLight, SceneLightShape};
 
 /// Packs the 272-byte `g_DecalParameter` constant buffer used by `bgdecal.shpk` (`0x140296050`).
-pub(super) fn pack_decal_parameter(world: Mat4, view: Mat4, proj: Mat4) -> [u8; 272] {
+pub fn pack_decal_parameter(world: Mat4, view: Mat4, proj: Mat4) -> [u8; 272] {
+    pack_decal_parameter_ex(
+        world,
+        view,
+        proj,
+        [0.0, 1.0, 1.0, 0.5],
+        [1.0, 1.0, 1.0, 128.0],
+        [0.0; 4],
+    )
+}
+
+pub fn pack_decal_parameter_ex(
+    world: Mat4,
+    view: Mat4,
+    proj: Mat4,
+    param: [f32; 4],
+    mat0: [f32; 4],
+    mat1: [f32; 4],
+) -> [u8; 272] {
     let mut rows = [[0.0f32; 4]; 17];
     let mv = view * world;
     let inv_mv = mv.inverse();
@@ -18,9 +36,9 @@ pub(super) fn pack_decal_parameter(world: Mat4, view: Mat4, proj: Mat4) -> [u8; 
     write_mat4_rows(&mut rows, 3, inv_mv, 3);
     write_mat4_rows(&mut rows, 6, mvp, 4);
     write_mat4_rows(&mut rows, 10, inv_mvp, 4);
-    rows[14] = [0.0, 0.0, 0.0, 0.5]; // m_Param (w = alpha clip threshold)
-    rows[15] = [1.0, 1.0, 1.0, 128.0]; // m_Material0 (w = shaderType 128)
-    rows[16] = [0.0; 4]; // m_Material1
+    rows[14] = param; // m_Param: x=U offset, y=U scale (1.0), z=dither alpha, w=alpha clip
+    rows[15] = mat0; // m_Material0: xyz=diffuse/spec tint, w=shaderType
+    rows[16] = mat1; // m_Material1: xyz=emissive RGB, w=emissive param
     let mut out = [0u8; 272];
     out.copy_from_slice(cast_slice(&rows));
     out
@@ -86,6 +104,89 @@ pub fn pack_water_parameter_ex(
     rows[17] = [0.28, 1.0, 0.5, 0.03]; // m_UpperCausticsParam
     rows[18] = [1.0, 1.0, 1.0, 1.0]; // m_DynamicViewportResolution
     let mut out = [0u8; 304];
+    out.copy_from_slice(cast_slice(&rows));
+    out
+}
+
+/// Packs dynamic `g_WaterParameter` driven by `EvaluatedEnv` (time-of-day sunlight/ambient,
+/// wind, wetness, fog) and interior `light_level` scale for `water.shpk` & `watercaustics.shpk`.
+pub fn pack_water_parameter_dynamic(
+    w: f32,
+    h: f32,
+    elapsed_sec: f32,
+    ssr_enabled: bool,
+    eval_env: &EvaluatedEnv,
+    level_scale: f32,
+) -> [u8; 304] {
+    let w = w.max(1.0);
+    let h = h.max(1.0);
+    let inv_w = 1.0 / w;
+    let inv_h = 1.0 / h;
+    let mut rows = [[0.0f32; 4]; 19];
+    rows[0] = [elapsed_sec, elapsed_sec, 0.0, 0.0]; // m_WavingParam
+    rows[1] = [w, h, inv_w, inv_h]; // m_GBufferSize
+    rows[2] = [inv_w, inv_h, 0.5 * inv_w, 0.5 * inv_h]; // m_GBufferPixelSize
+    rows[3] = [w, h, inv_w, inv_h]; // m_RenderTargetSize
+    rows[4] = [inv_w, inv_h, 0.5 * inv_w, 0.5 * inv_h]; // m_RenderTargetPixelSize
+    rows[5] = [2.0 * inv_w, 2.0 * inv_h, inv_w, inv_h]; // m_HalfViewPositionPixelSize
+    rows[6] = if ssr_enabled {
+        [1.0, 1.0, 0.0, 0.0]
+    } else {
+        [0.0; 4]
+    }; // m_RLRParam
+    rows[7] = [1.0 / 128.0, 1.0 / 128.0, 128.0, 128.0]; // m_NoiseSize (-noise.tex 128x128)
+    let wind_fac = (0.65 + 0.35 * eval_env.wind_strength).clamp(0.5, 1.5);
+    rows[10] = [wind_fac, wind_fac, 1.0, 1.0]; // m_WaveletAlpha
+    rows[13] = [1.0 + eval_env.wetness_0.clamp(0.0, 1.0) * 0.15, 1.0, 1.0, 1.0]; // m_Roughness
+    rows[14] = [
+        eval_env.fog.fog_color[0],
+        eval_env.fog.fog_color[1],
+        eval_env.fog.fog_color[2],
+        if eval_env.fog_enabled {
+            eval_env.fog.fog_intensity_0
+        } else {
+            0.0
+        },
+    ]; // m_FogColor
+    rows[15] = [1.0, 1.0, 1.0, 1.0]; // m_Misc
+    let env_lvl = (0.1 + 0.9 * level_scale).clamp(0.1, 1.0);
+    let sun_tint = [
+        eval_env.dir_light_color_sq[0].clamp(0.15, 1.5),
+        eval_env.dir_light_color_sq[1].clamp(0.15, 1.5),
+        eval_env.dir_light_color_sq[2].clamp(0.15, 1.5),
+    ];
+    let amb_luma = (eval_env.amb_sh_r[3] + eval_env.amb_sh_g[3] + eval_env.amb_sh_b[3])
+        .clamp(0.15, 1.2);
+    let upper_gain = (0.35 + 0.45 * eval_env.daylight_factor) * env_lvl * (0.6 + 0.4 * amb_luma);
+    rows[16] = [0.28, 1.0, (0.75 + 0.55 * env_lvl).clamp(0.35, 1.4), 0.04]; // m_UnderCausticsParam
+    rows[17] = [
+        sun_tint[0] * upper_gain,
+        sun_tint[1] * upper_gain,
+        sun_tint[2] * upper_gain,
+        0.03,
+    ]; // m_UpperCausticsParam
+    rows[18] = [1.0, 1.0, 1.0, 1.0]; // m_DynamicViewportResolution
+    let mut out = [0u8; 304];
+    out.copy_from_slice(cast_slice(&rows));
+    out
+}
+
+/// Packs 32-byte `g_CausticsMaterialParameter` (`cb1` of `watercaustics.shpk PS[1]`).
+pub fn pack_caustics_material_param(
+    refract_rgb: [f32; 3],
+    bright_power: f32,
+    dark_power: f32,
+) -> [u8; 32] {
+    let rows = [
+        [
+            refract_rgb[0].clamp(0.0, 2.0),
+            refract_rgb[1].clamp(0.0, 2.0),
+            refract_rgb[2].clamp(0.0, 2.0),
+            bright_power.clamp(0.0, 2.0),
+        ],
+        [dark_power.clamp(0.0, 2.0), 0.0, 0.0, 0.0],
+    ];
+    let mut out = [0u8; 32];
     out.copy_from_slice(cast_slice(&rows));
     out
 }
@@ -455,81 +556,209 @@ pub fn pack_ambient_param_array_with_loc(
     has_cubemap: bool,
     env_location_index: u32,
 ) -> [u8; 12352] {
-    const SH_C0: f32 = 0.886_227;
-    const SH_C1: f32 = 1.023_328;
-    const INV_SQRT_4_PI_NORM: f32 = std::f32::consts::FRAC_2_SQRT_PI;
-    const SH_AVG_L1_DIV: f32 = 1.954412;
+    let mut rows = [[0.0f32; 4]; 772];
+    let header = build_ambient_sky_header(zone_env, eval_env, view, level_scale, 1);
+    rows[0..4].copy_from_slice(&header);
+    write_ambient_volume(
+        &mut rows,
+        0,
+        (eval_env.amb_sh_r, eval_env.amb_sh_g, eval_env.amb_sh_b),
+        eval_env,
+        view,
+        zone_env.sky_vis_sh_l0,
+        has_cubemap,
+        env_location_index,
+        Mat4::IDENTITY,
+        [1.0; 3],
+        -10000.0,
+        0,
+    );
+    let mut out = [0u8; 12352];
+    out.copy_from_slice(cast_slice(&rows));
+    out
+}
+
+/// Packs multi-volume `g_AmbientParamArray` (`cb2` of `bg_composite.shpk PS[0]`):
+/// up to 63 finite `EnvSpace` OBBs sorted by descending priority in slots `0..N-1`, plus the
+/// global infinite fallback in slot `paramNum - 1` (`max 64` volumes total).
+pub fn pack_ambient_param_array_multi(
+    zone_env: &ZoneEnvironment,
+    eval_env: &EvaluatedEnv,
+    view: Mat4,
+    level_scale: f32,
+    has_cubemap: bool,
+    default_env_location_index: u32,
+    eorzea_hour: f32,
+) -> [u8; 12352] {
+    let mut finite: Vec<&crate::assets::env::ZoneEnvSpace> = zone_env
+        .env_spaces
+        .iter()
+        .filter(|s| s.is_finite_volume())
+        .collect();
+    finite.sort_by(|a, b| b.sort_priority().total_cmp(&a.sort_priority()));
+    finite.truncate(63);
+
+    let param_num = (finite.len() + 1) as u32;
+    let mut rows = [[0.0f32; 4]; 772];
+    let header = build_ambient_sky_header(zone_env, eval_env, view, level_scale, param_num);
+    rows[0..4].copy_from_slice(&header);
+
+    let inv_view = view.inverse();
+    let day_time_sec = eorzea_hour.rem_euclid(24.0) * 3600.0;
+    for (slot, sp) in finite.iter().enumerate() {
+        let sh_pair = if sp.has_baked_amb {
+            sp.sample_amb_sh(day_time_sec)
+        } else {
+            (eval_env.amb_sh_r, eval_env.amb_sh_g, eval_env.amb_sh_b)
+        };
+        let vis_l0 = if sp.has_baked_amb && sp.sky_vis_sh_l0 > 0.0 {
+            sp.sky_vis_sh_l0
+        } else {
+            zone_env.sky_vis_sh_l0
+        };
+        let inv_mat = sp.obb_world_matrix().inverse() * inv_view;
+        let he = sp.half_extents.abs().max(Vec3::splat(1e-3));
+        let inv_range = |axis_he: f32| -> f32 {
+            let fade_m = if sp.effective_range > 0.0 {
+                sp.effective_range
+            } else {
+                axis_he * 0.15
+            }
+            .max(0.05);
+            (axis_he / fade_m).clamp(1.0, 100.0)
+        };
+        write_ambient_volume(
+            &mut rows,
+            slot,
+            sh_pair,
+            eval_env,
+            view,
+            vis_l0,
+            has_cubemap,
+            sp.env_map_slice,
+            inv_mat,
+            [inv_range(he.x), inv_range(he.y), inv_range(he.z)],
+            sp.sort_priority(),
+            sp.shape.max(1) as u32,
+        );
+    }
+
+    write_ambient_volume(
+        &mut rows,
+        finite.len(),
+        (eval_env.amb_sh_r, eval_env.amb_sh_g, eval_env.amb_sh_b),
+        eval_env,
+        view,
+        zone_env.sky_vis_sh_l0,
+        has_cubemap,
+        default_env_location_index,
+        Mat4::IDENTITY,
+        [1.0; 3],
+        -10000.0,
+        0,
+    );
 
     let mut out = [0u8; 12352];
-    let mut prefix = [[0.0f32; 4]; 16];
+    out.copy_from_slice(cast_slice(&rows));
+    out
+}
+
+const SH_C0: f32 = 0.886_227;
+const SH_C1: f32 = 1.023_328;
+const INV_SQRT_4_PI_NORM: f32 = std::f32::consts::FRAC_2_SQRT_PI;
+const SH_AVG_L1_DIV: f32 = 1.954412;
+
+fn sh_to_view_vec(view: Mat4, sh: [f32; 4], scale: f32, add_l0: f32) -> [f32; 4] {
+    let d = (view * Vec4::new(sh[0], sh[1], sh[2], 0.0)).truncate();
+    [
+        d.x * scale * SH_C1,
+        d.y * scale * SH_C1,
+        d.z * scale * SH_C1,
+        (sh[3] * scale + add_l0).max(0.0) * SH_C0,
+    ]
+}
+
+fn max_sh_norm_3(a: [f32; 4], b: [f32; 4], c: [f32; 4]) -> f32 {
+    let n = |v: [f32; 4]| v[3].abs() + Vec3::new(v[0], v[1], v[2]).length();
+    1.0f32.max(n(a)).max(n(b)).max(n(c))
+}
+
+fn build_ambient_sky_header(
+    zone_env: &ZoneEnvironment,
+    eval_env: &EvaluatedEnv,
+    view: Mat4,
+    level_scale: f32,
+    param_num: u32,
+) -> [[f32; 4]; 4] {
     let amb_scale_sq = eval_env.ambient_scale * eval_env.ambient_scale;
     let env_level = 0.1 + 0.9 * level_scale;
-
-    let sh_to_view = |sh: [f32; 4], scale: f32, add_l0: f32| -> [f32; 4] {
-        let d = (view * Vec4::new(sh[0], sh[1], sh[2], 0.0)).truncate();
-        [
-            d.x * scale * SH_C1,
-            d.y * scale * SH_C1,
-            d.z * scale * SH_C1,
-            (sh[3] * scale + add_l0).max(0.0) * SH_C0,
-        ]
-    };
-    let max_sh_norm = |a: [f32; 4], b: [f32; 4], c: [f32; 4]| -> f32 {
-        let n = |v: [f32; 4]| v[3].abs() + Vec3::new(v[0], v[1], v[2]).length();
-        1.0f32.max(n(a)).max(n(b)).max(n(c))
-    };
-
-    let mut amb_r = sh_to_view(eval_env.amb_sh_r, amb_scale_sq, 0.0);
-    let mut amb_g = sh_to_view(eval_env.amb_sh_g, amb_scale_sq, 0.0);
-    let mut amb_b = sh_to_view(eval_env.amb_sh_b, amb_scale_sq, 0.0);
-    let amb_recip = max_sh_norm(amb_r, amb_g, amb_b);
-    for v in [&mut amb_r, &mut amb_g, &mut amb_b] {
-        for x in v.iter_mut() {
-            *x /= amb_recip;
-        }
-    }
-    prefix[4] = amb_r;
-    prefix[5] = amb_g;
-    prefix[6] = amb_b;
-
-    let sh_avg = |sh: [f32; 4]| -> f32 {
-        ((sh[3] * amb_scale_sq) / INV_SQRT_4_PI_NORM
-            + (sh[0] + sh[1] + sh[2]) * amb_scale_sq / SH_AVG_L1_DIV)
-            .max(0.0)
-    };
-    prefix[7] = [
-        sh_avg(eval_env.amb_sh_r),
-        sh_avg(eval_env.amb_sh_g),
-        sh_avg(eval_env.amb_sh_b),
-        amb_recip,
-    ];
-
     let extra_int_sq = eval_env.extra_ambient_intensity * eval_env.extra_ambient_intensity;
     let extra_sq = [
         eval_env.extra_ambient_rgb[0] * extra_int_sq * env_level,
         eval_env.extra_ambient_rgb[1] * extra_int_sq * env_level,
         eval_env.extra_ambient_rgb[2] * extra_int_sq * env_level,
     ];
-    let mut sky_r = sh_to_view(zone_env.sky_sh_r, amb_scale_sq * env_level, extra_sq[0]);
-    let mut sky_g = sh_to_view(zone_env.sky_sh_g, amb_scale_sq * env_level, extra_sq[1]);
-    let mut sky_b = sh_to_view(zone_env.sky_sh_b, amb_scale_sq * env_level, extra_sq[2]);
-    let sky_recip = max_sh_norm(sky_r, sky_g, sky_b);
+    let mut sky_r = sh_to_view_vec(view, zone_env.sky_sh_r, amb_scale_sq * env_level, extra_sq[0]);
+    let mut sky_g = sh_to_view_vec(view, zone_env.sky_sh_g, amb_scale_sq * env_level, extra_sq[1]);
+    let mut sky_b = sh_to_view_vec(view, zone_env.sky_sh_b, amb_scale_sq * env_level, extra_sq[2]);
+    let sky_recip = max_sh_norm_3(sky_r, sky_g, sky_b);
     for v in [&mut sky_r, &mut sky_g, &mut sky_b] {
         for x in v.iter_mut() {
             *x /= sky_recip;
         }
     }
-    prefix[0] = [f32::from_bits(1), sky_recip, 0.0, 0.0];
-    prefix[1] = sky_r;
-    prefix[2] = sky_g;
-    prefix[3] = sky_b;
+    [
+        [f32::from_bits(param_num), sky_recip, 0.0, 0.0],
+        sky_r,
+        sky_g,
+        sky_b,
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_ambient_volume(
+    rows: &mut [[f32; 4]; 772],
+    slot: usize,
+    sh_rgb: ([f32; 4], [f32; 4], [f32; 4]),
+    eval_env: &EvaluatedEnv,
+    view: Mat4,
+    sky_vis_sh_l0: f32,
+    has_cubemap: bool,
+    env_location_index: u32,
+    inv_matrix: Mat4,
+    inv_range: [f32; 3],
+    priority: f32,
+    env_space_type: u32,
+) {
+    let base = 4 + slot * 12;
+    let amb_scale_sq = eval_env.ambient_scale * eval_env.ambient_scale;
+
+    let mut amb_r = sh_to_view_vec(view, sh_rgb.0, amb_scale_sq, 0.0);
+    let mut amb_g = sh_to_view_vec(view, sh_rgb.1, amb_scale_sq, 0.0);
+    let mut amb_b = sh_to_view_vec(view, sh_rgb.2, amb_scale_sq, 0.0);
+    let amb_recip = max_sh_norm_3(amb_r, amb_g, amb_b);
+    for v in [&mut amb_r, &mut amb_g, &mut amb_b] {
+        for x in v.iter_mut() {
+            *x /= amb_recip;
+        }
+    }
+    rows[base] = amb_r;
+    rows[base + 1] = amb_g;
+    rows[base + 2] = amb_b;
+
+    let sh_avg = |sh: [f32; 4]| -> f32 {
+        ((sh[3] * amb_scale_sq) / INV_SQRT_4_PI_NORM
+            + (sh[0] + sh[1] + sh[2]) * amb_scale_sq / SH_AVG_L1_DIV)
+            .max(0.0)
+    };
+    rows[base + 3] = [sh_avg(sh_rgb.0), sh_avg(sh_rgb.1), sh_avg(sh_rgb.2), amb_recip];
 
     let slope = eval_env.ambient_attenuation * 0.001;
     let intercept = slope * eval_env.ambient_atten_param0 + 1.0;
-    prefix[8] = [slope, intercept, eval_env.ambient_atten_param1, 1.0];
+    rows[base + 4] = [slope, intercept, eval_env.ambient_atten_param1, 1.0];
 
     let x = 1.0f32;
-    let lum = zone_env.sky_vis_sh_l0 / INV_SQRT_4_PI_NORM;
+    let lum = sky_vis_sh_l0 / INV_SQRT_4_PI_NORM;
     let refl_scale = if x > 0.001 {
         x / (x + (1.0 - x) * lum).max(1e-4)
     } else {
@@ -537,18 +766,19 @@ pub fn pack_ambient_param_array_with_loc(
     };
     let refl_offset = 1.0 - refl_scale;
     let loc_idx = env_location_index as f32;
-    prefix[9] = if has_cubemap {
+    rows[base + 5] = if has_cubemap {
         [refl_scale, refl_offset, 1.0, loc_idx]
     } else {
         [0.0, 1.0, 0.0, loc_idx]
     };
-    prefix[10] = [1.0, 0.0, 0.0, 0.0];
-    prefix[11] = [0.0, 1.0, 0.0, 0.0];
-    prefix[12] = [0.0, 0.0, 1.0, 0.0];
-    prefix[13] = [1.0, 1.0, 1.0, 1.0];
-    prefix[14] = [1.0, 1.0, -10000.0, 0.0];
-    prefix[15] = [1.0, 1.0, 0.0, 0.0];
 
-    out[..256].copy_from_slice(cast_slice(&prefix));
-    out
+    write_mat4_rows(rows, base + 6, inv_matrix, 3);
+    rows[base + 9] = [inv_range[0], inv_range[1], inv_range[2], inv_range[0]];
+    rows[base + 10] = [
+        inv_range[1],
+        inv_range[2],
+        priority,
+        f32::from_bits(env_space_type),
+    ];
+    rows[base + 11] = [1.0, 1.0, 0.0, 0.0];
 }

@@ -160,12 +160,13 @@ pub fn pack_camera_parameter(
     // m_MainViewToWorldMatrix (offset 880 = row 55)
     write_mat4_rows(&mut rows, 55, inv_view, 3);
 
-    // m_JitterVelocity (offset 928 = row 58)
+    // m_JitterVelocity (offset 928 = row 58):
+    // .xy = NDC delta for ScreenSpaceVelocity.shcd; .zw = UV delta for GetVelocity_Movable PS.
     rows[58] = [
         jitter_ndc[0] - prev_jitter_ndc[0],
         jitter_ndc[1] - prev_jitter_ndc[1],
-        jitter_ndc[0],
-        jitter_ndc[1],
+        0.5 * (jitter_ndc[0] - prev_jitter_ndc[0]),
+        -0.5 * (jitter_ndc[1] - prev_jitter_ndc[1]),
     ];
 
     let mut out = [0u8; 944];

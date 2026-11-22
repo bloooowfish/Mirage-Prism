@@ -13,10 +13,10 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
 
 use super::Renderer;
-use super::batches::draw_water_ssr_geometry;
+use super::batches::{draw_water_caustics_geometry, draw_water_ssr_geometry};
 use super::culling::Frustum;
 use super::d3d_helpers::{unbind_ps_srvs, update_dynamic_buffer};
-use super::params::{pack_ambient_param_array_with_loc, pack_water_parameter_ex};
+use super::params::{pack_ambient_param_array_multi, pack_water_parameter_dynamic};
 use super::types::{BatchPass, GtaoQuality, PresentParam, RenderOptions, SsrQuality};
 use crate::assets::avfx::ApricotRenderBucket;
 use crate::assets::env::EvaluatedEnv;
@@ -234,11 +234,13 @@ impl Renderer {
         frustum: &Frustum,
         use_hiz: bool,
         view: Mat4,
+        prev_view: Mat4,
         proj: Mat4,
         vp_mat: Mat4,
         level_scale: f32,
         sky_vis: f32,
         elapsed_sec: f32,
+        prev_elapsed_sec: f32,
         options: RenderOptions,
     ) -> Result<()> {
         self.collect_visible_opaque_batches(
@@ -256,8 +258,14 @@ impl Renderer {
             Some(self.targets.gbuf_rtv[4].clone()),
         ];
         unsafe {
-            for r in &self.targets.gbuf_rtv {
-                self.ctx.ClearRenderTargetView(r, &[0.0, 0.0, 0.0, 0.0]);
+            for (idx, r) in self.targets.gbuf_rtv.iter().enumerate() {
+                // Clear GBuffer3 (velocity) to FP16 max sentinel [65504.0, 0, 0, 0] for ScreenSpaceVelocity.shcd.
+                let clear = if idx == 3 {
+                    [65504.0, 0.0, 0.0, 0.0]
+                } else {
+                    [0.0, 0.0, 0.0, 0.0]
+                };
+                self.ctx.ClearRenderTargetView(r, &clear);
             }
             self.ctx.ClearDepthStencilView(
                 &self.targets.depth_dsv,
@@ -283,9 +291,12 @@ impl Renderer {
             }
             frame_draws += self.draw_depth_prepass_batches(
                 view,
+                prev_view,
+                camera.pos,
                 level_scale,
                 sky_vis,
                 elapsed_sec,
+                prev_elapsed_sec,
                 options,
             )?;
 
@@ -298,9 +309,12 @@ impl Renderer {
             frame_draws += self.draw_gbuffer_span_list(
                 true,
                 view,
+                prev_view,
+                camera.pos,
                 level_scale,
                 sky_vis,
                 elapsed_sec,
+                prev_elapsed_sec,
                 options,
             )?;
             unsafe {
@@ -309,9 +323,12 @@ impl Renderer {
             frame_draws += self.draw_gbuffer_span_list(
                 false,
                 view,
+                prev_view,
+                camera.pos,
                 level_scale,
                 sky_vis,
                 elapsed_sec,
+                prev_elapsed_sec,
                 options,
             )?;
         } else {
@@ -323,17 +340,23 @@ impl Renderer {
             frame_draws += self.draw_gbuffer_span_list(
                 true,
                 view,
+                prev_view,
+                camera.pos,
                 level_scale,
                 sky_vis,
                 elapsed_sec,
+                prev_elapsed_sec,
                 options,
             )?;
             frame_draws += self.draw_gbuffer_span_list(
                 false,
                 view,
+                prev_view,
+                camera.pos,
                 level_scale,
                 sky_vis,
                 elapsed_sec,
+                prev_elapsed_sec,
                 options,
             )?;
         }
@@ -345,7 +368,7 @@ impl Renderer {
             self.ctx
                 .CopyResource(&self.targets.depth_copy_tex, &self.targets.depth_tex);
         }
-        // Pass 2 DecalRenderer (`0x140296050`): runs right after depth copy onto G-Buffer [0,1,2,4]
+        // Pass 2 DecalRenderer (`0x140296050`): bgdecal.shpk PS[1] outputs o0, o1, o2, o4 (leaving o3 velocity intact)
         if self.has_visible_forward_batches(
             frustum,
             camera.pos,
@@ -357,6 +380,7 @@ impl Renderer {
                 Some(self.targets.gbuf_rtv[0].clone()),
                 Some(self.targets.gbuf_rtv[1].clone()),
                 Some(self.targets.gbuf_rtv[2].clone()),
+                None,
                 Some(self.targets.gbuf_rtv[4].clone()),
             ];
             unsafe {
@@ -370,7 +394,7 @@ impl Renderer {
             }
             self.bind_dummy_vbs();
             self.last_draw_calls +=
-                self.draw_decal_batches(frustum, camera.pos, use_hiz, view, vp_mat, options)?;
+                self.draw_decal_batches(frustum, camera.pos, use_hiz, view, proj, options)?;
             unbind_ps_srvs(&self.ctx);
             unsafe {
                 self.ctx.OMSetRenderTargets(None, None);
@@ -451,6 +475,7 @@ impl Renderer {
                 &self.targets.depth_copy_tex,
                 &self.targets.depth_copy_srv,
                 &self.targets.gbuf_srv[0],
+                &self.targets.gbuf_srv[3],
                 &self.point_clamp,
                 &self.linear_clamp,
                 self.frame_index,
@@ -464,6 +489,7 @@ impl Renderer {
                     &self.ctx,
                     &self.cb_camera,
                     &self.targets.depth_copy_srv,
+                    &self.targets.gbuf_srv[3],
                 )?;
             }
             self.dummy_occlusion_srv.clone()
@@ -536,11 +562,13 @@ impl Renderer {
 
         unbind_ps_srvs(&self.ctx);
         let neutral = [127.0 / 255.0, 127.0 / 255.0, 127.0 / 255.0, 1.0 / 255.0];
-        let water_bytes = pack_water_parameter_ex(
+        let water_bytes = pack_water_parameter_dynamic(
             w,
             h,
             elapsed_sec,
             options.ssr_quality != SsrQuality::Off && options.debug_mode == 1,
+            eval_env,
+            level_scale,
         );
         update_dynamic_buffer(&self.ctx, &self.cb_water, &water_bytes)?;
 
@@ -645,12 +673,14 @@ impl Renderer {
         frustum: &Frustum,
         use_hiz: bool,
         view: Mat4,
+        prev_view: Mat4,
         proj: Mat4,
         eval_env: &EvaluatedEnv,
         active_occlusion_srv: &ID3D11ShaderResourceView,
         level_scale: f32,
         sky_vis: f32,
         elapsed_sec: f32,
+        prev_elapsed_sec: f32,
         w: f32,
         h: f32,
         options: RenderOptions,
@@ -660,13 +690,14 @@ impl Renderer {
         let common_comp = pack_common_parameter(w, h, 1.0);
         update_dynamic_buffer(&self.ctx, &self.cb_common, &common_comp)?;
         let env_loc_idx = self.env.select_env_location_slice(camera.pos) as u32;
-        let amb_bytes = pack_ambient_param_array_with_loc(
+        let amb_bytes = pack_ambient_param_array_multi(
             &self.env,
             eval_env,
             view,
             level_scale,
             self.has_cubemap,
             env_loc_idx,
+            options.eorzea_hour,
         );
         update_dynamic_buffer(&self.ctx, &self.cb_ambient_array, &amb_bytes)?;
 
@@ -873,11 +904,53 @@ impl Renderer {
             false,
         )?;
 
-        // 7b. WATER PASS (PASS_WATER outputs sqrt-HDR after internal refraction -> bs_opaque)
+        // 7b. WATER CAUSTICS + WATER PASS (PASS_WATER outputs sqrt-HDR after internal refraction -> bs_opaque)
         if has_water {
             unbind_ps_srvs(&self.ctx);
-            let water_bytes = pack_water_parameter_ex(w, h, elapsed_sec, ssr_active);
+            let water_bytes =
+                pack_water_parameter_dynamic(w, h, elapsed_sec, ssr_active, eval_env, level_scale);
             update_dynamic_buffer(&self.ctx, &self.cb_water, &water_bytes)?;
+            if options.debug_mode == 1 {
+                self.bind_dummy_vbs();
+                let batches = &self.batches;
+                let hiz_occ = &self.hiz;
+                let active_indices = &mut self.active_indices_scratch;
+                self.last_draw_calls += self.water_caustics.render(
+                    &self.ctx,
+                    w,
+                    h,
+                    &self.native.comp_layout,
+                    &self.native.comp_vb,
+                    &self.cb_camera,
+                    &self.cb_water,
+                    &self.targets.depth_copy_srv,
+                    &self.targets.view_pos_srv,
+                    &self.targets.gbuf_srv[0],
+                    &self.sys_tex.caustics_3d,
+                    &self.targets.hdr_rtv,
+                    &self.point_clamp,
+                    &self.linear_clamp,
+                    &self.linear_wrap,
+                    &self.rs_cull_back,
+                    &self.rs_cull_none,
+                    &self.bs_opaque,
+                    |ctx, cb_inst, cb_mat| {
+                        draw_water_caustics_geometry(
+                            ctx,
+                            cb_inst,
+                            cb_mat,
+                            batches,
+                            hiz_occ,
+                            active_indices,
+                            frustum,
+                            camera.pos,
+                            use_hiz,
+                            view,
+                            options.show_furniture,
+                        )
+                    },
+                )?;
+            }
             unsafe {
                 self.ctx.OMSetRenderTargets(None, None);
                 self.ctx
@@ -992,9 +1065,11 @@ impl Renderer {
                 camera.pos,
                 use_hiz,
                 view,
+                prev_view,
                 level_scale,
                 sky_vis,
                 elapsed_sec,
+                prev_elapsed_sec,
                 options,
                 BatchPass::Transparent,
             )?;

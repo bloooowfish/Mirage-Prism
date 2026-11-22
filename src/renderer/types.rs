@@ -121,6 +121,7 @@ pub(super) struct PresentParam {
 #[derive(Clone)]
 pub(crate) struct BatchInstance {
     pub(crate) world: Mat4,
+    pub(crate) prev_world: Mat4,
     pub(crate) root_world: Mat4,
     pub(crate) stain_linear: [f32; 3],
     pub(crate) is_furniture: bool,
@@ -181,6 +182,12 @@ pub(crate) struct PreparedBatch {
     pub(crate) is_water: bool,
     pub(crate) is_lightshaft: bool,
     pub(crate) is_decal: bool,
+    pub(crate) uses_prev_instancing: bool,
+    pub(crate) has_dither_clip: bool,
+    pub(crate) caustics_refract_rgb: [f32; 3],
+    pub(crate) decal_param: [f32; 4],
+    pub(crate) decal_mat0: [f32; 4],
+    pub(crate) decal_mat1: [f32; 4],
     pub(crate) vs_sys_srvs: Vec<(u32, crate::renderer::gpu_cache::VsSrvRole)>,
     pub(crate) sys_tex_slots: Vec<(u32, SysTexRole)>,
     pub(crate) sys_sampler_slots: Vec<(u32, SysTexRole)>,
@@ -195,6 +202,7 @@ pub(crate) struct PreparedBatch {
     pub(crate) water_light_semi: Option<PreparedSubPass>,
     pub(crate) water_rlr: Option<PreparedSubPass>,
     pub(crate) water_refl_layout: Option<ID3D11InputLayout>,
+    pub(crate) water_caustics_layout: Option<ID3D11InputLayout>,
     pub(crate) batch_aabb_min: Vec3,
     pub(crate) batch_aabb_max: Vec3,
     pub(crate) any_always_visible: bool,

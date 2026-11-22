@@ -28,7 +28,7 @@ use crate::assets::shpk::{
 use crate::renderer::shaders::ShaderCache;
 
 #[cfg(test)]
-pub use textures::SYSTEM_TEXTURE_PATHS;
+pub use textures::{BLUE_NOISE_PATHS, SYSTEM_TEXTURE_PATHS};
 pub use textures::{
     SystemTextures, create_1x1_bgra_srv, create_2d_srv, create_aniso_sampler,
     create_immutable_buffer, load_cubemap_array_srv, load_multi_cubemap_array_srv,
@@ -38,10 +38,12 @@ pub use textures::{
 pub enum CbRole {
     Camera,
     Instancing,
+    PrevInstancing,
     Material,
     PbrCommon,
     Wetness,
     WavingParam,
+    PrevWavingParam,
     DecalParam,
     Common,
     AmbientParam,
@@ -57,10 +59,12 @@ impl CbRole {
         match name {
             "g_CameraParameter" => Self::Camera,
             "g_InstancingData" => Self::Instancing,
+            "g_PreviousInstancingData" => Self::PrevInstancing,
             "g_MaterialParameter" => Self::Material,
             "g_PbrParameterCommon" => Self::PbrCommon,
             "g_WetnessParameter" => Self::Wetness,
             "g_WavingParam" => Self::WavingParam,
+            "g_PreviousWavingParam" => Self::PrevWavingParam,
             "g_DecalParameter" => Self::DecalParam,
             "g_CommonParameter" => Self::Common,
             "g_AmbientParam" => Self::AmbientParam,
@@ -169,6 +173,10 @@ pub struct GpuMaterial {
     pub is_water: bool,
     pub is_lightshaft: bool,
     pub is_decal: bool,
+    pub caustics_refract_rgb: [f32; 3],
+    pub decal_param: [f32; 4],
+    pub decal_mat0: [f32; 4],
+    pub decal_mat1: [f32; 4],
     pub vs_sys_srvs: Vec<(u32, VsSrvRole)>,
     pub sys_tex_slots: Vec<(u32, SysTexRole)>,
     pub sys_sampler_slots: Vec<(u32, SysTexRole)>,
@@ -187,7 +195,7 @@ pub struct GpuMaterial {
 
 pub struct GpuCache {
     pub models: HashMap<String, GpuModel>,
-    pub materials: HashMap<String, Option<GpuMaterial>>,
+    pub materials: HashMap<(String, bool, bool), Option<GpuMaterial>>,
     pub textures: HashMap<String, ID3D11ShaderResourceView>,
     pub samplers: HashMap<(u8, u8), ID3D11SamplerState>,
     pub white_srv: ID3D11ShaderResourceView,
@@ -203,6 +211,36 @@ type BuiltPassBinding = (
     Option<ID3D11ShaderResourceView>,
     Option<ID3D11SamplerState>,
 );
+
+fn extract_water_refraction_color(cb_bytes: &[u8]) -> [f32; 3] {
+    // Verified `water.shpk PS[2]`: refraction/tint RGB resides at byte offset 128..140 (`cb0[8].xyz`).
+    if let Some(slice) = cb_bytes.get(128..140) {
+        let r = f32::from_le_bytes(slice[0..4].try_into().unwrap_or([0; 4]));
+        let g = f32::from_le_bytes(slice[4..8].try_into().unwrap_or([0; 4]));
+        let b = f32::from_le_bytes(slice[8..12].try_into().unwrap_or([0; 4]));
+        if r.is_finite() && g.is_finite() && b.is_finite() && r.max(g).max(b) > 0.02 {
+            return [r.clamp(0.05, 1.5), g.clamp(0.05, 1.5), b.clamp(0.05, 1.5)];
+        }
+    }
+    [0.55, 0.78, 0.88]
+}
+
+fn extract_decal_material_params(cb_bytes: &[u8]) -> ([f32; 4], [f32; 4], [f32; 4]) {
+    let read_f32_at = |off: usize| -> Option<f32> {
+        let s = cb_bytes.get(off..off + 4)?;
+        let v = f32::from_le_bytes(s.try_into().ok()?);
+        v.is_finite().then_some(v)
+    };
+    let u_offset = read_f32_at(0).unwrap_or(0.0).clamp(-4.0, 4.0);
+    let alpha_clip = read_f32_at(4)
+        .filter(|&v| v > 0.01 && v < 0.99)
+        .unwrap_or(0.5);
+    (
+        [u_offset, 1.0, 1.0, alpha_clip],
+        [1.0, 1.0, 1.0, 128.0],
+        [0.0; 4],
+    )
+}
 
 impl GpuCache {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
@@ -266,6 +304,7 @@ impl GpuCache {
         Ok(self.models.get(mdl_path).unwrap())
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn get_or_load_material(
         &mut self,
         device: &ID3D11Device,
@@ -273,14 +312,34 @@ impl GpuCache {
         shaders: &mut ShaderCache,
         mtrl_path: &str,
     ) -> Result<Option<&GpuMaterial>> {
-        if !self.materials.contains_key(mtrl_path) {
-            let loaded = self.build_material(device, assets, shaders, mtrl_path)?;
+        self.get_or_load_material_variant(device, assets, shaders, mtrl_path, false, false)
+    }
+
+    pub fn get_or_load_material_variant(
+        &mut self,
+        device: &ID3D11Device,
+        assets: &mut GameAssets,
+        shaders: &mut ShaderCache,
+        mtrl_path: &str,
+        enable_dither: bool,
+        movable: bool,
+    ) -> Result<Option<&GpuMaterial>> {
+        let key = (mtrl_path.to_string(), enable_dither, movable);
+        if !self.materials.contains_key(&key) {
+            let loaded = self.build_material(
+                device,
+                assets,
+                shaders,
+                mtrl_path,
+                enable_dither,
+                movable,
+            )?;
             if loaded.is_none() {
                 self.skipped_materials.push(mtrl_path.to_string());
             }
-            self.materials.insert(mtrl_path.to_string(), loaded);
+            self.materials.insert(key.clone(), loaded);
         }
-        Ok(self.materials.get(mtrl_path).and_then(|o| o.as_ref()))
+        Ok(self.materials.get(&key).and_then(|o| o.as_ref()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -459,6 +518,8 @@ impl GpuCache {
         assets: &mut GameAssets,
         shaders: &mut ShaderCache,
         mtrl_path: &str,
+        enable_dither: bool,
+        movable: bool,
     ) -> Result<Option<GpuMaterial>> {
         let bytes = assets
             .read_bytes(mtrl_path)
@@ -479,22 +540,47 @@ impl GpuCache {
             let pkg = shaders
                 .get_shpk(&shpk_path)
                 .ok_or_else(|| anyhow!("Missing loaded shpk {shpk_path}"))?;
+            let subview_main = [
+                crate::assets::xiv_crc("Default"),
+                crate::assets::xiv_crc("SUB_VIEW_MAIN"),
+            ];
             let primary = if is_water {
                 pkg.select_pass_by_id(&[], &mtrl.shader_keys, PASS_WATER)
                     .or_else(|| pkg.select_main_pass(&mtrl.shader_keys))
-            } else if !is_lightshaft && !is_decal && mtrl.has_additional_data {
-                let ov_parallax = build_bg_scene_overrides(mtrl.data_flags, true, false, false);
-                pkg.select_node_with_scene_keys(
-                    &ov_parallax,
-                    &mtrl.shader_keys,
-                    [crate::assets::xiv_crc("Default"), crate::assets::xiv_crc("SUB_VIEW_MAIN")],
-                )
-                .and_then(|_| pkg.select_main_pass_with_scene_keys(&ov_parallax, &mtrl.shader_keys))
-                .or_else(|| {
-                    let ov_normal =
-                        build_bg_scene_overrides(mtrl.data_flags, false, false, false);
-                    pkg.select_main_pass_with_scene_keys(&ov_normal, &mtrl.shader_keys)
-                })
+            } else if !is_lightshaft
+                && !is_decal
+                && (mtrl.has_additional_data || enable_dither || movable)
+            {
+                let mut attempts: Vec<(bool, bool, bool)> = Vec::with_capacity(6);
+                if mtrl.has_additional_data {
+                    attempts.push((true, enable_dither, movable));
+                }
+                attempts.push((false, enable_dither, movable));
+                if enable_dither && movable {
+                    attempts.push((false, false, movable));
+                    attempts.push((false, enable_dither, false));
+                }
+                if mtrl.has_additional_data && (enable_dither || movable) {
+                    attempts.push((true, false, false));
+                }
+                if enable_dither || movable {
+                    attempts.push((false, false, false));
+                }
+
+                let mut chosen = None;
+                for (par, dit, mov) in attempts {
+                    let ov = build_bg_scene_overrides(mtrl.data_flags, par, dit, mov);
+                    if pkg
+                        .select_node_with_scene_keys(&ov, &mtrl.shader_keys, subview_main)
+                        .is_some()
+                    {
+                        chosen = pkg.select_main_pass_with_scene_keys(&ov, &mtrl.shader_keys);
+                        if chosen.is_some() {
+                            break;
+                        }
+                    }
+                }
+                chosen.or_else(|| pkg.select_main_pass(&mtrl.shader_keys))
             } else {
                 pkg.select_main_pass(&mtrl.shader_keys)
             };
@@ -554,6 +640,16 @@ impl GpuCache {
 
         let two_sided = (mtrl.material_flags & 0x01) == 0;
         let is_transparent = pass.pass_id != PASS_G_OPAQUE;
+        let caustics_refract_rgb = if is_water {
+            extract_water_refraction_color(&padded_cb)
+        } else {
+            [0.55, 0.78, 0.88]
+        };
+        let (decal_param, decal_mat0, decal_mat1) = if is_decal {
+            extract_decal_material_params(&padded_cb)
+        } else {
+            ([0.0, 1.0, 1.0, 0.5], [1.0, 1.0, 1.0, 128.0], [0.0; 4])
+        };
 
         Ok(Some(GpuMaterial {
             shpk_path,
@@ -567,6 +663,10 @@ impl GpuCache {
             is_water,
             is_lightshaft,
             is_decal,
+            caustics_refract_rgb,
+            decal_param,
+            decal_mat0,
+            decal_mat1,
             vs_sys_srvs: main_bind.vs_sys_srvs,
             sys_tex_slots: main_bind.sys_tex_slots,
             sys_sampler_slots: main_bind.sys_sampler_slots,

@@ -2280,6 +2280,7 @@ fn r14_envb_wind_wetness_lightshaft_and_envspace() {
                 effective_range: 100.0,
                 center: Vec3::ZERO,
                 half_extents: Vec3::splat(50.0),
+                ..ZoneEnvSpace::default()
             },
             ZoneEnvSpace {
                 envb_path: "b.envb".to_string(),
@@ -2289,6 +2290,7 @@ fn r14_envb_wind_wetness_lightshaft_and_envspace() {
                 effective_range: 5.0,
                 center: Vec3::new(10.0, 0.0, 10.0),
                 half_extents: Vec3::new(4.0, 4.0, 4.0),
+                ..ZoneEnvSpace::default()
             },
         ],
         wind_keys: vec![WindKey {
@@ -3208,4 +3210,244 @@ fn r17_avfx_tn_tr_tp_and_pass13_15() {
             "expected {label} (0x{tex_id:08X}) on apricot_shape PS"
         );
     }
+}
+
+#[test]
+fn r18_water_caustics_and_params() {
+    use crate::assets::env::ZoneEnvironment;
+    use crate::assets::shcd::ShcdProgram;
+    use crate::renderer::{pack_caustics_material_param, pack_water_parameter_dynamic};
+
+    let eval = ZoneEnvironment::default().evaluate(12.0);
+    let dyn_full = pack_water_parameter_dynamic(1280.0, 720.0, 2.5, true, &eval, 1.0);
+    let dyn_dim = pack_water_parameter_dynamic(1280.0, 720.0, 2.5, true, &eval, 0.0);
+    let read_f32 = |buf: &[u8], off: usize| f32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
+    assert!((read_f32(&dyn_full, 0) - 2.5).abs() < 1e-5);
+    assert!(read_f32(&dyn_full, 16 * 16 + 8) > read_f32(&dyn_dim, 16 * 16 + 8));
+    assert!(read_f32(&dyn_full, 17 * 16) > read_f32(&dyn_dim, 17 * 16));
+
+    let mat_cb = pack_caustics_material_param([0.4, 0.7, 0.9], 0.01, 0.005);
+    assert!((read_f32(&mat_cb, 0) - 0.4).abs() < 1e-5);
+    assert!((read_f32(&mat_cb, 12) - 0.01).abs() < 1e-5);
+    assert!((read_f32(&mat_cb, 16) - 0.005).abs() < 1e-5);
+
+    let game = Path::new(GAME_DIR);
+    if !game.exists() {
+        println!("Skipping SqPack part: game dir not present");
+        return;
+    }
+    let mut assets = GameAssets::open(game).expect("open GameAssets");
+
+    let wc_bytes = assets
+        .read_bytes("shader/sm5/shpk/watercaustics.shpk")
+        .expect("read watercaustics.shpk");
+    let wc_pkg = ShpkPackage::parse("shader/sm5/shpk/watercaustics.shpk", &wc_bytes)
+        .expect("parse watercaustics.shpk");
+    assert_eq!(wc_pkg.vertex_shaders.len(), 1);
+    assert_eq!(wc_pkg.pixel_shaders.len(), 2);
+    assert_eq!(wc_pkg.geometry_shaders.len(), 2);
+    assert_eq!(wc_pkg.nodes[0].passes[0].gs_index, 0);
+    assert_eq!(wc_pkg.nodes[1].passes[0].gs_index, 1);
+
+    for path in [
+        "shader/sm5/shcd/WaterCausticsDepthDownsampPS.shcd",
+        "shader/sm5/shcd/WaterCausticsRenderVS.shcd",
+        "shader/sm5/shcd/WaterCausticsRenderPS.shcd",
+        "shader/sm5/shcd/WaterCausticsBlurPS.shcd",
+        "shader/sm5/shcd/WaterCausticsAddVS.shcd",
+        "shader/sm5/shcd/WaterCausticsAddPS.shcd",
+    ] {
+        let b = assets.read_bytes(path).expect("read WaterCaustics shcd");
+        let prog = ShcdProgram::parse(path, &b).expect("parse WaterCaustics shcd");
+        assert!(prog.bytecode.starts_with(b"DXBC"), "invalid DXBC in {path}");
+    }
+}
+
+#[test]
+fn r18_multi_envspace_64_obb_sort_and_pack() {
+    use glam::{Mat4, Vec3};
+
+    use crate::assets::env::{GlobalLightingKey, ZoneEnvSpace, ZoneEnvironment};
+    use crate::renderer::pack_ambient_param_array_multi;
+
+    let mut sub_env = ZoneEnvironment {
+        lighting_keys: vec![GlobalLightingKey {
+            time_sec: 43200.0,
+            sunlight_rgb: [0.8, 0.6, 0.4],
+            sunlight_intensity: 2.0,
+            moonlight_rgb: [0.1, 0.1, 0.2],
+            moonlight_intensity: 0.2,
+            ambient_scale: 2.4,
+            ambient_saturation: 0.8,
+            ambient_attenuation: 0.0,
+            extra_ambient_rgb: [0.0; 3],
+            extra_ambient_intensity: 0.0,
+            extra_ambient_weight: 0.5,
+            extra_param: 1.0,
+            param0: 50.0,
+            param1: 0.01,
+            hue_shift: 0.5,
+        }],
+        ..ZoneEnvironment::default()
+    };
+    sub_env.ambient_scale = 2.4;
+
+    let mut env_spaces = Vec::with_capacity(70);
+    for i in 0..70u32 {
+        env_spaces.push(ZoneEnvSpace {
+            envb_path: format!("room_{i}.envb"),
+            index: i as i32,
+            env_location_instance_id: (i + 1) as i32,
+            priority: ((i * 7) % 50) as u8,
+            effective_range: 1.5,
+            center: Vec3::new(i as f32 * 0.2, 0.0, 0.0),
+            rotation: [0.0, (i as f32) * 0.05, 0.0],
+            half_extents: Vec3::new(4.0 + (i % 5) as f32, 3.0, 4.0),
+            shape: ((i % 3) + 1) as i32,
+            ambient_sh_r: [0.0, 0.0, 0.0, 0.2 + i as f32 * 0.01],
+            ambient_sh_g: [0.0, 0.0, 0.0, 0.2],
+            ambient_sh_b: [0.0, 0.0, 0.0, 0.2],
+            has_baked_amb: true,
+            env_map_slice: i % 4,
+            envb_override: if i == 69 {
+                Some(Box::new(sub_env.clone()))
+            } else {
+                None
+            },
+            ..ZoneEnvSpace::default()
+        });
+    }
+    let zone = ZoneEnvironment {
+        env_spaces,
+        ..ZoneEnvironment::default()
+    };
+    let eval = zone.evaluate(12.0);
+    let buf = pack_ambient_param_array_multi(&zone, &eval, Mat4::IDENTITY, 1.0, true, 2, 12.0);
+
+    let param_num = u32::from_le_bytes(buf[0..4].try_into().unwrap());
+    assert_eq!(param_num, 64, "expected 63 finite OBBs + 1 fallback = 64");
+
+    let mut prev_prio = f32::INFINITY;
+    for slot in 0..63usize {
+        let base_row = 4 + slot * 12;
+        let off = (base_row + 10) * 16;
+        let prio = f32::from_le_bytes(buf[off + 8..off + 12].try_into().unwrap());
+        let env_type = u32::from_le_bytes(buf[off + 12..off + 16].try_into().unwrap());
+        assert!(
+            (1..=3).contains(&env_type),
+            "finite OBB slot {slot} invalid shape {env_type}"
+        );
+        assert!(
+            prio <= prev_prio + 1e-6,
+            "slot {slot} priority {prio} not descending after {prev_prio}"
+        );
+        prev_prio = prio;
+    }
+
+    let fb_off = (4 + 63 * 12 + 10) * 16;
+    let fb_type = u32::from_le_bytes(buf[fb_off + 12..fb_off + 16].try_into().unwrap());
+    assert_eq!(fb_type, 0, "final slot paramNum-1 must be global envSpaceType=0");
+
+    let eval_in = zone.evaluate_at(12.0, Vec3::new(69.0 * 0.2, 0.0, 0.0));
+    assert!(
+        eval_in.ambient_scale > eval.ambient_scale + 0.5,
+        "expected camera-in-OBB .envb blend to raise ambient_scale: base={} in={}",
+        eval.ambient_scale,
+        eval_in.ambient_scale
+    );
+}
+
+#[test]
+fn r18_bluenoise_16_and_movable_velocity() {
+    use glam::Mat4;
+    use physis::ReadableFile;
+    use physis::tex::Texture;
+
+    use crate::assets::shpk::{
+        BG_KEY_APPLY_DITHER_CLIP, BG_KEY_GET_VELOCITY, BG_VAL_DITHER_CLIP_ON,
+        BG_VAL_VELOCITY_MOVABLE, build_bg_scene_overrides,
+    };
+    use crate::assets::xiv_crc;
+    use crate::renderer::camera::pack_camera_parameter;
+    use crate::renderer::gpu_cache::{CbRole, SysTexRole};
+    use crate::renderer::{BLUE_NOISE_PATHS, dxbc_ps_uses_discard, pack_decal_parameter};
+
+    let cam = pack_camera_parameter(
+        Mat4::IDENTITY,
+        Mat4::IDENTITY,
+        Mat4::IDENTITY,
+        Mat4::IDENTITY,
+        [0.01, -0.02],
+        [0.002, 0.004],
+    );
+    let r58_off = 58 * 16;
+    let jz = f32::from_le_bytes(cam[r58_off + 8..r58_off + 12].try_into().unwrap());
+    let jw = f32::from_le_bytes(cam[r58_off + 12..r58_off + 16].try_into().unwrap());
+    assert!((jz - 0.5 * (0.01 - 0.002)).abs() < 1e-6);
+    assert!((jw - (-0.5 * (-0.02 - 0.004))).abs() < 1e-6);
+
+    let dec = pack_decal_parameter(Mat4::IDENTITY, Mat4::IDENTITY, Mat4::IDENTITY);
+    let m_param_y = f32::from_le_bytes(dec[14 * 16 + 4..14 * 16 + 8].try_into().unwrap());
+    assert!((m_param_y - 1.0).abs() < 1e-6);
+
+    let game = Path::new(GAME_DIR);
+    if !game.exists() {
+        println!("Skipping SqPack part: game dir not present");
+        return;
+    }
+    let mut assets = GameAssets::open(game).expect("open GameAssets");
+
+    for path in BLUE_NOISE_PATHS {
+        let bytes = assets.read_bytes(path).expect("read blue noise tex");
+        let tex = Texture::from_existing(physis::Platform::Win32, &bytes)
+            .expect("parse blue noise tex");
+        assert_eq!(tex.width, 64, "expected 64x64 for {path}");
+        assert_eq!(tex.height, 64, "expected 64x64 for {path}");
+    }
+
+    let bg_bytes = assets.read_bytes("shader/sm5/shpk/bg.shpk").expect("read bg.shpk");
+    let bg_pkg = ShpkPackage::parse("shader/sm5/shpk/bg.shpk", &bg_bytes).expect("parse bg.shpk");
+    let subview = [xiv_crc("Default"), xiv_crc("SUB_VIEW_MAIN")];
+
+    let ov_mov = build_bg_scene_overrides(0x01, false, false, true);
+    assert!(
+        ov_mov.contains(&(BG_KEY_GET_VELOCITY, BG_VAL_VELOCITY_MOVABLE)),
+        "expected movable velocity key in overrides"
+    );
+    assert!(
+        bg_pkg
+            .select_node_with_scene_keys(&ov_mov, &[], subview)
+            .is_some(),
+        "expected exact movable bg node"
+    );
+    let mov_pass = bg_pkg
+        .select_main_pass_with_scene_keys(&ov_mov, &[])
+        .expect("select movable bg pass");
+    let mov_vs = &bg_pkg.vertex_shaders[mov_pass.vs_index as usize];
+    assert!(
+        mov_vs
+            .cbs
+            .iter()
+            .any(|cb| CbRole::from_name(&cb.name) == CbRole::PrevInstancing),
+        "expected g_PreviousInstancingData on movable bg VS"
+    );
+
+    let ov_dither = build_bg_scene_overrides(0x01, false, true, false);
+    assert!(
+        ov_dither.contains(&(BG_KEY_APPLY_DITHER_CLIP, BG_VAL_DITHER_CLIP_ON)),
+        "expected dither clip key in overrides"
+    );
+    let dit_pass = bg_pkg
+        .select_main_pass_with_scene_keys(&ov_dither, &[])
+        .expect("select dither bg pass");
+    let dit_ps = &bg_pkg.pixel_shaders[dit_pass.ps_index as usize];
+    assert!(
+        dit_ps
+            .textures
+            .iter()
+            .any(|t| SysTexRole::from_name(&t.name) == Some(SysTexRole::Dither)),
+        "expected g_SamplerDither on dither bg PS"
+    );
+    assert!(dxbc_ps_uses_discard(&dit_ps.bytecode));
+    let _ = PASS_G_OPAQUE;
 }

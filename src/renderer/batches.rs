@@ -12,7 +12,7 @@ use windows::core::Interface;
 use super::Renderer;
 use super::culling::{Frustum, HiZOcclusion, dist_sq_point_to_aabb, transform_aabb};
 use super::d3d_helpers::{dxbc_ps_output_count, dxbc_ps_uses_discard, update_dynamic_buffer};
-use super::params::pack_decal_parameter;
+use super::params::{pack_caustics_material_param, pack_decal_parameter_ex};
 use super::types::{
     BatchInstance, BatchPass, PreparedBatch, PreparedSubPass, RenderOptions,
     encode_instance_sky_vis,
@@ -50,6 +50,7 @@ pub(super) fn build_prepared_batches(
     gpu: &mut GpuCache,
     scene: &Scene,
     water_refl_vs_bc: &[u8],
+    water_caustics_vs_bc: &[u8],
 ) -> Result<(Vec<PreparedBatch>, usize)> {
     type BatchKey = (String, String, usize);
     let mut grouped: BTreeMap<BatchKey, Vec<BatchInstance>> = BTreeMap::new();
@@ -89,6 +90,7 @@ pub(super) fn build_prepared_batches(
                 .or_default()
                 .push(BatchInstance {
                     world: item.world,
+                    prev_world: item.world,
                     root_world: item.root_world,
                     stain_linear: item.stain_linear,
                     is_furniture: item.is_furniture,
@@ -111,12 +113,25 @@ pub(super) fn build_prepared_batches(
     let mut batches = Vec::with_capacity(grouped.len());
     let mut total_triangles = 0usize;
     for ((mtrl_path, mdl_path, mesh_idx), mut instances) in grouped {
+        let enable_dither = instances.iter().any(|i| i.clip_distance >= 1.0);
+        let movable = instances.iter().any(|i| !i.anim_chain.is_empty());
         let Some(mat) = gpu
-            .get_or_load_material(device, assets, shaders, &mtrl_path)?
+            .get_or_load_material_variant(
+                device,
+                assets,
+                shaders,
+                &mtrl_path,
+                enable_dither,
+                movable,
+            )?
             .cloned()
         else {
             continue;
         };
+        let uses_prev_instancing = mat
+            .vs_cbs
+            .iter()
+            .any(|&(_, role)| role == CbRole::PrevInstancing);
         if mat.is_lightshaft {
             for inst in &mut instances {
                 inst.aabb_min -= Vec3::splat(4.5);
@@ -185,6 +200,15 @@ pub(super) fn build_prepared_batches(
         } else {
             None
         };
+        let water_caustics_layout = if mat.is_water {
+            shaders.get_or_create_water_caustics_input_layout(
+                device,
+                water_caustics_vs_bc,
+                &mesh.elements,
+            )?
+        } else {
+            None
+        };
 
         total_triangles += (mesh.index_count as usize / 3) * instances.len();
         batches.push(PreparedBatch {
@@ -208,6 +232,12 @@ pub(super) fn build_prepared_batches(
             is_water: mat.is_water,
             is_lightshaft: mat.is_lightshaft,
             is_decal: mat.is_decal,
+            uses_prev_instancing,
+            has_dither_clip: enable_dither && uses_discard,
+            caustics_refract_rgb: mat.caustics_refract_rgb,
+            decal_param: mat.decal_param,
+            decal_mat0: mat.decal_mat0,
+            decal_mat1: mat.decal_mat1,
             vs_sys_srvs: mat.vs_sys_srvs,
             sys_tex_slots: mat.sys_tex_slots,
             sys_sampler_slots: mat.sys_sampler_slots,
@@ -222,6 +252,7 @@ pub(super) fn build_prepared_batches(
             water_light_semi,
             water_rlr,
             water_refl_layout,
+            water_caustics_layout,
             batch_aabb_min,
             batch_aabb_max,
             any_always_visible,
@@ -300,6 +331,73 @@ pub(super) fn draw_water_ssr_geometry(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_water_caustics_geometry(
+    ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+    cb_inst: &windows::Win32::Graphics::Direct3D11::ID3D11Buffer,
+    cb_mat: Option<&windows::Win32::Graphics::Direct3D11::ID3D11Buffer>,
+    batches: &[PreparedBatch],
+    hiz: &HiZOcclusion,
+    active_indices: &mut Vec<usize>,
+    frustum: &Frustum,
+    cam_pos: Vec3,
+    use_hiz: bool,
+    view: Mat4,
+    show_furniture: bool,
+) -> Result<usize> {
+    let mut draws = 0usize;
+    for batch in batches {
+        let Some(layout) = batch.water_caustics_layout.as_ref() else {
+            continue;
+        };
+        if !batch.is_water || batch.mesh_index_count == 0 {
+            continue;
+        }
+        collect_filtered_indices(
+            batch,
+            frustum,
+            hiz,
+            cam_pos,
+            use_hiz,
+            show_furniture,
+            active_indices,
+        );
+        if active_indices.is_empty() {
+            continue;
+        }
+        if let Some(mat_cb) = cb_mat {
+            let mat_bytes = pack_caustics_material_param(batch.caustics_refract_rgb, 0.0085, 0.0045);
+            update_dynamic_buffer(ctx, mat_cb, &mat_bytes)?;
+        }
+        unsafe {
+            ctx.IASetInputLayout(layout);
+            let vbs = [
+                Some(batch.vb.clone()),
+                Some(batch.vb.clone()),
+                Some(batch.vb.clone()),
+            ];
+            ctx.IASetVertexBuffers(
+                0,
+                3,
+                Some(vbs.as_ptr()),
+                Some(batch.vb_strides.as_ptr()),
+                Some(batch.vb_offsets.as_ptr()),
+            );
+            ctx.IASetIndexBuffer(&batch.ib, DXGI_FORMAT_R16_UINT, 0);
+        }
+        for &inst_idx in active_indices.iter() {
+            let inst_world = batch.instances[inst_idx].world;
+            let bytes = pack_water_instance_matrix(view, inst_world);
+            update_dynamic_buffer(ctx, cb_inst, &bytes)?;
+            unsafe {
+                ctx.DrawIndexed(batch.mesh_index_count, batch.mesh_start_index, 0);
+            }
+            draws += 1;
+        }
+    }
+    Ok(draws)
+}
+
 fn build_prepared_subpass(
     device: &ID3D11Device,
     shaders: &mut ShaderCache,
@@ -324,12 +422,23 @@ fn build_prepared_subpass(
     })
 }
 
+fn instance_dither_alpha(cam_pos: Vec3, inst: &BatchInstance) -> f32 {
+    if inst.clip_distance >= 1.0 {
+        let dist = dist_sq_point_to_aabb(cam_pos, inst.aabb_min, inst.aabb_max).sqrt();
+        let fade_band = (inst.clip_distance * 0.15).clamp(0.5, 3.0);
+        ((inst.clip_distance - dist) / fade_band).clamp(0.01, 1.0)
+    } else {
+        1.0
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fill_instance_chunk(
     indices: &[usize],
     instances: &[BatchInstance],
     scratch: &mut [f32],
     view: Mat4,
+    cam_pos: Vec3,
     level_scale: f32,
     sky_vis: f32,
     enable_housing_ssao: bool,
@@ -347,7 +456,7 @@ fn fill_instance_chunk(
             encode_instance_sky_vis(sky_vis, inst.is_furniture, enable_housing_ssao);
         scratch[off + 13] = elapsed_sec; // m_WavingAnimTime (`bguvscroll.shpk`)
         scratch[off + 14] = (elapsed_sec * 1.9 + inst_idx as f32 * 1.618).sin(); // m_WavingAnimNoize
-        scratch[off + 15] = 1.0; // m_DitherAlpha
+        scratch[off + 15] = instance_dither_alpha(cam_pos, inst); // m_DitherAlpha
         scratch[off + 16..off + 19].copy_from_slice(&inst.stain_linear);
         scratch[off + 19] = if !inst.emissive_enabled {
             0.0
@@ -356,6 +465,33 @@ fn fill_instance_chunk(
         } else {
             1.0
         };
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fill_prev_instance_chunk(
+    indices: &[usize],
+    instances: &[BatchInstance],
+    scratch: &mut [f32],
+    prev_view: Mat4,
+    cam_pos: Vec3,
+    sky_vis: f32,
+    enable_housing_ssao: bool,
+    prev_elapsed_sec: f32,
+) {
+    scratch.fill(0.0);
+    for (ci, &inst_idx) in indices.iter().enumerate() {
+        let inst = &instances[inst_idx];
+        let mv_prev_t = (prev_view * inst.prev_world).transpose();
+        let off = ci * 16;
+        scratch[off..off + 4].copy_from_slice(&mv_prev_t.x_axis.to_array());
+        scratch[off + 4..off + 8].copy_from_slice(&mv_prev_t.y_axis.to_array());
+        scratch[off + 8..off + 12].copy_from_slice(&mv_prev_t.z_axis.to_array());
+        scratch[off + 12] =
+            encode_instance_sky_vis(sky_vis, inst.is_furniture, enable_housing_ssao);
+        scratch[off + 13] = prev_elapsed_sec;
+        scratch[off + 14] = (prev_elapsed_sec * 1.9 + inst_idx as f32 * 1.618).sin();
+        scratch[off + 15] = instance_dither_alpha(cam_pos, inst);
     }
 }
 
@@ -410,10 +546,12 @@ impl Renderer {
         match role {
             CbRole::Camera => Some(self.cb_camera.clone()),
             CbRole::Instancing => Some(self.cb_instancing.clone()),
+            CbRole::PrevInstancing => Some(self.cb_prev_instancing.clone()),
             CbRole::Material => Some(batch.material_cb.clone()),
             CbRole::PbrCommon => Some(self.cb_pbr_common.clone()),
             CbRole::Wetness => Some(self.cb_wetness.clone()),
             CbRole::WavingParam => Some(self.cb_waving.clone()),
+            CbRole::PrevWavingParam => Some(self.cb_prev_waving.clone()),
             CbRole::DecalParam => Some(self.cb_decal.clone()),
             CbRole::Common => Some(self.cb_common.clone()),
             CbRole::AmbientParam => Some(self.cb_ambient_array.clone()),
@@ -515,7 +653,7 @@ impl Renderer {
             SysTexRole::WaterDistortion => self.sys_tex.distortion.clone(),
             SysTexRole::WaterNoise => self.sys_tex.noise.clone(),
             SysTexRole::Dither => self.sys_tex.dither.clone(),
-            SysTexRole::BlueNoise => self.sys_tex.blue_noise_64.clone(),
+            SysTexRole::BlueNoise => self.sys_tex.blue_noise_for_frame(self.frame_index).clone(),
             SysTexRole::SssKernel => self.sys_tex.sss_kernel.clone(),
         }
     }
@@ -696,12 +834,16 @@ impl Renderer {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_depth_prepass_batches(
         &mut self,
         view: Mat4,
+        prev_view: Mat4,
+        cam_pos: Vec3,
         level_scale: f32,
         sky_vis: f32,
         elapsed_sec: f32,
+        prev_elapsed_sec: f32,
         options: RenderOptions,
     ) -> Result<usize> {
         let mut draws = 0usize;
@@ -709,10 +851,14 @@ impl Renderer {
         let span_count = self.visible_prepass_spans.len();
         for span_i in 0..span_count {
             let span = self.visible_prepass_spans[span_i];
-            let (mesh_index_count, mesh_start_index) = {
+            let (mesh_index_count, mesh_start_index, uses_prev) = {
                 let batch = &self.batches[span.batch_idx];
                 self.prepare_batch_pipeline_cached(batch, options, false, &mut cache);
-                (batch.mesh_index_count, batch.mesh_start_index)
+                (
+                    batch.mesh_index_count,
+                    batch.mesh_start_index,
+                    batch.uses_prev_instancing,
+                )
             };
             let mut off = 0usize;
             while off < span.len {
@@ -722,6 +868,7 @@ impl Renderer {
                     &self.batches[span.batch_idx].instances,
                     &mut self.instance_scratch,
                     view,
+                    cam_pos,
                     level_scale,
                     sky_vis,
                     options.enable_housing_ssao,
@@ -732,6 +879,23 @@ impl Renderer {
                     &self.cb_instancing,
                     cast_slice(&self.instance_scratch),
                 )?;
+                if uses_prev {
+                    fill_prev_instance_chunk(
+                        &self.visible_inst_pool[span.start + off..span.start + off + count],
+                        &self.batches[span.batch_idx].instances,
+                        &mut self.prev_instance_scratch,
+                        prev_view,
+                        cam_pos,
+                        sky_vis,
+                        options.enable_housing_ssao,
+                        prev_elapsed_sec,
+                    );
+                    update_dynamic_buffer(
+                        &self.ctx,
+                        &self.cb_prev_instancing,
+                        cast_slice(&self.prev_instance_scratch),
+                    )?;
+                }
                 unsafe {
                     self.ctx.DrawIndexedInstanced(
                         mesh_index_count,
@@ -748,13 +912,17 @@ impl Renderer {
         Ok(draws)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_gbuffer_span_list(
         &mut self,
         prepass_list: bool,
         view: Mat4,
+        prev_view: Mat4,
+        cam_pos: Vec3,
         level_scale: f32,
         sky_vis: f32,
         elapsed_sec: f32,
+        prev_elapsed_sec: f32,
         options: RenderOptions,
     ) -> Result<usize> {
         let mut draws = 0usize;
@@ -770,7 +938,7 @@ impl Renderer {
             } else {
                 self.visible_discard_spans[span_i]
             };
-            let (mesh_index_count, mesh_start_index) = {
+            let (mesh_index_count, mesh_start_index, uses_prev) = {
                 let batch = &self.batches[span.batch_idx];
                 self.prepare_batch_pipeline_cached(batch, options, true, &mut cache);
                 if !batch.sys_tex_slots.is_empty() {
@@ -800,7 +968,11 @@ impl Renderer {
                         }
                     }
                 }
-                (batch.mesh_index_count, batch.mesh_start_index)
+                (
+                    batch.mesh_index_count,
+                    batch.mesh_start_index,
+                    batch.uses_prev_instancing,
+                )
             };
             let mut off = 0usize;
             while off < span.len {
@@ -810,6 +982,7 @@ impl Renderer {
                     &self.batches[span.batch_idx].instances,
                     &mut self.instance_scratch,
                     view,
+                    cam_pos,
                     level_scale,
                     sky_vis,
                     options.enable_housing_ssao,
@@ -820,6 +993,23 @@ impl Renderer {
                     &self.cb_instancing,
                     cast_slice(&self.instance_scratch),
                 )?;
+                if uses_prev {
+                    fill_prev_instance_chunk(
+                        &self.visible_inst_pool[span.start + off..span.start + off + count],
+                        &self.batches[span.batch_idx].instances,
+                        &mut self.prev_instance_scratch,
+                        prev_view,
+                        cam_pos,
+                        sky_vis,
+                        options.enable_housing_ssao,
+                        prev_elapsed_sec,
+                    );
+                    update_dynamic_buffer(
+                        &self.ctx,
+                        &self.cb_prev_instancing,
+                        cast_slice(&self.prev_instance_scratch),
+                    )?;
+                }
                 unsafe {
                     self.ctx.DrawIndexedInstanced(
                         mesh_index_count,
@@ -964,9 +1154,11 @@ impl Renderer {
         cam_pos: Vec3,
         use_hiz: bool,
         view: Mat4,
+        prev_view: Mat4,
         level_scale: f32,
         sky_vis: f32,
         elapsed_sec: f32,
+        prev_elapsed_sec: f32,
         options: RenderOptions,
         pass_kind: BatchPass,
     ) -> Result<usize> {
@@ -1019,7 +1211,7 @@ impl Renderer {
                 });
             }
 
-            let (mesh_index_count, mesh_start_index) = {
+            let (mesh_index_count, mesh_start_index, uses_prev) = {
                 let batch = &self.batches[batch_idx];
                 self.prepare_batch_pipeline_cached(batch, options, true, &mut cache);
                 if pass_kind == BatchPass::Transparent && !batch.sys_tex_slots.is_empty() {
@@ -1049,7 +1241,11 @@ impl Renderer {
                         }
                     }
                 }
-                (batch.mesh_index_count, batch.mesh_start_index)
+                (
+                    batch.mesh_index_count,
+                    batch.mesh_start_index,
+                    batch.uses_prev_instancing,
+                )
             };
 
             let mut off = 0usize;
@@ -1060,6 +1256,7 @@ impl Renderer {
                     &self.batches[batch_idx].instances,
                     &mut self.instance_scratch,
                     view,
+                    cam_pos,
                     level_scale,
                     sky_vis,
                     options.enable_housing_ssao,
@@ -1070,6 +1267,23 @@ impl Renderer {
                     &self.cb_instancing,
                     cast_slice(&self.instance_scratch),
                 )?;
+                if uses_prev {
+                    fill_prev_instance_chunk(
+                        &self.active_indices_scratch[off..off + count],
+                        &self.batches[batch_idx].instances,
+                        &mut self.prev_instance_scratch,
+                        prev_view,
+                        cam_pos,
+                        sky_vis,
+                        options.enable_housing_ssao,
+                        prev_elapsed_sec,
+                    );
+                    update_dynamic_buffer(
+                        &self.ctx,
+                        &self.cb_prev_instancing,
+                        cast_slice(&self.prev_instance_scratch),
+                    )?;
+                }
                 unsafe {
                     self.ctx.DrawIndexedInstanced(
                         mesh_index_count,
@@ -1238,6 +1452,7 @@ impl Renderer {
                         &self.batches[batch_idx].instances,
                         &mut self.instance_scratch,
                         view,
+                        cam_pos,
                         level_scale,
                         sky_vis,
                         options.enable_housing_ssao,
@@ -1359,6 +1574,7 @@ impl Renderer {
                     &self.batches[batch_idx].instances,
                     &mut self.instance_scratch,
                     view,
+                    cam_pos,
                     level_scale,
                     sky_vis,
                     options.enable_housing_ssao,
@@ -1566,7 +1782,7 @@ impl Renderer {
             if active_len == 0 {
                 continue;
             }
-            let (mesh_index_count, mesh_start_index) = {
+            let (mesh_index_count, mesh_start_index, decal_param, decal_mat0, decal_mat1) = {
                 let batch = &self.batches[batch_idx];
                 self.prepare_batch_pipeline_cached(batch, options, true, &mut cache);
                 if !batch.sys_tex_slots.is_empty() {
@@ -1596,12 +1812,32 @@ impl Renderer {
                         }
                     }
                 }
-                (batch.mesh_index_count, batch.mesh_start_index)
+                (
+                    batch.mesh_index_count,
+                    batch.mesh_start_index,
+                    batch.decal_param,
+                    batch.decal_mat0,
+                    batch.decal_mat1,
+                )
             };
             for si in 0..active_len {
                 let inst_idx = self.active_indices_scratch[si];
-                let inst_world = self.batches[batch_idx].instances[inst_idx].world;
-                let decal_bytes = pack_decal_parameter(inst_world, view, proj);
+                let inst = &self.batches[batch_idx].instances[inst_idx];
+                let mut param = decal_param;
+                param[2] = instance_dither_alpha(cam_pos, inst);
+                let mat0 = [
+                    decal_mat0[0] * inst.stain_linear[0],
+                    decal_mat0[1] * inst.stain_linear[1],
+                    decal_mat0[2] * inst.stain_linear[2],
+                    decal_mat0[3],
+                ];
+                let mat1 = if inst.emissive_enabled {
+                    decal_mat1
+                } else {
+                    [0.0; 4]
+                };
+                let decal_bytes =
+                    pack_decal_parameter_ex(inst.world, view, proj, param, mat0, mat1);
                 update_dynamic_buffer(&self.ctx, &self.cb_decal, &decal_bytes)?;
                 unsafe {
                     self.ctx

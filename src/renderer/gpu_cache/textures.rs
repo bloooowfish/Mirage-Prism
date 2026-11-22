@@ -305,6 +305,25 @@ pub const SYSTEM_TEXTURE_PATHS: [&str; 9] = [
     "common/graphics/texture/-bn_64_00.tex",
 ];
 
+pub const BLUE_NOISE_PATHS: [&str; 16] = [
+    "common/graphics/texture/-bn_64_00.tex",
+    "common/graphics/texture/-bn_64_01.tex",
+    "common/graphics/texture/-bn_64_02.tex",
+    "common/graphics/texture/-bn_64_03.tex",
+    "common/graphics/texture/-bn_64_04.tex",
+    "common/graphics/texture/-bn_64_05.tex",
+    "common/graphics/texture/-bn_64_06.tex",
+    "common/graphics/texture/-bn_64_07.tex",
+    "common/graphics/texture/-bn_64_08.tex",
+    "common/graphics/texture/-bn_64_09.tex",
+    "common/graphics/texture/-bn_64_10.tex",
+    "common/graphics/texture/-bn_64_11.tex",
+    "common/graphics/texture/-bn_64_12.tex",
+    "common/graphics/texture/-bn_64_13.tex",
+    "common/graphics/texture/-bn_64_14.tex",
+    "common/graphics/texture/-bn_64_15.tex",
+];
+
 pub struct SystemTextures {
     pub caustics_3d: ID3D11ShaderResourceView,
     pub caustics02: ID3D11ShaderResourceView,
@@ -315,6 +334,7 @@ pub struct SystemTextures {
     pub sss_kernel: ID3D11ShaderResourceView,
     pub dither: ID3D11ShaderResourceView,
     pub blue_noise_64: ID3D11ShaderResourceView,
+    pub blue_noise_seq: [ID3D11ShaderResourceView; 16],
 }
 
 impl SystemTextures {
@@ -323,6 +343,14 @@ impl SystemTextures {
         assets: &mut GameAssets,
         gpu: &mut super::GpuCache,
     ) -> Result<Self> {
+        let mut bn_vec = Vec::with_capacity(16);
+        for path in BLUE_NOISE_PATHS {
+            bn_vec.push(gpu.get_or_load_texture(device, assets, path)?);
+        }
+        let blue_noise_seq: [ID3D11ShaderResourceView; 16] = bn_vec
+            .try_into()
+            .map_err(|_| anyhow!("Failed collecting 16 blue noise SRVs"))?;
+        let blue_noise_64 = blue_noise_seq[0].clone();
         Ok(Self {
             caustics_3d: load_3d_tex_srv(device, assets, SYSTEM_TEXTURE_PATHS[0])?,
             caustics02: gpu.get_or_load_texture(device, assets, SYSTEM_TEXTURE_PATHS[1])?,
@@ -336,8 +364,13 @@ impl SystemTextures {
             )?,
             sss_kernel: gpu.get_or_load_texture(device, assets, SYSTEM_TEXTURE_PATHS[6])?,
             dither: gpu.get_or_load_texture(device, assets, SYSTEM_TEXTURE_PATHS[7])?,
-            blue_noise_64: gpu.get_or_load_texture(device, assets, SYSTEM_TEXTURE_PATHS[8])?,
+            blue_noise_64,
+            blue_noise_seq,
         })
+    }
+
+    pub fn blue_noise_for_frame(&self, frame_index: u32) -> &ID3D11ShaderResourceView {
+        &self.blue_noise_seq[(frame_index as usize) & 15]
     }
 }
 

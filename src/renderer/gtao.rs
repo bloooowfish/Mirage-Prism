@@ -51,7 +51,6 @@ pub struct GtaoTargets {
     occ_uav: [ID3D11UnorderedAccessView; 2],
     velocity_srv: ID3D11ShaderResourceView,
     velocity_uav: ID3D11UnorderedAccessView,
-    static_vel_sentinel_srv: ID3D11ShaderResourceView,
     prev_depth_tex: ID3D11Texture2D,
     prev_depth_srv: ID3D11ShaderResourceView,
 }
@@ -155,6 +154,7 @@ impl GtaoPass {
         ctx: &ID3D11DeviceContext,
         cb_camera: &ID3D11Buffer,
         depth_copy_srv: &ID3D11ShaderResourceView,
+        gbuf3_vel_srv: &ID3D11ShaderResourceView,
     ) -> Result<()> {
         let w = self.targets.width as f32;
         let h = self.targets.height as f32;
@@ -185,7 +185,7 @@ impl GtaoPass {
                 0,
                 Some(&[
                     Some(depth_copy_srv.clone()),
-                    Some(self.targets.static_vel_sentinel_srv.clone()),
+                    Some(gbuf3_vel_srv.clone()),
                 ]),
             );
             let vel_uav = [Some(self.targets.velocity_uav.clone())];
@@ -207,13 +207,14 @@ impl GtaoPass {
         depth_copy_tex: &ID3D11Texture2D,
         depth_copy_srv: &ID3D11ShaderResourceView,
         normal_srv: &ID3D11ShaderResourceView,
+        gbuf3_vel_srv: &ID3D11ShaderResourceView,
         point_clamp: &ID3D11SamplerState,
         linear_clamp: &ID3D11SamplerState,
         frame_index: u32,
         enable_taa: bool,
         quality: GtaoQuality,
     ) -> Result<()> {
-        self.dispatch_velocity(ctx, cb_camera, depth_copy_srv)?;
+        self.dispatch_velocity(ctx, cb_camera, depth_copy_srv, gbuf3_vel_srv)?;
 
         let prev_idx = self.curr_idx;
         let next_idx = 1 - self.curr_idx;
@@ -453,22 +454,6 @@ impl GtaoTargets {
         let (velocity_srv, velocity_uav) =
             create_rw_2d(device, width, height, DXGI_FORMAT_R16G16_FLOAT)?;
 
-        // Sentinel GBuffer4 buffer [f16::MAX, 0.0] across the viewport so ScreenSpaceVelocity.shcd
-        // takes the camera-reprojection path for all static pixels.
-        let sentinel_pair: [u16; 2] = [0x7BFFu16, 0u16];
-        let sentinel_data = vec![sentinel_pair; (width * height) as usize];
-        let static_vel_sentinel_srv = create_2d_srv(
-            device,
-            DXGI_FORMAT_R16G16_FLOAT,
-            width,
-            height,
-            &[D3D11_SUBRESOURCE_DATA {
-                pSysMem: sentinel_data.as_ptr().cast(),
-                SysMemPitch: width * 4,
-                SysMemSlicePitch: 0,
-            }],
-        )?;
-
         let prev_depth_desc = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
@@ -514,7 +499,6 @@ impl GtaoTargets {
             occ_uav: [occ0_uav, occ1_uav],
             velocity_srv,
             velocity_uav,
-            static_vel_sentinel_srv,
             prev_depth_tex: prev_depth_tex.unwrap(),
             prev_depth_srv: prev_depth_srv.unwrap(),
         })

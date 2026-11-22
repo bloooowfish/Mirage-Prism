@@ -63,6 +63,7 @@ pub struct ShaderCache {
     layout_cache: HashMap<LayoutKey, ID3D11InputLayout>,
     shadow_layout_cache: HashMap<ShadowLayoutKey, ID3D11InputLayout>,
     shadow_cutout_layout_cache: HashMap<ShadowCutoutLayoutKey, ID3D11InputLayout>,
+    water_caustics_layout_cache: HashMap<ShadowLayoutKey, ID3D11InputLayout>,
     semantic_names: Vec<CString>,
     pub shadow_depth_vs: ID3D11VertexShader,
     shadow_depth_vs_bc: Vec<u8>,
@@ -117,6 +118,7 @@ impl ShaderCache {
             layout_cache: HashMap::new(),
             shadow_layout_cache: HashMap::new(),
             shadow_cutout_layout_cache: HashMap::new(),
+            water_caustics_layout_cache: HashMap::new(),
             semantic_names,
             shadow_depth_vs: shadow_depth_vs.unwrap(),
             shadow_depth_vs_bc: shadow_vs_bc,
@@ -271,6 +273,46 @@ impl ShaderCache {
             device.CreateInputLayout(&descs, water_refl_vs_bytecode, Some(&mut layout))?;
         }
         Ok(layout)
+    }
+
+    pub fn get_or_create_water_caustics_input_layout(
+        &mut self,
+        device: &ID3D11Device,
+        caustics_vs_bytecode: &[u8],
+        mesh_elements: &[RawVertexElement],
+    ) -> Result<Option<ID3D11InputLayout>> {
+        let Some(pos_el) = mesh_elements
+            .iter()
+            .find(|el| el.vertex_usage == 0 && el.usage_index == 0)
+        else {
+            return Ok(None);
+        };
+        let key = ShadowLayoutKey {
+            vertex_type: pos_el.vertex_type,
+            stream: pos_el.stream,
+            offset: pos_el.offset,
+        };
+        if let Some(layout) = self.water_caustics_layout_cache.get(&key) {
+            return Ok(Some(layout.clone()));
+        }
+        let desc = D3D11_INPUT_ELEMENT_DESC {
+            SemanticName: self.intern_semantic("POSITION"),
+            SemanticIndex: 0,
+            Format: vertex_type_to_dxgi(pos_el.vertex_type)?,
+            InputSlot: u32::from(pos_el.stream),
+            AlignedByteOffset: u32::from(pos_el.offset),
+            InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+            InstanceDataStepRate: 0,
+        };
+        let mut layout = None;
+        unsafe {
+            device.CreateInputLayout(&[desc], caustics_vs_bytecode, Some(&mut layout))?;
+        }
+        let Some(layout) = layout else {
+            return Ok(None);
+        };
+        self.water_caustics_layout_cache.insert(key, layout.clone());
+        Ok(Some(layout))
     }
 
     pub fn load_shpk(&mut self, assets: &mut GameAssets, shpk_name: &str) -> Result<&ShpkPackage> {

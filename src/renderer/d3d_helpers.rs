@@ -290,7 +290,8 @@ pub(super) fn create_frame_targets(
     let (g0_t, g0_r, g0_s) = create_rt_target(device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM)?;
     let (g1_t, g1_r, g1_s) = create_rt_target(device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM)?;
     let (g2_t, g2_r, g2_s) = create_rt_target(device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM)?;
-    let (g3_t, g3_r, g3_s) = create_rt_target(device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+    let (g3_t, g3_r, g3_s) =
+        create_rt_target(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT)?;
     let (g4_t, g4_r, g4_s) = create_rt_target(device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM)?;
 
     let depth_desc = D3D11_TEXTURE2D_DESC {

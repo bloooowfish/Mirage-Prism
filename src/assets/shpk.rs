@@ -102,11 +102,16 @@ pub struct KeyDef {
     pub default_value: u32,
 }
 
+pub const INVALID_STAGE_INDEX: u32 = u32::MAX;
+
 #[derive(Clone, Copy, Debug)]
 pub struct NodePass {
     pub pass_id: u32,
     pub vs_index: u32,
     pub ps_index: u32,
+    pub hs_index: u32,
+    pub ds_index: u32,
+    pub gs_index: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -120,6 +125,9 @@ pub struct ShpkPackage {
     pub name: String,
     pub vertex_shaders: Vec<StageProgram>,
     pub pixel_shaders: Vec<StageProgram>,
+    pub hull_shaders: Vec<StageProgram>,
+    pub domain_shaders: Vec<StageProgram>,
+    pub geometry_shaders: Vec<StageProgram>,
     pub material_params_size: usize,
     pub material_params: Vec<MatParamDef>,
     pub mat_param_defaults: Vec<u8>,
@@ -171,83 +179,90 @@ impl ShpkPackage {
         let mut pos = 88usize;
         let strings_slice = data.get(strings_offset..).context("bad ShPk strings_offset")?;
 
-        let read_stage_list = |pos: &mut usize, count: usize, vs_prefix: usize| -> Result<Vec<StageProgram>> {
-            let mut out = Vec::with_capacity(count);
-            for idx in 0..count {
-                let offset = read_u32(data, *pos)? as usize;
-                let size = read_u32(data, *pos + 4)? as usize;
-                let c_cb = read_u16(data, *pos + 8)? as usize;
-                let c_sam = read_u16(data, *pos + 10)? as usize;
-                let c_uav = read_u16(data, *pos + 12)? as usize;
-                let c_tex = read_u16(data, *pos + 14)? as usize;
-                *pos += 20;
+        let read_stage_list =
+            |pos: &mut usize, count: usize, fixed_prefix: Option<usize>| -> Result<Vec<StageProgram>> {
+                let mut out = Vec::with_capacity(count);
+                for idx in 0..count {
+                    let offset = read_u32(data, *pos)? as usize;
+                    let size = read_u32(data, *pos + 4)? as usize;
+                    let c_cb = read_u16(data, *pos + 8)? as usize;
+                    let c_sam = read_u16(data, *pos + 10)? as usize;
+                    let c_uav = read_u16(data, *pos + 12)? as usize;
+                    let c_tex = read_u16(data, *pos + 14)? as usize;
+                    *pos += 20;
 
-                let mut read_res = |cnt: usize| -> Result<Vec<StageResource>> {
-                    let mut list = Vec::with_capacity(cnt);
-                    for _ in 0..cnt {
-                        let id = read_u32(data, *pos)?;
-                        let noff = read_u32(data, *pos + 4)? as usize;
-                        let nlen = read_u16(data, *pos + 8)? as usize;
-                        let flags = read_u16(data, *pos + 10)?;
-                        let slot = read_u16(data, *pos + 12)?;
-                        let units = read_u16(data, *pos + 14)?;
-                        *pos += 16;
-                        let raw_name = strings_slice
-                            .get(noff..noff + nlen)
-                            .map(|s| {
-                                let end = s.iter().position(|&b| b == 0).unwrap_or(s.len());
-                                String::from_utf8_lossy(&s[..end]).into_owned()
-                            })
-                            .unwrap_or_else(|| read_cstr(strings_slice, noff));
-                        list.push(StageResource {
-                            id,
-                            name: raw_name,
-                            flags,
-                            slot,
-                            units,
-                        });
+                    let mut read_res = |cnt: usize| -> Result<Vec<StageResource>> {
+                        let mut list = Vec::with_capacity(cnt);
+                        for _ in 0..cnt {
+                            let id = read_u32(data, *pos)?;
+                            let noff = read_u32(data, *pos + 4)? as usize;
+                            let nlen = read_u16(data, *pos + 8)? as usize;
+                            let flags = read_u16(data, *pos + 10)?;
+                            let slot = read_u16(data, *pos + 12)?;
+                            let units = read_u16(data, *pos + 14)?;
+                            *pos += 16;
+                            let raw_name = strings_slice
+                                .get(noff..noff + nlen)
+                                .map(|s| {
+                                    let end = s.iter().position(|&b| b == 0).unwrap_or(s.len());
+                                    String::from_utf8_lossy(&s[..end]).into_owned()
+                                })
+                                .unwrap_or_else(|| read_cstr(strings_slice, noff));
+                            list.push(StageResource {
+                                id,
+                                name: raw_name,
+                                flags,
+                                slot,
+                                units,
+                            });
+                        }
+                        Ok(list)
+                    };
+
+                    let cbs = read_res(c_cb)?;
+                    let samplers = read_res(c_sam)?;
+                    let uavs = read_res(c_uav)?;
+                    let textures = read_res(c_tex)?;
+
+                    let raw_start = shader_data_offset + offset;
+                    let end_limit = raw_start + size;
+                    let prefix = match fixed_prefix {
+                        Some(p) => p,
+                        None => {
+                            if data.get(raw_start..raw_start + 4) == Some(b"DXBC") {
+                                0
+                            } else {
+                                8
+                            }
+                        }
+                    };
+                    let start = raw_start + prefix;
+                    let header_slice = data
+                        .get(start..start + 28)
+                        .with_context(|| format!("Stage {idx} out of bounds in {name}"))?;
+                    if &header_slice[0..4] != b"DXBC" {
+                        bail!("Missing DXBC magic in {name} stage {idx}");
                     }
-                    Ok(list)
-                };
-
-                let cbs = read_res(c_cb)?;
-                let samplers = read_res(c_sam)?;
-                let uavs = read_res(c_uav)?;
-                let textures = read_res(c_tex)?;
-
-                let start = shader_data_offset + offset + vs_prefix;
-                let end_limit = shader_data_offset + offset + size;
-                let header_slice = data
-                    .get(start..start + 28)
-                    .with_context(|| format!("Stage {idx} out of bounds in {name}"))?;
-                if &header_slice[0..4] != b"DXBC" {
-                    bail!("Missing DXBC magic in {name} stage {idx}");
+                    let dxbc_len = u32::from_le_bytes(header_slice[24..28].try_into()?) as usize;
+                    if start + dxbc_len > end_limit || start + dxbc_len > data.len() {
+                        bail!("DXBC size overflow in {name} stage {idx}");
+                    }
+                    out.push(StageProgram {
+                        bytecode: data[start..start + dxbc_len].to_vec(),
+                        cbs,
+                        samplers,
+                        uavs,
+                        textures,
+                    });
                 }
-                let dxbc_len = u32::from_le_bytes(header_slice[24..28].try_into()?) as usize;
-                if start + dxbc_len > end_limit || start + dxbc_len > data.len() {
-                    bail!("DXBC size overflow in {name} stage {idx}");
-                }
-                out.push(StageProgram {
-                    bytecode: data[start..start + dxbc_len].to_vec(),
-                    cbs,
-                    samplers,
-                    uavs,
-                    textures,
-                });
-            }
-            Ok(out)
-        };
+                Ok(out)
+            };
 
-        let vertex_shaders = read_stage_list(&mut pos, nvs, 8)?;
-        let pixel_shaders = read_stage_list(&mut pos, nps, 0)?;
-        // Skip HS/DS/GS stage headers if present (e.g., water/river)
-        for _ in 0..(nhull + ndomain + ngeo) {
-            let c_cb = read_u16(data, pos + 8)? as usize;
-            let c_sam = read_u16(data, pos + 10)? as usize;
-            let c_uav = read_u16(data, pos + 12)? as usize;
-            let c_tex = read_u16(data, pos + 14)? as usize;
-            pos += 20 + 16 * (c_cb + c_sam + c_uav + c_tex);
-        }
+        let vertex_shaders = read_stage_list(&mut pos, nvs, Some(8))?;
+        let pixel_shaders = read_stage_list(&mut pos, nps, Some(0))?;
+        let hull_shaders = read_stage_list(&mut pos, nhull, None)?;
+        let domain_shaders = read_stage_list(&mut pos, ndomain, None)?;
+        let geometry_shaders = read_stage_list(&mut pos, ngeo, None)?;
 
         let mut material_params = Vec::with_capacity(mat_param_count);
         for _ in 0..mat_param_count {
@@ -311,6 +326,9 @@ impl ShpkPackage {
                     pass_id: read_u32(data, pos)?,
                     vs_index: read_u32(data, pos + 4)?,
                     ps_index: read_u32(data, pos + 8)?,
+                    hs_index: read_u32(data, pos + 12)?,
+                    ds_index: read_u32(data, pos + 16)?,
+                    gs_index: read_u32(data, pos + 20)?,
                 });
                 pos += 24;
             }
@@ -335,6 +353,9 @@ impl ShpkPackage {
             name: normalize_path(name),
             vertex_shaders,
             pixel_shaders,
+            hull_shaders,
+            domain_shaders,
+            geometry_shaders,
             material_params_size,
             material_params,
             mat_param_defaults,

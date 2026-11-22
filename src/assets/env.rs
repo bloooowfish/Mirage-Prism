@@ -1,4 +1,6 @@
-use glam::Vec3;
+use std::collections::HashMap;
+
+use glam::{EulerRot, Mat4, Quat, Vec3};
 use physis::Platform;
 use physis::ReadableFile;
 use physis::amb::{Amb, AmbSubType, SecondOrderSphericalHarmonics};
@@ -215,7 +217,113 @@ pub struct ZoneEnvSpace {
     pub priority: u8,
     pub effective_range: f32,
     pub center: Vec3,
+    pub rotation: [f32; 3],
     pub half_extents: Vec3,
+    /// `0` = global fallback, `1` = Ellipsoid, `2` = Cuboid, `3` = Cylinder (`physis::layer::EnvSetShape`).
+    pub shape: i32,
+    pub amb_keyframes: Vec<AmbKeyframe>,
+    pub ambient_sh_r: [f32; 4],
+    pub ambient_sh_g: [f32; 4],
+    pub ambient_sh_b: [f32; 4],
+    pub sky_vis_sh_l0: f32,
+    pub env_map_slice: u32,
+    pub has_baked_amb: bool,
+    pub envb_override: Option<Box<ZoneEnvironment>>,
+}
+
+impl Default for ZoneEnvSpace {
+    fn default() -> Self {
+        Self {
+            envb_path: String::new(),
+            index: -1,
+            env_location_instance_id: -1,
+            priority: 0,
+            effective_range: 0.0,
+            center: Vec3::ZERO,
+            rotation: [0.0; 3],
+            half_extents: Vec3::splat(1.0),
+            shape: 2,
+            amb_keyframes: Vec::new(),
+            ambient_sh_r: [0.0; 4],
+            ambient_sh_g: [0.0; 4],
+            ambient_sh_b: [0.0; 4],
+            sky_vis_sh_l0: 0.0,
+            env_map_slice: 0,
+            has_baked_amb: false,
+            envb_override: None,
+        }
+    }
+}
+
+impl ZoneEnvSpace {
+    /// Returns the OBB world matrix mapping unit local `[-1, +1]^3` into world space,
+    /// matching `physis::layer::Transformation` (`EulerRot::XYZ`) and FFXIV half-extents.
+    pub fn obb_world_matrix(&self) -> Mat4 {
+        let he = if self.half_extents.is_finite() {
+            self.half_extents.abs().max(Vec3::splat(1e-3))
+        } else {
+            Vec3::splat(1.0)
+        };
+        let rot = Quat::from_euler(
+            EulerRot::XYZ,
+            self.rotation[0],
+            self.rotation[1],
+            self.rotation[2],
+        );
+        Mat4::from_scale_rotation_translation(he, rot, self.center)
+    }
+
+    pub fn is_finite_volume(&self) -> bool {
+        self.shape != 0 && self.half_extents.is_finite() && self.half_extents.min_element() > 1e-3
+    }
+
+    /// Retail priority (`bg_composite.shpk PS[0]`): `priority = u8 + 1 / (8 * hx * hy * hz)` so smaller
+    /// enclosed volumes win at equal integer priority.
+    pub fn sort_priority(&self) -> f32 {
+        let vol = (8.0 * self.half_extents.x * self.half_extents.y * self.half_extents.z)
+            .abs()
+            .max(1e-4);
+        f32::from(self.priority) + 1.0 / vol
+    }
+
+    pub fn sample_amb_sh(&self, day_time_sec: f32) -> ([f32; 4], [f32; 4], [f32; 4]) {
+        if !self.amb_keyframes.is_empty() {
+            let kf = sample_cyclic(&self.amb_keyframes, day_time_sec, |a, b, t| AmbKeyframe {
+                time_sec: 0.0,
+                rgb: [
+                    lerp4(a.rgb[0], b.rgb[0], t),
+                    lerp4(a.rgb[1], b.rgb[1], t),
+                    lerp4(a.rgb[2], b.rgb[2], t),
+                ],
+            });
+            (kf.rgb[0], kf.rgb[1], kf.rgb[2])
+        } else {
+            (self.ambient_sh_r, self.ambient_sh_g, self.ambient_sh_b)
+        }
+    }
+
+    /// Computes normalized blend weight in `[0.0, 1.0]` for world-space `pos` inside this volume.
+    pub fn containment_weight(&self, pos: Vec3) -> f32 {
+        if !self.is_finite_volume() {
+            return 0.0;
+        }
+        let local = self.obb_world_matrix().inverse().transform_point3(pos);
+        let d = match self.shape {
+            1 => local.length(),
+            3 => local.x.hypot(local.z).max(local.y.abs()),
+            _ => local.abs().max_element(),
+        };
+        if d >= 1.0 {
+            return 0.0;
+        }
+        let max_he = self.half_extents.max_element().max(1e-3);
+        let fade_frac = if self.effective_range > 0.0 {
+            (self.effective_range / max_he).clamp(0.02, 0.95)
+        } else {
+            0.15
+        };
+        ((1.0 - d) / fade_frac).clamp(0.0, 1.0)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -745,21 +853,16 @@ impl ZoneEnvironment {
         if paths.len() <= 1 {
             return 0;
         }
-        let mut best_priority = -1i32;
+        let mut best_priority = f32::NEG_INFINITY;
         let mut best_loc_id: Option<u32> = None;
         for sp in &self.env_spaces {
             if sp.env_location_instance_id <= 0 {
                 continue;
             }
-            let finite_box = sp.half_extents.is_finite();
-            let inside_box = finite_box
-                && (cam_pos.x - sp.center.x).abs() <= sp.half_extents.x
-                && (cam_pos.y - sp.center.y).abs() <= sp.half_extents.y
-                && (cam_pos.z - sp.center.z).abs() <= sp.half_extents.z;
             let inside_range =
                 sp.effective_range > 0.0 && cam_pos.distance(sp.center) <= sp.effective_range;
-            if inside_box || inside_range {
-                let prio = i32::from(sp.priority);
+            if sp.containment_weight(cam_pos) > 0.0 || inside_range {
+                let prio = sp.sort_priority();
                 if prio >= best_priority {
                     best_priority = prio;
                     best_loc_id = Some(sp.env_location_instance_id as u32);
@@ -778,6 +881,81 @@ impl ZoneEnvironment {
         };
         paths.iter().position(|p| p == &loc.env_map_path).unwrap_or(0)
     }
+
+    /// Evaluates the zone environment at `(eorzea_hour, cam_pos)`, blending active `EnvSpace`
+    /// `.envb` overrides in ascending priority order by normalized volume containment weight.
+    pub fn evaluate_at(&self, eorzea_hour: f32, cam_pos: Vec3) -> EvaluatedEnv {
+        let mut out = self.evaluate(eorzea_hour);
+        let mut active: Vec<(f32, f32, &ZoneEnvironment)> = Vec::new();
+        for sp in &self.env_spaces {
+            if let Some(sub_env) = sp.envb_override.as_deref() {
+                let w = sp.containment_weight(cam_pos);
+                if w > 0.0 {
+                    active.push((sp.sort_priority(), w, sub_env));
+                }
+            }
+        }
+        active.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, w, sub_env) in active {
+            let ov = sub_env.evaluate(eorzea_hour);
+            blend_evaluated_env(&mut out, &ov, w);
+        }
+        out
+    }
+}
+
+fn blend_evaluated_env(dst: &mut EvaluatedEnv, src: &EvaluatedEnv, t: f32) {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return;
+    }
+    dst.key_light_rgb = lerp3(dst.key_light_rgb, src.key_light_rgb, t);
+    dst.key_light_intensity = lerp(dst.key_light_intensity, src.key_light_intensity, t);
+    dst.dir_light_color_sq = lerp3(dst.dir_light_color_sq, src.dir_light_color_sq, t);
+    dst.ambient_scale = lerp(dst.ambient_scale, src.ambient_scale, t);
+    dst.ambient_saturation = lerp(dst.ambient_saturation, src.ambient_saturation, t);
+    dst.ambient_attenuation = lerp(dst.ambient_attenuation, src.ambient_attenuation, t);
+    dst.ambient_atten_param0 = lerp(dst.ambient_atten_param0, src.ambient_atten_param0, t);
+    dst.ambient_atten_param1 = lerp(dst.ambient_atten_param1, src.ambient_atten_param1, t);
+    dst.ambient_hue_shift = lerp(dst.ambient_hue_shift, src.ambient_hue_shift, t);
+    dst.extra_ambient_rgb = lerp3(dst.extra_ambient_rgb, src.extra_ambient_rgb, t);
+    dst.extra_ambient_intensity = lerp(dst.extra_ambient_intensity, src.extra_ambient_intensity, t);
+    dst.extra_ambient_weight = lerp(dst.extra_ambient_weight, src.extra_ambient_weight, t);
+    dst.local_specular_gain_sq = lerp(dst.local_specular_gain_sq, src.local_specular_gain_sq, t);
+    dst.reflection_intensity = lerp(dst.reflection_intensity, src.reflection_intensity, t);
+    dst.tonemap_curve_blend = lerp(dst.tonemap_curve_blend, src.tonemap_curve_blend, t);
+    dst.tonemap_blend = lerp(dst.tonemap_blend, src.tonemap_blend, t);
+    dst.tonemap_adapt_rate = lerp(dst.tonemap_adapt_rate, src.tonemap_adapt_rate, t);
+    dst.tonemap_key_lum = lerp(dst.tonemap_key_lum, src.tonemap_key_lum, t);
+    dst.tonemap_min_exp = lerp(dst.tonemap_min_exp, src.tonemap_min_exp, t);
+    dst.tonemap_max_exp = lerp(dst.tonemap_max_exp, src.tonemap_max_exp, t);
+    dst.color_filter_strength = lerp(dst.color_filter_strength, src.color_filter_strength, t);
+    dst.color_filter_saturation = lerp(dst.color_filter_saturation, src.color_filter_saturation, t);
+    dst.color_filter_brightness = lerp(dst.color_filter_brightness, src.color_filter_brightness, t);
+    dst.color_filter_contrast = lerp(dst.color_filter_contrast, src.color_filter_contrast, t);
+    dst.color_filter_black_point =
+        lerp(dst.color_filter_black_point, src.color_filter_black_point, t);
+    dst.color_filter_white_point =
+        lerp(dst.color_filter_white_point, src.color_filter_white_point, t);
+    dst.color_filter.strength = dst.color_filter_strength;
+    dst.color_filter.saturation = dst.color_filter_saturation;
+    dst.color_filter.brightness = dst.color_filter_brightness;
+    dst.color_filter.contrast = dst.color_filter_contrast;
+    dst.color_filter.black_point = dst.color_filter_black_point;
+    dst.color_filter.white_point = dst.color_filter_white_point;
+    dst.color_filter.hue = lerp(dst.color_filter.hue, src.color_filter.hue, t);
+    dst.color_filter.tint_rgb = lerp3(dst.color_filter.tint_rgb, src.color_filter.tint_rgb, t);
+    dst.fog.fog_color = lerp3(dst.fog.fog_color, src.fog.fog_color, t);
+    dst.fog.fog_start_distance = lerp(dst.fog.fog_start_distance, src.fog.fog_start_distance, t);
+    dst.fog.fog_intensity_0 = lerp(dst.fog.fog_intensity_0, src.fog.fog_intensity_0, t);
+    dst.fog.fog_fade_distance = lerp(dst.fog.fog_fade_distance, src.fog.fog_fade_distance, t);
+    dst.fog.fog_intensity_1 = lerp(dst.fog.fog_intensity_1, src.fog.fog_intensity_1, t);
+    dst.fog.fog_blend = lerp(dst.fog.fog_blend, src.fog.fog_blend, t);
+    dst.fog.fog_density = lerp(dst.fog.fog_density, src.fog.fog_density, t);
+    dst.fog_enabled = dst.fog_enabled || (src.fog_enabled && t > 0.01);
+    dst.wind_strength = lerp(dst.wind_strength, src.wind_strength, t);
+    dst.wetness_0 = lerp(dst.wetness_0, src.wetness_0, t);
+    dst.wetness_1 = lerp(dst.wetness_1, src.wetness_1, t);
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -893,6 +1071,95 @@ fn sh_to_dot_vec(sh: &SecondOrderSphericalHarmonics) -> Option<[f32; 4]> {
     }
 }
 
+#[derive(Clone)]
+struct ParsedAmb {
+    amb_keyframes: Vec<AmbKeyframe>,
+    ambient_sh_r: [f32; 4],
+    ambient_sh_g: [f32; 4],
+    ambient_sh_b: [f32; 4],
+    sky_vis_sh_l0: f32,
+}
+
+fn parse_amb_bytes(amb_path: &str, amb_bytes: &[u8], active_weather_slot: usize) -> Option<ParsedAmb> {
+    let amb = match Amb::from_existing(Platform::Win32, amb_bytes) {
+        Ok(a) => a,
+        Err(err) => {
+            eprintln!("[env] warning: failed parsing AMB {amb_path}: {err:?}");
+            return None;
+        }
+    };
+    let mut out = ParsedAmb {
+        amb_keyframes: Vec::new(),
+        ambient_sh_r: [0.0; 4],
+        ambient_sh_g: [0.0; 4],
+        ambient_sh_b: [0.0; 4],
+        sky_vis_sh_l0: 0.0,
+    };
+    match &amb.data {
+        AmbSubType::AmbientWeather(aw) => {
+            if aw.sky_visibility_spherical_harmonics.l0_constant.is_finite() {
+                out.sky_vis_sh_l0 = aw.sky_visibility_spherical_harmonics.l0_constant;
+            }
+            let chosen = aw
+                .entries
+                .get(active_weather_slot)
+                .filter(|list| !list.is_empty())
+                .or_else(|| aw.entries.iter().find(|list| !list.is_empty()));
+            if let Some(list) = chosen {
+                for kf in list {
+                    if let (Some(r), Some(g), Some(b)) = (
+                        sh_to_dot_vec(&kf.ambient_light.red),
+                        sh_to_dot_vec(&kf.ambient_light.green),
+                        sh_to_dot_vec(&kf.ambient_light.blue),
+                    ) {
+                        out.amb_keyframes.push(AmbKeyframe {
+                            time_sec: kf.time_of_day.rem_euclid(DAY_SECONDS),
+                            rgb: [r, g, b],
+                        });
+                    }
+                }
+                out.amb_keyframes
+                    .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+                if let Some(first) = out.amb_keyframes.first() {
+                    out.ambient_sh_r = first.rgb[0];
+                    out.ambient_sh_g = first.rgb[1];
+                    out.ambient_sh_b = first.rgb[2];
+                }
+            }
+        }
+        AmbSubType::SkylightSkySetDatabase(db) => {
+            if let Some(sample) = db.samples.first() {
+                if let Some(r) = sh_to_dot_vec(&sample.ambient_light.red) {
+                    out.ambient_sh_r = r;
+                }
+                if let Some(g) = sh_to_dot_vec(&sample.ambient_light.green) {
+                    out.ambient_sh_g = g;
+                }
+                if let Some(b) = sh_to_dot_vec(&sample.ambient_light.blue) {
+                    out.ambient_sh_b = b;
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+fn load_amb_cached(
+    assets: &mut GameAssets,
+    amb_cache: &mut HashMap<String, Option<ParsedAmb>>,
+    path: &str,
+    active_slot: usize,
+) -> Option<ParsedAmb> {
+    if let Some(cached) = amb_cache.get(path) {
+        return cached.clone();
+    }
+    let parsed = assets
+        .try_read_bytes(path)
+        .and_then(|bytes| parse_amb_bytes(path, &bytes, active_slot));
+    amb_cache.insert(path.to_string(), parsed.clone());
+    parsed
+}
+
 /// Loads territory `.lvb` -> `.envb` and `.lgb` `EnvLocation` (`.amb` + cubemap `.tex`).
 pub fn load_zone_environment(
     assets: &mut GameAssets,
@@ -927,10 +1194,9 @@ pub fn load_zone_environment(
                                 envb_path: p,
                                 index: sp.index,
                                 env_location_instance_id: sp.env_location_instance_id,
-                                priority: 0,
-                                effective_range: 0.0,
-                                center: Vec3::ZERO,
                                 half_extents: Vec3::splat(f32::INFINITY),
+                                shape: 0,
+                                ..ZoneEnvSpace::default()
                             });
                         }
                     }
@@ -966,7 +1232,10 @@ pub fn load_zone_environment(
                                 priority: sp.priority,
                                 effective_range: sp.effective_range,
                                 center,
+                                rotation: obj.transform.rotation,
                                 half_extents,
+                                shape: sp.shape as i32,
+                                ..ZoneEnvSpace::default()
                             });
                         }
                     }
@@ -1008,74 +1277,98 @@ pub fn load_zone_environment(
         }
     }
 
-    // 3. Parse baked .amb spherical harmonics for active LVB weather slot
+    // 3. Parse baked .amb spherical harmonics for active LVB weather slot (deduplicated per path)
+    let mut amb_cache: HashMap<String, Option<ParsedAmb>> = HashMap::new();
+    let active_slot = env.active_weather_slot;
     if let Some(amb_path) = env.amb_path.clone()
-        && let Some(amb_bytes) = assets.try_read_bytes(&amb_path)
+        && let Some(parsed) = load_amb_cached(assets, &mut amb_cache, &amb_path, active_slot)
     {
-        match Amb::from_existing(Platform::Win32, &amb_bytes) {
-            Ok(amb) => match &amb.data {
-                AmbSubType::AmbientWeather(aw) => {
-                    if aw.sky_visibility_spherical_harmonics.l0_constant.is_finite() {
-                        env.sky_vis_sh_l0 = aw.sky_visibility_spherical_harmonics.l0_constant;
-                    }
-                    let chosen = aw
-                        .entries
-                        .get(env.active_weather_slot)
-                        .filter(|list| !list.is_empty())
-                        .or_else(|| aw.entries.iter().find(|list| !list.is_empty()));
-                    if let Some(list) = chosen {
-                        for kf in list {
-                            if let (Some(r), Some(g), Some(b)) = (
-                                sh_to_dot_vec(&kf.ambient_light.red),
-                                sh_to_dot_vec(&kf.ambient_light.green),
-                                sh_to_dot_vec(&kf.ambient_light.blue),
-                            ) {
-                                env.amb_keyframes.push(AmbKeyframe {
-                                    time_sec: kf.time_of_day.rem_euclid(DAY_SECONDS),
-                                    rgb: [r, g, b],
-                                });
-                            }
-                        }
-                        env.amb_keyframes
-                            .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-                        if let Some(first) = env.amb_keyframes.first() {
-                            env.ambient_sh_r = first.rgb[0];
-                            env.ambient_sh_g = first.rgb[1];
-                            env.ambient_sh_b = first.rgb[2];
-                        }
-                    }
-                }
-                AmbSubType::SkylightSkySetDatabase(db) => {
-                    if let Some(sample) = db.samples.first() {
-                        if let Some(r) = sh_to_dot_vec(&sample.ambient_light.red) {
-                            env.ambient_sh_r = r;
-                        }
-                        if let Some(g) = sh_to_dot_vec(&sample.ambient_light.green) {
-                            env.ambient_sh_g = g;
-                        }
-                        if let Some(b) = sh_to_dot_vec(&sample.ambient_light.blue) {
-                            env.ambient_sh_b = b;
-                        }
-                    }
-                }
-            },
-            Err(err) => {
-                eprintln!("[env] warning: failed parsing AMB {amb_path}: {err:?}");
-            }
+        env.sky_vis_sh_l0 = parsed.sky_vis_sh_l0;
+        if !parsed.amb_keyframes.is_empty() {
+            env.amb_keyframes = parsed.amb_keyframes;
+            env.ambient_sh_r = parsed.ambient_sh_r;
+            env.ambient_sh_g = parsed.ambient_sh_g;
+            env.ambient_sh_b = parsed.ambient_sh_b;
+        } else if parsed.ambient_sh_r != [0.0; 4]
+            || parsed.ambient_sh_g != [0.0; 4]
+            || parsed.ambient_sh_b != [0.0; 4]
+        {
+            env.ambient_sh_r = parsed.ambient_sh_r;
+            env.ambient_sh_g = parsed.ambient_sh_g;
+            env.ambient_sh_b = parsed.ambient_sh_b;
         }
     }
 
     // 4. Parse global .envb timelines filtered by active LVB weather ID
+    let target_w = (env.active_weather_id != 0).then_some(env.active_weather_id);
     if let Some(envb_path) = env.envb_path.clone()
         && let Some(envb_bytes) = assets.try_read_bytes(&envb_path)
     {
         match Envb::from_existing(Platform::Win32, &envb_bytes) {
             Ok(envb) => {
-                let target_w = (env.active_weather_id != 0).then_some(env.active_weather_id);
                 apply_envb_for_weather(&envb, target_w, &mut env);
             }
             Err(err) => {
                 eprintln!("[env] warning: failed parsing ENVB {envb_path}: {err:?}");
+            }
+        }
+    }
+
+    // 5. Resolve per-EnvSpace linked EnvLocation (.amb + reflection slice) & optional .envb override
+    let unique_maps = env.unique_env_map_paths();
+    let mut sub_envb_cache: HashMap<String, Option<ZoneEnvironment>> = HashMap::new();
+    for sp in &mut env.env_spaces {
+        if sp.env_location_instance_id > 0
+            && let Some(loc) = env
+                .env_locations
+                .iter()
+                .find(|l| l.instance_id == sp.env_location_instance_id as u32)
+        {
+            if !loc.env_map_path.is_empty()
+                && let Some(idx) = unique_maps.iter().position(|p| p == &loc.env_map_path)
+            {
+                sp.env_map_slice = idx as u32;
+            }
+            if !loc.amb_path.is_empty()
+                && let Some(parsed) =
+                    load_amb_cached(assets, &mut amb_cache, &loc.amb_path, active_slot)
+            {
+                sp.ambient_sh_r = parsed.ambient_sh_r;
+                sp.ambient_sh_g = parsed.ambient_sh_g;
+                sp.ambient_sh_b = parsed.ambient_sh_b;
+                sp.amb_keyframes = parsed.amb_keyframes;
+                sp.sky_vis_sh_l0 = parsed.sky_vis_sh_l0;
+                sp.has_baked_amb = !sp.amb_keyframes.is_empty()
+                    || sp.ambient_sh_r != [0.0; 4]
+                    || sp.ambient_sh_g != [0.0; 4]
+                    || sp.ambient_sh_b != [0.0; 4];
+            }
+        }
+        if !sp.envb_path.is_empty()
+            && Some(&sp.envb_path) != env.envb_path.as_ref()
+            && sp.envb_path.ends_with(".envb")
+        {
+            if !sub_envb_cache.contains_key(&sp.envb_path) {
+                let loaded = assets.try_read_bytes(&sp.envb_path).and_then(|bytes| {
+                    match Envb::from_existing(Platform::Win32, &bytes) {
+                        Ok(envb) => {
+                            let mut sub = ZoneEnvironment::default();
+                            apply_envb_for_weather(&envb, target_w, &mut sub);
+                            Some(sub)
+                        }
+                        Err(err) => {
+                            eprintln!(
+                                "[env] warning: failed parsing sub-ENVB {}: {err:?}",
+                                sp.envb_path
+                            );
+                            None
+                        }
+                    }
+                });
+                sub_envb_cache.insert(sp.envb_path.clone(), loaded);
+            }
+            if let Some(sub) = sub_envb_cache.get(&sp.envb_path).and_then(|v| v.as_ref()) {
+                sp.envb_override = Some(Box::new(sub.clone()));
             }
         }
     }
