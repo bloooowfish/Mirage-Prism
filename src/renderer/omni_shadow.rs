@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
     D3D11_USAGE_DEFAULT, D3D11_USAGE_IMMUTABLE, D3D11_VIEWPORT, ID3D11Buffer,
     ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device, ID3D11DeviceContext,
-    ID3D11RasterizerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
+    ID3D11RasterizerState, ID3D11ShaderResourceView, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32_FLOAT,
@@ -22,9 +22,14 @@ use crate::assets::env::EvaluatedEnv;
 use crate::renderer::PreparedBatch;
 use crate::renderer::camera::write_mat4_rows;
 use crate::renderer::culling::Frustum;
+use crate::renderer::shaders::ShaderCache;
 use crate::scene::{SceneLight, SceneLightShape};
 
-pub const MAX_OMNI_SHADOWS: usize = 48;
+/// Retail `ShadowManager` (`0x1402BC870..0x1402BEF40`): max 20 active local shadow slots
+/// (Tier 0: slots `0..4`, Tier 1: slots `4..20`).
+pub const MAX_OMNI_SHADOWS: usize = 20;
+pub const SHADOW_FADE_DURATION_SEC: f32 = 0.4;
+pub const MAX_LOCAL_SHADOW_DISTANCE: f32 = 200.0;
 const OMNI_ATLAS_PRIMARY_SIZE: u32 = 2048;
 const OMNI_TILE_PRIMARY_SIZE: u32 = 1024;
 const OMNI_ATLAS_SECONDARY_SIZE: u32 = 1024;
@@ -40,8 +45,9 @@ pub const TETRA_FACES: [Vec3; 4] = [
     Vec3::new(-0.57735026, -0.57735026, 0.57735026),
 ];
 
-/// Half-FOV tangent covering the regular-tetrahedron Voronoi cell (`sqrt(8) = 2.828427`) with margin.
-pub const TETRA_HALF_FOV_TAN: f32 = 2.90;
+/// Retail `Camera_OmniShadow` (`0x140264D70`) FOV = `140.0°` -> `tan(70.0°) = 2.7474774`.
+pub const TETRA_FOV_DEG: f32 = 140.0;
+pub const TETRA_HALF_FOV_TAN: f32 = 2.747_477_4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BakedShadowKind {
@@ -54,6 +60,8 @@ pub enum BakedShadowKind {
 pub struct BakedLocalShadow {
     pub kind: BakedShadowKind,
     pub light_idx: usize,
+    pub tier0_slot: Option<usize>,
+    pub fade: f32,
     pub dsv: ID3D11DepthStencilView,
     pub srv: ID3D11ShaderResourceView,
     pub tile_size: u32,
@@ -77,53 +85,120 @@ pub struct OmniShadowBank {
     pub baked: Vec<BakedLocalShadow>,
 }
 
+/// Computes retail `ShadowPlaneNear` / `ShadowPlaneFar` (`near >= 0.1`, `Line` adds `0.5 * sx`).
+pub fn compute_shadow_near_far(l: &SceneLight) -> (f32, f32) {
+    let near = if l.shadow_plane_near.is_finite() {
+        l.shadow_plane_near.max(0.1)
+    } else {
+        0.1
+    };
+    let line_pad = if l.shape == SceneLightShape::Line {
+        0.5 * l.plane_extents[0]
+    } else {
+        0.0
+    };
+    let far = (l.effective_range + line_pad).clamp(near + 0.1, 64.0);
+    (near, far)
+}
+
+/// Computes signed distance from camera to a light's bounding volume for retail `ShadowManager` sorting.
+pub fn light_signed_distance(l: &SceneLight, cam_pos: Vec3) -> f32 {
+    match l.shape {
+        SceneLightShape::Point | SceneLightShape::Spot => {
+            cam_pos.distance(l.position) - l.effective_range
+        }
+        SceneLightShape::Line => {
+            let sx = l.plane_extents[0].max(0.01);
+            let axis = l.world.x_axis.truncate().normalize_or(Vec3::X);
+            let a = l.position - axis * (0.5 * sx);
+            let b = l.position + axis * (0.5 * sx);
+            let ab = b - a;
+            let len_sq = ab.length_squared().max(1e-6);
+            let t = ((cam_pos - a).dot(ab) / len_sq).clamp(0.0, 1.0);
+            let closest = a + ab * t;
+            cam_pos.distance(closest) - l.effective_range
+        }
+        SceneLightShape::Flat => {
+            let px = l.world.x_axis.truncate().normalize_or(Vec3::X);
+            let py = l.world.y_axis.truncate().normalize_or(Vec3::Y);
+            let pz = l.world.z_axis.truncate().normalize_or(Vec3::Z);
+            let hx = 0.5 * l.plane_extents[0].max(0.01);
+            let hy = 0.5 * l.plane_extents[1].max(0.01);
+            let hz = 0.5 * l.effective_range.max(0.1);
+            let center = l.position + pz * hz;
+            let d = cam_pos - center;
+            let lx = d.dot(px).abs() - hx;
+            let ly = d.dot(py).abs() - hy;
+            let lz = d.dot(pz).abs() - hz;
+            let outside = Vec3::new(lx.max(0.0), ly.max(0.0), lz.max(0.0)).length();
+            let inside = lx.max(ly).max(lz).min(0.0);
+            outside + inside
+        }
+    }
+}
+
+/// Filters `bg_shadow_enabled` local lights, sorts ascending by signed distance, and caps to 20 slots.
+pub fn rank_shadow_candidates(lights: &[SceneLight], cam_pos: Vec3) -> Vec<usize> {
+    let mut ranked: Vec<(usize, f32)> = lights
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, l)| {
+            if !l.bg_shadow_enabled {
+                return None;
+            }
+            if !matches!(
+                l.shape,
+                SceneLightShape::Point
+                    | SceneLightShape::Spot
+                    | SceneLightShape::Flat
+                    | SceneLightShape::Line
+            ) {
+                return None;
+            }
+            let dist = light_signed_distance(l, cam_pos);
+            if dist > MAX_LOCAL_SHADOW_DISTANCE {
+                return None;
+            }
+            Some((idx, dist))
+        })
+        .collect();
+
+    ranked.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    ranked.truncate(MAX_OMNI_SHADOWS);
+    ranked.into_iter().map(|(i, _)| i).collect()
+}
+
+/// Retail smooth fade (`0.0` = full shadow, `1.0` = faded out) over `0.4s` (`SM+0x40`).
+pub fn step_shadow_fade(current: f32, active: bool, dt_sec: f32) -> f32 {
+    let step = dt_sec.max(0.0) / SHADOW_FADE_DURATION_SEC;
+    if active {
+        (current - step).max(0.0)
+    } else {
+        (current + step).min(1.0)
+    }
+}
+
 impl OmniShadowBank {
     pub fn new(device: &ID3D11Device, lights: &[SceneLight]) -> Result<Self> {
         let index_cube_srv = create_omni_index_cube_srv(device)?;
-
-        let mut candidates: Vec<(usize, bool, f32)> = lights
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, l)| {
-                if !matches!(
-                    l.shape,
-                    SceneLightShape::Point | SceneLightShape::Spot | SceneLightShape::Flat
-                ) {
-                    return None;
-                }
-                if l.shape == SceneLightShape::Flat && !l.bg_shadow_enabled {
-                    return None;
-                }
-                if !l.bg_shadow_enabled && (l.intensity < 1.2 || l.effective_range < 3.0) {
-                    return None;
-                }
-                let score = l.intensity * l.effective_range * if l.from_furniture { 1.2 } else { 1.0 };
-                Some((idx, l.bg_shadow_enabled, score))
-            })
-            .collect();
-
-        candidates.sort_by(|a, b| {
-            b.1.cmp(&a.1)
-                .then_with(|| b.2.total_cmp(&a.2))
-                .then_with(|| a.0.cmp(&b.0))
-        });
-        candidates.truncate(MAX_OMNI_SHADOWS);
+        let candidates = rank_shadow_candidates(lights, Vec3::ZERO);
 
         let mut light_to_shadow = HashMap::with_capacity(candidates.len());
         let mut baked = Vec::with_capacity(candidates.len());
-        let mut omni_count = 0usize;
 
-        for (light_idx, _, _) in candidates {
+        for (slot, light_idx) in candidates.into_iter().enumerate() {
             let l = &lights[light_idx];
+            let tier0_slot = if slot < 4 { Some(slot) } else { None };
             let entry = match l.shape {
-                SceneLightShape::Point => {
-                    let is_primary = omni_count < 8;
-                    omni_count += 1;
-                    create_omni_shadow_entry(device, light_idx, l, is_primary)?
+                SceneLightShape::Point | SceneLightShape::Line => {
+                    create_omni_shadow_entry(device, light_idx, l, tier0_slot)?
                 }
-                SceneLightShape::Spot => create_spot_shadow_entry(device, light_idx, l)?,
-                SceneLightShape::Flat => create_plane_shadow_entry(device, light_idx, l)?,
-                SceneLightShape::Line => continue,
+                SceneLightShape::Spot => {
+                    create_spot_shadow_entry(device, light_idx, l, tier0_slot)?
+                }
+                SceneLightShape::Flat => {
+                    create_plane_shadow_entry(device, light_idx, l, tier0_slot)?
+                }
             };
             light_to_shadow.insert(light_idx, baked.len());
             baked.push(entry);
@@ -136,6 +211,15 @@ impl OmniShadowBank {
         })
     }
 
+    pub fn update_fades(&mut self, lights: &[SceneLight], cam_pos: Vec3, dt_sec: f32) {
+        for entry in &mut self.baked {
+            let active = lights.get(entry.light_idx).is_some_and(|l| {
+                light_signed_distance(l, cam_pos) <= MAX_LOCAL_SHADOW_DISTANCE
+            });
+            entry.fade = step_shadow_fade(entry.fade, active, dt_sec);
+        }
+    }
+
     pub fn get_for_light(&self, light_idx: usize) -> Option<&BakedLocalShadow> {
         self.light_to_shadow
             .get(&light_idx)
@@ -146,7 +230,7 @@ impl OmniShadowBank {
     pub fn bake_all(
         &self,
         ctx: &ID3D11DeviceContext,
-        shadow_depth_vs: &ID3D11VertexShader,
+        shaders: &ShaderCache,
         ds_shadow: &ID3D11DepthStencilState,
         rs_shadow_back: &ID3D11RasterizerState,
         rs_shadow_none: &ID3D11RasterizerState,
@@ -161,7 +245,7 @@ impl OmniShadowBank {
         }
         unsafe {
             ctx.OMSetDepthStencilState(ds_shadow, 0);
-            ctx.VSSetShader(shadow_depth_vs, None);
+            ctx.VSSetShader(&shaders.shadow_depth_vs, None);
             ctx.PSSetShader(None, None);
             ctx.IASetPrimitiveTopology(
                 windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
@@ -177,7 +261,7 @@ impl OmniShadowBank {
             }
             match entry.kind {
                 BakedShadowKind::Omni => {
-                    let fov = 2.0 * TETRA_HALF_FOV_TAN.atan();
+                    let fov = TETRA_FOV_DEG.to_radians();
                     let proj = perspective_rh_d3d11(fov, 1.0, entry.near, entry.far);
                     for (face_idx, &dir) in TETRA_FACES.iter().enumerate() {
                         let tile_x = (face_idx % 2) as f32 * entry.tile_size as f32;
@@ -196,7 +280,7 @@ impl OmniShadowBank {
                             vp,
                             view,
                             proj,
-                            shadow_depth_vs,
+                            shaders,
                             rs_shadow_back,
                             rs_shadow_none,
                             cb_shadow_proj,
@@ -224,7 +308,7 @@ impl OmniShadowBank {
                         vp,
                         view,
                         proj,
-                        shadow_depth_vs,
+                        shaders,
                         rs_shadow_back,
                         rs_shadow_none,
                         cb_shadow_proj,
@@ -252,7 +336,7 @@ impl OmniShadowBank {
                         vp,
                         view,
                         proj,
-                        shadow_depth_vs,
+                        shaders,
                         rs_shadow_back,
                         rs_shadow_none,
                         cb_shadow_proj,
@@ -276,7 +360,7 @@ impl OmniShadowBank {
     pub fn rebake_plane_shadows(
         &mut self,
         ctx: &ID3D11DeviceContext,
-        shadow_depth_vs: &ID3D11VertexShader,
+        shaders: &ShaderCache,
         ds_shadow: &ID3D11DepthStencilState,
         rs_shadow_back: &ID3D11RasterizerState,
         rs_shadow_none: &ID3D11RasterizerState,
@@ -293,7 +377,7 @@ impl OmniShadowBank {
         }
         unsafe {
             ctx.OMSetDepthStencilState(ds_shadow, 0);
-            ctx.VSSetShader(shadow_depth_vs, None);
+            ctx.VSSetShader(&shaders.shadow_depth_vs, None);
             ctx.PSSetShader(None, None);
             ctx.IASetPrimitiveTopology(
                 windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
@@ -341,7 +425,7 @@ impl OmniShadowBank {
                 vp,
                 view,
                 proj,
-                shadow_depth_vs,
+                shaders,
                 rs_shadow_back,
                 rs_shadow_none,
                 cb_shadow_proj,
@@ -485,19 +569,19 @@ fn create_omni_shadow_entry(
     device: &ID3D11Device,
     light_idx: usize,
     l: &SceneLight,
-    primary: bool,
+    tier0_slot: Option<usize>,
 ) -> Result<BakedLocalShadow> {
+    let primary = tier0_slot.is_some();
     let (atlas_size, tile_size) = if primary {
         (OMNI_ATLAS_PRIMARY_SIZE, OMNI_TILE_PRIMARY_SIZE)
     } else {
         (OMNI_ATLAS_SECONDARY_SIZE, OMNI_TILE_SECONDARY_SIZE)
     };
     let (dsv, srv) = create_depth_target(device, atlas_size)?;
-    let near = 0.30f32;
-    let far = l.effective_range.clamp(2.0, 36.0);
-    let fov = 2.0 * TETRA_HALF_FOV_TAN.atan();
+    let (near, far) = compute_shadow_near_far(l);
+    let fov = TETRA_FOV_DEG.to_radians();
     let proj = perspective_rh_d3d11(fov, 1.0, near, far);
-    let half_texel = 0.5 / atlas_size as f32;
+    let inset = 1.5 / atlas_size as f32;
 
     let mut face_world_to_atlas = [Mat4::IDENTITY; 4];
     let mut face_uv_minmax = [[0.0f32; 4]; 4];
@@ -512,17 +596,14 @@ fn create_omni_shadow_entry(
         );
         let view = shadow_look_at_rh_dir(l.position, dir, Vec3::Y);
         face_world_to_atlas[k] = tile_bias * proj * view;
-        face_uv_minmax[k] = [
-            tx + half_texel,
-            ty + half_texel,
-            tx + 0.5 - half_texel,
-            ty + 0.5 - half_texel,
-        ];
+        face_uv_minmax[k] = [tx + inset, ty + inset, tx + 0.5 - inset, ty + 0.5 - inset];
     }
 
     Ok(BakedLocalShadow {
         kind: BakedShadowKind::Omni,
         light_idx,
+        tier0_slot,
+        fade: 0.0,
         dsv,
         srv,
         tile_size,
@@ -549,10 +630,10 @@ fn create_spot_shadow_entry(
     device: &ID3D11Device,
     light_idx: usize,
     l: &SceneLight,
+    tier0_slot: Option<usize>,
 ) -> Result<BakedLocalShadow> {
     let (dsv, srv) = create_depth_target(device, SPOT_SHADOW_SIZE)?;
-    let near = 0.25f32;
-    let far = l.effective_range.clamp(2.0, 36.0);
+    let (near, far) = compute_shadow_near_far(l);
     let outer_deg = (l.spot_angle_deg + l.spot_cone_falloff_deg.max(0.0)).clamp(15.0, 150.0);
     let spot_fov_rad = (outer_deg + 4.0).to_radians();
     let proj = perspective_rh_d3d11(spot_fov_rad, 1.0, near, far);
@@ -565,13 +646,15 @@ fn create_spot_shadow_entry(
     );
     let mut face_world_to_atlas = [Mat4::IDENTITY; 4];
     face_world_to_atlas[0] = tex_bias * proj * view;
-    let half_texel = 0.5 / SPOT_SHADOW_SIZE as f32;
+    let inset = 1.5 / SPOT_SHADOW_SIZE as f32;
     let mut face_uv_minmax = [[0.0f32; 4]; 4];
-    face_uv_minmax[0] = [half_texel, half_texel, 1.0 - half_texel, 1.0 - half_texel];
+    face_uv_minmax[0] = [inset, inset, 1.0 - inset, 1.0 - inset];
 
     Ok(BakedLocalShadow {
         kind: BakedShadowKind::Spot,
         light_idx,
+        tier0_slot,
+        fade: 0.0,
         dsv,
         srv,
         tile_size: SPOT_SHADOW_SIZE,
@@ -598,10 +681,10 @@ fn create_plane_shadow_entry(
     device: &ID3D11Device,
     light_idx: usize,
     l: &SceneLight,
+    tier0_slot: Option<usize>,
 ) -> Result<BakedLocalShadow> {
     let (dsv, srv) = create_depth_target(device, PLANE_SHADOW_SIZE)?;
-    let near = 0.15f32;
-    let far = l.effective_range.clamp(2.0, 24.0);
+    let (near, far) = compute_shadow_near_far(l);
     let f = (l.spot_cone_falloff_deg / 50.0).max(0.0001);
     let hx = 0.5 * (l.plane_extents[0] + 2.0 * f);
     let hy = 0.5 * (l.plane_extents[1] + 2.0 * f);
@@ -619,13 +702,15 @@ fn create_plane_shadow_entry(
     );
     let mut face_world_to_atlas = [Mat4::IDENTITY; 4];
     face_world_to_atlas[0] = tex_bias * proj * view;
-    let half_texel = 0.5 / PLANE_SHADOW_SIZE as f32;
+    let inset = 1.5 / PLANE_SHADOW_SIZE as f32;
     let mut face_uv_minmax = [[0.0f32; 4]; 4];
-    face_uv_minmax[0] = [half_texel, half_texel, 1.0 - half_texel, 1.0 - half_texel];
+    face_uv_minmax[0] = [inset, inset, 1.0 - inset, 1.0 - inset];
 
     Ok(BakedLocalShadow {
         kind: BakedShadowKind::Plane,
         light_idx,
+        tier0_slot,
+        fade: 0.0,
         dsv,
         srv,
         tile_size: PLANE_SHADOW_SIZE,
@@ -764,7 +849,7 @@ fn render_depth_batches(
     vp: D3D11_VIEWPORT,
     light_view: Mat4,
     light_proj: Mat4,
-    shadow_depth_vs: &ID3D11VertexShader,
+    shaders: &ShaderCache,
     rs_shadow_back: &ID3D11RasterizerState,
     rs_shadow_none: &ID3D11RasterizerState,
     cb_shadow_proj: &ID3D11Buffer,
@@ -777,9 +862,11 @@ fn render_depth_batches(
     let proj_t = light_proj.transpose();
     update_dyn(ctx, cb_shadow_proj, cast_slice(&proj_t.to_cols_array()))?;
     let light_frustum = Frustum::from_view_proj(light_proj * light_view);
+    let mut cur_cutout = false;
     unsafe {
         ctx.RSSetViewports(Some(&[vp]));
-        ctx.VSSetShader(shadow_depth_vs, None);
+        ctx.VSSetShader(&shaders.shadow_depth_vs, None);
+        ctx.PSSetShader(None, None);
         ctx.VSSetConstantBuffers(
             0,
             Some(&[Some(cb_shadow_proj.clone()), Some(cb_instancing.clone())]),
@@ -798,6 +885,7 @@ fn render_depth_batches(
         active_indices.clear();
         for (i, inst) in batch.instances.iter().enumerate() {
             if !inst.is_chandelier
+                && inst.cast_omni_shadow
                 && (show_furniture || !inst.is_furniture)
                 && (inst.always_visible || light_frustum.intersects_aabb(inst.aabb_min, inst.aabb_max))
             {
@@ -812,9 +900,35 @@ fn render_depth_batches(
         } else {
             rs_shadow_back
         };
+        let cutout_setup = if batch.uses_discard {
+            batch
+                .shadow_cutout_layout
+                .as_ref()
+                .zip(batch.cutout_srv.as_ref())
+                .zip(batch.cutout_sampler.as_ref())
+        } else {
+            None
+        };
         unsafe {
             ctx.RSSetState(rs);
-            ctx.IASetInputLayout(&batch.shadow_layout);
+            if let Some(((cutout_layout, srv), samp)) = cutout_setup {
+                if !cur_cutout {
+                    ctx.VSSetShader(&shaders.shadow_cutout_vs, None);
+                    ctx.PSSetShader(&shaders.shadow_cutout_ps, None);
+                    cur_cutout = true;
+                }
+                ctx.IASetInputLayout(cutout_layout);
+                ctx.PSSetShaderResources(0, Some(&[Some(srv.clone())]));
+                ctx.PSSetSamplers(0, Some(&[Some(samp.clone())]));
+            } else {
+                if cur_cutout {
+                    ctx.VSSetShader(&shaders.shadow_depth_vs, None);
+                    ctx.PSSetShader(None, None);
+                    ctx.PSSetShaderResources(0, Some(&[None]));
+                    cur_cutout = false;
+                }
+                ctx.IASetInputLayout(&batch.shadow_layout);
+            }
             let vbs = [
                 Some(batch.vb.clone()),
                 Some(batch.vb.clone()),
@@ -850,6 +964,13 @@ fn render_depth_batches(
                     0,
                 );
             }
+        }
+    }
+    if cur_cutout {
+        unsafe {
+            ctx.PSSetShader(None, None);
+            ctx.PSSetShaderResources(0, Some(&[None]));
+            ctx.VSSetShader(&shaders.shadow_depth_vs, None);
         }
     }
     Ok(())

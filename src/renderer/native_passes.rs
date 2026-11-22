@@ -23,6 +23,9 @@ pub(super) struct NativePasses {
     pub cone_vb: ID3D11Buffer,
     pub cone_ib: ID3D11Buffer,
     pub cone_index_count: u32,
+    pub box_vb: ID3D11Buffer,
+    pub box_ib: ID3D11Buffer,
+    pub box_index_count: u32,
     pub comp_vb: ID3D11Buffer,
     pub viewpos_vs: ID3D11VertexShader,
     pub viewpos_ps: ID3D11PixelShader,
@@ -40,21 +43,31 @@ pub(super) struct NativePasses {
     pub point_vol_layout: ID3D11InputLayout,
     pub point_ps: [ID3D11PixelShader; 3],
     pub point_shadow_ps: [ID3D11PixelShader; 3],
+    pub point_shadow_noao_ps: [ID3D11PixelShader; 3],
     pub point_layout: ID3D11InputLayout,
     pub spot_vs: ID3D11VertexShader,
     pub spot_vol_vs: ID3D11VertexShader,
     pub spot_vol_layout: ID3D11InputLayout,
     pub spot_ps: [ID3D11PixelShader; 3],
     pub spot_shadow_ps: [ID3D11PixelShader; 3],
+    pub spot_shadow_noao_ps: [ID3D11PixelShader; 3],
     pub spot_hard_ps: [ID3D11PixelShader; 3],
     pub spot_hard_shadow_ps: [ID3D11PixelShader; 3],
+    pub spot_hard_shadow_noao_ps: [ID3D11PixelShader; 3],
     pub spot_layout: ID3D11InputLayout,
     pub plane_vs: ID3D11VertexShader,
     pub plane_ps: [ID3D11PixelShader; 3],
     pub plane_shadow_ps: [ID3D11PixelShader; 3],
+    pub plane_shadow_noao_ps: [ID3D11PixelShader; 3],
     pub plane_gobo_ps: [ID3D11PixelShader; 3],
     pub plane_shadow_gobo_ps: [ID3D11PixelShader; 3],
+    pub plane_shadow_gobo_noao_ps: [ID3D11PixelShader; 3],
     pub plane_layout: ID3D11InputLayout,
+    pub line_vol_vs: ID3D11VertexShader,
+    pub line_vol_layout: ID3D11InputLayout,
+    pub line_ps: [ID3D11PixelShader; 3],
+    pub line_shadow_ps: [ID3D11PixelShader; 3],
+    pub line_shadow_noao_ps: [ID3D11PixelShader; 3],
     pub comp_vs: ID3D11VertexShader,
     pub comp_ps: ID3D11PixelShader,
     pub comp_layout: ID3D11InputLayout,
@@ -118,6 +131,29 @@ pub(crate) fn build_unit_cone_mesh() -> (Vec<[f32; 3]>, Vec<u16>) {
     (verts, indices)
 }
 
+/// Generates a unit cube (`[-0.5, +0.5]^3`) using outward CCW triangle winding.
+pub(crate) fn build_unit_box_mesh() -> (Vec<[f32; 3]>, Vec<u16>) {
+    let verts = vec![
+        [-0.5, -0.5, -0.5],
+        [0.5, -0.5, -0.5],
+        [0.5, 0.5, -0.5],
+        [-0.5, 0.5, -0.5],
+        [-0.5, -0.5, 0.5],
+        [0.5, -0.5, 0.5],
+        [0.5, 0.5, 0.5],
+        [-0.5, 0.5, 0.5],
+    ];
+    let indices = vec![
+        0, 3, 2, 0, 2, 1, // -Z
+        4, 5, 6, 4, 6, 7, // +Z
+        0, 4, 7, 0, 7, 3, // -X
+        1, 2, 6, 1, 6, 5, // +X
+        0, 1, 5, 0, 5, 4, // -Y
+        3, 7, 6, 3, 6, 2, // +Y
+    ];
+    (verts, indices)
+}
+
 pub(super) fn create_native_passes(
     device: &ID3D11Device,
     assets: &mut GameAssets,
@@ -174,6 +210,23 @@ pub(super) fn create_native_passes(
         0,
     )?;
     let cone_index_count = cone_indices.len() as u32;
+
+    let (box_verts, box_indices) = build_unit_box_mesh();
+    let box_vb = create_immutable_buffer(
+        device,
+        cast_slice(&box_verts),
+        D3D11_BIND_VERTEX_BUFFER.0 as u32,
+        0,
+        0,
+    )?;
+    let box_ib = create_immutable_buffer(
+        device,
+        cast_slice(&box_indices),
+        D3D11_BIND_INDEX_BUFFER.0 as u32,
+        0,
+        0,
+    )?;
+    let box_index_count = box_indices.len() as u32;
 
     let comp_vb = create_immutable_buffer(
         device,
@@ -268,6 +321,11 @@ pub(super) fn create_native_passes(
         shaders.get_or_create_ps(device, "shader/sm5/shpk/pointlighting.shpk", 254)?,
         shaders.get_or_create_ps(device, "shader/sm5/shpk/pointlighting.shpk", 261)?,
     ];
+    let point_shadow_noao_ps = [
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/pointlighting.shpk", 243)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/pointlighting.shpk", 250)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/pointlighting.shpk", 257)?,
+    ];
     let point_layout = create_pos3_layout(&point_vs_bc)?;
     let point_vol_layout = create_pos3_layout(&point_vol_vs_bc)?;
 
@@ -290,6 +348,11 @@ pub(super) fn create_native_passes(
         shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 479)?,
         shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 486)?,
     ];
+    let spot_shadow_noao_ps = [
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 468)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 475)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 482)?,
+    ];
     let spot_hard_ps = [
         shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 446)?,
         shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 453)?,
@@ -299,6 +362,11 @@ pub(super) fn create_native_passes(
         shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 451)?,
         shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 458)?,
         shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 465)?,
+    ];
+    let spot_hard_shadow_noao_ps = [
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 447)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 454)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 461)?,
     ];
     let spot_layout = create_pos3_layout(&spot_vs_bc)?;
     let spot_vol_layout = create_pos3_layout(&spot_vol_vs_bc)?;
@@ -318,6 +386,11 @@ pub(super) fn create_native_passes(
         shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 135)?,
         shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 142)?,
     ];
+    let plane_shadow_noao_ps = [
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 124)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 131)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 138)?,
+    ];
     let plane_gobo_ps = [
         shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 174)?,
         shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 181)?,
@@ -328,7 +401,34 @@ pub(super) fn create_native_passes(
         shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 186)?,
         shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 193)?,
     ];
+    let plane_shadow_gobo_noao_ps = [
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 175)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 182)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 189)?,
+    ];
     let plane_layout = create_pos3_layout(&plane_vs_bc)?;
+
+    shaders.load_shpk(assets, "linelighting.shpk")?;
+    let line_vol_vs_bc = shaders.get_shpk("linelighting.shpk").unwrap().vertex_shaders[0]
+        .bytecode
+        .clone();
+    let line_vol_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/linelighting.shpk", 0)?;
+    let line_vol_layout = create_pos3_layout(&line_vol_vs_bc)?;
+    let line_ps = [
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/linelighting.shpk", 97)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/linelighting.shpk", 104)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/linelighting.shpk", 111)?,
+    ];
+    let line_shadow_ps = [
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/linelighting.shpk", 102)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/linelighting.shpk", 109)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/linelighting.shpk", 116)?,
+    ];
+    let line_shadow_noao_ps = [
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/linelighting.shpk", 98)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/linelighting.shpk", 105)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/linelighting.shpk", 112)?,
+    ];
 
     shaders.load_shpk(assets, "bg_composite.shpk")?;
     let comp_vs_bc = shaders.get_shpk("bg_composite.shpk").unwrap().vertex_shaders[0]
@@ -347,6 +447,9 @@ pub(super) fn create_native_passes(
         cone_vb,
         cone_ib,
         cone_index_count,
+        box_vb,
+        box_ib,
+        box_index_count,
         comp_vb,
         viewpos_vs,
         viewpos_ps,
@@ -364,21 +467,31 @@ pub(super) fn create_native_passes(
         point_vol_layout,
         point_ps,
         point_shadow_ps,
+        point_shadow_noao_ps,
         point_layout,
         spot_vs,
         spot_vol_vs,
         spot_vol_layout,
         spot_ps,
         spot_shadow_ps,
+        spot_shadow_noao_ps,
         spot_hard_ps,
         spot_hard_shadow_ps,
+        spot_hard_shadow_noao_ps,
         spot_layout,
         plane_vs,
         plane_ps,
         plane_shadow_ps,
+        plane_shadow_noao_ps,
         plane_gobo_ps,
         plane_shadow_gobo_ps,
+        plane_shadow_gobo_noao_ps,
         plane_layout,
+        line_vol_vs,
+        line_vol_layout,
+        line_ps,
+        line_shadow_ps,
+        line_shadow_noao_ps,
         comp_vs,
         comp_ps,
         comp_layout,

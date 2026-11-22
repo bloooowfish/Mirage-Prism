@@ -119,6 +119,8 @@ pub struct GpuMaterial {
     pub ps_samplers: [Option<ID3D11SamplerState>; 16],
     pub max_srv_slot: u32,
     pub max_sampler_slot: u32,
+    pub cutout_srv: Option<ID3D11ShaderResourceView>,
+    pub cutout_sampler: Option<ID3D11SamplerState>,
     pub vs_cbs: Vec<(u32, CbRole)>,
     pub ps_cbs: Vec<(u32, CbRole)>,
 }
@@ -338,6 +340,33 @@ impl GpuCache {
             }
         }
 
+        let color0_tex_decl = ps_textures_decl
+            .iter()
+            .find(|d| d.name == "g_SamplerColorMap0")
+            .or_else(|| {
+                ps_textures_decl
+                    .iter()
+                    .find(|d| d.name.contains("ColorMap0") || d.name.contains("Color"))
+            });
+        let color0_sam_decl = ps_samplers_decl
+            .iter()
+            .find(|d| d.name == "g_SamplerColorMap0")
+            .or_else(|| {
+                ps_samplers_decl
+                    .iter()
+                    .find(|d| d.name.contains("ColorMap0") || d.name.contains("Color"))
+            });
+        let cutout_srv = color0_tex_decl.and_then(|d| {
+            let slot = usize::from(d.slot);
+            ps_srvs.get(slot).and_then(|s| s.clone())
+        });
+        let cutout_sampler = color0_sam_decl
+            .and_then(|d| ps_samplers.get(usize::from(d.slot)).and_then(|s| s.clone()))
+            .or_else(|| {
+                color0_tex_decl
+                    .and_then(|d| ps_samplers.get(usize::from(d.slot)).and_then(|s| s.clone()))
+            });
+
         let two_sided = (mtrl.material_flags & 0x01) == 0;
         let is_transparent = pass.pass_id != PASS_G_OPAQUE;
         let is_water = shpk_path.ends_with("water.shpk");
@@ -360,6 +389,8 @@ impl GpuCache {
             ps_samplers,
             max_srv_slot,
             max_sampler_slot,
+            cutout_srv,
+            cutout_sampler,
             vs_cbs: vs_cbs
                 .iter()
                 .map(|c| (u32::from(c.slot), CbRole::from_name(&c.name)))

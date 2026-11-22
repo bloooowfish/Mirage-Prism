@@ -45,6 +45,16 @@ struct ShadowLayoutKey {
     offset: u8,
 }
 
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct ShadowCutoutLayoutKey {
+    pos_type: u8,
+    pos_stream: u8,
+    pos_offset: u8,
+    uv_type: u8,
+    uv_stream: u8,
+    uv_offset: u8,
+}
+
 pub struct ShaderCache {
     shpks: HashMap<String, ShpkPackage>,
     vs_cache: HashMap<(String, u32), ID3D11VertexShader>,
@@ -52,9 +62,13 @@ pub struct ShaderCache {
     isgn_cache: HashMap<(String, u32), Vec<DxbcInputElement>>,
     layout_cache: HashMap<LayoutKey, ID3D11InputLayout>,
     shadow_layout_cache: HashMap<ShadowLayoutKey, ID3D11InputLayout>,
+    shadow_cutout_layout_cache: HashMap<ShadowCutoutLayoutKey, ID3D11InputLayout>,
     semantic_names: Vec<CString>,
     pub shadow_depth_vs: ID3D11VertexShader,
     shadow_depth_vs_bc: Vec<u8>,
+    pub shadow_cutout_vs: ID3D11VertexShader,
+    shadow_cutout_vs_bc: Vec<u8>,
+    pub shadow_cutout_ps: ID3D11PixelShader,
     pub present_vs: ID3D11VertexShader,
     pub present_ps: ID3D11PixelShader,
 }
@@ -62,14 +76,20 @@ pub struct ShaderCache {
 impl ShaderCache {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
         let shadow_vs_bc = compile_hlsl(SHADOW_DEPTH_VS_HLSL, "VSMain", "vs_5_0")?;
+        let shadow_cutout_vs_bc = compile_hlsl(SHADOW_CUTOUT_HLSL, "VSMain", "vs_5_0")?;
+        let shadow_cutout_ps_bc = compile_hlsl(SHADOW_CUTOUT_HLSL, "PSMain", "ps_5_0")?;
         let pr_vs_bc = compile_hlsl(PRESENT_HLSL, "VSMain", "vs_5_0")?;
         let pr_ps_bc = compile_hlsl(PRESENT_HLSL, "PSMain", "ps_5_0")?;
 
         let mut shadow_depth_vs = None;
+        let mut shadow_cutout_vs = None;
+        let mut shadow_cutout_ps = None;
         let mut present_vs = None;
         let mut present_ps = None;
         unsafe {
             device.CreateVertexShader(&shadow_vs_bc, None, Some(&mut shadow_depth_vs))?;
+            device.CreateVertexShader(&shadow_cutout_vs_bc, None, Some(&mut shadow_cutout_vs))?;
+            device.CreatePixelShader(&shadow_cutout_ps_bc, None, Some(&mut shadow_cutout_ps))?;
             device.CreateVertexShader(&pr_vs_bc, None, Some(&mut present_vs))?;
             device.CreatePixelShader(&pr_ps_bc, None, Some(&mut present_ps))?;
         }
@@ -96,9 +116,13 @@ impl ShaderCache {
             isgn_cache: HashMap::new(),
             layout_cache: HashMap::new(),
             shadow_layout_cache: HashMap::new(),
+            shadow_cutout_layout_cache: HashMap::new(),
             semantic_names,
             shadow_depth_vs: shadow_depth_vs.unwrap(),
             shadow_depth_vs_bc: shadow_vs_bc,
+            shadow_cutout_vs: shadow_cutout_vs.unwrap(),
+            shadow_cutout_vs_bc,
+            shadow_cutout_ps: shadow_cutout_ps.unwrap(),
             present_vs: present_vs.unwrap(),
             present_ps: present_ps.unwrap(),
         })
@@ -137,6 +161,64 @@ impl ShaderCache {
         let layout = layout.ok_or_else(|| anyhow!("CreateInputLayout (shadow) returned null"))?;
         self.shadow_layout_cache.insert(key, layout.clone());
         Ok(layout)
+    }
+
+    pub fn get_or_create_shadow_cutout_input_layout(
+        &mut self,
+        device: &ID3D11Device,
+        mesh_elements: &[RawVertexElement],
+    ) -> Result<Option<ID3D11InputLayout>> {
+        let Some(pos_el) = mesh_elements
+            .iter()
+            .find(|el| el.vertex_usage == 0 && el.usage_index == 0)
+        else {
+            return Ok(None);
+        };
+        let Some(uv_el) = mesh_elements
+            .iter()
+            .find(|el| el.vertex_usage == 4 && el.usage_index == 0)
+        else {
+            return Ok(None);
+        };
+        let key = ShadowCutoutLayoutKey {
+            pos_type: pos_el.vertex_type,
+            pos_stream: pos_el.stream,
+            pos_offset: pos_el.offset,
+            uv_type: uv_el.vertex_type,
+            uv_stream: uv_el.stream,
+            uv_offset: uv_el.offset,
+        };
+        if let Some(layout) = self.shadow_cutout_layout_cache.get(&key) {
+            return Ok(Some(layout.clone()));
+        }
+        let descs = [
+            D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: self.intern_semantic("POSITION"),
+                SemanticIndex: 0,
+                Format: vertex_type_to_dxgi(pos_el.vertex_type)?,
+                InputSlot: u32::from(pos_el.stream),
+                AlignedByteOffset: u32::from(pos_el.offset),
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+            D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: self.intern_semantic("TEXCOORD"),
+                SemanticIndex: 0,
+                Format: vertex_type_to_dxgi(uv_el.vertex_type)?,
+                InputSlot: u32::from(uv_el.stream),
+                AlignedByteOffset: u32::from(uv_el.offset),
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+        ];
+        let mut layout = None;
+        unsafe {
+            device.CreateInputLayout(&descs, &self.shadow_cutout_vs_bc, Some(&mut layout))?;
+        }
+        let layout =
+            layout.ok_or_else(|| anyhow!("CreateInputLayout (shadow cutout) returned null"))?;
+        self.shadow_cutout_layout_cache.insert(key, layout.clone());
+        Ok(Some(layout))
     }
 
     pub fn load_shpk(&mut self, assets: &mut GameAssets, shpk_name: &str) -> Result<&ShpkPackage> {
@@ -475,6 +557,44 @@ float4 VSMain(float4 pos : POSITION, uint instId : SV_InstanceID) : SV_Position 
         dot(g_InstRows[baseIdx + 2], p)
     );
     return mul(m_ShadowProj, float4(viewPos, 1.0));
+}
+"#;
+
+const SHADOW_CUTOUT_HLSL: &str = r#"
+cbuffer ShadowCamera : register(b0) {
+    row_major float4x4 m_ShadowProj;
+};
+
+cbuffer ShadowInstances : register(b1) {
+    float4 g_InstRows[33 * 6];
+};
+
+struct ShadowCutoutOut {
+    float4 pos : SV_Position;
+    float2 uv  : TEXCOORD0;
+};
+
+ShadowCutoutOut VSMain(float4 pos : POSITION, float4 uv : TEXCOORD0, uint instId : SV_InstanceID) {
+    ShadowCutoutOut o;
+    uint baseIdx = instId * 6;
+    float4 p = float4(pos.xyz, 1.0);
+    float3 viewPos = float3(
+        dot(g_InstRows[baseIdx + 0], p),
+        dot(g_InstRows[baseIdx + 1], p),
+        dot(g_InstRows[baseIdx + 2], p)
+    );
+    o.pos = mul(m_ShadowProj, float4(viewPos, 1.0));
+    o.uv = uv.xy;
+    return o;
+}
+
+Texture2D<float4> tColor0 : register(t0);
+SamplerState sColor0 : register(s0);
+
+void PSMain(ShadowCutoutOut i) {
+    if (tColor0.Sample(sColor0, i.uv).a < 0.5) {
+        discard;
+    }
 }
 "#;
 

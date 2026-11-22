@@ -8,7 +8,7 @@ use physis::layer::LayerEntryData;
 use physis::lgb::Lgb;
 use physis::lvb::Lvb;
 
-use super::{GameAssets, normalize_path};
+use super::{GameAssets, normalize_path, read_i32, read_u16};
 
 const DAY_SECONDS: f32 = 86_400.0;
 
@@ -109,10 +109,32 @@ pub struct EvaluatedEnv {
 }
 
 #[derive(Clone, Debug)]
+pub struct ZoneEnvSpace {
+    pub envb_path: String,
+    pub index: i32,
+    pub env_location_instance_id: i32,
+    pub priority: u8,
+    pub effective_range: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct ZoneEnvLocation {
+    pub instance_id: u32,
+    pub amb_path: String,
+    pub env_map_path: String,
+}
+
+#[derive(Clone, Debug)]
 pub struct ZoneEnvironment {
     pub envb_path: Option<String>,
     pub amb_path: Option<String>,
     pub env_map_path: Option<String>,
+    pub lvb_weather_ids: [u16; 32],
+    pub active_weather_slot: usize,
+    pub active_weather_id: u16,
+    pub orbit_latitude_deg: f32,
+    pub env_spaces: Vec<ZoneEnvSpace>,
+    pub env_locations: Vec<ZoneEnvLocation>,
     /// World-space L1 SH dot vectors: `[l1_x, l1_y, l1_z, l0]` (retail positive L1 convention).
     pub ambient_sh_r: [f32; 4],
     pub ambient_sh_g: [f32; 4],
@@ -157,6 +179,12 @@ impl Default for ZoneEnvironment {
             envb_path: None,
             amb_path: None,
             env_map_path: None,
+            lvb_weather_ids: [0; 32],
+            active_weather_slot: 0,
+            active_weather_id: 2,
+            orbit_latitude_deg: 35.683,
+            env_spaces: Vec::new(),
+            env_locations: Vec::new(),
             ambient_sh_r,
             ambient_sh_g,
             ambient_sh_b,
@@ -195,29 +223,101 @@ impl Default for ZoneEnvironment {
     }
 }
 
+/// Retail `EnvSimulator::Update` (`0x140070A4A..0x140071005`) sun/moon light direction.
+/// Returns `(dir_toward_light, is_day)`.
+pub fn compute_retail_sun_moon_dir(
+    day_time_sec: f32,
+    latitude_deg: f32,
+    power: f32,
+    lat_offset_deg: f32,
+    min_elev_deg: f32,
+    elev_pow: f32,
+) -> (Vec3, bool) {
+    let t_sec = day_time_sec.rem_euclid(DAY_SECONDS);
+    let is_day = (21_600.0..=64_800.0).contains(&t_sec);
+    let t = t_sec * 4.0 / DAY_SECONDS;
+    let u = if is_day {
+        t - 2.0
+    } else if t > 1.0 {
+        t - 4.0
+    } else {
+        t
+    };
+
+    let angle = u.signum()
+        * u.abs().powf(power)
+        * (1.0 - lat_offset_deg / 90.0)
+        * std::f32::consts::FRAC_PI_2;
+    let (sin_a, cos_a) = angle.sin_cos();
+    let v0 = Vec3::new(sin_a, -cos_a, 0.0);
+
+    let lat = latitude_deg.to_radians();
+    let (sin_lat, cos_lat_raw) = lat.sin_cos();
+    let v1 = Vec3::new(
+        v0.x,
+        v0.y * cos_lat_raw - v0.z * sin_lat,
+        v0.y * sin_lat + v0.z * cos_lat_raw,
+    );
+
+    let cos_lat = cos_lat_raw.max(0.001);
+    let sin_min = min_elev_deg.to_radians().sin();
+    let p = (v1.y / cos_lat + 1.0).max(0.0).powf(elev_pow);
+    let new_y = -((1.0 - p) * cos_lat * (1.0 - sin_min) + sin_min).clamp(0.0, 1.0);
+    let xz_len_sq = v1.x * v1.x + v1.z * v1.z;
+    let target_xz = (1.0 - new_y * new_y).max(0.0).sqrt();
+    let scale_xz = if xz_len_sq > 1e-8 {
+        target_xz / xz_len_sq.sqrt()
+    } else {
+        0.0
+    };
+    let light_ray = Vec3::new(v1.x * scale_xz, new_y, v1.z * scale_xz);
+    ((-light_ray).normalize_or(Vec3::Y), is_day)
+}
+
+/// Extracts `u16[32]` weather IDs from raw `.lvb` `ScnGeneralSection.weather_ids_offset`.
+pub fn extract_lvb_weather_ids_u16(lvb_bytes: &[u8]) -> [u16; 32] {
+    let mut ids = [0u16; 32];
+    if lvb_bytes.len() < 0x54
+        || lvb_bytes.get(0..4) != Some(b"LVB1")
+        || lvb_bytes.get(12..16) != Some(b"SCN1")
+    {
+        return ids;
+    }
+    let Ok(off_gen) = read_i32(lvb_bytes, 12 + 16) else {
+        return ids;
+    };
+    let Some(gen_pos) = (12 + 8usize).checked_add_signed(off_gen as isize) else {
+        return ids;
+    };
+    let Ok(w_off) = read_i32(lvb_bytes, gen_pos + 64) else {
+        return ids;
+    };
+    let Some(w_pos) = gen_pos.checked_add_signed(w_off as isize) else {
+        return ids;
+    };
+    for (i, slot) in ids.iter_mut().enumerate() {
+        if let Ok(v) = read_u16(lvb_bytes, w_pos + i * 2) {
+            *slot = v;
+        } else {
+            break;
+        }
+    }
+    ids
+}
+
 impl ZoneEnvironment {
     pub fn evaluate(&self, eorzea_hour: f32) -> EvaluatedEnv {
         let hour = eorzea_hour.rem_euclid(24.0);
         let time_sec = hour * 3600.0;
 
-        // Sun/moon direction toward the light source (`to_light`):
-        // peaks around 12:00 ET, lowers at dawn (06:00) / dusk (18:00), and switches to moonlight at night.
-        let day_phase = ((hour - 6.0) / 12.0).clamp(0.0, 1.0);
-        let is_day = (6.0..=18.0).contains(&hour);
-        let elev_angle = if is_day {
-            (std::f32::consts::PI * day_phase).sin() * 1.15 + 0.22
-        } else {
-            let night_h = if hour < 6.0 { hour + 6.0 } else { hour - 18.0 };
-            let np = (night_h / 12.0).clamp(0.0, 1.0);
-            (std::f32::consts::PI * np).sin() * 0.95 + 0.25
-        };
-        let azim = (hour / 24.0) * std::f32::consts::TAU;
-        let sun_dir = Vec3::new(
-            azim.cos() * elev_angle.cos() * 0.65,
-            elev_angle.sin(),
-            azim.sin() * elev_angle.cos() * 0.65 + 0.25,
-        )
-        .normalize_or(Vec3::new(0.28, 0.90, 0.32).normalize());
+        let (sun_dir, is_day) = compute_retail_sun_moon_dir(
+            time_sec,
+            self.orbit_latitude_deg,
+            1.0,
+            0.0,
+            10.0,
+            2.0,
+        );
 
         let gl = if !self.lighting_keys.is_empty() {
             sample_cyclic(&self.lighting_keys, time_sec, |a, b, t| GlobalLightingKey {
@@ -505,14 +605,30 @@ pub fn load_zone_environment(
     let base = trimmed.strip_suffix(".lvb").unwrap_or(&trimmed);
     let lvb_path = format!("bg/{base}.lvb");
     if let Some(lvb_bytes) = assets.try_read_bytes(&lvb_path) {
+        env.lvb_weather_ids = extract_lvb_weather_ids_u16(&lvb_bytes);
+        if let Some(slot) = env.lvb_weather_ids.iter().position(|&w| w == 2) {
+            env.active_weather_slot = slot;
+            env.active_weather_id = 2;
+        } else if let Some(slot) = env.lvb_weather_ids.iter().position(|&w| w != 0) {
+            env.active_weather_slot = slot;
+            env.active_weather_id = env.lvb_weather_ids[slot];
+        }
         match Lvb::from_existing(Platform::Win32, &lvb_bytes) {
             Ok(lvb) => {
-                'outer: for sec in &lvb.sections {
+                for sec in &lvb.sections {
                     for sp in &sec.general.env_spaces {
                         let p = normalize_path(&sp.envb_path.value);
                         if !p.is_empty() {
-                            env.envb_path = Some(p);
-                            break 'outer;
+                            if env.envb_path.is_none() {
+                                env.envb_path = Some(p.clone());
+                            }
+                            env.env_spaces.push(ZoneEnvSpace {
+                                envb_path: p,
+                                index: sp.index,
+                                env_location_instance_id: sp.env_location_instance_id,
+                                priority: 0,
+                                effective_range: 0.0,
+                            });
                         }
                     }
                 }
@@ -523,28 +639,65 @@ pub fn load_zone_environment(
         }
     }
 
-    // 2. Scan ALL LGB layers (including BG_018!) for EnvLocation (.amb & cubemap .tex)
-    'envloc: for chunk in &lgb.chunks {
+    // 2. Scan ALL LGB layers (including BG_018!) for ALL EnvSpace & EnvLocation entries
+    for chunk in &lgb.chunks {
         for layer in &chunk.layers {
             for obj in &layer.objects {
-                if let LayerEntryData::EnvLocation(loc) = &obj.data {
-                    let amb_p = normalize_path(&loc.ambient_light_asset_path.value);
-                    let map_p = normalize_path(&loc.env_map_asset_path.value);
-                    if !amb_p.is_empty() && env.amb_path.is_none() {
-                        env.amb_path = Some(amb_p);
+                match &obj.data {
+                    LayerEntryData::EnvSpace(sp) => {
+                        let p = normalize_path(&sp.asset_path.value);
+                        if !p.is_empty() {
+                            if env.envb_path.is_none() && p.ends_with(".envb") {
+                                env.envb_path = Some(p.clone());
+                            }
+                            env.env_spaces.push(ZoneEnvSpace {
+                                envb_path: p,
+                                index: -1,
+                                env_location_instance_id: sp.bound_instance_id as i32,
+                                priority: sp.priority,
+                                effective_range: sp.effective_range,
+                            });
+                        }
                     }
-                    if !map_p.is_empty() && env.env_map_path.is_none() {
-                        env.env_map_path = Some(map_p);
+                    LayerEntryData::EnvLocation(loc) => {
+                        let amb_p = normalize_path(&loc.ambient_light_asset_path.value);
+                        let map_p = normalize_path(&loc.env_map_asset_path.value);
+                        env.env_locations.push(ZoneEnvLocation {
+                            instance_id: obj.instance_id,
+                            amb_path: amb_p.clone(),
+                            env_map_path: map_p.clone(),
+                        });
+                        if !amb_p.is_empty() && env.amb_path.is_none() {
+                            env.amb_path = Some(amb_p);
+                        }
+                        if !map_p.is_empty() && env.env_map_path.is_none() {
+                            env.env_map_path = Some(map_p);
+                        }
                     }
-                    if env.amb_path.is_some() && env.env_map_path.is_some() {
-                        break 'envloc;
-                    }
+                    _ => {}
                 }
             }
         }
     }
+    if let Some(primary_loc_id) = env
+        .env_spaces
+        .first()
+        .map(|s| s.env_location_instance_id)
+        .filter(|&id| id > 0)
+        && let Some(loc) = env
+            .env_locations
+            .iter()
+            .find(|l| l.instance_id == primary_loc_id as u32)
+    {
+        if !loc.amb_path.is_empty() {
+            env.amb_path = Some(loc.amb_path.clone());
+        }
+        if !loc.env_map_path.is_empty() {
+            env.env_map_path = Some(loc.env_map_path.clone());
+        }
+    }
 
-    // 3. Parse baked .amb spherical harmonics
+    // 3. Parse baked .amb spherical harmonics for active LVB weather slot
     if let Some(amb_path) = env.amb_path.clone()
         && let Some(amb_bytes) = assets.try_read_bytes(&amb_path)
     {
@@ -554,7 +707,12 @@ pub fn load_zone_environment(
                     if aw.sky_visibility_spherical_harmonics.l0_constant.is_finite() {
                         env.sky_vis_sh_l0 = aw.sky_visibility_spherical_harmonics.l0_constant;
                     }
-                    if let Some(list) = aw.entries.iter().find(|list| !list.is_empty()) {
+                    let chosen = aw
+                        .entries
+                        .get(env.active_weather_slot)
+                        .filter(|list| !list.is_empty())
+                        .or_else(|| aw.entries.iter().find(|list| !list.is_empty()));
+                    if let Some(list) = chosen {
                         for kf in list {
                             if let (Some(r), Some(g), Some(b)) = (
                                 sh_to_dot_vec(&kf.ambient_light.red),
@@ -596,12 +754,15 @@ pub fn load_zone_environment(
         }
     }
 
-    // 4. Parse global .envb timelines & apply noon snapshot
+    // 4. Parse global .envb timelines filtered by active LVB weather ID
     if let Some(envb_path) = env.envb_path.clone()
         && let Some(envb_bytes) = assets.try_read_bytes(&envb_path)
     {
         match Envb::from_existing(Platform::Win32, &envb_bytes) {
-            Ok(envb) => apply_envb(&envb, &mut env),
+            Ok(envb) => {
+                let target_w = (env.active_weather_id != 0).then_some(env.active_weather_id);
+                apply_envb_for_weather(&envb, target_w, &mut env);
+            }
             Err(err) => {
                 eprintln!("[env] warning: failed parsing ENVB {envb_path}: {err:?}");
             }
@@ -632,9 +793,24 @@ fn color_intensity_sq(c: &physis::ColorIntensity) -> [f32; 3] {
     ]
 }
 
+#[allow(dead_code)]
 pub fn apply_envb(envb: &Envb, env: &mut ZoneEnvironment) {
+    apply_envb_for_weather(envb, None, env);
+}
+
+pub fn apply_envb_for_weather(envb: &Envb, target_weather_id: Option<u16>, env: &mut ZoneEnvironment) {
+    let has_matching = target_weather_id.is_some_and(|wid| {
+        wid != 0
+            && envb
+                .envs
+                .iter()
+                .any(|e| e.sections.iter().any(|s| s.owner_id == u32::from(wid)))
+    });
     for envs in &envb.envs {
         for sec in &envs.sections {
+            if has_matching && Some(sec.owner_id) != target_weather_id.map(u32::from) {
+                continue;
+            }
             for tl in &sec.timelines {
                 match &tl.data {
                     EnvTimelineElement::GlobalLighting(list) => {

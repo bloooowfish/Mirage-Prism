@@ -840,6 +840,7 @@ fn r9_plane_light_skew_and_fade_params() {
         follows_directional_light: true,
         ssao_omnishadows: false,
         plane_extents: [0.7, 1.0],
+        shadow_plane_near: 0.5,
     };
 
     let mut eval_env = ZoneEnvironment::default().evaluate(12.0);
@@ -985,5 +986,456 @@ fn r9_bloom_order_and_glare_alpha() {
         let shcd_bytes = assets.read_bytes(path).unwrap();
         let prog = crate::assets::shcd::ShcdProgram::parse(path, &shcd_bytes).unwrap();
         assert_eq!(&prog.bytecode[0..4], b"DXBC", "invalid DXBC in {path}");
+    }
+}
+
+#[test]
+fn r10_sgb_timeline_default_state() {
+    use crate::scene::sgb_timeline::{evaluate_sgb_initial_state, extract_shared_group_overrides};
+
+    // Build minimal synthetic SGB1 + SCN1 with two timelines:
+    //   - TL0 (auto_play=true, loop=false): C019 @ t=0 sets inst 10 visible=true, C019 @ t=29 tries visible=false (must ignore!)
+    //   - TL1 (sub_id=1, auto_play=false, state_mode=3, on_sub_id=1): C109 light=off (inst 11), C110 emissive_off (inst 12), C059 vfx=true (inst 13)
+    fn push_u32(v: &mut Vec<u8>, x: u32) {
+        v.extend_from_slice(&x.to_le_bytes());
+    }
+    fn push_i32(v: &mut Vec<u8>, x: i32) {
+        v.extend_from_slice(&x.to_le_bytes());
+    }
+    fn push_u16(v: &mut Vec<u8>, x: u16) {
+        v.extend_from_slice(&x.to_le_bytes());
+    }
+
+    let mut sgb = vec![0u8; 0x100];
+    sgb[0..4].copy_from_slice(b"SGB1");
+    let scn = 12usize;
+    sgb[scn..scn + 4].copy_from_slice(b"SCN1");
+    // scn + 8 = 20. Put TimelineSection at 0x60 (rel +0x4C from 20) and Action at 0x70 (rel +0x5C from 20).
+    let tl_sec = 0x60usize;
+    let act = 0x70usize;
+    sgb[scn + 0x18..scn + 0x1C].copy_from_slice(&((tl_sec as i32) - (scn as i32 + 8)).to_le_bytes());
+    sgb[scn + 0x28..scn + 0x2C].copy_from_slice(&((act as i32) - (scn as i32 + 8)).to_le_bytes());
+
+    // Action header: state_mode=3 (+24), on_sub_id=1 (+1), default_sub_id=2 (+5)
+    sgb[act + 1] = 1;
+    sgb[act + 5] = 2;
+    sgb[act + 24..act + 28].copy_from_slice(&3i32.to_le_bytes());
+
+    // TimelineSection: offset to array at tl_arr, count = 2
+    sgb.resize(0x200, 0);
+    let tl_arr = 0x90usize;
+    sgb[tl_sec..tl_sec + 4].copy_from_slice(&((tl_arr - tl_sec) as i32).to_le_bytes());
+    sgb[tl_sec + 4..tl_sec + 8].copy_from_slice(&2i32.to_le_bytes());
+
+    // Helper to append a TMLB block and return its byte offset
+    type TmlbEv<'a> = (&'a [u8; 4], u16, u32);
+    let append_tmlb = |buf: &mut Vec<u8>, items: &[(u32, &[TmlbEv<'_>])]| -> usize {
+        let tmb_p = buf.len();
+        buf.extend_from_slice(b"TMLB");
+        push_u32(buf, 0);
+        let node_cnt = items.iter().map(|(_, evs)| 2 + evs.len()).sum::<usize>() as u32;
+        push_u32(buf, node_cnt);
+
+        let mut next_id = 1u16;
+        for (i, (_, evs)) in items.iter().enumerate() {
+            let tmac_time = i as u16;
+            let tr_id = next_id;
+            next_id += 1;
+            let mut c_ids = Vec::new();
+            for _ in *evs {
+                c_ids.push(next_id);
+                next_id += 1;
+            }
+            // TMAC: 28B header + 2B list
+            let p = buf.len();
+            buf.extend_from_slice(b"TMAC");
+            push_u32(buf, 32);
+            push_u16(buf, 0);
+            push_u16(buf, tmac_time);
+            push_u32(buf, 0);
+            push_u32(buf, 0);
+            push_i32(buf, 28 - 8); // loff relative to p+8
+            push_i32(buf, 1);
+            push_u16(buf, tr_id);
+            push_u16(buf, 0);
+            assert_eq!(buf.len() - p, 32);
+
+            // TMTR: 24B header + 2B*N (aligned to 4)
+            let tr_p = buf.len();
+            buf.extend_from_slice(b"TMTR");
+            let pad = (c_ids.len() * 2 + 3) & !3;
+            push_u32(buf, (24 + pad) as u32);
+            push_u16(buf, tr_id);
+            push_u16(buf, 0);
+            push_i32(buf, 24 - 8);
+            push_i32(buf, c_ids.len() as i32);
+            push_u32(buf, 0);
+            for &cid in &c_ids {
+                push_u16(buf, cid);
+            }
+            if c_ids.len() % 2 == 1 {
+                push_u16(buf, 0);
+            }
+            assert_eq!(buf.len() - tr_p, 24 + pad);
+
+            for (idx, &(tag, ctime, arg2)) in evs.iter().enumerate() {
+                buf.extend_from_slice(tag);
+                push_u32(buf, 24);
+                push_u16(buf, c_ids[idx]);
+                push_u16(buf, ctime);
+                push_u32(buf, 0);
+                push_u32(buf, 0);
+                push_u32(buf, arg2);
+            }
+        }
+        tmb_p
+    };
+
+    // TL0 @ tl_arr + 0 (auto_play=true)
+    let tp0 = tl_arr;
+    let inst0 = sgb.len();
+    for i in 0..6u32 {
+        push_i32(&mut sgb, i as i32);
+        push_u32(&mut sgb, 10 + i);
+    }
+    let tmb0 = append_tmlb(
+        &mut sgb,
+        &[
+            (0, &[(b"C019", 0, 257), (b"C019", 29, 256)]), // inst 10 visible=true; t=29 ignored
+            (1, &[(b"C109", 0, 0)]),                      // inst 11 light_active=false
+            (2, &[(b"C110", 0, 0)]),                      // inst 12 emissive_off
+            (3, &[(b"C058", 0, 0)]),                      // inst 13 vfx_active=true
+            (4, &[(b"C059", 0, 1)]),                      // inst 14 vfx_active=false
+            (5, &[(b"C140", 0, 10.0f32.to_bits())]),      // inst 15 vfx_active=false
+        ],
+    );
+    sgb[tp0..tp0 + 4].copy_from_slice(&0u32.to_le_bytes()); // sub_id = 0
+    sgb[tp0 + 8..tp0 + 12].copy_from_slice(&((inst0 - tp0) as i32).to_le_bytes());
+    sgb[tp0 + 12..tp0 + 16].copy_from_slice(&6i32.to_le_bytes());
+    sgb[tp0 + 20..tp0 + 24].copy_from_slice(&((tmb0 - tp0) as i32).to_le_bytes());
+    sgb[tp0 + 0x20] = 1; // auto_play = true
+
+    // TL1 @ tl_arr + 0x2C (auto_play=false -> interaction toggle, MUST NOT run on load)
+    let tp1 = tl_arr + 0x2C;
+    let inst1 = sgb.len();
+    for i in 0..3u32 {
+        push_i32(&mut sgb, i as i32);
+        push_u32(&mut sgb, 16 + i);
+    }
+    let tmb1 = append_tmlb(
+        &mut sgb,
+        &[
+            (0, &[(b"C019", 0, 256)]), // inst 16
+            (1, &[(b"C109", 0, 1)]),   // inst 17
+            (2, &[(b"C058", 0, 0)]),   // inst 18
+        ],
+    );
+    sgb[tp1..tp1 + 4].copy_from_slice(&1u32.to_le_bytes()); // sub_id = 1 == on_sub_id
+    sgb[tp1 + 8..tp1 + 12].copy_from_slice(&((inst1 - tp1) as i32).to_le_bytes());
+    sgb[tp1 + 12..tp1 + 16].copy_from_slice(&3i32.to_le_bytes());
+    sgb[tp1 + 20..tp1 + 24].copy_from_slice(&((tmb1 - tp1) as i32).to_le_bytes());
+
+    let st = evaluate_sgb_initial_state(&sgb);
+    assert_eq!(st.visibility.get(&10), Some(&true), "t=29 C019 must not clobber t=0");
+    assert_eq!(st.light_active.get(&11), Some(&false));
+    assert!(st.emissive_off.contains(&12));
+    assert_eq!(st.vfx_active.get(&13), Some(&true));
+    assert_eq!(st.vfx_active.get(&14), Some(&false));
+    assert_eq!(st.vfx_active.get(&15), Some(&false));
+    assert!(!st.visibility.contains_key(&16), "non-AutoPlay toggle timeline must not execute");
+    assert!(!st.light_active.contains_key(&17), "non-AutoPlay toggle timeline must not execute");
+    assert!(!st.vfx_active.contains_key(&18), "non-AutoPlay toggle timeline must not execute");
+
+    // Verify extract_shared_group_overrides guards 12-byte vs 48-byte records
+    let mut lgb = vec![0u8; 0x300];
+    lgb[0..4].copy_from_slice(b"LGB1");
+    let lgp = 12usize;
+    lgb[lgp..lgp + 4].copy_from_slice(b"LGP1");
+    let layer_off = 0x40usize;
+    let chunk_end = 0x300i32;
+    lgb[lgp + 4..lgp + 8].copy_from_slice(&(chunk_end - lgp as i32).to_le_bytes());
+    let arr_off = lgp + 24;
+    lgb[lgp + 20..lgp + 24].copy_from_slice(&1i32.to_le_bytes());
+    lgb[arr_off..arr_off + 4].copy_from_slice(&((layer_off - arr_off) as i32).to_le_bytes());
+
+    let obj_tbl = 0x80usize;
+    lgb[layer_off + 8..layer_off + 12].copy_from_slice(&((obj_tbl - layer_off) as i32).to_le_bytes());
+    lgb[layer_off + 12..layer_off + 16].copy_from_slice(&2i32.to_le_bytes());
+
+    let obj0 = 0xA0usize;
+    let obj1 = 0x160usize;
+    lgb[obj_tbl..obj_tbl + 4].copy_from_slice(&((obj0 - obj_tbl) as i32).to_le_bytes());
+    lgb[obj_tbl + 4..obj_tbl + 8].copy_from_slice(&((obj1 - obj_tbl) as i32).to_le_bytes());
+
+    // obj0: type=6 (SharedGroup), sg_id=100, 12-byte override member 7 flags=0x04 -> false
+    lgb[obj0..obj0 + 4].copy_from_slice(&6i32.to_le_bytes());
+    lgb[obj0 + 4..obj0 + 8].copy_from_slice(&100u32.to_le_bytes());
+    let sg0 = obj0 + 0x30;
+    let ov0 = 0x60i32;
+    let mp0 = ov0 + 12;
+    lgb[sg0 + 0x08..sg0 + 0x0C].copy_from_slice(&ov0.to_le_bytes());
+    lgb[sg0 + 0x0C..sg0 + 0x10].copy_from_slice(&1i32.to_le_bytes());
+    lgb[sg0 + 0x1C..sg0 + 0x20].copy_from_slice(&mp0.to_le_bytes());
+    let rec0 = sg0 + ov0 as usize;
+    lgb[rec0..rec0 + 4].copy_from_slice(&7u32.to_le_bytes());
+    lgb[rec0 + 4..rec0 + 8].copy_from_slice(&0x04u32.to_le_bytes());
+
+    // obj1: type=6 (SharedGroup), sg_id=200, 48-byte SGOverriddenLight block -> MUST BE SKIPPED!
+    lgb[obj1..obj1 + 4].copy_from_slice(&6i32.to_le_bytes());
+    lgb[obj1 + 4..obj1 + 8].copy_from_slice(&200u32.to_le_bytes());
+    let sg1 = obj1 + 0x30;
+    let ov1 = 0x60i32;
+    let mp1 = ov1 + 48;
+    lgb[sg1 + 0x08..sg1 + 0x0C].copy_from_slice(&ov1.to_le_bytes());
+    lgb[sg1 + 0x0C..sg1 + 0x10].copy_from_slice(&1i32.to_le_bytes());
+    lgb[sg1 + 0x1C..sg1 + 0x20].copy_from_slice(&mp1.to_le_bytes());
+    let rec1 = sg1 + ov1 as usize;
+    lgb[rec1..rec1 + 4].copy_from_slice(&9u32.to_le_bytes());
+    lgb[rec1 + 4..rec1 + 8].copy_from_slice(&0x04u32.to_le_bytes());
+
+    let ovs = extract_shared_group_overrides(&lgb);
+    assert_eq!(ovs.get(&100).and_then(|m| m.get(&7)), Some(&false));
+    assert!(!ovs.contains_key(&200));
+
+    if let Ok(mut assets) = crate::assets::GameAssets::open(std::path::Path::new(
+        r"D:\SquareEnix\FINAL FANTASY XIV - A Realm Reborn\game",
+    )) {
+        if let Some(real_lgb) = assets.try_read_bytes("bg/ffxiv/hou_xx/ind/h1i3/level/bg.lgb") {
+            let _real_ovs = extract_shared_group_overrides(&real_lgb);
+        }
+        if let Some(holo_sgb) =
+            assets.try_read_bytes("bgcommon/hou/indoor/general/1397/asset/fun_b0_m1397.sgb")
+        {
+            let holo_st = evaluate_sgb_initial_state(&holo_sgb);
+            assert_eq!(holo_st.vfx_active.get(&11), Some(&true));
+            assert!(!holo_st.emissive_off.contains(&1));
+        }
+    }
+}
+
+#[test]
+fn r10_bgpart_flags_and_housing_ssao() {
+    let f_off = crate::renderer::encode_instance_sky_vis(0.75, true, false);
+    let f_on = crate::renderer::encode_instance_sky_vis(0.75, true, true);
+    assert!((f_off.abs() - 0.75).abs() < 1e-6);
+    assert_eq!(f_off, -f_on);
+
+    let bg_off = crate::renderer::encode_instance_sky_vis(0.75, false, false);
+    let bg_on = crate::renderer::encode_instance_sky_vis(0.75, false, true);
+    assert_eq!(bg_off, bg_on);
+
+    if let Ok(mut assets) = crate::assets::GameAssets::open(std::path::Path::new(
+        r"D:\SquareEnix\FINAL FANTASY XIV - A Realm Reborn\game",
+    )) && let Some(lgb_bytes) = assets.try_read_bytes("bg/ffxiv/hou_xx/ind/h1i3/level/bg.lgb")
+    {
+        // Extract real housing .mdl strings embedded in h1i3 bg.lgb and inspect flags1 & clip dist
+        let mut checked = 0usize;
+        let mut idx = 0usize;
+        while let Some(rel) = lgb_bytes[idx..].windows(5).position(|w| w == b".mdl\0") {
+            let end = idx + rel + 4;
+            let start = lgb_bytes[..end]
+                .iter()
+                .rposition(|&b| b == 0)
+                .map_or(0, |p| p + 1);
+            if let Ok(path) = std::str::from_utf8(&lgb_bytes[start..end])
+                && path.starts_with("bg")
+                && let Some(mdl_bytes) = assets.try_read_bytes(path)
+                && let Ok(mdl) = crate::assets::mdl::RawMdl::parse(&mdl_bytes)
+            {
+                assert!(mdl.model_clip_distance.is_finite() && mdl.model_clip_distance >= 0.0);
+                checked += 1;
+                if checked >= 8 {
+                    break;
+                }
+            }
+            idx = end + 1;
+        }
+        assert!(checked > 0, "expected readable MDLs from h1i3 bg.lgb");
+    }
+}
+
+#[test]
+fn r10_omni_shadow_20_slots_fov140_bias() {
+    use crate::assets::env::ZoneEnvironment;
+    use crate::renderer::{
+        MAX_OMNI_SHADOWS, RETAIL_SHADOW_BIAS_PARAM, TETRA_HALF_FOV_TAN, compute_shadow_near_far,
+        pack_local_light_param_with_slot, rank_shadow_candidates, step_shadow_fade,
+    };
+    use crate::scene::{SceneLight, SceneLightShape};
+    use glam::{Mat4, Vec3};
+
+    assert_eq!(MAX_OMNI_SHADOWS, 20);
+    assert!((TETRA_HALF_FOV_TAN - 70.0_f32.to_radians().tan()).abs() < 1e-5);
+    assert_eq!(RETAIL_SHADOW_BIAS_PARAM, [0.0, 0.05, 1.0, 0.0]);
+
+    let make_light = |pos: Vec3, bg_shadow_enabled: bool, shape: SceneLightShape| SceneLight {
+        shape,
+        position: pos,
+        direction: Vec3::NEG_Y,
+        world: Mat4::from_translation(pos),
+        world_scale: 1.0,
+        color_linear: [1.0, 1.0, 1.0],
+        intensity: 1.0,
+        falloff_type: crate::scene::LightFalloffType::Linear,
+        range_rate: 1.0,
+        effective_range: 10.0,
+        attenuation_scale: 1.0,
+        spot_angle_deg: 90.0,
+        spot_cone_falloff_deg: 20.0,
+        flat_skew_rad: [0.0; 2],
+        specular_enabled: true,
+        bg_shadow_enabled,
+        from_furniture: false,
+        is_chandelier: false,
+        texture_path: None,
+        follows_directional_light: false,
+        ssao_omnishadows: true,
+        shadow_plane_near: 0.05,
+        plane_extents: [4.0, 1.0],
+    };
+
+    let (near, far) = compute_shadow_near_far(&make_light(Vec3::ZERO, true, SceneLightShape::Line));
+    assert!((near - 0.1).abs() < 1e-6, "min ShadowPlaneNear clamp is 0.1");
+    assert!((far - 12.0).abs() < 1e-4, "Line adds 0.5*sx to ShadowPlaneFar");
+
+    let mut lights: Vec<SceneLight> = (0..25)
+        .map(|i| {
+            make_light(
+                Vec3::new(((i + 1) as f32) * 2.0, 0.0, 0.0),
+                i != 1, // light 1 ForceOff
+                SceneLightShape::Point,
+            )
+        })
+        .collect();
+    // Reverse one far light to be closest
+    lights[24].position = Vec3::new(0.25, 0.0, 0.0);
+
+    let ranked = rank_shadow_candidates(&lights, Vec3::ZERO);
+    assert_eq!(ranked.len(), 20);
+    assert_eq!(ranked[0], 24, "closest shadowed light sorted first");
+    assert!(!ranked.contains(&1), "ForceOff light excluded");
+
+    let mut fade = 0.0;
+    fade = step_shadow_fade(fade, false, 0.2);
+    assert!((fade - 0.5).abs() < 1e-5);
+    fade = step_shadow_fade(fade, false, 0.2);
+    assert!((fade - 1.0).abs() < 1e-5);
+    fade = step_shadow_fade(fade, true, 0.1);
+    assert!((fade - 0.75).abs() < 1e-5);
+
+    let eval_env = ZoneEnvironment::default().evaluate(12.0);
+    let cb = pack_local_light_param_with_slot(
+        &lights[0],
+        &eval_env,
+        Mat4::IDENTITY,
+        Mat4::IDENTITY,
+        Mat4::IDENTITY,
+        1.0,
+        0.0,
+        Some(2),
+    );
+    let rows: [[f32; 4]; 25] = bytemuck::pod_read_unaligned(&cb);
+    assert_eq!(rows[8], [0.0, 0.0, 1.0, 0.0]);
+}
+
+#[test]
+fn r10_linelight_capsule_cb() {
+    use crate::assets::env::ZoneEnvironment;
+    use crate::renderer::{build_unit_box_mesh, pack_local_light_param_with_slot};
+    use crate::scene::{SceneLight, SceneLightShape};
+    use glam::{Mat4, Vec3};
+
+    let (verts, idx) = build_unit_box_mesh();
+    assert_eq!(verts.len(), 8);
+    assert_eq!(idx.len(), 36);
+    for v in verts {
+        assert!(v[0].abs() == 0.5 && v[1].abs() == 0.5 && v[2].abs() == 0.5);
+    }
+
+    let pos = Vec3::new(1.0, 2.0, 3.0);
+    let line_light = SceneLight {
+        shape: SceneLightShape::Line,
+        position: pos,
+        direction: Vec3::NEG_Y,
+        world: Mat4::from_translation(pos),
+        world_scale: 1.0,
+        color_linear: [1.0, 0.5, 0.25],
+        intensity: 1.0,
+        falloff_type: crate::scene::LightFalloffType::Linear,
+        range_rate: 1.0,
+        effective_range: 5.0,
+        attenuation_scale: 1.0,
+        spot_angle_deg: 0.0,
+        spot_cone_falloff_deg: 0.0,
+        flat_skew_rad: [0.0; 2],
+        specular_enabled: false,
+        bg_shadow_enabled: true,
+        from_furniture: false,
+        is_chandelier: false,
+        texture_path: None,
+        follows_directional_light: false,
+        ssao_omnishadows: true,
+        shadow_plane_near: 0.2,
+        plane_extents: [4.0, 1.0],
+    };
+
+    let eval_env = ZoneEnvironment::default().evaluate(12.0);
+    let cb = pack_local_light_param_with_slot(
+        &line_light,
+        &eval_env,
+        Mat4::IDENTITY,
+        Mat4::IDENTITY,
+        Mat4::IDENTITY,
+        1.0,
+        0.25,
+        Some(1),
+    );
+    let rows: [[f32; 4]; 25] = bytemuck::pod_read_unaligned(&cb);
+    assert_eq!(rows[0], [-1.0, 2.0, 3.0, 0.0]);
+    assert_eq!(rows[1], [4.0, 0.0, 0.0, 0.0]);
+    assert!((rows[4][0] - 1.0 / 16.0).abs() < 1e-6);
+    assert_eq!(rows[5], [-10000.0; 4]);
+    assert_eq!(rows[6], [10000.0; 4]);
+    assert_eq!(rows[8], [0.0, 1.0, 0.0, 0.0]);
+    assert!((rows[16][3] + 1.0).abs() < 1e-6 && (rows[17][3] + 2.0).abs() < 1e-6);
+    assert!((rows[24][0] - 0.25).abs() < 1e-6);
+}
+
+#[test]
+fn r10_env_orbit_and_lvb_weather_u16() {
+    use crate::assets::env::{compute_retail_sun_moon_dir, extract_lvb_weather_ids_u16};
+
+    let (noon_dir, is_day_noon) =
+        compute_retail_sun_moon_dir(12.0 * 3600.0, 35.683, 1.0, 0.0, 10.0, 2.0);
+    assert!(is_day_noon);
+    assert!((noon_dir.length() - 1.0).abs() < 1e-5);
+    assert!(noon_dir.y > 0.5, "sun direction points up at noon: {noon_dir:?}");
+
+    let (midnight_dir, is_day_mid) =
+        compute_retail_sun_moon_dir(0.0, 35.683, 1.0, 0.0, 10.0, 2.0);
+    assert!(!is_day_mid);
+    assert!((midnight_dir.length() - 1.0).abs() < 1e-5);
+
+    // Synthetic LVB1/SCN1 header with weather_ids_offset at gen_pos+64
+    let mut lvb = vec![0u8; 0x100];
+    lvb[0..4].copy_from_slice(b"LVB1");
+    lvb[12..16].copy_from_slice(b"SCN1");
+    let gen_pos = 0x50usize;
+    let w_pos = 0xA0usize;
+    lvb[12 + 16..12 + 20].copy_from_slice(&((gen_pos as i32) - (12 + 8)).to_le_bytes());
+    lvb[gen_pos + 64..gen_pos + 68].copy_from_slice(&((w_pos - gen_pos) as i32).to_le_bytes());
+    lvb[w_pos..w_pos + 2].copy_from_slice(&0u16.to_le_bytes());
+    lvb[w_pos + 2..w_pos + 4].copy_from_slice(&2u16.to_le_bytes());
+    lvb[w_pos + 4..w_pos + 6].copy_from_slice(&7u16.to_le_bytes());
+
+    let ids = extract_lvb_weather_ids_u16(&lvb);
+    assert_eq!(&ids[..3], &[0, 2, 7]);
+
+    if let Ok(mut assets) = crate::assets::GameAssets::open(std::path::Path::new(
+        r"D:\SquareEnix\FINAL FANTASY XIV - A Realm Reborn\game",
+    )) && let Some(h1i3) = assets.try_read_bytes("bg/ffxiv/hou_xx/ind/h1i3/level/h1i3.lvb")
+    {
+        let real_ids = extract_lvb_weather_ids_u16(&h1i3);
+        assert_eq!(real_ids[1], 2, "h1i3 housing indoor weather slot 1 is Fair Skies (2)");
     }
 }

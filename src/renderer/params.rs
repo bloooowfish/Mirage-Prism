@@ -65,6 +65,29 @@ pub fn pack_local_light_param(
     scale: f32,
     shadow_fade: f32,
 ) -> [u8; 400] {
+    pack_local_light_param_with_slot(
+        light,
+        eval_env,
+        view,
+        inv_cam_view,
+        vol_wvp,
+        scale,
+        shadow_fade,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn pack_local_light_param_with_slot(
+    light: &SceneLight,
+    eval_env: &EvaluatedEnv,
+    view: Mat4,
+    inv_cam_view: Mat4,
+    vol_wvp: Mat4,
+    scale: f32,
+    shadow_fade: f32,
+    tier0_slot: Option<usize>,
+) -> [u8; 400] {
     let mut rows = [[0.0f32; 4]; 25];
     let pos_view = (view * Vec4::from((light.position, 1.0))).truncate();
     let mut world_dir = light.direction;
@@ -82,6 +105,8 @@ pub fn pack_local_light_param(
     let cos_inner_spot = (inner_deg * 0.5).to_radians().cos();
     let cos_outer_spot = (outer_deg * 0.5).to_radians().cos().min(cos_inner_spot - 1e-4);
     let inv_range_sq = 1.0 / (light.effective_range * light.effective_range).max(0.01);
+
+    let mut line_endpoints: Option<(Vec3, Vec3, f32)> = None;
 
     if light.shape == SceneLightShape::Flat {
         let px = light.world.x_axis.truncate().normalize_or(Vec3::X);
@@ -114,6 +139,19 @@ pub fn pack_local_light_param(
             * Mat4::from_scale(Vec3::new(sx + 2.0 * f, sy + 2.0 * f, light.effective_range));
         let box_inv = (view * m_box).inverse();
         write_mat4_rows(&mut rows, 13, box_inv, 3);
+    } else if light.shape == SceneLightShape::Line {
+        let sx = light.plane_extents[0].max(0.01);
+        let axis_x = light.world.x_axis.truncate().normalize_or(Vec3::X);
+        let p0_view = (view * Vec4::from((light.position - axis_x * (0.5 * sx), 1.0))).truncate();
+        let p1_view = (view * Vec4::from((light.position + axis_x * (0.5 * sx), 1.0))).truncate();
+        let d_view = p1_view - p0_view;
+        let inv_d_len_sq = 1.0 / d_view.length_squared().max(1e-6);
+        line_endpoints = Some((p0_view, d_view, inv_d_len_sq));
+
+        // Shadow index cube lookup in `linelighting.shpk` reads `cb2[16..18]` (`m_LightMapMatrix`).
+        let view_to_light_local = Mat4::from_translation(-light.position) * inv_cam_view;
+        write_mat4_rows(&mut rows, 13, view_to_light_local, 3);
+        write_mat4_rows(&mut rows, 16, view_to_light_local, 4);
     } else {
         // m_WorldViewInversMatrix (`cb2[13..15]`): view-space -> world-relative-to-light-position
         let view_to_light_local = Mat4::from_translation(-light.position) * inv_cam_view;
@@ -127,28 +165,43 @@ pub fn pack_local_light_param(
         [0.0; 4]
     };
 
-    let dir_view = (view * Vec4::from((world_dir, 0.0)))
-        .truncate()
-        .normalize_or(Vec3::NEG_Y);
-
-    rows[0] = [pos_view.x, pos_view.y, pos_view.z, 0.0];
-    rows[1] = [dir_view.x, dir_view.y, dir_view.z, 0.0];
+    if let Some((p0_view, d_view, inv_d_len_sq)) = line_endpoints {
+        rows[0] = [p0_view.x, p0_view.y, p0_view.z, 0.0];
+        rows[1] = [d_view.x, d_view.y, d_view.z, 0.0];
+        rows[4] = [inv_d_len_sq, 0.0, inv_range_sq, light.attenuation_scale];
+        // `linelighting VS[0]` clamps unit cube vertices to `[cb0[5].xyz, cb0[6].xyz]`.
+        rows[5] = [-10000.0; 4];
+        rows[6] = [10000.0; 4];
+    } else {
+        let dir_view = (view * Vec4::from((world_dir, 0.0)))
+            .truncate()
+            .normalize_or(Vec3::NEG_Y);
+        rows[0] = [pos_view.x, pos_view.y, pos_view.z, 0.0];
+        rows[1] = [dir_view.x, dir_view.y, dir_view.z, 0.0];
+        rows[4] = [cos_inner_spot, cos_outer_spot, inv_range_sq, light.attenuation_scale];
+        rows[5] = [
+            10000.0,
+            10000.0,
+            light.effective_range,
+            if light.shape == SceneLightShape::Flat {
+                1.0
+            } else {
+                10000.0
+            },
+        ];
+        rows[6] = [-10000.0; 4];
+    }
     rows[2] = diff;
     rows[3] = spec;
-    rows[4] = [cos_inner_spot, cos_outer_spot, inv_range_sq, light.attenuation_scale];
-    rows[5] = [
-        10000.0,
-        10000.0,
-        light.effective_range,
-        if light.shape == SceneLightShape::Flat {
-            1.0
-        } else {
-            10000.0
-        },
-    ];
-    rows[6] = [-10000.0; 4];
 
-    // m_WorldViewProjectionMatrix (`cb0[20..23]` in `VS[2]`): transforms 3D light volume mesh vertices
+    if light.shape != SceneLightShape::Flat
+        && let Some(slot) = tier0_slot
+        && slot < 4
+    {
+        rows[8][slot] = 1.0;
+    }
+
+    // m_WorldViewProjectionMatrix (`cb0[20..23]` in volume VS): transforms 3D light volume mesh vertices
     write_mat4_rows(&mut rows, 20, vol_wvp, 4);
 
     // m_LightFadeValueStatic (`cb2[24].x`): `lerp(shadow, 1.0, fade)`

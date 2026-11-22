@@ -71,6 +71,7 @@ fn main() -> Result<()> {
         },
         enable_shadows: !args.no_shadows,
         enable_omni_shadows: !args.no_omni_shadows,
+        enable_housing_ssao: true,
         enable_vfx: !args.no_vfx,
         enable_lightshafts: !args.no_lightshafts,
         enable_light_flicker: !args.no_flicker,

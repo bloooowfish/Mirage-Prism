@@ -15,18 +15,23 @@ mod types;
 pub mod vfx;
 
 #[cfg(test)]
+pub(crate) use types::encode_instance_sky_vis;
+#[cfg(test)]
 pub(crate) use d3d_helpers::dxbc_ps_uses_discard;
 #[cfg(test)]
-pub(crate) use native_passes::{build_unit_cone_mesh, build_unit_sphere_mesh};
+pub(crate) use native_passes::{build_unit_box_mesh, build_unit_cone_mesh, build_unit_sphere_mesh};
 #[cfg(test)]
-pub use omni_shadow::compute_plane_skew;
+pub use omni_shadow::{
+    MAX_OMNI_SHADOWS, TETRA_HALF_FOV_TAN, compute_plane_skew, compute_shadow_near_far,
+    rank_shadow_candidates, step_shadow_fade,
+};
 #[cfg(test)]
 pub use params::{
     pack_ambient_param_array, pack_fake_specular_param, pack_local_light_param,
-    pack_water_parameter,
+    pack_local_light_param_with_slot, pack_water_parameter,
 };
 #[cfg(test)]
-pub use types::env_light_level_scale;
+pub use types::{RETAIL_SHADOW_BIAS_PARAM, env_light_level_scale};
 pub(crate) use types::PreparedBatch;
 pub use types::{GtaoQuality, RenderOptions, RenderStats, light_level_scale, sky_visibility_scale};
 
@@ -437,10 +442,9 @@ impl Renderer {
         let cb_cloud_zero =
             create_immutable_buffer(&device, &[0u8; 64], D3D11_BIND_CONSTANT_BUFFER.0 as u32, 0, 0)?;
         let cb_shadow_proj = create_dynamic_cb(&device, 64)?;
-        let shadow_bias_vals: [f32; 4] = [0.035, 0.045, 0.35, 0.0];
         let cb_shadow_bias = create_immutable_buffer(
             &device,
-            cast_slice(&shadow_bias_vals),
+            cast_slice(&types::RETAIL_SHADOW_BIAS_PARAM),
             D3D11_BIND_CONSTANT_BUFFER.0 as u32,
             0,
             0,
@@ -837,7 +841,7 @@ impl Renderer {
         {
             self.omni_shadows.bake_all(
                 &self.ctx,
-                &self.shaders.shadow_depth_vs,
+                &self.shaders,
                 &self.ds_shadow_depth,
                 &self.rs_omni_shadow_back,
                 &self.rs_omni_shadow_none,
@@ -858,7 +862,7 @@ impl Renderer {
         {
             self.omni_shadows.rebake_plane_shadows(
                 &self.ctx,
-                &self.shaders.shadow_depth_vs,
+                &self.shaders,
                 &self.ds_shadow_depth,
                 &self.rs_omni_shadow_back,
                 &self.rs_omni_shadow_none,
@@ -871,6 +875,11 @@ impl Renderer {
                 options.show_furniture,
             )?;
             self.last_plane_shadow_hour = Some(options.eorzea_hour);
+        }
+
+        if options.enable_omni_shadows {
+            self.omni_shadows
+                .update_fades(&self.scene_lights, camera.pos, dt_sec);
         }
 
         let common_bytes = pack_common_parameter(w, h, 0.0);

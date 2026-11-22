@@ -1,5 +1,6 @@
 mod builder;
 mod lighting;
+pub mod sgb_timeline;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -54,6 +55,10 @@ pub struct DrawItem {
     pub stain_linear: [f32; 3],
     pub is_furniture: bool,
     pub is_chandelier: bool,
+    pub cast_dir_shadow: bool,
+    pub cast_omni_shadow: bool,
+    pub clip_distance: f32,
+    pub emissive_enabled: bool,
     pub tag: String,
 }
 
@@ -95,6 +100,7 @@ pub struct SceneLight {
     pub texture_path: Option<String>,
     pub follows_directional_light: bool,
     pub ssao_omnishadows: bool,
+    pub shadow_plane_near: f32,
     pub plane_extents: [f32; 2],
 }
 
@@ -124,6 +130,8 @@ pub struct Scene {
 
 pub struct MdlQuickMeta {
     pub bg_change_material_index: u8,
+    pub mdl_flags1: u8,
+    pub model_clip_distance: f32,
     pub material_count: usize,
     pub material_paths: Vec<String>,
     pub bounds_min: Vec3,
@@ -172,6 +180,7 @@ impl Scene {
             false,
             &format!("table:{chosen_id}"),
             0,
+            None,
         )?;
 
         let env = load_default_interior_env(builder.assets);

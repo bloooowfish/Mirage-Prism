@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use glam::Vec3;
 use half::f16;
 
-use super::{read_cstr, read_u16, read_u32, read_u8};
+use super::{read_cstr, read_f32, read_u16, read_u32, read_u8};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RawVertexElement {
@@ -41,6 +41,8 @@ pub struct RawMesh {
 pub struct RawMdl {
     pub bg_change_material_index: u8,
     pub bg_crest_change_material_index: u8,
+    pub flags1: u8,
+    pub model_clip_distance: f32,
     pub material_names: Vec<String>,
     pub meshes: Vec<RawMesh>,
     pub lod0_vb: Vec<u8>,
@@ -101,7 +103,14 @@ impl RawMdl {
         let material_count = read_u16(data, hdr + 10)? as usize;
         let element_id_count = read_u16(data, hdr + 24)? as usize;
         let terrain_shadow_mesh_count = read_u8(data, hdr + 26)? as usize;
+        let flags1 = read_u8(data, hdr + 23)?;
         let flags2 = read_u8(data, hdr + 27)?;
+        let raw_clip_dist_sq = read_f32(data, hdr + 28)?;
+        let model_clip_distance = if raw_clip_dist_sq.is_finite() && raw_clip_dist_sq > 0.0 {
+            raw_clip_dist_sq.sqrt()
+        } else {
+            0.0
+        };
         let terrain_shadow_submesh_count = read_u16(data, hdr + 38)? as usize;
         let bg_change_material_index = read_u8(data, hdr + 41)?;
         let bg_crest_change_material_index = read_u8(data, hdr + 42)?;
@@ -282,6 +291,8 @@ impl RawMdl {
         Ok(Self {
             bg_change_material_index,
             bg_crest_change_material_index,
+            flags1,
+            model_clip_distance,
             material_names,
             meshes,
             lod0_vb,

@@ -13,7 +13,7 @@ use super::d3d_helpers::{unbind_ps_srvs, update_dynamic_buffer};
 use super::params::{
     compute_light_scissor, compute_shadow_focus_and_band, compute_shadow_matrices_from_focus,
     pack_directional_light_param, pack_directional_shadow_param, pack_fake_specular_param,
-    pack_local_light_param,
+    pack_local_light_param_with_slot,
 };
 use super::types::{RenderOptions, SHADOW_MAP_SIZE};
 use super::{CachedDirShadow, Renderer};
@@ -179,6 +179,7 @@ impl Renderer {
                         .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 }
 
+                let mut cur_cutout = false;
                 for batch_idx in 0..self.batches.len() {
                     self.active_indices_scratch.clear();
                     {
@@ -193,7 +194,8 @@ impl Renderer {
                             continue;
                         }
                         for (i, inst) in batch.instances.iter().enumerate() {
-                            if (options.show_furniture || !inst.is_furniture)
+                            if inst.cast_dir_shadow
+                                && (options.show_furniture || !inst.is_furniture)
                                 && (inst.always_visible
                                     || shadow_frustum.intersects_aabb(inst.aabb_min, inst.aabb_max))
                             {
@@ -212,9 +214,35 @@ impl Renderer {
                         } else {
                             &self.rs_shadow_back
                         };
+                        let cutout_setup = if batch.uses_discard {
+                            batch
+                                .shadow_cutout_layout
+                                .as_ref()
+                                .zip(batch.cutout_srv.as_ref())
+                                .zip(batch.cutout_sampler.as_ref())
+                        } else {
+                            None
+                        };
                         unsafe {
                             self.ctx.RSSetState(rs);
-                            self.ctx.IASetInputLayout(&batch.shadow_layout);
+                            if let Some(((cutout_layout, srv), samp)) = cutout_setup {
+                                if !cur_cutout {
+                                    self.ctx.VSSetShader(&self.shaders.shadow_cutout_vs, None);
+                                    self.ctx.PSSetShader(&self.shaders.shadow_cutout_ps, None);
+                                    cur_cutout = true;
+                                }
+                                self.ctx.IASetInputLayout(cutout_layout);
+                                self.ctx.PSSetShaderResources(0, Some(&[Some(srv.clone())]));
+                                self.ctx.PSSetSamplers(0, Some(&[Some(samp.clone())]));
+                            } else {
+                                if cur_cutout {
+                                    self.ctx.VSSetShader(&self.shaders.shadow_depth_vs, None);
+                                    self.ctx.PSSetShader(None, None);
+                                    self.ctx.PSSetShaderResources(0, Some(&[None]));
+                                    cur_cutout = false;
+                                }
+                                self.ctx.IASetInputLayout(&batch.shadow_layout);
+                            }
                             let vbs = [
                                 Some(batch.vb.clone()),
                                 Some(batch.vb.clone()),
@@ -268,6 +296,12 @@ impl Renderer {
                             );
                         }
                         off += count;
+                    }
+                }
+                if cur_cutout {
+                    unsafe {
+                        self.ctx.PSSetShader(None, None);
+                        self.ctx.PSSetShaderResources(0, Some(&[None]));
                     }
                 }
                 self.cached_dir_shadow = Some(CachedDirShadow {
@@ -572,6 +606,7 @@ impl Renderer {
             Quad,
             Sphere,
             Cone,
+            Box,
         }
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum DepthSideMode {
@@ -587,6 +622,7 @@ impl Renderer {
         let mut cur_layout_ptr = 0usize;
         let mut cur_vs_cb_vol: Option<bool> = None;
         let mut cur_use_shadow_cbs: Option<bool> = None;
+        let mut cur_srv_layout_noao: Option<bool> = Some(false);
 
         for (light_idx, l) in self.scene_lights.iter().enumerate() {
             if l.from_furniture && !options.show_furniture {
@@ -666,6 +702,29 @@ impl Renderer {
                         r,
                     )
                 }
+            } else if l.shape == SceneLightShape::Line {
+                let sx = l.plane_extents[0].max(0.01);
+                let r = l.effective_range * 1.07;
+                let hx = 0.5 * sx + r;
+                let ax = l.world.x_axis.truncate().normalize_or(Vec3::X);
+                let ay_hint = l.world.y_axis.truncate().normalize_or(Vec3::Y);
+                let az = ax
+                    .cross(ay_hint)
+                    .normalize_or(l.world.z_axis.truncate().normalize_or(Vec3::Z));
+                let ay = az.cross(ax).normalize_or(ay_hint);
+                let rot_t = Mat4::from_cols(
+                    ax.extend(0.0),
+                    ay.extend(0.0),
+                    az.extend(0.0),
+                    l.position.extend(1.0),
+                );
+                let (bmin, bmax) = transform_aabb(
+                    Vec3::new(-hx, -r, -r),
+                    Vec3::new(hx, r, r),
+                    rot_t,
+                    0.05,
+                );
+                (bmin, bmax, l.position, 0.5 * sx + r)
             } else {
                 let r = l.effective_range * 1.07;
                 (
@@ -688,10 +747,15 @@ impl Renderer {
                 continue;
             }
 
+            let scissor_radius = if l.shape == SceneLightShape::Line {
+                0.5 * l.plane_extents[0].max(0.01) + l.effective_range
+            } else {
+                l.effective_range
+            };
             let pos_v = (view * Vec4::from((l.position, 1.0))).truncate();
             let Some(scissor) = compute_light_scissor(
                 pos_v,
-                l.effective_range,
+                scissor_radius,
                 proj,
                 camera.near,
                 self.targets.width,
@@ -702,7 +766,7 @@ impl Renderer {
 
             // Determine native 3D light volume vs boundary quad fallback
             let (vol_mesh, depth_mode, vol_world) = match l.shape {
-                SceneLightShape::Point | SceneLightShape::Line => {
+                SceneLightShape::Point => {
                     let r = l.effective_range * 1.07;
                     let cam_dist = camera.pos.distance(l.position);
                     let vw = Mat4::from_translation(l.position) * Mat4::from_scale(Vec3::splat(r));
@@ -710,6 +774,38 @@ impl Renderer {
                         (VolMeshKind::Sphere, DepthSideMode::Front, vw)
                     } else if cam_dist + r < camera.far * 0.92 && cam_dist < r - cam_margin {
                         (VolMeshKind::Sphere, DepthSideMode::Back, vw)
+                    } else {
+                        (VolMeshKind::Quad, DepthSideMode::Quad, Mat4::IDENTITY)
+                    }
+                }
+                SceneLightShape::Line => {
+                    let sx = l.plane_extents[0].max(0.01);
+                    let r = l.effective_range * 1.07;
+                    let hx = 0.5 * sx + r;
+                    let ax = l.world.x_axis.truncate().normalize_or(Vec3::X);
+                    let ay_hint = l.world.y_axis.truncate().normalize_or(Vec3::Y);
+                    let az = ax
+                        .cross(ay_hint)
+                        .normalize_or(l.world.z_axis.truncate().normalize_or(Vec3::Z));
+                    let ay = az.cross(ax).normalize_or(ay_hint);
+                    let cam_rel = camera.pos - l.position;
+                    let lx = cam_rel.dot(ax).abs();
+                    let ly = cam_rel.dot(ay).abs();
+                    let lz = cam_rel.dot(az).abs();
+                    let box_vw = Mat4::from_cols(
+                        (ax * (2.0 * hx)).extend(0.0),
+                        (ay * (2.0 * r)).extend(0.0),
+                        (az * (2.0 * r)).extend(0.0),
+                        l.position.extend(1.0),
+                    );
+                    if lx > hx + cam_margin || ly > r + cam_margin || lz > r + cam_margin {
+                        (VolMeshKind::Box, DepthSideMode::Front, box_vw)
+                    } else if lx < hx - cam_margin
+                        && ly < r - cam_margin
+                        && lz < r - cam_margin
+                        && cam_rel.length() + (0.5 * sx + r) < camera.far * 0.92
+                    {
+                        (VolMeshKind::Box, DepthSideMode::Back, box_vw)
                     } else {
                         (VolMeshKind::Quad, DepthSideMode::Quad, Mat4::IDENTITY)
                     }
@@ -777,50 +873,98 @@ impl Renderer {
                 SceneLightShape::Flat => (VolMeshKind::Quad, DepthSideMode::Quad, Mat4::IDENTITY),
             };
 
-            let is_volume = vol_mesh != VolMeshKind::Quad;
-            let vol_wvp = if is_volume { vp_mat * vol_world } else { Mat4::IDENTITY };
-            let lp_bytes =
-                pack_local_light_param(l, eval_env, view, inv_view, vol_wvp, l_scale, 0.08);
-            update_dynamic_buffer(&self.ctx, &self.cb_dir_light, &lp_bytes)?;
-
             let falloff_idx = l.falloff_type as usize;
             let shadow_entry = if options.enable_omni_shadows {
                 self.omni_shadows.get_for_light(light_idx)
             } else {
                 None
             };
+            let is_volume = vol_mesh != VolMeshKind::Quad;
+            let vol_wvp = if is_volume { vp_mat * vol_world } else { Mat4::IDENTITY };
+            let lp_bytes = pack_local_light_param_with_slot(
+                l,
+                eval_env,
+                view,
+                inv_view,
+                vol_wvp,
+                l_scale,
+                shadow_entry.map_or(0.0, |e| e.fade),
+                shadow_entry.and_then(|e| e.tier0_slot),
+            );
+            update_dynamic_buffer(&self.ctx, &self.cb_dir_light, &lp_bytes)?;
+
             let gobo_srv = self.light_gobo_srvs.get(light_idx).and_then(|g| g.clone());
 
-            let (vs, ps, layout, use_shadow_cbs, t9, t10, s8, s9) =
+            let (vs, ps, layout, use_shadow_cbs, use_noao, t9, t10, s8, s9) =
                 if let Some(entry) = shadow_entry {
                     let omni_bytes = pack_omni_shadow_param(entry, inv_view);
                     update_dynamic_buffer(&self.ctx, &self.cb_omni_shadow, &omni_bytes)?;
+                    let noao = !l.ssao_omnishadows;
                     match entry.kind {
-                        BakedShadowKind::Omni => (
-                            if is_volume {
-                                &self.native.point_vol_vs
+                        BakedShadowKind::Omni => {
+                            if l.shape == SceneLightShape::Line {
+                                (
+                                    if is_volume {
+                                        &self.native.line_vol_vs
+                                    } else {
+                                        &self.native.point_vs
+                                    },
+                                    if noao {
+                                        &self.native.line_shadow_noao_ps[falloff_idx]
+                                    } else {
+                                        &self.native.line_shadow_ps[falloff_idx]
+                                    },
+                                    if is_volume {
+                                        &self.native.line_vol_layout
+                                    } else {
+                                        &self.native.point_layout
+                                    },
+                                    true,
+                                    noao,
+                                    Some(entry.srv.clone()),
+                                    Some(self.omni_shadows.index_cube_srv.clone()),
+                                    &self.shadow_cmp_sampler,
+                                    &self.point_clamp,
+                                )
                             } else {
-                                &self.native.point_vs
-                            },
-                            &self.native.point_shadow_ps[falloff_idx],
-                            if is_volume {
-                                &self.native.point_vol_layout
-                            } else {
-                                &self.native.point_layout
-                            },
-                            true,
-                            Some(entry.srv.clone()),
-                            Some(self.omni_shadows.index_cube_srv.clone()),
-                            &self.shadow_cmp_sampler,
-                            &self.point_clamp,
-                        ),
+                                (
+                                    if is_volume {
+                                        &self.native.point_vol_vs
+                                    } else {
+                                        &self.native.point_vs
+                                    },
+                                    if noao {
+                                        &self.native.point_shadow_noao_ps[falloff_idx]
+                                    } else {
+                                        &self.native.point_shadow_ps[falloff_idx]
+                                    },
+                                    if is_volume {
+                                        &self.native.point_vol_layout
+                                    } else {
+                                        &self.native.point_layout
+                                    },
+                                    true,
+                                    noao,
+                                    Some(entry.srv.clone()),
+                                    Some(self.omni_shadows.index_cube_srv.clone()),
+                                    &self.shadow_cmp_sampler,
+                                    &self.point_clamp,
+                                )
+                            }
+                        }
                         BakedShadowKind::Spot => (
                             if is_volume {
                                 &self.native.spot_vol_vs
                             } else {
                                 &self.native.spot_vs
                             },
-                            if l.spot_cone_falloff_deg > 1.0 {
+                            if noao {
+                                if l.spot_cone_falloff_deg > 1.0 {
+                                    &self.native.spot_shadow_noao_ps[falloff_idx]
+                                } else {
+                                    &self.native.spot_hard_shadow_noao_ps[falloff_idx]
+                                }
+                            } else if l.spot_cone_falloff_deg > 1.0 {
                                 &self.native.spot_shadow_ps[falloff_idx]
                             } else {
                                 &self.native.spot_hard_shadow_ps[falloff_idx]
@@ -831,6 +975,7 @@ impl Renderer {
                                 &self.native.spot_layout
                             },
                             true,
+                            noao,
                             Some(entry.srv.clone()),
                             None,
                             &self.shadow_cmp_sampler,
@@ -840,9 +985,14 @@ impl Renderer {
                             if let Some(gobo) = gobo_srv {
                                 (
                                     &self.native.plane_vs,
-                                    &self.native.plane_shadow_gobo_ps[falloff_idx],
+                                    if noao {
+                                        &self.native.plane_shadow_gobo_noao_ps[falloff_idx]
+                                    } else {
+                                        &self.native.plane_shadow_gobo_ps[falloff_idx]
+                                    },
                                     &self.native.plane_layout,
                                     true,
+                                    noao,
                                     Some(entry.srv.clone()),
                                     Some(gobo),
                                     &self.shadow_cmp_sampler,
@@ -851,9 +1001,14 @@ impl Renderer {
                             } else {
                                 (
                                     &self.native.plane_vs,
-                                    &self.native.plane_shadow_ps[falloff_idx],
+                                    if noao {
+                                        &self.native.plane_shadow_noao_ps[falloff_idx]
+                                    } else {
+                                        &self.native.plane_shadow_ps[falloff_idx]
+                                    },
                                     &self.native.plane_layout,
                                     true,
+                                    noao,
                                     Some(entry.srv.clone()),
                                     None,
                                     &self.shadow_cmp_sampler,
@@ -881,6 +1036,7 @@ impl Renderer {
                                 &self.native.spot_layout
                             },
                             false,
+                            false,
                             None,
                             None,
                             &self.shadow_cmp_sampler,
@@ -893,6 +1049,7 @@ impl Renderer {
                                     &self.native.plane_gobo_ps[falloff_idx],
                                     &self.native.plane_layout,
                                     false,
+                                    false,
                                     Some(gobo),
                                     None,
                                     &self.linear_clamp,
@@ -904,6 +1061,7 @@ impl Renderer {
                                     &self.native.plane_ps[falloff_idx],
                                     &self.native.plane_layout,
                                     false,
+                                    false,
                                     None,
                                     None,
                                     &self.shadow_cmp_sampler,
@@ -911,7 +1069,7 @@ impl Renderer {
                                 )
                             }
                         }
-                        SceneLightShape::Point | SceneLightShape::Line => (
+                        SceneLightShape::Point => (
                             if is_volume {
                                 &self.native.point_vol_vs
                             } else {
@@ -923,6 +1081,26 @@ impl Renderer {
                             } else {
                                 &self.native.point_layout
                             },
+                            false,
+                            false,
+                            None,
+                            None,
+                            &self.shadow_cmp_sampler,
+                            &self.point_clamp,
+                        ),
+                        SceneLightShape::Line => (
+                            if is_volume {
+                                &self.native.line_vol_vs
+                            } else {
+                                &self.native.point_vs
+                            },
+                            &self.native.line_ps[falloff_idx],
+                            if is_volume {
+                                &self.native.line_vol_layout
+                            } else {
+                                &self.native.point_layout
+                            },
+                            false,
                             false,
                             None,
                             None,
@@ -949,6 +1127,7 @@ impl Renderer {
                         VolMeshKind::Quad => (&self.native.quad_vb, &self.native.quad_ib),
                         VolMeshKind::Sphere => (&self.native.sphere_vb, &self.native.sphere_ib),
                         VolMeshKind::Cone => (&self.native.cone_vb, &self.native.cone_ib),
+                        VolMeshKind::Box => (&self.native.box_vb, &self.native.box_ib),
                     };
                     let vb_stride = 12u32;
                     let vb_off = 0u32;
@@ -986,8 +1165,62 @@ impl Renderer {
                     self.ctx.VSSetConstantBuffers(0, Some(&[Some(vs_cb)]));
                     cur_vs_cb_vol = Some(is_volume);
                 }
-                self.ctx
-                    .PSSetSamplers(8, Some(&[Some(s8.clone()), Some(s9.clone())]));
+                if cur_srv_layout_noao != Some(use_noao) {
+                    if use_noao {
+                        self.ctx.PSSetShaderResources(
+                            0,
+                            Some(&[
+                                Some(self.targets.depth_copy_srv.clone()),
+                                Some(self.spm_srv.clone()),
+                                Some(self.targets.gbuf_srv[0].clone()),
+                                Some(self.targets.gbuf_srv[1].clone()),
+                                Some(self.targets.gbuf_srv[2].clone()),
+                                Some(self.targets.gbuf_srv[4].clone()),
+                                Some(self.attenuation_lut_srv.clone()),
+                            ]),
+                        );
+                        self.ctx.PSSetSamplers(
+                            0,
+                            Some(&[
+                                Some(self.point_clamp.clone()),
+                                Some(self.point_clamp.clone()),
+                                Some(self.point_clamp.clone()),
+                                Some(self.point_clamp.clone()),
+                                Some(self.point_clamp.clone()),
+                                Some(self.linear_clamp.clone()),
+                            ]),
+                        );
+                    } else {
+                        self.ctx.PSSetShaderResources(
+                            0,
+                            Some(&[
+                                Some(self.targets.depth_copy_srv.clone()),
+                                Some(active_occlusion_srv.clone()),
+                                Some(self.spm_srv.clone()),
+                                Some(self.targets.gbuf_srv[0].clone()),
+                                Some(self.targets.gbuf_srv[1].clone()),
+                                Some(self.targets.gbuf_srv[2].clone()),
+                                Some(self.targets.gbuf_srv[3].clone()),
+                                Some(self.targets.gbuf_srv[4].clone()),
+                                Some(self.attenuation_lut_srv.clone()),
+                            ]),
+                        );
+                        self.ctx.PSSetSamplers(
+                            0,
+                            Some(&[
+                                Some(self.point_clamp.clone()),
+                                Some(self.point_clamp.clone()),
+                                Some(self.point_clamp.clone()),
+                                Some(self.point_clamp.clone()),
+                                Some(self.point_clamp.clone()),
+                                Some(self.point_clamp.clone()),
+                                Some(self.point_clamp.clone()),
+                                Some(self.linear_clamp.clone()),
+                            ]),
+                        );
+                    }
+                    cur_srv_layout_noao = Some(use_noao);
+                }
                 if cur_use_shadow_cbs != Some(use_shadow_cbs) {
                     if use_shadow_cbs {
                         self.ctx.PSSetConstantBuffers(
@@ -1014,11 +1247,21 @@ impl Renderer {
                     }
                     cur_use_shadow_cbs = Some(use_shadow_cbs);
                 }
-                self.ctx.PSSetShaderResources(9, Some(&[t9, t10]));
+                if use_noao {
+                    self.ctx
+                        .PSSetSamplers(6, Some(&[Some(s8.clone()), Some(s9.clone())]));
+                    self.ctx
+                        .PSSetShaderResources(7, Some(&[t9, t10, None, None]));
+                } else {
+                    self.ctx
+                        .PSSetSamplers(8, Some(&[Some(s8.clone()), Some(s9.clone())]));
+                    self.ctx.PSSetShaderResources(9, Some(&[t9, t10]));
+                }
                 let idx_count = match vol_mesh {
                     VolMeshKind::Quad => 6,
                     VolMeshKind::Sphere => self.native.sphere_index_count,
                     VolMeshKind::Cone => self.native.cone_index_count,
+                    VolMeshKind::Box => self.native.box_index_count,
                 };
                 self.ctx.DrawIndexed(idx_count, 0, 0);
             }

@@ -282,6 +282,10 @@ impl UiOverlay {
                         ui.checkbox(&mut options.enable_bloom, "Bloom (B)");
                         ui.checkbox(&mut options.enable_fxaa, "FXAA (X)");
                         ui.end_row();
+                        ui.checkbox(
+                            &mut options.enable_housing_ssao,
+                            "가구 SSAO (HousingSSAOEnable)",
+                        );
                         ui.checkbox(limit_inactive_fps, "비활성 15 FPS 제한");
                         ui.end_row();
                     });

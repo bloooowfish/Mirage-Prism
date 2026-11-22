@@ -12,7 +12,7 @@ use windows::core::Interface;
 use super::Renderer;
 use super::culling::{Frustum, HiZOcclusion, dist_sq_point_to_aabb, transform_aabb};
 use super::d3d_helpers::{dxbc_ps_output_count, dxbc_ps_uses_discard, update_dynamic_buffer};
-use super::types::{BatchInstance, BatchPass, PreparedBatch, RenderOptions};
+use super::types::{BatchInstance, BatchPass, PreparedBatch, RenderOptions, encode_instance_sky_vis};
 use crate::assets::GameAssets;
 use crate::assets::env::EvaluatedEnv;
 use crate::renderer::camera::write_mat4_rows;
@@ -81,6 +81,10 @@ pub(super) fn build_prepared_batches(
                     stain_linear: item.stain_linear,
                     is_furniture: item.is_furniture,
                     is_chandelier: item.is_chandelier,
+                    cast_dir_shadow: item.cast_dir_shadow,
+                    cast_omni_shadow: item.cast_omni_shadow,
+                    clip_distance: item.clip_distance,
+                    emissive_enabled: item.emissive_enabled,
                     aabb_min,
                     aabb_max,
                     always_visible,
@@ -139,6 +143,11 @@ pub(super) fn build_prepared_batches(
                 )
             })
             .unwrap_or((0, true));
+        let shadow_cutout_layout = if uses_discard && mat.cutout_srv.is_some() {
+            shaders.get_or_create_shadow_cutout_input_layout(device, &mesh.elements)?
+        } else {
+            None
+        };
 
         total_triangles += (mesh.index_count as usize / 3) * instances.len();
         batches.push(PreparedBatch {
@@ -146,6 +155,9 @@ pub(super) fn build_prepared_batches(
             ib,
             layout,
             shadow_layout,
+            shadow_cutout_layout,
+            cutout_srv: mat.cutout_srv,
+            cutout_sampler: mat.cutout_sampler,
             mesh_start_index: mesh.start_index,
             mesh_index_count: mesh.index_count,
             vb_offsets: mesh.vertex_buffer_offsets,
@@ -176,6 +188,7 @@ pub(super) fn build_prepared_batches(
     Ok((batches, total_triangles))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fill_instance_chunk(
     indices: &[usize],
     instances: &[BatchInstance],
@@ -183,6 +196,7 @@ fn fill_instance_chunk(
     view: Mat4,
     level_scale: f32,
     sky_vis: f32,
+    enable_housing_ssao: bool,
     elapsed_sec: f32,
 ) {
     scratch.fill(0.0);
@@ -193,12 +207,19 @@ fn fill_instance_chunk(
         scratch[off..off + 4].copy_from_slice(&mv_t.x_axis.to_array());
         scratch[off + 4..off + 8].copy_from_slice(&mv_t.y_axis.to_array());
         scratch[off + 8..off + 12].copy_from_slice(&mv_t.z_axis.to_array());
-        scratch[off + 12] = sky_vis; // m_SkyVisibility
+        scratch[off + 12] =
+            encode_instance_sky_vis(sky_vis, inst.is_furniture, enable_housing_ssao);
         scratch[off + 13] = elapsed_sec; // m_WavingAnimTime (`bguvscroll.shpk`)
         scratch[off + 14] = 1.0; // m_WavingAnimNoize
         scratch[off + 15] = 1.0; // m_DitherAlpha
         scratch[off + 16..off + 19].copy_from_slice(&inst.stain_linear);
-        scratch[off + 19] = if inst.is_chandelier { level_scale } else { 1.0 }; // m_EmissivePower
+        scratch[off + 19] = if !inst.emissive_enabled {
+            0.0
+        } else if inst.is_chandelier {
+            level_scale
+        } else {
+            1.0
+        };
     }
 }
 
@@ -224,6 +245,12 @@ fn collect_filtered_indices(
     }
     for (i, inst) in batch.instances.iter().enumerate() {
         if !show_furniture && inst.is_furniture {
+            continue;
+        }
+        if inst.clip_distance >= 1.0
+            && dist_sq_point_to_aabb(cam_pos, inst.aabb_min, inst.aabb_max)
+                > inst.clip_distance * inst.clip_distance
+        {
             continue;
         }
         if !inst.always_visible {
@@ -433,6 +460,10 @@ impl Renderer {
                 if !show_furniture && inst.is_furniture {
                     continue;
                 }
+                let d2 = dist_sq_point_to_aabb(cam_pos, inst.aabb_min, inst.aabb_max);
+                if inst.clip_distance >= 1.0 && d2 > inst.clip_distance * inst.clip_distance {
+                    continue;
+                }
                 if !inst.always_visible {
                     if !frustum.intersects_aabb(inst.aabb_min, inst.aabb_max) {
                         continue;
@@ -443,7 +474,6 @@ impl Renderer {
                     }
                 }
                 self.visible_inst_pool.push(ii);
-                let d2 = dist_sq_point_to_aabb(cam_pos, inst.aabb_min, inst.aabb_max);
                 if d2 < min_dist_sq {
                     min_dist_sq = d2;
                 }
@@ -504,6 +534,7 @@ impl Renderer {
                     view,
                     level_scale,
                     sky_vis,
+                    options.enable_housing_ssao,
                     elapsed_sec,
                 );
                 update_dynamic_buffer(
@@ -580,6 +611,7 @@ impl Renderer {
                     view,
                     level_scale,
                     sky_vis,
+                    options.enable_housing_ssao,
                     elapsed_sec,
                 );
                 update_dynamic_buffer(
@@ -739,6 +771,7 @@ impl Renderer {
                     view,
                     level_scale,
                     sky_vis,
+                    options.enable_housing_ssao,
                     elapsed_sec,
                 );
                 update_dynamic_buffer(
@@ -868,6 +901,7 @@ impl Renderer {
                         view,
                         level_scale,
                         sky_vis,
+                        options.enable_housing_ssao,
                         elapsed_sec,
                     );
                     update_dynamic_buffer(

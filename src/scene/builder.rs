@@ -4,12 +4,15 @@ use anyhow::{Context, Result, anyhow};
 use glam::{Affine3A, Mat4, Vec3, Vec4};
 use physis::Platform;
 use physis::ReadableFile;
-use physis::layer::{InstanceObject, Layer, LayerEntryData};
+use physis::layer::{InstanceObject, Layer, LayerEntryData, ShadowMode};
 use physis::lgb::Lgb;
 use physis::sgb::Sgb;
 
 use super::lighting::{
     classify_interior_layer, convert_light, extract_light_post_color_flags, is_chandelier_layer,
+};
+use super::sgb_timeline::{
+    SgbInitialState, evaluate_sgb_initial_state, extract_shared_group_overrides,
 };
 use super::{DrawItem, MdlQuickMeta, Scene, SceneLight, VfxInstance};
 use crate::assets::env::ZoneEnvironment;
@@ -24,13 +27,22 @@ pub(super) enum LayerAction {
     CustomFurnitureMtrl(u16),
 }
 
+type MemberOverrideMap = HashMap<u32, bool>;
+
+struct CachedSgb {
+    sgb: Sgb,
+    post_color_flags: HashMap<u32, [u8; 4]>,
+    initial_state: SgbInitialState,
+    member_overrides: HashMap<u32, MemberOverrideMap>,
+}
+
 pub(super) struct SceneBuilder<'a> {
     pub assets: &'a mut GameAssets,
     pub draw_items: Vec<DrawItem>,
     pub point_lights: Vec<SceneLight>,
     vfx_instances: Vec<VfxInstance>,
     mdl_meta_cache: HashMap<String, MdlQuickMeta>,
-    sgb_cache: HashMap<String, (Sgb, HashMap<u32, [u8; 4]>)>,
+    sgb_cache: HashMap<String, CachedSgb>,
     bounds_min: Vec3,
     bounds_max: Vec3,
     invisible_bg_parts: usize,
@@ -85,6 +97,7 @@ impl<'a> SceneBuilder<'a> {
         interior: &StoredHouseInterior,
     ) -> Result<()> {
         let post_color_flags = extract_light_post_color_flags(lgb_bytes);
+        let sg_overrides = extract_shared_group_overrides(lgb_bytes);
         for chunk in &lgb.chunks {
             for layer in &chunk.layers {
                 let layer_name = layer.header.name.value.as_str();
@@ -100,6 +113,9 @@ impl<'a> SceneBuilder<'a> {
                     [1.0, 1.0, 1.0],
                     &layer_action,
                     &post_color_flags,
+                    None,
+                    &sg_overrides,
+                    None,
                     false,
                     is_chandelier,
                     layer_name,
@@ -137,6 +153,7 @@ impl<'a> SceneBuilder<'a> {
                 false,
                 &format!("furn:{}:{}", row.slot, row.item_id),
                 0,
+                None,
             ) {
                 eprintln!(
                     "[scene] warning: failed furniture {} ({sgb_path}): {err:#}",
@@ -155,6 +172,9 @@ impl<'a> SceneBuilder<'a> {
         stain_linear: [f32; 3],
         action: &LayerAction,
         post_color_flags: &HashMap<u32, [u8; 4]>,
+        sgb_state: Option<&SgbInitialState>,
+        child_sg_overrides: &HashMap<u32, MemberOverrideMap>,
+        member_overrides: Option<&MemberOverrideMap>,
         is_furniture: bool,
         is_chandelier: bool,
         tag_prefix: &str,
@@ -172,6 +192,9 @@ impl<'a> SceneBuilder<'a> {
                 stain_linear,
                 action,
                 post_color_flags,
+                sgb_state,
+                child_sg_overrides,
+                member_overrides,
                 is_furniture,
                 is_chandelier,
                 tag_prefix,
@@ -189,14 +212,22 @@ impl<'a> SceneBuilder<'a> {
         stain_linear: [f32; 3],
         action: &LayerAction,
         post_color_flags: &HashMap<u32, [u8; 4]>,
+        sgb_state: Option<&SgbInitialState>,
+        child_sg_overrides: &HashMap<u32, MemberOverrideMap>,
+        member_overrides: Option<&MemberOverrideMap>,
         is_furniture: bool,
         is_chandelier: bool,
         tag_prefix: &str,
         depth: usize,
     ) -> Result<()> {
+        let vis_override = sgb_state
+            .and_then(|s| s.visibility.get(&obj.instance_id).copied())
+            .or_else(|| member_overrides.and_then(|m| m.get(&obj.instance_id).copied()));
+
         match &obj.data {
             LayerEntryData::BgPart(bg) => {
-                if !bg.visible {
+                let effective_vis = vis_override.unwrap_or(bg.visible);
+                if !effective_vis {
                     self.invisible_bg_parts += 1;
                     return Ok(());
                 }
@@ -230,6 +261,20 @@ impl<'a> SceneBuilder<'a> {
                     LayerAction::None | LayerAction::ReplaceChandelierSgb(_) => {}
                 }
 
+                let cast_dir_shadow = bg.world_light_shadow_mode != ShadowMode::ForceOff
+                    && (meta.mdl_flags1 & 0x01) == 0;
+                let cast_omni_shadow = bg.object_light_shadow_mode != ShadowMode::ForceOff
+                    && (meta.mdl_flags1 & 0x02) == 0;
+                let clip_distance = if bg.fade_out_distance.is_finite() && bg.fade_out_distance >= 1.0 {
+                    bg.fade_out_distance
+                } else if meta.model_clip_distance.is_finite() && meta.model_clip_distance >= 1.0 {
+                    meta.model_clip_distance
+                } else {
+                    0.0
+                };
+                let emissive_enabled =
+                    !sgb_state.is_some_and(|s| s.emissive_off.contains(&obj.instance_id));
+
                 self.expand_bounds(world, meta.bounds_min, meta.bounds_max);
                 let tag = if obj.name.value.is_empty() {
                     tag_prefix.to_string()
@@ -243,10 +288,17 @@ impl<'a> SceneBuilder<'a> {
                     stain_linear,
                     is_furniture,
                     is_chandelier,
+                    cast_dir_shadow,
+                    cast_omni_shadow,
+                    clip_distance,
+                    emissive_enabled,
                     tag,
                 });
             }
             LayerEntryData::SharedGroup(sg) => {
+                if vis_override == Some(false) {
+                    return Ok(());
+                }
                 let target_sgb = match action {
                     LayerAction::ReplaceChandelierSgb(ov) if depth == 0 => ov.clone(),
                     _ => normalize_path(&sg.asset_path.value),
@@ -259,6 +311,7 @@ impl<'a> SceneBuilder<'a> {
                 } else {
                     format!("{}:{}", tag_prefix, obj.name.value)
                 };
+                let nested_overrides = child_sg_overrides.get(&obj.instance_id).cloned();
                 if let Err(err) = self.instantiate_sgb(
                     &target_sgb,
                     world,
@@ -271,11 +324,19 @@ impl<'a> SceneBuilder<'a> {
                     is_chandelier,
                     &child_tag,
                     depth + 1,
+                    nested_overrides.as_ref(),
                 ) {
                     eprintln!("[scene] warning: missing/bad child SGB {target_sgb}: {err:#}");
                 }
             }
             LayerEntryData::Light(light) => {
+                if vis_override == Some(false)
+                    || sgb_state
+                        .and_then(|s| s.light_active.get(&obj.instance_id).copied())
+                        == Some(false)
+                {
+                    return Ok(());
+                }
                 let post_color = post_color_flags
                     .get(&obj.instance_id)
                     .copied()
@@ -287,6 +348,13 @@ impl<'a> SceneBuilder<'a> {
                 }
             }
             LayerEntryData::Vfx(vfx) => {
+                if vis_override == Some(false)
+                    || sgb_state
+                        .and_then(|s| s.vfx_active.get(&obj.instance_id).copied())
+                        == Some(false)
+                {
+                    return Ok(());
+                }
                 let raw_path = vfx.asset_path.value.as_str();
                 if !raw_path.is_empty() {
                     let pos = (world * Vec4::W).truncate();
@@ -333,6 +401,7 @@ impl<'a> SceneBuilder<'a> {
         is_chandelier: bool,
         tag_prefix: &str,
         depth: usize,
+        parent_member_overrides: Option<&MemberOverrideMap>,
     ) -> Result<()> {
         if depth > 8 {
             return Ok(());
@@ -346,13 +415,23 @@ impl<'a> SceneBuilder<'a> {
             let parsed = Sgb::from_existing(Platform::Win32, &bytes)
                 .map_err(|e| anyhow!("Failed parsing SGB {sgb_path}: {e:?}"))?;
             let flags = extract_light_post_color_flags(&bytes);
-            self.sgb_cache.insert(sgb_path.clone(), (parsed, flags));
+            let initial_state = evaluate_sgb_initial_state(&bytes);
+            let member_overrides = extract_shared_group_overrides(&bytes);
+            self.sgb_cache.insert(
+                sgb_path.clone(),
+                CachedSgb {
+                    sgb: parsed,
+                    post_color_flags: flags,
+                    initial_state,
+                    member_overrides,
+                },
+            );
         }
 
         // Remove briefly to satisfy borrow checker while recursing
-        let (sgb, post_flags) = self.sgb_cache.remove(&sgb_path).unwrap();
+        let cached = self.sgb_cache.remove(&sgb_path).unwrap();
         let res = (|| -> Result<()> {
-            for section in &sgb.sections {
+            for section in &cached.sgb.sections {
                 for lg in &section.layer_groups {
                     for layer in &lg.layers {
                         let full_action = match custom_mat_key {
@@ -369,7 +448,10 @@ impl<'a> SceneBuilder<'a> {
                             world,
                             stain_linear,
                             &full_action,
-                            &post_flags,
+                            &cached.post_color_flags,
+                            Some(&cached.initial_state),
+                            &cached.member_overrides,
+                            parent_member_overrides,
                             is_furniture,
                             is_chandelier,
                             &sub_tag,
@@ -380,7 +462,7 @@ impl<'a> SceneBuilder<'a> {
             }
             Ok(())
         })();
-        self.sgb_cache.insert(sgb_path, (sgb, post_flags));
+        self.sgb_cache.insert(sgb_path, cached);
         res
     }
 
@@ -388,6 +470,8 @@ impl<'a> SceneBuilder<'a> {
         if let Some(m) = self.mdl_meta_cache.get(mdl_path) {
             return Ok(Some(MdlQuickMeta {
                 bg_change_material_index: m.bg_change_material_index,
+                mdl_flags1: m.mdl_flags1,
+                model_clip_distance: m.model_clip_distance,
                 material_count: m.material_count,
                 material_paths: m.material_paths.clone(),
                 bounds_min: m.bounds_min,
@@ -404,6 +488,8 @@ impl<'a> SceneBuilder<'a> {
         }
         let meta = MdlQuickMeta {
             bg_change_material_index: raw.bg_change_material_index,
+            mdl_flags1: raw.flags1,
+            model_clip_distance: raw.model_clip_distance,
             material_count: raw.material_names.len(),
             material_paths: resolved_mats,
             bounds_min: raw.bounds_min,
@@ -413,6 +499,8 @@ impl<'a> SceneBuilder<'a> {
             mdl_path.to_string(),
             MdlQuickMeta {
                 bg_change_material_index: meta.bg_change_material_index,
+                mdl_flags1: meta.mdl_flags1,
+                model_clip_distance: meta.model_clip_distance,
                 material_count: meta.material_count,
                 material_paths: meta.material_paths.clone(),
                 bounds_min: meta.bounds_min,

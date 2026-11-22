@@ -8,6 +8,9 @@ use crate::renderer::gpu_cache::{CbRole, SysTexRole};
 
 pub(super) const SHADOW_MAP_SIZE: u32 = 2048;
 
+/// Retail `ShadowManager` (`0x1402C3633` + `0x1402D3AB0`): `g_ShadowBiasParameter = [0.0, 0.05, 1.0, 0.0]`.
+pub const RETAIL_SHADOW_BIAS_PARAM: [f32; 4] = [0.0, 0.05, 1.0, 0.0];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum GtaoQuality {
     #[default]
@@ -27,6 +30,7 @@ pub struct RenderOptions {
     pub gtao_quality: GtaoQuality,
     pub enable_shadows: bool,
     pub enable_omni_shadows: bool,
+    pub enable_housing_ssao: bool,
     pub enable_vfx: bool,
     pub enable_lightshafts: bool,
     pub enable_light_flicker: bool,
@@ -51,6 +55,7 @@ impl Default for RenderOptions {
             gtao_quality: GtaoQuality::High,
             enable_shadows: true,
             enable_omni_shadows: true,
+            enable_housing_ssao: true,
             enable_vfx: true,
             enable_lightshafts: true,
             enable_light_flicker: true,
@@ -95,6 +100,10 @@ pub(crate) struct BatchInstance {
     pub(crate) stain_linear: [f32; 3],
     pub(crate) is_furniture: bool,
     pub(crate) is_chandelier: bool,
+    pub(crate) cast_dir_shadow: bool,
+    pub(crate) cast_omni_shadow: bool,
+    pub(crate) clip_distance: f32,
+    pub(crate) emissive_enabled: bool,
     pub(crate) aabb_min: Vec3,
     pub(crate) aabb_max: Vec3,
     pub(crate) always_visible: bool,
@@ -111,6 +120,9 @@ pub(crate) struct PreparedBatch {
     pub(crate) ib: ID3D11Buffer,
     pub(crate) layout: ID3D11InputLayout,
     pub(crate) shadow_layout: ID3D11InputLayout,
+    pub(crate) shadow_cutout_layout: Option<ID3D11InputLayout>,
+    pub(crate) cutout_srv: Option<ID3D11ShaderResourceView>,
+    pub(crate) cutout_sampler: Option<ID3D11SamplerState>,
     pub(crate) mesh_start_index: u32,
     pub(crate) mesh_index_count: u32,
     pub(crate) vb_offsets: [u32; 3],
@@ -158,4 +170,16 @@ pub fn env_light_level_scale(light_level: u8) -> f32 {
 /// Retail `BgObject + 0xCB` (`0x1406F931C`): `clamp(lightLevel, 0.01, 1.0)`.
 pub fn sky_visibility_scale(light_level: u8) -> f32 {
     light_level_scale(light_level).clamp(0.01, 1.0)
+}
+
+/// Retail `HousingSSAOEnable == 0` (`0x14028B481..0x14028BD7E`) + `bg.shpk PS[3]`:
+/// negates `m_SkyVisibility` sign bit on furniture instances so `GB3.w = 0.0`, suppressing SSAO
+/// only on housing furniture while preserving room SSAO.
+pub fn encode_instance_sky_vis(sky_vis: f32, is_furniture: bool, enable_housing_ssao: bool) -> f32 {
+    let base = sky_vis.abs();
+    if is_furniture && !enable_housing_ssao {
+        -base
+    } else {
+        base
+    }
 }

@@ -266,6 +266,11 @@ pub(super) fn convert_light(
         texture_path,
         follows_directional_light,
         ssao_omnishadows,
+        shadow_plane_near: if light.shadow_plane_near.is_finite() {
+            light.shadow_plane_near
+        } else {
+            0.1
+        },
         plane_extents,
     })
 }
