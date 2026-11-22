@@ -89,6 +89,7 @@ fn main() -> Result<()> {
         enable_omni_shadows: !args.no_omni_shadows,
         enable_housing_ssao: scene.default_enable_ssao && !args.no_housing_ssao,
         enable_vfx: !args.no_vfx,
+        legacy_vfx_hlsl: args.legacy_vfx_hlsl,
         enable_lightshafts: !args.no_lightshafts,
         enable_light_flicker: args.enable_flicker && !args.no_flicker,
         enable_sgb_anim: !args.no_sgb_anim,

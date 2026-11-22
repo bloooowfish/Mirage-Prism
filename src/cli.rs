@@ -50,6 +50,7 @@ pub struct CliArgs {
     pub no_omni_shadows: bool,
     pub no_housing_ssao: bool,
     pub no_vfx: bool,
+    pub legacy_vfx_hlsl: bool,
     pub no_lightshafts: bool,
     pub enable_flicker: bool,
     pub no_flicker: bool,
@@ -112,6 +113,7 @@ OPTIONS:
   --no-omni-shadows      Disable static omni/spot local light shadow maps
   --no-housing-ssao      Disable furniture HousingSSAO modulation
   --no-vfx               Disable furniture .avfx particle/ribbon/model emitters
+  --legacy-vfx-hlsl      Use legacy hand-written HLSL VFX shader instead of native apricot_*.shpk
   --no-lightshafts       Disable window sunbeam lightshaft meshes
   --enable-flicker       Enable optional flame/candle point light flicker (off by default)
   --no-flicker           Disable flame/candle point light flicker modulation (default)
@@ -191,6 +193,7 @@ pub fn parse_args() -> Result<CliArgs> {
         no_omni_shadows: false,
         no_housing_ssao: false,
         no_vfx: false,
+        legacy_vfx_hlsl: false,
         no_lightshafts: false,
         enable_flicker: false,
         no_flicker: false,
@@ -315,6 +318,7 @@ pub fn parse_args() -> Result<CliArgs> {
             "--no-omni-shadows" => args.no_omni_shadows = true,
             "--no-housing-ssao" => args.no_housing_ssao = true,
             "--no-vfx" => args.no_vfx = true,
+            "--legacy-vfx-hlsl" => args.legacy_vfx_hlsl = true,
             "--no-lightshafts" => args.no_lightshafts = true,
             "--enable-flicker" => args.enable_flicker = true,
             "--no-flicker" => args.no_flicker = true,

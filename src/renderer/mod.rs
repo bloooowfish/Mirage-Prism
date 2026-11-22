@@ -195,6 +195,7 @@ pub struct Renderer {
 
     // Pipeline states
     rs_cull_back: ID3D11RasterizerState,
+    rs_cull_front: ID3D11RasterizerState,
     rs_cull_back_scissor: ID3D11RasterizerState,
     rs_cull_front_scissor: ID3D11RasterizerState,
     rs_cull_none: ID3D11RasterizerState,
@@ -602,6 +603,8 @@ impl Renderer {
 
         let rs_cull_back =
             create_rasterizer_state(&device, D3D11_FILL_SOLID, D3D11_CULL_BACK, true, false, 0, 0.0, 0.0)?;
+        let rs_cull_front =
+            create_rasterizer_state(&device, D3D11_FILL_SOLID, D3D11_CULL_FRONT, true, false, 0, 0.0, 0.0)?;
         let rs_cull_back_scissor =
             create_rasterizer_state(&device, D3D11_FILL_SOLID, D3D11_CULL_BACK, true, true, 0, 0.0, 0.0)?;
         let rs_cull_front_scissor =
@@ -759,6 +762,7 @@ impl Renderer {
             cb_lightshaft_inst,
             cb_present,
             rs_cull_back,
+            rs_cull_front,
             rs_cull_back_scissor,
             rs_cull_front_scissor,
             rs_cull_none,
@@ -1090,6 +1094,7 @@ impl Renderer {
             &frustum,
             use_hiz,
             view,
+            proj,
             vp_mat,
             level_scale,
             sky_vis,

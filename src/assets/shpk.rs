@@ -112,6 +112,7 @@ pub struct NodePass {
 #[derive(Clone, Debug)]
 pub struct ShpkNode {
     pub selector: u32,
+    pub scene_key_values: Vec<u32>,
     pub passes: Vec<NodePass>,
 }
 
@@ -296,7 +297,13 @@ impl ShpkPackage {
             let selector = read_u32(data, pos)?;
             let pass_count = read_u32(data, pos + 4)? as usize;
             // +8..+24: pass_indices[16], +24..+32: unk[8] (v>=0x0D01)
-            pos += 32 + (nsys + nscn + nmat + 2) * 4;
+            pos += 32 + nsys * 4;
+            let mut scene_key_values = Vec::with_capacity(nscn);
+            for _ in 0..nscn {
+                scene_key_values.push(read_u32(data, pos)?);
+                pos += 4;
+            }
+            pos += (nmat + 2) * 4;
 
             let mut passes = Vec::with_capacity(pass_count);
             for _ in 0..pass_count {
@@ -308,7 +315,11 @@ impl ShpkPackage {
                 pos += 24;
             }
             selector_to_node.insert(selector, ni);
-            nodes.push(ShpkNode { selector, passes });
+            nodes.push(ShpkNode {
+                selector,
+                scene_key_values,
+                passes,
+            });
         }
 
         for _ in 0..alias_count {
@@ -409,6 +420,61 @@ impl ShpkPackage {
             })
             .or_else(|| self.nodes.first())?;
         node.passes.iter().copied().find(|p| p.pass_id == pass_id)
+    }
+
+    pub fn select_pass_weighted(
+        &self,
+        scene_overrides: &[(u32, u32)],
+        hard_keys: &[u32],
+        pass_id: u32,
+    ) -> Option<NodePass> {
+        if let Some(node) =
+            self.select_node_with_scene_keys(scene_overrides, &[], self.subview_defaults)
+            && let Some(pass) = node.passes.iter().copied().find(|p| p.pass_id == pass_id)
+        {
+            return Some(pass);
+        }
+
+        let target_vals: Vec<u32> = self
+            .scene_keys
+            .iter()
+            .map(|k| {
+                scene_overrides
+                    .iter()
+                    .find(|&&(cat, _)| cat == k.id)
+                    .map(|&(_, val)| val)
+                    .unwrap_or(k.default_value)
+            })
+            .collect();
+
+        let mut best: Option<(u32, NodePass)> = None;
+        for node in &self.nodes {
+            if node.scene_key_values.len() != target_vals.len() {
+                continue;
+            }
+            let Some(pass) = node.passes.iter().copied().find(|p| p.pass_id == pass_id) else {
+                continue;
+            };
+            let mut cost = 0u32;
+            for (i, (&actual, &want)) in node
+                .scene_key_values
+                .iter()
+                .zip(target_vals.iter())
+                .enumerate()
+            {
+                if actual != want {
+                    let kid = self.scene_keys[i].id;
+                    cost = cost.saturating_add(if hard_keys.contains(&kid) { 1000 } else { 1 });
+                }
+            }
+            if best.is_none_or(|(best_cost, _)| cost < best_cost) {
+                best = Some((cost, pass));
+                if cost == 0 {
+                    break;
+                }
+            }
+        }
+        best.map(|(_, p)| p)
     }
 
     pub fn select_main_pass(&self, mtrl_keys: &[(u32, u32)]) -> Option<NodePass> {

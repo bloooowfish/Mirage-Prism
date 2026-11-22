@@ -318,6 +318,7 @@ fn parse_tex_binding(data: &[u8], start: usize, end: usize) -> AvfxTexBinding {
         let next_pos = ps.saturating_add((sz + 3) & !3);
         match tag.as_str() {
             "bEna" => out.enabled = read_i32_le(data, ps).unwrap_or(0) != 0,
+            "bUSC" => out.use_screen_copy = read_i32_le(data, ps).unwrap_or(0) != 0,
             "bC2A" => out.color_to_alpha = read_i32_le(data, ps).unwrap_or(0) != 0,
             "UvSN" => out.uv_set = read_i32_le(data, ps).unwrap_or(0).max(0) as usize,
             "TCCT" => out.color_op = read_i32_le(data, ps).unwrap_or(0),
@@ -345,7 +346,7 @@ fn parse_tex_binding(data: &[u8], start: usize, end: usize) -> AvfxTexBinding {
     }
     if let Some(idx) = tx_no.or(tlst_no) {
         out.tex_index = idx;
-    } else {
+    } else if !out.use_screen_copy {
         out.enabled = false;
     }
     out
@@ -608,6 +609,13 @@ fn parse_ptcl_chunk(
     let mut tc1 = AvfxTexBinding::default();
     let mut tc2 = AvfxTexBinding::default();
     let mut td = AvfxDistortionBinding::default();
+    let mut apply_tonemap = false;
+    let mut soft_particle = false;
+    let mut cull_mode = 0u8;
+    let mut dir_light_enabled = false;
+    let mut point_light_enabled = false;
+    let mut gbuffer_decal = false;
+    let mut scaling_scale = 1.0f32;
 
     let mut pos = start;
     while pos + 8 <= end {
@@ -624,6 +632,9 @@ fn parse_ptcl_chunk(
         match tag.as_str() {
             "PrVT" => prvt = read_i32_le(data, ps).unwrap_or(0),
             "RMT" => rmt = read_i32_le(data, ps).unwrap_or(0),
+            "CulT" => cull_mode = read_i32_le(data, ps).unwrap_or(0).clamp(0, 2) as u8,
+            "bATM" => apply_tonemap = read_i32_le(data, ps).unwrap_or(0) != 0,
+            "DsSp" => soft_particle = read_i32_le(data, ps).unwrap_or(0) != 0,
             "DpOf" => depth_offset = read_f32_le(data, ps).unwrap_or(0.0),
             "DrLy" | "PrLy" => {
                 if let Some(dl) = read_i32_le(data, ps)
@@ -662,6 +673,21 @@ fn parse_ptcl_chunk(
                                 model_index = Some(mi);
                             }
                         }
+                        "bLgt" => {
+                            let v = read_i32_le(data, sps).unwrap_or(0) != 0;
+                            dir_light_enabled |= v;
+                            point_light_enabled |= v;
+                        }
+                        "DLT" => dir_light_enabled |= read_i32_le(data, sps).unwrap_or(0) != 0,
+                        "PLT" => point_light_enabled |= read_i32_le(data, sps).unwrap_or(0) != 0,
+                        "DDTT" => gbuffer_decal = read_i32_le(data, sps).unwrap_or(0) != 0,
+                        "SS" => {
+                            if let Some(v) = read_f32_le(data, sps)
+                                && v > 0.0
+                            {
+                                scaling_scale = v.clamp(0.05, 16.0);
+                            }
+                        }
                         "FrsT" => fresnel.fresnel_type = read_i32_le(data, sps).unwrap_or(0),
                         "FrC" => fresnel.exp_curve = parse_curve_1(data, sps, spe),
                         "ColB" => {
@@ -695,7 +721,9 @@ fn parse_ptcl_chunk(
         return None;
     }
 
-    let chosen_tex = if tc1.enabled {
+    let chosen_tex = if tc1.enabled && tc1.use_screen_copy {
+        Some(String::new())
+    } else if tc1.enabled {
         textures.get(tc1.tex_index).cloned()
     } else if tc2.enabled {
         textures.get(tc2.tex_index).cloned()
@@ -715,8 +743,15 @@ fn parse_ptcl_chunk(
 
     let kind = match prvt {
         5 | 13 => match model_index {
-            Some(mi) if mi < model_count => AvfxParticleKind::Model { model_index: mi },
+            Some(mi) if mi < model_count => AvfxParticleKind::Model {
+                model_index: mi,
+                is_light_model: prvt == 13,
+            },
             _ => return None,
+        },
+        10 | 11 => AvfxParticleKind::Decal {
+            gbuffer_decal,
+            scaling_scale: scaling_scale.to_bits(),
         },
         2 => AvfxParticleKind::Windmill,
         8 => AvfxParticleKind::Quad,
@@ -750,7 +785,7 @@ fn parse_ptcl_chunk(
     let additive = matches!(blend_kind, AvfxBlendMode::Additive | AvfxBlendMode::Screen);
     let loop_end_frames = if lp_ed > lp_st { lp_ed as f32 } else { 0.0 };
     let count = match kind {
-        AvfxParticleKind::Model { .. } => 1,
+        AvfxParticleKind::Model { .. } | AvfxParticleKind::Decal { .. } => 1,
         _ => {
             if prvt == 1 || prvt == 2 {
                 3
@@ -774,6 +809,11 @@ fn parse_ptcl_chunk(
         color,
         brightness,
         additive,
+        apply_tonemap,
+        soft_particle,
+        cull_mode,
+        dir_light_enabled,
+        point_light_enabled,
         depth_offset,
         draw_layer,
         render_bucket: bucket_from_avfx_layer(draw_layer),

@@ -109,6 +109,7 @@ pub struct AvfxMeshVertex {
 pub struct AvfxModel {
     pub vertices: Vec<AvfxMeshVertex>,
     pub indices: Vec<u16>,
+    pub raw_vdrw: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -123,6 +124,7 @@ pub struct AvfxUvSet {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AvfxTexBinding {
     pub enabled: bool,
+    pub use_screen_copy: bool,
     pub tex_index: usize,
     pub uv_set: usize,
     pub color_to_alpha: bool,
@@ -195,7 +197,14 @@ pub enum AvfxParticleKind {
     Billboard,
     Windmill,
     Quad,
-    Model { model_index: usize },
+    Model {
+        model_index: usize,
+        is_light_model: bool,
+    },
+    Decal {
+        gbuffer_decal: bool,
+        scaling_scale: u32,
+    },
 }
 
 /// Parsed particle/mesh emitter visual extracted from an FFXIV `.avfx` binary asset.
@@ -214,6 +223,11 @@ pub struct AvfxParticleDesc {
     pub color: [f32; 3],
     pub brightness: f32,
     pub additive: bool,
+    pub apply_tonemap: bool,
+    pub soft_particle: bool,
+    pub cull_mode: u8,
+    pub dir_light_enabled: bool,
+    pub point_light_enabled: bool,
     pub depth_offset: f32,
     pub draw_layer: i32,
     pub render_bucket: ApricotRenderBucket,

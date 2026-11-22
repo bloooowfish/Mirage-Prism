@@ -278,6 +278,10 @@ impl UiOverlay {
 
                     ui.strong("VFX 및 환경 효과");
                     ui.checkbox(&mut options.enable_vfx, "가구 VFX (.avfx) [J]");
+                    let mut use_native = !options.legacy_vfx_hlsl;
+                    if ui.checkbox(&mut use_native, "네이티브 Apricot VFX").changed() {
+                        options.legacy_vfx_hlsl = !use_native;
+                    }
                     ui.checkbox(&mut options.enable_lightshafts, "창문 빛줄기 (LightShaft) [K]");
                     ui.checkbox(&mut options.enable_sgb_anim, "SGB 애니메이션 (TMFC/점멸)");
                     ui.add_enabled(

@@ -61,6 +61,13 @@ impl Renderer {
             return Ok(());
         }
         unbind_ps_srvs(&self.ctx);
+        if !options.legacy_vfx_hlsl && self.vfx.bucket_needs_hdr_copy(bucket) {
+            unsafe {
+                self.ctx.OMSetRenderTargets(None, None);
+                self.ctx
+                    .CopyResource(&self.targets.hdr_copy_tex, &self.targets.hdr_tex);
+            }
+        }
         unsafe {
             if bind_dof_mask {
                 let rtvs = [
@@ -77,11 +84,25 @@ impl Renderer {
             }
         }
         let hiz_opt = if use_hiz { Some(&self.hiz) } else { None };
+        let amb_scale_sq = eval_env.ambient_scale.powi(2) * level_scale;
+        let ambient_lin = [
+            (eval_env.amb_sh_r[3].max(0.0) * amb_scale_sq).max(0.04),
+            (eval_env.amb_sh_g[3].max(0.0) * amb_scale_sq).max(0.04),
+            (eval_env.amb_sh_b[3].max(0.0) * amb_scale_sq).max(0.04),
+        ];
+        let dir_col_lin = if self.territory_id != 0 {
+            [0.12, 0.12, 0.12]
+        } else {
+            eval_env.dir_light_color_sq
+        };
+        let dir_toward_surface = -eval_env.sun_dir;
         self.last_draw_calls += self.vfx.render(
+            &self.device,
             &self.ctx,
             camera.pos,
             view.inverse(),
             proj * view,
+            proj,
             frustum,
             hiz_opt,
             camera.near,
@@ -89,15 +110,26 @@ impl Renderer {
             w,
             h,
             &self.targets.depth_copy_srv,
+            &self.targets.hdr_copy_srv,
             self.post
                 .current_adapted_lum_srv(options.enable_auto_exposure),
+            &self.scene_lights,
+            ambient_lin,
+            dir_toward_surface,
+            dir_col_lin,
             1.0,
             eval_env.tonemap_blend,
             level_scale,
             &self.ds_depth_read_only,
+            &self.ds_disabled,
+            &self.rs_cull_back,
+            &self.rs_cull_front,
             &self.rs_cull_none,
+            &self.point_clamp,
+            &self.linear_clamp,
             elapsed_sec,
             options.show_furniture,
+            options.legacy_vfx_hlsl,
             Some(bucket),
         )?;
         Ok(())
@@ -110,6 +142,7 @@ impl Renderer {
         frustum: &Frustum,
         use_hiz: bool,
         view: Mat4,
+        proj: Mat4,
         vp_mat: Mat4,
         level_scale: f32,
         sky_vis: f32,
@@ -246,6 +279,47 @@ impl Renderer {
             self.bind_dummy_vbs();
             self.last_draw_calls +=
                 self.draw_decal_batches(frustum, camera.pos, use_hiz, view, vp_mat, options)?;
+            unbind_ps_srvs(&self.ctx);
+            unsafe {
+                self.ctx.OMSetRenderTargets(None, None);
+                self.ctx
+                    .OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            }
+        }
+        if options.enable_vfx && !options.legacy_vfx_hlsl && self.vfx.has_gbuffer_decals() {
+            let gbuf_decal_rtvs = [
+                Some(self.targets.gbuf_rtv[0].clone()),
+                Some(self.targets.gbuf_rtv[1].clone()),
+                Some(self.targets.gbuf_rtv[2].clone()),
+            ];
+            unsafe {
+                self.ctx.OMSetRenderTargets(Some(&gbuf_decal_rtvs), None);
+            }
+            let hiz_opt = if use_hiz { Some(&self.hiz) } else { None };
+            self.last_draw_calls += self.vfx.render_gbuffer_decals(
+                &self.device,
+                &self.ctx,
+                camera.pos,
+                vp_mat,
+                proj,
+                frustum,
+                hiz_opt,
+                camera.near,
+                camera.far,
+                self.targets.width as f32,
+                self.targets.height as f32,
+                &self.targets.depth_copy_srv,
+                &self.targets.hdr_copy_srv,
+                self.post
+                    .current_adapted_lum_srv(options.enable_auto_exposure),
+                level_scale,
+                &self.ds_disabled,
+                &self.rs_cull_front,
+                &self.point_clamp,
+                &self.linear_clamp,
+                elapsed_sec,
+                options.show_furniture,
+            )?;
             unbind_ps_srvs(&self.ctx);
             unsafe {
                 self.ctx.OMSetRenderTargets(None, None);

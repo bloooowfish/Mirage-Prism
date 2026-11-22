@@ -613,7 +613,13 @@ fn avfx_r8_holodisplay_emit9_loop_scale_and_dpof() {
         .iter()
         .find(|p| {
             p.texture_path.contains("i1397_b_y.atex")
-                && matches!(p.kind, crate::assets::avfx::AvfxParticleKind::Model { model_index: 8 })
+                && matches!(
+                    p.kind,
+                    crate::assets::avfx::AvfxParticleKind::Model {
+                        model_index: 8,
+                        ..
+                    }
+                )
         })
         .expect("expected keyboard graphic particle Ptcl[19] (Modl[8], i1397_b_y.atex)");
     assert!(
@@ -633,7 +639,13 @@ fn avfx_r8_holodisplay_emit9_loop_scale_and_dpof() {
         .find(|p| {
             p.texture_path.contains("cybr008_y_bc1.atex")
                 && !p.additive
-                && matches!(p.kind, crate::assets::avfx::AvfxParticleKind::Model { model_index: 9 })
+                && matches!(
+                    p.kind,
+                    crate::assets::avfx::AvfxParticleKind::Model {
+                        model_index: 9,
+                        ..
+                    }
+                )
         })
         .expect("expected alpha background plate Ptcl[22] on Modl[9]");
     assert!(
@@ -2574,4 +2586,251 @@ fn r15_bgskin_joint_palette() {
             .any(|t| VsSrvRole::from_name(&t.name) == Some(VsSrvRole::JointMatrixArray) && t.slot == 0)
     });
     assert!(has_joint_srv, "expected g_JointMatrixArray VS SRV at slot 0 in bgskin.shpk");
+}
+
+#[test]
+fn r16_apricot_scene_key_selector_matrix() {
+    use crate::renderer::vfx::native_apricot::{
+        APRICOT_PASS_0, APRICOT_SHPK_PATHS, ApricotSceneRequest, ApricotShpkKind,
+        build_apricot_scene_keys,
+    };
+
+    let game = Path::new(GAME_DIR);
+    if !game.exists() {
+        println!("Skipping test: game dir not present");
+        return;
+    }
+    let mut assets = GameAssets::open(game).expect("open GameAssets");
+
+    let mut load = |path: &str| {
+        let bytes = assets.read_bytes(path).expect(path);
+        ShpkPackage::parse(path, &bytes).expect("parse apricot shpk")
+    };
+    let powder = load(APRICOT_SHPK_PATHS[0]);
+    let shape = load(APRICOT_SHPK_PATHS[1]);
+    let model = load(APRICOT_SHPK_PATHS[2]);
+    let light_model = load(APRICOT_SHPK_PATHS[3]);
+
+    let has_ps_cb = |pkg: &ShpkPackage, kind: ApricotShpkKind, req: ApricotSceneRequest, id: u32| {
+        let (ov, hard) = build_apricot_scene_keys(kind, &req);
+        let pass = pkg
+            .select_pass_weighted(&ov, &hard, APRICOT_PASS_0)
+            .expect("select pass");
+        pkg.pixel_shaders[pass.ps_index as usize]
+            .cbs
+            .iter()
+            .any(|c| c.id == id)
+    };
+    let has_ps_tex = |pkg: &ShpkPackage, kind: ApricotShpkKind, req: ApricotSceneRequest, id: u32| {
+        let (ov, hard) = build_apricot_scene_keys(kind, &req);
+        let pass = pkg
+            .select_pass_weighted(&ov, &hard, APRICOT_PASS_0)
+            .expect("select pass");
+        let ps = &pkg.pixel_shaders[pass.ps_index as usize];
+        ps.textures.iter().any(|t| t.id == id) || ps.samplers.iter().any(|s| s.id == id)
+    };
+
+    // Model + screen_refract -> g_SamplerColor1 + g_PS_ModelSpecificParameters
+    let req_refract = ApricotSceneRequest {
+        screen_refract: true,
+        ..Default::default()
+    };
+    assert!(has_ps_tex(&model, ApricotShpkKind::Model, req_refract, 0x77B7_4A36));
+    assert!(has_ps_cb(&model, ApricotShpkKind::Model, req_refract, 0x1FEB_F18F));
+
+    // Model + color1 + soft_particle -> g_SamplerDepth + g_PS_ViewProjectionInverseMatrix
+    let req_soft = ApricotSceneRequest {
+        color1_en: true,
+        soft_particle: true,
+        ..Default::default()
+    };
+    assert!(has_ps_tex(&model, ApricotShpkKind::Model, req_soft, 0x2C8F_F4B0));
+    assert!(has_ps_cb(&model, ApricotShpkKind::Model, req_soft, 0xAC2A_66C9));
+
+    // Model + 2 point lights -> g_PS_ModelLightParameters
+    let req_pt = ApricotSceneRequest {
+        point_light_count: 2,
+        ..Default::default()
+    };
+    assert!(has_ps_cb(&model, ApricotShpkKind::Model, req_pt, 0x988D_1ABE));
+
+    // Model + color1 + color2 + distortion -> Color1, Color2, Distortion
+    let req_multi = ApricotSceneRequest {
+        color1_en: true,
+        color2_en: true,
+        dist_en: true,
+        dist_t1: true,
+        ..Default::default()
+    };
+    assert!(has_ps_tex(&model, ApricotShpkKind::Model, req_multi, 0x77B7_4A36));
+    assert!(has_ps_tex(&model, ApricotShpkKind::Model, req_multi, 0xEEBE_1B8C));
+    assert!(has_ps_tex(&model, ApricotShpkKind::Model, req_multi, 0xD703_3544));
+
+    // Powder + color1 + color2alpha -> Color1
+    let req_powder = ApricotSceneRequest {
+        color1_en: true,
+        color1_c2a: true,
+        ..Default::default()
+    };
+    assert!(has_ps_tex(&powder, ApricotShpkKind::Powder, req_powder, 0x77B7_4A36));
+
+    // Shape + color1 + dist + uv_scale_1000 -> Color1 & Distortion
+    let req_shape = ApricotSceneRequest {
+        color1_en: true,
+        dist_en: true,
+        dist_t1: true,
+        uv_scale_1000: true,
+        ..Default::default()
+    };
+    assert!(has_ps_tex(&shape, ApricotShpkKind::Shape, req_shape, 0x77B7_4A36));
+    assert!(has_ps_tex(&shape, ApricotShpkKind::Shape, req_shape, 0xD703_3544));
+
+    // LightModel + color1 -> Color1
+    let req_lm = ApricotSceneRequest {
+        color1_en: true,
+        ..Default::default()
+    };
+    assert!(has_ps_tex(&light_model, ApricotShpkKind::LightModel, req_lm, 0x77B7_4A36));
+}
+
+#[test]
+fn r16_apricot_cb_pack_sizes_and_offsets() {
+    use glam::{Mat4, Vec3};
+    use std::mem::{size_of, size_of_val};
+    use crate::renderer::vfx::native_apricot::{
+        ApricotPowderVertex, ApricotShapeVertex, pack_apricot_decal_specific,
+        pack_apricot_document_params, pack_apricot_dof_coc_param, pack_apricot_instance_extra,
+        pack_apricot_mat4, pack_apricot_model_light_params, pack_apricot_model_specific,
+        pack_apricot_per_instance, pack_apricot_ps_parameters, pack_apricot_shading_params,
+        pack_apricot_tonemap_param, pack_apricot_uv_transform,
+    };
+
+    assert_eq!(size_of::<ApricotPowderVertex>(), 60);
+    assert_eq!(size_of::<ApricotShapeVertex>(), 80);
+
+    let m = pack_apricot_mat4(Mat4::IDENTITY);
+    let inst = pack_apricot_per_instance(Mat4::IDENTITY, 0.25, [1.0; 4]);
+    let doc = pack_apricot_document_params(1280.0, 720.0, 1.5, [1.0; 4], [0.0; 4], [0.1, 1000.0, 0.0, 1.0]);
+    let ms_on = pack_apricot_model_specific(
+        Vec3::new(1.0, 2.0, 3.0),
+        true,
+        2.5,
+        [0.1, 0.2, 0.3, 0.4],
+        [0.5, 0.6, 0.7, 0.8],
+        Vec3::ZERO,
+        [0.37, 0.61],
+    );
+    let ms_off = pack_apricot_model_specific(
+        Vec3::ZERO,
+        false,
+        2.5,
+        [0.0; 4],
+        [0.0; 4],
+        Vec3::ZERO,
+        [0.25, 0.75],
+    );
+    let ml = pack_apricot_model_light_params(
+        [0.2, 0.3, 0.4],
+        Vec3::Y,
+        [0.5, 0.6, 0.7],
+        Some((Vec3::new(1.0, 2.0, 3.0), [1.1, 1.2, 1.3], 5.0)),
+        Some((Vec3::new(-4.0, 5.0, 6.0), [2.1, 2.2, 2.3], 8.0)),
+    );
+    let uv_id = pack_apricot_uv_transform(&[], 0.0, false, false);
+    let uv_decal = pack_apricot_uv_transform(&[], 0.0, false, true);
+    let ps_p = pack_apricot_ps_parameters(0.15);
+    let shade = pack_apricot_shading_params([0.1; 3], [0.2; 3], Vec3::Z);
+    let dec = pack_apricot_decal_specific([1.0; 4], [0.5; 4]);
+    let tm = pack_apricot_tonemap_param(0.5, 1.0, 1.0);
+    let ex = pack_apricot_instance_extra(1.0, 1.0, 1.0, 0.0, 1.0);
+    let dof = pack_apricot_dof_coc_param(0.1, 0.01);
+
+    assert_eq!(size_of_val(&m), 64);
+    assert_eq!(size_of_val(&inst), 96);
+    assert_eq!(size_of_val(&doc), 80);
+    assert_eq!(size_of_val(&ms_on), 96);
+    assert_eq!(size_of_val(&ml), 112);
+    assert_eq!(size_of_val(&uv_id), 128);
+    assert_eq!(size_of_val(&ps_p), 16);
+    assert_eq!(size_of_val(&shade), 64);
+    assert_eq!(size_of_val(&dec), 32);
+    assert_eq!(size_of_val(&tm), 16);
+    assert_eq!(size_of_val(&ex), 32);
+    assert_eq!(size_of_val(&dof), 16);
+
+    // Check .xyw UV transform centered [-0.5, +0.5] -> [0, 1]: (-0.25, +0.25, 1.0) -> (0.25, 0.75)
+    let u = uv_id[0][0] * -0.25 + uv_id[0][1] * 0.25 + uv_id[0][3];
+    let v = uv_id[1][0] * -0.25 + uv_id[1][1] * 0.25 + uv_id[1][3];
+    assert!((u - 0.25).abs() < 1e-5 && (v - 0.75).abs() < 1e-5);
+
+    // Check decal_centered: (0.0, 0.0, 1.0) -> (0.5, 0.5)
+    let du = uv_decal[0][3];
+    let dv = uv_decal[1][3];
+    assert!((du - 0.5).abs() < 1e-5 && (dv - 0.5).abs() < 1e-5);
+
+    // Check viewport UV & Fresnel toggle in model_specific
+    assert!((ms_on[5][0] - 0.37).abs() < 1e-5 && (ms_on[5][1] - 0.61).abs() < 1e-5);
+    assert!((ms_on[1][3] - 2.5).abs() < 1e-5);
+    assert!((ms_off[1][3]).abs() < 1e-5);
+
+    // Check point light slots in model_light_params
+    assert_eq!(ml[3], [1.0, 2.0, 3.0, 0.0]);
+    assert_eq!(ml[4], [1.1, 1.2, 1.3, 5.0]);
+    assert_eq!(ml[5], [-4.0, 5.0, 6.0, 0.0]);
+    assert_eq!(ml[6], [2.1, 2.2, 2.3, 8.0]);
+}
+
+#[test]
+fn r16_apricot_decal_shpk_load() {
+    use crate::renderer::dxbc_ps_output_count;
+    use crate::renderer::vfx::native_apricot::{
+        APRICOT_DECAL_SHPK_PATHS, APRICOT_PASS_0, ApricotSceneRequest, ApricotShpkKind,
+        build_apricot_scene_keys,
+    };
+
+    let game = Path::new(GAME_DIR);
+    if !game.exists() {
+        println!("Skipping test: game dir not present");
+        return;
+    }
+    let mut assets = GameAssets::open(game).expect("open GameAssets");
+
+    let d_bytes = assets.read_bytes(APRICOT_DECAL_SHPK_PATHS[0]).unwrap();
+    let d_pkg = ShpkPackage::parse(APRICOT_DECAL_SHPK_PATHS[0], &d_bytes).unwrap();
+    let (ov, hard) = build_apricot_scene_keys(ApricotShpkKind::Decal, &ApricotSceneRequest::default());
+    let d_pass = d_pkg
+        .select_pass_weighted(&ov, &hard, APRICOT_PASS_0)
+        .expect("apricot_decal PASS_0");
+    let d_ps = &d_pkg.pixel_shaders[d_pass.ps_index as usize];
+    assert!(
+        d_ps.textures.iter().any(|t| t.id == 0x2C8F_F4B0)
+            || d_ps.samplers.iter().any(|s| s.id == 0x2C8F_F4B0),
+        "expected g_SamplerDepth on apricot_decal PS"
+    );
+    assert!(
+        d_ps.cbs.iter().any(|c| c.id == 0x3438_DAFC),
+        "expected g_PS_DecalSpecificParameters on apricot_decal PS"
+    );
+
+    let gb_bytes = assets.read_bytes(APRICOT_DECAL_SHPK_PATHS[1]).unwrap();
+    let gb_pkg = ShpkPackage::parse(APRICOT_DECAL_SHPK_PATHS[1], &gb_bytes).unwrap();
+    let (ov_gb, hard_gb) =
+        build_apricot_scene_keys(ApricotShpkKind::GBufferDecal, &ApricotSceneRequest::default());
+    let gb_pass = gb_pkg
+        .select_pass_weighted(&ov_gb, &hard_gb, APRICOT_PASS_0)
+        .expect("apricot_gbuffer_decal PASS_0");
+    let gb_ps = &gb_pkg.pixel_shaders[gb_pass.ps_index as usize];
+    assert!(
+        gb_ps.textures.iter().any(|t| t.id == 0x2C8F_F4B0)
+            || gb_ps.samplers.iter().any(|s| s.id == 0x2C8F_F4B0),
+        "expected g_SamplerDepth on apricot_gbuffer_decal PS"
+    );
+    assert!(
+        gb_ps.cbs.iter().any(|c| c.id == 0x3438_DAFC),
+        "expected g_PS_DecalSpecificParameters on apricot_gbuffer_decal PS"
+    );
+    assert!(
+        dxbc_ps_output_count(&gb_ps.bytecode) >= 2,
+        "expected >= 2 render target outputs on apricot_gbuffer_decal PS"
+    );
 }

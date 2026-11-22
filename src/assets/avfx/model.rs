@@ -42,6 +42,7 @@ pub(super) fn parse_modl_chunk(data: &[u8], start: usize, end: usize) -> AvfxMod
         return AvfxModel::default();
     }
 
+    let mut raw_vdrw = vbytes[..vcount * STRIDE].to_vec();
     let mut vertices = Vec::with_capacity(vcount);
     let mut max_alpha = 0.0f32;
     for vi in 0..vcount {
@@ -50,9 +51,10 @@ pub(super) fn parse_modl_chunk(data: &[u8], start: usize, end: usize) -> AvfxMod
         let py = f16::from_le_bytes([vbytes[o + 2], vbytes[o + 3]]).to_f32();
         let pz = f16::from_le_bytes([vbytes[o + 4], vbytes[o + 5]]).to_f32();
 
-        let nx = (vbytes[o + 8] as i8) as f32 / 127.0;
-        let ny = (vbytes[o + 9] as i8) as f32 / 127.0;
-        let nz = (vbytes[o + 10] as i8) as f32 / 127.0;
+        // DXBC verified: apricot_model VS subtracts 0.5 from R8G8B8A8_UNORM NORMAL0 (`127=0.0, 254=+1.0`).
+        let nx = (vbytes[o + 8] as f32 / 255.0 - 0.5) * 2.0;
+        let ny = (vbytes[o + 9] as f32 / 255.0 - 0.5) * 2.0;
+        let nz = (vbytes[o + 10] as f32 / 255.0 - 0.5) * 2.0;
         let n = Vec3::new(nx, ny, nz).normalize_or(Vec3::Y);
 
         let cr = vbytes[o + 16] as f32 / 255.0;
@@ -77,8 +79,19 @@ pub(super) fn parse_modl_chunk(data: &[u8], start: usize, end: usize) -> AvfxMod
     }
 
     if max_alpha <= 0.001 {
-        for v in &mut vertices {
+        for (vi, v) in vertices.iter_mut().enumerate() {
             v.color[3] = 1.0;
+            raw_vdrw[vi * STRIDE + 19] = 255;
+        }
+    }
+    let has_uv2 = (0..vcount).any(|vi| {
+        let o = vi * STRIDE + 28;
+        raw_vdrw[o..o + 8].iter().any(|&b| b != 0)
+    });
+    if !has_uv2 {
+        for vi in 0..vcount {
+            let o = vi * STRIDE;
+            raw_vdrw.copy_within(o + 20..o + 28, o + 28);
         }
     }
 
@@ -95,5 +108,9 @@ pub(super) fn parse_modl_chunk(data: &[u8], start: usize, end: usize) -> AvfxMod
         }
     }
 
-    AvfxModel { vertices, indices }
+    AvfxModel {
+        vertices,
+        indices,
+        raw_vdrw,
+    }
 }
