@@ -17,6 +17,7 @@ use super::culling::Frustum;
 use super::d3d_helpers::{unbind_ps_srvs, update_dynamic_buffer};
 use super::params::{pack_ambient_param_array, pack_water_parameter_ex};
 use super::types::{BatchPass, GtaoQuality, PresentParam, RenderOptions, SsrQuality};
+use crate::assets::avfx::ApricotRenderBucket;
 use crate::assets::env::EvaluatedEnv;
 use crate::renderer::camera::{Camera, pack_common_parameter};
 
@@ -37,6 +38,69 @@ impl Renderer {
                 Some(dummy_zero_offsets.as_ptr()),
             );
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_vfx_bucket(
+        &mut self,
+        camera: &Camera,
+        frustum: &Frustum,
+        view: Mat4,
+        proj: Mat4,
+        w: f32,
+        h: f32,
+        use_hiz: bool,
+        eval_env: &EvaluatedEnv,
+        level_scale: f32,
+        elapsed_sec: f32,
+        options: RenderOptions,
+        bucket: ApricotRenderBucket,
+        bind_dof_mask: bool,
+    ) -> Result<()> {
+        if !options.enable_vfx || !self.vfx.has_bucket(bucket) {
+            return Ok(());
+        }
+        unbind_ps_srvs(&self.ctx);
+        unsafe {
+            if bind_dof_mask {
+                let rtvs = [
+                    Some(self.targets.hdr_rtv.clone()),
+                    Some(self.vfx.dof_mask_rtv().clone()),
+                ];
+                self.ctx
+                    .OMSetRenderTargets(Some(&rtvs), Some(&self.targets.depth_dsv));
+            } else {
+                self.ctx.OMSetRenderTargets(
+                    Some(&[Some(self.targets.hdr_rtv.clone())]),
+                    Some(&self.targets.depth_dsv),
+                );
+            }
+        }
+        let hiz_opt = if use_hiz { Some(&self.hiz) } else { None };
+        self.last_draw_calls += self.vfx.render(
+            &self.ctx,
+            camera.pos,
+            view.inverse(),
+            proj * view,
+            frustum,
+            hiz_opt,
+            camera.near,
+            camera.far,
+            w,
+            h,
+            &self.targets.depth_copy_srv,
+            self.post
+                .current_adapted_lum_srv(options.enable_auto_exposure),
+            1.0,
+            eval_env.tonemap_blend,
+            level_scale,
+            &self.ds_depth_read_only,
+            &self.rs_cull_none,
+            elapsed_sec,
+            options.show_furniture,
+            Some(bucket),
+        )?;
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -155,6 +219,39 @@ impl Renderer {
             self.ctx.OMSetRenderTargets(None, None);
             self.ctx
                 .CopyResource(&self.targets.depth_copy_tex, &self.targets.depth_tex);
+        }
+        // Pass 2 DecalRenderer (`0x140296050`): runs right after depth copy onto G-Buffer [0,1,2,4]
+        if self.has_visible_forward_batches(
+            frustum,
+            camera.pos,
+            use_hiz,
+            options.show_furniture,
+            "decal",
+        ) {
+            let decal_rtvs = [
+                Some(self.targets.gbuf_rtv[0].clone()),
+                Some(self.targets.gbuf_rtv[1].clone()),
+                Some(self.targets.gbuf_rtv[2].clone()),
+                Some(self.targets.gbuf_rtv[4].clone()),
+            ];
+            unsafe {
+                self.ctx
+                    .OMSetRenderTargets(Some(&decal_rtvs), Some(&self.targets.depth_dsv));
+                self.ctx
+                    .OMSetBlendState(&self.bs_alpha, Some(&[0.0; 4]), 0xFFFF_FFFF);
+                self.ctx.OMSetDepthStencilState(&self.ds_depth_read_only, 0);
+                self.ctx
+                    .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            }
+            self.bind_dummy_vbs();
+            self.last_draw_calls +=
+                self.draw_decal_batches(frustum, camera.pos, use_hiz, view, vp_mat, options)?;
+            unbind_ps_srvs(&self.ctx);
+            unsafe {
+                self.ctx.OMSetRenderTargets(None, None);
+                self.ctx
+                    .OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            }
         }
         if options.debug_mode != 7 {
             self.hiz.dispatch_and_copy(
@@ -408,7 +505,6 @@ impl Renderer {
             );
             self.ctx
                 .OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
-            self.ctx.OMSetDepthStencilState(&self.ds_composite, 0);
             self.ctx.RSSetState(&self.rs_cull_back);
             self.ctx.IASetInputLayout(&self.native.comp_layout);
             let comp_stride = 16u32;
@@ -462,7 +558,36 @@ impl Renderer {
             ];
             self.ctx.PSSetShaderResources(0, Some(&comp_srvs));
             self.ctx.PSSetSamplers(0, Some(&comp_samps));
+            // Pass 1 (`0x1402946F4`): BG (0x10) / Terrain (0x80), Ref=0x00 NOT_EQUAL, clear upper nibble
+            self.ctx.OMSetDepthStencilState(&self.ds_composite_bg, 0x00);
             self.ctx.Draw(3, 0);
+            // Pass 2 (`0x140294766`): Chara/Model (0x20), Ref=0x20 EQUAL, clear upper nibble
+            self.ctx
+                .OMSetDepthStencilState(&self.ds_composite_chara, 0x20);
+            self.ctx.Draw(3, 0);
+        }
+
+        // View 30 Pass 6/7/8 VFX buckets (before SSR / Water)
+        for bucket in [
+            ApricotRenderBucket::Pass6PostComposite,
+            ApricotRenderBucket::Pass7SkyLayer,
+            ApricotRenderBucket::Pass8PreWater,
+        ] {
+            self.dispatch_vfx_bucket(
+                camera,
+                frustum,
+                view,
+                proj,
+                w,
+                h,
+                use_hiz,
+                eval_env,
+                level_scale,
+                elapsed_sec,
+                options,
+                bucket,
+                false,
+            )?;
         }
 
         // 7a / Pass 9. HALF-RES HI-Z + GENERAL SSR + WATER SSR
@@ -558,6 +683,22 @@ impl Renderer {
             }
         }
 
+        self.dispatch_vfx_bucket(
+            camera,
+            frustum,
+            view,
+            proj,
+            w,
+            h,
+            use_hiz,
+            eval_env,
+            level_scale,
+            elapsed_sec,
+            options,
+            ApricotRenderBucket::Pass9PostSsr,
+            false,
+        )?;
+
         // 7b. WATER PASS (PASS_WATER outputs sqrt-HDR after internal refraction -> bs_opaque)
         if has_water {
             unbind_ps_srvs(&self.ctx);
@@ -590,6 +731,66 @@ impl Renderer {
                 ssr_active,
             )?;
         }
+
+        if has_water && ((eval_env.fog_enabled && options.debug_mode == 1) || options.enable_vfx) {
+            unsafe {
+                self.ctx.OMSetRenderTargets(None, None);
+                self.ctx
+                    .CopyResource(&self.targets.depth_copy_tex, &self.targets.depth_tex);
+            }
+        }
+
+        // Pass 10a. RETAIL `Fog_GU.shcd` (before Forward Transparent / Main VFX)
+        if eval_env.fog_enabled && options.debug_mode == 1 {
+            unbind_ps_srvs(&self.ctx);
+            unsafe {
+                self.ctx.OMSetRenderTargets(None, None);
+                self.ctx
+                    .CopyResource(&self.targets.hdr_copy_tex, &self.targets.hdr_tex);
+            }
+            self.post.run_fog_pass(
+                &self.ctx,
+                &self.targets.hdr_rtv,
+                &self.targets.hdr_copy_srv,
+                &self.targets.depth_copy_srv,
+                &self.linear_clamp,
+                &self.point_clamp,
+                &self.rs_cull_none,
+                eval_env,
+                camera.pos,
+                view,
+                proj,
+                camera.near,
+                camera.far,
+                options.is_indoor,
+            )?;
+        }
+
+        if options.enable_vfx
+            && (self.vfx.has_bucket(ApricotRenderBucket::Pass10PostFog)
+                || self.vfx.has_bucket(ApricotRenderBucket::Pass11MainVfx))
+        {
+            unsafe {
+                self.ctx
+                    .ClearRenderTargetView(self.vfx.dof_mask_rtv(), &[0.0; 4]);
+            }
+        }
+
+        self.dispatch_vfx_bucket(
+            camera,
+            frustum,
+            view,
+            proj,
+            w,
+            h,
+            use_hiz,
+            eval_env,
+            level_scale,
+            elapsed_sec,
+            options,
+            ApricotRenderBucket::Pass10PostFog,
+            true,
+        )?;
 
         // 7c. FORWARD TRANSPARENT PASS
         if self.has_visible_forward_batches(
@@ -662,38 +863,22 @@ impl Renderer {
             )?;
         }
 
-        // 7e. .AVFX FURNITURE PARTICLE BILLBOARDS / RIBBONS / MODELS
-        if options.enable_vfx {
-            unbind_ps_srvs(&self.ctx);
-            unsafe {
-                self.ctx.OMSetRenderTargets(
-                    Some(&[Some(self.targets.hdr_rtv.clone())]),
-                    Some(&self.targets.depth_dsv),
-                );
-            }
-            let hiz_opt = if use_hiz { Some(&self.hiz) } else { None };
-            self.last_draw_calls += self.vfx.render(
-                &self.ctx,
-                camera.pos,
-                view.inverse(),
-                proj * view,
-                frustum,
-                hiz_opt,
-                camera.near,
-                camera.far,
-                w,
-                h,
-                &self.targets.depth_copy_srv,
-                self.post.current_adapted_lum_srv(options.enable_auto_exposure),
-                1.0,
-                eval_env.tonemap_blend,
-                level_scale,
-                &self.ds_depth_read_only,
-                &self.rs_cull_none,
-                elapsed_sec,
-                options.show_furniture,
-            )?;
-        }
+        // 7e. View 30 Pass 11 .AVFX FURNITURE PARTICLE BILLBOARDS / RIBBONS / MODELS
+        self.dispatch_vfx_bucket(
+            camera,
+            frustum,
+            view,
+            proj,
+            w,
+            h,
+            use_hiz,
+            eval_env,
+            level_scale,
+            elapsed_sec,
+            options,
+            ApricotRenderBucket::Pass11MainVfx,
+            true,
+        )?;
         Ok(())
     }
 

@@ -60,12 +60,75 @@ pub struct AmbKeyframe {
 #[derive(Clone, Copy, Debug)]
 pub struct ColorFilterKey {
     pub time_sec: f32,
-    pub strength: f32,
+    pub hue: f32,
     pub saturation: f32,
     pub brightness: f32,
     pub contrast: f32,
+    pub tint_rgb: [f32; 3],
+    pub strength: f32,
+    pub sepia: f32,
+    pub grayscale: f32,
+    pub negative: f32,
     pub black_point: f32,
     pub white_point: f32,
+    pub curve_mid: f32,
+    pub curve_s: f32,
+    pub dark_saturation: f32,
+    pub dark_threshold: f32,
+    pub dark_range: f32,
+    pub dark_tint_strength: f32,
+    pub dark_tint_rgb: [f32; 3],
+}
+
+impl Default for ColorFilterKey {
+    fn default() -> Self {
+        Self {
+            time_sec: 0.0,
+            hue: 0.0,
+            saturation: 0.0,
+            brightness: 0.0,
+            contrast: 0.0,
+            tint_rgb: [0.0; 3],
+            strength: 0.0,
+            sepia: 0.0,
+            grayscale: 0.0,
+            negative: 0.0,
+            black_point: 0.0,
+            white_point: 1.0,
+            curve_mid: 0.0,
+            curve_s: 0.0,
+            dark_saturation: 0.0,
+            dark_threshold: 0.0,
+            dark_range: 0.0,
+            dark_tint_strength: 0.0,
+            dark_tint_rgb: [0.0; 3],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FogKey {
+    pub time_sec: f32,
+    pub fog_color: [f32; 3],
+    pub fog_start_distance: f32,
+    pub fog_intensity_0: f32,
+    pub fog_fade_distance: f32,
+    pub fog_intensity_1: f32,
+    pub fog_blend: f32,
+    pub is_dawntrail: bool,
+    pub fog_density: f32,
+    pub exp_fog_height: f32,
+    pub fog_height_falloff: f32,
+    pub start_distance: f32,
+    pub fog_min_opacity: f32,
+    pub fog_density_2: f32,
+    pub exp_fog_height_2_delta: f32,
+    pub fog_height_falloff_2: f32,
+    pub inscatter_start: f32,
+    pub inscatter_intensity: f32,
+    pub inscatter_exponent: f32,
+    pub inscatter_color: [f32; 3],
+    pub use_height_fog_update: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -100,12 +163,15 @@ pub struct EvaluatedEnv {
     pub amb_sh_r: [f32; 4],
     pub amb_sh_g: [f32; 4],
     pub amb_sh_b: [f32; 4],
+    pub color_filter: ColorFilterKey,
     pub color_filter_strength: f32,
     pub color_filter_saturation: f32,
     pub color_filter_brightness: f32,
     pub color_filter_contrast: f32,
     pub color_filter_black_point: f32,
     pub color_filter_white_point: f32,
+    pub fog: FogKey,
+    pub fog_enabled: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -167,6 +233,7 @@ pub struct ZoneEnvironment {
     pub fake_specular_keys: Vec<FakeSpecularKey>,
     pub tonemap_keys: Vec<ToneMapKey>,
     pub color_filter_keys: Vec<ColorFilterKey>,
+    pub fog_keys: Vec<FogKey>,
 }
 
 impl Default for ZoneEnvironment {
@@ -206,15 +273,16 @@ impl Default for ZoneEnvironment {
             tonemap_max_exp: 3.0,
             tonemap_exposure: 1.0,
             color_filter_strength: 0.0,
-            color_filter_saturation: 1.0,
+            color_filter_saturation: 0.0,
             color_filter_brightness: 0.0,
-            color_filter_contrast: 1.0,
+            color_filter_contrast: 0.0,
             color_filter_black_point: 0.0,
             color_filter_white_point: 1.0,
             lighting_keys: Vec::new(),
             fake_specular_keys: Vec::new(),
             tonemap_keys: Vec::new(),
             color_filter_keys: Vec::new(),
+            fog_keys: Vec::new(),
         };
         let noon = env.evaluate(12.0);
         env.sunlight_color_linear = noon.key_light_rgb;
@@ -443,24 +511,68 @@ impl ZoneEnvironment {
         let cf = if !self.color_filter_keys.is_empty() {
             sample_cyclic(&self.color_filter_keys, time_sec, |a, b, t| ColorFilterKey {
                 time_sec: 0.0,
-                strength: lerp(a.strength, b.strength, t),
+                hue: lerp(a.hue, b.hue, t),
                 saturation: lerp(a.saturation, b.saturation, t),
                 brightness: lerp(a.brightness, b.brightness, t),
                 contrast: lerp(a.contrast, b.contrast, t),
+                tint_rgb: lerp3(a.tint_rgb, b.tint_rgb, t),
+                strength: lerp(a.strength, b.strength, t),
+                sepia: lerp(a.sepia, b.sepia, t),
+                grayscale: lerp(a.grayscale, b.grayscale, t),
+                negative: lerp(a.negative, b.negative, t),
                 black_point: lerp(a.black_point, b.black_point, t),
                 white_point: lerp(a.white_point, b.white_point, t),
+                curve_mid: lerp(a.curve_mid, b.curve_mid, t),
+                curve_s: lerp(a.curve_s, b.curve_s, t),
+                dark_saturation: lerp(a.dark_saturation, b.dark_saturation, t),
+                dark_threshold: lerp(a.dark_threshold, b.dark_threshold, t),
+                dark_range: lerp(a.dark_range, b.dark_range, t),
+                dark_tint_strength: lerp(a.dark_tint_strength, b.dark_tint_strength, t),
+                dark_tint_rgb: lerp3(a.dark_tint_rgb, b.dark_tint_rgb, t),
             })
         } else {
             ColorFilterKey {
-                time_sec: 0.0,
-                strength: self.color_filter_strength,
                 saturation: self.color_filter_saturation,
                 brightness: self.color_filter_brightness,
                 contrast: self.color_filter_contrast,
+                strength: self.color_filter_strength,
                 black_point: self.color_filter_black_point,
                 white_point: self.color_filter_white_point,
+                ..ColorFilterKey::default()
             }
         };
+
+        let fog = if !self.fog_keys.is_empty() {
+            sample_cyclic(&self.fog_keys, time_sec, |a, b, t| FogKey {
+                time_sec: 0.0,
+                fog_color: lerp3(a.fog_color, b.fog_color, t),
+                fog_start_distance: lerp(a.fog_start_distance, b.fog_start_distance, t),
+                fog_intensity_0: lerp(a.fog_intensity_0, b.fog_intensity_0, t),
+                fog_fade_distance: lerp(a.fog_fade_distance, b.fog_fade_distance, t),
+                fog_intensity_1: lerp(a.fog_intensity_1, b.fog_intensity_1, t),
+                fog_blend: lerp(a.fog_blend, b.fog_blend, t),
+                is_dawntrail: a.is_dawntrail || b.is_dawntrail,
+                fog_density: lerp(a.fog_density, b.fog_density, t),
+                exp_fog_height: lerp(a.exp_fog_height, b.exp_fog_height, t),
+                fog_height_falloff: lerp(a.fog_height_falloff, b.fog_height_falloff, t),
+                start_distance: lerp(a.start_distance, b.start_distance, t),
+                fog_min_opacity: lerp(a.fog_min_opacity, b.fog_min_opacity, t),
+                fog_density_2: lerp(a.fog_density_2, b.fog_density_2, t),
+                exp_fog_height_2_delta: lerp(a.exp_fog_height_2_delta, b.exp_fog_height_2_delta, t),
+                fog_height_falloff_2: lerp(a.fog_height_falloff_2, b.fog_height_falloff_2, t),
+                inscatter_start: lerp(a.inscatter_start, b.inscatter_start, t),
+                inscatter_intensity: lerp(a.inscatter_intensity, b.inscatter_intensity, t),
+                inscatter_exponent: lerp(a.inscatter_exponent, b.inscatter_exponent, t),
+                inscatter_color: lerp3(a.inscatter_color, b.inscatter_color, t),
+                use_height_fog_update: a.use_height_fog_update || b.use_height_fog_update,
+            })
+        } else {
+            FogKey::default()
+        };
+        let fog_enabled = !self.fog_keys.is_empty()
+            && (fog.fog_intensity_0 > 1e-4
+                || fog.fog_density > 1e-6
+                || fog.fog_density_2 > 1e-6);
 
         EvaluatedEnv {
             sun_dir,
@@ -493,12 +605,15 @@ impl ZoneEnvironment {
             amb_sh_r,
             amb_sh_g,
             amb_sh_b,
+            color_filter: cf,
             color_filter_strength: cf.strength,
             color_filter_saturation: cf.saturation,
             color_filter_brightness: cf.brightness,
             color_filter_contrast: cf.contrast,
             color_filter_black_point: cf.black_point,
             color_filter_white_point: cf.white_point,
+            fog,
+            fog_enabled,
         }
     }
 }
@@ -549,6 +664,12 @@ impl TimedKey for AmbKeyframe {
 }
 
 impl TimedKey for ColorFilterKey {
+    fn time_sec(&self) -> f32 {
+        self.time_sec
+    }
+}
+
+impl TimedKey for FogKey {
     fn time_sec(&self) -> f32 {
         self.time_sec
     }
@@ -934,43 +1055,153 @@ pub fn apply_envb_for_weather(envb: &Envb, target_weather_id: Option<u16>, env: 
                         }
                     }
                     EnvTimelineElement::ColorFilter(list) => {
+                        let sane = |v: f32, lo: f32, hi: f32, def: f32| {
+                            if v.is_finite() { v.clamp(lo, hi) } else { def }
+                        };
                         for cf in list {
-                            let bp = if cf.lut_input_black_point.is_finite() {
-                                cf.lut_input_black_point.clamp(0.0, 0.5)
-                            } else {
-                                0.0
-                            };
-                            let wp = if cf.lut_input_white_point.is_finite()
-                                && cf.lut_input_white_point > bp + 0.05
-                            {
-                                cf.lut_input_white_point.clamp(0.5, 1.0)
+                            let bp = sane(cf.lut_input_black_point, 0.0, 0.99, 0.0);
+                            let wp = if cf.lut_input_white_point.is_finite() {
+                                cf.lut_input_white_point.clamp(bp + 0.01, 1.0)
                             } else {
                                 1.0
                             };
+                            let tint_int = sane(cf.filter_color.intensity, 0.0, 4.0, 1.0);
+                            let tint_rgb = [
+                                (cf.filter_color.red as f32 / 255.0) * tint_int,
+                                (cf.filter_color.green as f32 / 255.0) * tint_int,
+                                (cf.filter_color.blue as f32 / 255.0) * tint_int,
+                            ];
+                            let (dark_sat, dark_tx, dark_ty, dark_tz, dark_rgb) = if cf.is_dawntrail
+                            {
+                                let d_int = sane(cf.dark_filter_tint_color.intensity, 0.0, 4.0, 1.0);
+                                (
+                                    sane(cf.dark_filter_saturation, -1.0, 1.0, 0.0),
+                                    sane(cf.dark_filter_parameter_x, 0.0, 1.0, 0.0),
+                                    sane(cf.dark_filter_parameter_y, 0.0, 2.0, 0.0),
+                                    sane(cf.dark_filter_tint_amount_and_parameter_z, 0.0, 1.0, 0.0),
+                                    [
+                                        (cf.dark_filter_tint_color.red as f32 / 255.0) * d_int,
+                                        (cf.dark_filter_tint_color.green as f32 / 255.0) * d_int,
+                                        (cf.dark_filter_tint_color.blue as f32 / 255.0) * d_int,
+                                    ],
+                                )
+                            } else {
+                                (0.0, 0.0, 0.0, 0.0, [0.0; 3])
+                            };
                             env.color_filter_keys.push(ColorFilterKey {
                                 time_sec: cf.time.rem_euclid(DAY_SECONDS),
-                                strength: if cf.filter_intensity.is_finite() {
-                                    cf.filter_intensity.clamp(0.0, 1.0)
-                                } else {
-                                    0.0
-                                },
-                                saturation: if cf.saturation.is_finite() {
-                                    cf.saturation.clamp(0.0, 2.0)
-                                } else {
-                                    1.0
-                                },
-                                brightness: if cf.brightness.is_finite() {
-                                    cf.brightness.clamp(-1.0, 1.0)
-                                } else {
-                                    0.0
-                                },
-                                contrast: if cf.contrast.is_finite() {
-                                    cf.contrast.clamp(0.1, 3.0)
-                                } else {
-                                    1.0
-                                },
+                                hue: sane(cf.hue, -180.0, 180.0, 0.0),
+                                saturation: sane(cf.saturation, -1.0, 1.0, 0.0),
+                                brightness: sane(cf.brightness, -1.0, 1.0, 0.0),
+                                contrast: sane(cf.contrast, -1.0, 1.0, 0.0),
+                                tint_rgb,
+                                strength: sane(cf.filter_intensity, 0.0, 1.0, 0.0),
+                                sepia: sane(cf.sepia, 0.0, 1.0, 0.0),
+                                grayscale: sane(cf.grayscale, 0.0, 1.0, 0.0),
+                                negative: sane(cf.negative, 0.0, 1.0, 0.0),
                                 black_point: bp,
                                 white_point: wp,
+                                curve_mid: 0.0,
+                                curve_s: 0.0,
+                                dark_saturation: dark_sat,
+                                dark_threshold: dark_tx,
+                                dark_range: dark_ty,
+                                dark_tint_strength: dark_tz,
+                                dark_tint_rgb: dark_rgb,
+                            });
+                        }
+                    }
+                    EnvTimelineElement::VerticalFog(list) => {
+                        let sane = |v: f32, lo: f32, hi: f32, def: f32| {
+                            if v.is_finite() { v.clamp(lo, hi) } else { def }
+                        };
+                        for vf in list {
+                            let f_int = sane(vf.fog_color.intensity, 0.0, 8.0, 1.0);
+                            let in_col = if vf.is_dawntrail {
+                                let i_int =
+                                    sane(vf.directional_inscattering_color.intensity, 0.0, 8.0, 1.0);
+                                [
+                                    (vf.directional_inscattering_color.red as f32 / 255.0) * i_int,
+                                    (vf.directional_inscattering_color.green as f32 / 255.0)
+                                        * i_int,
+                                    (vf.directional_inscattering_color.blue as f32 / 255.0) * i_int,
+                                ]
+                            } else {
+                                [0.0; 3]
+                            };
+                            env.fog_keys.push(FogKey {
+                                time_sec: vf.time.rem_euclid(DAY_SECONDS),
+                                fog_color: [
+                                    (vf.fog_color.red as f32 / 255.0) * f_int,
+                                    (vf.fog_color.green as f32 / 255.0) * f_int,
+                                    (vf.fog_color.blue as f32 / 255.0) * f_int,
+                                ],
+                                fog_start_distance: sane(vf.fog_start_distance, 0.0, 10000.0, 0.0),
+                                fog_intensity_0: sane(vf.fog_intensity_0, 0.0, 1.0, 0.0),
+                                fog_fade_distance: sane(vf.fog_fade_distance, 1.0, 50000.0, 500.0),
+                                fog_intensity_1: sane(vf.fog_intensity_1, 0.0, 1.0, 0.0),
+                                fog_blend: sane(vf.fog_blend, 0.0, 1.0, 0.0),
+                                is_dawntrail: vf.is_dawntrail,
+                                fog_density: if vf.is_dawntrail {
+                                    sane(vf.fog_density, 0.0, 100.0, 0.0) * 0.01
+                                } else {
+                                    0.0
+                                },
+                                exp_fog_height: if vf.is_dawntrail && vf.exp_fog_height.is_finite()
+                                {
+                                    vf.exp_fog_height
+                                } else {
+                                    0.0
+                                },
+                                fog_height_falloff: if vf.is_dawntrail {
+                                    sane(vf.fog_height_falloff, 0.0, 100.0, 0.2) * 0.05
+                                } else {
+                                    0.01
+                                },
+                                start_distance: if vf.is_dawntrail {
+                                    sane(vf.start_distance, 0.0, 10000.0, 0.0)
+                                } else {
+                                    0.0
+                                },
+                                fog_min_opacity: if vf.is_dawntrail {
+                                    sane(vf.fog_min_opacity, 0.0, 1.0, 0.0)
+                                } else {
+                                    0.0
+                                },
+                                fog_density_2: if vf.is_dawntrail {
+                                    sane(vf.fog_density_2_percent, 0.0, 100.0, 0.0) * 0.01
+                                } else {
+                                    0.0
+                                },
+                                exp_fog_height_2_delta: if vf.is_dawntrail
+                                    && vf.exp_fog_height_2_delta.is_finite()
+                                {
+                                    vf.exp_fog_height_2_delta
+                                } else {
+                                    0.0
+                                },
+                                fog_height_falloff_2: if vf.is_dawntrail {
+                                    sane(vf.fog_height_falloff_2, 0.0, 100.0, 0.2) * 0.05
+                                } else {
+                                    0.01
+                                },
+                                inscatter_start: if vf.is_dawntrail {
+                                    sane(vf.directional_inscattering_start_distance, 0.0, 10000.0, 0.0)
+                                } else {
+                                    0.0
+                                },
+                                inscatter_intensity: if vf.is_dawntrail {
+                                    sane(vf.directional_inscattering_color_intensity, 0.0, 10.0, 0.0)
+                                } else {
+                                    0.0
+                                },
+                                inscatter_exponent: if vf.is_dawntrail {
+                                    sane(vf.directional_inscattering_exponent, 1.0, 64.0, 4.0)
+                                } else {
+                                    4.0
+                                },
+                                inscatter_color: in_col,
+                                use_height_fog_update: vf.is_dawntrail && vf.use_height_fog_update,
                             });
                         }
                     }
@@ -987,6 +1218,8 @@ pub fn apply_envb_for_weather(envb: &Envb, target_weather_id: Option<u16>, env: 
     env.tonemap_keys
         .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
     env.color_filter_keys
+        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    env.fog_keys
         .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
 
     let eval = env.evaluate(12.0);

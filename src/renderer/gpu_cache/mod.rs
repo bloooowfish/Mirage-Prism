@@ -23,7 +23,7 @@ use crate::assets::mdl::{RawMdl, RawMesh};
 use crate::assets::mtrl::MtrlFile;
 use crate::assets::shpk::{
     NodePass, PASS_G_OPAQUE, PASS_G_SEMITRANSPARENCY, PASS_LIGHTING_SEMITRANSPARENCY, PASS_WATER,
-    StageResource, WATER_KEY_GET_RLR, WATER_VAL_RLR_ON,
+    StageResource, WATER_KEY_GET_RLR, WATER_VAL_RLR_ON, build_bg_scene_overrides,
 };
 use crate::renderer::shaders::ShaderCache;
 
@@ -41,6 +41,8 @@ pub enum CbRole {
     Material,
     PbrCommon,
     Wetness,
+    WavingParam,
+    DecalParam,
     Common,
     AmbientParam,
     AmbientExtra,
@@ -58,6 +60,8 @@ impl CbRole {
             "g_MaterialParameter" => Self::Material,
             "g_PbrParameterCommon" => Self::PbrCommon,
             "g_WetnessParameter" => Self::Wetness,
+            "g_WavingParam" => Self::WavingParam,
+            "g_DecalParameter" => Self::DecalParam,
             "g_CommonParameter" => Self::Common,
             "g_AmbientParam" => Self::AmbientParam,
             "g_AmbientExtra" => Self::AmbientExtra,
@@ -71,6 +75,7 @@ impl CbRole {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SysTexRole {
+    Depth,
     VPosition,
     LightDiffuse,
     LightSpecular,
@@ -91,6 +96,7 @@ pub enum SysTexRole {
 impl SysTexRole {
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
+            "g_SamplerDepth" => Some(Self::Depth),
             "g_SamplerVPosition" => Some(Self::VPosition),
             "g_SamplerLightDiffuse" => Some(Self::LightDiffuse),
             "g_SamplerLightSpecular" => Some(Self::LightSpecular),
@@ -145,6 +151,7 @@ pub struct GpuMaterial {
     pub is_transparent: bool,
     pub is_water: bool,
     pub is_lightshaft: bool,
+    pub is_decal: bool,
     pub sys_tex_slots: Vec<(u32, SysTexRole)>,
     pub sys_sampler_slots: Vec<(u32, SysTexRole)>,
     pub ps_srvs: [Option<ID3D11ShaderResourceView>; 16],
@@ -435,6 +442,7 @@ impl GpuCache {
 
         let is_water = shpk_path.ends_with("water.shpk");
         let is_lightshaft = shpk_path.ends_with("lightshaft.shpk");
+        let is_decal = shpk_path.ends_with("bgdecal.shpk");
         let (pass, material_cb_bytes, g_semi_pass, l_semi_pass, rlr_pass) = {
             let pkg = shaders
                 .get_shpk(&shpk_path)
@@ -442,6 +450,19 @@ impl GpuCache {
             let primary = if is_water {
                 pkg.select_pass_by_id(&[], &mtrl.shader_keys, PASS_WATER)
                     .or_else(|| pkg.select_main_pass(&mtrl.shader_keys))
+            } else if !is_lightshaft && !is_decal && mtrl.has_additional_data {
+                let ov_parallax = build_bg_scene_overrides(mtrl.data_flags, true, false, false);
+                pkg.select_node_with_scene_keys(
+                    &ov_parallax,
+                    &mtrl.shader_keys,
+                    [crate::assets::xiv_crc("Default"), crate::assets::xiv_crc("SUB_VIEW_MAIN")],
+                )
+                .and_then(|_| pkg.select_main_pass_with_scene_keys(&ov_parallax, &mtrl.shader_keys))
+                .or_else(|| {
+                    let ov_normal =
+                        build_bg_scene_overrides(mtrl.data_flags, false, false, false);
+                    pkg.select_main_pass_with_scene_keys(&ov_normal, &mtrl.shader_keys)
+                })
             } else {
                 pkg.select_main_pass(&mtrl.shader_keys)
             };
@@ -513,6 +534,7 @@ impl GpuCache {
             is_transparent,
             is_water,
             is_lightshaft,
+            is_decal,
             sys_tex_slots: main_bind.sys_tex_slots,
             sys_sampler_slots: main_bind.sys_sampler_slots,
             ps_srvs: main_bind.ps_srvs,

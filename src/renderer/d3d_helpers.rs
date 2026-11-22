@@ -16,7 +16,8 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE, D3D11_RASTERIZER_DESC,
     D3D11_RENDER_TARGET_BLEND_DESC, D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_SAMPLER_DESC,
     D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_REPLACE,
-    D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE_ADDRESS_BORDER, D3D11_TEXTURE_ADDRESS_MODE,
+    D3D11_STENCIL_OP_ZERO, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE_ADDRESS_BORDER,
+    D3D11_TEXTURE_ADDRESS_MODE,
     D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_USAGE_IMMUTABLE,
     D3D11_USAGE_STAGING, ID3D11BlendState, ID3D11Buffer, ID3D11DepthStencilState,
     ID3D11DepthStencilView, ID3D11Device, ID3D11DeviceContext, ID3D11RasterizerState,
@@ -796,11 +797,13 @@ pub(super) fn create_local_light_ds(device: &ID3D11Device) -> Result<ID3D11Depth
     Ok(ds.unwrap())
 }
 
-pub(super) fn create_composite_ds(device: &ID3D11Device) -> Result<ID3D11DepthStencilState> {
+/// Retail `bg_composite` Pass 1 (`0x1402946F4`): `ReadMask = 0x90`, `NOT_EQUAL` Ref `0x00`
+/// (BG `0x10` + Terrain `0x80`), `WriteMask = 0xF0`, `StencilPassOp = ZERO` to clear upper nibble.
+pub(super) fn create_composite_bg_ds(device: &ID3D11Device) -> Result<ID3D11DepthStencilState> {
     let op = D3D11_DEPTH_STENCILOP_DESC {
         StencilFailOp: D3D11_STENCIL_OP_KEEP,
         StencilDepthFailOp: D3D11_STENCIL_OP_KEEP,
-        StencilPassOp: D3D11_STENCIL_OP_KEEP,
+        StencilPassOp: D3D11_STENCIL_OP_ZERO,
         StencilFunc: D3D11_COMPARISON_NOT_EQUAL,
     };
     let desc = D3D11_DEPTH_STENCIL_DESC {
@@ -809,6 +812,32 @@ pub(super) fn create_composite_ds(device: &ID3D11Device) -> Result<ID3D11DepthSt
         DepthFunc: D3D11_COMPARISON_ALWAYS,
         StencilEnable: true.into(),
         StencilReadMask: 0x90,
+        StencilWriteMask: 0xF0,
+        FrontFace: op,
+        BackFace: op,
+    };
+    let mut ds = None;
+    unsafe {
+        device.CreateDepthStencilState(&desc, Some(&mut ds))?;
+    }
+    Ok(ds.unwrap())
+}
+
+/// Retail `bg_composite` Pass 2 (`0x140294766`): `ReadMask = 0xF0`, `EQUAL` Ref `0x20`
+/// (Character/Model `0x20`), `WriteMask = 0xF0`, `StencilPassOp = ZERO`.
+pub(super) fn create_composite_chara_ds(device: &ID3D11Device) -> Result<ID3D11DepthStencilState> {
+    let op = D3D11_DEPTH_STENCILOP_DESC {
+        StencilFailOp: D3D11_STENCIL_OP_KEEP,
+        StencilDepthFailOp: D3D11_STENCIL_OP_KEEP,
+        StencilPassOp: D3D11_STENCIL_OP_ZERO,
+        StencilFunc: D3D11_COMPARISON_EQUAL,
+    };
+    let desc = D3D11_DEPTH_STENCIL_DESC {
+        DepthEnable: false.into(),
+        DepthWriteMask: D3D11_DEPTH_WRITE_MASK_ZERO,
+        DepthFunc: D3D11_COMPARISON_ALWAYS,
+        StencilEnable: true.into(),
+        StencilReadMask: 0xF0,
         StencilWriteMask: 0xF0,
         FrontFace: op,
         BackFace: op,

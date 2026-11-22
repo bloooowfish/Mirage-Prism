@@ -1654,3 +1654,319 @@ fn r11_ssr_reflection_param_80b_and_144b() {
         assert_eq!(&prog.bytecode[0..4], b"DXBC", "invalid DXBC in {path}");
     }
 }
+
+#[test]
+fn r12_bg_shpk_feature_keys() {
+    use crate::assets::shpk::{
+        BG_KEY_APPLY_DETAIL_MAP, BG_KEY_APPLY_DITHER_CLIP, BG_KEY_APPLY_WAVING_ANIM,
+        BG_KEY_GET_NORMAL_MAP, BG_KEY_GET_VELOCITY, BG_VAL_DETAIL_MAP_DISABLE,
+        BG_VAL_DETAIL_MAP_ENABLE, BG_VAL_DITHER_CLIP_ON, BG_VAL_NORMAL_MAP_OFF,
+        BG_VAL_NORMAL_MAP_ON, BG_VAL_NORMAL_MAP_PARALLAX, BG_VAL_VELOCITY_MOVABLE,
+        BG_VAL_WAVING_ANIM_ON,
+    };
+    use crate::renderer::{build_bg_scene_overrides, dxbc_ps_output_count};
+
+    let ov_default = build_bg_scene_overrides(0, true, false, false);
+    assert_eq!(
+        ov_default,
+        vec![(BG_KEY_APPLY_DETAIL_MAP, BG_VAL_DETAIL_MAP_ENABLE)]
+    );
+
+    let ov_parallax = build_bg_scene_overrides(0x01, true, false, false);
+    assert_eq!(
+        ov_parallax,
+        vec![
+            (BG_KEY_GET_NORMAL_MAP, BG_VAL_NORMAL_MAP_PARALLAX),
+            (BG_KEY_APPLY_DETAIL_MAP, BG_VAL_DETAIL_MAP_ENABLE),
+        ]
+    );
+
+    let ov_norm_only = build_bg_scene_overrides(0x03 | 0x20000 | 0x0C, true, true, true);
+    assert_eq!(
+        ov_norm_only,
+        vec![
+            (BG_KEY_GET_NORMAL_MAP, BG_VAL_NORMAL_MAP_ON),
+            (BG_KEY_APPLY_DETAIL_MAP, BG_VAL_DETAIL_MAP_DISABLE),
+            (BG_KEY_APPLY_WAVING_ANIM, BG_VAL_WAVING_ANIM_ON),
+            (BG_KEY_APPLY_DITHER_CLIP, BG_VAL_DITHER_CLIP_ON),
+            (BG_KEY_GET_VELOCITY, BG_VAL_VELOCITY_MOVABLE),
+        ]
+    );
+
+    let ov_no_parallax = build_bg_scene_overrides(0x01, false, false, false);
+    assert!(ov_no_parallax.contains(&(BG_KEY_GET_NORMAL_MAP, BG_VAL_NORMAL_MAP_ON)));
+
+    let dir = Path::new(GAME_DIR);
+    if !dir.exists() {
+        println!("Skipping SqPack bg/bgdecal check: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    let bg_bytes = assets.read_bytes("shader/sm5/shpk/bg.shpk").unwrap();
+    let bg = ShpkPackage::parse("shader/sm5/shpk/bg.shpk", &bg_bytes).unwrap();
+
+    let p_off = bg
+        .select_main_pass_with_scene_keys(
+            &[
+                (BG_KEY_GET_NORMAL_MAP, BG_VAL_NORMAL_MAP_OFF),
+                (BG_KEY_APPLY_DETAIL_MAP, BG_VAL_DETAIL_MAP_DISABLE),
+            ],
+            &[],
+        )
+        .expect("bg NormalOff/DetailOff");
+    let p_on = bg
+        .select_main_pass_with_scene_keys(
+            &[
+                (BG_KEY_GET_NORMAL_MAP, BG_VAL_NORMAL_MAP_ON),
+                (BG_KEY_APPLY_DETAIL_MAP, BG_VAL_DETAIL_MAP_DISABLE),
+            ],
+            &[],
+        )
+        .expect("bg NormalOn/DetailOff");
+    let p_para = bg
+        .select_main_pass_with_scene_keys(
+            &[
+                (BG_KEY_GET_NORMAL_MAP, BG_VAL_NORMAL_MAP_PARALLAX),
+                (BG_KEY_APPLY_DETAIL_MAP, BG_VAL_DETAIL_MAP_DISABLE),
+            ],
+            &[],
+        )
+        .expect("bg Parallax/DetailOff");
+    let p_detail = bg
+        .select_main_pass_with_scene_keys(
+            &[
+                (BG_KEY_GET_NORMAL_MAP, BG_VAL_NORMAL_MAP_ON),
+                (BG_KEY_APPLY_DETAIL_MAP, BG_VAL_DETAIL_MAP_ENABLE),
+            ],
+            &[],
+        )
+        .expect("bg NormalOn/DetailEn");
+
+    assert_ne!(p_off.ps_index, p_on.ps_index);
+    assert_ne!(p_on.ps_index, p_para.ps_index);
+    assert_ne!(p_on.ps_index, p_detail.ps_index);
+
+    let decal_bytes = assets.read_bytes("shader/sm5/shpk/bgdecal.shpk").unwrap();
+    let decal = ShpkPackage::parse("shader/sm5/shpk/bgdecal.shpk", &decal_bytes).unwrap();
+    let decal_pass = decal
+        .select_pass_by_id(&[], &[], PASS_G_OPAQUE)
+        .expect("bgdecal PASS_G_OPAQUE");
+    let decal_ps = &decal.pixel_shaders[decal_pass.ps_index as usize];
+    assert_eq!(dxbc_ps_output_count(&decal_ps.bytecode), 4);
+}
+
+#[test]
+fn r12_colorfilter_darkblend_8matrix_and_lut() {
+    use crate::assets::env::ColorFilterKey;
+    use crate::assets::shcd::ShcdProgram;
+    use crate::renderer::{
+        build_color_filter_matrix, build_dark_filter_matrix, generate_cf_lut_test,
+        is_cf_active_test,
+    };
+
+    let neutral = ColorFilterKey::default();
+    assert!(!is_cf_active_test(&neutral));
+
+    let assert_mat_near = |got: [[f32; 4]; 3], exp: [[f32; 4]; 3], label: &str| {
+        for r in 0..3 {
+            for c in 0..4 {
+                assert!(
+                    (got[r][c] - exp[r][c]).abs() < 1e-4,
+                    "{label}[{r}][{c}]: got {}, exp {}",
+                    got[r][c],
+                    exp[r][c]
+                );
+            }
+        }
+    };
+    let ident = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+    assert_mat_near(build_color_filter_matrix(&neutral), ident, "cf_neutral");
+    assert_mat_near(build_dark_filter_matrix(&neutral), ident, "dark_neutral");
+
+    let lut_id = generate_cf_lut_test(0.0, 1.0, 0.0, 0.0);
+    for (i, &b) in lut_id.iter().enumerate() {
+        assert_eq!(b, i as u8, "identity LUT mismatch at {i}");
+    }
+
+    let mut cf_hue = ColorFilterKey {
+        hue: 180.0,
+        ..Default::default()
+    };
+    assert!(is_cf_active_test(&cf_hue));
+    let m_hue = build_color_filter_matrix(&cf_hue);
+    let neg13 = -1.0 / 3.0;
+    let pos23 = 2.0 / 3.0;
+    assert_mat_near(
+        m_hue,
+        [
+            [neg13, pos23, pos23, 0.0],
+            [pos23, neg13, pos23, 0.0],
+            [pos23, pos23, neg13, 0.0],
+        ],
+        "hue_180",
+    );
+
+    cf_hue.hue = 0.0;
+    let cf_sat = ColorFilterKey {
+        saturation: 0.5,
+        ..cf_hue
+    };
+    let m_sat = build_color_filter_matrix(&cf_sat);
+    assert!(m_sat[0][0] > 1.0 && m_sat[0][1] < 0.0);
+    assert!((m_sat[0][0] + m_sat[0][1] + m_sat[0][2] - 1.0).abs() < 1e-4);
+
+    let cf_bri = ColorFilterKey {
+        brightness: 0.2,
+        ..ColorFilterKey::default()
+    };
+    assert_mat_near(
+        build_color_filter_matrix(&cf_bri),
+        [
+            [0.8, 0.0, 0.0, 0.2],
+            [0.0, 0.8, 0.0, 0.2],
+            [0.0, 0.0, 0.8, 0.2],
+        ],
+        "bri_0.2",
+    );
+
+    let cf_con = ColorFilterKey {
+        contrast: 0.5,
+        ..ColorFilterKey::default()
+    };
+    assert_mat_near(
+        build_color_filter_matrix(&cf_con),
+        [
+            [2.0, 0.0, 0.0, -0.5],
+            [0.0, 2.0, 0.0, -0.5],
+            [0.0, 0.0, 2.0, -0.5],
+        ],
+        "con_0.5",
+    );
+
+    let cf_sepia = ColorFilterKey {
+        sepia: 1.0,
+        ..ColorFilterKey::default()
+    };
+    assert_mat_near(
+        build_color_filter_matrix(&cf_sepia),
+        [
+            [0.393, 0.769, 0.189, 0.0],
+            [0.349, 0.686, 0.168, 0.0],
+            [0.272, 0.534, 0.131, 0.0],
+        ],
+        "sepia_1",
+    );
+
+    let cf_mono = ColorFilterKey {
+        grayscale: 1.0,
+        ..ColorFilterKey::default()
+    };
+    assert_mat_near(
+        build_color_filter_matrix(&cf_mono),
+        [
+            [0.29891, 0.58661, 0.11448, 0.0],
+            [0.29891, 0.58661, 0.11448, 0.0],
+            [0.29891, 0.58661, 0.11448, 0.0],
+        ],
+        "mono_1",
+    );
+
+    let cf_inv = ColorFilterKey {
+        negative: 1.0,
+        ..ColorFilterKey::default()
+    };
+    assert_mat_near(
+        build_color_filter_matrix(&cf_inv),
+        [
+            [-1.0, 0.0, 0.0, 1.0],
+            [0.0, -1.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0, 1.0],
+        ],
+        "invert_1",
+    );
+
+    let cf_dark = ColorFilterKey {
+        dark_saturation: -0.5,
+        ..ColorFilterKey::default()
+    };
+    assert!(is_cf_active_test(&cf_dark));
+    let m_dark = build_dark_filter_matrix(&cf_dark);
+    assert!(m_dark[0][0] < 1.0 && m_dark[0][1] > 0.0);
+
+    let lut_curve = generate_cf_lut_test(0.1, 0.9, 0.25, -0.25);
+    assert_eq!(lut_curve[0], 0);
+    assert_eq!(lut_curve[255], 255);
+    assert_ne!(lut_curve, lut_id);
+
+    let dir = Path::new(GAME_DIR);
+    if !dir.exists() {
+        println!("Skipping SqPack PostEffect shcd check: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    for path in [
+        "shader/sm5/posteffect/ColorFilter_DarkBlend.shcd",
+        "shader/sm5/posteffect/Fog_GU.shcd",
+        "shader/sm5/posteffect/ToneAdjust.shcd",
+    ] {
+        let bytes = assets.read_bytes(path).unwrap();
+        let prog = ShcdProgram::parse(path, &bytes).unwrap();
+        assert_eq!(&prog.bytecode[0..4], b"DXBC", "invalid DXBC in {path}");
+    }
+}
+
+#[test]
+fn r12_apricot_shpk_native_load() {
+    use crate::renderer::{
+        APRICOT_PASS_0, APRICOT_SAMPLER_DOF_LUT, APRICOT_SAMPLER_TONEMAP, APRICOT_SHPK_PATHS,
+        ApricotRenderBucket, bucket_from_avfx_layer, dxbc_ps_output_count,
+    };
+
+    assert_eq!(bucket_from_avfx_layer(0), ApricotRenderBucket::Pass11MainVfx);
+    assert_eq!(bucket_from_avfx_layer(3), ApricotRenderBucket::Pass11MainVfx);
+    assert_eq!(
+        bucket_from_avfx_layer(4),
+        ApricotRenderBucket::Pass6PostComposite
+    );
+    assert_eq!(bucket_from_avfx_layer(5), ApricotRenderBucket::Pass7SkyLayer);
+    assert_eq!(bucket_from_avfx_layer(8), ApricotRenderBucket::Pass15Overlay);
+    assert_eq!(bucket_from_avfx_layer(9), ApricotRenderBucket::Pass8PreWater);
+    assert_eq!(bucket_from_avfx_layer(10), ApricotRenderBucket::Pass9PostSsr);
+    assert_eq!(bucket_from_avfx_layer(11), ApricotRenderBucket::Pass10PostFog);
+
+    let dir = Path::new(GAME_DIR);
+    if !dir.exists() {
+        println!("Skipping SqPack apricot_*.shpk check: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    for path in APRICOT_SHPK_PATHS {
+        let bytes = assets.read_bytes(path).unwrap();
+        let pkg = ShpkPackage::parse(path, &bytes).unwrap();
+        let pass = pkg
+            .select_pass_by_id(&[], &[], APRICOT_PASS_0)
+            .unwrap_or_else(|| panic!("{path} missing PASS_0"));
+        let ps = &pkg.pixel_shaders[pass.ps_index as usize];
+        assert_eq!(
+            dxbc_ps_output_count(&ps.bytecode),
+            2,
+            "{path} PS should output SV_Target0 + SV_Target1"
+        );
+        let has_tm = ps
+            .samplers
+            .iter()
+            .chain(ps.textures.iter())
+            .any(|r| r.id == APRICOT_SAMPLER_TONEMAP);
+        let has_dof = ps
+            .samplers
+            .iter()
+            .chain(ps.textures.iter())
+            .any(|r| r.id == APRICOT_SAMPLER_DOF_LUT);
+        assert!(has_tm, "{path} missing g_ToneMapSampler");
+        assert!(has_dof, "{path} missing g_DofLutSampler");
+    }
+}

@@ -150,7 +150,12 @@ float LinearizeReverseZ(float z_ndc, float nearZ, float farZ) {
     return (nearZ * farZ) / max(z_ndc * (farZ - nearZ) + nearZ, 1e-4);
 }
 
-float4 PSMain(VSOut i) : SV_Target0 {
+struct PSOut {
+    float4 color   : SV_Target0;
+    float4 dofMask : SV_Target1;
+};
+
+PSOut PSMain(VSOut i) {
     VfxDrawData dData = g_Draws[i.drawIdx];
     float2 uv1 = i.uv1 * dData.uv1St.xy + 0.5 + dData.uv1St.zw;
     float2 uv2 = i.uv2 * dData.uv2St.xy + 0.5 + dData.uv2St.zw;
@@ -208,9 +213,12 @@ float4 PSMain(VSOut i) : SV_Target0 {
     float expScale = g_ExposureParams.x * rsqrt(max(effL, 0.001));
     float3 rgb = max(c1.rgb * tint.rgb, 0.0) * expScale;
     float alpha = saturate(c1.a * tint.a * softFade);
-    if ((dflags & 4u) != 0u) {
-        return float4(rgb * alpha, alpha);
-    }
-    return float4(rgb, alpha);
+    PSOut o;
+    o.color = ((dflags & 4u) != 0u) ? float4(rgb * alpha, alpha) : float4(rgb, alpha);
+    float blendType = ((dflags & 4u) != 0u) ? 1.0 : 0.0;
+    float lum = dot(o.color.rgb, float3(0.298910, 0.586610, 0.114480));
+    float dmask = max(1.0 - blendType * blendType, lum);
+    o.dofMask = float4(0.0, 0.0, 0.0, saturate(dmask * 2.0) * o.color.a);
+    return o;
 }
 "#;

@@ -12,6 +12,7 @@ use windows::core::Interface;
 use super::Renderer;
 use super::culling::{Frustum, HiZOcclusion, dist_sq_point_to_aabb, transform_aabb};
 use super::d3d_helpers::{dxbc_ps_output_count, dxbc_ps_uses_discard, update_dynamic_buffer};
+use super::params::pack_decal_parameter;
 use super::types::{
     BatchInstance, BatchPass, PreparedBatch, PreparedSubPass, RenderOptions,
     encode_instance_sky_vis,
@@ -196,6 +197,7 @@ pub(super) fn build_prepared_batches(
             is_transparent: mat.is_transparent,
             is_water: mat.is_water,
             is_lightshaft: mat.is_lightshaft,
+            is_decal: mat.is_decal,
             sys_tex_slots: mat.sys_tex_slots,
             sys_sampler_slots: mat.sys_sampler_slots,
             ps_rt_count,
@@ -399,6 +401,8 @@ impl Renderer {
             CbRole::Material => Some(batch.material_cb.clone()),
             CbRole::PbrCommon => Some(self.cb_pbr_common.clone()),
             CbRole::Wetness => Some(self.cb_wetness_zero.clone()),
+            CbRole::WavingParam => Some(self.cb_waving_zero.clone()),
+            CbRole::DecalParam => Some(self.cb_decal.clone()),
             CbRole::Common => Some(self.cb_common.clone()),
             CbRole::AmbientParam => Some(self.cb_ambient_array.clone()),
             CbRole::AmbientExtra => Some(self.cb_bg_ambient.clone()),
@@ -447,6 +451,7 @@ impl Renderer {
 
     fn resolve_sys_srv(&self, role: SysTexRole) -> ID3D11ShaderResourceView {
         match role {
+            SysTexRole::Depth => self.targets.depth_copy_srv.clone(),
             SysTexRole::VPosition => self.targets.view_pos_srv.clone(),
             SysTexRole::LightDiffuse => {
                 if self.bank1_active {
@@ -479,9 +484,10 @@ impl Renderer {
 
     fn resolve_sys_sampler(&self, role: SysTexRole) -> ID3D11SamplerState {
         match role {
-            SysTexRole::VPosition | SysTexRole::LightDiffuse | SysTexRole::LightSpecular => {
-                self.point_clamp.clone()
-            }
+            SysTexRole::Depth
+            | SysTexRole::VPosition
+            | SysTexRole::LightDiffuse
+            | SysTexRole::LightSpecular => self.point_clamp.clone(),
             SysTexRole::ReflectionArray
             | SysTexRole::ReflectionCube
             | SysTexRole::WaterReflectionMap
@@ -584,7 +590,7 @@ impl Renderer {
         self.visible_discard_spans.clear();
 
         for (batch_idx, batch) in self.batches.iter().enumerate() {
-            if batch.mesh_index_count == 0 || batch.is_transparent {
+            if batch.mesh_index_count == 0 || batch.is_transparent || batch.is_decal {
                 continue;
             }
             if !batch.any_always_visible {
@@ -729,20 +735,31 @@ impl Renderer {
             let (mesh_index_count, mesh_start_index) = {
                 let batch = &self.batches[span.batch_idx];
                 self.prepare_batch_pipeline_cached(batch, options, true, &mut cache);
-                if batch.max_srv_slot > 0 {
-                    unsafe {
-                        self.ctx.PSSetShaderResources(
-                            0,
-                            Some(&batch.ps_srvs[..batch.max_srv_slot as usize]),
-                        );
+                if !batch.sys_tex_slots.is_empty() {
+                    self.bind_ps_with_sys(
+                        &batch.ps_srvs,
+                        &batch.ps_samplers,
+                        batch.max_srv_slot,
+                        batch.max_sampler_slot,
+                        &batch.sys_tex_slots,
+                        &batch.sys_sampler_slots,
+                    );
+                } else {
+                    if batch.max_srv_slot > 0 {
+                        unsafe {
+                            self.ctx.PSSetShaderResources(
+                                0,
+                                Some(&batch.ps_srvs[..batch.max_srv_slot as usize]),
+                            );
+                        }
                     }
-                }
-                if batch.max_sampler_slot > 0 {
-                    unsafe {
-                        self.ctx.PSSetSamplers(
-                            0,
-                            Some(&batch.ps_samplers[..batch.max_sampler_slot as usize]),
-                        );
+                    if batch.max_sampler_slot > 0 {
+                        unsafe {
+                            self.ctx.PSSetSamplers(
+                                0,
+                                Some(&batch.ps_samplers[..batch.max_sampler_slot as usize]),
+                            );
+                        }
                     }
                 }
                 (batch.mesh_index_count, batch.mesh_start_index)
@@ -797,6 +814,7 @@ impl Renderer {
                 "water" => batch.is_water,
                 "transparent" => batch.is_transparent && !batch.is_water && !batch.is_lightshaft,
                 "lightshaft" => batch.is_lightshaft,
+                "decal" => batch.is_decal,
                 _ => false,
             };
             if !matches {
@@ -922,7 +940,7 @@ impl Renderer {
                 continue;
             }
             let matches_pass = match pass_kind {
-                BatchPass::Opaque => !batch.is_transparent,
+                BatchPass::Opaque => !batch.is_transparent && !batch.is_decal,
                 BatchPass::Transparent => {
                     batch.is_transparent && !batch.is_water && !batch.is_lightshaft
                 }
@@ -1453,6 +1471,85 @@ impl Renderer {
                 rows[8] = [1.0; 4];
                 rows[9] = [1.0; 4];
                 update_dynamic_buffer(&self.ctx, &self.cb_lightshaft_inst, cast_slice(&rows))?;
+                unsafe {
+                    self.ctx
+                        .DrawIndexed(mesh_index_count, mesh_start_index, 0);
+                }
+                draws += 1;
+            }
+        }
+        Ok(draws)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_decal_batches(
+        &mut self,
+        frustum: &Frustum,
+        cam_pos: Vec3,
+        use_hiz: bool,
+        view: Mat4,
+        proj: Mat4,
+        options: RenderOptions,
+    ) -> Result<usize> {
+        let mut draws = 0usize;
+        let mut cache = PipelineBindCache::default();
+        for batch_idx in 0..self.batches.len() {
+            {
+                let batch = &self.batches[batch_idx];
+                if !batch.is_decal || batch.mesh_index_count == 0 {
+                    continue;
+                }
+                collect_filtered_indices(
+                    batch,
+                    frustum,
+                    &self.hiz,
+                    cam_pos,
+                    use_hiz,
+                    options.show_furniture,
+                    &mut self.active_indices_scratch,
+                );
+            }
+            let active_len = self.active_indices_scratch.len();
+            if active_len == 0 {
+                continue;
+            }
+            let (mesh_index_count, mesh_start_index) = {
+                let batch = &self.batches[batch_idx];
+                self.prepare_batch_pipeline_cached(batch, options, true, &mut cache);
+                if !batch.sys_tex_slots.is_empty() {
+                    self.bind_ps_with_sys(
+                        &batch.ps_srvs,
+                        &batch.ps_samplers,
+                        batch.max_srv_slot,
+                        batch.max_sampler_slot,
+                        &batch.sys_tex_slots,
+                        &batch.sys_sampler_slots,
+                    );
+                } else {
+                    if batch.max_srv_slot > 0 {
+                        unsafe {
+                            self.ctx.PSSetShaderResources(
+                                0,
+                                Some(&batch.ps_srvs[..batch.max_srv_slot as usize]),
+                            );
+                        }
+                    }
+                    if batch.max_sampler_slot > 0 {
+                        unsafe {
+                            self.ctx.PSSetSamplers(
+                                0,
+                                Some(&batch.ps_samplers[..batch.max_sampler_slot as usize]),
+                            );
+                        }
+                    }
+                }
+                (batch.mesh_index_count, batch.mesh_start_index)
+            };
+            for si in 0..active_len {
+                let inst_idx = self.active_indices_scratch[si];
+                let inst_world = self.batches[batch_idx].instances[inst_idx].world;
+                let decal_bytes = pack_decal_parameter(inst_world, view, proj);
+                update_dynamic_buffer(&self.ctx, &self.cb_decal, &decal_bytes)?;
                 unsafe {
                     self.ctx
                         .DrawIndexed(mesh_index_count, mesh_start_index, 0);

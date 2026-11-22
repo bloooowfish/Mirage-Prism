@@ -264,7 +264,10 @@ impl UiOverlay {
                     ui.checkbox(&mut options.enable_lightshafts, "창문 빛줄기 (LightShaft) [K]");
                     ui.add_enabled(
                         options.enable_vfx,
-                        egui::Checkbox::new(&mut options.enable_light_flicker, "촛불/화염 플리커"),
+                        egui::Checkbox::new(
+                            &mut options.enable_light_flicker,
+                            "촛불/화염 플리커 (비리테일)",
+                        ),
                     );
                     ui.separator();
 

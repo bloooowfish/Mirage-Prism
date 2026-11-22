@@ -144,6 +144,32 @@ pub struct AvfxDistortionBinding {
     pub power: AvfxCurve1,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ApricotRenderBucket {
+    Pass6PostComposite,
+    Pass7SkyLayer,
+    Pass8PreWater,
+    Pass9PostSsr,
+    Pass10PostFog,
+    Pass11MainVfx,
+    Pass13PostTonemap,
+    Pass15Overlay,
+}
+
+/// Maps FFXIV `.avfx` Ptcl draw-layer index (`DrLy`/`PrLy`) to the View 30 Apricot pass bucket (`0x1403911B0`).
+pub fn bucket_from_avfx_layer(draw_layer: i32) -> ApricotRenderBucket {
+    match draw_layer {
+        0..=3 => ApricotRenderBucket::Pass11MainVfx,
+        4 => ApricotRenderBucket::Pass6PostComposite,
+        5..=7 => ApricotRenderBucket::Pass7SkyLayer,
+        8 => ApricotRenderBucket::Pass15Overlay,
+        9 => ApricotRenderBucket::Pass8PreWater,
+        10 => ApricotRenderBucket::Pass9PostSsr,
+        11 => ApricotRenderBucket::Pass10PostFog,
+        _ => ApricotRenderBucket::Pass11MainVfx,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AvfxParticleKind {
     Billboard,
@@ -169,6 +195,8 @@ pub struct AvfxParticleDesc {
     pub brightness: f32,
     pub additive: bool,
     pub depth_offset: f32,
+    pub draw_layer: i32,
+    pub render_bucket: ApricotRenderBucket,
     pub count: u8,
     pub blend_mode: i32,
     pub life_frames: f32,

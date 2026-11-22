@@ -1,7 +1,7 @@
 use super::model::parse_modl_chunk;
 use super::{
     AvfxCurve1, AvfxCurve3, AvfxDistortionBinding, AvfxParticleDesc, AvfxParticleKind,
-    AvfxTexBinding, AvfxUvSet, ParsedAvfx,
+    AvfxTexBinding, AvfxUvSet, ParsedAvfx, bucket_from_avfx_layer,
 };
 
 struct EmitItemLink {
@@ -580,6 +580,7 @@ fn parse_ptcl_chunk(
     let mut prvt = 0i32;
     let mut rmt = 0i32;
     let mut depth_offset = 0.0f32;
+    let mut draw_layer = 0i32;
     let mut lp_st = 0i32;
     let mut lp_ed = 0i32;
     let mut life_frames = -1.0f32;
@@ -612,6 +613,7 @@ fn parse_ptcl_chunk(
             "PrVT" => prvt = read_i32_le(data, ps).unwrap_or(0),
             "RMT" => rmt = read_i32_le(data, ps).unwrap_or(0),
             "DpOf" => depth_offset = read_f32_le(data, ps).unwrap_or(0.0),
+            "DrLy" | "PrLy" => draw_layer = read_i32_le(data, ps).unwrap_or(0),
             "LpSt" => lp_st = read_i32_le(data, ps).unwrap_or(0),
             "LpEd" => lp_ed = read_i32_le(data, ps).unwrap_or(0),
             "Life" => life_frames = parse_life_frames(data, ps, pe),
@@ -731,6 +733,8 @@ fn parse_ptcl_chunk(
         brightness,
         additive,
         depth_offset,
+        draw_layer,
+        render_bucket: bucket_from_avfx_layer(draw_layer),
         count,
         blend_mode: rmt,
         life_frames,

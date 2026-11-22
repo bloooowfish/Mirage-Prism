@@ -1,3 +1,4 @@
+pub mod native_apricot;
 mod shader;
 
 use std::collections::HashMap;
@@ -20,8 +21,8 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_MIRROR, D3D11_TEXTURE_ADDRESS_MODE,
     D3D11_TEXTURE_ADDRESS_WRAP, D3D11_USAGE_DYNAMIC, ID3D11BlendState, ID3D11Buffer,
     ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext, ID3D11InputLayout,
-    ID3D11PixelShader, ID3D11RasterizerState, ID3D11SamplerState, ID3D11ShaderResourceView,
-    ID3D11VertexShader,
+    ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState,
+    ID3D11ShaderResourceView, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32G32_FLOAT,
@@ -31,7 +32,8 @@ use windows::core::{Interface, s};
 
 use crate::assets::GameAssets;
 use crate::assets::avfx::{
-    AvfxModel, AvfxParticleDesc, AvfxParticleKind, AvfxUvSet, ParsedAvfx, parse_avfx,
+    ApricotRenderBucket, AvfxModel, AvfxParticleDesc, AvfxParticleKind, AvfxUvSet, ParsedAvfx,
+    parse_avfx,
 };
 use crate::renderer::camera::write_mat4_rows;
 use crate::renderer::culling::{Frustum, HiZOcclusion};
@@ -39,6 +41,7 @@ use crate::renderer::gpu_cache::{GpuCache, create_1x1_bgra_srv, create_immutable
 use crate::renderer::shaders::compile_hlsl;
 use crate::scene::VfxInstance;
 
+use native_apricot::NativeApricotShaders;
 use shader::{
     MAX_QUAD_VERTS, MAX_VFX_DRAWS, VFX_HLSL, VfxDrawData, VfxFrameCb, VfxVertex, upload_frame_cb,
     upload_slice,
@@ -61,6 +64,7 @@ struct VfxModelDraw {
     tc2_srv: Option<ID3D11ShaderResourceView>,
     td_srv: Option<ID3D11ShaderResourceView>,
     desc: AvfxParticleDesc,
+    render_bucket: ApricotRenderBucket,
     tint_rgba: [f32; 4],
     from_furniture: bool,
     is_chandelier: bool,
@@ -77,6 +81,7 @@ struct VfxQuadEmitter {
     tc2_srv: Option<ID3D11ShaderResourceView>,
     td_srv: Option<ID3D11ShaderResourceView>,
     desc: AvfxParticleDesc,
+    render_bucket: ApricotRenderBucket,
     tint_rgba: [f32; 4],
     count: u8,
     from_furniture: bool,
@@ -116,7 +121,9 @@ pub struct VfxRenderer {
     flat_dist_srv: ID3D11ShaderResourceView,
     samplers: [[ID3D11SamplerState; 3]; 3],
     bs_vfx_additive: ID3D11BlendState,
+    bs_vfx_alpha_pre9: ID3D11BlendState,
     bs_vfx_alpha: ID3D11BlendState,
+    native_apricot: NativeApricotShaders,
     model_draws: Vec<VfxModelDraw>,
     quad_emitters: Vec<VfxQuadEmitter>,
     scratch_verts: Vec<VfxVertex>,
@@ -132,6 +139,8 @@ impl VfxRenderer {
         assets: &mut GameAssets,
         gpu: &mut GpuCache,
         instances: &[VfxInstance],
+        width: u32,
+        height: u32,
     ) -> Result<Self> {
         let vs_bc = compile_hlsl(VFX_HLSL, "VSMain", "vs_5_0")?;
         let ps_bc = compile_hlsl(VFX_HLSL, "PSMain", "ps_5_0")?;
@@ -266,7 +275,10 @@ impl VfxRenderer {
                           src_a: D3D11_BLEND,
                           dst_a: D3D11_BLEND|
          -> Result<ID3D11BlendState> {
-            let mut desc = D3D11_BLEND_DESC::default();
+            let mut desc = D3D11_BLEND_DESC {
+                IndependentBlendEnable: true.into(),
+                ..Default::default()
+            };
             desc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
                 BlendEnable: true.into(),
                 SrcBlend: src_rgb,
@@ -274,6 +286,16 @@ impl VfxRenderer {
                 BlendOp: D3D11_BLEND_OP_ADD,
                 SrcBlendAlpha: src_a,
                 DestBlendAlpha: dst_a,
+                BlendOpAlpha: D3D11_BLEND_OP_ADD,
+                RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+            };
+            desc.RenderTarget[1] = D3D11_RENDER_TARGET_BLEND_DESC {
+                BlendEnable: true.into(),
+                SrcBlend: D3D11_BLEND_SRC_ALPHA,
+                DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
+                BlendOp: D3D11_BLEND_OP_ADD,
+                SrcBlendAlpha: D3D11_BLEND_ONE,
+                DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA,
                 BlendOpAlpha: D3D11_BLEND_OP_ADD,
                 RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
             };
@@ -289,12 +311,19 @@ impl VfxRenderer {
             D3D11_BLEND_ZERO,
             D3D11_BLEND_ONE,
         )?;
+        let bs_vfx_alpha_pre9 = make_blend(
+            D3D11_BLEND_SRC_ALPHA,
+            D3D11_BLEND_INV_SRC_ALPHA,
+            D3D11_BLEND_ZERO,
+            D3D11_BLEND_INV_SRC_ALPHA,
+        )?;
         let bs_vfx_alpha = make_blend(
             D3D11_BLEND_SRC_ALPHA,
             D3D11_BLEND_INV_SRC_ALPHA,
             D3D11_BLEND_ONE,
             D3D11_BLEND_INV_SRC_ALPHA,
         )?;
+        let native_apricot = NativeApricotShaders::load(device, assets, width, height)?;
 
         let mut avfx_cache: HashMap<String, CachedAvfxGpu> = HashMap::new();
         let mut model_draws: Vec<VfxModelDraw> = Vec::new();
@@ -372,6 +401,7 @@ impl VfxRenderer {
                             tc2_srv,
                             td_srv,
                             desc: desc.clone(),
+                            render_bucket: desc.render_bucket,
                             tint_rgba: eff_tint,
                             from_furniture: inst.from_furniture,
                             is_chandelier: inst.is_chandelier,
@@ -399,6 +429,7 @@ impl VfxRenderer {
                     tc2_srv,
                     td_srv,
                     desc: desc.clone(),
+                    render_bucket: desc.render_bucket,
                     tint_rgba: eff_tint,
                     count: spawn_count,
                     from_furniture: inst.from_furniture,
@@ -436,7 +467,9 @@ impl VfxRenderer {
             flat_dist_srv,
             samplers,
             bs_vfx_additive,
+            bs_vfx_alpha_pre9,
             bs_vfx_alpha,
+            native_apricot,
             model_draws,
             quad_emitters,
             scratch_verts: Vec::with_capacity(512),
@@ -445,6 +478,19 @@ impl VfxRenderer {
             quad_cmd_scratch: Vec::with_capacity(256),
             emitter_count,
         })
+    }
+
+    pub fn resize(&mut self, device: &ID3D11Device, width: u32, height: u32) -> Result<()> {
+        self.native_apricot.resize(device, width, height)
+    }
+
+    pub fn dof_mask_rtv(&self) -> &ID3D11RenderTargetView {
+        &self.native_apricot.dof_mask_rtv
+    }
+
+    pub fn has_bucket(&self, bucket: ApricotRenderBucket) -> bool {
+        self.model_draws.iter().any(|m| m.render_bucket == bucket)
+            || self.quad_emitters.iter().any(|q| q.render_bucket == bucket)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -469,6 +515,7 @@ impl VfxRenderer {
         rs_cull_none: &ID3D11RasterizerState,
         elapsed_sec: f32,
         show_furniture: bool,
+        bucket_filter: Option<ApricotRenderBucket>,
     ) -> Result<usize> {
         if self.model_draws.is_empty() && self.quad_emitters.is_empty() {
             return Ok(0);
@@ -483,6 +530,11 @@ impl VfxRenderer {
         for (md_idx, md) in self.model_draws.iter().enumerate() {
             if self.draw_data_scratch.len() >= MAX_VFX_DRAWS {
                 break;
+            }
+            if let Some(target_bucket) = bucket_filter
+                && md.render_bucket != target_bucket
+            {
+                continue;
             }
             if (md.from_furniture && !show_furniture)
                 || (md.is_chandelier && level_scale <= 0.001)
@@ -555,6 +607,11 @@ impl VfxRenderer {
         for (em_idx, em) in self.quad_emitters.iter().enumerate() {
             if self.draw_data_scratch.len() >= MAX_VFX_DRAWS {
                 break;
+            }
+            if let Some(target_bucket) = bucket_filter
+                && em.render_bucket != target_bucket
+            {
+                continue;
             }
             if (em.from_furniture && !show_furniture)
                 || (em.is_chandelier && level_scale <= 0.001)
@@ -735,6 +792,19 @@ impl VfxRenderer {
             );
         }
 
+        let alpha_bs = if matches!(
+            bucket_filter,
+            Some(
+                ApricotRenderBucket::Pass6PostComposite
+                    | ApricotRenderBucket::Pass7SkyLayer
+                    | ApricotRenderBucket::Pass8PreWater
+            )
+        ) {
+            &self.bs_vfx_alpha_pre9
+        } else {
+            &self.bs_vfx_alpha
+        };
+
         let mut draws = 0usize;
         let mut cur_add: Option<bool> = None;
         let mut cur_vb0_ptr = 0usize;
@@ -753,7 +823,7 @@ impl VfxRenderer {
                     let bs = if md.desc.additive {
                         &self.bs_vfx_additive
                     } else {
-                        &self.bs_vfx_alpha
+                        alpha_bs
                     };
                     ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
                     cur_add = Some(md.desc.additive);
@@ -816,7 +886,7 @@ impl VfxRenderer {
                         let bs = if em.desc.additive {
                             &self.bs_vfx_additive
                         } else {
-                            &self.bs_vfx_alpha
+                            alpha_bs
                         };
                         ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
                         cur_add = Some(em.desc.additive);

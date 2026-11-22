@@ -7,6 +7,25 @@ use crate::renderer::camera::{Camera, write_mat4_rows};
 use crate::renderer::omni_shadow::compute_plane_skew;
 use crate::scene::{SceneLight, SceneLightShape};
 
+/// Packs the 272-byte `g_DecalParameter` constant buffer used by `bgdecal.shpk` (`0x140296050`).
+pub(super) fn pack_decal_parameter(world: Mat4, view: Mat4, proj: Mat4) -> [u8; 272] {
+    let mut rows = [[0.0f32; 4]; 17];
+    let mv = view * world;
+    let inv_mv = mv.inverse();
+    let mvp = proj * mv;
+    let inv_mvp = mvp.inverse();
+    write_mat4_rows(&mut rows, 0, mv, 3);
+    write_mat4_rows(&mut rows, 3, inv_mv, 3);
+    write_mat4_rows(&mut rows, 6, mvp, 4);
+    write_mat4_rows(&mut rows, 10, inv_mvp, 4);
+    rows[14] = [0.0, 0.0, 0.0, 0.5]; // m_Param (w = alpha clip threshold)
+    rows[15] = [1.0, 1.0, 1.0, 128.0]; // m_Material0 (w = shaderType 128)
+    rows[16] = [0.0; 4]; // m_Material1
+    let mut out = [0u8; 272];
+    out.copy_from_slice(cast_slice(&rows));
+    out
+}
+
 pub(super) fn pack_directional_light_param(
     dir_view: Vec3,
     diffuse: [f32; 3],

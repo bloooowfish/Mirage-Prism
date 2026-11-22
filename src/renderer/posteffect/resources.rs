@@ -6,16 +6,18 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BUFFER_DESC, D3D11_COMPARISON_ALWAYS, D3D11_CPU_ACCESS_WRITE, D3D11_DEPTH_STENCIL_DESC,
     D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE,
     D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, ID3D11BlendState, ID3D11Buffer,
-    ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
-    ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
+    D3D11_TEXTURE3D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_USAGE_IMMUTABLE,
+    ID3D11BlendState, ID3D11Buffer, ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext,
+    ID3D11PixelShader, ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D,
+    ID3D11Texture3D, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT, DXGI_FORMAT_A8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
+    DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC,
 };
 
 use crate::assets::GameAssets;
-use crate::assets::env::{EvaluatedEnv, ZoneEnvironment};
+use crate::assets::env::{ColorFilterKey, FogKey};
 use crate::assets::shcd::ShcdProgram;
 use crate::renderer::shaders::compile_hlsl;
 
@@ -26,9 +28,395 @@ pub(super) struct BlurStepParam {
     pub pad: [f32; 2],
 }
 
-pub(super) struct ColorFilterCb {
-    pub matrix: [[f32; 4]; 3],
+#[allow(dead_code)]
+pub(super) struct ColorFilterDarkBlendCb {
+    pub main_matrix: [[f32; 4]; 3],
+    pub dark_matrix: [[f32; 4]; 3],
     pub lut_param: [f32; 4],
+    pub dark_param: [f32; 4],
+}
+
+/// Retail `EnvColorFilterParameters::IsActive` (`0x140086D50`).
+pub fn is_color_filter_active(cf: &ColorFilterKey) -> bool {
+    const EPS: f32 = 1e-4;
+    cf.hue.abs() > EPS
+        || cf.saturation.abs() > EPS
+        || cf.brightness.abs() > EPS
+        || cf.contrast.abs() > EPS
+        || cf.strength.abs() > EPS
+        || cf.sepia.abs() > EPS
+        || cf.grayscale.abs() > EPS
+        || cf.negative.abs() > EPS
+        || cf.black_point.abs() > EPS
+        || (cf.white_point - 1.0).abs() > EPS
+        || cf.curve_mid.abs() > EPS
+        || cf.curve_s.abs() > EPS
+        || cf.dark_saturation.abs() > EPS
+        || cf.dark_threshold.abs() > EPS
+        || cf.dark_tint_strength.abs() > EPS
+}
+
+type Affine4x3 = [[f32; 3]; 4];
+
+fn affine_identity() -> Affine4x3 {
+    [
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 0.0],
+    ]
+}
+
+fn mul_affine4x3(a: Affine4x3, b: Affine4x3) -> Affine4x3 {
+    let mut out = [[0.0f32; 3]; 4];
+    for r in 0..4 {
+        for c in 0..3 {
+            out[r][c] = a[r][0] * b[0][c] + a[r][1] * b[1][c] + a[r][2] * b[2][c];
+        }
+    }
+    for c in 0..3 {
+        out[3][c] += b[3][c];
+    }
+    out
+}
+
+fn transpose_affine_to_cb(m: Affine4x3) -> [[f32; 4]; 3] {
+    [
+        [m[0][0], m[1][0], m[2][0], m[3][0]],
+        [m[0][1], m[1][1], m[2][1], m[3][1]],
+        [m[0][2], m[1][2], m[2][2], m[3][2]],
+    ]
+}
+
+fn matrix_hue(hue_deg: f32) -> Affine4x3 {
+    let t = hue_deg.to_radians();
+    let (s, c) = t.sin_cos();
+    let rt3_s = 3.0f32.sqrt() * s;
+    let d = (1.0 + 2.0 * c) / 3.0;
+    let p = (1.0 - c + rt3_s) / 3.0;
+    let m = (1.0 - c - rt3_s) / 3.0;
+    [[d, p, m], [m, d, p], [p, m, d], [0.0, 0.0, 0.0]]
+}
+
+fn matrix_sat(x: f32) -> Affine4x3 {
+    let k = if x > 0.0 {
+        1.0 - 1.0 / (1.001 - x.min(1.0))
+    } else {
+        -x
+    };
+    let d = 1.0 - 0.666_666_6 * k;
+    let o = 0.333_333_34 * k;
+    [[d, o, o], [o, d, o], [o, o, d], [0.0, 0.0, 0.0]]
+}
+
+fn matrix_bri(b: f32) -> Affine4x3 {
+    let d = 1.0 - b.abs();
+    let t = if b > 0.0 { b } else { 0.0 };
+    [[d, 0.0, 0.0], [0.0, d, 0.0], [0.0, 0.0, d], [t, t, t]]
+}
+
+fn matrix_con(c: f32) -> Affine4x3 {
+    let s = if c > 0.0 {
+        1.0 / (1.0 - c).max(0.001)
+    } else {
+        1.0 + c
+    };
+    let t = -0.5 * s + 0.5;
+    [[s, 0.0, 0.0], [0.0, s, 0.0], [0.0, 0.0, s], [t, t, t]]
+}
+
+fn matrix_tint(rgb: [f32; 3], w: f32) -> Affine4x3 {
+    let inv = 1.0 - w;
+    [
+        [inv + w * rgb[0], w * rgb[1], w * rgb[2]],
+        [w * rgb[0], inv + w * rgb[1], w * rgb[2]],
+        [w * rgb[0], w * rgb[1], inv + w * rgb[2]],
+        [0.0, 0.0, 0.0],
+    ]
+}
+
+fn matrix_sepia(w: f32) -> Affine4x3 {
+    const W3C_SEPIA: [[f32; 3]; 3] = [
+        [0.393, 0.349, 0.272],
+        [0.769, 0.686, 0.534],
+        [0.189, 0.168, 0.131],
+    ];
+    let mut out = affine_identity();
+    for r in 0..3 {
+        for c in 0..3 {
+            let id = if r == c { 1.0 } else { 0.0 };
+            out[r][c] = id * (1.0 - w) + W3C_SEPIA[r][c] * w;
+        }
+    }
+    out
+}
+
+fn matrix_mono(w: f32) -> Affine4x3 {
+    const LUMA: [f32; 3] = [0.29891, 0.58661, 0.11448];
+    let inv = 1.0 - w;
+    let mut out = affine_identity();
+    for (r, row) in out.iter_mut().take(3).enumerate() {
+        for (c, cell) in row.iter_mut().enumerate() {
+            let id = if r == c { inv } else { 0.0 };
+            *cell = id + w * LUMA[r];
+        }
+    }
+    out
+}
+
+fn matrix_invert(w: f32) -> Affine4x3 {
+    let d = 1.0 - 2.0 * w;
+    [[d, 0.0, 0.0], [0.0, d, 0.0], [0.0, 0.0, d], [w, w, w]]
+}
+
+/// Retail `EnvColorFilterParameters::BuildMatrix` (`0x1400669A0`):
+/// `((((((M_hue * M_sat) * M_bri) * M_con) * M_tint) * M_sepia) * M_mono) * M_invert`.
+pub fn build_color_filter_matrix(cf: &ColorFilterKey) -> [[f32; 4]; 3] {
+    let mut m = mul_affine4x3(matrix_hue(cf.hue), matrix_sat(cf.saturation));
+    m = mul_affine4x3(m, matrix_bri(cf.brightness));
+    m = mul_affine4x3(m, matrix_con(cf.contrast));
+    m = mul_affine4x3(m, matrix_tint(cf.tint_rgb, cf.strength));
+    m = mul_affine4x3(m, matrix_sepia(cf.sepia));
+    m = mul_affine4x3(m, matrix_mono(cf.grayscale));
+    m = mul_affine4x3(m, matrix_invert(cf.negative));
+    transpose_affine_to_cb(m)
+}
+
+/// Retail `DarkMatrix` (`0x140066C20` / `0x1400773CA`):
+/// `M_sat(dark_saturation) * M_tint(dark_tint_rgb, dark_tint_strength)`.
+pub fn build_dark_filter_matrix(cf: &ColorFilterKey) -> [[f32; 4]; 3] {
+    let m = mul_affine4x3(
+        matrix_sat(cf.dark_saturation),
+        matrix_tint(cf.dark_tint_rgb, cf.dark_tint_strength),
+    );
+    transpose_affine_to_cb(m)
+}
+
+/// Retail `PostEffectColorFilterDarkBlend::UpdateLut` (`0x14036D010`):
+/// builds 256×1 `A8_UNORM` 4-step tone curve from `(p0=bp, p1=wp, p2=curve_mid, p3=curve_s)`.
+pub fn generate_color_filter_lut(p0_in: f32, p1_in: f32, p2: f32, p3: f32) -> [u8; 256] {
+    let (p0, p1) = if p1_in - p0_in < 0.01 {
+        let mid = 0.5 * (p0_in + p1_in);
+        (mid - 0.005, mid + 0.005)
+    } else {
+        (p0_in, p1_in)
+    };
+    let slope = 0.5 / (p1 - p0).max(0.01) + 0.5;
+    let mut out = [0u8; 256];
+    for (i, byte) in out.iter_mut().enumerate() {
+        let t = i as f32 / 255.0;
+        let x = if t < p0 {
+            0.5 * t
+        } else if t > p1 {
+            0.5 * t + 0.5
+        } else {
+            (t - p0) * slope + 0.5 * p0
+        };
+        let dx = x - 0.5;
+        let y = (x + p2 * ((0.5 - dx * dx).max(0.0).sqrt() - 0.5)).clamp(0.0, 1.0);
+        let u = 2.0 * y - 1.0;
+        let du = u.abs() - 0.5;
+        let z = (y + p3 * u.signum() * ((0.5 - du * du).max(0.0).sqrt() - 0.5)).clamp(0.0, 1.0);
+        *byte = (z * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+    }
+    out
+}
+
+pub(super) fn build_color_filter_dark_cb(cf: &ColorFilterKey) -> ColorFilterDarkBlendCb {
+    ColorFilterDarkBlendCb {
+        main_matrix: build_color_filter_matrix(cf),
+        dark_matrix: build_dark_filter_matrix(cf),
+        lut_param: [255.0 / 256.0, 0.5 / 256.0, 1.0, 0.0],
+        dark_param: [cf.dark_threshold, cf.dark_range, cf.dark_tint_strength, 0.0],
+    }
+}
+
+pub(super) fn create_dynamic_a8_lut_ring(
+    device: &ID3D11Device,
+) -> Result<[(ID3D11Texture2D, ID3D11ShaderResourceView); 3]> {
+    let mut ring = Vec::with_capacity(3);
+    let init_lut = generate_color_filter_lut(0.0, 1.0, 0.0, 0.0);
+    for _ in 0..3 {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: 256,
+            Height: 1,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DYNAMIC,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+            MiscFlags: 0,
+        };
+        let init = D3D11_SUBRESOURCE_DATA {
+            pSysMem: init_lut.as_ptr().cast(),
+            SysMemPitch: 256,
+            SysMemSlicePitch: 0,
+        };
+        let mut tex = None;
+        let mut srv = None;
+        unsafe {
+            device.CreateTexture2D(&desc, Some(&init), Some(&mut tex))?;
+            let t = tex.unwrap();
+            device.CreateShaderResourceView(&t, None, Some(&mut srv))?;
+            ring.push((t, srv.unwrap()));
+        }
+    }
+    ring.try_into().map_err(|_| anyhow!("LUT ring init failed"))
+}
+
+pub(super) fn update_a8_lut(
+    ctx: &ID3D11DeviceContext,
+    tex: &ID3D11Texture2D,
+    lut: &[u8; 256],
+) -> Result<()> {
+    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    unsafe {
+        ctx.Map(tex, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
+        std::ptr::copy_nonoverlapping(lut.as_ptr(), mapped.pData.cast::<u8>(), 256);
+        ctx.Unmap(tex, 0);
+    }
+    Ok(())
+}
+
+pub(super) fn create_1x1x1_r8_3d_srv(
+    device: &ID3D11Device,
+    val: u8,
+) -> Result<ID3D11ShaderResourceView> {
+    let desc = D3D11_TEXTURE3D_DESC {
+        Width: 1,
+        Height: 1,
+        Depth: 1,
+        MipLevels: 1,
+        Format: DXGI_FORMAT_R8_UNORM,
+        Usage: D3D11_USAGE_IMMUTABLE,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let pixel = [val];
+    let init = D3D11_SUBRESOURCE_DATA {
+        pSysMem: pixel.as_ptr().cast(),
+        SysMemPitch: 1,
+        SysMemSlicePitch: 1,
+    };
+    let mut tex: Option<ID3D11Texture3D> = None;
+    let mut srv = None;
+    unsafe {
+        device.CreateTexture3D(&desc, Some(&init), Some(&mut tex))?;
+        let t = tex.unwrap();
+        device.CreateShaderResourceView(&t, None, Some(&mut srv))?;
+    }
+    srv.ok_or_else(|| anyhow!("CreateShaderResourceView 3D failed"))
+}
+
+pub(super) fn create_identity_3d_lut_16(
+    device: &ID3D11Device,
+) -> Result<ID3D11ShaderResourceView> {
+    let mut data = Vec::with_capacity(16 * 16 * 16 * 4);
+    for z in 0..16usize {
+        let b = ((z * 255 + 7) / 15) as u8;
+        for y in 0..16usize {
+            let g = ((y * 255 + 7) / 15) as u8;
+            for x in 0..16usize {
+                let r = ((x * 255 + 7) / 15) as u8;
+                data.extend_from_slice(&[r, g, b, 255]);
+            }
+        }
+    }
+    let desc = D3D11_TEXTURE3D_DESC {
+        Width: 16,
+        Height: 16,
+        Depth: 16,
+        MipLevels: 1,
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        Usage: D3D11_USAGE_IMMUTABLE,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let init = D3D11_SUBRESOURCE_DATA {
+        pSysMem: data.as_ptr().cast(),
+        SysMemPitch: 16 * 4,
+        SysMemSlicePitch: 16 * 16 * 4,
+    };
+    let mut tex: Option<ID3D11Texture3D> = None;
+    let mut srv = None;
+    unsafe {
+        device.CreateTexture3D(&desc, Some(&init), Some(&mut tex))?;
+        let t = tex.unwrap();
+        device.CreateShaderResourceView(&t, None, Some(&mut srv))?;
+    }
+    srv.ok_or_else(|| anyhow!("CreateShaderResourceView 3D 16^3 LUT failed"))
+}
+
+pub(super) fn create_dynamic_fog_lut(
+    device: &ID3D11Device,
+) -> Result<(ID3D11Texture2D, ID3D11ShaderResourceView)> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: 256,
+        Height: 1,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DYNAMIC,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+        MiscFlags: 0,
+    };
+    let zero = [0u16; 256 * 4];
+    let init = D3D11_SUBRESOURCE_DATA {
+        pSysMem: zero.as_ptr().cast(),
+        SysMemPitch: 256 * 8,
+        SysMemSlicePitch: 0,
+    };
+    let mut tex = None;
+    let mut srv = None;
+    unsafe {
+        device.CreateTexture2D(&desc, Some(&init), Some(&mut tex))?;
+        let t = tex.unwrap();
+        device.CreateShaderResourceView(&t, None, Some(&mut srv))?;
+        Ok((t, srv.unwrap()))
+    }
+}
+
+pub(super) fn update_fog_lut(
+    ctx: &ID3D11DeviceContext,
+    tex: &ID3D11Texture2D,
+    fog: &FogKey,
+    max_dist: f32,
+) -> Result<()> {
+    let mut rows = [[0u16; 4]; 256];
+    let max_d = max_dist.max(10.0);
+    let fade_range = fog.fog_fade_distance.max(1.0);
+    for (i, cell) in rows.iter_mut().enumerate() {
+        let u = i as f32 / 255.0;
+        let dist = u * max_d;
+        let t = ((dist - fog.fog_start_distance) / fade_range).clamp(0.0, 1.0);
+        let alpha = (t * fog.fog_intensity_0).clamp(0.0, 1.0);
+        let sky_blend = (alpha * fog.fog_blend).clamp(0.0, 1.0);
+        *cell = [
+            half::f16::from_f32(alpha).to_bits(),
+            half::f16::from_f32(sky_blend).to_bits(),
+            0,
+            half::f16::from_f32(1.0).to_bits(),
+        ];
+    }
+    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    unsafe {
+        ctx.Map(tex, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
+        std::ptr::copy_nonoverlapping(rows.as_ptr().cast::<u8>(), mapped.pData.cast::<u8>(), 256 * 8);
+        ctx.Unmap(tex, 0);
+    }
+    Ok(())
 }
 
 pub(super) struct LumTarget {
@@ -146,70 +534,6 @@ impl PostTargets {
             bloom_b_rtv: [bb0_r, bb1_r, bb2_r],
             bloom_b_srv: [bb0_s, bb1_s, bb2_s],
         })
-    }
-}
-
-pub(super) fn build_color_filter_cb(env: &EvaluatedEnv) -> ColorFilterCb {
-    let sat = env.color_filter_saturation;
-    let inv = 1.0 - sat;
-    let rw = 0.299 * inv;
-    let gw = 0.587 * inv;
-    let bw = 0.114 * inv;
-    ColorFilterCb {
-        matrix: [
-            [rw + sat, gw, bw, env.color_filter_brightness],
-            [rw, gw + sat, bw, env.color_filter_brightness],
-            [rw, gw, bw + sat, env.color_filter_brightness],
-        ],
-        lut_param: [255.0 / 256.0, 0.5 / 256.0, env.color_filter_strength, 0.0],
-    }
-}
-
-pub(super) fn create_color_lut_tex(
-    device: &ID3D11Device,
-    env: &ZoneEnvironment,
-) -> Result<(ID3D11Texture2D, ID3D11ShaderResourceView)> {
-    let mut pixels = [0u8; 256 * 4];
-    let bp = env.color_filter_black_point;
-    let wp = env.color_filter_white_point.max(bp + 0.05);
-    let contrast = env.color_filter_contrast;
-    for i in 0..256 {
-        let t = i as f32 / 255.0;
-        let scaled = ((t - bp) / (wp - bp)).clamp(0.0, 1.0);
-        let contrasted = (((scaled - 0.5) * contrast) + 0.5).clamp(0.0, 1.0);
-        let v = (contrasted * 255.0).round() as u8;
-        pixels[i * 4] = v;
-        pixels[i * 4 + 1] = v;
-        pixels[i * 4 + 2] = v;
-        pixels[i * 4 + 3] = 255;
-    }
-    let desc = D3D11_TEXTURE2D_DESC {
-        Width: 256,
-        Height: 1,
-        MipLevels: 1,
-        ArraySize: 1,
-        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-        CPUAccessFlags: 0,
-        MiscFlags: 0,
-    };
-    let init = D3D11_SUBRESOURCE_DATA {
-        pSysMem: pixels.as_ptr().cast(),
-        SysMemPitch: 256 * 4,
-        SysMemSlicePitch: 0,
-    };
-    let mut tex = None;
-    let mut srv = None;
-    unsafe {
-        device.CreateTexture2D(&desc, Some(&init), Some(&mut tex))?;
-        let t = tex.unwrap();
-        device.CreateShaderResourceView(&t, None, Some(&mut srv))?;
-        Ok((t, srv.unwrap()))
     }
 }
 

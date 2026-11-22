@@ -75,7 +75,7 @@ fn main() -> Result<()> {
         enable_housing_ssao: true,
         enable_vfx: !args.no_vfx,
         enable_lightshafts: !args.no_lightshafts,
-        enable_light_flicker: !args.no_flicker,
+        enable_light_flicker: args.enable_flicker && !args.no_flicker,
         enable_bloom: !args.no_bloom,
         enable_taa: !args.no_taa,
         enable_fxaa: !args.no_fxaa,

@@ -18,6 +18,8 @@ pub struct MtrlFile {
     pub samplers: Vec<MtrlSampler>,
     pub shader_values: Vec<u8>,
     pub material_flags: u32,
+    pub has_additional_data: bool,
+    pub data_flags: u32,
 }
 
 impl MtrlFile {
@@ -54,9 +56,15 @@ impl MtrlFile {
         }
         let shpk_name = read_cstr(strings, shpk_name_off);
 
-        let _additional = data
+        let additional = data
             .get(pos..pos + additional_size)
             .ok_or_else(|| anyhow::anyhow!("MTRL additional data EOF"))?;
+        let has_additional_data = additional_size >= 4;
+        let data_flags = if has_additional_data {
+            read_u32(additional, 0)?
+        } else {
+            0
+        };
         pos += additional_size;
         pos += data_set_size;
         if pos + 12 > data.len() {
@@ -109,6 +117,8 @@ impl MtrlFile {
             samplers,
             shader_values,
             material_flags,
+            has_additional_data,
+            data_flags,
         })
     }
 }

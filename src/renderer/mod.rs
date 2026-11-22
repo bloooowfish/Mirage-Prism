@@ -32,9 +32,21 @@ pub use params::{
     pack_local_light_param_with_slot, pack_water_parameter, pack_water_parameter_ex,
 };
 #[cfg(test)]
+pub use crate::assets::avfx::{ApricotRenderBucket, bucket_from_avfx_layer};
+#[cfg(test)]
+pub use crate::assets::shpk::build_bg_scene_overrides;
+#[cfg(test)]
 pub use crate::renderer::gpu_cache::SYSTEM_TEXTURE_PATHS;
 #[cfg(test)]
+pub use crate::renderer::posteffect::{
+    build_color_filter_matrix, build_dark_filter_matrix, generate_cf_lut_test, is_cf_active_test,
+};
+#[cfg(test)]
 pub use crate::renderer::ssr::{pack_general_reflection_param, pack_water_reflection_param};
+#[cfg(test)]
+pub use crate::renderer::vfx::native_apricot::{
+    APRICOT_PASS_0, APRICOT_SAMPLER_DOF_LUT, APRICOT_SAMPLER_TONEMAP, APRICOT_SHPK_PATHS,
+};
 #[cfg(test)]
 pub use types::{RETAIL_SHADOW_BIAS_PARAM, env_light_level_scale};
 pub(crate) use types::PreparedBatch;
@@ -77,12 +89,13 @@ use self::batches::VisibleBatchSpan;
 use self::culling::{Frustum, HiZOcclusion};
 use self::d3d_helpers::{
     Bank1Targets, FrameTargets, create_alpha_blend_state, create_bank1_targets,
-    create_black_cube_array_srv, create_blend_state, create_composite_ds,
-    create_depth_read_only_ds, create_dir_light_ds, create_disabled_ds, create_dynamic_cb,
-    create_frame_targets, create_gbuffer_ds, create_gbuffer_equal_ds, create_local_light_depth_ds,
-    create_local_light_ds, create_rasterizer_state, create_shadow_cmp_sampler,
-    create_shadow_depth_ds, create_shadow_depth_target, create_simple_sampler,
-    create_ssr_merge_blend_state, create_water_surface_ds, update_dynamic_buffer,
+    create_black_cube_array_srv, create_blend_state, create_composite_bg_ds,
+    create_composite_chara_ds, create_depth_read_only_ds, create_dir_light_ds, create_disabled_ds,
+    create_dynamic_cb, create_frame_targets, create_gbuffer_ds, create_gbuffer_equal_ds,
+    create_local_light_depth_ds, create_local_light_ds, create_rasterizer_state,
+    create_shadow_cmp_sampler, create_shadow_depth_ds, create_shadow_depth_target,
+    create_simple_sampler, create_ssr_merge_blend_state, create_water_surface_ds,
+    update_dynamic_buffer,
 };
 use self::native_passes::{NativePasses, create_native_passes};
 use self::types::SHADOW_MAP_SIZE;
@@ -158,6 +171,8 @@ pub struct Renderer {
     cb_pbr_common: ID3D11Buffer,
     cb_pbr_zero: ID3D11Buffer,
     cb_wetness_zero: ID3D11Buffer,
+    cb_waving_zero: ID3D11Buffer,
+    cb_decal: ID3D11Buffer,
     cb_dir_light: ID3D11Buffer,
     cb_dir_draw_zero: ID3D11Buffer,
     cb_fake_specular: ID3D11Buffer,
@@ -195,7 +210,8 @@ pub struct Renderer {
     ds_local_light: ID3D11DepthStencilState,
     ds_local_light_front: ID3D11DepthStencilState,
     ds_local_light_back: ID3D11DepthStencilState,
-    ds_composite: ID3D11DepthStencilState,
+    ds_composite_bg: ID3D11DepthStencilState,
+    ds_composite_chara: ID3D11DepthStencilState,
     ds_depth_read_only: ID3D11DepthStencilState,
     ds_water_surface: ID3D11DepthStencilState,
     frame_query: ID3D11Query,
@@ -445,6 +461,19 @@ impl Renderer {
         )?;
         let cb_wetness_zero =
             create_immutable_buffer(&device, &[0u8; 32], D3D11_BIND_CONSTANT_BUFFER.0 as u32, 0, 0)?;
+        let mut waving_bytes = [0u8; 64];
+        for row in 2..4 {
+            let o = row * 16;
+            waving_bytes[o..o + 16].copy_from_slice(cast_slice(&[1.0f32, 1.0, 1.0, 1.0]));
+        }
+        let cb_waving_zero = create_immutable_buffer(
+            &device,
+            &waving_bytes,
+            D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            0,
+            0,
+        )?;
+        let cb_decal = create_dynamic_cb(&device, 272)?;
         let cb_dir_light = create_dynamic_cb(&device, 400)?;
         let cb_dir_draw_zero =
             create_immutable_buffer(&device, &[0u8; 16], D3D11_BIND_CONSTANT_BUFFER.0 as u32, 0, 0)?;
@@ -506,7 +535,14 @@ impl Renderer {
                 if near_vfx { 0.14 } else { 0.0 }
             })
             .collect();
-        let vfx = VfxRenderer::new(&device, assets, &mut gpu, &scene.vfx_instances)?;
+        let vfx = VfxRenderer::new(
+            &device,
+            assets,
+            &mut gpu,
+            &scene.vfx_instances,
+            width,
+            height,
+        )?;
 
         let (vs_count, ps_count) = shaders.shader_stage_counts();
         let draw_calls: usize = batches
@@ -599,7 +635,8 @@ impl Renderer {
             create_local_light_depth_ds(&device, D3D11_COMPARISON_GREATER_EQUAL)?;
         let ds_local_light_back =
             create_local_light_depth_ds(&device, D3D11_COMPARISON_LESS_EQUAL)?;
-        let ds_composite = create_composite_ds(&device)?;
+        let ds_composite_bg = create_composite_bg_ds(&device)?;
+        let ds_composite_chara = create_composite_chara_ds(&device)?;
         let ds_depth_read_only = create_depth_read_only_ds(&device)?;
         let ds_water_surface = create_water_surface_ds(&device)?;
         let hiz = HiZOcclusion::new(&device)?;
@@ -667,6 +704,8 @@ impl Renderer {
             cb_pbr_common,
             cb_pbr_zero,
             cb_wetness_zero,
+            cb_waving_zero,
+            cb_decal,
             cb_dir_light,
             cb_dir_draw_zero,
             cb_fake_specular,
@@ -702,7 +741,8 @@ impl Renderer {
             ds_local_light,
             ds_local_light_front,
             ds_local_light_back,
-            ds_composite,
+            ds_composite_bg,
+            ds_composite_chara,
             ds_depth_read_only,
             ds_water_surface,
             frame_query: frame_query.unwrap(),
@@ -775,6 +815,7 @@ impl Renderer {
         self.gtao.resize(&self.device, width, height)?;
         self.ssr.resize(&self.device, &self.ctx, width, height)?;
         self.post.resize(&self.device, width, height)?;
+        self.vfx.resize(&self.device, width, height)?;
         self.hiz.invalidate();
         self.prev_view = None;
         self.prev_proj = None;

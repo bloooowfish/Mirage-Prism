@@ -37,6 +37,7 @@ pub struct CliArgs {
     pub no_omni_shadows: bool,
     pub no_vfx: bool,
     pub no_lightshafts: bool,
+    pub enable_flicker: bool,
     pub no_flicker: bool,
     pub no_bloom: bool,
     pub no_taa: bool,
@@ -83,7 +84,8 @@ OPTIONS:
   --no-omni-shadows      Disable static omni/spot local light shadow maps
   --no-vfx               Disable furniture .avfx particle/ribbon/model emitters
   --no-lightshafts       Disable window sunbeam lightshaft meshes
-  --no-flicker           Disable flame/candle point light flicker modulation
+  --enable-flicker       Enable optional flame/candle point light flicker (off by default)
+  --no-flicker           Disable flame/candle point light flicker modulation (default)
   --no-bloom             Disable bloom glare pass
   --no-taa               Disable Halton jitter + GtaoTAA + full-frame TAA
   --no-fxaa              Disable FXAA antialiasing pass
@@ -146,6 +148,7 @@ pub fn parse_args() -> Result<CliArgs> {
         no_omni_shadows: false,
         no_vfx: false,
         no_lightshafts: false,
+        enable_flicker: false,
         no_flicker: false,
         no_bloom: false,
         no_taa: false,
@@ -235,6 +238,7 @@ pub fn parse_args() -> Result<CliArgs> {
             "--no-omni-shadows" => args.no_omni_shadows = true,
             "--no-vfx" => args.no_vfx = true,
             "--no-lightshafts" => args.no_lightshafts = true,
+            "--enable-flicker" => args.enable_flicker = true,
             "--no-flicker" => args.no_flicker = true,
             "--no-bloom" => args.no_bloom = true,
             "--no-taa" => args.no_taa = true,
