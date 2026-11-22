@@ -69,6 +69,7 @@ fn main() -> Result<()> {
         } else {
             args.gtao_quality
         },
+        ssr_quality: args.ssr_quality,
         enable_shadows: !args.no_shadows,
         enable_omni_shadows: !args.no_omni_shadows,
         enable_housing_ssao: true,

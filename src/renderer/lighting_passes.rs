@@ -3,7 +3,8 @@ use bytemuck::cast_slice;
 use glam::{Mat4, Vec3, Vec4};
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CLEAR_DEPTH, D3D11_VIEWPORT, ID3D11ShaderResourceView,
+    D3D11_CLEAR_DEPTH, D3D11_VIEWPORT, ID3D11DepthStencilView, ID3D11RenderTargetView,
+    ID3D11ShaderResourceView,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
 use windows::core::Interface;
@@ -23,6 +24,19 @@ use crate::renderer::omni_shadow::{
     BakedShadowKind, compute_plane_skew, pack_omni_shadow_param,
 };
 use crate::scene::SceneLightShape;
+
+struct LightBankTargets {
+    light_diff_rtv: ID3D11RenderTargetView,
+    light_spec_rtv: ID3D11RenderTargetView,
+    depth_dsv: ID3D11DepthStencilView,
+    depth_copy_srv: ID3D11ShaderResourceView,
+    occlusion_srv: ID3D11ShaderResourceView,
+    gbuf_0: ID3D11ShaderResourceView,
+    gbuf_1: ID3D11ShaderResourceView,
+    gbuf_2: ID3D11ShaderResourceView,
+    gbuf_3: ID3D11ShaderResourceView,
+    gbuf_4: ID3D11ShaderResourceView,
+}
 
 impl Renderer {
     #[allow(clippy::too_many_arguments)]
@@ -533,6 +547,166 @@ impl Renderer {
         Ok(())
     }
 
+    pub(super) fn render_bank1_dir_lighting(
+        &mut self,
+        view: Mat4,
+        eval_env: &EvaluatedEnv,
+        level_scale: f32,
+        vp: &D3D11_VIEWPORT,
+        options: RenderOptions,
+    ) -> Result<()> {
+        unbind_ps_srvs(&self.ctx);
+        let light_rtvs = [
+            Some(self.bank1.light_diff_rtv.clone()),
+            Some(self.bank1.light_spec_rtv.clone()),
+        ];
+        unsafe {
+            self.ctx
+                .ClearRenderTargetView(&self.bank1.light_diff_rtv, &[0.0, 0.0, 0.0, 0.0]);
+            self.ctx
+                .ClearRenderTargetView(&self.bank1.light_spec_rtv, &[0.0, 0.0, 0.0, 0.0]);
+            self.ctx
+                .OMSetRenderTargets(Some(&light_rtvs), Some(&self.bank1.depth_dsv));
+            self.ctx.OMSetDepthStencilState(&self.ds_dir_light, 1);
+            self.ctx
+                .OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            self.ctx.RSSetState(&self.rs_cull_back);
+            self.ctx.RSSetViewports(Some(&[*vp]));
+            self.ctx.IASetInputLayout(&self.native.dir_layout);
+            let vb_stride = 12u32;
+            let vb_off = 0u32;
+            self.ctx.IASetVertexBuffers(
+                0,
+                1,
+                Some(&Some(self.native.quad_vb.clone())),
+                Some(&vb_stride),
+                Some(&vb_off),
+            );
+            self.ctx
+                .IASetIndexBuffer(&self.native.quad_ib, DXGI_FORMAT_R16_UINT, 0);
+            self.ctx
+                .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            self.ctx.VSSetShader(&self.native.dir_vs, None);
+            self.ctx
+                .VSSetConstantBuffers(0, Some(&[Some(self.cb_common.clone())]));
+        }
+
+        if options.is_indoor {
+            if eval_env.fake_specular_count > 0 {
+                let lp_dummy = pack_directional_light_param(Vec3::Y, [0.0; 3], [0.0; 3]);
+                update_dynamic_buffer(&self.ctx, &self.cb_dir_light, &lp_dummy)?;
+                let fs_bytes = pack_fake_specular_param(
+                    &eval_env.fake_specular_dirs_world,
+                    &eval_env.fake_specular_colors,
+                    view,
+                );
+                update_dynamic_buffer(&self.ctx, &self.cb_fake_specular, &fs_bytes)?;
+                let ps = &self.native.dir_fake_spec_ps[(eval_env.fake_specular_count - 1).min(2)];
+                unsafe {
+                    self.ctx.PSSetShader(ps, None);
+                    self.ctx.PSSetConstantBuffers(
+                        0,
+                        Some(&[
+                            Some(self.cb_common.clone()),
+                            Some(self.cb_camera.clone()),
+                            Some(self.cb_dir_light.clone()),
+                            Some(self.cb_dir_draw_zero.clone()),
+                            Some(self.cb_fake_specular.clone()),
+                        ]),
+                    );
+                    self.ctx.PSSetShaderResources(
+                        0,
+                        Some(&[
+                            Some(self.bank1.depth_copy_srv.clone()),
+                            Some(self.spm_srv.clone()),
+                            Some(self.bank1.gbuf_srv[0].clone()),
+                            Some(self.bank1.gbuf_srv[1].clone()),
+                            Some(self.bank1.gbuf_srv[2].clone()),
+                        ]),
+                    );
+                    self.ctx.PSSetSamplers(
+                        0,
+                        Some(&[
+                            Some(self.point_clamp.clone()),
+                            Some(self.point_clamp.clone()),
+                            Some(self.point_clamp.clone()),
+                            Some(self.point_clamp.clone()),
+                        ]),
+                    );
+                    self.ctx.DrawIndexed(6, 0, 0);
+                }
+            }
+        } else {
+            let key_diff = if self.territory_id == 0 {
+                [0.95 * level_scale, 0.90 * level_scale, 0.82 * level_scale]
+            } else {
+                [
+                    eval_env.dir_light_color_sq[0] * level_scale,
+                    eval_env.dir_light_color_sq[1] * level_scale,
+                    eval_env.dir_light_color_sq[2] * level_scale,
+                ]
+            };
+            let dir_spec_gain = if self.territory_id == 0 {
+                0.70
+            } else {
+                eval_env.local_specular_gain_sq.sqrt()
+            };
+            let key_spec = [
+                key_diff[0] * dir_spec_gain,
+                key_diff[1] * dir_spec_gain,
+                key_diff[2] * dir_spec_gain,
+            ];
+            let key_dir_view = (view * Vec4::from((eval_env.sun_dir, 0.0)))
+                .truncate()
+                .normalize_or_zero();
+            let lp_key = pack_directional_light_param(key_dir_view, key_diff, key_spec);
+            update_dynamic_buffer(&self.ctx, &self.cb_dir_light, &lp_key)?;
+            unsafe {
+                self.ctx.PSSetShader(&self.native.dir_ps, None);
+                self.ctx.PSSetConstantBuffers(
+                    0,
+                    Some(&[
+                        Some(self.cb_common.clone()),
+                        Some(self.cb_camera.clone()),
+                        Some(self.cb_dir_light.clone()),
+                        Some(self.cb_dir_draw_zero.clone()),
+                    ]),
+                );
+                self.ctx.PSSetShaderResources(
+                    0,
+                    Some(&[
+                        Some(self.bank1.depth_copy_srv.clone()),
+                        Some(self.dummy_occlusion_srv.clone()),
+                        Some(self.sss_zero_srv.clone()),
+                        Some(self.spm_srv.clone()),
+                        Some(self.bank1.gbuf_srv[0].clone()),
+                        Some(self.bank1.gbuf_srv[1].clone()),
+                        Some(self.bank1.gbuf_srv[2].clone()),
+                        Some(self.bank1.gbuf_srv[3].clone()),
+                    ]),
+                );
+                self.ctx.PSSetSamplers(
+                    0,
+                    Some(&[
+                        Some(self.point_clamp.clone()),
+                        Some(self.point_clamp.clone()),
+                        Some(self.point_clamp.clone()),
+                        Some(self.point_clamp.clone()),
+                        Some(self.point_clamp.clone()),
+                        Some(self.point_clamp.clone()),
+                        Some(self.point_clamp.clone()),
+                    ]),
+                );
+                self.ctx.DrawIndexed(6, 0, 0);
+            }
+        }
+        unsafe {
+            self.ctx.OMSetRenderTargets(None, None);
+        }
+        unbind_ps_srvs(&self.ctx);
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_local_lights(
         &mut self,
@@ -549,17 +723,104 @@ impl Renderer {
         h: f32,
         options: RenderOptions,
     ) -> Result<()> {
+        let bank = LightBankTargets {
+            light_diff_rtv: self.targets.light_diff_rtv.clone(),
+            light_spec_rtv: self.targets.light_spec_rtv.clone(),
+            depth_dsv: self.targets.depth_dsv.clone(),
+            depth_copy_srv: self.targets.depth_copy_srv.clone(),
+            occlusion_srv: active_occlusion_srv.clone(),
+            gbuf_0: self.targets.gbuf_srv[0].clone(),
+            gbuf_1: self.targets.gbuf_srv[1].clone(),
+            gbuf_2: self.targets.gbuf_srv[2].clone(),
+            gbuf_3: self.targets.gbuf_srv[3].clone(),
+            gbuf_4: self.targets.gbuf_srv[4].clone(),
+        };
+        self.render_local_lights_for_bank(
+            camera,
+            frustum,
+            use_hiz,
+            view,
+            proj,
+            eval_env,
+            level_scale,
+            elapsed_sec,
+            w,
+            h,
+            options,
+            &bank,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_bank1_local_lights(
+        &mut self,
+        camera: &Camera,
+        frustum: &Frustum,
+        use_hiz: bool,
+        view: Mat4,
+        proj: Mat4,
+        eval_env: &EvaluatedEnv,
+        level_scale: f32,
+        elapsed_sec: f32,
+        w: f32,
+        h: f32,
+        options: RenderOptions,
+    ) -> Result<()> {
+        let bank = LightBankTargets {
+            light_diff_rtv: self.bank1.light_diff_rtv.clone(),
+            light_spec_rtv: self.bank1.light_spec_rtv.clone(),
+            depth_dsv: self.bank1.depth_dsv.clone(),
+            depth_copy_srv: self.bank1.depth_copy_srv.clone(),
+            occlusion_srv: self.dummy_occlusion_srv.clone(),
+            gbuf_0: self.bank1.gbuf_srv[0].clone(),
+            gbuf_1: self.bank1.gbuf_srv[1].clone(),
+            gbuf_2: self.bank1.gbuf_srv[2].clone(),
+            gbuf_3: self.dummy_occlusion_srv.clone(),
+            gbuf_4: self.bank1.gbuf_srv[3].clone(),
+        };
+        self.render_local_lights_for_bank(
+            camera,
+            frustum,
+            use_hiz,
+            view,
+            proj,
+            eval_env,
+            level_scale,
+            elapsed_sec,
+            w,
+            h,
+            options,
+            &bank,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_local_lights_for_bank(
+        &mut self,
+        camera: &Camera,
+        frustum: &Frustum,
+        use_hiz: bool,
+        view: Mat4,
+        proj: Mat4,
+        eval_env: &EvaluatedEnv,
+        level_scale: f32,
+        elapsed_sec: f32,
+        w: f32,
+        h: f32,
+        options: RenderOptions,
+        bank: &LightBankTargets,
+    ) -> Result<()> {
         if !options.enable_point_lights || self.scene_lights.is_empty() {
             return Ok(());
         }
         unbind_ps_srvs(&self.ctx);
         let light_rtvs = [
-            Some(self.targets.light_diff_rtv.clone()),
-            Some(self.targets.light_spec_rtv.clone()),
+            Some(bank.light_diff_rtv.clone()),
+            Some(bank.light_spec_rtv.clone()),
         ];
         unsafe {
             self.ctx
-                .OMSetRenderTargets(Some(&light_rtvs), Some(&self.targets.depth_dsv));
+                .OMSetRenderTargets(Some(&light_rtvs), Some(&bank.depth_dsv));
             self.ctx
                 .OMSetBlendState(&self.bs_additive, Some(&[0.0; 4]), 0xFFFF_FFFF);
             self.ctx
@@ -567,14 +828,14 @@ impl Renderer {
             self.ctx.PSSetShaderResources(
                 0,
                 Some(&[
-                    Some(self.targets.depth_copy_srv.clone()),
-                    Some(active_occlusion_srv.clone()),
+                    Some(bank.depth_copy_srv.clone()),
+                    Some(bank.occlusion_srv.clone()),
                     Some(self.spm_srv.clone()),
-                    Some(self.targets.gbuf_srv[0].clone()),
-                    Some(self.targets.gbuf_srv[1].clone()),
-                    Some(self.targets.gbuf_srv[2].clone()),
-                    Some(self.targets.gbuf_srv[3].clone()),
-                    Some(self.targets.gbuf_srv[4].clone()),
+                    Some(bank.gbuf_0.clone()),
+                    Some(bank.gbuf_1.clone()),
+                    Some(bank.gbuf_2.clone()),
+                    Some(bank.gbuf_3.clone()),
+                    Some(bank.gbuf_4.clone()),
                     Some(self.attenuation_lut_srv.clone()),
                 ]),
             );
@@ -758,8 +1019,8 @@ impl Renderer {
                 scissor_radius,
                 proj,
                 camera.near,
-                self.targets.width,
-                self.targets.height,
+                w.max(1.0) as u32,
+                h.max(1.0) as u32,
             ) else {
                 continue;
             };
@@ -1170,12 +1431,12 @@ impl Renderer {
                         self.ctx.PSSetShaderResources(
                             0,
                             Some(&[
-                                Some(self.targets.depth_copy_srv.clone()),
+                                Some(bank.depth_copy_srv.clone()),
                                 Some(self.spm_srv.clone()),
-                                Some(self.targets.gbuf_srv[0].clone()),
-                                Some(self.targets.gbuf_srv[1].clone()),
-                                Some(self.targets.gbuf_srv[2].clone()),
-                                Some(self.targets.gbuf_srv[4].clone()),
+                                Some(bank.gbuf_0.clone()),
+                                Some(bank.gbuf_1.clone()),
+                                Some(bank.gbuf_2.clone()),
+                                Some(bank.gbuf_4.clone()),
                                 Some(self.attenuation_lut_srv.clone()),
                             ]),
                         );
@@ -1194,14 +1455,14 @@ impl Renderer {
                         self.ctx.PSSetShaderResources(
                             0,
                             Some(&[
-                                Some(self.targets.depth_copy_srv.clone()),
-                                Some(active_occlusion_srv.clone()),
+                                Some(bank.depth_copy_srv.clone()),
+                                Some(bank.occlusion_srv.clone()),
                                 Some(self.spm_srv.clone()),
-                                Some(self.targets.gbuf_srv[0].clone()),
-                                Some(self.targets.gbuf_srv[1].clone()),
-                                Some(self.targets.gbuf_srv[2].clone()),
-                                Some(self.targets.gbuf_srv[3].clone()),
-                                Some(self.targets.gbuf_srv[4].clone()),
+                                Some(bank.gbuf_0.clone()),
+                                Some(bank.gbuf_1.clone()),
+                                Some(bank.gbuf_2.clone()),
+                                Some(bank.gbuf_3.clone()),
+                                Some(bank.gbuf_4.clone()),
                                 Some(self.attenuation_lut_srv.clone()),
                             ]),
                         );

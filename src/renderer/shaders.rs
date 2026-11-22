@@ -221,6 +221,58 @@ impl ShaderCache {
         Ok(Some(layout))
     }
 
+    pub fn get_or_create_water_refl_input_layout(
+        &mut self,
+        device: &ID3D11Device,
+        water_refl_vs_bytecode: &[u8],
+        mesh_elements: &[RawVertexElement],
+    ) -> Result<Option<ID3D11InputLayout>> {
+        let Some(pos_el) = mesh_elements
+            .iter()
+            .find(|el| el.vertex_usage == 0 && el.usage_index == 0)
+        else {
+            return Ok(None);
+        };
+        let norm_el = mesh_elements
+            .iter()
+            .find(|el| el.vertex_usage == 3 && el.usage_index == 0);
+        let mut descs = vec![D3D11_INPUT_ELEMENT_DESC {
+            SemanticName: self.intern_semantic("POSITION"),
+            SemanticIndex: 0,
+            Format: vertex_type_to_dxgi(pos_el.vertex_type)?,
+            InputSlot: u32::from(pos_el.stream),
+            AlignedByteOffset: u32::from(pos_el.offset),
+            InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+            InstanceDataStepRate: 0,
+        }];
+        if let Some(nel) = norm_el {
+            descs.push(D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: self.intern_semantic("NORMAL"),
+                SemanticIndex: 0,
+                Format: vertex_type_to_dxgi(nel.vertex_type)?,
+                InputSlot: u32::from(nel.stream),
+                AlignedByteOffset: u32::from(nel.offset),
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            });
+        } else {
+            descs.push(D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: self.intern_semantic("NORMAL"),
+                SemanticIndex: 0,
+                Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+                InputSlot: 4,
+                AlignedByteOffset: 0,
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            });
+        }
+        let mut layout = None;
+        unsafe {
+            device.CreateInputLayout(&descs, water_refl_vs_bytecode, Some(&mut layout))?;
+        }
+        Ok(layout)
+    }
+
     pub fn load_shpk(&mut self, assets: &mut GameAssets, shpk_name: &str) -> Result<&ShpkPackage> {
         let full_path = if shpk_name.starts_with("shader/") {
             shpk_name.to_string()

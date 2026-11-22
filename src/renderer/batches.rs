@@ -12,12 +12,16 @@ use windows::core::Interface;
 use super::Renderer;
 use super::culling::{Frustum, HiZOcclusion, dist_sq_point_to_aabb, transform_aabb};
 use super::d3d_helpers::{dxbc_ps_output_count, dxbc_ps_uses_discard, update_dynamic_buffer};
-use super::types::{BatchInstance, BatchPass, PreparedBatch, RenderOptions, encode_instance_sky_vis};
+use super::types::{
+    BatchInstance, BatchPass, PreparedBatch, PreparedSubPass, RenderOptions,
+    encode_instance_sky_vis,
+};
 use crate::assets::GameAssets;
 use crate::assets::env::EvaluatedEnv;
 use crate::renderer::camera::write_mat4_rows;
-use crate::renderer::gpu_cache::{CbRole, GpuCache, SysTexRole};
+use crate::renderer::gpu_cache::{CbRole, GpuCache, MaterialPassBinding, SysTexRole};
 use crate::renderer::shaders::ShaderCache;
+use crate::renderer::ssr::pack_water_instance_matrix;
 use crate::scene::Scene;
 
 #[derive(Clone, Copy)]
@@ -44,6 +48,7 @@ pub(super) fn build_prepared_batches(
     shaders: &mut ShaderCache,
     gpu: &mut GpuCache,
     scene: &Scene,
+    water_refl_vs_bc: &[u8],
 ) -> Result<(Vec<PreparedBatch>, usize)> {
     type BatchKey = (String, String, usize);
     let mut grouped: BTreeMap<BatchKey, Vec<BatchInstance>> = BTreeMap::new();
@@ -148,6 +153,27 @@ pub(super) fn build_prepared_batches(
         } else {
             None
         };
+        let water_g_semi = mat
+            .water_g_semi
+            .map(|b| build_prepared_subpass(device, shaders, &mat.shpk_path, &mesh.elements, b))
+            .transpose()?;
+        let water_light_semi = mat
+            .water_light_semi
+            .map(|b| build_prepared_subpass(device, shaders, &mat.shpk_path, &mesh.elements, b))
+            .transpose()?;
+        let water_rlr = mat
+            .water_rlr
+            .map(|b| build_prepared_subpass(device, shaders, &mat.shpk_path, &mesh.elements, b))
+            .transpose()?;
+        let water_refl_layout = if mat.is_water {
+            shaders.get_or_create_water_refl_input_layout(
+                device,
+                water_refl_vs_bc,
+                &mesh.elements,
+            )?
+        } else {
+            None
+        };
 
         total_triangles += (mesh.index_count as usize / 3) * instances.len();
         batches.push(PreparedBatch {
@@ -179,6 +205,10 @@ pub(super) fn build_prepared_batches(
             max_sampler_slot: mat.max_sampler_slot,
             vs_cbs: mat.vs_cbs,
             ps_cbs: mat.ps_cbs,
+            water_g_semi,
+            water_light_semi,
+            water_rlr,
+            water_refl_layout,
             batch_aabb_min,
             batch_aabb_max,
             any_always_visible,
@@ -186,6 +216,98 @@ pub(super) fn build_prepared_batches(
         });
     }
     Ok((batches, total_triangles))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_water_ssr_geometry(
+    ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+    cb_water_inst: &windows::Win32::Graphics::Direct3D11::ID3D11Buffer,
+    batches: &[PreparedBatch],
+    hiz: &HiZOcclusion,
+    active_indices: &mut Vec<usize>,
+    rs_cull_back: &windows::Win32::Graphics::Direct3D11::ID3D11RasterizerState,
+    rs_cull_none: &windows::Win32::Graphics::Direct3D11::ID3D11RasterizerState,
+    frustum: &Frustum,
+    cam_pos: Vec3,
+    use_hiz: bool,
+    view: Mat4,
+    show_furniture: bool,
+) -> Result<()> {
+    for batch in batches {
+        let Some(layout) = batch.water_refl_layout.as_ref() else {
+            continue;
+        };
+        if !batch.is_water || batch.mesh_index_count == 0 {
+            continue;
+        }
+        collect_filtered_indices(
+            batch,
+            frustum,
+            hiz,
+            cam_pos,
+            use_hiz,
+            show_furniture,
+            active_indices,
+        );
+        if active_indices.is_empty() {
+            continue;
+        }
+        let rs = if batch.two_sided {
+            rs_cull_none
+        } else {
+            rs_cull_back
+        };
+        unsafe {
+            ctx.RSSetState(rs);
+            ctx.IASetInputLayout(layout);
+            let vbs = [
+                Some(batch.vb.clone()),
+                Some(batch.vb.clone()),
+                Some(batch.vb.clone()),
+            ];
+            ctx.IASetVertexBuffers(
+                0,
+                3,
+                Some(vbs.as_ptr()),
+                Some(batch.vb_strides.as_ptr()),
+                Some(batch.vb_offsets.as_ptr()),
+            );
+            ctx.IASetIndexBuffer(&batch.ib, DXGI_FORMAT_R16_UINT, 0);
+        }
+        for &inst_idx in active_indices.iter() {
+            let inst_world = batch.instances[inst_idx].world;
+            let bytes = pack_water_instance_matrix(view, inst_world);
+            update_dynamic_buffer(ctx, cb_water_inst, &bytes)?;
+            unsafe {
+                ctx.VSSetConstantBuffers(2, Some(&[Some(cb_water_inst.clone())]));
+                ctx.DrawIndexed(batch.mesh_index_count, batch.mesh_start_index, 0);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn build_prepared_subpass(
+    device: &ID3D11Device,
+    shaders: &mut ShaderCache,
+    shpk_path: &str,
+    elements: &[crate::assets::mdl::RawVertexElement],
+    b: MaterialPassBinding,
+) -> Result<PreparedSubPass> {
+    let layout = shaders.get_or_create_input_layout(device, shpk_path, b.vs_index, elements)?;
+    Ok(PreparedSubPass {
+        layout,
+        vs: b.vs,
+        ps: b.ps,
+        sys_tex_slots: b.sys_tex_slots,
+        sys_sampler_slots: b.sys_sampler_slots,
+        ps_srvs: b.ps_srvs,
+        max_srv_slot: b.max_srv_slot,
+        ps_samplers: b.ps_samplers,
+        max_sampler_slot: b.max_sampler_slot,
+        vs_cbs: b.vs_cbs,
+        ps_cbs: b.ps_cbs,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -326,14 +448,32 @@ impl Renderer {
     fn resolve_sys_srv(&self, role: SysTexRole) -> ID3D11ShaderResourceView {
         match role {
             SysTexRole::VPosition => self.targets.view_pos_srv.clone(),
-            SysTexRole::LightDiffuse => self.targets.light_diff_srv.clone(),
-            SysTexRole::LightSpecular => self.targets.light_spec_srv.clone(),
+            SysTexRole::LightDiffuse => {
+                if self.bank1_active {
+                    self.bank1.light_diff_srv.clone()
+                } else {
+                    self.targets.light_diff_srv.clone()
+                }
+            }
+            SysTexRole::LightSpecular => {
+                if self.bank1_active {
+                    self.bank1.light_spec_srv.clone()
+                } else {
+                    self.targets.light_spec_srv.clone()
+                }
+            }
             SysTexRole::ReflectionArray => self.reflection_srv.clone(),
             SysTexRole::ReflectionCube => self.reflection_cube_srv.clone(),
+            SysTexRole::WaterReflectionMap => self.ssr.water_reflection_srv().clone(),
             SysTexRole::RefractionMap => self.targets.hdr_copy_srv.clone(),
-            SysTexRole::Caustics3D => self.water_caustics_3d_srv.clone(),
-            SysTexRole::WaterFresnel => self.water_fresnel_srv.clone(),
-            SysTexRole::WaterNoise => self.water_noise_srv.clone(),
+            SysTexRole::Caustics3D => self.sys_tex.caustics_3d.clone(),
+            SysTexRole::Caustics02 => self.sys_tex.caustics02.clone(),
+            SysTexRole::WaterFresnel => self.sys_tex.fresnel.clone(),
+            SysTexRole::WaterDistortion => self.sys_tex.distortion.clone(),
+            SysTexRole::WaterNoise => self.sys_tex.noise.clone(),
+            SysTexRole::Dither => self.sys_tex.dither.clone(),
+            SysTexRole::BlueNoise => self.sys_tex.blue_noise_64.clone(),
+            SysTexRole::SssKernel => self.sys_tex.sss_kernel.clone(),
         }
     }
 
@@ -344,9 +484,15 @@ impl Renderer {
             }
             SysTexRole::ReflectionArray
             | SysTexRole::ReflectionCube
+            | SysTexRole::WaterReflectionMap
             | SysTexRole::RefractionMap
-            | SysTexRole::WaterFresnel => self.linear_clamp.clone(),
-            SysTexRole::Caustics3D | SysTexRole::WaterNoise => self.linear_wrap.clone(),
+            | SysTexRole::WaterFresnel
+            | SysTexRole::SssKernel => self.linear_clamp.clone(),
+            SysTexRole::Caustics3D
+            | SysTexRole::Caustics02
+            | SysTexRole::WaterDistortion
+            | SysTexRole::WaterNoise => self.linear_wrap.clone(),
+            SysTexRole::Dither | SysTexRole::BlueNoise => self.point_wrap.clone(),
         }
     }
 
@@ -648,13 +794,8 @@ impl Renderer {
                 continue;
             }
             let matches = match kind {
-                "water" => batch.is_water && batch.ps_rt_count == 1,
-                "transparent" => {
-                    batch.is_transparent
-                        && !batch.is_water
-                        && !batch.is_lightshaft
-                        && batch.ps_rt_count == 1
-                }
+                "water" => batch.is_water,
+                "transparent" => batch.is_transparent && !batch.is_water && !batch.is_lightshaft,
                 "lightshaft" => batch.is_lightshaft,
                 _ => false,
             };
@@ -692,6 +833,75 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn bind_ps_with_sys(
+        &self,
+        base_srvs: &[Option<windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView>; 16],
+        base_samps: &[Option<windows::Win32::Graphics::Direct3D11::ID3D11SamplerState>; 16],
+        max_srv: u32,
+        max_samp: u32,
+        sys_tex_slots: &[(u32, SysTexRole)],
+        sys_sampler_slots: &[(u32, SysTexRole)],
+    ) {
+        let mut srvs = base_srvs.clone();
+        let mut samps = base_samps.clone();
+        let mut srv_n = max_srv;
+        let mut samp_n = max_samp;
+        for &(slot, role) in sys_tex_slots {
+            let s = slot as usize;
+            if s < 16 {
+                srvs[s] = Some(self.resolve_sys_srv(role));
+                srv_n = srv_n.max(slot + 1);
+            }
+        }
+        for &(slot, role) in sys_sampler_slots {
+            let s = slot as usize;
+            if s < 16 {
+                samps[s] = Some(self.resolve_sys_sampler(role));
+                samp_n = samp_n.max(slot + 1);
+            }
+        }
+        unsafe {
+            if srv_n > 0 {
+                self.ctx.PSSetShaderResources(0, Some(&srvs[..srv_n as usize]));
+            }
+            if samp_n > 0 {
+                self.ctx.PSSetSamplers(0, Some(&samps[..samp_n as usize]));
+            }
+        }
+    }
+
+    fn bind_cb_list(&self, batch: &PreparedBatch, vs_cbs: &[(u32, CbRole)], ps_cbs: &[(u32, CbRole)]) {
+        let mut vs_arr: [Option<windows::Win32::Graphics::Direct3D11::ID3D11Buffer>; 8] =
+            Default::default();
+        let mut max_vs = 0u32;
+        for &(slot, role) in vs_cbs {
+            if (slot as usize) < 8 {
+                vs_arr[slot as usize] = self.resolve_batch_cb(batch, role);
+                max_vs = max_vs.max(slot + 1);
+            }
+        }
+        let mut ps_arr: [Option<windows::Win32::Graphics::Direct3D11::ID3D11Buffer>; 8] =
+            Default::default();
+        let mut max_ps = 0u32;
+        for &(slot, role) in ps_cbs {
+            if (slot as usize) < 8 {
+                ps_arr[slot as usize] = self.resolve_batch_cb(batch, role);
+                max_ps = max_ps.max(slot + 1);
+            }
+        }
+        unsafe {
+            if max_vs > 0 {
+                self.ctx
+                    .VSSetConstantBuffers(0, Some(&vs_arr[..max_vs as usize]));
+            }
+            if max_ps > 0 {
+                self.ctx
+                    .PSSetConstantBuffers(0, Some(&ps_arr[..max_ps as usize]));
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_material_batches(
         &mut self,
         frustum: &Frustum,
@@ -706,24 +916,30 @@ impl Renderer {
     ) -> Result<usize> {
         let mut draws = 0usize;
         let mut cache = PipelineBindCache::default();
-        for batch_idx in 0..self.batches.len() {
+        let mut order: Vec<(usize, f32)> = Vec::new();
+        for (batch_idx, batch) in self.batches.iter().enumerate() {
+            if batch.mesh_index_count == 0 {
+                continue;
+            }
+            let matches_pass = match pass_kind {
+                BatchPass::Opaque => !batch.is_transparent,
+                BatchPass::Transparent => {
+                    batch.is_transparent && !batch.is_water && !batch.is_lightshaft
+                }
+            };
+            if !matches_pass {
+                continue;
+            }
+            let center = 0.5 * (batch.batch_aabb_min + batch.batch_aabb_max);
+            order.push((batch_idx, center.distance_squared(cam_pos)));
+        }
+        if pass_kind == BatchPass::Transparent {
+            order.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        }
+
+        for (batch_idx, _) in order {
             {
                 let batch = &self.batches[batch_idx];
-                if batch.mesh_index_count == 0 {
-                    continue;
-                }
-                let matches_pass = match pass_kind {
-                    BatchPass::Opaque => !batch.is_transparent,
-                    BatchPass::Transparent => {
-                        batch.is_transparent
-                            && !batch.is_water
-                            && !batch.is_lightshaft
-                            && batch.ps_rt_count == 1
-                    }
-                };
-                if !matches_pass {
-                    continue;
-                }
                 collect_filtered_indices(
                     batch,
                     frustum,
@@ -738,24 +954,43 @@ impl Renderer {
             if active_len == 0 {
                 continue;
             }
+            if pass_kind == BatchPass::Transparent && active_len > 1 {
+                let instances = &self.batches[batch_idx].instances;
+                self.active_indices_scratch.sort_by(|&a, &b| {
+                    let da = dist_sq_point_to_aabb(cam_pos, instances[a].aabb_min, instances[a].aabb_max);
+                    let db = dist_sq_point_to_aabb(cam_pos, instances[b].aabb_min, instances[b].aabb_max);
+                    db.total_cmp(&da)
+                });
+            }
 
             let (mesh_index_count, mesh_start_index) = {
                 let batch = &self.batches[batch_idx];
                 self.prepare_batch_pipeline_cached(batch, options, true, &mut cache);
-                if batch.max_srv_slot > 0 {
-                    unsafe {
-                        self.ctx.PSSetShaderResources(
-                            0,
-                            Some(&batch.ps_srvs[..batch.max_srv_slot as usize]),
-                        );
+                if pass_kind == BatchPass::Transparent && !batch.sys_tex_slots.is_empty() {
+                    self.bind_ps_with_sys(
+                        &batch.ps_srvs,
+                        &batch.ps_samplers,
+                        batch.max_srv_slot,
+                        batch.max_sampler_slot,
+                        &batch.sys_tex_slots,
+                        &batch.sys_sampler_slots,
+                    );
+                } else {
+                    if batch.max_srv_slot > 0 {
+                        unsafe {
+                            self.ctx.PSSetShaderResources(
+                                0,
+                                Some(&batch.ps_srvs[..batch.max_srv_slot as usize]),
+                            );
+                        }
                     }
-                }
-                if batch.max_sampler_slot > 0 {
-                    unsafe {
-                        self.ctx.PSSetSamplers(
-                            0,
-                            Some(&batch.ps_samplers[..batch.max_sampler_slot as usize]),
-                        );
+                    if batch.max_sampler_slot > 0 {
+                        unsafe {
+                            self.ctx.PSSetSamplers(
+                                0,
+                                Some(&batch.ps_samplers[..batch.max_sampler_slot as usize]),
+                            );
+                        }
                     }
                 }
                 (batch.mesh_index_count, batch.mesh_start_index)
@@ -806,15 +1041,24 @@ impl Renderer {
         sky_vis: f32,
         elapsed_sec: f32,
         options: RenderOptions,
+        use_water_rlr: bool,
     ) -> Result<usize> {
         let mut draws = 0usize;
-        let mut cache = PipelineBindCache::default();
-        for batch_idx in 0..self.batches.len() {
+        let mut order: Vec<(usize, f32)> = self
+            .batches
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.is_water && b.mesh_index_count > 0)
+            .map(|(i, b)| {
+                let c = 0.5 * (b.batch_aabb_min + b.batch_aabb_max);
+                (i, c.distance_squared(cam_pos))
+            })
+            .collect();
+        order.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+        for (batch_idx, _) in order {
             {
                 let batch = &self.batches[batch_idx];
-                if !batch.is_water || batch.ps_rt_count != 1 || batch.mesh_index_count == 0 {
-                    continue;
-                }
                 collect_filtered_indices(
                     batch,
                     frustum,
@@ -829,43 +1073,80 @@ impl Renderer {
             if active_len == 0 {
                 continue;
             }
+            if active_len > 1 {
+                let instances = &self.batches[batch_idx].instances;
+                self.active_indices_scratch.sort_by(|&a, &b| {
+                    let da = dist_sq_point_to_aabb(cam_pos, instances[a].aabb_min, instances[a].aabb_max);
+                    let db = dist_sq_point_to_aabb(cam_pos, instances[b].aabb_min, instances[b].aabb_max);
+                    db.total_cmp(&da)
+                });
+            }
 
             let uses_single_inst = {
                 let batch = &self.batches[batch_idx];
-                self.prepare_batch_pipeline_cached(batch, options, true, &mut cache);
-
-                let mut srvs = batch.ps_srvs.clone();
-                let mut samps = batch.ps_samplers.clone();
-                let mut max_srv = batch.max_srv_slot;
-                let mut max_samp = batch.max_sampler_slot;
-                for &(slot, role) in &batch.sys_tex_slots {
-                    let s = slot as usize;
-                    if s < 16 {
-                        srvs[s] = Some(self.resolve_sys_srv(role));
-                        max_srv = max_srv.max(slot + 1);
-                    }
-                }
-                for &(slot, role) in &batch.sys_sampler_slots {
-                    let s = slot as usize;
-                    if s < 16 {
-                        samps[s] = Some(self.resolve_sys_sampler(role));
-                        max_samp = max_samp.max(slot + 1);
-                    }
-                }
+                let rs = if options.debug_mode == 7 {
+                    &self.rs_wireframe
+                } else if batch.two_sided {
+                    &self.rs_cull_none
+                } else {
+                    &self.rs_cull_back
+                };
                 unsafe {
-                    if max_srv > 0 {
-                        self.ctx
-                            .PSSetShaderResources(0, Some(&srvs[..max_srv as usize]));
-                    }
-                    if max_samp > 0 {
-                        self.ctx
-                            .PSSetSamplers(0, Some(&samps[..max_samp as usize]));
-                    }
+                    self.ctx.RSSetState(rs);
+                    let vbs = [
+                        Some(batch.vb.clone()),
+                        Some(batch.vb.clone()),
+                        Some(batch.vb.clone()),
+                    ];
+                    self.ctx.IASetVertexBuffers(
+                        0,
+                        3,
+                        Some(vbs.as_ptr()),
+                        Some(batch.vb_strides.as_ptr()),
+                        Some(batch.vb_offsets.as_ptr()),
+                    );
+                    self.ctx
+                        .IASetIndexBuffer(&batch.ib, DXGI_FORMAT_R16_UINT, 0);
                 }
-                batch
-                    .vs_cbs
-                    .iter()
-                    .any(|&(_, role)| role == CbRole::LightShaftInst)
+
+                if use_water_rlr && let Some(sub) = batch.water_rlr.as_ref() {
+                    unsafe {
+                        self.ctx.IASetInputLayout(&sub.layout);
+                        self.ctx.VSSetShader(&sub.vs, None);
+                        self.ctx.PSSetShader(&sub.ps, None);
+                    }
+                    self.bind_cb_list(batch, &sub.vs_cbs, &sub.ps_cbs);
+                    self.bind_ps_with_sys(
+                        &sub.ps_srvs,
+                        &sub.ps_samplers,
+                        sub.max_srv_slot,
+                        sub.max_sampler_slot,
+                        &sub.sys_tex_slots,
+                        &sub.sys_sampler_slots,
+                    );
+                    sub.vs_cbs
+                        .iter()
+                        .any(|&(_, role)| role == CbRole::LightShaftInst)
+                } else {
+                    unsafe {
+                        self.ctx.IASetInputLayout(&batch.layout);
+                        self.ctx.VSSetShader(&batch.vs, None);
+                        self.ctx.PSSetShader(&batch.ps, None);
+                    }
+                    self.bind_cb_list(batch, &batch.vs_cbs, &batch.ps_cbs);
+                    self.bind_ps_with_sys(
+                        &batch.ps_srvs,
+                        &batch.ps_samplers,
+                        batch.max_srv_slot,
+                        batch.max_sampler_slot,
+                        &batch.sys_tex_slots,
+                        &batch.sys_sampler_slots,
+                    );
+                    batch
+                        .vs_cbs
+                        .iter()
+                        .any(|&(_, role)| role == CbRole::LightShaftInst)
+                }
             };
 
             let mesh_index_count = self.batches[batch_idx].mesh_index_count;
@@ -921,6 +1202,125 @@ impl Renderer {
                     draws += 1;
                     off += count;
                 }
+            }
+        }
+        Ok(draws)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_water_subpass_batches(
+        &mut self,
+        is_light_semi: bool,
+        frustum: &Frustum,
+        cam_pos: Vec3,
+        use_hiz: bool,
+        view: Mat4,
+        level_scale: f32,
+        sky_vis: f32,
+        elapsed_sec: f32,
+        options: RenderOptions,
+    ) -> Result<usize> {
+        let mut draws = 0usize;
+        for batch_idx in 0..self.batches.len() {
+            {
+                let batch = &self.batches[batch_idx];
+                let has_sub = if is_light_semi {
+                    batch.water_light_semi.is_some()
+                } else {
+                    batch.water_g_semi.is_some()
+                };
+                if !batch.is_water || batch.mesh_index_count == 0 || !has_sub {
+                    continue;
+                }
+                collect_filtered_indices(
+                    batch,
+                    frustum,
+                    &self.hiz,
+                    cam_pos,
+                    use_hiz,
+                    options.show_furniture,
+                    &mut self.active_indices_scratch,
+                );
+            }
+            let active_len = self.active_indices_scratch.len();
+            if active_len == 0 {
+                continue;
+            }
+            let (mesh_index_count, mesh_start_index) = {
+                let batch = &self.batches[batch_idx];
+                let sub = if is_light_semi {
+                    batch.water_light_semi.as_ref().unwrap()
+                } else {
+                    batch.water_g_semi.as_ref().unwrap()
+                };
+                let rs = if options.debug_mode == 7 {
+                    &self.rs_wireframe
+                } else if batch.two_sided {
+                    &self.rs_cull_none
+                } else {
+                    &self.rs_cull_back
+                };
+                unsafe {
+                    self.ctx.RSSetState(rs);
+                    self.ctx.IASetInputLayout(&sub.layout);
+                    let vbs = [
+                        Some(batch.vb.clone()),
+                        Some(batch.vb.clone()),
+                        Some(batch.vb.clone()),
+                    ];
+                    self.ctx.IASetVertexBuffers(
+                        0,
+                        3,
+                        Some(vbs.as_ptr()),
+                        Some(batch.vb_strides.as_ptr()),
+                        Some(batch.vb_offsets.as_ptr()),
+                    );
+                    self.ctx
+                        .IASetIndexBuffer(&batch.ib, DXGI_FORMAT_R16_UINT, 0);
+                    self.ctx.VSSetShader(&sub.vs, None);
+                    self.ctx.PSSetShader(&sub.ps, None);
+                }
+                self.bind_cb_list(batch, &sub.vs_cbs, &sub.ps_cbs);
+                self.bind_ps_with_sys(
+                    &sub.ps_srvs,
+                    &sub.ps_samplers,
+                    sub.max_srv_slot,
+                    sub.max_sampler_slot,
+                    &sub.sys_tex_slots,
+                    &sub.sys_sampler_slots,
+                );
+                (batch.mesh_index_count, batch.mesh_start_index)
+            };
+
+            let mut off = 0usize;
+            while off < active_len {
+                let count = (active_len - off).min(33);
+                fill_instance_chunk(
+                    &self.active_indices_scratch[off..off + count],
+                    &self.batches[batch_idx].instances,
+                    &mut self.instance_scratch,
+                    view,
+                    level_scale,
+                    sky_vis,
+                    options.enable_housing_ssao,
+                    elapsed_sec,
+                );
+                update_dynamic_buffer(
+                    &self.ctx,
+                    &self.cb_instancing,
+                    cast_slice(&self.instance_scratch),
+                )?;
+                unsafe {
+                    self.ctx.DrawIndexedInstanced(
+                        mesh_index_count,
+                        count as u32,
+                        mesh_start_index,
+                        0,
+                        0,
+                    );
+                }
+                draws += 1;
+                off += count;
             }
         }
         Ok(draws)

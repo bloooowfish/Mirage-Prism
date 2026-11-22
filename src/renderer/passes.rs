@@ -12,10 +12,11 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
 
 use super::Renderer;
+use super::batches::draw_water_ssr_geometry;
 use super::culling::Frustum;
 use super::d3d_helpers::{unbind_ps_srvs, update_dynamic_buffer};
-use super::params::{pack_ambient_param_array, pack_water_parameter};
-use super::types::{BatchPass, GtaoQuality, PresentParam, RenderOptions};
+use super::params::{pack_ambient_param_array, pack_water_parameter_ex};
+use super::types::{BatchPass, GtaoQuality, PresentParam, RenderOptions, SsrQuality};
 use crate::assets::env::EvaluatedEnv;
 use crate::renderer::camera::{Camera, pack_common_parameter};
 
@@ -241,6 +242,139 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_bank1_pass(
+        &mut self,
+        camera: &Camera,
+        frustum: &Frustum,
+        use_hiz: bool,
+        view: Mat4,
+        proj: Mat4,
+        eval_env: &EvaluatedEnv,
+        level_scale: f32,
+        sky_vis: f32,
+        elapsed_sec: f32,
+        vp: &D3D11_VIEWPORT,
+        w: f32,
+        h: f32,
+        options: RenderOptions,
+    ) -> Result<()> {
+        if !(options.debug_mode == 1 || options.debug_mode == 7)
+            || !self.has_visible_forward_batches(
+                frustum,
+                camera.pos,
+                use_hiz,
+                options.show_furniture,
+                "water",
+            )
+        {
+            return Ok(());
+        }
+
+        unbind_ps_srvs(&self.ctx);
+        let neutral = [127.0 / 255.0, 127.0 / 255.0, 127.0 / 255.0, 1.0 / 255.0];
+        let water_bytes = pack_water_parameter_ex(
+            w,
+            h,
+            elapsed_sec,
+            options.ssr_quality != SsrQuality::Off && options.debug_mode == 1,
+        );
+        update_dynamic_buffer(&self.ctx, &self.cb_water, &water_bytes)?;
+
+        let rtvs = [
+            Some(self.bank1.gbuf_rtv[0].clone()),
+            Some(self.bank1.gbuf_rtv[1].clone()),
+            Some(self.bank1.gbuf_rtv[2].clone()),
+            Some(self.bank1.gbuf_rtv[3].clone()),
+        ];
+        unsafe {
+            for rtv in &self.bank1.gbuf_rtv {
+                self.ctx.ClearRenderTargetView(rtv, &neutral);
+            }
+            self.ctx
+                .CopyResource(&self.bank1.depth_tex, &self.targets.depth_tex);
+            self.ctx.ClearDepthStencilView(
+                &self.bank1.depth_dsv,
+                D3D11_CLEAR_STENCIL.0,
+                0.0,
+                0,
+            );
+            self.ctx
+                .OMSetRenderTargets(Some(&rtvs), Some(&self.bank1.depth_dsv));
+            self.ctx
+                .OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            self.ctx.OMSetDepthStencilState(&self.ds_gbuffer, 0x10);
+            self.ctx.RSSetViewports(Some(&[*vp]));
+            self.ctx
+                .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        }
+        self.bind_dummy_vbs();
+        self.last_draw_calls += self.draw_water_subpass_batches(
+            false,
+            frustum,
+            camera.pos,
+            use_hiz,
+            view,
+            level_scale,
+            sky_vis,
+            elapsed_sec,
+            options,
+        )?;
+        unsafe {
+            self.ctx.OMSetRenderTargets(None, None);
+            self.ctx
+                .CopyResource(&self.bank1.depth_copy_tex, &self.bank1.depth_tex);
+        }
+        unbind_ps_srvs(&self.ctx);
+
+        self.render_bank1_dir_lighting(view, eval_env, level_scale, vp, options)?;
+        self.render_bank1_local_lights(
+            camera,
+            frustum,
+            use_hiz,
+            view,
+            proj,
+            eval_env,
+            level_scale,
+            elapsed_sec,
+            w,
+            h,
+            options,
+        )?;
+
+        unsafe {
+            self.ctx.OMSetRenderTargets(
+                Some(&[Some(self.bank1.light_diff_rtv.clone())]),
+                Some(&self.bank1.depth_dsv),
+            );
+            self.ctx
+                .OMSetBlendState(&self.bs_additive, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            self.ctx.OMSetDepthStencilState(&self.ds_depth_read_only, 0);
+            self.ctx
+                .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        }
+        self.bind_dummy_vbs();
+        self.last_draw_calls += self.draw_water_subpass_batches(
+            true,
+            frustum,
+            camera.pos,
+            use_hiz,
+            view,
+            level_scale,
+            sky_vis,
+            elapsed_sec,
+            options,
+        )?;
+        unsafe {
+            self.ctx.OMSetRenderTargets(None, None);
+            self.ctx
+                .OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+        }
+        unbind_ps_srvs(&self.ctx);
+        self.bank1_active = true;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_composite_and_forward(
         &mut self,
         camera: &Camera,
@@ -331,16 +465,103 @@ impl Renderer {
             self.ctx.Draw(3, 0);
         }
 
-        // 7b. WATER PASS
-        if self.has_visible_forward_batches(
+        // 7a / Pass 9. HALF-RES HI-Z + GENERAL SSR + WATER SSR
+        let has_water = self.has_visible_forward_batches(
             frustum,
             camera.pos,
             use_hiz,
             options.show_furniture,
             "water",
-        ) {
+        );
+        let ssr_active = options.ssr_quality != SsrQuality::Off && options.debug_mode == 1;
+        if ssr_active {
             unbind_ps_srvs(&self.ctx);
-            let water_bytes = pack_water_parameter(w, h, elapsed_sec);
+            unsafe {
+                self.ctx.OMSetRenderTargets(None, None);
+                self.ctx
+                    .CopyResource(&self.targets.hdr_copy_tex, &self.targets.hdr_tex);
+            }
+            self.ssr
+                .dispatch_hiz(&self.ctx, &self.targets.depth_copy_srv, &self.point_clamp);
+            self.ssr.render_general_ssr(
+                &self.ctx,
+                w,
+                h,
+                &self.native.comp_layout,
+                &self.native.comp_vb,
+                &self.cb_camera,
+                &self.spm_srv,
+                &self.targets.gbuf_srv,
+                &self.targets.hdr_copy_srv,
+                &self.targets.hdr_rtv,
+                &self.point_clamp,
+                &self.linear_clamp,
+                &self.rs_cull_back,
+                &self.bs_opaque,
+                &self.bs_ssr_merge,
+            )?;
+
+            if has_water {
+                unsafe {
+                    self.ctx
+                        .CopyResource(&self.targets.hdr_copy_tex, &self.targets.hdr_tex);
+                }
+                self.bind_dummy_vbs();
+                let batches = &self.batches;
+                let hiz_occ = &self.hiz;
+                let active_indices = &mut self.active_indices_scratch;
+                let rs_back = &self.rs_cull_back;
+                let rs_none = &self.rs_cull_none;
+                self.ssr.render_water_ssr(
+                    &self.ctx,
+                    options.ssr_quality,
+                    w,
+                    h,
+                    &self.native.comp_layout,
+                    &self.native.comp_vb,
+                    &self.cb_camera,
+                    &self.targets.view_pos_srv,
+                    &self.targets.hdr_copy_srv,
+                    &self.point_clamp,
+                    &self.linear_clamp,
+                    &self.rs_cull_back,
+                    &self.bs_opaque,
+                    |ctx, cb_inst| {
+                        draw_water_ssr_geometry(
+                            ctx,
+                            cb_inst,
+                            batches,
+                            hiz_occ,
+                            active_indices,
+                            rs_back,
+                            rs_none,
+                            frustum,
+                            camera.pos,
+                            use_hiz,
+                            view,
+                            options.show_furniture,
+                        )
+                    },
+                )?;
+            }
+
+            let full_vp = D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: w,
+                Height: h,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            };
+            unsafe {
+                self.ctx.RSSetViewports(Some(&[full_vp]));
+            }
+        }
+
+        // 7b. WATER PASS (PASS_WATER outputs sqrt-HDR after internal refraction -> bs_opaque)
+        if has_water {
+            unbind_ps_srvs(&self.ctx);
+            let water_bytes = pack_water_parameter_ex(w, h, elapsed_sec, ssr_active);
             update_dynamic_buffer(&self.ctx, &self.cb_water, &water_bytes)?;
             unsafe {
                 self.ctx.OMSetRenderTargets(None, None);
@@ -351,8 +572,8 @@ impl Renderer {
                     Some(&self.targets.depth_dsv),
                 );
                 self.ctx
-                    .OMSetBlendState(&self.bs_alpha, Some(&[0.0; 4]), 0xFFFF_FFFF);
-                self.ctx.OMSetDepthStencilState(&self.ds_depth_read_only, 0);
+                    .OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+                self.ctx.OMSetDepthStencilState(&self.ds_water_surface, 0x40);
                 self.ctx
                     .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             }
@@ -366,6 +587,7 @@ impl Renderer {
                 sky_vis,
                 elapsed_sec,
                 options,
+                ssr_active,
             )?;
         }
 

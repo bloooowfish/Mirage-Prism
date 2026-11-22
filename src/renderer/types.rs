@@ -19,6 +19,14 @@ pub enum GtaoQuality {
     Off,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SsrQuality {
+    Off,
+    Low,
+    #[default]
+    High,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct RenderOptions {
     pub is_indoor: bool,
@@ -28,6 +36,7 @@ pub struct RenderOptions {
     pub enable_point_lights: bool,
     pub enable_gtao: bool,
     pub gtao_quality: GtaoQuality,
+    pub ssr_quality: SsrQuality,
     pub enable_shadows: bool,
     pub enable_omni_shadows: bool,
     pub enable_housing_ssao: bool,
@@ -53,6 +62,7 @@ impl Default for RenderOptions {
             enable_point_lights: true,
             enable_gtao: true,
             gtao_quality: GtaoQuality::High,
+            ssr_quality: SsrQuality::High,
             enable_shadows: true,
             enable_omni_shadows: true,
             enable_housing_ssao: true,
@@ -115,6 +125,21 @@ pub(super) enum BatchPass {
     Transparent,
 }
 
+#[derive(Clone)]
+pub(crate) struct PreparedSubPass {
+    pub(crate) layout: ID3D11InputLayout,
+    pub(crate) vs: ID3D11VertexShader,
+    pub(crate) ps: ID3D11PixelShader,
+    pub(crate) sys_tex_slots: Vec<(u32, SysTexRole)>,
+    pub(crate) sys_sampler_slots: Vec<(u32, SysTexRole)>,
+    pub(crate) ps_srvs: [Option<ID3D11ShaderResourceView>; 16],
+    pub(crate) max_srv_slot: u32,
+    pub(crate) ps_samplers: [Option<ID3D11SamplerState>; 16],
+    pub(crate) max_sampler_slot: u32,
+    pub(crate) vs_cbs: Vec<(u32, CbRole)>,
+    pub(crate) ps_cbs: Vec<(u32, CbRole)>,
+}
+
 pub(crate) struct PreparedBatch {
     pub(crate) vb: ID3D11Buffer,
     pub(crate) ib: ID3D11Buffer,
@@ -144,6 +169,10 @@ pub(crate) struct PreparedBatch {
     pub(crate) max_sampler_slot: u32,
     pub(crate) vs_cbs: Vec<(u32, CbRole)>,
     pub(crate) ps_cbs: Vec<(u32, CbRole)>,
+    pub(crate) water_g_semi: Option<PreparedSubPass>,
+    pub(crate) water_light_semi: Option<PreparedSubPass>,
+    pub(crate) water_rlr: Option<PreparedSubPass>,
+    pub(crate) water_refl_layout: Option<ID3D11InputLayout>,
     pub(crate) batch_aabb_min: Vec3,
     pub(crate) batch_aabb_max: Vec3,
     pub(crate) any_always_visible: bool,

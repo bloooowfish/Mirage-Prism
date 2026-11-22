@@ -1439,3 +1439,218 @@ fn r10_env_orbit_and_lvb_weather_u16() {
         assert_eq!(real_ids[1], 2, "h1i3 housing indoor weather slot 1 is Fair Skies (2)");
     }
 }
+
+#[test]
+fn r11_system_textures_9_loaded() {
+    use crate::renderer::SYSTEM_TEXTURE_PATHS;
+    use crate::renderer::omni_shadow::{TETRA_FACES, d3d11_cubemap_face_dir};
+    use physis::ReadableFile;
+    use physis::tex::{Texture, TextureAttribute, TextureFormat};
+
+    let dir = Path::new(GAME_DIR);
+    if !dir.exists() {
+        println!("Skipping: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    assert_eq!(SYSTEM_TEXTURE_PATHS.len(), 9);
+    for path in SYSTEM_TEXTURE_PATHS {
+        let bytes = assets.read_bytes(path).unwrap();
+        let tex = Texture::from_existing(physis::Platform::Win32, &bytes).unwrap();
+        match path {
+            p if p.ends_with("-caustics.tex") => {
+                assert_eq!(tex.attribute, TextureAttribute::TEXTURE_TYPE3_D);
+                assert_eq!(tex.format, TextureFormat::L8_UNORM);
+                assert_eq!((tex.width, tex.height, tex.depth), (256, 256, 32));
+            }
+            p if p.ends_with("-caustics02.tex") => {
+                assert_eq!(tex.format, TextureFormat::B8G8R8A8_UNORM);
+                assert_eq!((tex.width, tex.height), (1024, 1024));
+            }
+            p if p.ends_with("-fresnel.tex") => {
+                assert_eq!(tex.format, TextureFormat::A8_UNORM);
+                assert_eq!((tex.width, tex.height), (64, 64));
+            }
+            p if p.ends_with("-distortion.tex") => {
+                assert_eq!(tex.format, TextureFormat::BC1_UNORM);
+                assert_eq!((tex.width, tex.height), (256, 256));
+            }
+            p if p.ends_with("-noise.tex") => {
+                assert_eq!(tex.format, TextureFormat::B8G8R8A8_UNORM);
+                assert_eq!((tex.width, tex.height), (128, 128));
+            }
+            p if p.ends_with("-omni_shadow_index_table.tex") => {
+                assert_eq!(tex.attribute, TextureAttribute::TEXTURE_TYPE_CUBE);
+                assert_eq!(tex.format, TextureFormat::B4G4R4A4_UNORM);
+                assert_eq!((tex.width, tex.height), (128, 128));
+                let slice0 = tex.slice(0, 0).unwrap();
+                let w = tex.width as usize;
+                let h = tex.height as usize;
+                let face_bytes = w * h * 2;
+                let mut centroids = [glam::Vec3::ZERO; 4];
+                for face in 0..6usize {
+                    let src = &tex.data[slice0.start + face * face_bytes..slice0.start + (face + 1) * face_bytes];
+                    for y in 0..h {
+                        let v = ((y as f32 + 0.5) / h as f32) * 2.0 - 1.0;
+                        for x in 0..w {
+                            let u = ((x as f32 + 0.5) / w as f32) * 2.0 - 1.0;
+                            let o = (y * w + x) * 2;
+                            let val = u16::from_le_bytes([src[o], src[o + 1]]);
+                            // LE B4G4R4A4: B=[0..4], G=[4..8], R=[8..12], A=[12..16]
+                            let ch = [
+                                ((val >> 8) & 0xF) as f32 / 15.0,  // R = face 0
+                                ((val >> 4) & 0xF) as f32 / 15.0,  // G = face 1
+                                (val & 0xF) as f32 / 15.0,         // B = face 2
+                                ((val >> 12) & 0xF) as f32 / 15.0, // A = face 3
+                            ];
+                            let dir_v = d3d11_cubemap_face_dir(face, u, v);
+                            for k in 0..4 {
+                                centroids[k] += dir_v * ch[k];
+                            }
+                        }
+                    }
+                }
+                for (k, c) in centroids.iter().enumerate() {
+                    let norm_c = c.normalize();
+                    assert!(
+                        norm_c.dot(TETRA_FACES[k]) > 0.999,
+                        "TETRA_FACES[{k}] mismatch: expected {:?}, got {:?}",
+                        norm_c,
+                        TETRA_FACES[k]
+                    );
+                }
+            }
+            p if p.ends_with("-sss_kernel_ssst.tex") => {
+                assert_eq!(tex.format, TextureFormat::R16G16B16A16_FLOAT);
+                assert_eq!((tex.width, tex.height), (32, 64));
+            }
+            p if p.ends_with("-dither.tex") => {
+                assert_eq!(tex.format, TextureFormat::A8_UNORM);
+                assert_eq!((tex.width, tex.height), (4, 4));
+            }
+            p if p.ends_with("-bn_64_00.tex") => {
+                assert_eq!(tex.format, TextureFormat::B8G8R8A8_UNORM);
+                assert_eq!((tex.width, tex.height), (64, 64));
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn r11_water_shpk_3pass_and_304b_param() {
+    use crate::assets::shpk::{
+        PASS_G_SEMITRANSPARENCY, PASS_LIGHTING_SEMITRANSPARENCY, PASS_SHADOW, PASS_WATER,
+        ShpkPackage, WATER_KEY_GET_RLR, WATER_VAL_RLR_ON,
+    };
+    use crate::renderer::{pack_water_parameter, pack_water_parameter_ex};
+
+    let bytes_off = pack_water_parameter(1280.0, 720.0, 1.5);
+    let rows_off: [[f32; 4]; 19] = bytemuck::pod_read_unaligned(&bytes_off);
+    assert_eq!(rows_off[6], [0.0; 4]);
+    assert_eq!(rows_off[7], [1.0 / 128.0, 1.0 / 128.0, 128.0, 128.0]);
+
+    let bytes_on = pack_water_parameter_ex(1280.0, 720.0, 1.5, true);
+    let rows_on: [[f32; 4]; 19] = bytemuck::pod_read_unaligned(&bytes_on);
+    assert_eq!(rows_on[6], [1.0, 1.0, 0.0, 0.0]);
+    assert_eq!(rows_on[10], [1.0; 4]);
+
+    let dir = Path::new(GAME_DIR);
+    if !dir.exists() {
+        println!("Skipping SqPack water.shpk half: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    let shpk_bytes = assets.read_bytes("shader/sm5/shpk/water.shpk").unwrap();
+    let pkg = ShpkPackage::parse("shader/sm5/shpk/water.shpk", &shpk_bytes).unwrap();
+
+    let main_p = pkg.select_main_pass(&[]).unwrap();
+    assert_eq!(main_p.pass_id, PASS_WATER);
+    assert_ne!(main_p.pass_id, PASS_SHADOW);
+
+    let g_semi = pkg
+        .select_pass_by_id(&[], &[], PASS_G_SEMITRANSPARENCY)
+        .unwrap();
+    let g_semi_ps = &pkg.pixel_shaders[g_semi.ps_index as usize];
+    assert_eq!(crate::renderer::dxbc_ps_output_count(&g_semi_ps.bytecode), 2);
+
+    let _l_semi = pkg
+        .select_pass_by_id(&[], &[], PASS_LIGHTING_SEMITRANSPARENCY)
+        .unwrap();
+
+    let rlr_off = pkg.select_pass_by_id(&[], &[], PASS_WATER).unwrap();
+    let rlr_off_ps = &pkg.pixel_shaders[rlr_off.ps_index as usize];
+    assert!(
+        !rlr_off_ps
+            .textures
+            .iter()
+            .any(|t| t.name == "g_SamplerReflectionMap")
+    );
+
+    let rlr_on = pkg
+        .select_pass_by_id(&[(WATER_KEY_GET_RLR, WATER_VAL_RLR_ON)], &[], PASS_WATER)
+        .unwrap();
+    let rlr_on_ps = &pkg.pixel_shaders[rlr_on.ps_index as usize];
+    assert!(
+        rlr_on_ps
+            .textures
+            .iter()
+            .any(|t| t.name == "g_SamplerReflectionMap")
+    );
+}
+
+#[test]
+fn r11_ssr_reflection_param_80b_and_144b() {
+    use crate::assets::shcd::ShcdProgram;
+    use crate::renderer::{pack_general_reflection_param, pack_water_reflection_param};
+
+    let gen_cb = pack_general_reflection_param(640.0, 360.0, 3, 2.5, 0.8, true);
+    let gen_rows: [[f32; 4]; 5] = bytemuck::pod_read_unaligned(&gen_cb);
+    assert_eq!(gen_rows[1], [16.0, 32.0, 1.0 / 16.0, 0.5]);
+    assert_eq!(gen_rows[2][1], 2.5);
+    assert_eq!(gen_rows[2][2].to_bits(), 3);
+    assert_eq!(gen_rows[2][3], 0.8);
+    assert_eq!(gen_rows[4][2], 1.0);
+
+    let wat = pack_water_reflection_param(1280.0, 720.0, 640.0, 360.0, 0);
+    let wat_rows: [[f32; 4]; 9] = bytemuck::pod_read_unaligned(&wat);
+    assert!((wat_rows[0][0] - 1.0 / 640.0).abs() < 1e-7);
+    assert!((wat_rows[1][0] - 1.0 / 1280.0).abs() < 1e-7);
+    let weight_sum: f32 = wat_rows[5].iter().sum::<f32>() + wat_rows[6].iter().sum::<f32>();
+    assert!((weight_sum - 0.5).abs() < 1e-5, "sum={weight_sum}");
+    assert_eq!(wat_rows[8][0].to_bits(), 0);
+
+    let dir = Path::new(GAME_DIR);
+    if !dir.exists() {
+        println!("Skipping SqPack SSR shcd half: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    let paths = [
+        "shader/sm5/compute/CreateHierarchicalZ.shcd",
+        "shader/sm5/shcd/ReflectionVS.shcd",
+        "shader/sm5/shcd/ReflectionNormalPS.shcd",
+        "shader/sm5/shcd/ReflectionMaskPS.shcd",
+        "shader/sm5/shcd/ReflectionRaytracingPS.shcd",
+        "shader/sm5/shcd/ReflectionBlurXPS.shcd",
+        "shader/sm5/shcd/ReflectionBlurYPS.shcd",
+        "shader/sm5/shcd/ReflectionDistortionPS.shcd",
+        "shader/sm5/shcd/ReflectionMergeVS.shcd",
+        "shader/sm5/shcd/ReflectionMergePS.shcd",
+        "shader/sm5/shcd/WaterReflectionVS.shcd",
+        "shader/sm5/shcd/WaterReflectionMaskLowPS.shcd",
+        "shader/sm5/shcd/WaterReflectionMaskHighPS.shcd",
+        "shader/sm5/shcd/WaterRaytracingLowPS.shcd",
+        "shader/sm5/shcd/WaterRaytracingHighPS.shcd",
+        "shader/sm5/shcd/WaterReflectionFirstBlurXVS.shcd",
+        "shader/sm5/shcd/WaterReflectionFirstBlurYVS.shcd",
+        "shader/sm5/shcd/WaterReflectionFirstBlurPS.shcd",
+        "shader/sm5/shcd/WaterReflectionBlurMergeVS.shcd",
+        "shader/sm5/shcd/WaterReflectionBlurMergePS.shcd",
+    ];
+    for path in paths {
+        let bytes = assets.read_bytes(path).unwrap();
+        let prog = ShcdProgram::parse(path, &bytes).unwrap();
+        assert_eq!(&prog.bytecode[0..4], b"DXBC", "invalid DXBC in {path}");
+    }
+}

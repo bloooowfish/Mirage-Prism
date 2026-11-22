@@ -1,21 +1,19 @@
 use std::collections::HashMap;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use bytemuck::cast_slice;
 use glam::{Mat4, Vec3, Vec4};
 use windows::Win32::Graphics::Direct3D::D3D11_SRV_DIMENSION_TEXTURE2D;
-use windows::Win32::Graphics::Direct3D::D3D11_SRV_DIMENSION_TEXTURECUBE;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_DEPTH_STENCIL, D3D11_BIND_SHADER_RESOURCE, D3D11_CLEAR_DEPTH,
-    D3D11_DEPTH_STENCIL_VIEW_DESC, D3D11_DSV_DIMENSION_TEXTURE2D, D3D11_RESOURCE_MISC_TEXTURECUBE,
-    D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_DEFAULT, D3D11_USAGE_IMMUTABLE, D3D11_VIEWPORT, ID3D11Buffer,
-    ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device, ID3D11DeviceContext,
-    ID3D11RasterizerState, ID3D11ShaderResourceView, ID3D11Texture2D,
+    D3D11_DEPTH_STENCIL_VIEW_DESC, D3D11_DSV_DIMENSION_TEXTURE2D,
+    D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT,
+    ID3D11Buffer, ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device,
+    ID3D11DeviceContext, ID3D11RasterizerState, ID3D11ShaderResourceView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32_FLOAT,
-    DXGI_FORMAT_R32_TYPELESS, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_TYPELESS,
+    DXGI_SAMPLE_DESC,
 };
 
 use crate::assets::env::EvaluatedEnv;
@@ -37,12 +35,13 @@ const OMNI_TILE_SECONDARY_SIZE: u32 = 512;
 const SPOT_SHADOW_SIZE: u32 = 1024;
 const PLANE_SHADOW_SIZE: u32 = 512;
 
-/// 4 unit face directions for regular tetrahedral omnidirectional shadow mapping.
+/// 4 unit face directions for regular tetrahedral omnidirectional shadow mapping,
+/// aligned with retail `-omni_shadow_index_table.tex` channels `(R=0, G=1, B=2, A=3)`.
 pub const TETRA_FACES: [Vec3; 4] = [
-    Vec3::new(0.57735026, 0.57735026, 0.57735026),
-    Vec3::new(0.57735026, -0.57735026, -0.57735026),
-    Vec3::new(-0.57735026, 0.57735026, -0.57735026),
-    Vec3::new(-0.57735026, -0.57735026, 0.57735026),
+    Vec3::new(-0.57735026, 0.57735026, 0.57735026),
+    Vec3::new(0.57735026, 0.57735026, -0.57735026),
+    Vec3::new(0.57735026, -0.57735026, 0.57735026),
+    Vec3::new(-0.57735026, -0.57735026, -0.57735026),
 ];
 
 /// Retail `Camera_OmniShadow` (`0x140264D70`) FOV = `140.0°` -> `tan(70.0°) = 2.7474774`.
@@ -179,8 +178,11 @@ pub fn step_shadow_fade(current: f32, active: bool, dt_sec: f32) -> f32 {
 }
 
 impl OmniShadowBank {
-    pub fn new(device: &ID3D11Device, lights: &[SceneLight]) -> Result<Self> {
-        let index_cube_srv = create_omni_index_cube_srv(device)?;
+    pub fn new(
+        device: &ID3D11Device,
+        lights: &[SceneLight],
+        index_cube_srv: ID3D11ShaderResourceView,
+    ) -> Result<Self> {
         let candidates = rank_shadow_candidates(lights, Vec3::ZERO);
 
         let mut light_to_shadow = HashMap::with_capacity(candidates.len());
@@ -781,66 +783,6 @@ fn create_depth_target(
     }
 
     Ok((dsv.unwrap(), srv.unwrap()))
-}
-
-fn create_omni_index_cube_srv(device: &ID3D11Device) -> Result<ID3D11ShaderResourceView> {
-    const N: usize = 32;
-    let mut face_bufs = vec![vec![[0u8; 4]; N * N]; 6];
-    for (face, buf) in face_bufs.iter_mut().enumerate() {
-        for y in 0..N {
-            let v = ((y as f32 + 0.5) / N as f32) * 2.0 - 1.0;
-            for x in 0..N {
-                let u = ((x as f32 + 0.5) / N as f32) * 2.0 - 1.0;
-                let dir = d3d11_cubemap_face_dir(face, u, v);
-                let k = tetrahedral_face_for_dir(dir);
-                buf[y * N + x] = match k {
-                    0 => [0, 0, 0, 0],
-                    1 => [0, 255, 0, 0],
-                    2 => [0, 0, 255, 0],
-                    _ => [0, 0, 0, 255],
-                };
-            }
-        }
-    }
-
-    let subresources: [D3D11_SUBRESOURCE_DATA; 6] = std::array::from_fn(|face| D3D11_SUBRESOURCE_DATA {
-        pSysMem: face_bufs[face].as_ptr().cast(),
-        SysMemPitch: (N * 4) as u32,
-        SysMemSlicePitch: 0,
-    });
-
-    let desc = D3D11_TEXTURE2D_DESC {
-        Width: N as u32,
-        Height: N as u32,
-        MipLevels: 1,
-        ArraySize: 6,
-        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
-        Usage: D3D11_USAGE_IMMUTABLE,
-        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
-        CPUAccessFlags: 0,
-        MiscFlags: D3D11_RESOURCE_MISC_TEXTURECUBE.0 as u32,
-    };
-    let mut cube: Option<ID3D11Texture2D> = None;
-    unsafe {
-        device.CreateTexture2D(&desc, Some(subresources.as_ptr()), Some(&mut cube))?;
-    }
-    let cube = cube.ok_or_else(|| anyhow!("CreateTexture2D (omni index cube) returned null"))?;
-
-    let mut srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
-        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-        ViewDimension: D3D11_SRV_DIMENSION_TEXTURECUBE,
-        ..Default::default()
-    };
-    srv_desc.Anonymous.TextureCube.MipLevels = 1;
-    let mut srv = None;
-    unsafe {
-        device.CreateShaderResourceView(&cube, Some(&srv_desc), Some(&mut srv))?;
-    }
-    srv.ok_or_else(|| anyhow!("CreateShaderResourceView (omni index cube) returned null"))
 }
 
 #[allow(clippy::too_many_arguments)]

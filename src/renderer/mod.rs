@@ -11,13 +11,14 @@ mod passes;
 pub mod omni_shadow;
 pub mod posteffect;
 pub mod shaders;
+pub mod ssr;
 mod types;
 pub mod vfx;
 
 #[cfg(test)]
 pub(crate) use types::encode_instance_sky_vis;
 #[cfg(test)]
-pub(crate) use d3d_helpers::dxbc_ps_uses_discard;
+pub(crate) use d3d_helpers::{dxbc_ps_output_count, dxbc_ps_uses_discard};
 #[cfg(test)]
 pub(crate) use native_passes::{build_unit_box_mesh, build_unit_cone_mesh, build_unit_sphere_mesh};
 #[cfg(test)]
@@ -28,12 +29,18 @@ pub use omni_shadow::{
 #[cfg(test)]
 pub use params::{
     pack_ambient_param_array, pack_fake_specular_param, pack_local_light_param,
-    pack_local_light_param_with_slot, pack_water_parameter,
+    pack_local_light_param_with_slot, pack_water_parameter, pack_water_parameter_ex,
 };
+#[cfg(test)]
+pub use crate::renderer::gpu_cache::SYSTEM_TEXTURE_PATHS;
+#[cfg(test)]
+pub use crate::renderer::ssr::{pack_general_reflection_param, pack_water_reflection_param};
 #[cfg(test)]
 pub use types::{RETAIL_SHADOW_BIAS_PARAM, env_light_level_scale};
 pub(crate) use types::PreparedBatch;
-pub use types::{GtaoQuality, RenderOptions, RenderStats, light_level_scale, sky_visibility_scale};
+pub use types::{
+    GtaoQuality, RenderOptions, RenderStats, SsrQuality, light_level_scale, sky_visibility_scale,
+};
 
 use std::time::Instant;
 
@@ -69,12 +76,13 @@ use windows::core::Interface;
 use self::batches::VisibleBatchSpan;
 use self::culling::{Frustum, HiZOcclusion};
 use self::d3d_helpers::{
-    FrameTargets, create_alpha_blend_state, create_black_cube_array_srv, create_blend_state,
-    create_composite_ds, create_depth_read_only_ds, create_dir_light_ds, create_disabled_ds,
-    create_dynamic_cb, create_frame_targets, create_gbuffer_ds, create_gbuffer_equal_ds,
-    create_local_light_depth_ds, create_local_light_ds, create_rasterizer_state,
-    create_shadow_cmp_sampler, create_shadow_depth_ds, create_shadow_depth_target,
-    create_simple_sampler, update_dynamic_buffer,
+    Bank1Targets, FrameTargets, create_alpha_blend_state, create_bank1_targets,
+    create_black_cube_array_srv, create_blend_state, create_composite_ds,
+    create_depth_read_only_ds, create_dir_light_ds, create_disabled_ds, create_dynamic_cb,
+    create_frame_targets, create_gbuffer_ds, create_gbuffer_equal_ds, create_local_light_depth_ds,
+    create_local_light_ds, create_rasterizer_state, create_shadow_cmp_sampler,
+    create_shadow_depth_ds, create_shadow_depth_target, create_simple_sampler,
+    create_ssr_merge_blend_state, create_water_surface_ds, update_dynamic_buffer,
 };
 use self::native_passes::{NativePasses, create_native_passes};
 use self::types::SHADOW_MAP_SIZE;
@@ -85,13 +93,13 @@ use crate::renderer::camera::{
     Camera, halton_jitter_ndc, pack_camera_parameter, pack_common_parameter,
 };
 use crate::renderer::gpu_cache::{
-    GpuCache, create_2d_srv, create_immutable_buffer, create_water_caustics_3d_srv,
-    create_water_fresnel_srv, create_water_noise_srv, load_cubemap_array_srv,
+    GpuCache, SystemTextures, create_2d_srv, create_immutable_buffer, load_cubemap_array_srv,
 };
 use crate::renderer::gtao::GtaoPass;
 use crate::renderer::omni_shadow::OmniShadowBank;
 use crate::renderer::posteffect::PostEffectPipeline;
 use crate::renderer::shaders::ShaderCache;
+use crate::renderer::ssr::SsrPipeline;
 use crate::renderer::vfx::VfxRenderer;
 use crate::scene::{Scene, SceneLight, SceneLightShape};
 
@@ -100,6 +108,9 @@ pub struct Renderer {
     ctx: ID3D11DeviceContext,
     swap_chain: Option<IDXGISwapChain>,
     targets: FrameTargets,
+    bank1: Bank1Targets,
+    bank1_active: bool,
+    ssr: SsrPipeline,
     shaders: ShaderCache,
     native: NativePasses,
     gtao: GtaoPass,
@@ -123,9 +134,7 @@ pub struct Renderer {
     sss_zero_srv: ID3D11ShaderResourceView,
     reflection_srv: ID3D11ShaderResourceView,
     reflection_cube_srv: ID3D11ShaderResourceView,
-    water_caustics_3d_srv: ID3D11ShaderResourceView,
-    water_fresnel_srv: ID3D11ShaderResourceView,
-    water_noise_srv: ID3D11ShaderResourceView,
+    sys_tex: SystemTextures,
     attenuation_lut_srv: ID3D11ShaderResourceView,
     white_1x1_srv: ID3D11ShaderResourceView,
     dummy_vb_white: ID3D11Buffer,
@@ -177,6 +186,7 @@ pub struct Renderer {
     bs_opaque: ID3D11BlendState,
     bs_additive: ID3D11BlendState,
     bs_alpha: ID3D11BlendState,
+    bs_ssr_merge: ID3D11BlendState,
     ds_gbuffer: ID3D11DepthStencilState,
     ds_gbuffer_equal: ID3D11DepthStencilState,
     ds_disabled: ID3D11DepthStencilState,
@@ -187,6 +197,7 @@ pub struct Renderer {
     ds_local_light_back: ID3D11DepthStencilState,
     ds_composite: ID3D11DepthStencilState,
     ds_depth_read_only: ID3D11DepthStencilState,
+    ds_water_surface: ID3D11DepthStencilState,
     frame_query: ID3D11Query,
 
     // Culling & shadow caching
@@ -375,9 +386,9 @@ impl Renderer {
                 (arr_srv, cube_srv, false)
             };
 
-        let water_caustics_3d_srv = create_water_caustics_3d_srv(&device)?;
-        let water_fresnel_srv = create_water_fresnel_srv(&device)?;
-        let water_noise_srv = create_water_noise_srv(&device)?;
+        let sys_tex = SystemTextures::load(&device, assets, &mut gpu)?;
+        let bank1 = create_bank1_targets(&device, width, height)?;
+        let ssr = SsrPipeline::new(&device, &ctx, assets, width, height)?;
 
         let attenuation_lut_srv =
             gpu.get_or_load_texture(&device, assets, "common/graphics/texture/-attenuation.tex")?;
@@ -463,8 +474,14 @@ impl Renderer {
         let cb_lightshaft_inst = create_dynamic_cb(&device, 160)?;
         let cb_present = create_dynamic_cb(&device, 16)?;
 
-        let (batches, total_triangles) =
-            self::batches::build_prepared_batches(&device, assets, &mut shaders, &mut gpu, scene)?;
+        let (batches, total_triangles) = self::batches::build_prepared_batches(
+            &device,
+            assets,
+            &mut shaders,
+            &mut gpu,
+            scene,
+            &ssr.water_refl_vs_bytecode,
+        )?;
 
         let mut light_gobo_srvs = Vec::with_capacity(scene.point_lights.len());
         for l in &scene.point_lights {
@@ -571,6 +588,7 @@ impl Renderer {
         let bs_opaque = create_blend_state(&device, false)?;
         let bs_additive = create_blend_state(&device, true)?;
         let bs_alpha = create_alpha_blend_state(&device)?;
+        let bs_ssr_merge = create_ssr_merge_blend_state(&device)?;
         let ds_gbuffer = create_gbuffer_ds(&device)?;
         let ds_gbuffer_equal = create_gbuffer_equal_ds(&device)?;
         let ds_disabled = create_disabled_ds(&device)?;
@@ -583,8 +601,13 @@ impl Renderer {
             create_local_light_depth_ds(&device, D3D11_COMPARISON_LESS_EQUAL)?;
         let ds_composite = create_composite_ds(&device)?;
         let ds_depth_read_only = create_depth_read_only_ds(&device)?;
+        let ds_water_surface = create_water_surface_ds(&device)?;
         let hiz = HiZOcclusion::new(&device)?;
-        let omni_shadows = OmniShadowBank::new(&device, &scene.point_lights)?;
+        let omni_shadows = OmniShadowBank::new(
+            &device,
+            &scene.point_lights,
+            sys_tex.omni_shadow_index_cube.clone(),
+        )?;
 
         let mut frame_query = None;
         unsafe {
@@ -602,6 +625,9 @@ impl Renderer {
             ctx,
             swap_chain,
             targets,
+            bank1,
+            bank1_active: false,
+            ssr,
             shaders,
             native,
             gtao,
@@ -623,9 +649,7 @@ impl Renderer {
             sss_zero_srv,
             reflection_srv,
             reflection_cube_srv,
-            water_caustics_3d_srv,
-            water_fresnel_srv,
-            water_noise_srv,
+            sys_tex,
             attenuation_lut_srv,
             white_1x1_srv,
             dummy_vb_white,
@@ -669,6 +693,7 @@ impl Renderer {
             bs_opaque,
             bs_additive,
             bs_alpha,
+            bs_ssr_merge,
             ds_gbuffer,
             ds_gbuffer_equal,
             ds_disabled,
@@ -679,6 +704,7 @@ impl Renderer {
             ds_local_light_back,
             ds_composite,
             ds_depth_read_only,
+            ds_water_surface,
             frame_query: frame_query.unwrap(),
             hiz,
             cached_dir_shadow: None,
@@ -745,7 +771,9 @@ impl Renderer {
             }
         }
         self.targets = create_frame_targets(&self.device, self.swap_chain.as_ref(), width, height)?;
+        self.bank1 = create_bank1_targets(&self.device, width, height)?;
         self.gtao.resize(&self.device, width, height)?;
+        self.ssr.resize(&self.device, &self.ctx, width, height)?;
         self.post.resize(&self.device, width, height)?;
         self.hiz.invalidate();
         self.prev_view = None;
@@ -897,6 +925,7 @@ impl Renderer {
             self.ctx.RSSetViewports(Some(&[vp]));
         }
 
+        self.bank1_active = false;
         let level_scale = light_level_scale(options.light_level);
         let sky_vis = if self.territory_id == 0 {
             1.0
@@ -935,6 +964,21 @@ impl Renderer {
             &active_occlusion_srv,
             level_scale,
             elapsed_sec,
+            w,
+            h,
+            options,
+        )?;
+        self.render_bank1_pass(
+            camera,
+            &frustum,
+            use_hiz,
+            view,
+            proj,
+            &eval_env,
+            level_scale,
+            sky_vis,
+            elapsed_sec,
+            &vp,
             w,
             h,
             options,

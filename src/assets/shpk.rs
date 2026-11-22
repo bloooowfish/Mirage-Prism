@@ -6,7 +6,14 @@ use super::{normalize_path, read_cstr, read_u16, read_u32, xiv_crc};
 
 pub const PASS_SHADOW: u32 = 0xE412A2D4;
 pub const PASS_G_OPAQUE: u32 = 0x03AC862E;
+pub const PASS_G_SEMITRANSPARENCY: u32 = 0x6006067F;
+pub const PASS_WATER: u32 = 0x8EF40D56;
+pub const PASS_LIGHTING_SEMITRANSPARENCY: u32 = 0x1F197698;
+pub const PASS_SEMITRANSPARENCY: u32 = 0x2D0C1A37;
 pub const PASS_COMPOSITE: u32 = 0x955C0B73;
+pub const WATER_KEY_GET_RLR: u32 = 0x11433F2D;
+pub const WATER_VAL_RLR_OFF: u32 = 0x6B2E2D05;
+pub const WATER_VAL_RLR_ON: u32 = 0x4BA77904;
 
 #[derive(Clone, Debug)]
 pub struct StageResource {
@@ -289,8 +296,27 @@ impl ShpkPackage {
         mtrl_keys: &[(u32, u32)],
         subview_keys: [u32; 2],
     ) -> Option<&ShpkNode> {
+        self.select_node_with_scene_keys(&[], mtrl_keys, subview_keys)
+    }
+
+    pub fn select_node_with_scene_keys(
+        &self,
+        scene_overrides: &[(u32, u32)],
+        mtrl_keys: &[(u32, u32)],
+        subview_keys: [u32; 2],
+    ) -> Option<&ShpkNode> {
         let sys_vals: Vec<u32> = self.system_keys.iter().map(|k| k.default_value).collect();
-        let scn_vals: Vec<u32> = self.scene_keys.iter().map(|k| k.default_value).collect();
+        let scn_vals: Vec<u32> = self
+            .scene_keys
+            .iter()
+            .map(|k| {
+                scene_overrides
+                    .iter()
+                    .find(|&&(cat, _)| cat == k.id)
+                    .map(|&(_, val)| val)
+                    .unwrap_or(k.default_value)
+            })
+            .collect();
         let mat_vals: Vec<u32> = self
             .material_keys
             .iter()
@@ -313,6 +339,22 @@ impl ShpkPackage {
         self.nodes.get(idx)
     }
 
+    pub fn select_pass_by_id(
+        &self,
+        scene_overrides: &[(u32, u32)],
+        mtrl_keys: &[(u32, u32)],
+        pass_id: u32,
+    ) -> Option<NodePass> {
+        let subview_main = [xiv_crc("Default"), xiv_crc("SUB_VIEW_MAIN")];
+        let node = self
+            .select_node_with_scene_keys(scene_overrides, mtrl_keys, subview_main)
+            .or_else(|| {
+                self.select_node_with_scene_keys(scene_overrides, mtrl_keys, self.subview_defaults)
+            })
+            .or_else(|| self.nodes.first())?;
+        node.passes.iter().copied().find(|p| p.pass_id == pass_id)
+    }
+
     pub fn select_main_pass(&self, mtrl_keys: &[(u32, u32)]) -> Option<NodePass> {
         let subview_main = [xiv_crc("Default"), xiv_crc("SUB_VIEW_MAIN")];
         let node = self
@@ -323,6 +365,18 @@ impl ShpkPackage {
             .iter()
             .copied()
             .find(|p| p.pass_id == PASS_G_OPAQUE)
+            .or_else(|| {
+                node.passes
+                    .iter()
+                    .copied()
+                    .find(|p| p.pass_id == PASS_WATER)
+            })
+            .or_else(|| {
+                node.passes
+                    .iter()
+                    .copied()
+                    .find(|p| p.pass_id == PASS_SEMITRANSPARENCY)
+            })
             .or_else(|| node.passes.first().copied())
     }
 

@@ -34,6 +34,15 @@ pub(super) fn pack_directional_light_param(
 
 /// Packs the 304-byte (`19 * float4`) `g_WaterParameter` constant buffer used by `water.shpk`.
 pub fn pack_water_parameter(w: f32, h: f32, elapsed_sec: f32) -> [u8; 304] {
+    pack_water_parameter_ex(w, h, elapsed_sec, false)
+}
+
+pub fn pack_water_parameter_ex(
+    w: f32,
+    h: f32,
+    elapsed_sec: f32,
+    ssr_enabled: bool,
+) -> [u8; 304] {
     let w = w.max(1.0);
     let h = h.max(1.0);
     let inv_w = 1.0 / w;
@@ -45,7 +54,13 @@ pub fn pack_water_parameter(w: f32, h: f32, elapsed_sec: f32) -> [u8; 304] {
     rows[3] = [w, h, inv_w, inv_h]; // m_RenderTargetSize
     rows[4] = [inv_w, inv_h, 0.5 * inv_w, 0.5 * inv_h]; // m_RenderTargetPixelSize
     rows[5] = [2.0 * inv_w, 2.0 * inv_h, inv_w, inv_h]; // m_HalfViewPositionPixelSize
-    rows[7] = [1.0 / 64.0, 1.0 / 64.0, 64.0, 64.0]; // m_NoiseSize
+    rows[6] = if ssr_enabled {
+        [1.0, 1.0, 0.0, 0.0]
+    } else {
+        [0.0; 4]
+    }; // m_RLRParam
+    rows[7] = [1.0 / 128.0, 1.0 / 128.0, 128.0, 128.0]; // m_NoiseSize (-noise.tex 128x128)
+    rows[10] = [1.0, 1.0, 1.0, 1.0]; // m_WaveletAlpha
     rows[13] = [1.0, 1.0, 1.0, 1.0]; // m_Roughness
     rows[15] = [1.0, 1.0, 1.0, 1.0]; // m_Misc
     rows[16] = [0.28, 1.0, 1.0, 0.04]; // m_UnderCausticsParam

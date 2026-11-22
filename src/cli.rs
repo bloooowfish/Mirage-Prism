@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use anyhow::{Result, anyhow, bail};
 use glam::Vec3;
 
-use crate::renderer::GtaoQuality;
 use crate::renderer::camera::Camera;
+use crate::renderer::{GtaoQuality, SsrQuality};
 
 pub const DEFAULT_GAME_DIR: &str = r"D:\SquareEnix\FINAL FANTASY XIV - A Realm Reborn\game";
 pub const DEFAULT_DB_PATH: &str = r"E:\FF14\Repos\PrivateTest\Foundation\world.db";
@@ -32,6 +32,7 @@ pub struct CliArgs {
     pub no_point_lights: bool,
     pub no_gtao: bool,
     pub gtao_quality: GtaoQuality,
+    pub ssr_quality: SsrQuality,
     pub no_shadows: bool,
     pub no_omni_shadows: bool,
     pub no_vfx: bool,
@@ -75,6 +76,7 @@ OPTIONS:
   --exposure <f>         Display exposure multiplier (default: 1.0)
   --max-fps <N>          Interactive FPS cap (default: 60, 0=unlimited)
   --gtao-quality <mode>  XeGTAO quality: high (default), medium, or off
+  --ssr-quality <mode>   Screen-space reflections: off, low, or high (default)
   --no-point-lights      Disable deferred SGB local lights
   --no-gtao              Disable XeGTAO ambient occlusion compute pass
   --no-shadows           Disable directional shadow map pass
@@ -139,6 +141,7 @@ pub fn parse_args() -> Result<CliArgs> {
         no_point_lights: false,
         no_gtao: false,
         gtao_quality: GtaoQuality::High,
+        ssr_quality: SsrQuality::High,
         no_shadows: false,
         no_omni_shadows: false,
         no_vfx: false,
@@ -213,6 +216,18 @@ pub fn parse_args() -> Result<CliArgs> {
                     args.no_gtao = true;
                 } else {
                     bail!("Invalid --gtao-quality value: {q} (expected high|medium|off)");
+                }
+            }
+            "--ssr-quality" => {
+                let q = next("--ssr-quality", &mut it)?;
+                if q.eq_ignore_ascii_case("high") {
+                    args.ssr_quality = SsrQuality::High;
+                } else if q.eq_ignore_ascii_case("low") {
+                    args.ssr_quality = SsrQuality::Low;
+                } else if q.eq_ignore_ascii_case("off") {
+                    args.ssr_quality = SsrQuality::Off;
+                } else {
+                    bail!("Invalid --ssr-quality value: {q} (expected off|low|high)");
                 }
             }
             "--max-fps" => args.max_fps = next("--max-fps", &mut it)?.parse()?,

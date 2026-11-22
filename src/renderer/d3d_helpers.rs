@@ -652,7 +652,7 @@ pub(super) fn create_local_light_depth_ds(
     Ok(ds.unwrap())
 }
 
-pub(super) fn dxbc_ps_output_count(bytecode: &[u8]) -> u32 {
+pub(crate) fn dxbc_ps_output_count(bytecode: &[u8]) -> u32 {
     if bytecode.len() < 36 || &bytecode[0..4] != b"DXBC" {
         return 0;
     }
@@ -810,6 +810,143 @@ pub(super) fn create_composite_ds(device: &ID3D11Device) -> Result<ID3D11DepthSt
         StencilEnable: true.into(),
         StencilReadMask: 0x90,
         StencilWriteMask: 0xF0,
+        FrontFace: op,
+        BackFace: op,
+    };
+    let mut ds = None;
+    unsafe {
+        device.CreateDepthStencilState(&desc, Some(&mut ds))?;
+    }
+    Ok(ds.unwrap())
+}
+
+pub(super) struct Bank1Targets {
+    pub gbuf_rtv: [ID3D11RenderTargetView; 4],
+    pub gbuf_srv: [ID3D11ShaderResourceView; 4],
+    pub depth_tex: ID3D11Texture2D,
+    pub depth_dsv: ID3D11DepthStencilView,
+    pub depth_copy_tex: ID3D11Texture2D,
+    pub depth_copy_srv: ID3D11ShaderResourceView,
+    pub light_diff_rtv: ID3D11RenderTargetView,
+    pub light_diff_srv: ID3D11ShaderResourceView,
+    pub light_spec_rtv: ID3D11RenderTargetView,
+    pub light_spec_srv: ID3D11ShaderResourceView,
+}
+
+pub(super) fn create_bank1_targets(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+) -> Result<Bank1Targets> {
+    let (_, g0_r, g0_s) = create_rt_target(device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+    let (_, g1_r, g1_s) = create_rt_target(device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+    let (_, g2_r, g2_s) = create_rt_target(device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+    let (_, g4_r, g4_s) = create_rt_target(device, width, height, DXGI_FORMAT_B8G8R8A8_UNORM)?;
+
+    let depth_desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R24G8_TYPELESS,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_DEPTH_STENCIL.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let mut depth_tex = None;
+    let mut depth_dsv = None;
+    unsafe {
+        device.CreateTexture2D(&depth_desc, None, Some(&mut depth_tex))?;
+        let d_tex = depth_tex.unwrap();
+        let mut dsv_desc = D3D11_DEPTH_STENCIL_VIEW_DESC {
+            Format: DXGI_FORMAT_D24_UNORM_S8_UINT,
+            ViewDimension: D3D11_DSV_DIMENSION_TEXTURE2D,
+            ..Default::default()
+        };
+        dsv_desc.Anonymous.Texture2D.MipSlice = 0;
+        device.CreateDepthStencilView(&d_tex, Some(&dsv_desc), Some(&mut depth_dsv))?;
+        depth_tex = Some(d_tex);
+    }
+
+    let depth_copy_desc = D3D11_TEXTURE2D_DESC {
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        ..depth_desc
+    };
+    let mut depth_copy_tex = None;
+    let mut depth_copy_srv = None;
+    unsafe {
+        device.CreateTexture2D(&depth_copy_desc, None, Some(&mut depth_copy_tex))?;
+        let dc_tex = depth_copy_tex.unwrap();
+        let mut srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_R24_UNORM_X8_TYPELESS,
+            ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2D,
+            ..Default::default()
+        };
+        srv_desc.Anonymous.Texture2D.MipLevels = 1;
+        device.CreateShaderResourceView(&dc_tex, Some(&srv_desc), Some(&mut depth_copy_srv))?;
+        depth_copy_tex = Some(dc_tex);
+    }
+
+    let (_, light_diff_rtv, light_diff_srv) =
+        create_rt_target(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT)?;
+    let (_, light_spec_rtv, light_spec_srv) =
+        create_rt_target(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT)?;
+
+    Ok(Bank1Targets {
+        gbuf_rtv: [g0_r, g1_r, g2_r, g4_r],
+        gbuf_srv: [g0_s, g1_s, g2_s, g4_s],
+        depth_tex: depth_tex.unwrap(),
+        depth_dsv: depth_dsv.unwrap(),
+        depth_copy_tex: depth_copy_tex.unwrap(),
+        depth_copy_srv: depth_copy_srv.unwrap(),
+        light_diff_rtv,
+        light_diff_srv,
+        light_spec_rtv,
+        light_spec_srv,
+    })
+}
+
+pub(super) fn create_ssr_merge_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_SRC_COLOR, D3D11_BLEND_ZERO,
+    };
+    let mut desc = D3D11_BLEND_DESC::default();
+    desc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+        BlendEnable: true.into(),
+        SrcBlend: D3D11_BLEND_SRC_COLOR,
+        DestBlend: D3D11_BLEND_ONE,
+        BlendOp: D3D11_BLEND_OP_ADD,
+        SrcBlendAlpha: D3D11_BLEND_ZERO,
+        DestBlendAlpha: D3D11_BLEND_ONE,
+        BlendOpAlpha: D3D11_BLEND_OP_ADD,
+        RenderTargetWriteMask: 0x7,
+    };
+    let mut bs = None;
+    unsafe {
+        device.CreateBlendState(&desc, Some(&mut bs))?;
+    }
+    bs.ok_or_else(|| anyhow!("CreateBlendState (SSR merge) returned null"))
+}
+
+pub(super) fn create_water_surface_ds(device: &ID3D11Device) -> Result<ID3D11DepthStencilState> {
+    let op = D3D11_DEPTH_STENCILOP_DESC {
+        StencilFailOp: D3D11_STENCIL_OP_KEEP,
+        StencilDepthFailOp: D3D11_STENCIL_OP_KEEP,
+        StencilPassOp: D3D11_STENCIL_OP_REPLACE,
+        StencilFunc: D3D11_COMPARISON_ALWAYS,
+    };
+    let desc = D3D11_DEPTH_STENCIL_DESC {
+        DepthEnable: true.into(),
+        DepthWriteMask: D3D11_DEPTH_WRITE_MASK_ALL,
+        DepthFunc: D3D11_COMPARISON_GREATER_EQUAL,
+        StencilEnable: true.into(),
+        StencilReadMask: 0xFF,
+        StencilWriteMask: 0x40,
         FrontFace: op,
         BackFace: op,
     };

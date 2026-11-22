@@ -5,8 +5,8 @@ use physis::Platform;
 use physis::ReadableFile;
 use physis::tex::{Texture, TextureFormat};
 use windows::Win32::Graphics::Direct3D::{
-    D3D11_SRV_DIMENSION_TEXTURE2D, D3D11_SRV_DIMENSION_TEXTURE3D,
-    D3D11_SRV_DIMENSION_TEXTURECUBE, D3D11_SRV_DIMENSION_TEXTURECUBEARRAY,
+    D3D11_SRV_DIMENSION_TEXTURE2D, D3D11_SRV_DIMENSION_TEXTURECUBE,
+    D3D11_SRV_DIMENSION_TEXTURECUBEARRAY,
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_SHADER_RESOURCE, D3D11_BUFFER_DESC, D3D11_COMPARISON_NEVER,
@@ -18,8 +18,8 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC2_UNORM,
-    DXGI_FORMAT_BC3_UNORM, DXGI_FORMAT_BC6H_SF16, DXGI_FORMAT_BC7_UNORM,
-    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT_BC3_UNORM, DXGI_FORMAT_BC6H_SF16, DXGI_FORMAT_BC7_UNORM, DXGI_FORMAT_R8_UNORM,
+    DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC,
 };
 
 use crate::assets::GameAssets;
@@ -149,124 +149,188 @@ pub fn load_cubemap_array_srv(
 }
 
 /// Generates a seamless 32x32x32 3D caustics interference volume (`water.shpk` `g_SamplerCaustics`).
-pub fn create_water_caustics_3d_srv(device: &ID3D11Device) -> Result<ID3D11ShaderResourceView> {
-    const N: usize = 32;
-    let mut data = vec![0u8; N * N * N * 4];
-    for z in 0..N {
-        let w = (z as f32 / N as f32) * std::f32::consts::TAU;
-        for y in 0..N {
-            let v = (y as f32 / N as f32) * std::f32::consts::TAU;
-            for x in 0..N {
-                let u = (x as f32 / N as f32) * std::f32::consts::TAU;
-                let p1 = (u + v * 0.5 + w).sin();
-                let p2 = (v - u * 0.5 + w * 2.0).sin();
-                let p3 = ((u + v) + (u - v).cos() + w).sin();
-                let cell = 1.0 - (0.38 * p1 + 0.34 * p2 + 0.28 * p3).abs();
-                let c = (0.15 + 0.85 * cell.clamp(0.0, 1.0).powi(3)).clamp(0.0, 1.0);
-                let val = (c * 255.0).round() as u8;
-                let idx = (z * N * N + y * N + x) * 4;
-                data[idx] = val;
-                data[idx + 1] = val;
-                data[idx + 2] = val;
-                data[idx + 3] = val;
-            }
-        }
+pub const SYSTEM_TEXTURE_PATHS: [&str; 9] = [
+    "common/graphics/texture/-caustics.tex",
+    "common/graphics/texture/-caustics02.tex",
+    "common/graphics/texture/-fresnel.tex",
+    "common/graphics/texture/-distortion.tex",
+    "common/graphics/texture/-noise.tex",
+    "common/graphics/texture/-omni_shadow_index_table.tex",
+    "common/graphics/texture/-sss_kernel_ssst.tex",
+    "common/graphics/texture/-dither.tex",
+    "common/graphics/texture/-bn_64_00.tex",
+];
+
+pub struct SystemTextures {
+    pub caustics_3d: ID3D11ShaderResourceView,
+    pub caustics02: ID3D11ShaderResourceView,
+    pub fresnel: ID3D11ShaderResourceView,
+    pub distortion: ID3D11ShaderResourceView,
+    pub noise: ID3D11ShaderResourceView,
+    pub omni_shadow_index_cube: ID3D11ShaderResourceView,
+    pub sss_kernel: ID3D11ShaderResourceView,
+    pub dither: ID3D11ShaderResourceView,
+    pub blue_noise_64: ID3D11ShaderResourceView,
+}
+
+impl SystemTextures {
+    pub fn load(
+        device: &ID3D11Device,
+        assets: &mut GameAssets,
+        gpu: &mut super::GpuCache,
+    ) -> Result<Self> {
+        Ok(Self {
+            caustics_3d: load_3d_tex_srv(device, assets, SYSTEM_TEXTURE_PATHS[0])?,
+            caustics02: gpu.get_or_load_texture(device, assets, SYSTEM_TEXTURE_PATHS[1])?,
+            fresnel: gpu.get_or_load_texture(device, assets, SYSTEM_TEXTURE_PATHS[2])?,
+            distortion: gpu.get_or_load_texture(device, assets, SYSTEM_TEXTURE_PATHS[3])?,
+            noise: gpu.get_or_load_texture(device, assets, SYSTEM_TEXTURE_PATHS[4])?,
+            omni_shadow_index_cube: load_b4g4r4a4_cubemap_srv(
+                device,
+                assets,
+                SYSTEM_TEXTURE_PATHS[5],
+            )?,
+            sss_kernel: gpu.get_or_load_texture(device, assets, SYSTEM_TEXTURE_PATHS[6])?,
+            dither: gpu.get_or_load_texture(device, assets, SYSTEM_TEXTURE_PATHS[7])?,
+            blue_noise_64: gpu.get_or_load_texture(device, assets, SYSTEM_TEXTURE_PATHS[8])?,
+        })
     }
+}
+
+pub fn load_3d_tex_srv(
+    device: &ID3D11Device,
+    assets: &mut GameAssets,
+    path: &str,
+) -> Result<ID3D11ShaderResourceView> {
+    let bytes = assets
+        .read_bytes(path)
+        .with_context(|| format!("Reading 3D texture {path}"))?;
+    let tex = Texture::from_existing(Platform::Win32, &bytes)
+        .map_err(|e| anyhow!("Failed to parse 3D texture {path}: {e:?}"))?;
+    let w = tex.width as u32;
+    let h = tex.height as u32;
+    let d = tex.depth.max(1) as u32;
+    let slice0 = tex
+        .slice(0, 0)
+        .ok_or_else(|| anyhow!("Missing mip 0 in 3D texture {path}"))?;
+    let (dxgi, bpp) = match tex.format {
+        TextureFormat::L8_UNORM | TextureFormat::A8_UNORM => (DXGI_FORMAT_R8_UNORM, 1usize),
+        TextureFormat::B8G8R8A8_UNORM => (DXGI_FORMAT_B8G8R8A8_UNORM, 4usize),
+        other => bail!("Unsupported 3D texture format {other:?} in {path}"),
+    };
+    let row_pitch = w as usize * bpp;
+    let slice_pitch = row_pitch * h as usize;
+    let expected = slice_pitch * d as usize;
+    let payload = tex
+        .data
+        .get(slice0.start..slice0.start + expected)
+        .ok_or_else(|| anyhow!("Truncated 3D texture payload in {path}"))?;
+
     let desc = D3D11_TEXTURE3D_DESC {
-        Width: N as u32,
-        Height: N as u32,
-        Depth: N as u32,
+        Width: w,
+        Height: h,
+        Depth: d,
         MipLevels: 1,
-        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        Format: dxgi,
         Usage: D3D11_USAGE_IMMUTABLE,
         BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
         CPUAccessFlags: 0,
         MiscFlags: 0,
     };
     let init = D3D11_SUBRESOURCE_DATA {
-        pSysMem: data.as_ptr().cast(),
-        SysMemPitch: (N * 4) as u32,
-        SysMemSlicePitch: (N * N * 4) as u32,
+        pSysMem: payload.as_ptr().cast(),
+        SysMemPitch: row_pitch as u32,
+        SysMemSlicePitch: slice_pitch as u32,
     };
-    let mut tex: Option<ID3D11Texture3D> = None;
+    let mut t3d: Option<ID3D11Texture3D> = None;
     unsafe {
-        device.CreateTexture3D(&desc, Some(&init), Some(&mut tex))?;
+        device.CreateTexture3D(&desc, Some(&init), Some(&mut t3d))?;
     }
-    let tex = tex.ok_or_else(|| anyhow!("CreateTexture3D (water caustics) returned null"))?;
-    let mut srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
-        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-        ViewDimension: D3D11_SRV_DIMENSION_TEXTURE3D,
-        ..Default::default()
-    };
-    srv_desc.Anonymous.Texture3D.MipLevels = 1;
+    let t3d = t3d.ok_or_else(|| anyhow!("CreateTexture3D returned null for {path}"))?;
     let mut srv = None;
     unsafe {
-        device.CreateShaderResourceView(&tex, Some(&srv_desc), Some(&mut srv))?;
+        device.CreateShaderResourceView(&t3d, None, Some(&mut srv))?;
     }
-    srv.ok_or_else(|| anyhow!("CreateShaderResourceView (water caustics 3D) returned null"))
+    srv.ok_or_else(|| anyhow!("CreateShaderResourceView failed for {path}"))
 }
 
-/// Generates a 128x1 Schlick Fresnel LUT (`water.shpk` `g_SamplerFresnel`).
-pub fn create_water_fresnel_srv(device: &ID3D11Device) -> Result<ID3D11ShaderResourceView> {
-    const N: usize = 128;
-    let mut data = vec![0u8; N * 4];
-    for x in 0..N {
-        let ndotv = (x as f32 + 0.5) / N as f32;
-        let fresnel = (0.02 + 0.98 * (1.0 - ndotv).clamp(0.0, 1.0).powi(5)).clamp(0.0, 1.0);
-        let b = (fresnel * 255.0).round() as u8;
-        let idx = x * 4;
-        data[idx] = b;
-        data[idx + 1] = b;
-        data[idx + 2] = b;
-        data[idx + 3] = b;
+pub fn load_b4g4r4a4_cubemap_srv(
+    device: &ID3D11Device,
+    assets: &mut GameAssets,
+    path: &str,
+) -> Result<ID3D11ShaderResourceView> {
+    let bytes = assets
+        .read_bytes(path)
+        .with_context(|| format!("Reading cubemap texture {path}"))?;
+    let tex = Texture::from_existing(Platform::Win32, &bytes)
+        .map_err(|e| anyhow!("Failed to parse cubemap {path}: {e:?}"))?;
+    if tex.format != TextureFormat::B4G4R4A4_UNORM {
+        bail!(
+            "Expected B4G4R4A4_UNORM in {path}, got {:?}",
+            tex.format
+        );
     }
-    let init = [D3D11_SUBRESOURCE_DATA {
-        pSysMem: data.as_ptr().cast(),
-        SysMemPitch: (N * 4) as u32,
-        SysMemSlicePitch: 0,
-    }];
-    create_2d_srv(device, DXGI_FORMAT_R8G8B8A8_UNORM, N as u32, 1, &init)
-}
+    let w = tex.width as usize;
+    let h = tex.height as usize;
+    let slice0 = tex
+        .slice(0, 0)
+        .ok_or_else(|| anyhow!("Missing mip 0 in cubemap {path}"))?;
+    let face_src_bytes = w * h * 2;
+    if slice0.start + face_src_bytes * 6 > tex.data.len() {
+        bail!("Truncated 6-face cubemap payload in {path}");
+    }
 
-/// Generates a seamless 64x64 wave distortion/noise texture (`water.shpk` `g_SamplerDistortion` / `g_SamplerNoise`).
-pub fn create_water_noise_srv(device: &ID3D11Device) -> Result<ID3D11ShaderResourceView> {
-    const N: usize = 64;
-    let mut data = vec![0u8; N * N * 4];
-    for y in 0..N {
-        let v = (y as f32 / N as f32) * std::f32::consts::TAU;
-        for x in 0..N {
-            let u = (x as f32 / N as f32) * std::f32::consts::TAU;
-            let dx = 0.5
-                + 0.22 * (u * 2.0 + v).sin()
-                + 0.16 * (u - v * 3.0).cos()
-                + 0.10 * (u * 5.0 + v * 2.0).sin();
-            let dy = 0.5
-                + 0.22 * (v * 2.0 - u).sin()
-                + 0.16 * (u * 3.0 + v).cos()
-                + 0.10 * (u * 2.0 - v * 5.0).cos();
-            let n = (0.5
-                + 0.25 * (u * 3.0 + v * 2.0).sin() * (u * 2.0 - v * 3.0).cos()
-                + 0.20 * (u * 7.0 + v * 5.0).sin())
-            .clamp(0.0, 1.0);
-            let idx = (y * N + x) * 4;
-            data[idx] = (dx.clamp(0.0, 1.0) * 255.0).round() as u8;
-            data[idx + 1] = (dy.clamp(0.0, 1.0) * 255.0).round() as u8;
-            data[idx + 2] = (n * 255.0).round() as u8;
-            data[idx + 3] = (n * 255.0).round() as u8;
+    // Little-endian u16 B4G4R4A4: bits [0..4]=B, [4..8]=G, [8..12]=R, [12..16]=A
+    let mut unpacked = vec![vec![0u8; w * h * 4]; 6];
+    for (face, dst) in unpacked.iter_mut().enumerate() {
+        let src = &tex.data[slice0.start + face * face_src_bytes..slice0.start + (face + 1) * face_src_bytes];
+        for (px, chunk) in src.chunks_exact(2).enumerate() {
+            let v = u16::from_le_bytes([chunk[0], chunk[1]]);
+            let o = px * 4;
+            dst[o] = ((v & 0xF) * 17) as u8;
+            dst[o + 1] = (((v >> 4) & 0xF) * 17) as u8;
+            dst[o + 2] = (((v >> 8) & 0xF) * 17) as u8;
+            dst[o + 3] = (((v >> 12) & 0xF) * 17) as u8;
         }
     }
-    let init = [D3D11_SUBRESOURCE_DATA {
-        pSysMem: data.as_ptr().cast(),
-        SysMemPitch: (N * 4) as u32,
+
+    let subresources: [D3D11_SUBRESOURCE_DATA; 6] = std::array::from_fn(|face| D3D11_SUBRESOURCE_DATA {
+        pSysMem: unpacked[face].as_ptr().cast(),
+        SysMemPitch: (w * 4) as u32,
         SysMemSlicePitch: 0,
-    }];
-    create_2d_srv(
-        device,
-        DXGI_FORMAT_R8G8B8A8_UNORM,
-        N as u32,
-        N as u32,
-        &init,
-    )
+    });
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: w as u32,
+        Height: h as u32,
+        MipLevels: 1,
+        ArraySize: 6,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_IMMUTABLE,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: D3D11_RESOURCE_MISC_TEXTURECUBE.0 as u32,
+    };
+    let mut cube: Option<ID3D11Texture2D> = None;
+    unsafe {
+        device.CreateTexture2D(&desc, Some(subresources.as_ptr()), Some(&mut cube))?;
+    }
+    let cube = cube.ok_or_else(|| anyhow!("CreateTexture2D failed for {path}"))?;
+
+    let mut srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        ViewDimension: D3D11_SRV_DIMENSION_TEXTURECUBE,
+        ..Default::default()
+    };
+    srv_desc.Anonymous.TextureCube.MipLevels = 1;
+    let mut srv = None;
+    unsafe {
+        device.CreateShaderResourceView(&cube, Some(&srv_desc), Some(&mut srv))?;
+    }
+    srv.ok_or_else(|| anyhow!("CreateShaderResourceView failed for {path}"))
 }
 
 pub fn create_immutable_buffer(

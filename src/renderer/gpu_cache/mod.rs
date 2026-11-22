@@ -21,13 +21,17 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use crate::assets::GameAssets;
 use crate::assets::mdl::{RawMdl, RawMesh};
 use crate::assets::mtrl::MtrlFile;
-use crate::assets::shpk::{PASS_G_OPAQUE, StageResource};
+use crate::assets::shpk::{
+    NodePass, PASS_G_OPAQUE, PASS_G_SEMITRANSPARENCY, PASS_LIGHTING_SEMITRANSPARENCY, PASS_WATER,
+    StageResource, WATER_KEY_GET_RLR, WATER_VAL_RLR_ON,
+};
 use crate::renderer::shaders::ShaderCache;
 
+#[cfg(test)]
+pub use textures::SYSTEM_TEXTURE_PATHS;
 pub use textures::{
-    create_1x1_bgra_srv, create_2d_srv, create_aniso_sampler, create_immutable_buffer,
-    create_water_caustics_3d_srv, create_water_fresnel_srv, create_water_noise_srv,
-    load_cubemap_array_srv,
+    SystemTextures, create_1x1_bgra_srv, create_2d_srv, create_aniso_sampler,
+    create_immutable_buffer, load_cubemap_array_srv,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,10 +76,16 @@ pub enum SysTexRole {
     LightSpecular,
     ReflectionArray,
     ReflectionCube,
+    WaterReflectionMap,
     RefractionMap,
     Caustics3D,
+    Caustics02,
     WaterFresnel,
+    WaterDistortion,
     WaterNoise,
+    Dither,
+    BlueNoise,
+    SssKernel,
 }
 
 impl SysTexRole {
@@ -85,11 +95,17 @@ impl SysTexRole {
             "g_SamplerLightDiffuse" => Some(Self::LightDiffuse),
             "g_SamplerLightSpecular" => Some(Self::LightSpecular),
             "g_SamplerReflectionArray" => Some(Self::ReflectionArray),
-            "g_SamplerReflection" | "g_SamplerReflectionMap" => Some(Self::ReflectionCube),
+            "g_SamplerReflection" => Some(Self::ReflectionCube),
+            "g_SamplerReflectionMap" => Some(Self::WaterReflectionMap),
             "g_SamplerRefractionMap" => Some(Self::RefractionMap),
             "g_SamplerCaustics" => Some(Self::Caustics3D),
+            "g_SamplerCaustics02" => Some(Self::Caustics02),
             "g_SamplerFresnel" => Some(Self::WaterFresnel),
-            "g_SamplerDistortion" | "g_SamplerNoise" => Some(Self::WaterNoise),
+            "g_SamplerDistortion" => Some(Self::WaterDistortion),
+            "g_SamplerNoise" => Some(Self::WaterNoise),
+            "g_SamplerDither" => Some(Self::Dither),
+            "g_SamplerBlueNoise" => Some(Self::BlueNoise),
+            "g_SamplerSssKernel" => Some(Self::SssKernel),
             _ => None,
         }
     }
@@ -99,6 +115,22 @@ pub struct GpuModel {
     pub vb: ID3D11Buffer,
     pub ib: ID3D11Buffer,
     pub meshes: Vec<RawMesh>,
+}
+
+#[derive(Clone)]
+pub struct MaterialPassBinding {
+    pub vs_index: u32,
+    pub ps_index: u32,
+    pub vs: ID3D11VertexShader,
+    pub ps: ID3D11PixelShader,
+    pub sys_tex_slots: Vec<(u32, SysTexRole)>,
+    pub sys_sampler_slots: Vec<(u32, SysTexRole)>,
+    pub ps_srvs: [Option<ID3D11ShaderResourceView>; 16],
+    pub ps_samplers: [Option<ID3D11SamplerState>; 16],
+    pub max_srv_slot: u32,
+    pub max_sampler_slot: u32,
+    pub vs_cbs: Vec<(u32, CbRole)>,
+    pub ps_cbs: Vec<(u32, CbRole)>,
 }
 
 #[derive(Clone)]
@@ -123,6 +155,9 @@ pub struct GpuMaterial {
     pub cutout_sampler: Option<ID3D11SamplerState>,
     pub vs_cbs: Vec<(u32, CbRole)>,
     pub ps_cbs: Vec<(u32, CbRole)>,
+    pub water_g_semi: Option<MaterialPassBinding>,
+    pub water_light_semi: Option<MaterialPassBinding>,
+    pub water_rlr: Option<MaterialPassBinding>,
 }
 
 pub struct GpuCache {
@@ -137,6 +172,12 @@ pub struct GpuCache {
     pub total_tex_bytes: usize,
     pub skipped_materials: Vec<String>,
 }
+
+type BuiltPassBinding = (
+    MaterialPassBinding,
+    Option<ID3D11ShaderResourceView>,
+    Option<ID3D11SamplerState>,
+);
 
 impl GpuCache {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
@@ -217,39 +258,28 @@ impl GpuCache {
         Ok(self.materials.get(mtrl_path).and_then(|o| o.as_ref()))
     }
 
-    fn build_material(
+    #[allow(clippy::too_many_arguments)]
+    fn build_pass_binding(
         &mut self,
         device: &ID3D11Device,
         assets: &mut GameAssets,
         shaders: &mut ShaderCache,
-        mtrl_path: &str,
-    ) -> Result<Option<GpuMaterial>> {
-        let bytes = assets
-            .read_bytes(mtrl_path)
-            .with_context(|| format!("Reading MTRL {mtrl_path}"))?;
-        let mtrl = MtrlFile::parse(&bytes).with_context(|| format!("Parsing MTRL {mtrl_path}"))?;
-
-        let shpk_path = if mtrl.shpk_name.starts_with("shader/") {
-            mtrl.shpk_name.clone()
-        } else {
-            format!("shader/sm5/shpk/{}", mtrl.shpk_name)
-        };
-
-        let (pass, material_cb_bytes, vs_cbs, ps_cbs, ps_samplers_decl, ps_textures_decl) = {
-            let pkg = shaders.load_shpk(assets, &shpk_path)?;
-            let Some(pass) = pkg.select_main_pass(&mtrl.shader_keys) else {
-                return Ok(None);
-            };
+        mtrl: &MtrlFile,
+        shpk_path: &str,
+        pass: NodePass,
+        extract_cutout: bool,
+    ) -> Result<Option<BuiltPassBinding>> {
+        let (vs_cbs, ps_cbs, ps_samplers_decl, ps_textures_decl) = {
+            let pkg = shaders
+                .get_shpk(shpk_path)
+                .ok_or_else(|| anyhow!("Missing loaded shpk {shpk_path}"))?;
             let Some(vs_stage) = pkg.vertex_shaders.get(pass.vs_index as usize) else {
                 return Ok(None);
             };
             let Some(ps_stage) = pkg.pixel_shaders.get(pass.ps_index as usize) else {
                 return Ok(None);
             };
-            let cb_bytes = pkg.build_material_cb(&mtrl.constants, &mtrl.shader_values);
             (
-                pass,
-                cb_bytes,
                 vs_stage.cbs.clone(),
                 ps_stage.cbs.clone(),
                 ps_stage.samplers.clone(),
@@ -257,19 +287,8 @@ impl GpuCache {
             )
         };
 
-        let vs = shaders.get_or_create_vs(device, &shpk_path, pass.vs_index)?;
-        let ps = shaders.get_or_create_ps(device, &shpk_path, pass.ps_index)?;
-
-        let mut padded_cb = material_cb_bytes;
-        let target_len = padded_cb.len().max(16).div_ceil(16) * 16;
-        padded_cb.resize(target_len, 0);
-        let material_cb = create_immutable_buffer(
-            device,
-            &padded_cb,
-            D3D11_BIND_CONSTANT_BUFFER.0 as u32,
-            0,
-            0,
-        )?;
+        let vs = shaders.get_or_create_vs(device, shpk_path, pass.vs_index)?;
+        let ps = shaders.get_or_create_ps(device, shpk_path, pass.ps_index)?;
 
         let mut ps_srvs: [Option<ID3D11ShaderResourceView>; 16] = Default::default();
         let mut ps_samplers: [Option<ID3D11SamplerState>; 16] = Default::default();
@@ -340,57 +359,49 @@ impl GpuCache {
             }
         }
 
-        let color0_tex_decl = ps_textures_decl
-            .iter()
-            .find(|d| d.name == "g_SamplerColorMap0")
-            .or_else(|| {
-                ps_textures_decl
-                    .iter()
-                    .find(|d| d.name.contains("ColorMap0") || d.name.contains("Color"))
+        let (cutout_srv, cutout_sampler) = if extract_cutout {
+            let color0_tex_decl = ps_textures_decl
+                .iter()
+                .find(|d| d.name == "g_SamplerColorMap0")
+                .or_else(|| {
+                    ps_textures_decl
+                        .iter()
+                        .find(|d| d.name.contains("ColorMap0") || d.name.contains("Color"))
+                });
+            let color0_sam_decl = ps_samplers_decl
+                .iter()
+                .find(|d| d.name == "g_SamplerColorMap0")
+                .or_else(|| {
+                    ps_samplers_decl
+                        .iter()
+                        .find(|d| d.name.contains("ColorMap0") || d.name.contains("Color"))
+                });
+            let c_srv = color0_tex_decl.and_then(|d| {
+                let slot = usize::from(d.slot);
+                ps_srvs.get(slot).and_then(|s| s.clone())
             });
-        let color0_sam_decl = ps_samplers_decl
-            .iter()
-            .find(|d| d.name == "g_SamplerColorMap0")
-            .or_else(|| {
-                ps_samplers_decl
-                    .iter()
-                    .find(|d| d.name.contains("ColorMap0") || d.name.contains("Color"))
-            });
-        let cutout_srv = color0_tex_decl.and_then(|d| {
-            let slot = usize::from(d.slot);
-            ps_srvs.get(slot).and_then(|s| s.clone())
-        });
-        let cutout_sampler = color0_sam_decl
-            .and_then(|d| ps_samplers.get(usize::from(d.slot)).and_then(|s| s.clone()))
-            .or_else(|| {
-                color0_tex_decl
-                    .and_then(|d| ps_samplers.get(usize::from(d.slot)).and_then(|s| s.clone()))
-            });
+            let c_samp = color0_sam_decl
+                .and_then(|d| ps_samplers.get(usize::from(d.slot)).and_then(|s| s.clone()))
+                .or_else(|| {
+                    color0_tex_decl
+                        .and_then(|d| ps_samplers.get(usize::from(d.slot)).and_then(|s| s.clone()))
+                });
+            (c_srv, c_samp)
+        } else {
+            (None, None)
+        };
 
-        let two_sided = (mtrl.material_flags & 0x01) == 0;
-        let is_transparent = pass.pass_id != PASS_G_OPAQUE;
-        let is_water = shpk_path.ends_with("water.shpk");
-        let is_lightshaft = shpk_path.ends_with("lightshaft.shpk");
-
-        Ok(Some(GpuMaterial {
-            shpk_path,
+        let binding = MaterialPassBinding {
             vs_index: pass.vs_index,
             ps_index: pass.ps_index,
             vs,
             ps,
-            material_cb,
-            two_sided,
-            is_transparent,
-            is_water,
-            is_lightshaft,
             sys_tex_slots,
             sys_sampler_slots,
             ps_srvs,
             ps_samplers,
             max_srv_slot,
             max_sampler_slot,
-            cutout_srv,
-            cutout_sampler,
             vs_cbs: vs_cbs
                 .iter()
                 .map(|c| (u32::from(c.slot), CbRole::from_name(&c.name)))
@@ -399,6 +410,122 @@ impl GpuCache {
                 .iter()
                 .map(|c| (u32::from(c.slot), CbRole::from_name(&c.name)))
                 .collect(),
+        };
+        Ok(Some((binding, cutout_srv, cutout_sampler)))
+    }
+
+    fn build_material(
+        &mut self,
+        device: &ID3D11Device,
+        assets: &mut GameAssets,
+        shaders: &mut ShaderCache,
+        mtrl_path: &str,
+    ) -> Result<Option<GpuMaterial>> {
+        let bytes = assets
+            .read_bytes(mtrl_path)
+            .with_context(|| format!("Reading MTRL {mtrl_path}"))?;
+        let mtrl = MtrlFile::parse(&bytes).with_context(|| format!("Parsing MTRL {mtrl_path}"))?;
+
+        let shpk_path = if mtrl.shpk_name.starts_with("shader/") {
+            mtrl.shpk_name.clone()
+        } else {
+            format!("shader/sm5/shpk/{}", mtrl.shpk_name)
+        };
+        shaders.load_shpk(assets, &shpk_path)?;
+
+        let is_water = shpk_path.ends_with("water.shpk");
+        let is_lightshaft = shpk_path.ends_with("lightshaft.shpk");
+        let (pass, material_cb_bytes, g_semi_pass, l_semi_pass, rlr_pass) = {
+            let pkg = shaders
+                .get_shpk(&shpk_path)
+                .ok_or_else(|| anyhow!("Missing loaded shpk {shpk_path}"))?;
+            let primary = if is_water {
+                pkg.select_pass_by_id(&[], &mtrl.shader_keys, PASS_WATER)
+                    .or_else(|| pkg.select_main_pass(&mtrl.shader_keys))
+            } else {
+                pkg.select_main_pass(&mtrl.shader_keys)
+            };
+            let Some(pass) = primary else {
+                return Ok(None);
+            };
+            let cb_bytes = pkg.build_material_cb(&mtrl.constants, &mtrl.shader_values);
+            if is_water {
+                let g_semi = pkg.select_pass_by_id(&[], &mtrl.shader_keys, PASS_G_SEMITRANSPARENCY);
+                let l_semi =
+                    pkg.select_pass_by_id(&[], &mtrl.shader_keys, PASS_LIGHTING_SEMITRANSPARENCY);
+                let rlr = pkg.select_pass_by_id(
+                    &[(WATER_KEY_GET_RLR, WATER_VAL_RLR_ON)],
+                    &mtrl.shader_keys,
+                    PASS_WATER,
+                );
+                (pass, cb_bytes, g_semi, l_semi, rlr)
+            } else {
+                (pass, cb_bytes, None, None, None)
+            }
+        };
+
+        let Some((main_bind, cutout_srv, cutout_sampler)) =
+            self.build_pass_binding(device, assets, shaders, &mtrl, &shpk_path, pass, true)?
+        else {
+            return Ok(None);
+        };
+        let water_g_semi = match g_semi_pass {
+            Some(p) => self
+                .build_pass_binding(device, assets, shaders, &mtrl, &shpk_path, p, false)?
+                .map(|(b, _, _)| b),
+            None => None,
+        };
+        let water_light_semi = match l_semi_pass {
+            Some(p) => self
+                .build_pass_binding(device, assets, shaders, &mtrl, &shpk_path, p, false)?
+                .map(|(b, _, _)| b),
+            None => None,
+        };
+        let water_rlr = match rlr_pass {
+            Some(p) => self
+                .build_pass_binding(device, assets, shaders, &mtrl, &shpk_path, p, false)?
+                .map(|(b, _, _)| b),
+            None => None,
+        };
+
+        let mut padded_cb = material_cb_bytes;
+        let target_len = padded_cb.len().max(16).div_ceil(16) * 16;
+        padded_cb.resize(target_len, 0);
+        let material_cb = create_immutable_buffer(
+            device,
+            &padded_cb,
+            D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            0,
+            0,
+        )?;
+
+        let two_sided = (mtrl.material_flags & 0x01) == 0;
+        let is_transparent = pass.pass_id != PASS_G_OPAQUE;
+
+        Ok(Some(GpuMaterial {
+            shpk_path,
+            vs_index: main_bind.vs_index,
+            ps_index: main_bind.ps_index,
+            vs: main_bind.vs,
+            ps: main_bind.ps,
+            material_cb,
+            two_sided,
+            is_transparent,
+            is_water,
+            is_lightshaft,
+            sys_tex_slots: main_bind.sys_tex_slots,
+            sys_sampler_slots: main_bind.sys_sampler_slots,
+            ps_srvs: main_bind.ps_srvs,
+            ps_samplers: main_bind.ps_samplers,
+            max_srv_slot: main_bind.max_srv_slot,
+            max_sampler_slot: main_bind.max_sampler_slot,
+            cutout_srv,
+            cutout_sampler,
+            vs_cbs: main_bind.vs_cbs,
+            ps_cbs: main_bind.ps_cbs,
+            water_g_semi,
+            water_light_semi,
+            water_rlr,
         }))
     }
 
