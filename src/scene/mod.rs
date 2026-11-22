@@ -6,15 +6,17 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
-use glam::{Mat4, Vec3};
+use glam::{EulerRot, Mat4, Quat, Vec3};
 use physis::Platform;
 use physis::ReadableFile;
 use physis::lgb::Lgb;
 
-use self::builder::SceneBuilder;
+use self::builder::{ItemCustomContext, ResolvedInteriorFixtures, SceneBuilder};
 #[cfg(test)]
 pub use self::builder::resolve_mdl_material_path;
+pub use self::lighting::InteriorOverrides;
 use self::lighting::load_default_interior_env;
+use self::sgb_timeline::{BoolTrack, TmfcTrack};
 use crate::assets::GameAssets;
 use crate::assets::env::{ZoneEnvironment, load_zone_environment};
 use crate::db::{EstateData, load_estate};
@@ -46,12 +48,66 @@ pub fn renovation_row_to_territory(row_id: u16) -> Option<u16> {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct TableCustomOptions {
+    pub material_key: u16,
+    pub aquarium_fish: Vec<u32>,
+    pub aquarium_trim: u8,
+    pub aquarium_water: u8,
+    pub sgb_state: u8,
+}
+
+#[derive(Clone, Debug)]
+pub struct AnimChainStep {
+    pub base_pos: [f32; 3],
+    pub base_rot: [f32; 3],
+    pub base_scale: [f32; 3],
+    pub track: Option<TmfcTrack>,
+    pub emissive: Option<BoolTrack>,
+    pub light_active: Option<BoolTrack>,
+    pub visibility: Option<BoolTrack>,
+}
+
+pub fn eval_anim_chain(
+    root_world: Mat4,
+    chain: &[AnimChainStep],
+    elapsed_sec: f32,
+    default_emissive: bool,
+    default_light_active: bool,
+    default_visible: bool,
+) -> (Mat4, bool, bool, bool) {
+    let mut world = root_world;
+    let mut emissive = default_emissive;
+    let mut light_active = default_light_active;
+    let mut visible = default_visible;
+    for step in chain {
+        let (p, r, s) = if let Some(track) = &step.track {
+            track.eval(elapsed_sec, step.base_pos, step.base_rot, step.base_scale)
+        } else {
+            (step.base_pos, step.base_rot, step.base_scale)
+        };
+        let rot = Quat::from_euler(EulerRot::XYZ, r[0], r[1], r[2]);
+        world *= Mat4::from_scale_rotation_translation(Vec3::from(s), rot, Vec3::from(p));
+        if let Some(em) = &step.emissive {
+            emissive = em.eval(elapsed_sec, emissive);
+        }
+        if let Some(li) = &step.light_active {
+            light_active = li.eval(elapsed_sec, light_active);
+        }
+        if let Some(vis) = &step.visibility {
+            visible = vis.eval(elapsed_sec, visible);
+        }
+    }
+    (world, emissive, light_active, visible)
+}
+
 #[derive(Clone, Debug)]
 pub struct DrawItem {
     pub mdl_path: String,
     /// Optional per-material-slot MTRL override paths (key = slot index into RawMdl::material_names).
     pub material_overrides: HashMap<usize, String>,
     pub world: Mat4,
+    pub root_world: Mat4,
     pub stain_linear: [f32; 3],
     pub is_furniture: bool,
     pub is_chandelier: bool,
@@ -59,6 +115,8 @@ pub struct DrawItem {
     pub cast_omni_shadow: bool,
     pub clip_distance: f32,
     pub emissive_enabled: bool,
+    pub visible: bool,
+    pub anim_chain: Vec<AnimChainStep>,
     pub tag: String,
 }
 
@@ -83,6 +141,7 @@ pub struct SceneLight {
     pub position: Vec3,
     pub direction: Vec3,
     pub world: Mat4,
+    pub root_world: Mat4,
     pub world_scale: f32,
     pub color_linear: [f32; 3],
     pub intensity: f32,
@@ -97,6 +156,8 @@ pub struct SceneLight {
     pub bg_shadow_enabled: bool,
     pub from_furniture: bool,
     pub is_chandelier: bool,
+    pub visible: bool,
+    pub anim_chain: Vec<AnimChainStep>,
     pub texture_path: Option<String>,
     pub follows_directional_light: bool,
     pub ssao_omnishadows: bool,
@@ -144,6 +205,7 @@ impl Scene {
         assets: &mut GameAssets,
         catalog_id: Option<u16>,
         stain_id: u8,
+        custom: &TableCustomOptions,
     ) -> Result<Self> {
         let mut builder = SceneBuilder::new(assets);
         let (chosen_id, sgb_path) = if let Some(id) = catalog_id {
@@ -172,15 +234,18 @@ impl Scene {
         };
 
         let stain_linear = builder.assets.stain_rgb(stain_id);
+        let mut custom_ctx = ItemCustomContext::from_table_options(builder.assets, custom);
         builder.instantiate_sgb(
             &sgb_path,
             Mat4::IDENTITY,
             stain_linear,
-            None,
+            &mut custom_ctx,
             true,
             false,
             &format!("table:{chosen_id}"),
             0,
+            None,
+            &[],
             None,
         )?;
 
@@ -200,6 +265,8 @@ impl Scene {
         land_ident: i64,
         empty_room: bool,
         territory_override: Option<u16>,
+        interior_overrides: &InteriorOverrides,
+        sgb_state: u8,
     ) -> Result<Self> {
         let estate_data: Option<EstateData> = if let Some(p) = db_path {
             Some(load_estate(p, land_ident)?)
@@ -240,6 +307,12 @@ impl Scene {
             .map(|e| &e.estate.interior)
             .cloned()
             .unwrap_or_default();
+        let exterior = estate_data
+            .as_ref()
+            .map(|e| &e.estate.exterior)
+            .cloned()
+            .unwrap_or_default();
+        let fixtures = ResolvedInteriorFixtures::resolve(&interior, &exterior, interior_overrides);
         let default_light_level = estate_data
             .as_ref()
             .map(|e| e.estate.light_level)
@@ -251,11 +324,11 @@ impl Scene {
 
         let env = load_zone_environment(assets, &bg_name, &lgb);
         let mut builder = SceneBuilder::new(assets);
-        builder.load_territory_lgb(&lgb, &lgb_bytes, &interior)?;
+        builder.load_territory_lgb(&lgb, &lgb_bytes, &interior, &fixtures, sgb_state)?;
 
         let furn_count = if !empty_room {
             if let Some(ed) = &estate_data {
-                builder.load_furniture(&ed.furniture)?;
+                builder.load_furniture(&ed.furniture, sgb_state)?;
                 ed.furniture.len()
             } else {
                 0

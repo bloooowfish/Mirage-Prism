@@ -9,7 +9,7 @@ use crate::assets::mtrl::MtrlFile;
 use crate::assets::shpk::{PASS_G_OPAQUE, ShpkPackage};
 use crate::assets::spm::build_shader_type_table;
 use crate::db::load_estate;
-use crate::scene::{Scene, resolve_mdl_material_path};
+use crate::scene::{InteriorOverrides, Scene, TableCustomOptions, resolve_mdl_material_path};
 
 const GAME_DIR: &str = r"D:\SquareEnix\FINAL FANTASY XIV - A Realm Reborn\game";
 const DB_PATH: &str = r"E:\FF14\Repos\PrivateTest\Foundation\world.db";
@@ -118,8 +118,16 @@ fn estate_34000003_scene_resolution() {
     }
 
     let mut assets = GameAssets::open(game).expect("open GameAssets");
-    let scene = Scene::build_estate(&mut assets, Some(db), 34_000_003, false, None)
-        .expect("build estate 34000003 scene");
+    let scene = Scene::build_estate(
+        &mut assets,
+        Some(db),
+        34_000_003,
+        false,
+        None,
+        &InteriorOverrides::default(),
+        0,
+    )
+    .expect("build estate 34000003 scene");
 
     assert_eq!(scene.territory_id, 1251);
     assert!(
@@ -349,7 +357,16 @@ fn envb_eorzea_time_and_light_level_table() {
         return;
     }
     let mut assets = GameAssets::open(dir).unwrap();
-    let scene = Scene::build_estate(&mut assets, Some(db), 34_000_003, false, None).unwrap();
+    let scene = Scene::build_estate(
+        &mut assets,
+        Some(db),
+        34_000_003,
+        false,
+        None,
+        &InteriorOverrides::default(),
+        0,
+    )
+    .unwrap();
 
     let chand_draws = scene.draw_items.iter().filter(|d| d.is_chandelier).count();
     let chand_lights = scene.point_lights.iter().filter(|l| l.is_chandelier).count();
@@ -394,7 +411,16 @@ fn avfx_parse_estate_34000003() {
         return;
     }
     let mut assets = GameAssets::open(dir).unwrap();
-    let scene = Scene::build_estate(&mut assets, Some(db), 34_000_003, false, None).unwrap();
+    let scene = Scene::build_estate(
+        &mut assets,
+        Some(db),
+        34_000_003,
+        false,
+        None,
+        &InteriorOverrides::default(),
+        0,
+    )
+    .unwrap();
 
     assert!(
         scene.vfx_instances.len() >= 40,
@@ -530,7 +556,7 @@ fn avfx_r7_holodisplay_emits_and_rmt() {
         return;
     }
     let mut assets = GameAssets::open(dir).unwrap();
-    let scene = Scene::build_table_only(&mut assets, Some(1534), 0)
+    let scene = Scene::build_table_only(&mut assets, Some(1534), 0, &TableCustomOptions::default())
         .expect("build Holodisplay (cat=1534) scene");
     let holo_inst = scene
         .vfx_instances
@@ -626,7 +652,16 @@ fn faerie_door_light_range_rate_and_cone() {
         return;
     }
     let mut assets = GameAssets::open(dir).unwrap();
-    let scene = Scene::build_estate(&mut assets, Some(db), 34_000_003, false, None).unwrap();
+    let scene = Scene::build_estate(
+        &mut assets,
+        Some(db),
+        34_000_003,
+        false,
+        None,
+        &InteriorOverrides::default(),
+        0,
+    )
+    .unwrap();
 
     let faerie = scene
         .point_lights
@@ -760,8 +795,16 @@ fn r9_local_light_intensity_sq_and_range() {
         return;
     }
     let mut assets = GameAssets::open(game).expect("open GameAssets");
-    let scene = Scene::build_estate(&mut assets, Some(db), 34_000_003, false, None)
-        .expect("build estate 34000003 scene");
+    let scene = Scene::build_estate(
+        &mut assets,
+        Some(db),
+        34_000_003,
+        false,
+        None,
+        &InteriorOverrides::default(),
+        0,
+    )
+    .expect("build estate 34000003 scene");
 
     let chandelier = scene
         .point_lights
@@ -822,6 +865,7 @@ fn r9_plane_light_skew_and_fade_params() {
         position: Vec3::new(0.0, 2.0, -4.0),
         direction: Vec3::Z,
         world: Mat4::from_translation(Vec3::new(0.0, 2.0, -4.0)),
+        root_world: Mat4::from_translation(Vec3::new(0.0, 2.0, -4.0)),
         world_scale: 1.0,
         color_linear: [100.0, 100.0, 100.0],
         intensity: 10.0,
@@ -836,6 +880,8 @@ fn r9_plane_light_skew_and_fade_params() {
         bg_shadow_enabled: true,
         from_furniture: false,
         is_chandelier: false,
+        visible: true,
+        anim_chain: Vec::new(),
         texture_path: None,
         follows_directional_light: true,
         ssao_omnishadows: false,
@@ -1273,6 +1319,7 @@ fn r10_omni_shadow_20_slots_fov140_bias() {
         position: pos,
         direction: Vec3::NEG_Y,
         world: Mat4::from_translation(pos),
+        root_world: Mat4::from_translation(pos),
         world_scale: 1.0,
         color_linear: [1.0, 1.0, 1.0],
         intensity: 1.0,
@@ -1287,6 +1334,8 @@ fn r10_omni_shadow_20_slots_fov140_bias() {
         bg_shadow_enabled,
         from_furniture: false,
         is_chandelier: false,
+        visible: true,
+        anim_chain: Vec::new(),
         texture_path: None,
         follows_directional_light: false,
         ssao_omnishadows: true,
@@ -1358,6 +1407,7 @@ fn r10_linelight_capsule_cb() {
         position: pos,
         direction: Vec3::NEG_Y,
         world: Mat4::from_translation(pos),
+        root_world: Mat4::from_translation(pos),
         world_scale: 1.0,
         color_linear: [1.0, 0.5, 0.25],
         intensity: 1.0,
@@ -1372,6 +1422,8 @@ fn r10_linelight_capsule_cb() {
         bg_shadow_enabled: true,
         from_furniture: false,
         is_chandelier: false,
+        visible: true,
+        anim_chain: Vec::new(),
         texture_path: None,
         follows_directional_light: false,
         ssao_omnishadows: true,
@@ -2263,4 +2315,263 @@ fn r14_envb_wind_wetness_lightshaft_and_envspace() {
     assert!(eval.lightshaft_present);
     assert!((eval.lightshaft_color[0] - 0.9).abs() < 1e-4);
     assert!((eval.lightshaft_scale - 1.5).abs() < 1e-4);
+}
+
+#[test]
+fn r15_interior_window_door_style_and_stain() {
+    let game = Path::new(GAME_DIR);
+    let db = Path::new(DB_PATH);
+    if !game.exists() || !db.exists() {
+        println!("Skipping test: game dir or world.db missing");
+        return;
+    }
+    let mut assets = GameAssets::open(game).expect("open GameAssets");
+    assert!(
+        !assets.exterior_fixtures.is_empty(),
+        "expected HousingExterior fixtures"
+    );
+    let win_sgb = assets
+        .interior_window_sgb(2569)
+        .expect("expected interior window SGB for 2569");
+    assert!(win_sgb.contains("_ci_"), "win_sgb={win_sgb}");
+    let dor_sgb = assets
+        .interior_door_sgb(519)
+        .expect("expected interior door SGB for 519");
+    assert!(dor_sgb.contains("_ci_"), "dor_sgb={dor_sgb}");
+    let dor_back_sgb = assets
+        .interior_door_back_sgb(519)
+        .expect("expected interior door back SGB for 519");
+    assert!(dor_back_sgb.contains("_cb_"), "dor_back_sgb={dor_back_sgb}");
+
+    let ov = InteriorOverrides {
+        window_style: Some(2569),
+        window_stain: Some(35),
+        door_style: Some(519),
+        door_stain: Some(41),
+    };
+    let scene = Scene::build_estate(&mut assets, Some(db), 34_000_003, true, None, &ov, 0)
+        .expect("build styled estate 34000003");
+    let win_items: Vec<_> = scene
+        .draw_items
+        .iter()
+        .filter(|d| d.mdl_path.contains("wid") && d.stain_linear != [1.0, 1.0, 1.0])
+        .collect();
+    assert!(!win_items.is_empty(), "expected styled dyed window items");
+    let dor_items: Vec<_> = scene
+        .draw_items
+        .iter()
+        .filter(|d| d.mdl_path.contains("dor") && d.stain_linear != [1.0, 1.0, 1.0])
+        .collect();
+    assert!(!dor_items.is_empty(), "expected styled dyed door items");
+
+    let f1i3_scene = Scene::build_estate(
+        &mut assets,
+        Some(db),
+        34_000_003,
+        true,
+        Some(344),
+        &InteriorOverrides::default(),
+        0,
+    )
+    .expect("build f1i3 territory 344");
+    assert!(
+        f1i3_scene
+            .draw_items
+            .iter()
+            .any(|d| d.mdl_path.contains("_f1_wl_") || d.mdl_path.contains("_f1_fl_")),
+        "expected f1i3 floor/wall items"
+    );
+}
+
+#[test]
+fn r15_custom_material_and_aquarium_parse() {
+    let game = Path::new(GAME_DIR);
+    if !game.exists() {
+        println!("Skipping test: game dir not present");
+        return;
+    }
+    let mut assets = GameAssets::open(game).expect("open GameAssets");
+
+    let painting = Scene::build_table_only(
+        &mut assets,
+        Some(1538),
+        0,
+        &TableCustomOptions {
+            material_key: 1358,
+            ..Default::default()
+        },
+    )
+    .expect("build painting cat 1538");
+    let overridden = painting
+        .draw_items
+        .iter()
+        .flat_map(|d| d.material_overrides.values())
+        .any(|p| p.contains("pic/ta/") && !p.contains("/0000/"));
+    assert!(
+        overridden,
+        "expected custom painting MTRL override for cat 1538 key 1358"
+    );
+
+    let vase = Scene::build_table_only(
+        &mut assets,
+        Some(220),
+        0,
+        &TableCustomOptions {
+            material_key: 1,
+            ..Default::default()
+        },
+    )
+    .expect("build vase cat 220");
+    assert!(
+        vase.draw_items
+            .iter()
+            .any(|d| d.mdl_path.contains("han_f4_m0101")),
+        "expected custom child flower MDL han_f4_m0101 in vase cat 220 key 1"
+    );
+
+    let fish_sgb = assets
+        .resolve_aquarium_fish_sgb(2)
+        .expect("resolve AquariumFish row 2");
+    assert!(
+        fish_sgb.ends_with("fsh_sm_m0040.sgb"),
+        "expected fsh_sm_m0040.sgb, got {fish_sgb}"
+    );
+
+    let aqua = Scene::build_table_only(
+        &mut assets,
+        Some(456),
+        0,
+        &TableCustomOptions {
+            aquarium_fish: vec![2],
+            aquarium_trim: 1,
+            aquarium_water: 1,
+            ..Default::default()
+        },
+    )
+    .expect("build Tier 4 aquarium cat 456");
+    assert!(
+        !aqua.draw_items.iter().any(|d| d.mdl_path.contains("_bas00.mdl")),
+        "_bas00.mdl should be replaced when trim_id > 0"
+    );
+    assert!(
+        aqua.draw_items.iter().any(|d| d.mdl_path.contains("aqa_ll_bas01")),
+        "expected trim MDL aqa_ll_bas01 in aquarium"
+    );
+    assert!(
+        aqua.draw_items.iter().any(|d| d.mdl_path.contains("fsh_sm_m0040")),
+        "expected fish MDL fsh_sm_m0040 in aquarium"
+    );
+    assert!(
+        aqua.draw_items
+            .iter()
+            .any(|d| d.mdl_path.contains("fsh_sm_m0040") && !d.anim_chain.is_empty()),
+        "expected non-empty swim anim_chain on fish"
+    );
+}
+
+#[test]
+fn r15_sgb_loop_timeline_eval() {
+    use crate::scene::sgb_timeline::evaluate_sgb_timelines;
+    let game = Path::new(GAME_DIR);
+    if !game.exists() {
+        println!("Skipping test: game dir not present");
+        return;
+    }
+    let mut assets = GameAssets::open(game).expect("open GameAssets");
+
+    let m0776 = assets
+        .read_bytes("bgcommon/hou/indoor/general/0776/asset/fun_b0_m0776.sgb")
+        .unwrap();
+    let tl_776 = evaluate_sgb_timelines(&m0776, 0);
+    let track_776 = tl_776
+        .tracks
+        .values()
+        .find_map(|n| n.tmfc.as_ref())
+        .expect("expected TMFC track in m0776");
+    let (_, rot0, _) = track_776.eval(0.0, [0.0; 3], [0.0; 3], [1.0; 3]);
+    let (_, rot35, _) = track_776.eval(3.5, [0.0; 3], [0.0; 3], [1.0; 3]);
+    assert!(
+        (rot35[1] - rot0[1]).abs() > 1.0,
+        "expected m0776 rotY change over 3.5s: rot0={}, rot35={}",
+        rot0[1],
+        rot35[1]
+    );
+
+    let m1178 = assets
+        .read_bytes("bgcommon/hou/indoor/general/1178/asset/fun_b0_m1178.sgb")
+        .unwrap();
+    let tl_1178 = evaluate_sgb_timelines(&m1178, 0);
+    let em_track = tl_1178
+        .tracks
+        .values()
+        .find_map(|n| n.emissive.as_ref())
+        .expect("expected C110 BoolTrack in m1178");
+    assert!(!em_track.eval(0.0, true));
+    assert!(em_track.eval(0.15, false));
+    assert!(
+        tl_1178.tracks.values().any(|n| n.tmfc.is_some()),
+        "expected TMFC gear tracks in m1178"
+    );
+
+    let m0040 = assets
+        .read_bytes("bgcommon/hou/indoor/gyo/sm/0040/asset/fsh_sm_m0040.sgb")
+        .unwrap();
+    let tl_40 = evaluate_sgb_timelines(&m0040, 0);
+    assert!(
+        tl_40.tracks.values().any(|n| n.tmfc.is_some()),
+        "expected TMFC swim track in fsh_sm_m0040"
+    );
+}
+
+#[test]
+fn r15_bgskin_joint_palette() {
+    use crate::assets::skeleton::{
+        JointMatrix3x4, MAX_SKIN_JOINTS, PapClipInfo, SkeletonRig, pack_identity_joint_palette,
+    };
+    use crate::renderer::gpu_cache::VsSrvRole;
+
+    assert_eq!(std::mem::size_of::<JointMatrix3x4>(), 48);
+    let palette = pack_identity_joint_palette(MAX_SKIN_JOINTS);
+    assert_eq!(palette.len(), MAX_SKIN_JOINTS);
+    assert_eq!(palette[0], JointMatrix3x4::IDENTITY);
+
+    let game = Path::new(GAME_DIR);
+    if !game.exists() {
+        println!("Skipping test: game dir not present");
+        return;
+    }
+    let mut assets = GameAssets::open(game).expect("open GameAssets");
+
+    let mdl_bytes = assets
+        .read_bytes("chara/human/c0101/obj/body/b0001/model/c0101b0001_top.mdl")
+        .unwrap();
+    let mdl = RawMdl::parse(&mdl_bytes).expect("parse skinned MDL");
+    assert!(!mdl.bone_names.is_empty(), "expected bone_names in MDL");
+    assert!(!mdl.bone_tables.is_empty(), "expected bone_tables in MDL");
+
+    let sklb_bytes = assets
+        .read_bytes("chara/human/c0101/skeleton/base/b0001/skl_c0101b0001.sklb")
+        .unwrap();
+    let rig = SkeletonRig::parse_sklb(&sklb_bytes).expect("parse SKLB");
+    assert!(!rig.bones.is_empty(), "expected bones in SKLB");
+    let bind_mats = rig.bind_pose_skin_matrices(&mdl.bone_names, &mdl.bone_tables[0]);
+    assert_eq!(bind_mats.len(), mdl.bone_tables[0].len());
+    for m in &bind_mats {
+        assert!((m.w_axis.w - 1.0).abs() < 1e-4);
+    }
+
+    let pap_bytes = assets
+        .read_bytes("chara/human/c0101/animation/a0001/bt_common/resident/idle.pap")
+        .unwrap();
+    let pap = PapClipInfo::parse_pap(&pap_bytes).expect("parse PAP");
+    assert!(!pap.clips.is_empty(), "expected clips in PAP");
+
+    let shpk_bytes = assets.read_bytes("shader/sm5/shpk/bgskin.shpk").unwrap();
+    let pkg = ShpkPackage::parse("shader/sm5/shpk/bgskin.shpk", &shpk_bytes).unwrap();
+    let has_joint_srv = pkg.vertex_shaders.iter().any(|vs| {
+        vs.textures
+            .iter()
+            .any(|t| VsSrvRole::from_name(&t.name) == Some(VsSrvRole::JointMatrixArray) && t.slot == 0)
+    });
+    assert!(has_joint_srv, "expected g_JointMatrixArray VS SRV at slot 0 in bgskin.shpk");
 }

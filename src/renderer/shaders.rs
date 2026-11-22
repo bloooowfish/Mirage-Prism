@@ -402,10 +402,17 @@ impl ShaderCache {
                     && u32::from(el.usage_index) == sig.semantic_index
             });
             if let Some(el) = matched {
+                let format = if el.vertex_type == 8 && matches!(sig.component_type, 1 | 2) {
+                    DXGI_FORMAT_R8G8B8A8_UINT
+                } else if el.vertex_type == 5 && sig.component_type == 3 {
+                    DXGI_FORMAT_R8G8B8A8_UNORM
+                } else {
+                    vertex_type_to_dxgi(el.vertex_type)?
+                };
                 descs.push(D3D11_INPUT_ELEMENT_DESC {
                     SemanticName: sem_ptr,
                     SemanticIndex: sig.semantic_index,
-                    Format: vertex_type_to_dxgi(el.vertex_type)?,
+                    Format: format,
                     InputSlot: u32::from(el.stream),
                     AlignedByteOffset: u32::from(el.offset),
                     InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,

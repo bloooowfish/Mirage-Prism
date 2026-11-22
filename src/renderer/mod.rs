@@ -89,7 +89,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::core::Interface;
 
 use self::batches::VisibleBatchSpan;
-use self::culling::{Frustum, HiZOcclusion};
+use self::culling::{Frustum, HiZOcclusion, transform_aabb};
 use self::d3d_helpers::{
     Bank1Targets, FrameTargets, create_alpha_blend_state, create_bank1_targets,
     create_black_cube_array_srv, create_blend_state, create_composite_bg_ds,
@@ -104,6 +104,7 @@ use self::native_passes::{NativePasses, create_native_passes};
 use self::types::SHADOW_MAP_SIZE;
 use crate::assets::GameAssets;
 use crate::assets::env::ZoneEnvironment;
+use crate::assets::skeleton::{MAX_SKIN_JOINTS, pack_identity_joint_palette};
 use crate::assets::spm::build_shader_type_table;
 use crate::renderer::camera::{
     Camera, halton_jitter_ndc, pack_camera_parameter, pack_common_parameter,
@@ -117,7 +118,7 @@ use crate::renderer::posteffect::PostEffectPipeline;
 use crate::renderer::shaders::ShaderCache;
 use crate::renderer::ssr::SsrPipeline;
 use crate::renderer::vfx::VfxRenderer;
-use crate::scene::{Scene, SceneLight, SceneLightShape};
+use crate::scene::{Scene, SceneLight, SceneLightShape, eval_anim_chain};
 
 pub struct Renderer {
     device: ID3D11Device,
@@ -146,6 +147,7 @@ pub struct Renderer {
 
     // Static global resources
     spm_srv: ID3D11ShaderResourceView,
+    srv_joint_identity: ID3D11ShaderResourceView,
     dummy_occlusion_srv: ID3D11ShaderResourceView,
     sss_zero_srv: ID3D11ShaderResourceView,
     reflection_srv: ID3D11ShaderResourceView,
@@ -231,9 +233,13 @@ pub struct Renderer {
     prev_cam_forward: Vec3,
     frame_index: u32,
     start_time: Instant,
+    synthetic_elapsed_sec: Option<f32>,
     prev_elapsed_sec: f32,
     last_plane_shadow_hour: Option<f32>,
+    last_sgb_anim_eval: Option<(bool, f32)>,
     light_flicker_amp: Vec<f32>,
+    animated_batch_instances: Vec<(usize, usize)>,
+    animated_lights: Vec<usize>,
 
     // Staging CPU scratch to minimize allocs per frame
     instance_scratch: Vec<f32>,
@@ -350,6 +356,30 @@ impl Renderer {
             device.CreateShaderResourceView(&spm_buf, Some(&spm_srv_desc), Some(&mut spm_srv))?;
         }
         let spm_srv = spm_srv.unwrap();
+
+        let joint_identity_data = pack_identity_joint_palette(MAX_SKIN_JOINTS);
+        let joint_buf = create_immutable_buffer(
+            &device,
+            cast_slice(&joint_identity_data),
+            D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            D3D11_RESOURCE_MISC_BUFFER_STRUCTURED.0 as u32,
+            48,
+        )?;
+        let mut joint_srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_UNKNOWN,
+            ViewDimension: D3D11_SRV_DIMENSION_BUFFER,
+            ..Default::default()
+        };
+        joint_srv_desc.Anonymous.Buffer.Anonymous2.NumElements = joint_identity_data.len() as u32;
+        let mut srv_joint_identity = None;
+        unsafe {
+            device.CreateShaderResourceView(
+                &joint_buf,
+                Some(&joint_srv_desc),
+                Some(&mut srv_joint_identity),
+            )?;
+        }
+        let srv_joint_identity = srv_joint_identity.unwrap();
 
         let occlusion_bytes = [0xFFu8, 0xFF, 0xFF, 0x00].repeat(16);
         let dummy_occlusion_srv = create_2d_srv(
@@ -503,6 +533,21 @@ impl Renderer {
             scene,
             &ssr.water_refl_vs_bytecode,
         )?;
+
+        let mut animated_batch_instances = Vec::new();
+        for (bi, b) in batches.iter().enumerate() {
+            for (ii, inst) in b.instances.iter().enumerate() {
+                if !inst.anim_chain.is_empty() {
+                    animated_batch_instances.push((bi, ii));
+                }
+            }
+        }
+        let animated_lights: Vec<usize> = scene
+            .point_lights
+            .iter()
+            .enumerate()
+            .filter_map(|(li, l)| (!l.anim_chain.is_empty()).then_some(li))
+            .collect();
 
         let mut light_gobo_srvs = Vec::with_capacity(scene.point_lights.len());
         for l in &scene.point_lights {
@@ -674,6 +719,7 @@ impl Renderer {
             territory_id: scene.territory_id,
             stats,
             spm_srv,
+            srv_joint_identity,
             dummy_occlusion_srv,
             sss_zero_srv,
             reflection_srv,
@@ -747,9 +793,13 @@ impl Renderer {
             prev_cam_forward: Vec3::NEG_Z,
             frame_index: 0,
             start_time: Instant::now(),
+            synthetic_elapsed_sec: None,
             prev_elapsed_sec: 0.0,
             last_plane_shadow_hour: None,
+            last_sgb_anim_eval: None,
             light_flicker_amp,
+            animated_batch_instances,
+            animated_lights,
             instance_scratch: vec![0.0f32; 33 * 24],
             active_indices_scratch: Vec::with_capacity(128),
             visible_inst_pool: Vec::with_capacity(2048),
@@ -761,6 +811,62 @@ impl Renderer {
 
     pub fn last_draw_calls(&self) -> usize {
         self.last_draw_calls
+    }
+
+    pub fn set_synthetic_elapsed(&mut self, sec: Option<f32>) {
+        self.synthetic_elapsed_sec = sec;
+    }
+
+    fn update_animated_instances(&mut self, elapsed_sec: f32, options: RenderOptions) {
+        if self.animated_batch_instances.is_empty() && self.animated_lights.is_empty() {
+            return;
+        }
+        let t = if options.enable_sgb_anim {
+            elapsed_sec * options.sgb_anim_speed
+        } else {
+            0.0
+        };
+        if self
+            .last_sgb_anim_eval
+            .is_some_and(|(en, lt)| en == options.enable_sgb_anim && (lt - t).abs() < 1e-6)
+        {
+            return;
+        }
+        self.last_sgb_anim_eval = Some((options.enable_sgb_anim, t));
+
+        for &(bi, ii) in &self.animated_batch_instances {
+            let inst = &mut self.batches[bi].instances[ii];
+            let (new_world, new_em, _, new_vis) = eval_anim_chain(
+                inst.root_world,
+                &inst.anim_chain,
+                t,
+                inst.base_emissive_enabled,
+                true,
+                true,
+            );
+            inst.world = new_world;
+            inst.emissive_enabled = new_em;
+            inst.visible = new_vis;
+            if let Some((lmin, lmax)) = inst.local_bounds {
+                let (bmin, bmax) = transform_aabb(lmin, lmax, new_world, 0.15);
+                if bmin.is_finite() && bmax.is_finite() {
+                    inst.aabb_min = bmin;
+                    inst.aabb_max = bmax;
+                }
+            }
+        }
+
+        for &li in &self.animated_lights {
+            let light = &mut self.scene_lights[li];
+            let (new_world, _, new_active, new_vis) =
+                eval_anim_chain(light.root_world, &light.anim_chain, t, true, true, true);
+            light.world = new_world;
+            light.position = (new_world * glam::Vec4::W).truncate();
+            light.direction = (new_world * glam::Vec4::Z)
+                .truncate()
+                .normalize_or(Vec3::NEG_Y);
+            light.visible = new_active && new_vis;
+        }
     }
 
     pub fn viewport_size(&self) -> (u32, u32) {
@@ -888,7 +994,10 @@ impl Renderer {
         let cam_bytes = pack_camera_parameter(view, proj, prev_view, prev_proj, jitter_ndc, prev_jitter);
         update_dynamic_buffer(&self.ctx, &self.cb_camera, &cam_bytes)?;
 
-        let elapsed_sec = self.start_time.elapsed().as_secs_f32();
+        let elapsed_sec = self
+            .synthetic_elapsed_sec
+            .unwrap_or_else(|| self.start_time.elapsed().as_secs_f32());
+        self.update_animated_instances(elapsed_sec, options);
         let dt_sec = (elapsed_sec - self.prev_elapsed_sec).clamp(0.001, 0.1);
         let mut pbr_floats = [0.0f32; 20];
         pbr_floats[0] = elapsed_sec;

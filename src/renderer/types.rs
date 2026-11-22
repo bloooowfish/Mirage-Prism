@@ -43,6 +43,8 @@ pub struct RenderOptions {
     pub enable_vfx: bool,
     pub enable_lightshafts: bool,
     pub enable_light_flicker: bool,
+    pub enable_sgb_anim: bool,
+    pub sgb_anim_speed: f32,
     pub enable_bloom: bool,
     pub enable_taa: bool,
     pub enable_fxaa: bool,
@@ -73,6 +75,8 @@ impl Default for RenderOptions {
             enable_vfx: true,
             enable_lightshafts: true,
             enable_light_flicker: false,
+            enable_sgb_anim: true,
+            sgb_anim_speed: 1.0,
             enable_bloom: true,
             enable_taa: true,
             enable_fxaa: true,
@@ -115,6 +119,7 @@ pub(super) struct PresentParam {
 #[derive(Clone)]
 pub(crate) struct BatchInstance {
     pub(crate) world: Mat4,
+    pub(crate) root_world: Mat4,
     pub(crate) stain_linear: [f32; 3],
     pub(crate) is_furniture: bool,
     pub(crate) is_chandelier: bool,
@@ -122,9 +127,13 @@ pub(crate) struct BatchInstance {
     pub(crate) cast_omni_shadow: bool,
     pub(crate) clip_distance: f32,
     pub(crate) emissive_enabled: bool,
+    pub(crate) base_emissive_enabled: bool,
+    pub(crate) visible: bool,
+    pub(crate) local_bounds: Option<(Vec3, Vec3)>,
     pub(crate) aabb_min: Vec3,
     pub(crate) aabb_max: Vec3,
     pub(crate) always_visible: bool,
+    pub(crate) anim_chain: Vec<crate::scene::AnimChainStep>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -138,6 +147,7 @@ pub(crate) struct PreparedSubPass {
     pub(crate) layout: ID3D11InputLayout,
     pub(crate) vs: ID3D11VertexShader,
     pub(crate) ps: ID3D11PixelShader,
+    pub(crate) vs_sys_srvs: Vec<(u32, crate::renderer::gpu_cache::VsSrvRole)>,
     pub(crate) sys_tex_slots: Vec<(u32, SysTexRole)>,
     pub(crate) sys_sampler_slots: Vec<(u32, SysTexRole)>,
     pub(crate) ps_srvs: [Option<ID3D11ShaderResourceView>; 16],
@@ -169,6 +179,7 @@ pub(crate) struct PreparedBatch {
     pub(crate) is_water: bool,
     pub(crate) is_lightshaft: bool,
     pub(crate) is_decal: bool,
+    pub(crate) vs_sys_srvs: Vec<(u32, crate::renderer::gpu_cache::VsSrvRole)>,
     pub(crate) sys_tex_slots: Vec<(u32, SysTexRole)>,
     pub(crate) sys_sampler_slots: Vec<(u32, SysTexRole)>,
     pub(crate) ps_rt_count: u32,

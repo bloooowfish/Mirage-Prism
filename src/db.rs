@@ -28,6 +28,46 @@ pub struct StoredHouseInterior {
     pub grand_chandelier: u32,
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct StoredHouseExterior {
+    pub roof_id: u16,
+    pub walls_id: u16,
+    pub windows_id: u16,
+    pub door_id: u16,
+    pub roof_fixture_id: u16,
+    pub wall_fixture_id: u16,
+    pub above_door_banner_id: u16,
+    pub fence_id: u16,
+    pub roof_stain: u8,
+    pub walls_stain: u8,
+    pub windows_stain: u8,
+    pub door_stain: u8,
+    pub roof_fixture_stain: u8,
+    pub wall_fixture_stain: u8,
+    pub above_door_banner_stain: u8,
+    pub fence_stain: u8,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct AquariumObjectState {
+    pub trim_item_id: u32,
+    pub water_param: u16,
+    pub fish_item_ids: [u32; 4],
+    pub fish_params: [u16; 4],
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct FurnitureObjectData {
+    pub aquarium: Option<AquariumObjectState>,
+    pub values: Vec<u16>,
+    pub param_a: Vec<u8>,
+    pub param_b: Vec<u8>,
+    pub param_c: Vec<u8>,
+}
+
 #[derive(Clone, Debug)]
 pub struct EstateRow {
     pub land_ident: i64,
@@ -37,6 +77,7 @@ pub struct EstateRow {
     pub light_level: u8,
     pub enable_ssao: bool,
     pub interior: StoredHouseInterior,
+    pub exterior: StoredHouseExterior,
 }
 
 #[derive(Clone, Debug)]
@@ -48,6 +89,7 @@ pub struct FurnitureRow {
     pub stain: u8,
     pub pos: [f32; 3],
     pub rotation: f32,
+    pub object_data: FurnitureObjectData,
 }
 
 #[derive(Clone, Debug)]
@@ -101,7 +143,7 @@ pub fn load_estate(db_path: &Path, land_ident: i64) -> Result<EstateData> {
 
 fn query_estate(db: *mut sqlite::sqlite3, land_ident: i64) -> Result<EstateRow> {
     let sql = CString::new(
-        "SELECT territory_type_id, plot_size, is_apartment, light_level, interior_json, enable_ssao \
+        "SELECT territory_type_id, plot_size, is_apartment, light_level, interior_json, enable_ssao, exterior_json \
          FROM housing_estates WHERE land_ident = ?1",
     )?;
     let mut raw_stmt: *mut sqlite::sqlite3_stmt = ptr::null_mut();
@@ -124,6 +166,8 @@ fn query_estate(db: *mut sqlite::sqlite3, land_ident: i64) -> Result<EstateRow> 
         let interior_raw = cstr_to_string(sqlite::sqlite3_column_text(stmt.0, 4).cast());
         let interior: StoredHouseInterior = serde_json::from_str(&interior_raw).unwrap_or_default();
         let enable_ssao = sqlite::sqlite3_column_int(stmt.0, 5) != 0;
+        let exterior_raw = cstr_to_string(sqlite::sqlite3_column_text(stmt.0, 6).cast());
+        let exterior: StoredHouseExterior = serde_json::from_str(&exterior_raw).unwrap_or_default();
         Ok(EstateRow {
             land_ident,
             territory_type_id,
@@ -132,13 +176,14 @@ fn query_estate(db: *mut sqlite::sqlite3, land_ident: i64) -> Result<EstateRow> 
             light_level,
             enable_ssao,
             interior,
+            exterior,
         })
     }
 }
 
 fn query_furniture(db: *mut sqlite::sqlite3, land_ident: i64) -> Result<Vec<FurnitureRow>> {
     let sql = CString::new(
-        "SELECT slot, item_id, catalog_id, material_item_key, stain, pos_x, pos_y, pos_z, rotation \
+        "SELECT slot, item_id, catalog_id, material_item_key, stain, pos_x, pos_y, pos_z, rotation, object_data_json \
          FROM housing_furniture WHERE land_ident = ?1 AND placed != 0 \
          ORDER BY container_type, slot",
     )?;
@@ -154,6 +199,9 @@ fn query_furniture(db: *mut sqlite::sqlite3, land_ident: i64) -> Result<Vec<Furn
     unsafe {
         sqlite::sqlite3_bind_int64(stmt.0, 1, land_ident);
         while sqlite::sqlite3_step(stmt.0) == sqlite::SQLITE_ROW {
+            let obj_raw = cstr_to_string(sqlite::sqlite3_column_text(stmt.0, 9).cast());
+            let object_data: FurnitureObjectData =
+                serde_json::from_str(&obj_raw).unwrap_or_default();
             rows.push(FurnitureRow {
                 slot: sqlite::sqlite3_column_int(stmt.0, 0),
                 item_id: sqlite::sqlite3_column_int(stmt.0, 1) as u32,
@@ -166,6 +214,7 @@ fn query_furniture(db: *mut sqlite::sqlite3, land_ident: i64) -> Result<Vec<Furn
                     sqlite::sqlite3_column_double(stmt.0, 7) as f32,
                 ],
                 rotation: sqlite::sqlite3_column_double(stmt.0, 8) as f32,
+                object_data,
             });
         }
     }

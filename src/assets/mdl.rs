@@ -30,6 +30,7 @@ pub struct RawMesh {
     pub vertex_count: u16,
     pub index_count: u32,
     pub material_index: u16,
+    pub bone_table_index: u16,
     pub start_index: u32,
     pub vertex_buffer_offsets: [u32; 3],
     pub vertex_buffer_strides: [u8; 3],
@@ -44,6 +45,8 @@ pub struct RawMdl {
     pub flags1: u8,
     pub model_clip_distance: f32,
     pub material_names: Vec<String>,
+    pub bone_names: Vec<String>,
+    pub bone_tables: Vec<Vec<u16>>,
     pub meshes: Vec<RawMesh>,
     pub lod0_vb: Vec<u8>,
     pub lod0_ib: Vec<u8>,
@@ -56,6 +59,7 @@ impl RawMdl {
         if data.len() < 0x44 {
             bail!("MDL file too small");
         }
+        let file_version = read_u32(data, 0)?;
         let vertex_decl_count = read_u16(data, 0x0C)? as usize;
         let lod0_vb_off = read_u32(data, 0x10)? as usize;
         let lod0_ib_off = read_u32(data, 0x1C)? as usize;
@@ -101,6 +105,8 @@ impl RawMdl {
         let attribute_count = read_u16(data, hdr + 6)? as usize;
         let submesh_count = read_u16(data, hdr + 8)? as usize;
         let material_count = read_u16(data, hdr + 10)? as usize;
+        let bone_count = read_u16(data, hdr + 12)? as usize;
+        let bone_table_count = read_u16(data, hdr + 14)? as usize;
         let element_id_count = read_u16(data, hdr + 24)? as usize;
         let terrain_shadow_mesh_count = read_u8(data, hdr + 26)? as usize;
         let flags1 = read_u8(data, hdr + 23)?;
@@ -164,6 +170,51 @@ impl RawMdl {
             let off = read_u32(data, pos + m * 4)? as usize;
             material_names.push(read_cstr(strings, off).trim().to_string());
         }
+        pos += material_count * 4;
+
+        let mut bone_names = Vec::with_capacity(bone_count);
+        for b in 0..bone_count {
+            let off = read_u32(data, pos + b * 4)? as usize;
+            bone_names.push(read_cstr(strings, off).trim().to_string());
+        }
+        pos += bone_count * 4;
+
+        let mut bone_tables = Vec::with_capacity(bone_table_count);
+        if bone_table_count > 0 {
+            if file_version <= 0x0100_0005 {
+                for _ in 0..bone_table_count {
+                    if pos + 132 > data.len() {
+                        break;
+                    }
+                    let cnt = (read_u8(data, pos + 128)? as usize).min(64);
+                    let mut table = Vec::with_capacity(cnt);
+                    for i in 0..cnt {
+                        table.push(read_u16(data, pos + i * 2)?);
+                    }
+                    bone_tables.push(table);
+                    pos += 132;
+                }
+            } else if pos + bone_table_count * 4 <= data.len() {
+                let mut counts = Vec::with_capacity(bone_table_count);
+                for t in 0..bone_table_count {
+                    let count = read_u16(data, pos + t * 4 + 2)? as usize;
+                    counts.push(count);
+                }
+                pos += bone_table_count * 4;
+                for count in counts {
+                    if pos + count * 2 > data.len() {
+                        break;
+                    }
+                    let mut table = Vec::with_capacity(count);
+                    for i in 0..count {
+                        table.push(read_u16(data, pos + i * 2)?);
+                    }
+                    bone_tables.push(table);
+                    pos += count * 2;
+                    pos = (pos + 3) & !3;
+                }
+            }
+        }
 
         let lod0_vb = data
             .get(lod0_vb_off..lod0_vb_off + lod0_vb_size)
@@ -213,6 +264,7 @@ impl RawMdl {
                 continue;
             }
             let material_index = read_u16(data, mpos + 8)?;
+            let bone_table_index = read_u16(data, mpos + 14)?;
             let start_index = read_u32(data, mpos + 16)?;
             let vertex_buffer_offsets = [
                 read_u32(data, mpos + 20)?,
@@ -275,6 +327,7 @@ impl RawMdl {
                 vertex_count,
                 index_count,
                 material_index,
+                bone_table_index,
                 start_index,
                 vertex_buffer_offsets,
                 vertex_buffer_strides,
@@ -294,6 +347,8 @@ impl RawMdl {
             flags1,
             model_clip_distance,
             material_names,
+            bone_names,
+            bone_tables,
             meshes,
             lod0_vb,
             lod0_ib,

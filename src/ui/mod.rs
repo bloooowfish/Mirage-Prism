@@ -279,6 +279,13 @@ impl UiOverlay {
                     ui.strong("VFX 및 환경 효과");
                     ui.checkbox(&mut options.enable_vfx, "가구 VFX (.avfx) [J]");
                     ui.checkbox(&mut options.enable_lightshafts, "창문 빛줄기 (LightShaft) [K]");
+                    ui.checkbox(&mut options.enable_sgb_anim, "SGB 애니메이션 (TMFC/점멸)");
+                    ui.add_enabled(
+                        options.enable_sgb_anim,
+                        egui::Slider::new(&mut options.sgb_anim_speed, 0.0..=3.0)
+                            .step_by(0.1)
+                            .text("애니메이션 속도"),
+                    );
                     ui.add_enabled(
                         options.enable_vfx,
                         egui::Checkbox::new(

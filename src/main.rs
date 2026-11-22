@@ -18,7 +18,7 @@ use anyhow::{Context, Result};
 use crate::assets::GameAssets;
 use crate::cli::{default_camera, parse_args};
 use crate::renderer::{GtaoQuality, RenderOptions, Renderer};
-use crate::scene::Scene;
+use crate::scene::{InteriorOverrides, Scene, TableCustomOptions};
 
 fn main() -> Result<()> {
     let args = parse_args()?;
@@ -44,14 +44,29 @@ fn main() -> Result<()> {
     }
 
     let scene = if args.table_only {
-        Scene::build_table_only(&mut assets, args.catalog, args.stain)?
+        let custom = TableCustomOptions {
+            material_key: args.material_key,
+            aquarium_fish: args.aquarium_fish.clone(),
+            aquarium_trim: args.aquarium_trim,
+            aquarium_water: args.aquarium_water,
+            sgb_state: args.sgb_state,
+        };
+        Scene::build_table_only(&mut assets, args.catalog, args.stain, &custom)?
     } else {
+        let overrides = InteriorOverrides {
+            window_style: args.window_style,
+            window_stain: args.window_stain,
+            door_style: args.door_style,
+            door_stain: args.door_stain,
+        };
         Scene::build_estate(
             &mut assets,
             db_ref,
             args.estate_id,
             args.empty_room,
             args.territory,
+            &overrides,
+            args.sgb_state,
         )?
     };
     let t_scene = t_start.elapsed();
@@ -76,6 +91,8 @@ fn main() -> Result<()> {
         enable_vfx: !args.no_vfx,
         enable_lightshafts: !args.no_lightshafts,
         enable_light_flicker: args.enable_flicker && !args.no_flicker,
+        enable_sgb_anim: !args.no_sgb_anim,
+        sgb_anim_speed: 1.0,
         enable_bloom: !args.no_bloom,
         enable_taa: !args.no_taa,
         enable_fxaa: !args.no_fxaa,
@@ -147,9 +164,11 @@ fn main() -> Result<()> {
         let t_total_load = t_start.elapsed();
         print_renderer_stats(&renderer, t_total_load.as_secs_f64() * 1000.0);
 
-        for _ in 0..args.frames.max(1) {
+        for fi in 0..args.frames.max(1) {
+            renderer.set_synthetic_elapsed(Some((fi as f32) / 30.0));
             renderer.render(&camera, options)?;
         }
+        renderer.set_synthetic_elapsed(None);
         renderer.finish_gpu();
         renderer.save_png(out_png)?;
         println!("[screenshot] wrote {}", out_png.display());

@@ -9,22 +9,162 @@ use physis::lgb::Lgb;
 use physis::sgb::Sgb;
 
 use super::lighting::{
-    classify_interior_layer, convert_light, extract_light_post_color_flags, is_chandelier_layer,
+    InteriorOverrides, classify_interior_bgpart_path, classify_interior_layer, convert_light,
+    extract_light_post_color_flags, is_chandelier_layer,
 };
 use super::sgb_timeline::{
-    SgbInitialState, evaluate_sgb_initial_state, extract_shared_group_overrides,
+    SgbTimelineData, evaluate_sgb_timelines, extract_shared_group_overrides,
 };
-use super::{DrawItem, MdlQuickMeta, Scene, SceneLight, VfxInstance};
+use super::{
+    AnimChainStep, DrawItem, MdlQuickMeta, Scene, SceneLight, TableCustomOptions, VfxInstance,
+    eval_anim_chain,
+};
 use crate::assets::env::ZoneEnvironment;
 use crate::assets::mdl::RawMdl;
 use crate::assets::{GameAssets, normalize_path};
-use crate::db::{FurnitureRow, StoredHouseInterior};
+use crate::db::{FurnitureRow, StoredHouseExterior, StoredHouseInterior};
 
 pub(super) enum LayerAction {
     None,
     OverrideBgChangeMtrl(String),
     ReplaceChandelierSgb(String),
-    CustomFurnitureMtrl(u16),
+}
+
+pub(super) struct ResolvedInteriorFixtures {
+    pub interior: StoredHouseInterior,
+    pub window_style: u16,
+    pub window_stain: u8,
+    pub door_style: u16,
+    pub door_stain: u8,
+}
+
+impl ResolvedInteriorFixtures {
+    pub(super) fn resolve(
+        interior: &StoredHouseInterior,
+        exterior: &StoredHouseExterior,
+        overrides: &InteriorOverrides,
+    ) -> Self {
+        let pick_u16 = |ov: Option<u16>, inter: u16, ext: u16| -> u16 {
+            ov.unwrap_or(if inter > 0 { inter } else { ext })
+        };
+        let pick_u8 = |ov: Option<u8>, inter: u8, ext: u8| -> u8 {
+            ov.unwrap_or(if inter > 0 { inter } else { ext })
+        };
+        Self {
+            interior: interior.clone(),
+            window_style: pick_u16(
+                overrides.window_style,
+                interior.window_style,
+                exterior.windows_id,
+            ),
+            window_stain: pick_u8(
+                overrides.window_stain,
+                interior.window_stain,
+                exterior.windows_stain,
+            ),
+            door_style: pick_u16(overrides.door_style, interior.door_style, exterior.door_id),
+            door_stain: pick_u8(overrides.door_stain, interior.door_stain, exterior.door_stain),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct AquariumResolved {
+    pub trim_id: u8,
+    pub water_id: u8,
+    pub fish_ids: Vec<u32>,
+    pub fish_cursor: usize,
+    pub fish_markers: Vec<Vec3>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct ItemCustomContext {
+    pub material_item_key: u16,
+    pub aquarium: Option<AquariumResolved>,
+    pub sgb_state: u8,
+}
+
+impl ItemCustomContext {
+    pub(super) fn from_table_options(assets: &GameAssets, custom: &TableCustomOptions) -> Self {
+        let has_aquarium = custom.aquarium_trim > 0
+            || custom.aquarium_water > 0
+            || !custom.aquarium_fish.is_empty();
+        let aquarium = if has_aquarium {
+            let water_id = if custom.aquarium_water > 0 {
+                custom.aquarium_water
+            } else {
+                default_water_for_fish(assets, &custom.aquarium_fish)
+            };
+            Some(AquariumResolved {
+                trim_id: custom.aquarium_trim,
+                water_id,
+                fish_ids: custom.aquarium_fish.clone(),
+                fish_cursor: 0,
+                fish_markers: Vec::new(),
+            })
+        } else {
+            None
+        };
+        Self {
+            material_item_key: custom.material_key,
+            aquarium,
+            sgb_state: custom.sgb_state,
+        }
+    }
+
+    pub(super) fn from_furniture_row(
+        assets: &GameAssets,
+        row: &FurnitureRow,
+        sgb_state: u8,
+    ) -> Self {
+        let aquarium = row.object_data.aquarium.as_ref().map(|aq| {
+            let trim_id = if aq.trim_item_id > 0 && aq.trim_item_id < 100 {
+                aq.trim_item_id as u8
+            } else if aq.trim_item_id > 0 {
+                1
+            } else {
+                0
+            };
+            let fish_ids: Vec<u32> = aq.fish_item_ids.to_vec();
+            let water_id = if aq.water_param > 0 {
+                aq.water_param as u8
+            } else {
+                default_water_for_fish(assets, &fish_ids)
+            };
+            AquariumResolved {
+                trim_id,
+                water_id,
+                fish_ids,
+                fish_cursor: 0,
+                fish_markers: Vec::new(),
+            }
+        });
+        Self {
+            material_item_key: row.material_item_key,
+            aquarium,
+            sgb_state,
+        }
+    }
+}
+
+fn default_water_for_fish(assets: &GameAssets, fish_ids: &[u32]) -> u8 {
+    for &fid in fish_ids {
+        if fid == 0 {
+            continue;
+        }
+        if let Some(entry) = assets
+            .aquarium_fish
+            .get(&fid)
+            .or_else(|| assets.aquarium_fish.values().find(|e| e.item_id == fid))
+        {
+            return entry.water_kind.max(1);
+        }
+    }
+    if fish_ids.iter().any(|&id| id > 0) {
+        1
+    } else {
+        0
+    }
 }
 
 type MemberOverrideMap = HashMap<u32, bool>;
@@ -32,7 +172,7 @@ type MemberOverrideMap = HashMap<u32, bool>;
 struct CachedSgb {
     sgb: Sgb,
     post_color_flags: HashMap<u32, [u8; 4]>,
-    initial_state: SgbInitialState,
+    timelines: SgbTimelineData,
     member_overrides: HashMap<u32, MemberOverrideMap>,
 }
 
@@ -42,7 +182,7 @@ pub(super) struct SceneBuilder<'a> {
     pub point_lights: Vec<SceneLight>,
     vfx_instances: Vec<VfxInstance>,
     mdl_meta_cache: HashMap<String, MdlQuickMeta>,
-    sgb_cache: HashMap<String, CachedSgb>,
+    sgb_cache: HashMap<(String, u8), CachedSgb>,
     bounds_min: Vec3,
     bounds_max: Vec3,
     invisible_bg_parts: usize,
@@ -97,9 +237,16 @@ impl<'a> SceneBuilder<'a> {
         lgb: &Lgb,
         lgb_bytes: &[u8],
         interior: &StoredHouseInterior,
+        fixtures: &ResolvedInteriorFixtures,
+        sgb_state: u8,
     ) -> Result<()> {
         let post_color_flags = extract_light_post_color_flags(lgb_bytes);
         let sg_overrides = extract_shared_group_overrides(lgb_bytes);
+        let mut custom = ItemCustomContext {
+            material_item_key: 0,
+            aquarium: None,
+            sgb_state,
+        };
         for chunk in &lgb.chunks {
             for layer in &chunk.layers {
                 let layer_name = layer.header.name.value.as_str();
@@ -114,10 +261,14 @@ impl<'a> SceneBuilder<'a> {
                     Mat4::IDENTITY,
                     [1.0, 1.0, 1.0],
                     &layer_action,
+                    Some(fixtures),
+                    &mut custom,
                     &post_color_flags,
                     None,
                     &sg_overrides,
                     None,
+                    None,
+                    &[],
                     false,
                     is_chandelier,
                     layer_name,
@@ -128,7 +279,11 @@ impl<'a> SceneBuilder<'a> {
         Ok(())
     }
 
-    pub(super) fn load_furniture(&mut self, rows: &[FurnitureRow]) -> Result<()> {
+    pub(super) fn load_furniture(
+        &mut self,
+        rows: &[FurnitureRow],
+        sgb_state: u8,
+    ) -> Result<()> {
         for row in rows {
             let Some(sgb_path) = self.assets.furniture_sgb_path(row.catalog_id) else {
                 eprintln!(
@@ -140,21 +295,19 @@ impl<'a> SceneBuilder<'a> {
             let world = Mat4::from_translation(Vec3::from_array(row.pos))
                 * Mat4::from_rotation_y(row.rotation);
             let stain_linear = self.assets.stain_rgb(row.stain);
-            let custom_mat_key = if row.material_item_key != 0 {
-                Some(row.material_item_key)
-            } else {
-                None
-            };
+            let mut custom = ItemCustomContext::from_furniture_row(self.assets, row, sgb_state);
 
             if let Err(err) = self.instantiate_sgb(
                 &sgb_path,
                 world,
                 stain_linear,
-                custom_mat_key,
+                &mut custom,
                 true,
                 false,
                 &format!("furn:{}:{}", row.slot, row.item_id),
                 0,
+                None,
+                &[],
                 None,
             ) {
                 eprintln!(
@@ -173,10 +326,14 @@ impl<'a> SceneBuilder<'a> {
         parent_world: Mat4,
         stain_linear: [f32; 3],
         action: &LayerAction,
+        fixtures: Option<&ResolvedInteriorFixtures>,
+        custom: &mut ItemCustomContext,
         post_color_flags: &HashMap<u32, [u8; 4]>,
-        sgb_state: Option<&SgbInitialState>,
+        timelines: Option<&SgbTimelineData>,
         child_sg_overrides: &HashMap<u32, MemberOverrideMap>,
         member_overrides: Option<&MemberOverrideMap>,
+        parent_root_world: Option<Mat4>,
+        parent_anim_chain: &[AnimChainStep],
         is_furniture: bool,
         is_chandelier: bool,
         tag_prefix: &str,
@@ -186,17 +343,19 @@ impl<'a> SceneBuilder<'a> {
             return Ok(());
         }
         for obj in &layer.objects {
-            let local = Mat4::from(Affine3A::from(obj.transform));
-            let world = parent_world * local;
             self.process_instance(
                 obj,
-                world,
+                parent_world,
                 stain_linear,
                 action,
+                fixtures,
+                custom,
                 post_color_flags,
-                sgb_state,
+                timelines,
                 child_sg_overrides,
                 member_overrides,
+                parent_root_world,
+                parent_anim_chain,
                 is_furniture,
                 is_chandelier,
                 tag_prefix,
@@ -210,74 +369,147 @@ impl<'a> SceneBuilder<'a> {
     fn process_instance(
         &mut self,
         obj: &InstanceObject,
-        world: Mat4,
+        parent_world: Mat4,
         stain_linear: [f32; 3],
         action: &LayerAction,
+        fixtures: Option<&ResolvedInteriorFixtures>,
+        custom: &mut ItemCustomContext,
         post_color_flags: &HashMap<u32, [u8; 4]>,
-        sgb_state: Option<&SgbInitialState>,
+        timelines: Option<&SgbTimelineData>,
         child_sg_overrides: &HashMap<u32, MemberOverrideMap>,
         member_overrides: Option<&MemberOverrideMap>,
+        parent_root_world: Option<Mat4>,
+        parent_anim_chain: &[AnimChainStep],
         is_furniture: bool,
         is_chandelier: bool,
         tag_prefix: &str,
         depth: usize,
     ) -> Result<()> {
-        let vis_override = sgb_state
+        let local = Mat4::from(Affine3A::from(obj.transform));
+        let static_world = parent_world * local;
+        let sgb_initial = timelines.map(|t| &t.initial);
+        let vis_override = sgb_initial
             .and_then(|s| s.visibility.get(&obj.instance_id).copied())
             .or_else(|| member_overrides.and_then(|m| m.get(&obj.instance_id).copied()));
+        let node_track = timelines.and_then(|t| t.tracks.get(&obj.instance_id));
+
+        let in_chain = !parent_anim_chain.is_empty() || node_track.is_some();
+        let (eff_root_world, mut child_chain_owned): (Option<Mat4>, Vec<AnimChainStep>) = if in_chain {
+            let root = parent_root_world.unwrap_or(parent_world);
+            let mut chain = parent_anim_chain.to_vec();
+            chain.push(AnimChainStep {
+                base_pos: obj.transform.translation,
+                base_rot: obj.transform.rotation,
+                base_scale: obj.transform.scale,
+                track: node_track.and_then(|nt| nt.tmfc.clone()),
+                emissive: node_track.and_then(|nt| nt.emissive.clone()),
+                light_active: node_track.and_then(|nt| nt.light_active.clone()),
+                visibility: node_track.and_then(|nt| nt.visibility.clone()),
+            });
+            (Some(root), chain)
+        } else {
+            (None, Vec::new())
+        };
+        let has_vis_track = child_chain_owned.iter().any(|s| s.visibility.is_some());
+        let has_light_track = child_chain_owned.iter().any(|s| s.light_active.is_some());
 
         match &obj.data {
             LayerEntryData::BgPart(bg) => {
-                let effective_vis = vis_override.unwrap_or(bg.visible);
-                if !effective_vis {
-                    self.invisible_bg_parts += 1;
-                    return Ok(());
-                }
+                let base_vis = vis_override.unwrap_or(bg.visible);
                 let raw_path = bg.asset_path.value.as_str();
                 if raw_path.is_empty() || raw_path.contains("env_room") {
                     return Ok(());
                 }
                 let mdl_path = normalize_path(raw_path);
+                if custom
+                    .aquarium
+                    .as_ref()
+                    .is_some_and(|aq| aq.trim_id > 0 && mdl_path.contains("_bas00.mdl"))
+                {
+                    return Ok(());
+                }
+
+                let default_emissive =
+                    !sgb_initial.is_some_and(|s| s.emissive_off.contains(&obj.instance_id));
+                let (eval_world, eval_emissive, _, eval_vis) = if in_chain {
+                    eval_anim_chain(
+                        eff_root_world.unwrap_or(parent_world),
+                        &child_chain_owned,
+                        0.0,
+                        default_emissive,
+                        true,
+                        base_vis,
+                    )
+                } else {
+                    (static_world, default_emissive, true, base_vis)
+                };
+
+                if !eval_vis && !has_vis_track {
+                    self.invisible_bg_parts += 1;
+                    return Ok(());
+                }
+
                 let Some(meta) = self.ensure_mdl_meta(&mdl_path)? else {
                     eprintln!("[scene] warning: missing MDL {mdl_path}");
                     return Ok(());
                 };
 
+                let path_action = if depth == 0
+                    && let Some(fix) = fixtures
+                {
+                    classify_interior_bgpart_path(self.assets, &mdl_path, &fix.interior)
+                } else {
+                    None
+                };
+                let eff_action = path_action.as_ref().unwrap_or(action);
+
                 let mut material_overrides = HashMap::new();
-                match action {
+                match eff_action {
                     LayerAction::OverrideBgChangeMtrl(mtrl_path) => {
                         let slot = meta.bg_change_material_index as usize;
                         if slot < meta.material_count {
                             material_overrides.insert(slot, mtrl_path.clone());
                         }
                     }
-                    LayerAction::CustomFurnitureMtrl(mat_item_key) => {
-                        let slot = meta.bg_change_material_index as usize;
-                        if let Some(default_mtrl) = meta.material_paths.get(slot)
-                            && let Some(resolved) =
-                                self.assets.resolve_custom_material(default_mtrl, *mat_item_key)
-                        {
-                            material_overrides.insert(slot, resolved);
+                    LayerAction::None | LayerAction::ReplaceChandelierSgb(_) => {}
+                }
+
+                if custom.material_item_key != 0 && material_overrides.is_empty() {
+                    let slot = meta.bg_change_material_index as usize;
+                    if let Some(default_mtrl) = meta.material_paths.get(slot)
+                        && let Some(resolved) = self
+                            .assets
+                            .resolve_custom_material(default_mtrl, custom.material_item_key)
+                    {
+                        material_overrides.insert(slot, resolved);
+                    } else {
+                        for (idx, default_mtrl) in meta.material_paths.iter().enumerate() {
+                            if let Some(resolved) = self
+                                .assets
+                                .resolve_custom_material(default_mtrl, custom.material_item_key)
+                            {
+                                material_overrides.insert(idx, resolved);
+                                break;
+                            }
                         }
                     }
-                    LayerAction::None | LayerAction::ReplaceChandelierSgb(_) => {}
                 }
 
                 let cast_dir_shadow = bg.world_light_shadow_mode != ShadowMode::ForceOff
                     && (meta.mdl_flags1 & 0x01) == 0;
                 let cast_omni_shadow = bg.object_light_shadow_mode != ShadowMode::ForceOff
                     && (meta.mdl_flags1 & 0x02) == 0;
-                let clip_distance = if bg.fade_out_distance.is_finite() && bg.fade_out_distance >= 1.0 {
-                    bg.fade_out_distance
-                } else if meta.model_clip_distance.is_finite() && meta.model_clip_distance >= 1.0 {
-                    meta.model_clip_distance
-                } else {
-                    0.0
-                };
-                let emissive_enabled =
-                    !sgb_state.is_some_and(|s| s.emissive_off.contains(&obj.instance_id));
+                let clip_distance =
+                    if bg.fade_out_distance.is_finite() && bg.fade_out_distance >= 1.0 {
+                        bg.fade_out_distance
+                    } else if meta.model_clip_distance.is_finite() && meta.model_clip_distance >= 1.0
+                    {
+                        meta.model_clip_distance
+                    } else {
+                        0.0
+                    };
 
-                self.expand_bounds(world, meta.bounds_min, meta.bounds_max);
+                self.expand_bounds(eval_world, meta.bounds_min, meta.bounds_max);
                 let tag = if obj.name.value.is_empty() {
                     tag_prefix.to_string()
                 } else {
@@ -286,25 +518,115 @@ impl<'a> SceneBuilder<'a> {
                 self.draw_items.push(DrawItem {
                     mdl_path,
                     material_overrides,
-                    world,
+                    world: eval_world,
+                    root_world: eff_root_world.unwrap_or(eval_world),
                     stain_linear,
                     is_furniture,
                     is_chandelier,
                     cast_dir_shadow,
                     cast_omni_shadow,
                     clip_distance,
-                    emissive_enabled,
+                    emissive_enabled: eval_emissive,
+                    visible: eval_vis,
+                    anim_chain: child_chain_owned,
                     tag,
                 });
             }
             LayerEntryData::SharedGroup(sg) => {
-                if vis_override == Some(false) {
+                if vis_override == Some(false) && !has_vis_track {
                     return Ok(());
                 }
-                let target_sgb = match action {
+                let raw_sgb = normalize_path(&sg.asset_path.value);
+                let mut sg_world = static_world;
+                let mut sg_stain = stain_linear;
+                let mut target_sgb = match action {
                     LayerAction::ReplaceChandelierSgb(ov) if depth == 0 => ov.clone(),
-                    _ => normalize_path(&sg.asset_path.value),
+                    _ => raw_sgb.clone(),
                 };
+
+                if depth == 0
+                    && let Some(fix) = fixtures
+                {
+                    if raw_sgb.contains("_ci_wid") {
+                        if fix.window_style > 0
+                            && let Some(rep) = self.assets.interior_window_sgb(fix.window_style.into())
+                        {
+                            target_sgb = rep;
+                        }
+                        if fix.window_stain > 0 {
+                            sg_stain = self.assets.stain_rgb(fix.window_stain);
+                        }
+                    } else if raw_sgb.contains("_ci_dor") {
+                        if fix.door_style > 0
+                            && let Some(rep) = self.assets.interior_door_sgb(fix.door_style.into())
+                        {
+                            target_sgb = rep;
+                        }
+                        if fix.door_stain > 0 {
+                            sg_stain = self.assets.stain_rgb(fix.door_stain);
+                        }
+                    } else if raw_sgb.contains("_cb_dor") {
+                        if fix.door_style > 0
+                            && let Some(rep) =
+                                self.assets.interior_door_back_sgb(fix.door_style.into())
+                        {
+                            target_sgb = rep;
+                        }
+                        if fix.door_stain > 0 {
+                            sg_stain = self.assets.stain_rgb(fix.door_stain);
+                        }
+                    }
+                }
+
+                if depth == 0
+                    && let Some(aq) = &mut custom.aquarium
+                {
+                    if target_sgb.contains("/aqa/") && aq.trim_id > 0 {
+                        if let Some(rep) =
+                            self.assets.resolve_aquarium_trim_sgb(&target_sgb, aq.trim_id)
+                        {
+                            target_sgb = rep;
+                        }
+                    } else if target_sgb.contains("/wat/") && aq.water_id > 0 {
+                        if let Some(rep) =
+                            self.assets.resolve_aquarium_water_sgb(&target_sgb, aq.water_id)
+                        {
+                            target_sgb = rep;
+                        }
+                    } else if target_sgb.contains("/gyo/") && !aq.fish_ids.is_empty() {
+                        let slot_idx = aq.fish_cursor;
+                        aq.fish_cursor += 1;
+                        let fish_id = aq.fish_ids.get(slot_idx).copied().unwrap_or(0);
+                        if fish_id == 0 {
+                            return Ok(());
+                        }
+                        let Some(rep) = self.assets.resolve_aquarium_fish_sgb(fish_id) else {
+                            return Ok(());
+                        };
+                        let local_pos = Vec3::from(obj.transform.translation);
+                        if local_pos.length_squared() < 1e-6 {
+                            let marker_offset = aq.fish_markers.get(slot_idx).copied().unwrap_or_else(
+                                || fallback_fish_offset(&target_sgb, slot_idx),
+                            );
+                            if marker_offset.length_squared() > 1e-6 {
+                                sg_world *= Mat4::from_translation(marker_offset);
+                                if let Some(last) = child_chain_owned.last_mut() {
+                                    last.base_pos =
+                                        (Vec3::from(last.base_pos) + marker_offset).to_array();
+                                }
+                            }
+                        }
+                        target_sgb = rep;
+                    }
+                } else if custom.material_item_key != 0
+                    && target_sgb.contains("0000")
+                    && let Some(rep) = self
+                        .assets
+                        .resolve_custom_sgb(&target_sgb, custom.material_item_key)
+                {
+                    target_sgb = rep;
+                }
+
                 if target_sgb.is_empty() {
                     return Ok(());
                 }
@@ -316,42 +638,56 @@ impl<'a> SceneBuilder<'a> {
                 let nested_overrides = child_sg_overrides.get(&obj.instance_id).cloned();
                 if let Err(err) = self.instantiate_sgb(
                     &target_sgb,
-                    world,
-                    stain_linear,
-                    match action {
-                        LayerAction::CustomFurnitureMtrl(k) => Some(*k),
-                        _ => None,
-                    },
+                    sg_world,
+                    sg_stain,
+                    custom,
                     is_furniture,
                     is_chandelier,
                     &child_tag,
                     depth + 1,
                     nested_overrides.as_ref(),
+                    &child_chain_owned,
+                    eff_root_world,
                 ) {
                     eprintln!("[scene] warning: missing/bad child SGB {target_sgb}: {err:#}");
                 }
             }
             LayerEntryData::Light(light) => {
-                if vis_override == Some(false)
-                    || sgb_state
+                let init_active = vis_override != Some(false)
+                    && sgb_initial
                         .and_then(|s| s.light_active.get(&obj.instance_id).copied())
-                        == Some(false)
-                {
+                        != Some(false);
+                if !init_active && !has_light_track && !has_vis_track {
                     return Ok(());
                 }
+                let (eval_world, _, eval_light, eval_vis) = if in_chain {
+                    eval_anim_chain(
+                        eff_root_world.unwrap_or(parent_world),
+                        &child_chain_owned,
+                        0.0,
+                        true,
+                        init_active,
+                        true,
+                    )
+                } else {
+                    (static_world, true, init_active, true)
+                };
                 let post_color = post_color_flags
                     .get(&obj.instance_id)
                     .copied()
                     .unwrap_or([0; 4]);
-                if let Some(sl) =
-                    convert_light(light, world, is_furniture, is_chandelier, post_color)
+                if let Some(mut sl) =
+                    convert_light(light, eval_world, is_furniture, is_chandelier, post_color)
                 {
+                    sl.visible = eval_light && eval_vis;
+                    sl.root_world = eff_root_world.unwrap_or(eval_world);
+                    sl.anim_chain = child_chain_owned;
                     self.point_lights.push(sl);
                 }
             }
             LayerEntryData::Vfx(vfx) => {
                 if vis_override == Some(false)
-                    || sgb_state
+                    || sgb_initial
                         .and_then(|s| s.vfx_active.get(&obj.instance_id).copied())
                         == Some(false)
                 {
@@ -359,7 +695,7 @@ impl<'a> SceneBuilder<'a> {
                 }
                 let raw_path = vfx.asset_path.value.as_str();
                 if !raw_path.is_empty() {
-                    let pos = (world * Vec4::W).truncate();
+                    let pos = (static_world * Vec4::W).truncate();
                     if pos.y >= -12.0 {
                         let tint = if vfx.color.red == 0
                             && vfx.color.green == 0
@@ -378,7 +714,7 @@ impl<'a> SceneBuilder<'a> {
                         };
                         self.vfx_instances.push(VfxInstance {
                             asset_path: normalize_path(raw_path),
-                            world,
+                            world: static_world,
                             position: pos,
                             tint,
                             from_furniture: is_furniture,
@@ -398,18 +734,21 @@ impl<'a> SceneBuilder<'a> {
         sgb_path: &str,
         world: Mat4,
         stain_linear: [f32; 3],
-        custom_mat_key: Option<u16>,
+        custom: &mut ItemCustomContext,
         is_furniture: bool,
         is_chandelier: bool,
         tag_prefix: &str,
         depth: usize,
         parent_member_overrides: Option<&MemberOverrideMap>,
+        parent_anim_chain: &[AnimChainStep],
+        parent_root_world: Option<Mat4>,
     ) -> Result<()> {
         if depth > 8 {
             return Ok(());
         }
         let sgb_path = normalize_path(sgb_path);
-        if !self.sgb_cache.contains_key(&sgb_path) {
+        let cache_key = (sgb_path.clone(), custom.sgb_state);
+        if !self.sgb_cache.contains_key(&cache_key) {
             let bytes = self
                 .assets
                 .read_bytes(&sgb_path)
@@ -417,29 +756,42 @@ impl<'a> SceneBuilder<'a> {
             let parsed = Sgb::from_existing(Platform::Win32, &bytes)
                 .map_err(|e| anyhow!("Failed parsing SGB {sgb_path}: {e:?}"))?;
             let flags = extract_light_post_color_flags(&bytes);
-            let initial_state = evaluate_sgb_initial_state(&bytes);
+            let timelines = evaluate_sgb_timelines(&bytes, custom.sgb_state);
             let member_overrides = extract_shared_group_overrides(&bytes);
             self.sgb_cache.insert(
-                sgb_path.clone(),
+                cache_key.clone(),
                 CachedSgb {
                     sgb: parsed,
                     post_color_flags: flags,
-                    initial_state,
+                    timelines,
                     member_overrides,
                 },
             );
         }
 
         // Remove briefly to satisfy borrow checker while recursing
-        let cached = self.sgb_cache.remove(&sgb_path).unwrap();
+        let cached = self.sgb_cache.remove(&cache_key).unwrap();
+        if depth == 0
+            && let Some(aq) = &mut custom.aquarium
+            && aq.fish_markers.is_empty()
+        {
+            for section in &cached.sgb.sections {
+                for lg in &section.layer_groups {
+                    for layer in &lg.layers {
+                        for obj in &layer.objects {
+                            if matches!(obj.data, LayerEntryData::PositionMarker(_)) {
+                                aq.fish_markers.push(Vec3::from(obj.transform.translation));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let res = (|| -> Result<()> {
             for section in &cached.sgb.sections {
                 for lg in &section.layer_groups {
                     for layer in &lg.layers {
-                        let full_action = match custom_mat_key {
-                            Some(k) => LayerAction::CustomFurnitureMtrl(k),
-                            None => LayerAction::None,
-                        };
                         let sub_tag = if layer.header.name.value.is_empty() {
                             tag_prefix.to_string()
                         } else {
@@ -449,11 +801,15 @@ impl<'a> SceneBuilder<'a> {
                             layer,
                             world,
                             stain_linear,
-                            &full_action,
+                            &LayerAction::None,
+                            None,
+                            custom,
                             &cached.post_color_flags,
-                            Some(&cached.initial_state),
+                            Some(&cached.timelines),
                             &cached.member_overrides,
                             parent_member_overrides,
+                            parent_root_world,
+                            parent_anim_chain,
                             is_furniture,
                             is_chandelier,
                             &sub_tag,
@@ -464,7 +820,7 @@ impl<'a> SceneBuilder<'a> {
             }
             Ok(())
         })();
-        self.sgb_cache.insert(sgb_path, cached);
+        self.sgb_cache.insert(cache_key, cached);
         res
     }
 
@@ -531,6 +887,24 @@ impl<'a> SceneBuilder<'a> {
                 }
             }
         }
+    }
+}
+
+fn fallback_fish_offset(target_sgb: &str, slot_idx: usize) -> Vec3 {
+    if target_sgb.contains("/ll/") {
+        const LL_OFFSETS: [Vec3; 4] = [
+            Vec3::new(-2.04, 2.25, 0.0),
+            Vec3::new(0.0, 1.94, -0.63),
+            Vec3::new(-0.10, 1.13, 0.58),
+            Vec3::new(1.87, 1.02, 0.07),
+        ];
+        LL_OFFSETS[slot_idx % LL_OFFSETS.len()]
+    } else if target_sgb.contains("/la/") {
+        Vec3::new(0.0, 1.15, 0.0)
+    } else if target_sgb.contains("/mi/") {
+        Vec3::new(0.0, 0.75, 0.0)
+    } else {
+        Vec3::new(0.0, 0.45, 0.0)
     }
 }
 

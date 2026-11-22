@@ -20,7 +20,7 @@ use super::types::{
 use crate::assets::GameAssets;
 use crate::assets::env::EvaluatedEnv;
 use crate::renderer::camera::write_mat4_rows;
-use crate::renderer::gpu_cache::{CbRole, GpuCache, MaterialPassBinding, SysTexRole};
+use crate::renderer::gpu_cache::{CbRole, GpuCache, MaterialPassBinding, SysTexRole, VsSrvRole};
 use crate::renderer::shaders::ShaderCache;
 use crate::renderer::ssr::pack_water_instance_matrix;
 use crate::scene::Scene;
@@ -62,12 +62,17 @@ pub(super) fn build_prepared_batches(
             .map(|(mi, m)| (mi, m.material_index))
             .collect();
         let meta = scene.mdl_meta(&item.mdl_path);
-        let (aabb_min, aabb_max, always_visible) = if let Some(m) = meta
+        let local_bounds = if let Some(m) = meta
             && m.bounds_min.is_finite()
             && m.bounds_max.is_finite()
             && (m.bounds_max - m.bounds_min).length_squared() >= 1e-4
         {
-            let (bmin, bmax) = transform_aabb(m.bounds_min, m.bounds_max, item.world, 0.15);
+            Some((m.bounds_min, m.bounds_max))
+        } else {
+            None
+        };
+        let (aabb_min, aabb_max, always_visible) = if let Some((lmin, lmax)) = local_bounds {
+            let (bmin, bmax) = transform_aabb(lmin, lmax, item.world, 0.15);
             (bmin, bmax, !bmin.is_finite() || !bmax.is_finite())
         } else {
             (Vec3::splat(-10000.0), Vec3::splat(10000.0), true)
@@ -84,6 +89,7 @@ pub(super) fn build_prepared_batches(
                 .or_default()
                 .push(BatchInstance {
                     world: item.world,
+                    root_world: item.root_world,
                     stain_linear: item.stain_linear,
                     is_furniture: item.is_furniture,
                     is_chandelier: item.is_chandelier,
@@ -91,9 +97,13 @@ pub(super) fn build_prepared_batches(
                     cast_omni_shadow: item.cast_omni_shadow,
                     clip_distance: item.clip_distance,
                     emissive_enabled: item.emissive_enabled,
+                    base_emissive_enabled: item.emissive_enabled,
+                    visible: item.visible,
+                    local_bounds,
                     aabb_min,
                     aabb_max,
                     always_visible,
+                    anim_chain: item.anim_chain.clone(),
                 });
         }
     }
@@ -117,7 +127,7 @@ pub(super) fn build_prepared_batches(
         let mut batch_aabb_max = Vec3::splat(f32::NEG_INFINITY);
         let mut any_always_visible = false;
         for inst in &instances {
-            if inst.always_visible {
+            if inst.always_visible || !inst.anim_chain.is_empty() {
                 any_always_visible = true;
             }
             batch_aabb_min = batch_aabb_min.min(inst.aabb_min);
@@ -198,6 +208,7 @@ pub(super) fn build_prepared_batches(
             is_water: mat.is_water,
             is_lightshaft: mat.is_lightshaft,
             is_decal: mat.is_decal,
+            vs_sys_srvs: mat.vs_sys_srvs,
             sys_tex_slots: mat.sys_tex_slots,
             sys_sampler_slots: mat.sys_sampler_slots,
             ps_rt_count,
@@ -301,6 +312,7 @@ fn build_prepared_subpass(
         layout,
         vs: b.vs,
         ps: b.ps,
+        vs_sys_srvs: b.vs_sys_srvs,
         sys_tex_slots: b.sys_tex_slots,
         sys_sampler_slots: b.sys_sampler_slots,
         ps_srvs: b.ps_srvs,
@@ -368,7 +380,7 @@ fn collect_filtered_indices(
         }
     }
     for (i, inst) in batch.instances.iter().enumerate() {
-        if !show_furniture && inst.is_furniture {
+        if !inst.visible || (!show_furniture && inst.is_furniture) {
             continue;
         }
         if inst.clip_distance >= 1.0
@@ -413,6 +425,31 @@ impl Renderer {
         }
     }
 
+    pub(super) fn bind_vs_sys_srvs(&self, vs_sys_srvs: &[(u32, VsSrvRole)]) {
+        if vs_sys_srvs.is_empty() {
+            return;
+        }
+        let mut srvs: [Option<ID3D11ShaderResourceView>; 4] = Default::default();
+        let mut max_slot = 0u32;
+        for &(slot, role) in vs_sys_srvs {
+            if (slot as usize) < srvs.len() {
+                let srv = match role {
+                    VsSrvRole::JointMatrixArray | VsSrvRole::JointMatrixArrayPrev => {
+                        self.srv_joint_identity.clone()
+                    }
+                };
+                srvs[slot as usize] = Some(srv);
+                max_slot = max_slot.max(slot + 1);
+            }
+        }
+        if max_slot > 0 {
+            unsafe {
+                self.ctx
+                    .VSSetShaderResources(0, Some(&srvs[..max_slot as usize]));
+            }
+        }
+    }
+
     pub(super) fn bind_batch_vs_cbs(&self, batch: &PreparedBatch) {
         let mut vs_cbs_arr: [Option<ID3D11Buffer>; 8] = Default::default();
         let mut max_vs_cb = 0u32;
@@ -428,6 +465,7 @@ impl Renderer {
                     .VSSetConstantBuffers(0, Some(&vs_cbs_arr[..max_vs_cb as usize]));
             }
         }
+        self.bind_vs_sys_srvs(&batch.vs_sys_srvs);
     }
 
     pub(super) fn bind_batch_cbs(&self, batch: &PreparedBatch) {
@@ -609,7 +647,7 @@ impl Renderer {
             let start = self.visible_inst_pool.len();
             let mut min_dist_sq = f32::INFINITY;
             for (ii, inst) in batch.instances.iter().enumerate() {
-                if !show_furniture && inst.is_furniture {
+                if !inst.visible || (!show_furniture && inst.is_furniture) {
                     continue;
                 }
                 let d2 = dist_sq_point_to_aabb(cam_pos, inst.aabb_min, inst.aabb_max);
@@ -833,7 +871,7 @@ impl Renderer {
                 }
             }
             for inst in &batch.instances {
-                if !show_furniture && inst.is_furniture {
+                if !inst.visible || (!show_furniture && inst.is_furniture) {
                     continue;
                 }
                 if inst.always_visible
@@ -1134,6 +1172,7 @@ impl Renderer {
                         self.ctx.PSSetShader(&sub.ps, None);
                     }
                     self.bind_cb_list(batch, &sub.vs_cbs, &sub.ps_cbs);
+                    self.bind_vs_sys_srvs(&sub.vs_sys_srvs);
                     self.bind_ps_with_sys(
                         &sub.ps_srvs,
                         &sub.ps_samplers,
@@ -1152,6 +1191,7 @@ impl Renderer {
                         self.ctx.PSSetShader(&batch.ps, None);
                     }
                     self.bind_cb_list(batch, &batch.vs_cbs, &batch.ps_cbs);
+                    self.bind_vs_sys_srvs(&batch.vs_sys_srvs);
                     self.bind_ps_with_sys(
                         &batch.ps_srvs,
                         &batch.ps_samplers,
@@ -1299,6 +1339,7 @@ impl Renderer {
                     self.ctx.PSSetShader(&sub.ps, None);
                 }
                 self.bind_cb_list(batch, &sub.vs_cbs, &sub.ps_cbs);
+                self.bind_vs_sys_srvs(&sub.vs_sys_srvs);
                 self.bind_ps_with_sys(
                     &sub.ps_srvs,
                     &sub.ps_samplers,

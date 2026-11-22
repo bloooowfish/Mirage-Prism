@@ -117,6 +117,22 @@ impl SysTexRole {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VsSrvRole {
+    JointMatrixArray,
+    JointMatrixArrayPrev,
+}
+
+impl VsSrvRole {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "g_JointMatrixArray" => Some(Self::JointMatrixArray),
+            "g_JointMatrixArrayPrev" => Some(Self::JointMatrixArrayPrev),
+            _ => None,
+        }
+    }
+}
+
 pub struct GpuModel {
     pub vb: ID3D11Buffer,
     pub ib: ID3D11Buffer,
@@ -129,6 +145,7 @@ pub struct MaterialPassBinding {
     pub ps_index: u32,
     pub vs: ID3D11VertexShader,
     pub ps: ID3D11PixelShader,
+    pub vs_sys_srvs: Vec<(u32, VsSrvRole)>,
     pub sys_tex_slots: Vec<(u32, SysTexRole)>,
     pub sys_sampler_slots: Vec<(u32, SysTexRole)>,
     pub ps_srvs: [Option<ID3D11ShaderResourceView>; 16],
@@ -152,6 +169,7 @@ pub struct GpuMaterial {
     pub is_water: bool,
     pub is_lightshaft: bool,
     pub is_decal: bool,
+    pub vs_sys_srvs: Vec<(u32, VsSrvRole)>,
     pub sys_tex_slots: Vec<(u32, SysTexRole)>,
     pub sys_sampler_slots: Vec<(u32, SysTexRole)>,
     pub ps_srvs: [Option<ID3D11ShaderResourceView>; 16],
@@ -276,7 +294,7 @@ impl GpuCache {
         pass: NodePass,
         extract_cutout: bool,
     ) -> Result<Option<BuiltPassBinding>> {
-        let (vs_cbs, ps_cbs, ps_samplers_decl, ps_textures_decl) = {
+        let (vs_cbs, vs_textures_decl, ps_cbs, ps_samplers_decl, ps_textures_decl) = {
             let pkg = shaders
                 .get_shpk(shpk_path)
                 .ok_or_else(|| anyhow!("Missing loaded shpk {shpk_path}"))?;
@@ -288,11 +306,16 @@ impl GpuCache {
             };
             (
                 vs_stage.cbs.clone(),
+                vs_stage.textures.clone(),
                 ps_stage.cbs.clone(),
                 ps_stage.samplers.clone(),
                 ps_stage.textures.clone(),
             )
         };
+        let vs_sys_srvs: Vec<(u32, VsSrvRole)> = vs_textures_decl
+            .iter()
+            .filter_map(|t| VsSrvRole::from_name(&t.name).map(|role| (u32::from(t.slot), role)))
+            .collect();
 
         let vs = shaders.get_or_create_vs(device, shpk_path, pass.vs_index)?;
         let ps = shaders.get_or_create_ps(device, shpk_path, pass.ps_index)?;
@@ -411,6 +434,7 @@ impl GpuCache {
             ps_index: pass.ps_index,
             vs,
             ps,
+            vs_sys_srvs,
             sys_tex_slots,
             sys_sampler_slots,
             ps_srvs,
@@ -543,6 +567,7 @@ impl GpuCache {
             is_water,
             is_lightshaft,
             is_decal,
+            vs_sys_srvs: main_bind.vs_sys_srvs,
             sys_tex_slots: main_bind.sys_tex_slots,
             sys_sampler_slots: main_bind.sys_sampler_slots,
             ps_srvs: main_bind.ps_srvs,

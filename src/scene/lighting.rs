@@ -123,6 +123,44 @@ pub(super) fn is_chandelier_layer(layer_name: &str) -> bool {
     matches!(layer_name, "BG_008" | "BG_012" | "BG_013" | "BG_014")
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InteriorOverrides {
+    pub window_style: Option<u16>,
+    pub window_stain: Option<u8>,
+    pub door_style: Option<u16>,
+    pub door_stain: Option<u8>,
+}
+
+pub(super) fn classify_interior_bgpart_path(
+    assets: &GameAssets,
+    mdl_path: &str,
+    interior: &StoredHouseInterior,
+) -> Option<LayerAction> {
+    let lower = mdl_path.to_ascii_lowercase();
+    let (fixture_id, expected_cat) = if lower.contains("_f1_fl_") {
+        (interior.ground_floor, 10)
+    } else if lower.contains("_f1_wl_") {
+        (interior.ground_walls, 9)
+    } else if lower.contains("_f2_fl_") {
+        (interior.top_floor, 10)
+    } else if lower.contains("_f2_wl_") {
+        (interior.top_walls, 9)
+    } else if lower.contains("_b1_fl_") {
+        (interior.cellar_floor, 10)
+    } else if lower.contains("_b1_wl_") {
+        (interior.cellar_walls, 9)
+    } else {
+        return None;
+    };
+    if fixture_id == 0 {
+        return Some(LayerAction::None);
+    }
+    Some(match assets.interior_fixture_mtrl(fixture_id, expected_cat) {
+        Some(path) => LayerAction::OverrideBgChangeMtrl(path),
+        None => LayerAction::None,
+    })
+}
+
 pub(super) fn classify_interior_layer(
     assets: &GameAssets,
     layer_name: &str,
@@ -249,6 +287,7 @@ pub(super) fn convert_light(
         position: pos,
         direction,
         world,
+        root_world: world,
         world_scale,
         color_linear,
         intensity: light.color.intensity,
@@ -263,6 +302,8 @@ pub(super) fn convert_light(
         bg_shadow_enabled: light.enable_bg_part_shadows,
         from_furniture,
         is_chandelier,
+        visible: true,
+        anim_chain: Vec::new(),
         texture_path,
         follows_directional_light,
         ssao_omnishadows,

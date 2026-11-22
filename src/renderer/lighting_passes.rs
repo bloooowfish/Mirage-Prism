@@ -208,7 +208,8 @@ impl Renderer {
                             continue;
                         }
                         for (i, inst) in batch.instances.iter().enumerate() {
-                            if inst.cast_dir_shadow
+                            if inst.visible
+                                && inst.cast_dir_shadow
                                 && (options.show_furniture || !inst.is_furniture)
                                 && (inst.always_visible
                                     || shadow_frustum.intersects_aabb(inst.aabb_min, inst.aabb_max))
@@ -886,7 +887,7 @@ impl Renderer {
         let mut cur_srv_layout_noao: Option<bool> = Some(false);
 
         for (light_idx, l) in self.scene_lights.iter().enumerate() {
-            if l.from_furniture && !options.show_furniture {
+            if !l.visible || (l.from_furniture && !options.show_furniture) {
                 continue;
             }
             let is_window_flat = l.shape == SceneLightShape::Flat && l.follows_directional_light;

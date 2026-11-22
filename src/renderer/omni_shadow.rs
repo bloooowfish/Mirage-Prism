@@ -142,7 +142,7 @@ pub fn rank_shadow_candidates(lights: &[SceneLight], cam_pos: Vec3) -> Vec<usize
         .iter()
         .enumerate()
         .filter_map(|(idx, l)| {
-            if !l.bg_shadow_enabled {
+            if !l.visible || !l.bg_shadow_enabled {
                 return None;
             }
             if !matches!(
@@ -826,7 +826,8 @@ fn render_depth_batches(
         }
         active_indices.clear();
         for (i, inst) in batch.instances.iter().enumerate() {
-            if !inst.is_chandelier
+            if inst.visible
+                && !inst.is_chandelier
                 && inst.cast_omni_shadow
                 && (show_furniture || !inst.is_furniture)
                 && (inst.always_visible || light_frustum.intersects_aabb(inst.aabb_min, inst.aabb_max))

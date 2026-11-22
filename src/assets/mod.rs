@@ -13,6 +13,7 @@ pub mod mdl;
 pub mod mtrl;
 pub mod shcd;
 pub mod shpk;
+pub mod skeleton;
 pub mod spm;
 
 pub fn read_u8(data: &[u8], off: usize) -> Result<u8> {
@@ -75,6 +76,27 @@ pub struct InteriorFixtureEntry {
 }
 
 #[derive(Clone, Debug)]
+pub struct ExteriorFixtureEntry {
+    pub category: u8,
+    pub path: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct AquariumFishEntry {
+    pub water_kind: u8,
+    pub size: u8,
+    pub item_id: u32,
+    pub model_key: u16,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct VaseFlowerEntry {
+    pub sub_id: u16,
+    pub flower_kind: u8,
+    pub color_idx: u8,
+}
+
+#[derive(Clone, Debug)]
 pub struct FurnitureCatalogEntry {
     pub model_key: u16,
     pub item_id: u32,
@@ -86,7 +108,9 @@ pub struct GameAssets {
     pub territory_bg: HashMap<u16, String>,
     pub furniture: HashMap<u16, FurnitureCatalogEntry>,
     pub interior_fixtures: HashMap<u32, InteriorFixtureEntry>,
-    pub vase_flower_sub_id: HashMap<u16, u16>,
+    pub exterior_fixtures: HashMap<u32, ExteriorFixtureEntry>,
+    pub aquarium_fish: HashMap<u32, AquariumFishEntry>,
+    pub vase_flowers: HashMap<u16, VaseFlowerEntry>,
     pub stain_linear_rgb: HashMap<u8, [f32; 3]>,
 }
 
@@ -104,7 +128,9 @@ impl GameAssets {
             territory_bg: HashMap::new(),
             furniture: HashMap::new(),
             interior_fixtures: HashMap::new(),
-            vase_flower_sub_id: HashMap::new(),
+            exterior_fixtures: HashMap::new(),
+            aquarium_fish: HashMap::new(),
+            vase_flowers: HashMap::new(),
             stain_linear_rgb: HashMap::new(),
         };
         assets.load_excel_tables()?;
@@ -189,13 +215,56 @@ impl GameAssets {
             }
         }
 
+        let he = self.read_sheet_any("HousingExterior")?;
+        for (row_id, row) in iter_sheet_rows(&he) {
+            let category = field_u8(row.columns.get(1)).unwrap_or(0);
+            let path = row
+                .columns
+                .get(4)
+                .and_then(Field::into_string)
+                .map(|s| normalize_path(&s.to_string()))
+                .unwrap_or_default();
+            if category > 0 && !path.is_empty() {
+                self.exterior_fixtures
+                    .insert(row_id, ExteriorFixtureEntry { category, path });
+            }
+        }
+
+        let af = self.read_sheet_any("AquariumFish")?;
+        for (row_id, row) in iter_sheet_rows(&af) {
+            let water_kind = field_u8(row.columns.first()).unwrap_or(0);
+            let size = field_u8(row.columns.get(1)).unwrap_or(0);
+            let item_id = field_u32(row.columns.get(2)).unwrap_or(0);
+            let model_key = field_u16(row.columns.get(3)).unwrap_or(0);
+            if model_key > 0 && size > 0 {
+                self.aquarium_fish.insert(
+                    row_id,
+                    AquariumFishEntry {
+                        water_kind,
+                        size,
+                        item_id,
+                        model_key,
+                    },
+                );
+            }
+        }
+
         let vf = self.read_sheet_any("VaseFlower")?;
         for (row_id, row) in iter_sheet_rows(&vf) {
             if let Ok(key) = u16::try_from(row_id)
                 && let Some(sub_id) = field_u16(row.columns.first())
                 && sub_id > 0
             {
-                self.vase_flower_sub_id.insert(key, sub_id);
+                let flower_kind = field_u8(row.columns.get(1)).unwrap_or(0);
+                let color_idx = field_u8(row.columns.get(2)).unwrap_or(0);
+                self.vase_flowers.insert(
+                    key,
+                    VaseFlowerEntry {
+                        sub_id,
+                        flower_kind,
+                        color_idx,
+                    },
+                );
             }
         }
 
@@ -245,6 +314,36 @@ impl GameAssets {
         ))
     }
 
+    pub fn interior_window_sgb(&mut self, fixture_id: u32) -> Option<String> {
+        let entry = self.exterior_fixtures.get(&fixture_id)?.clone();
+        if entry.category != 3 || !entry.path.contains("_co_") {
+            return None;
+        }
+        let cand = normalize_path(&entry.path.replace("_co_", "_ci_"));
+        self.try_read_bytes(&cand)?;
+        Some(cand)
+    }
+
+    pub fn interior_door_sgb(&mut self, fixture_id: u32) -> Option<String> {
+        let entry = self.exterior_fixtures.get(&fixture_id)?.clone();
+        if entry.category != 4 || !entry.path.contains("_co_") {
+            return None;
+        }
+        let cand = normalize_path(&entry.path.replace("_co_", "_ci_"));
+        self.try_read_bytes(&cand)?;
+        Some(cand)
+    }
+
+    pub fn interior_door_back_sgb(&mut self, fixture_id: u32) -> Option<String> {
+        let entry = self.exterior_fixtures.get(&fixture_id)?.clone();
+        if entry.category != 4 || !entry.path.contains("_co_") {
+            return None;
+        }
+        let cand = normalize_path(&entry.path.replace("_co_", "_cb_"));
+        self.try_read_bytes(&cand)?;
+        Some(cand)
+    }
+
     pub fn furniture_sgb_path(&self, catalog_id: u16) -> Option<String> {
         let entry = self.furniture.get(&catalog_id)?;
         Some(format!(
@@ -253,17 +352,101 @@ impl GameAssets {
         ))
     }
 
-    pub fn resolve_custom_material(&self, default_mtrl: &str, material_item_key: u16) -> Option<String> {
-        if material_item_key == 0 {
+    pub fn resolve_custom_material(&mut self, default_mtrl: &str, material_item_key: u16) -> Option<String> {
+        if material_item_key == 0 || !default_mtrl.contains("/0000/") {
             return None;
         }
-        let sub_id = *self.vase_flower_sub_id.get(&material_item_key)?;
+        let sub_id = self.vase_flowers.get(&material_item_key)?.sub_id;
         let replacement = format!("{sub_id:04}");
-        if default_mtrl.contains("/0000/") {
-            Some(default_mtrl.replace("0000", &replacement))
-        } else {
-            None
+        let cand = default_mtrl.replace("0000", &replacement);
+        if self.try_read_bytes(&cand).is_some() {
+            return Some(cand);
         }
+        let dir_only = default_mtrl.replace("/0000/", &format!("/{replacement}/"));
+        if dir_only != cand && self.try_read_bytes(&dir_only).is_some() {
+            return Some(dir_only);
+        }
+        None
+    }
+
+    pub fn resolve_custom_sgb(&mut self, default_sgb: &str, material_item_key: u16) -> Option<String> {
+        if material_item_key == 0 || !default_sgb.contains("0000") {
+            return None;
+        }
+        let entry = *self.vase_flowers.get(&material_item_key)?;
+        let replacement = format!("{:04}", entry.sub_id);
+        if entry.flower_kind > 0 && default_sgb.contains("_f0_m0000") {
+            let flower_cand = default_sgb
+                .replace("/0000/", &format!("/{replacement}/"))
+                .replace("_f0_m0000", &format!("_f{}_m{replacement}", entry.flower_kind));
+            if flower_cand != default_sgb && self.try_read_bytes(&flower_cand).is_some() {
+                return Some(flower_cand);
+            }
+        }
+        let cand = default_sgb.replace("0000", &replacement);
+        if cand != default_sgb && self.try_read_bytes(&cand).is_some() {
+            return Some(cand);
+        }
+        let dir_only = default_sgb.replace("/0000/", &format!("/{replacement}/"));
+        if dir_only != default_sgb && dir_only != cand && self.try_read_bytes(&dir_only).is_some() {
+            return Some(dir_only);
+        }
+        None
+    }
+
+    fn resolve_aquarium_sub_sgb(
+        &mut self,
+        default_sgb: &str,
+        sub_marker: &str,
+        id: u8,
+    ) -> Option<String> {
+        if id == 0 || !default_sgb.contains(sub_marker) {
+            return None;
+        }
+        let rep = format!("{id:04}");
+        [
+            default_sgb.replace("0000", &rep),
+            default_sgb.replace("m0000", &format!("m{rep}")),
+        ]
+        .into_iter()
+        .find(|cand| cand != default_sgb && self.try_read_bytes(cand).is_some())
+    }
+
+    pub fn resolve_aquarium_trim_sgb(&mut self, default_sgb: &str, trim_id: u8) -> Option<String> {
+        self.resolve_aquarium_sub_sgb(default_sgb, "/aqa/", trim_id)
+    }
+
+    pub fn resolve_aquarium_water_sgb(&mut self, default_sgb: &str, water_id: u8) -> Option<String> {
+        self.resolve_aquarium_sub_sgb(default_sgb, "/wat/", water_id)
+    }
+
+    pub fn resolve_aquarium_fish_sgb(&mut self, fish_id: u32) -> Option<String> {
+        if fish_id == 0 {
+            return None;
+        }
+        let entry = self
+            .aquarium_fish
+            .get(&fish_id)
+            .cloned()
+            .or_else(|| {
+                self.aquarium_fish
+                    .values()
+                    .find(|e| e.item_id == fish_id)
+                    .cloned()
+            })?;
+        let size_str = match entry.size {
+            1 => "sm",
+            2 => "mi",
+            3 => "la",
+            4 => "ll",
+            _ => return None,
+        };
+        let cand = format!(
+            "bgcommon/hou/indoor/gyo/{size_str}/{0:04}/asset/fsh_{size_str}_m{0:04}.sgb",
+            entry.model_key
+        );
+        self.try_read_bytes(&cand)?;
+        Some(cand)
     }
 
     pub fn stain_rgb(&self, stain_id: u8) -> [f32; 3] {

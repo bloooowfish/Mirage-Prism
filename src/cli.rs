@@ -18,6 +18,16 @@ pub struct CliArgs {
     pub table_only: bool,
     pub catalog: Option<u16>,
     pub stain: u8,
+    pub window_style: Option<u16>,
+    pub window_stain: Option<u8>,
+    pub door_style: Option<u16>,
+    pub door_stain: Option<u8>,
+    pub material_key: u16,
+    pub aquarium_fish: Vec<u32>,
+    pub aquarium_trim: u8,
+    pub aquarium_water: u8,
+    pub sgb_state: u8,
+    pub no_sgb_anim: bool,
     pub empty_room: bool,
     pub screenshot: Option<PathBuf>,
     pub cam: Option<Vec3>,
@@ -69,6 +79,16 @@ OPTIONS:
   --table-only           Render single furniture item only (no house shell)
   --catalog <id>         HousingFurniture catalog_id for --table-only
   --stain <id>           Stain dye ID (0..255) for --table-only (default: 0)
+  --material-key <id>    VaseFlower/custom material key for --table-only
+  --aquarium-fish <ids>  Comma-separated AquariumFish IDs (e.g. 2 or 2,5,10)
+  --aquarium-trim <id>   Aquarium trim ID (1..6) for --table-only
+  --aquarium-water <id>  Aquarium water ID (1=fresh, 2=salt) for --table-only
+  --sgb-state <N>        SGB timeline state index (0=default)
+  --window-style <id>    Override interior window HousingExterior row ID
+  --window-stain <id>    Override interior window stain ID (0..255)
+  --door-style <id>      Override interior door HousingExterior row ID
+  --door-stain <id>      Override interior door stain ID (0..255)
+  --no-sgb-anim          Disable dynamic SGB TMFC/emissive/light animations
   --empty-room           Render territory shell + interior fixtures without furniture
   --screenshot <png>     Render offscreen, write PNG, and exit
   --cam <x,y,z>          Initial camera position
@@ -139,6 +159,16 @@ pub fn parse_args() -> Result<CliArgs> {
         table_only: false,
         catalog: None,
         stain: 0,
+        window_style: None,
+        window_stain: None,
+        door_style: None,
+        door_stain: None,
+        material_key: 0,
+        aquarium_fish: Vec::new(),
+        aquarium_trim: 0,
+        aquarium_water: 0,
+        sgb_state: 0,
+        no_sgb_anim: false,
         empty_room: false,
         screenshot: None,
         cam: None,
@@ -197,6 +227,26 @@ pub fn parse_args() -> Result<CliArgs> {
             "--table-only" => args.table_only = true,
             "--catalog" => args.catalog = Some(next("--catalog", &mut it)?.parse()?),
             "--stain" => args.stain = next("--stain", &mut it)?.parse()?,
+            "--window-style" => args.window_style = Some(next("--window-style", &mut it)?.parse()?),
+            "--window-stain" => args.window_stain = Some(next("--window-stain", &mut it)?.parse()?),
+            "--door-style" => args.door_style = Some(next("--door-style", &mut it)?.parse()?),
+            "--door-stain" => args.door_stain = Some(next("--door-stain", &mut it)?.parse()?),
+            "--material-key" => args.material_key = next("--material-key", &mut it)?.parse()?,
+            "--aquarium-fish" => {
+                let raw = next("--aquarium-fish", &mut it)?;
+                let mut ids = Vec::new();
+                for part in raw.split(',') {
+                    let s = part.trim();
+                    if !s.is_empty() {
+                        ids.push(s.parse()?);
+                    }
+                }
+                args.aquarium_fish = ids;
+            }
+            "--aquarium-trim" => args.aquarium_trim = next("--aquarium-trim", &mut it)?.parse()?,
+            "--aquarium-water" => args.aquarium_water = next("--aquarium-water", &mut it)?.parse()?,
+            "--sgb-state" => args.sgb_state = next("--sgb-state", &mut it)?.parse()?,
+            "--no-sgb-anim" => args.no_sgb_anim = true,
             "--empty-room" => args.empty_room = true,
             "--screenshot" => args.screenshot = Some(PathBuf::from(next("--screenshot", &mut it)?)),
             "--cam" => args.cam = Some(parse_vec3(&next("--cam", &mut it)?)?),
