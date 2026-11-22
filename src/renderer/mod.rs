@@ -19,9 +19,16 @@ pub(crate) use d3d_helpers::dxbc_ps_uses_discard;
 #[cfg(test)]
 pub(crate) use native_passes::{build_unit_cone_mesh, build_unit_sphere_mesh};
 #[cfg(test)]
-pub use params::pack_water_parameter;
+pub use omni_shadow::compute_plane_skew;
+#[cfg(test)]
+pub use params::{
+    pack_ambient_param_array, pack_fake_specular_param, pack_local_light_param,
+    pack_water_parameter,
+};
+#[cfg(test)]
+pub use types::env_light_level_scale;
 pub(crate) use types::PreparedBatch;
-pub use types::{GtaoQuality, RenderOptions, RenderStats, light_level_scale};
+pub use types::{GtaoQuality, RenderOptions, RenderStats, light_level_scale, sky_visibility_scale};
 
 use std::time::Instant;
 
@@ -139,6 +146,7 @@ pub struct Renderer {
     cb_wetness_zero: ID3D11Buffer,
     cb_dir_light: ID3D11Buffer,
     cb_dir_draw_zero: ID3D11Buffer,
+    cb_fake_specular: ID3D11Buffer,
     cb_dir_shadow: ID3D11Buffer,
     cb_cloud_zero: ID3D11Buffer,
     cb_shadow_proj: ID3D11Buffer,
@@ -424,6 +432,7 @@ impl Renderer {
         let cb_dir_light = create_dynamic_cb(&device, 400)?;
         let cb_dir_draw_zero =
             create_immutable_buffer(&device, &[0u8; 16], D3D11_BIND_CONSTANT_BUFFER.0 as u32, 0, 0)?;
+        let cb_fake_specular = create_dynamic_cb(&device, 96)?;
         let cb_dir_shadow = create_dynamic_cb(&device, 128)?;
         let cb_cloud_zero =
             create_immutable_buffer(&device, &[0u8; 64], D3D11_BIND_CONSTANT_BUFFER.0 as u32, 0, 0)?;
@@ -632,6 +641,7 @@ impl Renderer {
             cb_wetness_zero,
             cb_dir_light,
             cb_dir_draw_zero,
+            cb_fake_specular,
             cb_dir_shadow,
             cb_cloud_zero,
             cb_shadow_proj,
@@ -882,7 +892,7 @@ impl Renderer {
         let sky_vis = if self.territory_id == 0 {
             1.0
         } else {
-            level_scale.clamp(0.01, 1.0)
+            sky_visibility_scale(options.light_level)
         };
 
         self.render_gbuffer_pass(
@@ -935,7 +945,17 @@ impl Renderer {
             h,
             options,
         )?;
-        self.render_post_or_debug(&eval_env, &active_occlusion_srv, &vp, dt_sec, w, h, options)?;
+        self.render_post_or_debug(
+            &eval_env,
+            &active_occlusion_srv,
+            &vp,
+            camera.near,
+            camera.far,
+            dt_sec,
+            w,
+            h,
+            options,
+        )?;
 
         self.prev_view = Some(view);
         self.prev_proj = Some(proj);

@@ -405,6 +405,7 @@ impl Renderer {
 
         // 7d. ADDITIVE LIGHTSHAFT PASS (window sunbeams -> HDR)
         if options.enable_lightshafts
+            && eval_env.is_day
             && self.has_visible_forward_batches(
                 frustum,
                 camera.pos,
@@ -461,10 +462,12 @@ impl Renderer {
                 w,
                 h,
                 &self.targets.depth_copy_srv,
+                self.post.current_adapted_lum_srv(options.enable_auto_exposure),
+                1.0,
+                eval_env.tonemap_blend,
+                level_scale,
                 &self.ds_depth_read_only,
                 &self.rs_cull_none,
-                &self.bs_additive,
-                &self.bs_alpha,
                 elapsed_sec,
                 options.show_furniture,
             )?;
@@ -478,6 +481,8 @@ impl Renderer {
         eval_env: &EvaluatedEnv,
         active_occlusion_srv: &ID3D11ShaderResourceView,
         vp: &D3D11_VIEWPORT,
+        cam_near: f32,
+        cam_far: f32,
         dt_sec: f32,
         w: f32,
         h: f32,
@@ -487,6 +492,7 @@ impl Renderer {
         if options.debug_mode == 1 || options.debug_mode == 7 {
             self.post.execute(
                 &self.ctx,
+                &self.targets.hdr_rtv,
                 &self.targets.hdr_srv,
                 &self.targets.depth_copy_srv,
                 self.gtao.velocity_srv(),
@@ -495,6 +501,8 @@ impl Renderer {
                 &self.point_clamp,
                 &self.rs_cull_none,
                 eval_env,
+                cam_near,
+                cam_far,
                 options.exposure,
                 dt_sec,
                 options.enable_auto_exposure,

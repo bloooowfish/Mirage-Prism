@@ -8,7 +8,9 @@ use physis::layer::{InstanceObject, Layer, LayerEntryData};
 use physis::lgb::Lgb;
 use physis::sgb::Sgb;
 
-use super::lighting::{classify_interior_layer, convert_light, is_chandelier_layer};
+use super::lighting::{
+    classify_interior_layer, convert_light, extract_light_post_color_flags, is_chandelier_layer,
+};
 use super::{DrawItem, MdlQuickMeta, Scene, SceneLight, VfxInstance};
 use crate::assets::env::ZoneEnvironment;
 use crate::assets::mdl::RawMdl;
@@ -28,7 +30,7 @@ pub(super) struct SceneBuilder<'a> {
     pub point_lights: Vec<SceneLight>,
     vfx_instances: Vec<VfxInstance>,
     mdl_meta_cache: HashMap<String, MdlQuickMeta>,
-    sgb_cache: HashMap<String, Sgb>,
+    sgb_cache: HashMap<String, (Sgb, HashMap<u32, [u8; 4]>)>,
     bounds_min: Vec3,
     bounds_max: Vec3,
     invisible_bg_parts: usize,
@@ -79,8 +81,10 @@ impl<'a> SceneBuilder<'a> {
     pub(super) fn load_territory_lgb(
         &mut self,
         lgb: &Lgb,
+        lgb_bytes: &[u8],
         interior: &StoredHouseInterior,
     ) -> Result<()> {
+        let post_color_flags = extract_light_post_color_flags(lgb_bytes);
         for chunk in &lgb.chunks {
             for layer in &chunk.layers {
                 let layer_name = layer.header.name.value.as_str();
@@ -95,6 +99,7 @@ impl<'a> SceneBuilder<'a> {
                     Mat4::IDENTITY,
                     [1.0, 1.0, 1.0],
                     &layer_action,
+                    &post_color_flags,
                     false,
                     is_chandelier,
                     layer_name,
@@ -149,6 +154,7 @@ impl<'a> SceneBuilder<'a> {
         parent_world: Mat4,
         stain_linear: [f32; 3],
         action: &LayerAction,
+        post_color_flags: &HashMap<u32, [u8; 4]>,
         is_furniture: bool,
         is_chandelier: bool,
         tag_prefix: &str,
@@ -165,6 +171,7 @@ impl<'a> SceneBuilder<'a> {
                 world,
                 stain_linear,
                 action,
+                post_color_flags,
                 is_furniture,
                 is_chandelier,
                 tag_prefix,
@@ -181,6 +188,7 @@ impl<'a> SceneBuilder<'a> {
         world: Mat4,
         stain_linear: [f32; 3],
         action: &LayerAction,
+        post_color_flags: &HashMap<u32, [u8; 4]>,
         is_furniture: bool,
         is_chandelier: bool,
         tag_prefix: &str,
@@ -268,7 +276,13 @@ impl<'a> SceneBuilder<'a> {
                 }
             }
             LayerEntryData::Light(light) => {
-                if let Some(sl) = convert_light(light, world, is_furniture, is_chandelier) {
+                let post_color = post_color_flags
+                    .get(&obj.instance_id)
+                    .copied()
+                    .unwrap_or([0; 4]);
+                if let Some(sl) =
+                    convert_light(light, world, is_furniture, is_chandelier, post_color)
+                {
                     self.point_lights.push(sl);
                 }
             }
@@ -284,10 +298,11 @@ impl<'a> SceneBuilder<'a> {
                         {
                             [1.0, 1.0, 1.0, 1.0]
                         } else {
+                            // Keep sqrt (gamma-2) authoring space to match retail apricot_* inputs.
                             [
-                                (f32::from(vfx.color.red) / 255.0).powi(2),
-                                (f32::from(vfx.color.green) / 255.0).powi(2),
-                                (f32::from(vfx.color.blue) / 255.0).powi(2),
+                                f32::from(vfx.color.red) / 255.0,
+                                f32::from(vfx.color.green) / 255.0,
+                                f32::from(vfx.color.blue) / 255.0,
                                 (f32::from(vfx.color.alpha) / 255.0).clamp(0.25, 1.0),
                             ]
                         };
@@ -297,6 +312,7 @@ impl<'a> SceneBuilder<'a> {
                             position: pos,
                             tint,
                             from_furniture: is_furniture,
+                            is_chandelier,
                         });
                     }
                 }
@@ -329,11 +345,12 @@ impl<'a> SceneBuilder<'a> {
                 .with_context(|| format!("Failed reading SGB {sgb_path}"))?;
             let parsed = Sgb::from_existing(Platform::Win32, &bytes)
                 .map_err(|e| anyhow!("Failed parsing SGB {sgb_path}: {e:?}"))?;
-            self.sgb_cache.insert(sgb_path.clone(), parsed);
+            let flags = extract_light_post_color_flags(&bytes);
+            self.sgb_cache.insert(sgb_path.clone(), (parsed, flags));
         }
 
         // Remove briefly to satisfy borrow checker while recursing
-        let sgb = self.sgb_cache.remove(&sgb_path).unwrap();
+        let (sgb, post_flags) = self.sgb_cache.remove(&sgb_path).unwrap();
         let res = (|| -> Result<()> {
             for section in &sgb.sections {
                 for lg in &section.layer_groups {
@@ -352,6 +369,7 @@ impl<'a> SceneBuilder<'a> {
                             world,
                             stain_linear,
                             &full_action,
+                            &post_flags,
                             is_furniture,
                             is_chandelier,
                             &sub_tag,
@@ -362,7 +380,7 @@ impl<'a> SceneBuilder<'a> {
             }
             Ok(())
         })();
-        self.sgb_cache.insert(sgb_path, sgb);
+        self.sgb_cache.insert(sgb_path, (sgb, post_flags));
         res
     }
 

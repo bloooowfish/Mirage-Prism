@@ -18,6 +18,7 @@ pub enum GtaoQuality {
 
 #[derive(Clone, Copy, Debug)]
 pub struct RenderOptions {
+    pub is_indoor: bool,
     pub debug_mode: u32,
     pub light_level: u8,
     pub show_furniture: bool,
@@ -41,6 +42,7 @@ pub struct RenderOptions {
 impl Default for RenderOptions {
     fn default() -> Self {
         Self {
+            is_indoor: true,
             debug_mode: 1,
             light_level: 0,
             show_furniture: true,
@@ -145,4 +147,15 @@ pub fn light_level_scale(light_level: u8) -> f32 {
         4 => 0.2,
         _ => 0.0,
     }
+}
+
+/// Retail `EnvManager + 0x88C` (`0x140073650`): never reaches 0.0 (floor 0.1 at level 5).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn env_light_level_scale(light_level: u8) -> f32 {
+    0.1 + 0.9 * light_level_scale(light_level)
+}
+
+/// Retail `BgObject + 0xCB` (`0x1406F931C`): `clamp(lightLevel, 0.01, 1.0)`.
+pub fn sky_visibility_scale(light_level: u8) -> f32 {
+    light_level_scale(light_level).clamp(0.01, 1.0)
 }

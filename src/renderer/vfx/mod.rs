@@ -11,12 +11,15 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_INDEX_BUFFER, D3D11_BIND_SHADER_RESOURCE,
-    D3D11_BIND_VERTEX_BUFFER, D3D11_BUFFER_DESC, D3D11_COMPARISON_NEVER, D3D11_CPU_ACCESS_WRITE,
-    D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_INSTANCE_DATA,
-    D3D11_INPUT_PER_VERTEX_DATA, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, D3D11_SAMPLER_DESC,
-    D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_MIRROR,
-    D3D11_TEXTURE_ADDRESS_MODE, D3D11_TEXTURE_ADDRESS_WRAP, D3D11_USAGE_DYNAMIC, ID3D11BlendState,
-    ID3D11Buffer, ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext, ID3D11InputLayout,
+    D3D11_BIND_VERTEX_BUFFER, D3D11_BLEND, D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA,
+    D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_ZERO,
+    D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_COMPARISON_NEVER,
+    D3D11_CPU_ACCESS_WRITE, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_INPUT_ELEMENT_DESC,
+    D3D11_INPUT_PER_INSTANCE_DATA, D3D11_INPUT_PER_VERTEX_DATA, D3D11_RENDER_TARGET_BLEND_DESC,
+    D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, D3D11_SAMPLER_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC,
+    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_MIRROR, D3D11_TEXTURE_ADDRESS_MODE,
+    D3D11_TEXTURE_ADDRESS_WRAP, D3D11_USAGE_DYNAMIC, ID3D11BlendState, ID3D11Buffer,
+    ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext, ID3D11InputLayout,
     ID3D11PixelShader, ID3D11RasterizerState, ID3D11SamplerState, ID3D11ShaderResourceView,
     ID3D11VertexShader,
 };
@@ -60,6 +63,7 @@ struct VfxModelDraw {
     desc: AvfxParticleDesc,
     tint_rgba: [f32; 4],
     from_furniture: bool,
+    is_chandelier: bool,
     phase: f32,
 }
 
@@ -76,6 +80,7 @@ struct VfxQuadEmitter {
     tint_rgba: [f32; 4],
     count: u8,
     from_furniture: bool,
+    is_chandelier: bool,
     phase: f32,
 }
 
@@ -110,6 +115,8 @@ pub struct VfxRenderer {
     white_srv: ID3D11ShaderResourceView,
     flat_dist_srv: ID3D11ShaderResourceView,
     samplers: [[ID3D11SamplerState; 3]; 3],
+    bs_vfx_additive: ID3D11BlendState,
+    bs_vfx_alpha: ID3D11BlendState,
     model_draws: Vec<VfxModelDraw>,
     quad_emitters: Vec<VfxQuadEmitter>,
     scratch_verts: Vec<VfxVertex>,
@@ -254,6 +261,40 @@ impl VfxRenderer {
         let white_srv = create_1x1_bgra_srv(device, [255, 255, 255, 255])?;
         let flat_dist_srv = create_1x1_bgra_srv(device, [128, 128, 128, 255])?;
         let samplers = build_vfx_samplers(device)?;
+        let make_blend = |src_rgb: D3D11_BLEND,
+                          dst_rgb: D3D11_BLEND,
+                          src_a: D3D11_BLEND,
+                          dst_a: D3D11_BLEND|
+         -> Result<ID3D11BlendState> {
+            let mut desc = D3D11_BLEND_DESC::default();
+            desc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
+                BlendEnable: true.into(),
+                SrcBlend: src_rgb,
+                DestBlend: dst_rgb,
+                BlendOp: D3D11_BLEND_OP_ADD,
+                SrcBlendAlpha: src_a,
+                DestBlendAlpha: dst_a,
+                BlendOpAlpha: D3D11_BLEND_OP_ADD,
+                RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+            };
+            let mut state = None;
+            unsafe {
+                device.CreateBlendState(&desc, Some(&mut state))?;
+            }
+            Ok(state.unwrap())
+        };
+        let bs_vfx_additive = make_blend(
+            D3D11_BLEND_ONE,
+            D3D11_BLEND_ONE,
+            D3D11_BLEND_ZERO,
+            D3D11_BLEND_ONE,
+        )?;
+        let bs_vfx_alpha = make_blend(
+            D3D11_BLEND_SRC_ALPHA,
+            D3D11_BLEND_INV_SRC_ALPHA,
+            D3D11_BLEND_ONE,
+            D3D11_BLEND_INV_SRC_ALPHA,
+        )?;
 
         let mut avfx_cache: HashMap<String, CachedAvfxGpu> = HashMap::new();
         let mut model_draws: Vec<VfxModelDraw> = Vec::new();
@@ -333,6 +374,7 @@ impl VfxRenderer {
                             desc: desc.clone(),
                             tint_rgba: eff_tint,
                             from_furniture: inst.from_furniture,
+                            is_chandelier: inst.is_chandelier,
                             phase,
                         });
                         emitter_count += 1;
@@ -360,6 +402,7 @@ impl VfxRenderer {
                     tint_rgba: eff_tint,
                     count: spawn_count,
                     from_furniture: inst.from_furniture,
+                    is_chandelier: inst.is_chandelier,
                     phase,
                 });
                 emitter_count += 1;
@@ -392,6 +435,8 @@ impl VfxRenderer {
             white_srv,
             flat_dist_srv,
             samplers,
+            bs_vfx_additive,
+            bs_vfx_alpha,
             model_draws,
             quad_emitters,
             scratch_verts: Vec::with_capacity(512),
@@ -416,10 +461,12 @@ impl VfxRenderer {
         width: f32,
         height: f32,
         depth_copy_srv: &ID3D11ShaderResourceView,
+        adapted_lum_srv: &ID3D11ShaderResourceView,
+        hdr_scale: f32,
+        tm_blend: f32,
+        level_scale: f32,
         ds_read_only: &ID3D11DepthStencilState,
         rs_cull_none: &ID3D11RasterizerState,
-        bs_additive: &ID3D11BlendState,
-        bs_alpha: &ID3D11BlendState,
         elapsed_sec: f32,
         show_furniture: bool,
     ) -> Result<usize> {
@@ -437,7 +484,9 @@ impl VfxRenderer {
             if self.draw_data_scratch.len() >= MAX_VFX_DRAWS {
                 break;
             }
-            if md.from_furniture && !show_furniture {
+            if (md.from_furniture && !show_furniture)
+                || (md.is_chandelier && level_scale <= 0.001)
+            {
                 continue;
             }
             if (md.world_origin - camera_pos).length_squared() > 68.0 * 68.0 {
@@ -454,7 +503,10 @@ impl VfxRenderer {
             }
 
             let (frame, life_fade) = eval_life_frame(&md.desc, elapsed_sec, md.phase);
-            let tint_rgba = compute_tint_rgba(&md.desc, md.tint_rgba, frame, life_fade, true);
+            let mut tint_rgba = compute_tint_rgba(&md.desc, md.tint_rgba, frame, life_fade, true);
+            if md.is_chandelier {
+                tint_rgba[3] *= level_scale;
+            }
             if tint_rgba[3] <= 0.005 {
                 continue;
             }
@@ -504,7 +556,9 @@ impl VfxRenderer {
             if self.draw_data_scratch.len() >= MAX_VFX_DRAWS {
                 break;
             }
-            if em.from_furniture && !show_furniture {
+            if (em.from_furniture && !show_furniture)
+                || (em.is_chandelier && level_scale <= 0.001)
+            {
                 continue;
             }
             if (em.world_pos - camera_pos).length_squared() > 68.0 * 68.0 {
@@ -521,7 +575,10 @@ impl VfxRenderer {
             }
 
             let (frame, life_fade) = eval_life_frame(&em.desc, elapsed_sec, em.phase);
-            let tint_rgba = compute_tint_rgba(&em.desc, em.tint_rgba, frame, life_fade, false);
+            let mut tint_rgba = compute_tint_rgba(&em.desc, em.tint_rgba, frame, life_fade, false);
+            if em.is_chandelier {
+                tint_rgba[3] *= level_scale;
+            }
             if tint_rgba[3] <= 0.005 {
                 continue;
             }
@@ -643,6 +700,7 @@ impl VfxRenderer {
                 1.0 / width.max(1.0),
                 1.0 / height.max(1.0),
             ],
+            exposure_params: [hdr_scale, tm_blend, 0.0, 0.0],
         };
         upload_frame_cb(ctx, &self.cb_frame, &frame_cb)?;
         upload_slice(ctx, &self.draw_buf, &self.draw_data_scratch, MAX_VFX_DRAWS)?;
@@ -660,7 +718,11 @@ impl VfxRenderer {
             ctx.VSSetShaderResources(4, Some(&[Some(self.draw_srv.clone())]));
             ctx.PSSetShaderResources(
                 3,
-                Some(&[Some(depth_copy_srv.clone()), Some(self.draw_srv.clone())]),
+                Some(&[
+                    Some(depth_copy_srv.clone()),
+                    Some(self.draw_srv.clone()),
+                    Some(adapted_lum_srv.clone()),
+                ]),
             );
             let id_stride = 4u32;
             let id_offset = 0u32;
@@ -688,7 +750,11 @@ impl VfxRenderer {
             let td_srv = md.td_srv.as_ref().unwrap_or(&self.flat_dist_srv);
             unsafe {
                 if cur_add != Some(md.desc.additive) {
-                    let bs = if md.desc.additive { bs_additive } else { bs_alpha };
+                    let bs = if md.desc.additive {
+                        &self.bs_vfx_additive
+                    } else {
+                        &self.bs_vfx_alpha
+                    };
                     ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
                     cur_add = Some(md.desc.additive);
                 }
@@ -747,7 +813,11 @@ impl VfxRenderer {
                 let td_srv = em.td_srv.as_ref().unwrap_or(&self.flat_dist_srv);
                 unsafe {
                     if cur_add != Some(em.desc.additive) {
-                        let bs = if em.desc.additive { bs_additive } else { bs_alpha };
+                        let bs = if em.desc.additive {
+                            &self.bs_vfx_additive
+                        } else {
+                            &self.bs_vfx_alpha
+                        };
                         ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
                         cur_add = Some(em.desc.additive);
                     }
@@ -775,7 +845,7 @@ impl VfxRenderer {
         }
 
         unsafe {
-            let empty_ps: [Option<ID3D11ShaderResourceView>; 5] = Default::default();
+            let empty_ps: [Option<ID3D11ShaderResourceView>; 6] = Default::default();
             let empty_vs: [Option<ID3D11ShaderResourceView>; 1] = [None];
             ctx.PSSetShaderResources(0, Some(&empty_ps));
             ctx.VSSetShaderResources(4, Some(&empty_vs));

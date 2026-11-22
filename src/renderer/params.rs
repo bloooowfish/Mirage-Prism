@@ -4,7 +4,7 @@ use windows::Win32::Foundation::RECT;
 
 use crate::assets::env::{EvaluatedEnv, ZoneEnvironment};
 use crate::renderer::camera::{Camera, write_mat4_rows};
-use crate::renderer::omni_shadow::compute_flat_window_ray;
+use crate::renderer::omni_shadow::compute_plane_skew;
 use crate::scene::{SceneLight, SceneLightShape};
 
 pub(super) fn pack_directional_light_param(
@@ -56,7 +56,7 @@ pub fn pack_water_parameter(w: f32, h: f32, elapsed_sec: f32) -> [u8; 304] {
     out
 }
 
-pub(super) fn pack_local_light_param(
+pub fn pack_local_light_param(
     light: &SceneLight,
     eval_env: &EvaluatedEnv,
     view: Mat4,
@@ -69,21 +69,16 @@ pub(super) fn pack_local_light_param(
     let pos_view = (view * Vec4::from((light.position, 1.0))).truncate();
     let mut world_dir = light.direction;
 
-    let diff = [
-        light.color_linear[0] * light.intensity * scale,
-        light.color_linear[1] * light.intensity * scale,
-        light.color_linear[2] * light.intensity * scale,
+    let mut diff = [
+        light.color_linear[0] * scale,
+        light.color_linear[1] * scale,
+        light.color_linear[2] * scale,
         0.0,
     ];
-    let spec = if light.specular_enabled {
-        diff
-    } else {
-        [0.0; 4]
-    };
 
-    let inner_deg = light.spot_angle_deg.clamp(1.0, 178.0);
+    let inner_deg = light.spot_angle_deg.clamp(1.0, 170.0);
     let outer_deg =
-        (inner_deg + light.spot_cone_falloff_deg.max(0.5)).clamp(inner_deg + 0.5, 179.0);
+        (light.spot_angle_deg + light.spot_cone_falloff_deg.max(0.0)).clamp(inner_deg, 175.0);
     let cos_inner_spot = (inner_deg * 0.5).to_radians().cos();
     let cos_outer_spot = (outer_deg * 0.5).to_radians().cos().min(cos_inner_spot - 1e-4);
     let inv_range_sq = 1.0 / (light.effective_range * light.effective_range).max(0.01);
@@ -98,19 +93,39 @@ pub(super) fn pack_local_light_param(
             pz.extend(0.0),
             light.position.extend(1.0),
         );
-        let (ray_local, wd) = compute_flat_window_ray(light, eval_env);
+        let (ray_local, wd, incidence_cos, m_world_skew) = compute_plane_skew(light, eval_env);
         world_dir = wd;
-        rows[7] = [4.0, 4.0, 0.0, 0.0];
-        rows[8] = [
-            0.5 / light.plane_extents[0].max(0.25),
-            0.5 / light.plane_extents[1].max(0.25),
-            0.0,
-            0.0,
-        ];
+        if light.follows_directional_light {
+            for (c, d) in diff[..3].iter_mut().enumerate() {
+                *d *= eval_env.dir_light_color_sq[c] * incidence_cos;
+            }
+        }
+        let sx = light.plane_extents[0].max(0.01);
+        let sy = light.plane_extents[1].max(0.01);
+        let f = (light.spot_cone_falloff_deg / 50.0).max(0.0001);
+        let diag = sx.hypot(sy);
+        rows[7] = [diag / f, diag / f, 0.0, 0.0];
+        rows[8] = [1.0 / (sx + 2.0 * f), 1.0 / (sy + 2.0 * f), 0.0, 0.0];
         rows[9] = [ray_local.x, ray_local.y, ray_local.z, 0.0];
         let plane_inv = (view * plane_world).inverse();
         write_mat4_rows(&mut rows, 10, plane_inv, 3);
+        let m_box = Mat4::from_translation(light.position)
+            * Mat4::from_mat3(m_world_skew)
+            * Mat4::from_scale(Vec3::new(sx + 2.0 * f, sy + 2.0 * f, light.effective_range));
+        let box_inv = (view * m_box).inverse();
+        write_mat4_rows(&mut rows, 13, box_inv, 3);
+    } else {
+        // m_WorldViewInversMatrix (`cb2[13..15]`): view-space -> world-relative-to-light-position
+        let view_to_light_local = Mat4::from_translation(-light.position) * inv_cam_view;
+        write_mat4_rows(&mut rows, 13, view_to_light_local, 3);
     }
+
+    let spec = if light.specular_enabled {
+        let g = eval_env.local_specular_gain_sq;
+        [diff[0] * g, diff[1] * g, diff[2] * g, 0.0]
+    } else {
+        [0.0; 4]
+    };
 
     let dir_view = (view * Vec4::from((world_dir, 0.0)))
         .truncate()
@@ -121,12 +136,17 @@ pub(super) fn pack_local_light_param(
     rows[2] = diff;
     rows[3] = spec;
     rows[4] = [cos_inner_spot, cos_outer_spot, inv_range_sq, light.attenuation_scale];
-    rows[5] = [10000.0, 10000.0, light.effective_range, 10000.0];
+    rows[5] = [
+        10000.0,
+        10000.0,
+        light.effective_range,
+        if light.shape == SceneLightShape::Flat {
+            1.0
+        } else {
+            10000.0
+        },
+    ];
     rows[6] = [-10000.0; 4];
-
-    // m_WorldViewInversMatrix (`cb2[13..15]`): view-space -> world-relative-to-light-position
-    let view_to_light_local = Mat4::from_translation(-light.position) * inv_cam_view;
-    write_mat4_rows(&mut rows, 13, view_to_light_local, 3);
 
     // m_WorldViewProjectionMatrix (`cb0[20..23]` in `VS[2]`): transforms 3D light volume mesh vertices
     write_mat4_rows(&mut rows, 20, vol_wvp, 4);
@@ -135,6 +155,24 @@ pub(super) fn pack_local_light_param(
     rows[24] = [shadow_fade, 0.0, 0.0, 0.0];
 
     let mut out = [0u8; 400];
+    out.copy_from_slice(cast_slice(&rows));
+    out
+}
+
+/// Packs 96B (`3 * { float4 dir_view; float4 color_sq; }`) `g_FakeSpecularParam` for `directionallighting.shpk` PS[3/6/9].
+pub fn pack_fake_specular_param(
+    dirs_world: &[[f32; 3]; 3],
+    colors_sq: &[[f32; 3]; 3],
+    view: Mat4,
+) -> [u8; 96] {
+    let mut rows = [[0.0f32; 4]; 6];
+    for i in 0..3 {
+        let w = Vec3::from(dirs_world[i]);
+        let dv = -(view * Vec4::from((w, 0.0))).truncate().normalize_or(Vec3::Y);
+        rows[i * 2] = [dv.x, dv.y, dv.z, 0.0];
+        rows[i * 2 + 1] = [colors_sq[i][0], colors_sq[i][1], colors_sq[i][2], 0.0];
+    }
+    let mut out = [0u8; 96];
     out.copy_from_slice(cast_slice(&rows));
     out
 }
@@ -151,7 +189,7 @@ pub(super) fn pack_directional_shadow_param(shadow_from_view: Mat4) -> [u8; 128]
 
 pub(super) fn compute_shadow_focus_and_band(
     camera: &Camera,
-    key_dir: Vec3,
+    _key_dir: Vec3,
     bounds_min: Vec3,
     bounds_max: Vec3,
     territory_id: u16,
@@ -161,18 +199,8 @@ pub(super) fn compute_shadow_focus_and_band(
         let radius = ((bounds_max - bounds_min).length() * 0.65).clamp(1.2, 16.0);
         (center, radius, 8.0, 20.0, 0)
     } else {
-        let f_xz = camera.pos + camera.forward() * 6.5;
-        let (focus_y, y_ceil, band) = if camera.pos.y < -0.5 {
-            (-4.5, -1.6, 0u8)
-        } else if camera.pos.y < 6.8 {
-            (2.0, 4.6, 1u8)
-        } else {
-            (9.0, 12.0, 2u8)
-        };
-        let focus = Vec3::new(f_xz.x, focus_y, f_xz.z);
-        // Place near plane just below ceiling height y_ceil so overhead ceiling/roof slabs clip out.
-        let dist = ((y_ceil - focus.y) / key_dir.y.max(0.2)).max(2.0);
-        (focus, 16.0, dist, dist + 14.0, band)
+        let focus = camera.pos + camera.forward() * 8.0;
+        (focus, 20.0, 24.0, 56.0, 0)
     }
 }
 
@@ -284,54 +312,96 @@ pub(super) fn compute_light_scissor(
     })
 }
 
-pub(super) fn pack_ambient_param_array(
+pub fn pack_ambient_param_array(
     zone_env: &ZoneEnvironment,
     eval_env: &EvaluatedEnv,
     view: Mat4,
     level_scale: f32,
     has_cubemap: bool,
 ) -> [u8; 12352] {
+    const SH_C0: f32 = 0.886_227;
+    const SH_C1: f32 = 1.023_328;
+    const INV_SQRT_4_PI_NORM: f32 = std::f32::consts::FRAC_2_SQRT_PI;
+    const SH_AVG_L1_DIV: f32 = 1.954412;
+
     let mut out = [0u8; 12352];
     let mut prefix = [[0.0f32; 4]; 16];
-    // `bg_composite.shpk` natively multiplies ambient/sky SH by GBuffer `m_SkyVisibility`,
-    // while night `ambient_attenuation` (2.0 in `genv_h1i0.envb`) dims ambient indirect bounce.
-    let night_atten = 1.0 / (1.0 + 0.28 * eval_env.ambient_attenuation.max(0.0));
-    let scale = eval_env.ambient_scale * night_atten;
+    let amb_scale_sq = eval_env.ambient_scale * eval_env.ambient_scale;
+    let env_level = 0.1 + 0.9 * level_scale;
 
-    let sh_view = |sh: [f32; 4], add_l0: f32| -> [f32; 4] {
+    let sh_to_view = |sh: [f32; 4], scale: f32, add_l0: f32| -> [f32; 4] {
         let d = (view * Vec4::new(sh[0], sh[1], sh[2], 0.0)).truncate();
         [
-            d.x * scale,
-            d.y * scale,
-            d.z * scale,
-            (sh[3] * scale + add_l0).max(0.0),
+            d.x * scale * SH_C1,
+            d.y * scale * SH_C1,
+            d.z * scale * SH_C1,
+            (sh[3] * scale + add_l0).max(0.0) * SH_C0,
         ]
     };
+    let max_sh_norm = |a: [f32; 4], b: [f32; 4], c: [f32; 4]| -> f32 {
+        let n = |v: [f32; 4]| v[3].abs() + Vec3::new(v[0], v[1], v[2]).length();
+        1.0f32.max(n(a)).max(n(b)).max(n(c))
+    };
 
-    let extra = [
-        eval_env.extra_ambient_rgb[0] * eval_env.extra_ambient_intensity,
-        eval_env.extra_ambient_rgb[1] * eval_env.extra_ambient_intensity,
-        eval_env.extra_ambient_rgb[2] * eval_env.extra_ambient_intensity,
+    let mut amb_r = sh_to_view(eval_env.amb_sh_r, amb_scale_sq, 0.0);
+    let mut amb_g = sh_to_view(eval_env.amb_sh_g, amb_scale_sq, 0.0);
+    let mut amb_b = sh_to_view(eval_env.amb_sh_b, amb_scale_sq, 0.0);
+    let amb_recip = max_sh_norm(amb_r, amb_g, amb_b);
+    for v in [&mut amb_r, &mut amb_g, &mut amb_b] {
+        for x in v.iter_mut() {
+            *x /= amb_recip;
+        }
+    }
+    prefix[4] = amb_r;
+    prefix[5] = amb_g;
+    prefix[6] = amb_b;
+
+    let sh_avg = |sh: [f32; 4]| -> f32 {
+        ((sh[3] * amb_scale_sq) / INV_SQRT_4_PI_NORM
+            + (sh[0] + sh[1] + sh[2]) * amb_scale_sq / SH_AVG_L1_DIV)
+            .max(0.0)
+    };
+    prefix[7] = [
+        sh_avg(eval_env.amb_sh_r),
+        sh_avg(eval_env.amb_sh_g),
+        sh_avg(eval_env.amb_sh_b),
+        amb_recip,
     ];
-    prefix[0] = [f32::from_bits(1), 1.0, 0.0, 0.0];
-    prefix[1] = sh_view(zone_env.sky_sh_r, extra[0] * 0.16);
-    prefix[2] = sh_view(zone_env.sky_sh_g, extra[1] * 0.16);
-    prefix[3] = sh_view(zone_env.sky_sh_b, extra[2] * 0.16);
-    prefix[4] = sh_view(zone_env.ambient_sh_r, 0.012 + extra[0] * 0.07);
-    prefix[5] = sh_view(zone_env.ambient_sh_g, 0.012 + extra[1] * 0.07);
-    prefix[6] = sh_view(zone_env.ambient_sh_b, 0.012 + extra[2] * 0.07);
 
-    prefix[7] = [0.0, 0.0, 0.0, 1.0];
-    prefix[8] = [0.0, 1.0, 0.0, 1.0];
+    let extra_int_sq = eval_env.extra_ambient_intensity * eval_env.extra_ambient_intensity;
+    let extra_sq = [
+        eval_env.extra_ambient_rgb[0] * extra_int_sq * env_level,
+        eval_env.extra_ambient_rgb[1] * extra_int_sq * env_level,
+        eval_env.extra_ambient_rgb[2] * extra_int_sq * env_level,
+    ];
+    let mut sky_r = sh_to_view(zone_env.sky_sh_r, amb_scale_sq * env_level, extra_sq[0]);
+    let mut sky_g = sh_to_view(zone_env.sky_sh_g, amb_scale_sq * env_level, extra_sq[1]);
+    let mut sky_b = sh_to_view(zone_env.sky_sh_b, amb_scale_sq * env_level, extra_sq[2]);
+    let sky_recip = max_sh_norm(sky_r, sky_g, sky_b);
+    for v in [&mut sky_r, &mut sky_g, &mut sky_b] {
+        for x in v.iter_mut() {
+            *x /= sky_recip;
+        }
+    }
+    prefix[0] = [f32::from_bits(1), sky_recip, 0.0, 0.0];
+    prefix[1] = sky_r;
+    prefix[2] = sky_g;
+    prefix[3] = sky_b;
+
+    let slope = eval_env.ambient_attenuation * 0.001;
+    let intercept = slope * eval_env.ambient_atten_param0 + 1.0;
+    prefix[8] = [slope, intercept, eval_env.ambient_atten_param1, 1.0];
+
+    let x = 1.0f32;
+    let lum = zone_env.sky_vis_sh_l0 / INV_SQRT_4_PI_NORM;
+    let refl_scale = if x > 0.001 {
+        x / (x + (1.0 - x) * lum).max(1e-4)
+    } else {
+        x
+    };
+    let refl_offset = 1.0 - refl_scale;
     prefix[9] = if has_cubemap {
-        [
-            eval_env.reflection_intensity
-                * (0.25 + 0.75 * level_scale)
-                * (0.55 + 0.45 * eval_env.daylight_factor),
-            0.0,
-            1.0,
-            0.0,
-        ]
+        [refl_scale, refl_offset, 1.0, 0.0]
     } else {
         [0.0, 1.0, 0.0, 0.0]
     };

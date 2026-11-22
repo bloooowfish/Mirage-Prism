@@ -748,3 +748,242 @@ fn light_volume_meshes_have_outward_ccw_winding() {
         );
     }
 }
+
+#[test]
+fn r9_local_light_intensity_sq_and_range() {
+    use crate::scene::{LightFalloffType, SceneLightShape};
+
+    let game = Path::new(GAME_DIR);
+    let db = Path::new(DB_PATH);
+    if !game.exists() || !db.exists() {
+        println!("Skipping: game dir or world.db missing");
+        return;
+    }
+    let mut assets = GameAssets::open(game).expect("open GameAssets");
+    let scene = Scene::build_estate(&mut assets, Some(db), 34_000_003, false, None)
+        .expect("build estate 34000003 scene");
+
+    let chandelier = scene
+        .point_lights
+        .iter()
+        .find(|l| {
+            l.is_chandelier
+                && l.shape == SceneLightShape::Point
+                && (l.intensity - 4.0).abs() < 1e-3
+        })
+        .expect("expected I=4.0 chandelier point light in estate 34000003");
+    let max_c = chandelier.color_linear[0]
+        .max(chandelier.color_linear[1])
+        .max(chandelier.color_linear[2]);
+    assert!(
+        (max_c - 16.0).abs() < 0.25,
+        "chandelier intensity^2 expected ~16.0, got {max_c} ({:?})",
+        chandelier.color_linear
+    );
+    assert_eq!(chandelier.falloff_type, LightFalloffType::Quadratic);
+    assert!((chandelier.range_rate - 1.0).abs() < 1e-4);
+    assert!((chandelier.attenuation_scale - 1.0).abs() < 1e-4);
+    assert!(
+        (chandelier.effective_range - 28.56).abs() < 0.5,
+        "chandelier effective_range={}",
+        chandelier.effective_range
+    );
+    assert!(
+        chandelier.ssao_omnishadows,
+        "lmp_s0_m0056.sgb light should decode SSAO_Omnishadows=1 from +0x55"
+    );
+
+    let window_flat = scene
+        .point_lights
+        .iter()
+        .find(|l| l.shape == SceneLightShape::Flat && l.follows_directional_light)
+        .expect("expected TimeAdjusted window Flat light in estate 34000003");
+    let wf_max = window_flat.color_linear[0]
+        .max(window_flat.color_linear[1])
+        .max(window_flat.color_linear[2]);
+    assert!(
+        (wf_max - 100.0).abs() < 1.0,
+        "window flat I=10.0 squared max_c expected ~100.0, got {wf_max}"
+    );
+    assert_eq!(window_flat.falloff_type, LightFalloffType::Cubic);
+    assert!((window_flat.range_rate - 2.0).abs() < 1e-4);
+    assert!(window_flat.follows_directional_light);
+}
+
+#[test]
+fn r9_plane_light_skew_and_fade_params() {
+    use crate::assets::env::ZoneEnvironment;
+    use crate::renderer::{compute_plane_skew, pack_local_light_param};
+    use crate::scene::{LightFalloffType, SceneLight, SceneLightShape};
+    use glam::{Mat4, Vec3};
+
+    let light = SceneLight {
+        shape: SceneLightShape::Flat,
+        position: Vec3::new(0.0, 2.0, -4.0),
+        direction: Vec3::Z,
+        world: Mat4::from_translation(Vec3::new(0.0, 2.0, -4.0)),
+        world_scale: 1.0,
+        color_linear: [100.0, 100.0, 100.0],
+        intensity: 10.0,
+        falloff_type: LightFalloffType::Cubic,
+        range_rate: 2.0,
+        effective_range: 13.66,
+        attenuation_scale: 0.5,
+        spot_angle_deg: 0.0,
+        spot_cone_falloff_deg: 25.0,
+        flat_skew_rad: [0.0, 0.0],
+        specular_enabled: true,
+        bg_shadow_enabled: true,
+        from_furniture: false,
+        is_chandelier: false,
+        texture_path: None,
+        follows_directional_light: true,
+        ssao_omnishadows: false,
+        plane_extents: [0.7, 1.0],
+    };
+
+    let mut eval_env = ZoneEnvironment::default().evaluate(12.0);
+    eval_env.sun_dir = Vec3::new(0.0, 0.5, -1.0).normalize();
+    eval_env.dir_light_color_sq = [0.25, 0.25, 0.25];
+    eval_env.local_specular_gain_sq = 1.0;
+
+    let (ray_local, _wd, incidence_cos, _m_world_skew) = compute_plane_skew(&light, &eval_env);
+    assert!(incidence_cos > 0.8 && ray_local.z > 0.8);
+
+    let bytes = pack_local_light_param(
+        &light,
+        &eval_env,
+        Mat4::IDENTITY,
+        Mat4::IDENTITY,
+        Mat4::IDENTITY,
+        1.0,
+        1.0,
+    );
+    let rows: &[[f32; 4]] = bytemuck::cast_slice(&bytes);
+    let f = 25.0 / 50.0;
+    let diag = 0.7f32.hypot(1.0);
+    assert!((rows[7][0] - diag / f).abs() < 1e-4);
+    assert!((rows[7][1] - diag / f).abs() < 1e-4);
+    assert!((rows[8][0] - 1.0 / (0.7 + 2.0 * f)).abs() < 1e-4);
+    assert!((rows[8][1] - 1.0 / (1.0 + 2.0 * f)).abs() < 1e-4);
+    assert!((rows[5][2] - 13.66).abs() < 1e-4);
+    assert!((rows[5][3] - 1.0).abs() < 1e-4);
+    // Must not double-multiply by light.intensity; applies dir_light * incidence_cos cleanly
+    let expected_diff = 100.0 * 0.25 * incidence_cos;
+    assert!((rows[2][0] - expected_diff).abs() < 1e-3);
+
+    // Opposite-facing window receives zero incidence
+    eval_env.sun_dir = Vec3::new(0.0, 0.5, 1.0).normalize();
+    let (_, _, opp_cos, _) = compute_plane_skew(&light, &eval_env);
+    assert_eq!(opp_cos, 0.0);
+}
+
+#[test]
+fn r9_ambient_sh_norm_and_light_level() {
+    use crate::renderer::{
+        env_light_level_scale, light_level_scale, pack_ambient_param_array, sky_visibility_scale,
+    };
+    use glam::{Mat4, Vec3};
+    use physis::lgb::Lgb;
+    use physis::{Platform, ReadableFile};
+
+    assert!((env_light_level_scale(5) - 0.1).abs() < 1e-6);
+    assert!((env_light_level_scale(0) - 1.0).abs() < 1e-6);
+    assert!((sky_visibility_scale(5) - 0.01).abs() < 1e-6);
+    assert!((sky_visibility_scale(0) - 1.0).abs() < 1e-6);
+
+    let dir = Path::new(GAME_DIR);
+    if !dir.exists() {
+        println!("Skipping: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    let bg_name = assets.territory_bg.get(&1251).unwrap().clone();
+    let lgb_bytes = assets
+        .read_bytes("bg/ffxiv/hou_xx/ind/h1i3/level/bg.lgb")
+        .unwrap();
+    let lgb = Lgb::from_existing(Platform::Win32, &lgb_bytes).unwrap();
+    let env = crate::assets::env::load_zone_environment(&mut assets, &bg_name, &lgb);
+    assert!(
+        env.ambient_sh_r[1] < 0.0,
+        "evl10854176.amb R.l1_y should preserve retail negative value without flip"
+    );
+
+    let night = env.evaluate(0.0);
+    let amb_bytes =
+        pack_ambient_param_array(&env, &night, Mat4::IDENTITY, light_level_scale(5), true);
+    let prefix: &[[f32; 4]] = bytemuck::cast_slice(&amb_bytes[..256]);
+    assert!((prefix[8][0] - 0.002).abs() < 1e-6);
+    assert!((prefix[8][1] - 1.10).abs() < 1e-5);
+    assert!((prefix[8][2] - 0.01).abs() < 1e-6);
+
+    let norm_r = prefix[4][3].abs() + Vec3::new(prefix[4][0], prefix[4][1], prefix[4][2]).length();
+    assert!(norm_r <= 1.0001, "normalized R SH L1+L0={norm_r}");
+    assert!(prefix[7][3] >= 1.0);
+    let expected_r_l0 = night.amb_sh_r[3] * night.ambient_scale.powi(2) * 0.886_227;
+    assert!((prefix[4][3] * prefix[7][3] - expected_r_l0).abs() < 1e-4);
+}
+
+#[test]
+fn r9_tonemap_lut_1024_and_envb_params() {
+    use physis::lgb::Lgb;
+    use physis::{Platform, ReadableFile};
+
+    let dir = Path::new(GAME_DIR);
+    if !dir.exists() {
+        println!("Skipping: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    let bg_name = assets.territory_bg.get(&1251).unwrap().clone();
+    let lgb_bytes = assets
+        .read_bytes("bg/ffxiv/hou_xx/ind/h1i3/level/bg.lgb")
+        .unwrap();
+    let lgb = Lgb::from_existing(Platform::Win32, &lgb_bytes).unwrap();
+    let env = crate::assets::env::load_zone_environment(&mut assets, &bg_name, &lgb);
+    let noon = env.evaluate(12.0);
+
+    assert!((noon.tonemap_blend - 0.10).abs() < 1e-4);
+    assert!((noon.tonemap_curve_blend - 0.95).abs() < 1e-4);
+    assert!((noon.tonemap_key_lum - 0.30).abs() < 1e-4);
+    assert!((noon.tonemap_min_exp - 1.0).abs() < 1e-4);
+    assert!((noon.tonemap_max_exp - 3.0).abs() < 1e-4);
+    assert!((noon.tonemap_adapt_rate - 2.0).abs() < 1e-4);
+    assert_eq!(noon.fake_specular_count, 3);
+    assert!((noon.fake_specular_colors[0][0] - ((229.0f32 / 255.0) * 0.05).powi(2)).abs() < 1e-5);
+    assert!((noon.fake_specular_colors[0][1] - ((242.0f32 / 255.0) * 0.05).powi(2)).abs() < 1e-5);
+    assert!((noon.fake_specular_colors[0][2] - ((255.0f32 / 255.0) * 0.05).powi(2)).abs() < 1e-5);
+}
+
+#[test]
+fn r9_bloom_order_and_glare_alpha() {
+    use crate::renderer::pack_fake_specular_param;
+    use glam::Mat4;
+
+    let dirs = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    let cols = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]];
+    let bytes = pack_fake_specular_param(&dirs, &cols, Mat4::IDENTITY);
+    assert_eq!(bytes.len(), 96);
+    let rows: &[[f32; 4]] = bytemuck::cast_slice(&bytes);
+    assert_eq!(rows[0], [-1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(rows[1], [1.0, 2.0, 3.0, 0.0]);
+    assert_eq!(rows[4], [0.0, 0.0, -1.0, 0.0]);
+    assert_eq!(rows[5], [7.0, 8.0, 9.0, 0.0]);
+
+    let dir = Path::new(GAME_DIR);
+    if !dir.exists() {
+        println!("Skipping: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    for path in [
+        "shader/sm5/posteffect/BrightPassFilterUpdate.shcd",
+        "shader/sm5/posteffect/ToneMapLut.shcd",
+        "shader/sm5/posteffect/GlareComposite.shcd",
+        "shader/sm5/posteffect/ViewDepth.shcd",
+    ] {
+        let shcd_bytes = assets.read_bytes(path).unwrap();
+        let prog = crate::assets::shcd::ShcdProgram::parse(path, &shcd_bytes).unwrap();
+        assert_eq!(&prog.bytecode[0..4], b"DXBC", "invalid DXBC in {path}");
+    }
+}

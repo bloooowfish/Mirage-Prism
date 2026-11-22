@@ -315,11 +315,13 @@ impl OmniShadowBank {
             let Some(l) = lights.get(entry.light_idx) else {
                 continue;
             };
-            let (_, shadow_dir) = compute_flat_window_ray(l, eval_env);
+            let (_, shadow_dir, _, m_world_skew) = compute_plane_skew(l, eval_env);
             let [hx, hy] = entry.plane_half_extents;
             let proj = ortho_rh_d3d11(-hx, hx, -hy, hy, entry.near, entry.far);
-            let view = shadow_look_at_rh_dir(entry.light_pos, shadow_dir, entry.light_up);
+            let up = (m_world_skew * Vec3::Y).normalize_or(entry.light_up);
+            let view = shadow_look_at_rh_dir(entry.light_pos, shadow_dir, up);
             entry.light_dir = shadow_dir;
+            entry.light_up = up;
             entry.face_world_to_atlas[0] = tex_bias * proj * view;
 
             let vp = D3D11_VIEWPORT {
@@ -358,38 +360,39 @@ impl OmniShadowBank {
     }
 }
 
-/// Computes `(ray_local, world_dir)` for a window `Flat` light aligned between `planelighting` and `Plane` shadows.
-pub fn compute_flat_window_ray(light: &SceneLight, eval_env: &EvaluatedEnv) -> (Vec3, Vec3) {
+/// Computes `(ray_local, world_dir, incidence_cos, m_world_skew)` for a `PlaneLight` (`Shape == 3`).
+///
+/// Matches FFXIV 7.58 `0x1402CF7E0`:
+/// - `TimeAdjusted` (`PostColor[0] != 0`): `M_skew = RotMat(DirLight) * inv(RotMat(Plane))`
+/// - Fixed skew: `M_skew = RotX(skew.x) * RotY(skew.y)` (in radians)
+/// - `M_world_skew = M_skew * RotMat(Plane)`, `incidence_cos = clamp(M_skew[2][2], 0, 1)`
+pub fn compute_plane_skew(
+    light: &SceneLight,
+    eval_env: &EvaluatedEnv,
+) -> (Vec3, Vec3, f32, glam::Mat3) {
     let px = light.world.x_axis.truncate().normalize_or(Vec3::X);
     let py = light.world.y_axis.truncate().normalize_or(Vec3::Y);
     let pz = light.world.z_axis.truncate().normalize_or(Vec3::Z);
-    let plane_world = Mat4::from_cols(
-        px.extend(0.0),
-        py.extend(0.0),
-        pz.extend(0.0),
-        light.position.extend(1.0),
-    );
-    let (sx, sy) = if light.follows_directional_light {
-        let sun_local = (plane_world.inverse() * Vec4::from((-eval_env.sun_dir, 0.0))).truncate();
-        let z_denom = sun_local.z.abs().max(0.45);
-        let tilt_y = (sun_local.y / z_denom).clamp(-0.68, -0.45);
-        ((sun_local.x / z_denom).clamp(-0.28, 0.28), tilt_y)
+    let plane_rot = glam::Mat3::from_cols(px, py, pz);
+
+    let (m_skew, m_world_skew) = if light.follows_directional_light {
+        let dz = (-eval_env.sun_dir).normalize_or(pz);
+        let up_ref = if dz.y.abs() < 0.99 { Vec3::Y } else { Vec3::Z };
+        let dx = up_ref.cross(dz).normalize_or(px);
+        let dy = dz.cross(dx).normalize_or(py);
+        let dir_rot = glam::Mat3::from_cols(dx, dy, dz);
+        (plane_rot.transpose() * dir_rot, dir_rot)
     } else {
-        (
-            light.flat_skew_rad[0].clamp(-0.75, 0.75),
-            if light.flat_skew_rad[1].abs() < 0.05 {
-                -0.45
-            } else {
-                light.flat_skew_rad[1].clamp(-0.75, 0.75)
-            },
-        )
+        // Row-vector DX `RotX(rx) * RotY(ry)` equals col-vector `RotY(ry) * RotX(rx)` for +Z ray.
+        let m_skew = glam::Mat3::from_rotation_y(light.flat_skew_rad[1])
+            * glam::Mat3::from_rotation_x(light.flat_skew_rad[0]);
+        (m_skew, plane_rot * m_skew)
     };
-    let rz = (sx.cos() * sy.cos()).max(0.30);
-    let ray_local = Vec3::new(sx.sin(), sy.sin(), rz).normalize();
-    let world_dir = (plane_world * Vec4::from((ray_local, 0.0)))
-        .truncate()
-        .normalize_or(light.direction);
-    (ray_local, world_dir)
+
+    let ray_local = (m_skew * Vec3::Z).normalize_or(Vec3::Z);
+    let world_dir = (m_world_skew * Vec3::Z).normalize_or(pz);
+    let incidence_cos = ray_local.z.clamp(0.0, 1.0);
+    (ray_local, world_dir, incidence_cos, m_world_skew)
 }
 
 pub fn pack_omni_shadow_param(entry: &BakedLocalShadow, inv_cam_view: Mat4) -> [u8; 672] {
@@ -599,11 +602,13 @@ fn create_plane_shadow_entry(
     let (dsv, srv) = create_depth_target(device, PLANE_SHADOW_SIZE)?;
     let near = 0.15f32;
     let far = l.effective_range.clamp(2.0, 24.0);
-    let hx = (l.plane_extents[0] * 2.4).clamp(1.2, 8.0);
-    let hy = (l.plane_extents[1] * 2.4).clamp(1.2, 8.0);
+    let f = (l.spot_cone_falloff_deg / 50.0).max(0.0001);
+    let hx = 0.5 * (l.plane_extents[0] + 2.0 * f);
+    let hy = 0.5 * (l.plane_extents[1] + 2.0 * f);
     let eye = l.position + l.direction * 0.45;
-    let shadow_dir = (l.direction + Vec3::new(0.0, -0.58, 0.0)).normalize_or(l.direction);
-    let up = l.world.y_axis.truncate().normalize_or(Vec3::Y);
+    let default_env = crate::assets::env::ZoneEnvironment::default().evaluate(12.0);
+    let (_, shadow_dir, _, m_world_skew) = compute_plane_skew(l, &default_env);
+    let up = (m_world_skew * Vec3::Y).normalize_or(Vec3::Y);
     let proj = ortho_rh_d3d11(-hx, hx, -hy, hy, near, far);
     let view = shadow_look_at_rh_dir(eye, shadow_dir, up);
     let tex_bias = Mat4::from_cols(

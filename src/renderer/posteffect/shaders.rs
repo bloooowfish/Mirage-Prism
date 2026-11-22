@@ -179,3 +179,32 @@ VSOut VSMain(uint id : SV_VertexID) {
     return o;
 }
 "#;
+
+pub(super) const VIEW_DEPTH_PS_HLSL: &str = r#"
+cbuffer ViewDepthParam : register(b0) {
+    float4 g_CamNearFar;
+};
+Texture2D<float> tDepth : register(t0);
+SamplerState sPoint : register(s0);
+float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    float z = tDepth.Sample(sPoint, uv);
+    bool isSky = (z <= 1e-6);
+    float d = isSky
+        ? 6502.5
+        : clamp((g_CamNearFar.x * g_CamNearFar.y) / max(z * (g_CamNearFar.y - g_CamNearFar.x) + g_CamNearFar.x, 1e-4), 0.0, 6502.5);
+    float hi = floor(d / 25.5);
+    float r = saturate(hi / 255.0);
+    float g = saturate((d - 25.5 * hi) / 25.5);
+    float sky = isSky ? 1.0 : 0.0;
+    return float4(r, g, 1.0 - sky, sky);
+}
+"#;
+
+pub(super) const GLARE_SRC_PS_HLSL: &str = r#"
+Texture2D<float4> tHdr : register(t0);
+SamplerState sLinear : register(s0);
+float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    float4 c = max(tHdr.Sample(sLinear, uv), 0.0);
+    return float4(c.rgb * c.rgb, c.a);
+}
+"#;

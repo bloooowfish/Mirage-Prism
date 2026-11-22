@@ -7,33 +7,28 @@ use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BLEND_ONE, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_ZERO, D3D11_COLOR_WRITE_ENABLE_ALL,
     D3D11_COLOR_WRITE_ENABLE_BLUE, D3D11_COLOR_WRITE_ENABLE_GREEN, D3D11_COLOR_WRITE_ENABLE_RED,
-    D3D11_SUBRESOURCE_DATA, D3D11_VIEWPORT, ID3D11BlendState, ID3D11Buffer,
-    ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
-    ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
-    ID3D11Texture2D, ID3D11VertexShader,
+    D3D11_VIEWPORT, ID3D11BlendState, ID3D11Buffer, ID3D11DepthStencilState, ID3D11Device,
+    ID3D11DeviceContext, ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView,
+    ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
 };
-use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
-};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT;
 
 use self::resources::{
-    BlurStepParam, LumTarget, PostTargets, build_color_filter_cb, create_blend, create_color_lut_tex,
-    create_disabled_ds, create_dyn_cb, create_dynamic_rgba16f_tex, create_ps, create_rt, create_vs,
-    load_shcd_ps, write_cb,
+    BlurStepParam, LumTarget, PostTargets, build_color_filter_cb, create_blend,
+    create_blend_separate, create_color_lut_tex, create_disabled_ds, create_dyn_cb,
+    create_dynamic_rgba16f_tex, create_ps, create_rt, create_vs, load_shcd_ps, write_cb,
 };
 use self::shaders::{
-    BLOOM_BLUR_VS_HLSL, COPY_PS_HLSL, LUM_VS_HLSL, LUMA_PREP_PS_HLSL, POST_VS_HLSL,
-    TAA_RESOLVE_PS_HLSL,
+    BLOOM_BLUR_VS_HLSL, COPY_PS_HLSL, GLARE_SRC_PS_HLSL, LUM_VS_HLSL, LUMA_PREP_PS_HLSL,
+    POST_VS_HLSL, TAA_RESOLVE_PS_HLSL, VIEW_DEPTH_PS_HLSL,
 };
 use crate::assets::GameAssets;
 use crate::assets::env::{EvaluatedEnv, ZoneEnvironment};
-use crate::renderer::gpu_cache::create_2d_srv;
 
 /// Native FFXIV 7.58 post-processing chain:
-/// `ToneMapLut` -> `ToneMapping` (fixing `bg_composite` `sqrt` encoding) ->
-/// optional Bloom (`BrightPassFilterUpdate` -> 2x `BloomBlur_Linear` -> `GlareComposite`) ->
-/// optional `ColorFilter` -> Temporal Anti-Aliasing (`TAA_RESOLVE_PS_HLSL` + CAS sharpen) ->
-/// Luma pack -> `FXAA`.
+/// Eye Adaptation -> Bloom (`ViewDepth` + `GlareSource` + `BrightPassFilterUpdate` +
+/// 3-mip `BloomBlur_Linear` + `GlareComposite` onto `hdr_rtv`) -> `ToneMapLut` (`1024x1`) ->
+/// `ToneMapping` -> `ColorFilter` -> `TAA` + `FXAA`.
 pub struct PostEffectPipeline {
     post_vs: ID3D11VertexShader,
     bloom_vs: ID3D11VertexShader,
@@ -41,6 +36,8 @@ pub struct PostEffectPipeline {
     luma_ps: ID3D11PixelShader,
     copy_ps: ID3D11PixelShader,
     taa_ps: ID3D11PixelShader,
+    view_depth_ps: ID3D11PixelShader,
+    glare_src_ps: ID3D11PixelShader,
     ps_measure_lum_init: ID3D11PixelShader,
     ps_measure_lum_iter: ID3D11PixelShader,
     ps_measure_lum_final: ID3D11PixelShader,
@@ -61,7 +58,6 @@ pub struct PostEffectPipeline {
     adapted_auto: [LumTarget; 2],
     adapt_idx: usize,
     adapt_valid: bool,
-    bright_geom_srv: ID3D11ShaderResourceView,
     color_lut_srv: ID3D11ShaderResourceView,
 
     cb_common_tex: ID3D11Buffer,
@@ -69,6 +65,7 @@ pub struct PostEffectPipeline {
     cb_lum_mul: ID3D11Buffer,
     cb_adapt: ID3D11Buffer,
     cb_tonemap: ID3D11Buffer,
+    cb_view_depth: ID3D11Buffer,
     cb_brightpass: ID3D11Buffer,
     cb_blur_step: ID3D11Buffer,
     cb_glare: ID3D11Buffer,
@@ -102,6 +99,8 @@ impl PostEffectPipeline {
         let luma_ps = create_ps(device, LUMA_PREP_PS_HLSL, "PSMain")?;
         let copy_ps = create_ps(device, COPY_PS_HLSL, "PSMain")?;
         let taa_ps = create_ps(device, TAA_RESOLVE_PS_HLSL, "PSMain")?;
+        let view_depth_ps = create_ps(device, VIEW_DEPTH_PS_HLSL, "PSMain")?;
+        let glare_src_ps = create_ps(device, GLARE_SRC_PS_HLSL, "PSMain")?;
 
         let ps_measure_lum_init =
             load_shcd_ps(device, assets, "shader/sm5/posteffect/MeasureLumInitial.shcd")?;
@@ -126,7 +125,7 @@ impl PostEffectPipeline {
         let ps_fxaa = load_shcd_ps(device, assets, "shader/sm5/posteffect/FXAA.shcd")?;
 
         let (_, tonemap_lut_rtv, tonemap_lut_srv) =
-            create_rt(device, 256, 1, DXGI_FORMAT_R16G16B16A16_FLOAT)?;
+            create_rt(device, 1024, 1, DXGI_FORMAT_R16G16B16A16_FLOAT)?;
 
         let (adapted_lum_tex, adapted_lum_srv) = create_dynamic_rgba16f_tex(device, 1, 1)?;
         let lum_chain = [
@@ -137,20 +136,6 @@ impl PostEffectPipeline {
         ];
         let adapted_auto = [LumTarget::new(device, 1)?, LumTarget::new(device, 1)?];
 
-        // Dummy geometry depth tag for BrightPassFilterUpdate ([1.0, 1.0, 0.0, 1.0])
-        let bright_geom_bytes = [255u8, 255, 0, 255];
-        let bright_geom_srv = create_2d_srv(
-            device,
-            DXGI_FORMAT_R8G8B8A8_UNORM,
-            1,
-            1,
-            &[D3D11_SUBRESOURCE_DATA {
-                pSysMem: bright_geom_bytes.as_ptr().cast(),
-                SysMemPitch: 4,
-                SysMemSlicePitch: 0,
-            }],
-        )?;
-
         let (_, color_lut_srv) = create_color_lut_tex(device, env)?;
 
         let cb_common_tex = create_dyn_cb(device, 16)?;
@@ -158,6 +143,7 @@ impl PostEffectPipeline {
         let cb_lum_mul = create_dyn_cb(device, 16)?;
         let cb_adapt = create_dyn_cb(device, 16)?;
         let cb_tonemap = create_dyn_cb(device, 32)?;
+        let cb_view_depth = create_dyn_cb(device, 16)?;
         let cb_brightpass = create_dyn_cb(device, 16)?;
         let cb_blur_step = create_dyn_cb(device, 16)?;
         let cb_glare = create_dyn_cb(device, 16)?;
@@ -174,10 +160,12 @@ impl PostEffectPipeline {
             D3D11_BLEND_ZERO,
             D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
         )?;
-        let bs_glare_add = create_blend(
+        let bs_glare_add = create_blend_separate(
             device,
             true,
             D3D11_BLEND_SRC_ALPHA,
+            D3D11_BLEND_ONE,
+            D3D11_BLEND_ZERO,
             D3D11_BLEND_ONE,
             D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
         )?;
@@ -197,6 +185,8 @@ impl PostEffectPipeline {
             luma_ps,
             copy_ps,
             taa_ps,
+            view_depth_ps,
+            glare_src_ps,
             ps_measure_lum_init,
             ps_measure_lum_iter,
             ps_measure_lum_final,
@@ -216,13 +206,13 @@ impl PostEffectPipeline {
             adapted_auto,
             adapt_idx: 0,
             adapt_valid: false,
-            bright_geom_srv,
             color_lut_srv,
             cb_common_tex,
             cb_lum_step,
             cb_lum_mul,
             cb_adapt,
             cb_tonemap,
+            cb_view_depth,
             cb_brightpass,
             cb_blur_step,
             cb_glare,
@@ -256,10 +246,19 @@ impl PostEffectPipeline {
         self.taa_history_valid = false;
     }
 
+    pub fn current_adapted_lum_srv(&self, enable_auto_exposure: bool) -> &ID3D11ShaderResourceView {
+        if enable_auto_exposure && self.adapt_valid {
+            &self.adapted_auto[self.adapt_idx].srv
+        } else {
+            &self.adapted_lum_srv
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn execute(
         &mut self,
         ctx: &ID3D11DeviceContext,
+        hdr_rtv: &ID3D11RenderTargetView,
         hdr_srv: &ID3D11ShaderResourceView,
         depth_copy_srv: &ID3D11ShaderResourceView,
         velocity_srv: &ID3D11ShaderResourceView,
@@ -268,6 +267,8 @@ impl PostEffectPipeline {
         point_clamp: &ID3D11SamplerState,
         rs_cull_none: &ID3D11RasterizerState,
         env: &EvaluatedEnv,
+        cam_near: f32,
+        cam_far: f32,
         exposure: f32,
         dt_sec: f32,
         enable_auto_exposure: bool,
@@ -297,11 +298,23 @@ impl PostEffectPipeline {
             dt_sec,
             enable_auto_exposure,
         )?;
-        self.run_tonemapping(ctx, hdr_srv, &active_lum_srv, linear_clamp, point_clamp, env, w, h)?;
 
         if enable_bloom {
-            self.run_bloom(ctx, hdr_srv, linear_clamp, point_clamp, w, h)?;
+            self.run_bloom(
+                ctx,
+                hdr_rtv,
+                hdr_srv,
+                depth_copy_srv,
+                linear_clamp,
+                point_clamp,
+                cam_near,
+                cam_far,
+                w,
+                h,
+            )?;
         }
+
+        self.run_tonemapping(ctx, hdr_srv, &active_lum_srv, linear_clamp, point_clamp, env, w, h)?;
 
         let use_cf = self.run_color_filter(ctx, linear_clamp, env)?;
         self.run_taa_and_fxaa(
@@ -395,12 +408,14 @@ impl PostEffectPipeline {
 
         let prev_idx = self.adapt_idx;
         let next_idx = 1 - prev_idx;
-        let adapt_rate = if !self.adapt_valid {
+        let adapt_speed = 10.0f32.powf(env.tonemap_adapt_rate - 1.0);
+        let z = if !self.adapt_valid {
             1.0
         } else {
-            (dt_sec * 3.0).clamp(0.05, 1.0)
+            (1.0 - 0.98f32.powf(dt_sec * adapt_speed * 30.0)).clamp(0.01, 1.0)
         };
-        let adapt_cb = [0.65f32, 1.65, adapt_rate, 0.18 * exposure];
+        let key_sq = (env.tonemap_key_lum * env.tonemap_key_lum) * exposure;
+        let adapt_cb = [env.tonemap_min_exp, env.tonemap_max_exp, z, key_sq];
         write_cb(ctx, &self.cb_adapt, cast_slice(&adapt_cb))?;
         unsafe {
             ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
@@ -447,23 +462,28 @@ impl PostEffectPipeline {
         h: f32,
     ) -> Result<()> {
         let empty_srvs: [Option<ID3D11ShaderResourceView>; 4] = Default::default();
-        // cToneMapParam[2]: max_lum = 8.0, LUT width = 256
-        let max_lum = 8.0f32;
-        let lut_w = 256.0f32;
+        // Retail cToneMapParam (`0x140365BB0`): max_lum = 4.0, LUT width = 1024
+        let max_lum = 4.0f32;
+        let lut_w = 1024.0f32;
         let tm_params: [[f32; 4]; 2] = [
-            [1.0, env.tonemap_curve_blend.clamp(0.0, 1.0), 1.0 / max_lum, 0.0],
+            [
+                env.tonemap_blend.clamp(0.0, 1.0),
+                env.tonemap_curve_blend.clamp(0.0, 1.0),
+                1.0 / max_lum,
+                0.0,
+            ],
             [
                 0.5 / lut_w,
                 1.0 - 0.5 / lut_w,
-                max_lum / (1.0 - 1.0 / lut_w),
-                max_lum * 0.5 / (lut_w - 1.0),
+                lut_w * max_lum / (lut_w - 1.0),
+                0.5 * max_lum / (lut_w - 1.0),
             ],
         ];
         write_cb(ctx, &self.cb_tonemap, cast_slice(&tm_params))?;
         write_cb(ctx, &self.cb_common_tex, cast_slice(&[1.0f32, 1.0, 0.0, 0.0]))?;
 
         unsafe {
-            // 1. ToneMapLut.shcd -> 256x1 R16G16B16A16_FLOAT LUT
+            // 1. ToneMapLut.shcd -> 1024x1 R16G16B16A16_FLOAT LUT
             ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
                 TopLeftX: 0.0,
                 TopLeftY: 0.0,
@@ -507,23 +527,30 @@ impl PostEffectPipeline {
             );
             ctx.Draw(3, 0);
             ctx.PSSetShaderResources(0, Some(&empty_srvs));
+            ctx.OMSetRenderTargets(None, None);
         }
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_bloom(
         &self,
         ctx: &ID3D11DeviceContext,
+        hdr_rtv: &ID3D11RenderTargetView,
         hdr_srv: &ID3D11ShaderResourceView,
+        depth_copy_srv: &ID3D11ShaderResourceView,
         linear_clamp: &ID3D11SamplerState,
         point_clamp: &ID3D11SamplerState,
+        cam_near: f32,
+        cam_far: f32,
         w: f32,
         h: f32,
     ) -> Result<()> {
         let empty_srvs: [Option<ID3D11ShaderResourceView>; 4] = Default::default();
         let bloom_dims = self.targets.bloom_dims;
         let (bw0, bh0) = (bloom_dims[0].0 as f32, bloom_dims[0].1 as f32);
-        write_cb(ctx, &self.cb_brightpass, cast_slice(&[0.72f32, 0.0, 0.0, 0.0]))?;
+        write_cb(ctx, &self.cb_view_depth, cast_slice(&[cam_near, cam_far, 0.0, 0.0]))?;
+        write_cb(ctx, &self.cb_brightpass, cast_slice(&[0.009803922f32, 0.0, 0.0, 0.0]))?;
 
         unsafe {
             let vp0 = D3D11_VIEWPORT {
@@ -535,18 +562,45 @@ impl PostEffectPipeline {
                 MaxDepth: 1.0,
             };
             ctx.RSSetViewports(Some(&[vp0]));
+            ctx.VSSetShader(&self.post_vs, None);
+            ctx.OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
 
-            // 3a. BrightPassFilterUpdate (quarter-res mip0)
+            // 3a. ViewDepth -> quarter-res sGeometry ([depthHi, depthLo, 1-sky, sky])
+            ctx.OMSetRenderTargets(
+                Some(&[Some(self.targets.view_depth_rtv.clone())]),
+                None,
+            );
+            ctx.PSSetShader(&self.view_depth_ps, None);
+            ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb_view_depth.clone())]));
+            ctx.PSSetShaderResources(0, Some(&[Some(depth_copy_srv.clone())]));
+            ctx.PSSetSamplers(0, Some(&[Some(point_clamp.clone())]));
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&empty_srvs));
+
+            // 3b. GlareSource -> squares sqrt-HDR into linear RGB while preserving HDR.a
+            ctx.OMSetRenderTargets(
+                Some(&[Some(self.targets.glare_src_rtv.clone())]),
+                None,
+            );
+            ctx.PSSetShader(&self.glare_src_ps, None);
+            ctx.PSSetShaderResources(0, Some(&[Some(hdr_srv.clone())]));
+            ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&empty_srvs));
+
+            // 3c. BrightPassFilterUpdate (quarter-res mip0, threshold = 2.5/255 = 0.009803922)
             ctx.OMSetRenderTargets(
                 Some(&[Some(self.targets.bloom_a_rtv[0].clone())]),
                 None,
             );
-            ctx.VSSetShader(&self.post_vs, None);
             ctx.PSSetShader(&self.ps_brightpass, None);
             ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb_brightpass.clone())]));
             ctx.PSSetShaderResources(
                 0,
-                Some(&[Some(hdr_srv.clone()), Some(self.bright_geom_srv.clone())]),
+                Some(&[
+                    Some(self.targets.glare_src_srv.clone()),
+                    Some(self.targets.view_depth_srv.clone()),
+                ]),
             );
             ctx.PSSetSamplers(
                 0,
@@ -555,7 +609,7 @@ impl PostEffectPipeline {
             ctx.Draw(3, 0);
             ctx.PSSetShaderResources(0, Some(&empty_srvs));
 
-            // 3b. Progressive 3-mip Gaussian H+V pyramid (quarter -> eighth -> sixteenth)
+            // 3d. Progressive 3-mip Gaussian H+V pyramid (quarter -> eighth -> sixteenth)
             ctx.VSSetShader(&self.bloom_vs, None);
             ctx.PSSetShader(&self.ps_bloom_blur, None);
             ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
@@ -606,7 +660,7 @@ impl PostEffectPipeline {
                 ctx.PSSetShaderResources(0, Some(&empty_srvs));
             }
 
-            // 3c. GlareComposite all 3 bloom tiers additively onto post_a (full-res)
+            // 3e. GlareComposite all 3 bloom tiers onto hdr_rtv (BEFORE ToneMapping), protecting HDR.a
             ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
                 TopLeftX: 0.0,
                 TopLeftY: 0.0,
@@ -615,12 +669,13 @@ impl PostEffectPipeline {
                 MinDepth: 0.0,
                 MaxDepth: 1.0,
             }]));
-            ctx.OMSetRenderTargets(Some(&[Some(self.targets.post_a_rtv.clone())]), None);
+            ctx.PSSetShaderResources(0, Some(&empty_srvs));
+            ctx.OMSetRenderTargets(Some(&[Some(hdr_rtv.clone())]), None);
             ctx.OMSetBlendState(&self.bs_glare_add, Some(&[0.0; 4]), 0xFFFF_FFFF);
             ctx.VSSetShader(&self.post_vs, None);
             ctx.PSSetShader(&self.ps_glare_comp, None);
             ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
-            const WEIGHTS: [f32; 3] = [0.10, 0.07, 0.05];
+            const WEIGHTS: [f32; 3] = [0.14 / 9.0, 0.09 / 81.0, 0.05 / 729.0];
             for (mip, &(dim_w, dim_h)) in bloom_dims.iter().enumerate() {
                 let (mw, mh) = (dim_w as f32, dim_h as f32);
                 write_cb(
@@ -637,6 +692,7 @@ impl PostEffectPipeline {
                 ctx.PSSetShaderResources(0, Some(&empty_srvs));
             }
             ctx.OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            ctx.OMSetRenderTargets(None, None);
         }
         Ok(())
     }

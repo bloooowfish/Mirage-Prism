@@ -54,6 +54,10 @@ pub(super) struct PostTargets {
     pub post_b_srv: ID3D11ShaderResourceView,
     pub taa_rtv: [ID3D11RenderTargetView; 2],
     pub taa_srv: [ID3D11ShaderResourceView; 2],
+    pub view_depth_rtv: ID3D11RenderTargetView,
+    pub view_depth_srv: ID3D11ShaderResourceView,
+    pub glare_src_rtv: ID3D11RenderTargetView,
+    pub glare_src_srv: ID3D11ShaderResourceView,
     pub bloom_a_rtv: [ID3D11RenderTargetView; 3],
     pub bloom_a_srv: [ID3D11ShaderResourceView; 3],
     pub bloom_b_rtv: [ID3D11RenderTargetView; 3],
@@ -75,6 +79,18 @@ impl PostTargets {
             create_rt(device, width, height, DXGI_FORMAT_R8G8B8A8_UNORM)?;
         let (_, taa1_rtv, taa1_srv) =
             create_rt(device, width, height, DXGI_FORMAT_R8G8B8A8_UNORM)?;
+        let (_, view_depth_rtv, view_depth_srv) = create_rt(
+            device,
+            bloom_dims[0].0,
+            bloom_dims[0].1,
+            DXGI_FORMAT_R8G8B8A8_UNORM,
+        )?;
+        let (_, glare_src_rtv, glare_src_srv) = create_rt(
+            device,
+            bloom_dims[0].0,
+            bloom_dims[0].1,
+            DXGI_FORMAT_R16G16B16A16_FLOAT,
+        )?;
         let (_, ba0_r, ba0_s) = create_rt(
             device,
             bloom_dims[0].0,
@@ -121,6 +137,10 @@ impl PostTargets {
             post_b_srv,
             taa_rtv: [taa0_rtv, taa1_rtv],
             taa_srv: [taa0_srv, taa1_srv],
+            view_depth_rtv,
+            view_depth_srv,
+            glare_src_rtv,
+            glare_src_srv,
             bloom_a_rtv: [ba0_r, ba1_r, ba2_r],
             bloom_a_srv: [ba0_s, ba1_s, ba2_s],
             bloom_b_rtv: [bb0_r, bb1_r, bb2_r],
@@ -337,14 +357,34 @@ pub(super) fn create_blend(
     dest_blend: D3D11_BLEND,
     write_mask: u8,
 ) -> Result<ID3D11BlendState> {
+    create_blend_separate(
+        device,
+        enable,
+        src_blend,
+        dest_blend,
+        D3D11_BLEND_ONE,
+        D3D11_BLEND_ZERO,
+        write_mask,
+    )
+}
+
+pub(super) fn create_blend_separate(
+    device: &ID3D11Device,
+    enable: bool,
+    src_blend: D3D11_BLEND,
+    dest_blend: D3D11_BLEND,
+    src_blend_alpha: D3D11_BLEND,
+    dest_blend_alpha: D3D11_BLEND,
+    write_mask: u8,
+) -> Result<ID3D11BlendState> {
     let mut desc = D3D11_BLEND_DESC::default();
     desc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
         BlendEnable: enable.into(),
         SrcBlend: src_blend,
         DestBlend: dest_blend,
         BlendOp: D3D11_BLEND_OP_ADD,
-        SrcBlendAlpha: D3D11_BLEND_ONE,
-        DestBlendAlpha: D3D11_BLEND_ZERO,
+        SrcBlendAlpha: src_blend_alpha,
+        DestBlendAlpha: dest_blend_alpha,
         BlendOpAlpha: D3D11_BLEND_OP_ADD,
         RenderTargetWriteMask: write_mask,
     };

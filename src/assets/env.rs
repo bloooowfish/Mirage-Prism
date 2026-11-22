@@ -24,12 +24,37 @@ pub struct GlobalLightingKey {
     pub ambient_attenuation: f32,
     pub extra_ambient_rgb: [f32; 3],
     pub extra_ambient_intensity: f32,
+    pub extra_ambient_weight: f32,
+    pub extra_param: f32,
+    pub param0: f32,
+    pub param1: f32,
+    pub hue_shift: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FakeSpecularKey {
+    pub time_sec: f32,
+    pub rotation_deg: f32,
+    pub elevation_deg: [f32; 3],
+    /// Already gamma-2 squared with intensity: `((u8/255) * intensity)^2`.
+    pub colors_sq: [[f32; 3]; 3],
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct ToneMapKey {
     pub time_sec: f32,
+    pub adaptation_rate: f32,
+    pub key_lum: f32,
+    pub min_exp: f32,
+    pub max_exp: f32,
     pub curve_blend: f32,
+    pub blend: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AmbKeyframe {
+    pub time_sec: f32,
+    pub rgb: [[f32; 4]; 3],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -46,17 +71,35 @@ pub struct ColorFilterKey {
 #[derive(Clone, Debug)]
 pub struct EvaluatedEnv {
     pub sun_dir: Vec3,
+    pub is_day: bool,
     pub daylight_factor: f32,
     pub key_light_rgb: [f32; 3],
     pub key_light_intensity: f32,
+    pub dir_light_color_sq: [f32; 3],
     pub ambient_scale: f32,
     pub ambient_saturation: f32,
     pub ambient_attenuation: f32,
+    pub ambient_atten_param0: f32,
+    pub ambient_atten_param1: f32,
+    pub ambient_hue_shift: f32,
     pub extra_ambient_rgb: [f32; 3],
     pub extra_ambient_intensity: f32,
+    pub extra_ambient_weight: f32,
+    pub local_specular_gain_sq: f32,
+    pub fake_specular_dirs_world: [[f32; 3]; 3],
+    pub fake_specular_colors: [[f32; 3]; 3],
+    pub fake_specular_count: usize,
     pub reflection_intensity: f32,
     pub tonemap_curve_blend: f32,
+    pub tonemap_blend: f32,
+    pub tonemap_adapt_rate: f32,
+    pub tonemap_key_lum: f32,
+    pub tonemap_min_exp: f32,
+    pub tonemap_max_exp: f32,
     pub tonemap_exposure: f32,
+    pub amb_sh_r: [f32; 4],
+    pub amb_sh_g: [f32; 4],
+    pub amb_sh_b: [f32; 4],
     pub color_filter_strength: f32,
     pub color_filter_saturation: f32,
     pub color_filter_brightness: f32,
@@ -70,20 +113,27 @@ pub struct ZoneEnvironment {
     pub envb_path: Option<String>,
     pub amb_path: Option<String>,
     pub env_map_path: Option<String>,
-    /// World-space L1 SH dot vectors: `[wx, wy, wz, l0]`.
+    /// World-space L1 SH dot vectors: `[l1_x, l1_y, l1_z, l0]` (retail positive L1 convention).
     pub ambient_sh_r: [f32; 4],
     pub ambient_sh_g: [f32; 4],
     pub ambient_sh_b: [f32; 4],
-    /// World-space sky L1 SH dot vectors: `[wx, wy, wz, l0]`.
+    /// World-space sky L1 SH dot vectors: `[l1_x, l1_y, l1_z, l0]`.
     pub sky_sh_r: [f32; 4],
     pub sky_sh_g: [f32; 4],
     pub sky_sh_b: [f32; 4],
+    pub sky_vis_sh_l0: f32,
+    pub amb_keyframes: Vec<AmbKeyframe>,
     pub sunlight_color_linear: [f32; 3],
     pub sunlight_intensity: f32,
     pub ambient_scale: f32,
     pub ambient_saturation: f32,
     pub reflection_intensity: f32,
     pub tonemap_curve_blend: f32,
+    pub tonemap_blend: f32,
+    pub tonemap_adapt_rate: f32,
+    pub tonemap_key_lum: f32,
+    pub tonemap_min_exp: f32,
+    pub tonemap_max_exp: f32,
     pub tonemap_exposure: f32,
     pub color_filter_strength: f32,
     pub color_filter_saturation: f32,
@@ -92,6 +142,7 @@ pub struct ZoneEnvironment {
     pub color_filter_black_point: f32,
     pub color_filter_white_point: f32,
     pub lighting_keys: Vec<GlobalLightingKey>,
+    pub fake_specular_keys: Vec<FakeSpecularKey>,
     pub tonemap_keys: Vec<ToneMapKey>,
     pub color_filter_keys: Vec<ColorFilterKey>,
 }
@@ -99,9 +150,9 @@ pub struct ZoneEnvironment {
 impl Default for ZoneEnvironment {
     fn default() -> Self {
         // Warm interior defaults matching territory 1251 (h1i3 / evl10854176.amb)
-        let ambient_sh_r = [-0.0004, 0.1275, 0.0002, 0.3636];
-        let ambient_sh_g = [-0.0003, 0.1126, 0.0002, 0.2764];
-        let ambient_sh_b = [-0.0002, 0.0961, 0.0001, 0.1972];
+        let ambient_sh_r = [-0.000359, -0.127460, 0.000236, 0.363627];
+        let ambient_sh_g = [-0.000308, -0.112590, 0.000156, 0.276368];
+        let ambient_sh_b = [-0.000214, -0.096126, 0.000086, 0.197175];
         let mut env = Self {
             envb_path: None,
             amb_path: None,
@@ -109,15 +160,22 @@ impl Default for ZoneEnvironment {
             ambient_sh_r,
             ambient_sh_g,
             ambient_sh_b,
-            sky_sh_r: scale4(ambient_sh_r, 0.25),
-            sky_sh_g: scale4(ambient_sh_g, 0.25),
-            sky_sh_b: scale4(ambient_sh_b, 0.25),
+            sky_sh_r: [0.0; 4],
+            sky_sh_g: [0.0; 4],
+            sky_sh_b: [0.0; 4],
+            sky_vis_sh_l0: 0.0,
+            amb_keyframes: Vec::new(),
             sunlight_color_linear: [0.55, 0.50, 0.44],
             sunlight_intensity: 0.90,
-            ambient_scale: 1.0,
-            ambient_saturation: 1.0,
+            ambient_scale: 1.5,
+            ambient_saturation: 0.6,
             reflection_intensity: 1.0,
-            tonemap_curve_blend: 0.85,
+            tonemap_curve_blend: 0.95,
+            tonemap_blend: 0.10,
+            tonemap_adapt_rate: 2.0,
+            tonemap_key_lum: 0.30,
+            tonemap_min_exp: 1.0,
+            tonemap_max_exp: 3.0,
             tonemap_exposure: 1.0,
             color_filter_strength: 0.0,
             color_filter_saturation: 1.0,
@@ -126,6 +184,7 @@ impl Default for ZoneEnvironment {
             color_filter_black_point: 0.0,
             color_filter_white_point: 1.0,
             lighting_keys: Vec::new(),
+            fake_specular_keys: Vec::new(),
             tonemap_keys: Vec::new(),
             color_filter_keys: Vec::new(),
         };
@@ -160,115 +219,125 @@ impl ZoneEnvironment {
         )
         .normalize_or(Vec3::new(0.28, 0.90, 0.32).normalize());
 
-        let (key_rgb, key_int, amb_scale, amb_sat, amb_atten, extra_rgb, extra_int, daylight_factor) =
-            if !self.lighting_keys.is_empty() {
-                let k = sample_cyclic(&self.lighting_keys, time_sec, |a, b, t| GlobalLightingKey {
-                    time_sec: 0.0,
-                    sunlight_rgb: lerp3(a.sunlight_rgb, b.sunlight_rgb, t),
-                    sunlight_intensity: lerp(a.sunlight_intensity, b.sunlight_intensity, t),
-                    moonlight_rgb: lerp3(a.moonlight_rgb, b.moonlight_rgb, t),
-                    moonlight_intensity: lerp(a.moonlight_intensity, b.moonlight_intensity, t),
-                    ambient_scale: lerp(a.ambient_scale, b.ambient_scale, t),
-                    ambient_saturation: lerp(a.ambient_saturation, b.ambient_saturation, t),
-                    ambient_attenuation: lerp(a.ambient_attenuation, b.ambient_attenuation, t),
-                    extra_ambient_rgb: lerp3(a.extra_ambient_rgb, b.extra_ambient_rgb, t),
-                    extra_ambient_intensity: lerp(
-                        a.extra_ambient_intensity,
-                        b.extra_ambient_intensity,
-                        t,
-                    ),
-                });
-                // Smooth day/night transition across 05:30..06:30 and 17:30..18:30 ET
-                let sun_weight = if !(5.5..18.5).contains(&hour) {
-                    0.0
-                } else if hour < 6.5 {
-                    (hour - 5.5).clamp(0.0, 1.0)
-                } else if hour > 17.5 {
-                    (18.5 - hour).clamp(0.0, 1.0)
-                } else {
-                    1.0
-                };
-                let min_extra = self
-                    .lighting_keys
-                    .iter()
-                    .map(|g| g.extra_ambient_intensity)
-                    .fold(f32::INFINITY, f32::min);
-                let max_extra = self
-                    .lighting_keys
-                    .iter()
-                    .map(|g| g.extra_ambient_intensity)
-                    .fold(0.0f32, f32::max);
-                let daylight = if max_extra - min_extra > 0.05 {
-                    (k.extra_ambient_intensity / max_extra.max(1.4)).clamp(0.0, 1.0)
-                } else if (6.0..=18.0).contains(&hour) {
-                    (std::f32::consts::PI * ((hour - 6.0) / 12.0)).sin().max(0.0)
-                } else {
-                    0.0
-                };
-                let sun_tint = if max_extra - min_extra > 0.05 {
-                    // Indoor ENVB with explicit extra_ambient daytime curve (e.g. genv_h1i0.envb):
-                    // avoid blasting bright outdoor moonlight through ceiling slabs at night.
-                    let day_col = lerp3(k.sunlight_rgb, k.extra_ambient_rgb, 0.30);
-                    let night_col = [0.025, 0.032, 0.048];
-                    (
-                        lerp3(night_col, day_col, daylight),
-                        lerp(0.22, 0.58, daylight),
-                    )
-                } else if self.lighting_keys.len() == 1 && k.sunlight_intensity <= 0.6 {
-                    // Single static interior ENVB curve: gently warm dawn/dusk, cooler dusk/night key
-                    let sunset_w = (1.0 - ((hour - 17.5).abs() / 2.0)).clamp(0.0, 1.0);
-                    let warm_day = lerp3(k.sunlight_rgb, [0.45, 0.24, 0.14], sunset_w * 0.65);
-                    let moon = if k.moonlight_intensity > 0.01 {
-                        k.moonlight_rgb
-                    } else {
-                        [0.02, 0.03, 0.05]
-                    };
-                    (
-                        lerp3(moon, warm_day, sun_weight),
-                        lerp(k.moonlight_intensity.max(0.18), k.sunlight_intensity, sun_weight),
-                    )
-                } else {
-                    (
-                        lerp3(k.moonlight_rgb, k.sunlight_rgb, sun_weight),
-                        lerp(k.moonlight_intensity, k.sunlight_intensity, sun_weight),
-                    )
-                };
-                (
-                    sun_tint.0,
-                    sun_tint.1,
-                    k.ambient_scale,
-                    k.ambient_saturation,
-                    k.ambient_attenuation,
-                    k.extra_ambient_rgb,
-                    k.extra_ambient_intensity,
-                    daylight,
-                )
-            } else {
-                let daylight = if (6.0..=18.0).contains(&hour) {
-                    (std::f32::consts::PI * ((hour - 6.0) / 12.0)).sin().max(0.0)
-                } else {
-                    0.0
-                };
-                (
-                    self.sunlight_color_linear,
-                    self.sunlight_intensity,
-                    self.ambient_scale,
-                    self.ambient_saturation,
-                    0.0,
-                    [0.0, 0.0, 0.0],
-                    0.0,
-                    daylight,
-                )
-            };
+        let gl = if !self.lighting_keys.is_empty() {
+            sample_cyclic(&self.lighting_keys, time_sec, |a, b, t| GlobalLightingKey {
+                time_sec: 0.0,
+                sunlight_rgb: lerp3(a.sunlight_rgb, b.sunlight_rgb, t),
+                sunlight_intensity: lerp(a.sunlight_intensity, b.sunlight_intensity, t),
+                moonlight_rgb: lerp3(a.moonlight_rgb, b.moonlight_rgb, t),
+                moonlight_intensity: lerp(a.moonlight_intensity, b.moonlight_intensity, t),
+                ambient_scale: lerp(a.ambient_scale, b.ambient_scale, t),
+                ambient_saturation: lerp(a.ambient_saturation, b.ambient_saturation, t),
+                ambient_attenuation: lerp(a.ambient_attenuation, b.ambient_attenuation, t),
+                extra_ambient_rgb: lerp3(a.extra_ambient_rgb, b.extra_ambient_rgb, t),
+                extra_ambient_intensity: lerp(a.extra_ambient_intensity, b.extra_ambient_intensity, t),
+                extra_ambient_weight: lerp(a.extra_ambient_weight, b.extra_ambient_weight, t),
+                extra_param: lerp(a.extra_param, b.extra_param, t),
+                param0: lerp(a.param0, b.param0, t),
+                param1: lerp(a.param1, b.param1, t),
+                hue_shift: lerp(a.hue_shift, b.hue_shift, t),
+            })
+        } else {
+            GlobalLightingKey {
+                time_sec: 0.0,
+                sunlight_rgb: self.sunlight_color_linear,
+                sunlight_intensity: self.sunlight_intensity,
+                moonlight_rgb: [0.02, 0.03, 0.05],
+                moonlight_intensity: 0.01,
+                ambient_scale: self.ambient_scale,
+                ambient_saturation: self.ambient_saturation,
+                ambient_attenuation: 0.0,
+                extra_ambient_rgb: [0.0, 0.0, 0.0],
+                extra_ambient_intensity: 0.0,
+                extra_ambient_weight: 0.5,
+                extra_param: 1.0,
+                param0: 50.0,
+                param1: 0.01,
+                hue_shift: 0.5,
+            }
+        };
 
-        let tm_blend = if !self.tonemap_keys.is_empty() {
+        let daylight_factor = if is_day {
+            (std::f32::consts::PI * ((hour - 6.0) / 12.0))
+                .sin()
+                .max(0.0)
+        } else {
+            0.0
+        };
+        let (key_rgb, key_int) = if is_day {
+            (gl.sunlight_rgb, gl.sunlight_intensity)
+        } else {
+            (gl.moonlight_rgb, gl.moonlight_intensity)
+        };
+        let dir_light_color_sq = [
+            key_rgb[0] * key_int * key_int,
+            key_rgb[1] * key_int * key_int,
+            key_rgb[2] * key_int * key_int,
+        ];
+
+        let mut fake_specular_dirs_world = [[0.0f32; 3]; 3];
+        let mut fake_specular_colors = [[0.0f32; 3]; 3];
+        let mut fake_specular_count = 0usize;
+        if !self.fake_specular_keys.is_empty() {
+            let fk = sample_cyclic(&self.fake_specular_keys, time_sec, |a, b, t| FakeSpecularKey {
+                time_sec: 0.0,
+                rotation_deg: lerp(a.rotation_deg, b.rotation_deg, t),
+                elevation_deg: lerp3(a.elevation_deg, b.elevation_deg, t),
+                colors_sq: [
+                    lerp3(a.colors_sq[0], b.colors_sq[0], t),
+                    lerp3(a.colors_sq[1], b.colors_sq[1], t),
+                    lerp3(a.colors_sq[2], b.colors_sq[2], t),
+                ],
+            });
+            const AZ_OFFSETS: [f32; 3] = [-240.0, -120.0, 0.0];
+            for (i, &az_off) in AZ_OFFSETS.iter().enumerate() {
+                let col = fk.colors_sq[i];
+                if col[0] + col[1] + col[2] > 0.0 {
+                    let az = (fk.rotation_deg + az_off).to_radians();
+                    let el = (-fk.elevation_deg[i]).to_radians();
+                    let w = Vec3::new(el.cos() * az.sin(), el.sin(), -el.cos() * az.cos())
+                        .normalize_or(Vec3::Y);
+                    fake_specular_dirs_world[fake_specular_count] = w.to_array();
+                    fake_specular_colors[fake_specular_count] = col;
+                    fake_specular_count += 1;
+                }
+            }
+        }
+
+        let tm = if !self.tonemap_keys.is_empty() {
             sample_cyclic(&self.tonemap_keys, time_sec, |a, b, t| ToneMapKey {
                 time_sec: 0.0,
+                adaptation_rate: lerp(a.adaptation_rate, b.adaptation_rate, t),
+                key_lum: lerp(a.key_lum, b.key_lum, t),
+                min_exp: lerp(a.min_exp, b.min_exp, t),
+                max_exp: lerp(a.max_exp, b.max_exp, t),
                 curve_blend: lerp(a.curve_blend, b.curve_blend, t),
+                blend: lerp(a.blend, b.blend, t),
             })
-            .curve_blend
         } else {
-            self.tonemap_curve_blend
+            ToneMapKey {
+                time_sec: 0.0,
+                adaptation_rate: self.tonemap_adapt_rate,
+                key_lum: self.tonemap_key_lum,
+                min_exp: self.tonemap_min_exp,
+                max_exp: self.tonemap_max_exp,
+                curve_blend: self.tonemap_curve_blend,
+                blend: self.tonemap_blend,
+            }
+        };
+
+        let (amb_sh_r, amb_sh_g, amb_sh_b) = if !self.amb_keyframes.is_empty() {
+            let kf = sample_cyclic(&self.amb_keyframes, time_sec, |a, b, t| AmbKeyframe {
+                time_sec: 0.0,
+                rgb: [
+                    lerp4(a.rgb[0], b.rgb[0], t),
+                    lerp4(a.rgb[1], b.rgb[1], t),
+                    lerp4(a.rgb[2], b.rgb[2], t),
+                ],
+            });
+            (kf.rgb[0], kf.rgb[1], kf.rgb[2])
+        } else {
+            (self.ambient_sh_r, self.ambient_sh_g, self.ambient_sh_b)
         };
 
         let cf = if !self.color_filter_keys.is_empty() {
@@ -295,17 +364,35 @@ impl ZoneEnvironment {
 
         EvaluatedEnv {
             sun_dir,
+            is_day,
             daylight_factor,
             key_light_rgb: key_rgb,
             key_light_intensity: key_int,
-            ambient_scale: amb_scale,
-            ambient_saturation: amb_sat,
-            ambient_attenuation: amb_atten,
-            extra_ambient_rgb: extra_rgb,
-            extra_ambient_intensity: extra_int,
+            dir_light_color_sq,
+            ambient_scale: gl.ambient_scale,
+            ambient_saturation: gl.ambient_saturation,
+            ambient_attenuation: gl.ambient_attenuation,
+            ambient_atten_param0: gl.param0,
+            ambient_atten_param1: gl.param1,
+            ambient_hue_shift: gl.hue_shift,
+            extra_ambient_rgb: gl.extra_ambient_rgb,
+            extra_ambient_intensity: gl.extra_ambient_intensity,
+            extra_ambient_weight: gl.extra_ambient_weight,
+            local_specular_gain_sq: gl.extra_param * gl.extra_param,
+            fake_specular_dirs_world,
+            fake_specular_colors,
+            fake_specular_count,
             reflection_intensity: self.reflection_intensity,
-            tonemap_curve_blend: tm_blend,
+            tonemap_curve_blend: tm.curve_blend,
+            tonemap_blend: tm.blend,
+            tonemap_adapt_rate: tm.adaptation_rate,
+            tonemap_key_lum: tm.key_lum,
+            tonemap_min_exp: tm.min_exp,
+            tonemap_max_exp: tm.max_exp,
             tonemap_exposure: 1.0,
+            amb_sh_r,
+            amb_sh_g,
+            amb_sh_b,
             color_filter_strength: cf.strength,
             color_filter_saturation: cf.saturation,
             color_filter_brightness: cf.brightness,
@@ -324,6 +411,15 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)]
 }
 
+fn lerp4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    [
+        lerp(a[0], b[0], t),
+        lerp(a[1], b[1], t),
+        lerp(a[2], b[2], t),
+        lerp(a[3], b[3], t),
+    ]
+}
+
 trait TimedKey {
     fn time_sec(&self) -> f32;
 }
@@ -334,7 +430,19 @@ impl TimedKey for GlobalLightingKey {
     }
 }
 
+impl TimedKey for FakeSpecularKey {
+    fn time_sec(&self) -> f32 {
+        self.time_sec
+    }
+}
+
 impl TimedKey for ToneMapKey {
+    fn time_sec(&self) -> f32 {
+        self.time_sec
+    }
+}
+
+impl TimedKey for AmbKeyframe {
     fn time_sec(&self) -> f32 {
         self.time_sec
     }
@@ -373,13 +481,10 @@ fn sample_cyclic<T: Copy + TimedKey, F: Fn(T, T, f32) -> T>(keys: &[T], t: f32, 
     mix(a, b, (dt / span).clamp(0.0, 1.0))
 }
 
-fn scale4(v: [f32; 4], s: f32) -> [f32; 4] {
-    [v[0] * s, v[1] * s, v[2] * s, v[3] * s]
-}
-
 fn sh_to_dot_vec(sh: &SecondOrderSphericalHarmonics) -> Option<[f32; 4]> {
-    // Condon-Shortley sign on L1 X/Y matches evl10854176.amb (negative l1_y => +Y upward brighten).
-    let v = [-sh.l1_x, -sh.l1_y, sh.l1_z, sh.l0_constant];
+    // Retail FFXIV `SH_Project` (`0x1400862C0`) & `g_AmbientParamArray` (`0x14026ED9D`)
+    // use positive (+1.0233279) L1 components without Condon-Shortley negation.
+    let v = [sh.l1_x, sh.l1_y, sh.l1_z, sh.l0_constant];
     if v.iter().all(|f| f.is_finite()) {
         Some(v)
     } else {
@@ -446,19 +551,29 @@ pub fn load_zone_environment(
         match Amb::from_existing(Platform::Win32, &amb_bytes) {
             Ok(amb) => match &amb.data {
                 AmbSubType::AmbientWeather(aw) => {
-                    if let Some(kf) = aw.entries.iter().find_map(|list| list.first()) {
-                        if let Some(r) = sh_to_dot_vec(&kf.ambient_light.red) {
-                            env.ambient_sh_r = r;
+                    if aw.sky_visibility_spherical_harmonics.l0_constant.is_finite() {
+                        env.sky_vis_sh_l0 = aw.sky_visibility_spherical_harmonics.l0_constant;
+                    }
+                    if let Some(list) = aw.entries.iter().find(|list| !list.is_empty()) {
+                        for kf in list {
+                            if let (Some(r), Some(g), Some(b)) = (
+                                sh_to_dot_vec(&kf.ambient_light.red),
+                                sh_to_dot_vec(&kf.ambient_light.green),
+                                sh_to_dot_vec(&kf.ambient_light.blue),
+                            ) {
+                                env.amb_keyframes.push(AmbKeyframe {
+                                    time_sec: kf.time_of_day.rem_euclid(DAY_SECONDS),
+                                    rgb: [r, g, b],
+                                });
+                            }
                         }
-                        if let Some(g) = sh_to_dot_vec(&kf.ambient_light.green) {
-                            env.ambient_sh_g = g;
+                        env.amb_keyframes
+                            .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+                        if let Some(first) = env.amb_keyframes.first() {
+                            env.ambient_sh_r = first.rgb[0];
+                            env.ambient_sh_g = first.rgb[1];
+                            env.ambient_sh_b = first.rgb[2];
                         }
-                        if let Some(b) = sh_to_dot_vec(&kf.ambient_light.blue) {
-                            env.ambient_sh_b = b;
-                        }
-                        env.sky_sh_r = scale4(env.ambient_sh_r, 0.25);
-                        env.sky_sh_g = scale4(env.ambient_sh_g, 0.25);
-                        env.sky_sh_b = scale4(env.ambient_sh_b, 0.25);
                     }
                 }
                 AmbSubType::SkylightSkySetDatabase(db) => {
@@ -472,9 +587,6 @@ pub fn load_zone_environment(
                         if let Some(b) = sh_to_dot_vec(&sample.ambient_light.blue) {
                             env.ambient_sh_b = b;
                         }
-                        env.sky_sh_r = scale4(env.ambient_sh_r, 0.25);
-                        env.sky_sh_g = scale4(env.ambient_sh_g, 0.25);
-                        env.sky_sh_b = scale4(env.ambient_sh_b, 0.25);
                     }
                 }
             },
@@ -507,6 +619,19 @@ fn color_linear(c: &physis::ColorIntensity) -> [f32; 3] {
     ]
 }
 
+fn color_intensity_sq(c: &physis::ColorIntensity) -> [f32; 3] {
+    let i = if c.intensity.is_finite() {
+        c.intensity.max(0.0)
+    } else {
+        0.0
+    };
+    [
+        ((c.red as f32 / 255.0) * i).powi(2),
+        ((c.green as f32 / 255.0) * i).powi(2),
+        ((c.blue as f32 / 255.0) * i).powi(2),
+    ]
+}
+
 pub fn apply_envb(envb: &Envb, env: &mut ZoneEnvironment) {
     for envs in &envb.envs {
         for sec in &envs.sections {
@@ -527,7 +652,7 @@ pub fn apply_envb(envb: &Envb, env: &mut ZoneEnvironment) {
                             let amb_scale =
                                 if gl.ambient_light_scale.is_finite() && gl.ambient_light_scale > 0.0
                                 {
-                                    gl.ambient_light_scale.clamp(0.2, 2.5)
+                                    gl.ambient_light_scale.clamp(0.2, 4.0)
                                 } else {
                                     1.0
                                 };
@@ -557,19 +682,79 @@ pub fn apply_envb(envb: &Envb, env: &mut ZoneEnvironment) {
                                 ambient_attenuation: amb_atten,
                                 extra_ambient_rgb: color_linear(&gl.extra_ambient_color),
                                 extra_ambient_intensity: extra_int,
+                                extra_ambient_weight: if gl.extra_ambient_color_weight.is_finite() {
+                                    gl.extra_ambient_color_weight.clamp(0.0, 1.0)
+                                } else {
+                                    0.5
+                                },
+                                extra_param: if gl.extra_param.is_finite() {
+                                    gl.extra_param.clamp(0.0, 4.0)
+                                } else {
+                                    1.0
+                                },
+                                param0: if gl.param0.is_finite() { gl.param0 } else { 50.0 },
+                                param1: if gl.param1.is_finite() { gl.param1 } else { 0.01 },
+                                hue_shift: if gl.is_dawntrail && gl.hue_shift.is_finite() {
+                                    gl.hue_shift
+                                } else {
+                                    0.5
+                                },
+                            });
+                        }
+                    }
+                    EnvTimelineElement::FakeSpecular(list) => {
+                        for fs in list {
+                            env.fake_specular_keys.push(FakeSpecularKey {
+                                time_sec: fs.time.rem_euclid(DAY_SECONDS),
+                                rotation_deg: if fs.rotation.is_finite() {
+                                    fs.rotation
+                                } else {
+                                    0.0
+                                },
+                                elevation_deg: [fs.elevation0, fs.elevation1, fs.elevation2],
+                                colors_sq: [
+                                    color_intensity_sq(&fs.color0),
+                                    color_intensity_sq(&fs.color1),
+                                    color_intensity_sq(&fs.color2),
+                                ],
                             });
                         }
                     }
                     EnvTimelineElement::ToneMapping(list) => {
                         for tm in list {
-                            if tm.tone_map_parameter_y.is_finite()
-                                && tm.tone_map_parameter_y >= 0.0
-                            {
-                                env.tonemap_keys.push(ToneMapKey {
-                                    time_sec: tm.time.rem_euclid(DAY_SECONDS),
-                                    curve_blend: tm.tone_map_parameter_y.clamp(0.0, 1.0),
-                                });
-                            }
+                            env.tonemap_keys.push(ToneMapKey {
+                                time_sec: tm.time.rem_euclid(DAY_SECONDS),
+                                adaptation_rate: if tm.adaptation_rate.is_finite() {
+                                    tm.adaptation_rate.clamp(0.1, 10.0)
+                                } else {
+                                    2.0
+                                },
+                                key_lum: if tm.adapted_luminance_parameter_w.is_finite() {
+                                    tm.adapted_luminance_parameter_w.clamp(0.01, 4.0)
+                                } else {
+                                    0.30
+                                },
+                                min_exp: if tm.adapted_luminance_parameter_x.is_finite() {
+                                    tm.adapted_luminance_parameter_x.clamp(0.05, 16.0)
+                                } else {
+                                    1.0
+                                },
+                                max_exp: if tm.adapted_luminance_parameter_y.is_finite() {
+                                    tm.adapted_luminance_parameter_y.clamp(0.05, 16.0)
+                                } else {
+                                    3.0
+                                },
+                                curve_blend: if tm.tone_map_parameter_y.is_finite() {
+                                    tm.tone_map_parameter_y.clamp(0.0, 1.0)
+                                } else {
+                                    0.95
+                                },
+                                blend: if tm.tone_map_parameter_x.is_finite() {
+                                    tm.tone_map_parameter_x.clamp(0.0, 1.0)
+                                } else {
+                                    0.10
+                                },
+                            });
                         }
                     }
                     EnvTimelineElement::ColorFilter(list) => {
@@ -621,6 +806,8 @@ pub fn apply_envb(envb: &Envb, env: &mut ZoneEnvironment) {
 
     env.lighting_keys
         .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    env.fake_specular_keys
+        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
     env.tonemap_keys
         .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
     env.color_filter_keys
@@ -632,6 +819,11 @@ pub fn apply_envb(envb: &Envb, env: &mut ZoneEnvironment) {
     env.ambient_scale = eval.ambient_scale;
     env.ambient_saturation = eval.ambient_saturation;
     env.tonemap_curve_blend = eval.tonemap_curve_blend;
+    env.tonemap_blend = eval.tonemap_blend;
+    env.tonemap_adapt_rate = eval.tonemap_adapt_rate;
+    env.tonemap_key_lum = eval.tonemap_key_lum;
+    env.tonemap_min_exp = eval.tonemap_min_exp;
+    env.tonemap_max_exp = eval.tonemap_max_exp;
     env.tonemap_exposure = 1.0;
     env.color_filter_strength = eval.color_filter_strength;
     env.color_filter_saturation = eval.color_filter_saturation;

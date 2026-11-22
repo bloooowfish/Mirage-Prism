@@ -94,6 +94,7 @@ pub struct SceneLight {
     pub is_chandelier: bool,
     pub texture_path: Option<String>,
     pub follows_directional_light: bool,
+    pub ssao_omnishadows: bool,
     pub plane_extents: [f32; 2],
 }
 
@@ -104,6 +105,7 @@ pub struct VfxInstance {
     pub position: Vec3,
     pub tint: [f32; 4],
     pub from_furniture: bool,
+    pub is_chandelier: bool,
 }
 
 pub struct Scene {
@@ -234,7 +236,7 @@ impl Scene {
 
         let env = load_zone_environment(assets, &bg_name, &lgb);
         let mut builder = SceneBuilder::new(assets);
-        builder.load_territory_lgb(&lgb, &interior)?;
+        builder.load_territory_lgb(&lgb, &lgb_bytes, &interior)?;
 
         let furn_count = if !empty_room {
             if let Some(ed) = &estate_data {

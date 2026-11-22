@@ -12,13 +12,16 @@ use super::culling::{Frustum, transform_aabb};
 use super::d3d_helpers::{unbind_ps_srvs, update_dynamic_buffer};
 use super::params::{
     compute_light_scissor, compute_shadow_focus_and_band, compute_shadow_matrices_from_focus,
-    pack_directional_light_param, pack_directional_shadow_param, pack_local_light_param,
+    pack_directional_light_param, pack_directional_shadow_param, pack_fake_specular_param,
+    pack_local_light_param,
 };
 use super::types::{RenderOptions, SHADOW_MAP_SIZE};
 use super::{CachedDirShadow, Renderer};
 use crate::assets::env::EvaluatedEnv;
 use crate::renderer::camera::{Camera, pack_common_parameter};
-use crate::renderer::omni_shadow::{BakedShadowKind, pack_omni_shadow_param};
+use crate::renderer::omni_shadow::{
+    BakedShadowKind, compute_plane_skew, pack_omni_shadow_param,
+};
 use crate::scene::SceneLightShape;
 
 impl Renderer {
@@ -35,6 +38,92 @@ impl Renderer {
     ) -> Result<()> {
         unbind_ps_srvs(&self.ctx);
         let key_dir = eval_env.sun_dir;
+        if options.is_indoor {
+            unsafe {
+                self.ctx
+                    .ClearRenderTargetView(&self.targets.shadow_mask_rtv, &[1.0, 1.0, 1.0, 1.0]);
+                self.ctx
+                    .ClearRenderTargetView(&self.targets.light_diff_rtv, &[0.0, 0.0, 0.0, 0.0]);
+                self.ctx
+                    .ClearRenderTargetView(&self.targets.light_spec_rtv, &[0.0, 0.0, 0.0, 0.0]);
+            }
+            if eval_env.fake_specular_count > 0 {
+                let lp_dummy = pack_directional_light_param(Vec3::Y, [0.0; 3], [0.0; 3]);
+                update_dynamic_buffer(&self.ctx, &self.cb_dir_light, &lp_dummy)?;
+                let fs_bytes = pack_fake_specular_param(
+                    &eval_env.fake_specular_dirs_world,
+                    &eval_env.fake_specular_colors,
+                    view,
+                );
+                update_dynamic_buffer(&self.ctx, &self.cb_fake_specular, &fs_bytes)?;
+                let ps = &self.native.dir_fake_spec_ps[(eval_env.fake_specular_count - 1).min(2)];
+                let light_rtvs = [
+                    Some(self.targets.light_diff_rtv.clone()),
+                    Some(self.targets.light_spec_rtv.clone()),
+                ];
+                unsafe {
+                    self.ctx
+                        .OMSetRenderTargets(Some(&light_rtvs), Some(&self.targets.depth_dsv));
+                    self.ctx.OMSetDepthStencilState(&self.ds_dir_light, 1);
+                    self.ctx
+                        .OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+                    self.ctx.RSSetState(&self.rs_cull_back);
+                    self.ctx.RSSetViewports(Some(&[*vp]));
+                    self.ctx.IASetInputLayout(&self.native.dir_layout);
+                    let vb_stride = 12u32;
+                    let vb_off = 0u32;
+                    self.ctx.IASetVertexBuffers(
+                        0,
+                        1,
+                        Some(&Some(self.native.quad_vb.clone())),
+                        Some(&vb_stride),
+                        Some(&vb_off),
+                    );
+                    self.ctx
+                        .IASetIndexBuffer(&self.native.quad_ib, DXGI_FORMAT_R16_UINT, 0);
+                    self.ctx
+                        .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                    self.ctx.VSSetShader(&self.native.dir_vs, None);
+                    self.ctx
+                        .VSSetConstantBuffers(0, Some(&[Some(self.cb_common.clone())]));
+                    self.ctx.PSSetShader(ps, None);
+                    self.ctx.PSSetConstantBuffers(
+                        0,
+                        Some(&[
+                            Some(self.cb_common.clone()),
+                            Some(self.cb_camera.clone()),
+                            Some(self.cb_dir_light.clone()),
+                            Some(self.cb_dir_draw_zero.clone()),
+                            Some(self.cb_fake_specular.clone()),
+                        ]),
+                    );
+                    self.ctx.PSSetShaderResources(
+                        0,
+                        Some(&[
+                            Some(self.targets.depth_copy_srv.clone()),
+                            Some(self.spm_srv.clone()),
+                            Some(self.targets.gbuf_srv[0].clone()),
+                            Some(self.targets.gbuf_srv[1].clone()),
+                            Some(self.targets.gbuf_srv[2].clone()),
+                        ]),
+                    );
+                    self.ctx.PSSetSamplers(
+                        0,
+                        Some(&[
+                            Some(self.point_clamp.clone()),
+                            Some(self.point_clamp.clone()),
+                            Some(self.point_clamp.clone()),
+                            Some(self.point_clamp.clone()),
+                        ]),
+                    );
+                    self.ctx.DrawIndexed(6, 0, 0);
+                    self.ctx.OMSetRenderTargets(None, None);
+                }
+                unbind_ps_srvs(&self.ctx);
+            }
+            let _ = active_occlusion_srv;
+            return Ok(());
+        }
         if options.enable_shadows {
             let (focus, ext, eye_dist, far_z, band) = compute_shadow_focus_and_band(
                 camera,
@@ -300,15 +389,20 @@ impl Renderer {
             [0.95 * level_scale, 0.90 * level_scale, 0.82 * level_scale]
         } else {
             [
-                eval_env.key_light_rgb[0] * eval_env.key_light_intensity * level_scale,
-                eval_env.key_light_rgb[1] * eval_env.key_light_intensity * level_scale,
-                eval_env.key_light_rgb[2] * eval_env.key_light_intensity * level_scale,
+                eval_env.dir_light_color_sq[0] * level_scale,
+                eval_env.dir_light_color_sq[1] * level_scale,
+                eval_env.dir_light_color_sq[2] * level_scale,
             ]
         };
+        let dir_spec_gain = if self.territory_id == 0 {
+            0.70
+        } else {
+            eval_env.local_specular_gain_sq.sqrt()
+        };
         let key_spec = [
-            key_diff[0] * 0.70,
-            key_diff[1] * 0.70,
-            key_diff[2] * 0.70,
+            key_diff[0] * dir_spec_gain,
+            key_diff[1] * dir_spec_gain,
+            key_diff[2] * dir_spec_gain,
         ];
 
         // 5a. Key overhead directional light
@@ -399,60 +493,9 @@ impl Renderer {
                 );
             }
             self.ctx.DrawIndexed(6, 0, 0);
+            self.ctx.OMSetRenderTargets(None, None);
         }
-
-        // 5b. Secondary soft bounce fill light
         unbind_ps_srvs(&self.ctx);
-        let fill_dir = Vec3::new(-0.45, -0.50, -0.55).normalize();
-        let fill_dir_view = (view * Vec4::from((fill_dir, 0.0)))
-            .truncate()
-            .normalize_or_zero();
-        let lp_fill = pack_directional_light_param(
-            fill_dir_view,
-            [0.14 * level_scale, 0.16 * level_scale, 0.21 * level_scale],
-            [0.05 * level_scale, 0.06 * level_scale, 0.08 * level_scale],
-        );
-        update_dynamic_buffer(&self.ctx, &self.cb_dir_light, &lp_fill)?;
-        unsafe {
-            self.ctx
-                .OMSetBlendState(&self.bs_additive, Some(&[0.0; 4]), 0xFFFF_FFFF);
-            self.ctx.PSSetShader(&self.native.dir_ps, None);
-            self.ctx.PSSetConstantBuffers(
-                0,
-                Some(&[
-                    Some(self.cb_common.clone()),
-                    Some(self.cb_camera.clone()),
-                    Some(self.cb_dir_light.clone()),
-                    Some(self.cb_dir_draw_zero.clone()),
-                ]),
-            );
-            self.ctx.PSSetShaderResources(
-                0,
-                Some(&[
-                    Some(self.targets.depth_copy_srv.clone()),
-                    Some(active_occlusion_srv.clone()),
-                    Some(self.sss_zero_srv.clone()),
-                    Some(self.spm_srv.clone()),
-                    Some(self.targets.gbuf_srv[0].clone()),
-                    Some(self.targets.gbuf_srv[1].clone()),
-                    Some(self.targets.gbuf_srv[2].clone()),
-                    Some(self.targets.gbuf_srv[4].clone()),
-                ]),
-            );
-            self.ctx.PSSetSamplers(
-                0,
-                Some(&[
-                    Some(self.point_clamp.clone()),
-                    Some(self.point_clamp.clone()),
-                    Some(self.point_clamp.clone()),
-                    Some(self.point_clamp.clone()),
-                    Some(self.point_clamp.clone()),
-                    Some(self.point_clamp.clone()),
-                    Some(self.point_clamp.clone()),
-                ]),
-            );
-            self.ctx.DrawIndexed(6, 0, 0);
-        }
         Ok(())
     }
 
@@ -550,17 +593,17 @@ impl Renderer {
                 continue;
             }
             let is_window_flat = l.shape == SceneLightShape::Flat && l.follows_directional_light;
+            if is_window_flat
+                && (!eval_env.is_day || compute_plane_skew(l, eval_env).2 <= 0.001)
+            {
+                continue;
+            }
             let base_scale = if is_window_flat || l.from_furniture {
                 1.0
             } else if l.is_chandelier {
                 level_scale
             } else {
                 level_scale.clamp(0.01, 1.0)
-            };
-            let daylight_scale = if is_window_flat {
-                0.08 + 0.92 * eval_env.daylight_factor
-            } else {
-                1.0
             };
             let amp = self.light_flicker_amp.get(light_idx).copied().unwrap_or(0.0);
             let flicker = if options.enable_vfx
@@ -576,17 +619,17 @@ impl Renderer {
             } else {
                 1.0
             };
-            let l_scale = base_scale * daylight_scale * flicker;
-            if l_scale <= 0.001 {
+            let l_scale = base_scale * flicker;
+            if l_scale <= 0.01 {
                 continue;
             }
 
             // Frustum + conservative Hi-Z culling
             let (bound_min, bound_max, bs_center, bs_radius) = if l.shape == SceneLightShape::Spot
             {
-                let outer_deg = (l.spot_angle_deg.clamp(1.0, 178.0)
+                let outer_deg = (l.spot_angle_deg.clamp(1.0, 170.0)
                     + l.spot_cone_falloff_deg.max(0.5))
-                .clamp(1.5, 179.0);
+                .clamp(1.5, 175.0);
                 let half_outer = (outer_deg * 0.5).to_radians();
                 if half_outer < 72.0f32.to_radians() {
                     let fwd = l.direction.normalize_or(Vec3::NEG_Y);
@@ -777,7 +820,11 @@ impl Renderer {
                             } else {
                                 &self.native.spot_vs
                             },
-                            &self.native.spot_shadow_ps[falloff_idx],
+                            if l.spot_cone_falloff_deg > 1.0 {
+                                &self.native.spot_shadow_ps[falloff_idx]
+                            } else {
+                                &self.native.spot_hard_shadow_ps[falloff_idx]
+                            },
                             if is_volume {
                                 &self.native.spot_vol_layout
                             } else {
@@ -823,7 +870,11 @@ impl Renderer {
                             } else {
                                 &self.native.spot_vs
                             },
-                            &self.native.spot_ps[falloff_idx],
+                            if l.spot_cone_falloff_deg > 1.0 {
+                                &self.native.spot_ps[falloff_idx]
+                            } else {
+                                &self.native.spot_hard_ps[falloff_idx]
+                            },
                             if is_volume {
                                 &self.native.spot_vol_layout
                             } else {

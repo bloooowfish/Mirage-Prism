@@ -33,6 +33,7 @@ pub(super) struct NativePasses {
     pub dir_vs: ID3D11VertexShader,
     pub dir_ps: ID3D11PixelShader,
     pub dir_shadow_masked_ps: ID3D11PixelShader,
+    pub dir_fake_spec_ps: [ID3D11PixelShader; 3],
     pub dir_layout: ID3D11InputLayout,
     pub point_vs: ID3D11VertexShader,
     pub point_vol_vs: ID3D11VertexShader,
@@ -45,6 +46,8 @@ pub(super) struct NativePasses {
     pub spot_vol_layout: ID3D11InputLayout,
     pub spot_ps: [ID3D11PixelShader; 3],
     pub spot_shadow_ps: [ID3D11PixelShader; 3],
+    pub spot_hard_ps: [ID3D11PixelShader; 3],
+    pub spot_hard_shadow_ps: [ID3D11PixelShader; 3],
     pub spot_layout: ID3D11InputLayout,
     pub plane_vs: ID3D11VertexShader,
     pub plane_ps: [ID3D11PixelShader; 3],
@@ -239,6 +242,11 @@ pub(super) fn create_native_passes(
     let dir_ps = shaders.get_or_create_ps(device, "shader/sm5/shpk/directionallighting.shpk", 1)?;
     let dir_shadow_masked_ps =
         shaders.get_or_create_ps(device, "shader/sm5/shpk/directionallighting.shpk", 2)?;
+    let dir_fake_spec_ps = [
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/directionallighting.shpk", 3)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/directionallighting.shpk", 6)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/directionallighting.shpk", 9)?,
+    ];
     let dir_layout = create_pos3_layout(&dir_vs_bc)?;
 
     shaders.load_shpk(assets, "pointlighting.shpk")?;
@@ -281,6 +289,16 @@ pub(super) fn create_native_passes(
         shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 472)?,
         shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 479)?,
         shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 486)?,
+    ];
+    let spot_hard_ps = [
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 446)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 453)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 460)?,
+    ];
+    let spot_hard_shadow_ps = [
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 451)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 458)?,
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 465)?,
     ];
     let spot_layout = create_pos3_layout(&spot_vs_bc)?;
     let spot_vol_layout = create_pos3_layout(&spot_vol_vs_bc)?;
@@ -339,6 +357,7 @@ pub(super) fn create_native_passes(
         dir_vs,
         dir_ps,
         dir_shadow_masked_ps,
+        dir_fake_spec_ps,
         dir_layout,
         point_vs,
         point_vol_vs,
@@ -351,6 +370,8 @@ pub(super) fn create_native_passes(
         spot_vol_layout,
         spot_ps,
         spot_shadow_ps,
+        spot_hard_ps,
+        spot_hard_shadow_ps,
         spot_layout,
         plane_vs,
         plane_ps,

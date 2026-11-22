@@ -22,7 +22,8 @@ pub(super) struct VfxVertex {
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct VfxFrameCb {
     pub vp_rows: [[f32; 4]; 4],
-    pub proj_params: [f32; 4], // [near, far, 1/width, 1/height]
+    pub proj_params: [f32; 4],     // [near, far, 1/width, 1/height]
+    pub exposure_params: [f32; 4], // [hdr_scale, tm_blend, 0, 0]
 }
 
 #[repr(C)]
@@ -91,7 +92,8 @@ cbuffer VfxFrameCb : register(b0) {
     float4 g_VpRow1;
     float4 g_VpRow2;
     float4 g_VpRow3;
-    float4 g_ProjParams; // x=near, y=far, z=invW, w=invH
+    float4 g_ProjParams;     // x=near, y=far, z=invW, w=invH
+    float4 g_ExposureParams; // x=hdr_scale, y=tm_blend, z=0, w=0
 };
 
 StructuredBuffer<VfxDrawData> g_Draws : register(t4);
@@ -135,13 +137,14 @@ VSOut VSMain(VSIn i) {
     return o;
 }
 
-Texture2D<float4> tTex1  : register(t0);
-Texture2D<float4> tTex2  : register(t1);
-Texture2D<float4> tDist  : register(t2);
-Texture2D<float>  tDepth : register(t3);
-SamplerState      sTex1  : register(s0);
-SamplerState      sTex2  : register(s1);
-SamplerState      sDist  : register(s2);
+Texture2D<float4> tTex1       : register(t0);
+Texture2D<float4> tTex2       : register(t1);
+Texture2D<float4> tDist       : register(t2);
+Texture2D<float>  tDepth      : register(t3);
+Texture2D<float4> tAdaptedLum : register(t5);
+SamplerState      sTex1       : register(s0);
+SamplerState      sTex2       : register(s1);
+SamplerState      sDist       : register(s2);
 
 float LinearizeReverseZ(float z_ndc, float nearZ, float farZ) {
     return (nearZ * farZ) / max(z_ndc * (farZ - nearZ) + nearZ, 1e-4);
@@ -200,7 +203,10 @@ float4 PSMain(VSOut i) : SV_Target0 {
         ? 1.0
         : saturate((sceneDist - partDist) * 4.5);
 
-    float3 rgb = c1.rgb * tint.rgb;
+    float adaptedL = tAdaptedLum.Load(int3(0, 0, 0)).r;
+    float effL = lerp(1.0, max(adaptedL, 0.001), g_ExposureParams.y);
+    float expScale = g_ExposureParams.x * rsqrt(max(effL, 0.001));
+    float3 rgb = max(c1.rgb * tint.rgb, 0.0) * expScale;
     float alpha = saturate(c1.a * tint.a * softFade);
     if ((dflags & 4u) != 0u) {
         return float4(rgb * alpha, alpha);
