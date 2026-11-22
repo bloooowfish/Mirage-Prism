@@ -42,26 +42,6 @@ VSOut VSMain(uint id : SV_VertexID) {
 }
 "#;
 
-pub(super) const LUMA_PREP_PS_HLSL: &str = r#"
-Texture2D<float4> tInput : register(t0);
-SamplerState sInput : register(s0);
-
-float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
-    float3 c = saturate(tInput.Sample(sInput, uv).rgb);
-    float luma = dot(c, float3(0.299, 0.587, 0.114));
-    return float4(c, luma);
-}
-"#;
-
-pub(super) const COPY_PS_HLSL: &str = r#"
-Texture2D<float4> tInput : register(t0);
-SamplerState sInput : register(s0);
-
-float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
-    return float4(saturate(tInput.Sample(sInput, uv).rgb), 1.0);
-}
-"#;
-
 pub(super) const TAA_RESOLVE_PS_HLSL: &str = r#"
 cbuffer TaaParam : register(b0) {
     float4 g_TexSize;    // w, h, 1/w, 1/h
@@ -200,11 +180,42 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 }
 "#;
 
-pub(super) const GLARE_SRC_PS_HLSL: &str = r#"
-Texture2D<float4> tHdr : register(t0);
-SamplerState sLinear : register(s0);
-float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
-    float4 c = max(tHdr.Sample(sLinear, uv), 0.0);
-    return float4(c.rgb * c.rgb, c.a);
+pub(super) const GLARE_DOWNSAMPLE_VS_HLSL: &str = r#"
+cbuffer DownsampleStep : register(b0) {
+    float2 g_HalfTexel;
+    float2 g_Pad;
+};
+
+struct VSOut {
+    float4 pos : SV_Position;
+    float4 uv0 : TEXCOORD0;
+    float4 uv1 : TEXCOORD1;
+    float2 uv2 : TEXCOORD2;
+};
+
+VSOut VSMain(uint id : SV_VertexID) {
+    VSOut o;
+    float2 p = float2((id == 1) ? 3.0 : -1.0, (id == 2) ? 3.0 : -1.0);
+    o.pos = float4(p, 0.5, 1.0);
+    float2 uv = float2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    o.uv0 = float4(uv, uv + float2(-g_HalfTexel.x, -g_HalfTexel.y));
+    o.uv1 = float4(uv + float2( g_HalfTexel.x, -g_HalfTexel.y), uv + float2(-g_HalfTexel.x,  g_HalfTexel.y));
+    o.uv2 = uv + float2( g_HalfTexel.x,  g_HalfTexel.y);
+    return o;
+}
+"#;
+
+pub(super) const VIGNETTE_VS_HLSL: &str = r#"
+struct VSOut {
+    float4 pos : SV_Position;
+    float2 p   : TEXCOORD0;
+};
+
+VSOut VSMain(uint id : SV_VertexID) {
+    VSOut o;
+    float2 p = float2((id == 1) ? 3.0 : -1.0, (id == 2) ? 3.0 : -1.0);
+    o.pos = float4(p, 0.5, 1.0);
+    o.p = p;
+    return o;
 }
 "#;

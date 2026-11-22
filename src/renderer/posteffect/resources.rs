@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, anyhow};
-use bytemuck::{Pod, Zeroable};
+use bytemuck::{Pod, Zeroable, cast_slice};
+use glam::Mat4;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
     D3D11_BLEND, D3D11_BLEND_DESC, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_ZERO,
@@ -19,6 +20,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use crate::assets::GameAssets;
 use crate::assets::env::{ColorFilterKey, FogKey};
 use crate::assets::shcd::ShcdProgram;
+use crate::renderer::camera::write_mat4_rows;
 use crate::renderer::shaders::compile_hlsl;
 
 #[repr(C)]
@@ -419,6 +421,32 @@ pub(super) fn update_fog_lut(
     Ok(())
 }
 
+/// Retail `GlareSource.shcd` `cGlareParam` (`96B`): `prevProjToView`, `prevWeight`, `prevRangeScale`,
+/// `uvToPrevUvRange`, `invPrevUvRange`, and `currentUvPixelRange`.
+pub fn pack_glare_source_param(
+    prev_proj_inv: Mat4,
+    prev_weight: f32,
+    prev_range_scale: f32,
+    w: f32,
+    h: f32,
+) -> [u8; 96] {
+    let mut rows = [[0.0f32; 4]; 6];
+    write_mat4_rows(&mut rows, 0, prev_proj_inv, 4);
+    rows[4] = [prev_weight, prev_range_scale.max(0.01), 1.0, 1.0];
+    rows[5] = [1.0, 1.0, 1.0 - 0.5 / w.max(1.0), 1.0 - 0.5 / h.max(1.0)];
+    let mut out = [0u8; 96];
+    out.copy_from_slice(cast_slice(&rows));
+    out
+}
+
+/// Retail `Vignetting.shcd` `cVignettingParam` (`32B`): radial NDC distance scale + vignette RGB.
+pub fn pack_vignetting_param(_w: f32, _h: f32, strength: f32) -> [[f32; 4]; 2] {
+    [
+        [1.0, 1.0, 0.55, 0.55 * strength.clamp(0.0, 2.0)],
+        [0.0, 0.0, 0.0, 1.0],
+    ]
+}
+
 pub(super) struct LumTarget {
     pub size: u32,
     pub rtv: ID3D11RenderTargetView,
@@ -444,8 +472,8 @@ pub(super) struct PostTargets {
     pub taa_srv: [ID3D11ShaderResourceView; 2],
     pub view_depth_rtv: ID3D11RenderTargetView,
     pub view_depth_srv: ID3D11ShaderResourceView,
-    pub glare_src_rtv: ID3D11RenderTargetView,
-    pub glare_src_srv: ID3D11ShaderResourceView,
+    pub glare_src_rtv: [ID3D11RenderTargetView; 2],
+    pub glare_src_srv: [ID3D11ShaderResourceView; 2],
     pub bloom_a_rtv: [ID3D11RenderTargetView; 3],
     pub bloom_a_srv: [ID3D11ShaderResourceView; 3],
     pub bloom_b_rtv: [ID3D11RenderTargetView; 3],
@@ -473,7 +501,13 @@ impl PostTargets {
             bloom_dims[0].1,
             DXGI_FORMAT_R8G8B8A8_UNORM,
         )?;
-        let (_, glare_src_rtv, glare_src_srv) = create_rt(
+        let (_, glare_src0_rtv, glare_src0_srv) = create_rt(
+            device,
+            bloom_dims[0].0,
+            bloom_dims[0].1,
+            DXGI_FORMAT_R16G16B16A16_FLOAT,
+        )?;
+        let (_, glare_src1_rtv, glare_src1_srv) = create_rt(
             device,
             bloom_dims[0].0,
             bloom_dims[0].1,
@@ -527,8 +561,8 @@ impl PostTargets {
             taa_srv: [taa0_srv, taa1_srv],
             view_depth_rtv,
             view_depth_srv,
-            glare_src_rtv,
-            glare_src_srv,
+            glare_src_rtv: [glare_src0_rtv, glare_src1_rtv],
+            glare_src_srv: [glare_src0_srv, glare_src1_srv],
             bloom_a_rtv: [ba0_r, ba1_r, ba2_r],
             bloom_a_srv: [ba0_s, ba1_s, ba2_s],
             bloom_b_rtv: [bb0_r, bb1_r, bb2_r],

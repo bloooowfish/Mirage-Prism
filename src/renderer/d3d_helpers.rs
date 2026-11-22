@@ -41,6 +41,8 @@ pub(super) struct FrameTargets {
     pub depth_dsv: ID3D11DepthStencilView,
     pub depth_copy_tex: ID3D11Texture2D,
     pub depth_copy_srv: ID3D11ShaderResourceView,
+    pub depth_prev_tex: ID3D11Texture2D,
+    pub depth_prev_srv: ID3D11ShaderResourceView,
     pub view_pos_rtv: ID3D11RenderTargetView,
     pub view_pos_srv: ID3D11ShaderResourceView,
     pub shadow_mask_rtv: ID3D11RenderTargetView,
@@ -258,6 +260,27 @@ pub(super) fn create_rt_target(
     }
 }
 
+/// Create a `R24G8_TYPELESS` shader-resource texture + `R24_UNORM_X8_TYPELESS` SRV for copied depth.
+fn create_depth_srv_copy(
+    device: &ID3D11Device,
+    desc: &D3D11_TEXTURE2D_DESC,
+) -> Result<(ID3D11Texture2D, ID3D11ShaderResourceView)> {
+    let mut tex = None;
+    let mut srv = None;
+    unsafe {
+        device.CreateTexture2D(desc, None, Some(&mut tex))?;
+        let t = tex.unwrap();
+        let mut srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
+            Format: DXGI_FORMAT_R24_UNORM_X8_TYPELESS,
+            ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2D,
+            ..Default::default()
+        };
+        srv_desc.Anonymous.Texture2D.MipLevels = 1;
+        device.CreateShaderResourceView(&t, Some(&srv_desc), Some(&mut srv))?;
+        Ok((t, srv.unwrap()))
+    }
+}
+
 pub(super) fn create_frame_targets(
     device: &ID3D11Device,
     swap_chain: Option<&IDXGISwapChain>,
@@ -304,20 +327,8 @@ pub(super) fn create_frame_targets(
         BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
         ..depth_desc
     };
-    let mut depth_copy_tex = None;
-    let mut depth_copy_srv = None;
-    unsafe {
-        device.CreateTexture2D(&depth_copy_desc, None, Some(&mut depth_copy_tex))?;
-        let dc_tex = depth_copy_tex.unwrap();
-        let mut srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
-            Format: DXGI_FORMAT_R24_UNORM_X8_TYPELESS,
-            ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2D,
-            ..Default::default()
-        };
-        srv_desc.Anonymous.Texture2D.MipLevels = 1;
-        device.CreateShaderResourceView(&dc_tex, Some(&srv_desc), Some(&mut depth_copy_srv))?;
-        depth_copy_tex = Some(dc_tex);
-    }
+    let (depth_copy_tex, depth_copy_srv) = create_depth_srv_copy(device, &depth_copy_desc)?;
+    let (depth_prev_tex, depth_prev_srv) = create_depth_srv_copy(device, &depth_copy_desc)?;
 
     let (_, view_pos_rtv, view_pos_srv) =
         create_rt_target(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT)?;
@@ -400,8 +411,10 @@ pub(super) fn create_frame_targets(
         gbuf_srv: [g0_s, g1_s, g2_s, g3_s, g4_s],
         depth_tex: depth_tex.unwrap(),
         depth_dsv: depth_dsv.unwrap(),
-        depth_copy_tex: depth_copy_tex.unwrap(),
-        depth_copy_srv: depth_copy_srv.unwrap(),
+        depth_copy_tex,
+        depth_copy_srv,
+        depth_prev_tex,
+        depth_prev_srv,
         view_pos_rtv,
         view_pos_srv,
         shadow_mask_rtv,
@@ -906,20 +919,7 @@ pub(super) fn create_bank1_targets(
         BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
         ..depth_desc
     };
-    let mut depth_copy_tex = None;
-    let mut depth_copy_srv = None;
-    unsafe {
-        device.CreateTexture2D(&depth_copy_desc, None, Some(&mut depth_copy_tex))?;
-        let dc_tex = depth_copy_tex.unwrap();
-        let mut srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
-            Format: DXGI_FORMAT_R24_UNORM_X8_TYPELESS,
-            ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2D,
-            ..Default::default()
-        };
-        srv_desc.Anonymous.Texture2D.MipLevels = 1;
-        device.CreateShaderResourceView(&dc_tex, Some(&srv_desc), Some(&mut depth_copy_srv))?;
-        depth_copy_tex = Some(dc_tex);
-    }
+    let (depth_copy_tex, depth_copy_srv) = create_depth_srv_copy(device, &depth_copy_desc)?;
 
     let (_, light_diff_rtv, light_diff_srv) =
         create_rt_target(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT)?;
@@ -931,8 +931,8 @@ pub(super) fn create_bank1_targets(
         gbuf_srv: [g0_s, g1_s, g2_s, g4_s],
         depth_tex: depth_tex.unwrap(),
         depth_dsv: depth_dsv.unwrap(),
-        depth_copy_tex: depth_copy_tex.unwrap(),
-        depth_copy_srv: depth_copy_srv.unwrap(),
+        depth_copy_tex,
+        depth_copy_srv,
         light_diff_rtv,
         light_diff_srv,
         light_spec_rtv,

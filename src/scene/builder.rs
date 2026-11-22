@@ -67,6 +67,7 @@ impl<'a> SceneBuilder<'a> {
         self,
         territory_id: u16,
         default_light_level: u8,
+        default_enable_ssao: bool,
         env: ZoneEnvironment,
         summary: String,
     ) -> Scene {
@@ -84,6 +85,7 @@ impl<'a> SceneBuilder<'a> {
             bounds_max,
             territory_id,
             default_light_level,
+            default_enable_ssao,
             invisible_bg_parts: self.invisible_bg_parts,
             summary,
             mdl_meta_cache: self.mdl_meta_cache,

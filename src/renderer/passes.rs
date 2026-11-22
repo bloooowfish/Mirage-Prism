@@ -888,6 +888,7 @@ impl Renderer {
         eval_env: &EvaluatedEnv,
         active_occlusion_srv: &ID3D11ShaderResourceView,
         vp: &D3D11_VIEWPORT,
+        proj: Mat4,
         cam_near: f32,
         cam_far: f32,
         dt_sec: f32,
@@ -897,25 +898,31 @@ impl Renderer {
     ) -> Result<()> {
         unbind_ps_srvs(&self.ctx);
         if options.debug_mode == 1 || options.debug_mode == 7 {
+            let prev_proj_inv = self.prev_proj.unwrap_or(proj).inverse();
             self.post.execute(
                 &self.ctx,
                 &self.targets.hdr_rtv,
                 &self.targets.hdr_srv,
+                &self.targets.view_pos_srv,
                 &self.targets.depth_copy_srv,
+                &self.targets.depth_prev_srv,
                 self.gtao.velocity_srv(),
                 &self.targets.present_rtv,
                 &self.linear_clamp,
                 &self.point_clamp,
                 &self.rs_cull_none,
                 eval_env,
+                prev_proj_inv,
                 cam_near,
                 cam_far,
                 options.exposure,
+                options.gamma,
                 dt_sec,
                 options.enable_auto_exposure,
                 options.enable_bloom,
                 options.enable_taa,
                 options.enable_fxaa,
+                options.enable_vignette,
             )?;
         } else {
             let present_param = PresentParam {
@@ -960,7 +967,10 @@ impl Renderer {
         unbind_ps_srvs(&self.ctx);
         unsafe {
             self.ctx.OMSetRenderTargets(None, None);
+            self.ctx
+                .CopyResource(&self.targets.depth_prev_tex, &self.targets.depth_copy_tex);
         }
+        self.post.mark_depth_prev_valid();
         Ok(())
     }
 

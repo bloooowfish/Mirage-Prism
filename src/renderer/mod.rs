@@ -40,6 +40,7 @@ pub use crate::renderer::gpu_cache::SYSTEM_TEXTURE_PATHS;
 #[cfg(test)]
 pub use crate::renderer::posteffect::{
     build_color_filter_matrix, build_dark_filter_matrix, generate_cf_lut_test, is_cf_active_test,
+    pack_glare_source_param_test, pack_vignetting_param_test,
 };
 #[cfg(test)]
 pub use crate::renderer::ssr::{pack_general_reflection_param, pack_water_reflection_param};
@@ -1043,6 +1044,7 @@ impl Renderer {
             &eval_env,
             &active_occlusion_srv,
             &vp,
+            proj,
             camera.near,
             camera.far,
             dt_sec,

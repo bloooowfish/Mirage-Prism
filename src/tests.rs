@@ -2014,3 +2014,77 @@ fn sprint_toggle_auto_stops_when_movement_ends() {
     assert!(!s.active);
     assert_eq!(s.step(true), 1.0);
 }
+
+#[test]
+fn r13_posteffect_shcd_and_glare_params() {
+    use crate::assets::shcd::ShcdProgram;
+    use crate::renderer::{pack_glare_source_param_test, pack_vignetting_param_test};
+    use glam::Mat4;
+
+    let mut inv = Mat4::IDENTITY;
+    inv.w_axis = glam::Vec4::new(1.5, -2.0, 0.25, 1.0);
+    let raw = pack_glare_source_param_test(inv, 0.75, 0.0, 1280.0, 720.0);
+    assert_eq!(raw.len(), 96);
+
+    let f = |idx: usize| -> f32 {
+        let off = idx * 4;
+        f32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]])
+    };
+    // write_mat4_rows stores matrix rows; column 3 (translation) lands in elements 3, 7, 11, 15.
+    assert!((f(0) - 1.0).abs() < 1e-6);
+    assert!((f(3) - 1.5).abs() < 1e-6);
+    assert!((f(7) + 2.0).abs() < 1e-6);
+    assert!((f(11) - 0.25).abs() < 1e-6);
+    assert!((f(15) - 1.0).abs() < 1e-6);
+    // row 4: [prev_weight, prev_range_scale.max(0.01), 1.0, 1.0]
+    assert!((f(16) - 0.75).abs() < 1e-6);
+    assert!((f(17) - 0.01).abs() < 1e-6);
+    assert!((f(18) - 1.0).abs() < 1e-6);
+    assert!((f(19) - 1.0).abs() < 1e-6);
+    // row 5: [1.0, 1.0, 1.0 - 0.5 / w, 1.0 - 0.5 / h]
+    assert!((f(20) - 1.0).abs() < 1e-6);
+    assert!((f(21) - 1.0).abs() < 1e-6);
+    assert!((f(22) - (1.0 - 0.5 / 1280.0)).abs() < 1e-6);
+    assert!((f(23) - (1.0 - 0.5 / 720.0)).abs() < 1e-6);
+
+    let vig = pack_vignetting_param_test(1280.0, 720.0, 1.5);
+    assert!((vig[0][2] - 0.55).abs() < 1e-6);
+    assert!((vig[0][3] - 0.825).abs() < 1e-6);
+    assert_eq!(vig[1], [0.0, 0.0, 0.0, 1.0]);
+    let vig_clamped = pack_vignetting_param_test(1280.0, 720.0, 5.0);
+    assert!((vig_clamped[0][3] - 1.1).abs() < 1e-6);
+
+    let dir = Path::new(GAME_DIR);
+    if !dir.exists() {
+        println!("Skipping R13 SqPack shcd check: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    for path in [
+        "shader/sm5/posteffect/GlareSource.shcd",
+        "shader/sm5/posteffect/GlareMerge.shcd",
+        "shader/sm5/posteffect/SoftFocus.shcd",
+        "shader/sm5/posteffect/FXAALuma.shcd",
+        "shader/sm5/posteffect/Vignetting.shcd",
+        "shader/sm5/posteffect/Saturate.shcd",
+        "shader/sm5/posteffect/ChromaticAberration.shcd",
+    ] {
+        let bytes = assets.read_bytes(path).unwrap();
+        let prog = ShcdProgram::parse(path, &bytes).unwrap();
+        assert_eq!(&prog.bytecode[0..4], b"DXBC", "invalid DXBC in {path}");
+    }
+}
+
+#[test]
+fn r13_db_enable_ssao() {
+    let db = Path::new(DB_PATH);
+    if !db.exists() {
+        println!("Skipping r13_db_enable_ssao: DB missing");
+        return;
+    }
+    let estate_data = load_estate(db, 34_000_003).expect("load_estate 34000003");
+    assert!(
+        estate_data.estate.enable_ssao,
+        "Expected estate 34000003 enable_ssao = true in world.db"
+    );
+}

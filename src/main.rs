@@ -72,17 +72,19 @@ fn main() -> Result<()> {
         ssr_quality: args.ssr_quality,
         enable_shadows: !args.no_shadows,
         enable_omni_shadows: !args.no_omni_shadows,
-        enable_housing_ssao: true,
+        enable_housing_ssao: scene.default_enable_ssao && !args.no_housing_ssao,
         enable_vfx: !args.no_vfx,
         enable_lightshafts: !args.no_lightshafts,
         enable_light_flicker: args.enable_flicker && !args.no_flicker,
         enable_bloom: !args.no_bloom,
         enable_taa: !args.no_taa,
         enable_fxaa: !args.no_fxaa,
+        enable_vignette: args.vignette,
         enable_auto_exposure: args.auto_exposure,
         max_fps: args.max_fps,
         eorzea_hour: args.eorzea_time,
         exposure: args.exposure,
+        gamma: args.gamma,
     };
 
     println!("[mirage-prism] scene: {}", scene.summary);

@@ -123,6 +123,7 @@ pub struct Scene {
     pub bounds_max: Vec3,
     pub territory_id: u16,
     pub default_light_level: u8,
+    pub default_enable_ssao: bool,
     pub invisible_bg_parts: usize,
     pub summary: String,
     mdl_meta_cache: HashMap<String, MdlQuickMeta>,
@@ -187,6 +188,7 @@ impl Scene {
         Ok(builder.finish(
             0,
             0,
+            true,
             env,
             format!("table-only catalog={} ({})", chosen_id, sgb_path),
         ))
@@ -242,6 +244,10 @@ impl Scene {
             .as_ref()
             .map(|e| e.estate.light_level)
             .unwrap_or(0);
+        let default_enable_ssao = estate_data
+            .as_ref()
+            .map(|e| e.estate.enable_ssao)
+            .unwrap_or(true);
 
         let env = load_zone_environment(assets, &bg_name, &lgb);
         let mut builder = SceneBuilder::new(assets);
@@ -266,7 +272,13 @@ impl Scene {
             furn_count,
             builder.point_lights.len()
         );
-        Ok(builder.finish(territory_id, default_light_level, env, summary))
+        Ok(builder.finish(
+            territory_id,
+            default_light_level,
+            default_enable_ssao,
+            env,
+            summary,
+        ))
     }
 
     pub fn mdl_meta(&self, path: &str) -> Option<&MdlQuickMeta> {

@@ -255,6 +255,11 @@ impl UiOverlay {
                             .step_by(0.05)
                             .text("노출 (Exposure)"),
                     );
+                    ui.add(
+                        egui::Slider::new(&mut options.gamma, 0.5..=2.0)
+                            .step_by(0.05)
+                            .text("감마 (ToneAdjust)"),
+                    );
                     ui.checkbox(
                         &mut options.enable_auto_exposure,
                         "자동 노출 (EyeAdaptation) [U]",
@@ -291,6 +296,8 @@ impl UiOverlay {
                             &mut options.enable_housing_ssao,
                             "가구 SSAO (HousingSSAOEnable)",
                         );
+                        ui.checkbox(&mut options.enable_vignette, "비네팅 (Vignetting)");
+                        ui.end_row();
                         ui.checkbox(limit_inactive_fps, "비활성 15 FPS 제한");
                         ui.end_row();
                     });

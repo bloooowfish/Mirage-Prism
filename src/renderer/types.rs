@@ -46,10 +46,12 @@ pub struct RenderOptions {
     pub enable_bloom: bool,
     pub enable_taa: bool,
     pub enable_fxaa: bool,
+    pub enable_vignette: bool,
     pub enable_auto_exposure: bool,
     pub max_fps: u32,
     pub eorzea_hour: f32,
     pub exposure: f32,
+    pub gamma: f32,
 }
 
 impl Default for RenderOptions {
@@ -72,10 +74,12 @@ impl Default for RenderOptions {
             enable_bloom: true,
             enable_taa: true,
             enable_fxaa: true,
+            enable_vignette: false,
             enable_auto_exposure: false,
             max_fps: 60,
             eorzea_hour: 12.0,
             exposure: 1.0,
+            gamma: 1.0,
         }
     }
 }

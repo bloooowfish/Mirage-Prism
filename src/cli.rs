@@ -29,12 +29,14 @@ pub struct CliArgs {
     pub light_level: Option<u8>,
     pub debug_mode: u32,
     pub exposure: f32,
+    pub gamma: f32,
     pub no_point_lights: bool,
     pub no_gtao: bool,
     pub gtao_quality: GtaoQuality,
     pub ssr_quality: SsrQuality,
     pub no_shadows: bool,
     pub no_omni_shadows: bool,
+    pub no_housing_ssao: bool,
     pub no_vfx: bool,
     pub no_lightshafts: bool,
     pub enable_flicker: bool,
@@ -42,6 +44,7 @@ pub struct CliArgs {
     pub no_bloom: bool,
     pub no_taa: bool,
     pub no_fxaa: bool,
+    pub vignette: bool,
     pub auto_exposure: bool,
     pub max_fps: u32,
     pub eorzea_time: f32,
@@ -75,6 +78,7 @@ OPTIONS:
   --eorzea-time <0..24>  Set Eorzea time of day in hours (default: 12.0)
   --debug-mode <1..9>    1=Lit, 2=Albedo, 3=Normal, 4=Spec/Rough, 5=LightDiff, 6=Depth, 7=Wire, 8=GTAO, 9=Shadow
   --exposure <f>         Display exposure multiplier (default: 1.0)
+  --gamma <f>            ToneAdjust gamma power (0.5..=2.0, default: 1.0)
   --max-fps <N>          Interactive FPS cap (default: 60, 0=unlimited)
   --gtao-quality <mode>  XeGTAO quality: high (default), medium, or off
   --ssr-quality <mode>   Screen-space reflections: off, low, or high (default)
@@ -82,6 +86,7 @@ OPTIONS:
   --no-gtao              Disable XeGTAO ambient occlusion compute pass
   --no-shadows           Disable directional shadow map pass
   --no-omni-shadows      Disable static omni/spot local light shadow maps
+  --no-housing-ssao      Disable furniture HousingSSAO modulation
   --no-vfx               Disable furniture .avfx particle/ribbon/model emitters
   --no-lightshafts       Disable window sunbeam lightshaft meshes
   --enable-flicker       Enable optional flame/candle point light flicker (off by default)
@@ -89,6 +94,7 @@ OPTIONS:
   --no-bloom             Disable bloom glare pass
   --no-taa               Disable Halton jitter + GtaoTAA + full-frame TAA
   --no-fxaa              Disable FXAA antialiasing pass
+  --vignette             Enable native Vignetting post-processing pass
   --auto-exposure        Enable native MeasureLum + AdaptLum eye adaptation
   -h, --help             Show this help
 "
@@ -140,12 +146,14 @@ pub fn parse_args() -> Result<CliArgs> {
         light_level: None,
         debug_mode: 1,
         exposure: 1.0,
+        gamma: 1.0,
         no_point_lights: false,
         no_gtao: false,
         gtao_quality: GtaoQuality::High,
         ssr_quality: SsrQuality::High,
         no_shadows: false,
         no_omni_shadows: false,
+        no_housing_ssao: false,
         no_vfx: false,
         no_lightshafts: false,
         enable_flicker: false,
@@ -153,6 +161,7 @@ pub fn parse_args() -> Result<CliArgs> {
         no_bloom: false,
         no_taa: false,
         no_fxaa: false,
+        vignette: false,
         auto_exposure: false,
         max_fps: 60,
         eorzea_time: 12.0,
@@ -206,6 +215,10 @@ pub fn parse_args() -> Result<CliArgs> {
                 args.debug_mode = m.clamp(1, 9);
             }
             "--exposure" => args.exposure = next("--exposure", &mut it)?.parse()?,
+            "--gamma" => {
+                let g: f32 = next("--gamma", &mut it)?.parse()?;
+                args.gamma = g.clamp(0.5, 2.0);
+            }
             "--no-point-lights" => args.no_point_lights = true,
             "--no-gtao" => args.no_gtao = true,
             "--gtao-quality" => {
@@ -236,6 +249,7 @@ pub fn parse_args() -> Result<CliArgs> {
             "--max-fps" => args.max_fps = next("--max-fps", &mut it)?.parse()?,
             "--no-shadows" => args.no_shadows = true,
             "--no-omni-shadows" => args.no_omni_shadows = true,
+            "--no-housing-ssao" => args.no_housing_ssao = true,
             "--no-vfx" => args.no_vfx = true,
             "--no-lightshafts" => args.no_lightshafts = true,
             "--enable-flicker" => args.enable_flicker = true,
@@ -243,6 +257,7 @@ pub fn parse_args() -> Result<CliArgs> {
             "--no-bloom" => args.no_bloom = true,
             "--no-taa" => args.no_taa = true,
             "--no-fxaa" => args.no_fxaa = true,
+            "--vignette" => args.vignette = true,
             "--auto-exposure" => args.auto_exposure = true,
             other => bail!("Unknown CLI flag: {other}"),
         }

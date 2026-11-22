@@ -35,6 +35,7 @@ pub struct EstateRow {
     pub plot_size: i32,
     pub is_apartment: bool,
     pub light_level: u8,
+    pub enable_ssao: bool,
     pub interior: StoredHouseInterior,
 }
 
@@ -100,7 +101,7 @@ pub fn load_estate(db_path: &Path, land_ident: i64) -> Result<EstateData> {
 
 fn query_estate(db: *mut sqlite::sqlite3, land_ident: i64) -> Result<EstateRow> {
     let sql = CString::new(
-        "SELECT territory_type_id, plot_size, is_apartment, light_level, interior_json \
+        "SELECT territory_type_id, plot_size, is_apartment, light_level, interior_json, enable_ssao \
          FROM housing_estates WHERE land_ident = ?1",
     )?;
     let mut raw_stmt: *mut sqlite::sqlite3_stmt = ptr::null_mut();
@@ -122,12 +123,14 @@ fn query_estate(db: *mut sqlite::sqlite3, land_ident: i64) -> Result<EstateRow> 
         let light_level = sqlite::sqlite3_column_int(stmt.0, 3).clamp(0, 5) as u8;
         let interior_raw = cstr_to_string(sqlite::sqlite3_column_text(stmt.0, 4).cast());
         let interior: StoredHouseInterior = serde_json::from_str(&interior_raw).unwrap_or_default();
+        let enable_ssao = sqlite::sqlite3_column_int(stmt.0, 5) != 0;
         Ok(EstateRow {
             land_ident,
             territory_type_id,
             plot_size,
             is_apartment,
             light_level,
+            enable_ssao,
             interior,
         })
     }
