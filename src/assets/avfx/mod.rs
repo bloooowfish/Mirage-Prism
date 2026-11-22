@@ -139,11 +139,167 @@ pub struct AvfxDistortionBinding {
     pub enabled: bool,
     pub affect_t1: bool,
     pub affect_t2: bool,
+    pub affect_t3: bool,
+    pub affect_t4: bool,
     pub tex_index: usize,
     pub uv_set: usize,
     pub wrap_u: u8,
     pub wrap_v: u8,
     pub power: AvfxCurve1,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AvfxNormalBinding {
+    pub enabled: bool,
+    pub tex_index: usize,
+    pub uv_set: usize,
+    pub wrap_u: u8,
+    pub wrap_v: u8,
+    pub power: AvfxCurve1,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AvfxReflectionBinding {
+    pub enabled: bool,
+    pub use_screen_copy: bool,
+    pub tex_index: usize,
+    pub color_op: i32,
+    pub rate: AvfxCurve1,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AvfxPaletteBinding {
+    pub enabled: bool,
+    pub tex_index: usize,
+    pub border_type: u8,
+    pub offset: AvfxCurve1,
+}
+
+#[derive(Clone, Debug)]
+pub struct AvfxEmitterParams {
+    pub emitter_variety: i32,
+    pub life_frames: f32,
+    pub loop_start: f32,
+    pub loop_end: f32,
+    pub create_count: AvfxCurve1,
+    pub create_count_rand: AvfxCurve1,
+    pub create_interval: AvfxCurve1,
+    pub create_interval_rand: AvfxCurve1,
+    pub gravity: AvfxCurve1,
+    pub air_resistance: AvfxCurve1,
+    pub air_resistance_rand: AvfxCurve1,
+    pub inject_speed: AvfxCurve1,
+    pub inject_speed_rand: AvfxCurve1,
+    pub inject_angle: AvfxCurve1,
+    pub radius: AvfxCurve1,
+    pub length: AvfxCurve1,
+    pub angle_z: AvfxCurve1,
+    pub div_x: i32,
+    pub div_y: i32,
+    pub pos_curves: [AvfxCurve1; 3],
+    pub rot_curves: [AvfxCurve1; 3],
+    pub scl_curves: [AvfxCurve1; 3],
+    pub col_rgb: AvfxCurve3,
+    pub col_a: AvfxCurve1,
+    pub start_frame: f32,
+    pub create_prob: f32,
+    pub sub_emitter_depth: u8,
+}
+
+impl Default for AvfxEmitterParams {
+    fn default() -> Self {
+        Self {
+            emitter_variety: 0,
+            life_frames: -1.0,
+            loop_start: 0.0,
+            loop_end: 0.0,
+            create_count: AvfxCurve1::default(),
+            create_count_rand: AvfxCurve1::default(),
+            create_interval: AvfxCurve1::default(),
+            create_interval_rand: AvfxCurve1::default(),
+            gravity: AvfxCurve1::default(),
+            air_resistance: AvfxCurve1::default(),
+            air_resistance_rand: AvfxCurve1::default(),
+            inject_speed: AvfxCurve1::default(),
+            inject_speed_rand: AvfxCurve1::default(),
+            inject_angle: AvfxCurve1::default(),
+            radius: AvfxCurve1::default(),
+            length: AvfxCurve1::default(),
+            angle_z: AvfxCurve1::default(),
+            div_x: 1,
+            div_y: 1,
+            pos_curves: Default::default(),
+            rot_curves: Default::default(),
+            scl_curves: Default::default(),
+            col_rgb: AvfxCurve3::default(),
+            col_a: AvfxCurve1::default(),
+            start_frame: 0.0,
+            create_prob: 100.0,
+            sub_emitter_depth: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AvfxGeomData {
+    pub point_count: u16,
+    pub spline: bool,
+    pub local: bool,
+    pub width: AvfxCurve1,
+    pub width_begin: AvfxCurve1,
+    pub width_center: AvfxCurve1,
+    pub width_end: AvfxCurve1,
+    pub length: AvfxCurve1,
+    pub soft_random: AvfxCurve1,
+    pub col_begin_rgb: AvfxCurve3,
+    pub col_begin_a: AvfxCurve1,
+    pub col_end_rgb: AvfxCurve3,
+    pub col_end_a: AvfxCurve1,
+    pub disc_parts_u: u16,
+    pub disc_parts_v: u16,
+    pub disc_angle: AvfxCurve1,
+    pub disc_radius_begin: AvfxCurve1,
+    pub disc_radius_end: AvfxCurve1,
+    pub disc_hbi: AvfxCurve1,
+    pub disc_hei: AvfxCurve1,
+    pub disc_hbo: AvfxCurve1,
+}
+
+impl Default for AvfxGeomData {
+    fn default() -> Self {
+        Self {
+            point_count: 16,
+            spline: false,
+            local: true,
+            width: AvfxCurve1::default(),
+            width_begin: AvfxCurve1::default(),
+            width_center: AvfxCurve1::default(),
+            width_end: AvfxCurve1::default(),
+            length: AvfxCurve1::default(),
+            soft_random: AvfxCurve1::default(),
+            col_begin_rgb: AvfxCurve3::default(),
+            col_begin_a: AvfxCurve1::default(),
+            col_end_rgb: AvfxCurve3::default(),
+            col_end_a: AvfxCurve1::default(),
+            disc_parts_u: 1,
+            disc_parts_v: 24,
+            disc_angle: AvfxCurve1::default(),
+            disc_radius_begin: AvfxCurve1::default(),
+            disc_radius_end: AvfxCurve1::default(),
+            disc_hbi: AvfxCurve1::default(),
+            disc_hei: AvfxCurve1::default(),
+            disc_hbo: AvfxCurve1::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AvfxBinder {
+    pub variety: i32,
+    pub bind_point_id: i32,
+    pub position: [f32; 3],
+    pub pos_curves: [AvfxCurve1; 3],
+    pub follow_target: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -168,6 +324,7 @@ pub fn bucket_from_avfx_layer(draw_layer: i32) -> ApricotRenderBucket {
         9 => ApricotRenderBucket::Pass8PreWater,
         10 => ApricotRenderBucket::Pass9PostSsr,
         11 => ApricotRenderBucket::Pass10PostFog,
+        12 => ApricotRenderBucket::Pass13PostTonemap,
         _ => ApricotRenderBucket::Pass11MainVfx,
     }
 }
@@ -192,11 +349,16 @@ pub enum AvfxBlendMode {
     Multiply,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum AvfxParticleKind {
+    #[default]
     Billboard,
     Windmill,
+    Line,
+    Laser,
+    Polyline,
     Quad,
+    Disc,
     Model {
         model_index: usize,
         is_light_model: bool,
@@ -204,6 +366,10 @@ pub enum AvfxParticleKind {
     Decal {
         gbuffer_decal: bool,
         scaling_scale: u32,
+    },
+    DecalRing {
+        scaling_scale: u32,
+        ring_fan: u32,
     },
 }
 
@@ -213,10 +379,20 @@ pub struct AvfxParticleDesc {
     pub kind: AvfxParticleKind,
     pub texture_path: String,
     pub tc2_texture_path: Option<String>,
+    pub tc3_texture_path: Option<String>,
+    pub tc4_texture_path: Option<String>,
     pub td_texture_path: Option<String>,
+    pub tn_texture_path: Option<String>,
+    pub tr_texture_path: Option<String>,
+    pub tp_texture_path: Option<String>,
     pub tc1: AvfxTexBinding,
     pub tc2: AvfxTexBinding,
+    pub tc3: AvfxTexBinding,
+    pub tc4: AvfxTexBinding,
     pub td: AvfxDistortionBinding,
+    pub tn: AvfxNormalBinding,
+    pub tr: AvfxReflectionBinding,
+    pub tp: AvfxPaletteBinding,
     pub uv_sets: Vec<AvfxUvSet>,
     pub scale: [f32; 2],
     pub offset: [f32; 3],
@@ -237,6 +413,8 @@ pub struct AvfxParticleDesc {
     pub fresnel: AvfxFresnel,
     pub life_frames: f32,
     pub loop_end_frames: f32,
+    pub ptcl_gravity: AvfxCurve1,
+    pub ptcl_air_resistance: AvfxCurve1,
     pub pos_curves: [AvfxCurve1; 3],
     pub rot_curves: [AvfxCurve1; 3],
     pub scl_curves: [AvfxCurve1; 3],
@@ -249,6 +427,72 @@ pub struct AvfxParticleDesc {
     pub emit_rot: [f32; 3],
     pub emit_scale: [f32; 3],
     pub emit_override_life: Option<f32>,
+    pub emit: AvfxEmitterParams,
+    pub geom: AvfxGeomData,
+    pub binder_index: Option<usize>,
+    pub binder_offset: [f32; 3],
+}
+
+impl Default for AvfxParticleDesc {
+    fn default() -> Self {
+        Self {
+            kind: AvfxParticleKind::Billboard,
+            texture_path: String::new(),
+            tc2_texture_path: None,
+            tc3_texture_path: None,
+            tc4_texture_path: None,
+            td_texture_path: None,
+            tn_texture_path: None,
+            tr_texture_path: None,
+            tp_texture_path: None,
+            tc1: AvfxTexBinding::default(),
+            tc2: AvfxTexBinding::default(),
+            tc3: AvfxTexBinding::default(),
+            tc4: AvfxTexBinding::default(),
+            td: AvfxDistortionBinding::default(),
+            tn: AvfxNormalBinding::default(),
+            tr: AvfxReflectionBinding::default(),
+            tp: AvfxPaletteBinding::default(),
+            uv_sets: Vec::new(),
+            scale: [0.25, 0.25],
+            offset: [0.0; 3],
+            color: [1.0, 1.0, 1.0],
+            brightness: 1.0,
+            additive: false,
+            apply_tonemap: false,
+            soft_particle: false,
+            cull_mode: 0,
+            dir_light_enabled: false,
+            point_light_enabled: false,
+            depth_offset: 0.0,
+            draw_layer: 0,
+            render_bucket: ApricotRenderBucket::Pass11MainVfx,
+            count: 1,
+            blend_mode: 0,
+            blend_kind: AvfxBlendMode::Alpha,
+            fresnel: AvfxFresnel::default(),
+            life_frames: -1.0,
+            loop_end_frames: 0.0,
+            ptcl_gravity: AvfxCurve1::default(),
+            ptcl_air_resistance: AvfxCurve1::default(),
+            pos_curves: Default::default(),
+            rot_curves: Default::default(),
+            scl_curves: Default::default(),
+            col_rgb: AvfxCurve3::default(),
+            col_a: AvfxCurve1::default(),
+            col_scla: AvfxCurve1::default(),
+            bri_curve: AvfxCurve1::default(),
+            emit_count: 1,
+            emit_offset: [0.0; 3],
+            emit_rot: [0.0; 3],
+            emit_scale: [1.0, 1.0, 1.0],
+            emit_override_life: None,
+            emit: AvfxEmitterParams::default(),
+            geom: AvfxGeomData::default(),
+            binder_index: None,
+            binder_offset: [0.0; 3],
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -256,6 +500,9 @@ pub struct ParsedAvfx {
     pub textures: Vec<String>,
     pub models: Vec<AvfxModel>,
     pub particles: Vec<AvfxParticleDesc>,
+    pub binders: Vec<AvfxBinder>,
+    pub timeline_binders: Vec<i32>,
+    pub sub_emitter_links: usize,
     pub revised_pos: [f32; 3],
     pub revised_rot: [f32; 3],
     pub revised_scale: [f32; 3],
@@ -268,6 +515,9 @@ impl Default for ParsedAvfx {
             textures: Vec::new(),
             models: Vec::new(),
             particles: Vec::new(),
+            binders: Vec::new(),
+            timeline_binders: Vec::new(),
+            sub_emitter_links: 0,
             revised_pos: [0.0; 3],
             revised_rot: [0.0; 3],
             revised_scale: [1.0, 1.0, 1.0],

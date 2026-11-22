@@ -115,6 +115,80 @@ pub const APRICOT_KEY_DIST_EN: u32 = 0x83E5_D9C5;
 pub const APRICOT_VAL_DIST_OFF: u32 = 0x9C3A_152B;
 pub const APRICOT_VAL_DIST_ON: u32 = 0x5566_3973;
 
+pub const APRICOT_KEY_DIST_T3: u32 = 0x00C9_0678;
+pub const APRICOT_KEY_DIST_T4: u32 = 0xA6BE_0DCC;
+
+pub const APRICOT_KEY_COLOR3_C2A: u32 = 0xEB4C_B240;
+pub const APRICOT_VAL_COLOR3_C2A_OFF: u32 = 0x6EB8_D20A;
+pub const APRICOT_VAL_COLOR3_C2A_ON: u32 = 0xDD0F_65C3;
+
+pub const APRICOT_KEY_COLOR3_UV: u32 = 0x8830_9265;
+pub const APRICOT_VAL_COLOR3_UV: [u32; 4] = [0x14D8_4A70, 0x63DF_7AE6, 0xFAD6_2B5C, 0x8DD1_1BCA];
+
+pub const APRICOT_KEY_COLOR3_AOP: u32 = 0x5B83_4AFA;
+pub const APRICOT_VAL_COLOR3_AOP_MUL: u32 = 0x561D_BA3B;
+pub const APRICOT_VAL_COLOR3_AOP_NONE: u32 = 0xBDB7_8A83;
+pub const APRICOT_VAL_COLOR3_AOP_MAX: u32 = 0x6269_B913;
+pub const APRICOT_VAL_COLOR3_AOP_MIN: u32 = 0x5E64_864A;
+
+pub const APRICOT_KEY_COLOR3_COP: u32 = 0xFEDF_7617;
+pub const APRICOT_VAL_COLOR3_COP_MUL: u32 = 0x6C5F_BE0E;
+pub const APRICOT_VAL_COLOR3_COP_ADD: u32 = 0x3847_EC48;
+pub const APRICOT_VAL_COLOR3_COP_NONE: u32 = 0xEB3E_0CA4;
+pub const APRICOT_VAL_COLOR3_COP_SUB: u32 = 0x9D5F_1D73;
+pub const APRICOT_VAL_COLOR3_COP_MAX: u32 = 0x582B_BD26;
+pub const APRICOT_VAL_COLOR3_COP_MIN: u32 = 0x6426_827F;
+
+pub const APRICOT_KEY_COLOR3_EN: u32 = 0xA7DA_1EAC;
+pub const APRICOT_VAL_COLOR3_OFF: u32 = 0x2D05_B6E9;
+pub const APRICOT_VAL_COLOR3_ON: u32 = 0x612C_DF48;
+
+pub const APRICOT_KEY_COLOR4_C2A: u32 = 0x0A08_14D3;
+pub const APRICOT_VAL_COLOR4_C2A_OFF: u32 = 0x8F96_D86E;
+pub const APRICOT_VAL_COLOR4_C2A_ON: u32 = 0xFD9D_1988;
+
+pub const APRICOT_KEY_COLOR4_UV: u32 = 0xFCA8_7BEA;
+pub const APRICOT_VAL_COLOR4_UV: [u32; 4] = [0x09DD_7AC8, 0x7EDA_4A5E, 0xE7D3_1BE4, 0x90D4_2B72];
+
+pub const APRICOT_KEY_COLOR4_AOP: u32 = 0x3E5A_74BA;
+pub const APRICOT_VAL_COLOR4_AOP_MUL: u32 = 0xB759_1CA8;
+pub const APRICOT_VAL_COLOR4_AOP_NONE: u32 = 0xD450_0CDB;
+pub const APRICOT_VAL_COLOR4_AOP_MAX: u32 = 0x832D_1F80;
+pub const APRICOT_VAL_COLOR4_AOP_MIN: u32 = 0xBF20_20D9;
+
+pub const APRICOT_KEY_COLOR4_COP: u32 = 0x9B06_4857;
+pub const APRICOT_VAL_COLOR4_COP_MUL: u32 = 0x8D1B_189D;
+pub const APRICOT_VAL_COLOR4_COP_NONE: u32 = 0x82D9_8AFC;
+pub const APRICOT_VAL_COLOR4_COP_ADD: u32 = 0xD903_4ADB;
+pub const APRICOT_VAL_COLOR4_COP_SUB: u32 = 0x7C1B_BBE0;
+pub const APRICOT_VAL_COLOR4_COP_MAX: u32 = 0xB96F_1BB5;
+pub const APRICOT_VAL_COLOR4_COP_MIN: u32 = 0x8562_24EC;
+
+pub const APRICOT_KEY_COLOR4_EN: u32 = 0x627D_2022;
+pub const APRICOT_VAL_COLOR4_OFF: u32 = 0x4964_DB20;
+pub const APRICOT_VAL_COLOR4_ON: u32 = 0x6BE9_D651;
+
+pub const APRICOT_KEY_NORMAL_UV: u32 = 0x95D3_7D89;
+pub const APRICOT_VAL_NORMAL_UV: [u32; 4] = [0x5285_A598, 0x2582_950E, 0xBC8B_C4B4, 0xCB8C_F422];
+
+pub const APRICOT_KEY_NORMAL_EN: u32 = 0x094D_2909;
+pub const APRICOT_VAL_NORMAL_OFF: u32 = 0x46C8_F5DD;
+pub const APRICOT_VAL_NORMAL_ON: u32 = 0xC73E_1F18;
+
+pub const APRICOT_KEY_REFL_COP: u32 = 0xA1F5_312D;
+pub const APRICOT_VAL_REFL_COP_MUL: u32 = 0xCC11_0032;
+pub const APRICOT_VAL_REFL_COP_ADD: u32 = 0x9809_5274;
+pub const APRICOT_VAL_REFL_COP_SUB: u32 = 0x3D11_A34F;
+pub const APRICOT_VAL_REFL_COP_MAX: u32 = 0xF865_031A;
+
+pub const APRICOT_KEY_REFL_EN: u32 = 0xFAFC_F387;
+pub const APRICOT_VAL_REFL_OFF: u32 = 0x85CE_8863;
+pub const APRICOT_VAL_REFL_ON: u32 = 0xCDCD_00E5;
+
+pub const APRICOT_KEY_PALETTE_EN: u32 = 0x837F_9F33;
+pub const APRICOT_VAL_PALETTE_OFF: u32 = 0x4163_B72F;
+pub const APRICOT_VAL_PALETTE_ON: u32 = 0x01B8_F41C;
+
 pub const APRICOT_KEY_MODEL_PT_LIGHT: u32 = 0x9391_070F;
 pub const APRICOT_VAL_MODEL_PT_OFF: u32 = 0xA1CC_1C77;
 pub const APRICOT_VAL_MODEL_PT_1: u32 = 0xA00E_7640;
@@ -150,10 +224,27 @@ pub struct ApricotSceneRequest {
     pub color2_c2a: bool,
     pub color2_cop: i32,
     pub color2_aop: i32,
+    pub color3_en: bool,
+    pub color3_uv: u8,
+    pub color3_c2a: bool,
+    pub color3_cop: i32,
+    pub color3_aop: i32,
+    pub color4_en: bool,
+    pub color4_uv: u8,
+    pub color4_c2a: bool,
+    pub color4_cop: i32,
+    pub color4_aop: i32,
     pub dist_en: bool,
     pub dist_uv: u8,
     pub dist_t1: bool,
     pub dist_t2: bool,
+    pub dist_t3: bool,
+    pub dist_t4: bool,
+    pub normal_en: bool,
+    pub normal_uv: u8,
+    pub refl_en: bool,
+    pub refl_cop: i32,
+    pub palette_en: bool,
     pub dir_light: bool,
     pub point_light_count: u8,
     pub uv_scale_1000: bool,
@@ -163,8 +254,8 @@ pub fn build_apricot_scene_keys(
     kind: ApricotShpkKind,
     req: &ApricotSceneRequest,
 ) -> (Vec<(u32, u32)>, Vec<u32>) {
-    let mut ov = Vec::with_capacity(18);
-    let mut hard = Vec::with_capacity(10);
+    let mut ov = Vec::with_capacity(32);
+    let mut hard = Vec::with_capacity(14);
 
     let blend_val = match req.blend_enc {
         1 => APRICOT_VAL_BLEND_PREMUL,
@@ -203,6 +294,9 @@ pub fn build_apricot_scene_keys(
             | ApricotShpkKind::Decal
     ) && (c1_en
         || req.color2_en
+        || req.color3_en
+        || req.color4_en
+        || req.normal_en
         || req.uv_scale_1000
         || (kind == ApricotShpkKind::Model && (req.dir_light || req.point_light_count > 0)))
     {
@@ -255,7 +349,100 @@ pub fn build_apricot_scene_keys(
             ov.push((APRICOT_KEY_COLOR2_AOP, aop_val));
         }
 
-        let dist_en = req.dist_en && (req.dist_t1 || req.dist_t2);
+        // Color3 (`TC3` supported on Shape, Model, LightModel, Decal, GBufferDecal)
+        ov.push((
+            APRICOT_KEY_COLOR3_EN,
+            if req.color3_en {
+                APRICOT_VAL_COLOR3_ON
+            } else {
+                APRICOT_VAL_COLOR3_OFF
+            },
+        ));
+        hard.push(APRICOT_KEY_COLOR3_EN);
+        if req.color3_en {
+            let c3_uv = usize::from(req.color3_uv.min(3));
+            ov.push((APRICOT_KEY_COLOR3_UV, APRICOT_VAL_COLOR3_UV[c3_uv]));
+            ov.push((
+                APRICOT_KEY_COLOR3_C2A,
+                if req.color3_c2a {
+                    APRICOT_VAL_COLOR3_C2A_ON
+                } else {
+                    APRICOT_VAL_COLOR3_C2A_OFF
+                },
+            ));
+            let cop3 = match req.color3_cop {
+                0 => APRICOT_VAL_COLOR3_COP_NONE,
+                2 => APRICOT_VAL_COLOR3_COP_ADD,
+                3 => APRICOT_VAL_COLOR3_COP_SUB,
+                4 => APRICOT_VAL_COLOR3_COP_MAX,
+                5 => APRICOT_VAL_COLOR3_COP_MIN,
+                _ => APRICOT_VAL_COLOR3_COP_MUL,
+            };
+            ov.push((APRICOT_KEY_COLOR3_COP, cop3));
+            let aop3 = match req.color3_aop {
+                1 => APRICOT_VAL_COLOR3_AOP_NONE,
+                2 => APRICOT_VAL_COLOR3_AOP_MAX,
+                3 => APRICOT_VAL_COLOR3_AOP_MIN,
+                _ => APRICOT_VAL_COLOR3_AOP_MUL,
+            };
+            ov.push((APRICOT_KEY_COLOR3_AOP, aop3));
+        }
+
+        // Color4 (`TC4` supported on Shape, Model, LightModel, Decal)
+        if kind != ApricotShpkKind::GBufferDecal {
+            ov.push((
+                APRICOT_KEY_COLOR4_EN,
+                if req.color4_en {
+                    APRICOT_VAL_COLOR4_ON
+                } else {
+                    APRICOT_VAL_COLOR4_OFF
+                },
+            ));
+            hard.push(APRICOT_KEY_COLOR4_EN);
+            if req.color4_en {
+                let c4_uv = usize::from(req.color4_uv.min(3));
+                ov.push((APRICOT_KEY_COLOR4_UV, APRICOT_VAL_COLOR4_UV[c4_uv]));
+                ov.push((
+                    APRICOT_KEY_COLOR4_C2A,
+                    if req.color4_c2a {
+                        APRICOT_VAL_COLOR4_C2A_ON
+                    } else {
+                        APRICOT_VAL_COLOR4_C2A_OFF
+                    },
+                ));
+                let cop4 = match req.color4_cop {
+                    0 => APRICOT_VAL_COLOR4_COP_NONE,
+                    2 => APRICOT_VAL_COLOR4_COP_ADD,
+                    3 => APRICOT_VAL_COLOR4_COP_SUB,
+                    4 => APRICOT_VAL_COLOR4_COP_MAX,
+                    5 => APRICOT_VAL_COLOR4_COP_MIN,
+                    _ => APRICOT_VAL_COLOR4_COP_MUL,
+                };
+                ov.push((APRICOT_KEY_COLOR4_COP, cop4));
+                let aop4 = match req.color4_aop {
+                    1 => APRICOT_VAL_COLOR4_AOP_NONE,
+                    2 => APRICOT_VAL_COLOR4_AOP_MAX,
+                    3 => APRICOT_VAL_COLOR4_AOP_MIN,
+                    _ => APRICOT_VAL_COLOR4_AOP_MUL,
+                };
+                ov.push((APRICOT_KEY_COLOR4_AOP, aop4));
+            }
+
+            // Palette (`TP` supported on Shape, Model, LightModel, Decal)
+            ov.push((
+                APRICOT_KEY_PALETTE_EN,
+                if req.palette_en {
+                    APRICOT_VAL_PALETTE_ON
+                } else {
+                    APRICOT_VAL_PALETTE_OFF
+                },
+            ));
+            if req.palette_en {
+                hard.push(APRICOT_KEY_PALETTE_EN);
+            }
+        }
+
+        let dist_en = req.dist_en && (req.dist_t1 || req.dist_t2 || req.dist_t3 || req.dist_t4);
         ov.push((
             APRICOT_KEY_DIST_EN,
             if dist_en {
@@ -280,6 +467,22 @@ pub fn build_apricot_scene_keys(
             ov.push((
                 APRICOT_KEY_DIST_T2,
                 if req.dist_t2 {
+                    APRICOT_VAL_DIST_T2_ON
+                } else {
+                    APRICOT_VAL_DIST_T2_OFF
+                },
+            ));
+            ov.push((
+                APRICOT_KEY_DIST_T3,
+                if req.dist_t3 {
+                    APRICOT_VAL_DIST_T2_ON
+                } else {
+                    APRICOT_VAL_DIST_T2_OFF
+                },
+            ));
+            ov.push((
+                APRICOT_KEY_DIST_T4,
+                if req.dist_t4 {
                     APRICOT_VAL_DIST_T2_ON
                 } else {
                     APRICOT_VAL_DIST_T2_OFF
@@ -319,6 +522,39 @@ pub fn build_apricot_scene_keys(
     }
 
     if kind == ApricotShpkKind::Model {
+        ov.push((
+            APRICOT_KEY_NORMAL_EN,
+            if req.normal_en {
+                APRICOT_VAL_NORMAL_ON
+            } else {
+                APRICOT_VAL_NORMAL_OFF
+            },
+        ));
+        if req.normal_en {
+            hard.push(APRICOT_KEY_NORMAL_EN);
+            let n_uv = usize::from(req.normal_uv.min(3));
+            ov.push((APRICOT_KEY_NORMAL_UV, APRICOT_VAL_NORMAL_UV[n_uv]));
+        }
+
+        ov.push((
+            APRICOT_KEY_REFL_EN,
+            if req.refl_en {
+                APRICOT_VAL_REFL_ON
+            } else {
+                APRICOT_VAL_REFL_OFF
+            },
+        ));
+        if req.refl_en {
+            hard.push(APRICOT_KEY_REFL_EN);
+            let r_cop = match req.refl_cop {
+                2 => APRICOT_VAL_REFL_COP_ADD,
+                3 => APRICOT_VAL_REFL_COP_SUB,
+                4 => APRICOT_VAL_REFL_COP_MAX,
+                _ => APRICOT_VAL_REFL_COP_MUL,
+            };
+            ov.push((APRICOT_KEY_REFL_COP, r_cop));
+        }
+
         let dir_on = req.dir_light || req.point_light_count > 0;
         ov.push((
             APRICOT_KEY_MODEL_DIR_LIGHT,
@@ -1247,9 +1483,14 @@ pub fn pack_apricot_uv_transform(
     out
 }
 
-/// Retail `g_PS_Parameters` (`0xABCD80A5`, 16B = `[dist_power, dist_power, 0, 0]`).
-pub fn pack_apricot_ps_parameters(dist_power: f32) -> [f32; 4] {
-    [dist_power, dist_power, 0.0, 0.0]
+/// Retail `g_PS_Parameters` (`0xABCD80A5`, 16B = `[dist_power, palette_offset, reflection_rate, normal_power]`).
+pub fn pack_apricot_ps_parameters(
+    dist_power: f32,
+    palette_offset: f32,
+    reflection_rate: f32,
+    normal_power: f32,
+) -> [f32; 4] {
+    [dist_power, palette_offset, reflection_rate, normal_power]
 }
 
 /// Retail `g_ShadingParameters` (`0xE5267DD8`, 64B = 4 `float4`s for `apricot_lightmodel.shpk`).

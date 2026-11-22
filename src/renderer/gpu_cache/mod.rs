@@ -31,7 +31,7 @@ use crate::renderer::shaders::ShaderCache;
 pub use textures::SYSTEM_TEXTURE_PATHS;
 pub use textures::{
     SystemTextures, create_1x1_bgra_srv, create_2d_srv, create_aniso_sampler,
-    create_immutable_buffer, load_multi_cubemap_array_srv,
+    create_immutable_buffer, load_cubemap_array_srv, load_multi_cubemap_array_srv,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

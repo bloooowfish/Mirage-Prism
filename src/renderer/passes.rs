@@ -7,7 +7,8 @@ use glam::Mat4;
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CLEAR_DEPTH, D3D11_CLEAR_STENCIL, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE,
-    D3D11_VIEWPORT, ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D,
+    D3D11_VIEWPORT, ID3D11DepthStencilView, ID3D11RenderTargetView, ID3D11ShaderResourceView,
+    ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
 
@@ -41,12 +42,13 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn dispatch_vfx_bucket(
+    fn dispatch_vfx_to_target(
         &mut self,
         camera: &Camera,
         frustum: &Frustum,
         view: Mat4,
         proj: Mat4,
+        vp: Option<&D3D11_VIEWPORT>,
         w: f32,
         h: f32,
         use_hiz: bool,
@@ -55,7 +57,11 @@ impl Renderer {
         elapsed_sec: f32,
         options: RenderOptions,
         bucket: ApricotRenderBucket,
+        target_rtv: ID3D11RenderTargetView,
+        bind_depth: bool,
         bind_dof_mask: bool,
+        tm_blend: f32,
+        unbind_after: bool,
     ) -> Result<()> {
         if !options.enable_vfx || !self.vfx.has_bucket(bucket) {
             return Ok(());
@@ -68,19 +74,17 @@ impl Renderer {
                     .CopyResource(&self.targets.hdr_copy_tex, &self.targets.hdr_tex);
             }
         }
+        let dsv: Option<&ID3D11DepthStencilView> =
+            bind_depth.then_some(&self.targets.depth_dsv);
         unsafe {
+            if let Some(v) = vp {
+                self.ctx.RSSetViewports(Some(&[*v]));
+            }
             if bind_dof_mask {
-                let rtvs = [
-                    Some(self.targets.hdr_rtv.clone()),
-                    Some(self.vfx.dof_mask_rtv().clone()),
-                ];
-                self.ctx
-                    .OMSetRenderTargets(Some(&rtvs), Some(&self.targets.depth_dsv));
+                let rtvs = [Some(target_rtv), Some(self.vfx.dof_mask_rtv().clone())];
+                self.ctx.OMSetRenderTargets(Some(&rtvs), dsv);
             } else {
-                self.ctx.OMSetRenderTargets(
-                    Some(&[Some(self.targets.hdr_rtv.clone())]),
-                    Some(&self.targets.depth_dsv),
-                );
+                self.ctx.OMSetRenderTargets(Some(&[Some(target_rtv)]), dsv);
             }
         }
         let hiz_opt = if use_hiz { Some(&self.hiz) } else { None };
@@ -111,6 +115,7 @@ impl Renderer {
             h,
             &self.targets.depth_copy_srv,
             &self.targets.hdr_copy_srv,
+            &self.reflection_cube_srv,
             self.post
                 .current_adapted_lum_srv(options.enable_auto_exposure),
             &self.scene_lights,
@@ -118,7 +123,7 @@ impl Renderer {
             dir_toward_surface,
             dir_col_lin,
             1.0,
-            eval_env.tonemap_blend,
+            tm_blend,
             level_scale,
             &self.ds_depth_read_only,
             &self.ds_disabled,
@@ -132,7 +137,94 @@ impl Renderer {
             options.legacy_vfx_hlsl,
             Some(bucket),
         )?;
+        if unbind_after {
+            unbind_ps_srvs(&self.ctx);
+            unsafe {
+                self.ctx.OMSetRenderTargets(None, None);
+            }
+        }
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_vfx_bucket(
+        &mut self,
+        camera: &Camera,
+        frustum: &Frustum,
+        view: Mat4,
+        proj: Mat4,
+        w: f32,
+        h: f32,
+        use_hiz: bool,
+        eval_env: &EvaluatedEnv,
+        level_scale: f32,
+        elapsed_sec: f32,
+        options: RenderOptions,
+        bucket: ApricotRenderBucket,
+        bind_dof_mask: bool,
+    ) -> Result<()> {
+        let hdr_rtv = self.targets.hdr_rtv.clone();
+        self.dispatch_vfx_to_target(
+            camera,
+            frustum,
+            view,
+            proj,
+            None,
+            w,
+            h,
+            use_hiz,
+            eval_env,
+            level_scale,
+            elapsed_sec,
+            options,
+            bucket,
+            hdr_rtv,
+            true,
+            bind_dof_mask,
+            eval_env.tonemap_blend,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_vfx_post_bucket(
+        &mut self,
+        camera: &Camera,
+        frustum: &Frustum,
+        view: Mat4,
+        proj: Mat4,
+        vp: &D3D11_VIEWPORT,
+        w: f32,
+        h: f32,
+        use_hiz: bool,
+        eval_env: &EvaluatedEnv,
+        level_scale: f32,
+        elapsed_sec: f32,
+        options: RenderOptions,
+        bucket: ApricotRenderBucket,
+        target_rtv: ID3D11RenderTargetView,
+        bind_depth: bool,
+    ) -> Result<()> {
+        self.dispatch_vfx_to_target(
+            camera,
+            frustum,
+            view,
+            proj,
+            Some(vp),
+            w,
+            h,
+            use_hiz,
+            eval_env,
+            level_scale,
+            elapsed_sec,
+            options,
+            bucket,
+            target_rtv,
+            bind_depth,
+            true,
+            0.0,
+            true,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -310,6 +402,7 @@ impl Renderer {
                 self.targets.height as f32,
                 &self.targets.depth_copy_srv,
                 &self.targets.hdr_copy_srv,
+                &self.reflection_cube_srv,
                 self.post
                     .current_adapted_lum_srv(options.enable_auto_exposure),
                 level_scale,
@@ -966,12 +1059,16 @@ impl Renderer {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_post_or_debug(
         &mut self,
+        camera: &Camera,
+        frustum: &Frustum,
+        view: Mat4,
+        proj: Mat4,
+        use_hiz: bool,
         eval_env: &EvaluatedEnv,
         active_occlusion_srv: &ID3D11ShaderResourceView,
+        level_scale: f32,
+        elapsed_sec: f32,
         vp: &D3D11_VIEWPORT,
-        proj: Mat4,
-        cam_near: f32,
-        cam_far: f32,
         dt_sec: f32,
         w: f32,
         h: f32,
@@ -980,7 +1077,7 @@ impl Renderer {
         unbind_ps_srvs(&self.ctx);
         if options.debug_mode == 1 || options.debug_mode == 7 {
             let prev_proj_inv = self.prev_proj.unwrap_or(proj).inverse();
-            self.post.execute(
+            self.post.execute_pre_tonemap(
                 &self.ctx,
                 &self.targets.hdr_rtv,
                 &self.targets.hdr_srv,
@@ -988,24 +1085,76 @@ impl Renderer {
                 &self.targets.depth_copy_srv,
                 &self.targets.depth_prev_srv,
                 self.gtao.velocity_srv(),
-                &self.targets.present_rtv,
                 &self.linear_clamp,
                 &self.point_clamp,
                 &self.rs_cull_none,
                 eval_env,
                 prev_proj_inv,
-                cam_near,
-                cam_far,
+                camera.near,
+                camera.far,
                 options.exposure,
-                options.gamma,
-                options.soft_focus,
-                options.chromatic_aberration,
                 dt_sec,
                 options.enable_auto_exposure,
                 options.enable_bloom,
                 options.enable_taa,
+            )?;
+            let post_a_rtv = self.post.post_a_rtv().clone();
+            self.dispatch_vfx_post_bucket(
+                camera,
+                frustum,
+                view,
+                proj,
+                vp,
+                w,
+                h,
+                use_hiz,
+                eval_env,
+                level_scale,
+                elapsed_sec,
+                options,
+                ApricotRenderBucket::Pass13PostTonemap,
+                post_a_rtv,
+                true,
+            )?;
+            let out_slot = self.post.execute_post_tonemap(
+                &self.ctx,
+                &self.targets.depth_copy_srv,
+                self.gtao.velocity_srv(),
+                &self.linear_clamp,
+                &self.point_clamp,
+                &self.rs_cull_none,
+                eval_env,
+                options.soft_focus,
+                options.chromatic_aberration,
+                options.enable_taa,
                 options.enable_fxaa,
                 options.enable_vignette,
+            )?;
+            let overlay_rtv = self.post.slot_rtv(out_slot).clone();
+            self.dispatch_vfx_post_bucket(
+                camera,
+                frustum,
+                view,
+                proj,
+                vp,
+                w,
+                h,
+                use_hiz,
+                eval_env,
+                level_scale,
+                elapsed_sec,
+                options,
+                ApricotRenderBucket::Pass15Overlay,
+                overlay_rtv,
+                false,
+            )?;
+            self.post.execute_tone_adjust(
+                &self.ctx,
+                out_slot,
+                &self.targets.present_rtv,
+                &self.linear_clamp,
+                &self.rs_cull_none,
+                options.gamma,
             )?;
         } else {
             let present_param = PresentParam {

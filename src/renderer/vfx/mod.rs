@@ -1,5 +1,6 @@
 pub mod native_apricot;
 mod shader;
+pub mod sim;
 
 use std::collections::HashMap;
 use std::mem::size_of;
@@ -40,7 +41,9 @@ use crate::assets::avfx::{
 use crate::renderer::camera::write_mat4_rows;
 use crate::renderer::culling::{Frustum, HiZOcclusion};
 use crate::renderer::d3d_helpers::update_dynamic_buffer;
-use crate::renderer::gpu_cache::{GpuCache, create_1x1_bgra_srv, create_immutable_buffer};
+use crate::renderer::gpu_cache::{
+    GpuCache, create_1x1_bgra_srv, create_immutable_buffer, load_cubemap_array_srv,
+};
 use crate::renderer::shaders::compile_hlsl;
 use crate::scene::{SceneLight, SceneLightShape, VfxInstance};
 
@@ -56,6 +59,9 @@ use shader::{
     MAX_QUAD_VERTS, MAX_VFX_DRAWS, VFX_HLSL, VfxDrawData, VfxFrameCb, VfxVertex, upload_frame_cb,
     upload_slice,
 };
+use sim::{
+    EmitterPoolState, SimulatedParticle, VfxClock, eval_emit_transform, eval_ptcl_pos_offset,
+};
 
 #[derive(Clone)]
 struct VfxGpuMesh {
@@ -66,32 +72,45 @@ struct VfxGpuMesh {
     local_radius: f32,
 }
 
+#[derive(Clone, Default)]
+struct VfxExtraTexSrvs {
+    tc2: Option<ID3D11ShaderResourceView>,
+    tc3: Option<ID3D11ShaderResourceView>,
+    tc4: Option<ID3D11ShaderResourceView>,
+    td: Option<ID3D11ShaderResourceView>,
+    tn: Option<ID3D11ShaderResourceView>,
+    tr: Option<ID3D11ShaderResourceView>,
+    tp: Option<ID3D11ShaderResourceView>,
+}
+
 struct VfxModelDraw {
+    base_world: Mat4,
     inst_world: Mat4,
     world_origin: Vec3,
     bound_radius: f32,
     is_light_model: bool,
     mesh: VfxGpuMesh,
     tc1_srv: ID3D11ShaderResourceView,
-    tc2_srv: Option<ID3D11ShaderResourceView>,
-    td_srv: Option<ID3D11ShaderResourceView>,
+    extra: VfxExtraTexSrvs,
     desc: AvfxParticleDesc,
     render_bucket: ApricotRenderBucket,
     tint_rgba: [f32; 4],
     from_furniture: bool,
     is_chandelier: bool,
     phase: f32,
+    seed: u32,
+    pool: EmitterPoolState,
 }
 
 struct VfxQuadEmitter {
+    base_world: Mat4,
     inst_world: Mat4,
     world_pos: Vec3,
     bound_radius: f32,
     inst_scale_x: f32,
     inst_scale_y: f32,
     tc1_srv: ID3D11ShaderResourceView,
-    tc2_srv: Option<ID3D11ShaderResourceView>,
-    td_srv: Option<ID3D11ShaderResourceView>,
+    extra: VfxExtraTexSrvs,
     desc: AvfxParticleDesc,
     render_bucket: ApricotRenderBucket,
     tint_rgba: [f32; 4],
@@ -99,23 +118,27 @@ struct VfxQuadEmitter {
     from_furniture: bool,
     is_chandelier: bool,
     phase: f32,
+    seed: u32,
+    pool: EmitterPoolState,
 }
 
 struct VfxDecalDraw {
+    base_world: Mat4,
     inst_world: Mat4,
     world_origin: Vec3,
     bound_radius: f32,
     gbuffer_decal: bool,
     scaling_scale: f32,
     tc1_srv: ID3D11ShaderResourceView,
-    tc2_srv: Option<ID3D11ShaderResourceView>,
-    td_srv: Option<ID3D11ShaderResourceView>,
+    extra: VfxExtraTexSrvs,
     desc: AvfxParticleDesc,
     render_bucket: ApricotRenderBucket,
     tint_rgba: [f32; 4],
     from_furniture: bool,
     is_chandelier: bool,
     phase: f32,
+    seed: u32,
+    pool: EmitterPoolState,
 }
 
 #[derive(Clone, Copy)]
@@ -167,6 +190,7 @@ pub struct VfxRenderer {
     draw_srv: ID3D11ShaderResourceView,
     white_srv: ID3D11ShaderResourceView,
     flat_dist_srv: ID3D11ShaderResourceView,
+    flat_normal_srv: ID3D11ShaderResourceView,
     samplers: [[ID3D11SamplerState; 3]; 3],
     bs_vfx_additive: ID3D11BlendState,
     bs_vfx_screen: ID3D11BlendState,
@@ -178,6 +202,7 @@ pub struct VfxRenderer {
     bs_native_subtract: ID3D11BlendState,
     bs_gbuffer_decal: ID3D11BlendState,
     native_apricot: NativeApricotShaders,
+    sim_clock: VfxClock,
     model_draws: Vec<VfxModelDraw>,
     quad_emitters: Vec<VfxQuadEmitter>,
     decal_draws: Vec<VfxDecalDraw>,
@@ -338,6 +363,7 @@ impl VfxRenderer {
 
         let white_srv = create_1x1_bgra_srv(device, [255, 255, 255, 255])?;
         let flat_dist_srv = create_1x1_bgra_srv(device, [128, 128, 128, 255])?;
+        let flat_normal_srv = create_1x1_bgra_srv(device, [255, 128, 128, 255])?;
         let samplers = build_vfx_samplers(device)?;
         let make_blend = |src_rgb: D3D11_BLEND,
                           dst_rgb: D3D11_BLEND,
@@ -497,11 +523,40 @@ impl VfxRenderer {
                 inst.tint[3],
             ];
 
+            let mut tr_cube_cache: HashMap<String, Option<ID3D11ShaderResourceView>> = HashMap::new();
+            fn load_opt_2d(
+                device: &ID3D11Device,
+                gpu: &mut GpuCache,
+                assets: &mut GameAssets,
+                path: Option<&str>,
+            ) -> Result<Option<ID3D11ShaderResourceView>> {
+                match path {
+                    Some(p) if !p.is_empty() => Ok(Some(gpu.get_or_load_texture(device, assets, p)?)),
+                    _ => Ok(None),
+                }
+            }
+
             for (ei, desc) in cached.parsed.particles.iter().take(64).enumerate() {
+                let has_geom = matches!(
+                    desc.kind,
+                    AvfxParticleKind::Polyline
+                        | AvfxParticleKind::Line
+                        | AvfxParticleKind::Laser
+                        | AvfxParticleKind::Disc
+                        | AvfxParticleKind::DecalRing { .. }
+                );
+                let has_any_extra = desc.tc2.enabled
+                    || desc.tc3.enabled
+                    || desc.tc4.enabled
+                    || desc.tn.enabled
+                    || desc.tr.enabled
+                    || desc.tp.enabled
+                    || (matches!(desc.kind, AvfxParticleKind::Model { .. })
+                        && desc.fresnel.fresnel_type != 0);
                 if desc.texture_path.is_empty()
                     && !desc.tc1.use_screen_copy
-                    && !(matches!(desc.kind, AvfxParticleKind::Model { .. })
-                        && desc.fresnel.fresnel_type != 0)
+                    && !has_any_extra
+                    && !has_geom
                 {
                     continue;
                 }
@@ -510,19 +565,35 @@ impl VfxRenderer {
                 } else {
                     gpu.get_or_load_texture(device, assets, &desc.texture_path)?
                 };
-                let tc2_srv = match desc.tc2_texture_path.as_deref() {
+                let tr_srv = match desc.tr_texture_path.as_deref() {
                     Some(path) if !path.is_empty() => {
-                        Some(gpu.get_or_load_texture(device, assets, path)?)
+                        if let Some(cached_tr) = tr_cube_cache.get(path) {
+                            cached_tr.clone()
+                        } else {
+                            let loaded = load_cubemap_array_srv(device, assets, path)
+                                .ok()
+                                .map(|(_, cube)| cube);
+                            tr_cube_cache.insert(path.to_string(), loaded.clone());
+                            loaded
+                        }
                     }
                     _ => None,
                 };
-                let td_srv = match desc.td_texture_path.as_deref() {
-                    Some(path) if !path.is_empty() => {
-                        Some(gpu.get_or_load_texture(device, assets, path)?)
-                    }
-                    _ => None,
+                let extra = VfxExtraTexSrvs {
+                    tc2: load_opt_2d(device, gpu, assets, desc.tc2_texture_path.as_deref())?,
+                    tc3: load_opt_2d(device, gpu, assets, desc.tc3_texture_path.as_deref())?,
+                    tc4: load_opt_2d(device, gpu, assets, desc.tc4_texture_path.as_deref())?,
+                    td: load_opt_2d(device, gpu, assets, desc.td_texture_path.as_deref())?,
+                    tn: load_opt_2d(device, gpu, assets, desc.tn_texture_path.as_deref())?,
+                    tr: tr_srv,
+                    tp: load_opt_2d(device, gpu, assets, desc.tp_texture_path.as_deref())?,
                 };
                 let phase = (inst_idx as f32 * 0.73 + ei as f32 * 1.37) % std::f32::consts::TAU;
+                let seed = ((inst_idx as u32).wrapping_mul(0x9E37_79B9))
+                    ^ ((ei as u32).wrapping_mul(0x85EB_CA6B))
+                    ^ 0x1B87_3593;
+                let binder_vec = Vec3::from(desc.binder_offset);
+                let base_world = eff_world * Mat4::from_translation(binder_vec);
                 let emit_mat = Mat4::from_translation(Vec3::from(desc.emit_offset))
                     * Mat4::from_euler(
                         EulerRot::YXZ,
@@ -531,7 +602,7 @@ impl VfxRenderer {
                         desc.emit_rot[2],
                     )
                     * Mat4::from_scale(Vec3::from(desc.emit_scale));
-                let emitter_world = eff_world * emit_mat;
+                let emitter_world = base_world * emit_mat;
                 let world_origin = (emitter_world * Vec4::W).truncate();
                 let axis_max_scale = emitter_world
                     .x_axis
@@ -548,55 +619,76 @@ impl VfxRenderer {
                 {
                     if let Some(Some(mesh)) = cached.meshes.get(model_index) {
                         let bound_radius = (axis_max_scale * mesh.local_radius * 2.5 + 1.5).max(1.5);
+                        let pool = EmitterPoolState::new(desc, 1, seed);
                         model_draws.push(VfxModelDraw {
+                            base_world,
                             inst_world: emitter_world,
                             world_origin,
                             bound_radius,
                             is_light_model,
                             mesh: mesh.clone(),
                             tc1_srv,
-                            tc2_srv,
-                            td_srv,
+                            extra,
                             desc: desc.clone(),
                             render_bucket: desc.render_bucket,
                             tint_rgba: eff_tint,
                             from_furniture: inst.from_furniture,
                             is_chandelier: inst.is_chandelier,
                             phase,
+                            seed,
+                            pool,
                         });
                         emitter_count += 1;
                     }
                     continue;
                 }
 
-                if let AvfxParticleKind::Decal {
-                    gbuffer_decal,
-                    scaling_scale,
-                } = desc.kind
-                {
-                    let scale_mul = if scaling_scale == 0 {
-                        1.0
-                    } else if scaling_scale < 1000 {
-                        scaling_scale as f32
-                    } else {
-                        f32::from_bits(scaling_scale).clamp(0.1, 16.0)
+                if matches!(
+                    desc.kind,
+                    AvfxParticleKind::Decal { .. } | AvfxParticleKind::DecalRing { .. }
+                ) {
+                    let (gbuffer_decal, raw_scale_bits) = match desc.kind {
+                        AvfxParticleKind::Decal {
+                            gbuffer_decal,
+                            scaling_scale,
+                        } => (gbuffer_decal, scaling_scale),
+                        AvfxParticleKind::DecalRing { scaling_scale, .. } => {
+                            (false, scaling_scale)
+                        }
+                        _ => (false, 1.0f32.to_bits()),
                     };
+                    let base_mul = if raw_scale_bits == 0 {
+                        1.0
+                    } else if raw_scale_bits < 1000 {
+                        raw_scale_bits as f32
+                    } else {
+                        f32::from_bits(raw_scale_bits).clamp(0.1, 16.0)
+                    };
+                    let scale_mul = desc
+                        .geom
+                        .width
+                        .eval(0.0, base_mul)
+                        .abs()
+                        .clamp(0.1, 16.0);
                     let bound_radius = (axis_max_scale * scale_mul * 2.0 + 1.5).max(1.5);
+                    let pool = EmitterPoolState::new(desc, 1, seed);
                     decal_draws.push(VfxDecalDraw {
+                        base_world,
                         inst_world: emitter_world,
                         world_origin,
                         bound_radius,
                         gbuffer_decal,
                         scaling_scale: scale_mul,
                         tc1_srv,
-                        tc2_srv,
-                        td_srv,
+                        extra,
                         desc: desc.clone(),
                         render_bucket: desc.render_bucket,
                         tint_rgba: eff_tint,
                         from_furniture: inst.from_furniture,
                         is_chandelier: inst.is_chandelier,
                         phase,
+                        seed,
+                        pool,
                     });
                     emitter_count += 1;
                     continue;
@@ -608,16 +700,17 @@ impl VfxRenderer {
                     * Vec4::new(desc.offset[0], desc.offset[1], desc.offset[2], 1.0))
                 .truncate();
                 let spawn_count = desc.count.max(desc.emit_count).clamp(1, 8);
-                let bound_radius = (inst_scale_x.max(inst_scale_y) * 2.5 + 1.5).max(1.5);
+                let bound_radius = (inst_scale_x.max(inst_scale_y) * 3.0 + 1.5).max(1.5);
+                let pool = EmitterPoolState::new(desc, spawn_count, seed);
                 quad_emitters.push(VfxQuadEmitter {
+                    base_world,
                     inst_world: emitter_world,
                     world_pos,
                     bound_radius,
                     inst_scale_x,
                     inst_scale_y,
                     tc1_srv,
-                    tc2_srv,
-                    td_srv,
+                    extra,
                     desc: desc.clone(),
                     render_bucket: desc.render_bucket,
                     tint_rgba: eff_tint,
@@ -625,6 +718,8 @@ impl VfxRenderer {
                     from_furniture: inst.from_furniture,
                     is_chandelier: inst.is_chandelier,
                     phase,
+                    seed,
+                    pool,
                 });
                 emitter_count += 1;
             }
@@ -658,6 +753,7 @@ impl VfxRenderer {
             draw_srv: draw_srv.unwrap(),
             white_srv,
             flat_dist_srv,
+            flat_normal_srv,
             samplers,
             bs_vfx_additive,
             bs_vfx_screen,
@@ -669,6 +765,7 @@ impl VfxRenderer {
             bs_native_subtract,
             bs_gbuffer_decal,
             native_apricot,
+            sim_clock: VfxClock::default(),
             model_draws,
             quad_emitters,
             decal_draws,
@@ -691,6 +788,60 @@ impl VfxRenderer {
 
     pub fn dof_mask_rtv(&self) -> &ID3D11RenderTargetView {
         &self.native_apricot.dof_mask_rtv
+    }
+
+    pub fn step_simulation(
+        &mut self,
+        elapsed_sec: f32,
+        camera_pos: Vec3,
+        show_furniture: bool,
+        level_scale: f32,
+    ) {
+        let (ticks, reset) = self.sim_clock.ticks_to_advance(elapsed_sec);
+        if reset {
+            for md in &mut self.model_draws {
+                md.pool = EmitterPoolState::new(&md.desc, 1, md.seed);
+            }
+            for em in &mut self.quad_emitters {
+                em.pool = EmitterPoolState::new(&em.desc, em.count, em.seed);
+            }
+            for dd in &mut self.decal_draws {
+                dd.pool = EmitterPoolState::new(&dd.desc, 1, dd.seed);
+            }
+            return;
+        }
+        let max_d2 = 72.0 * 72.0;
+        let check_sleep = |origin: Vec3, from_fur: bool, is_chan: bool| {
+            (from_fur && !show_furniture)
+                || (is_chan && level_scale <= 0.001)
+                || (origin - camera_pos).length_squared() > max_d2
+        };
+        for md in &mut self.model_draws {
+            md.pool
+                .set_sleeping(check_sleep(md.world_origin, md.from_furniture, md.is_chandelier));
+        }
+        for em in &mut self.quad_emitters {
+            em.pool
+                .set_sleeping(check_sleep(em.world_pos, em.from_furniture, em.is_chandelier));
+        }
+        for dd in &mut self.decal_draws {
+            dd.pool
+                .set_sleeping(check_sleep(dd.world_origin, dd.from_furniture, dd.is_chandelier));
+        }
+        if ticks == 0 {
+            return;
+        }
+        for _ in 0..ticks {
+            for md in &mut self.model_draws {
+                md.pool.step_one_tick(&md.desc);
+            }
+            for em in &mut self.quad_emitters {
+                em.pool.step_one_tick(&em.desc);
+            }
+            for dd in &mut self.decal_draws {
+                dd.pool.step_one_tick(&dd.desc);
+            }
+        }
     }
 
     pub fn has_bucket(&self, bucket: ApricotRenderBucket) -> bool {
@@ -736,6 +887,7 @@ impl VfxRenderer {
         height: f32,
         depth_copy_srv: &ID3D11ShaderResourceView,
         hdr_copy_srv: &ID3D11ShaderResourceView,
+        reflection_cube_srv: &ID3D11ShaderResourceView,
         adapted_lum_srv: &ID3D11ShaderResourceView,
         scene_lights: &[SceneLight],
         ambient_lin: [f32; 3],
@@ -756,42 +908,6 @@ impl VfxRenderer {
         legacy_vfx_hlsl: bool,
         bucket_filter: Option<ApricotRenderBucket>,
     ) -> Result<usize> {
-        if !legacy_vfx_hlsl {
-            return self.render_native_apricot(
-                device,
-                ctx,
-                camera_pos,
-                inv_view,
-                vp_mat,
-                proj,
-                frustum,
-                hiz,
-                cam_near,
-                cam_far,
-                width,
-                height,
-                depth_copy_srv,
-                hdr_copy_srv,
-                adapted_lum_srv,
-                scene_lights,
-                ambient_lin,
-                dir_toward_surface,
-                dir_col_lin,
-                hdr_scale,
-                tm_blend,
-                level_scale,
-                ds_read_only,
-                ds_disabled,
-                rs_cull_back,
-                rs_cull_front,
-                rs_cull_none,
-                point_clamp,
-                linear_clamp,
-                elapsed_sec,
-                show_furniture,
-                bucket_filter,
-            );
-        }
         if legacy_vfx_hlsl {
             return self.render_legacy_hlsl(
                 ctx,
@@ -831,6 +947,7 @@ impl VfxRenderer {
             height,
             depth_copy_srv,
             hdr_copy_srv,
+            reflection_cube_srv,
             adapted_lum_srv,
             scene_lights,
             ambient_lin,
@@ -868,6 +985,7 @@ impl VfxRenderer {
         height: f32,
         depth_copy_srv: &ID3D11ShaderResourceView,
         hdr_copy_srv: &ID3D11ShaderResourceView,
+        reflection_cube_srv: &ID3D11ShaderResourceView,
         adapted_lum_srv: &ID3D11ShaderResourceView,
         level_scale: f32,
         ds_disabled: &ID3D11DepthStencilState,
@@ -905,8 +1023,9 @@ impl VfxRenderer {
             if tint_rgba[3] <= 0.005 {
                 continue;
             }
-            let world_mat = compute_decal_world(dd, frame);
-            let dist_power = eval_dist_power(&dd.desc, &dd.td_srv, frame);
+            let emit_world = eval_emitter_world(dd.base_world, dd.inst_world, &dd.desc, &dd.pool);
+            let world_mat = compute_decal_world(&dd.desc, emit_world, dd.scaling_scale, frame);
+            let dist_power = eval_dist_power(&dd.desc, &dd.extra.td, frame);
             self.decal_cmd_scratch.push(NativeDecalCmd {
                 dd_idx,
                 frame,
@@ -981,7 +1100,7 @@ impl VfxRenderer {
                 &self.native_apricot.cb_ps_decal_specific,
                 &pack_apricot_decal_specific([1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0]),
             )?;
-            let req = build_apricot_request(&dd.desc, &dd.tc2_srv, &dd.td_srv, false, 0, false);
+            let req = build_apricot_request(&dd.desc, &dd.extra, false, 0, false);
             let (vs_idx, ps_idx) = self
                 .native_apricot
                 .package_mut(ApricotShpkKind::GBufferDecal)
@@ -997,12 +1116,13 @@ impl VfxRenderer {
                 ps,
                 &dd.desc,
                 &dd.tc1_srv,
-                &dd.tc2_srv,
-                &dd.td_srv,
+                &dd.extra,
                 &self.white_srv,
                 &self.flat_dist_srv,
+                &self.flat_normal_srv,
                 depth_copy_srv,
                 hdr_copy_srv,
+                reflection_cube_srv,
                 adapted_lum_srv,
                 &self.samplers,
                 point_clamp,
@@ -1037,6 +1157,7 @@ impl VfxRenderer {
         height: f32,
         depth_copy_srv: &ID3D11ShaderResourceView,
         hdr_copy_srv: &ID3D11ShaderResourceView,
+        reflection_cube_srv: &ID3D11ShaderResourceView,
         adapted_lum_srv: &ID3D11ShaderResourceView,
         scene_lights: &[SceneLight],
         ambient_lin: [f32; 3],
@@ -1063,8 +1184,6 @@ impl VfxRenderer {
         self.shape_ranges_scratch.clear();
         self.decal_cmd_scratch.clear();
 
-        // Gather visible Models (stored via frame & draw index cleanly in powder/shape/decal buffers;
-        // reuse draw_data_scratch as ModelEvalScratch or keep direct eval loop cleanly)
         let mut model_evals: Vec<(usize, f32, Mat4, [f32; 4], f32)> =
             Vec::with_capacity(self.model_draws.len().min(64));
         for (md_idx, md) in self.model_draws.iter().enumerate() {
@@ -1086,7 +1205,13 @@ impl VfxRenderer {
             ) {
                 continue;
             }
-            let (frame, life_fade) = eval_life_frame(&md.desc, elapsed_sec, md.phase);
+            let (frame, life_fade) = eval_pool_frame_and_fade(
+                &md.desc,
+                &md.pool,
+                md.pool.particles.first(),
+                elapsed_sec,
+                md.phase,
+            );
             let mut tint_rgba = compute_tint_rgba(&md.desc, md.tint_rgba, frame, life_fade, true);
             if md.is_chandelier {
                 tint_rgba[3] *= level_scale;
@@ -1094,8 +1219,16 @@ impl VfxRenderer {
             if tint_rgba[3] <= 0.005 {
                 continue;
             }
-            let world_mat = eval_model_world(&md.desc, md.inst_world, frame);
-            let dist_power = eval_dist_power(&md.desc, &md.td_srv, frame);
+            let emit_world = eval_emitter_world(md.base_world, md.inst_world, &md.desc, &md.pool);
+            let mut world_mat = eval_model_world(&md.desc, emit_world, frame);
+            if !md.pool.is_persistent
+                && let Some(p0) = md.pool.particles.first()
+            {
+                world_mat =
+                    Mat4::from_translation((emit_world * p0.pos_local.extend(0.0)).truncate())
+                        * world_mat;
+            }
+            let dist_power = eval_dist_power(&md.desc, &md.extra.td, frame);
             model_evals.push((md_idx, frame, world_mat, tint_rgba, dist_power));
         }
 
@@ -1131,74 +1264,155 @@ impl VfxRenderer {
                 continue;
             }
             let color_sqrt = tint_rgba;
-            let dist_power = eval_dist_power(&em.desc, &em.td_srv, frame);
+            let dist_power = eval_dist_power(&em.desc, &em.extra.td, frame);
+            let emit_world = eval_emitter_world(em.base_world, em.inst_world, &em.desc, &em.pool);
             let base_sx = (em.desc.scl_curves[0].eval(frame, em.desc.scale[0]).abs()
                 * em.inst_scale_x)
                 .clamp(0.04, 2.0);
             let base_sy = (em.desc.scl_curves[1].eval(frame, em.desc.scale[1]).abs()
                 * em.inst_scale_y)
                 .clamp(0.04, 2.0);
-            let verts_needed = usize::from(em.count) * 6;
             let is_shape = is_shape_emitter(em);
 
             if is_shape {
-                if self.shape_verts_scratch.len() + verts_needed > MAX_QUAD_VERTS {
-                    continue;
-                }
                 let start_vert = self.shape_verts_scratch.len() as u32;
-                for sub_i in 0..em.count {
-                    let (center, right, up, _spin_z, flicker, sx, sy) = eval_quad_motion(
-                        em,
-                        sub_i,
-                        frame,
-                        elapsed_sec,
-                        base_sx,
-                        base_sy,
-                        cam_right,
-                        cam_up,
-                    );
-                    let hx = right * (sx * 0.5);
-                    let hy = up * (sy * 0.5);
-                    let p0 = (center - hx - hy).to_array();
-                    let p1 = (center + hx - hy).to_array();
-                    let p2 = (center + hx + hy).to_array();
-                    let p3 = (center - hx + hy).to_array();
-                    let vcol = to_int4_scaled([
-                        color_sqrt[0] * flicker,
-                        color_sqrt[1] * flicker,
-                        color_sqrt[2] * flicker,
-                        color_sqrt[3] * flicker,
-                    ]);
-                    let mk_uv = |du: f32, dv: f32| -> ([i32; 4], [i32; 4]) {
-                        let u0 = eval_uv_point(&em.desc.uv_sets, 0, frame, du, dv);
-                        let u1 = eval_uv_point(&em.desc.uv_sets, 1, frame, du, dv);
-                        let u2 = eval_uv_point(&em.desc.uv_sets, 2, frame, du, dv);
-                        let u3 = eval_uv_point(&em.desc.uv_sets, 3, frame, du, dv);
-                        (
-                            to_int4_scaled([u0[0], u0[1], u1[0], u1[1]]),
-                            to_int4_scaled([u2[0], u2[1], u3[0], u3[1]]),
-                        )
-                    };
-                    let (uv01_a, uv23_a) = mk_uv(-0.5, 0.5);
-                    let (uv01_b, uv23_b) = mk_uv(0.5, 0.5);
-                    let (uv01_c, uv23_c) = mk_uv(0.5, -0.5);
-                    let (uv01_d, uv23_d) = mk_uv(-0.5, -0.5);
-                    let dist_param = [dist_power, dist_power, 1.0, 0.0];
-                    let mk_v = |p: [f32; 3], uv01: [i32; 4], uv23: [i32; 4]| ApricotShapeVertex {
-                        pos_depth: [p[0], p[1], p[2], em.desc.depth_offset],
-                        color_int4: vcol,
-                        uv0_uv1_int4: uv01,
-                        uv2_uv3_int4: uv23,
-                        dist_param,
-                    };
-                    self.shape_verts_scratch.extend_from_slice(&[
-                        mk_v(p0, uv01_a, uv23_a),
-                        mk_v(p1, uv01_b, uv23_b),
-                        mk_v(p2, uv01_c, uv23_c),
-                        mk_v(p0, uv01_a, uv23_a),
-                        mk_v(p2, uv01_c, uv23_c),
-                        mk_v(p3, uv01_d, uv23_d),
-                    ]);
+                let particles: &[SimulatedParticle] = &em.pool.particles;
+                match em.desc.kind {
+                    AvfxParticleKind::Polyline => {
+                        for p in particles {
+                            emit_polyline_shape_verts(
+                                &mut self.shape_verts_scratch,
+                                em,
+                                p,
+                                emit_world,
+                                frame,
+                                color_sqrt,
+                                dist_power,
+                                camera_pos,
+                                cam_right,
+                            );
+                        }
+                    }
+                    AvfxParticleKind::Line => {
+                        for p in particles {
+                            emit_line_shape_verts(
+                                &mut self.shape_verts_scratch,
+                                em,
+                                p,
+                                emit_world,
+                                frame,
+                                base_sx,
+                                color_sqrt,
+                                dist_power,
+                                camera_pos,
+                                cam_right,
+                            );
+                        }
+                    }
+                    AvfxParticleKind::Laser => {
+                        for p in particles {
+                            emit_laser_shape_verts(
+                                &mut self.shape_verts_scratch,
+                                em,
+                                p,
+                                emit_world,
+                                frame,
+                                base_sx,
+                                color_sqrt,
+                                dist_power,
+                                camera_pos,
+                                cam_right,
+                            );
+                        }
+                    }
+                    AvfxParticleKind::Disc => {
+                        emit_disc_shape_verts(
+                            &mut self.shape_verts_scratch,
+                            em,
+                            emit_world,
+                            frame,
+                            color_sqrt,
+                            dist_power,
+                        );
+                    }
+                    _ => {
+                        let count = if em.pool.is_persistent {
+                            usize::from(em.count)
+                        } else {
+                            particles.len()
+                        };
+                        if self.shape_verts_scratch.len() + count * 6 > MAX_QUAD_VERTS {
+                            continue;
+                        }
+                        if em.pool.is_persistent {
+                            for sub_i in 0..em.count {
+                                let (center, right, up, _spin_z, flicker, sx, sy) =
+                                    eval_quad_motion(
+                                        em,
+                                        sub_i,
+                                        frame,
+                                        elapsed_sec,
+                                        base_sx,
+                                        base_sy,
+                                        cam_right,
+                                        cam_up,
+                                    );
+                                push_shape_quad(
+                                    &mut self.shape_verts_scratch,
+                                    &em.desc,
+                                    frame,
+                                    center,
+                                    right,
+                                    up,
+                                    sx,
+                                    sy,
+                                    [
+                                        color_sqrt[0] * flicker,
+                                        color_sqrt[1] * flicker,
+                                        color_sqrt[2] * flicker,
+                                        color_sqrt[3] * flicker,
+                                    ],
+                                    dist_power,
+                                );
+                            }
+                        } else {
+                            for p in particles {
+                                let (p_frame, p_fade, center, right, up, _spin_z, sx, sy) =
+                                    eval_sim_particle_quad(
+                                        em,
+                                        p,
+                                        emit_world,
+                                        cam_right,
+                                        cam_up,
+                                    );
+                                let mut p_col = compute_tint_rgba(
+                                    &em.desc,
+                                    em.tint_rgba,
+                                    p_frame,
+                                    p_fade,
+                                    false,
+                                );
+                                if em.is_chandelier {
+                                    p_col[3] *= level_scale;
+                                }
+                                if p_col[3] <= 0.005 {
+                                    continue;
+                                }
+                                push_shape_quad(
+                                    &mut self.shape_verts_scratch,
+                                    &em.desc,
+                                    p_frame,
+                                    center,
+                                    right,
+                                    up,
+                                    sx,
+                                    sy,
+                                    p_col,
+                                    dist_power,
+                                );
+                            }
+                        }
+                    }
                 }
                 let vert_count = self.shape_verts_scratch.len() as u32 - start_vert;
                 if vert_count > 0 {
@@ -1212,44 +1426,66 @@ impl VfxRenderer {
                     });
                 }
             } else {
-                if self.powder_verts_scratch.len() + verts_needed > MAX_QUAD_VERTS {
+                let count = if em.pool.is_persistent {
+                    usize::from(em.count)
+                } else {
+                    em.pool.particles.len()
+                };
+                if self.powder_verts_scratch.len() + count * 6 > MAX_QUAD_VERTS {
                     continue;
                 }
                 let start_vert = self.powder_verts_scratch.len() as u32;
-                for sub_i in 0..em.count {
-                    let (center, _right, _up, spin_z, flicker, sx, sy) = eval_quad_motion(
-                        em,
-                        sub_i,
-                        frame,
-                        elapsed_sec,
-                        base_sx,
-                        base_sy,
-                        cam_right,
-                        cam_up,
-                    );
-                    let hx = sx * 0.5;
-                    let hy = sy * 0.5;
-                    let vcol = to_int4_scaled([
-                        color_sqrt[0] * flicker,
-                        color_sqrt[1] * flicker,
-                        color_sqrt[2] * flicker,
-                        color_sqrt[3] * flicker,
-                    ]);
-                    let wc = center.to_array();
-                    let rot_xyz = [0.0, 0.0, spin_z];
-                    let mk_v = |lx: f32, ly: f32, du: f32, dv: f32| ApricotPowderVertex {
-                        local_pos: [lx, ly, em.desc.depth_offset],
-                        rot_xyz,
-                        world_center: wc,
-                        uv: eval_uv_point(&em.desc.uv_sets, em.desc.tc1.uv_set, frame, du, dv),
-                        color_int4: vcol,
-                    };
-                    let v0 = mk_v(-hx, -hy, -0.5, 0.5);
-                    let v1 = mk_v(hx, -hy, 0.5, 0.5);
-                    let v2 = mk_v(hx, hy, 0.5, -0.5);
-                    let v3 = mk_v(-hx, hy, -0.5, -0.5);
-                    self.powder_verts_scratch
-                        .extend_from_slice(&[v0, v1, v2, v0, v2, v3]);
+                if em.pool.is_persistent {
+                    for sub_i in 0..em.count {
+                        let (center, _right, _up, spin_z, flicker, sx, sy) = eval_quad_motion(
+                            em,
+                            sub_i,
+                            frame,
+                            elapsed_sec,
+                            base_sx,
+                            base_sy,
+                            cam_right,
+                            cam_up,
+                        );
+                        push_powder_quad(
+                            &mut self.powder_verts_scratch,
+                            &em.desc,
+                            frame,
+                            center,
+                            spin_z,
+                            sx,
+                            sy,
+                            [
+                                color_sqrt[0] * flicker,
+                                color_sqrt[1] * flicker,
+                                color_sqrt[2] * flicker,
+                                color_sqrt[3] * flicker,
+                            ],
+                        );
+                    }
+                } else {
+                    for p in &em.pool.particles {
+                        let (p_frame, p_fade, center, _r, _u, spin_z, sx, sy) =
+                            eval_sim_particle_quad(em, p, emit_world, cam_right, cam_up);
+                        let mut p_col =
+                            compute_tint_rgba(&em.desc, em.tint_rgba, p_frame, p_fade, false);
+                        if em.is_chandelier {
+                            p_col[3] *= level_scale;
+                        }
+                        if p_col[3] <= 0.005 {
+                            continue;
+                        }
+                        push_powder_quad(
+                            &mut self.powder_verts_scratch,
+                            &em.desc,
+                            p_frame,
+                            center,
+                            spin_z,
+                            sx,
+                            sy,
+                            p_col,
+                        );
+                    }
                 }
                 let vert_count = self.powder_verts_scratch.len() as u32 - start_vert;
                 if vert_count > 0 {
@@ -1292,8 +1528,9 @@ impl VfxRenderer {
             if tint_rgba[3] <= 0.005 {
                 continue;
             }
-            let world_mat = compute_decal_world(dd, frame);
-            let dist_power = eval_dist_power(&dd.desc, &dd.td_srv, frame);
+            let emit_world = eval_emitter_world(dd.base_world, dd.inst_world, &dd.desc, &dd.pool);
+            let world_mat = compute_decal_world(&dd.desc, emit_world, dd.scaling_scale, frame);
+            let dist_power = eval_dist_power(&dd.desc, &dd.extra.td, frame);
             self.decal_cmd_scratch.push(NativeDecalCmd {
                 dd_idx,
                 frame,
@@ -1487,8 +1724,7 @@ impl VfxRenderer {
 
                 let req = build_apricot_request(
                     &md.desc,
-                    &md.tc2_srv,
-                    &md.td_srv,
+                    &md.extra,
                     md.desc.dir_light_enabled,
                     pt_cnt,
                     false,
@@ -1505,12 +1741,13 @@ impl VfxRenderer {
                     ps,
                     &md.desc,
                     &md.tc1_srv,
-                    &md.tc2_srv,
-                    &md.td_srv,
+                    &md.extra,
                     &self.white_srv,
                     &self.flat_dist_srv,
+                    &self.flat_normal_srv,
                     depth_copy_srv,
                     hdr_copy_srv,
+                    reflection_cube_srv,
                     adapted_lum_srv,
                     &self.samplers,
                     point_clamp,
@@ -1552,7 +1789,6 @@ impl VfxRenderer {
                 unsafe {
                     ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
                 }
-                // Vertex color_int4 already carries full color_sqrt * flicker; pass neutral [1; 4] tint
                 update_apricot_common_instance_cbs(
                     ctx,
                     &self.native_apricot,
@@ -1567,7 +1803,7 @@ impl VfxRenderer {
                     cam_far,
                     false,
                 )?;
-                let req = build_apricot_request(&em.desc, &em.tc2_srv, &em.td_srv, false, 0, false);
+                let req = build_apricot_request(&em.desc, &em.extra, false, 0, false);
                 let (vs_idx, ps_idx) = self
                     .native_apricot
                     .package_mut(ApricotShpkKind::Powder)
@@ -1583,12 +1819,13 @@ impl VfxRenderer {
                     ps,
                     &em.desc,
                     &em.tc1_srv,
-                    &em.tc2_srv,
-                    &em.td_srv,
+                    &em.extra,
                     &self.white_srv,
                     &self.flat_dist_srv,
+                    &self.flat_normal_srv,
                     depth_copy_srv,
                     hdr_copy_srv,
+                    reflection_cube_srv,
                     adapted_lum_srv,
                     &self.samplers,
                     point_clamp,
@@ -1637,7 +1874,7 @@ impl VfxRenderer {
                     cam_far,
                     false,
                 )?;
-                let req = build_apricot_request(&em.desc, &em.tc2_srv, &em.td_srv, false, 0, true);
+                let req = build_apricot_request(&em.desc, &em.extra, false, 0, true);
                 let (vs_idx, ps_idx) = self
                     .native_apricot
                     .package_mut(ApricotShpkKind::Shape)
@@ -1653,12 +1890,13 @@ impl VfxRenderer {
                     ps,
                     &em.desc,
                     &em.tc1_srv,
-                    &em.tc2_srv,
-                    &em.td_srv,
+                    &em.extra,
                     &self.white_srv,
                     &self.flat_dist_srv,
+                    &self.flat_normal_srv,
                     depth_copy_srv,
                     hdr_copy_srv,
+                    reflection_cube_srv,
                     adapted_lum_srv,
                     &self.samplers,
                     point_clamp,
@@ -1725,7 +1963,7 @@ impl VfxRenderer {
                     &self.native_apricot.cb_ps_decal_specific,
                     &pack_apricot_decal_specific([1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0]),
                 )?;
-                let req = build_apricot_request(&dd.desc, &dd.tc2_srv, &dd.td_srv, false, 0, false);
+                let req = build_apricot_request(&dd.desc, &dd.extra, false, 0, false);
                 let (vs_idx, ps_idx) = self
                     .native_apricot
                     .package_mut(ApricotShpkKind::Decal)
@@ -1741,12 +1979,13 @@ impl VfxRenderer {
                     ps,
                     &dd.desc,
                     &dd.tc1_srv,
-                    &dd.tc2_srv,
-                    &dd.td_srv,
+                    &dd.extra,
                     &self.white_srv,
                     &self.flat_dist_srv,
+                    &self.flat_normal_srv,
                     depth_copy_srv,
                     hdr_copy_srv,
+                    reflection_cube_srv,
                     adapted_lum_srv,
                     &self.samplers,
                     point_clamp,
@@ -1871,7 +2110,7 @@ impl VfxRenderer {
 
             let mut world_rows = [[0.0f32; 4]; 3];
             write_mat4_rows(&mut world_rows, 0, world_mat, 3);
-            let fx = eval_fx_params(&md.desc, &md.tc2_srv, &md.td_srv, frame, true);
+            let fx = eval_fx_params(&md.desc, &md.extra.tc2, &md.extra.td, frame, true);
             let (fresnel_edge, fresnel_center, fresnel_ctrl) =
                 eval_fresnel_params(&md.desc, frame, true);
 
@@ -1940,7 +2179,7 @@ impl VfxRenderer {
                 break;
             }
 
-            let fx = eval_fx_params(&em.desc, &em.tc2_srv, &em.td_srv, frame, false);
+            let fx = eval_fx_params(&em.desc, &em.extra.tc2, &em.extra.td, frame, false);
             let (fresnel_edge, fresnel_center, fresnel_ctrl) =
                 eval_fresnel_params(&em.desc, frame, false);
 
@@ -2119,8 +2358,8 @@ impl VfxRenderer {
         // 1. Embedded 3D AVFX Modl draws
         for &cmd in &self.model_cmd_scratch {
             let md = &self.model_draws[cmd.md_idx];
-            let t2_srv = md.tc2_srv.as_ref().unwrap_or(&self.white_srv);
-            let td_srv = md.td_srv.as_ref().unwrap_or(&self.flat_dist_srv);
+            let t2_srv = md.extra.tc2.as_ref().unwrap_or(&self.white_srv);
+            let td_srv = md.extra.td.as_ref().unwrap_or(&self.flat_dist_srv);
             unsafe {
                 if cur_blend != Some(md.desc.blend_kind) {
                     let bs = match md.desc.blend_kind {
@@ -2184,8 +2423,8 @@ impl VfxRenderer {
             }
             for &cmd in &self.quad_cmd_scratch {
                 let em = &self.quad_emitters[cmd.em_idx];
-                let t2_srv = em.tc2_srv.as_ref().unwrap_or(&self.white_srv);
-                let td_srv = em.td_srv.as_ref().unwrap_or(&self.flat_dist_srv);
+                let t2_srv = em.extra.tc2.as_ref().unwrap_or(&self.white_srv);
+                let td_srv = em.extra.td.as_ref().unwrap_or(&self.flat_dist_srv);
                 unsafe {
                     if cur_blend != Some(em.desc.blend_kind) {
                         let bs = match em.desc.blend_kind {
@@ -2552,6 +2791,411 @@ fn is_vfx_visible(
     true
 }
 
+fn eval_emitter_world(
+    base_world: Mat4,
+    inst_world: Mat4,
+    desc: &AvfxParticleDesc,
+    pool: &EmitterPoolState,
+) -> Mat4 {
+    if desc.emit.sub_emitter_depth == 0 {
+        base_world
+            * eval_emit_transform(
+                &desc.emit,
+                desc.emit_offset,
+                desc.emit_rot,
+                desc.emit_scale,
+                pool.emitter_age_frames,
+            )
+    } else {
+        inst_world
+    }
+}
+
+fn eval_pool_frame_and_fade(
+    desc: &AvfxParticleDesc,
+    pool: &EmitterPoolState,
+    p: Option<&SimulatedParticle>,
+    elapsed_sec: f32,
+    phase: f32,
+) -> (f32, f32) {
+    if pool.is_persistent {
+        return eval_life_frame(desc, elapsed_sec, phase);
+    }
+    let Some(part) = p else {
+        return eval_life_frame(desc, elapsed_sec, phase);
+    };
+    let frac = (part.age_sec / part.life_sec.max(0.05)).clamp(0.0, 1.0);
+    let life_frames = desc.emit_override_life.unwrap_or(desc.life_frames).max(4.0);
+    let local = frac * life_frames;
+    let fade = (frac * std::f32::consts::PI).sin().max(0.20);
+    (local, fade)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_sim_particle_quad(
+    em: &VfxQuadEmitter,
+    p: &SimulatedParticle,
+    emit_world: Mat4,
+    cam_right: Vec3,
+    cam_up: Vec3,
+) -> (f32, f32, Vec3, Vec3, Vec3, f32, f32, f32) {
+    let life_frames = em
+        .desc
+        .emit_override_life
+        .unwrap_or(em.desc.life_frames)
+        .max(4.0);
+    let frac = (p.age_sec / p.life_sec.max(0.05)).clamp(0.0, 1.0);
+    let p_frame = frac * life_frames;
+    let p_fade = (frac * std::f32::consts::PI).sin().max(0.20);
+    let ptcl_off = eval_ptcl_pos_offset(&em.desc, p_frame);
+    let local = p.pos_local + ptcl_off;
+    let center = (emit_world * Vec4::new(local.x, local.y, local.z, 1.0)).truncate();
+    let sx = (em.desc.scl_curves[0].eval(p_frame, em.desc.scale[0]).abs()
+        * em.inst_scale_x
+        * p.scale_mul)
+        .clamp(0.03, 2.5);
+    let sy = (em.desc.scl_curves[1].eval(p_frame, em.desc.scale[1]).abs()
+        * em.inst_scale_y
+        * p.scale_mul)
+        .clamp(0.03, 2.5);
+    let mut spin_z = 0.0f32;
+    let (right, up) = match em.desc.kind {
+        AvfxParticleKind::Quad => {
+            let rx_e = em.desc.rot_curves[0].eval(p_frame, 0.0) + p.rot.x;
+            let ry_e = em.desc.rot_curves[1].eval(p_frame, 0.0) + p.rot.y;
+            let rz_e = em.desc.rot_curves[2].eval(p_frame, 0.0) + p.rot.z;
+            let q_mat = emit_world * Mat4::from_euler(EulerRot::YXZ, ry_e, rx_e, rz_e);
+            (
+                q_mat.x_axis.truncate().normalize_or(Vec3::X),
+                q_mat.y_axis.truncate().normalize_or(Vec3::Y),
+            )
+        }
+        AvfxParticleKind::Windmill => {
+            spin_z = p.rot.z
+                + em.desc.rot_curves[2].eval(p_frame, 0.0)
+                + em
+                    .desc
+                    .uv_sets
+                    .first()
+                    .map(|u| u.rot.eval(p_frame, 0.0))
+                    .unwrap_or(0.0);
+            let (s, c) = spin_z.sin_cos();
+            (cam_right * c + cam_up * s, cam_up * c - cam_right * s)
+        }
+        _ => (cam_right, cam_up),
+    };
+    (p_frame, p_fade, center, right, up, spin_z, sx, sy)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_shape_vert(
+    desc: &AvfxParticleDesc,
+    frame: f32,
+    p: Vec3,
+    col_sqrt: [f32; 4],
+    du: f32,
+    dv: f32,
+    dist_power: f32,
+) -> ApricotShapeVertex {
+    let u0 = eval_uv_point(&desc.uv_sets, 0, frame, du, dv);
+    let u1 = eval_uv_point(&desc.uv_sets, 1, frame, du, dv);
+    let u2 = eval_uv_point(&desc.uv_sets, 2, frame, du, dv);
+    let u3 = eval_uv_point(&desc.uv_sets, 3, frame, du, dv);
+    ApricotShapeVertex {
+        pos_depth: [p.x, p.y, p.z, desc.depth_offset],
+        color_int4: to_int4_scaled(col_sqrt),
+        uv0_uv1_int4: to_int4_scaled([u0[0], u0[1], u1[0], u1[1]]),
+        uv2_uv3_int4: to_int4_scaled([u2[0], u2[1], u3[0], u3[1]]),
+        dist_param: [dist_power, dist_power, 1.0, 0.0],
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_shape_quad(
+    out: &mut Vec<ApricotShapeVertex>,
+    desc: &AvfxParticleDesc,
+    frame: f32,
+    center: Vec3,
+    right: Vec3,
+    up: Vec3,
+    sx: f32,
+    sy: f32,
+    col_sqrt: [f32; 4],
+    dist_power: f32,
+) {
+    let hx = right * (sx * 0.5);
+    let hy = up * (sy * 0.5);
+    let a = make_shape_vert(desc, frame, center - hx - hy, col_sqrt, -0.5, 0.5, dist_power);
+    let b = make_shape_vert(desc, frame, center + hx - hy, col_sqrt, 0.5, 0.5, dist_power);
+    let c = make_shape_vert(desc, frame, center + hx + hy, col_sqrt, 0.5, -0.5, dist_power);
+    let d = make_shape_vert(desc, frame, center - hx + hy, col_sqrt, -0.5, -0.5, dist_power);
+    out.extend_from_slice(&[a, b, c, a, c, d]);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_powder_quad(
+    out: &mut Vec<ApricotPowderVertex>,
+    desc: &AvfxParticleDesc,
+    frame: f32,
+    center: Vec3,
+    spin_z: f32,
+    sx: f32,
+    sy: f32,
+    col_sqrt: [f32; 4],
+) {
+    let hx = sx * 0.5;
+    let hy = sy * 0.5;
+    let vcol = to_int4_scaled(col_sqrt);
+    let wc = center.to_array();
+    let rot_xyz = [0.0, 0.0, spin_z];
+    let mk_v = |lx: f32, ly: f32, du: f32, dv: f32| ApricotPowderVertex {
+        local_pos: [lx, ly, desc.depth_offset],
+        rot_xyz,
+        world_center: wc,
+        uv: eval_uv_point(&desc.uv_sets, desc.tc1.uv_set, frame, du, dv),
+        color_int4: vcol,
+    };
+    let v0 = mk_v(-hx, -hy, -0.5, 0.5);
+    let v1 = mk_v(hx, -hy, 0.5, 0.5);
+    let v2 = mk_v(hx, hy, 0.5, -0.5);
+    let v3 = mk_v(-hx, hy, -0.5, -0.5);
+    out.extend_from_slice(&[v0, v1, v2, v0, v2, v3]);
+}
+
+fn lerp_rgba(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+        a[3] + (b[3] - a[3]) * t,
+    ]
+}
+
+fn eval_ribbon_endpoints(desc: &AvfxParticleDesc, frame: f32, base_col: [f32; 4]) -> ([f32; 4], [f32; 4]) {
+    let cb = desc.geom.col_begin_rgb.eval(frame, [1.0; 3]);
+    let ab = desc.geom.col_begin_a.eval(frame, 1.0).clamp(0.0, 1.0);
+    let ce = desc.geom.col_end_rgb.eval(frame, [1.0; 3]);
+    let ae = desc.geom.col_end_a.eval(frame, 1.0).clamp(0.0, 1.0);
+    (
+        [
+            base_col[0] * cb[0].max(0.0),
+            base_col[1] * cb[1].max(0.0),
+            base_col[2] * cb[2].max(0.0),
+            base_col[3] * ab,
+        ],
+        [
+            base_col[0] * ce[0].max(0.0),
+            base_col[1] * ce[1].max(0.0),
+            base_col[2] * ce[2].max(0.0),
+            base_col[3] * ae,
+        ],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_polyline_shape_verts(
+    out: &mut Vec<ApricotShapeVertex>,
+    em: &VfxQuadEmitter,
+    p: &SimulatedParticle,
+    emit_world: Mat4,
+    frame: f32,
+    base_col: [f32; 4],
+    dist_power: f32,
+    camera_pos: Vec3,
+    cam_right: Vec3,
+) {
+    let g = &em.desc.geom;
+    let axis_scale = em.inst_scale_x.max(em.inst_scale_y).clamp(0.05, 4.0);
+    let base_w = (g.width.eval(frame, 0.14).abs() * axis_scale).clamp(0.015, 2.0);
+    let wb = g.width_begin.eval(frame, 1.0).abs().clamp(0.0, 4.0);
+    let wc = g.width_center.eval(frame, 1.0).abs().clamp(0.0, 4.0);
+    let we = g.width_end.eval(frame, 0.2).abs().clamp(0.0, 4.0);
+    let (col_b, col_e) = eval_ribbon_endpoints(&em.desc, frame, base_col);
+
+    let trail_world = if em.desc.emit.sub_emitter_depth == 0 {
+        em.base_world
+    } else {
+        em.inst_world
+    };
+    let mut pts: Vec<Vec3> = Vec::with_capacity(p.trail.len().max(4));
+    for &lp in &p.trail {
+        pts.push((trail_world * Vec4::new(lp.x, lp.y, lp.z, 1.0)).truncate());
+    }
+    let arc_len: f32 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
+    if pts.len() < 2 || arc_len < 1e-3 {
+        let len = (g.length.eval(frame, 0.75).abs() * axis_scale).clamp(0.1, 4.0);
+        let head = (emit_world * Vec4::new(p.pos_local.x, p.pos_local.y, p.pos_local.z, 1.0))
+            .truncate();
+        let dir_l = if p.vel_local.length_squared() > 1e-4 {
+            p.vel_local.normalize()
+        } else {
+            Vec3::Y
+        };
+        let dir_w = (emit_world * dir_l.extend(0.0))
+            .truncate()
+            .normalize_or(Vec3::Y);
+        pts.clear();
+        for k in 0..4 {
+            let t = k as f32 / 3.0;
+            pts.push(head - dir_w * (len * (1.0 - t)));
+        }
+    }
+    let segs = pts.len() - 1;
+    if out.len() + segs * 6 > MAX_QUAD_VERTS {
+        return;
+    }
+
+    let sample_node = |idx: usize| -> (Vec3, Vec3, f32, [f32; 4]) {
+        let pos = pts[idx];
+        let prev = pts[idx.saturating_sub(1)];
+        let next = pts[(idx + 1).min(pts.len() - 1)];
+        let tangent = (next - prev).normalize_or(Vec3::Y);
+        let to_cam = (camera_pos - pos).normalize_or(Vec3::Z);
+        let side = tangent.cross(to_cam).normalize_or(cam_right);
+        let t = idx as f32 / (pts.len() - 1) as f32;
+        let taper = if t < 0.5 {
+            wb + (wc - wb) * (t * 2.0)
+        } else {
+            wc + (we - wc) * ((t - 0.5) * 2.0)
+        };
+        let half_w = (base_w * taper * 0.5).max(0.005);
+        (pos - side * half_w, pos + side * half_w, t, lerp_rgba(col_b, col_e, t))
+    };
+
+    let (mut l0, mut r0, mut t0, mut c0) = sample_node(0);
+    for idx in 1..pts.len() {
+        let (l1, r1, t1, c1) = sample_node(idx);
+        let a = make_shape_vert(&em.desc, frame, l0, c0, t0 - 0.5, -0.5, dist_power);
+        let b = make_shape_vert(&em.desc, frame, r0, c0, t0 - 0.5, 0.5, dist_power);
+        let c = make_shape_vert(&em.desc, frame, r1, c1, t1 - 0.5, 0.5, dist_power);
+        let d = make_shape_vert(&em.desc, frame, l1, c1, t1 - 0.5, -0.5, dist_power);
+        out.extend_from_slice(&[a, b, c, a, c, d]);
+        l0 = l1;
+        r0 = r1;
+        t0 = t1;
+        c0 = c1;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_line_shape_verts(
+    out: &mut Vec<ApricotShapeVertex>,
+    em: &VfxQuadEmitter,
+    p: &SimulatedParticle,
+    emit_world: Mat4,
+    frame: f32,
+    base_sx: f32,
+    base_col: [f32; 4],
+    dist_power: f32,
+    camera_pos: Vec3,
+    cam_right: Vec3,
+) {
+    if out.len() + 6 > MAX_QUAD_VERTS {
+        return;
+    }
+    let ptcl_off = eval_ptcl_pos_offset(&em.desc, frame);
+    let lp0 = p.pos_local + ptcl_off;
+    let p0 = (emit_world * Vec4::new(lp0.x, lp0.y, lp0.z, 1.0)).truncate();
+    let dir_l = if p.vel_local.length_squared() > 1e-4 {
+        p.vel_local.normalize()
+    } else {
+        Vec3::Y
+    };
+    let dir_w = (emit_world * dir_l.extend(0.0))
+        .truncate()
+        .normalize_or(Vec3::Y);
+    let len = (em.desc.geom.length.eval(frame, 0.55).abs() * em.inst_scale_y).clamp(0.05, 6.0);
+    let p1 = p0 + dir_w * len;
+    let side = dir_w
+        .cross((camera_pos - p0).normalize_or(Vec3::Z))
+        .normalize_or(cam_right)
+        * (base_sx * 0.35).max(0.01);
+    let (col_b, col_e) = eval_ribbon_endpoints(&em.desc, frame, base_col);
+    let a = make_shape_vert(&em.desc, frame, p0 - side, col_b, -0.5, -0.5, dist_power);
+    let b = make_shape_vert(&em.desc, frame, p0 + side, col_b, -0.5, 0.5, dist_power);
+    let c = make_shape_vert(&em.desc, frame, p1 + side, col_e, 0.5, 0.5, dist_power);
+    let d = make_shape_vert(&em.desc, frame, p1 - side, col_e, 0.5, -0.5, dist_power);
+    out.extend_from_slice(&[a, b, c, a, c, d]);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_laser_shape_verts(
+    out: &mut Vec<ApricotShapeVertex>,
+    em: &VfxQuadEmitter,
+    p: &SimulatedParticle,
+    emit_world: Mat4,
+    frame: f32,
+    base_sx: f32,
+    base_col: [f32; 4],
+    dist_power: f32,
+    camera_pos: Vec3,
+    cam_right: Vec3,
+) {
+    if out.len() + 6 > MAX_QUAD_VERTS {
+        return;
+    }
+    let ptcl_off = eval_ptcl_pos_offset(&em.desc, frame);
+    let lp0 = p.pos_local + ptcl_off;
+    let p0 = (emit_world * Vec4::new(lp0.x, lp0.y, lp0.z, 1.0)).truncate();
+    let beam_dir = emit_world.y_axis.truncate().normalize_or(Vec3::Y);
+    let len = (em.desc.geom.length.eval(frame, 1.0).abs() * em.inst_scale_y).clamp(0.08, 8.0);
+    let hw = (em.desc.geom.width.eval(frame, base_sx).abs() * em.inst_scale_x * 0.5).clamp(0.01, 1.5);
+    let p1 = p0 + beam_dir * len;
+    let side = beam_dir
+        .cross((camera_pos - p0).normalize_or(Vec3::Z))
+        .normalize_or(cam_right)
+        * hw;
+    let a = make_shape_vert(&em.desc, frame, p0 - side, base_col, -0.5, 0.5, dist_power);
+    let b = make_shape_vert(&em.desc, frame, p0 + side, base_col, 0.5, 0.5, dist_power);
+    let c = make_shape_vert(&em.desc, frame, p1 + side, base_col, 0.5, -0.5, dist_power);
+    let d = make_shape_vert(&em.desc, frame, p1 - side, base_col, -0.5, -0.5, dist_power);
+    out.extend_from_slice(&[a, b, c, a, c, d]);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_disc_shape_verts(
+    out: &mut Vec<ApricotShapeVertex>,
+    em: &VfxQuadEmitter,
+    emit_world: Mat4,
+    frame: f32,
+    base_col: [f32; 4],
+    dist_power: f32,
+) {
+    let g = &em.desc.geom;
+    let segs = usize::from(g.disc_parts_v.clamp(6, 32));
+    if out.len() + segs * 6 > MAX_QUAD_VERTS {
+        return;
+    }
+    let sweep = g.disc_angle.eval(frame, std::f32::consts::TAU).clamp(0.1, std::f32::consts::TAU);
+    let axis_scale = em.inst_scale_x.max(em.inst_scale_y).clamp(0.05, 4.0);
+    let r_in = (g.disc_radius_begin.eval(frame, 0.12).abs() * axis_scale).clamp(0.02, 4.0);
+    let wb = g.width_begin.eval(frame, 0.25).abs() * axis_scale;
+    let r_out = (g.disc_radius_end.eval(frame, r_in + wb).abs() * axis_scale)
+        .max(r_in + 0.03)
+        .clamp(0.05, 6.0);
+    let h_in = (g.disc_hbi.eval(frame, 0.0) + g.disc_hei.eval(frame, 0.0)) * 0.5;
+    let h_out = g.disc_hbo.eval(frame, 0.0);
+    let (col_in, col_out) = eval_ribbon_endpoints(&em.desc, frame, base_col);
+    let center_local = eval_ptcl_pos_offset(&em.desc, frame);
+
+    let pt = |u: f32, rad: f32, h: f32| -> Vec3 {
+        let ang = (u - 0.5) * sweep;
+        let (s, c) = ang.sin_cos();
+        let lp = center_local + Vec3::new(c * rad, h, s * rad);
+        (emit_world * Vec4::new(lp.x, lp.y, lp.z, 1.0)).truncate()
+    };
+
+    for s in 0..segs {
+        let u0 = s as f32 / segs as f32;
+        let u1 = (s + 1) as f32 / segs as f32;
+        let i0 = make_shape_vert(&em.desc, frame, pt(u0, r_in, h_in), col_in, u0 - 0.5, 0.5, dist_power);
+        let o0 = make_shape_vert(&em.desc, frame, pt(u0, r_out, h_out), col_out, u0 - 0.5, -0.5, dist_power);
+        let o1 = make_shape_vert(&em.desc, frame, pt(u1, r_out, h_out), col_out, u1 - 0.5, -0.5, dist_power);
+        let i1 = make_shape_vert(&em.desc, frame, pt(u1, r_in, h_in), col_in, u1 - 0.5, 0.5, dist_power);
+        out.extend_from_slice(&[i0, o0, o1, i0, o1, i1]);
+    }
+}
+
 fn eval_model_world(desc: &AvfxParticleDesc, inst_world: Mat4, frame: f32) -> Mat4 {
     let px = desc.pos_curves[0].eval(frame, 0.0);
     let py = desc.pos_curves[1].eval(frame, 0.0);
@@ -2649,9 +3293,18 @@ fn eval_uv_point(uv_sets: &[AvfxUvSet], idx: usize, frame: f32, du: f32, dv: f32
 }
 
 fn is_shape_emitter(em: &VfxQuadEmitter) -> bool {
-    matches!(em.desc.kind, AvfxParticleKind::Quad)
-        || (em.desc.tc2.enabled && em.tc2_srv.is_some())
-        || (em.desc.td.enabled && em.td_srv.is_some())
+    matches!(
+        em.desc.kind,
+        AvfxParticleKind::Quad
+            | AvfxParticleKind::Line
+            | AvfxParticleKind::Laser
+            | AvfxParticleKind::Polyline
+            | AvfxParticleKind::Disc
+    ) || (em.desc.tc2.enabled && em.extra.tc2.is_some())
+        || (em.desc.tc3.enabled && em.extra.tc3.is_some())
+        || (em.desc.tc4.enabled && em.extra.tc4.is_some())
+        || (em.desc.td.enabled && em.extra.td.is_some())
+        || (em.desc.tp.enabled && em.extra.tp.is_some())
         || em.desc.tc1.use_screen_copy
 }
 
@@ -2684,28 +3337,32 @@ fn to_int4_scaled(c: [f32; 4]) -> [i32; 4] {
     ]
 }
 
-fn compute_decal_world(dd: &VfxDecalDraw, frame: f32) -> Mat4 {
-    let px = dd.desc.pos_curves[0].eval(frame, 0.0);
-    let py = dd.desc.pos_curves[1].eval(frame, 0.0);
-    let pz = dd.desc.pos_curves[2].eval(frame, 0.0);
-    let rx = dd.desc.rot_curves[0].eval(frame, 0.0);
-    let ry = dd.desc.rot_curves[1].eval(frame, 0.0);
-    let rz = dd.desc.rot_curves[2].eval(frame, 0.0);
-    let sx = dd.desc.scl_curves[0].eval(frame, dd.desc.scale[0]).abs().clamp(0.05, 16.0)
-        * dd.scaling_scale;
-    let sy = dd.desc.scl_curves[1].eval(frame, dd.desc.scale[1]).abs().clamp(0.05, 16.0)
-        * dd.scaling_scale;
-    let sz = dd
-        .desc
+fn compute_decal_world(
+    desc: &AvfxParticleDesc,
+    emit_world: Mat4,
+    scaling_scale: f32,
+    frame: f32,
+) -> Mat4 {
+    let px = desc.pos_curves[0].eval(frame, 0.0);
+    let py = desc.pos_curves[1].eval(frame, 0.0);
+    let pz = desc.pos_curves[2].eval(frame, 0.0);
+    let rx = desc.rot_curves[0].eval(frame, 0.0);
+    let ry = desc.rot_curves[1].eval(frame, 0.0);
+    let rz = desc.rot_curves[2].eval(frame, 0.0);
+    let sx = desc.scl_curves[0].eval(frame, desc.scale[0]).abs().clamp(0.05, 16.0)
+        * scaling_scale;
+    let sy = desc.scl_curves[1].eval(frame, desc.scale[1]).abs().clamp(0.05, 16.0)
+        * scaling_scale;
+    let sz = desc
         .scl_curves[2]
-        .eval(frame, dd.desc.scale[0].max(dd.desc.scale[1]))
+        .eval(frame, desc.scale[0].max(desc.scale[1]))
         .abs()
         .clamp(0.05, 16.0)
-        * dd.scaling_scale;
+        * scaling_scale;
     let local_mat = Mat4::from_translation(Vec3::new(px, py, pz))
         * Mat4::from_euler(EulerRot::YXZ, ry, rx, rz)
         * Mat4::from_scale(Vec3::new(sx, sy, sz));
-    dd.inst_world * local_mat
+    emit_world * local_mat
 }
 
 fn update_cb<T: bytemuck::Pod>(
@@ -2822,10 +3479,25 @@ fn update_apricot_common_instance_cbs(
             [cam_near, cam_far, 0.0, 1.0],
         ),
     )?;
+    let palette_offset = if desc.tp.enabled {
+        desc.tp.offset.eval(frame, 0.0)
+    } else {
+        0.0
+    };
+    let reflection_rate = if desc.tr.enabled {
+        desc.tr.rate.eval(frame, 0.5).clamp(0.0, 4.0)
+    } else {
+        0.0
+    };
+    let normal_power = if desc.tn.enabled {
+        desc.tn.power.eval(frame, 1.0).clamp(0.0, 4.0)
+    } else {
+        1.0
+    };
     update_cb(
         ctx,
         &native.cb_ps_parameters,
-        &pack_apricot_ps_parameters(dist_power),
+        &pack_apricot_ps_parameters(dist_power, palette_offset, reflection_rate, normal_power),
     )?;
     update_cb(
         ctx,
@@ -2880,8 +3552,7 @@ fn pick_nearest_point_lights(
 
 fn build_apricot_request(
     desc: &AvfxParticleDesc,
-    tc2_srv: &Option<ID3D11ShaderResourceView>,
-    td_srv: &Option<ID3D11ShaderResourceView>,
+    extra: &VfxExtraTexSrvs,
     dir_light: bool,
     point_light_count: u8,
     uv_scale_1000: bool,
@@ -2891,8 +3562,12 @@ fn build_apricot_request(
         AvfxBlendMode::Multiply => 2,
         AvfxBlendMode::Alpha | AvfxBlendMode::Additive | AvfxBlendMode::Subtract => 0,
     };
-    let tc2_on = desc.tc2.enabled && tc2_srv.is_some();
-    let dist_on = desc.td.enabled && td_srv.is_some() && (desc.td.affect_t1 || desc.td.affect_t2);
+    let tc2_on = desc.tc2.enabled && extra.tc2.is_some();
+    let tc3_on = desc.tc3.enabled && extra.tc3.is_some();
+    let tc4_on = desc.tc4.enabled && extra.tc4.is_some();
+    let dist_on = desc.td.enabled
+        && extra.td.is_some()
+        && (desc.td.affect_t1 || desc.td.affect_t2 || desc.td.affect_t3 || desc.td.affect_t4);
     ApricotSceneRequest {
         blend_enc,
         soft_particle: desc.soft_particle,
@@ -2905,10 +3580,27 @@ fn build_apricot_request(
         color2_c2a: desc.tc2.color_to_alpha,
         color2_cop: desc.tc2.color_op,
         color2_aop: desc.tc2.alpha_op,
+        color3_en: tc3_on,
+        color3_uv: desc.tc3.uv_set.min(3) as u8,
+        color3_c2a: desc.tc3.color_to_alpha,
+        color3_cop: desc.tc3.color_op,
+        color3_aop: desc.tc3.alpha_op,
+        color4_en: tc4_on,
+        color4_uv: desc.tc4.uv_set.min(3) as u8,
+        color4_c2a: desc.tc4.color_to_alpha,
+        color4_cop: desc.tc4.color_op,
+        color4_aop: desc.tc4.alpha_op,
         dist_en: dist_on,
         dist_uv: desc.td.uv_set.min(3) as u8,
         dist_t1: desc.td.affect_t1,
         dist_t2: desc.td.affect_t2,
+        dist_t3: desc.td.affect_t3,
+        dist_t4: desc.td.affect_t4,
+        normal_en: desc.tn.enabled && extra.tn.is_some(),
+        normal_uv: desc.tn.uv_set.min(3) as u8,
+        refl_en: desc.tr.enabled,
+        refl_cop: desc.tr.color_op,
+        palette_en: desc.tp.enabled && extra.tp.is_some(),
         dir_light,
         point_light_count,
         uv_scale_1000,
@@ -2923,12 +3615,13 @@ fn bind_apricot_shader_and_resources(
     ps: &CompiledApricotPs,
     desc: &AvfxParticleDesc,
     tc1_srv: &ID3D11ShaderResourceView,
-    tc2_srv: &Option<ID3D11ShaderResourceView>,
-    td_srv: &Option<ID3D11ShaderResourceView>,
+    extra: &VfxExtraTexSrvs,
     white_srv: &ID3D11ShaderResourceView,
     flat_dist_srv: &ID3D11ShaderResourceView,
+    flat_normal_srv: &ID3D11ShaderResourceView,
     depth_copy_srv: &ID3D11ShaderResourceView,
     hdr_copy_srv: &ID3D11ShaderResourceView,
+    reflection_cube_srv: &ID3D11ShaderResourceView,
     adapted_lum_srv: &ID3D11ShaderResourceView,
     samplers: &[[ID3D11SamplerState; 3]; 3],
     point_clamp: &ID3D11SamplerState,
@@ -2954,17 +3647,17 @@ fn bind_apricot_shader_and_resources(
                         tc1_srv
                     }
                 }
-                ApricotTexSlot::Color2 => tc2_srv.as_ref().unwrap_or(white_srv),
-                ApricotTexSlot::Distortion => td_srv.as_ref().unwrap_or(flat_dist_srv),
-                ApricotTexSlot::Reflection => hdr_copy_srv,
+                ApricotTexSlot::Color2 => extra.tc2.as_ref().unwrap_or(white_srv),
+                ApricotTexSlot::Color3 => extra.tc3.as_ref().unwrap_or(white_srv),
+                ApricotTexSlot::Color4 => extra.tc4.as_ref().unwrap_or(white_srv),
+                ApricotTexSlot::Distortion => extra.td.as_ref().unwrap_or(flat_dist_srv),
+                ApricotTexSlot::Normal => extra.tn.as_ref().unwrap_or(flat_normal_srv),
+                ApricotTexSlot::Reflection => extra.tr.as_ref().unwrap_or(reflection_cube_srv),
+                ApricotTexSlot::Palette => extra.tp.as_ref().unwrap_or(white_srv),
                 ApricotTexSlot::Depth => depth_copy_srv,
                 ApricotTexSlot::ToneMap => adapted_lum_srv,
                 ApricotTexSlot::DofLut => &native.dof_lut_srv,
-                ApricotTexSlot::Color3
-                | ApricotTexSlot::Color4
-                | ApricotTexSlot::Normal
-                | ApricotTexSlot::Palette
-                | ApricotTexSlot::WhiteFallback => white_srv,
+                ApricotTexSlot::WhiteFallback => white_srv,
             };
             ctx.PSSetShaderResources(slot, Some(&[Some(srv.clone())]));
         }
@@ -2976,16 +3669,25 @@ fn bind_apricot_shader_and_resources(
                 ApricotTexSlot::Color2 => {
                     &samplers[usize::from(desc.tc2.wrap_u.min(2))][usize::from(desc.tc2.wrap_v.min(2))]
                 }
+                ApricotTexSlot::Color3 => {
+                    &samplers[usize::from(desc.tc3.wrap_u.min(2))][usize::from(desc.tc3.wrap_v.min(2))]
+                }
+                ApricotTexSlot::Color4 => {
+                    &samplers[usize::from(desc.tc4.wrap_u.min(2))][usize::from(desc.tc4.wrap_v.min(2))]
+                }
                 ApricotTexSlot::Distortion => {
                     &samplers[usize::from(desc.td.wrap_u.min(2))][usize::from(desc.td.wrap_v.min(2))]
+                }
+                ApricotTexSlot::Normal => {
+                    &samplers[usize::from(desc.tn.wrap_u.min(2))][usize::from(desc.tn.wrap_v.min(2))]
+                }
+                ApricotTexSlot::Palette => {
+                    let b = usize::from(desc.tp.border_type.min(2));
+                    &samplers[b][b]
                 }
                 ApricotTexSlot::Depth | ApricotTexSlot::ToneMap => point_clamp,
                 ApricotTexSlot::DofLut
                 | ApricotTexSlot::Reflection
-                | ApricotTexSlot::Color3
-                | ApricotTexSlot::Color4
-                | ApricotTexSlot::Normal
-                | ApricotTexSlot::Palette
                 | ApricotTexSlot::WhiteFallback => linear_clamp,
             };
             ctx.PSSetSamplers(slot, Some(&[Some(samp.clone())]));

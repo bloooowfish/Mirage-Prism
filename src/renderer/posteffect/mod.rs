@@ -40,6 +40,12 @@ use crate::assets::GameAssets;
 use crate::assets::env::{EvaluatedEnv, ZoneEnvironment};
 use crate::renderer::camera::write_mat4_rows;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PostOutputSlot {
+    PostA,
+    PostB,
+}
+
 /// Native FFXIV 7.58 post-processing chain:
 /// Eye Adaptation -> Bloom (`ViewDepth` + temporal `GlareSource.shcd` + `BrightPassFilterUpdate` +
 /// 3-mip `BloomBlur_Linear` + `GlareMerge` + `GlareComposite` onto `hdr_rtv`) -> `ToneMapLut` (`1024x1`) ->
@@ -375,8 +381,43 @@ impl PostEffectPipeline {
         }
     }
 
+    pub fn post_a_rtv(&self) -> &ID3D11RenderTargetView {
+        &self.targets.post_a_rtv
+    }
+
+    pub fn slot_rtv(&self, slot: PostOutputSlot) -> &ID3D11RenderTargetView {
+        match slot {
+            PostOutputSlot::PostA => &self.targets.post_a_rtv,
+            PostOutputSlot::PostB => &self.targets.post_b_rtv,
+        }
+    }
+
+    fn reset_fullscreen_state(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        rs_cull_none: &ID3D11RasterizerState,
+        w: f32,
+        h: f32,
+    ) {
+        unsafe {
+            ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: w,
+                Height: h,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            }]));
+            ctx.OMSetDepthStencilState(&self.ds_disabled, 0);
+            ctx.RSSetState(rs_cull_none);
+            ctx.IASetInputLayout(None);
+            ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            ctx.OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
-    pub fn execute(
+    pub fn execute_pre_tonemap(
         &mut self,
         ctx: &ID3D11DeviceContext,
         hdr_rtv: &ID3D11RenderTargetView,
@@ -385,7 +426,6 @@ impl PostEffectPipeline {
         depth_copy_srv: &ID3D11ShaderResourceView,
         depth_prev_srv: &ID3D11ShaderResourceView,
         velocity_srv: &ID3D11ShaderResourceView,
-        present_rtv: &ID3D11RenderTargetView,
         linear_clamp: &ID3D11SamplerState,
         point_clamp: &ID3D11SamplerState,
         rs_cull_none: &ID3D11RasterizerState,
@@ -394,25 +434,14 @@ impl PostEffectPipeline {
         cam_near: f32,
         cam_far: f32,
         exposure: f32,
-        gamma: f32,
-        soft_focus: f32,
-        chromatic_aberration: f32,
         dt_sec: f32,
         enable_auto_exposure: bool,
         enable_bloom: bool,
         enable_taa: bool,
-        enable_fxaa: bool,
-        enable_vignette: bool,
     ) -> Result<()> {
         let w = self.targets.width as f32;
         let h = self.targets.height as f32;
-        unsafe {
-            ctx.OMSetDepthStencilState(&self.ds_disabled, 0);
-            ctx.RSSetState(rs_cull_none);
-            ctx.IASetInputLayout(None);
-            ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            ctx.OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
-        }
+        self.reset_fullscreen_state(ctx, rs_cull_none, w, h);
 
         let active_lum_srv = self.run_eye_adaptation(
             ctx,
@@ -449,7 +478,29 @@ impl PostEffectPipeline {
             self.glare_history_valid = false;
         }
 
-        self.run_tonemapping(ctx, hdr_srv, &active_lum_srv, linear_clamp, point_clamp, env, w, h)?;
+        self.run_tonemapping(ctx, hdr_srv, &active_lum_srv, linear_clamp, point_clamp, env, w, h)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn execute_post_tonemap(
+        &mut self,
+        ctx: &ID3D11DeviceContext,
+        depth_copy_srv: &ID3D11ShaderResourceView,
+        velocity_srv: &ID3D11ShaderResourceView,
+        linear_clamp: &ID3D11SamplerState,
+        point_clamp: &ID3D11SamplerState,
+        rs_cull_none: &ID3D11RasterizerState,
+        env: &EvaluatedEnv,
+        soft_focus: f32,
+        chromatic_aberration: f32,
+        enable_taa: bool,
+        enable_fxaa: bool,
+        enable_vignette: bool,
+    ) -> Result<PostOutputSlot> {
+        let w = self.targets.width as f32;
+        let h = self.targets.height as f32;
+        self.reset_fullscreen_state(ctx, rs_cull_none, w, h);
+
         if soft_focus > 0.001 {
             self.run_soft_focus(ctx, linear_clamp, w, h, soft_focus)?;
         }
@@ -459,7 +510,6 @@ impl PostEffectPipeline {
             ctx,
             depth_copy_srv,
             velocity_srv,
-            present_rtv,
             linear_clamp,
             point_clamp,
             w,
@@ -468,9 +518,121 @@ impl PostEffectPipeline {
             enable_taa,
             enable_fxaa,
             enable_vignette,
-            gamma,
             chromatic_aberration,
         )
+    }
+
+    pub fn execute_tone_adjust(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        input_slot: PostOutputSlot,
+        present_rtv: &ID3D11RenderTargetView,
+        linear_clamp: &ID3D11SamplerState,
+        rs_cull_none: &ID3D11RasterizerState,
+        gamma: f32,
+    ) -> Result<()> {
+        let w = self.targets.width as f32;
+        let h = self.targets.height as f32;
+        self.reset_fullscreen_state(ctx, rs_cull_none, w, h);
+        let empty_srvs: [Option<ID3D11ShaderResourceView>; 4] = Default::default();
+        let tone_adjust_in_srv = match input_slot {
+            PostOutputSlot::PostA => &self.targets.post_a_srv,
+            PostOutputSlot::PostB => &self.targets.post_b_srv,
+        };
+
+        // View 31 (`0xCFFFFFFF`): retail `ToneAdjust.shcd` into SwapChain backbuffer
+        let gamma_power = gamma.clamp(0.5, 2.0);
+        let ta_param: [[f32; 4]; 2] = [[0.0, 0.0, 0.0, gamma_power], [0.0; 4]];
+        write_cb(ctx, &self.cb_tone_adjust, cast_slice(&ta_param))?;
+        unsafe {
+            ctx.ClearRenderTargetView(present_rtv, &[0.0, 0.0, 0.0, 1.0]);
+            ctx.OMSetRenderTargets(Some(&[Some(present_rtv.clone())]), None);
+            ctx.OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            ctx.VSSetShader(&self.post_vs, None);
+            ctx.PSSetShader(&self.ps_tone_adjust, None);
+            ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb_tone_adjust.clone())]));
+            ctx.PSSetShaderResources(
+                0,
+                Some(&[
+                    Some(tone_adjust_in_srv.clone()),
+                    Some(self.tone_adjust_lut_srv.clone()),
+                ]),
+            );
+            ctx.PSSetSamplers(
+                0,
+                Some(&[Some(linear_clamp.clone()), Some(linear_clamp.clone())]),
+            );
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&empty_srvs));
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn execute(
+        &mut self,
+        ctx: &ID3D11DeviceContext,
+        hdr_rtv: &ID3D11RenderTargetView,
+        hdr_srv: &ID3D11ShaderResourceView,
+        view_pos_srv: &ID3D11ShaderResourceView,
+        depth_copy_srv: &ID3D11ShaderResourceView,
+        depth_prev_srv: &ID3D11ShaderResourceView,
+        velocity_srv: &ID3D11ShaderResourceView,
+        present_rtv: &ID3D11RenderTargetView,
+        linear_clamp: &ID3D11SamplerState,
+        point_clamp: &ID3D11SamplerState,
+        rs_cull_none: &ID3D11RasterizerState,
+        env: &EvaluatedEnv,
+        prev_proj_inv: Mat4,
+        cam_near: f32,
+        cam_far: f32,
+        exposure: f32,
+        gamma: f32,
+        soft_focus: f32,
+        chromatic_aberration: f32,
+        dt_sec: f32,
+        enable_auto_exposure: bool,
+        enable_bloom: bool,
+        enable_taa: bool,
+        enable_fxaa: bool,
+        enable_vignette: bool,
+    ) -> Result<()> {
+        self.execute_pre_tonemap(
+            ctx,
+            hdr_rtv,
+            hdr_srv,
+            view_pos_srv,
+            depth_copy_srv,
+            depth_prev_srv,
+            velocity_srv,
+            linear_clamp,
+            point_clamp,
+            rs_cull_none,
+            env,
+            prev_proj_inv,
+            cam_near,
+            cam_far,
+            exposure,
+            dt_sec,
+            enable_auto_exposure,
+            enable_bloom,
+            enable_taa,
+        )?;
+        let slot = self.execute_post_tonemap(
+            ctx,
+            depth_copy_srv,
+            velocity_srv,
+            linear_clamp,
+            point_clamp,
+            rs_cull_none,
+            env,
+            soft_focus,
+            chromatic_aberration,
+            enable_taa,
+            enable_fxaa,
+            enable_vignette,
+        )?;
+        self.execute_tone_adjust(ctx, slot, present_rtv, linear_clamp, rs_cull_none, gamma)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1216,7 +1378,6 @@ impl PostEffectPipeline {
         ctx: &ID3D11DeviceContext,
         depth_copy_srv: &ID3D11ShaderResourceView,
         velocity_srv: &ID3D11ShaderResourceView,
-        present_rtv: &ID3D11RenderTargetView,
         linear_clamp: &ID3D11SamplerState,
         point_clamp: &ID3D11SamplerState,
         w: f32,
@@ -1225,9 +1386,8 @@ impl PostEffectPipeline {
         enable_taa: bool,
         enable_fxaa: bool,
         enable_vignette: bool,
-        gamma: f32,
         chromatic_aberration: f32,
-    ) -> Result<()> {
+    ) -> Result<PostOutputSlot> {
         let empty_srvs: [Option<ID3D11ShaderResourceView>; 4] = Default::default();
         let current_color_srv = if use_cf {
             &self.targets.post_b_srv
@@ -1351,8 +1511,8 @@ impl PostEffectPipeline {
             }
         }
 
-        let tone_adjust_in_srv = if chromatic_aberration > 0.001 {
-            let (ca_dst_rtv, ca_dst_srv) = if enable_fxaa {
+        if chromatic_aberration > 0.001 {
+            let (ca_dst_rtv, _ca_dst_srv) = if enable_fxaa {
                 (luma_dst_rtv, fxaa_input_srv)
             } else {
                 (fxaa_dst_rtv, fxaa_dst_srv)
@@ -1375,36 +1535,18 @@ impl PostEffectPipeline {
                 ctx.PSSetShaderResources(0, Some(&empty_srvs));
                 ctx.OMSetRenderTargets(None, None);
             }
-            ca_dst_srv
-        } else {
-            tone_adjust_in_srv
-        };
-
-        // View 31 (`0xCFFFFFFF`): retail `ToneAdjust.shcd` into SwapChain backbuffer
-        let gamma_power = gamma.clamp(0.5, 2.0);
-        let ta_param: [[f32; 4]; 2] = [[0.0, 0.0, 0.0, gamma_power], [0.0; 4]];
-        write_cb(ctx, &self.cb_tone_adjust, cast_slice(&ta_param))?;
-        unsafe {
-            ctx.ClearRenderTargetView(present_rtv, &[0.0, 0.0, 0.0, 1.0]);
-            ctx.OMSetRenderTargets(Some(&[Some(present_rtv.clone())]), None);
-            ctx.OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
-            ctx.VSSetShader(&self.post_vs, None);
-            ctx.PSSetShader(&self.ps_tone_adjust, None);
-            ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb_tone_adjust.clone())]));
-            ctx.PSSetShaderResources(
-                0,
-                Some(&[
-                    Some(tone_adjust_in_srv.clone()),
-                    Some(self.tone_adjust_lut_srv.clone()),
-                ]),
-            );
-            ctx.PSSetSamplers(
-                0,
-                Some(&[Some(linear_clamp.clone()), Some(linear_clamp.clone())]),
-            );
-            ctx.Draw(3, 0);
-            ctx.PSSetShaderResources(0, Some(&empty_srvs));
         }
-        Ok(())
+
+        let ca_in_a = if enable_fxaa { !luma_in_a } else { luma_in_a };
+        let out_is_a = if chromatic_aberration > 0.001 {
+            !ca_in_a
+        } else {
+            ca_in_a
+        };
+        Ok(if out_is_a {
+            PostOutputSlot::PostA
+        } else {
+            PostOutputSlot::PostB
+        })
     }
 }

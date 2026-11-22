@@ -2738,7 +2738,7 @@ fn r16_apricot_cb_pack_sizes_and_offsets() {
     );
     let uv_id = pack_apricot_uv_transform(&[], 0.0, false, false);
     let uv_decal = pack_apricot_uv_transform(&[], 0.0, false, true);
-    let ps_p = pack_apricot_ps_parameters(0.15);
+    let ps_p = pack_apricot_ps_parameters(0.15, 0.0, 0.0, 1.0);
     let shade = pack_apricot_shading_params([0.1; 3], [0.2; 3], Vec3::Z);
     let dec = pack_apricot_decal_specific([1.0; 4], [0.5; 4]);
     let tm = pack_apricot_tonemap_param(0.5, 1.0, 1.0);
@@ -2833,4 +2833,379 @@ fn r16_apricot_decal_shpk_load() {
         dxbc_ps_output_count(&gb_ps.bytecode) >= 2,
         "expected >= 2 render target outputs on apricot_gbuffer_decal PS"
     );
+}
+
+#[test]
+fn r17_avfx_emitter_pool_deterministic_step() {
+    use glam::Vec3;
+
+    use crate::assets::avfx::{AvfxParticleDesc, AvfxParticleKind};
+    use crate::renderer::vfx::sim::{EmitterPoolState, MAX_TRAIL_POINTS, VfxClock};
+
+    let mut clock = VfxClock::default();
+    assert_eq!(clock.ticks_to_advance(0.0), (0, false));
+    assert_eq!(clock.ticks_to_advance(1.0 / 30.0), (2, false));
+    assert_eq!(clock.ticks_to_advance(1.0), (8, false));
+    assert_eq!(clock.ticks_to_advance(0.25), (0, true));
+
+    let mut desc = AvfxParticleDesc {
+        life_frames: 30.0,
+        ..Default::default()
+    };
+    desc.emit.create_interval.keys = vec![(0.0, 4.0)];
+    desc.emit.create_count.keys = vec![(0.0, 2.0)];
+    desc.emit.gravity.keys = vec![(0.0, 2.0)];
+    desc.emit.inject_speed.keys = vec![(0.0, 3.0)];
+
+    let mut pool_a = EmitterPoolState::new(&desc, 2, 42);
+    let mut pool_b = EmitterPoolState::new(&desc, 2, 42);
+    assert!(!pool_a.is_persistent);
+    for _ in 0..60 {
+        pool_a.step_one_tick(&desc);
+        pool_b.step_one_tick(&desc);
+    }
+    assert!(!pool_a.particles.is_empty());
+    assert_eq!(pool_a.particles.len(), pool_b.particles.len());
+    for (pa, pb) in pool_a.particles.iter().zip(pool_b.particles.iter()) {
+        assert!((pa.pos_local - pb.pos_local).length() < 1e-6);
+        assert!((pa.vel_local - pb.vel_local).length() < 1e-6);
+    }
+
+    let pos_before_sleep = pool_a.particles[0].pos_local;
+    pool_a.set_sleeping(true);
+    for _ in 0..10 {
+        pool_a.step_one_tick(&desc);
+    }
+    assert_eq!(pool_a.total_ticks, 60);
+    assert_eq!(pool_a.particles[0].pos_local, pos_before_sleep);
+    pool_a.set_sleeping(false);
+    pool_a.step_one_tick(&desc);
+    assert_eq!(pool_a.total_ticks, 61);
+
+    let persist_desc = AvfxParticleDesc::default();
+    let persist = EmitterPoolState::new(&persist_desc, 1, 7);
+    assert!(persist.is_persistent);
+    assert!(persist.emitter_age_frames >= 120.0);
+    assert!(!persist.particles.is_empty());
+
+    let mut poly_desc = AvfxParticleDesc {
+        kind: AvfxParticleKind::Polyline,
+        life_frames: 60.0,
+        ..Default::default()
+    };
+    poly_desc.pos_curves[0].keys = vec![(0.0, 0.0), (60.0, 3.0)];
+    poly_desc.emit.create_interval.keys = vec![(0.0, 12.0)];
+    poly_desc.emit.create_count.keys = vec![(0.0, 1.0)];
+    poly_desc.geom.point_count = 16;
+    let mut poly_pool = EmitterPoolState::new(&poly_desc, 1, 99);
+    assert!(poly_pool.keep_trail);
+    for _ in 0..40 {
+        poly_pool.step_one_tick(&poly_desc);
+    }
+    let lead = poly_pool
+        .particles
+        .iter()
+        .max_by_key(|p| p.trail.len())
+        .expect("expected active polyline particle");
+    assert!(
+        lead.trail.len() >= 4 && lead.trail.len() <= MAX_TRAIL_POINTS,
+        "unexpected trail len {}",
+        lead.trail.len()
+    );
+    let arc: f32 = lead
+        .trail
+        .iter()
+        .copied()
+        .collect::<Vec<Vec3>>()
+        .windows(2)
+        .map(|w| w[0].distance(w[1]))
+        .sum();
+    assert!(arc > 0.05, "expected positive polyline arc length, got {arc}");
+}
+
+#[test]
+fn r17_avfx_ribbon_bind_subemitter_parse() {
+    use crate::assets::avfx::{AvfxParticleKind, parse_avfx};
+
+    fn make_chunk(tag: &str, payload: &[u8]) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(8 + payload.len() + 3);
+        let mut raw_tag = [0u8; 4];
+        for (i, b) in tag.as_bytes().iter().take(4).enumerate() {
+            raw_tag[3 - i] = *b;
+        }
+        buf.extend_from_slice(&raw_tag);
+        buf.extend_from_slice(&(payload.len() as i32).to_le_bytes());
+        buf.extend_from_slice(payload);
+        while !buf.len().is_multiple_of(4) {
+            buf.push(0);
+        }
+        buf
+    }
+
+    let mut key16 = [0u8; 16];
+    key16[12..16].copy_from_slice(&1.75f32.to_le_bytes());
+    let keys_chunk = make_chunk("Keys", &key16);
+    let x_chunk = make_chunk("X", &keys_chunk);
+    let pos_chunk = make_chunk("Pos", &x_chunk);
+    let mut bind_payload = Vec::new();
+    bind_payload.extend_from_slice(&make_chunk("BnVT", &3i32.to_le_bytes()));
+    bind_payload.extend_from_slice(&make_chunk("BPID", &5i32.to_le_bytes()));
+    bind_payload.extend_from_slice(&pos_chunk);
+    let bind_chunk = make_chunk("Bind", &bind_payload);
+
+    let mut item_rec = Vec::new();
+    item_rec.extend_from_slice(&make_chunk("bEna", &1i32.to_le_bytes()));
+    item_rec.extend_from_slice(&make_chunk("BdNo", &0i32.to_le_bytes()));
+    item_rec.extend_from_slice(&make_chunk("EmNo", &0i32.to_le_bytes()));
+    item_rec.resize(84, 0);
+    let mut tmln_payload = Vec::new();
+    tmln_payload.extend_from_slice(&make_chunk("BnNo", &0i32.to_le_bytes()));
+    tmln_payload.extend_from_slice(&make_chunk("Item", &item_rec));
+    let tmln_chunk = make_chunk("TmLn", &tmln_payload);
+
+    let mut avfx_body = Vec::new();
+    avfx_body.extend_from_slice(&bind_chunk);
+    avfx_body.extend_from_slice(&tmln_chunk);
+    let synth = make_chunk("AVFX", &avfx_body);
+    let parsed_synth = parse_avfx(&synth);
+    assert_eq!(parsed_synth.binders.len(), 1);
+    assert_eq!(parsed_synth.binders[0].variety, 3);
+    assert_eq!(parsed_synth.binders[0].bind_point_id, 5);
+    assert!((parsed_synth.binders[0].position[0] - 1.75).abs() < 1e-5);
+    assert_eq!(parsed_synth.timeline_binders, vec![0]);
+
+    let game = Path::new(GAME_DIR);
+    if !game.exists() {
+        println!("Skipping SqPack part: game dir not present");
+        return;
+    }
+    let mut assets = GameAssets::open(game).expect("open GameAssets");
+
+    let rib_scene = Scene::build_table_only(&mut assets, Some(1417), 0, &TableCustomOptions::default())
+        .expect("build ribbon catalog 1417");
+    let mut found_poly = false;
+    for vfx in &rib_scene.vfx_instances {
+        let b = assets.read_bytes(&vfx.asset_path).unwrap();
+        let p = parse_avfx(&b);
+        if p.particles.iter().any(|pt| pt.kind == AvfxParticleKind::Polyline) {
+            found_poly = true;
+        }
+        println!(
+            "[r17 test] cat=1417 vfx={} particles={} sub_links={} binders={}",
+            vfx.asset_path,
+            p.particles.len(),
+            p.sub_emitter_links,
+            p.binders.len()
+        );
+    }
+    assert!(found_poly, "expected Polyline particle in catalog 1417");
+
+    let laser_scene =
+        Scene::build_table_only(&mut assets, Some(460), 0, &TableCustomOptions::default())
+            .expect("build laser catalog 460");
+    assert!(!laser_scene.vfx_instances.is_empty(), "expected VFX in catalog 460");
+    for vfx in &laser_scene.vfx_instances {
+        let b = assets.read_bytes(&vfx.asset_path).unwrap();
+        let p = parse_avfx(&b);
+        println!(
+            "[r17 test] cat=460 vfx={} kinds={:?}",
+            vfx.asset_path,
+            p.particles.iter().map(|pt| pt.kind).collect::<Vec<_>>()
+        );
+    }
+
+    let sample_names = [
+        "igene_1287_j1.avfx",
+        "igene_0479_y.avfx",
+        "igene_0114_o.avfx",
+        "igene_0357_y.avfx",
+        "igene_1591_c1.avfx",
+        "igene_0010_u.avfx",
+    ];
+    let mut parsed_named = 0usize;
+    let mut saw_sub_links = false;
+    let mut saw_extended_geom = false;
+    for name in sample_names {
+        for dir in [
+            "bgcommon/hou/common/vfx_hou_ind1/eff/",
+            "bgcommon/hou/common/vfx_hou_ind2/eff/",
+        ] {
+            let full = format!("{dir}{name}");
+            if let Ok(b) = assets.read_bytes(&full) {
+                let p = parse_avfx(&b);
+                parsed_named += 1;
+                if p.sub_emitter_links > 0 {
+                    saw_sub_links = true;
+                }
+                if p.particles.iter().any(|pt| {
+                    matches!(
+                        pt.kind,
+                        AvfxParticleKind::Polyline
+                            | AvfxParticleKind::Laser
+                            | AvfxParticleKind::Line
+                            | AvfxParticleKind::Disc
+                            | AvfxParticleKind::DecalRing { .. }
+                    )
+                }) {
+                    saw_extended_geom = true;
+                }
+                println!(
+                    "[r17 test] {full}: ptcls={} sub_links={} binders={} tmln_binders={:?}",
+                    p.particles.len(),
+                    p.sub_emitter_links,
+                    p.binders.len(),
+                    p.timeline_binders
+                );
+                break;
+            }
+        }
+    }
+    assert!(parsed_named >= 3, "expected >= 3 named R17 sample .avfx assets in SqPack");
+    assert!(
+        saw_extended_geom || found_poly,
+        "expected extended PrVT geometry across sampled SqPack .avfx assets"
+    );
+    assert!(
+        saw_sub_links,
+        "expected ItEm sub-emitter links across sampled SqPack .avfx assets"
+    );
+}
+
+#[test]
+fn r17_avfx_tn_tr_tp_and_pass13_15() {
+    use crate::assets::avfx::{ApricotRenderBucket, bucket_from_avfx_layer, parse_avfx};
+    use crate::renderer::vfx::native_apricot::{
+        APRICOT_PASS_0, APRICOT_SHPK_PATHS, ApricotSceneRequest, ApricotShpkKind,
+        build_apricot_scene_keys, pack_apricot_ps_parameters,
+    };
+
+    assert_eq!(bucket_from_avfx_layer(12), ApricotRenderBucket::Pass13PostTonemap);
+    assert_eq!(bucket_from_avfx_layer(8), ApricotRenderBucket::Pass15Overlay);
+    assert_eq!(
+        pack_apricot_ps_parameters(0.15, 0.25, 0.6, 1.5),
+        [0.15, 0.25, 0.6, 1.5]
+    );
+
+    let game = Path::new(GAME_DIR);
+    if !game.exists() {
+        println!("Skipping SqPack part: game dir not present");
+        return;
+    }
+    let mut assets = GameAssets::open(game).expect("open GameAssets");
+
+    let tn_scene = Scene::build_table_only(&mut assets, Some(111), 0, &TableCustomOptions::default())
+        .expect("build catalog 111");
+    let mut saw_tn = false;
+    let mut saw_tr = false;
+    for vfx in &tn_scene.vfx_instances {
+        let b = assets.read_bytes(&vfx.asset_path).unwrap();
+        let p = parse_avfx(&b);
+        for (pi, pt) in p.particles.iter().enumerate() {
+            if pt.tn.enabled {
+                saw_tn = true;
+            }
+            if pt.tr.enabled {
+                saw_tr = true;
+            }
+            if pt.tn.enabled || pt.tr.enabled {
+                println!(
+                    "[r17 test] cat=111 pt[{pi}] kind={:?} dir_lt={} pt_lt={} tn={:?} tr={:?} c3={} c4={}",
+                    pt.kind,
+                    pt.dir_light_enabled,
+                    pt.point_light_enabled,
+                    pt.tn_texture_path,
+                    pt.tr_texture_path,
+                    pt.tc3.enabled,
+                    pt.tc4.enabled
+                );
+            }
+        }
+    }
+    assert!(saw_tn && saw_tr, "expected TN and TR channels on catalog 111");
+
+    let m_bytes = assets.read_bytes(APRICOT_SHPK_PATHS[2]).unwrap();
+    let m_pkg = ShpkPackage::parse(APRICOT_SHPK_PATHS[2], &m_bytes).unwrap();
+    let m_req = ApricotSceneRequest {
+        color1_en: true,
+        normal_en: true,
+        refl_en: true,
+        dir_light: false,
+        ..Default::default()
+    };
+    let (m_ov, m_hard) = build_apricot_scene_keys(ApricotShpkKind::Model, &m_req);
+    let m_pass = m_pkg
+        .select_pass_weighted(&m_ov, &m_hard, APRICOT_PASS_0)
+        .expect("apricot_model TN/TR PASS_0");
+    let m_ps = &m_pkg.pixel_shaders[m_pass.ps_index as usize];
+    for &(label, tex_id) in &[("Normal", 0x0C5E_C1F1), ("Reflection", 0xF33E_870F)] {
+        assert!(
+            m_ps.textures.iter().any(|t| t.id == tex_id)
+                || m_ps.samplers.iter().any(|s| s.id == tex_id),
+            "expected {label} (0x{tex_id:08X}) on apricot_model TN+TR PS"
+        );
+    }
+
+    let c34_req = ApricotSceneRequest {
+        color1_en: true,
+        color3_en: true,
+        color4_en: true,
+        ..Default::default()
+    };
+    let (c_ov, c_hard) = build_apricot_scene_keys(ApricotShpkKind::Model, &c34_req);
+    let c_pass = m_pkg
+        .select_pass_weighted(&c_ov, &c_hard, APRICOT_PASS_0)
+        .expect("apricot_model TC3/TC4 PASS_0");
+    let c_ps = &m_pkg.pixel_shaders[c_pass.ps_index as usize];
+    for &(label, tex_id) in &[("Color3", 0x99B9_2B1A), ("Color4", 0x07DD_BEB9)] {
+        assert!(
+            c_ps.textures.iter().any(|t| t.id == tex_id)
+                || c_ps.samplers.iter().any(|s| s.id == tex_id),
+            "expected {label} (0x{tex_id:08X}) on apricot_model TC3+TC4 PS"
+        );
+    }
+
+    let p_req = ApricotSceneRequest {
+        color1_en: true,
+        palette_en: true,
+        ..Default::default()
+    };
+    let (p_ov, p_hard) = build_apricot_scene_keys(ApricotShpkKind::Model, &p_req);
+    let p_pass = m_pkg
+        .select_pass_weighted(&p_ov, &p_hard, APRICOT_PASS_0)
+        .expect("apricot_model TP PASS_0");
+    let p_ps = &m_pkg.pixel_shaders[p_pass.ps_index as usize];
+    assert!(
+        p_ps.textures.iter().any(|t| t.id == 0x7817_77B1)
+            || p_ps.samplers.iter().any(|s| s.id == 0x7817_77B1),
+        "expected Palette (0x781777B1) on apricot_model TP PS"
+    );
+
+    let s_bytes = assets.read_bytes(APRICOT_SHPK_PATHS[1]).unwrap();
+    let s_pkg = ShpkPackage::parse(APRICOT_SHPK_PATHS[1], &s_bytes).unwrap();
+    let s_req = ApricotSceneRequest {
+        color3_en: true,
+        color4_en: true,
+        palette_en: true,
+        dist_en: true,
+        dist_t3: true,
+        dist_t4: true,
+        ..Default::default()
+    };
+    let (s_ov, s_hard) = build_apricot_scene_keys(ApricotShpkKind::Shape, &s_req);
+    let s_pass = s_pkg
+        .select_pass_weighted(&s_ov, &s_hard, APRICOT_PASS_0)
+        .expect("apricot_shape TC3/TC4/TP/TD PASS_0");
+    let s_ps = &s_pkg.pixel_shaders[s_pass.ps_index as usize];
+    for &(label, tex_id) in &[
+        ("Color3", 0x99B9_2B1A),
+        ("Color4", 0x07DD_BEB9),
+        ("Palette", 0x7817_77B1),
+        ("Distortion", 0xD703_3544),
+    ] {
+        assert!(
+            s_ps.textures.iter().any(|t| t.id == tex_id)
+                || s_ps.samplers.iter().any(|s| s.id == tex_id),
+            "expected {label} (0x{tex_id:08X}) on apricot_shape PS"
+        );
+    }
 }

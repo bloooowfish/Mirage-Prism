@@ -1088,6 +1088,14 @@ impl Renderer {
         } else {
             sky_visibility_scale(options.light_level)
         };
+        if options.enable_vfx {
+            self.vfx.step_simulation(
+                elapsed_sec,
+                camera.pos,
+                options.show_furniture,
+                level_scale,
+            );
+        }
 
         self.render_gbuffer_pass(
             camera,
@@ -1156,12 +1164,16 @@ impl Renderer {
             options,
         )?;
         self.render_post_or_debug(
+            camera,
+            &frustum,
+            view,
+            proj,
+            use_hiz,
             &eval_env,
             &active_occlusion_srv,
+            level_scale,
+            elapsed_sec,
             &vp,
-            proj,
-            camera.near,
-            camera.far,
             dt_sec,
             w,
             h,
