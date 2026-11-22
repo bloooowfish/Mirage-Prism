@@ -470,6 +470,7 @@ fn create_dyn_buffer(
 pub(super) fn vk_to_egui_key(vk: u16) -> Option<Key> {
     match vk as i32 {
         0x08 => Some(Key::Backspace),
+        0x09 => Some(Key::Tab),
         0x0D => Some(Key::Enter),
         0x1B => Some(Key::Escape),
         0x20 => Some(Key::Space),
@@ -480,6 +481,20 @@ pub(super) fn vk_to_egui_key(vk: u16) -> Option<Key> {
         0x27 => Some(Key::ArrowRight),
         0x28 => Some(Key::ArrowDown),
         0x2E => Some(Key::Delete),
+        0x30 | 0x60 => Some(Key::Num0),
+        0x31 | 0x61 => Some(Key::Num1),
+        0x32 | 0x62 => Some(Key::Num2),
+        0x33 | 0x63 => Some(Key::Num3),
+        0x34 | 0x64 => Some(Key::Num4),
+        0x35 | 0x65 => Some(Key::Num5),
+        0x36 | 0x66 => Some(Key::Num6),
+        0x37 | 0x67 => Some(Key::Num7),
+        0x38 | 0x68 => Some(Key::Num8),
+        0x39 | 0x69 => Some(Key::Num9),
+        0x41 => Some(Key::A),
+        0x43 => Some(Key::C),
+        0x56 => Some(Key::V),
+        0x58 => Some(Key::X),
         _ => None,
     }
 }

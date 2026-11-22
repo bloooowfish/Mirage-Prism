@@ -12,7 +12,7 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F12,
-    VK_MENU, VK_SHIFT, VK_SPACE, VK_TAB,
+    VK_LSHIFT, VK_MENU, VK_RSHIFT, VK_SHIFT, VK_SPACE, VK_TAB,
 };
 use windows::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE,
@@ -36,6 +36,32 @@ use crate::renderer::{RenderOptions, Renderer};
 use crate::scene::Scene;
 use crate::ui::UiOverlay;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SprintState {
+    pub active: bool,
+    was_moving: bool,
+}
+
+impl SprintState {
+    pub fn toggle(&mut self) {
+        self.active = !self.active;
+    }
+
+    pub fn reset(&mut self) {
+        self.active = false;
+        self.was_moving = false;
+    }
+
+    /// Maintains 3× sprint boost until movement stops (`is_moving` transitions `true -> false`).
+    pub fn step(&mut self, is_moving: bool) -> f32 {
+        if !is_moving && self.was_moving {
+            self.active = false;
+        }
+        self.was_moving = is_moving;
+        if is_moving && self.active { 3.0 } else { 1.0 }
+    }
+}
+
 struct WindowState {
     quit: bool,
     window_active: bool,
@@ -45,6 +71,7 @@ struct WindowState {
     cursor_hidden: bool,
     drag_anchor_screen: POINT,
     camera: Camera,
+    sprint: SprintState,
     options: RenderOptions,
     screenshot_requested: bool,
     ui: UiOverlay,
@@ -132,6 +159,7 @@ pub fn run_interactive(
         cursor_hidden: false,
         drag_anchor_screen: POINT { x: 0, y: 0 },
         camera: initial_camera,
+        sprint: SprintState::default(),
         options: initial_options,
         screenshot_requested: false,
         ui,
@@ -170,7 +198,9 @@ pub fn run_interactive(
         last_frame = frame_start;
 
         if state.window_active && !state.ui.wants_keyboard() {
-            update_camera_input(hwnd, &mut state.camera, dt);
+            update_camera_input(hwnd, &mut state.camera, &mut state.sprint, dt);
+        } else {
+            state.sprint.reset();
         }
 
         renderer.render(&state.camera, state.options)?;
@@ -206,6 +236,7 @@ pub fn run_interactive(
                 &mut state.camera,
                 &mut state.options,
                 &mut state.limit_inactive_fps,
+                state.sprint.active,
             )?
         };
         if ui_actions.screenshot {
@@ -220,9 +251,9 @@ pub fn run_interactive(
             }
         }
 
-        let use_vsync =
-            (!state.window_active && state.limit_inactive_fps) || matches!(state.options.max_fps, 1..=60);
-        renderer.present(use_vsync)?;
+        // Disable DXGI SyncInterval=1 so arbitrary FPS caps (including >60 or non-divisors)
+        // and 0=unlimited run accurately under sleep+spin frame pacing without VSync quantization.
+        renderer.present(false)?;
 
         let target_fps = if !state.window_active && state.limit_inactive_fps {
             Some(15u32)
@@ -264,10 +295,11 @@ pub fn run_interactive(
             } else if state.options.max_fps > 0 {
                 format!(" [{} FPS]", state.options.max_fps)
             } else {
-                String::new()
+                " [UNL]".to_string()
             };
+            let sprint_tag = if state.sprint.active { " [SPRINT]" } else { "" };
             let text = format!(
-                "Mirage Prism | {fps:.1} FPS ({ms:.2} ms) | draws={} | UI_L={ui_light} (pkt {}) | ET={et_h:02}:{et_m:02} | {mode_name} | F={} P={} OSH={} VFX={} LS={} AO={} SH={} BL={} TAA={} FX={} | cam=({:.1},{:.1},{:.1}){cap_tag}",
+                "Mirage Prism | {fps:.1} FPS ({ms:.2} ms) | draws={} | UI_L={ui_light} (pkt {}) | ET={et_h:02}:{et_m:02} | {mode_name} | F={} P={} OSH={} VFX={} LS={} AO={} SH={} BL={} TAA={} FX={} | cam=({:.1},{:.1},{:.1}){cap_tag}{sprint_tag}",
                 renderer.last_draw_calls(),
                 state.options.light_level,
                 if state.options.show_furniture { "on" } else { "off" },
@@ -320,9 +352,10 @@ fn key_down(vk: u16) -> bool {
     unsafe { (GetAsyncKeyState(i32::from(vk)) as u16 & 0x8000) != 0 }
 }
 
-fn update_camera_input(hwnd: HWND, camera: &mut Camera, dt: f32) {
+fn update_camera_input(hwnd: HWND, camera: &mut Camera, sprint: &mut SprintState, dt: f32) {
     let focused = unsafe { GetForegroundWindow() == hwnd };
     if !focused {
+        sprint.reset();
         return;
     }
 
@@ -347,8 +380,9 @@ fn update_camera_input(hwnd: HWND, camera: &mut Camera, dt: f32) {
     if key_down(b'Q' as u16) || key_down(b'C' as u16) {
         move_vec -= Vec3::Y;
     }
-    if move_vec.length_squared() > 1e-6 {
-        let mult = if key_down(VK_SHIFT.0) { 3.0 } else { 1.0 };
+    let is_moving = move_vec.length_squared() > 1e-6;
+    let mult = sprint.step(is_moving);
+    if is_moving {
         camera.pos += move_vec.normalize() * camera.move_speed * mult * dt;
     }
 }
@@ -456,11 +490,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             state.window_active = active_state != WA_INACTIVE;
             if !state.window_active {
                 end_drag(state);
+                state.sprint.reset();
             }
             LRESULT(0)
         }
         WM_KILLFOCUS | WM_CAPTURECHANGED => {
             end_drag(state);
+            state.sprint.reset();
             LRESULT(0)
         }
         WM_SIZE => {
@@ -614,6 +650,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     }
                     VK_F12 => {
                         state.screenshot_requested = true;
+                    }
+                    VK_SHIFT | VK_LSHIFT | VK_RSHIFT => {
+                        state.sprint.toggle();
                     }
                     _ => match wparam.0 as u8 {
                         b'1'..=b'9' => {

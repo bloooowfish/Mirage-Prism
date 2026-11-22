@@ -63,7 +63,8 @@ cargo build --release
 ```
 
 ### Interactive Controls
-- `W` / `A` / `S` / `D`, `E` / `Space` (up), `Q` / `C` (down), `Shift` (3× speed): free camera flight
+- `W` / `A` / `S` / `D`, `E` / `Space` (up), `Q` / `C` (down): free camera flight; `Shift` toggles 3× FPS-style sprint until movement stops (or until toggled off)
+- UI `"FPS 상한"` numeric field / `--max-fps <N>`: set any arbitrary FPS cap (`0` = unlimited)
 - Right or left mouse drag: look around (Raw Input delta rotation with cursor hidden & confined inside client area during drag, restored on release/blur); Mouse wheel: adjust flight speed
 - `Tab`: Toggle Korean `egui` control HUD (`UiOverlay`)
 - `1`..`9`: Debug views (`1` Lit Native Post, `2` Albedo, `3` World Normal, `4` Specular/Roughness, `5` Light Diffuse, `6` Depth, `7` Wireframe, `8` XeGTAO High + TAA, `9` Directional Shadow Mask)
@@ -85,7 +86,7 @@ cargo build --release
 
 ## Verified Results (2026-11-22, Phase R12)
 
-- **Unit Tests (`cargo test -- --nocapture`)**: `35 passed; 0 failed` (`2.78 s`, covering SPM SHA-256, `ShPk` selector & retail `BGInstancingRenderer`/`bgdecal` keys, estate `34000003` scene resolution, XeGTAO + PostEffect + SSR SHCD parsing, retail `ambient SH` / `Plane` / `Line` / 20-slot omni shadow params, `ToneMapLut 1024×1` + `ColorFilter_DarkBlend` 8-stage matrix & 256×1 LUT, `SGB` timeline & `BgPart` flags, retail `water.shpk` + 9 system textures, and all 4 native `apricot_*.shpk` + View 30 bucket mapping).
+- **Unit Tests (`cargo test -- --nocapture`)**: `36 passed; 0 failed` (`2.80 s`, covering SPM SHA-256, `ShPk` selector & retail `BGInstancingRenderer`/`bgdecal` keys, estate `34000003` scene resolution, XeGTAO + PostEffect + SSR SHCD parsing, retail `ambient SH` / `Plane` / `Line` / 20-slot omni shadow params, `ToneMapLut 1024×1` + `ColorFilter_DarkBlend` 8-stage matrix & 256×1 LUT, `SGB` timeline & `BgPart` flags, retail `water.shpk` + 9 system textures, all 4 native `apricot_*.shpk` + View 30 bucket mapping, and `sprint_toggle_auto_stops_when_movement_ends`).
 - **Linter**: `cargo clippy --all-targets -- -Dwarnings` passed cleanly (0 warnings).
 - **Source Modularity**: `43` `.rs` files under `src/` (`assets/{avfx,env,mdl,mtrl,shcd,shpk,spm}`, `scene/{builder,lighting,sgb_timeline}`, `renderer/{batches,camera,culling,d3d_helpers,gpu_cache,gtao,lighting_passes,native_passes,omni_shadow,params,passes,posteffect,shaders,ssr,types,vfx}`, `ui`, `cli`, `db`, `window`, `tests`).
 - **Estate `34000003` GPU Scene Stats**:

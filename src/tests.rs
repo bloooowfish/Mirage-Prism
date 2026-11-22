@@ -1970,3 +1970,47 @@ fn r12_apricot_shpk_native_load() {
         assert!(has_dof, "{path} missing g_DofLutSampler");
     }
 }
+
+#[test]
+fn sprint_toggle_auto_stops_when_movement_ends() {
+    use crate::window::SprintState;
+
+    let mut s = SprintState::default();
+    assert!(!s.active);
+    assert_eq!(s.step(false), 1.0);
+    assert_eq!(s.step(true), 1.0);
+
+    // Activate sprint while moving -> stays 3x until movement stops
+    s.toggle();
+    assert!(s.active);
+    assert_eq!(s.step(true), 3.0);
+    assert_eq!(s.step(true), 3.0);
+    assert_eq!(s.step(false), 1.0);
+    assert!(!s.active);
+    assert_eq!(s.step(true), 1.0);
+
+    // Toggle off manually while moving
+    s.toggle();
+    assert_eq!(s.step(true), 3.0);
+    s.toggle();
+    assert!(!s.active);
+    assert_eq!(s.step(true), 1.0);
+    assert_eq!(s.step(false), 1.0);
+
+    // Arm sprint while stationary -> applies once movement starts -> clears when movement ends
+    s.toggle();
+    assert!(s.active);
+    assert_eq!(s.step(false), 1.0);
+    assert!(s.active);
+    assert_eq!(s.step(true), 3.0);
+    assert!(s.active);
+    assert_eq!(s.step(false), 1.0);
+    assert!(!s.active);
+
+    // Explicit reset clears primed state
+    s.toggle();
+    assert!(s.active);
+    s.reset();
+    assert!(!s.active);
+    assert_eq!(s.step(true), 1.0);
+}

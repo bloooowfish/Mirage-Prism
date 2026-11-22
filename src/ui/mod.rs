@@ -182,6 +182,7 @@ impl UiOverlay {
         camera: &mut Camera,
         options: &mut RenderOptions,
         limit_inactive_fps: &mut bool,
+        sprint_active: bool,
     ) -> Result<UiActions> {
         let mut actions = UiActions::default();
 
@@ -211,8 +212,9 @@ impl UiOverlay {
                         "{fps:.1} FPS ({frame_ms:.2} ms) | Draws: {draw_calls} | Tris: {:.2}M",
                         stats.triangles as f64 / 1_000_000.0
                     ));
+                    let sprint_suffix = if sprint_active { " | 스프린트 ON" } else { "" };
                     ui.label(format!(
-                        "Cam: ({:.2}, {:.2}, {:.2})",
+                        "Cam: ({:.2}, {:.2}, {:.2}){sprint_suffix}",
                         camera.pos.x, camera.pos.y, camera.pos.z
                     ));
                     ui.separator();
@@ -315,8 +317,26 @@ impl UiOverlay {
                     });
                     ui.horizontal(|ui| {
                         ui.label("FPS 상한:");
-                        for (val, label) in [(30u32, "30"), (60, "60"), (120, "120"), (0, "무제한")]
-                        {
+                        ui.add(
+                            egui::DragValue::new(&mut options.max_fps)
+                                .range(0..=1000)
+                                .speed(1),
+                        )
+                        .on_hover_text("임의 FPS 직접 입력 또는 드래그 (0 = 무제한)");
+                        if options.max_fps == 0 {
+                            ui.label("(무제한)");
+                        } else {
+                            ui.label("(0=무제한)");
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        for (val, label) in [
+                            (30u32, "30"),
+                            (60, "60"),
+                            (120, "120"),
+                            (144, "144"),
+                            (0, "무제한"),
+                        ] {
                             ui.selectable_value(&mut options.max_fps, val, label);
                         }
                     });
@@ -349,7 +369,7 @@ impl UiOverlay {
                     ui.add(
                         egui::Slider::new(&mut camera.move_speed, 0.5..=30.0)
                             .step_by(0.5)
-                            .text("카메라 속도"),
+                            .text("카메라 속도 (Shift 토글 3×)"),
                     );
 
                     ui.horizontal_wrapped(|ui| {
