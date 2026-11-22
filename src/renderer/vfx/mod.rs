@@ -790,6 +790,10 @@ impl VfxRenderer {
         &self.native_apricot.dof_mask_rtv
     }
 
+    pub fn dof_mask_srv(&self) -> &ID3D11ShaderResourceView {
+        &self.native_apricot.dof_mask_srv
+    }
+
     pub fn step_simulation(
         &mut self,
         elapsed_sec: f32,
@@ -907,6 +911,7 @@ impl VfxRenderer {
         show_furniture: bool,
         legacy_vfx_hlsl: bool,
         bucket_filter: Option<ApricotRenderBucket>,
+        dof_lut_override: Option<(&ID3D11ShaderResourceView, f32, f32)>,
     ) -> Result<usize> {
         if legacy_vfx_hlsl {
             return self.render_legacy_hlsl(
@@ -966,6 +971,7 @@ impl VfxRenderer {
             elapsed_sec,
             show_furniture,
             bucket_filter,
+            dof_lut_override,
         )
     }
 
@@ -1047,6 +1053,7 @@ impl VfxRenderer {
             0.0,
             cam_near,
             cam_far,
+            None,
         )?;
         unsafe {
             let stride = size_of::<[f32; 4]>() as u32;
@@ -1109,25 +1116,26 @@ impl VfxRenderer {
                 .native_apricot
                 .package(ApricotShpkKind::GBufferDecal)
                 .compiled(vs_idx, ps_idx);
-            bind_apricot_shader_and_resources(
-                ctx,
-                &self.native_apricot,
-                vs,
-                ps,
-                &dd.desc,
-                &dd.tc1_srv,
-                &dd.extra,
-                &self.white_srv,
-                &self.flat_dist_srv,
-                &self.flat_normal_srv,
-                depth_copy_srv,
-                hdr_copy_srv,
-                reflection_cube_srv,
-                adapted_lum_srv,
-                &self.samplers,
-                point_clamp,
-                linear_clamp,
-            );
+                bind_apricot_shader_and_resources(
+                    ctx,
+                    &self.native_apricot,
+                    vs,
+                    ps,
+                    &dd.desc,
+                    &dd.tc1_srv,
+                    &dd.extra,
+                    &self.white_srv,
+                    &self.flat_dist_srv,
+                    &self.flat_normal_srv,
+                    depth_copy_srv,
+                    hdr_copy_srv,
+                    reflection_cube_srv,
+                    adapted_lum_srv,
+                    None,
+                    &self.samplers,
+                    point_clamp,
+                    linear_clamp,
+                );
             unsafe {
                 ctx.DrawIndexed(36, 0, 0);
             }
@@ -1176,6 +1184,7 @@ impl VfxRenderer {
         elapsed_sec: f32,
         show_furniture: bool,
         bucket_filter: Option<ApricotRenderBucket>,
+        dof_lut_override: Option<(&ID3D11ShaderResourceView, f32, f32)>,
     ) -> Result<usize> {
         self.model_cmd_scratch.clear();
         self.powder_verts_scratch.clear();
@@ -1557,6 +1566,7 @@ impl VfxRenderer {
             tm_blend,
             cam_near,
             cam_far,
+            dof_lut_override.map(|(_, s, r)| (s, r)),
         )?;
         if !self.powder_verts_scratch.is_empty() {
             upload_slice(
@@ -1749,6 +1759,7 @@ impl VfxRenderer {
                     hdr_copy_srv,
                     reflection_cube_srv,
                     adapted_lum_srv,
+                    dof_lut_override.map(|(srv, _, _)| srv),
                     &self.samplers,
                     point_clamp,
                     linear_clamp,
@@ -1827,6 +1838,7 @@ impl VfxRenderer {
                     hdr_copy_srv,
                     reflection_cube_srv,
                     adapted_lum_srv,
+                    dof_lut_override.map(|(srv, _, _)| srv),
                     &self.samplers,
                     point_clamp,
                     linear_clamp,
@@ -1898,6 +1910,7 @@ impl VfxRenderer {
                     hdr_copy_srv,
                     reflection_cube_srv,
                     adapted_lum_srv,
+                    dof_lut_override.map(|(srv, _, _)| srv),
                     &self.samplers,
                     point_clamp,
                     linear_clamp,
@@ -1987,6 +2000,7 @@ impl VfxRenderer {
                     hdr_copy_srv,
                     reflection_cube_srv,
                     adapted_lum_srv,
+                    dof_lut_override.map(|(srv, _, _)| srv),
                     &self.samplers,
                     point_clamp,
                     linear_clamp,
@@ -3383,6 +3397,7 @@ fn upload_apricot_per_frame_cbs(
     tm_blend: f32,
     cam_near: f32,
     cam_far: f32,
+    dof_lut_range: Option<(f32, f32)>,
 ) -> Result<()> {
     update_cb(ctx, &native.cb_vs_view_proj, &pack_apricot_mat4(vp_mat))?;
     update_cb(
@@ -3400,10 +3415,12 @@ fn upload_apricot_per_frame_cbs(
         &native.cb_ps_tonemap,
         &pack_apricot_tonemap_param(tm_blend, 1.0, hdr_scale),
     )?;
+    let (lut_start_z, inv_range) =
+        dof_lut_range.unwrap_or((cam_near, 1.0 / (cam_far - cam_near).max(1.0)));
     update_cb(
         ctx,
         &native.cb_ps_dof_coc,
-        &pack_apricot_dof_coc_param(cam_near, 1.0 / (cam_far - cam_near).max(1.0)),
+        &pack_apricot_dof_coc_param(lut_start_z, inv_range),
     )?;
     Ok(())
 }
@@ -3623,6 +3640,7 @@ fn bind_apricot_shader_and_resources(
     hdr_copy_srv: &ID3D11ShaderResourceView,
     reflection_cube_srv: &ID3D11ShaderResourceView,
     adapted_lum_srv: &ID3D11ShaderResourceView,
+    dof_lut_override: Option<&ID3D11ShaderResourceView>,
     samplers: &[[ID3D11SamplerState; 3]; 3],
     point_clamp: &ID3D11SamplerState,
     linear_clamp: &ID3D11SamplerState,
@@ -3656,7 +3674,7 @@ fn bind_apricot_shader_and_resources(
                 ApricotTexSlot::Palette => extra.tp.as_ref().unwrap_or(white_srv),
                 ApricotTexSlot::Depth => depth_copy_srv,
                 ApricotTexSlot::ToneMap => adapted_lum_srv,
-                ApricotTexSlot::DofLut => &native.dof_lut_srv,
+                ApricotTexSlot::DofLut => dof_lut_override.unwrap_or(&native.dof_lut_srv),
                 ApricotTexSlot::WhiteFallback => white_srv,
             };
             ctx.PSSetShaderResources(slot, Some(&[Some(srv.clone())]));

@@ -27,6 +27,15 @@ pub enum SsrQuality {
     High,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum OutputLutMode {
+    #[default]
+    Off,
+    Deuteranopia,
+    Protanopia,
+    Tritanopia,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct RenderOptions {
     pub is_indoor: bool,
@@ -51,6 +60,14 @@ pub struct RenderOptions {
     pub enable_fxaa: bool,
     pub enable_vignette: bool,
     pub enable_auto_exposure: bool,
+    pub enable_dof: bool,
+    pub dof_focus_dist: f32,
+    pub dof_aperture: f32,
+    pub enable_motion_blur: bool,
+    pub motion_blur_strength: f32,
+    pub enable_godrays: bool,
+    pub output_lut_mode: OutputLutMode,
+    pub output_lut_strength: f32,
     pub max_fps: u32,
     pub eorzea_hour: f32,
     pub exposure: f32,
@@ -84,6 +101,14 @@ impl Default for RenderOptions {
             enable_fxaa: true,
             enable_vignette: false,
             enable_auto_exposure: false,
+            enable_dof: false,
+            dof_focus_dist: 5.0,
+            dof_aperture: 2.8,
+            enable_motion_blur: false,
+            motion_blur_strength: 0.5,
+            enable_godrays: false,
+            output_lut_mode: OutputLutMode::Off,
+            output_lut_strength: 1.0,
             max_fps: 60,
             eorzea_hour: 12.0,
             exposure: 1.0,

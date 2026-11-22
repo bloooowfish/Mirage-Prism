@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID
 
 use self::d3d_backend::{UiD3dBackend, vk_to_egui_key};
 use crate::renderer::camera::Camera;
-use crate::renderer::{GtaoQuality, RenderOptions, RenderStats, SsrQuality};
+use crate::renderer::{GtaoQuality, OutputLutMode, RenderOptions, RenderStats, SsrQuality};
 
 #[derive(Clone, Copy, Debug)]
 pub struct CameraPreset {
@@ -274,6 +274,56 @@ impl UiOverlay {
                         &mut options.enable_auto_exposure,
                         "자동 노출 (EyeAdaptation) [U]",
                     );
+                    ui.separator();
+
+                    ui.strong("시네마틱 / DoF / 색각 보정");
+                    ui.checkbox(&mut options.enable_dof, "피사계 심도 (Depth of Field)");
+                    ui.add_enabled(
+                        options.enable_dof,
+                        egui::Slider::new(&mut options.dof_focus_dist, 0.3..=50.0)
+                            .step_by(0.1)
+                            .text("초점 거리 (m)"),
+                    );
+                    ui.add_enabled(
+                        options.enable_dof,
+                        egui::Slider::new(&mut options.dof_aperture, 1.0..=16.0)
+                            .step_by(0.1)
+                            .text("조리개 (f-stop)"),
+                    );
+                    ui.checkbox(&mut options.enable_motion_blur, "카메라 모션 블러");
+                    ui.add_enabled(
+                        options.enable_motion_blur,
+                        egui::Slider::new(&mut options.motion_blur_strength, 0.0..=2.0)
+                            .step_by(0.05)
+                            .text("모션 블러 강도"),
+                    );
+                    ui.checkbox(&mut options.enable_godrays, "스크린 빛번짐 (Godrays/Halo)");
+                    ui.horizontal(|ui| {
+                        ui.label("색각 LUT:");
+                        ui.selectable_value(&mut options.output_lut_mode, OutputLutMode::Off, "Off");
+                        ui.selectable_value(
+                            &mut options.output_lut_mode,
+                            OutputLutMode::Deuteranopia,
+                            "적록(D)",
+                        );
+                        ui.selectable_value(
+                            &mut options.output_lut_mode,
+                            OutputLutMode::Protanopia,
+                            "적색(P)",
+                        );
+                        ui.selectable_value(
+                            &mut options.output_lut_mode,
+                            OutputLutMode::Tritanopia,
+                            "청황(T)",
+                        );
+                    });
+                    if options.output_lut_mode != OutputLutMode::Off {
+                        ui.add(
+                            egui::Slider::new(&mut options.output_lut_strength, 0.0..=1.0)
+                                .step_by(0.05)
+                                .text("LUT 강도"),
+                        );
+                    }
                     ui.separator();
 
                     ui.strong("VFX 및 환경 효과");

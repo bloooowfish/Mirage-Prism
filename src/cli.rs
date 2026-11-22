@@ -4,7 +4,7 @@ use anyhow::{Result, anyhow, bail};
 use glam::Vec3;
 
 use crate::renderer::camera::Camera;
-use crate::renderer::{GtaoQuality, SsrQuality};
+use crate::renderer::{GtaoQuality, OutputLutMode, SsrQuality};
 
 pub const DEFAULT_GAME_DIR: &str = r"D:\SquareEnix\FINAL FANTASY XIV - A Realm Reborn\game";
 pub const DEFAULT_DB_PATH: &str = r"E:\FF14\Repos\PrivateTest\Foundation\world.db";
@@ -59,6 +59,14 @@ pub struct CliArgs {
     pub no_fxaa: bool,
     pub vignette: bool,
     pub auto_exposure: bool,
+    pub dof: bool,
+    pub dof_focus: f32,
+    pub dof_aperture: f32,
+    pub motion_blur: bool,
+    pub motion_blur_strength: f32,
+    pub godrays: bool,
+    pub output_lut: OutputLutMode,
+    pub output_lut_strength: f32,
     pub max_fps: u32,
     pub eorzea_time: f32,
 }
@@ -122,6 +130,14 @@ OPTIONS:
   --no-fxaa              Disable FXAA antialiasing pass
   --vignette             Enable native Vignetting post-processing pass
   --auto-exposure        Enable native MeasureLum + AdaptLum eye adaptation
+  --dof                  Enable native DepthOfField pipeline (default: off)
+  --dof-focus <m>        DoF focal plane distance in meters (default: 5.0)
+  --dof-aperture <f>     DoF lens aperture f-stop (1.0..=16.0, default: 2.8)
+  --motion-blur          Enable native CameraMotionBlur pass (default: off)
+  --motion-blur-strength <f>  CameraMotionBlur blend strength (0.0..=2.0, default: 0.5)
+  --godrays              Enable native RadialBlur/Halo/GodraysMerge pass (default: off)
+  --output-lut <mode>    ToneAdjust 3D LUT: off (default), d (deuteranopia), p (protanopia), t (tritanopia)
+  --output-lut-strength <f>  ToneAdjust 3D LUT blend strength (0.0..=1.0, default: 1.0)
   -h, --help             Show this help
 "
     );
@@ -202,6 +218,14 @@ pub fn parse_args() -> Result<CliArgs> {
         no_fxaa: false,
         vignette: false,
         auto_exposure: false,
+        dof: false,
+        dof_focus: 5.0,
+        dof_aperture: 2.8,
+        motion_blur: false,
+        motion_blur_strength: 0.5,
+        godrays: false,
+        output_lut: OutputLutMode::Off,
+        output_lut_strength: 1.0,
         max_fps: 60,
         eorzea_time: 12.0,
     };
@@ -327,6 +351,39 @@ pub fn parse_args() -> Result<CliArgs> {
             "--no-fxaa" => args.no_fxaa = true,
             "--vignette" => args.vignette = true,
             "--auto-exposure" => args.auto_exposure = true,
+            "--dof" => args.dof = true,
+            "--dof-focus" => {
+                let d: f32 = next("--dof-focus", &mut it)?.parse()?;
+                args.dof_focus = d.clamp(0.2, 200.0);
+            }
+            "--dof-aperture" => {
+                let f: f32 = next("--dof-aperture", &mut it)?.parse()?;
+                args.dof_aperture = f.clamp(1.0, 16.0);
+            }
+            "--motion-blur" => args.motion_blur = true,
+            "--motion-blur-strength" => {
+                let s: f32 = next("--motion-blur-strength", &mut it)?.parse()?;
+                args.motion_blur_strength = s.clamp(0.0, 2.0);
+            }
+            "--godrays" => args.godrays = true,
+            "--output-lut" => {
+                let m = next("--output-lut", &mut it)?;
+                args.output_lut = if m.eq_ignore_ascii_case("off") {
+                    OutputLutMode::Off
+                } else if m.eq_ignore_ascii_case("d") || m.eq_ignore_ascii_case("deuteranopia") {
+                    OutputLutMode::Deuteranopia
+                } else if m.eq_ignore_ascii_case("p") || m.eq_ignore_ascii_case("protanopia") {
+                    OutputLutMode::Protanopia
+                } else if m.eq_ignore_ascii_case("t") || m.eq_ignore_ascii_case("tritanopia") {
+                    OutputLutMode::Tritanopia
+                } else {
+                    bail!("Invalid --output-lut value: {m} (expected off|d|p|t)");
+                };
+            }
+            "--output-lut-strength" => {
+                let s: f32 = next("--output-lut-strength", &mut it)?.parse()?;
+                args.output_lut_strength = s.clamp(0.0, 1.0);
+            }
             other => bail!("Unknown CLI flag: {other}"),
         }
     }

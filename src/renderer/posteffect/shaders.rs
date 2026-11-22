@@ -42,16 +42,20 @@ VSOut VSMain(uint id : SV_VertexID) {
 }
 "#;
 
+// Note: Retail ffxiv_dx11.exe embeds native CMAA2/TSCMAA/FSR1/DLSS while SqPack provides
+// FXAALuma.shcd, FXAA.shcd, and GtaoTAA.shcd. Our post-tonemap AA pairs refined TAA resolve
+// (with 3x3 depth disocclusion + anti-ringing sharpen) with native FXAALuma.shcd + FXAA.shcd.
 pub(super) const TAA_RESOLVE_PS_HLSL: &str = r#"
 cbuffer TaaParam : register(b0) {
     float4 g_TexSize;    // w, h, 1/w, 1/h
-    float4 g_TaaCtrl;    // reset, sharpen_strength, clip_sigma, pad
+    float4 g_TaaCtrl;    // reset, sharpen_strength, clip_sigma, depth_prev_valid
 };
 
-Texture2D<float4> tCurrent : register(t0);
-Texture2D<float4> tHistory : register(t1);
-Texture2D<float2> tVelocity : register(t2);
-Texture2D<float>  tDepth    : register(t3);
+Texture2D<float4> tCurrent   : register(t0);
+Texture2D<float4> tHistory   : register(t1);
+Texture2D<float2> tVelocity  : register(t2);
+Texture2D<float>  tDepth     : register(t3);
+Texture2D<float>  tDepthPrev : register(t4);
 SamplerState sLinear : register(s0);
 SamplerState sPoint  : register(s1);
 
@@ -78,6 +82,8 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     int2 bestPx = px;
     float3 m1 = 0.0;
     float3 m2 = 0.0;
+    float3 rgbMin = 1.0;
+    float3 rgbMax = 0.0;
     float3 nTop = 0.0, nBot = 0.0, nLeft = 0.0, nRight = 0.0;
     float3 currCenter = 0.0;
 
@@ -92,6 +98,8 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
                 bestPx = p;
             }
             float3 c = saturate(tCurrent.Load(int3(p, 0)).rgb);
+            rgbMin = min(rgbMin, c);
+            rgbMax = max(rgbMax, c);
             if (dx == 0 && dy == 0) currCenter = c;
             if (dx == 0 && dy == -1) nTop = c;
             if (dx == 0 && dy == 1)  nBot = c;
@@ -115,9 +123,21 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
         return float4(currCenter, 1.0);
     }
 
+    float disocc = 0.0;
+    if (g_TaaCtrl.w > 0.5) {
+        float prevDepth = tDepthPrev.SampleLevel(sPoint, prevUv, 0);
+        float depthDiff = abs(bestDepth - prevDepth);
+        float depthTol = max(bestDepth, prevDepth) * 0.15 + 0.002;
+        disocc = saturate((depthDiff - depthTol) * 20.0);
+    }
+
+    float velPx = length(vel * g_TexSize.xy);
+    float motionFactor = max(saturate(velPx * 0.25), disocc);
+    float sigma = lerp(g_TaaCtrl.z, 0.75, motionFactor);
+
     float3 mean = m1 / 9.0;
     float3 var = max(m2 / 9.0 - mean * mean, 0.0);
-    float3 stddev = sqrt(var) * g_TaaCtrl.z;
+    float3 stddev = sqrt(var) * sigma;
     float3 boxMin = mean - stddev;
     float3 boxMax = mean + stddev;
 
@@ -125,12 +145,11 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     float3 histYcc = clamp(RgbToYCoCg(histRgb), boxMin, boxMax);
     float3 clippedHist = saturate(YCoCgToRgb(histYcc));
 
-    // Moderate 5-tap edge sharpen on current input to preserve crisp wood & foliage detail
+    // Anti-ringing 5-tap edge sharpen clamped to local 3x3 min/max bounds
     float3 blurAvg = 0.25 * (nTop + nBot + nLeft + nRight);
-    float3 currSharp = saturate(currCenter + (currCenter - blurAvg) * g_TaaCtrl.y);
+    float3 currSharp = clamp(currCenter + (currCenter - blurAvg) * g_TaaCtrl.y, rgbMin, rgbMax);
 
-    float velPx = length(vel * g_TexSize.xy);
-    float alpha = lerp(0.12, 0.35, saturate(velPx * 0.25));
+    float alpha = lerp(0.10, 0.45, motionFactor);
     float3 resolved = lerp(clippedHist, currSharp, alpha);
     return float4(saturate(resolved), 1.0);
 }
@@ -157,26 +176,6 @@ VSOut VSMain(uint id : SV_VertexID) {
     o.uv0 = float4(uv + float2(-d.x, -d.y), uv + float2(d.x, -d.y));
     o.uv1 = float4(uv + float2(-d.x,  d.y), uv + float2(d.x,  d.y));
     return o;
-}
-"#;
-
-pub(super) const VIEW_DEPTH_PS_HLSL: &str = r#"
-cbuffer ViewDepthParam : register(b0) {
-    float4 g_CamNearFar;
-};
-Texture2D<float> tDepth : register(t0);
-SamplerState sPoint : register(s0);
-float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
-    float z = tDepth.Sample(sPoint, uv);
-    bool isSky = (z <= 1e-6);
-    float d = isSky
-        ? 6502.5
-        : clamp((g_CamNearFar.x * g_CamNearFar.y) / max(z * (g_CamNearFar.y - g_CamNearFar.x) + g_CamNearFar.x, 1e-4), 0.0, 6502.5);
-    float hi = floor(d / 25.5);
-    float r = saturate(hi / 255.0);
-    float g = saturate((d - 25.5 * hi) / 25.5);
-    float sky = isSky ? 1.0 : 0.0;
-    return float4(r, g, 1.0 - sky, sky);
 }
 "#;
 

@@ -174,15 +174,21 @@ pub fn pack_camera_parameter(
     out
 }
 
-/// Packs the 64-byte (`4 * float4`) `g_CommonParameter` constant buffer.
-pub fn pack_common_parameter(w: f32, h: f32, clip_z_w: f32) -> [u8; 64] {
+/// Packs the 64-byte (`4 * float4`) `g_CommonParameter` constant buffer with dynamic `m_Misc2.x = hdr_scale`.
+pub fn pack_common_parameter_scaled(w: f32, h: f32, clip_z_w: f32, hdr_scale: f32) -> [u8; 64] {
+    let hs = hdr_scale.clamp(0.1, 2.0);
     let rows = [
         [1.0 / w, 1.0 / h, 0.0, 0.0],
         [2.0 / w, -2.0 / h, -1.0 - 1.0 / w, 1.0 + 1.0 / h],
         [0.5, 1.0, 4.0, 0.2],
-        [1.0, 1.0, f32::MAX, clip_z_w],
+        [hs, 1.0 / hs, f32::MAX, clip_z_w],
     ];
     let mut out = [0u8; 64];
     out.copy_from_slice(cast_slice(&rows));
     out
+}
+
+/// Packs the 64-byte (`4 * float4`) `g_CommonParameter` constant buffer (`hdrScale = 1.0`).
+pub fn pack_common_parameter(w: f32, h: f32, clip_z_w: f32) -> [u8; 64] {
+    pack_common_parameter_scaled(w, h, clip_z_w, 1.0)
 }

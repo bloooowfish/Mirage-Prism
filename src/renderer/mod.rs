@@ -42,9 +42,12 @@ pub use crate::assets::shpk::build_bg_scene_overrides;
 pub use crate::renderer::gpu_cache::{BLUE_NOISE_PATHS, SYSTEM_TEXTURE_PATHS};
 #[cfg(test)]
 pub use crate::renderer::posteffect::{
-    build_color_filter_matrix, build_dark_filter_matrix, generate_cf_lut_test, is_cf_active_test,
-    pack_chromatic_aberration_params_test, pack_glare_source_param_test,
-    pack_vignetting_param_test,
+    CINEMATIC_SHCD_PATHS, DOF_SHCD_PATHS, OUTPUT_LUT_PATHS_TEST, build_color_filter_matrix,
+    build_dark_filter_matrix, dof_disc_offsets_16, dof_upscale_offsets_4, generate_cf_lut_test,
+    is_cf_active_test, pack_chromatic_aberration_params_test, pack_dof_weight_param,
+    pack_glare_source_param_test, pack_halo_param, pack_radial_blur_param,
+    pack_view_depth_factor_test, pack_vignetting_param_test, parse_output_lut_3d_bgrx,
+    step_hdr_scale_ema_test,
 };
 #[cfg(test)]
 pub use crate::renderer::ssr::{pack_general_reflection_param, pack_water_reflection_param};
@@ -56,7 +59,8 @@ pub use crate::renderer::vfx::native_apricot::{
 pub use types::{RETAIL_SHADOW_BIAS_PARAM, env_light_level_scale};
 pub(crate) use types::PreparedBatch;
 pub use types::{
-    GtaoQuality, RenderOptions, RenderStats, SsrQuality, light_level_scale, sky_visibility_scale,
+    GtaoQuality, OutputLutMode, RenderOptions, RenderStats, SsrQuality, light_level_scale,
+    sky_visibility_scale,
 };
 
 use std::time::Instant;
@@ -109,7 +113,7 @@ use crate::assets::env::ZoneEnvironment;
 use crate::assets::skeleton::{MAX_SKIN_JOINTS, pack_identity_joint_palette};
 use crate::assets::spm::build_shader_type_table;
 use crate::renderer::camera::{
-    Camera, halton_jitter_ndc, pack_camera_parameter, pack_common_parameter,
+    Camera, halton_jitter_ndc, pack_camera_parameter, pack_common_parameter_scaled,
 };
 use crate::renderer::gpu_cache::{
     GpuCache, SystemTextures, create_2d_srv, create_immutable_buffer, load_multi_cubemap_array_srv,
@@ -235,6 +239,7 @@ pub struct Renderer {
     // Temporal / timing state
     prev_view: Option<Mat4>,
     prev_proj: Option<Mat4>,
+    prev_proj_unjittered: Option<Mat4>,
     prev_jitter: [f32; 2],
     prev_waving_bytes: Option<[u8; 48]>,
     prev_cam_pos: Vec3,
@@ -807,6 +812,7 @@ impl Renderer {
             cached_dir_shadow: None,
             prev_view: None,
             prev_proj: None,
+            prev_proj_unjittered: None,
             prev_jitter: [0.0, 0.0],
             prev_waving_bytes: None,
             prev_cam_pos: Vec3::ZERO,
@@ -956,6 +962,7 @@ impl Renderer {
         self.hiz.invalidate();
         self.prev_view = None;
         self.prev_proj = None;
+        self.prev_proj_unjittered = None;
         self.prev_jitter = [0.0, 0.0];
         self.prev_waving_bytes = None;
         self.frame_index = 0;
@@ -1114,8 +1121,19 @@ impl Renderer {
                 .update_fades(&self.scene_lights, camera.pos, dt_sec);
         }
 
-        let common_bytes = pack_common_parameter(w, h, 0.0);
+        let hdr_scale = self
+            .post
+            .begin_frame_hdr_scale(&self.ctx, options.enable_auto_exposure);
+        let common_bytes = pack_common_parameter_scaled(w, h, 0.0, hdr_scale);
         update_dynamic_buffer(&self.ctx, &self.cb_common, &common_bytes)?;
+
+        let proj_unjittered = camera.projection_matrix(aspect);
+        let cam_vel_mat = if cam_jumped {
+            Mat4::IDENTITY
+        } else {
+            let prev_vp_un = self.prev_proj_unjittered.unwrap_or(proj_unjittered) * prev_view;
+            prev_vp_un * (proj_unjittered * view).inverse()
+        };
 
         let vp = D3D11_VIEWPORT {
             TopLeftX: 0.0,
@@ -1211,6 +1229,7 @@ impl Renderer {
             sky_vis,
             elapsed_sec,
             prev_elapsed_for_vel,
+            hdr_scale,
             w,
             h,
             options,
@@ -1220,6 +1239,7 @@ impl Renderer {
             &frustum,
             view,
             proj,
+            cam_vel_mat,
             use_hiz,
             &eval_env,
             &active_occlusion_srv,
@@ -1234,6 +1254,7 @@ impl Renderer {
 
         self.prev_view = Some(view);
         self.prev_proj = Some(proj);
+        self.prev_proj_unjittered = Some(proj_unjittered);
         self.prev_jitter = jitter_ndc;
         self.prev_cam_pos = camera.pos;
         self.prev_cam_forward = camera.forward();

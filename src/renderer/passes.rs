@@ -17,10 +17,11 @@ use super::batches::{draw_water_caustics_geometry, draw_water_ssr_geometry};
 use super::culling::Frustum;
 use super::d3d_helpers::{unbind_ps_srvs, update_dynamic_buffer};
 use super::params::{pack_ambient_param_array_multi, pack_water_parameter_dynamic};
+use super::posteffect::DOF_COC_LUT_RANGE;
 use super::types::{BatchPass, GtaoQuality, PresentParam, RenderOptions, SsrQuality};
 use crate::assets::avfx::ApricotRenderBucket;
 use crate::assets::env::EvaluatedEnv;
-use crate::renderer::camera::{Camera, pack_common_parameter};
+use crate::renderer::camera::{Camera, pack_common_parameter_scaled};
 
 impl Renderer {
     fn bind_dummy_vbs(&self) {
@@ -100,6 +101,12 @@ impl Renderer {
             eval_env.dir_light_color_sq
         };
         let dir_toward_surface = -eval_env.sun_dir;
+        let hdr_scale = self.post.current_hdr_scale();
+        let dof_lut_override = options.enable_dof.then_some((
+            self.post.dof_coc_lut_srv(),
+            camera.near,
+            1.0 / DOF_COC_LUT_RANGE,
+        ));
         self.last_draw_calls += self.vfx.render(
             &self.device,
             &self.ctx,
@@ -122,7 +129,7 @@ impl Renderer {
             ambient_lin,
             dir_toward_surface,
             dir_col_lin,
-            1.0,
+            hdr_scale,
             tm_blend,
             level_scale,
             &self.ds_depth_read_only,
@@ -136,6 +143,7 @@ impl Renderer {
             options.show_furniture,
             options.legacy_vfx_hlsl,
             Some(bucket),
+            dof_lut_override,
         )?;
         if unbind_after {
             unbind_ps_srvs(&self.ctx);
@@ -681,13 +689,14 @@ impl Renderer {
         sky_vis: f32,
         elapsed_sec: f32,
         prev_elapsed_sec: f32,
+        hdr_scale: f32,
         w: f32,
         h: f32,
         options: RenderOptions,
     ) -> Result<()> {
         // 7. BG COMPOSITE PASS
         unbind_ps_srvs(&self.ctx);
-        let common_comp = pack_common_parameter(w, h, 1.0);
+        let common_comp = pack_common_parameter_scaled(w, h, 1.0, hdr_scale);
         update_dynamic_buffer(&self.ctx, &self.cb_common, &common_comp)?;
         let env_loc_idx = self.env.select_env_location_slice(camera.pos) as u32;
         let amb_bytes = pack_ambient_param_array_multi(
@@ -1013,9 +1022,32 @@ impl Renderer {
             )?;
         }
 
-        if options.enable_vfx
-            && (self.vfx.has_bucket(ApricotRenderBucket::Pass10PostFog)
-                || self.vfx.has_bucket(ApricotRenderBucket::Pass11MainVfx))
+        if options.enable_dof && (options.debug_mode == 1 || options.debug_mode == 7) {
+            self.post.update_dof_coc_lut(
+                &self.ctx,
+                &self.rs_cull_none,
+                camera.near,
+                camera.far,
+                options.dof_focus_dist,
+                options.dof_aperture,
+            )?;
+            let full_vp = D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: w,
+                Height: h,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            };
+            unsafe {
+                self.ctx.RSSetViewports(Some(&[full_vp]));
+            }
+        }
+
+        if options.enable_dof
+            || (options.enable_vfx
+                && (self.vfx.has_bucket(ApricotRenderBucket::Pass10PostFog)
+                    || self.vfx.has_bucket(ApricotRenderBucket::Pass11MainVfx)))
         {
             unsafe {
                 self.ctx
@@ -1138,6 +1170,7 @@ impl Renderer {
         frustum: &Frustum,
         view: Mat4,
         proj: Mat4,
+        cam_vel_mat: Mat4,
         use_hiz: bool,
         eval_env: &EvaluatedEnv,
         active_occlusion_srv: &ID3D11ShaderResourceView,
@@ -1160,17 +1193,24 @@ impl Renderer {
                 &self.targets.depth_copy_srv,
                 &self.targets.depth_prev_srv,
                 self.gtao.velocity_srv(),
+                self.vfx.dof_mask_srv(),
                 &self.linear_clamp,
                 &self.point_clamp,
                 &self.rs_cull_none,
                 eval_env,
+                view,
+                proj,
                 prev_proj_inv,
                 camera.near,
                 camera.far,
                 options.exposure,
                 dt_sec,
                 options.enable_auto_exposure,
+                options.enable_dof,
+                options.dof_focus_dist,
+                options.dof_aperture,
                 options.enable_bloom,
+                options.enable_godrays,
                 options.enable_taa,
             )?;
             let post_a_rtv = self.post.post_a_rtv().clone();
@@ -1194,16 +1234,20 @@ impl Renderer {
             let out_slot = self.post.execute_post_tonemap(
                 &self.ctx,
                 &self.targets.depth_copy_srv,
+                &self.targets.depth_prev_srv,
                 self.gtao.velocity_srv(),
                 &self.linear_clamp,
                 &self.point_clamp,
                 &self.rs_cull_none,
                 eval_env,
+                cam_vel_mat,
                 options.soft_focus,
                 options.chromatic_aberration,
                 options.enable_taa,
                 options.enable_fxaa,
                 options.enable_vignette,
+                options.enable_motion_blur,
+                options.motion_blur_strength,
             )?;
             let overlay_rtv = self.post.slot_rtv(out_slot).clone();
             self.dispatch_vfx_post_bucket(
@@ -1230,6 +1274,8 @@ impl Renderer {
                 &self.linear_clamp,
                 &self.rs_cull_none,
                 options.gamma,
+                options.output_lut_mode,
+                options.output_lut_strength,
             )?;
         } else {
             let present_param = PresentParam {

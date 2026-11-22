@@ -4,17 +4,18 @@ use glam::Mat4;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
     D3D11_BLEND, D3D11_BLEND_DESC, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_ZERO,
-    D3D11_BUFFER_DESC, D3D11_COMPARISON_ALWAYS, D3D11_CPU_ACCESS_WRITE, D3D11_DEPTH_STENCIL_DESC,
-    D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE,
-    D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
-    D3D11_TEXTURE3D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_USAGE_IMMUTABLE,
-    ID3D11BlendState, ID3D11Buffer, ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext,
-    ID3D11PixelShader, ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D,
-    ID3D11Texture3D, ID3D11VertexShader,
+    D3D11_BUFFER_DESC, D3D11_COMPARISON_ALWAYS, D3D11_CPU_ACCESS_READ, D3D11_CPU_ACCESS_WRITE,
+    D3D11_DEPTH_STENCIL_DESC, D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_MAP_WRITE_DISCARD,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SUBRESOURCE_DATA,
+    D3D11_TEXTURE2D_DESC, D3D11_TEXTURE3D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC,
+    D3D11_USAGE_IMMUTABLE, D3D11_USAGE_STAGING, ID3D11BlendState, ID3D11Buffer,
+    ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
+    ID3D11RenderTargetView, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11Texture3D,
+    ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_A8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
-    DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_SAMPLE_DESC,
 };
 
 use crate::assets::GameAssets;
@@ -316,9 +317,7 @@ pub(super) fn create_1x1x1_r8_3d_srv(
     srv.ok_or_else(|| anyhow!("CreateShaderResourceView 3D failed"))
 }
 
-pub(super) fn create_identity_3d_lut_16(
-    device: &ID3D11Device,
-) -> Result<ID3D11ShaderResourceView> {
+pub fn create_identity_3d_lut_16(device: &ID3D11Device) -> Result<ID3D11ShaderResourceView> {
     let mut data = Vec::with_capacity(16 * 16 * 16 * 4);
     for z in 0..16usize {
         let b = ((z * 255 + 7) / 15) as u8;
@@ -330,10 +329,62 @@ pub(super) fn create_identity_3d_lut_16(
             }
         }
     }
+    upload_rgba8_3d_lut(device, 16, 16, 16, &data)
+}
+
+pub const OUTPUT_LUT_PATHS: [&str; 3] = [
+    "common/graphics/texture/-output_lut_d.tex",
+    "common/graphics/texture/-output_lut_p.tex",
+    "common/graphics/texture/-output_lut_t.tex",
+];
+
+/// Parses a FFXIV 3D colorblindness LUT `.tex` (`R8G8B8X8` / `0x1451`, 16×16×16) into RGBA8 bytes.
+pub fn parse_output_lut_3d_bgrx(bytes: &[u8]) -> Result<(u32, u32, u32, Vec<u8>)> {
+    if bytes.len() < 80 {
+        anyhow::bail!("3D LUT .tex too small: {} bytes", bytes.len());
+    }
+    let fmt = u32::from_le_bytes(bytes[4..8].try_into()?);
+    if fmt != 0x1451 && fmt != 0x1450 {
+        anyhow::bail!("Unexpected 3D LUT .tex format: 0x{fmt:X}");
+    }
+    let w = u32::from(u16::from_le_bytes(bytes[8..10].try_into()?));
+    let h = u32::from(u16::from_le_bytes(bytes[10..12].try_into()?));
+    let d = u32::from(u16::from_le_bytes(bytes[12..14].try_into()?)).max(1);
+    let data_off = u32::from_le_bytes(bytes[28..32].try_into()?) as usize;
+    let byte_len = (w as usize) * (h as usize) * (d as usize) * 4;
+    let payload = bytes
+        .get(data_off..data_off + byte_len)
+        .ok_or_else(|| anyhow!("3D LUT .tex payload truncated (off={data_off}, need={byte_len})"))?;
+    let mut rgba = Vec::with_capacity(byte_len);
+    for px in payload.chunks_exact(4) {
+        rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+    }
+    Ok((w, h, d, rgba))
+}
+
+pub fn load_output_lut_3d_srv(
+    device: &ID3D11Device,
+    assets: &mut GameAssets,
+    path: &str,
+) -> Result<ID3D11ShaderResourceView> {
+    let bytes = assets
+        .read_bytes(path)
+        .with_context(|| format!("Reading 3D LUT {path}"))?;
+    let (w, h, d, rgba) = parse_output_lut_3d_bgrx(&bytes)?;
+    upload_rgba8_3d_lut(device, w, h, d, &rgba)
+}
+
+fn upload_rgba8_3d_lut(
+    device: &ID3D11Device,
+    w: u32,
+    h: u32,
+    d: u32,
+    rgba: &[u8],
+) -> Result<ID3D11ShaderResourceView> {
     let desc = D3D11_TEXTURE3D_DESC {
-        Width: 16,
-        Height: 16,
-        Depth: 16,
+        Width: w,
+        Height: h,
+        Depth: d,
         MipLevels: 1,
         Format: DXGI_FORMAT_R8G8B8A8_UNORM,
         Usage: D3D11_USAGE_IMMUTABLE,
@@ -342,18 +393,18 @@ pub(super) fn create_identity_3d_lut_16(
         MiscFlags: 0,
     };
     let init = D3D11_SUBRESOURCE_DATA {
-        pSysMem: data.as_ptr().cast(),
-        SysMemPitch: 16 * 4,
-        SysMemSlicePitch: 16 * 16 * 4,
+        pSysMem: rgba.as_ptr().cast(),
+        SysMemPitch: w * 4,
+        SysMemSlicePitch: w * h * 4,
     };
     let mut tex: Option<ID3D11Texture3D> = None;
     let mut srv = None;
     unsafe {
         device.CreateTexture3D(&desc, Some(&init), Some(&mut tex))?;
-        let t = tex.unwrap();
+        let t = tex.ok_or_else(|| anyhow!("CreateTexture3D (LUT) returned null"))?;
         device.CreateShaderResourceView(&t, None, Some(&mut srv))?;
     }
-    srv.ok_or_else(|| anyhow!("CreateShaderResourceView 3D 16^3 LUT failed"))
+    srv.ok_or_else(|| anyhow!("CreateShaderResourceView 3D LUT failed"))
 }
 
 pub(super) fn create_dynamic_fog_lut(
@@ -472,17 +523,127 @@ pub fn pack_chromatic_aberration_params(strength: f32) -> ([u8; 48], [u8; 96]) {
     (cb0, cb1)
 }
 
+/// Retail `ViewDepth.shcd` `cViewDepthFactor` (`16B`):
+/// `d = 1.0 / (z * y + x)`, where `y = (far - near) / (near * far)` and `x = 1.0 / far`.
+/// `w` is the sky distance threshold (`min(far, 6502.5) * 0.999`).
+pub fn pack_view_depth_factor(cam_near: f32, cam_far: f32) -> [f32; 4] {
+    let near = cam_near.max(0.01);
+    let far = cam_far.max(near + 1.0);
+    [
+        1.0 / far,
+        (far - near) / (near * far),
+        0.0,
+        far.min(6502.5) * 0.999,
+    ]
+}
+
+/// Retail 1-frame-delayed `hdrScale` EMA (`0x140365BB0`):
+/// `avgLumEma = 0.9 * prev + 0.1 * curLum`, `hdrScale = clamp(sqrt(avgLumEma) * 0.7, 0.1, 2.0)`,
+/// `max_lum = 1.0 / max(0.1, hdrScale)`. Returns `(avg_lum_ema, hdr_scale, max_lum)`.
+pub fn step_hdr_scale_ema(prev_ema: Option<f32>, cur_adapted_lum: f32) -> (f32, f32, f32) {
+    let sample = cur_adapted_lum.clamp(0.01, 16.0);
+    let ema = match prev_ema {
+        Some(prev) => 0.9 * prev + 0.1 * sample,
+        None => sample,
+    };
+    let hdr_scale = (ema.max(0.0).sqrt() * 0.7).clamp(0.1, 2.0);
+    let max_lum = 1.0 / hdr_scale.max(0.1);
+    (ema, hdr_scale, max_lum)
+}
+
 pub(super) struct LumTarget {
     pub size: u32,
+    pub tex: ID3D11Texture2D,
     pub rtv: ID3D11RenderTargetView,
     pub srv: ID3D11ShaderResourceView,
 }
 
 impl LumTarget {
     pub(super) fn new(device: &ID3D11Device, size: u32) -> Result<Self> {
-        let (_, rtv, srv) = create_rt(device, size, size, DXGI_FORMAT_R16G16B16A16_FLOAT)?;
-        Ok(Self { size, rtv, srv })
+        let (tex, rtv, srv) = create_rt(device, size, size, DXGI_FORMAT_R16G16B16A16_FLOAT)?;
+        Ok(Self {
+            size,
+            tex,
+            rtv,
+            srv,
+        })
     }
+}
+
+pub(super) fn create_1x1_rgba32f_srv(
+    device: &ID3D11Device,
+    val: [f32; 4],
+) -> Result<ID3D11ShaderResourceView> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: 1,
+        Height: 1,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_IMMUTABLE,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let init = D3D11_SUBRESOURCE_DATA {
+        pSysMem: val.as_ptr().cast(),
+        SysMemPitch: 16,
+        SysMemSlicePitch: 0,
+    };
+    let mut tex = None;
+    let mut srv = None;
+    unsafe {
+        device.CreateTexture2D(&desc, Some(&init), Some(&mut tex))?;
+        let t = tex.ok_or_else(|| anyhow!("CreateTexture2D (1x1 RGBA32F) null"))?;
+        device.CreateShaderResourceView(&t, None, Some(&mut srv))?;
+    }
+    srv.ok_or_else(|| anyhow!("CreateShaderResourceView (1x1 RGBA32F) null"))
+}
+
+pub(super) fn create_1x1_rgba16f_staging(device: &ID3D11Device) -> Result<ID3D11Texture2D> {
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: 1,
+        Height: 1,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_STAGING,
+        BindFlags: 0,
+        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+        MiscFlags: 0,
+    };
+    let mut tex = None;
+    unsafe {
+        device.CreateTexture2D(&desc, None, Some(&mut tex))?;
+    }
+    tex.ok_or_else(|| anyhow!("CreateTexture2D (1x1 staging) null"))
+}
+
+pub(super) fn load_shcd_vs(
+    device: &ID3D11Device,
+    assets: &mut GameAssets,
+    path: &str,
+) -> Result<(ID3D11VertexShader, Vec<u8>)> {
+    let bytes = assets
+        .read_bytes(path)
+        .with_context(|| format!("Reading ShCd VS {path}"))?;
+    let prog = ShcdProgram::parse(path, &bytes)?;
+    let mut vs = None;
+    unsafe {
+        device
+            .CreateVertexShader(&prog.bytecode, None, Some(&mut vs))
+            .with_context(|| format!("CreateVertexShader failed for {path}"))?;
+    }
+    let vs = vs.ok_or_else(|| anyhow!("CreateVertexShader returned null for {path}"))?;
+    Ok((vs, prog.bytecode))
 }
 
 pub(super) struct PostTargets {
