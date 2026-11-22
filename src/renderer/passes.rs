@@ -15,7 +15,7 @@ use super::Renderer;
 use super::batches::draw_water_ssr_geometry;
 use super::culling::Frustum;
 use super::d3d_helpers::{unbind_ps_srvs, update_dynamic_buffer};
-use super::params::{pack_ambient_param_array, pack_water_parameter_ex};
+use super::params::{pack_ambient_param_array_with_loc, pack_water_parameter_ex};
 use super::types::{BatchPass, GtaoQuality, PresentParam, RenderOptions, SsrQuality};
 use crate::assets::avfx::ApricotRenderBucket;
 use crate::assets::env::EvaluatedEnv;
@@ -492,8 +492,15 @@ impl Renderer {
         unbind_ps_srvs(&self.ctx);
         let common_comp = pack_common_parameter(w, h, 1.0);
         update_dynamic_buffer(&self.ctx, &self.cb_common, &common_comp)?;
-        let amb_bytes =
-            pack_ambient_param_array(&self.env, eval_env, view, level_scale, self.has_cubemap);
+        let env_loc_idx = self.env.select_env_location_slice(camera.pos) as u32;
+        let amb_bytes = pack_ambient_param_array_with_loc(
+            &self.env,
+            eval_env,
+            view,
+            level_scale,
+            self.has_cubemap,
+            env_loc_idx,
+        );
         update_dynamic_buffer(&self.ctx, &self.cb_ambient_array, &amb_bytes)?;
 
         unsafe {
@@ -917,6 +924,8 @@ impl Renderer {
                 cam_far,
                 options.exposure,
                 options.gamma,
+                options.soft_focus,
+                options.chromatic_aberration,
                 dt_sec,
                 options.enable_auto_exposure,
                 options.enable_bloom,

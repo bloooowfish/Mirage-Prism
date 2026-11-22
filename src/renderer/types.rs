@@ -52,6 +52,8 @@ pub struct RenderOptions {
     pub eorzea_hour: f32,
     pub exposure: f32,
     pub gamma: f32,
+    pub soft_focus: f32,
+    pub chromatic_aberration: f32,
 }
 
 impl Default for RenderOptions {
@@ -80,6 +82,8 @@ impl Default for RenderOptions {
             eorzea_hour: 12.0,
             exposure: 1.0,
             gamma: 1.0,
+            soft_focus: 0.0,
+            chromatic_aberration: 0.0,
         }
     }
 }

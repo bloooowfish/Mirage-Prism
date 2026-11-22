@@ -334,7 +334,7 @@ fn fill_instance_chunk(
         scratch[off + 12] =
             encode_instance_sky_vis(sky_vis, inst.is_furniture, enable_housing_ssao);
         scratch[off + 13] = elapsed_sec; // m_WavingAnimTime (`bguvscroll.shpk`)
-        scratch[off + 14] = 1.0; // m_WavingAnimNoize
+        scratch[off + 14] = (elapsed_sec * 1.9 + inst_idx as f32 * 1.618).sin(); // m_WavingAnimNoize
         scratch[off + 15] = 1.0; // m_DitherAlpha
         scratch[off + 16..off + 19].copy_from_slice(&inst.stain_linear);
         scratch[off + 19] = if !inst.emissive_enabled {
@@ -400,8 +400,8 @@ impl Renderer {
             CbRole::Instancing => Some(self.cb_instancing.clone()),
             CbRole::Material => Some(batch.material_cb.clone()),
             CbRole::PbrCommon => Some(self.cb_pbr_common.clone()),
-            CbRole::Wetness => Some(self.cb_wetness_zero.clone()),
-            CbRole::WavingParam => Some(self.cb_waving_zero.clone()),
+            CbRole::Wetness => Some(self.cb_wetness.clone()),
+            CbRole::WavingParam => Some(self.cb_waving.clone()),
             CbRole::DecalParam => Some(self.cb_decal.clone()),
             CbRole::Common => Some(self.cb_common.clone()),
             CbRole::AmbientParam => Some(self.cb_ambient_array.clone()),
@@ -1357,11 +1357,23 @@ impl Renderer {
     ) -> Result<usize> {
         let mut draws = 0usize;
         let d = eval_env.daylight_factor.clamp(0.0, 1.0);
-        let shaft_rgb = [
+        let base_rgb = [
             0.16 + (1.0 - 0.16) * d,
             0.24 + (0.93 - 0.24) * d,
             0.40 + (0.80 - 0.40) * d,
         ];
+        let (shaft_rgb, shaft_gain) = if eval_env.lightshaft_present {
+            (
+                [
+                    base_rgb[0] * eval_env.lightshaft_color[0],
+                    base_rgb[1] * eval_env.lightshaft_color[1],
+                    base_rgb[2] * eval_env.lightshaft_color[2],
+                ],
+                shaft_gain * eval_env.lightshaft_scale.clamp(0.25, 3.0),
+            )
+        } else {
+            (base_rgb, shaft_gain)
+        };
         for batch_idx in 0..self.batches.len() {
             {
                 let batch = &self.batches[batch_idx];

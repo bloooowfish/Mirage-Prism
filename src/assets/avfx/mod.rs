@@ -170,6 +170,26 @@ pub fn bucket_from_avfx_layer(draw_layer: i32) -> ApricotRenderBucket {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct AvfxFresnel {
+    pub fresnel_type: i32,
+    pub exp_curve: AvfxCurve1,
+    pub col_begin_rgb: AvfxCurve3,
+    pub col_begin_a: AvfxCurve1,
+    pub col_end_rgb: AvfxCurve3,
+    pub col_end_a: AvfxCurve1,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum AvfxBlendMode {
+    #[default]
+    Alpha,
+    Additive,
+    Subtract,
+    Screen,
+    Multiply,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AvfxParticleKind {
     Billboard,
@@ -199,6 +219,8 @@ pub struct AvfxParticleDesc {
     pub render_bucket: ApricotRenderBucket,
     pub count: u8,
     pub blend_mode: i32,
+    pub blend_kind: AvfxBlendMode,
+    pub fresnel: AvfxFresnel,
     pub life_frames: f32,
     pub loop_end_frames: f32,
     pub pos_curves: [AvfxCurve1; 3],

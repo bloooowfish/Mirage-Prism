@@ -10,6 +10,7 @@ pub const PASS_G_SEMITRANSPARENCY: u32 = 0x6006067F;
 pub const PASS_WATER: u32 = 0x8EF40D56;
 pub const PASS_LIGHTING_SEMITRANSPARENCY: u32 = 0x1F197698;
 pub const PASS_SEMITRANSPARENCY: u32 = 0x2D0C1A37;
+pub const PASS_BG_GLASS: u32 = 0xC885BBD3;
 pub const PASS_COMPOSITE: u32 = 0x955C0B73;
 pub const WATER_KEY_GET_RLR: u32 = 0x11433F2D;
 pub const WATER_VAL_RLR_OFF: u32 = 0x6B2E2D05;
@@ -453,6 +454,12 @@ impl ShpkPackage {
                     .iter()
                     .copied()
                     .find(|p| p.pass_id == PASS_SEMITRANSPARENCY)
+            })
+            .or_else(|| {
+                node.passes
+                    .iter()
+                    .copied()
+                    .find(|p| p.pass_id == PASS_BG_GLASS)
             })
             .or_else(|| node.passes.first().copied())
     }

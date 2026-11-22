@@ -447,6 +447,31 @@ pub fn pack_vignetting_param(_w: f32, _h: f32, strength: f32) -> [[f32; 4]; 2] {
     ]
 }
 
+/// Retail `ChromaticAberration.shcd` `g_ChromaticAberrationParameter` (`48B`) +
+/// `g_ChromaticAberrationColors` (`96B`): radial RGB UV dispersion matrices (R outward, G identity, B inward).
+pub fn pack_chromatic_aberration_params(strength: f32) -> ([u8; 48], [u8; 96]) {
+    let s = strength.clamp(0.0, 1.0);
+    let cb0_rows: [[f32; 4]; 3] = [
+        [0.0, 0.0, 1.6, 0.0],
+        [0.25, 0.25, 1.0, 1.0],
+        [0.5, 0.5, 2.0, s],
+    ];
+    let shift = 0.008 * s;
+    let cb1_rows: [[f32; 4]; 6] = [
+        [1.0 + shift, 0.0, 0.0, 0.0],
+        [0.0, 1.0 + shift, 0.0, 0.0],
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [1.0 - shift, 0.0, 0.0, 0.0],
+        [0.0, 1.0 - shift, 0.0, 0.0],
+    ];
+    let mut cb0 = [0u8; 48];
+    cb0.copy_from_slice(cast_slice(&cb0_rows));
+    let mut cb1 = [0u8; 96];
+    cb1.copy_from_slice(cast_slice(&cb1_rows));
+    (cb0, cb1)
+}
+
 pub(super) struct LumTarget {
     pub size: u32,
     pub rtv: ID3D11RenderTargetView,

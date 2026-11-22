@@ -13,6 +13,7 @@ pub(super) const MAX_VFX_DRAWS: usize = 2048;
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct VfxVertex {
     pub pos: [f32; 3],
+    pub normal: [f32; 3],
     pub uv1: [f32; 2],
     pub uv2: [f32; 2],
     pub color: [f32; 4],
@@ -24,6 +25,7 @@ pub(super) struct VfxFrameCb {
     pub vp_rows: [[f32; 4]; 4],
     pub proj_params: [f32; 4],     // [near, far, 1/width, 1/height]
     pub exposure_params: [f32; 4], // [hdr_scale, tm_blend, 0, 0]
+    pub camera_pos: [f32; 4],      // world-space camera position
 }
 
 #[repr(C)]
@@ -35,6 +37,10 @@ pub(super) struct VfxDrawData {
     pub uvd_st: [f32; 4],
     pub tint_rgba: [f32; 4],
     pub fx_params: [f32; 4], // [tc2_mode, dist_power, dist_flags|add4|model8, c2a_flags]
+    pub uv_rot: [f32; 4],    // [cos1, sin1, cos2, sin2]
+    pub fresnel_edge: [f32; 4],
+    pub fresnel_center: [f32; 4],
+    pub fresnel_ctrl: [f32; 4], // [exp, enabled, blend_enc, 0]
 }
 
 pub(super) fn upload_frame_cb(
@@ -84,7 +90,11 @@ struct VfxDrawData {
     float4 uv2St;
     float4 uvdSt;
     float4 tintRgba;
-    float4 fxParams;   // x=tc2_mode, y=dist_power, z=dist_flags|add4|model8, w=c2a_flags
+    float4 fxParams;      // x=tc2_mode, y=dist_power, z=dist_flags|add4|model8, w=c2a_flags
+    float4 uvRot;         // cos1, sin1, cos2, sin2
+    float4 fresnelEdge;
+    float4 fresnelCenter;
+    float4 fresnelCtrl;   // x=exp, y=enabled, z=blend_enc, w=0
 };
 
 cbuffer VfxFrameCb : register(b0) {
@@ -94,12 +104,14 @@ cbuffer VfxFrameCb : register(b0) {
     float4 g_VpRow3;
     float4 g_ProjParams;     // x=near, y=far, z=invW, w=invH
     float4 g_ExposureParams; // x=hdr_scale, y=tm_blend, z=0, w=0
+    float4 g_CameraPos;      // world-space camera pos
 };
 
 StructuredBuffer<VfxDrawData> g_Draws : register(t4);
 
 struct VSIn {
     float3 pos     : POSITION;
+    float3 normal  : NORMAL;
     float2 uv1     : TEXCOORD0;
     float2 uv2     : TEXCOORD1;
     float4 col     : COLOR0;
@@ -112,6 +124,8 @@ struct VSOut {
     float2 uv2     : TEXCOORD1;
     float4 col     : COLOR0;
     nointerpolation uint drawIdx : TEXCOORD2;
+    float3 worldPos    : TEXCOORD3;
+    float3 worldNormal : TEXCOORD4;
 };
 
 VSOut VSMain(VSIn i) {
@@ -134,6 +148,12 @@ VSOut VSMain(VSIn i) {
     o.uv2 = i.uv2;
     o.col = i.col;
     o.drawIdx = i.drawIdx;
+    o.worldPos = wp.xyz;
+    o.worldNormal = float3(
+        dot(d.worldRow0.xyz, i.normal),
+        dot(d.worldRow1.xyz, i.normal),
+        dot(d.worldRow2.xyz, i.normal)
+    );
     return o;
 }
 
@@ -157,9 +177,17 @@ struct PSOut {
 
 PSOut PSMain(VSOut i) {
     VfxDrawData dData = g_Draws[i.drawIdx];
-    float2 uv1 = i.uv1 * dData.uv1St.xy + 0.5 + dData.uv1St.zw;
-    float2 uv2 = i.uv2 * dData.uv2St.xy + 0.5 + dData.uv2St.zw;
-    float2 uvd = i.uv1 * dData.uvdSt.xy + 0.5 + dData.uvdSt.zw;
+    float2 rot1 = float2(
+        i.uv1.x * dData.uvRot.x - i.uv1.y * dData.uvRot.y,
+        i.uv1.x * dData.uvRot.y + i.uv1.y * dData.uvRot.x
+    );
+    float2 rot2 = float2(
+        i.uv2.x * dData.uvRot.z - i.uv2.y * dData.uvRot.w,
+        i.uv2.x * dData.uvRot.w + i.uv2.y * dData.uvRot.z
+    );
+    float2 uv1 = rot1 * dData.uv1St.xy + 0.5 + dData.uv1St.zw;
+    float2 uv2 = rot2 * dData.uv2St.xy + 0.5 + dData.uv2St.zw;
+    float2 uvd = rot1 * dData.uvdSt.xy + 0.5 + dData.uvdSt.zw;
 
     uint dflags = (uint)(dData.fxParams.z + 0.5);
     if (dData.fxParams.y > 0.0001) {
@@ -171,7 +199,9 @@ PSOut PSMain(VSOut i) {
 
     float4 c1 = tTex1.Sample(sTex1, uv1);
     uint c2a = (uint)(dData.fxParams.w + 0.5);
-    if ((c2a & 1u) != 0u) {
+    if ((c2a & 16u) != 0u) {
+        c1.a = dot(c1.rgb, float3(0.298912, 0.586611, 0.114478));
+    } else if ((c2a & 1u) != 0u) {
         c1.a = max(c1.r, max(c1.g, c1.b));
     }
     if ((c2a & 8u) != 0u) {
@@ -182,7 +212,7 @@ PSOut PSMain(VSOut i) {
     if (tc2_mode > 0) {
         float4 c2 = tTex2.Sample(sTex2, uv2);
         if ((c2a & 2u) != 0u) {
-            c2.a = max(c2.r, max(c2.g, c2.b));
+            c2.a = dot(c2.rgb, float3(0.298912, 0.586611, 0.114478));
         }
         if (tc2_mode == 1) {
             c1.rgb *= c2.rgb * 1.45;
@@ -196,6 +226,15 @@ PSOut PSMain(VSOut i) {
     }
 
     float4 tint = i.col * dData.tintRgba;
+    if (dData.fresnelCtrl.y > 0.5) {
+        float3 vDir = normalize(g_CameraPos.xyz - i.worldPos);
+        float nLen = length(i.worldNormal);
+        float3 nrm = (nLen > 1e-4) ? (i.worldNormal / nLen) : float3(0.0, 1.0, 0.0);
+        float ndotv = abs(dot(vDir, nrm));
+        float f = pow(max(ndotv, 1e-5), max(dData.fresnelCtrl.x, 0.01));
+        tint *= lerp(dData.fresnelEdge, dData.fresnelCenter, f);
+    }
+
     float mask = c1.a * max(max(c1.r, c1.g), c1.b);
     if (mask <= 0.0015 || tint.a <= 0.002) {
         discard;
@@ -213,10 +252,26 @@ PSOut PSMain(VSOut i) {
     float expScale = g_ExposureParams.x * rsqrt(max(effL, 0.001));
     float3 rgb = max(c1.rgb * tint.rgb, 0.0) * expScale;
     float alpha = saturate(c1.a * tint.a * softFade);
+    int blendEnc = (int)(dData.fresnelCtrl.z + 0.5);
     PSOut o;
-    o.color = ((dflags & 4u) != 0u) ? float4(rgb * alpha, alpha) : float4(rgb, alpha);
-    float blendType = ((dflags & 4u) != 0u) ? 1.0 : 0.0;
+    float blendType = 0.0;
+    if (blendEnc == 1) {
+        o.color = float4(rgb * alpha, alpha);
+        blendType = 1.0;
+    } else if (blendEnc == 2) {
+        o.color = float4(saturate(rgb * alpha), alpha);
+        blendType = 1.0;
+    } else if (blendEnc == 3) {
+        o.color = float4(lerp(float3(1.0, 1.0, 1.0), saturate(rgb), alpha), alpha);
+        blendType = -1.0;
+    } else {
+        o.color = float4(rgb, alpha);
+        blendType = 0.0;
+    }
     float lum = dot(o.color.rgb, float3(0.298910, 0.586610, 0.114480));
+    if (blendType < -0.5) {
+        lum = 1.0 - lum;
+    }
     float dmask = max(1.0 - blendType * blendType, lum);
     o.dofMask = float4(0.0, 0.0, 0.0, saturate(dmask * 2.0) * o.color.a);
     return o;

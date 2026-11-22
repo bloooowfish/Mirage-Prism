@@ -131,6 +131,31 @@ pub struct FogKey {
     pub use_height_fog_update: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct WindKey {
+    pub time_sec: f32,
+    pub azimuth_deg: f32,
+    pub min_strength: f32,
+    pub max_strength: f32,
+    pub wavelength: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct WetnessKey {
+    pub time_sec: f32,
+    pub world_wetness_0: f32,
+    pub world_wetness_1: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LightShaftKey {
+    pub time_sec: f32,
+    pub color_rgb: [f32; 3],
+    pub radiance_rgb: [f32; 3],
+    pub scale: f32,
+    pub param: f32,
+}
+
 #[derive(Clone, Debug)]
 pub struct EvaluatedEnv {
     pub sun_dir: Vec3,
@@ -172,6 +197,14 @@ pub struct EvaluatedEnv {
     pub color_filter_white_point: f32,
     pub fog: FogKey,
     pub fog_enabled: bool,
+    pub wind_dir_world: Vec3,
+    pub wind_strength: f32,
+    pub wind_wavelength: f32,
+    pub wetness_0: f32,
+    pub wetness_1: f32,
+    pub lightshaft_color: [f32; 3],
+    pub lightshaft_scale: f32,
+    pub lightshaft_present: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -181,6 +214,8 @@ pub struct ZoneEnvSpace {
     pub env_location_instance_id: i32,
     pub priority: u8,
     pub effective_range: f32,
+    pub center: Vec3,
+    pub half_extents: Vec3,
 }
 
 #[derive(Clone, Debug)]
@@ -234,6 +269,9 @@ pub struct ZoneEnvironment {
     pub tonemap_keys: Vec<ToneMapKey>,
     pub color_filter_keys: Vec<ColorFilterKey>,
     pub fog_keys: Vec<FogKey>,
+    pub wind_keys: Vec<WindKey>,
+    pub wetness_keys: Vec<WetnessKey>,
+    pub lightshaft_keys: Vec<LightShaftKey>,
 }
 
 impl Default for ZoneEnvironment {
@@ -283,6 +321,9 @@ impl Default for ZoneEnvironment {
             tonemap_keys: Vec::new(),
             color_filter_keys: Vec::new(),
             fog_keys: Vec::new(),
+            wind_keys: Vec::new(),
+            wetness_keys: Vec::new(),
+            lightshaft_keys: Vec::new(),
         };
         let noon = env.evaluate(12.0);
         env.sunlight_color_linear = noon.key_light_rgb;
@@ -574,6 +615,65 @@ impl ZoneEnvironment {
                 || fog.fog_density > 1e-6
                 || fog.fog_density_2 > 1e-6);
 
+        let (wind_dir_world, wind_strength, wind_wavelength) = if !self.wind_keys.is_empty() {
+            let wk = sample_cyclic(&self.wind_keys, time_sec, |a, b, t| {
+                let diff = (b.azimuth_deg - a.azimuth_deg + 540.0).rem_euclid(360.0) - 180.0;
+                WindKey {
+                    time_sec: 0.0,
+                    azimuth_deg: a.azimuth_deg + diff * t,
+                    min_strength: lerp(a.min_strength, b.min_strength, t),
+                    max_strength: lerp(a.max_strength, b.max_strength, t),
+                    wavelength: lerp(a.wavelength, b.wavelength, t),
+                }
+            });
+            let rad = wk.azimuth_deg.to_radians();
+            let dir = Vec3::new(rad.sin(), 0.0, rad.cos()).normalize_or(Vec3::X);
+            let strength = (0.5 * (wk.min_strength + wk.max_strength)).clamp(0.0, 3.0);
+            let wavelength = if wk.wavelength.is_finite() && wk.wavelength > 0.1 {
+                wk.wavelength
+            } else {
+                10.0
+            };
+            (dir, strength, wavelength)
+        } else {
+            (
+                Vec3::new(0.866, 0.0, 0.5).normalize_or(Vec3::X),
+                0.35,
+                10.0,
+            )
+        };
+
+        let (wetness_0, wetness_1) = if !self.wetness_keys.is_empty() {
+            let wt = sample_cyclic(&self.wetness_keys, time_sec, |a, b, t| WetnessKey {
+                time_sec: 0.0,
+                world_wetness_0: lerp(a.world_wetness_0, b.world_wetness_0, t),
+                world_wetness_1: lerp(a.world_wetness_1, b.world_wetness_1, t),
+            });
+            (
+                wt.world_wetness_0.clamp(0.0, 1.0),
+                wt.world_wetness_1.clamp(0.0, 1.0),
+            )
+        } else {
+            (0.0, 0.0)
+        };
+
+        let (lightshaft_color, lightshaft_scale, lightshaft_present) =
+            if !self.lightshaft_keys.is_empty() {
+                let ls = sample_cyclic(&self.lightshaft_keys, time_sec, |a, b, t| LightShaftKey {
+                    time_sec: 0.0,
+                    color_rgb: lerp3(a.color_rgb, b.color_rgb, t),
+                    radiance_rgb: lerp3(a.radiance_rgb, b.radiance_rgb, t),
+                    scale: lerp(a.scale, b.scale, t),
+                    param: lerp(a.param, b.param, t),
+                });
+                let max_ch = ls.color_rgb[0]
+                    .max(ls.color_rgb[1])
+                    .max(ls.color_rgb[2]);
+                (ls.color_rgb, ls.scale.clamp(0.0, 4.0), max_ch > 1e-3)
+            } else {
+                ([1.0, 1.0, 1.0], 1.0, false)
+            };
+
         EvaluatedEnv {
             sun_dir,
             is_day,
@@ -614,7 +714,69 @@ impl ZoneEnvironment {
             color_filter_white_point: cf.white_point,
             fog,
             fog_enabled,
+            wind_dir_world,
+            wind_strength,
+            wind_wavelength,
+            wetness_0,
+            wetness_1,
+            lightshaft_color,
+            lightshaft_scale,
+            lightshaft_present,
         }
+    }
+
+    pub fn unique_env_map_paths(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(primary) = &self.env_map_path
+            && !primary.is_empty()
+        {
+            out.push(primary.clone());
+        }
+        for loc in &self.env_locations {
+            if !loc.env_map_path.is_empty() && !out.iter().any(|p| p == &loc.env_map_path) {
+                out.push(loc.env_map_path.clone());
+            }
+        }
+        out
+    }
+
+    pub fn select_env_location_slice(&self, cam_pos: Vec3) -> usize {
+        let paths = self.unique_env_map_paths();
+        if paths.len() <= 1 {
+            return 0;
+        }
+        let mut best_priority = -1i32;
+        let mut best_loc_id: Option<u32> = None;
+        for sp in &self.env_spaces {
+            if sp.env_location_instance_id <= 0 {
+                continue;
+            }
+            let finite_box = sp.half_extents.is_finite();
+            let inside_box = finite_box
+                && (cam_pos.x - sp.center.x).abs() <= sp.half_extents.x
+                && (cam_pos.y - sp.center.y).abs() <= sp.half_extents.y
+                && (cam_pos.z - sp.center.z).abs() <= sp.half_extents.z;
+            let inside_range =
+                sp.effective_range > 0.0 && cam_pos.distance(sp.center) <= sp.effective_range;
+            if inside_box || inside_range {
+                let prio = i32::from(sp.priority);
+                if prio >= best_priority {
+                    best_priority = prio;
+                    best_loc_id = Some(sp.env_location_instance_id as u32);
+                }
+            }
+        }
+        let Some(loc_id) = best_loc_id else {
+            return 0;
+        };
+        let Some(loc) = self
+            .env_locations
+            .iter()
+            .find(|l| l.instance_id == loc_id && !l.env_map_path.is_empty())
+        else {
+            return 0;
+        };
+        paths.iter().position(|p| p == &loc.env_map_path).unwrap_or(0)
     }
 }
 
@@ -670,6 +832,24 @@ impl TimedKey for ColorFilterKey {
 }
 
 impl TimedKey for FogKey {
+    fn time_sec(&self) -> f32 {
+        self.time_sec
+    }
+}
+
+impl TimedKey for WindKey {
+    fn time_sec(&self) -> f32 {
+        self.time_sec
+    }
+}
+
+impl TimedKey for WetnessKey {
+    fn time_sec(&self) -> f32 {
+        self.time_sec
+    }
+}
+
+impl TimedKey for LightShaftKey {
     fn time_sec(&self) -> f32 {
         self.time_sec
     }
@@ -749,6 +929,8 @@ pub fn load_zone_environment(
                                 env_location_instance_id: sp.env_location_instance_id,
                                 priority: 0,
                                 effective_range: 0.0,
+                                center: Vec3::ZERO,
+                                half_extents: Vec3::splat(f32::INFINITY),
                             });
                         }
                     }
@@ -771,12 +953,20 @@ pub fn load_zone_environment(
                             if env.envb_path.is_none() && p.ends_with(".envb") {
                                 env.envb_path = Some(p.clone());
                             }
+                            let center = Vec3::from(obj.transform.translation);
+                            let half_extents = Vec3::new(
+                                obj.transform.scale[0].abs() * 0.5,
+                                obj.transform.scale[1].abs() * 0.5,
+                                obj.transform.scale[2].abs() * 0.5,
+                            );
                             env.env_spaces.push(ZoneEnvSpace {
                                 envb_path: p,
                                 index: -1,
                                 env_location_instance_id: sp.bound_instance_id as i32,
                                 priority: sp.priority,
                                 effective_range: sp.effective_range,
+                                center,
+                                half_extents,
                             });
                         }
                     }
@@ -1205,6 +1395,78 @@ pub fn apply_envb_for_weather(envb: &Envb, target_weather_id: Option<u16>, env: 
                             });
                         }
                     }
+                    EnvTimelineElement::Wind(list) => {
+                        for w in list {
+                            let az = if w.layer0_azimuth.is_finite() {
+                                w.layer0_azimuth
+                            } else {
+                                0.0
+                            };
+                            let max_s = if w.layer0_max_strength.is_finite() {
+                                w.layer0_max_strength.clamp(0.0, 5.0)
+                            } else {
+                                0.35
+                            };
+                            let min_s = if w.is_dawntrail && w.layer0_min_strength.is_finite() {
+                                w.layer0_min_strength.clamp(0.0, max_s)
+                            } else {
+                                max_s * 0.6
+                            };
+                            let wavelength = if w.is_dawntrail
+                                && w.layer0_wavelength.is_finite()
+                                && w.layer0_wavelength > 0.1
+                            {
+                                w.layer0_wavelength
+                            } else {
+                                10.0
+                            };
+                            env.wind_keys.push(WindKey {
+                                time_sec: w.time.rem_euclid(DAY_SECONDS),
+                                azimuth_deg: az,
+                                min_strength: min_s,
+                                max_strength: max_s,
+                                wavelength,
+                            });
+                        }
+                    }
+                    EnvTimelineElement::Wetness(list) => {
+                        for wt in list {
+                            let w0 = if wt.world_wetness_parameter0.is_finite() {
+                                wt.world_wetness_parameter0.clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let w1 = if wt.world_wetness_parameter1.is_finite() {
+                                wt.world_wetness_parameter1.clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            env.wetness_keys.push(WetnessKey {
+                                time_sec: wt.time.rem_euclid(DAY_SECONDS),
+                                world_wetness_0: w0,
+                                world_wetness_1: w1,
+                            });
+                        }
+                    }
+                    EnvTimelineElement::LightShaft(list) => {
+                        for ls in list {
+                            env.lightshaft_keys.push(LightShaftKey {
+                                time_sec: ls.time.rem_euclid(DAY_SECONDS),
+                                color_rgb: color_linear(&ls.color),
+                                radiance_rgb: color_linear(&ls.radiance_color),
+                                scale: if ls.scale.is_finite() {
+                                    ls.scale.clamp(0.0, 4.0)
+                                } else {
+                                    1.0
+                                },
+                                param: if ls.param.is_finite() {
+                                    ls.param.clamp(0.0, 4.0)
+                                } else {
+                                    1.0
+                                },
+                            });
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1220,6 +1482,12 @@ pub fn apply_envb_for_weather(envb: &Envb, target_weather_id: Option<u16>, env: 
     env.color_filter_keys
         .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
     env.fog_keys
+        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    env.wind_keys
+        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    env.wetness_keys
+        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    env.lightshaft_keys
         .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
 
     let eval = env.evaluate(12.0);

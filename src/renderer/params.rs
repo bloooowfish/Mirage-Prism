@@ -399,12 +399,61 @@ pub(super) fn compute_light_scissor(
     })
 }
 
+/// Packs the 48-byte `g_WavingParam` constant buffer (`bg.shpk VS #11`: `m_WindVector`, `m_UpVector`, `m_WavingParam`).
+pub fn pack_waving_param(
+    wind_dir_world: Vec3,
+    wind_strength: f32,
+    is_indoor: bool,
+    view: Mat4,
+    elapsed_sec: f32,
+) -> [u8; 48] {
+    let gust = 0.75 + 0.25 * (elapsed_sec * 0.7).sin();
+    let wind_v = (view * Vec4::from((wind_dir_world.normalize_or(Vec3::X), 0.0)))
+        .truncate()
+        .normalize_or(Vec3::X)
+        * gust;
+    let up_v = (view * Vec4::new(0.0, 1.0, 0.0, 0.0))
+        .truncate()
+        .normalize_or(Vec3::Y);
+    let amp = wind_strength.clamp(0.0, 3.0) * if is_indoor { 0.035 } else { 0.14 };
+    let rows = [
+        [wind_v.x, wind_v.y, wind_v.z, 0.0],
+        [up_v.x, up_v.y, up_v.z, 0.0],
+        [amp, amp * 1.25, 0.0, 0.0],
+    ];
+    let mut out = [0u8; 48];
+    out.copy_from_slice(cast_slice(&rows));
+    out
+}
+
+/// Packs the 32-byte `g_WetnessParameter` constant buffer (`m_WorldWetnessParameter`).
+pub fn pack_wetness_param(wetness_0: f32, wetness_1: f32) -> [u8; 32] {
+    let rows = [
+        [wetness_0.clamp(0.0, 1.0), wetness_1.clamp(0.0, 1.0), 0.0, 0.0],
+        [0.0; 4],
+    ];
+    let mut out = [0u8; 32];
+    out.copy_from_slice(cast_slice(&rows));
+    out
+}
+
 pub fn pack_ambient_param_array(
     zone_env: &ZoneEnvironment,
     eval_env: &EvaluatedEnv,
     view: Mat4,
     level_scale: f32,
     has_cubemap: bool,
+) -> [u8; 12352] {
+    pack_ambient_param_array_with_loc(zone_env, eval_env, view, level_scale, has_cubemap, 0)
+}
+
+pub fn pack_ambient_param_array_with_loc(
+    zone_env: &ZoneEnvironment,
+    eval_env: &EvaluatedEnv,
+    view: Mat4,
+    level_scale: f32,
+    has_cubemap: bool,
+    env_location_index: u32,
 ) -> [u8; 12352] {
     const SH_C0: f32 = 0.886_227;
     const SH_C1: f32 = 1.023_328;
@@ -487,10 +536,11 @@ pub fn pack_ambient_param_array(
         x
     };
     let refl_offset = 1.0 - refl_scale;
+    let loc_idx = env_location_index as f32;
     prefix[9] = if has_cubemap {
-        [refl_scale, refl_offset, 1.0, 0.0]
+        [refl_scale, refl_offset, 1.0, loc_idx]
     } else {
-        [0.0, 1.0, 0.0, 0.0]
+        [0.0, 1.0, 0.0, loc_idx]
     };
     prefix[10] = [1.0, 0.0, 0.0, 0.0];
     prefix[11] = [0.0, 1.0, 0.0, 0.0];

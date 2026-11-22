@@ -260,6 +260,16 @@ impl UiOverlay {
                             .step_by(0.05)
                             .text("감마 (ToneAdjust)"),
                     );
+                    ui.add(
+                        egui::Slider::new(&mut options.soft_focus, 0.0..=1.0)
+                            .step_by(0.05)
+                            .text("소프트 포커스 (SoftFocus)"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut options.chromatic_aberration, 0.0..=1.0)
+                            .step_by(0.05)
+                            .text("색수차 (ChromaticAberration)"),
+                    );
                     ui.checkbox(
                         &mut options.enable_auto_exposure,
                         "자동 노출 (EyeAdaptation) [U]",

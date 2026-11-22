@@ -85,6 +85,8 @@ fn main() -> Result<()> {
         eorzea_hour: args.eorzea_time,
         exposure: args.exposure,
         gamma: args.gamma,
+        soft_focus: args.soft_focus,
+        chromatic_aberration: args.chromatic_aberration,
     };
 
     println!("[mirage-prism] scene: {}", scene.summary);

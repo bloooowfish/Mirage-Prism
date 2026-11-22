@@ -1,7 +1,7 @@
 use super::model::parse_modl_chunk;
 use super::{
-    AvfxCurve1, AvfxCurve3, AvfxDistortionBinding, AvfxParticleDesc, AvfxParticleKind,
-    AvfxTexBinding, AvfxUvSet, ParsedAvfx, bucket_from_avfx_layer,
+    AvfxBlendMode, AvfxCurve1, AvfxCurve3, AvfxDistortionBinding, AvfxFresnel, AvfxParticleDesc,
+    AvfxParticleKind, AvfxTexBinding, AvfxUvSet, ParsedAvfx, bucket_from_avfx_layer,
 };
 
 struct EmitItemLink {
@@ -65,6 +65,7 @@ fn read_index_any(data: &[u8], ps: usize, sz: usize) -> Option<usize> {
 fn walk_avfx_root(data: &[u8], start: usize, end: usize, out: &mut ParsedAvfx) {
     let mut raw_ptcls: Vec<(usize, usize)> = Vec::new();
     let mut raw_emits: Vec<(usize, usize)> = Vec::new();
+    let mut default_draw_layer = 0i32;
     let mut pos = start;
     while pos + 8 <= end {
         let tag = decode_tag(&data[pos..pos + 4]);
@@ -82,6 +83,7 @@ fn walk_avfx_root(data: &[u8], start: usize, end: usize, out: &mut ParsedAvfx) {
 
         match tag.as_str() {
             "AVFX" => walk_avfx_root(data, payload_start, payload_end, out),
+            "DwLy" => default_draw_layer = read_i32_le(data, payload_start).unwrap_or(0),
             "Tex" => {
                 let raw = &data[payload_start..payload_end];
                 let end_nul = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
@@ -118,7 +120,14 @@ fn walk_avfx_root(data: &[u8], start: usize, end: usize, out: &mut ParsedAvfx) {
 
     let mut raw_parsed: Vec<Option<AvfxParticleDesc>> = Vec::with_capacity(raw_ptcls.len());
     for (ps, pe) in raw_ptcls {
-        raw_parsed.push(parse_ptcl_chunk(data, ps, pe, &out.textures, out.models.len()));
+        raw_parsed.push(parse_ptcl_chunk(
+            data,
+            ps,
+            pe,
+            &out.textures,
+            out.models.len(),
+            default_draw_layer,
+        ));
     }
 
     for (es, ee) in raw_emits {
@@ -576,11 +585,13 @@ fn parse_ptcl_chunk(
     end: usize,
     textures: &[String],
     model_count: usize,
+    default_draw_layer: i32,
 ) -> Option<AvfxParticleDesc> {
     let mut prvt = 0i32;
     let mut rmt = 0i32;
     let mut depth_offset = 0.0f32;
-    let mut draw_layer = 0i32;
+    let mut draw_layer = default_draw_layer;
+    let mut has_draw_layer = false;
     let mut lp_st = 0i32;
     let mut lp_ed = 0i32;
     let mut life_frames = -1.0f32;
@@ -592,6 +603,7 @@ fn parse_ptcl_chunk(
     let mut col_scla = AvfxCurve1::default();
     let mut bri_curve = AvfxCurve1::default();
     let mut model_index: Option<usize> = None;
+    let mut fresnel = AvfxFresnel::default();
     let mut uv_sets = Vec::new();
     let mut tc1 = AvfxTexBinding::default();
     let mut tc2 = AvfxTexBinding::default();
@@ -613,7 +625,14 @@ fn parse_ptcl_chunk(
             "PrVT" => prvt = read_i32_le(data, ps).unwrap_or(0),
             "RMT" => rmt = read_i32_le(data, ps).unwrap_or(0),
             "DpOf" => depth_offset = read_f32_le(data, ps).unwrap_or(0.0),
-            "DrLy" | "PrLy" => draw_layer = read_i32_le(data, ps).unwrap_or(0),
+            "DrLy" | "PrLy" => {
+                if let Some(dl) = read_i32_le(data, ps)
+                    && (!has_draw_layer || dl != 0)
+                {
+                    draw_layer = dl;
+                    has_draw_layer = true;
+                }
+            }
             "LpSt" => lp_st = read_i32_le(data, ps).unwrap_or(0),
             "LpEd" => lp_ed = read_i32_le(data, ps).unwrap_or(0),
             "Life" => life_frames = parse_life_frames(data, ps, pe),
@@ -635,11 +654,27 @@ fn parse_ptcl_chunk(
                     }
                     let ssz = ssz_i as usize;
                     let sps = sp + 8;
+                    let spe = (sps + ssz).min(pe);
                     let snext = sps.saturating_add((ssz + 3) & !3);
-                    if (stag == "MdNo" || stag == "MNO")
-                        && let Some(mi) = read_index_any(data, sps, ssz)
-                    {
-                        model_index = Some(mi);
+                    match stag.as_str() {
+                        "MdNo" | "MNO" => {
+                            if let Some(mi) = read_index_any(data, sps, ssz) {
+                                model_index = Some(mi);
+                            }
+                        }
+                        "FrsT" => fresnel.fresnel_type = read_i32_le(data, sps).unwrap_or(0),
+                        "FrC" => fresnel.exp_curve = parse_curve_1(data, sps, spe),
+                        "ColB" => {
+                            let (rgb, a, _, _) = parse_col_block(data, sps, spe);
+                            fresnel.col_begin_rgb = rgb;
+                            fresnel.col_begin_a = a;
+                        }
+                        "ColE" => {
+                            let (rgb, a, _, _) = parse_col_block(data, sps, spe);
+                            fresnel.col_end_rgb = rgb;
+                            fresnel.col_end_a = a;
+                        }
+                        _ => {}
                     }
                     if snext <= sp {
                         break;
@@ -656,8 +691,7 @@ fn parse_ptcl_chunk(
         pos = next_pos;
     }
 
-    // Skip subtractive/reverse draw modes (`RMT == 3 || RMT == 5`); require at least one valid color texture.
-    if rmt == 3 || rmt == 5 || (!tc1.enabled && !tc2.enabled) {
+    if !tc1.enabled && !tc2.enabled {
         return None;
     }
 
@@ -705,7 +739,15 @@ fn parse_ptcl_chunk(
         c0[2].clamp(0.0, 2.0),
     ];
     let brightness = bri_curve.mean_or(1.0).clamp(0.05, 12.0);
-    let additive = rmt >= 2 && rmt != 3 && rmt != 5;
+    let blend_kind = match rmt {
+        0 | 1 => AvfxBlendMode::Alpha,
+        2 => AvfxBlendMode::Additive,
+        3 => AvfxBlendMode::Subtract,
+        4 => AvfxBlendMode::Screen,
+        5 => AvfxBlendMode::Multiply,
+        _ => AvfxBlendMode::Additive,
+    };
+    let additive = matches!(blend_kind, AvfxBlendMode::Additive | AvfxBlendMode::Screen);
     let loop_end_frames = if lp_ed > lp_st { lp_ed as f32 } else { 0.0 };
     let count = match kind {
         AvfxParticleKind::Model { .. } => 1,
@@ -737,6 +779,8 @@ fn parse_ptcl_chunk(
         render_bucket: bucket_from_avfx_layer(draw_layer),
         count,
         blend_mode: rmt,
+        blend_kind,
+        fresnel,
         life_frames,
         loop_end_frames,
         pos_curves,

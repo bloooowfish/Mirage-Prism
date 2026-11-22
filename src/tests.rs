@@ -2088,3 +2088,179 @@ fn r13_db_enable_ssao() {
         "Expected estate 34000003 enable_ssao = true in world.db"
     );
 }
+
+#[test]
+fn r14_waving_wetness_ca_and_shpk() {
+    use crate::assets::shcd::ShcdProgram;
+    use crate::assets::shpk::PASS_BG_GLASS;
+    use crate::renderer::{
+        pack_chromatic_aberration_params_test, pack_waving_param, pack_wetness_param,
+    };
+    use glam::{Mat4, Vec3};
+
+    let read_f32 = |buf: &[u8], idx: usize| -> f32 {
+        let off = idx * 4;
+        f32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+    };
+
+    let wav_in = pack_waving_param(Vec3::X, 1.5, true, Mat4::IDENTITY, 0.0);
+    assert_eq!(wav_in.len(), 48);
+    assert!((read_f32(&wav_in, 0) - 0.75).abs() < 1e-6);
+    assert!((read_f32(&wav_in, 5) - 1.0).abs() < 1e-6);
+    let amp_in = read_f32(&wav_in, 8);
+    assert!((amp_in - 1.5 * 0.035).abs() < 1e-6);
+    assert!((read_f32(&wav_in, 9) - amp_in * 1.25).abs() < 1e-6);
+
+    let wav_out = pack_waving_param(Vec3::X, 1.5, false, Mat4::IDENTITY, 0.0);
+    assert!((read_f32(&wav_out, 8) - 1.5 * 0.14).abs() < 1e-6);
+
+    let wet = pack_wetness_param(0.6, 0.25);
+    assert_eq!(wet.len(), 32);
+    assert!((read_f32(&wet, 0) - 0.6).abs() < 1e-6);
+    assert!((read_f32(&wet, 1) - 0.25).abs() < 1e-6);
+    assert!((read_f32(&wet, 4) - 0.0).abs() < 1e-6);
+
+    let (ca0, ca1) = pack_chromatic_aberration_params_test(0.5);
+    assert_eq!(ca0.len(), 48);
+    assert_eq!(ca1.len(), 96);
+    assert!((read_f32(&ca0, 11) - 0.5).abs() < 1e-6);
+    assert!((read_f32(&ca1, 0) - 1.004).abs() < 1e-6);
+    assert!((read_f32(&ca1, 8) - 1.0).abs() < 1e-6);
+    assert!((read_f32(&ca1, 16) - 0.996).abs() < 1e-6);
+
+    let dir = Path::new(GAME_DIR);
+    if !dir.exists() {
+        println!("Skipping R14 SqPack check: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    let copy_env_bytes = assets
+        .read_bytes("shader/sm5/compute/CopyEnvLocation.shcd")
+        .unwrap();
+    let copy_env_prog =
+        ShcdProgram::parse("shader/sm5/compute/CopyEnvLocation.shcd", &copy_env_bytes).unwrap();
+    assert_eq!(&copy_env_prog.bytecode[0..4], b"DXBC");
+
+    let glass_bytes = assets.read_bytes("shader/sm5/shpk/bgglass.shpk").unwrap();
+    let glass = ShpkPackage::parse("shader/sm5/shpk/bgglass.shpk", &glass_bytes).unwrap();
+    let pass = glass
+        .select_main_pass(&[])
+        .expect("bgglass main pass selection");
+    assert_eq!(pass.pass_id, PASS_BG_GLASS);
+}
+
+#[test]
+fn r14_avfx_fresnel_and_uv_rot_parse() {
+    use crate::assets::avfx::{AvfxBlendMode, parse_avfx};
+
+    assert_ne!(AvfxBlendMode::Subtract, AvfxBlendMode::Multiply);
+    assert_ne!(AvfxBlendMode::Screen, AvfxBlendMode::Additive);
+
+    let dir = Path::new(GAME_DIR);
+    if !dir.exists() {
+        println!("Skipping R14 SqPack AVFX Fresnel check: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    let bytes = assets
+        .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_0452_y.avfx")
+        .unwrap();
+    let parsed = parse_avfx(&bytes);
+    assert!(
+        !parsed.particles.is_empty(),
+        "expected parsed particles in igene_0452_y.avfx"
+    );
+    let p0 = &parsed.particles[0];
+    assert_eq!(p0.fresnel.fresnel_type, 1, "expected FrsT == 1 on Ptcl[0]");
+    assert!(
+        !p0.fresnel.exp_curve.keys.is_empty(),
+        "expected non-empty FrC exp curve on Ptcl[0]"
+    );
+    assert!(
+        !p0.fresnel.col_begin_rgb.keys.is_empty(),
+        "expected non-empty ColB RGB curve on Ptcl[0]"
+    );
+    assert!(
+        !p0.fresnel.col_end_rgb.keys.is_empty(),
+        "expected non-empty ColE RGB curve on Ptcl[0]"
+    );
+}
+
+#[test]
+fn r14_envb_wind_wetness_lightshaft_and_envspace() {
+    use crate::assets::env::{
+        LightShaftKey, WetnessKey, WindKey, ZoneEnvLocation, ZoneEnvSpace, ZoneEnvironment,
+    };
+    use glam::Vec3;
+
+    let env = ZoneEnvironment {
+        env_map_path: Some("cube_a.tex".to_string()),
+        env_locations: vec![
+            ZoneEnvLocation {
+                instance_id: 100,
+                amb_path: "amb_a.amb".to_string(),
+                env_map_path: "cube_a.tex".to_string(),
+            },
+            ZoneEnvLocation {
+                instance_id: 200,
+                amb_path: "amb_b.amb".to_string(),
+                env_map_path: "cube_b.tex".to_string(),
+            },
+        ],
+        env_spaces: vec![
+            ZoneEnvSpace {
+                envb_path: "a.envb".to_string(),
+                index: 0,
+                env_location_instance_id: 100,
+                priority: 1,
+                effective_range: 100.0,
+                center: Vec3::ZERO,
+                half_extents: Vec3::splat(50.0),
+            },
+            ZoneEnvSpace {
+                envb_path: "b.envb".to_string(),
+                index: 1,
+                env_location_instance_id: 200,
+                priority: 10,
+                effective_range: 5.0,
+                center: Vec3::new(10.0, 0.0, 10.0),
+                half_extents: Vec3::new(4.0, 4.0, 4.0),
+            },
+        ],
+        wind_keys: vec![WindKey {
+            time_sec: 43200.0,
+            azimuth_deg: 90.0,
+            min_strength: 0.4,
+            max_strength: 0.8,
+            wavelength: 12.0,
+        }],
+        wetness_keys: vec![WetnessKey {
+            time_sec: 43200.0,
+            world_wetness_0: 0.4,
+            world_wetness_1: 0.2,
+        }],
+        lightshaft_keys: vec![LightShaftKey {
+            time_sec: 43200.0,
+            color_rgb: [0.9, 0.8, 0.6],
+            radiance_rgb: [1.0, 0.9, 0.7],
+            scale: 1.5,
+            param: 1.0,
+        }],
+        ..ZoneEnvironment::default()
+    };
+
+    let paths = env.unique_env_map_paths();
+    assert_eq!(paths, vec!["cube_a.tex".to_string(), "cube_b.tex".to_string()]);
+    assert_eq!(env.select_env_location_slice(Vec3::new(0.0, 0.0, 0.0)), 0);
+    assert_eq!(env.select_env_location_slice(Vec3::new(10.0, 1.0, 10.0)), 1);
+
+    let eval = env.evaluate(12.0);
+    assert!((eval.wind_dir_world.length() - 1.0).abs() < 1e-4);
+    assert!((eval.wind_dir_world.x - 1.0).abs() < 1e-4);
+    assert!((eval.wind_strength - 0.6).abs() < 1e-4);
+    assert!((eval.wetness_0 - 0.4).abs() < 1e-4);
+    assert!((eval.wetness_1 - 0.2).abs() < 1e-4);
+    assert!(eval.lightshaft_present);
+    assert!((eval.lightshaft_color[0] - 0.9).abs() < 1e-4);
+    assert!((eval.lightshaft_scale - 1.5).abs() < 1e-4);
+}

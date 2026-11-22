@@ -31,7 +31,7 @@ use crate::renderer::shaders::ShaderCache;
 pub use textures::SYSTEM_TEXTURE_PATHS;
 pub use textures::{
     SystemTextures, create_1x1_bgra_srv, create_2d_srv, create_aniso_sampler,
-    create_immutable_buffer, load_cubemap_array_srv,
+    create_immutable_buffer, load_multi_cubemap_array_srv,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,7 +101,7 @@ impl SysTexRole {
             "g_SamplerLightDiffuse" => Some(Self::LightDiffuse),
             "g_SamplerLightSpecular" => Some(Self::LightSpecular),
             "g_SamplerReflectionArray" => Some(Self::ReflectionArray),
-            "g_SamplerReflection" => Some(Self::ReflectionCube),
+            "g_SamplerReflection" | "g_SamplerCubeMap" => Some(Self::ReflectionCube),
             "g_SamplerReflectionMap" => Some(Self::WaterReflectionMap),
             "g_SamplerRefractionMap" => Some(Self::RefractionMap),
             "g_SamplerCaustics" => Some(Self::Caustics3D),
@@ -310,6 +310,10 @@ impl GpuCache {
             }
             if let Some(role) = SysTexRole::from_name(&decl.name) {
                 sys_sampler_slots.push((decl.slot as u32, role));
+            } else if decl.name == "g_SamplerEnvMap"
+                && mtrl.samplers.iter().all(|s| s.id != decl.id)
+            {
+                sys_sampler_slots.push((decl.slot as u32, SysTexRole::ReflectionCube));
             }
             max_sampler_slot = max_sampler_slot.max(slot as u32 + 1);
             if let Some(ms) = mtrl.samplers.iter().find(|s| s.id == decl.id) {
@@ -338,6 +342,10 @@ impl GpuCache {
             }
             if let Some(role) = SysTexRole::from_name(&decl.name) {
                 sys_tex_slots.push((decl.slot as u32, role));
+            } else if decl.name == "g_SamplerEnvMap"
+                && mtrl.samplers.iter().all(|s| s.id != decl.id)
+            {
+                sys_tex_slots.push((decl.slot as u32, SysTexRole::ReflectionCube));
             }
             max_srv_slot = max_srv_slot.max(slot as u32 + 1);
             if let Some(ms) = mtrl.samplers.iter().find(|s| s.id == decl.id) {

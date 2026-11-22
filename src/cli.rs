@@ -30,6 +30,8 @@ pub struct CliArgs {
     pub debug_mode: u32,
     pub exposure: f32,
     pub gamma: f32,
+    pub soft_focus: f32,
+    pub chromatic_aberration: f32,
     pub no_point_lights: bool,
     pub no_gtao: bool,
     pub gtao_quality: GtaoQuality,
@@ -79,6 +81,8 @@ OPTIONS:
   --debug-mode <1..9>    1=Lit, 2=Albedo, 3=Normal, 4=Spec/Rough, 5=LightDiff, 6=Depth, 7=Wire, 8=GTAO, 9=Shadow
   --exposure <f>         Display exposure multiplier (default: 1.0)
   --gamma <f>            ToneAdjust gamma power (0.5..=2.0, default: 1.0)
+  --soft-focus <f>       Native SoftFocus blend strength (0.0..=1.0, default: 0.0)
+  --chromatic-aberration <f>  Native ChromaticAberration strength (0.0..=1.0, default: 0.0)
   --max-fps <N>          Interactive FPS cap (default: 60, 0=unlimited)
   --gtao-quality <mode>  XeGTAO quality: high (default), medium, or off
   --ssr-quality <mode>   Screen-space reflections: off, low, or high (default)
@@ -147,6 +151,8 @@ pub fn parse_args() -> Result<CliArgs> {
         debug_mode: 1,
         exposure: 1.0,
         gamma: 1.0,
+        soft_focus: 0.0,
+        chromatic_aberration: 0.0,
         no_point_lights: false,
         no_gtao: false,
         gtao_quality: GtaoQuality::High,
@@ -218,6 +224,14 @@ pub fn parse_args() -> Result<CliArgs> {
             "--gamma" => {
                 let g: f32 = next("--gamma", &mut it)?.parse()?;
                 args.gamma = g.clamp(0.5, 2.0);
+            }
+            "--soft-focus" => {
+                let sf: f32 = next("--soft-focus", &mut it)?.parse()?;
+                args.soft_focus = sf.clamp(0.0, 1.0);
+            }
+            "--chromatic-aberration" => {
+                let ca: f32 = next("--chromatic-aberration", &mut it)?.parse()?;
+                args.chromatic_aberration = ca.clamp(0.0, 1.0);
             }
             "--no-point-lights" => args.no_point_lights = true,
             "--no-gtao" => args.no_gtao = true,

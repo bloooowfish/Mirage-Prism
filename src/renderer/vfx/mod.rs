@@ -12,8 +12,9 @@ use windows::Win32::Graphics::Direct3D::{
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_INDEX_BUFFER, D3D11_BIND_SHADER_RESOURCE,
-    D3D11_BIND_VERTEX_BUFFER, D3D11_BLEND, D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA,
-    D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_ZERO,
+    D3D11_BIND_VERTEX_BUFFER, D3D11_BLEND, D3D11_BLEND_DESC, D3D11_BLEND_DEST_COLOR,
+    D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_INV_SRC_COLOR, D3D11_BLEND_ONE, D3D11_BLEND_OP,
+    D3D11_BLEND_OP_ADD, D3D11_BLEND_OP_REV_SUBTRACT, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_ZERO,
     D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_COMPARISON_NEVER,
     D3D11_CPU_ACCESS_WRITE, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_INPUT_ELEMENT_DESC,
     D3D11_INPUT_PER_INSTANCE_DATA, D3D11_INPUT_PER_VERTEX_DATA, D3D11_RENDER_TARGET_BLEND_DESC,
@@ -32,8 +33,8 @@ use windows::core::{Interface, s};
 
 use crate::assets::GameAssets;
 use crate::assets::avfx::{
-    ApricotRenderBucket, AvfxModel, AvfxParticleDesc, AvfxParticleKind, AvfxUvSet, ParsedAvfx,
-    parse_avfx,
+    ApricotRenderBucket, AvfxBlendMode, AvfxModel, AvfxParticleDesc, AvfxParticleKind, AvfxUvSet,
+    ParsedAvfx, parse_avfx,
 };
 use crate::renderer::camera::write_mat4_rows;
 use crate::renderer::culling::{Frustum, HiZOcclusion};
@@ -121,6 +122,9 @@ pub struct VfxRenderer {
     flat_dist_srv: ID3D11ShaderResourceView,
     samplers: [[ID3D11SamplerState; 3]; 3],
     bs_vfx_additive: ID3D11BlendState,
+    bs_vfx_screen: ID3D11BlendState,
+    bs_vfx_subtract: ID3D11BlendState,
+    bs_vfx_multiply: ID3D11BlendState,
     bs_vfx_alpha_pre9: ID3D11BlendState,
     bs_vfx_alpha: ID3D11BlendState,
     native_apricot: NativeApricotShaders,
@@ -165,11 +169,20 @@ impl VfxRenderer {
                 InstanceDataStepRate: 0,
             },
             D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: s!("NORMAL"),
+                SemanticIndex: 0,
+                Format: DXGI_FORMAT_R32G32B32_FLOAT,
+                InputSlot: 0,
+                AlignedByteOffset: 12,
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+            D3D11_INPUT_ELEMENT_DESC {
                 SemanticName: s!("TEXCOORD"),
                 SemanticIndex: 0,
                 Format: DXGI_FORMAT_R32G32_FLOAT,
                 InputSlot: 0,
-                AlignedByteOffset: 12,
+                AlignedByteOffset: 24,
                 InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
                 InstanceDataStepRate: 0,
             },
@@ -178,7 +191,7 @@ impl VfxRenderer {
                 SemanticIndex: 1,
                 Format: DXGI_FORMAT_R32G32_FLOAT,
                 InputSlot: 0,
-                AlignedByteOffset: 20,
+                AlignedByteOffset: 32,
                 InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
                 InstanceDataStepRate: 0,
             },
@@ -187,7 +200,7 @@ impl VfxRenderer {
                 SemanticIndex: 0,
                 Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
                 InputSlot: 0,
-                AlignedByteOffset: 28,
+                AlignedByteOffset: 40,
                 InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
                 InstanceDataStepRate: 0,
             },
@@ -272,6 +285,7 @@ impl VfxRenderer {
         let samplers = build_vfx_samplers(device)?;
         let make_blend = |src_rgb: D3D11_BLEND,
                           dst_rgb: D3D11_BLEND,
+                          op_rgb: D3D11_BLEND_OP,
                           src_a: D3D11_BLEND,
                           dst_a: D3D11_BLEND|
          -> Result<ID3D11BlendState> {
@@ -283,7 +297,7 @@ impl VfxRenderer {
                 BlendEnable: true.into(),
                 SrcBlend: src_rgb,
                 DestBlend: dst_rgb,
-                BlendOp: D3D11_BLEND_OP_ADD,
+                BlendOp: op_rgb,
                 SrcBlendAlpha: src_a,
                 DestBlendAlpha: dst_a,
                 BlendOpAlpha: D3D11_BLEND_OP_ADD,
@@ -308,18 +322,42 @@ impl VfxRenderer {
         let bs_vfx_additive = make_blend(
             D3D11_BLEND_ONE,
             D3D11_BLEND_ONE,
+            D3D11_BLEND_OP_ADD,
+            D3D11_BLEND_ZERO,
+            D3D11_BLEND_ONE,
+        )?;
+        let bs_vfx_screen = make_blend(
+            D3D11_BLEND_ONE,
+            D3D11_BLEND_INV_SRC_COLOR,
+            D3D11_BLEND_OP_ADD,
+            D3D11_BLEND_ZERO,
+            D3D11_BLEND_ONE,
+        )?;
+        let bs_vfx_subtract = make_blend(
+            D3D11_BLEND_ONE,
+            D3D11_BLEND_ONE,
+            D3D11_BLEND_OP_REV_SUBTRACT,
+            D3D11_BLEND_ZERO,
+            D3D11_BLEND_ONE,
+        )?;
+        let bs_vfx_multiply = make_blend(
+            D3D11_BLEND_DEST_COLOR,
+            D3D11_BLEND_ZERO,
+            D3D11_BLEND_OP_ADD,
             D3D11_BLEND_ZERO,
             D3D11_BLEND_ONE,
         )?;
         let bs_vfx_alpha_pre9 = make_blend(
             D3D11_BLEND_SRC_ALPHA,
             D3D11_BLEND_INV_SRC_ALPHA,
+            D3D11_BLEND_OP_ADD,
             D3D11_BLEND_ZERO,
             D3D11_BLEND_INV_SRC_ALPHA,
         )?;
         let bs_vfx_alpha = make_blend(
             D3D11_BLEND_SRC_ALPHA,
             D3D11_BLEND_INV_SRC_ALPHA,
+            D3D11_BLEND_OP_ADD,
             D3D11_BLEND_ONE,
             D3D11_BLEND_INV_SRC_ALPHA,
         )?;
@@ -440,17 +478,15 @@ impl VfxRenderer {
             }
         }
 
-        // Draw alpha-blended VFX first (sorted by DpOf ascending), additive glow VFX on top
+        // Draw alpha/multiply VFX first (sorted by DpOf ascending), then subtract/screen/additive glow VFX on top
         model_draws.sort_by(|a, b| {
-            a.desc
-                .additive
-                .cmp(&b.desc.additive)
+            blend_sort_rank(a.desc.blend_kind)
+                .cmp(&blend_sort_rank(b.desc.blend_kind))
                 .then_with(|| a.desc.depth_offset.total_cmp(&b.desc.depth_offset))
         });
         quad_emitters.sort_by(|a, b| {
-            a.desc
-                .additive
-                .cmp(&b.desc.additive)
+            blend_sort_rank(a.desc.blend_kind)
+                .cmp(&blend_sort_rank(b.desc.blend_kind))
                 .then_with(|| a.desc.depth_offset.total_cmp(&b.desc.depth_offset))
         });
 
@@ -467,6 +503,9 @@ impl VfxRenderer {
             flat_dist_srv,
             samplers,
             bs_vfx_additive,
+            bs_vfx_screen,
+            bs_vfx_subtract,
+            bs_vfx_multiply,
             bs_vfx_alpha_pre9,
             bs_vfx_alpha,
             native_apricot,
@@ -580,17 +619,22 @@ impl VfxRenderer {
 
             let mut world_rows = [[0.0f32; 4]; 3];
             write_mat4_rows(&mut world_rows, 0, world_mat, 3);
-            let (uv1_st, uv2_st, uvd_st, fx_params) =
-                eval_fx_params(&md.desc, &md.tc2_srv, &md.td_srv, frame, true);
+            let fx = eval_fx_params(&md.desc, &md.tc2_srv, &md.td_srv, frame, true);
+            let (fresnel_edge, fresnel_center, fresnel_ctrl) =
+                eval_fresnel_params(&md.desc, frame, true);
 
             let draw_idx = self.draw_data_scratch.len() as u32;
             self.draw_data_scratch.push(VfxDrawData {
                 world_rows,
-                uv1_st,
-                uv2_st,
-                uvd_st,
+                uv1_st: fx.uv1_st,
+                uv2_st: fx.uv2_st,
+                uvd_st: fx.uvd_st,
                 tint_rgba,
-                fx_params,
+                fx_params: fx.fx_params,
+                uv_rot: fx.uv_rot,
+                fresnel_edge,
+                fresnel_center,
+                fresnel_ctrl,
             });
             self.model_cmd_scratch.push(ModelDrawCmd { md_idx, draw_idx });
         }
@@ -644,8 +688,9 @@ impl VfxRenderer {
                 break;
             }
 
-            let (uv1_st, uv2_st, uvd_st, fx_params) =
-                eval_fx_params(&em.desc, &em.tc2_srv, &em.td_srv, frame, false);
+            let fx = eval_fx_params(&em.desc, &em.tc2_srv, &em.td_srv, frame, false);
+            let (fresnel_edge, fresnel_center, fresnel_ctrl) =
+                eval_fresnel_params(&em.desc, frame, false);
 
             let base_sx = (em.desc.scl_curves[0].eval(frame, em.desc.scale[0]).abs()
                 * em.inst_scale_x)
@@ -711,13 +756,14 @@ impl VfxRenderer {
                 let p3 = (center - hx + hy).to_array();
                 let vcol = [flicker, flicker, flicker, flicker];
 
+                let quad_n = [0.0, 0.0, 1.0];
                 self.scratch_verts.extend_from_slice(&[
-                    VfxVertex { pos: p0, uv1: [-0.5, 0.5], uv2: [-0.5, 0.5], color: vcol },
-                    VfxVertex { pos: p1, uv1: [0.5, 0.5], uv2: [0.5, 0.5], color: vcol },
-                    VfxVertex { pos: p2, uv1: [0.5, -0.5], uv2: [0.5, -0.5], color: vcol },
-                    VfxVertex { pos: p0, uv1: [-0.5, 0.5], uv2: [-0.5, 0.5], color: vcol },
-                    VfxVertex { pos: p2, uv1: [0.5, -0.5], uv2: [0.5, -0.5], color: vcol },
-                    VfxVertex { pos: p3, uv1: [-0.5, -0.5], uv2: [-0.5, -0.5], color: vcol },
+                    VfxVertex { pos: p0, normal: quad_n, uv1: [-0.5, 0.5], uv2: [-0.5, 0.5], color: vcol },
+                    VfxVertex { pos: p1, normal: quad_n, uv1: [0.5, 0.5], uv2: [0.5, 0.5], color: vcol },
+                    VfxVertex { pos: p2, normal: quad_n, uv1: [0.5, -0.5], uv2: [0.5, -0.5], color: vcol },
+                    VfxVertex { pos: p0, normal: quad_n, uv1: [-0.5, 0.5], uv2: [-0.5, 0.5], color: vcol },
+                    VfxVertex { pos: p2, normal: quad_n, uv1: [0.5, -0.5], uv2: [0.5, -0.5], color: vcol },
+                    VfxVertex { pos: p3, normal: quad_n, uv1: [-0.5, -0.5], uv2: [-0.5, -0.5], color: vcol },
                 ]);
             }
 
@@ -728,11 +774,15 @@ impl VfxRenderer {
             let draw_idx = self.draw_data_scratch.len() as u32;
             self.draw_data_scratch.push(VfxDrawData {
                 world_rows: id_world_rows,
-                uv1_st,
-                uv2_st,
-                uvd_st,
+                uv1_st: fx.uv1_st,
+                uv2_st: fx.uv2_st,
+                uvd_st: fx.uvd_st,
                 tint_rgba,
-                fx_params,
+                fx_params: fx.fx_params,
+                uv_rot: fx.uv_rot,
+                fresnel_edge,
+                fresnel_center,
+                fresnel_ctrl,
             });
             self.quad_cmd_scratch.push(QuadDrawCmd {
                 em_idx,
@@ -758,6 +808,7 @@ impl VfxRenderer {
                 1.0 / height.max(1.0),
             ],
             exposure_params: [hdr_scale, tm_blend, 0.0, 0.0],
+            camera_pos: [camera_pos.x, camera_pos.y, camera_pos.z, 1.0],
         };
         upload_frame_cb(ctx, &self.cb_frame, &frame_cb)?;
         upload_slice(ctx, &self.draw_buf, &self.draw_data_scratch, MAX_VFX_DRAWS)?;
@@ -806,7 +857,7 @@ impl VfxRenderer {
         };
 
         let mut draws = 0usize;
-        let mut cur_add: Option<bool> = None;
+        let mut cur_blend: Option<AvfxBlendMode> = None;
         let mut cur_vb0_ptr = 0usize;
         let mut cur_t0 = 0usize;
         let mut cur_t1 = 0usize;
@@ -819,14 +870,16 @@ impl VfxRenderer {
             let t2_srv = md.tc2_srv.as_ref().unwrap_or(&self.white_srv);
             let td_srv = md.td_srv.as_ref().unwrap_or(&self.flat_dist_srv);
             unsafe {
-                if cur_add != Some(md.desc.additive) {
-                    let bs = if md.desc.additive {
-                        &self.bs_vfx_additive
-                    } else {
-                        alpha_bs
+                if cur_blend != Some(md.desc.blend_kind) {
+                    let bs = match md.desc.blend_kind {
+                        AvfxBlendMode::Alpha => alpha_bs,
+                        AvfxBlendMode::Additive => &self.bs_vfx_additive,
+                        AvfxBlendMode::Subtract => &self.bs_vfx_subtract,
+                        AvfxBlendMode::Screen => &self.bs_vfx_screen,
+                        AvfxBlendMode::Multiply => &self.bs_vfx_multiply,
                     };
                     ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
-                    cur_add = Some(md.desc.additive);
+                    cur_blend = Some(md.desc.blend_kind);
                 }
                 let vb_ptr = md.mesh.vb.as_raw() as usize;
                 if cur_vb0_ptr != vb_ptr {
@@ -882,14 +935,16 @@ impl VfxRenderer {
                 let t2_srv = em.tc2_srv.as_ref().unwrap_or(&self.white_srv);
                 let td_srv = em.td_srv.as_ref().unwrap_or(&self.flat_dist_srv);
                 unsafe {
-                    if cur_add != Some(em.desc.additive) {
-                        let bs = if em.desc.additive {
-                            &self.bs_vfx_additive
-                        } else {
-                            alpha_bs
+                    if cur_blend != Some(em.desc.blend_kind) {
+                        let bs = match em.desc.blend_kind {
+                            AvfxBlendMode::Alpha => alpha_bs,
+                            AvfxBlendMode::Additive => &self.bs_vfx_additive,
+                            AvfxBlendMode::Subtract => &self.bs_vfx_subtract,
+                            AvfxBlendMode::Screen => &self.bs_vfx_screen,
+                            AvfxBlendMode::Multiply => &self.bs_vfx_multiply,
                         };
                         ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
-                        cur_add = Some(em.desc.additive);
+                        cur_blend = Some(em.desc.blend_kind);
                     }
                     let t0_ptr = em.tc1_srv.as_raw() as usize;
                     let t1_ptr = t2_srv.as_raw() as usize;
@@ -981,16 +1036,71 @@ fn compute_tint_rgba(
     ]
 }
 
+fn blend_sort_rank(kind: AvfxBlendMode) -> u8 {
+    match kind {
+        AvfxBlendMode::Alpha => 0,
+        AvfxBlendMode::Multiply => 1,
+        AvfxBlendMode::Subtract => 2,
+        AvfxBlendMode::Screen => 3,
+        AvfxBlendMode::Additive => 4,
+    }
+}
+
+fn eval_uv_rot(uv_sets: &[AvfxUvSet], idx: usize, frame: f32) -> (f32, f32) {
+    let Some(uv) = uv_sets.get(idx) else {
+        return (1.0, 0.0);
+    };
+    let (s, c) = uv.rot.eval(frame, 0.0).sin_cos();
+    (c, s)
+}
+
+fn eval_fresnel_params(
+    desc: &AvfxParticleDesc,
+    frame: f32,
+    is_model: bool,
+) -> ([f32; 4], [f32; 4], [f32; 4]) {
+    let blend_enc = match desc.blend_kind {
+        AvfxBlendMode::Alpha => 0.0,
+        AvfxBlendMode::Additive | AvfxBlendMode::Subtract => 1.0,
+        AvfxBlendMode::Screen => 2.0,
+        AvfxBlendMode::Multiply => 3.0,
+    };
+    if is_model && desc.fresnel.fresnel_type != 0 {
+        let exp = desc.fresnel.exp_curve.eval(frame, 1.0).clamp(0.05, 16.0);
+        let c_b = desc.fresnel.col_begin_rgb.eval(frame, [1.0, 1.0, 1.0]);
+        let a_b = desc.fresnel.col_begin_a.eval(frame, 1.0).clamp(0.0, 1.0);
+        let c_e = desc.fresnel.col_end_rgb.eval(frame, [1.0, 1.0, 1.0]);
+        let a_e = desc.fresnel.col_end_a.eval(frame, 1.0).clamp(0.0, 1.0);
+        (
+            [c_e[0].max(0.0), c_e[1].max(0.0), c_e[2].max(0.0), a_e],
+            [c_b[0].max(0.0), c_b[1].max(0.0), c_b[2].max(0.0), a_b],
+            [exp, 1.0, blend_enc, 0.0],
+        )
+    } else {
+        ([1.0; 4], [1.0; 4], [1.0, 0.0, blend_enc, 0.0])
+    }
+}
+
+struct FxParamsEval {
+    uv1_st: [f32; 4],
+    uv2_st: [f32; 4],
+    uvd_st: [f32; 4],
+    uv_rot: [f32; 4],
+    fx_params: [f32; 4],
+}
+
 fn eval_fx_params(
     desc: &AvfxParticleDesc,
     tc2_srv: &Option<ID3D11ShaderResourceView>,
     td_srv: &Option<ID3D11ShaderResourceView>,
     frame: f32,
     is_model: bool,
-) -> ([f32; 4], [f32; 4], [f32; 4], [f32; 4]) {
+) -> FxParamsEval {
     let uv1_st = eval_uv_set(&desc.uv_sets, desc.tc1.uv_set, frame);
     let uv2_st = eval_uv_set(&desc.uv_sets, desc.tc2.uv_set, frame);
     let uvd_st = eval_uv_set(&desc.uv_sets, desc.td.uv_set, frame);
+    let (cos1, sin1) = eval_uv_rot(&desc.uv_sets, desc.tc1.uv_set, frame);
+    let (cos2, sin2) = eval_uv_rot(&desc.uv_sets, desc.tc2.uv_set, frame);
 
     let tc2_mode = if desc.tc2.enabled && tc2_srv.is_some() {
         if desc.tc2.color_op == 2 {
@@ -1022,7 +1132,9 @@ fn eval_fx_params(
         dist_flags |= 8;
     }
     let mut c2a_flags = 0u32;
-    if desc.tc1.color_to_alpha || (desc.additive && desc.tc1.alpha_op == 0) {
+    if desc.tc1.color_to_alpha {
+        c2a_flags |= 16;
+    } else if desc.additive && desc.tc1.alpha_op == 0 {
         c2a_flags |= 1;
     }
     if desc.tc2.color_to_alpha {
@@ -1034,12 +1146,13 @@ fn eval_fx_params(
     if desc.tc1.color_op == 0 {
         c2a_flags |= 8;
     }
-    (
+    FxParamsEval {
         uv1_st,
         uv2_st,
         uvd_st,
-        [tc2_mode, dist_power, dist_flags as f32, c2a_flags as f32],
-    )
+        uv_rot: [cos1, sin1, cos2, sin2],
+        fx_params: [tc2_mode, dist_power, dist_flags as f32, c2a_flags as f32],
+    }
 }
 
 fn upload_avfx_model(device: &ID3D11Device, mdl: &AvfxModel) -> Result<Option<VfxGpuMesh>> {
@@ -1052,6 +1165,7 @@ fn upload_avfx_model(device: &ID3D11Device, mdl: &AvfxModel) -> Result<Option<Vf
         max_r2 = max_r2.max(Vec3::from(v.pos).length_squared());
         verts.push(VfxVertex {
             pos: v.pos,
+            normal: v.normal,
             uv1: v.uv1,
             uv2: v.uv2,
             color: v.color,

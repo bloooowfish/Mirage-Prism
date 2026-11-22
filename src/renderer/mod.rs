@@ -30,6 +30,7 @@ pub use omni_shadow::{
 pub use params::{
     pack_ambient_param_array, pack_fake_specular_param, pack_local_light_param,
     pack_local_light_param_with_slot, pack_water_parameter, pack_water_parameter_ex,
+    pack_waving_param, pack_wetness_param,
 };
 #[cfg(test)]
 pub use crate::assets::avfx::{ApricotRenderBucket, bucket_from_avfx_layer};
@@ -40,7 +41,8 @@ pub use crate::renderer::gpu_cache::SYSTEM_TEXTURE_PATHS;
 #[cfg(test)]
 pub use crate::renderer::posteffect::{
     build_color_filter_matrix, build_dark_filter_matrix, generate_cf_lut_test, is_cf_active_test,
-    pack_glare_source_param_test, pack_vignetting_param_test,
+    pack_chromatic_aberration_params_test, pack_glare_source_param_test,
+    pack_vignetting_param_test,
 };
 #[cfg(test)]
 pub use crate::renderer::ssr::{pack_general_reflection_param, pack_water_reflection_param};
@@ -107,7 +109,7 @@ use crate::renderer::camera::{
     Camera, halton_jitter_ndc, pack_camera_parameter, pack_common_parameter,
 };
 use crate::renderer::gpu_cache::{
-    GpuCache, SystemTextures, create_2d_srv, create_immutable_buffer, load_cubemap_array_srv,
+    GpuCache, SystemTextures, create_2d_srv, create_immutable_buffer, load_multi_cubemap_array_srv,
 };
 use crate::renderer::gtao::GtaoPass;
 use crate::renderer::omni_shadow::OmniShadowBank;
@@ -171,8 +173,8 @@ pub struct Renderer {
     cb_instancing: ID3D11Buffer,
     cb_pbr_common: ID3D11Buffer,
     cb_pbr_zero: ID3D11Buffer,
-    cb_wetness_zero: ID3D11Buffer,
-    cb_waving_zero: ID3D11Buffer,
+    cb_wetness: ID3D11Buffer,
+    cb_waving: ID3D11Buffer,
     cb_decal: ID3D11Buffer,
     cb_dir_light: ID3D11Buffer,
     cb_dir_draw_zero: ID3D11Buffer,
@@ -388,20 +390,42 @@ impl Renderer {
             }],
         )?;
 
-        let (reflection_srv, reflection_cube_srv, has_cubemap) =
-            if let Some(map_path) = &scene.env.env_map_path {
-                match load_cubemap_array_srv(&device, assets, map_path) {
-                    Ok((arr_srv, cube_srv)) => (arr_srv, cube_srv, true),
-                    Err(err) => {
-                        eprintln!("[renderer] warning: cubemap load failed ({map_path}): {err:#}");
-                        let (arr_srv, cube_srv) = create_black_cube_array_srv(&device)?;
-                        (arr_srv, cube_srv, false)
-                    }
-                }
-            } else {
+        let point_clamp = create_simple_sampler(
+            &device,
+            D3D11_FILTER_MIN_MAG_MIP_POINT,
+            D3D11_TEXTURE_ADDRESS_CLAMP,
+        )?;
+        let point_wrap = create_simple_sampler(
+            &device,
+            D3D11_FILTER_MIN_MAG_MIP_POINT,
+            D3D11_TEXTURE_ADDRESS_WRAP,
+        )?;
+        let linear_clamp = create_simple_sampler(
+            &device,
+            D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+            D3D11_TEXTURE_ADDRESS_CLAMP,
+        )?;
+        let linear_wrap = create_simple_sampler(
+            &device,
+            D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+            D3D11_TEXTURE_ADDRESS_WRAP,
+        )?;
+
+        let cube_paths = scene.env.unique_env_map_paths();
+        let (reflection_srv, reflection_cube_srv, has_cubemap) = match load_multi_cubemap_array_srv(
+            &device,
+            &ctx,
+            assets,
+            &linear_clamp,
+            &cube_paths,
+        ) {
+            Ok((arr_srv, cube_srv, count)) => (arr_srv, cube_srv, count > 0),
+            Err(err) => {
+                eprintln!("[renderer] warning: cubemap load failed ({cube_paths:?}): {err:#}");
                 let (arr_srv, cube_srv) = create_black_cube_array_srv(&device)?;
                 (arr_srv, cube_srv, false)
-            };
+            }
+        };
 
         let sys_tex = SystemTextures::load(&device, assets, &mut gpu)?;
         let bank1 = create_bank1_targets(&device, width, height)?;
@@ -428,27 +452,6 @@ impl Renderer {
             0,
         )?;
 
-        let point_clamp = create_simple_sampler(
-            &device,
-            D3D11_FILTER_MIN_MAG_MIP_POINT,
-            D3D11_TEXTURE_ADDRESS_CLAMP,
-        )?;
-        let point_wrap = create_simple_sampler(
-            &device,
-            D3D11_FILTER_MIN_MAG_MIP_POINT,
-            D3D11_TEXTURE_ADDRESS_WRAP,
-        )?;
-        let linear_clamp = create_simple_sampler(
-            &device,
-            D3D11_FILTER_MIN_MAG_MIP_LINEAR,
-            D3D11_TEXTURE_ADDRESS_CLAMP,
-        )?;
-        let linear_wrap = create_simple_sampler(
-            &device,
-            D3D11_FILTER_MIN_MAG_MIP_LINEAR,
-            D3D11_TEXTURE_ADDRESS_WRAP,
-        )?;
-
         let cb_common = create_dynamic_cb(&device, 64)?;
         let cb_camera = create_dynamic_cb(&device, 944)?;
         let cb_instancing = create_dynamic_cb(&device, 3168)?;
@@ -460,20 +463,8 @@ impl Renderer {
             0,
             0,
         )?;
-        let cb_wetness_zero =
-            create_immutable_buffer(&device, &[0u8; 32], D3D11_BIND_CONSTANT_BUFFER.0 as u32, 0, 0)?;
-        let mut waving_bytes = [0u8; 64];
-        for row in 2..4 {
-            let o = row * 16;
-            waving_bytes[o..o + 16].copy_from_slice(cast_slice(&[1.0f32, 1.0, 1.0, 1.0]));
-        }
-        let cb_waving_zero = create_immutable_buffer(
-            &device,
-            &waving_bytes,
-            D3D11_BIND_CONSTANT_BUFFER.0 as u32,
-            0,
-            0,
-        )?;
+        let cb_wetness = create_dynamic_cb(&device, 32)?;
+        let cb_waving = create_dynamic_cb(&device, 48)?;
         let cb_decal = create_dynamic_cb(&device, 272)?;
         let cb_dir_light = create_dynamic_cb(&device, 400)?;
         let cb_dir_draw_zero =
@@ -704,8 +695,8 @@ impl Renderer {
             cb_instancing,
             cb_pbr_common,
             cb_pbr_zero,
-            cb_wetness_zero,
-            cb_waving_zero,
+            cb_wetness,
+            cb_waving,
             cb_decal,
             cb_dir_light,
             cb_dir_draw_zero,
@@ -905,6 +896,16 @@ impl Renderer {
         update_dynamic_buffer(&self.ctx, &self.cb_pbr_common, cast_slice(&pbr_floats))?;
 
         let eval_env = self.env.evaluate(options.eorzea_hour);
+        let waving_bytes = params::pack_waving_param(
+            eval_env.wind_dir_world,
+            eval_env.wind_strength,
+            options.is_indoor,
+            view,
+            elapsed_sec,
+        );
+        update_dynamic_buffer(&self.ctx, &self.cb_waving, &waving_bytes)?;
+        let wetness_bytes = params::pack_wetness_param(eval_env.wetness_0, eval_env.wetness_1);
+        update_dynamic_buffer(&self.ctx, &self.cb_wetness, &wetness_bytes)?;
 
         if options.enable_omni_shadows
             && self.omni_baked_furniture_state != Some(options.show_furniture)

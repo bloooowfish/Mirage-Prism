@@ -20,14 +20,15 @@ use self::resources::{
     create_blend, create_blend_separate, create_disabled_ds, create_dyn_cb,
     create_dynamic_a8_lut_ring, create_dynamic_fog_lut, create_dynamic_rgba16f_tex,
     create_identity_3d_lut_16, create_ps, create_rt, create_vs, generate_color_filter_lut,
-    is_color_filter_active, load_shcd_ps, pack_glare_source_param, pack_vignetting_param,
-    update_a8_lut, update_fog_lut, write_cb,
+    is_color_filter_active, load_shcd_ps, pack_chromatic_aberration_params,
+    pack_glare_source_param, pack_vignetting_param, update_a8_lut, update_fog_lut, write_cb,
 };
 #[cfg(test)]
 pub use self::resources::{
     build_color_filter_matrix, build_dark_filter_matrix,
     generate_color_filter_lut as generate_cf_lut_test,
     is_color_filter_active as is_cf_active_test,
+    pack_chromatic_aberration_params as pack_chromatic_aberration_params_test,
     pack_glare_source_param as pack_glare_source_param_test,
     pack_vignetting_param as pack_vignetting_param_test,
 };
@@ -69,6 +70,7 @@ pub struct PostEffectPipeline {
     ps_fxaa_luma: ID3D11PixelShader,
     ps_fxaa: ID3D11PixelShader,
     ps_vignetting: ID3D11PixelShader,
+    ps_chromatic_aberration: ID3D11PixelShader,
     ps_tone_adjust: ID3D11PixelShader,
 
     tonemap_lut_rtv: ID3D11RenderTargetView,
@@ -112,6 +114,8 @@ pub struct PostEffectPipeline {
     cb_fxaa_res: ID3D11Buffer,
     cb_fxaa_param: ID3D11Buffer,
     cb_vignette: ID3D11Buffer,
+    cb_ca_param: ID3D11Buffer,
+    cb_ca_colors: ID3D11Buffer,
 
     bs_opaque: ID3D11BlendState,
     bs_glare_add: ID3D11BlendState,
@@ -173,6 +177,8 @@ impl PostEffectPipeline {
         let ps_fxaa_luma = load_shcd_ps(device, assets, "shader/sm5/posteffect/FXAALuma.shcd")?;
         let ps_fxaa = load_shcd_ps(device, assets, "shader/sm5/posteffect/FXAA.shcd")?;
         let ps_vignetting = load_shcd_ps(device, assets, "shader/sm5/posteffect/Vignetting.shcd")?;
+        let ps_chromatic_aberration =
+            load_shcd_ps(device, assets, "shader/sm5/posteffect/ChromaticAberration.shcd")?;
         let ps_tone_adjust = load_shcd_ps(device, assets, "shader/sm5/posteffect/ToneAdjust.shcd")?;
 
         let (_, tonemap_lut_rtv, tonemap_lut_srv) =
@@ -217,6 +223,8 @@ impl PostEffectPipeline {
         let cb_fxaa_res = create_dyn_cb(device, 32)?;
         let cb_fxaa_param = create_dyn_cb(device, 16)?;
         let cb_vignette = create_dyn_cb(device, 32)?;
+        let cb_ca_param = create_dyn_cb(device, 48)?;
+        let cb_ca_colors = create_dyn_cb(device, 96)?;
 
         let bs_opaque = create_blend(
             device,
@@ -277,6 +285,7 @@ impl PostEffectPipeline {
             ps_fxaa_luma,
             ps_fxaa,
             ps_vignetting,
+            ps_chromatic_aberration,
             ps_tone_adjust,
             tonemap_lut_rtv,
             tonemap_lut_srv,
@@ -318,6 +327,8 @@ impl PostEffectPipeline {
             cb_fxaa_res,
             cb_fxaa_param,
             cb_vignette,
+            cb_ca_param,
+            cb_ca_colors,
             bs_opaque,
             bs_glare_add,
             bs_fog_blend,
@@ -384,6 +395,8 @@ impl PostEffectPipeline {
         cam_far: f32,
         exposure: f32,
         gamma: f32,
+        soft_focus: f32,
+        chromatic_aberration: f32,
         dt_sec: f32,
         enable_auto_exposure: bool,
         enable_bloom: bool,
@@ -437,6 +450,9 @@ impl PostEffectPipeline {
         }
 
         self.run_tonemapping(ctx, hdr_srv, &active_lum_srv, linear_clamp, point_clamp, env, w, h)?;
+        if soft_focus > 0.001 {
+            self.run_soft_focus(ctx, linear_clamp, w, h, soft_focus)?;
+        }
 
         let use_cf = self.run_color_filter(ctx, linear_clamp, env)?;
         self.run_taa_and_fxaa(
@@ -453,6 +469,7 @@ impl PostEffectPipeline {
             enable_fxaa,
             enable_vignette,
             gamma,
+            chromatic_aberration,
         )
     }
 
@@ -777,54 +794,13 @@ impl PostEffectPipeline {
             ctx.PSSetShaderResources(0, Some(&empty_srvs));
 
             // 3d. Progressive 3-mip Gaussian H+V pyramid (quarter -> eighth -> sixteenth)
-            ctx.VSSetShader(&self.bloom_vs, None);
-            ctx.PSSetShader(&self.ps_bloom_blur, None);
-            ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
             for (mip, &(dim_w, dim_h)) in bloom_dims.iter().enumerate() {
-                let (mw, mh) = (dim_w as f32, dim_h as f32);
                 let src_srv = if mip == 0 {
                     &self.targets.bloom_a_srv[0]
                 } else {
                     &self.targets.bloom_a_srv[mip - 1]
                 };
-                ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
-                    TopLeftX: 0.0,
-                    TopLeftY: 0.0,
-                    Width: mw,
-                    Height: mh,
-                    MinDepth: 0.0,
-                    MaxDepth: 1.0,
-                }]));
-                let step_h = BlurStepParam {
-                    step: [1.0 / mw, 0.0],
-                    pad: [0.0; 2],
-                };
-                write_cb(ctx, &self.cb_blur_step, bytemuck::bytes_of(&step_h))?;
-                ctx.OMSetRenderTargets(
-                    Some(&[Some(self.targets.bloom_b_rtv[mip].clone())]),
-                    None,
-                );
-                ctx.VSSetConstantBuffers(0, Some(&[Some(self.cb_blur_step.clone())]));
-                ctx.PSSetShaderResources(0, Some(&[Some(src_srv.clone())]));
-                ctx.Draw(3, 0);
-                ctx.PSSetShaderResources(0, Some(&empty_srvs));
-
-                let step_v = BlurStepParam {
-                    step: [0.0, 1.0 / mh],
-                    pad: [0.0; 2],
-                };
-                write_cb(ctx, &self.cb_blur_step, bytemuck::bytes_of(&step_v))?;
-                ctx.OMSetRenderTargets(
-                    Some(&[Some(self.targets.bloom_a_rtv[mip].clone())]),
-                    None,
-                );
-                ctx.VSSetConstantBuffers(0, Some(&[Some(self.cb_blur_step.clone())]));
-                ctx.PSSetShaderResources(
-                    0,
-                    Some(&[Some(self.targets.bloom_b_srv[mip].clone())]),
-                );
-                ctx.Draw(3, 0);
-                ctx.PSSetShaderResources(0, Some(&empty_srvs));
+                self.run_bloom_blur_pass(ctx, mip, src_srv, dim_w, dim_h, linear_clamp)?;
             }
 
             // 3e. Native GlareMerge.shcd pyramid merge -> single GlareComposite.shcd onto hdr_rtv
@@ -908,6 +884,133 @@ impl PostEffectPipeline {
             ctx.PSSetShader(&self.ps_glare_comp, None);
             ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb_glare.clone())]));
             ctx.PSSetShaderResources(0, Some(&[Some(self.targets.bloom_b_srv[0].clone())]));
+            ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&empty_srvs));
+            ctx.OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            ctx.OMSetRenderTargets(None, None);
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_bloom_blur_pass(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        mip: usize,
+        src_srv: &ID3D11ShaderResourceView,
+        dim_w: u32,
+        dim_h: u32,
+        linear_clamp: &ID3D11SamplerState,
+    ) -> Result<()> {
+        let empty_srvs: [Option<ID3D11ShaderResourceView>; 4] = Default::default();
+        let (mw, mh) = (dim_w as f32, dim_h as f32);
+        let step_h = BlurStepParam {
+            step: [1.0 / mw, 0.0],
+            pad: [0.0; 2],
+        };
+        write_cb(ctx, &self.cb_blur_step, bytemuck::bytes_of(&step_h))?;
+        unsafe {
+            ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: mw,
+                Height: mh,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            }]));
+            ctx.VSSetShader(&self.bloom_vs, None);
+            ctx.PSSetShader(&self.ps_bloom_blur, None);
+            ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
+            ctx.OMSetRenderTargets(
+                Some(&[Some(self.targets.bloom_b_rtv[mip].clone())]),
+                None,
+            );
+            ctx.VSSetConstantBuffers(0, Some(&[Some(self.cb_blur_step.clone())]));
+            ctx.PSSetShaderResources(0, Some(&[Some(src_srv.clone())]));
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&empty_srvs));
+        }
+
+        let step_v = BlurStepParam {
+            step: [0.0, 1.0 / mh],
+            pad: [0.0; 2],
+        };
+        write_cb(ctx, &self.cb_blur_step, bytemuck::bytes_of(&step_v))?;
+        unsafe {
+            ctx.OMSetRenderTargets(
+                Some(&[Some(self.targets.bloom_a_rtv[mip].clone())]),
+                None,
+            );
+            ctx.VSSetConstantBuffers(0, Some(&[Some(self.cb_blur_step.clone())]));
+            ctx.PSSetShaderResources(0, Some(&[Some(self.targets.bloom_b_srv[mip].clone())]));
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&empty_srvs));
+        }
+        Ok(())
+    }
+
+    fn run_soft_focus(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        linear_clamp: &ID3D11SamplerState,
+        w: f32,
+        h: f32,
+        strength: f32,
+    ) -> Result<()> {
+        let sf = strength.clamp(0.0, 1.0);
+        let empty_srvs: [Option<ID3D11ShaderResourceView>; 4] = Default::default();
+        let (dim_w, dim_h) = self.targets.bloom_dims[0];
+        let glare_step = [1.0 / w.max(1.0), 1.0 / h.max(1.0), 0.0, 0.0];
+        let sf_param = [1.0 - 0.5 / w.max(1.0), 1.0 - 0.5 / h.max(1.0), sf, sf / 9.0];
+        write_cb(ctx, &self.cb_glare_step, cast_slice(&glare_step))?;
+        write_cb(ctx, &self.cb_glare, cast_slice(&sf_param))?;
+
+        unsafe {
+            ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: dim_w as f32,
+                Height: dim_h as f32,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            }]));
+            ctx.OMSetRenderTargets(Some(&[Some(self.targets.bloom_a_rtv[0].clone())]), None);
+            ctx.OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            ctx.VSSetShader(&self.glare_vs, None);
+            ctx.VSSetConstantBuffers(0, Some(&[Some(self.cb_glare_step.clone())]));
+            ctx.PSSetShader(&self.ps_soft_focus, None);
+            ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb_glare.clone())]));
+            ctx.PSSetShaderResources(0, Some(&[Some(self.targets.post_a_srv.clone())]));
+            ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&empty_srvs));
+        }
+
+        self.run_bloom_blur_pass(
+            ctx,
+            0,
+            &self.targets.bloom_a_srv[0],
+            dim_w,
+            dim_h,
+            linear_clamp,
+        )?;
+
+        unsafe {
+            ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                TopLeftX: 0.0,
+                TopLeftY: 0.0,
+                Width: w,
+                Height: h,
+                MinDepth: 0.0,
+                MaxDepth: 1.0,
+            }]));
+            ctx.OMSetRenderTargets(Some(&[Some(self.targets.post_a_rtv.clone())]), None);
+            ctx.OMSetBlendState(&self.bs_glare_add, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            ctx.VSSetShader(&self.post_vs, None);
+            ctx.PSSetShader(&self.ps_glare_comp, None);
+            ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb_glare.clone())]));
+            ctx.PSSetShaderResources(0, Some(&[Some(self.targets.bloom_a_srv[0].clone())]));
             ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
             ctx.Draw(3, 0);
             ctx.PSSetShaderResources(0, Some(&empty_srvs));
@@ -1123,6 +1226,7 @@ impl PostEffectPipeline {
         enable_fxaa: bool,
         enable_vignette: bool,
         gamma: f32,
+        chromatic_aberration: f32,
     ) -> Result<()> {
         let empty_srvs: [Option<ID3D11ShaderResourceView>; 4] = Default::default();
         let current_color_srv = if use_cf {
@@ -1246,6 +1350,35 @@ impl PostEffectPipeline {
                 ctx.OMSetRenderTargets(None, None);
             }
         }
+
+        let tone_adjust_in_srv = if chromatic_aberration > 0.001 {
+            let (ca_dst_rtv, ca_dst_srv) = if enable_fxaa {
+                (luma_dst_rtv, fxaa_input_srv)
+            } else {
+                (fxaa_dst_rtv, fxaa_dst_srv)
+            };
+            let (ca0, ca1) = pack_chromatic_aberration_params(chromatic_aberration);
+            write_cb(ctx, &self.cb_ca_param, &ca0)?;
+            write_cb(ctx, &self.cb_ca_colors, &ca1)?;
+            unsafe {
+                ctx.OMSetRenderTargets(Some(&[Some(ca_dst_rtv.clone())]), None);
+                ctx.OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+                ctx.VSSetShader(&self.post_vs, None);
+                ctx.PSSetShader(&self.ps_chromatic_aberration, None);
+                ctx.PSSetConstantBuffers(
+                    0,
+                    Some(&[Some(self.cb_ca_param.clone()), Some(self.cb_ca_colors.clone())]),
+                );
+                ctx.PSSetShaderResources(0, Some(&[Some(tone_adjust_in_srv.clone())]));
+                ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
+                ctx.Draw(3, 0);
+                ctx.PSSetShaderResources(0, Some(&empty_srvs));
+                ctx.OMSetRenderTargets(None, None);
+            }
+            ca_dst_srv
+        } else {
+            tone_adjust_in_srv
+        };
 
         // View 31 (`0xCFFFFFFF`): retail `ToneAdjust.shcd` into SwapChain backbuffer
         let gamma_power = gamma.clamp(0.5, 2.0);

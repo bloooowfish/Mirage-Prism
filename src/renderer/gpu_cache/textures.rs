@@ -9,12 +9,15 @@ use windows::Win32::Graphics::Direct3D::{
     D3D11_SRV_DIMENSION_TEXTURECUBEARRAY,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_SHADER_RESOURCE, D3D11_BUFFER_DESC, D3D11_COMPARISON_NEVER,
-    D3D11_FILTER_ANISOTROPIC, D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_SAMPLER_DESC,
-    D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE_ADDRESS_CLAMP,
-    D3D11_TEXTURE_ADDRESS_MIRROR, D3D11_TEXTURE_ADDRESS_MODE, D3D11_TEXTURE_ADDRESS_WRAP,
-    D3D11_TEXTURE2D_DESC, D3D11_TEXTURE3D_DESC, D3D11_USAGE_IMMUTABLE, ID3D11Buffer, ID3D11Device,
+    D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_UNORDERED_ACCESS, D3D11_BUFFER_DESC,
+    D3D11_COMPARISON_NEVER, D3D11_FILTER_ANISOTROPIC, D3D11_RESOURCE_MISC_TEXTURECUBE,
+    D3D11_SAMPLER_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SUBRESOURCE_DATA,
+    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_MIRROR, D3D11_TEXTURE_ADDRESS_MODE,
+    D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE2D_DESC, D3D11_TEXTURE3D_DESC,
+    D3D11_UAV_DIMENSION_TEXTURE2DARRAY, D3D11_UNORDERED_ACCESS_VIEW_DESC, D3D11_USAGE_DEFAULT,
+    D3D11_USAGE_IMMUTABLE, ID3D11Buffer, ID3D11ComputeShader, ID3D11Device, ID3D11DeviceContext,
     ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11Texture3D,
+    ID3D11UnorderedAccessView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC2_UNORM,
@@ -23,6 +26,10 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 
 use crate::assets::GameAssets;
+use crate::assets::shcd::ShcdProgram;
+use crate::renderer::d3d_helpers::{
+    create_black_cube_array_srv, create_dynamic_cb, update_dynamic_buffer,
+};
 
 pub fn load_cubemap_array_srv(
     device: &ID3D11Device,
@@ -145,6 +152,143 @@ pub fn load_cubemap_array_srv(
     Ok((
         array_srv.ok_or_else(|| anyhow!("CreateShaderResourceView (cubemap array) returned null"))?,
         cube_srv.ok_or_else(|| anyhow!("CreateShaderResourceView (cubemap) returned null"))?,
+    ))
+}
+
+/// Builds a multi-probe `TextureCubeArray` + primary `TextureCube` via retail `CopyEnvLocation.shcd`.
+pub fn load_multi_cubemap_array_srv(
+    device: &ID3D11Device,
+    ctx: &ID3D11DeviceContext,
+    assets: &mut GameAssets,
+    linear_clamp: &ID3D11SamplerState,
+    paths: &[String],
+) -> Result<(ID3D11ShaderResourceView, ID3D11ShaderResourceView, usize)> {
+    if paths.is_empty() {
+        let (arr, cube) = create_black_cube_array_srv(device)?;
+        return Ok((arr, cube, 0));
+    }
+    if paths.len() == 1 {
+        let (arr, cube) = load_cubemap_array_srv(device, assets, &paths[0])?;
+        return Ok((arr, cube, 1));
+    }
+
+    let shcd_bytes = assets
+        .read_bytes("shader/sm5/compute/CopyEnvLocation.shcd")
+        .context("Missing shader/sm5/compute/CopyEnvLocation.shcd")?;
+    let prog = ShcdProgram::parse("shader/sm5/compute/CopyEnvLocation.shcd", &shcd_bytes)?;
+    let mut cs: Option<ID3D11ComputeShader> = None;
+    unsafe {
+        device.CreateComputeShader(&prog.bytecode, None, Some(&mut cs))?;
+    }
+    let cs = cs.ok_or_else(|| anyhow!("CreateComputeShader (CopyEnvLocation) returned null"))?;
+
+    let mut cube_srvs = Vec::with_capacity(paths.len());
+    for p in paths {
+        match load_cubemap_array_srv(device, assets, p) {
+            Ok((_arr, cube)) => cube_srvs.push(cube),
+            Err(err) => eprintln!("[renderer] warning: skipping cubemap {p}: {err:#}"),
+        }
+    }
+    if cube_srvs.is_empty() {
+        let (arr, cube) = create_black_cube_array_srv(device)?;
+        return Ok((arr, cube, 0));
+    }
+    if cube_srvs.len() == 1 {
+        let (arr, cube) = load_cubemap_array_srv(device, assets, &paths[0])?;
+        return Ok((arr, cube, 1));
+    }
+
+    const CUBE_SIZE: u32 = 128;
+    const MIP_LEVELS: u32 = 8;
+    let cube_count = cube_srvs.len() as u32;
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: CUBE_SIZE,
+        Height: CUBE_SIZE,
+        MipLevels: MIP_LEVELS,
+        ArraySize: 6 * cube_count,
+        Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: (D3D11_BIND_SHADER_RESOURCE.0 | D3D11_BIND_UNORDERED_ACCESS.0) as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: D3D11_RESOURCE_MISC_TEXTURECUBE.0 as u32,
+    };
+    let mut array_tex: Option<ID3D11Texture2D> = None;
+    unsafe {
+        device.CreateTexture2D(&desc, None, Some(&mut array_tex))?;
+    }
+    let array_tex = array_tex.ok_or_else(|| anyhow!("CreateTexture2D (multi cube array) null"))?;
+    let cb_param = create_dynamic_cb(device, 16)?;
+
+    let empty_uav: [Option<ID3D11UnorderedAccessView>; 1] = [None];
+    let empty_srv: [Option<ID3D11ShaderResourceView>; 1] = [None];
+    for mip in 0..MIP_LEVELS {
+        let mut uav_desc = D3D11_UNORDERED_ACCESS_VIEW_DESC {
+            Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+            ViewDimension: D3D11_UAV_DIMENSION_TEXTURE2DARRAY,
+            ..Default::default()
+        };
+        uav_desc.Anonymous.Texture2DArray.MipSlice = mip;
+        uav_desc.Anonymous.Texture2DArray.FirstArraySlice = 0;
+        uav_desc.Anonymous.Texture2DArray.ArraySize = 6 * cube_count;
+        let mut uav = None;
+        unsafe {
+            device.CreateUnorderedAccessView(&array_tex, Some(&uav_desc), Some(&mut uav))?;
+        }
+        let uav = uav.ok_or_else(|| anyhow!("CreateUnorderedAccessView (CopyEnvLocation) null"))?;
+        unsafe {
+            ctx.CSSetUnorderedAccessViews(2, 1, Some(&Some(uav)), None);
+        }
+        for (ci, src_cube) in cube_srvs.iter().enumerate() {
+            let params: [u32; 4] = [(ci as u32) * 6, 0, 6, mip];
+            update_dynamic_buffer(ctx, &cb_param, bytemuck::cast_slice(&params))?;
+            unsafe {
+                ctx.CSSetShader(&cs, None);
+                ctx.CSSetConstantBuffers(0, Some(&[Some(cb_param.clone())]));
+                ctx.CSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
+                ctx.CSSetShaderResources(0, Some(&[Some(src_cube.clone())]));
+                ctx.Dispatch(6, 1, 1);
+                ctx.CSSetShaderResources(0, Some(&empty_srv));
+            }
+        }
+        unsafe {
+            ctx.CSSetUnorderedAccessViews(2, 1, Some(empty_uav.as_ptr()), None);
+        }
+    }
+    unsafe {
+        ctx.CSSetShader(None, None);
+    }
+
+    let mut arr_srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
+        Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+        ViewDimension: D3D11_SRV_DIMENSION_TEXTURECUBEARRAY,
+        ..Default::default()
+    };
+    arr_srv_desc.Anonymous.TextureCubeArray.MipLevels = MIP_LEVELS;
+    arr_srv_desc.Anonymous.TextureCubeArray.NumCubes = cube_count;
+    let mut array_srv = None;
+    unsafe {
+        device.CreateShaderResourceView(&array_tex, Some(&arr_srv_desc), Some(&mut array_srv))?;
+    }
+
+    let mut cube0_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
+        Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+        ViewDimension: D3D11_SRV_DIMENSION_TEXTURECUBE,
+        ..Default::default()
+    };
+    cube0_desc.Anonymous.TextureCube.MipLevels = MIP_LEVELS;
+    let mut cube0_srv = None;
+    unsafe {
+        device.CreateShaderResourceView(&array_tex, Some(&cube0_desc), Some(&mut cube0_srv))?;
+    }
+
+    Ok((
+        array_srv.ok_or_else(|| anyhow!("CreateShaderResourceView (multi cube array) null"))?,
+        cube0_srv.ok_or_else(|| anyhow!("CreateShaderResourceView (multi cube0) null"))?,
+        cube_srvs.len(),
     ))
 }
 
