@@ -1,7 +1,8 @@
 mod builder;
 mod estate;
 mod lighting;
-pub mod sgb_timeline;
+pub mod sgb;
+pub use sgb as sgb_timeline;
 
 use std::collections::HashMap;
 use std::path::Path;

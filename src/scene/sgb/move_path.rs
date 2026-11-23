@@ -2,6 +2,7 @@ use std::f32::consts::TAU;
 
 use glam::{EulerRot, Quat, Vec3};
 
+/// Retail `SGMovePathActionController` (`ClientPath` + `SharedGroupInstance.move_path_settings`).
 #[derive(Clone, Debug)]
 pub struct MovePathTrack {
     pub points: Vec<Vec3>,

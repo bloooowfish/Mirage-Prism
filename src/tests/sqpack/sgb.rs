@@ -4,6 +4,37 @@ use crate::assets::GameAssets;
 use crate::tests::GAME_DIR;
 
 #[test]
+fn catalog_111_vfx_parent_stops_at_two_seconds() {
+    use crate::scene::{AnimEvalContext, Scene, TableCustomOptions, eval_anim_chain};
+    let mut assets = GameAssets::open(Path::new(GAME_DIR)).expect("open local SqPack");
+    let scene =
+        Scene::build_table_only(&mut assets, Some(111), 0, &TableCustomOptions::default()).unwrap();
+    let inst = scene
+        .vfx_instances
+        .iter()
+        .find(|v| v.asset_path.ends_with("/igene_0111_o.avfx"))
+        .unwrap();
+    let active = |t| {
+        let ctx = AnimEvalContext {
+            time_sec: t,
+            eorzea_hour: 12.0,
+            seed: inst.anim_seed,
+        };
+        let ev = eval_anim_chain(
+            inst.root_world,
+            &inst.anim_chain,
+            ctx,
+            true,
+            true,
+            inst.base_vfx_active,
+        );
+        ev.visible && ev.vfx_active
+    };
+    assert!(active(0.0) && active(1.99));
+    assert!(!active(2.0));
+}
+
+#[test]
 fn r20_sgb_default_stain_and_stain_colors() {
     use crate::scene::extract_sgb_default_stain;
 
