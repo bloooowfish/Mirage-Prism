@@ -39,6 +39,42 @@ pub(super) struct PassFrameScratch {
 }
 
 impl PassFrameScratch {
+    pub(super) fn update_pbr_time(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        elapsed_sec: f32,
+        previous_sec: f32,
+    ) -> Result<()> {
+        let mut pbr_floats = [0.0f32; 20];
+        pbr_floats[0] = elapsed_sec;
+        pbr_floats[1] = previous_sec;
+        update_dynamic_buffer(ctx, &self.cb_pbr_common, cast_slice(&pbr_floats))
+    }
+
+    pub(super) fn update_environment_buffers(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        eval_env: &crate::assets::env::EvaluatedEnv,
+        is_indoor: bool,
+        view: Mat4,
+        elapsed_sec: f32,
+        previous: Option<[u8; 48]>,
+    ) -> Result<[u8; 48]> {
+        let waving_bytes = params::pack_waving_param(
+            eval_env.wind_dir_world,
+            eval_env.wind_strength,
+            is_indoor,
+            view,
+            elapsed_sec,
+        );
+        update_dynamic_buffer(ctx, &self.cb_waving, &waving_bytes)?;
+        let prev_waving = previous.unwrap_or(waving_bytes);
+        update_dynamic_buffer(ctx, &self.cb_prev_waving, &prev_waving)?;
+        let wetness_bytes = params::pack_wetness_param(eval_env.wetness_0, eval_env.wetness_1);
+        update_dynamic_buffer(ctx, &self.cb_wetness, &wetness_bytes)?;
+        Ok(waving_bytes)
+    }
+
     pub(super) fn new(device: &ID3D11Device, draw_calls: usize) -> Result<Self> {
         let cb_common = create_dynamic_cb(device, 64)?;
         let cb_camera = create_dynamic_cb(device, 944)?;

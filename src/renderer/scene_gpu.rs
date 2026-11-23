@@ -24,3 +24,38 @@ pub(super) struct SceneGpuData {
     pub(super) animated_batches: Vec<usize>,
     pub(super) animated_lights: Vec<usize>,
 }
+
+pub(super) fn load_light_gobos(
+    device: &ID3D11Device,
+    assets: &mut GameAssets,
+    gpu: &mut GpuCache,
+    scene: &Scene,
+) -> Vec<Option<ID3D11ShaderResourceView>> {
+    let mut light_gobo_srvs = Vec::with_capacity(scene.point_lights.len());
+    for l in &scene.point_lights {
+        let srv = l
+            .texture_path
+            .as_deref()
+            .and_then(|p| gpu.get_or_load_texture(device, assets, p).ok());
+        light_gobo_srvs.push(srv);
+    }
+    light_gobo_srvs
+}
+
+pub(super) fn light_flicker_amplitudes(scene: &Scene) -> Vec<f32> {
+    scene
+        .point_lights
+        .iter()
+        .map(|l| {
+            let warm_point = l.from_furniture
+                && l.shape == SceneLightShape::Point
+                && l.color_linear[0] > l.color_linear[2] * 1.35;
+            let near_vfx = warm_point
+                && scene
+                    .vfx_instances
+                    .iter()
+                    .any(|v| v.world.w_axis.truncate().distance_squared(l.position) <= 1.25 * 1.25);
+            if near_vfx { 0.14 } else { 0.0 }
+        })
+        .collect()
+}

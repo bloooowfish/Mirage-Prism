@@ -10,7 +10,7 @@ pub(super) struct FrameClockAndHistory {
     pub(super) prev_cam_pos: Vec3,
     pub(super) prev_cam_forward: Vec3,
     pub(super) frame_index: u32,
-    pub(super) start_time: Instant,
+    start_time: Instant,
     pub(super) synthetic_elapsed_sec: Option<f32>,
     pub(super) prev_elapsed_sec: f32,
     pub(super) anim_time_sec: f32,
@@ -19,6 +19,11 @@ pub(super) struct FrameClockAndHistory {
 }
 
 impl FrameClockAndHistory {
+    pub(super) fn elapsed_seconds(&self) -> f32 {
+        self.synthetic_elapsed_sec
+            .unwrap_or_else(|| self.start_time.elapsed().as_secs_f32())
+    }
+
     pub(super) fn new() -> Self {
         Self {
             force_camera_cut: false,

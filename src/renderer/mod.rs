@@ -244,28 +244,8 @@ impl Renderer {
             .filter_map(|(li, l)| (!l.anim_chain.is_empty()).then_some(li))
             .collect();
 
-        let mut light_gobo_srvs = Vec::with_capacity(scene.point_lights.len());
-        for l in &scene.point_lights {
-            let srv = l
-                .texture_path
-                .as_deref()
-                .and_then(|p| gpu.get_or_load_texture(&device, assets, p).ok());
-            light_gobo_srvs.push(srv);
-        }
-        let light_flicker_amp: Vec<f32> = scene
-            .point_lights
-            .iter()
-            .map(|l| {
-                let warm_point = l.from_furniture
-                    && l.shape == SceneLightShape::Point
-                    && l.color_linear[0] > l.color_linear[2] * 1.35;
-                let near_vfx = warm_point
-                    && scene.vfx_instances.iter().any(|v| {
-                        v.world.w_axis.truncate().distance_squared(l.position) <= 1.25 * 1.25
-                    });
-                if near_vfx { 0.14 } else { 0.0 }
-            })
-            .collect();
+        let light_gobo_srvs = scene_gpu::load_light_gobos(&device, assets, &mut gpu, scene);
+        let light_flicker_amp = scene_gpu::light_flicker_amplitudes(scene);
         let vfx = VfxRenderer::new(
             &device,
             assets,
@@ -499,10 +479,7 @@ impl Renderer {
             pack_camera_parameter(view, proj, prev_view, prev_proj, jitter_ndc, prev_jitter);
         update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_camera, &cam_bytes)?;
 
-        let elapsed_sec = self
-            .history
-            .synthetic_elapsed_sec
-            .unwrap_or_else(|| self.history.start_time.elapsed().as_secs_f32());
+        let elapsed_sec = self.history.elapsed_seconds();
         let prev_elapsed_for_vel = if cam_jumped {
             elapsed_sec
         } else {
@@ -514,35 +491,26 @@ impl Renderer {
         self.scene_gpu
             .update_animated_instances(anim_t, anim_reset_vel, options);
         let dt_sec = (elapsed_sec - self.history.prev_elapsed_sec).clamp(0.001, 0.1);
-        let mut pbr_floats = [0.0f32; 20];
-        pbr_floats[0] = elapsed_sec;
-        pbr_floats[1] = self.history.prev_elapsed_sec;
-        update_dynamic_buffer(
-            &self.gpu.ctx,
-            &self.scratch.cb_pbr_common,
-            cast_slice(&pbr_floats),
-        )?;
+        self.scratch
+            .update_pbr_time(&self.gpu.ctx, elapsed_sec, self.history.prev_elapsed_sec)?;
 
         let eval_env = self
             .scene_gpu
             .env
             .evaluate_at(options.eorzea_hour, camera.pos);
-        let waving_bytes = params::pack_waving_param(
-            eval_env.wind_dir_world,
-            eval_env.wind_strength,
+        let previous_waving = if cam_jumped {
+            None
+        } else {
+            self.history.prev_waving_bytes
+        };
+        let waving_bytes = self.scratch.update_environment_buffers(
+            &self.gpu.ctx,
+            &eval_env,
             options.is_indoor,
             view,
             elapsed_sec,
-        );
-        update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_waving, &waving_bytes)?;
-        let prev_waving = if cam_jumped {
-            waving_bytes
-        } else {
-            self.history.prev_waving_bytes.unwrap_or(waving_bytes)
-        };
-        update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_prev_waving, &prev_waving)?;
-        let wetness_bytes = params::pack_wetness_param(eval_env.wetness_0, eval_env.wetness_1);
-        update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_wetness, &wetness_bytes)?;
+            previous_waving,
+        )?;
 
         self.update_local_shadows(camera, &eval_env, dt_sec, options)?;
         let hdr_scale = self
