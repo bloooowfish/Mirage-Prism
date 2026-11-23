@@ -1,0 +1,171 @@
+use super::animation::ObjectAnimation;
+use super::context::{
+    ChildControllerMask, InheritanceContext, ItemCustomContext, LayerAction, LayerContext,
+};
+use super::{SceneBuilder, fallback_fish_offset};
+use crate::assets::normalize_path;
+use anyhow::Result;
+use glam::{Mat4, Vec3};
+use physis::layer::{ColourState, InstanceObject, RotationState, TransformState};
+
+use physis::layer::SharedGroupInstance;
+impl SceneBuilder<'_> {
+    pub(super) fn add_shared_group(
+        &mut self,
+        obj: &InstanceObject,
+        sg: &SharedGroupInstance,
+        ctx: &LayerContext<'_>,
+        node: ObjectAnimation<'_>,
+        custom: &mut ItemCustomContext,
+    ) -> Result<()> {
+        let InheritanceContext {
+            stain_id,
+            depth,
+            tag_prefix,
+            ..
+        } = ctx.inherited;
+        let LayerContext {
+            action,
+            fixtures,
+            child_sg_overrides,
+            ..
+        } = *ctx;
+        let ObjectAnimation {
+            static_world,
+            step_base_vis,
+            has_move_path,
+            eff_root_world,
+            mut child_chain_owned,
+            has_vis_track,
+            ..
+        } = node;
+        if !step_base_vis && !has_vis_track {
+            return Ok(());
+        }
+        let raw_sgb = normalize_path(&sg.asset_path.value);
+        let mut sg_world = static_world;
+        let mut sg_stain_id = stain_id;
+        let mut target_sgb = match action {
+            LayerAction::ReplaceChandelierSgb(ov) if depth == 0 => ov.clone(),
+            _ => raw_sgb.clone(),
+        };
+
+        if depth == 0
+            && let Some(fix) = fixtures
+        {
+            if raw_sgb.contains("_ci_wid") {
+                if fix.window_style > 0
+                    && let Some(rep) = self.assets.interior_window_sgb(fix.window_style.into())
+                {
+                    target_sgb = rep;
+                }
+                if fix.window_stain > 0 {
+                    sg_stain_id = fix.window_stain;
+                }
+            } else if raw_sgb.contains("_ci_dor") {
+                if fix.door_style > 0
+                    && let Some(rep) = self.assets.interior_door_sgb(fix.door_style.into())
+                {
+                    target_sgb = rep;
+                }
+                if fix.door_stain > 0 {
+                    sg_stain_id = fix.door_stain;
+                }
+            } else if raw_sgb.contains("_cb_dor") {
+                if fix.door_style > 0
+                    && let Some(rep) = self.assets.interior_door_back_sgb(fix.door_style.into())
+                {
+                    target_sgb = rep;
+                }
+                if fix.door_stain > 0 {
+                    sg_stain_id = fix.door_stain;
+                }
+            }
+        }
+
+        if depth == 0
+            && let Some(aq) = &mut custom.aquarium
+        {
+            if target_sgb.contains("/aqa/") && aq.trim_id > 0 {
+                if let Some(rep) = self
+                    .assets
+                    .resolve_aquarium_trim_sgb(&target_sgb, aq.trim_id)
+                {
+                    target_sgb = rep;
+                }
+            } else if target_sgb.contains("/wat/") && aq.water_id > 0 {
+                if let Some(rep) = self
+                    .assets
+                    .resolve_aquarium_water_sgb(&target_sgb, aq.water_id)
+                {
+                    target_sgb = rep;
+                }
+            } else if target_sgb.contains("/gyo/") && !aq.fish_ids.is_empty() {
+                let slot_idx = aq.fish_cursor;
+                aq.fish_cursor += 1;
+                let fish_id = aq.fish_ids.get(slot_idx).copied().unwrap_or(0);
+                if fish_id == 0 {
+                    return Ok(());
+                }
+                let Some(rep) = self.assets.resolve_aquarium_fish_sgb(fish_id) else {
+                    return Ok(());
+                };
+                let local_pos = Vec3::from(obj.transform.translation);
+                if !has_move_path && local_pos.length_squared() < 1e-6 {
+                    let marker_offset = aq
+                        .fish_markers
+                        .get(slot_idx)
+                        .copied()
+                        .unwrap_or_else(|| fallback_fish_offset(&target_sgb, slot_idx));
+                    if marker_offset.length_squared() > 1e-6 {
+                        sg_world *= Mat4::from_translation(marker_offset);
+                        if let Some(last) = child_chain_owned.last_mut() {
+                            last.base_pos = (Vec3::from(last.base_pos) + marker_offset).to_array();
+                        }
+                    }
+                }
+                target_sgb = rep;
+            }
+        } else if custom.material_item_key != 0
+            && target_sgb.contains("0000")
+            && let Some(rep) = self
+                .assets
+                .resolve_custom_sgb(&target_sgb, custom.material_item_key)
+        {
+            target_sgb = rep;
+        }
+
+        if target_sgb.is_empty() {
+            return Ok(());
+        }
+        let child_tag = if obj.name.value.is_empty() {
+            tag_prefix.to_string()
+        } else {
+            format!("{}:{}", tag_prefix, obj.name.value)
+        };
+        let nested_overrides = child_sg_overrides.get(&obj.instance_id).cloned();
+        let child_ctrl_mask = ChildControllerMask {
+            allow_rotation: sg.initial_rotation_state != RotationState::Stopped,
+            allow_transform: sg.initial_transform_state != TransformState::Stop,
+            allow_color: sg.initial_color_state != ColourState::Stop,
+        };
+        if let Err(err) = self.instantiate_sgb(
+            &target_sgb,
+            custom,
+            InheritanceContext {
+                parent_world: sg_world,
+                stain_id: sg_stain_id,
+                tag_prefix: &child_tag,
+                depth: depth + 1,
+                parent_anim_chain: &child_chain_owned,
+                parent_root_world: eff_root_world,
+                ctrl_mask: child_ctrl_mask,
+                ..ctx.inherited
+            },
+            nested_overrides.as_ref(),
+        ) {
+            eprintln!("[scene] warning: missing/bad child SGB {target_sgb}: {err:#}");
+        }
+        Ok(())
+    }
+}

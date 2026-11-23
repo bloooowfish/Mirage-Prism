@@ -1,0 +1,377 @@
+use super::SceneBuilder;
+use super::animation::ObjectAnimation;
+use super::context::{InheritanceContext, ItemCustomContext, LayerAction, LayerContext};
+use crate::assets::normalize_path;
+use crate::scene::lighting::{classify_interior_bgpart_path, convert_light};
+use crate::scene::{DrawItem, VfxInstance, eval_anim_chain};
+use anyhow::Result;
+use glam::Vec4;
+use physis::layer::{InstanceObject, LayerEntryData, ShadowMode};
+use std::collections::HashMap;
+
+use physis::layer::{BgPartInstanceObject, LightInstanceObject, VfxInstanceObject};
+impl SceneBuilder<'_> {
+    pub(super) fn process_instance(
+        &mut self,
+        obj: &InstanceObject,
+        ctx: &LayerContext<'_>,
+        custom: &mut ItemCustomContext,
+    ) -> Result<()> {
+        let node = ObjectAnimation::for_instance(obj, ctx, custom);
+        match &obj.data {
+            LayerEntryData::BgPart(bg) => self.add_bg_part(obj, bg, ctx, node, custom),
+            LayerEntryData::SharedGroup(sg) => self.add_shared_group(obj, sg, ctx, node, custom),
+            LayerEntryData::Light(light) => self.add_light(obj, light, ctx, node),
+            LayerEntryData::Vfx(vfx) => self.add_vfx(obj, vfx, ctx, node),
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) fn add_bg_part(
+        &mut self,
+        obj: &InstanceObject,
+        bg: &BgPartInstanceObject,
+        ctx: &LayerContext<'_>,
+        node: ObjectAnimation<'_>,
+        custom: &mut ItemCustomContext,
+    ) -> Result<()> {
+        let InheritanceContext {
+            parent_world,
+            depth,
+            is_furniture,
+            owner_furniture_id,
+            is_chandelier,
+            tag_prefix,
+            ..
+        } = ctx.inherited;
+        let LayerContext {
+            stain_linear,
+            action,
+            fixtures,
+            ..
+        } = *ctx;
+        let ObjectAnimation {
+            static_world,
+            sgb_initial,
+            step_base_vis,
+            in_chain,
+            eff_root_world,
+            child_chain_owned,
+            has_vis_track,
+            init_ctx,
+            anim_seed,
+            ..
+        } = node;
+        let raw_path = bg.asset_path.value.as_str();
+        if raw_path.is_empty() || raw_path.contains("env_room") {
+            return Ok(());
+        }
+        let mdl_path = normalize_path(raw_path);
+        if custom
+            .aquarium
+            .as_ref()
+            .is_some_and(|aq| aq.trim_id > 0 && mdl_path.contains("_bas00.mdl"))
+        {
+            return Ok(());
+        }
+
+        let default_emissive =
+            !sgb_initial.is_some_and(|s| s.emissive_off.contains(&obj.instance_id));
+        let (eval_world, eval_emissive, eval_vis, eval_color_override) = if in_chain {
+            let ev = eval_anim_chain(
+                eff_root_world.unwrap_or(parent_world),
+                &child_chain_owned,
+                init_ctx,
+                default_emissive,
+                true,
+                true,
+            );
+            (
+                ev.world,
+                ev.emissive,
+                ev.visible,
+                ev.color_override.unwrap_or([0.0; 4]),
+            )
+        } else {
+            (static_world, default_emissive, step_base_vis, [0.0; 4])
+        };
+
+        if !eval_vis && !has_vis_track {
+            self.invisible_bg_parts += 1;
+            return Ok(());
+        }
+
+        let Some(meta) = self.ensure_mdl_meta(&mdl_path)? else {
+            eprintln!("[scene] warning: missing MDL {mdl_path}");
+            return Ok(());
+        };
+
+        let path_action = if depth == 0
+            && let Some(fix) = fixtures
+        {
+            classify_interior_bgpart_path(self.assets, &mdl_path, &fix.interior)
+        } else {
+            None
+        };
+        let eff_action = path_action.as_ref().unwrap_or(action);
+
+        let mut material_overrides = HashMap::new();
+        match eff_action {
+            LayerAction::OverrideBgChangeMtrl(mtrl_path) => {
+                let slot = meta.bg_change_material_index as usize;
+                if slot < meta.material_count {
+                    material_overrides.insert(slot, mtrl_path.clone());
+                }
+            }
+            LayerAction::None | LayerAction::ReplaceChandelierSgb(_) => {}
+        }
+
+        if custom.material_item_key != 0 && material_overrides.is_empty() {
+            let slot = meta.bg_change_material_index as usize;
+            if let Some(default_mtrl) = meta.material_paths.get(slot)
+                && let Some(resolved) = self
+                    .assets
+                    .resolve_custom_material(default_mtrl, custom.material_item_key)
+            {
+                material_overrides.insert(slot, resolved);
+            } else {
+                for (idx, default_mtrl) in meta.material_paths.iter().enumerate() {
+                    if let Some(resolved) = self
+                        .assets
+                        .resolve_custom_material(default_mtrl, custom.material_item_key)
+                    {
+                        material_overrides.insert(idx, resolved);
+                        break;
+                    }
+                }
+            }
+        }
+
+        let cast_dir_shadow =
+            bg.world_light_shadow_mode != ShadowMode::ForceOff && (meta.mdl_flags1 & 0x01) == 0;
+        let cast_omni_shadow =
+            bg.object_light_shadow_mode != ShadowMode::ForceOff && (meta.mdl_flags1 & 0x02) == 0;
+        let clip_distance = if bg.fade_out_distance.is_finite() && bg.fade_out_distance >= 1.0 {
+            bg.fade_out_distance
+        } else if meta.model_clip_distance.is_finite() && meta.model_clip_distance >= 1.0 {
+            meta.model_clip_distance
+        } else {
+            0.0
+        };
+
+        self.expand_bounds(eval_world, meta.bounds_min, meta.bounds_max);
+        let tag = if obj.name.value.is_empty() {
+            tag_prefix.to_string()
+        } else {
+            format!("{}:{}", tag_prefix, obj.name.value)
+        };
+        self.draw_items.push(DrawItem {
+            mdl_path,
+            material_overrides,
+            world: eval_world,
+            root_world: eff_root_world.unwrap_or(eval_world),
+            stain_linear,
+            is_furniture,
+            owner_furniture_id,
+            is_chandelier,
+            cast_dir_shadow,
+            cast_omni_shadow,
+            clip_distance,
+            emissive_enabled: eval_emissive,
+            emissive_override: eval_color_override,
+            base_visible: step_base_vis,
+            visible: eval_vis,
+            anim_seed,
+            anim_chain: child_chain_owned,
+            tag,
+        });
+        Ok(())
+    }
+
+    pub(super) fn add_light(
+        &mut self,
+        obj: &InstanceObject,
+        light: &LightInstanceObject,
+        ctx: &LayerContext<'_>,
+        node: ObjectAnimation<'_>,
+    ) -> Result<()> {
+        let InheritanceContext {
+            parent_world,
+            is_furniture,
+            owner_furniture_id,
+            is_chandelier,
+            ..
+        } = ctx.inherited;
+        let LayerContext {
+            post_color_flags, ..
+        } = *ctx;
+        let ObjectAnimation {
+            static_world,
+            sgb_initial,
+            step_base_vis,
+            in_chain,
+            eff_root_world,
+            child_chain_owned,
+            has_vis_track,
+            has_light_track,
+            init_ctx,
+            anim_seed,
+            ..
+        } = node;
+        let base_light_active = sgb_initial
+            .and_then(|s| s.light_active.get(&obj.instance_id).copied())
+            .unwrap_or(true);
+        if (!step_base_vis && !has_vis_track) || (!base_light_active && !has_light_track) {
+            return Ok(());
+        }
+        let (eval_world, eval_light, eval_vis, eval_color_ov, eval_scalar, eval_is_scalar) =
+            if in_chain {
+                let ev = eval_anim_chain(
+                    eff_root_world.unwrap_or(parent_world),
+                    &child_chain_owned,
+                    init_ctx,
+                    true,
+                    base_light_active,
+                    true,
+                );
+                (
+                    ev.world,
+                    ev.light_active,
+                    ev.visible,
+                    ev.light_color_override,
+                    ev.light_color_scalar_mul,
+                    ev.light_color_is_scalar,
+                )
+            } else {
+                (
+                    static_world,
+                    base_light_active,
+                    step_base_vis,
+                    None,
+                    1.0,
+                    false,
+                )
+            };
+        let post_color = post_color_flags
+            .get(&obj.instance_id)
+            .copied()
+            .unwrap_or([0; 4]);
+        if let Some(mut sl) = convert_light(
+            light,
+            eval_world,
+            is_furniture,
+            owner_furniture_id,
+            is_chandelier,
+            post_color,
+        ) {
+            sl.base_visible = step_base_vis;
+            sl.base_light_active = base_light_active;
+            sl.visible = eval_light && eval_vis;
+            sl.anim_seed = anim_seed;
+            sl.root_world = eff_root_world.unwrap_or(eval_world);
+            sl.anim_chain = child_chain_owned;
+            if let Some(ov) = eval_color_ov
+                && ov[3] > 0.0
+            {
+                if eval_is_scalar {
+                    sl.color_linear = [
+                        sl.base_color_linear[0] * eval_scalar,
+                        sl.base_color_linear[1] * eval_scalar,
+                        sl.base_color_linear[2] * eval_scalar,
+                    ];
+                } else {
+                    sl.color_linear = [ov[0], ov[1], ov[2]];
+                }
+            }
+            self.point_lights.push(sl);
+        }
+        Ok(())
+    }
+
+    pub(super) fn add_vfx(
+        &mut self,
+        obj: &InstanceObject,
+        vfx: &VfxInstanceObject,
+        ctx: &LayerContext<'_>,
+        node: ObjectAnimation<'_>,
+    ) -> Result<()> {
+        let InheritanceContext {
+            parent_world,
+            is_furniture,
+            is_chandelier,
+            ..
+        } = ctx.inherited;
+        let ObjectAnimation {
+            static_world,
+            sgb_initial,
+            step_base_vis,
+            in_chain,
+            eff_root_world,
+            child_chain_owned,
+            has_vis_track,
+            has_vfx_track,
+            init_ctx,
+            anim_seed,
+            ..
+        } = node;
+        let base_vfx_active = sgb_initial
+            .and_then(|s| s.vfx_active.get(&obj.instance_id).copied())
+            .unwrap_or(true);
+        if (!step_base_vis && !has_vis_track) || (!base_vfx_active && !has_vfx_track) {
+            return Ok(());
+        }
+        let (eval_world, eval_vis, eval_vfx_active) = if in_chain {
+            let ev = eval_anim_chain(
+                eff_root_world.unwrap_or(parent_world),
+                &child_chain_owned,
+                init_ctx,
+                true,
+                true,
+                base_vfx_active,
+            );
+            (ev.world, ev.visible, ev.vfx_active)
+        } else {
+            (static_world, step_base_vis, base_vfx_active)
+        };
+        let eval_active = eval_vis && eval_vfx_active;
+        if !eval_active && !has_vis_track && !has_vfx_track {
+            return Ok(());
+        }
+        let raw_path = vfx.asset_path.value.as_str();
+        if !raw_path.is_empty() {
+            let pos = (eval_world * Vec4::W).truncate();
+            if pos.y >= -12.0 {
+                let tint = if vfx.color.red == 0
+                    && vfx.color.green == 0
+                    && vfx.color.blue == 0
+                    && vfx.color.alpha == 0
+                {
+                    [1.0, 1.0, 1.0, 1.0]
+                } else {
+                    // Keep sqrt (gamma-2) authoring space to match retail apricot_* inputs.
+                    [
+                        f32::from(vfx.color.red) / 255.0,
+                        f32::from(vfx.color.green) / 255.0,
+                        f32::from(vfx.color.blue) / 255.0,
+                        (f32::from(vfx.color.alpha) / 255.0).clamp(0.25, 1.0),
+                    ]
+                };
+                self.vfx_instances.push(VfxInstance {
+                    asset_path: normalize_path(raw_path),
+                    world: eval_world,
+                    root_world: eff_root_world.unwrap_or(eval_world),
+                    position: pos,
+                    tint,
+                    from_furniture: is_furniture,
+                    is_chandelier,
+                    base_visible: step_base_vis,
+                    base_vfx_active,
+                    visible: eval_active,
+                    anim_seed,
+                    anim_chain: child_chain_owned,
+                });
+            }
+        }
+        Ok(())
+    }
+}

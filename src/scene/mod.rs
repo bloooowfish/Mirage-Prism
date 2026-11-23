@@ -16,7 +16,7 @@ use physis::lgb::Lgb;
 #[cfg(test)]
 pub use self::builder::resolve_mdl_material_path;
 use self::builder::{
-    ChildControllerMask, ItemCustomContext, ResolvedInteriorFixtures, SceneBuilder,
+    InheritanceContext, ItemCustomContext, ResolvedInteriorFixtures, SceneBuilder,
 };
 pub use self::lighting::InteriorOverrides;
 use self::lighting::load_default_interior_env;
@@ -380,18 +380,14 @@ impl Scene {
         let mut custom_ctx = ItemCustomContext::from_table_options(builder.assets, custom);
         builder.instantiate_sgb(
             &sgb_path,
-            Mat4::IDENTITY,
-            stain_id,
             &mut custom_ctx,
-            true,
-            Some(0),
-            false,
-            &format!("table:{chosen_id}"),
-            0,
+            InheritanceContext::root(
+                Mat4::IDENTITY,
+                stain_id,
+                Some(0),
+                &format!("table:{chosen_id}"),
+            ),
             None,
-            &[],
-            None,
-            ChildControllerMask::default(),
         )?;
 
         let env = load_default_interior_env(builder.assets);
