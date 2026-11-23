@@ -1,4 +1,7 @@
 use std::collections::{HashMap, HashSet};
+use std::f32::consts::TAU;
+
+use glam::{EulerRot, Quat, Vec3};
 
 use crate::assets::{read_f32, read_i32, read_u8, read_u16, read_u32};
 
@@ -12,18 +15,37 @@ pub struct SgbInitialState {
 
 #[derive(Clone, Copy, Debug)]
 pub struct TmfcKeyframe {
+    pub interp: u32,
     pub time_sec: f32,
     pub value: f32,
+    pub in_tangent: f32,
+    pub out_tangent: f32,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct TmfcTrack {
     pub start_sec: f32,
     pub duration_sec: f32,
     pub loop_anim: bool,
+    /// Bitmask from `C013.placement`: bit 0 = pos, bit 1 = rot, bit 2 = scale.
+    pub channel_mask: u8,
     pub pos: [Vec<TmfcKeyframe>; 3],
     pub rot_deg: [Vec<TmfcKeyframe>; 3],
     pub scale: [Vec<TmfcKeyframe>; 3],
+}
+
+impl Default for TmfcTrack {
+    fn default() -> Self {
+        Self {
+            start_sec: 0.0,
+            duration_sec: 0.0,
+            loop_anim: false,
+            channel_mask: 0x07,
+            pos: Default::default(),
+            rot_deg: Default::default(),
+            scale: Default::default(),
+        }
+    }
 }
 
 impl TmfcTrack {
@@ -34,9 +56,10 @@ impl TmfcTrack {
     }
 
     pub fn has_motion(&self) -> bool {
-        self.pos.iter().any(|c| c.len() > 1)
-            || self.rot_deg.iter().any(|c| c.len() > 1)
-            || self.scale.iter().any(|c| c.len() > 1)
+        let pos_m = (self.channel_mask & 0x01) != 0 && self.pos.iter().any(|c| c.len() > 1);
+        let rot_m = (self.channel_mask & 0x02) != 0 && self.rot_deg.iter().any(|c| c.len() > 1);
+        let scl_m = (self.channel_mask & 0x04) != 0 && self.scale.iter().any(|c| c.len() > 1);
+        pos_m || rot_m || scl_m
     }
 
     pub fn max_time_sec(&self) -> f32 {
@@ -61,6 +84,9 @@ impl TmfcTrack {
         fallback_rot_rad: [f32; 3],
         fallback_scale: [f32; 3],
     ) -> ([f32; 3], [f32; 3], [f32; 3]) {
+        if elapsed_sec + 1e-5 < self.start_sec {
+            return (fallback_pos, fallback_rot_rad, fallback_scale);
+        }
         let mut t = (elapsed_sec - self.start_sec).max(0.0);
         if self.duration_sec > 1e-4 {
             if self.loop_anim {
@@ -69,21 +95,33 @@ impl TmfcTrack {
                 t = t.min(self.duration_sec);
             }
         }
-        let p = [
-            eval_curve(&self.pos[0], t, fallback_pos[0]),
-            eval_curve(&self.pos[1], t, fallback_pos[1]),
-            eval_curve(&self.pos[2], t, fallback_pos[2]),
-        ];
-        let r = [
-            eval_curve_deg_or_rad(&self.rot_deg[0], t, fallback_rot_rad[0]),
-            eval_curve_deg_or_rad(&self.rot_deg[1], t, fallback_rot_rad[1]),
-            eval_curve_deg_or_rad(&self.rot_deg[2], t, fallback_rot_rad[2]),
-        ];
-        let s = [
-            eval_curve(&self.scale[0], t, fallback_scale[0]),
-            eval_curve(&self.scale[1], t, fallback_scale[1]),
-            eval_curve(&self.scale[2], t, fallback_scale[2]),
-        ];
+        let p = if (self.channel_mask & 0x01) != 0 {
+            [
+                eval_curve(&self.pos[0], t, fallback_pos[0]),
+                eval_curve(&self.pos[1], t, fallback_pos[1]),
+                eval_curve(&self.pos[2], t, fallback_pos[2]),
+            ]
+        } else {
+            fallback_pos
+        };
+        let r = if (self.channel_mask & 0x02) != 0 {
+            [
+                eval_curve_deg_or_rad(&self.rot_deg[0], t, fallback_rot_rad[0]),
+                eval_curve_deg_or_rad(&self.rot_deg[1], t, fallback_rot_rad[1]),
+                eval_curve_deg_or_rad(&self.rot_deg[2], t, fallback_rot_rad[2]),
+            ]
+        } else {
+            fallback_rot_rad
+        };
+        let s = if (self.channel_mask & 0x04) != 0 {
+            [
+                eval_curve(&self.scale[0], t, fallback_scale[0]),
+                eval_curve(&self.scale[1], t, fallback_scale[1]),
+                eval_curve(&self.scale[2], t, fallback_scale[2]),
+            ]
+        } else {
+            fallback_scale
+        };
         (p, r, s)
     }
 }
@@ -103,10 +141,28 @@ fn eval_curve(keys: &[TmfcKeyframe], t: f32, fallback: f32) -> f32 {
     let a = keys[idx.saturating_sub(1)];
     let b = keys[idx.min(keys.len() - 1)];
     let dt = b.time_sec - a.time_sec;
-    if dt > 1e-6 {
-        a.value + (b.value - a.value) * ((t - a.time_sec) / dt).clamp(0.0, 1.0)
-    } else {
-        b.value
+    if dt <= 1e-6 {
+        return b.value;
+    }
+    let s = ((t - a.time_sec) / dt).clamp(0.0, 1.0);
+    match a.interp {
+        // Mode 0: Cubic Hermite F-curve with in/out tangents (value/sec).
+        0 => {
+            let s2 = s * s;
+            let s3 = s2 * s;
+            let h00 = 2.0 * s3 - 3.0 * s2 + 1.0;
+            let h10 = s3 - 2.0 * s2 + s;
+            let h01 = -2.0 * s3 + 3.0 * s2;
+            let h11 = s3 - s2;
+            h00 * a.value
+                + h10 * (a.out_tangent * dt)
+                + h01 * b.value
+                + h11 * (b.in_tangent * dt)
+        }
+        // Mode 1: Linear interpolation.
+        1 => a.value + (b.value - a.value) * s,
+        // Mode 2+: Step/constant hold.
+        _ => a.value,
     }
 }
 
@@ -153,12 +209,433 @@ impl BoolTrack {
     }
 }
 
+/// Retail 30 fps frame-to-second conversion (`floor(frames * 1000 / 30) / 1000.0`).
+#[inline]
+pub fn sg_frames_to_sec(frames: u32) -> f32 {
+    ((u64::from(frames) * 1000) / 30) as f32 / 1000.0
+}
+
+/// Retail easing curve (`0x140794fb0` / `0x140795080`, `p = 3`).
+///
+/// For ping-pong/pendulum reverse halves (`is_reverse == true`, `u = 1 - frac`), retail swaps
+/// `curve_mode == 2` (Ease-In) and `curve_mode == 3` (Ease-Out) so easing symmetry matches the
+/// direction of travel.
+#[inline]
+pub fn eval_sg_curve(curve_mode: u8, u: f32, is_reverse: bool) -> f32 {
+    let u = u.clamp(0.0, 1.0);
+    match curve_mode {
+        0 => u,
+        1 => {
+            if u < 0.5 {
+                0.5 * (2.0 * u).powi(3)
+            } else {
+                0.5 + 0.5 * (1.0 - (2.0 - 2.0 * u).powi(3))
+            }
+        }
+        2 => {
+            if is_reverse {
+                1.0 - (1.0 - u).powi(3)
+            } else {
+                u.powi(3)
+            }
+        }
+        3 => {
+            if is_reverse {
+                u.powi(3)
+            } else {
+                1.0 - (1.0 - u).powi(3)
+            }
+        }
+        _ => u,
+    }
+}
+
+#[inline]
+fn det_unit_f32(seed: u64) -> f32 {
+    let mut x = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 31;
+    ((x >> 40) as f32) * (1.0 / 16_777_216.0)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SgTransformTimer {
+    pub target: [f32; 3],
+    pub random_range: f32,
+    pub period1_sec: f32,
+    pub period2_sec: f32,
+    pub curve_mode: u8,
+    pub repeat_mode: u8,
+}
+
+impl SgTransformTimer {
+    fn eval_phase(&self, elapsed_sec: f32, loop_anim: bool) -> (u64, f32, f32, bool) {
+        if self.period1_sec <= 1e-5 {
+            return (0, 1.0, 1.0, false);
+        }
+        let raw = elapsed_sec.max(0.0) / self.period1_sec;
+        match self.repeat_mode {
+            // 0: Wrap (0 -> 1, repeat)
+            0 => {
+                if loop_anim {
+                    (raw.floor() as u64, raw.fract(), 1.0, false)
+                } else {
+                    (0, raw.clamp(0.0, 1.0), 1.0, false)
+                }
+            }
+            // 1: Ping-Pong (0 -> 1 -> 0, full cycle = 2 * Period1)
+            1 => {
+                if loop_anim {
+                    let half = raw.floor() as u64;
+                    let frac = raw.fract();
+                    let is_rev = !half.is_multiple_of(2);
+                    let u = if is_rev { 1.0 - frac } else { frac };
+                    (half / 2, u, 1.0, is_rev)
+                } else if raw <= 1.0 {
+                    (0, raw.clamp(0.0, 1.0), 1.0, false)
+                } else {
+                    (0, (2.0 - raw).clamp(0.0, 1.0), 1.0, true)
+                }
+            }
+            // 2: Symmetric Pendulum (0 -> +V -> 0 -> -V -> 0, full cycle = 4 * Period1)
+            2 => {
+                let half = if loop_anim {
+                    raw.floor() as u64
+                } else {
+                    (raw.floor() as u64).min(3)
+                };
+                let frac = if !loop_anim && raw >= 4.0 {
+                    1.0
+                } else {
+                    raw.fract()
+                };
+                let cycle = half / 2;
+                match half % 4 {
+                    0 => (cycle, frac, 1.0, false),
+                    1 => (cycle, 1.0 - frac, 1.0, true),
+                    2 => (cycle, frac, -1.0, false),
+                    _ => (cycle, 1.0 - frac, -1.0, true),
+                }
+            }
+            _ => (0, raw.clamp(0.0, 1.0), 1.0, false),
+        }
+    }
+
+    /// Evaluates delta translation (meters) or delta Euler rotation (radians).
+    pub fn eval_delta(&self, elapsed_sec: f32, loop_anim: bool, seed: u64) -> [f32; 3] {
+        let (cycle, u, sign, is_reverse) = self.eval_phase(elapsed_sec, loop_anim);
+        let s = eval_sg_curve(self.curve_mode, u, is_reverse);
+        let mut out = [0.0f32; 3];
+        for (c, slot) in out.iter_mut().enumerate() {
+            let mut tv = self.target[c];
+            if self.random_range.abs() > 1e-6 && tv.abs() > 1e-6 {
+                let h = det_unit_f32(
+                    seed ^ cycle.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (c as u64 + 1),
+                );
+                tv -= tv * self.random_range * h;
+            }
+            *slot = sign * tv * s;
+        }
+        out
+    }
+
+    /// Evaluates component-wise scale multiplier (mirrors around `1.0` for pendulum mode).
+    pub fn eval_scale_mul(&self, elapsed_sec: f32, loop_anim: bool, seed: u64) -> [f32; 3] {
+        let (cycle, u, sign, is_reverse) = self.eval_phase(elapsed_sec, loop_anim);
+        let s = eval_sg_curve(self.curve_mode, u, is_reverse);
+        let mut out = [1.0f32; 3];
+        for (c, slot) in out.iter_mut().enumerate() {
+            let mut delta = self.target[c] - 1.0;
+            if self.random_range.abs() > 1e-6 && delta.abs() > 1e-6 {
+                let h = det_unit_f32(
+                    seed ^ cycle.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (c as u64 + 17),
+                );
+                delta -= delta * self.random_range * h;
+            }
+            let mul = 1.0 + sign * delta * s;
+            *slot = if self.repeat_mode == 2 {
+                mul.max(0.01)
+            } else {
+                mul
+            };
+        }
+        out
+    }
+}
+
+/// Retail Type 5 `SGTransformActionController`.
+#[derive(Clone, Copy, Debug)]
+pub struct SgTransformController {
+    pub loop_anim: bool,
+    pub translation: Option<SgTransformTimer>,
+    pub rotation: Option<SgTransformTimer>,
+    pub scale: Option<SgTransformTimer>,
+}
+
+/// Retail Type 2 `SGRotationActionController`.
+#[derive(Clone, Copy, Debug)]
+pub struct SgRotationController {
+    /// `0 = X`, `1 = Y`, `2 = Z`.
+    pub axis: u8,
+    /// Signed frames per full 360° revolution at 30 fps.
+    pub period_frames: f32,
+    pub ramp_frames: f32,
+}
+
+impl SgRotationController {
+    pub fn eval_quat(&self, elapsed_sec: f32) -> Quat {
+        let abs_p = self.period_frames.abs();
+        if !abs_p.is_finite() || abs_p <= 1e-4 {
+            return Quat::IDENTITY;
+        }
+        let sign = if self.period_frames >= 0.0 { 1.0 } else { -1.0 };
+        let angle = sign * (TAU / abs_p) * (elapsed_sec.max(0.0) * 30.0);
+        match self.axis {
+            0 => Quat::from_rotation_x(angle),
+            1 => Quat::from_rotation_y(angle),
+            _ => Quat::from_rotation_z(angle),
+        }
+    }
+}
+
+/// Retail Type 4 `SGClockActionController` hand role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SgClockHand {
+    Hour,
+    Minute,
+}
+
+impl SgClockHand {
+    /// Evaluates retail Eorzea-time Z-axis clock hand rotation (`0x140759de0`).
+    pub fn eval_quat(self, eorzea_hour: f32) -> Quat {
+        let t_day = eorzea_hour.rem_euclid(24.0) * 3600.0;
+        let hours = (t_day / 3600.0).floor();
+        let mins = ((t_day % 3600.0) / 60.0).floor();
+        let secs = t_day % 60.0;
+        let angle = match self {
+            Self::Hour => -TAU * (hours / 12.0 + mins / 720.0),
+            Self::Minute => -TAU * (mins / 60.0 + secs / 3600.0),
+        };
+        Quat::from_rotation_z(angle)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SgColorTimer {
+    pub color_mode: bool,
+    pub scalar_mode: bool,
+    pub start_linear: [f32; 3],
+    pub end_linear: [f32; 3],
+    pub start_scalar: f32,
+    pub end_scalar: f32,
+    pub period_sec: f32,
+    pub curve_mode: u8,
+    pub ping_pong: bool,
+}
+
+impl SgColorTimer {
+    pub fn eval_rgb(&self, elapsed_sec: f32) -> Option<[f32; 3]> {
+        if !self.color_mode && !self.scalar_mode {
+            return None;
+        }
+        let (u, is_reverse) = if self.period_sec <= 1e-5 {
+            (0.0, false)
+        } else {
+            let raw = elapsed_sec.max(0.0) / self.period_sec;
+            if self.ping_pong {
+                let half = raw.floor() as u64;
+                let frac = raw.fract();
+                let is_rev = !half.is_multiple_of(2);
+                (if is_rev { 1.0 - frac } else { frac }, is_rev)
+            } else {
+                (raw.fract(), false)
+            }
+        };
+        let s = eval_sg_curve(self.curve_mode, u, is_reverse);
+        if self.color_mode {
+            Some([
+                self.start_linear[0] + (self.end_linear[0] - self.start_linear[0]) * s,
+                self.start_linear[1] + (self.end_linear[1] - self.start_linear[1]) * s,
+                self.start_linear[2] + (self.end_linear[2] - self.start_linear[2]) * s,
+            ])
+        } else {
+            let v = (self.start_scalar + (self.end_scalar - self.start_scalar) * s).max(0.0);
+            Some([v, v, v])
+        }
+    }
+}
+
+/// Retail Type 6 `SGColorActionController` (`ActionController2`).
+#[derive(Clone, Copy, Debug)]
+pub struct SgColorController {
+    pub timer1: Option<SgColorTimer>,
+    pub timer2: Option<SgColorTimer>,
+}
+
+impl SgColorController {
+    pub fn eval_rgba_override(&self, elapsed_sec: f32) -> Option<[f32; 4]> {
+        let rgb = self
+            .timer1
+            .and_then(|t| t.eval_rgb(elapsed_sec))
+            .or_else(|| self.timer2.and_then(|t| t.eval_rgb(elapsed_sec)))?;
+        Some([rgb[0], rgb[1], rgb[2], 1.0])
+    }
+}
+
+/// Retail `SGMovePathActionController` (`ClientPath` + `SharedGroupInstance.move_path_settings`).
+#[derive(Clone, Debug)]
+pub struct MovePathTrack {
+    pub points: Vec<Vec3>,
+    pub duration_sec: f32,
+    pub loop_anim: bool,
+    pub reverse: bool,
+    /// `0 = NoRotate`, `1 = AllAxis`, `2 = YAxisOnly`.
+    pub rotation_mode: u8,
+    pub vertical_swing_range: [f32; 2],
+    pub horizontal_swing_range: [f32; 2],
+    pub swing_move_speed_range: [f32; 2],
+    pub swing_rotation: [f32; 2],
+    pub swing_rotation_speed_range: [f32; 2],
+}
+
+impl MovePathTrack {
+    pub fn eval(&self, elapsed_sec: f32, base_pos: [f32; 3], base_rot: [f32; 3]) -> (Vec3, Quat) {
+        let base_q = Quat::from_euler(EulerRot::XYZ, base_rot[0], base_rot[1], base_rot[2]);
+        if self.points.is_empty() {
+            return (Vec3::from(base_pos), base_q);
+        }
+        if self.points.len() == 1 {
+            return (self.points[0], base_q);
+        }
+        let closed = self.loop_anim && self.points.len() >= 3;
+        let seg_count = if closed {
+            self.points.len()
+        } else {
+            self.points.len() - 1
+        };
+        let mut cum_len = Vec::with_capacity(seg_count + 1);
+        cum_len.push(0.0f32);
+        let mut total = 0.0f32;
+        for i in 0..seg_count {
+            let a = self.points[i];
+            let b = self.points[(i + 1) % self.points.len()];
+            total += a.distance(b);
+            cum_len.push(total);
+        }
+        if total <= 1e-4 {
+            return (self.points[0], base_q);
+        }
+
+        let dur = self.duration_sec.max(1.0);
+        let mut u = elapsed_sec.max(0.0) / dur;
+        u = if self.loop_anim {
+            u.rem_euclid(1.0)
+        } else {
+            u.clamp(0.0, 1.0)
+        };
+        if self.reverse {
+            u = 1.0 - u;
+        }
+        let target_dist = u * total;
+        let seg = cum_len
+            .partition_point(|&d| d <= target_dist)
+            .saturating_sub(1)
+            .min(seg_count - 1);
+        let seg_start = cum_len[seg];
+        let seg_len = (cum_len[seg + 1] - seg_start).max(1e-5);
+        let s = ((target_dist - seg_start) / seg_len).clamp(0.0, 1.0);
+
+        let n = self.points.len();
+        let p0 = if closed {
+            self.points[(seg + n - 1) % n]
+        } else {
+            self.points[seg.saturating_sub(1)]
+        };
+        let p1 = self.points[seg % n];
+        let p2 = self.points[(seg + 1) % n];
+        let p3 = if closed {
+            self.points[(seg + 2) % n]
+        } else {
+            self.points[(seg + 2).min(n - 1)]
+        };
+
+        let s2 = s * s;
+        let s3 = s2 * s;
+        let mut pos = 0.5
+            * ((2.0 * p1)
+                + (-p0 + p2) * s
+                + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * s2
+                + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * s3);
+        let mut tangent = 0.5
+            * ((-p0 + p2)
+                + 2.0 * (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * s
+                + 3.0 * (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * s2);
+        if self.reverse {
+            tangent = -tangent;
+        }
+        let fwd = tangent.normalize_or(Vec3::Z);
+
+        let v_amp = 0.5 * (self.vertical_swing_range[0] + self.vertical_swing_range[1]);
+        let h_amp = 0.5 * (self.horizontal_swing_range[0] + self.horizontal_swing_range[1]);
+        let swing_period = (0.5 * (self.swing_move_speed_range[0] + self.swing_move_speed_range[1]))
+            .max(1.0)
+            / 30.0;
+        if v_amp.abs() > 1e-5 {
+            pos.y += v_amp * (TAU * elapsed_sec / swing_period).sin();
+        }
+        if h_amp.abs() > 1e-5 {
+            let right = Vec3::Y.cross(fwd).normalize_or(Vec3::X);
+            pos += right * (h_amp * (TAU * elapsed_sec / swing_period).cos());
+        }
+
+        let rot = match self.rotation_mode {
+            1 => {
+                let yaw = fwd.x.atan2(fwd.z);
+                let pitch = (-fwd.y).clamp(-1.0, 1.0).asin();
+                Quat::from_euler(EulerRot::YXZ, yaw, pitch, 0.0)
+            }
+            2 => {
+                let horiz = Vec3::new(fwd.x, 0.0, fwd.z);
+                if horiz.length_squared() > 1e-6 {
+                    Quat::from_rotation_y(horiz.x.atan2(horiz.z))
+                } else {
+                    base_q
+                }
+            }
+            _ => base_q,
+        };
+        (pos, rot)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct DynamicNodeTrack {
     pub tmfc: Option<TmfcTrack>,
+    pub tmfc_tracks: Vec<TmfcTrack>,
+    pub transform_ctrl: Option<SgTransformController>,
+    pub rotation_ctrl: Option<SgRotationController>,
+    pub clock_hand: Option<SgClockHand>,
+    pub color_ctrl: Option<SgColorController>,
     pub emissive: Option<BoolTrack>,
     pub light_active: Option<BoolTrack>,
     pub visibility: Option<BoolTrack>,
+    pub vfx_active: Option<BoolTrack>,
+}
+
+impl DynamicNodeTrack {
+    pub fn has_any_track(&self) -> bool {
+        self.tmfc.is_some()
+            || !self.tmfc_tracks.is_empty()
+            || self.transform_ctrl.is_some()
+            || self.rotation_ctrl.is_some()
+            || self.clock_hand.is_some()
+            || self.color_ctrl.is_some()
+            || self.emissive.is_some()
+            || self.light_active.is_some()
+            || self.visibility.is_some()
+            || self.vfx_active.is_some()
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -167,13 +644,40 @@ pub struct SgbTimelineData {
     pub tracks: HashMap<u32, DynamicNodeTrack>,
 }
 
+/// Scans an `SGB1` file for its `SCN1` chunk offset instead of assuming offset `12`.
+pub fn find_scn1_chunk(sgb_bytes: &[u8]) -> Option<usize> {
+    if sgb_bytes.len() < 12 || sgb_bytes.get(0..4) != Some(b"SGB1") {
+        return None;
+    }
+    let chunk_count = read_u32(sgb_bytes, 8).ok()? as usize;
+    let mut pos = 12usize;
+    for _ in 0..chunk_count {
+        if pos + 8 > sgb_bytes.len() {
+            break;
+        }
+        if sgb_bytes.get(pos..pos + 4) == Some(b"SCN1") {
+            return Some(pos);
+        }
+        let sz = read_i32(sgb_bytes, pos + 4).unwrap_or(0);
+        if sz <= 0 {
+            break;
+        }
+        pos = pos.saturating_add(sz as usize);
+    }
+    // Fallback for synthetic test buffers with chunk_count == 0 and SCN1 directly at offset 12
+    if sgb_bytes.get(12..16) == Some(b"SCN1") {
+        return Some(12);
+    }
+    None
+}
+
 /// Evaluates `SCN1` auto-play timelines in an `.sgb` buffer so hidden parts,
 /// emissive parts, and VFX spawn in their authentic default client state.
 pub fn evaluate_sgb_initial_state(sgb_bytes: &[u8]) -> SgbInitialState {
     evaluate_sgb_timelines_inner(sgb_bytes, 0, false).initial
 }
 
-/// Evaluates `SCN1` timelines (both initial state and dynamic looping/state tracks) in an `.sgb` buffer.
+/// Evaluates `SCN1` timelines AND `SGActionController` handlers in an `.sgb` buffer.
 pub fn evaluate_sgb_timelines(sgb_bytes: &[u8], state_index: u8) -> SgbTimelineData {
     evaluate_sgb_timelines_inner(sgb_bytes, state_index, true)
 }
@@ -184,17 +688,23 @@ fn evaluate_sgb_timelines_inner(
     collect_tracks: bool,
 ) -> SgbTimelineData {
     let mut out = SgbTimelineData::default();
-    if sgb_bytes.len() < 0x50
-        || sgb_bytes.get(0..4) != Some(b"SGB1")
-        || sgb_bytes.get(12..16) != Some(b"SCN1")
-    {
+    let Some(scn) = find_scn1_chunk(sgb_bytes) else {
+        return out;
+    };
+    if scn + 0x38 > sgb_bytes.len() {
         return out;
     }
 
-    let scn = 12usize;
+    if collect_tracks {
+        parse_action_controllers(sgb_bytes, scn, &mut out);
+    }
+
     let Ok(off_tl) = read_i32(sgb_bytes, scn + 0x18) else {
         return out;
     };
+    if off_tl <= 0 {
+        return out;
+    }
 
     let Some(tl_sec) = (scn + 8).checked_add_signed(off_tl as isize) else {
         return out;
@@ -275,6 +785,235 @@ fn evaluate_sgb_timelines_inner(
     out
 }
 
+/// Parses retail `SGActionController` pointer table (`ffxiv_dx11.exe` `0x14070468b..0x1407046d0`):
+/// `scn_base + *(i32*)(scn_base + 0x20)` -> `act + *(i32*)(act + 0x20)` -> `arr` + `cnt`.
+fn parse_action_controllers(data: &[u8], scn: usize, out: &mut SgbTimelineData) {
+    let scn_base = scn + 8;
+    let Ok(off_act) = read_i32(data, scn_base + 0x20) else {
+        return;
+    };
+    if off_act <= 0 {
+        return;
+    }
+    let Some(act) = scn_base.checked_add_signed(off_act as isize) else {
+        return;
+    };
+    if act + 0x24 > data.len() {
+        return;
+    }
+    let Ok(lh_off) = read_i32(data, act + 0x20) else {
+        return;
+    };
+    if lh_off <= 0 {
+        return;
+    }
+    let Some(lh) = act.checked_add_signed(lh_off as isize) else {
+        return;
+    };
+    let (Ok(arr_off), Ok(ctrl_cnt)) = (read_i32(data, lh), read_i32(data, lh + 4)) else {
+        return;
+    };
+    if ctrl_cnt <= 0 {
+        return;
+    }
+    let Some(arr) = lh.checked_add_signed(arr_off as isize) else {
+        return;
+    };
+
+    for ci in 0..(ctrl_cnt as usize).min(64) {
+        let Ok(d_off) = read_i32(data, arr + ci * 4) else {
+            break;
+        };
+        let Some(desc) = arr.checked_add_signed(d_off as isize) else {
+            continue;
+        };
+        if desc + 0x18 > data.len() {
+            continue;
+        }
+        let Ok(ctrl_type) = read_i32(data, desc) else {
+            continue;
+        };
+        let enabled = read_u8(data, desc + 4).unwrap_or(0) != 0;
+        if !enabled {
+            continue;
+        }
+        match ctrl_type {
+            // Type 2: SGRotationActionController
+            2 if desc + 0x20 <= data.len() => {
+                let target_id = u32::from(read_u8(data, desc + 0x10).unwrap_or(0));
+                let axis = read_i32(data, desc + 0x14).unwrap_or(1);
+                let period_frames = read_f32(data, desc + 0x18).unwrap_or(0.0);
+                let ramp_frames = read_f32(data, desc + 0x1C).unwrap_or(0.0);
+                if target_id != 0 && period_frames.is_finite() && period_frames.abs() > 1e-4 {
+                    out.tracks.entry(target_id).or_default().rotation_ctrl =
+                        Some(SgRotationController {
+                            axis: axis.clamp(0, 2) as u8,
+                            period_frames,
+                            ramp_frames: if ramp_frames.is_finite() {
+                                ramp_frames.max(0.0)
+                            } else {
+                                0.0
+                            },
+                        });
+                }
+            }
+            // Type 4: SGClockActionController
+            4 if desc + 0x12 <= data.len() => {
+                let hour_id = u32::from(read_u8(data, desc + 0x10).unwrap_or(0));
+                let min_id = u32::from(read_u8(data, desc + 0x11).unwrap_or(0));
+                if hour_id != 0 {
+                    out.tracks.entry(hour_id).or_default().clock_hand = Some(SgClockHand::Hour);
+                }
+                if min_id != 0 {
+                    out.tracks.entry(min_id).or_default().clock_hand = Some(SgClockHand::Minute);
+                }
+            }
+            // Type 5: SGTransformActionController
+            5 if desc + 0x2C <= data.len() => {
+                let t_off = read_i32(data, desc + 0x10).unwrap_or(0);
+                let t_cnt = read_i32(data, desc + 0x14).unwrap_or(0).clamp(0, 16) as usize;
+                let loop_anim = read_u8(data, desc + 0x18).unwrap_or(0) != 0;
+                let tr_off = read_i32(data, desc + 0x20).unwrap_or(0);
+                let rot_off = read_i32(data, desc + 0x24).unwrap_or(0);
+                let scl_off = read_i32(data, desc + 0x28).unwrap_or(0);
+                let translation = parse_transform_timer(data, desc, tr_off);
+                let rotation = parse_transform_timer(data, desc, rot_off);
+                let scale = parse_transform_timer(data, desc, scl_off);
+                if (translation.is_some() || rotation.is_some() || scale.is_some())
+                    && t_cnt > 0
+                    && t_off > 0
+                    && let Some(t_base) = desc.checked_add_signed(t_off as isize)
+                    && t_base + t_cnt <= data.len()
+                {
+                    let ctrl = SgTransformController {
+                        loop_anim,
+                        translation,
+                        rotation,
+                        scale,
+                    };
+                    for &raw_id in &data[t_base..t_base + t_cnt] {
+                        let tid = u32::from(raw_id);
+                        if tid != 0 {
+                            out.tracks.entry(tid).or_default().transform_ctrl = Some(ctrl);
+                        }
+                    }
+                }
+            }
+            // Type 6: SGColorActionController (ActionController2 — coexists with types 1..5)
+            6 if desc + 0x28 <= data.len() => {
+                let t_off = read_i32(data, desc + 0x10).unwrap_or(0);
+                let t_cnt = read_i32(data, desc + 0x14).unwrap_or(0).clamp(0, 16) as usize;
+                let t1_off = read_i32(data, desc + 0x20).unwrap_or(0);
+                let t2_off = read_i32(data, desc + 0x24).unwrap_or(0);
+                let timer1 = parse_color_timer(data, desc, t1_off);
+                let timer2 = parse_color_timer(data, desc, t2_off);
+                if (timer1.is_some() || timer2.is_some())
+                    && t_cnt > 0
+                    && t_off > 0
+                    && let Some(t_base) = desc.checked_add_signed(t_off as isize)
+                    && t_base + t_cnt <= data.len()
+                {
+                    let ctrl = SgColorController { timer1, timer2 };
+                    for &raw_id in &data[t_base..t_base + t_cnt] {
+                        let tid = u32::from(raw_id);
+                        if tid != 0 {
+                            out.tracks.entry(tid).or_default().color_ctrl = Some(ctrl);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn parse_transform_timer(data: &[u8], desc: usize, rel_off: i32) -> Option<SgTransformTimer> {
+    if rel_off <= 0 {
+        return None;
+    }
+    let tm = desc.checked_add_signed(rel_off as isize)?;
+    if tm + 36 > data.len() || read_u8(data, tm).ok()? == 0 {
+        return None;
+    }
+    let tx = read_f32(data, tm + 0x04).ok()?;
+    let ty = read_f32(data, tm + 0x08).ok()?;
+    let tz = read_f32(data, tm + 0x0C).ok()?;
+    if !tx.is_finite() || !ty.is_finite() || !tz.is_finite() {
+        return None;
+    }
+    let random_range = read_f32(data, tm + 0x10).unwrap_or(0.0);
+    let period1_frames = read_u32(data, tm + 0x14).ok()?;
+    let period2_frames = read_u32(data, tm + 0x18).unwrap_or(0);
+    let curve_mode = read_u32(data, tm + 0x1C).unwrap_or(0).min(3) as u8;
+    let repeat_mode = read_u32(data, tm + 0x20).unwrap_or(0).min(2) as u8;
+    Some(SgTransformTimer {
+        target: [tx, ty, tz],
+        random_range: if random_range.is_finite() {
+            random_range
+        } else {
+            0.0
+        },
+        period1_sec: sg_frames_to_sec(period1_frames),
+        period2_sec: sg_frames_to_sec(period2_frames),
+        curve_mode,
+        repeat_mode,
+    })
+}
+
+fn parse_color_timer(data: &[u8], desc: usize, rel_off: i32) -> Option<SgColorTimer> {
+    if rel_off <= 0 {
+        return None;
+    }
+    let tm = desc.checked_add_signed(rel_off as isize)?;
+    if tm + 60 > data.len() || read_u8(data, tm).ok()? == 0 {
+        return None;
+    }
+    let color_mode = read_u8(data, tm + 0x01).unwrap_or(0) != 0;
+    let scalar_mode = read_u8(data, tm + 0x14).unwrap_or(0) != 0;
+    if !color_mode && !scalar_mode {
+        return None;
+    }
+    let s_int = read_f32(data, tm + 0x08).unwrap_or(1.0);
+    let e_int = read_f32(data, tm + 0x10).unwrap_or(1.0);
+    let s_int = if s_int.is_finite() { s_int.max(0.0) } else { 1.0 };
+    let e_int = if e_int.is_finite() { e_int.max(0.0) } else { 1.0 };
+    // Retail `0x14079a040`: linear HDR intensity multiplier applied to linearized sRGB byte color.
+    let start_linear = [
+        (f32::from(data[tm + 4]) / 255.0).powi(2) * s_int,
+        (f32::from(data[tm + 5]) / 255.0).powi(2) * s_int,
+        (f32::from(data[tm + 6]) / 255.0).powi(2) * s_int,
+    ];
+    let end_linear = [
+        (f32::from(data[tm + 12]) / 255.0).powi(2) * e_int,
+        (f32::from(data[tm + 13]) / 255.0).powi(2) * e_int,
+        (f32::from(data[tm + 14]) / 255.0).powi(2) * e_int,
+    ];
+    let start_scalar = read_f32(data, tm + 0x18).unwrap_or(1.0);
+    let end_scalar = read_f32(data, tm + 0x1C).unwrap_or(1.0);
+    let period_frames = read_u32(data, tm + 0x20).unwrap_or(30);
+    let curve_mode = read_u32(data, tm + 0x24).unwrap_or(0).min(3) as u8;
+    let ping_pong = read_u8(data, tm + 0x28).unwrap_or(0) != 0;
+    Some(SgColorTimer {
+        color_mode,
+        scalar_mode,
+        start_linear,
+        end_linear,
+        start_scalar: if start_scalar.is_finite() {
+            start_scalar
+        } else {
+            1.0
+        },
+        end_scalar: if end_scalar.is_finite() {
+            end_scalar
+        } else {
+            1.0
+        },
+        period_sec: sg_frames_to_sec(period_frames),
+        curve_mode,
+        ping_pong,
+    })
+}
+
 fn resolve_state_sub_id(sgb_bytes: &[u8], scn: usize, state_index: u8) -> Option<u32> {
     let off_act = read_i32(sgb_bytes, scn + 0x28).ok()?;
     if off_act > 0
@@ -317,6 +1056,7 @@ enum ParsedTmbNode {
         time: u16,
         duration: i32,
         tmfc_id: i32,
+        placement: i32,
     },
 }
 
@@ -403,12 +1143,14 @@ fn apply_timeline(
                 let c_time = read_u16(data, p + 10).unwrap_or(0);
                 let duration = read_i32(data, p + 12).unwrap_or(0);
                 let tmfc_id = read_i32(data, p + 20).unwrap_or(-1);
+                let placement = read_i32(data, p + 24).unwrap_or(7);
                 nodes.insert(
                     nid,
                     ParsedTmbNode::ModelAnim {
                         time: c_time,
                         duration,
                         tmfc_id,
+                        placement,
                     },
                 );
             }
@@ -461,7 +1203,8 @@ fn apply_timeline(
         let mut c019_keys = Vec::new();
         let mut c109_keys = Vec::new();
         let mut c110_keys = Vec::new();
-        let mut tmfc_track: Option<TmfcTrack> = None;
+        let mut vfx_keys = Vec::new();
+        let mut tmfc_tracks: Vec<TmfcTrack> = Vec::new();
 
         for ev in events {
             match ev {
@@ -469,6 +1212,7 @@ fn apply_timeline(
                     time,
                     duration,
                     tmfc_id,
+                    placement,
                 } => {
                     if collect_tracks
                         && let Ok(tid) = u16::try_from(tmfc_id)
@@ -477,18 +1221,21 @@ fn apply_timeline(
                         let mut track = raw.clone();
                         track.start_sec = f32::from(time) / 30.0;
                         track.loop_anim = loop_anim;
-                        let fallback_dur = if timeline_dur_sec > 0.0 {
+                        track.channel_mask = if placement > 0 {
+                            (placement as u8) & 0x07
+                        } else {
+                            0x07
+                        };
+                        // Preserve exact C013/TMDH loop duration (do NOT inflate to post-duration wraparound keys).
+                        track.duration_sec = if duration > 0 {
+                            duration as f32 / 30.0
+                        } else if timeline_dur_sec > 0.0 {
                             timeline_dur_sec
                         } else {
                             track.max_time_sec()
                         };
-                        track.duration_sec = if duration > 0 {
-                            (duration as f32 / 30.0).max(track.max_time_sec())
-                        } else {
-                            fallback_dur.max(track.max_time_sec())
-                        };
                         if track.has_motion() || forced_state {
-                            tmfc_track = Some(track);
+                            tmfc_tracks.push(track);
                         }
                     }
                 }
@@ -525,16 +1272,29 @@ fn apply_timeline(
                             }
                         }
                         b"C058" => {
-                            out.initial.vfx_active.insert(inst_id, true);
+                            if !loop_anim || time == 0 {
+                                out.initial.vfx_active.insert(inst_id, true);
+                            }
+                            if collect_tracks {
+                                vfx_keys.push((t_sec, true));
+                            }
                         }
                         b"C059" => {
-                            if (arg2 & 0xFF) == 1 && !loop_anim && time == 0 {
-                                out.initial.vfx_active.insert(inst_id, false);
+                            if (arg2 & 0xFF) == 1 {
+                                if !loop_anim && time == 0 {
+                                    out.initial.vfx_active.insert(inst_id, false);
+                                }
+                                if collect_tracks {
+                                    vfx_keys.push((t_sec, false));
+                                }
                             }
                         }
                         b"C140" => {
                             if !loop_anim && time == 0 {
                                 out.initial.vfx_active.insert(inst_id, false);
+                            }
+                            if collect_tracks {
+                                vfx_keys.push((t_sec, false));
                             }
                         }
                         _ => {}
@@ -559,10 +1319,19 @@ fn apply_timeline(
             let vis = make_bool_track(c019_keys);
             let light = make_bool_track(c109_keys);
             let emissive = make_bool_track(c110_keys);
-            if tmfc_track.is_some() || vis.is_some() || light.is_some() || emissive.is_some() {
+            let vfx_active = make_bool_track(vfx_keys);
+            if !tmfc_tracks.is_empty()
+                || vis.is_some()
+                || light.is_some()
+                || emissive.is_some()
+                || vfx_active.is_some()
+            {
                 let entry = out.tracks.entry(inst_id).or_default();
-                if let Some(t) = tmfc_track {
-                    entry.tmfc = Some(t);
+                if !tmfc_tracks.is_empty() {
+                    if entry.tmfc.is_none() {
+                        entry.tmfc = Some(tmfc_tracks[0].clone());
+                    }
+                    entry.tmfc_tracks.extend(tmfc_tracks);
                 }
                 if let Some(v) = vis {
                     entry.visibility = Some(v);
@@ -572,6 +1341,9 @@ fn apply_timeline(
                 }
                 if let Some(e) = emissive {
                     entry.emissive = Some(e);
+                }
+                if let Some(va) = vfx_active {
+                    entry.vfx_active = Some(va);
                 }
             }
         }
@@ -601,12 +1373,26 @@ fn parse_tmfc(data: &[u8], node_start: usize, node_end: usize) -> Option<TmfcTra
         let mut curve = Vec::with_capacity(rcnt);
         for ri in 0..rcnt {
             let r = rpos + ri * 24;
+            let interp = read_u32(data, r).unwrap_or(0);
             let time_frames = read_f32(data, r + 4).ok()?;
             let value = read_f32(data, r + 12).ok()?;
+            let raw_in_tan = read_f32(data, r + 16).unwrap_or(0.0);
+            let raw_out_tan = read_f32(data, r + 20).unwrap_or(0.0);
             if time_frames.is_finite() && value.is_finite() {
                 curve.push(TmfcKeyframe {
+                    interp,
                     time_sec: time_frames / 30.0,
                     value,
+                    in_tangent: if raw_in_tan.is_finite() {
+                        raw_in_tan * 30.0
+                    } else {
+                        0.0
+                    },
+                    out_tangent: if raw_out_tan.is_finite() {
+                        raw_out_tan * 30.0
+                    } else {
+                        0.0
+                    },
                 });
             }
         }
@@ -649,10 +1435,9 @@ pub fn extract_shared_group_overrides(file_bytes: &[u8]) -> HashMap<u32, HashMap
         return out;
     };
     if magic == b"SGB1" {
-        let scn = 12usize;
-        if file_bytes.get(scn..scn + 4) != Some(b"SCN1") {
+        let Some(scn) = find_scn1_chunk(file_bytes) else {
             return out;
-        }
+        };
         let (Ok(off_lg), Ok(num_lg)) = (
             read_i32(file_bytes, scn + 8),
             read_i32(file_bytes, scn + 12),
@@ -760,32 +1545,16 @@ fn collect_layer_sg_overrides(
 /// Reads retail `SharedGroupStainInfo.DefaultStainIndex` from raw `.sgb` `SCN1` housing settings
 /// (`SharedGroup::LoadSgbHousingData` `0x140703fb4..0x140704145`: `*(i32*)(SCN1_payload + 0x2c)` -> `byte[0]`).
 pub fn extract_sgb_default_stain(sgb_bytes: &[u8]) -> u8 {
-    if sgb_bytes.len() < 12 || &sgb_bytes[0..4] != b"SGB1" {
+    let Some(scn) = find_scn1_chunk(sgb_bytes) else {
         return 0;
-    }
-    let chunk_count = read_u32(sgb_bytes, 8).unwrap_or(0) as usize;
-    let mut pos = 12usize;
-    for _ in 0..chunk_count {
-        if pos + 8 > sgb_bytes.len() {
-            break;
-        }
-        let magic = &sgb_bytes[pos..pos + 4];
-        let sz = read_i32(sgb_bytes, pos + 4).unwrap_or(0);
-        if magic == b"SCN1" {
-            let scn_payload = pos + 8;
-            let extra_off = read_i32(sgb_bytes, scn_payload + 0x2c).unwrap_or(0);
-            if extra_off > 0 {
-                return scn_payload
-                    .checked_add(extra_off as usize)
-                    .and_then(|o| sgb_bytes.get(o).copied())
-                    .unwrap_or(0);
-            }
-            return 0;
-        }
-        if sz <= 0 {
-            break;
-        }
-        pos = pos.saturating_add(sz as usize);
+    };
+    let scn_payload = scn + 8;
+    let extra_off = read_i32(sgb_bytes, scn_payload + 0x2c).unwrap_or(0);
+    if extra_off > 0 {
+        return scn_payload
+            .checked_add(extra_off as usize)
+            .and_then(|o| sgb_bytes.get(o).copied())
+            .unwrap_or(0);
     }
     0
 }

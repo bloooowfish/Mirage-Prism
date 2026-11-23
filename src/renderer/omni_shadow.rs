@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use crate::assets::env::EvaluatedEnv;
 use crate::renderer::PreparedBatch;
 use crate::renderer::camera::write_mat4_rows;
-use crate::renderer::culling::Frustum;
+use crate::renderer::culling::{Frustum, dist_sq_point_to_aabb};
 use crate::renderer::shaders::ShaderCache;
 use crate::scene::{SceneLight, SceneLightShape};
 
@@ -89,6 +89,7 @@ pub struct OmniShadowBank {
     /// Maps index into `Scene::point_lights` -> index in `baked`.
     pub light_to_shadow: HashMap<usize, usize>,
     pub baked: Vec<BakedLocalShadow>,
+    dynamic_rebake_cursor: usize,
 }
 
 /// Computes retail `ShadowPlaneNear` / `ShadowPlaneFar` (`near >= 0.1`, `Line` adds `0.5 * sx`).
@@ -217,6 +218,7 @@ impl OmniShadowBank {
             index_cube_srv,
             light_to_shadow,
             baked,
+            dynamic_rebake_cursor: 0,
         })
     }
 
@@ -454,6 +456,233 @@ impl OmniShadowBank {
             ctx.OMSetRenderTargets(None, None);
         }
         Ok(())
+    }
+
+    /// Incrementally re-bakes local shadow maps affected by animated lights or animated shadow casters.
+    /// Returns `true` when every affected shadow map has been updated for the current animation state.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rebake_dynamic_shadows(
+        &mut self,
+        ctx: &ID3D11DeviceContext,
+        shaders: &ShaderCache,
+        ds_shadow: &ID3D11DepthStencilState,
+        rs_shadow_back: &ID3D11RasterizerState,
+        rs_shadow_none: &ID3D11RasterizerState,
+        cb_shadow_proj: &ID3D11Buffer,
+        cb_instancing: &ID3D11Buffer,
+        instance_scratch: &mut [f32],
+        batches: &[PreparedBatch],
+        animated_batch_instances: &[(usize, usize)],
+        lights: &[SceneLight],
+        eval_env: &EvaluatedEnv,
+        show_furniture: bool,
+        max_rebakes: usize,
+    ) -> Result<bool> {
+        if self.baked.is_empty() || max_rebakes == 0 {
+            return Ok(true);
+        }
+
+        let mut animated_casters: Vec<(Option<u32>, Vec3, Vec3)> = Vec::new();
+        for &(bi, ii) in animated_batch_instances {
+            let inst = &batches[bi].instances[ii];
+            if inst.cast_omni_shadow && (show_furniture || !inst.is_furniture) {
+                animated_casters.push((inst.owner_furniture_id, inst.aabb_min, inst.aabb_max));
+            }
+        }
+
+        let mut dirty: Vec<usize> = Vec::new();
+        for (ei, entry) in self.baked.iter().enumerate() {
+            let light_animated = lights
+                .get(entry.light_idx)
+                .is_some_and(|l| !l.anim_chain.is_empty());
+            let caster_nearby = !light_animated
+                && animated_casters.iter().any(|&(owner, bmin, bmax)| {
+                    !should_exclude_self_shadow(entry.owner_furniture_id, owner)
+                        && dist_sq_point_to_aabb(entry.light_pos, bmin, bmax)
+                            <= entry.far * entry.far
+                });
+            if light_animated || caster_nearby {
+                dirty.push(ei);
+            }
+        }
+        if dirty.is_empty() {
+            return Ok(true);
+        }
+
+        let all_covered = max_rebakes >= dirty.len();
+        let count = dirty.len().min(max_rebakes);
+        let start = self.dynamic_rebake_cursor % dirty.len();
+        self.dynamic_rebake_cursor = (start + count) % dirty.len();
+
+        unsafe {
+            ctx.OMSetDepthStencilState(ds_shadow, 0);
+            ctx.VSSetShader(&shaders.shadow_depth_vs, None);
+            ctx.PSSetShader(None, None);
+            ctx.IASetPrimitiveTopology(
+                windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
+            );
+        }
+
+        let tex_bias = Mat4::from_cols(
+            Vec4::new(0.5, 0.0, 0.0, 0.0),
+            Vec4::new(0.0, -0.5, 0.0, 0.0),
+            Vec4::new(0.0, 0.0, 1.0, 0.0),
+            Vec4::new(0.5, 0.5, 0.0, 1.0),
+        );
+
+        let mut active_indices = Vec::with_capacity(64);
+        for step in 0..count {
+            let ei = dirty[(start + step) % dirty.len()];
+            let entry = &mut self.baked[ei];
+            if let Some(l) = lights.get(entry.light_idx)
+                && !l.anim_chain.is_empty()
+            {
+                match entry.kind {
+                    BakedShadowKind::Omni => {
+                        entry.light_pos = l.position;
+                        let proj = perspective_rh_d3d11(
+                            TETRA_FOV_DEG.to_radians(),
+                            1.0,
+                            entry.near,
+                            entry.far,
+                        );
+                        for (k, &dir) in TETRA_FACES.iter().enumerate() {
+                            let tx = (k % 2) as f32 * 0.5;
+                            let ty = (k / 2) as f32 * 0.5;
+                            let tile_bias = Mat4::from_cols(
+                                Vec4::new(0.25, 0.0, 0.0, 0.0),
+                                Vec4::new(0.0, -0.25, 0.0, 0.0),
+                                Vec4::new(0.0, 0.0, 1.0, 0.0),
+                                Vec4::new(tx + 0.25, ty + 0.25, 0.0, 1.0),
+                            );
+                            let view = shadow_look_at_rh_dir(entry.light_pos, dir, Vec3::Y);
+                            entry.face_world_to_atlas[k] = tile_bias * proj * view;
+                        }
+                    }
+                    BakedShadowKind::Spot => {
+                        entry.light_pos = l.position;
+                        entry.light_dir = l.direction;
+                        let proj =
+                            perspective_rh_d3d11(entry.spot_fov_rad, 1.0, entry.near, entry.far);
+                        let view =
+                            shadow_look_at_rh_dir(entry.light_pos, entry.light_dir, Vec3::Y);
+                        entry.face_world_to_atlas[0] = tex_bias * proj * view;
+                    }
+                    BakedShadowKind::Plane => {
+                        entry.light_pos = l.position + l.direction * 0.45;
+                        let (_, shadow_dir, _, m_world_skew) = compute_plane_skew(l, eval_env);
+                        let [hx, hy] = entry.plane_half_extents;
+                        let proj = ortho_rh_d3d11(-hx, hx, -hy, hy, entry.near, entry.far);
+                        let up = (m_world_skew * Vec3::Y).normalize_or(entry.light_up);
+                        let view = shadow_look_at_rh_dir(entry.light_pos, shadow_dir, up);
+                        entry.light_dir = shadow_dir;
+                        entry.light_up = up;
+                        entry.face_world_to_atlas[0] = tex_bias * proj * view;
+                    }
+                }
+            }
+
+            unsafe {
+                ctx.ClearDepthStencilView(&entry.dsv, D3D11_CLEAR_DEPTH.0, 1.0, 0);
+                ctx.OMSetRenderTargets(None, Some(&entry.dsv));
+            }
+            match entry.kind {
+                BakedShadowKind::Omni => {
+                    let proj =
+                        perspective_rh_d3d11(TETRA_FOV_DEG.to_radians(), 1.0, entry.near, entry.far);
+                    for (face_idx, &dir) in TETRA_FACES.iter().enumerate() {
+                        let vp = D3D11_VIEWPORT {
+                            TopLeftX: (face_idx % 2) as f32 * entry.tile_size as f32,
+                            TopLeftY: (face_idx / 2) as f32 * entry.tile_size as f32,
+                            Width: entry.tile_size as f32,
+                            Height: entry.tile_size as f32,
+                            MinDepth: 0.0,
+                            MaxDepth: 1.0,
+                        };
+                        let view = shadow_look_at_rh_dir(entry.light_pos, dir, Vec3::Y);
+                        render_depth_batches(
+                            ctx,
+                            vp,
+                            view,
+                            proj,
+                            shaders,
+                            rs_shadow_back,
+                            rs_shadow_none,
+                            cb_shadow_proj,
+                            cb_instancing,
+                            instance_scratch,
+                            &mut active_indices,
+                            batches,
+                            show_furniture,
+                            entry.owner_furniture_id,
+                        )?;
+                    }
+                }
+                BakedShadowKind::Spot => {
+                    let vp = D3D11_VIEWPORT {
+                        TopLeftX: 0.0,
+                        TopLeftY: 0.0,
+                        Width: entry.tile_size as f32,
+                        Height: entry.tile_size as f32,
+                        MinDepth: 0.0,
+                        MaxDepth: 1.0,
+                    };
+                    let proj = perspective_rh_d3d11(entry.spot_fov_rad, 1.0, entry.near, entry.far);
+                    let view = shadow_look_at_rh_dir(entry.light_pos, entry.light_dir, Vec3::Y);
+                    render_depth_batches(
+                        ctx,
+                        vp,
+                        view,
+                        proj,
+                        shaders,
+                        rs_shadow_back,
+                        rs_shadow_none,
+                        cb_shadow_proj,
+                        cb_instancing,
+                        instance_scratch,
+                        &mut active_indices,
+                        batches,
+                        show_furniture,
+                        entry.owner_furniture_id,
+                    )?;
+                }
+                BakedShadowKind::Plane => {
+                    let vp = D3D11_VIEWPORT {
+                        TopLeftX: 0.0,
+                        TopLeftY: 0.0,
+                        Width: entry.tile_size as f32,
+                        Height: entry.tile_size as f32,
+                        MinDepth: 0.0,
+                        MaxDepth: 1.0,
+                    };
+                    let [hx, hy] = entry.plane_half_extents;
+                    let proj = ortho_rh_d3d11(-hx, hx, -hy, hy, entry.near, entry.far);
+                    let view =
+                        shadow_look_at_rh_dir(entry.light_pos, entry.light_dir, entry.light_up);
+                    render_depth_batches(
+                        ctx,
+                        vp,
+                        view,
+                        proj,
+                        shaders,
+                        rs_shadow_back,
+                        rs_shadow_none,
+                        cb_shadow_proj,
+                        cb_instancing,
+                        instance_scratch,
+                        &mut active_indices,
+                        batches,
+                        show_furniture,
+                        entry.owner_furniture_id,
+                    )?;
+                }
+            }
+        }
+
+        unsafe {
+            ctx.OMSetRenderTargets(None, None);
+        }
+        Ok(all_covered)
     }
 }
 

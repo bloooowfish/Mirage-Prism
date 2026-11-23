@@ -150,6 +150,7 @@ impl Renderer {
             let cache_hit = self.cached_dir_shadow.as_ref().is_some_and(|c| {
                 c.show_furniture == options.show_furniture
                     && c.floor_band == band
+                    && c.anim_epoch == self.anim_motion_epoch
                     && c.key_dir.dot(key_dir) >= 0.99999
                     && c.focus.distance(focus) <= 1.25
             });
@@ -327,6 +328,7 @@ impl Renderer {
                     floor_band: band,
                     key_dir,
                     show_furniture: options.show_furniture,
+                    anim_epoch: self.anim_motion_epoch,
                 });
                 (sv, sp)
             };

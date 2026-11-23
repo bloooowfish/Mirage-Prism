@@ -127,7 +127,7 @@ use crate::renderer::shaders::ShaderCache;
 use crate::renderer::ssr::SsrPipeline;
 use crate::renderer::vfx::VfxRenderer;
 use crate::renderer::water_caustics::WaterCausticsPipeline;
-use crate::scene::{Scene, SceneLight, SceneLightShape, eval_anim_chain};
+use crate::scene::{AnimEvalContext, Scene, SceneLight, SceneLightShape, eval_anim_chain};
 
 pub struct Renderer {
     device: ID3D11Device,
@@ -255,10 +255,16 @@ pub struct Renderer {
     start_time: Instant,
     synthetic_elapsed_sec: Option<f32>,
     prev_elapsed_sec: f32,
+    anim_time_sec: f32,
+    last_wall_elapsed_sec: Option<f32>,
+    prev_enable_sgb_anim: bool,
+    anim_motion_epoch: u64,
+    last_omni_anim_epoch: u64,
     last_plane_shadow_hour: Option<f32>,
-    last_sgb_anim_eval: Option<(bool, f32)>,
+    last_sgb_anim_eval: Option<(bool, f32, f32)>,
     light_flicker_amp: Vec<f32>,
     animated_batch_instances: Vec<(usize, usize)>,
+    animated_batches: Vec<usize>,
     animated_lights: Vec<usize>,
 
     // Staging CPU scratch to minimize allocs per frame
@@ -278,6 +284,7 @@ pub(super) struct CachedDirShadow {
     pub floor_band: u8,
     pub key_dir: Vec3,
     pub show_furniture: bool,
+    pub anim_epoch: u64,
 }
 
 impl Renderer {
@@ -570,11 +577,17 @@ impl Renderer {
         )?;
 
         let mut animated_batch_instances = Vec::new();
+        let mut animated_batches = Vec::new();
         for (bi, b) in batches.iter().enumerate() {
+            let mut batch_has_anim = false;
             for (ii, inst) in b.instances.iter().enumerate() {
                 if !inst.anim_chain.is_empty() {
                     animated_batch_instances.push((bi, ii));
+                    batch_has_anim = true;
                 }
+            }
+            if batch_has_anim {
+                animated_batches.push(bi);
             }
         }
         let animated_lights: Vec<usize> = scene
@@ -845,10 +858,16 @@ impl Renderer {
             start_time: Instant::now(),
             synthetic_elapsed_sec: None,
             prev_elapsed_sec: 0.0,
+            anim_time_sec: 0.0,
+            last_wall_elapsed_sec: None,
+            prev_enable_sgb_anim: true,
+            anim_motion_epoch: 0,
+            last_omni_anim_epoch: 0,
             last_plane_shadow_hour: None,
             last_sgb_anim_eval: None,
             light_flicker_amp,
             animated_batch_instances,
+            animated_batches,
             animated_lights,
             instance_scratch: vec![0.0f32; 33 * 24],
             prev_instance_scratch: vec![0.0f32; 33 * 16],
@@ -870,22 +889,24 @@ impl Renderer {
 
     fn update_animated_instances(
         &mut self,
-        elapsed_sec: f32,
-        cam_jumped: bool,
+        anim_time_sec: f32,
+        reset_vel: bool,
         options: RenderOptions,
     ) {
         if self.animated_batch_instances.is_empty() && self.animated_lights.is_empty() {
             return;
         }
         let t = if options.enable_sgb_anim {
-            elapsed_sec * options.sgb_anim_speed
+            anim_time_sec
         } else {
             0.0
         };
-        if self
-            .last_sgb_anim_eval
-            .is_some_and(|(en, lt)| en == options.enable_sgb_anim && (lt - t).abs() < 1e-6)
-        {
+        let eorzea_hour = options.eorzea_hour;
+        if self.last_sgb_anim_eval.is_some_and(|(en, lt, lh)| {
+            en == options.enable_sgb_anim
+                && (lt - t).abs() < 1e-6
+                && (lh - eorzea_hour).abs() < 1e-5
+        }) {
             // Keep previous-frame transform synced when animation is paused or timestamp unchanged.
             for &(bi, ii) in &self.animated_batch_instances {
                 let inst = &mut self.batches[bi].instances[ii];
@@ -894,29 +915,44 @@ impl Renderer {
             return;
         }
         let first_eval = self.last_sgb_anim_eval.is_none();
-        self.last_sgb_anim_eval = Some((options.enable_sgb_anim, t));
+        self.last_sgb_anim_eval = Some((options.enable_sgb_anim, t, eorzea_hour));
+        let mut any_motion = false;
 
         for &(bi, ii) in &self.animated_batch_instances {
+            let is_lightshaft = self.batches[bi].is_lightshaft;
             let inst = &mut self.batches[bi].instances[ii];
             let old_world = inst.world;
-            let (new_world, new_em, _, new_vis) = eval_anim_chain(
+            let old_vis = inst.visible;
+            let ev = eval_anim_chain(
                 inst.root_world,
                 &inst.anim_chain,
-                t,
+                AnimEvalContext {
+                    time_sec: t,
+                    eorzea_hour,
+                    seed: inst.anim_seed,
+                },
                 inst.base_emissive_enabled,
                 true,
                 true,
             );
-            inst.prev_world = if cam_jumped || first_eval {
-                new_world
+            inst.prev_world = if reset_vel || first_eval {
+                ev.world
             } else {
                 old_world
             };
-            inst.world = new_world;
-            inst.emissive_enabled = new_em;
-            inst.visible = new_vis;
+            inst.world = ev.world;
+            inst.emissive_enabled = ev.emissive;
+            inst.emissive_override = ev.color_override.unwrap_or([0.0; 4]);
+            inst.visible = ev.visible;
+            if old_vis != ev.visible || !old_world.abs_diff_eq(ev.world, 1e-4) {
+                any_motion = true;
+            }
             if let Some((lmin, lmax)) = inst.local_bounds {
-                let (bmin, bmax) = transform_aabb(lmin, lmax, new_world, 0.15);
+                let (mut bmin, mut bmax) = transform_aabb(lmin, lmax, ev.world, 0.15);
+                if is_lightshaft {
+                    bmin -= Vec3::splat(4.5);
+                    bmax += Vec3::splat(4.5);
+                }
                 if bmin.is_finite() && bmax.is_finite() {
                     inst.aabb_min = bmin;
                     inst.aabb_max = bmax;
@@ -924,16 +960,69 @@ impl Renderer {
             }
         }
 
+        for &bi in &self.animated_batches {
+            let batch = &mut self.batches[bi];
+            let mut bmin = Vec3::splat(f32::INFINITY);
+            let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+            for inst in &batch.instances {
+                bmin = bmin.min(inst.aabb_min);
+                bmax = bmax.max(inst.aabb_max);
+            }
+            if bmin.is_finite() && bmax.is_finite() {
+                batch.batch_aabb_min = bmin;
+                batch.batch_aabb_max = bmax;
+            }
+        }
+
         for &li in &self.animated_lights {
             let light = &mut self.scene_lights[li];
-            let (new_world, _, new_active, new_vis) =
-                eval_anim_chain(light.root_world, &light.anim_chain, t, true, true, true);
-            light.world = new_world;
-            light.position = (new_world * glam::Vec4::W).truncate();
-            light.direction = (new_world * glam::Vec4::Z)
+            let old_world = light.world;
+            let old_vis = light.visible;
+            let ev = eval_anim_chain(
+                light.root_world,
+                &light.anim_chain,
+                AnimEvalContext {
+                    time_sec: t,
+                    eorzea_hour,
+                    seed: light.anim_seed,
+                },
+                true,
+                light.base_light_active,
+                true,
+            );
+            light.world = ev.world;
+            light.position = (ev.world * glam::Vec4::W).truncate();
+            light.direction = (ev.world * glam::Vec4::Z)
                 .truncate()
                 .normalize_or(Vec3::NEG_Y);
-            light.visible = new_active && new_vis;
+            let c0 = ev.world.x_axis.truncate();
+            let c1 = ev.world.y_axis.truncate();
+            let c2 = ev.world.z_axis.truncate();
+            light.world_scale = ((c0.length() + c1.length() + c2.length()) / 3.0).max(0.1);
+            light.plane_extents = [c0.length().max(0.01), c1.length().max(0.01)];
+            light.visible = ev.light_active && ev.visible;
+            if let Some(ov) = ev.light_color_override
+                && ov[3] > 0.0
+            {
+                if ev.light_color_is_scalar {
+                    light.color_linear = [
+                        light.base_color_linear[0] * ev.light_color_scalar_mul,
+                        light.base_color_linear[1] * ev.light_color_scalar_mul,
+                        light.base_color_linear[2] * ev.light_color_scalar_mul,
+                    ];
+                } else {
+                    light.color_linear = [ov[0], ov[1], ov[2]];
+                }
+            } else {
+                light.color_linear = light.base_color_linear;
+            }
+            if old_vis != light.visible || !old_world.abs_diff_eq(ev.world, 1e-4) {
+                any_motion = true;
+            }
+        }
+
+        if any_motion {
+            self.anim_motion_epoch = self.anim_motion_epoch.wrapping_add(1);
         }
     }
 
@@ -1073,7 +1162,37 @@ impl Renderer {
         } else {
             self.prev_elapsed_sec
         };
-        self.update_animated_instances(elapsed_sec, cam_jumped, options);
+        let (anim_t, anim_reset_vel) = if let Some(synth) = self.synthetic_elapsed_sec {
+            let t = if options.enable_sgb_anim {
+                synth * options.sgb_anim_speed
+            } else {
+                0.0
+            };
+            (
+                t,
+                cam_jumped || options.enable_sgb_anim != self.prev_enable_sgb_anim,
+            )
+        } else {
+            let dt_wall = self
+                .last_wall_elapsed_sec
+                .map(|prev| (elapsed_sec - prev).clamp(0.0, 0.1))
+                .unwrap_or(0.0);
+            self.last_wall_elapsed_sec = Some(elapsed_sec);
+            if options.enable_sgb_anim {
+                self.anim_time_sec += dt_wall * options.sgb_anim_speed;
+            }
+            let t = if options.enable_sgb_anim {
+                self.anim_time_sec
+            } else {
+                0.0
+            };
+            (
+                t,
+                cam_jumped || options.enable_sgb_anim != self.prev_enable_sgb_anim,
+            )
+        };
+        self.prev_enable_sgb_anim = options.enable_sgb_anim;
+        self.update_animated_instances(anim_t, anim_reset_vel, options);
         let dt_sec = (elapsed_sec - self.prev_elapsed_sec).clamp(0.001, 0.1);
         let mut pbr_floats = [0.0f32; 20];
         pbr_floats[0] = elapsed_sec;
@@ -1116,6 +1235,7 @@ impl Renderer {
             )?;
             self.omni_baked_furniture_state = Some(options.show_furniture);
             self.last_plane_shadow_hour = None;
+            self.last_omni_anim_epoch = self.anim_motion_epoch;
         }
 
         if options.enable_omni_shadows
@@ -1138,6 +1258,32 @@ impl Renderer {
                 options.show_furniture,
             )?;
             self.last_plane_shadow_hour = Some(options.eorzea_hour);
+        }
+
+        if options.enable_omni_shadows && self.anim_motion_epoch != self.last_omni_anim_epoch {
+            let max_rebakes = if self.synthetic_elapsed_sec.is_some() {
+                usize::MAX
+            } else {
+                2
+            };
+            if self.omni_shadows.rebake_dynamic_shadows(
+                &self.ctx,
+                &self.shaders,
+                &self.ds_shadow_depth,
+                &self.rs_omni_shadow_back,
+                &self.rs_omni_shadow_none,
+                &self.cb_shadow_proj,
+                &self.cb_instancing,
+                &mut self.instance_scratch,
+                &self.batches,
+                &self.animated_batch_instances,
+                &self.scene_lights,
+                &eval_env,
+                options.show_furniture,
+                max_rebakes,
+            )? {
+                self.last_omni_anim_epoch = self.anim_motion_epoch;
+            }
         }
 
         if options.enable_omni_shadows {
@@ -1179,6 +1325,11 @@ impl Renderer {
             sky_visibility_scale(options.light_level)
         };
         if options.enable_vfx {
+            self.vfx.update_animated_transforms(
+                anim_t,
+                options.eorzea_hour,
+                options.enable_sgb_anim,
+            );
             self.vfx.step_simulation(
                 elapsed_sec,
                 camera.pos,

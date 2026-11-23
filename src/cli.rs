@@ -28,6 +28,7 @@ pub struct CliArgs {
     pub aquarium_water: u8,
     pub sgb_state: u8,
     pub no_sgb_anim: bool,
+    pub anim_time: f32,
     pub empty_room: bool,
     pub screenshot: Option<PathBuf>,
     pub cam: Option<Vec3>,
@@ -103,6 +104,7 @@ OPTIONS:
   --door-style <id>      Override interior door HousingExterior row ID
   --door-stain <id>      Override interior door stain ID (0..255)
   --no-sgb-anim          Disable dynamic SGB TMFC/emissive/light animations
+  --anim-time <sec>      Starting animation timestamp in seconds for headless captures (default: 0.0)
   --empty-room           Render territory shell + interior fixtures without furniture
   --screenshot <png>     Render offscreen, write PNG, and exit
   --cam <x,y,z>          Initial camera position
@@ -202,6 +204,7 @@ pub fn parse_args() -> Result<CliArgs> {
         aquarium_water: 0,
         sgb_state: 0,
         no_sgb_anim: false,
+        anim_time: 0.0,
         empty_room: false,
         screenshot: None,
         cam: None,
@@ -294,6 +297,13 @@ pub fn parse_args() -> Result<CliArgs> {
             "--aquarium-water" => args.aquarium_water = next("--aquarium-water", &mut it)?.parse()?,
             "--sgb-state" => args.sgb_state = next("--sgb-state", &mut it)?.parse()?,
             "--no-sgb-anim" => args.no_sgb_anim = true,
+            "--anim-time" => {
+                let t: f32 = next("--anim-time", &mut it)?.parse()?;
+                if !t.is_finite() || t < 0.0 {
+                    bail!("Invalid --anim-time value: {t} (expected finite >= 0.0)");
+                }
+                args.anim_time = t;
+            }
             "--empty-room" => args.empty_room = true,
             "--screenshot" => args.screenshot = Some(PathBuf::from(next("--screenshot", &mut it)?)),
             "--cam" => args.cam = Some(parse_vec3(&next("--cam", &mut it)?)?),

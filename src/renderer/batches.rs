@@ -101,11 +101,15 @@ pub(super) fn build_prepared_batches(
                     clip_distance: item.clip_distance,
                     emissive_enabled: item.emissive_enabled,
                     base_emissive_enabled: item.emissive_enabled,
+                    emissive_override: item.emissive_override,
+                    base_visible: item.base_visible,
                     visible: item.visible,
                     local_bounds,
                     aabb_min,
                     aabb_max,
                     always_visible,
+                    is_animated: !item.anim_chain.is_empty(),
+                    anim_seed: item.anim_seed,
                     anim_chain: item.anim_chain.clone(),
                 });
         }
@@ -466,6 +470,7 @@ fn fill_instance_chunk(
         } else {
             1.0
         };
+        scratch[off + 20..off + 24].copy_from_slice(&inst.emissive_override);
     }
 }
 
@@ -530,7 +535,10 @@ fn collect_filtered_indices(
             if !frustum.intersects_aabb(inst.aabb_min, inst.aabb_max) {
                 continue;
             }
-            if use_hiz && hiz.is_aabb_occluded(inst.aabb_min, inst.aabb_max, cam_pos) {
+            if use_hiz
+                && !inst.is_animated
+                && hiz.is_aabb_occluded(inst.aabb_min, inst.aabb_max, cam_pos)
+            {
                 continue;
             }
         }
@@ -797,7 +805,9 @@ impl Renderer {
                     if !frustum.intersects_aabb(inst.aabb_min, inst.aabb_max) {
                         continue;
                     }
-                    if use_hiz && self.hiz.is_aabb_occluded(inst.aabb_min, inst.aabb_max, cam_pos)
+                    if use_hiz
+                        && !inst.is_animated
+                        && self.hiz.is_aabb_occluded(inst.aabb_min, inst.aabb_max, cam_pos)
                     {
                         continue;
                     }
@@ -1068,6 +1078,7 @@ impl Renderer {
                 if inst.always_visible
                     || (frustum.intersects_aabb(inst.aabb_min, inst.aabb_max)
                         && (!use_hiz
+                            || inst.is_animated
                             || !self
                                 .hiz
                                 .is_aabb_occluded(inst.aabb_min, inst.aabb_max, cam_pos)))

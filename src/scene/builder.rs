@@ -4,7 +4,9 @@ use anyhow::{Context, Result, anyhow};
 use glam::{Affine3A, Mat4, Vec3, Vec4};
 use physis::Platform;
 use physis::ReadableFile;
-use physis::layer::{InstanceObject, Layer, LayerEntryData, ShadowMode};
+use physis::layer::{
+    ColourState, InstanceObject, Layer, LayerEntryData, RotationState, ShadowMode, TransformState,
+};
 use physis::lgb::Lgb;
 use physis::sgb::Sgb;
 
@@ -13,12 +15,12 @@ use super::lighting::{
     extract_light_post_color_flags, is_chandelier_layer,
 };
 use super::sgb_timeline::{
-    SgbTimelineData, evaluate_sgb_timelines, extract_sgb_default_stain,
+    MovePathTrack, SgbTimelineData, evaluate_sgb_timelines, extract_sgb_default_stain,
     extract_shared_group_overrides,
 };
 use super::{
-    AnimChainStep, DrawItem, MdlQuickMeta, Scene, SceneLight, TableCustomOptions, VfxInstance,
-    eval_anim_chain,
+    AnimChainStep, AnimEvalContext, DrawItem, MdlQuickMeta, Scene, SceneLight, TableCustomOptions,
+    VfxInstance, eval_anim_chain,
 };
 use crate::assets::env::ZoneEnvironment;
 use crate::assets::mdl::RawMdl;
@@ -170,6 +172,60 @@ fn default_water_for_fish(assets: &GameAssets, fish_ids: &[u32]) -> u8 {
 
 type MemberOverrideMap = HashMap<u32, bool>;
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ChildControllerMask {
+    pub allow_rotation: bool,
+    pub allow_transform: bool,
+    pub allow_color: bool,
+}
+
+impl Default for ChildControllerMask {
+    fn default() -> Self {
+        Self {
+            allow_rotation: true,
+            allow_transform: true,
+            allow_color: true,
+        }
+    }
+}
+
+#[derive(Default)]
+struct ClientPathCollection {
+    by_id: HashMap<u32, Vec<Vec3>>,
+    multi_point: Vec<Vec<Vec3>>,
+}
+
+fn path_total_len(pts: &[Vec3]) -> f32 {
+    if pts.len() < 2 {
+        return 0.0;
+    }
+    let mut sum = 0.0f32;
+    for w in pts.windows(2) {
+        sum += w[0].distance(w[1]);
+    }
+    sum
+}
+
+fn collect_client_paths_from_layer(layer: &Layer, out: &mut ClientPathCollection) {
+    for obj in &layer.objects {
+        if let LayerEntryData::ClientPath(cp) = &obj.data {
+            let cp_mat = Mat4::from(Affine3A::from(obj.transform));
+            let pts: Vec<Vec3> = cp
+                .parent_data
+                .control_points
+                .iter()
+                .map(|pt| cp_mat.transform_point3(Vec3::from(pt.position)))
+                .collect();
+            if !pts.is_empty() {
+                if path_total_len(&pts) > 1e-3 {
+                    out.multi_point.push(pts.clone());
+                }
+                out.by_id.insert(obj.instance_id, pts);
+            }
+        }
+    }
+}
+
 struct CachedSgb {
     sgb: Sgb,
     default_stain_id: u8,
@@ -244,6 +300,12 @@ impl<'a> SceneBuilder<'a> {
     ) -> Result<()> {
         let post_color_flags = extract_light_post_color_flags(lgb_bytes);
         let sg_overrides = extract_shared_group_overrides(lgb_bytes);
+        let mut client_paths = ClientPathCollection::default();
+        for chunk in &lgb.chunks {
+            for layer in &chunk.layers {
+                collect_client_paths_from_layer(layer, &mut client_paths);
+            }
+        }
         let mut custom = ItemCustomContext {
             material_item_key: 0,
             aquarium: None,
@@ -270,6 +332,8 @@ impl<'a> SceneBuilder<'a> {
                     None,
                     &sg_overrides,
                     None,
+                    &client_paths,
+                    ChildControllerMask::default(),
                     None,
                     &[],
                     false,
@@ -313,6 +377,7 @@ impl<'a> SceneBuilder<'a> {
                 None,
                 &[],
                 None,
+                ChildControllerMask::default(),
             ) {
                 eprintln!(
                     "[scene] warning: failed furniture {} ({sgb_path}): {err:#}",
@@ -337,6 +402,8 @@ impl<'a> SceneBuilder<'a> {
         timelines: Option<&SgbTimelineData>,
         child_sg_overrides: &HashMap<u32, MemberOverrideMap>,
         member_overrides: Option<&MemberOverrideMap>,
+        client_paths: &ClientPathCollection,
+        ctrl_mask: ChildControllerMask,
         parent_root_world: Option<Mat4>,
         parent_anim_chain: &[AnimChainStep],
         is_furniture: bool,
@@ -361,6 +428,8 @@ impl<'a> SceneBuilder<'a> {
                 timelines,
                 child_sg_overrides,
                 member_overrides,
+                client_paths,
+                ctrl_mask,
                 parent_root_world,
                 parent_anim_chain,
                 is_furniture,
@@ -387,6 +456,8 @@ impl<'a> SceneBuilder<'a> {
         timelines: Option<&SgbTimelineData>,
         child_sg_overrides: &HashMap<u32, MemberOverrideMap>,
         member_overrides: Option<&MemberOverrideMap>,
+        client_paths: &ClientPathCollection,
+        ctrl_mask: ChildControllerMask,
         parent_root_world: Option<Mat4>,
         parent_anim_chain: &[AnimChainStep],
         is_furniture: bool,
@@ -403,7 +474,88 @@ impl<'a> SceneBuilder<'a> {
             .or_else(|| member_overrides.and_then(|m| m.get(&obj.instance_id).copied()));
         let node_track = timelines.and_then(|t| t.tracks.get(&obj.instance_id));
 
-        let in_chain = !parent_anim_chain.is_empty() || node_track.is_some();
+        let step_base_vis = match &obj.data {
+            LayerEntryData::BgPart(bg) => vis_override.unwrap_or(bg.visible),
+            _ => vis_override != Some(false),
+        };
+        let anim_seed = ((u64::from(owner_furniture_id.unwrap_or(0))) << 32)
+            ^ u64::from(obj.instance_id)
+            ^ ((depth as u64).wrapping_mul(0x9E37_79B9));
+
+        let node_tmfc_tracks = node_track
+            .map(|nt| nt.tmfc_tracks.clone())
+            .unwrap_or_default();
+        let filtered_xform_ctrl = if ctrl_mask.allow_transform {
+            node_track.and_then(|nt| nt.transform_ctrl)
+        } else {
+            None
+        };
+        let filtered_rot_ctrl = if ctrl_mask.allow_rotation {
+            node_track.and_then(|nt| nt.rotation_ctrl)
+        } else {
+            None
+        };
+        let node_clock = node_track.and_then(|nt| nt.clock_hand);
+        let filtered_color_ctrl = if ctrl_mask.allow_color {
+            node_track.and_then(|nt| nt.color_ctrl)
+        } else {
+            None
+        };
+        let node_emissive = node_track.and_then(|nt| nt.emissive.clone());
+        let node_light_active = node_track.and_then(|nt| nt.light_active.clone());
+        let node_visibility = node_track.and_then(|nt| nt.visibility.clone());
+        let node_vfx_active = node_track.and_then(|nt| nt.vfx_active.clone());
+
+        let node_move_path = if let LayerEntryData::SharedGroup(sg) = &obj.data {
+            let mp = &sg.move_path_settings;
+            if mp.mode as i32 == 1 && mp.auto_play && sg.bound_client_path_instance_id != 0 {
+                let raw_sgb_lower = normalize_path(&sg.asset_path.value);
+                let direct_pts = client_paths.by_id.get(&sg.bound_client_path_instance_id);
+                let resolved_pts = if let Some(pts) = direct_pts
+                    && path_total_len(pts) > 1e-3
+                {
+                    Some(pts.clone())
+                } else if depth == 0
+                    && raw_sgb_lower.contains("/gyo/")
+                    && let Some(aq) = custom.aquarium.as_ref()
+                    && let Some(fallback_pts) = client_paths.multi_point.get(aq.fish_cursor)
+                {
+                    Some(fallback_pts.clone())
+                } else {
+                    None
+                };
+                resolved_pts.map(|points| MovePathTrack {
+                    points,
+                    duration_sec: f32::from(mp.time).max(1.0),
+                    loop_anim: mp.loop_animation,
+                    reverse: mp.reverse,
+                    rotation_mode: (mp.rotation as i32).clamp(0, 2) as u8,
+                    vertical_swing_range: mp.vertical_swing_range,
+                    horizontal_swing_range: mp.horizontal_swing_range,
+                    swing_move_speed_range: mp.swing_move_speed_range,
+                    swing_rotation: mp.swing_rotation,
+                    swing_rotation_speed_range: mp.swing_rotation_speed_range,
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let step_has_anim = !node_tmfc_tracks.is_empty()
+            || filtered_xform_ctrl.is_some()
+            || filtered_rot_ctrl.is_some()
+            || node_clock.is_some()
+            || filtered_color_ctrl.is_some()
+            || node_move_path.is_some()
+            || node_emissive.is_some()
+            || node_light_active.is_some()
+            || node_visibility.is_some()
+            || node_vfx_active.is_some();
+
+        let in_chain = !parent_anim_chain.is_empty() || step_has_anim;
+        let has_move_path = node_move_path.is_some();
         let (eff_root_world, mut child_chain_owned): (Option<Mat4>, Vec<AnimChainStep>) = if in_chain {
             let root = parent_root_world.unwrap_or(parent_world);
             let mut chain = parent_anim_chain.to_vec();
@@ -411,10 +563,17 @@ impl<'a> SceneBuilder<'a> {
                 base_pos: obj.transform.translation,
                 base_rot: obj.transform.rotation,
                 base_scale: obj.transform.scale,
-                track: node_track.and_then(|nt| nt.tmfc.clone()),
-                emissive: node_track.and_then(|nt| nt.emissive.clone()),
-                light_active: node_track.and_then(|nt| nt.light_active.clone()),
-                visibility: node_track.and_then(|nt| nt.visibility.clone()),
+                base_visible: step_base_vis,
+                tmfc_tracks: node_tmfc_tracks,
+                transform_ctrl: filtered_xform_ctrl,
+                rotation_ctrl: filtered_rot_ctrl,
+                clock_hand: node_clock,
+                color_ctrl: filtered_color_ctrl,
+                move_path: node_move_path,
+                emissive: node_emissive,
+                light_active: node_light_active,
+                visibility: node_visibility,
+                vfx_active: node_vfx_active,
             });
             (Some(root), chain)
         } else {
@@ -422,10 +581,15 @@ impl<'a> SceneBuilder<'a> {
         };
         let has_vis_track = child_chain_owned.iter().any(|s| s.visibility.is_some());
         let has_light_track = child_chain_owned.iter().any(|s| s.light_active.is_some());
+        let has_vfx_track = child_chain_owned.iter().any(|s| s.vfx_active.is_some());
+        let init_ctx = AnimEvalContext {
+            time_sec: 0.0,
+            eorzea_hour: 12.0,
+            seed: anim_seed,
+        };
 
         match &obj.data {
             LayerEntryData::BgPart(bg) => {
-                let base_vis = vis_override.unwrap_or(bg.visible);
                 let raw_path = bg.asset_path.value.as_str();
                 if raw_path.is_empty() || raw_path.contains("env_room") {
                     return Ok(());
@@ -441,17 +605,23 @@ impl<'a> SceneBuilder<'a> {
 
                 let default_emissive =
                     !sgb_initial.is_some_and(|s| s.emissive_off.contains(&obj.instance_id));
-                let (eval_world, eval_emissive, _, eval_vis) = if in_chain {
-                    eval_anim_chain(
+                let (eval_world, eval_emissive, eval_vis, eval_color_override) = if in_chain {
+                    let ev = eval_anim_chain(
                         eff_root_world.unwrap_or(parent_world),
                         &child_chain_owned,
-                        0.0,
+                        init_ctx,
                         default_emissive,
                         true,
-                        base_vis,
+                        true,
+                    );
+                    (
+                        ev.world,
+                        ev.emissive,
+                        ev.visible,
+                        ev.color_override.unwrap_or([0.0; 4]),
                     )
                 } else {
-                    (static_world, default_emissive, true, base_vis)
+                    (static_world, default_emissive, step_base_vis, [0.0; 4])
                 };
 
                 if !eval_vis && !has_vis_track {
@@ -538,13 +708,16 @@ impl<'a> SceneBuilder<'a> {
                     cast_omni_shadow,
                     clip_distance,
                     emissive_enabled: eval_emissive,
+                    emissive_override: eval_color_override,
+                    base_visible: step_base_vis,
                     visible: eval_vis,
+                    anim_seed,
                     anim_chain: child_chain_owned,
                     tag,
                 });
             }
             LayerEntryData::SharedGroup(sg) => {
-                if vis_override == Some(false) && !has_vis_track {
+                if !step_base_vis && !has_vis_track {
                     return Ok(());
                 }
                 let raw_sgb = normalize_path(&sg.asset_path.value);
@@ -615,7 +788,7 @@ impl<'a> SceneBuilder<'a> {
                             return Ok(());
                         };
                         let local_pos = Vec3::from(obj.transform.translation);
-                        if local_pos.length_squared() < 1e-6 {
+                        if !has_move_path && local_pos.length_squared() < 1e-6 {
                             let marker_offset = aq.fish_markers.get(slot_idx).copied().unwrap_or_else(
                                 || fallback_fish_offset(&target_sgb, slot_idx),
                             );
@@ -647,6 +820,11 @@ impl<'a> SceneBuilder<'a> {
                     format!("{}:{}", tag_prefix, obj.name.value)
                 };
                 let nested_overrides = child_sg_overrides.get(&obj.instance_id).cloned();
+                let child_ctrl_mask = ChildControllerMask {
+                    allow_rotation: sg.initial_rotation_state != RotationState::Stopped,
+                    allow_transform: sg.initial_transform_state != TransformState::Stop,
+                    allow_color: sg.initial_color_state != ColourState::Stop,
+                };
                 if let Err(err) = self.instantiate_sgb(
                     &target_sgb,
                     sg_world,
@@ -660,30 +838,46 @@ impl<'a> SceneBuilder<'a> {
                     nested_overrides.as_ref(),
                     &child_chain_owned,
                     eff_root_world,
+                    child_ctrl_mask,
                 ) {
                     eprintln!("[scene] warning: missing/bad child SGB {target_sgb}: {err:#}");
                 }
             }
             LayerEntryData::Light(light) => {
-                let init_active = vis_override != Some(false)
-                    && sgb_initial
-                        .and_then(|s| s.light_active.get(&obj.instance_id).copied())
-                        != Some(false);
-                if !init_active && !has_light_track && !has_vis_track {
+                let base_light_active = sgb_initial
+                    .and_then(|s| s.light_active.get(&obj.instance_id).copied())
+                    .unwrap_or(true);
+                if (!step_base_vis && !has_vis_track) || (!base_light_active && !has_light_track) {
                     return Ok(());
                 }
-                let (eval_world, _, eval_light, eval_vis) = if in_chain {
-                    eval_anim_chain(
-                        eff_root_world.unwrap_or(parent_world),
-                        &child_chain_owned,
-                        0.0,
-                        true,
-                        init_active,
-                        true,
-                    )
-                } else {
-                    (static_world, true, init_active, true)
-                };
+                let (eval_world, eval_light, eval_vis, eval_color_ov, eval_scalar, eval_is_scalar) =
+                    if in_chain {
+                        let ev = eval_anim_chain(
+                            eff_root_world.unwrap_or(parent_world),
+                            &child_chain_owned,
+                            init_ctx,
+                            true,
+                            base_light_active,
+                            true,
+                        );
+                        (
+                            ev.world,
+                            ev.light_active,
+                            ev.visible,
+                            ev.light_color_override,
+                            ev.light_color_scalar_mul,
+                            ev.light_color_is_scalar,
+                        )
+                    } else {
+                        (
+                            static_world,
+                            base_light_active,
+                            step_base_vis,
+                            None,
+                            1.0,
+                            false,
+                        )
+                    };
                 let post_color = post_color_flags
                     .get(&obj.instance_id)
                     .copied()
@@ -696,33 +890,50 @@ impl<'a> SceneBuilder<'a> {
                     is_chandelier,
                     post_color,
                 ) {
+                    sl.base_visible = step_base_vis;
+                    sl.base_light_active = base_light_active;
                     sl.visible = eval_light && eval_vis;
+                    sl.anim_seed = anim_seed;
                     sl.root_world = eff_root_world.unwrap_or(eval_world);
                     sl.anim_chain = child_chain_owned;
+                    if let Some(ov) = eval_color_ov
+                        && ov[3] > 0.0
+                    {
+                        if eval_is_scalar {
+                            sl.color_linear = [
+                                sl.base_color_linear[0] * eval_scalar,
+                                sl.base_color_linear[1] * eval_scalar,
+                                sl.base_color_linear[2] * eval_scalar,
+                            ];
+                        } else {
+                            sl.color_linear = [ov[0], ov[1], ov[2]];
+                        }
+                    }
                     self.point_lights.push(sl);
                 }
             }
             LayerEntryData::Vfx(vfx) => {
-                if vis_override == Some(false)
-                    || sgb_initial
-                        .and_then(|s| s.vfx_active.get(&obj.instance_id).copied())
-                        == Some(false)
-                {
+                let base_vfx_active = sgb_initial
+                    .and_then(|s| s.vfx_active.get(&obj.instance_id).copied())
+                    .unwrap_or(true);
+                if (!step_base_vis && !has_vis_track) || (!base_vfx_active && !has_vfx_track) {
                     return Ok(());
                 }
-                let (eval_world, _, _, eval_vis) = if in_chain {
-                    eval_anim_chain(
+                let (eval_world, eval_vis, eval_vfx_active) = if in_chain {
+                    let ev = eval_anim_chain(
                         eff_root_world.unwrap_or(parent_world),
                         &child_chain_owned,
-                        0.0,
+                        init_ctx,
                         true,
                         true,
-                        true,
-                    )
+                        base_vfx_active,
+                    );
+                    (ev.world, ev.visible, ev.vfx_active)
                 } else {
-                    (static_world, true, true, true)
+                    (static_world, step_base_vis, base_vfx_active)
                 };
-                if !eval_vis {
+                let eval_active = eval_vis && eval_vfx_active;
+                if !eval_active && !has_vis_track && !has_vfx_track {
                     return Ok(());
                 }
                 let raw_path = vfx.asset_path.value.as_str();
@@ -747,10 +958,16 @@ impl<'a> SceneBuilder<'a> {
                         self.vfx_instances.push(VfxInstance {
                             asset_path: normalize_path(raw_path),
                             world: eval_world,
+                            root_world: eff_root_world.unwrap_or(eval_world),
                             position: pos,
                             tint,
                             from_furniture: is_furniture,
                             is_chandelier,
+                            base_visible: step_base_vis,
+                            base_vfx_active,
+                            visible: eval_active,
+                            anim_seed,
+                            anim_chain: child_chain_owned,
                         });
                     }
                 }
@@ -775,12 +992,15 @@ impl<'a> SceneBuilder<'a> {
         parent_member_overrides: Option<&MemberOverrideMap>,
         parent_anim_chain: &[AnimChainStep],
         parent_root_world: Option<Mat4>,
+        ctrl_mask: ChildControllerMask,
     ) -> Result<()> {
         if depth > 8 {
             return Ok(());
         }
         let sgb_path = normalize_path(sgb_path);
-        let cache_key = (sgb_path.clone(), custom.sgb_state);
+        // Apply global `--sgb-state` only at the root SGB so nested child SGBs keep auto-play timelines.
+        let eff_sgb_state = if depth == 0 { custom.sgb_state } else { 0 };
+        let cache_key = (sgb_path.clone(), eff_sgb_state);
         if !self.sgb_cache.contains_key(&cache_key) {
             let bytes = self
                 .assets
@@ -790,7 +1010,7 @@ impl<'a> SceneBuilder<'a> {
                 .map_err(|e| anyhow!("Failed parsing SGB {sgb_path}: {e:?}"))?;
             let default_stain_id = extract_sgb_default_stain(&bytes);
             let flags = extract_light_post_color_flags(&bytes);
-            let timelines = evaluate_sgb_timelines(&bytes, custom.sgb_state);
+            let timelines = evaluate_sgb_timelines(&bytes, eff_sgb_state);
             let member_overrides = extract_shared_group_overrides(&bytes);
             self.sgb_cache.insert(
                 cache_key.clone(),
@@ -812,6 +1032,14 @@ impl<'a> SceneBuilder<'a> {
             cached.default_stain_id
         };
         let eff_stain_linear = self.assets.stain_rgb(eff_stain_id);
+        let mut client_paths = ClientPathCollection::default();
+        for section in &cached.sgb.sections {
+            for lg in &section.layer_groups {
+                for layer in &lg.layers {
+                    collect_client_paths_from_layer(layer, &mut client_paths);
+                }
+            }
+        }
         if depth == 0
             && let Some(aq) = &mut custom.aquarium
             && aq.fish_markers.is_empty()
@@ -850,6 +1078,8 @@ impl<'a> SceneBuilder<'a> {
                             Some(&cached.timelines),
                             &cached.member_overrides,
                             parent_member_overrides,
+                            &client_paths,
+                            ctrl_mask,
                             parent_root_world,
                             parent_anim_chain,
                             is_furniture,

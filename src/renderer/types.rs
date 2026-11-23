@@ -157,11 +157,15 @@ pub(crate) struct BatchInstance {
     pub(crate) clip_distance: f32,
     pub(crate) emissive_enabled: bool,
     pub(crate) base_emissive_enabled: bool,
+    pub(crate) emissive_override: [f32; 4],
+    pub(crate) base_visible: bool,
     pub(crate) visible: bool,
     pub(crate) local_bounds: Option<(Vec3, Vec3)>,
     pub(crate) aabb_min: Vec3,
     pub(crate) aabb_max: Vec3,
     pub(crate) always_visible: bool,
+    pub(crate) is_animated: bool,
+    pub(crate) anim_seed: u64,
     pub(crate) anim_chain: Vec<crate::scene::AnimChainStep>,
 }
 

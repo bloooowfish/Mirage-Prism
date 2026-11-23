@@ -176,7 +176,7 @@ fn main() -> Result<()> {
         print_renderer_stats(&renderer, t_total_load.as_secs_f64() * 1000.0);
 
         for fi in 0..args.frames.max(1) {
-            renderer.set_synthetic_elapsed(Some((fi as f32) / 30.0));
+            renderer.set_synthetic_elapsed(Some(args.anim_time + (fi as f32) / 30.0));
             renderer.render(&camera, options)?;
         }
         renderer.set_synthetic_elapsed(None);

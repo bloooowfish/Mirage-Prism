@@ -879,6 +879,7 @@ fn r9_plane_light_skew_and_fade_params() {
         world: Mat4::from_translation(Vec3::new(0.0, 2.0, -4.0)),
         root_world: Mat4::from_translation(Vec3::new(0.0, 2.0, -4.0)),
         world_scale: 1.0,
+        base_color_linear: [100.0, 100.0, 100.0],
         color_linear: [100.0, 100.0, 100.0],
         intensity: 10.0,
         falloff_type: LightFalloffType::Cubic,
@@ -893,7 +894,10 @@ fn r9_plane_light_skew_and_fade_params() {
         from_furniture: false,
         owner_furniture_id: None,
         is_chandelier: false,
+        base_visible: true,
+        base_light_active: true,
         visible: true,
+        anim_seed: 0,
         anim_chain: Vec::new(),
         texture_path: None,
         follows_directional_light: true,
@@ -1386,6 +1390,7 @@ fn r10_omni_shadow_20_slots_fov140_bias() {
         world: Mat4::from_translation(pos),
         root_world: Mat4::from_translation(pos),
         world_scale: 1.0,
+        base_color_linear: [1.0, 1.0, 1.0],
         color_linear: [1.0, 1.0, 1.0],
         intensity: 1.0,
         falloff_type: crate::scene::LightFalloffType::Linear,
@@ -1400,7 +1405,10 @@ fn r10_omni_shadow_20_slots_fov140_bias() {
         from_furniture: false,
         owner_furniture_id: None,
         is_chandelier: false,
+        base_visible: true,
+        base_light_active: true,
         visible: true,
+        anim_seed: 0,
         anim_chain: Vec::new(),
         texture_path: None,
         follows_directional_light: false,
@@ -1475,6 +1483,7 @@ fn r10_linelight_capsule_cb() {
         world: Mat4::from_translation(pos),
         root_world: Mat4::from_translation(pos),
         world_scale: 1.0,
+        base_color_linear: [1.0, 0.5, 0.25],
         color_linear: [1.0, 0.5, 0.25],
         intensity: 1.0,
         falloff_type: crate::scene::LightFalloffType::Linear,
@@ -1489,7 +1498,10 @@ fn r10_linelight_capsule_cb() {
         from_furniture: false,
         owner_furniture_id: None,
         is_chandelier: false,
+        base_visible: true,
+        base_light_active: true,
         visible: true,
+        anim_seed: 0,
         anim_chain: Vec::new(),
         texture_path: None,
         follows_directional_light: false,
@@ -4316,4 +4328,585 @@ fn avfx_apricot_tcct_tcat_and_jellyfish_waterfall_parse() {
         "Col.SclA=5.0 must apply before clamp (raw_a={raw_a}, final_a={})",
         tint[3]
     );
+}
+
+#[test]
+fn r18_sg_transform_controller_curves_and_modes() {
+    use crate::scene::sgb_timeline::{SgTransformTimer, eval_sg_curve, sg_frames_to_sec};
+
+    // Retail 30 fps frame-to-second conversion
+    assert!((sg_frames_to_sec(90) - 3.0).abs() < 1e-6);
+    assert!((sg_frames_to_sec(60) - 2.0).abs() < 1e-6);
+    assert!((sg_frames_to_sec(1) - 0.033).abs() < 1e-6);
+
+    // Retail easing curves 0..=3 (p = 3), forward and reverse halves
+    for mode in 0..=3u8 {
+        assert!((eval_sg_curve(mode, 0.0, false) - 0.0).abs() < 1e-6);
+        assert!((eval_sg_curve(mode, 1.0, false) - 1.0).abs() < 1e-6);
+        assert!((eval_sg_curve(mode, 0.0, true) - 0.0).abs() < 1e-6);
+        assert!((eval_sg_curve(mode, 1.0, true) - 1.0).abs() < 1e-6);
+    }
+    assert!((eval_sg_curve(0, 0.25, false) - 0.25).abs() < 1e-6);
+    assert!((eval_sg_curve(1, 0.25, false) - 0.0625).abs() < 1e-6);
+    assert!((eval_sg_curve(1, 0.50, false) - 0.50).abs() < 1e-6);
+    assert!((eval_sg_curve(1, 0.75, false) - 0.9375).abs() < 1e-6);
+    assert!((eval_sg_curve(2, 0.50, false) - 0.125).abs() < 1e-6);
+    assert!((eval_sg_curve(2, 0.50, true) - 0.875).abs() < 1e-6);
+    assert!((eval_sg_curve(3, 0.50, false) - 0.875).abs() < 1e-6);
+    assert!((eval_sg_curve(3, 0.50, true) - 0.125).abs() < 1e-6);
+
+    // Ping-pong reverse midpoint with curve_mode 2 & 3 (retail EaseFn1 0x140794fb0)
+    let ping_c2 = SgTransformTimer {
+        target: [0.0, 1.0, 0.0],
+        random_range: 0.0,
+        period1_sec: 1.0,
+        period2_sec: 0.0,
+        curve_mode: 2,
+        repeat_mode: 1,
+    };
+    assert!((ping_c2.eval_delta(0.5, true, 0)[1] - 0.125).abs() < 1e-5);
+    assert!((ping_c2.eval_delta(1.5, true, 0)[1] - 0.875).abs() < 1e-5);
+    let ping_c3 = SgTransformTimer {
+        curve_mode: 3,
+        ..ping_c2
+    };
+    assert!((ping_c3.eval_delta(0.5, true, 0)[1] - 0.875).abs() < 1e-5);
+    assert!((ping_c3.eval_delta(1.5, true, 0)[1] - 0.125).abs() < 1e-5);
+
+    // Repeat mode 0: Wrap (loop=true) & clamp (loop=false)
+    let wrap = SgTransformTimer {
+        target: [0.0, 2.0, 0.0],
+        random_range: 0.0,
+        period1_sec: 2.0,
+        period2_sec: 0.0,
+        curve_mode: 0,
+        repeat_mode: 0,
+    };
+    assert!((wrap.eval_delta(1.0, true, 0)[1] - 1.0).abs() < 1e-5);
+    assert!((wrap.eval_delta(2.5, true, 0)[1] - 0.5).abs() < 1e-5);
+    assert!((wrap.eval_delta(3.0, false, 0)[1] - 2.0).abs() < 1e-5);
+
+    // Repeat mode 1: Ping-Pong (0 -> V -> 0, full cycle = 2 * Period1)
+    let ping = SgTransformTimer {
+        target: [0.0, 0.1, 0.0],
+        random_range: 0.0,
+        period1_sec: 3.0,
+        period2_sec: 0.0,
+        curve_mode: 0,
+        repeat_mode: 1,
+    };
+    assert!((ping.eval_delta(0.0, true, 0)[1] - 0.0).abs() < 1e-5);
+    assert!((ping.eval_delta(1.5, true, 0)[1] - 0.05).abs() < 1e-5);
+    assert!((ping.eval_delta(3.0, true, 0)[1] - 0.10).abs() < 1e-5);
+    assert!((ping.eval_delta(4.5, true, 0)[1] - 0.05).abs() < 1e-5);
+    assert!((ping.eval_delta(6.0, true, 0)[1] - 0.0).abs() < 1e-5);
+
+    // Repeat mode 2: Symmetric Pendulum (0 -> +V -> 0 -> -V -> 0, full cycle = 4 * Period1)
+    let pend = SgTransformTimer {
+        target: [0.0, 1.0, 0.0],
+        random_range: 0.0,
+        period1_sec: 1.0,
+        period2_sec: 0.0,
+        curve_mode: 0,
+        repeat_mode: 2,
+    };
+    assert!((pend.eval_delta(0.5, true, 0)[1] - 0.5).abs() < 1e-5);
+    assert!((pend.eval_delta(1.0, true, 0)[1] - 1.0).abs() < 1e-5);
+    assert!((pend.eval_delta(2.0, true, 0)[1] - 0.0).abs() < 1e-5);
+    assert!((pend.eval_delta(3.0, true, 0)[1] + 1.0).abs() < 1e-5);
+    assert!((pend.eval_delta(4.0, true, 0)[1] - 0.0).abs() < 1e-5);
+
+    // Scale pendulum mirrors around 1.0 (1.0 -> 1.2 -> 1.0 -> 0.8 -> 1.0)
+    let pend_scale = SgTransformTimer {
+        target: [1.0, 1.2, 1.0],
+        random_range: 0.0,
+        period1_sec: 1.0,
+        period2_sec: 0.0,
+        curve_mode: 0,
+        repeat_mode: 2,
+    };
+    assert!((pend_scale.eval_scale_mul(1.0, true, 0)[1] - 1.2).abs() < 1e-5);
+    assert!((pend_scale.eval_scale_mul(3.0, true, 0)[1] - 0.8).abs() < 1e-5);
+
+    // Deterministic random_range modulation across cycles & seeds
+    let rand_timer = SgTransformTimer {
+        target: [0.0, 1.0, 0.0],
+        random_range: 0.5,
+        period1_sec: 1.0,
+        period2_sec: 0.0,
+        curve_mode: 0,
+        repeat_mode: 1,
+    };
+    let c0 = rand_timer.eval_delta(1.0, true, 42)[1];
+    let c1 = rand_timer.eval_delta(3.0, true, 42)[1];
+    let c0_repeat = rand_timer.eval_delta(1.0, true, 42)[1];
+    assert!((c0 - c0_repeat).abs() < 1e-6, "random_range must be deterministic");
+    assert!((0.5..=1.0).contains(&c0) && (0.5..=1.0).contains(&c1));
+    assert!((c0 - c1).abs() > 1e-4, "distinct cycles should vary deterministically");
+}
+
+#[test]
+fn r18_sg_rotation_clock_color_and_movepath_synthetic() {
+    use crate::scene::sgb_timeline::{
+        BoolTrack, MovePathTrack, SgClockHand, SgColorController, SgColorTimer,
+        SgRotationController, TmfcKeyframe, TmfcTrack,
+    };
+    use crate::scene::{AnimChainStep, AnimEvalContext, eval_anim_chain};
+    use glam::{Mat4, Vec3};
+
+    // SGRotationActionController (axis Y, 60 frames = 2s full revolution)
+    let rot_y = SgRotationController {
+        axis: 1,
+        period_frames: 60.0,
+        ramp_frames: 0.0,
+    };
+    let v_half = rot_y.eval_quat(1.0) * Vec3::Z;
+    assert!((v_half - Vec3::NEG_Z).length() < 1e-4, "1.0s = 180 deg Y spin, got {v_half:?}");
+    let rot_neg = SgRotationController {
+        axis: 2,
+        period_frames: -120.0,
+        ramp_frames: 0.0,
+    };
+    let v_q = rot_neg.eval_quat(1.0) * Vec3::X;
+    assert!((v_q - Vec3::NEG_Y).length() < 1e-4, "negative period reverses Z spin, got {v_q:?}");
+
+    // SGClockActionController (clockwise -TAU around Z)
+    let h3 = SgClockHand::Hour.eval_quat(3.0) * Vec3::Y;
+    assert!((h3 - Vec3::X).length() < 1e-4, "3:00 hour hand -> +X, got {h3:?}");
+    let h6 = SgClockHand::Hour.eval_quat(6.0) * Vec3::Y;
+    assert!((h6 - Vec3::NEG_Y).length() < 1e-4, "6:00 hour hand -> -Y, got {h6:?}");
+    let m15 = SgClockHand::Minute.eval_quat(12.25) * Vec3::Y;
+    assert!((m15 - Vec3::X).length() < 1e-4, "12:15 minute hand -> +X, got {m15:?}");
+
+    // SGColorActionController (color_mode ping-pong & scalar_mode)
+    let color_ctrl = SgColorController {
+        timer1: Some(SgColorTimer {
+            color_mode: true,
+            scalar_mode: false,
+            start_linear: [0.0, 0.0, 1.0],
+            end_linear: [1.0, 0.0, 0.0],
+            start_scalar: 0.0,
+            end_scalar: 1.0,
+            period_sec: 2.0,
+            curve_mode: 0,
+            ping_pong: true,
+        }),
+        timer2: None,
+    };
+    let col0 = color_ctrl.eval_rgba_override(0.0).unwrap();
+    let col1 = color_ctrl.eval_rgba_override(1.0).unwrap();
+    let col2 = color_ctrl.eval_rgba_override(2.0).unwrap();
+    assert!((col0[2] - 1.0).abs() < 1e-5 && col0[0].abs() < 1e-5);
+    assert!((col1[0] - 0.5).abs() < 1e-5 && (col1[2] - 0.5).abs() < 1e-5);
+    assert!((col2[0] - 1.0).abs() < 1e-5 && col2[2].abs() < 1e-5);
+
+    // MovePathTrack Catmull-Rom loop + YAxisOnly rotation
+    let mp = MovePathTrack {
+        points: vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 2.0),
+            Vec3::new(0.0, 0.0, 2.0),
+        ],
+        duration_sec: 4.0,
+        loop_anim: true,
+        reverse: false,
+        rotation_mode: 2,
+        vertical_swing_range: [0.0, 0.0],
+        horizontal_swing_range: [0.0, 0.0],
+        swing_move_speed_range: [0.0, 0.0],
+        swing_rotation: [0.0, 0.0],
+        swing_rotation_speed_range: [0.0, 0.0],
+    };
+    let (p0, _) = mp.eval(0.0, [0.0; 3], [0.0; 3]);
+    let (p1, q1) = mp.eval(1.0, [0.0; 3], [0.0; 3]);
+    let (p2, _) = mp.eval(2.0, [0.0; 3], [0.0; 3]);
+    assert!((p0 - Vec3::new(0.0, 0.0, 0.0)).length() < 1e-3);
+    assert!((p1 - Vec3::new(2.0, 0.0, 0.0)).length() < 1e-3);
+    assert!((p2 - Vec3::new(2.0, 0.0, 2.0)).length() < 1e-3);
+    assert!((q1 * Vec3::Z).y.abs() < 1e-5, "YAxisOnly must stay horizontal");
+
+    // TMFC Hermite vs Linear vs Step, channel_mask, negative/wrap keys, start_sec fallback
+    let mut tmfc = TmfcTrack {
+        start_sec: 1.0,
+        duration_sec: 2.0,
+        loop_anim: true,
+        channel_mask: 0x02, // rot only!
+        ..Default::default()
+    };
+    tmfc.pos[0] = vec![
+        TmfcKeyframe {
+            interp: 1,
+            time_sec: 0.0,
+            value: 99.0,
+            in_tangent: 0.0,
+            out_tangent: 0.0,
+        },
+        TmfcKeyframe {
+            interp: 1,
+            time_sec: 2.0,
+            value: 199.0,
+            in_tangent: 0.0,
+            out_tangent: 0.0,
+        },
+    ];
+    tmfc.rot_deg[1] = vec![
+        TmfcKeyframe {
+            interp: 0,
+            time_sec: 0.0,
+            value: 0.0,
+            in_tangent: 0.0,
+            out_tangent: 180.0,
+        },
+        TmfcKeyframe {
+            interp: 2,
+            time_sec: 1.0,
+            value: 90.0,
+            in_tangent: 0.0,
+            out_tangent: 0.0,
+        },
+        TmfcKeyframe {
+            interp: 1,
+            time_sec: 2.0,
+            value: 180.0,
+            in_tangent: 0.0,
+            out_tangent: 0.0,
+        },
+    ];
+    // Before start_sec: fallback unchanged
+    let (fp, fr, _) = tmfc.eval(0.5, [1.0, 2.0, 3.0], [0.0, 0.25, 0.0], [1.0; 3]);
+    assert_eq!(fp, [1.0, 2.0, 3.0]);
+    assert!((fr[1] - 0.25).abs() < 1e-6);
+    // At t=1.5 (local t=0.5): Hermite overshoot above linear 45 deg, pos masked off!
+    let (ep, er, _) = tmfc.eval(1.5, [1.0, 2.0, 3.0], [0.0; 3], [1.0; 3]);
+    assert_eq!(ep, [1.0, 2.0, 3.0], "channel_mask=0x02 must ignore TMFC pos");
+    assert!(
+        er[1].to_degrees() > 55.0,
+        "Hermite out_tangent=180 should arch above linear 45 deg, got {}",
+        er[1].to_degrees()
+    );
+    // At t=2.5 (local t=1.5): Step hold keeps 90 deg until t=2.0
+    let (_, er_step, _) = tmfc.eval(2.5, [0.0; 3], [0.0; 3], [1.0; 3]);
+    assert!((er_step[1].to_degrees() - 90.0).abs() < 1e-4);
+
+    // Parent-child visibility AND + base_visible=false with C019 turning true
+    let parent_step = AnimChainStep {
+        base_pos: [0.0; 3],
+        base_rot: [0.0; 3],
+        base_scale: [1.0; 3],
+        base_visible: true,
+        tmfc_tracks: Vec::new(),
+        transform_ctrl: None,
+        rotation_ctrl: None,
+        clock_hand: None,
+        color_ctrl: None,
+        move_path: None,
+        emissive: None,
+        light_active: None,
+        visibility: Some(BoolTrack {
+            duration_sec: 4.0,
+            loop_anim: false,
+            keys: vec![(0.0, true), (2.0, false)],
+        }),
+        vfx_active: None,
+    };
+    let child_step = AnimChainStep {
+        base_pos: [0.0; 3],
+        base_rot: [0.0; 3],
+        base_scale: [1.0; 3],
+        base_visible: false,
+        tmfc_tracks: Vec::new(),
+        transform_ctrl: None,
+        rotation_ctrl: None,
+        clock_hand: None,
+        color_ctrl: None,
+        move_path: None,
+        emissive: None,
+        light_active: None,
+        visibility: Some(BoolTrack {
+            duration_sec: 4.0,
+            loop_anim: false,
+            keys: vec![(1.0, true)],
+        }),
+        vfx_active: None,
+    };
+    let chain = [parent_step, child_step];
+    let ev0 = eval_anim_chain(Mat4::IDENTITY, &chain, AnimEvalContext { time_sec: 0.0, ..Default::default() }, true, true, true);
+    let ev1 = eval_anim_chain(Mat4::IDENTITY, &chain, AnimEvalContext { time_sec: 1.5, ..Default::default() }, true, true, true);
+    let ev2 = eval_anim_chain(Mat4::IDENTITY, &chain, AnimEvalContext { time_sec: 2.5, ..Default::default() }, true, true, true);
+    assert!(!ev0.visible, "child starts base_visible=false before key at 1.0s");
+    assert!(ev1.visible, "both parent and child are visible at 1.5s");
+    assert!(!ev2.visible, "parent hidden at 2.5s must hide child even though child is true");
+}
+
+#[test]
+fn r18_real_housing_animations_sqpack() {
+    use crate::scene::sgb_timeline::{SgClockHand, evaluate_sgb_timelines};
+    use crate::scene::{AnimEvalContext, Scene, TableCustomOptions, eval_anim_chain};
+
+    let game = Path::new(GAME_DIR);
+    if !game.exists() {
+        println!("Skipping test: game dir not present");
+        return;
+    }
+    let mut assets = GameAssets::open(game).expect("open GameAssets");
+
+    // 1. Jellyfish Lamp (cat=766, fun_b0_m0710.sgb -> fun_b0_m0710a.sgb + igene_0710_u.avfx)
+    let m0710 = assets
+        .read_bytes("bgcommon/hou/indoor/general/0710/asset/fun_b0_m0710.sgb")
+        .unwrap();
+    let tl_710 = evaluate_sgb_timelines(&m0710, 0);
+    let outer_ctrl = tl_710
+        .tracks
+        .get(&1)
+        .and_then(|t| t.transform_ctrl)
+        .expect("expected CTRL_5 on id=1 in fun_b0_m0710.sgb");
+    assert!(outer_ctrl.loop_anim);
+    let tr = outer_ctrl.translation.expect("expected translation timer");
+    assert!((tr.target[1] - 0.1).abs() < 1e-4);
+    assert!((tr.period1_sec - 3.0).abs() < 1e-4);
+    assert_eq!(tr.repeat_mode, 1);
+    assert!(
+        tl_710.tracks.get(&2).and_then(|t| t.transform_ctrl).is_none(),
+        "point light id=2 must not be targeted by outer CTRL_5"
+    );
+
+    let m0710a = assets
+        .read_bytes("bgcommon/hou/indoor/general/0710/asset/fun_b0_m0710a.sgb")
+        .unwrap();
+    let tl_710a = evaluate_sgb_timelines(&m0710a, 0);
+    let inner_ctrl = tl_710a
+        .tracks
+        .get(&2)
+        .and_then(|t| t.transform_ctrl)
+        .expect("expected CTRL_5 on id=2 in fun_b0_m0710a.sgb");
+    let sc = inner_ctrl.scale.expect("expected scale timer on tentacles");
+    assert!((sc.target[1] - 1.2).abs() < 1e-4);
+    assert!((sc.period1_sec - 2.0).abs() < 1e-4);
+    assert_eq!(sc.repeat_mode, 1);
+
+    // Full Scene::build_table_only for Jellyfish Lamp (cat=766)
+    let jf_scene = Scene::build_table_only(&mut assets, Some(766), 0, &TableCustomOptions::default())
+        .expect("build Jellyfish Lamp scene");
+    let bell = jf_scene
+        .draw_items
+        .iter()
+        .find(|d| d.mdl_path.contains("fun_b0_m0710a.mdl"))
+        .expect("bell draw item");
+    let tentacles = jf_scene
+        .draw_items
+        .iter()
+        .find(|d| d.mdl_path.contains("fun_b0_m0710b.mdl"))
+        .expect("tentacles draw item");
+    let jf_vfx = jf_scene
+        .vfx_instances
+        .iter()
+        .find(|v| v.asset_path.contains("igene_0710_u.avfx"))
+        .expect("jellyfish VFX instance");
+    assert!(!bell.anim_chain.is_empty());
+    assert!(!tentacles.anim_chain.is_empty());
+    assert!(!jf_vfx.anim_chain.is_empty(), "jellyfish VFX must inherit outer bob chain");
+
+    let bell_t0 = eval_anim_chain(bell.root_world, &bell.anim_chain, AnimEvalContext { time_sec: 0.0, ..Default::default() }, true, true, true);
+    let bell_t3 = eval_anim_chain(bell.root_world, &bell.anim_chain, AnimEvalContext { time_sec: 3.0, ..Default::default() }, true, true, true);
+    let bell_t6 = eval_anim_chain(bell.root_world, &bell.anim_chain, AnimEvalContext { time_sec: 6.0, ..Default::default() }, true, true, true);
+    assert!((bell_t0.world.w_axis.y - 0.60).abs() < 1e-3);
+    assert!((bell_t3.world.w_axis.y - 0.70).abs() < 1e-3);
+    assert!((bell_t6.world.w_axis.y - 0.60).abs() < 1e-3);
+
+    let tent_t0 = eval_anim_chain(tentacles.root_world, &tentacles.anim_chain, AnimEvalContext { time_sec: 0.0, ..Default::default() }, true, true, true);
+    let tent_t2 = eval_anim_chain(tentacles.root_world, &tentacles.anim_chain, AnimEvalContext { time_sec: 2.0, ..Default::default() }, true, true, true);
+    let tent_t4 = eval_anim_chain(tentacles.root_world, &tentacles.anim_chain, AnimEvalContext { time_sec: 4.0, ..Default::default() }, true, true, true);
+    assert!((tent_t0.world.y_axis.truncate().length() - 1.0).abs() < 1e-3);
+    assert!((tent_t2.world.y_axis.truncate().length() - 1.2).abs() < 1e-3);
+    assert!((tent_t4.world.y_axis.truncate().length() - 1.0).abs() < 1e-3);
+
+    let vfx_t0 = eval_anim_chain(jf_vfx.root_world, &jf_vfx.anim_chain, AnimEvalContext { time_sec: 0.0, ..Default::default() }, true, true, true);
+    let vfx_t3 = eval_anim_chain(jf_vfx.root_world, &jf_vfx.anim_chain, AnimEvalContext { time_sec: 3.0, ..Default::default() }, true, true, true);
+    assert!(((vfx_t3.world.w_axis.y - vfx_t0.world.w_axis.y) - 0.10).abs() < 1e-3);
+
+    // Root-only --sgb-state must not clobber child SGB auto-play animations
+    let jf_state1 = Scene::build_table_only(
+        &mut assets,
+        Some(766),
+        0,
+        &TableCustomOptions {
+            sgb_state: 1,
+            ..Default::default()
+        },
+    )
+    .expect("build Jellyfish Lamp state=1");
+    let tent_s1 = jf_state1
+        .draw_items
+        .iter()
+        .find(|d| d.mdl_path.contains("fun_b0_m0710b.mdl"))
+        .expect("tentacles in state=1");
+    assert!(
+        tent_s1.anim_chain.iter().any(|s| s.transform_ctrl.is_some()),
+        "child SGB CTRL_5 must remain active when root uses --sgb-state 1"
+    );
+
+    // 2. SGRotationActionController (Summoning Bell fun_b0_m0022.sgb & Crystal Bell fun_b0_m0370.sgb)
+    for path in [
+        "bgcommon/hou/indoor/general/0022/asset/fun_b0_m0022.sgb",
+        "bgcommon/hou/indoor/general/0370/asset/fun_b0_m0370.sgb",
+    ] {
+        let bytes = assets.read_bytes(path).unwrap();
+        let tl = evaluate_sgb_timelines(&bytes, 0);
+        let rc = tl
+            .tracks
+            .values()
+            .find_map(|n| n.rotation_ctrl)
+            .unwrap_or_else(|| panic!("expected SGRotationController in {path}"));
+        assert!(rc.period_frames.abs() > 1.0);
+        let q0 = rc.eval_quat(0.0);
+        let q1 = rc.eval_quat(1.0);
+        assert!(q0.angle_between(q1) > 0.05, "expected rotation over 1s in {path}");
+    }
+
+    // 3. SGClockActionController (Korpokkur Chronometer fun_b0_m1197 & Rousing Chronometer fun_b0_m1176)
+    for path in [
+        "bgcommon/hou/indoor/general/1197/asset/fun_b0_m1197.sgb",
+        "bgcommon/hou/indoor/general/1176/asset/fun_b0_m1176.sgb",
+    ] {
+        let bytes = assets.read_bytes(path).unwrap();
+        let tl = evaluate_sgb_timelines(&bytes, 0);
+        let has_hour = tl.tracks.values().any(|n| n.clock_hand == Some(SgClockHand::Hour));
+        let has_min = tl.tracks.values().any(|n| n.clock_hand == Some(SgClockHand::Minute));
+        assert!(has_hour && has_min, "expected Hour+Minute clock hands in {path}");
+    }
+
+    // 4. SGColorActionController & dual-controller coexistence (fun_b0_m0446 & fun_b0_m0705)
+    let m0446 = assets
+        .read_bytes("bgcommon/hou/indoor/general/0446/asset/fun_b0_m0446.sgb")
+        .unwrap();
+    let tl_446 = evaluate_sgb_timelines(&m0446, 0);
+    let col_446 = tl_446
+        .tracks
+        .values()
+        .find_map(|n| n.color_ctrl)
+        .expect("expected SGColorController in fun_b0_m0446.sgb");
+    let c0 = col_446.eval_rgba_override(0.0).expect("color at t=0");
+    let c3 = col_446.eval_rgba_override(3.0).expect("color at t=3");
+    assert!(
+        (c0[0] - c3[0]).abs() + (c0[1] - c3[1]).abs() + (c0[2] - c3[2]).abs() > 1e-3,
+        "expected SGColorController color change over time in fun_b0_m0446"
+    );
+
+    let m0705 = assets
+        .read_bytes("bgcommon/hou/indoor/general/0705/asset/fun_b0_m0705.sgb")
+        .unwrap();
+    let tl_705 = evaluate_sgb_timelines(&m0705, 0);
+    assert!(
+        tl_705.tracks.values().any(|n| n.color_ctrl.is_some()),
+        "expected ActionController2 (CTRL_6) in fun_b0_m0705.sgb"
+    );
+    assert!(
+        tl_705.tracks.values().any(|n| n.transform_ctrl.is_some()),
+        "expected ActionController1 (CTRL_5) coexisting with CTRL_6 in fun_b0_m0705.sgb"
+    );
+
+    // Linear HDR intensity (not squared) + dual timer1 (BgPart) / timer2 (Light) on Illuminated Tree
+    if let Some(m0269b) =
+        assets.try_read_bytes("bgcommon/hou/outdoor/general/0269/asset/gar_b0_m0269b.sgb")
+    {
+        let tl_269 = evaluate_sgb_timelines(&m0269b, 0);
+        let col_269 = tl_269
+            .tracks
+            .values()
+            .find_map(|n| n.color_ctrl)
+            .expect("expected SGColorController in gar_b0_m0269b.sgb");
+        let t1 = col_269.timer1.expect("expected timer1 (BgPart)");
+        let t2 = col_269.timer2.expect("expected timer2 (Light)");
+        let max_t1 = t1.end_linear[0].max(t1.end_linear[1]).max(t1.end_linear[2]);
+        let max_t2 = t2.end_linear[0].max(t2.end_linear[1]).max(t2.end_linear[2]);
+        assert!(
+            max_t1 <= 3.1 && max_t2 <= 6.1 && max_t2 > max_t1,
+            "HDR intensity must be linear (t1<=3, t2<=6), got max_t1={max_t1}, max_t2={max_t2}"
+        );
+    }
+
+    // 5. TMFC channel_mask=2 (Shishi-odoshi fun_b0_m0698), wraparound duration (fsh_sm_m0040),
+    //    Marimo Lamp VFX inheritance (fun_b0_m0776), and Aquarium MovePathTrack (fun_b0_m0456)
+    let m0698 = assets
+        .read_bytes("bgcommon/hou/indoor/general/0698/asset/fun_b0_m0698.sgb")
+        .unwrap();
+    let tl_698 = evaluate_sgb_timelines(&m0698, 0);
+    let rot_only = tl_698
+        .tracks
+        .values()
+        .flat_map(|n| n.tmfc_tracks.iter())
+        .find(|t| t.channel_mask == 0x02)
+        .expect("expected placement=2 rot-only TMFC in fun_b0_m0698.sgb");
+    let fallback_pos = [0.123, 0.456, 0.789];
+    let (eval_p, _, _) = rot_only.eval(1.0, fallback_pos, [0.0; 3], [1.0; 3]);
+    assert_eq!(eval_p, fallback_pos, "rot-only TMFC must preserve fallback position");
+
+    let m0040 = assets
+        .read_bytes("bgcommon/hou/indoor/gyo/sm/0040/asset/fsh_sm_m0040.sgb")
+        .unwrap();
+    let tl_40 = evaluate_sgb_timelines(&m0040, 0);
+    let fish_tmfc = tl_40
+        .tracks
+        .values()
+        .find_map(|n| n.tmfc.as_ref())
+        .expect("expected TMFC track in fsh_sm_m0040.sgb");
+    assert!(
+        fish_tmfc.duration_sec > 0.5 && fish_tmfc.duration_sec <= 6.5,
+        "wraparound keys must not inflate loop duration, got {}",
+        fish_tmfc.duration_sec
+    );
+
+    if let Some((&marimo_cat, _)) = assets
+        .furniture
+        .iter()
+        .find(|(_, e)| e.model_key == 776)
+    {
+        let marimo_scene = Scene::build_table_only(
+            &mut assets,
+            Some(marimo_cat),
+            0,
+            &TableCustomOptions::default(),
+        )
+        .expect("build Marimo Lamp");
+        let marimo_vfx = marimo_scene
+            .vfx_instances
+            .iter()
+            .find(|v| v.asset_path.contains("igene_0776"))
+            .expect("Marimo Lamp VFX instance");
+        assert!(
+            !marimo_vfx.anim_chain.is_empty(),
+            "Marimo Lamp VFX must inherit TMFC anim_chain"
+        );
+    }
+
+    if let Some((&aq_cat, _)) = assets
+        .furniture
+        .iter()
+        .find(|(_, e)| e.model_key == 456)
+    {
+        let aq_scene = Scene::build_table_only(
+            &mut assets,
+            Some(aq_cat),
+            0,
+            &TableCustomOptions {
+                aquarium_fish: vec![2],
+                aquarium_trim: 1,
+                aquarium_water: 1,
+                ..Default::default()
+            },
+        )
+        .expect("build Tier 4 Aquarium");
+        let fish_item = aq_scene
+            .draw_items
+            .iter()
+            .find(|d| d.anim_chain.iter().any(|s| s.move_path.is_some()))
+            .expect("expected Aquarium fish DrawItem with MovePathTrack");
+        let p0 = eval_anim_chain(fish_item.root_world, &fish_item.anim_chain, AnimEvalContext { time_sec: 0.0, ..Default::default() }, true, true, true).world.w_axis.truncate();
+        let p5 = eval_anim_chain(fish_item.root_world, &fish_item.anim_chain, AnimEvalContext { time_sec: 5.0, ..Default::default() }, true, true, true).world.w_axis.truncate();
+        assert!(
+            p0.distance(p5) > 0.2,
+            "expected Aquarium fish to swim along MovePathTrack over 5s: p0={p0:?}, p5={p5:?}"
+        );
+    }
 }

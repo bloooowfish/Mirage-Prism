@@ -45,7 +45,9 @@ use crate::renderer::gpu_cache::{
     GpuCache, create_1x1_bgra_srv, create_immutable_buffer, load_cubemap_array_srv,
 };
 use crate::renderer::shaders::compile_hlsl;
-use crate::scene::{SceneLight, SceneLightShape, VfxInstance};
+use crate::scene::{
+    AnimChainStep, AnimEvalContext, SceneLight, SceneLightShape, VfxInstance, eval_anim_chain,
+};
 
 use native_apricot::{
     ApricotPowderVertex, ApricotSceneRequest, ApricotShapeVertex, ApricotShpkKind,
@@ -83,6 +85,16 @@ struct VfxExtraTexSrvs {
     tp: Option<ID3D11ShaderResourceView>,
 }
 
+struct VfxParentAnim {
+    root_world: Mat4,
+    root_mat: Mat4,
+    anim_chain: Vec<AnimChainStep>,
+    base_vfx_active: bool,
+    anim_seed: u64,
+    cur_eff_world: Mat4,
+    visible: bool,
+}
+
 struct VfxModelDraw {
     base_world: Mat4,
     inst_world: Mat4,
@@ -97,6 +109,10 @@ struct VfxModelDraw {
     tint_rgba: [f32; 4],
     from_furniture: bool,
     is_chandelier: bool,
+    parent_anim_idx: Option<usize>,
+    binder_vec: Vec3,
+    static_emit_mat: Mat4,
+    visible: bool,
     phase: f32,
     seed: u32,
     pool: EmitterPoolState,
@@ -117,6 +133,10 @@ struct VfxQuadEmitter {
     count: u8,
     from_furniture: bool,
     is_chandelier: bool,
+    parent_anim_idx: Option<usize>,
+    binder_vec: Vec3,
+    static_emit_mat: Mat4,
+    visible: bool,
     phase: f32,
     seed: u32,
     pool: EmitterPoolState,
@@ -136,6 +156,10 @@ struct VfxDecalDraw {
     tint_rgba: [f32; 4],
     from_furniture: bool,
     is_chandelier: bool,
+    parent_anim_idx: Option<usize>,
+    binder_vec: Vec3,
+    static_emit_mat: Mat4,
+    visible: bool,
     phase: f32,
     seed: u32,
     pool: EmitterPoolState,
@@ -202,6 +226,8 @@ pub struct VfxRenderer {
     bs_gbuffer_decal: ID3D11BlendState,
     native_apricot: NativeApricotShaders,
     sim_clock: VfxClock,
+    parent_anims: Vec<VfxParentAnim>,
+    last_parent_anim_eval: Option<(bool, f32, f32)>,
     model_draws: Vec<VfxModelDraw>,
     quad_emitters: Vec<VfxQuadEmitter>,
     decal_draws: Vec<VfxDecalDraw>,
@@ -487,6 +513,7 @@ impl VfxRenderer {
         let native_apricot = NativeApricotShaders::load(device, assets, width, height)?;
 
         let mut avfx_cache: HashMap<String, CachedAvfxGpu> = HashMap::new();
+        let mut parent_anims: Vec<VfxParentAnim> = Vec::new();
         let mut model_draws: Vec<VfxModelDraw> = Vec::new();
         let mut quad_emitters: Vec<VfxQuadEmitter> = Vec::new();
         let mut decal_draws: Vec<VfxDecalDraw> = Vec::new();
@@ -508,6 +535,21 @@ impl VfxRenderer {
                 * Mat4::from_euler(EulerRot::YXZ, p.revised_rot[1], p.revised_rot[0], p.revised_rot[2])
                 * Mat4::from_scale(Vec3::from(p.revised_scale));
             let eff_world = inst.world * root_mat;
+            let parent_anim_idx = if !inst.anim_chain.is_empty() {
+                let idx = parent_anims.len();
+                parent_anims.push(VfxParentAnim {
+                    root_world: inst.root_world,
+                    root_mat,
+                    anim_chain: inst.anim_chain.clone(),
+                    base_vfx_active: inst.base_vfx_active,
+                    anim_seed: inst.anim_seed,
+                    cur_eff_world: eff_world,
+                    visible: inst.visible,
+                });
+                Some(idx)
+            } else {
+                None
+            };
             let eff_tint = [
                 inst.tint[0] * p.revised_color[0],
                 inst.tint[1] * p.revised_color[1],
@@ -629,6 +671,10 @@ impl VfxRenderer {
                             tint_rgba: eff_tint,
                             from_furniture: inst.from_furniture,
                             is_chandelier: inst.is_chandelier,
+                            parent_anim_idx,
+                            binder_vec,
+                            static_emit_mat: emit_mat,
+                            visible: inst.visible,
                             phase,
                             seed,
                             pool,
@@ -681,6 +727,10 @@ impl VfxRenderer {
                         tint_rgba: eff_tint,
                         from_furniture: inst.from_furniture,
                         is_chandelier: inst.is_chandelier,
+                        parent_anim_idx,
+                        binder_vec,
+                        static_emit_mat: emit_mat,
+                        visible: inst.visible,
                         phase,
                         seed,
                         pool,
@@ -721,6 +771,10 @@ impl VfxRenderer {
                     count: spawn_count,
                     from_furniture: inst.from_furniture,
                     is_chandelier: inst.is_chandelier,
+                    parent_anim_idx,
+                    binder_vec,
+                    static_emit_mat: emit_mat,
+                    visible: inst.visible,
                     phase,
                     seed,
                     pool,
@@ -769,6 +823,8 @@ impl VfxRenderer {
             bs_gbuffer_decal,
             native_apricot,
             sim_clock: VfxClock::default(),
+            parent_anims,
+            last_parent_anim_eval: None,
             model_draws,
             quad_emitters,
             decal_draws,
@@ -797,6 +853,71 @@ impl VfxRenderer {
         &self.native_apricot.dof_mask_srv
     }
 
+    pub fn update_animated_transforms(
+        &mut self,
+        anim_time: f32,
+        eorzea_hour: f32,
+        enable_anim: bool,
+    ) {
+        if self.parent_anims.is_empty() {
+            return;
+        }
+        let t = if enable_anim { anim_time } else { 0.0 };
+        if self.last_parent_anim_eval == Some((enable_anim, t, eorzea_hour)) {
+            return;
+        }
+        self.last_parent_anim_eval = Some((enable_anim, t, eorzea_hour));
+
+        for pa in &mut self.parent_anims {
+            let ev = eval_anim_chain(
+                pa.root_world,
+                &pa.anim_chain,
+                AnimEvalContext {
+                    time_sec: t,
+                    eorzea_hour,
+                    seed: pa.anim_seed,
+                },
+                true,
+                true,
+                pa.base_vfx_active,
+            );
+            pa.cur_eff_world = ev.world * pa.root_mat;
+            pa.visible = ev.visible && ev.vfx_active;
+        }
+
+        for md in &mut self.model_draws {
+            if let Some(pidx) = md.parent_anim_idx {
+                let pa = &self.parent_anims[pidx];
+                md.visible = pa.visible;
+                md.base_world = pa.cur_eff_world * Mat4::from_translation(md.binder_vec);
+                md.inst_world = md.base_world * md.static_emit_mat;
+                md.world_origin = (md.inst_world * Vec4::W).truncate();
+            }
+        }
+        for dd in &mut self.decal_draws {
+            if let Some(pidx) = dd.parent_anim_idx {
+                let pa = &self.parent_anims[pidx];
+                dd.visible = pa.visible;
+                dd.base_world = pa.cur_eff_world * Mat4::from_translation(dd.binder_vec);
+                dd.inst_world = dd.base_world * dd.static_emit_mat;
+                dd.world_origin = (dd.inst_world * Vec4::W).truncate();
+            }
+        }
+        for em in &mut self.quad_emitters {
+            if let Some(pidx) = em.parent_anim_idx {
+                let pa = &self.parent_anims[pidx];
+                em.visible = pa.visible;
+                em.base_world = pa.cur_eff_world * Mat4::from_translation(em.binder_vec);
+                em.inst_world = em.base_world * em.static_emit_mat;
+                em.inst_scale_x = em.inst_world.x_axis.truncate().length().clamp(0.05, 4.0);
+                em.inst_scale_y = em.inst_world.y_axis.truncate().length().clamp(0.05, 4.0);
+                em.world_pos = (em.inst_world
+                    * Vec4::new(em.desc.offset[0], em.desc.offset[1], em.desc.offset[2], 1.0))
+                .truncate();
+            }
+        }
+    }
+
     pub fn step_simulation(
         &mut self,
         elapsed_sec: f32,
@@ -818,22 +939,35 @@ impl VfxRenderer {
             return;
         }
         let max_d2 = 72.0 * 72.0;
-        let check_sleep = |origin: Vec3, from_fur: bool, is_chan: bool| {
-            (from_fur && !show_furniture)
+        let check_sleep = |visible: bool, origin: Vec3, from_fur: bool, is_chan: bool| {
+            !visible
+                || (from_fur && !show_furniture)
                 || (is_chan && level_scale <= 0.001)
                 || (origin - camera_pos).length_squared() > max_d2
         };
         for md in &mut self.model_draws {
-            md.pool
-                .set_sleeping(check_sleep(md.world_origin, md.from_furniture, md.is_chandelier));
+            md.pool.set_sleeping(check_sleep(
+                md.visible,
+                md.world_origin,
+                md.from_furniture,
+                md.is_chandelier,
+            ));
         }
         for em in &mut self.quad_emitters {
-            em.pool
-                .set_sleeping(check_sleep(em.world_pos, em.from_furniture, em.is_chandelier));
+            em.pool.set_sleeping(check_sleep(
+                em.visible,
+                em.world_pos,
+                em.from_furniture,
+                em.is_chandelier,
+            ));
         }
         for dd in &mut self.decal_draws {
-            dd.pool
-                .set_sleeping(check_sleep(dd.world_origin, dd.from_furniture, dd.is_chandelier));
+            dd.pool.set_sleeping(check_sleep(
+                dd.visible,
+                dd.world_origin,
+                dd.from_furniture,
+                dd.is_chandelier,
+            ));
         }
         if ticks == 0 {
             return;
@@ -1006,9 +1140,14 @@ impl VfxRenderer {
     ) -> Result<usize> {
         self.decal_cmd_scratch.clear();
         for (dd_idx, dd) in self.decal_draws.iter().enumerate() {
-            if !dd.gbuffer_decal {
+            if !dd.gbuffer_decal || !dd.visible {
                 continue;
             }
+            let eff_hiz = if dd.parent_anim_idx.is_some() {
+                None
+            } else {
+                hiz
+            };
             if !is_vfx_visible(
                 dd.world_origin,
                 dd.bound_radius,
@@ -1020,7 +1159,7 @@ impl VfxRenderer {
                 level_scale,
                 camera_pos,
                 frustum,
-                hiz,
+                eff_hiz,
             ) {
                 continue;
             }
@@ -1206,6 +1345,14 @@ impl VfxRenderer {
             if model_evals.len() >= MAX_VFX_DRAWS {
                 break;
             }
+            if !md.visible {
+                continue;
+            }
+            let eff_hiz = if md.parent_anim_idx.is_some() {
+                None
+            } else {
+                hiz
+            };
             if !is_vfx_visible(
                 md.world_origin,
                 md.bound_radius,
@@ -1217,7 +1364,7 @@ impl VfxRenderer {
                 level_scale,
                 camera_pos,
                 frustum,
-                hiz,
+                eff_hiz,
             ) {
                 continue;
             }
@@ -1256,6 +1403,14 @@ impl VfxRenderer {
         }
 
         for (em_idx, em) in self.quad_emitters.iter().enumerate() {
+            if !em.visible {
+                continue;
+            }
+            let eff_hiz = if em.parent_anim_idx.is_some() {
+                None
+            } else {
+                hiz
+            };
             if !is_vfx_visible(
                 em.world_pos,
                 em.bound_radius,
@@ -1267,7 +1422,7 @@ impl VfxRenderer {
                 level_scale,
                 camera_pos,
                 frustum,
-                hiz,
+                eff_hiz,
             ) {
                 continue;
             }
@@ -1546,9 +1701,14 @@ impl VfxRenderer {
         }
 
         for (dd_idx, dd) in self.decal_draws.iter().enumerate() {
-            if dd.gbuffer_decal {
+            if dd.gbuffer_decal || !dd.visible {
                 continue;
             }
+            let eff_hiz = if dd.parent_anim_idx.is_some() {
+                None
+            } else {
+                hiz
+            };
             if !is_vfx_visible(
                 dd.world_origin,
                 dd.bound_radius,
@@ -1560,7 +1720,7 @@ impl VfxRenderer {
                 level_scale,
                 camera_pos,
                 frustum,
-                hiz,
+                eff_hiz,
             ) {
                 continue;
             }
@@ -2108,7 +2268,8 @@ impl VfxRenderer {
             {
                 continue;
             }
-            if (md.from_furniture && !show_furniture)
+            if !md.visible
+                || (md.from_furniture && !show_furniture)
                 || (md.is_chandelier && level_scale <= 0.001)
             {
                 continue;
@@ -2119,7 +2280,9 @@ impl VfxRenderer {
             if !frustum.intersects_sphere(md.world_origin, md.bound_radius) {
                 continue;
             }
-            if let Some(hz) = hiz {
+            if md.parent_anim_idx.is_none()
+                && let Some(hz) = hiz
+            {
                 let r = Vec3::splat(md.bound_radius);
                 if hz.is_aabb_occluded(md.world_origin - r, md.world_origin + r, camera_pos) {
                     continue;
@@ -2179,7 +2342,8 @@ impl VfxRenderer {
             {
                 continue;
             }
-            if (em.from_furniture && !show_furniture)
+            if !em.visible
+                || (em.from_furniture && !show_furniture)
                 || (em.is_chandelier && level_scale <= 0.001)
             {
                 continue;
@@ -2190,7 +2354,9 @@ impl VfxRenderer {
             if !frustum.intersects_sphere(em.world_pos, em.bound_radius) {
                 continue;
             }
-            if let Some(hz) = hiz {
+            if em.parent_anim_idx.is_none()
+                && let Some(hz) = hiz
+            {
                 let r = Vec3::splat(em.bound_radius);
                 if hz.is_aabb_occluded(em.world_pos - r, em.world_pos + r, camera_pos) {
                     continue;
