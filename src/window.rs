@@ -14,10 +14,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F12,
     VK_LSHIFT, VK_MENU, VK_RSHIFT, VK_SHIFT, VK_SPACE, VK_TAB,
 };
+#[cfg(any(debug_assertions, feature = "debug-compare"))]
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F9, VK_F10};
 use windows::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTDEVICE,
     RAWINPUTDEVICE_FLAGS, RAWINPUTHEADER, RID_INPUT, RIM_TYPEMOUSE, RegisterRawInputDevices,
 };
+#[cfg(any(debug_assertions, feature = "debug-compare"))]
+use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRect, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, ClipCursor, CreateWindowExW,
     DefWindowProcW, DispatchMessageW, GWLP_USERDATA, GetClientRect, GetCursorPos,
@@ -28,9 +32,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
     WM_RBUTTONUP, WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
 };
+#[cfg(any(debug_assertions, feature = "debug-compare"))]
+use windows::Win32::UI::WindowsAndMessaging::{WM_DROPFILES, WM_SYSKEYDOWN};
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::assets::GameAssets;
+#[cfg(any(debug_assertions, feature = "debug-compare"))]
+use crate::debug_compare::{DebugCompareInit, DebugCompareState};
 use crate::renderer::camera::Camera;
 use crate::renderer::{RenderOptions, Renderer};
 use crate::scene::Scene;
@@ -75,8 +83,13 @@ struct WindowState {
     options: RenderOptions,
     screenshot_requested: bool,
     ui: UiOverlay,
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    debug_compare: DebugCompareState,
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    pending_dropped_ref: Option<PathBuf>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_interactive(
     width: u32,
     height: u32,
@@ -85,6 +98,7 @@ pub fn run_interactive(
     initial_camera: Camera,
     initial_options: RenderOptions,
     screenshot_dir: PathBuf,
+    #[cfg(any(debug_assertions, feature = "debug-compare"))] debug_init: DebugCompareInit,
 ) -> Result<()> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -148,7 +162,10 @@ pub fn run_interactive(
 
     let mut renderer = Renderer::new(Some(hwnd), width, height, assets, scene)
         .context("Failed creating windowed D3D11 Renderer")?;
-    let ui = UiOverlay::new(renderer.present_ui_targets().0)?;
+    let ui_device = renderer.present_ui_targets().0.clone();
+    let ui = UiOverlay::new(&ui_device)?;
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    let debug_compare = DebugCompareState::new(&ui_device, debug_init)?;
 
     let mut state = Box::new(WindowState {
         quit: false,
@@ -163,10 +180,16 @@ pub fn run_interactive(
         options: initial_options,
         screenshot_requested: false,
         ui,
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        debug_compare,
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        pending_dropped_ref: None,
     });
 
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *state as *mut WindowState) as isize);
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        DragAcceptFiles(hwnd, true);
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
 
@@ -197,7 +220,22 @@ pub fn run_interactive(
         let dt = (frame_start - last_frame).as_secs_f32().clamp(0.0001, 0.1);
         last_frame = frame_start;
 
-        if state.window_active && !state.ui.wants_keyboard() {
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        if let Some(dropped) = state.pending_dropped_ref.take() {
+            let dev = renderer.present_ui_targets().0;
+            state.debug_compare.load_ref_image(dev, &dropped);
+        }
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        state
+            .debug_compare
+            .poll_ffxiv_camera(&mut state.camera, &mut state.options);
+
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        let allow_manual_cam = !state.debug_compare.is_sync_controlling_camera();
+        #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
+        let allow_manual_cam = true;
+
+        if allow_manual_cam && state.window_active && !state.ui.wants_keyboard() {
             update_camera_input(hwnd, &mut state.camera, &mut state.sprint, dt);
         } else {
             state.sprint.reset();
@@ -210,12 +248,32 @@ pub fn run_interactive(
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_millis())
                 .unwrap_or(0);
+            #[cfg(any(debug_assertions, feature = "debug-compare"))]
+            let out_file = screenshot_dir.join(
+                crate::debug_compare::format_debug_capture_filename(
+                    &state.camera,
+                    &state.options,
+                    ts,
+                ),
+            );
+            #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
             let out_file = screenshot_dir.join(format!("shot-{ts}.png"));
             if let Err(err) = renderer.save_png(&out_file) {
                 eprintln!("[mirage-prism] screenshot failed: {err:#}");
             } else {
                 println!("[mirage-prism] saved screenshot: {}", out_file.display());
+                #[cfg(any(debug_assertions, feature = "debug-compare"))]
+                println!(
+                    "[debug-compare] capture cli: {}",
+                    crate::debug_compare::format_compare_cli_args(&state.camera, &state.options)
+                );
             }
+        }
+
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        {
+            let (dev, ctx, rtv, rw, rh) = renderer.present_ui_targets();
+            state.debug_compare.render_overlay(dev, ctx, rtv, rw, rh)?;
         }
 
         let ui_actions = {
@@ -237,15 +295,23 @@ pub fn run_interactive(
                 &mut state.options,
                 &mut state.limit_inactive_fps,
                 state.sprint.active,
+                #[cfg(any(debug_assertions, feature = "debug-compare"))]
+                hwnd,
+                #[cfg(any(debug_assertions, feature = "debug-compare"))]
+                &mut state.debug_compare,
             )?
         };
         if ui_actions.screenshot {
             state.screenshot_requested = true;
         }
         if let Some(preset) = ui_actions.apply_preset {
+            #[cfg(any(debug_assertions, feature = "debug-compare"))]
+            state.debug_compare.set_sync_enabled(false);
             let speed = state.camera.move_speed;
+            let fov_rad = state.camera.fov_y_rad;
             state.camera = Camera::look_at(preset.pos, preset.look);
             state.camera.move_speed = speed;
+            state.camera.fov_y_rad = fov_rad;
             if let Some(ll) = preset.light_level {
                 state.options.light_level = ll;
             }
@@ -298,8 +364,26 @@ pub fn run_interactive(
                 " [UNL]".to_string()
             };
             let sprint_tag = if state.sprint.active { " [SPRINT]" } else { "" };
+            #[cfg(any(debug_assertions, feature = "debug-compare"))]
+            let compare_tag = format!(
+                "{}{}",
+                if state.debug_compare.is_sync_controlling_camera() {
+                    " [SYNC]"
+                } else if state.debug_compare.is_sync_enabled() {
+                    " [SYNC-WAIT]"
+                } else {
+                    ""
+                },
+                if state.debug_compare.is_overlay_active() {
+                    " [REF]"
+                } else {
+                    ""
+                }
+            );
+            #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
+            let compare_tag = "";
             let text = format!(
-                "Mirage Prism | {fps:.1} FPS ({ms:.2} ms) | draws={} | UI_L={ui_light} (pkt {}) | ET={et_h:02}:{et_m:02} | {mode_name} | F={} P={} OSH={} VFX={} LS={} AO={} SH={} BL={} TAA={} FX={} | cam=({:.1},{:.1},{:.1}){cap_tag}{sprint_tag}",
+                "Mirage Prism | {fps:.1} FPS ({ms:.2} ms) | draws={} | UI_L={ui_light} (pkt {}) | ET={et_h:02}:{et_m:02} | {mode_name} | F={} P={} OSH={} VFX={} LS={} AO={} SH={} BL={} TAA={} FX={} | cam=({:.1},{:.1},{:.1}){cap_tag}{sprint_tag}{compare_tag}",
                 renderer.last_draw_calls(),
                 state.options.light_level,
                 if state.options.show_furniture { "on" } else { "off" },
@@ -526,7 +610,13 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                         let dx = unsafe { raw.data.mouse.lLastX };
                         let dy = unsafe { raw.data.mouse.lLastY };
                         if dx != 0 || dy != 0 {
-                            state.camera.rotate(dx as f32, dy as f32);
+                            #[cfg(any(debug_assertions, feature = "debug-compare"))]
+                            let allow_rotate = !state.debug_compare.is_sync_controlling_camera();
+                            #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
+                            let allow_rotate = true;
+                            if allow_rotate {
+                                state.camera.rotate(dx as f32, dy as f32);
+                            }
                         }
                     }
                 }
@@ -651,6 +741,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     VK_F12 => {
                         state.screenshot_requested = true;
                     }
+                    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+                    VK_F9 => {
+                        state.debug_compare.toggle_overlay();
+                    }
+                    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+                    VK_F10 => {
+                        state.debug_compare.toggle_sync();
+                    }
                     VK_SHIFT | VK_LSHIFT | VK_RSHIFT => {
                         state.sprint.toggle();
                     }
@@ -707,6 +805,33 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     },
                 }
             }
+            LRESULT(0)
+        }
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        WM_SYSKEYDOWN => {
+            let repeat = (lparam.0 & (1 << 30)) != 0;
+            if !repeat
+                && VIRTUAL_KEY(wparam.0 as u16) == VK_F10
+                && !state.ui.wants_keyboard()
+            {
+                state.debug_compare.toggle_sync();
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        WM_DROPFILES => {
+            let hdrop = HDROP(wparam.0 as *mut std::ffi::c_void);
+            let len = unsafe { DragQueryFileW(hdrop, 0, None) };
+            if len > 0 {
+                let mut buf = vec![0u16; (len as usize) + 1];
+                let copied = unsafe { DragQueryFileW(hdrop, 0, Some(&mut buf)) };
+                if copied > 0 {
+                    let path = PathBuf::from(String::from_utf16_lossy(&buf[..copied as usize]));
+                    state.pending_dropped_ref = Some(path);
+                }
+            }
+            unsafe { DragFinish(hdrop) };
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },

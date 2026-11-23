@@ -3,6 +3,8 @@
 mod assets;
 mod cli;
 mod db;
+#[cfg(any(debug_assertions, feature = "debug-compare"))]
+mod debug_compare;
 mod renderer;
 mod scene;
 #[cfg(test)]
@@ -184,6 +186,12 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    let debug_init = debug_compare::DebugCompareInit {
+        ref_image: args.ref_image.clone(),
+        sync_ffxiv: args.sync_ffxiv,
+    };
+
     window::run_interactive(
         args.width,
         args.height,
@@ -192,6 +200,8 @@ fn main() -> Result<()> {
         camera,
         options,
         PathBuf::from("captures"),
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        debug_init,
     )
 }
 

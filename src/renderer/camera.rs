@@ -1,6 +1,24 @@
 use bytemuck::cast_slice;
 use glam::{Mat4, Vec3, Vec4};
 
+/// Retail FFXIV 7.58 `Game::Camera` default vertical FoV (`0x1418ac619..0x1418ac62c`: `0x3f47ae14`).
+pub const RETAIL_DEFAULT_FOV_Y_RAD: f32 = 0.78;
+/// Reference 16:9 aspect ratio for user-facing horizontal FOV (`50°..=120°`).
+pub const FOV_REF_ASPECT: f32 = 16.0 / 9.0;
+pub const HFOV_MIN_DEG: f32 = 50.0;
+pub const HFOV_MAX_DEG: f32 = 120.0;
+
+pub fn vfov_rad_to_hfov16x9_deg(fov_y_rad: f32) -> f32 {
+    2.0 * ((fov_y_rad * 0.5).tan() * FOV_REF_ASPECT)
+        .atan()
+        .to_degrees()
+}
+
+pub fn hfov16x9_deg_to_vfov_rad(hfov_deg: f32) -> f32 {
+    let h_rad = hfov_deg.clamp(HFOV_MIN_DEG, HFOV_MAX_DEG).to_radians();
+    2.0 * ((h_rad * 0.5).tan() / FOV_REF_ASPECT).atan()
+}
+
 #[derive(Clone, Debug)]
 pub struct Camera {
     pub pos: Vec3,
@@ -32,11 +50,35 @@ impl Camera {
             pos,
             yaw,
             pitch,
-            fov_y_rad: 50.0f32.to_radians(),
+            fov_y_rad: RETAIL_DEFAULT_FOV_Y_RAD,
             near: 0.1,
             far: 500.0,
             move_speed: 6.0,
         }
+    }
+
+    pub fn fov_y_deg(&self) -> f32 {
+        self.fov_y_rad.to_degrees()
+    }
+
+    pub fn hfov_deg(&self) -> f32 {
+        vfov_rad_to_hfov16x9_deg(self.fov_y_rad)
+    }
+
+    pub fn set_hfov_deg(&mut self, deg: f32) {
+        self.fov_y_rad = hfov16x9_deg_to_vfov_rad(deg);
+    }
+
+    pub fn reset_retail_fov(&mut self) {
+        self.fov_y_rad = RETAIL_DEFAULT_FOV_Y_RAD;
+    }
+
+    pub fn is_retail_default_fov(&self) -> bool {
+        (self.fov_y_rad - RETAIL_DEFAULT_FOV_Y_RAD).abs() < 1e-4
+    }
+
+    pub fn look_target(&self, dist: f32) -> Vec3 {
+        self.pos + self.forward() * dist
     }
 
     pub fn forward(&self) -> Vec3 {

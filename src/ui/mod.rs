@@ -8,10 +8,12 @@ use egui::{
     MouseWheelUnit, PointerButton, Pos2, RawInput, Rect, Vec2,
 };
 use glam::Vec3;
+#[cfg(any(debug_assertions, feature = "debug-compare"))]
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView};
 
 use self::d3d_backend::{UiD3dBackend, vk_to_egui_key};
-use crate::renderer::camera::Camera;
+use crate::renderer::camera::{Camera, HFOV_MAX_DEG, HFOV_MIN_DEG};
 use crate::renderer::{GtaoQuality, OutputLutMode, RenderOptions, RenderStats, SsrQuality};
 
 #[derive(Clone, Copy, Debug)]
@@ -183,6 +185,9 @@ impl UiOverlay {
         options: &mut RenderOptions,
         limit_inactive_fps: &mut bool,
         sprint_active: bool,
+        #[cfg(any(debug_assertions, feature = "debug-compare"))] hwnd: HWND,
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        debug_compare: &mut crate::debug_compare::DebugCompareState,
     ) -> Result<UiActions> {
         let mut actions = UiActions::default();
 
@@ -205,6 +210,8 @@ impl UiOverlay {
             egui::Window::new("Mirage Prism")
                 .default_pos(Pos2::new(12.0, 12.0))
                 .default_width(305.0)
+                .max_height((height as f32 - 24.0).max(200.0))
+                .vscroll(true)
                 .resizable(true)
                 .collapsible(true)
                 .show(ui_ctx, |ui| {
@@ -220,34 +227,46 @@ impl UiOverlay {
                     ui.separator();
 
                     ui.strong("조명 및 시간");
-                    let mut ui_bright = 5u8.saturating_sub(options.light_level.min(5)) as i32;
-                    if ui
-                        .add(egui::Slider::new(&mut ui_bright, 0..=5).text("하우징 밝기 (UI 5..0)"))
-                        .changed()
-                    {
-                        options.light_level = (5 - ui_bright.clamp(0, 5)) as u8;
-                    }
-
-                    let et_total_min =
-                        (options.eorzea_hour.rem_euclid(24.0) * 60.0).round() as u32;
-                    let et_h = (et_total_min / 60) % 24;
-                    let et_m = et_total_min % 60;
-                    ui.add(
-                        egui::Slider::new(&mut options.eorzea_hour, 0.0..=24.0)
-                            .step_by(0.25)
-                            .text(format!("에오르제아 {et_h:02}:{et_m:02}")),
+                    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+                    let (light_locked_by_sync, et_locked_by_sync) = (
+                        debug_compare.is_sync_controlling_lighting(),
+                        debug_compare.is_sync_controlling_eorzea_time(),
                     );
-                    ui.horizontal(|ui| {
-                        for (label, hr) in [
-                            ("07:00", 7.0),
-                            ("12:00", 12.0),
-                            ("17:30", 17.5),
-                            ("00:00", 0.0),
-                        ] {
-                            if ui.small_button(label).clicked() {
-                                options.eorzea_hour = hr;
-                            }
+                    #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
+                    let (light_locked_by_sync, et_locked_by_sync) = (false, false);
+
+                    ui.add_enabled_ui(!light_locked_by_sync, |ui| {
+                        let mut ui_bright = 5u8.saturating_sub(options.light_level.min(5)) as i32;
+                        if ui
+                            .add(egui::Slider::new(&mut ui_bright, 0..=5).text("하우징 밝기 (UI 5..0)"))
+                            .changed()
+                        {
+                            options.light_level = (5 - ui_bright.clamp(0, 5)) as u8;
                         }
+                    });
+
+                    ui.add_enabled_ui(!et_locked_by_sync, |ui| {
+                        let et_total_min =
+                            (options.eorzea_hour.rem_euclid(24.0) * 60.0).round() as u32;
+                        let et_h = (et_total_min / 60) % 24;
+                        let et_m = et_total_min % 60;
+                        ui.add(
+                            egui::Slider::new(&mut options.eorzea_hour, 0.0..=24.0)
+                                .step_by(0.25)
+                                .text(format!("에오르제아 {et_h:02}:{et_m:02}")),
+                        );
+                        ui.horizontal(|ui| {
+                            for (label, hr) in [
+                                ("07:00", 7.0),
+                                ("12:00", 12.0),
+                                ("17:30", 17.5),
+                                ("00:00", 0.0),
+                            ] {
+                                if ui.small_button(label).clicked() {
+                                    options.eorzea_hour = hr;
+                                }
+                            }
+                        });
                     });
 
                     ui.add(
@@ -363,10 +382,12 @@ impl UiOverlay {
                         ui.checkbox(&mut options.enable_bloom, "Bloom (B)");
                         ui.checkbox(&mut options.enable_fxaa, "FXAA (X)");
                         ui.end_row();
-                        ui.checkbox(
-                            &mut options.enable_housing_ssao,
-                            "가구 SSAO (HousingSSAOEnable)",
-                        );
+                        ui.add_enabled_ui(!light_locked_by_sync, |ui| {
+                            ui.checkbox(
+                                &mut options.enable_housing_ssao,
+                                "가구 SSAO (HousingSSAOEnable)",
+                            );
+                        });
                         ui.checkbox(&mut options.enable_vignette, "비네팅 (Vignetting)");
                         ui.end_row();
                         ui.checkbox(limit_inactive_fps, "비활성 15 FPS 제한");
@@ -449,6 +470,54 @@ impl UiOverlay {
                             .step_by(0.5)
                             .text("카메라 속도 (Shift 토글 3×)"),
                     );
+                    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+                    let fov_locked_by_sync = debug_compare.is_sync_controlling_camera();
+                    #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
+                    let fov_locked_by_sync = false;
+                    ui.add_enabled_ui(!fov_locked_by_sync, |ui| {
+                        let mut hfov_deg = camera.hfov_deg();
+                        let retail_default_fov = camera.is_retail_default_fov();
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut hfov_deg, HFOV_MIN_DEG..=HFOV_MAX_DEG)
+                                    .step_by(0.5)
+                                    .suffix("°")
+                                    .text("시야각 (FOV 16:9)"),
+                            )
+                            .on_hover_text(format!(
+                                "16:9 기준 수평 FOV (50°..120°) | 현재 수직 {:.2}° ({:.4} rad)",
+                                camera.fov_y_deg(),
+                                camera.fov_y_rad
+                            ))
+                            .changed()
+                        {
+                            camera.set_hfov_deg(hfov_deg);
+                        }
+                        ui.horizontal(|ui| {
+                            if ui
+                                .selectable_label(retail_default_fov, "FFXIV")
+                                .on_hover_text(
+                                    "FFXIV 기본값 (0.78 rad ≈ 16:9 수평 72.3° / 수직 44.7°)",
+                                )
+                                .clicked()
+                            {
+                                camera.reset_retail_fov();
+                            }
+                            for (val, label) in [
+                                (60.0f32, "60"),
+                                (75.0, "75"),
+                                (90.0, "90"),
+                                (105.0, "105"),
+                                (120.0, "120"),
+                            ] {
+                                let selected =
+                                    !retail_default_fov && (camera.hfov_deg() - val).abs() < 0.25;
+                                if ui.selectable_label(selected, label).clicked() {
+                                    camera.set_hfov_deg(val);
+                                }
+                            }
+                        });
+                    });
 
                     ui.horizontal_wrapped(|ui| {
                         for preset in CAMERA_PRESETS {
@@ -463,6 +532,19 @@ impl UiOverlay {
                         }
                         ui.label("Tab: 패널 숨기기");
                     });
+                    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+                    {
+                        let opts_snapshot = *options;
+                        debug_compare.draw_ui(
+                            ui,
+                            device,
+                            hwnd,
+                            camera,
+                            &opts_snapshot,
+                            width,
+                            height,
+                        );
+                    }
                 });
         });
 

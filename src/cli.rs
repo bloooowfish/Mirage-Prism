@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use anyhow::{Result, anyhow, bail};
 use glam::Vec3;
 
-use crate::renderer::camera::Camera;
+use crate::renderer::camera::{Camera, HFOV_MAX_DEG, HFOV_MIN_DEG};
 use crate::renderer::{GtaoQuality, OutputLutMode, SsrQuality};
 
 pub const DEFAULT_GAME_DIR: &str = r"D:\SquareEnix\FINAL FANTASY XIV - A Realm Reborn\game";
@@ -32,6 +32,11 @@ pub struct CliArgs {
     pub screenshot: Option<PathBuf>,
     pub cam: Option<Vec3>,
     pub look: Option<Vec3>,
+    pub fov_deg: Option<f32>,
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    pub ref_image: Option<PathBuf>,
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    pub sync_ffxiv: bool,
     pub width: u32,
     pub height: u32,
     pub frames: u32,
@@ -102,6 +107,7 @@ OPTIONS:
   --screenshot <png>     Render offscreen, write PNG, and exit
   --cam <x,y,z>          Initial camera position
   --look <x,y,z>         Initial camera look target
+  --fov <deg>            Horizontal FOV at 16:9 in degrees (50..=120, default: FFXIV 0.78 rad ≈ 72.3°)
   --size <WxH>           Window/render resolution (default: 1280x720)
   --frames <N>           Number of warmup frames before screenshot (default: 8)
   --benchmark <N>        Run N offscreen frames with GPU sync and report timings
@@ -140,6 +146,14 @@ OPTIONS:
   --output-lut <mode>    ToneAdjust 3D LUT: off (default), d (deuteranopia), p (protanopia), t (tritanopia)
   --output-lut-strength <f>  ToneAdjust 3D LUT blend strength (0.0..=1.0, default: 1.0)
   -h, --help             Show this help
+"
+    );
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    println!(
+        "\
+[DEBUG-ONLY A/B COMPARE]:
+  --ref-image <png>      Load reference PNG overlay for A/B comparison
+  --sync-ffxiv           Enable read-only live FFXIV 7.58 camera synchronization
 "
     );
 }
@@ -192,6 +206,11 @@ pub fn parse_args() -> Result<CliArgs> {
         screenshot: None,
         cam: None,
         look: None,
+        fov_deg: None,
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        ref_image: None,
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        sync_ffxiv: false,
         width: 1280,
         height: 720,
         frames: 8,
@@ -279,6 +298,14 @@ pub fn parse_args() -> Result<CliArgs> {
             "--screenshot" => args.screenshot = Some(PathBuf::from(next("--screenshot", &mut it)?)),
             "--cam" => args.cam = Some(parse_vec3(&next("--cam", &mut it)?)?),
             "--look" => args.look = Some(parse_vec3(&next("--look", &mut it)?)?),
+            "--fov" => {
+                let f: f32 = next("--fov", &mut it)?.parse()?;
+                args.fov_deg = Some(f.clamp(HFOV_MIN_DEG, HFOV_MAX_DEG));
+            }
+            #[cfg(any(debug_assertions, feature = "debug-compare"))]
+            "--ref-image" => args.ref_image = Some(PathBuf::from(next("--ref-image", &mut it)?)),
+            #[cfg(any(debug_assertions, feature = "debug-compare"))]
+            "--sync-ffxiv" => args.sync_ffxiv = true,
             "--size" => {
                 let (w, h) = parse_size(&next("--size", &mut it)?)?;
                 args.width = w;
@@ -393,7 +420,7 @@ pub fn parse_args() -> Result<CliArgs> {
 }
 
 pub fn default_camera(args: &CliArgs) -> Camera {
-    if args.table_only {
+    let mut cam = if args.table_only {
         let pos = args.cam.unwrap_or(Vec3::new(1.2, 1.1, 1.2));
         let look = args.look.unwrap_or(Vec3::new(0.0, 0.4, 0.0));
         Camera::look_at(pos, look)
@@ -401,5 +428,9 @@ pub fn default_camera(args: &CliArgs) -> Camera {
         let pos = args.cam.unwrap_or(Vec3::new(0.0, 3.2, 10.5));
         let look = args.look.unwrap_or(Vec3::new(0.0, 2.5, -6.0));
         Camera::look_at(pos, look)
+    };
+    if let Some(hfov) = args.fov_deg {
+        cam.set_hfov_deg(hfov);
     }
+    cam
 }
