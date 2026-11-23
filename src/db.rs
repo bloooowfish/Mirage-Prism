@@ -73,15 +73,7 @@ pub struct EstateRow {
     #[expect(dead_code, reason = "preserves the database key of the loaded estate")]
     pub land_ident: i64,
     pub territory_type_id: u16,
-    #[expect(
-        dead_code,
-        reason = "remediation: legacy house layouts use plot size to select the interior"
-    )]
     pub plot_size: i32,
-    #[expect(
-        dead_code,
-        reason = "remediation: apartment interiors use a separate district mapping"
-    )]
     pub is_apartment: bool,
     pub light_level: u8,
     pub enable_ssao: bool,
@@ -241,11 +233,16 @@ fn query_estate(db: &SqliteDb, land_ident: i64) -> Result<EstateRow> {
     }
 }
 
+// Foundation HousingInteriorPlacedItems1 through HousingInteriorPlacedItems12.
+const FIRST_INDOOR_PLACED: i32 = 25003;
+const LAST_INDOOR_PLACED: i32 = 25014;
+
 fn query_furniture(db: &SqliteDb, land_ident: i64) -> Result<Vec<FurnitureRow>> {
     let mut stmt = db.prepare_for_land(
-        "SELECT slot, item_id, catalog_id, material_item_key, stain, pos_x, pos_y, pos_z, rotation, object_data_json \
+        &format!("SELECT slot, item_id, catalog_id, material_item_key, stain, pos_x, pos_y, pos_z, rotation, object_data_json \
          FROM housing_furniture WHERE land_ident = ?1 AND placed != 0 \
-         ORDER BY container_type, slot",
+         AND container_type BETWEEN {FIRST_INDOOR_PLACED} AND {LAST_INDOOR_PLACED} \
+         ORDER BY container_type, slot"),
         "furniture", land_ident,
     )?;
     let mut rows = Vec::new();

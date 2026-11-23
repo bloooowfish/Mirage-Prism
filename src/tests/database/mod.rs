@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::db::load_estate;
 use libsqlite3_sys as sqlite;
 
-struct Fixture(PathBuf);
+pub(super) struct Fixture(pub(super) PathBuf);
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let path = loop {
             let serial = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -85,4 +85,55 @@ fn failure_while_stepping_returns_the_sqlite_error_without_partial_rows() {
         );
         assert!(err.contains("integer overflow"), "{err}");
     }
+}
+
+#[test]
+fn indoor_scope_keeps_both_extreme_placed_pages() {
+    let fixture = Fixture::new();
+    let rows = load_estate(&fixture.0, 1).unwrap().furniture;
+    assert_eq!(
+        rows.iter()
+            .map(|r| (r.slot, r.catalog_id))
+            .collect::<Vec<_>>(),
+        [(0, 1), (0, 1)]
+    );
+    assert!(load_estate(&fixture.0, 2).unwrap().furniture.is_empty());
+}
+
+#[test]
+fn indoor_territories_follow_apartment_district_and_house_renovation() {
+    use crate::scene::resolve_estate_territory;
+    let fixture = Fixture::new();
+    let mut row = load_estate(&fixture.0, 2).unwrap().estate;
+    row.interior.renovation_row_id = 18;
+    for (district, id) in [
+        (339, 608),
+        (340, 609),
+        (341, 610),
+        (641, 655),
+        (979, 999),
+        (0, 609),
+    ] {
+        row.territory_type_id = district;
+        assert_eq!(resolve_estate_territory(None, Some(&row)), id);
+    }
+    assert_eq!(resolve_estate_territory(Some(777), Some(&row)), 777);
+    row.is_apartment = false;
+    assert_eq!(resolve_estate_territory(None, Some(&row)), 1251);
+    row.interior.renovation_row_id = 0;
+    for (district, size, id) in [
+        (340, 1, 343),
+        (339, -3, 282),
+        (341, 2, 347),
+        (641, 0, 649),
+        (979, 2, 982),
+        (0, 7, 1251),
+    ] {
+        row.territory_type_id = district;
+        row.plot_size = size;
+        assert_eq!(resolve_estate_territory(None, Some(&row)), id);
+    }
+    row.interior.renovation_row_id = u16::MAX;
+    assert_eq!(resolve_estate_territory(None, Some(&row)), 1251);
+    assert_eq!(resolve_estate_territory(None, None), 1251);
 }

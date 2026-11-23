@@ -1,4 +1,5 @@
 mod builder;
+mod estate;
 mod lighting;
 pub mod sgb_timeline;
 
@@ -28,32 +29,7 @@ use crate::assets::GameAssets;
 use crate::assets::env::{ZoneEnvironment, load_zone_environment};
 use crate::db::{EstateData, load_estate};
 
-pub fn renovation_row_to_territory(row_id: u16) -> Option<u16> {
-    match row_id {
-        1 => Some(282),
-        2 => Some(283),
-        3 => Some(284),
-        4 => Some(342),
-        5 => Some(343),
-        6 => Some(344),
-        7 => Some(345),
-        8 => Some(346),
-        9 => Some(347),
-        10 => Some(649),
-        11 => Some(650),
-        12 => Some(651),
-        13 => Some(980),
-        14 => Some(981),
-        15 => Some(982),
-        16 => Some(1249),
-        17 => Some(1250),
-        18 => Some(1251),
-        19 => Some(1374),
-        20 => Some(1375),
-        21 => Some(1376),
-        _ => None,
-    }
-}
+pub(crate) use estate::resolve_estate_territory;
 
 #[derive(Clone, Debug, Default)]
 pub struct TableCustomOptions {
@@ -442,14 +418,8 @@ impl Scene {
             None
         };
 
-        let territory_id = if let Some(tid) = territory_override {
-            tid
-        } else if let Some(ed) = &estate_data {
-            renovation_row_to_territory(ed.estate.interior.renovation_row_id)
-                .unwrap_or(ed.estate.territory_type_id)
-        } else {
-            1251
-        };
+        let territory_id =
+            resolve_estate_territory(territory_override, estate_data.as_ref().map(|e| &e.estate));
 
         let bg_name = assets
             .territory_bg
