@@ -119,7 +119,9 @@ pub struct SyncedCameraSample {
     pub aspect: f32,
     pub roll_deg: f32,
     pub camera_index: i32,
+    #[expect(dead_code, reason = "remediation: retain clip distances in the captured camera sample for projection comparisons")]
     pub near_plane: f32,
+    #[expect(dead_code, reason = "remediation: retain clip distances in the captured camera sample for projection comparisons")]
     pub far_plane: f32,
     pub eorzea_hour: Option<f32>,
     pub light_level: Option<u8>,
@@ -139,6 +141,7 @@ struct OwnedHandle(HANDLE);
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
         if !self.0.is_invalid() && !self.0.0.is_null() {
+            // SAFETY: OwnedHandle is the unique owner of this non-null native handle.
             unsafe {
                 let _ = CloseHandle(self.0);
             }
@@ -287,6 +290,7 @@ pub fn resolve_ffxiv_rvas_from_pe_bytes(exe_bytes: &[u8]) -> Option<FfxivResolve
     })
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "available to the offline camera-signature regression"))]
 pub fn resolve_cam_mgr_rva_from_pe_bytes(exe_bytes: &[u8]) -> Option<u32> {
     resolve_ffxiv_rvas_from_pe_bytes(exe_bytes).map(|r| r.cam_mgr)
 }
@@ -499,6 +503,7 @@ fn try_attach_ffxiv() -> Result<AttachedProcess, String> {
         return Err("ffxiv_dx11.exe 미실행".to_string());
     };
 
+    // SAFETY: The process identifier is passed by value and the returned handle is immediately owned.
     let raw_handle = unsafe { OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, false, pid) }
         .map_err(|e| {
             if e.code() == ERROR_ACCESS_DENIED.to_hresult() {
@@ -719,6 +724,7 @@ fn read_live_housing_state(handle: HANDLE, housing_mgr_ptr_va: u64) -> Option<(u
 }
 
 fn find_process_id(target_name: &str) -> Result<Option<u32>, String> {
+    // SAFETY: The snapshot is obtained by value and its lifetime is managed by OwnedHandle below.
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }
         .map_err(|e| format!("프로세스 목록 조회 실패: {e}"))?;
     let _guard = OwnedHandle(snap);
@@ -728,6 +734,7 @@ fn find_process_id(target_name: &str) -> Result<Option<u32>, String> {
         ..Default::default()
     };
 
+    // SAFETY: The snapshot is still owned and entry has the required dwSize and writable storage.
     if unsafe { Process32FirstW(snap, &mut entry) }.is_err() {
         return Ok(None);
     }
@@ -736,6 +743,7 @@ fn find_process_id(target_name: &str) -> Result<Option<u32>, String> {
         if utf16_z_to_string(&entry.szExeFile).eq_ignore_ascii_case(target_name) {
             return Ok(Some(entry.th32ProcessID));
         }
+        // SAFETY: The same initialized entry and process snapshot remain alive during enumeration.
         if unsafe { Process32NextW(snap, &mut entry) }.is_err() {
             break;
         }
@@ -746,11 +754,13 @@ fn find_process_id(target_name: &str) -> Result<Option<u32>, String> {
 
 fn find_module_base(pid: u32, target_module: &str) -> Result<u64, String> {
     for attempt in 0..3 {
+        // SAFETY: This call takes a process id by value and returns an owned module snapshot.
         let snap = match unsafe {
             CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid)
         } {
             Ok(h) => h,
             Err(e) => {
+                // SAFETY: GetLastError reads the calling thread's last-error value and takes no pointers.
                 let err = unsafe { GetLastError() };
                 if err == ERROR_BAD_LENGTH && attempt < 2 {
                     std::thread::sleep(Duration::from_millis(20));
@@ -765,6 +775,7 @@ fn find_module_base(pid: u32, target_module: &str) -> Result<u64, String> {
             dwSize: size_of::<MODULEENTRY32W>() as u32,
             ..Default::default()
         };
+        // SAFETY: The snapshot is still owned and the writable entry has the required dwSize.
         if unsafe { Module32FirstW(snap, &mut entry) }.is_err() {
             return Err(format!("모듈 열거 실패 (PID {pid})"));
         }
@@ -772,6 +783,7 @@ fn find_module_base(pid: u32, target_module: &str) -> Result<u64, String> {
             if utf16_z_to_string(&entry.szModule).eq_ignore_ascii_case(target_module) {
                 return Ok(entry.modBaseAddr as u64);
             }
+            // SAFETY: The same initialized entry and module snapshot remain alive during enumeration.
             if unsafe { Module32NextW(snap, &mut entry) }.is_err() {
                 break;
             }
@@ -784,6 +796,7 @@ fn find_module_base(pid: u32, target_module: &str) -> Result<u64, String> {
 
 fn is_process_alive(handle: HANDLE) -> bool {
     let mut exit_code = 0u32;
+    // SAFETY: The attached process handle remains live and exit_code is writable for this call.
     unsafe { GetExitCodeProcess(handle, &mut exit_code).is_ok() && exit_code == EXIT_CODE_STILL_ACTIVE }
 }
 
@@ -801,6 +814,7 @@ fn read_remote_bytes(handle: HANDLE, addr: u64, dst: &mut [u8]) -> bool {
         return true;
     }
     let mut bytes_read = 0usize;
+    // SAFETY: The OS validates the remote address; the local destination has exactly dst.len() writable bytes.
     let ok = unsafe {
         ReadProcessMemory(
             handle,

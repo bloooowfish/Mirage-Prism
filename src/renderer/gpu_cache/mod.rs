@@ -304,7 +304,7 @@ impl GpuCache {
         Ok(self.models.get(mdl_path).unwrap())
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[expect(dead_code, reason = "remediation: retain the default material-variant wrapper until GPU cache API cleanup")]
     pub fn get_or_load_material(
         &mut self,
         device: &ID3D11Device,
@@ -342,7 +342,7 @@ impl GpuCache {
         Ok(self.materials.get(&key).and_then(|o| o.as_ref()))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: separate shader selection from material resource binding")]
     fn build_pass_binding(
         &mut self,
         device: &ID3D11Device,
@@ -512,6 +512,7 @@ impl GpuCache {
         Ok(Some((binding, cutout_srv, cutout_sampler)))
     }
 
+    #[expect(clippy::too_many_lines, reason = "remediation: split material creation and per-pass binding preparation")]
     fn build_material(
         &mut self,
         device: &ID3D11Device,
@@ -793,6 +794,7 @@ impl GpuCache {
             }
             tex_gpu_bytes += expected_len;
             subresources.push(D3D11_SUBRESOURCE_DATA {
+                // SAFETY: The range check above covers the entire mip starting at slice.start in this texture allocation.
                 pSysMem: unsafe { tex.data.as_ptr().add(slice.start).cast::<c_void>() },
                 SysMemPitch: row_pitch,
                 SysMemSlicePitch: 0,

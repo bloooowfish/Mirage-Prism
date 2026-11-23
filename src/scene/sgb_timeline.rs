@@ -264,6 +264,7 @@ pub struct SgTransformTimer {
     pub target: [f32; 3],
     pub random_range: f32,
     pub period1_sec: f32,
+    #[expect(dead_code, reason = "preserves the second authored transform-controller period")]
     pub period2_sec: f32,
     pub curve_mode: u8,
     pub repeat_mode: u8,
@@ -380,6 +381,7 @@ pub struct SgRotationController {
     pub axis: u8,
     /// Signed frames per full 360° revolution at 30 fps.
     pub period_frames: f32,
+    #[expect(dead_code, reason = "preserves the authored rotation-controller ramp duration")]
     pub ramp_frames: f32,
 }
 
@@ -474,6 +476,7 @@ pub struct SgColorController {
 }
 
 impl SgColorController {
+    #[cfg(test)]
     pub fn eval_rgba_override(&self, elapsed_sec: f32) -> Option<[f32; 4]> {
         let rgb = self
             .timer1
@@ -495,7 +498,9 @@ pub struct MovePathTrack {
     pub vertical_swing_range: [f32; 2],
     pub horizontal_swing_range: [f32; 2],
     pub swing_move_speed_range: [f32; 2],
+    #[expect(dead_code, reason = "preserves the path's authored swing rotation amplitude")]
     pub swing_rotation: [f32; 2],
+    #[expect(dead_code, reason = "preserves the path's authored swing rotation rate")]
     pub swing_rotation_speed_range: [f32; 2],
 }
 
@@ -624,6 +629,7 @@ pub struct DynamicNodeTrack {
 }
 
 impl DynamicNodeTrack {
+    #[expect(dead_code, reason = "retains the full authored controller-presence predicate before per-instance filtering")]
     pub fn has_any_track(&self) -> bool {
         self.tmfc.is_some()
             || !self.tmfc_tracks.is_empty()
@@ -673,6 +679,7 @@ pub fn find_scn1_chunk(sgb_bytes: &[u8]) -> Option<usize> {
 
 /// Evaluates `SCN1` auto-play timelines in an `.sgb` buffer so hidden parts,
 /// emissive parts, and VFX spawn in their authentic default client state.
+#[cfg(test)]
 pub fn evaluate_sgb_initial_state(sgb_bytes: &[u8]) -> SgbInitialState {
     evaluate_sgb_timelines_inner(sgb_bytes, 0, false).initial
 }
@@ -1069,7 +1076,7 @@ impl ParsedTmbNode {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, clippy::too_many_lines, clippy::cognitive_complexity, reason = "remediation: separate TMLB decoding and controller track construction")]
 fn apply_timeline(
     data: &[u8],
     tp: usize,

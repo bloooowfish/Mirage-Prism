@@ -40,6 +40,7 @@ impl JointMatrix3x4 {
 }
 
 #[derive(Clone, Debug)]
+#[expect(dead_code, reason = "Preserve the bone hierarchy and bind-pose metadata for parsed rigs.")]
 pub struct RigBone {
     pub name: String,
     pub parent_index: i32,
@@ -54,6 +55,7 @@ pub struct SkeletonRig {
     pub bone_name_to_index: HashMap<String, usize>,
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "Asset parity tests load rigs while normal housing draws use the identity palette."))]
 impl SkeletonRig {
     pub fn parse_sklb(data: &[u8]) -> Result<Self> {
         let skel = Skeleton::from_existing(Platform::Win32, data)
@@ -151,16 +153,19 @@ fn compute_model_bind(
 }
 
 #[derive(Clone, Debug)]
+#[expect(dead_code, reason = "Keep animation clip names from parsed PAP records.")]
 pub struct PapClipEntry {
     pub name: String,
 }
 
 #[derive(Clone, Debug)]
+#[expect(dead_code, reason = "Keep the model type and clip metadata of a parsed PAP.")]
 pub struct PapClipInfo {
     pub model_type: String,
     pub clips: Vec<PapClipEntry>,
 }
 
+#[cfg_attr(not(test), expect(dead_code, reason = "The asset parity tests inspect PAP metadata."))]
 impl PapClipInfo {
     pub fn parse_pap(data: &[u8]) -> Result<Self> {
         let pap = Pap::from_existing(Platform::Win32, data)
@@ -182,6 +187,7 @@ pub fn pack_identity_joint_palette(count: usize) -> Vec<JointMatrix3x4> {
 }
 
 /// Packs bone skinning matrices into `JointMatrix3x4` (`48` bytes each), padded with identity matrices to `count.max(MAX_SKIN_JOINTS)`.
+#[expect(dead_code, reason = "Retain palette packing for animated skinning matrices.")]
 pub fn pack_pose_palette(matrices: &[Mat4], count: usize) -> Vec<JointMatrix3x4> {
     let target = count.max(MAX_SKIN_JOINTS);
     let mut out = Vec::with_capacity(target);

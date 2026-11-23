@@ -45,3 +45,17 @@ features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ]
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+unfulfilled_lint_expectations = "warn"
+
+[lints.clippy]
+too_many_arguments = "warn"
+too_many_lines = "warn"
+cognitive_complexity = "warn"
+large_types_passed_by_value = "warn"
+undocumented_unsafe_blocks = "warn"
+dbg_macro = "deny"
+todo = "warn"
+unimplemented = "warn"

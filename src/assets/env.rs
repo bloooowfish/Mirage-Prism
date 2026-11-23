@@ -201,6 +201,7 @@ pub struct EvaluatedEnv {
     pub fog_enabled: bool,
     pub wind_dir_world: Vec3,
     pub wind_strength: f32,
+    #[expect(dead_code, reason = "preserves the sampled ENVB wavelength alongside wind direction and strength")]
     pub wind_wavelength: f32,
     pub wetness_0: f32,
     pub wetness_1: f32,
@@ -212,6 +213,7 @@ pub struct EvaluatedEnv {
 #[derive(Clone, Debug)]
 pub struct ZoneEnvSpace {
     pub envb_path: String,
+    #[expect(dead_code, reason = "preserves the source EnvSpace index from the layer entry")]
     pub index: i32,
     pub env_location_instance_id: i32,
     pub priority: u8,
@@ -525,6 +527,7 @@ pub fn extract_lvb_weather_ids_u16(lvb_bytes: &[u8]) -> [u16; 32] {
 }
 
 impl ZoneEnvironment {
+    #[expect(clippy::too_many_lines, reason = "remediation: split evaluation of environment channels in C16")]
     pub fn evaluate(&self, eorzea_hour: f32) -> EvaluatedEnv {
         let hour = eorzea_hour.rem_euclid(24.0);
         let time_sec = hour * 3600.0;
@@ -1163,6 +1166,7 @@ fn load_amb_cached(
 }
 
 /// Loads territory `.lvb` -> `.envb` and `.lgb` `EnvLocation` (`.amb` + cubemap `.tex`).
+#[expect(clippy::too_many_lines, clippy::cognitive_complexity, reason = "remediation: separate LGB discovery and environment resource loading in C16")]
 pub fn load_zone_environment(
     assets: &mut GameAssets,
     bg_name: &str,
@@ -1393,7 +1397,7 @@ fn color_linear(c: &physis::ColorIntensity) -> [f32; 3] {
     color_linear_bytes(&[c.red, c.green, c.blue])
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "remediation: the global lighting key decoder passes individual ENVB channels")]
 fn build_global_lighting_key(
     time: f32,
     sunlight_rgb: [f32; 3],
@@ -1634,11 +1638,12 @@ fn color_intensity_sq(c: &physis::ColorIntensity) -> [f32; 3] {
     ]
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn apply_envb(envb: &Envb, env: &mut ZoneEnvironment) {
     apply_envb_for_weather(envb, None, env);
 }
 
+#[expect(clippy::too_many_lines, clippy::cognitive_complexity, reason = "remediation: separate weather selection and individual ENVB section decoders in C16")]
 pub fn apply_envb_for_weather(envb: &Envb, target_weather_id: Option<u16>, env: &mut ZoneEnvironment) {
     let has_matching = target_weather_id.is_some_and(|wid| {
         wid != 0

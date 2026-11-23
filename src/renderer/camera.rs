@@ -77,6 +77,7 @@ impl Camera {
         (self.fov_y_rad - RETAIL_DEFAULT_FOV_Y_RAD).abs() < 1e-4
     }
 
+    #[cfg(any(test, debug_assertions, feature = "debug-compare"))]
     pub fn look_target(&self, dist: f32) -> Vec3 {
         self.pos + self.forward() * dist
     }

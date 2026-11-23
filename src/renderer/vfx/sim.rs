@@ -19,7 +19,9 @@ pub struct SimulatedParticle {
     pub rot: Vec3,
     pub ang_vel: Vec3,
     pub scale_mul: f32,
+    #[expect(dead_code, reason = "Preserve the deterministic spawn identity with the simulated particle.")]
     pub seed: u32,
+    #[expect(dead_code, reason = "Preserve the deterministic spawn identity with the simulated particle.")]
     pub sub_index: u8,
     pub trail: VecDeque<Vec3>,
 }
@@ -274,6 +276,7 @@ impl EmitterPoolState {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "remediation: particle initialization evaluates the supported emitter varieties")]
     fn spawn_burst(&mut self, desc: &AvfxParticleDesc, count: usize) {
         let pool_cap = desc
             .simple

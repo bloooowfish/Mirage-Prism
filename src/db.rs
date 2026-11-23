@@ -70,9 +70,12 @@ pub struct FurnitureObjectData {
 
 #[derive(Clone, Debug)]
 pub struct EstateRow {
+    #[expect(dead_code, reason = "preserves the database key of the loaded estate")]
     pub land_ident: i64,
     pub territory_type_id: u16,
+    #[expect(dead_code, reason = "remediation: legacy house layouts use plot size to select the interior")]
     pub plot_size: i32,
+    #[expect(dead_code, reason = "remediation: apartment interiors use a separate district mapping")]
     pub is_apartment: bool,
     pub light_level: u8,
     pub enable_ssao: bool,
@@ -102,6 +105,7 @@ struct SqliteDb(*mut sqlite::sqlite3);
 impl Drop for SqliteDb {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: This guard owns the connection, and both query helpers drop their statements before it.
             unsafe {
                 sqlite::sqlite3_close(self.0);
             }
@@ -113,6 +117,7 @@ struct SqliteStmt(*mut sqlite::sqlite3_stmt);
 impl Drop for SqliteStmt {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: The guard owns one prepared statement on the still-open connection.
             unsafe {
                 sqlite::sqlite3_finalize(self.0);
             }
@@ -123,6 +128,7 @@ impl Drop for SqliteStmt {
 pub fn load_estate(db_path: &Path, land_ident: i64) -> Result<EstateData> {
     let c_path = CString::new(db_path.to_string_lossy().as_bytes())?;
     let mut raw_db: *mut sqlite::sqlite3 = ptr::null_mut();
+    // SAFETY: The path stays NUL-terminated during the call, raw_db is writable, and a null VFS selects the default.
     let rc = unsafe {
         sqlite::sqlite3_open_v2(
             c_path.as_ptr(),
@@ -147,6 +153,7 @@ fn query_estate(db: *mut sqlite::sqlite3, land_ident: i64) -> Result<EstateRow> 
          FROM housing_estates WHERE land_ident = ?1",
     )?;
     let mut raw_stmt: *mut sqlite::sqlite3_stmt = ptr::null_mut();
+    // SAFETY: load_estate keeps db open, sql is NUL-terminated, and raw_stmt is a writable output.
     let rc = unsafe {
         sqlite::sqlite3_prepare_v2(db, sql.as_ptr(), -1, &mut raw_stmt, ptr::null_mut())
     };
@@ -154,6 +161,7 @@ fn query_estate(db: *mut sqlite::sqlite3, land_ident: i64) -> Result<EstateRow> 
         bail!("sqlite3_prepare_v2 estate failed (rc={rc})");
     }
     let stmt = SqliteStmt(raw_stmt);
+    // SAFETY: The SELECT defines bind parameter 1 and columns 0..=6. Text is copied while the row is current.
     unsafe {
         sqlite::sqlite3_bind_int64(stmt.0, 1, land_ident);
         if sqlite::sqlite3_step(stmt.0) != sqlite::SQLITE_ROW {
@@ -188,6 +196,7 @@ fn query_furniture(db: *mut sqlite::sqlite3, land_ident: i64) -> Result<Vec<Furn
          ORDER BY container_type, slot",
     )?;
     let mut raw_stmt: *mut sqlite::sqlite3_stmt = ptr::null_mut();
+    // SAFETY: load_estate keeps db open, sql is NUL-terminated, and raw_stmt is a writable output.
     let rc = unsafe {
         sqlite::sqlite3_prepare_v2(db, sql.as_ptr(), -1, &mut raw_stmt, ptr::null_mut())
     };
@@ -196,6 +205,7 @@ fn query_furniture(db: *mut sqlite::sqlite3, land_ident: i64) -> Result<Vec<Furn
     }
     let stmt = SqliteStmt(raw_stmt);
     let mut rows = Vec::new();
+    // SAFETY: The SELECT defines bind parameter 1 and columns 0..=9. Each text value is copied before the next step.
     unsafe {
         sqlite::sqlite3_bind_int64(stmt.0, 1, land_ident);
         while sqlite::sqlite3_step(stmt.0) == sqlite::SQLITE_ROW {

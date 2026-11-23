@@ -1105,6 +1105,7 @@ fn r9_bloom_order_and_glare_alpha() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "remediation: split the timeline cases when moving the SGB tests to their domain module")]
 fn r10_sgb_timeline_default_state() {
     use crate::scene::sgb_timeline::{evaluate_sgb_initial_state, extract_shared_group_overrides};
 
@@ -1572,6 +1573,7 @@ fn r10_env_orbit_and_lvb_weather_u16() {
 }
 
 #[test]
+#[expect(clippy::cognitive_complexity, reason = "remediation: keep per-texture assertions together through the test-module migration")]
 fn r11_system_textures_9_loaded() {
     use crate::renderer::SYSTEM_TEXTURE_PATHS;
     use crate::renderer::omni_shadow::{TETRA_FACES, d3d11_cubemap_face_dir};
@@ -3900,6 +3902,7 @@ fn debug_compare_ref_overlay_png_and_d3d11_smoke() {
 
     let levels = [D3D_FEATURE_LEVEL_11_0];
     let mut device = None;
+    // SAFETY: levels and the writable device output remain live throughout the hardware device request.
     let hw_ok = unsafe {
         D3D11CreateDevice(
             None,
@@ -3914,6 +3917,7 @@ fn debug_compare_ref_overlay_png_and_d3d11_smoke() {
         )
     };
     if hw_ok.is_err() {
+        // SAFETY: The same feature level slice and device output remain available for the WARP fallback.
         unsafe {
             D3D11CreateDevice(
                 None,
@@ -4210,6 +4214,7 @@ fn water_ambient_single_cb_160b_layout() {
 }
 
 #[test]
+#[expect(clippy::cognitive_complexity, reason = "remediation: split the AVFX texture/color fixtures during the domain test migration")]
 fn avfx_apricot_tcct_tcat_and_jellyfish_waterfall_parse() {
     use crate::assets::avfx::{AvfxParticleKind, parse_avfx};
     use crate::renderer::vfx::{compute_particle_tint_rgba, windmill_quadrants};
@@ -4331,6 +4336,7 @@ fn avfx_apricot_tcct_tcat_and_jellyfish_waterfall_parse() {
 }
 
 #[test]
+#[expect(clippy::cognitive_complexity, reason = "remediation: separate transform-controller scenarios during the SGB test migration")]
 fn r18_sg_transform_controller_curves_and_modes() {
     use crate::scene::sgb_timeline::{SgTransformTimer, eval_sg_curve, sg_frames_to_sec};
 
@@ -4446,6 +4452,7 @@ fn r18_sg_transform_controller_curves_and_modes() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, reason = "remediation: separate synthetic controller scenarios during the SGB test migration")]
 fn r18_sg_rotation_clock_color_and_movepath_synthetic() {
     use crate::scene::sgb_timeline::{
         BoolTrack, MovePathTrack, SgClockHand, SgColorController, SgColorTimer,
@@ -4640,6 +4647,7 @@ fn r18_sg_rotation_clock_color_and_movepath_synthetic() {
 }
 
 #[test]
+#[expect(clippy::too_many_lines, clippy::cognitive_complexity, reason = "remediation: separate retail furniture fixtures into individual SGB regression tests")]
 fn r18_real_housing_animations_sqpack() {
     use crate::scene::sgb_timeline::{SgClockHand, evaluate_sgb_timelines};
     use crate::scene::{AnimEvalContext, Scene, TableCustomOptions, eval_anim_chain};

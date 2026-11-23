@@ -185,6 +185,7 @@ struct NativeQuadRange {
     start_vert: u32,
     vert_count: u32,
     frame: f32,
+    #[expect(dead_code, reason = "Keep the evaluated tint with the native quad draw range.")]
     color_sqrt: [f32; 4],
     dist_power: f32,
 }
@@ -240,10 +241,12 @@ pub struct VfxRenderer {
     powder_ranges_scratch: Vec<NativeQuadRange>,
     shape_ranges_scratch: Vec<NativeQuadRange>,
     decal_cmd_scratch: Vec<NativeDecalCmd>,
+    #[expect(dead_code, reason = "Keep the prepared emitter count for scene inspection.")]
     pub emitter_count: usize,
 }
 
 impl VfxRenderer {
+    #[expect(clippy::too_many_lines, reason = "remediation: move device setup and scene emitter preparation into separate owners")]
     pub fn new(
         device: &ID3D11Device,
         assets: &mut GameAssets,
@@ -257,6 +260,7 @@ impl VfxRenderer {
 
         let mut vs = None;
         let mut ps = None;
+        // SAFETY: The compiled shader bytecode and writable COM output slots live through creation.
         unsafe {
             device.CreateVertexShader(&vs_bc, None, Some(&mut vs))?;
             device.CreatePixelShader(&ps_bc, None, Some(&mut ps))?;
@@ -321,6 +325,7 @@ impl VfxRenderer {
             },
         ];
         let mut layout = None;
+        // SAFETY: The static semantic strings, layout array and vertex bytecode live through input layout creation.
         unsafe {
             device.CreateInputLayout(&layout_desc, &vs_bc, Some(&mut layout))?;
         }
@@ -335,6 +340,7 @@ impl VfxRenderer {
             StructureByteStride: 0,
         };
         let mut dynamic_vb = None;
+        // SAFETY: The descriptor requests an uninitialized dynamic vertex buffer and the COM output slot is live.
         unsafe {
             device.CreateBuffer(&vb_desc, None, Some(&mut dynamic_vb))?;
         }
@@ -358,6 +364,7 @@ impl VfxRenderer {
             StructureByteStride: 0,
         };
         let mut cb_frame = None;
+        // SAFETY: The aligned constant buffer descriptor and writable COM output slot live through creation.
         unsafe {
             device.CreateBuffer(&cb_desc, None, Some(&mut cb_frame))?;
         }
@@ -373,6 +380,7 @@ impl VfxRenderer {
         };
         let mut draw_buf = None;
         let mut draw_srv = None;
+        // SAFETY: The SRV selects the buffer union member and its element count matches the structured buffer allocation.
         unsafe {
             device.CreateBuffer(&draw_buf_desc, None, Some(&mut draw_buf))?;
             let db = draw_buf.unwrap();
@@ -421,6 +429,7 @@ impl VfxRenderer {
                 RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
             };
             let mut state = None;
+            // SAFETY: The blend descriptor is initialized and the writable COM output slot lives through the call.
             unsafe {
                 device.CreateBlendState(&desc, Some(&mut state))?;
             }
@@ -505,6 +514,7 @@ impl VfxRenderer {
                 RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
             };
             let mut state = None;
+            // SAFETY: All render target blend entries and the writable output slot are initialized.
             unsafe {
                 device.CreateBlendState(&desc, Some(&mut state))?;
             }
@@ -1011,7 +1021,7 @@ impl VfxRenderer {
             })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: carry typed frame inputs through the existing VFX draw path")]
     pub fn render(
         &mut self,
         device: &ID3D11Device,
@@ -1112,7 +1122,7 @@ impl VfxRenderer {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, clippy::undocumented_unsafe_blocks, reason = "remediation: isolate the existing G-buffer decal submission and resource bindings")]
     pub fn render_gbuffer_decals(
         &mut self,
         device: &ID3D11Device,
@@ -1290,7 +1300,7 @@ impl VfxRenderer {
         Ok(draws)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, clippy::too_many_lines, clippy::cognitive_complexity, clippy::undocumented_unsafe_blocks, reason = "remediation: split the existing Apricot submission loops and audit their D3D11 bindings")]
     fn render_native_apricot(
         &mut self,
         device: &ID3D11Device,
@@ -2223,7 +2233,7 @@ impl VfxRenderer {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, clippy::too_many_lines, clippy::cognitive_complexity, clippy::undocumented_unsafe_blocks, reason = "remediation: isolate legacy HLSL submission and audit its D3D11 bindings")]
     fn render_legacy_hlsl(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -2931,6 +2941,7 @@ fn build_vfx_samplers(device: &ID3D11Device) -> Result<[[ID3D11SamplerState; 3];
             MaxLOD: f32::MAX,
         };
         let mut out = None;
+        // SAFETY: The sampler descriptor and writable COM output slot are valid for the call.
         unsafe {
             device.CreateSamplerState(&desc, Some(&mut out))?;
         }
@@ -2960,13 +2971,14 @@ unsafe fn bind_vfx_samplers_cached(
     let s0 = &samplers[usize::from(key[0].0)][usize::from(key[0].1)];
     let s1 = &samplers[usize::from(key[1].0)][usize::from(key[1].1)];
     let s2 = &samplers[usize::from(key[2].0)][usize::from(key[2].1)];
+    // SAFETY: The sampler objects and their three binding slots live through the context call.
     unsafe {
         ctx.PSSetSamplers(0, Some(&[Some(s0.clone()), Some(s1.clone()), Some(s2.clone())]));
     }
     *cache = Some(key);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "remediation: carry typed frame inputs through the existing VFX draw path")]
 fn is_vfx_visible(
     origin: Vec3,
     bound_radius: f32,
@@ -3043,7 +3055,6 @@ fn eval_pool_frame_and_fade(
     (local, fade)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn eval_sim_particle_quad(
     em: &VfxQuadEmitter,
     p: &SimulatedParticle,
@@ -3133,7 +3144,6 @@ fn eval_desc_uv_point(
     uv
 }
 
-#[allow(clippy::too_many_arguments)]
 fn make_shape_vert(
     desc: &AvfxParticleDesc,
     frame: f32,
@@ -3187,7 +3197,7 @@ pub(crate) fn windmill_quadrants(mirror: bool) -> [WindmillQuadrant; 4] {
     ]
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "remediation: group the existing per-shape geometry inputs")]
 fn push_shape_quad(
     out: &mut Vec<ApricotShapeVertex>,
     desc: &AvfxParticleDesc,
@@ -3232,7 +3242,7 @@ fn push_shape_quad(
     out.extend_from_slice(&[a, b, c, a, c, d]);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "remediation: group the existing per-shape geometry inputs")]
 fn push_powder_quad(
     out: &mut Vec<ApricotPowderVertex>,
     desc: &AvfxParticleDesc,
@@ -3302,7 +3312,7 @@ fn eval_ribbon_endpoints(desc: &AvfxParticleDesc, frame: f32, base_col: [f32; 4]
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "remediation: group the existing per-shape geometry inputs")]
 fn emit_polyline_shape_verts(
     out: &mut Vec<ApricotShapeVertex>,
     em: &VfxQuadEmitter,
@@ -3387,7 +3397,7 @@ fn emit_polyline_shape_verts(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "remediation: group the existing per-shape geometry inputs")]
 fn emit_line_shape_verts(
     out: &mut Vec<ApricotShapeVertex>,
     em: &VfxQuadEmitter,
@@ -3428,7 +3438,7 @@ fn emit_line_shape_verts(
     out.extend_from_slice(&[a, b, c, a, c, d]);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "remediation: group the existing per-shape geometry inputs")]
 fn emit_laser_shape_verts(
     out: &mut Vec<ApricotShapeVertex>,
     em: &VfxQuadEmitter,
@@ -3462,7 +3472,6 @@ fn emit_laser_shape_verts(
     out.extend_from_slice(&[a, b, c, a, c, d]);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn emit_disc_shape_verts(
     out: &mut Vec<ApricotShapeVertex>,
     em: &VfxQuadEmitter,
@@ -3562,7 +3571,7 @@ fn eval_model_world(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "remediation: group the existing per-shape geometry inputs")]
 fn eval_quad_motion(
     em: &VfxQuadEmitter,
     sub_i: u8,
@@ -3728,7 +3737,7 @@ fn update_cb<T: bytemuck::Pod>(
     update_dynamic_buffer(ctx, cb, bytemuck::bytes_of(val))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "remediation: carry typed frame inputs through the existing VFX draw path")]
 fn upload_apricot_per_frame_cbs(
     ctx: &ID3D11DeviceContext,
     native: &NativeApricotShaders,
@@ -3766,7 +3775,7 @@ fn upload_apricot_per_frame_cbs(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "remediation: carry typed frame inputs through the existing VFX draw path")]
 fn update_apricot_common_instance_cbs(
     ctx: &ID3D11DeviceContext,
     native: &NativeApricotShaders,
@@ -3965,7 +3974,7 @@ fn build_apricot_request(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "remediation: carry typed frame inputs through the existing VFX draw path")]
 fn bind_apricot_shader_and_resources(
     ctx: &ID3D11DeviceContext,
     native: &NativeApricotShaders,
@@ -3986,6 +3995,7 @@ fn bind_apricot_shader_and_resources(
     point_clamp: &ID3D11SamplerState,
     linear_clamp: &ID3D11SamplerState,
 ) {
+    // SAFETY: The shader package supplies the binding slots and all referenced COM resources live through binding.
     unsafe {
         ctx.VSSetShader(&vs.shader, None);
         ctx.PSSetShader(&ps.shader, None);

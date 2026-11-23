@@ -87,6 +87,7 @@ impl ShaderCache {
         let mut shadow_cutout_ps = None;
         let mut present_vs = None;
         let mut present_ps = None;
+        // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
         unsafe {
             device.CreateVertexShader(&shadow_vs_bc, None, Some(&mut shadow_depth_vs))?;
             device.CreateVertexShader(&shadow_cutout_vs_bc, None, Some(&mut shadow_cutout_vs))?;
@@ -157,6 +158,7 @@ impl ShaderCache {
             InstanceDataStepRate: 0,
         };
         let mut layout = None;
+        // SAFETY: The semantic names, element descriptors and shader signature remain live throughout layout creation.
         unsafe {
             device.CreateInputLayout(&[desc], &self.shadow_depth_vs_bc, Some(&mut layout))?;
         }
@@ -214,6 +216,7 @@ impl ShaderCache {
             },
         ];
         let mut layout = None;
+        // SAFETY: The semantic names, element descriptors and shader signature remain live throughout layout creation.
         unsafe {
             device.CreateInputLayout(&descs, &self.shadow_cutout_vs_bc, Some(&mut layout))?;
         }
@@ -269,6 +272,7 @@ impl ShaderCache {
             });
         }
         let mut layout = None;
+        // SAFETY: The semantic names, element descriptors and shader signature remain live throughout layout creation.
         unsafe {
             device.CreateInputLayout(&descs, water_refl_vs_bytecode, Some(&mut layout))?;
         }
@@ -305,6 +309,7 @@ impl ShaderCache {
             InstanceDataStepRate: 0,
         };
         let mut layout = None;
+        // SAFETY: The semantic names, element descriptors and shader signature remain live throughout layout creation.
         unsafe {
             device.CreateInputLayout(&[desc], caustics_vs_bytecode, Some(&mut layout))?;
         }
@@ -366,6 +371,7 @@ impl ShaderCache {
             .get(vs_index as usize)
             .ok_or_else(|| anyhow!("VS index {vs_index} out of bounds in {shpk_path}"))?;
         let mut vs = None;
+        // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
         unsafe {
             device.CreateVertexShader(&stage.bytecode, None, Some(&mut vs))?;
         }
@@ -392,6 +398,7 @@ impl ShaderCache {
             .get(ps_index as usize)
             .ok_or_else(|| anyhow!("PS index {ps_index} out of bounds in {shpk_path}"))?;
         let mut ps = None;
+        // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
         unsafe {
             device.CreatePixelShader(&stage.bytecode, None, Some(&mut ps))?;
         }
@@ -493,6 +500,7 @@ impl ShaderCache {
         }
 
         let mut layout = None;
+        // SAFETY: The semantic names, element descriptors and shader signature remain live throughout layout creation.
         unsafe {
             device
                 .CreateInputLayout(&descs, &vs_bytecode, Some(&mut layout))
@@ -604,6 +612,7 @@ pub fn compile_hlsl(source: &str, entry: &str, target: &str) -> Result<Vec<u8>> 
     let target_c = CString::new(target)?;
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
+    // SAFETY: The source byte range, NUL-terminated entry/target strings and output slots live for D3DCompile.
     let hr = unsafe {
         D3DCompile(
             source.as_ptr().cast(),
@@ -622,6 +631,7 @@ pub fn compile_hlsl(source: &str, entry: &str, target: &str) -> Result<Vec<u8>> 
     if let Err(err) = hr {
         let msg = errors
             .as_ref()
+            // SAFETY: The borrowed error blob owns its reported byte range while the diagnostic string is copied.
             .map(|b| unsafe {
                 let slice = std::slice::from_raw_parts(b.GetBufferPointer().cast::<u8>(), b.GetBufferSize());
                 String::from_utf8_lossy(slice).into_owned()
@@ -630,6 +640,7 @@ pub fn compile_hlsl(source: &str, entry: &str, target: &str) -> Result<Vec<u8>> 
         bail!("D3DCompile {entry} ({target}) failed: {err:?}\n{msg}");
     }
     let blob = code.ok_or_else(|| anyhow!("D3DCompile returned null blob"))?;
+    // SAFETY: The owned shader blob keeps GetBufferPointer valid for GetBufferSize bytes until the copy completes.
     let bytes = unsafe {
         std::slice::from_raw_parts(
             blob.GetBufferPointer().cast::<u8>(),

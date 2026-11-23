@@ -31,7 +31,6 @@ pub(super) struct BlurStepParam {
     pub pad: [f32; 2],
 }
 
-#[allow(dead_code)]
 pub(super) struct ColorFilterDarkBlendCb {
     pub main_matrix: [[f32; 4]; 3],
     pub dark_matrix: [[f32; 4]; 3],
@@ -262,6 +261,7 @@ pub(super) fn create_dynamic_a8_lut_ring(
         };
         let mut tex = None;
         let mut srv = None;
+        // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
         unsafe {
             device.CreateTexture2D(&desc, Some(&init), Some(&mut tex))?;
             let t = tex.unwrap();
@@ -278,6 +278,7 @@ pub(super) fn update_a8_lut(
     lut: &[u8; 256],
 ) -> Result<()> {
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    // SAFETY: The mapped 256x1 A8 destination fits the entire 256-byte LUT and is distinct from its source.
     unsafe {
         ctx.Map(tex, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
         std::ptr::copy_nonoverlapping(lut.as_ptr(), mapped.pData.cast::<u8>(), 256);
@@ -309,6 +310,7 @@ pub(super) fn create_1x1x1_r8_3d_srv(
     };
     let mut tex: Option<ID3D11Texture3D> = None;
     let mut srv = None;
+    // SAFETY: The single R8 texel stays live until the 1x1x1 volume has been initialized.
     unsafe {
         device.CreateTexture3D(&desc, Some(&init), Some(&mut tex))?;
         let t = tex.unwrap();
@@ -399,6 +401,7 @@ fn upload_rgba8_3d_lut(
     };
     let mut tex: Option<ID3D11Texture3D> = None;
     let mut srv = None;
+    // SAFETY: Both LUT producers provide width * height * depth RGBA texels and retain that storage through creation.
     unsafe {
         device.CreateTexture3D(&desc, Some(&init), Some(&mut tex))?;
         let t = tex.ok_or_else(|| anyhow!("CreateTexture3D (LUT) returned null"))?;
@@ -433,6 +436,7 @@ pub(super) fn create_dynamic_fog_lut(
     };
     let mut tex = None;
     let mut srv = None;
+    // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
     unsafe {
         device.CreateTexture2D(&desc, Some(&init), Some(&mut tex))?;
         let t = tex.unwrap();
@@ -464,6 +468,7 @@ pub(super) fn update_fog_lut(
         ];
     }
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    // SAFETY: The mapped 256x1 RGBA16F texture holds 256 eight-byte texels, the size copied from rows.
     unsafe {
         ctx.Map(tex, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
         std::ptr::copy_nonoverlapping(rows.as_ptr().cast::<u8>(), mapped.pData.cast::<u8>(), 256 * 8);
@@ -596,6 +601,7 @@ pub(super) fn create_1x1_rgba32f_srv(
     };
     let mut tex = None;
     let mut srv = None;
+    // SAFETY: The four local f32 channels initialize the entire single RGBA32F texel.
     unsafe {
         device.CreateTexture2D(&desc, Some(&init), Some(&mut tex))?;
         let t = tex.ok_or_else(|| anyhow!("CreateTexture2D (1x1 RGBA32F) null"))?;
@@ -621,6 +627,7 @@ pub(super) fn create_1x1_rgba16f_staging(device: &ID3D11Device) -> Result<ID3D11
         MiscFlags: 0,
     };
     let mut tex = None;
+    // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
     unsafe {
         device.CreateTexture2D(&desc, None, Some(&mut tex))?;
     }
@@ -637,6 +644,7 @@ pub(super) fn load_shcd_vs(
         .with_context(|| format!("Reading ShCd VS {path}"))?;
     let prog = ShcdProgram::parse(path, &bytes)?;
     let mut vs = None;
+    // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
     unsafe {
         device
             .CreateVertexShader(&prog.bytecode, None, Some(&mut vs))
@@ -792,6 +800,7 @@ pub(super) fn create_dynamic_rgba16f_tex(
     };
     let mut tex = None;
     let mut srv = None;
+    // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
     unsafe {
         device.CreateTexture2D(&desc, None, Some(&mut tex))?;
         let t = tex.unwrap();
@@ -810,6 +819,7 @@ pub(super) fn load_shcd_ps(
         .with_context(|| format!("Reading ShCd PS {path}"))?;
     let prog = ShcdProgram::parse(path, &bytes)?;
     let mut ps = None;
+    // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
     unsafe {
         device
             .CreatePixelShader(&prog.bytecode, None, Some(&mut ps))
@@ -825,6 +835,7 @@ pub(super) fn create_vs(
 ) -> Result<ID3D11VertexShader> {
     let bc = compile_hlsl(src, entry, "vs_5_0")?;
     let mut vs = None;
+    // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
     unsafe {
         device.CreateVertexShader(&bc, None, Some(&mut vs))?;
     }
@@ -838,6 +849,7 @@ pub(super) fn create_ps(
 ) -> Result<ID3D11PixelShader> {
     let bc = compile_hlsl(src, entry, "ps_5_0")?;
     let mut ps = None;
+    // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
     unsafe {
         device.CreatePixelShader(&bc, None, Some(&mut ps))?;
     }
@@ -872,6 +884,7 @@ pub(super) fn create_rt(
     let mut tex = None;
     let mut rtv = None;
     let mut srv = None;
+    // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
     unsafe {
         device.CreateTexture2D(&desc, None, Some(&mut tex))?;
         let t = tex.unwrap();
@@ -891,6 +904,7 @@ pub(super) fn create_dyn_cb(device: &ID3D11Device, byte_width: u32) -> Result<ID
         StructureByteStride: 0,
     };
     let mut buf = None;
+    // SAFETY: The descriptor and output slot are valid for buffer creation; no initial CPU data is requested.
     unsafe {
         device.CreateBuffer(&desc, None, Some(&mut buf))?;
     }
@@ -899,6 +913,7 @@ pub(super) fn create_dyn_cb(device: &ID3D11Device, byte_width: u32) -> Result<ID
 
 pub(super) fn write_cb(ctx: &ID3D11DeviceContext, buf: &ID3D11Buffer, data: &[u8]) -> Result<()> {
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    // SAFETY: The caller packs at most the destination constant buffer size; the successful write mapping is separate from data and is unmapped after copying.
     unsafe {
         ctx.Map(buf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
         std::ptr::copy_nonoverlapping(data.as_ptr(), mapped.pData.cast::<u8>(), data.len());
@@ -946,6 +961,7 @@ pub(super) fn create_blend_separate(
         RenderTargetWriteMask: write_mask,
     };
     let mut b = None;
+    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
     unsafe {
         device.CreateBlendState(&desc, Some(&mut b))?;
     }
@@ -961,6 +977,7 @@ pub(super) fn create_disabled_ds(device: &ID3D11Device) -> Result<ID3D11DepthSte
         ..Default::default()
     };
     let mut ds = None;
+    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
     unsafe {
         device.CreateDepthStencilState(&desc, Some(&mut ds))?;
     }

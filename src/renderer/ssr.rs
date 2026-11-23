@@ -345,6 +345,7 @@ impl SsrPipeline {
         let empty_uavs: [Option<ID3D11UnorderedAccessView>; 4] = Default::default();
         let empty_srvs: [Option<ID3D11ShaderResourceView>; 1] = [None];
 
+        // SAFETY: The SRV and UAV binding arrays stay live for each call; the output views belong to the dispatch device.
         unsafe {
             ctx.CSSetShader(&self.cs_hiz, None);
             ctx.CSSetShaderResources(0, Some(&srvs));
@@ -362,7 +363,9 @@ impl SsrPipeline {
     }
 
     /// Executes Pass 9 General SSR (`ReflectionNormal -> Mask -> Raytrace -> Mip Blur -> Distortion -> Merge`).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: group the frame targets and immutable SSR pipeline state")]
+    #[expect(clippy::too_many_lines, reason = "remediation: extract the SSR mask, ray trace, blur and composite stages")]
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: document the individual D3D11 bindings when splitting render_general_ssr into draw stages")]
     pub fn render_general_ssr(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -637,7 +640,8 @@ impl SsrPipeline {
     }
 
     /// Executes Water SSR (`WaterReflectionMask -> WaterRaytracing -> FirstBlurX -> FirstBlurY -> BlurMerge`).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: group the water reflection pass resources and samplers")]
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: document the individual D3D11 bindings when splitting render_water_ssr into draw stages")]
     pub fn render_water_ssr(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -842,6 +846,7 @@ fn create_ssr_targets(
         MiscFlags: 0,
     };
     let mut hiz_tex: Option<ID3D11Texture2D> = None;
+    // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
     unsafe {
         device.CreateTexture2D(&hiz_desc, None, Some(&mut hiz_tex))?;
     }
@@ -853,6 +858,7 @@ fn create_ssr_targets(
     };
     hiz_srv_desc.Anonymous.Texture2D.MipLevels = 4;
     let mut hiz_srv = None;
+    // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
     unsafe {
         device.CreateShaderResourceView(&hiz_tex, Some(&hiz_srv_desc), Some(&mut hiz_srv))?;
     }
@@ -866,6 +872,7 @@ fn create_ssr_targets(
         };
         uav_desc.Anonymous.Texture2D.MipSlice = mip;
         let mut uav = None;
+        // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
         unsafe {
             device.CreateUnorderedAccessView(&hiz_tex, Some(&uav_desc), Some(&mut uav))?;
         }
@@ -891,6 +898,7 @@ fn create_ssr_targets(
     };
     let mut d_tex: Option<ID3D11Texture2D> = None;
     let mut ssr_dsv = None;
+    // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
     unsafe {
         device.CreateTexture2D(&d_desc, None, Some(&mut d_tex))?;
         let dsv_desc = D3D11_DEPTH_STENCIL_VIEW_DESC {
@@ -919,6 +927,7 @@ fn create_ssr_targets(
     let (_, water_blur_rtv, water_blur_srv) =
         create_rt_target(device, half_w, half_h, DXGI_FORMAT_R16G16B16A16_FLOAT)?;
 
+    // SAFETY: The render-target view belongs to the context device and the clear color supplies four floats.
     unsafe {
         ctx.ClearRenderTargetView(&water_tmp_rtv, &[0.0; 4]);
     }
@@ -970,6 +979,7 @@ fn create_mip_rt_chain(
         MiscFlags: 0,
     };
     let mut tex: Option<ID3D11Texture2D> = None;
+    // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
     unsafe {
         device.CreateTexture2D(&desc, None, Some(&mut tex))?;
     }
@@ -982,6 +992,7 @@ fn create_mip_rt_chain(
     };
     srv_desc.Anonymous.Texture2D.MipLevels = mips;
     let mut srv = None;
+    // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
     unsafe {
         device.CreateShaderResourceView(&tex, Some(&srv_desc), Some(&mut srv))?;
     }
@@ -995,6 +1006,7 @@ fn create_mip_rt_chain(
         };
         rtv_desc.Anonymous.Texture2D.MipSlice = m;
         let mut rtv = None;
+        // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
         unsafe {
             device.CreateRenderTargetView(&tex, Some(&rtv_desc), Some(&mut rtv))?;
         }
@@ -1030,6 +1042,7 @@ fn create_stencil_write_ds(
         BackFace: op,
     };
     let mut ds = None;
+    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
     unsafe {
         device.CreateDepthStencilState(&desc, Some(&mut ds))?;
     }
@@ -1058,6 +1071,7 @@ fn create_stencil_equal_ds(
         BackFace: op,
     };
     let mut ds = None;
+    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
     unsafe {
         device.CreateDepthStencilState(&desc, Some(&mut ds))?;
     }
@@ -1074,6 +1088,7 @@ fn load_cs(
         .with_context(|| format!("Reading CS {path}"))?;
     let prog = ShcdProgram::parse(path, &bytes)?;
     let mut cs = None;
+    // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
     unsafe {
         device
             .CreateComputeShader(&prog.bytecode, None, Some(&mut cs))
@@ -1092,6 +1107,7 @@ fn load_vs(
         .with_context(|| format!("Reading VS {path}"))?;
     let prog = ShcdProgram::parse(path, &bytes)?;
     let mut vs = None;
+    // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
     unsafe {
         device
             .CreateVertexShader(&prog.bytecode, None, Some(&mut vs))
@@ -1113,6 +1129,7 @@ fn load_ps(
         .with_context(|| format!("Reading PS {path}"))?;
     let prog = ShcdProgram::parse(path, &bytes)?;
     let mut ps = None;
+    // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
     unsafe {
         device
             .CreatePixelShader(&prog.bytecode, None, Some(&mut ps))

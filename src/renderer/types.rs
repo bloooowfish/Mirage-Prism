@@ -158,6 +158,7 @@ pub(crate) struct BatchInstance {
     pub(crate) emissive_enabled: bool,
     pub(crate) base_emissive_enabled: bool,
     pub(crate) emissive_override: [f32; 4],
+    #[expect(dead_code, reason = "remediation: prepared instances retain the original SGB visibility for animation bookkeeping")]
     pub(crate) base_visible: bool,
     pub(crate) visible: bool,
     pub(crate) local_bounds: Option<(Vec3, Vec3)>,
@@ -171,6 +172,7 @@ pub(crate) struct BatchInstance {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum BatchPass {
+    #[expect(dead_code, reason = "remediation: retain the opaque pass tag alongside the alternate material pass tags")]
     Opaque,
     Transparent,
 }
@@ -213,6 +215,7 @@ pub(crate) struct PreparedBatch {
     pub(crate) is_lightshaft: bool,
     pub(crate) is_decal: bool,
     pub(crate) uses_prev_instancing: bool,
+    #[expect(dead_code, reason = "remediation: retain the selected material dither flag in the prepared batch")]
     pub(crate) has_dither_clip: bool,
     pub(crate) caustics_refract_rgb: [f32; 3],
     pub(crate) decal_param: [f32; 4],
@@ -221,6 +224,7 @@ pub(crate) struct PreparedBatch {
     pub(crate) vs_sys_srvs: Vec<(u32, crate::renderer::gpu_cache::VsSrvRole)>,
     pub(crate) sys_tex_slots: Vec<(u32, SysTexRole)>,
     pub(crate) sys_sampler_slots: Vec<(u32, SysTexRole)>,
+    #[expect(dead_code, reason = "remediation: retain the pixel shader output count alongside the prepared bindings")]
     pub(crate) ps_rt_count: u32,
     pub(crate) ps_srvs: [Option<ID3D11ShaderResourceView>; 16],
     pub(crate) max_srv_slot: u32,
@@ -251,7 +255,7 @@ pub fn light_level_scale(light_level: u8) -> f32 {
 }
 
 /// Retail `EnvManager + 0x88C` (`0x140073650`): never reaches 0.0 (floor 0.1 at level 5).
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub fn env_light_level_scale(light_level: u8) -> f32 {
     0.1 + 0.9 * light_level_scale(light_level)
 }

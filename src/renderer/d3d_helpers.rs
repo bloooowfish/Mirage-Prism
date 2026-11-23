@@ -1,3 +1,7 @@
+mod dxbc;
+
+pub(crate) use dxbc::{dxbc_ps_output_count, dxbc_ps_uses_discard};
+
 use anyhow::{Result, anyhow};
 use windows::Win32::Graphics::Direct3D::{
     D3D11_SRV_DIMENSION_TEXTURE2D, D3D11_SRV_DIMENSION_TEXTURECUBE,
@@ -34,6 +38,7 @@ use windows::Win32::Graphics::Dxgi::IDXGISwapChain;
 pub(super) struct FrameTargets {
     pub width: u32,
     pub height: u32,
+    #[expect(dead_code, reason = "remediation: frame targets retain owning texture handles alongside the G-buffer views")]
     pub gbuf_tex: [ID3D11Texture2D; 5],
     pub gbuf_rtv: [ID3D11RenderTargetView; 5],
     pub gbuf_srv: [ID3D11ShaderResourceView; 5],
@@ -63,6 +68,7 @@ pub(super) struct FrameTargets {
 
 pub(super) fn unbind_ps_srvs(ctx: &ID3D11DeviceContext) {
     let empty: [Option<ID3D11ShaderResourceView>; 12] = Default::default();
+    // SAFETY: The resource-slot slice is valid for the duration of the context call.
     unsafe {
         ctx.PSSetShaderResources(0, Some(&empty));
     }
@@ -74,6 +80,7 @@ pub(super) fn update_dynamic_buffer(
     data: &[u8],
 ) -> Result<()> {
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    // SAFETY: The caller packs at most the destination constant buffer size; the successful write mapping is separate from data and is unmapped after copying.
     unsafe {
         ctx.Map(buf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
         std::ptr::copy_nonoverlapping(data.as_ptr(), mapped.pData.cast::<u8>(), data.len());
@@ -92,6 +99,7 @@ pub(super) fn create_dynamic_cb(device: &ID3D11Device, byte_width: u32) -> Resul
         StructureByteStride: 0,
     };
     let mut buf = None;
+    // SAFETY: The descriptor and output slot are valid for buffer creation; no initial CPU data is requested.
     unsafe {
         device.CreateBuffer(&desc, None, Some(&mut buf))?;
     }
@@ -118,6 +126,7 @@ pub(super) fn create_shadow_depth_target(
         MiscFlags: 0,
     };
     let mut tex = None;
+    // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
     unsafe {
         device.CreateTexture2D(&desc, None, Some(&mut tex))?;
     }
@@ -130,6 +139,7 @@ pub(super) fn create_shadow_depth_target(
     };
     dsv_desc.Anonymous.Texture2D.MipSlice = 0;
     let mut dsv = None;
+    // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
     unsafe {
         device.CreateDepthStencilView(&tex, Some(&dsv_desc), Some(&mut dsv))?;
     }
@@ -141,6 +151,7 @@ pub(super) fn create_shadow_depth_target(
     };
     srv_desc.Anonymous.Texture2D.MipLevels = 1;
     let mut srv = None;
+    // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
     unsafe {
         device.CreateShaderResourceView(&tex, Some(&srv_desc), Some(&mut srv))?;
     }
@@ -162,6 +173,7 @@ pub(super) fn create_shadow_cmp_sampler(device: &ID3D11Device) -> Result<ID3D11S
         MaxLOD: f32::MAX,
     };
     let mut s = None;
+    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
     unsafe {
         device.CreateSamplerState(&desc, Some(&mut s))?;
     }
@@ -193,6 +205,7 @@ pub(super) fn create_black_cube_array_srv(
         SysMemSlicePitch: 0,
     }; 6];
     let mut cube: Option<ID3D11Texture2D> = None;
+    // SAFETY: The six subresource descriptors each point to a live zero texel for a 1x1 R8 face.
     unsafe {
         device.CreateTexture2D(&desc, Some(init.as_ptr()), Some(&mut cube))?;
     }
@@ -206,6 +219,7 @@ pub(super) fn create_black_cube_array_srv(
     arr_desc.Anonymous.TextureCubeArray.MipLevels = 1;
     arr_desc.Anonymous.TextureCubeArray.NumCubes = 1;
     let mut arr_srv = None;
+    // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
     unsafe {
         device.CreateShaderResourceView(&cube, Some(&arr_desc), Some(&mut arr_srv))?;
     }
@@ -217,6 +231,7 @@ pub(super) fn create_black_cube_array_srv(
     };
     cube_desc.Anonymous.TextureCube.MipLevels = 1;
     let mut cube_srv = None;
+    // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
     unsafe {
         device.CreateShaderResourceView(&cube, Some(&cube_desc), Some(&mut cube_srv))?;
     }
@@ -251,6 +266,7 @@ pub(super) fn create_rt_target(
     let mut tex = None;
     let mut rtv = None;
     let mut srv = None;
+    // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
     unsafe {
         device.CreateTexture2D(&desc, None, Some(&mut tex))?;
         let t = tex.unwrap();
@@ -267,6 +283,7 @@ fn create_depth_srv_copy(
 ) -> Result<(ID3D11Texture2D, ID3D11ShaderResourceView)> {
     let mut tex = None;
     let mut srv = None;
+    // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
     unsafe {
         device.CreateTexture2D(desc, None, Some(&mut tex))?;
         let t = tex.unwrap();
@@ -311,6 +328,7 @@ pub(super) fn create_frame_targets(
     };
     let mut depth_tex = None;
     let mut depth_dsv = None;
+    // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
     unsafe {
         device.CreateTexture2D(&depth_desc, None, Some(&mut depth_tex))?;
         let d_tex = depth_tex.unwrap();
@@ -359,6 +377,7 @@ pub(super) fn create_frame_targets(
     };
     let mut hdr_copy_tex = None;
     let mut hdr_copy_srv = None;
+    // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
     unsafe {
         device.CreateTexture2D(&hdr_copy_desc, None, Some(&mut hdr_copy_tex))?;
         let hc_tex = hdr_copy_tex.unwrap();
@@ -373,6 +392,7 @@ pub(super) fn create_frame_targets(
     }
 
     let (present_tex, present_rtv) = if let Some(sc) = swap_chain {
+        // SAFETY: Buffer zero is requested from the live swap chain and the returned texture is retained while its view is created.
         unsafe {
             let back: ID3D11Texture2D = sc.GetBuffer(0)?;
             let mut rtv = None;
@@ -400,6 +420,7 @@ pub(super) fn create_frame_targets(
         MiscFlags: 0,
     };
     let mut staging_readback = None;
+    // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
     unsafe {
         device.CreateTexture2D(&staging_desc, None, Some(&mut staging_readback))?;
     }
@@ -453,13 +474,14 @@ pub(super) fn create_simple_sampler(
         MaxLOD: f32::MAX,
     };
     let mut s = None;
+    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
     unsafe {
         device.CreateSamplerState(&desc, Some(&mut s))?;
     }
     Ok(s.unwrap())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "remediation: keep the rasterizer descriptor parameters explicit until pipeline state extraction")]
 pub(super) fn create_rasterizer_state(
     device: &ID3D11Device,
     fill: D3D11_FILL_MODE,
@@ -483,6 +505,7 @@ pub(super) fn create_rasterizer_state(
         AntialiasedLineEnable: false.into(),
     };
     let mut r = None;
+    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
     unsafe {
         device.CreateRasterizerState(&desc, Some(&mut r))?;
     }
@@ -509,6 +532,7 @@ fn create_rt0_blend_state(
         RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
     };
     let mut b = None;
+    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
     unsafe {
         device.CreateBlendState(&desc, Some(&mut b))?;
     }
@@ -586,67 +610,11 @@ pub(super) fn create_depth_read_only_ds(device: &ID3D11Device) -> Result<ID3D11D
         BackFace: op,
     };
     let mut ds = None;
+    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
     unsafe {
         device.CreateDepthStencilState(&desc, Some(&mut ds))?;
     }
     Ok(ds.unwrap())
-}
-
-pub(crate) fn dxbc_ps_uses_discard(bytecode: &[u8]) -> bool {
-    if bytecode.len() < 36 || &bytecode[0..4] != b"DXBC" {
-        return true;
-    }
-    let chunk_count = u32::from_le_bytes(bytecode[28..32].try_into().unwrap_or([0; 4])) as usize;
-    for i in 0..chunk_count {
-        let off_pos = 32 + i * 4;
-        let Some(off_bytes) = bytecode.get(off_pos..off_pos + 4) else {
-            return true;
-        };
-        let chunk_off = u32::from_le_bytes(off_bytes.try_into().unwrap()) as usize;
-        let Some(tag) = bytecode.get(chunk_off..chunk_off + 4) else {
-            continue;
-        };
-        if tag != b"SHEX" && tag != b"SHDR" {
-            continue;
-        }
-        let Some(sz_bytes) = bytecode.get(chunk_off + 4..chunk_off + 8) else {
-            return true;
-        };
-        let chunk_size = u32::from_le_bytes(sz_bytes.try_into().unwrap()) as usize;
-        let code_start = chunk_off + 8;
-        let Some(code_end) = code_start.checked_add(chunk_size) else {
-            return true;
-        };
-        if code_end > bytecode.len() || chunk_size < 8 {
-            return true;
-        }
-        let total_dwords =
-            u32::from_le_bytes(bytecode[code_start + 4..code_start + 8].try_into().unwrap())
-                as usize;
-        let max_dwords = total_dwords.min(chunk_size / 4);
-        let mut idx = 2usize;
-        while idx < max_dwords {
-            let tok_off = code_start + idx * 4;
-            let tok = u32::from_le_bytes(bytecode[tok_off..tok_off + 4].try_into().unwrap());
-            let opcode = tok & 0x7FF;
-            // D3D10_SB_OPCODE_DISCARD = 13, D3D10_SB_OPCODE_CUSTOMDATA = 103
-            if opcode == 13 {
-                return true;
-            }
-            if opcode == 103 {
-                let custom_len = bytecode
-                    .get(tok_off + 4..tok_off + 8)
-                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
-                    .unwrap_or(2);
-                idx += custom_len.max(2);
-            } else {
-                let inst_len = ((tok >> 24) & 0x7F) as usize;
-                idx += inst_len.max(1);
-            }
-        }
-        return false;
-    }
-    true
 }
 
 pub(super) fn create_gbuffer_equal_ds(device: &ID3D11Device) -> Result<ID3D11DepthStencilState> {
@@ -667,6 +635,7 @@ pub(super) fn create_gbuffer_equal_ds(device: &ID3D11Device) -> Result<ID3D11Dep
         BackFace: op,
     };
     let mut ds = None;
+    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
     unsafe {
         device.CreateDepthStencilState(&desc, Some(&mut ds))?;
     }
@@ -694,34 +663,11 @@ pub(super) fn create_local_light_depth_ds(
         BackFace: op,
     };
     let mut ds = None;
+    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
     unsafe {
         device.CreateDepthStencilState(&desc, Some(&mut ds))?;
     }
     Ok(ds.unwrap())
-}
-
-pub(crate) fn dxbc_ps_output_count(bytecode: &[u8]) -> u32 {
-    if bytecode.len() < 36 || &bytecode[0..4] != b"DXBC" {
-        return 0;
-    }
-    let chunk_count = u32::from_le_bytes(bytecode[28..32].try_into().unwrap_or([0; 4])) as usize;
-    for i in 0..chunk_count {
-        let off_pos = 32 + i * 4;
-        let Some(off_bytes) = bytecode.get(off_pos..off_pos + 4) else {
-            break;
-        };
-        let chunk_off = u32::from_le_bytes(off_bytes.try_into().unwrap()) as usize;
-        let Some(tag) = bytecode.get(chunk_off..chunk_off + 4) else {
-            continue;
-        };
-        if tag == b"OSGN" || tag == b"OSG5" {
-            let Some(cnt_bytes) = bytecode.get(chunk_off + 8..chunk_off + 12) else {
-                return 0;
-            };
-            return u32::from_le_bytes(cnt_bytes.try_into().unwrap());
-        }
-    }
-    0
 }
 
 pub(super) fn create_gbuffer_ds(device: &ID3D11Device) -> Result<ID3D11DepthStencilState> {
@@ -742,6 +688,7 @@ pub(super) fn create_gbuffer_ds(device: &ID3D11Device) -> Result<ID3D11DepthSten
         BackFace: op,
     };
     let mut ds = None;
+    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
     unsafe {
         device.CreateDepthStencilState(&desc, Some(&mut ds))?;
     }
@@ -766,6 +713,7 @@ pub(super) fn create_disabled_ds(device: &ID3D11Device) -> Result<ID3D11DepthSte
         BackFace: op,
     };
     let mut ds = None;
+    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
     unsafe {
         device.CreateDepthStencilState(&desc, Some(&mut ds))?;
     }
@@ -790,6 +738,7 @@ pub(super) fn create_shadow_depth_ds(device: &ID3D11Device) -> Result<ID3D11Dept
         BackFace: op,
     };
     let mut ds = None;
+    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
     unsafe {
         device.CreateDepthStencilState(&desc, Some(&mut ds))?;
     }
@@ -814,6 +763,7 @@ pub(super) fn create_dir_light_ds(device: &ID3D11Device) -> Result<ID3D11DepthSt
         BackFace: op,
     };
     let mut ds = None;
+    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
     unsafe {
         device.CreateDepthStencilState(&desc, Some(&mut ds))?;
     }
@@ -838,6 +788,7 @@ pub(super) fn create_local_light_ds(device: &ID3D11Device) -> Result<ID3D11Depth
         BackFace: op,
     };
     let mut ds = None;
+    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
     unsafe {
         device.CreateDepthStencilState(&desc, Some(&mut ds))?;
     }
@@ -864,6 +815,7 @@ pub(super) fn create_composite_bg_ds(device: &ID3D11Device) -> Result<ID3D11Dept
         BackFace: op,
     };
     let mut ds = None;
+    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
     unsafe {
         device.CreateDepthStencilState(&desc, Some(&mut ds))?;
     }
@@ -890,6 +842,7 @@ pub(super) fn create_composite_chara_ds(device: &ID3D11Device) -> Result<ID3D11D
         BackFace: op,
     };
     let mut ds = None;
+    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
     unsafe {
         device.CreateDepthStencilState(&desc, Some(&mut ds))?;
     }
@@ -936,6 +889,7 @@ pub(super) fn create_bank1_targets(
     };
     let mut depth_tex = None;
     let mut depth_dsv = None;
+    // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
     unsafe {
         device.CreateTexture2D(&depth_desc, None, Some(&mut depth_tex))?;
         let d_tex = depth_tex.unwrap();
@@ -990,6 +944,7 @@ pub(super) fn create_ssr_merge_blend_state(device: &ID3D11Device) -> Result<ID3D
         RenderTargetWriteMask: 0x7,
     };
     let mut bs = None;
+    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
     unsafe {
         device.CreateBlendState(&desc, Some(&mut bs))?;
     }
@@ -1014,6 +969,7 @@ pub(super) fn create_water_surface_ds(device: &ID3D11Device) -> Result<ID3D11Dep
         BackFace: op,
     };
     let mut ds = None;
+    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
     unsafe {
         device.CreateDepthStencilState(&desc, Some(&mut ds))?;
     }

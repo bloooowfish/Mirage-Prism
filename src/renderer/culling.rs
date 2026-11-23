@@ -143,6 +143,7 @@ impl HiZOcclusion {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
         let cs_bc = compile_hlsl(HIZ_BUILD_CS_HLSL, "CSMain", "cs_5_0")?;
         let mut cs_build = None;
+        // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
         unsafe {
             device
                 .CreateComputeShader(&cs_bc, None, Some(&mut cs_build))
@@ -159,6 +160,7 @@ impl HiZOcclusion {
             StructureByteStride: 0,
         };
         let mut cb_build = None;
+        // SAFETY: The descriptor and output slot are valid for buffer creation; no initial CPU data is requested.
         unsafe {
             device.CreateBuffer(&cb_desc, None, Some(&mut cb_build))?;
         }
@@ -181,6 +183,7 @@ impl HiZOcclusion {
         };
         let mut hiz_tex = None;
         let mut hiz_uav = None;
+        // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
         unsafe {
             device.CreateTexture2D(&tex_desc, None, Some(&mut hiz_tex))?;
             let ht = hiz_tex.unwrap();
@@ -201,6 +204,7 @@ impl HiZOcclusion {
         };
         let mut st0 = None;
         let mut st1 = None;
+        // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
         unsafe {
             device.CreateTexture2D(&staging_desc, None, Some(&mut st0))?;
             device.CreateTexture2D(&staging_desc, None, Some(&mut st1))?;
@@ -234,6 +238,7 @@ impl HiZOcclusion {
                 continue;
             }
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            // SAFETY: The pending slot owns a CPU-readable staging texture; data is accessed only on successful Map.
             let ok = unsafe {
                 ctx.Map(
                     &self.staging[idx],
@@ -244,6 +249,7 @@ impl HiZOcclusion {
                 )
             };
             if ok.is_ok() {
+                // SAFETY: The mapped HIZ_W by HIZ_H R32 texture provides HIZ_W floats per row at RowPitch until Unmap.
                 unsafe {
                     let src_ptr = mapped.pData.cast::<u8>();
                     let pitch = mapped.RowPitch as usize;
@@ -268,7 +274,7 @@ impl HiZOcclusion {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: group Hi-Z build inputs and readback metadata with the frame state")]
     pub fn dispatch_and_copy(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -287,6 +293,7 @@ impl HiZOcclusion {
             dst_h: HIZ_H,
         };
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: cb_build holds one HiZCb. The successful write-discard mapping is distinct from cb and is unmapped before dispatch.
         unsafe {
             ctx.Map(&self.cb_build, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
             std::ptr::copy_nonoverlapping(

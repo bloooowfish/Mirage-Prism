@@ -79,12 +79,14 @@ struct ClipboardGuard;
 
 impl Drop for ClipboardGuard {
     fn drop(&mut self) {
+        // SAFETY: The guard is created only after OpenClipboard succeeds and closes it on this thread.
         unsafe {
             let _ = CloseClipboard();
         }
     }
 }
 
+#[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: review clipboard ownership and HGLOBAL transfer when passing the owner HWND")]
 pub fn copy_text_to_clipboard(text: &str) -> Result<()> {
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let byte_len = wide.len() * size_of::<u16>();
@@ -151,6 +153,7 @@ pub fn pick_png_file_dialog(hwnd: Option<HWND>) -> Option<PathBuf> {
         ..Default::default()
     };
 
+    // SAFETY: ofn references the live UTF-16 filter/title and writable file_buf for the entire modal call.
     if unsafe { GetOpenFileNameW(&mut ofn).as_bool() } {
         let nul = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
         if nul > 0 {
@@ -331,7 +334,7 @@ impl DebugCompareState {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_lines, clippy::too_many_arguments, reason = "remediation: move modal and clipboard requests out of the comparison panel")]
     pub fn draw_ui(
         &mut self,
         ui: &mut egui::Ui,

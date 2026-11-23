@@ -247,6 +247,7 @@ pub struct DrawItem {
     pub visible: bool,
     pub anim_seed: u64,
     pub anim_chain: Vec<AnimChainStep>,
+    #[expect(dead_code, reason = "keeps the source layer and furniture instance label in scene diagnostics")]
     pub tag: String,
 }
 
@@ -277,6 +278,7 @@ pub struct SceneLight {
     pub color_linear: [f32; 3],
     pub intensity: f32,
     pub falloff_type: LightFalloffType,
+    #[cfg_attr(not(test), expect(dead_code, reason = "scene regression tests inspect the source light range"))]
     pub range_rate: f32,
     pub effective_range: f32,
     pub attenuation_scale: f32,
@@ -305,10 +307,12 @@ pub struct VfxInstance {
     pub asset_path: String,
     pub world: Mat4,
     pub root_world: Mat4,
+    #[expect(dead_code, reason = "records the emitter origin at scene construction alongside its animated transform")]
     pub position: Vec3,
     pub tint: [f32; 4],
     pub from_furniture: bool,
     pub is_chandelier: bool,
+    #[expect(dead_code, reason = "records the source visibility independently of timeline and VFX activation")]
     pub base_visible: bool,
     pub base_vfx_active: bool,
     pub visible: bool,
@@ -326,6 +330,7 @@ pub struct Scene {
     pub territory_id: u16,
     pub default_light_level: u8,
     pub default_enable_ssao: bool,
+    #[cfg_attr(not(test), expect(dead_code, reason = "scene regression tests count suppressed background models"))]
     pub invisible_bg_parts: usize,
     pub summary: String,
     mdl_meta_cache: HashMap<String, MdlQuickMeta>,
@@ -500,6 +505,7 @@ impl Scene {
         self.mdl_meta_cache.get(path)
     }
 
+    #[cfg(test)]
     pub fn unique_mdl_paths(&self) -> Vec<String> {
         let mut out: Vec<String> = self.mdl_meta_cache.keys().cloned().collect();
         out.sort();

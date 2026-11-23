@@ -185,6 +185,7 @@ fn parse_size(s: &str) -> Result<(u32, u32)> {
     Ok((w, h))
 }
 
+#[expect(clippy::too_many_lines, reason = "remediation: keep the existing flag parsing and defaults together until the CLI parser is separated")]
 pub fn parse_args() -> Result<CliArgs> {
     let mut args = CliArgs {
         game_dir: PathBuf::from(DEFAULT_GAME_DIR),

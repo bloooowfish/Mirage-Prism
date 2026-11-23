@@ -513,11 +513,13 @@ pub struct AvfxParticleDesc {
     pub dir_light_enabled: bool,
     pub point_light_enabled: bool,
     pub depth_offset: f32,
+    #[expect(dead_code, reason = "Retain the authored layer alongside its derived Apricot bucket.")]
     pub draw_layer: i32,
     pub render_bucket: ApricotRenderBucket,
     pub rot_base_dir: i32,
     pub windmill_uv_type: i32,
     pub count: u8,
+    #[cfg_attr(not(test), expect(dead_code, reason = "Asset parity tests inspect the raw blend mode."))]
     pub blend_mode: i32,
     pub blend_kind: AvfxBlendMode,
     pub fresnel: AvfxFresnel,

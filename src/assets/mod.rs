@@ -93,12 +93,14 @@ pub struct AquariumFishEntry {
 pub struct VaseFlowerEntry {
     pub sub_id: u16,
     pub flower_kind: u8,
+    #[expect(dead_code, reason = "Keep the flower color column with the material selection row.")]
     pub color_idx: u8,
 }
 
 #[derive(Clone, Debug)]
 pub struct FurnitureCatalogEntry {
     pub model_key: u16,
+    #[expect(dead_code, reason = "Keep the source item ID with the furniture catalog row.")]
     pub item_id: u32,
 }
 
@@ -503,6 +505,7 @@ pub unsafe fn cstr_to_string(ptr: *const std::os::raw::c_char) -> String {
     if ptr.is_null() {
         return String::new();
     }
+    // SAFETY: The caller supplies a live NUL-terminated SQLite column until the next step or finalize.
     unsafe { CStr::from_ptr(ptr) }
         .to_string_lossy()
         .into_owned()

@@ -8,6 +8,7 @@ use crate::renderer::omni_shadow::compute_plane_skew;
 use crate::scene::{SceneLight, SceneLightShape};
 
 /// Packs the 272-byte `g_DecalParameter` constant buffer used by `bgdecal.shpk` (`0x140296050`).
+#[cfg(test)]
 pub fn pack_decal_parameter(world: Mat4, view: Mat4, proj: Mat4) -> [u8; 272] {
     pack_decal_parameter_ex(
         world,
@@ -70,10 +71,12 @@ pub(super) fn pack_directional_light_param(
 }
 
 /// Packs the 304-byte (`19 * float4`) `g_WaterParameter` constant buffer used by `water.shpk`.
+#[cfg(test)]
 pub fn pack_water_parameter(w: f32, h: f32, elapsed_sec: f32) -> [u8; 304] {
     pack_water_parameter_ex(w, h, elapsed_sec, false)
 }
 
+#[cfg(test)]
 pub fn pack_water_parameter_ex(
     w: f32,
     h: f32,
@@ -191,6 +194,7 @@ pub fn pack_caustics_material_param(
     out
 }
 
+#[cfg(test)]
 pub fn pack_local_light_param(
     light: &SceneLight,
     eval_env: &EvaluatedEnv,
@@ -212,7 +216,7 @@ pub fn pack_local_light_param(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "remediation: preserve the local-light shader parameter packing inputs")]
 pub fn pack_local_light_param_with_slot(
     light: &SceneLight,
     eval_env: &EvaluatedEnv,
@@ -538,6 +542,7 @@ pub fn pack_wetness_param(wetness_0: f32, wetness_1: f32) -> [u8; 32] {
     out
 }
 
+#[cfg(test)]
 pub fn pack_ambient_param_array(
     zone_env: &ZoneEnvironment,
     eval_env: &EvaluatedEnv,
@@ -595,6 +600,7 @@ pub fn pack_ambient_param_single(
     out
 }
 
+#[cfg(test)]
 pub fn pack_ambient_param_array_with_loc(
     zone_env: &ZoneEnvironment,
     eval_env: &EvaluatedEnv,
@@ -819,7 +825,7 @@ fn build_ambient_sky_header(
     ]
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "remediation: group environment and reflection inputs for the ambient shader")]
 fn build_ambient_light_param_rows(
     sh_rgb: ([f32; 4], [f32; 4], [f32; 4]),
     sh_scale: f32,
@@ -869,7 +875,7 @@ fn build_ambient_light_param_rows(
     [amb_r, amb_g, amb_b, color_row, atten_row, refl_row]
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "remediation: preserve the row, transform and scale inputs of the ambient volume ABI")]
 fn write_ambient_volume(
     rows: &mut [[f32; 4]; 772],
     slot: usize,

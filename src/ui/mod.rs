@@ -168,7 +168,7 @@ impl UiOverlay {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, clippy::too_many_lines, reason = "remediation: separate the panel controls from the frame inputs and GPU submission")]
     pub fn render(
         &mut self,
         device: &ID3D11Device,

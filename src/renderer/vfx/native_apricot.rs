@@ -53,10 +53,12 @@ pub const APRICOT_VAL_BLEND_PREMUL: u32 = 0x1321_587A;
 pub const APRICOT_VAL_BLEND_MULT: u32 = 0x9B8D_F63B;
 
 pub const APRICOT_KEY_UV0_SCREEN: u32 = 0x4B77_C38D;
+#[expect(dead_code, reason = "Preserve the retail default selector value for native Apricot shaders.")]
 pub const APRICOT_VAL_UV0_SCREEN_OFF: u32 = 0x692C_A241;
 pub const APRICOT_VAL_UV0_SCREEN_ON: u32 = 0x8F47_B02C;
 
 pub const APRICOT_KEY_UV_MODE: u32 = 0xFD7A_2BE9;
+#[expect(dead_code, reason = "Preserve the retail default selector value for native Apricot shaders.")]
 pub const APRICOT_VAL_UV_MODE_DEFAULT: u32 = 0xF00A_5F39;
 pub const APRICOT_VAL_UV_MODE_ACTIVE: u32 = 0xF767_9B20;
 
@@ -250,6 +252,7 @@ pub struct ApricotSceneRequest {
     pub uv_scale_1000: bool,
 }
 
+#[expect(clippy::too_many_lines, clippy::cognitive_complexity, reason = "remediation: map retail Apricot keys for all render modes")]
 pub fn build_apricot_scene_keys(
     kind: ApricotShpkKind,
     req: &ApricotSceneRequest,
@@ -686,7 +689,7 @@ pub struct ApricotShapeVertex {
     pub dist_param: [f32; 4],    // [dist_power, dist_power, 1.0, 0.0]
 }
 
-#[allow(dead_code)]
+#[expect(dead_code, reason = "Retain shader package counts for native parity inspection.")]
 pub struct LoadedApricotPackage {
     pub path: &'static str,
     pub pkg: ShpkPackage,
@@ -727,6 +730,7 @@ impl LoadedApricotPackage {
 
         let mut default_vs = None;
         let mut default_ps = None;
+        // SAFETY: Both bytecode slices and shader output slots remain live during the device calls.
         unsafe {
             device
                 .CreateVertexShader(&vs_prog.bytecode, None, Some(&mut default_vs))
@@ -827,6 +831,7 @@ impl LoadedApricotPackage {
                 .get(pass.vs_index as usize)
                 .ok_or_else(|| anyhow!("{} invalid vs_index {}", self.path, pass.vs_index))?;
             let mut vs = None;
+            // SAFETY: The selected bytecode and writable output slot live through vertex shader creation.
             unsafe {
                 device
                     .CreateVertexShader(&vs_prog.bytecode, None, Some(&mut vs))
@@ -854,6 +859,7 @@ impl LoadedApricotPackage {
                 .get(pass.ps_index as usize)
                 .ok_or_else(|| anyhow!("{} invalid ps_index {}", self.path, pass.ps_index))?;
             let mut ps = None;
+            // SAFETY: The selected bytecode and writable output slot live through pixel shader creation.
             unsafe {
                 device
                     .CreatePixelShader(&ps_prog.bytecode, None, Some(&mut ps))
@@ -892,7 +898,6 @@ impl LoadedApricotPackage {
     }
 }
 
-#[allow(dead_code)]
 pub struct NativeApricotShaders {
     pub packages: Vec<LoadedApricotPackage>,
     pub decal_packages: Vec<LoadedApricotPackage>,
@@ -925,6 +930,7 @@ pub struct NativeApricotShaders {
 }
 
 impl NativeApricotShaders {
+    #[expect(clippy::too_many_lines, reason = "remediation: Apricot initialization allocates the native pass resources and layouts")]
     pub fn load(
         device: &ID3D11Device,
         assets: &mut GameAssets,
@@ -1278,6 +1284,7 @@ fn create_input_layout(
     elems: &[D3D11_INPUT_ELEMENT_DESC],
 ) -> Result<ID3D11InputLayout> {
     let mut out = None;
+    // SAFETY: The input layout descriptors use static semantic names and the shader bytecode is borrowed for this call.
     unsafe {
         device.CreateInputLayout(elems, vs_bc, Some(&mut out))?;
     }
@@ -1294,6 +1301,7 @@ fn create_dynamic_vb(device: &ID3D11Device, byte_width: usize) -> Result<ID3D11B
         StructureByteStride: 0,
     };
     let mut out = None;
+    // SAFETY: The dynamic vertex buffer requires no initial data and the COM output slot is live.
     unsafe {
         device.CreateBuffer(&desc, None, Some(&mut out))?;
     }
@@ -1329,6 +1337,7 @@ fn create_identity_dof_lut(device: &ID3D11Device) -> Result<ID3D11ShaderResource
     };
     let mut tex = None;
     let mut srv = None;
+    // SAFETY: The 1x1 immutable texture reads one RGBA16F pixel and the SRV describes that texture.
     unsafe {
         device.CreateTexture2D(&desc, Some(&init), Some(&mut tex))?;
         let t = tex.ok_or_else(|| anyhow!("CreateTexture2D (dof_lut) returned null"))?;

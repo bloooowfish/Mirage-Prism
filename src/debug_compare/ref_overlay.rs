@@ -151,6 +151,7 @@ impl RefOverlayPass {
 
         let mut vs = None;
         let mut ps = None;
+        // SAFETY: The compiled shader slices and the two output slots stay valid for device creation.
         unsafe {
             device.CreateVertexShader(&vs_bc, None, Some(&mut vs))?;
             device.CreatePixelShader(&ps_bc, None, Some(&mut ps))?;
@@ -167,6 +168,7 @@ impl RefOverlayPass {
             StructureByteStride: 0,
         };
         let mut cb = None;
+        // SAFETY: The descriptor describes a constant buffer with no initial data and cb is a live output slot.
         unsafe {
             device.CreateBuffer(&cb_desc, None, Some(&mut cb))?;
         }
@@ -183,6 +185,7 @@ impl RefOverlayPass {
             ..Default::default()
         };
         let mut sampler_linear = None;
+        // SAFETY: samp_desc and the sampler output live through the device call.
         unsafe {
             device.CreateSamplerState(&samp_desc, Some(&mut sampler_linear))?;
         }
@@ -196,6 +199,7 @@ impl RefOverlayPass {
             ..Default::default()
         };
         let mut rs_cull_none = None;
+        // SAFETY: rs_desc and the rasterizer output live through the device call.
         unsafe {
             device.CreateRasterizerState(&rs_desc, Some(&mut rs_cull_none))?;
         }
@@ -208,6 +212,7 @@ impl RefOverlayPass {
             ..Default::default()
         };
         let mut ds_disabled = None;
+        // SAFETY: ds_desc and the depth state output live through the device call.
         unsafe {
             device.CreateDepthStencilState(&ds_desc, Some(&mut ds_disabled))?;
         }
@@ -224,6 +229,7 @@ impl RefOverlayPass {
             RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
         };
         let mut bs_opaque = None;
+        // SAFETY: blend_desc and the blend state output live through the device call.
         unsafe {
             device.CreateBlendState(&blend_desc, Some(&mut bs_opaque))?;
         }
@@ -293,6 +299,7 @@ impl RefOverlayPass {
         };
         let mut tex = None;
         let mut srv = None;
+        // SAFETY: The validated RGBA slice covers every row addressed by init and remains alive until the upload returns.
         unsafe {
             device.CreateTexture2D(&desc, Some(&init), Some(&mut tex))?;
             let t = tex.ok_or_else(|| anyhow!("CreateTexture2D (ref PNG) returned null"))?;
@@ -330,6 +337,7 @@ impl RefOverlayPass {
             };
             let mut tex = None;
             let mut srv = None;
+            // SAFETY: This texture has no initial data and its shader view uses the newly created texture.
             unsafe {
                 device.CreateTexture2D(&desc, None, Some(&mut tex))?;
                 let t = tex.ok_or_else(|| anyhow!("CreateTexture2D (live copy) returned null"))?;
@@ -340,7 +348,7 @@ impl RefOverlayPass {
         Ok(self.live_copy.as_ref().unwrap())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: preserve the comparison draw interface until its frame settings are grouped")]
     pub fn draw(
         &mut self,
         device: &ID3D11Device,
@@ -364,7 +372,9 @@ impl RefOverlayPass {
 
         let live_srv = {
             let (_, _, live_tex, live_srv) = self.ensure_live_copy(device, width, height)?;
+            // SAFETY: The borrowed RTV remains alive while retrieving its backing resource.
             let back_res = unsafe { rtv.GetResource()? };
+            // SAFETY: The live copy matches the back buffer's dimensions and format; the source is unbound before copying.
             unsafe {
                 ctx.OMSetRenderTargets(None, None);
                 ctx.CopyResource(live_tex, &back_res);
@@ -382,6 +392,7 @@ impl RefOverlayPass {
             _pad: [0.0; 2],
         };
 
+        // SAFETY: The write-discard buffer was sized for RefOverlayCb; the copy finishes before Unmap and the draw uses live COM handles.
         unsafe {
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             ctx.Map(&self.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;

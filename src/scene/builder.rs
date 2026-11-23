@@ -388,7 +388,7 @@ impl<'a> SceneBuilder<'a> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: layer traversal still forwards the inherited SGB context")]
     fn process_layer(
         &mut self,
         layer: &Layer,
@@ -442,7 +442,7 @@ impl<'a> SceneBuilder<'a> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, clippy::too_many_lines, clippy::cognitive_complexity, reason = "remediation: split instance dispatch and inherited animation context in C16")]
     fn process_instance(
         &mut self,
         obj: &InstanceObject,
@@ -977,7 +977,7 @@ impl<'a> SceneBuilder<'a> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: recursive SGB loading still takes separate placement and controller context")]
     pub(super) fn instantiate_sgb(
         &mut self,
         sgb_path: &str,

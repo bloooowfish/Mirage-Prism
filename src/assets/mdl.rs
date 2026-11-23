@@ -24,6 +24,7 @@ pub enum MeshCategory {
 }
 
 #[derive(Clone, Debug)]
+#[expect(dead_code, reason = "Keep the complete LOD0 mesh record for asset inspection and GPU layout checks.")]
 pub struct RawMesh {
     pub mesh_index: usize,
     pub category: MeshCategory,
@@ -41,11 +42,14 @@ pub struct RawMesh {
 #[derive(Clone, Debug)]
 pub struct RawMdl {
     pub bg_change_material_index: u8,
+    #[expect(dead_code, reason = "Preserve the MDL crest material slot alongside the BG material slot.")]
     pub bg_crest_change_material_index: u8,
     pub flags1: u8,
     pub model_clip_distance: f32,
     pub material_names: Vec<String>,
+    #[cfg_attr(not(test), expect(dead_code, reason = "The binding-pose parity tests use MDL bone names and tables."))]
     pub bone_names: Vec<String>,
+    #[cfg_attr(not(test), expect(dead_code, reason = "The binding-pose parity tests use MDL bone names and tables."))]
     pub bone_tables: Vec<Vec<u16>>,
     pub meshes: Vec<RawMesh>,
     pub lod0_vb: Vec<u8>,
@@ -55,6 +59,7 @@ pub struct RawMdl {
 }
 
 impl RawMdl {
+    #[expect(clippy::too_many_lines, reason = "remediation: the MDL decoder walks dependent sections in binary order")]
     pub fn parse(data: &[u8]) -> Result<Self> {
         if data.len() < 0x44 {
             bail!("MDL file too small");

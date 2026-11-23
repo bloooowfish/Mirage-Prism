@@ -98,6 +98,7 @@ pub fn load_cubemap_array_srv(
             let offset = meta.start + face * meta.face_bytes;
             // D3D11 subresource order for Texture2DArray/TextureCube: D3D11CalcSubresource(mip, face, mipLevels)
             subresources[face * valid_mips + mip_idx] = D3D11_SUBRESOURCE_DATA {
+                // SAFETY: Only mips with all six faces within tex.data were retained, and face is in 0..6.
                 pSysMem: unsafe { tex.data.as_ptr().add(offset).cast::<c_void>() },
                 SysMemPitch: meta.row_pitch,
                 SysMemSlicePitch: 0,
@@ -121,6 +122,7 @@ pub fn load_cubemap_array_srv(
         MiscFlags: D3D11_RESOURCE_MISC_TEXTURECUBE.0 as u32,
     };
     let mut cube: Option<ID3D11Texture2D> = None;
+    // SAFETY: The array contains one checked byte range per face and mip; tex.data outlives CreateTexture2D.
     unsafe {
         device.CreateTexture2D(&desc, Some(subresources.as_ptr()), Some(&mut cube))?;
     }
@@ -134,6 +136,7 @@ pub fn load_cubemap_array_srv(
     array_desc.Anonymous.TextureCubeArray.MipLevels = valid_mips as u32;
     array_desc.Anonymous.TextureCubeArray.NumCubes = 1;
     let mut array_srv = None;
+    // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
     unsafe {
         device.CreateShaderResourceView(&cube, Some(&array_desc), Some(&mut array_srv))?;
     }
@@ -145,6 +148,7 @@ pub fn load_cubemap_array_srv(
     };
     cube_desc.Anonymous.TextureCube.MipLevels = valid_mips as u32;
     let mut cube_srv = None;
+    // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
     unsafe {
         device.CreateShaderResourceView(&cube, Some(&cube_desc), Some(&mut cube_srv))?;
     }
@@ -177,6 +181,7 @@ pub fn load_multi_cubemap_array_srv(
         .context("Missing shader/sm5/compute/CopyEnvLocation.shcd")?;
     let prog = ShcdProgram::parse("shader/sm5/compute/CopyEnvLocation.shcd", &shcd_bytes)?;
     let mut cs: Option<ID3D11ComputeShader> = None;
+    // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
     unsafe {
         device.CreateComputeShader(&prog.bytecode, None, Some(&mut cs))?;
     }
@@ -217,6 +222,7 @@ pub fn load_multi_cubemap_array_srv(
         MiscFlags: D3D11_RESOURCE_MISC_TEXTURECUBE.0 as u32,
     };
     let mut array_tex: Option<ID3D11Texture2D> = None;
+    // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
     unsafe {
         device.CreateTexture2D(&desc, None, Some(&mut array_tex))?;
     }
@@ -235,16 +241,19 @@ pub fn load_multi_cubemap_array_srv(
         uav_desc.Anonymous.Texture2DArray.FirstArraySlice = 0;
         uav_desc.Anonymous.Texture2DArray.ArraySize = 6 * cube_count;
         let mut uav = None;
+        // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
         unsafe {
             device.CreateUnorderedAccessView(&array_tex, Some(&uav_desc), Some(&mut uav))?;
         }
         let uav = uav.ok_or_else(|| anyhow!("CreateUnorderedAccessView (CopyEnvLocation) null"))?;
+        // SAFETY: The single UAV argument matches the explicit view count of one and lives for the binding call.
         unsafe {
             ctx.CSSetUnorderedAccessViews(2, 1, Some(&Some(uav)), None);
         }
         for (ci, src_cube) in cube_srvs.iter().enumerate() {
             let params: [u32; 4] = [(ci as u32) * 6, 0, 6, mip];
             update_dynamic_buffer(ctx, &cb_param, bytemuck::cast_slice(&params))?;
+            // SAFETY: The SRV and UAV binding arrays stay live for each call; the output views belong to the dispatch device.
             unsafe {
                 ctx.CSSetShader(&cs, None);
                 ctx.CSSetConstantBuffers(0, Some(&[Some(cb_param.clone())]));
@@ -254,10 +263,12 @@ pub fn load_multi_cubemap_array_srv(
                 ctx.CSSetShaderResources(0, Some(&empty_srv));
             }
         }
+        // SAFETY: The single UAV argument matches the explicit view count of one and lives for the binding call.
         unsafe {
             ctx.CSSetUnorderedAccessViews(2, 1, Some(empty_uav.as_ptr()), None);
         }
     }
+    // SAFETY: The context accepts a null shader to release the prior compute-stage binding.
     unsafe {
         ctx.CSSetShader(None, None);
     }
@@ -270,6 +281,7 @@ pub fn load_multi_cubemap_array_srv(
     arr_srv_desc.Anonymous.TextureCubeArray.MipLevels = MIP_LEVELS;
     arr_srv_desc.Anonymous.TextureCubeArray.NumCubes = cube_count;
     let mut array_srv = None;
+    // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
     unsafe {
         device.CreateShaderResourceView(&array_tex, Some(&arr_srv_desc), Some(&mut array_srv))?;
     }
@@ -281,6 +293,7 @@ pub fn load_multi_cubemap_array_srv(
     };
     cube0_desc.Anonymous.TextureCube.MipLevels = MIP_LEVELS;
     let mut cube0_srv = None;
+    // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
     unsafe {
         device.CreateShaderResourceView(&array_tex, Some(&cube0_desc), Some(&mut cube0_srv))?;
     }
@@ -333,6 +346,7 @@ pub struct SystemTextures {
     pub omni_shadow_index_cube: ID3D11ShaderResourceView,
     pub sss_kernel: ID3D11ShaderResourceView,
     pub dither: ID3D11ShaderResourceView,
+    #[expect(dead_code, reason = "remediation: the legacy single-noise view aliases the first entry in the frame sequence")]
     pub blue_noise_64: ID3D11ShaderResourceView,
     pub blue_noise_seq: [ID3D11ShaderResourceView; 16],
 }
@@ -420,11 +434,13 @@ pub fn load_3d_tex_srv(
         SysMemSlicePitch: slice_pitch as u32,
     };
     let mut t3d: Option<ID3D11Texture3D> = None;
+    // SAFETY: The checked payload holds depth slices of slice_pitch bytes and stays live for creation.
     unsafe {
         device.CreateTexture3D(&desc, Some(&init), Some(&mut t3d))?;
     }
     let t3d = t3d.ok_or_else(|| anyhow!("CreateTexture3D returned null for {path}"))?;
     let mut srv = None;
+    // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
     unsafe {
         device.CreateShaderResourceView(&t3d, None, Some(&mut srv))?;
     }
@@ -492,6 +508,7 @@ pub fn load_b4g4r4a4_cubemap_srv(
         MiscFlags: D3D11_RESOURCE_MISC_TEXTURECUBE.0 as u32,
     };
     let mut cube: Option<ID3D11Texture2D> = None;
+    // SAFETY: All six subresources point into live unpacked RGBA vectors sized to a full face.
     unsafe {
         device.CreateTexture2D(&desc, Some(subresources.as_ptr()), Some(&mut cube))?;
     }
@@ -504,6 +521,7 @@ pub fn load_b4g4r4a4_cubemap_srv(
     };
     srv_desc.Anonymous.TextureCube.MipLevels = 1;
     let mut srv = None;
+    // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
     unsafe {
         device.CreateShaderResourceView(&cube, Some(&srv_desc), Some(&mut srv))?;
     }
@@ -531,6 +549,7 @@ pub fn create_immutable_buffer(
         SysMemSlicePitch: 0,
     };
     let mut buf = None;
+    // SAFETY: ByteWidth describes the initialized bytes borrowed by the subresource for this call.
     unsafe {
         device.CreateBuffer(&desc, Some(&init), Some(&mut buf))?;
     }
@@ -560,6 +579,7 @@ pub fn create_2d_srv(
         MiscFlags: 0,
     };
     let mut tex: Option<ID3D11Texture2D> = None;
+    // SAFETY: Callers keep each mip allocation alive and provide one descriptor per complete mip.
     unsafe {
         device.CreateTexture2D(&desc, Some(subresources.as_ptr()), Some(&mut tex))?;
     }
@@ -572,6 +592,7 @@ pub fn create_2d_srv(
     };
     srv_desc.Anonymous.Texture2D.MipLevels = subresources.len() as u32;
     let mut srv = None;
+    // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
     unsafe {
         device.CreateShaderResourceView(&tex, Some(&srv_desc), Some(&mut srv))?;
     }
@@ -616,6 +637,7 @@ pub fn create_aniso_sampler(
         MaxLOD: f32::MAX,
     };
     let mut samp = None;
+    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
     unsafe {
         device.CreateSamplerState(&desc, Some(&mut samp))?;
     }

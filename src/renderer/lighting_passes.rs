@@ -41,6 +41,7 @@ struct LightBankTargets {
 
 impl Renderer {
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_lines, clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub(super) fn render_directional_shadow_and_lighting(
         &mut self,
         camera: &Camera,
@@ -551,6 +552,7 @@ impl Renderer {
         Ok(())
     }
 
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub(super) fn render_bank1_dir_lighting(
         &mut self,
         view: Mat4,
@@ -801,6 +803,7 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::cognitive_complexity, clippy::too_many_lines, clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     fn render_local_lights_for_bank(
         &mut self,
         camera: &Camera,

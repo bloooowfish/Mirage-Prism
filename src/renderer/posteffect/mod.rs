@@ -166,6 +166,7 @@ pub struct PostEffectPipeline {
 }
 
 impl PostEffectPipeline {
+    #[expect(clippy::too_many_lines, reason = "remediation: split postprocess resource initialization by lifetime and shader stage")]
     pub fn new(
         device: &ID3D11Device,
         assets: &mut GameAssets,
@@ -474,6 +475,7 @@ impl PostEffectPipeline {
                 continue;
             }
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            // SAFETY: The pending readback slot owns a staging texture; pData is used only after a successful read mapping.
             let ok = unsafe {
                 ctx.Map(
                     &self.adapt_readback_ring[idx],
@@ -484,7 +486,9 @@ impl PostEffectPipeline {
                 )
             };
             if ok.is_ok() {
+                // SAFETY: Successful Map exposes the first aligned half-float component of the 1x1 RGBA16F texture until Unmap.
                 let r_u16 = unsafe { *mapped.pData.cast::<u16>() };
+                // SAFETY: This readback slot is still mapped and the local component has been copied.
                 unsafe {
                     ctx.Unmap(&self.adapt_readback_ring[idx], 0);
                 }
@@ -520,6 +524,7 @@ impl PostEffectPipeline {
         focus_dist: f32,
         aperture_fstop: f32,
     ) -> Result<()> {
+        // SAFETY: The depth/stencil state belongs to the context device and remains borrowed through binding.
         unsafe {
             ctx.OMSetDepthStencilState(&self.ds_disabled, 0);
             ctx.RSSetState(rs_cull_none);
@@ -563,6 +568,7 @@ impl PostEffectPipeline {
         w: f32,
         h: f32,
     ) {
+        // SAFETY: The viewport is borrowed for the call and each bound pipeline state belongs to the context device.
         unsafe {
             ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
                 TopLeftX: 0.0,
@@ -580,7 +586,7 @@ impl PostEffectPipeline {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: group the HDR, depth and temporal pass inputs")]
     pub fn execute_pre_tonemap(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -704,7 +710,7 @@ impl PostEffectPipeline {
         self.run_tonemapping(ctx, hdr_srv, &active_lum_srv, linear_clamp, point_clamp, env, w, h)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: group the post-tonemap targets and effect settings")]
     pub fn execute_post_tonemap(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -778,7 +784,7 @@ impl PostEffectPipeline {
         Ok(slot)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: group output LUT and fullscreen presentation inputs")]
     pub fn execute_tone_adjust(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -808,6 +814,7 @@ impl PostEffectPipeline {
         };
         let ta_param: [[f32; 4]; 2] = [[0.0, 0.0, lut_blend, gamma_power], [0.0; 4]];
         write_cb(ctx, &self.cb_tone_adjust, cast_slice(&ta_param))?;
+        // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
         unsafe {
             ctx.ClearRenderTargetView(present_rtv, &[0.0, 0.0, 0.0, 1.0]);
             ctx.OMSetRenderTargets(Some(&[Some(present_rtv.clone())]), None);
@@ -832,7 +839,8 @@ impl PostEffectPipeline {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: retain the combined postprocessing pass signature pending pass extraction")]
+    #[expect(dead_code, reason = "remediation: retain the combined postprocessing entry point while the frame driver dispatches phases")]
     pub fn execute(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -923,7 +931,7 @@ impl PostEffectPipeline {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: group exposure settings with the luminance reduction targets")]
     fn run_eye_adaptation(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -948,6 +956,7 @@ impl PostEffectPipeline {
                     half::f16::from_f32(adapted).to_bits(),
                     half::f16::from_f32(1.0).to_bits(),
                 ];
+                // SAFETY: The four half-float channels supply eight readable bytes for the single RGBA16F texel.
                 unsafe {
                     ctx.UpdateSubresource(
                         &self.adapted_lum_tex,
@@ -979,6 +988,7 @@ impl PostEffectPipeline {
             let dst = &self.lum_chain[dst_idx];
             write_cb(ctx, &self.cb_lum_step, cast_slice(&[1.0 / sw, 1.0 / sh, 0.0, 0.0]))?;
             let sz = dst.size as f32;
+            // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
             unsafe {
                 ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
                     TopLeftX: 0.0,
@@ -1013,6 +1023,7 @@ impl PostEffectPipeline {
         let key_sq = (env.tonemap_key_lum * env.tonemap_key_lum) * exposure;
         let adapt_cb = [env.tonemap_min_exp, env.tonemap_max_exp, z, key_sq];
         write_cb(ctx, &self.cb_adapt, cast_slice(&adapt_cb))?;
+        // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
         unsafe {
             ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
                 TopLeftX: 0.0,
@@ -1052,7 +1063,7 @@ impl PostEffectPipeline {
         Ok(self.adapted_auto[next_idx].srv.clone())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: group the tone curve and HDR/LUT resources")]
     fn run_tonemapping(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -1090,6 +1101,7 @@ impl PostEffectPipeline {
             cast_slice(&[hs, 1.0 / hs, 0.0, 0.0]),
         )?;
 
+        // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
         unsafe {
             // 1. ToneMapLut.shcd -> 1024x1 R16G16B16A16_FLOAT LUT
             ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
@@ -1155,6 +1167,7 @@ impl PostEffectPipeline {
         );
         let factor = pack_view_depth_factor(cam_near, cam_far);
         write_cb(ctx, &self.cb_view_depth, cast_slice(&factor))?;
+        // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
         unsafe {
             ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
                 TopLeftX: 0.0,
@@ -1186,7 +1199,8 @@ impl PostEffectPipeline {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: separate bright-pass history and mip-chain compositing")]
+    #[expect(clippy::too_many_lines, reason = "remediation: extract glare history, mip blur and composite passes")]
     fn run_bloom(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -1234,6 +1248,7 @@ impl PostEffectPipeline {
             MaxDepth: 1.0,
         };
 
+        // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
         unsafe {
             ctx.RSSetViewports(Some(&[mk_vp(hw, hh)]));
             ctx.OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
@@ -1273,6 +1288,7 @@ impl PostEffectPipeline {
         self.glare_curr = next_idx;
         self.glare_history_valid = true;
 
+        // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
         unsafe {
             // 3c. BrightPassFilterUpdate (half -> quarter bloom_a[0], threshold = 2.5/255 = 0.009803922)
             ctx.RSSetViewports(Some(&[mk_vp(bw0, bh0)]));
@@ -1442,7 +1458,6 @@ impl PostEffectPipeline {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn run_bloom_blur_pass(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -1459,6 +1474,7 @@ impl PostEffectPipeline {
             pad: [0.0; 2],
         };
         write_cb(ctx, &self.cb_blur_step, bytemuck::bytes_of(&step_h))?;
+        // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
         unsafe {
             ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
                 TopLeftX: 0.0,
@@ -1486,6 +1502,7 @@ impl PostEffectPipeline {
             pad: [0.0; 2],
         };
         write_cb(ctx, &self.cb_blur_step, bytemuck::bytes_of(&step_v))?;
+        // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
         unsafe {
             ctx.OMSetRenderTargets(
                 Some(&[Some(self.targets.bloom_a_rtv[mip].clone())]),
@@ -1515,6 +1532,7 @@ impl PostEffectPipeline {
         write_cb(ctx, &self.cb_glare_step, cast_slice(&glare_step))?;
         write_cb(ctx, &self.cb_glare, cast_slice(&sf_param))?;
 
+        // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
         unsafe {
             ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
                 TopLeftX: 0.0,
@@ -1545,6 +1563,7 @@ impl PostEffectPipeline {
             linear_clamp,
         )?;
 
+        // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
         unsafe {
             ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
                 TopLeftX: 0.0,
@@ -1570,7 +1589,7 @@ impl PostEffectPipeline {
     }
 
     /// Pass 10 `Fog_GU.shcd`: exponential height + distance LUT fog (`!env.fog_enabled` is zero-cost no-op).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: group the volume inputs and fog composition resources")]
     pub fn run_fog_pass(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -1656,6 +1675,7 @@ impl PostEffectPipeline {
         write_cb(ctx, &self.cb_fog_c2w, cast_slice(&c2w_rows))?;
 
         let empty_srvs: [Option<ID3D11ShaderResourceView>; 4] = Default::default();
+        // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
         unsafe {
             ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
                 TopLeftX: 0.0,
@@ -1735,6 +1755,7 @@ impl PostEffectPipeline {
         write_cb(ctx, &self.cb_cf_dark_mat, cast_slice(&cf_cb.dark_matrix))?;
         write_cb(ctx, &self.cb_cf_lut, cast_slice(&cf_cb.lut_param))?;
         write_cb(ctx, &self.cb_cf_dark_param, cast_slice(&cf_cb.dark_param))?;
+        // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
         unsafe {
             ctx.OMSetRenderTargets(Some(&[Some(self.targets.post_b_rtv.clone())]), None);
             ctx.VSSetShader(&self.post_vs, None);
@@ -1765,7 +1786,9 @@ impl PostEffectPipeline {
         Ok(true)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: separate temporal resolve from final antialiasing")]
+    #[expect(clippy::too_many_lines, reason = "remediation: separate temporal resolve and output postprocessing")]
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: document the individual D3D11 bindings when splitting run_taa_and_fxaa into draw stages")]
     fn run_taa_and_fxaa(
         &mut self,
         ctx: &ID3D11DeviceContext,

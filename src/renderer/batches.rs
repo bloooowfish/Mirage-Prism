@@ -43,6 +43,7 @@ struct PipelineBindCache {
     ib_ptr: usize,
 }
 
+#[expect(clippy::too_many_lines, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
 pub(super) fn build_prepared_batches(
     device: &ID3D11Device,
     assets: &mut GameAssets,
@@ -268,6 +269,7 @@ pub(super) fn build_prepared_batches(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
 pub(super) fn draw_water_ssr_geometry(
     ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
     cb_water_inst: &windows::Win32::Graphics::Direct3D11::ID3D11Buffer,
@@ -337,6 +339,7 @@ pub(super) fn draw_water_ssr_geometry(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
 pub(super) fn draw_water_caustics_geometry(
     ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
     cb_inst: &windows::Win32::Graphics::Direct3D11::ID3D11Buffer,
@@ -572,6 +575,7 @@ impl Renderer {
         }
     }
 
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub(super) fn bind_vs_sys_srvs(&self, vs_sys_srvs: &[(u32, VsSrvRole)]) {
         if vs_sys_srvs.is_empty() {
             return;
@@ -597,6 +601,7 @@ impl Renderer {
         }
     }
 
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub(super) fn bind_batch_vs_cbs(&self, batch: &PreparedBatch) {
         let mut vs_cbs_arr: [Option<ID3D11Buffer>; 8] = Default::default();
         let mut max_vs_cb = 0u32;
@@ -615,6 +620,7 @@ impl Renderer {
         self.bind_vs_sys_srvs(&batch.vs_sys_srvs);
     }
 
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub(super) fn bind_batch_cbs(&self, batch: &PreparedBatch) {
         self.bind_batch_vs_cbs(batch);
 
@@ -687,6 +693,7 @@ impl Renderer {
         }
     }
 
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     fn prepare_batch_pipeline_cached(
         &self,
         batch: &PreparedBatch,
@@ -846,6 +853,7 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub(super) fn draw_depth_prepass_batches(
         &mut self,
         view: Mat4,
@@ -924,6 +932,7 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub(super) fn draw_gbuffer_span_list(
         &mut self,
         prepass_list: bool,
@@ -1091,6 +1100,7 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     fn bind_ps_with_sys(
         &self,
         base_srvs: &[Option<windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView>; 16],
@@ -1128,6 +1138,7 @@ impl Renderer {
         }
     }
 
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     fn bind_cb_list(&self, batch: &PreparedBatch, vs_cbs: &[(u32, CbRole)], ps_cbs: &[(u32, CbRole)]) {
         let mut vs_arr: [Option<windows::Win32::Graphics::Direct3D11::ID3D11Buffer>; 8] =
             Default::default();
@@ -1160,6 +1171,7 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub(super) fn draw_material_batches(
         &mut self,
         frustum: &Frustum,
@@ -1313,6 +1325,7 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_lines, clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub(super) fn draw_water_batches(
         &mut self,
         frustum: &Frustum,
@@ -1493,6 +1506,7 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub(super) fn draw_water_subpass_batches(
         &mut self,
         is_light_semi: bool,
@@ -1614,6 +1628,7 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub(super) fn draw_lightshaft_batches(
         &mut self,
         frustum: &Frustum,
@@ -1763,6 +1778,7 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub(super) fn draw_decal_batches(
         &mut self,
         frustum: &Frustum,

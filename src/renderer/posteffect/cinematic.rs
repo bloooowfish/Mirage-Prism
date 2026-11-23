@@ -46,7 +46,7 @@ pub const CINEMATIC_SHCD_PATHS: [&str; 7] = [
 ];
 
 /// Packs the 192-byte (`12 * float4`) retail `cWeightSamplingParam` CB for DoF shaders.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "remediation: preserve the individual projection and focus inputs of the DoF shader ABI")]
 pub fn pack_dof_weight_param(
     focus_dist: f32,
     aperture_fstop: f32,
@@ -311,6 +311,7 @@ impl CinematicPasses {
         }];
         let mut layout_sampling4 = None;
         let mut layout_sampling16 = None;
+        // SAFETY: The semantic names, element descriptors and shader signature remain live throughout layout creation.
         unsafe {
             device.CreateInputLayout(&elem, &bc4, Some(&mut layout_sampling4))?;
             device.CreateInputLayout(&elem, &bc16, Some(&mut layout_sampling16))?;
@@ -426,7 +427,7 @@ impl CinematicPasses {
         &self.dof_coc_lut_srv
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: group the DoF projection and fullscreen pass inputs")]
     pub(super) fn update_dof_coc_lut(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -449,6 +450,7 @@ impl CinematicPasses {
             self.targets.height as f32,
         );
         write_cb(ctx, &self.cb_dof_weight, &param)?;
+        // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
         unsafe {
             ctx.PSSetShaderResources(0, Some(&empty_srvs));
             ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
@@ -470,7 +472,9 @@ impl CinematicPasses {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: separate DoF history, blur and composite draw inputs")]
+    #[expect(clippy::too_many_lines, reason = "remediation: separate the depth-of-field downsample, blur and merge passes")]
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: document the individual D3D11 bindings when splitting run_dof into draw stages")]
     pub(super) fn run_dof(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -807,7 +811,8 @@ impl CinematicPasses {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: group the radial blur and scene lighting inputs")]
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: document the individual D3D11 bindings when splitting run_godrays into draw stages")]
     pub(super) fn run_godrays(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -946,7 +951,7 @@ impl CinematicPasses {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: group camera history and fullscreen pass resources")]
     pub(super) fn run_motion_blur(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -981,6 +986,7 @@ impl CinematicPasses {
             MinDepth: 0.0,
             MaxDepth: 1.0,
         };
+        // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
         unsafe {
             ctx.RSSetViewports(Some(&[vp_half]));
             ctx.OMSetBlendState(bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);

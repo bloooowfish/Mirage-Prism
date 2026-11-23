@@ -288,6 +288,7 @@ pub(super) struct CachedDirShadow {
 }
 
 impl Renderer {
+    #[expect(clippy::too_many_lines, clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub fn new(
         hwnd: Option<HWND>,
         width: u32,
@@ -1026,6 +1027,7 @@ impl Renderer {
         }
     }
 
+    #[expect(dead_code, reason = "offscreen viewport inspection for renderer verification")]
     pub fn viewport_size(&self) -> (u32, u32) {
         (self.targets.width, self.targets.height)
     }
@@ -1048,6 +1050,7 @@ impl Renderer {
         )
     }
 
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub fn resize(&mut self, width: u32, height: u32) -> Result<()> {
         let width = width.max(64);
         let height = height.max(64);
@@ -1082,6 +1085,7 @@ impl Renderer {
         Ok(())
     }
 
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub fn present(&self, vsync: bool) -> Result<()> {
         if let Some(sc) = &self.swap_chain {
             unsafe {
@@ -1094,6 +1098,7 @@ impl Renderer {
         Ok(())
     }
 
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub fn finish_gpu(&self) {
         unsafe {
             self.ctx.End(&self.frame_query);
@@ -1107,6 +1112,7 @@ impl Renderer {
         }
     }
 
+    #[expect(clippy::too_many_lines, clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub fn render(&mut self, camera: &Camera, options: RenderOptions) -> Result<()> {
         let w = self.targets.width as f32;
         let h = self.targets.height as f32;

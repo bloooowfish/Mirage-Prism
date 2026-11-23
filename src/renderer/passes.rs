@@ -26,6 +26,7 @@ use crate::assets::env::EvaluatedEnv;
 use crate::renderer::camera::{Camera, pack_common_parameter_scaled};
 
 impl Renderer {
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     fn bind_dummy_vbs(&self) {
         let dummy_zero_strides = [0u32, 0u32];
         let dummy_zero_offsets = [0u32, 0u32];
@@ -63,6 +64,7 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     fn dispatch_vfx_to_target(
         &mut self,
         camera: &Camera,
@@ -267,6 +269,7 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_lines, clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub(super) fn render_gbuffer_pass(
         &mut self,
         camera: &Camera,
@@ -500,6 +503,7 @@ impl Renderer {
         Ok(())
     }
 
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub(super) fn render_viewpos_and_gtao(
         &mut self,
         camera: &Camera,
@@ -571,6 +575,7 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub(super) fn render_bank1_pass(
         &mut self,
         camera: &Camera,
@@ -708,6 +713,7 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_lines, clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub(super) fn render_composite_and_forward(
         &mut self,
         camera: &Camera,
@@ -1198,6 +1204,7 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub(super) fn render_post_or_debug(
         &mut self,
         camera: &Camera,
@@ -1361,6 +1368,7 @@ impl Renderer {
         Ok(())
     }
 
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
     pub fn save_png(&self, out_path: &Path) -> Result<()> {
         if let Some(parent) = out_path.parent()
             && !parent.as_os_str().is_empty()

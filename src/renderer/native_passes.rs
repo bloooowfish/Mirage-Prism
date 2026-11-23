@@ -154,6 +154,7 @@ pub(crate) fn build_unit_box_mesh() -> (Vec<[f32; 3]>, Vec<u16>) {
     (verts, indices)
 }
 
+#[expect(clippy::too_many_lines, reason = "remediation: separate loading and initialization by native pipeline")]
 pub(super) fn create_native_passes(
     device: &ID3D11Device,
     assets: &mut GameAssets,
@@ -247,6 +248,7 @@ pub(super) fn create_native_passes(
             InstanceDataStepRate: 0,
         };
         let mut l = None;
+        // SAFETY: The element descriptors borrow static semantic names; both layout bytes and shader signature live through creation.
         unsafe {
             device.CreateInputLayout(&[elem], vs_bc, Some(&mut l))?;
         }
@@ -263,6 +265,7 @@ pub(super) fn create_native_passes(
             InstanceDataStepRate: 0,
         };
         let mut l = None;
+        // SAFETY: The volume element and vertex signature are borrowed for CreateInputLayout, which copies the layout.
         unsafe {
             device.CreateInputLayout(&[elem], vs_bc, Some(&mut l))?;
         }

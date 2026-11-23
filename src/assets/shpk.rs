@@ -4,6 +4,7 @@ use anyhow::{Context, Result, bail};
 
 use super::{normalize_path, read_cstr, read_u16, read_u32, xiv_crc};
 
+#[cfg_attr(not(test), expect(dead_code, reason = "Retail shader selector parity tests reference this value."))]
 pub const PASS_SHADOW: u32 = 0xE412A2D4;
 pub const PASS_G_OPAQUE: u32 = 0x03AC862E;
 pub const PASS_G_SEMITRANSPARENCY: u32 = 0x6006067F;
@@ -11,13 +12,16 @@ pub const PASS_WATER: u32 = 0x8EF40D56;
 pub const PASS_LIGHTING_SEMITRANSPARENCY: u32 = 0x1F197698;
 pub const PASS_SEMITRANSPARENCY: u32 = 0x2D0C1A37;
 pub const PASS_BG_GLASS: u32 = 0xC885BBD3;
+#[expect(dead_code, reason = "Documented retail shader selector or stage sentinel retained with its encoding.")]
 pub const PASS_COMPOSITE: u32 = 0x955C0B73;
 pub const WATER_KEY_GET_RLR: u32 = 0x11433F2D;
+#[expect(dead_code, reason = "Documented retail shader selector or stage sentinel retained with its encoding.")]
 pub const WATER_VAL_RLR_OFF: u32 = 0x6B2E2D05;
 pub const WATER_VAL_RLR_ON: u32 = 0x4BA77904;
 
 // Retail `BGInstancingRenderer` (`0x1402895E0`, `0x1402E14DA`) scene key IDs & values
 pub const BG_KEY_GET_NORMAL_MAP: u32 = 0xCBDFD5EC;
+#[cfg_attr(not(test), expect(dead_code, reason = "Retail shader selector parity tests reference this value."))]
 pub const BG_VAL_NORMAL_MAP_OFF: u32 = 0xA66B15A1;
 pub const BG_VAL_NORMAL_MAP_ON: u32 = 0xD9994EF1;
 pub const BG_VAL_NORMAL_MAP_PARALLAX: u32 = 0xD9FD8A1C;
@@ -25,12 +29,15 @@ pub const BG_KEY_APPLY_DETAIL_MAP: u32 = 0x6313FD87;
 pub const BG_VAL_DETAIL_MAP_DISABLE: u32 = 0x9615E0AB;
 pub const BG_VAL_DETAIL_MAP_ENABLE: u32 = 0x7A3D9EFD;
 pub const BG_KEY_APPLY_WAVING_ANIM: u32 = 0x105C6A52;
+#[expect(dead_code, reason = "Documented retail shader selector or stage sentinel retained with its encoding.")]
 pub const BG_VAL_WAVING_ANIM_OFF: u32 = 0x7E47A68D;
 pub const BG_VAL_WAVING_ANIM_ON: u32 = 0xF801B859;
 pub const BG_KEY_APPLY_DITHER_CLIP: u32 = 0x8B036665;
+#[expect(dead_code, reason = "Documented retail shader selector or stage sentinel retained with its encoding.")]
 pub const BG_VAL_DITHER_CLIP_OFF: u32 = 0x0802566A;
 pub const BG_VAL_DITHER_CLIP_ON: u32 = 0x61B0CF19;
 pub const BG_KEY_GET_VELOCITY: u32 = 0x477E3A17;
+#[expect(dead_code, reason = "Documented retail shader selector or stage sentinel retained with its encoding.")]
 pub const BG_VAL_VELOCITY_STATIC: u32 = 0x3DD9525E;
 pub const BG_VAL_VELOCITY_MOVABLE: u32 = 0xD10C3AAC;
 
@@ -72,6 +79,7 @@ pub fn build_bg_scene_overrides(
 }
 
 #[derive(Clone, Debug)]
+#[expect(dead_code, reason = "Resource flags and sizes preserve the original stage binding record.")]
 pub struct StageResource {
     pub id: u32,
     pub name: String,
@@ -85,6 +93,7 @@ pub struct StageProgram {
     pub bytecode: Vec<u8>,
     pub cbs: Vec<StageResource>,
     pub samplers: Vec<StageResource>,
+    #[expect(dead_code, reason = "Keep UAV bindings for stages inspected outside raster draw submission.")]
     pub uavs: Vec<StageResource>,
     pub textures: Vec<StageResource>,
 }
@@ -102,9 +111,11 @@ pub struct KeyDef {
     pub default_value: u32,
 }
 
+#[expect(dead_code, reason = "Documented retail shader selector or stage sentinel retained with its encoding.")]
 pub const INVALID_STAGE_INDEX: u32 = u32::MAX;
 
 #[derive(Clone, Copy, Debug)]
+#[expect(dead_code, reason = "Keep all shader-stage indices carried by a retail node pass.")]
 pub struct NodePass {
     pub pass_id: u32,
     pub vs_index: u32,
@@ -116,11 +127,13 @@ pub struct NodePass {
 
 #[derive(Clone, Debug)]
 pub struct ShpkNode {
+    #[expect(dead_code, reason = "Preserve the original selector next to the alias lookup table.")]
     pub selector: u32,
     pub scene_key_values: Vec<u32>,
     pub passes: Vec<NodePass>,
 }
 
+#[expect(dead_code, reason = "Keep the full ShPk header, optional shader stages and parity metadata.")]
 pub struct ShpkPackage {
     pub name: String,
     pub vertex_shaders: Vec<StageProgram>,
@@ -141,6 +154,7 @@ pub struct ShpkPackage {
 }
 
 impl ShpkPackage {
+    #[expect(clippy::too_many_lines, reason = "remediation: shader package offsets and dependent tables are decoded in on-disk order")]
     pub fn parse(name: &str, data: &[u8]) -> Result<Self> {
         if data.len() < 88 || &data[0..4] != b"ShPk" {
             bail!("Invalid ShPk magic in {name}");

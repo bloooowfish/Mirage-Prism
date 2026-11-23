@@ -85,6 +85,7 @@ fn read_index_any(data: &[u8], ps: usize, sz: usize) -> Option<usize> {
     }
 }
 
+#[expect(clippy::too_many_lines, reason = "remediation: separate AVFX root decoding from emitter ownership resolution")]
 fn walk_avfx_root(data: &[u8], start: usize, end: usize, out: &mut ParsedAvfx) {
     let mut raw_ptcls: Vec<(usize, usize)> = Vec::new();
     let mut raw_emits: Vec<(usize, usize)> = Vec::new();
@@ -288,7 +289,7 @@ fn apply_emit_to_particle(
     desc.binder_offset = binder_offset;
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "remediation: separate AVFX parent path state from decoded emitter definitions")]
 fn expand_sub_emitters(
     parsed_emits: &[ParsedEmit],
     raw_parsed: &mut [Option<AvfxParticleDesc>],
@@ -1131,6 +1132,7 @@ fn parse_emit_chunk(data: &[u8], start: usize, end: usize) -> ParsedEmit {
     }
 }
 
+#[expect(clippy::too_many_lines, clippy::cognitive_complexity, reason = "remediation: the retail particle tag decoder covers bindings and geometry variants")]
 fn parse_ptcl_chunk(
     data: &[u8],
     start: usize,

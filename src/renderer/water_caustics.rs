@@ -64,6 +64,7 @@ impl CausticsTargets {
         };
         let mut depth_tex = None;
         let mut depth_dsv = None;
+        // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
         unsafe {
             device.CreateTexture2D(&depth_desc, None, Some(&mut depth_tex))?;
             let dt = depth_tex.unwrap();
@@ -256,6 +257,7 @@ impl WaterCausticsPipeline {
                 | D3D11_COLOR_WRITE_ENABLE_BLUE.0) as u8,
         };
         let mut bs_add_rgb = None;
+        // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
         unsafe {
             device.CreateBlendState(&blend_desc, Some(&mut bs_add_rgb))?;
         }
@@ -303,7 +305,9 @@ impl WaterCausticsPipeline {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: group the caustic prism and composite pass inputs")]
+    #[expect(clippy::too_many_lines, reason = "remediation: extract the caustic volume draw, blur and final composite")]
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: document the individual D3D11 bindings when splitting render into draw stages")]
     pub fn render<F>(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -510,6 +514,7 @@ impl WaterCausticsPipeline {
 
 fn create_vs(device: &ID3D11Device, bc: &[u8], label: &str) -> Result<ID3D11VertexShader> {
     let mut sh = None;
+    // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
     unsafe {
         device
             .CreateVertexShader(bc, None, Some(&mut sh))
@@ -520,6 +525,7 @@ fn create_vs(device: &ID3D11Device, bc: &[u8], label: &str) -> Result<ID3D11Vert
 
 fn create_gs(device: &ID3D11Device, bc: &[u8], label: &str) -> Result<ID3D11GeometryShader> {
     let mut sh = None;
+    // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
     unsafe {
         device
             .CreateGeometryShader(bc, None, Some(&mut sh))
@@ -530,6 +536,7 @@ fn create_gs(device: &ID3D11Device, bc: &[u8], label: &str) -> Result<ID3D11Geom
 
 fn create_ps(device: &ID3D11Device, bc: &[u8], label: &str) -> Result<ID3D11PixelShader> {
     let mut sh = None;
+    // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
     unsafe {
         device
             .CreatePixelShader(bc, None, Some(&mut sh))
@@ -543,6 +550,7 @@ fn create_ds(
     desc: D3D11_DEPTH_STENCIL_DESC,
 ) -> Result<ID3D11DepthStencilState> {
     let mut ds = None;
+    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
     unsafe {
         device.CreateDepthStencilState(&desc, Some(&mut ds))?;
     }

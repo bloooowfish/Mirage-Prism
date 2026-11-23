@@ -46,6 +46,7 @@ pub const TETRA_FACES: [Vec3; 4] = [
 
 /// Retail `Camera_OmniShadow` (`0x140264D70`) FOV = `140.0°` -> `tan(70.0°) = 2.7474774`.
 pub const TETRA_FOV_DEG: f32 = 140.0;
+#[cfg(test)]
 pub const TETRA_HALF_FOV_TAN: f32 = 2.747_477_4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +76,7 @@ pub struct BakedLocalShadow {
     pub near: f32,
     pub far: f32,
     pub owner_furniture_id: Option<u32>,
+    #[expect(dead_code, reason = "remediation: baked entries carry source light classification for local-shadow maintenance")]
     pub is_chandelier: bool,
 }
 
@@ -237,7 +239,8 @@ impl OmniShadowBank {
             .and_then(|&i| self.baked.get(i))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: share the local shadow depth pass resources across bakers")]
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: document the individual D3D11 bindings when splitting bake_all into draw stages")]
     pub fn bake_all(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -370,7 +373,8 @@ impl OmniShadowBank {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: share the local shadow depth pass resources across bakers")]
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: document the individual D3D11 bindings when splitting rebake_plane_shadows into draw stages")]
     pub fn rebake_plane_shadows(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -460,7 +464,9 @@ impl OmniShadowBank {
 
     /// Incrementally re-bakes local shadow maps affected by animated lights or animated shadow casters.
     /// Returns `true` when every affected shadow map has been updated for the current animation state.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: separate dirty scheduling from local shadow draw submission")]
+    #[expect(clippy::too_many_lines, reason = "remediation: separate local shadow dirty scheduling from depth submission")]
+    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: document the individual D3D11 bindings when splitting rebake_dynamic_shadows into draw stages")]
     pub fn rebake_dynamic_shadows(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -736,6 +742,7 @@ pub fn pack_omni_shadow_param(entry: &BakedLocalShadow, inv_cam_view: Mat4) -> [
     out
 }
 
+#[cfg(test)]
 pub fn tetrahedral_face_for_dir(dir: Vec3) -> usize {
     let mut best_k = 0usize;
     let mut best_dot = f32::NEG_INFINITY;
@@ -749,6 +756,7 @@ pub fn tetrahedral_face_for_dir(dir: Vec3) -> usize {
     best_k
 }
 
+#[cfg(test)]
 pub fn d3d11_cubemap_face_dir(face: usize, u: f32, v: f32) -> Vec3 {
     match face {
         0 => Vec3::new(1.0, -v, -u),
@@ -998,6 +1006,7 @@ fn create_depth_target(
         MiscFlags: 0,
     };
     let mut tex = None;
+    // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
     unsafe {
         device.CreateTexture2D(&desc, None, Some(&mut tex))?;
     }
@@ -1010,6 +1019,7 @@ fn create_depth_target(
     };
     dsv_desc.Anonymous.Texture2D.MipSlice = 0;
     let mut dsv = None;
+    // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
     unsafe {
         device.CreateDepthStencilView(&tex, Some(&dsv_desc), Some(&mut dsv))?;
     }
@@ -1021,6 +1031,7 @@ fn create_depth_target(
     };
     srv_desc.Anonymous.Texture2D.MipLevels = 1;
     let mut srv = None;
+    // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
     unsafe {
         device.CreateShaderResourceView(&tex, Some(&srv_desc), Some(&mut srv))?;
     }
@@ -1028,7 +1039,7 @@ fn create_depth_target(
     Ok((dsv.unwrap(), srv.unwrap()))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "remediation: extract a shared local shadow depth draw context")]
 fn render_depth_batches(
     ctx: &ID3D11DeviceContext,
     vp: D3D11_VIEWPORT,
@@ -1049,6 +1060,7 @@ fn render_depth_batches(
     update_dyn(ctx, cb_shadow_proj, cast_slice(&proj_t.to_cols_array()))?;
     let light_frustum = Frustum::from_view_proj(light_proj * light_view);
     let mut cur_cutout = false;
+    // SAFETY: The viewport is borrowed for the call and each bound pipeline state belongs to the context device.
     unsafe {
         ctx.RSSetViewports(Some(&[vp]));
         ctx.VSSetShader(&shaders.shadow_depth_vs, None);
@@ -1097,6 +1109,7 @@ fn render_depth_batches(
         } else {
             None
         };
+        // SAFETY: The three vertex bindings have three matching strides and offsets, all borrowed for the bind call.
         unsafe {
             ctx.RSSetState(rs);
             if let Some(((cutout_layout, srv), samp)) = cutout_setup {
@@ -1143,6 +1156,7 @@ fn render_depth_batches(
                 instance_scratch[off + 8..off + 12].copy_from_slice(&mv_t.z_axis.to_array());
             }
             update_dyn(ctx, cb_instancing, cast_slice(instance_scratch))?;
+            // SAFETY: Mesh index ranges come from the prepared batch; each draw uses at most the 33 uploaded transforms.
             unsafe {
                 ctx.DrawIndexedInstanced(
                     batch.mesh_index_count,
@@ -1155,6 +1169,7 @@ fn render_depth_batches(
         }
     }
     if cur_cutout {
+        // SAFETY: The resource-slot slice is valid for the duration of the context call.
         unsafe {
             ctx.PSSetShader(None, None);
             ctx.PSSetShaderResources(0, Some(&[None]));
@@ -1166,6 +1181,7 @@ fn render_depth_batches(
 
 fn update_dyn(ctx: &ID3D11DeviceContext, buf: &ID3D11Buffer, data: &[u8]) -> Result<()> {
     let mut mapped = windows::Win32::Graphics::Direct3D11::D3D11_MAPPED_SUBRESOURCE::default();
+    // SAFETY: The caller packs at most the destination constant buffer size; the successful write mapping is separate from data and is unmapped after copying.
     unsafe {
         ctx.Map(
             buf,

@@ -93,6 +93,7 @@ impl GtaoPass {
 
         let pack_bc = compile_hlsl(GTAO_PACK_CS_HLSL, "CSMain", "cs_5_0")?;
         let mut cs_pack = None;
+        // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
         unsafe {
             device
                 .CreateComputeShader(&pack_bc, None, Some(&mut cs_pack))
@@ -171,6 +172,7 @@ impl GtaoPass {
 
         let empty_srvs: [Option<ID3D11ShaderResourceView>; 5] = Default::default();
         let empty_uavs: [Option<ID3D11UnorderedAccessView>; 8] = Default::default();
+        // SAFETY: The SRV and UAV binding arrays stay live for each call; the output views belong to the dispatch device.
         unsafe {
             ctx.CSSetShader(&self.cs_velocity, None);
             ctx.CSSetConstantBuffers(
@@ -198,7 +200,7 @@ impl GtaoPass {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "remediation: group GTAO frame inputs and samplers at the pass boundary")]
     pub fn dispatch(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -266,6 +268,7 @@ impl GtaoPass {
             Some(self.targets.prefilter_uavs[4].clone()),
         ];
 
+        // SAFETY: The SRV and UAV binding arrays stay live for each call; the output views belong to the dispatch device.
         unsafe {
             // 1. Prefilter depth into 5-mip R16_FLOAT hierarchy
             ctx.CSSetShader(&self.cs_prefilter, None);
@@ -411,6 +414,7 @@ impl GtaoTargets {
             MiscFlags: 0,
         };
         let mut pre_tex = None;
+        // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
         unsafe {
             device.CreateTexture2D(&pre_desc, None, Some(&mut pre_tex))?;
         }
@@ -423,6 +427,7 @@ impl GtaoTargets {
         };
         pre_srv_desc.Anonymous.Texture2D.MipLevels = 5;
         let mut prefilter_srv = None;
+        // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
         unsafe {
             device.CreateShaderResourceView(&pre_tex, Some(&pre_srv_desc), Some(&mut prefilter_srv))?;
         }
@@ -437,6 +442,7 @@ impl GtaoTargets {
             };
             uav_desc.Anonymous.Texture2D.MipSlice = mip;
             let mut uav = None;
+            // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
             unsafe {
                 device.CreateUnorderedAccessView(&pre_tex, Some(&uav_desc), Some(&mut uav))?;
             }
@@ -471,6 +477,7 @@ impl GtaoTargets {
         };
         let mut prev_depth_tex = None;
         let mut prev_depth_srv = None;
+        // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
         unsafe {
             device.CreateTexture2D(&prev_depth_desc, None, Some(&mut prev_depth_tex))?;
             let pd = prev_depth_tex.unwrap();
@@ -515,6 +522,7 @@ fn load_cs(
         .with_context(|| format!("Reading compute ShCd {path}"))?;
     let prog = ShcdProgram::parse(path, &bytes)?;
     let mut cs = None;
+    // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
     unsafe {
         device
             .CreateComputeShader(&prog.bytecode, None, Some(&mut cs))
@@ -533,6 +541,7 @@ fn create_dyn_cb(device: &ID3D11Device, byte_width: u32) -> Result<ID3D11Buffer>
         StructureByteStride: 0,
     };
     let mut buf = None;
+    // SAFETY: The descriptor and output slot are valid for buffer creation; no initial CPU data is requested.
     unsafe {
         device.CreateBuffer(&desc, None, Some(&mut buf))?;
     }
@@ -541,6 +550,7 @@ fn create_dyn_cb(device: &ID3D11Device, byte_width: u32) -> Result<ID3D11Buffer>
 
 fn write_dyn_cb(ctx: &ID3D11DeviceContext, buf: &ID3D11Buffer, data: &[u8]) -> Result<()> {
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    // SAFETY: The caller packs at most the destination constant buffer size; the successful write mapping is separate from data and is unmapped after copying.
     unsafe {
         ctx.Map(buf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
         std::ptr::copy_nonoverlapping(data.as_ptr(), mapped.pData.cast::<u8>(), data.len());
@@ -571,6 +581,7 @@ fn create_rw_2d(
         MiscFlags: 0,
     };
     let mut tex: Option<ID3D11Texture2D> = None;
+    // SAFETY: The device borrows the local texture descriptor and initializes the output slot before any views are created.
     unsafe {
         device.CreateTexture2D(&desc, None, Some(&mut tex))?;
     }
@@ -578,6 +589,7 @@ fn create_rw_2d(
 
     let mut srv = None;
     let mut uav = None;
+    // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
     unsafe {
         device.CreateShaderResourceView(&tex, None, Some(&mut srv))?;
         device.CreateUnorderedAccessView(&tex, None, Some(&mut uav))?;

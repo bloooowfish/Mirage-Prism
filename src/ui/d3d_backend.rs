@@ -66,6 +66,7 @@ impl UiD3dBackend {
         let ps_bc = compile_hlsl(EGUI_HLSL, "PSMain", "ps_5_0")?;
         let mut vs = None;
         let mut ps = None;
+        // SAFETY: The compiled shader slices and the shader outputs remain valid for both calls.
         unsafe {
             device.CreateVertexShader(&vs_bc, None, Some(&mut vs))?;
             device.CreatePixelShader(&ps_bc, None, Some(&mut ps))?;
@@ -103,6 +104,7 @@ impl UiD3dBackend {
             },
         ];
         let mut layout = None;
+        // SAFETY: The layout uses static semantic strings; the descriptor slice and vertex bytecode outlive the call.
         unsafe {
             device.CreateInputLayout(&layout_desc, &vs_bc, Some(&mut layout))?;
         }
@@ -117,6 +119,7 @@ impl UiD3dBackend {
             StructureByteStride: 0,
         };
         let mut cb_screen = None;
+        // SAFETY: The descriptor and constant-buffer output are live, with no initial data to read.
         unsafe {
             device.CreateBuffer(&cb_desc, None, Some(&mut cb_screen))?;
         }
@@ -147,6 +150,7 @@ impl UiD3dBackend {
             RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
         };
         let mut bs_premul_alpha = None;
+        // SAFETY: The blend descriptor and its output are available for the duration of the device call.
         unsafe {
             device.CreateBlendState(&blend_desc, Some(&mut bs_premul_alpha))?;
         }
@@ -160,6 +164,7 @@ impl UiD3dBackend {
             ..Default::default()
         };
         let mut rs_scissor = None;
+        // SAFETY: The rasterizer descriptor and output are available for the duration of the device call.
         unsafe {
             device.CreateRasterizerState(&rs_desc, Some(&mut rs_scissor))?;
         }
@@ -172,6 +177,7 @@ impl UiD3dBackend {
             ..Default::default()
         };
         let mut ds_disabled = None;
+        // SAFETY: The depth-stencil descriptor and output are available for the duration of the device call.
         unsafe {
             device.CreateDepthStencilState(&ds_desc, Some(&mut ds_disabled))?;
         }
@@ -187,6 +193,7 @@ impl UiD3dBackend {
             ..Default::default()
         };
         let mut sampler_linear = None;
+        // SAFETY: The sampler descriptor and output are available for the duration of the device call.
         unsafe {
             device.CreateSamplerState(&samp_desc, Some(&mut sampler_linear))?;
         }
@@ -232,6 +239,7 @@ impl UiD3dBackend {
                 bottom: (py + h) as u32,
                 back: 1,
             };
+            // SAFETY: rgba holds w*h RGBA pixels for the egui atlas update and stays alive during UpdateSubresource.
             unsafe {
                 ctx.UpdateSubresource(
                     tex,
@@ -267,6 +275,7 @@ impl UiD3dBackend {
         };
         let mut tex: Option<ID3D11Texture2D> = None;
         let mut srv: Option<ID3D11ShaderResourceView> = None;
+        // SAFETY: rgba contains each initial row of the w-by-h texture and stays alive through creation.
         unsafe {
             device.CreateTexture2D(&desc, Some(&init), Some(&mut tex))?;
             let t = tex.unwrap();
@@ -300,6 +309,7 @@ impl UiD3dBackend {
             return Ok(());
         }
 
+        // SAFETY: The borrowed COM context stays alive while acquiring its device reference.
         let device = unsafe { ctx.GetDevice()? };
         if total_verts > self.vb_cap {
             self.vb_cap = (total_verts * 2).max(8192);
@@ -323,6 +333,7 @@ impl UiD3dBackend {
             pad: [0.0; 2],
         };
 
+        // SAFETY: The mapped buffers cover the pre-counted vertices, indices and screen constants; all CPU copies precede the corresponding Unmap.
         unsafe {
             let mut mapped_cb = D3D11_MAPPED_SUBRESOURCE::default();
             ctx.Map(&self.cb_screen, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped_cb))?;
@@ -461,6 +472,7 @@ fn create_dyn_buffer(
         StructureByteStride: 0,
     };
     let mut buf = None;
+    // SAFETY: The buffer descriptor and output remain live and no initial data is supplied.
     unsafe {
         device.CreateBuffer(&desc, None, Some(&mut buf))?;
     }
