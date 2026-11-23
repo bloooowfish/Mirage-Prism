@@ -457,6 +457,34 @@ pub enum AvfxBlendMode {
     Subtract,
     Screen,
     Multiply,
+    InverseDestination,
+    Min,
+    Max,
+    Opaque,
+}
+
+impl AvfxBlendMode {
+    pub(crate) fn from_rmt(rmt: i32) -> Self {
+        match rmt {
+            1 | 9 => Self::Multiply,
+            2 | 10 => Self::Additive,
+            3 | 11 => Self::Subtract,
+            4 | 12 => Self::Screen,
+            5 => Self::InverseDestination,
+            6 => Self::Min,
+            7 => Self::Max,
+            8 => Self::Opaque,
+            _ => Self::Alpha,
+        }
+    }
+
+    pub(crate) fn shader_key(self) -> u8 {
+        match self {
+            Self::Screen => 1,
+            Self::Multiply => 2,
+            _ => 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -524,10 +552,6 @@ pub struct AvfxParticleDesc {
     pub rot_base_dir: i32,
     pub windmill_uv_type: i32,
     pub count: u8,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Asset parity tests inspect the raw blend mode.")
-    )]
     pub blend_mode: i32,
     pub blend_kind: AvfxBlendMode,
     pub fresnel: AvfxFresnel,

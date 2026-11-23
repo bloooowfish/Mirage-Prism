@@ -226,13 +226,12 @@ impl VfxRenderer {
             rs_cull_none,
             ..
         } = *pass;
-        let alpha_bs = &self.bs_vfx_alpha_pre9;
         let rs = match md.desc.cull_mode {
             1 => rs_cull_back,
             2 => rs_cull_front,
             _ => rs_cull_none,
         };
-        let bs = self.select_native_blend_state(md.desc.blend_kind, alpha_bs);
+        let bs = self.blend_states.get(&md.desc, false);
         // SAFETY: All pipeline states are live handles created for this device and are retained during submission.
         unsafe {
             ctx.RSSetState(rs);

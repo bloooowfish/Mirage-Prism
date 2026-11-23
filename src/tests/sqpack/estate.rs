@@ -57,10 +57,7 @@ fn outdoor_territory_override_loads_ward_environment() {
     let mut assets = GameAssets::open(game_dir()).unwrap();
     let bg = assets.territory_bg[&override_id].clone();
     let (folder, _) = bg.rsplit_once('/').unwrap();
-    let lgb = Lgb::from_existing(
-        Platform::Win32,
-        &assets.read_bytes(&format!("bg/{folder}/bg.lgb")).unwrap(),
-    )
-    .unwrap();
-    assert!(!load_zone_environment(&mut assets, &bg, &lgb).is_indoor_housing);
+    let lgb_bytes = assets.read_bytes(&format!("bg/{folder}/bg.lgb")).unwrap();
+    let lgb = Lgb::from_existing(Platform::Win32, &lgb_bytes).unwrap();
+    assert!(!load_zone_environment(&mut assets, &bg, &lgb, &lgb_bytes).is_indoor_housing);
 }

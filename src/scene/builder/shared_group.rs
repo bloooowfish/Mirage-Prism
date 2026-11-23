@@ -147,7 +147,7 @@ impl SceneBuilder<'_> {
         raw_sgb: &str,
         selected: String,
         stain: u8,
-        fix: &super::ResolvedInteriorFixtures,
+        fix: &crate::db::StoredHouseInterior,
     ) -> (String, u8) {
         let (replacement, fixture_stain) = if raw_sgb.contains("_ci_wid") {
             let model = (fix.window_style > 0)
@@ -169,7 +169,8 @@ impl SceneBuilder<'_> {
         };
         (
             replacement.unwrap_or(selected),
-            if fixture_stain == 0 {
+            // 0 clears the override, revealing the SGB default; 0xff leaves the dye unchanged.
+            if fixture_stain == u8::MAX {
                 stain
             } else {
                 fixture_stain

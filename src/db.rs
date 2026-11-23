@@ -30,27 +30,6 @@ pub struct StoredHouseInterior {
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
-pub struct StoredHouseExterior {
-    pub roof_id: u16,
-    pub walls_id: u16,
-    pub windows_id: u16,
-    pub door_id: u16,
-    pub roof_fixture_id: u16,
-    pub wall_fixture_id: u16,
-    pub above_door_banner_id: u16,
-    pub fence_id: u16,
-    pub roof_stain: u8,
-    pub walls_stain: u8,
-    pub windows_stain: u8,
-    pub door_stain: u8,
-    pub roof_fixture_stain: u8,
-    pub wall_fixture_stain: u8,
-    pub above_door_banner_stain: u8,
-    pub fence_stain: u8,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
 pub struct AquariumObjectState {
     pub trim_item_id: u32,
     pub water_param: u16,
@@ -78,7 +57,6 @@ pub struct EstateRow {
     pub light_level: u8,
     pub enable_ssao: bool,
     pub interior: StoredHouseInterior,
-    pub exterior: StoredHouseExterior,
 }
 
 #[derive(Clone, Debug)]
@@ -202,14 +180,14 @@ pub fn load_estate(db_path: &Path, land_ident: i64) -> Result<EstateData> {
 
 fn query_estate(db: &SqliteDb, land_ident: i64) -> Result<EstateRow> {
     let mut stmt = db.prepare_for_land(
-        "SELECT territory_type_id, plot_size, is_apartment, light_level, interior_json, enable_ssao, exterior_json \
+        "SELECT territory_type_id, plot_size, is_apartment, light_level, interior_json, enable_ssao \
          FROM housing_estates WHERE land_ident = ?1",
         "estate", land_ident,
     )?;
     if !stmt.next_row()? {
         bail!("Estate land_ident={land_ident} not found in world.db");
     }
-    // SAFETY: next_row returned ROW for this seven-column SELECT. Text is copied while the row is current.
+    // SAFETY: next_row returned ROW for this six-column SELECT. Text is copied while the row is current.
     unsafe {
         let territory_type_id = sqlite::sqlite3_column_int(stmt.raw, 0) as u16;
         let plot_size = sqlite::sqlite3_column_int(stmt.raw, 1);
@@ -218,8 +196,6 @@ fn query_estate(db: &SqliteDb, land_ident: i64) -> Result<EstateRow> {
         let interior_raw = cstr_to_string(sqlite::sqlite3_column_text(stmt.raw, 4).cast());
         let interior: StoredHouseInterior = serde_json::from_str(&interior_raw).unwrap_or_default();
         let enable_ssao = sqlite::sqlite3_column_int(stmt.raw, 5) != 0;
-        let exterior_raw = cstr_to_string(sqlite::sqlite3_column_text(stmt.raw, 6).cast());
-        let exterior: StoredHouseExterior = serde_json::from_str(&exterior_raw).unwrap_or_default();
         Ok(EstateRow {
             land_ident,
             territory_type_id,
@@ -228,7 +204,6 @@ fn query_estate(db: &SqliteDb, land_ident: i64) -> Result<EstateRow> {
             light_level,
             enable_ssao,
             interior,
-            exterior,
         })
     }
 }

@@ -129,11 +129,12 @@ impl ZoneEnvironment {
         let hour = eorzea_hour.rem_euclid(24.0);
         let time_sec = hour * 3600.0;
 
+        let orbit = self.lvb_environment.map(|g| g.orbit).unwrap_or_default();
         let (sun_dir, is_day) = super::compute_retail_sun_moon_dir(
             time_sec,
-            self.orbit_latitude_deg,
-            1.0,
-            0.0,
+            orbit.latitude_deg,
+            orbit.power,
+            orbit.latitude_offset_deg,
             10.0,
             2.0,
         );
@@ -220,6 +221,7 @@ impl ZoneEnvironment {
             wind_dir_world,
             wind_strength,
             wind_wavelength,
+            glare_inputs: self.glare.sample(time_sec),
             wetness_0,
             wetness_1,
             lightshaft_color,

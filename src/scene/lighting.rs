@@ -219,7 +219,7 @@ pub(super) fn load_default_interior_env(assets: &mut GameAssets) -> ZoneEnvironm
         return ZoneEnvironment::default();
     };
     match Lgb::from_existing(Platform::Win32, &lgb_bytes) {
-        Ok(lgb) => load_zone_environment(assets, &bg_name, &lgb),
+        Ok(lgb) => load_zone_environment(assets, &bg_name, &lgb, &lgb_bytes),
         Err(_) => ZoneEnvironment::default(),
     }
 }

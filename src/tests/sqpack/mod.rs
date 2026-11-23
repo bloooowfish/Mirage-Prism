@@ -8,5 +8,6 @@ mod materials;
 mod particles;
 mod postfx;
 mod sgb;
+mod sgb_switch;
 mod shaders;
 mod timeline;

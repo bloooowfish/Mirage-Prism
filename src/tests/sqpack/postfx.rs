@@ -358,7 +358,7 @@ fn r19_native_viewdepth_and_hdr_scale_ema() {
     let (_, hs_hi, _) = step_hdr_scale_ema_test(None, 100.0);
     assert!((hs_hi - 2.0).abs() < 1e-6, "high clamp={hs_hi}");
 
-    let cb = pack_common_parameter_scaled(1280.0, 720.0, 1.0, 0.75);
+    let cb = pack_common_parameter_scaled(1280.0, 720.0, 1.0, 0.75, [0.05, 0.30]);
     let hs_cb = f32::from_le_bytes(cb[48..52].try_into().unwrap());
     let inv_cb = f32::from_le_bytes(cb[52..56].try_into().unwrap());
     assert!((hs_cb - 0.75).abs() < 1e-6);

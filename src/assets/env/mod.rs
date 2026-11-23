@@ -1,18 +1,26 @@
 mod curves;
 mod evaluate;
+mod glare;
+pub(crate) mod layout;
 mod lighting_keys;
 mod parse;
 mod sample;
 mod weather;
 
+use std::collections::BTreeMap;
+
 pub use evaluate::compute_retail_sun_moon_dir;
 use glam::Vec3;
-pub use lighting_keys::parse_envb_global_lighting_raw;
-pub use parse::extract_lvb_weather_ids_u16;
-pub use parse::load_zone_environment;
+use glare::GlareTimeline;
+pub(crate) use glare::normalized_glare;
+pub use layout::LvbEnvironment;
 #[cfg(test)]
-pub use weather::apply_envb;
+pub use layout::extract_lvb_weather_ids_u16;
+pub use lighting_keys::parse_envb_global_lighting_raw;
+pub use parse::load_zone_environment;
 pub use weather::apply_envb_for_weather;
+#[cfg(test)]
+pub use weather::{apply_envb, collect_zone_weather_candidates};
 
 const DAY_SECONDS: f32 = 86_400.0;
 
@@ -208,11 +216,103 @@ pub struct EvaluatedEnv {
         reason = "preserves the sampled ENVB wavelength alongside wind direction and strength"
     )]
     pub wind_wavelength: f32,
+    pub glare_inputs: [f32; 5],
     pub wetness_0: f32,
     pub wetness_1: f32,
     pub lightshaft_color: [f32; 3],
     pub lightshaft_scale: f32,
     pub lightshaft_present: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AmbSlotData {
+    pub amb_keyframes: Vec<AmbKeyframe>,
+    pub ambient_sh_r: [f32; 4],
+    pub ambient_sh_g: [f32; 4],
+    pub ambient_sh_b: [f32; 4],
+}
+
+impl AmbSlotData {
+    pub fn has_data(&self) -> bool {
+        !self.amb_keyframes.is_empty()
+            || self.ambient_sh_r != [0.0; 4]
+            || self.ambient_sh_g != [0.0; 4]
+            || self.ambient_sh_b != [0.0; 4]
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ZoneWeatherPreset {
+    pub slot: usize,
+    pub weather_id: u16,
+    pub has_amb: bool,
+    pub sky_vis_sh_l0: f32,
+    pub amb_keyframes: Vec<AmbKeyframe>,
+    pub ambient_sh_r: [f32; 4],
+    pub ambient_sh_g: [f32; 4],
+    pub ambient_sh_b: [f32; 4],
+    pub lighting_keys: Vec<GlobalLightingKey>,
+    pub fake_specular_keys: Vec<FakeSpecularKey>,
+    pub tonemap_keys: Vec<ToneMapKey>,
+    pub color_filter_keys: Vec<ColorFilterKey>,
+    pub fog_keys: Vec<FogKey>,
+    pub wind_keys: Vec<WindKey>,
+    pub(crate) glare: GlareTimeline,
+    pub wetness_keys: Vec<WetnessKey>,
+    pub lightshaft_keys: Vec<LightShaftKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WeatherOption {
+    pub id: u16,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WeatherCatalog {
+    pub zone_weathers: Vec<WeatherOption>,
+    pub all_names: BTreeMap<u16, String>,
+}
+
+impl WeatherCatalog {
+    pub fn from_env_and_names(env: &ZoneEnvironment, names: &BTreeMap<u16, String>) -> Self {
+        let zone_weathers = env
+            .available_weather_ids()
+            .into_iter()
+            .map(|id| WeatherOption {
+                id,
+                name: names
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| format!("Weather #{id}")),
+            })
+            .collect();
+        Self {
+            zone_weathers,
+            all_names: names.clone(),
+        }
+    }
+
+    pub fn name_or_fallback(&self, weather_id: u16) -> String {
+        if weather_id == 0 {
+            return "Default".to_string();
+        }
+        self.all_names
+            .get(&weather_id)
+            .cloned()
+            .unwrap_or_else(|| format!("Weather #{weather_id}"))
+    }
+
+    pub fn label(&self, weather_id: u16) -> String {
+        if weather_id == 0 {
+            return "0: Default".to_string();
+        }
+        format!("{weather_id}: {}", self.name_or_fallback(weather_id))
+    }
+
+    pub fn supports(&self, weather_id: u16) -> bool {
+        self.zone_weathers.iter().any(|w| w.id == weather_id)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -226,6 +326,7 @@ pub struct ZoneEnvSpace {
     pub env_location_instance_id: i32,
     pub priority: u8,
     pub effective_range: f32,
+    pub ssao_mask: f32,
     pub center: Vec3,
     pub rotation: [f32; 3],
     pub half_extents: Vec3,
@@ -235,6 +336,7 @@ pub struct ZoneEnvSpace {
     pub ambient_sh_r: [f32; 4],
     pub ambient_sh_g: [f32; 4],
     pub ambient_sh_b: [f32; 4],
+    pub amb_slots: Vec<AmbSlotData>,
     pub sky_vis_sh_l0: f32,
     pub env_map_slice: u32,
     pub has_baked_amb: bool,
@@ -249,6 +351,7 @@ impl Default for ZoneEnvSpace {
             env_location_instance_id: -1,
             priority: 0,
             effective_range: 0.0,
+            ssao_mask: 1.0,
             center: Vec3::ZERO,
             rotation: [0.0; 3],
             half_extents: Vec3::splat(1.0),
@@ -257,6 +360,7 @@ impl Default for ZoneEnvSpace {
             ambient_sh_r: [0.0; 4],
             ambient_sh_g: [0.0; 4],
             ambient_sh_b: [0.0; 4],
+            amb_slots: Vec::new(),
             sky_vis_sh_l0: 0.0,
             env_map_slice: 0,
             has_baked_amb: false,
@@ -281,7 +385,7 @@ pub struct ZoneEnvironment {
     pub lvb_weather_ids: [u16; 32],
     pub active_weather_slot: usize,
     pub active_weather_id: u16,
-    pub orbit_latitude_deg: f32,
+    pub lvb_environment: Option<LvbEnvironment>,
     pub env_spaces: Vec<ZoneEnvSpace>,
     pub env_locations: Vec<ZoneEnvLocation>,
     /// World-space L1 SH dot vectors: `[l1_x, l1_y, l1_z, l0]` (retail positive L1 convention).
@@ -318,8 +422,10 @@ pub struct ZoneEnvironment {
     pub color_filter_keys: Vec<ColorFilterKey>,
     pub fog_keys: Vec<FogKey>,
     pub wind_keys: Vec<WindKey>,
+    pub(crate) glare: GlareTimeline,
     pub wetness_keys: Vec<WetnessKey>,
     pub lightshaft_keys: Vec<LightShaftKey>,
+    pub weather_presets: Vec<ZoneWeatherPreset>,
 }
 
 impl Default for ZoneEnvironment {
@@ -336,7 +442,7 @@ impl Default for ZoneEnvironment {
             lvb_weather_ids: [0; 32],
             active_weather_slot: 0,
             active_weather_id: 2,
-            orbit_latitude_deg: 35.683,
+            lvb_environment: None,
             env_spaces: Vec::new(),
             env_locations: Vec::new(),
             ambient_sh_r,
@@ -371,8 +477,10 @@ impl Default for ZoneEnvironment {
             color_filter_keys: Vec::new(),
             fog_keys: Vec::new(),
             wind_keys: Vec::new(),
+            glare: GlareTimeline::default(),
             wetness_keys: Vec::new(),
             lightshaft_keys: Vec::new(),
+            weather_presets: Vec::new(),
         };
         let noon = env.evaluate(12.0);
         env.sunlight_color_linear = noon.key_light_rgb;

@@ -1,4 +1,4 @@
-use crate::assets::avfx::{AvfxBlendMode, AvfxParticleDesc, AvfxParticleKind};
+use crate::assets::avfx::{AvfxParticleDesc, AvfxParticleKind};
 use crate::renderer::camera::write_mat4_rows;
 use crate::renderer::vfx::eval::{compute_tint_rgba, eval_life_frame, eval_model_world};
 use crate::renderer::vfx::material::{eval_fresnel_params, eval_fx_params};
@@ -256,10 +256,9 @@ impl VfxRenderer {
     pub(super) fn submit_legacy_geometry(&self, pass: &VfxFrame) -> Result<usize> {
         let VfxFrame { ctx, .. } = *pass;
         self.bind_legacy_pipeline(pass);
-        let alpha_bs = &self.bs_vfx_alpha_pre9;
 
         let mut draws = 0usize;
-        let mut cur_blend: Option<AvfxBlendMode> = None;
+        let mut cur_blend = None;
         let mut cur_vb0_ptr = 0usize;
         let mut cur_t0 = 0usize;
         let mut cur_t1 = 0usize;
@@ -273,16 +272,10 @@ impl VfxRenderer {
             let td_srv = md.extra.td.as_ref().unwrap_or(&self.flat_dist_srv);
             // SAFETY: Cached state handles identify resources held by the renderer for the duration of the draw.
             unsafe {
-                if cur_blend != Some(md.desc.blend_kind) {
-                    let bs = match md.desc.blend_kind {
-                        AvfxBlendMode::Alpha => alpha_bs,
-                        AvfxBlendMode::Additive => &self.bs_vfx_additive,
-                        AvfxBlendMode::Subtract => &self.bs_vfx_subtract,
-                        AvfxBlendMode::Screen => &self.bs_vfx_screen,
-                        AvfxBlendMode::Multiply => &self.bs_vfx_multiply,
-                    };
+                let bs = self.blend_states.get(&md.desc, false);
+                if cur_blend != Some(bs.as_raw()) {
                     ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
-                    cur_blend = Some(md.desc.blend_kind);
+                    cur_blend = Some(bs.as_raw());
                 }
                 let vb_ptr = md.mesh.vb.as_raw() as usize;
                 if cur_vb0_ptr != vb_ptr {
@@ -340,16 +333,10 @@ impl VfxRenderer {
                 let td_srv = em.extra.td.as_ref().unwrap_or(&self.flat_dist_srv);
                 // SAFETY: Cached state handles identify resources held by the renderer for the duration of the draw.
                 unsafe {
-                    if cur_blend != Some(em.desc.blend_kind) {
-                        let bs = match em.desc.blend_kind {
-                            AvfxBlendMode::Alpha => alpha_bs,
-                            AvfxBlendMode::Additive => &self.bs_vfx_additive,
-                            AvfxBlendMode::Subtract => &self.bs_vfx_subtract,
-                            AvfxBlendMode::Screen => &self.bs_vfx_screen,
-                            AvfxBlendMode::Multiply => &self.bs_vfx_multiply,
-                        };
+                    let bs = self.blend_states.get(&em.desc, false);
+                    if cur_blend != Some(bs.as_raw()) {
                         ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
-                        cur_blend = Some(em.desc.blend_kind);
+                        cur_blend = Some(bs.as_raw());
                     }
                     let t0_ptr = em.tc1_srv.as_raw() as usize;
                     let t1_ptr = t2_srv.as_raw() as usize;

@@ -1,5 +1,8 @@
+mod glare_source;
+pub(super) use glare_source::GlareSourceFrame;
 mod cinematic;
 mod init;
+mod luminance_readback;
 mod resources;
 mod shaders;
 
@@ -8,10 +11,10 @@ use bytemuck::cast_slice;
 use glam::{Mat4, Vec3};
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_VIEWPORT,
-    ID3D11BlendState, ID3D11Buffer, ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext,
-    ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState,
-    ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
+    D3D11_MAP_FLAG_DO_NOT_WAIT, D3D11_VIEWPORT, ID3D11BlendState, ID3D11Buffer,
+    ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext, ID3D11PixelShader,
+    ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
+    ID3D11Texture2D, ID3D11VertexShader,
 };
 
 use self::cinematic::CinematicPasses;
@@ -200,26 +203,12 @@ impl PostEffectPipeline {
             if !self.adapt_readback_pending[idx] {
                 continue;
             }
-            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            // SAFETY: The pending readback slot owns a staging texture; pData is used only after a successful read mapping.
-            let ok = unsafe {
-                ctx.Map(
-                    &self.adapt_readback_ring[idx],
-                    0,
-                    D3D11_MAP_READ,
-                    D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
-                    Some(&mut mapped),
-                )
-            };
-            if ok.is_ok() {
-                // SAFETY: Successful Map exposes the first aligned half-float component of the 1x1 RGBA16F texture until Unmap.
-                let r_u16 = unsafe { *mapped.pData.cast::<u16>() };
-                // SAFETY: This readback slot is still mapped and the local component has been copied.
-                unsafe {
-                    ctx.Unmap(&self.adapt_readback_ring[idx], 0);
-                }
+            if let Ok(adapted_lum) = luminance_readback::read(
+                ctx,
+                &self.adapt_readback_ring[idx],
+                D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
+            ) {
                 self.adapt_readback_pending[idx] = false;
-                let adapted_lum = half::f16::from_bits(r_u16).to_f32();
                 if adapted_lum.is_finite() {
                     let prev = self.hdr_lum_ema_valid.then_some(self.hdr_lum_ema);
                     let (ema, hs, ml) = step_hdr_scale_ema(prev, adapted_lum);
@@ -400,21 +389,7 @@ impl PostEffectPipeline {
 
         if enable_bloom || enable_godrays {
             self.run_view_depth(ctx, depth_copy_srv, point_clamp, cam_near, cam_far)?;
-            self.run_bloom(
-                ctx,
-                hdr_rtv,
-                hdr_srv,
-                view_pos_srv,
-                depth_prev_srv,
-                velocity_srv,
-                linear_clamp,
-                point_clamp,
-                prev_proj_inv,
-                w,
-                h,
-                enable_taa,
-                enable_bloom,
-            )?;
+            self.run_bloom(ctx, hdr_rtv, linear_clamp, point_clamp, enable_bloom)?;
             if enable_godrays {
                 self.cinematic.run_godrays(
                     ctx,
@@ -623,6 +598,22 @@ impl PostEffectPipeline {
         enable_fxaa: bool,
         enable_vignette: bool,
     ) -> Result<()> {
+        if enable_bloom {
+            self.capture_glare_source(
+                ctx,
+                GlareSourceFrame {
+                    hdr_srv,
+                    view_pos_srv,
+                    depth_prev_srv,
+                    velocity_srv,
+                    linear_clamp,
+                    point_clamp,
+                    rs_cull_none,
+                    prev_proj_inv,
+                    enable_taa,
+                },
+            )?;
+        }
         self.execute_pre_tonemap(
             ctx,
             hdr_rtv,
@@ -982,30 +973,15 @@ impl PostEffectPipeline {
         Ok(())
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "remediation: separate bright-pass history and mip-chain compositing"
-    )]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "remediation: extract glare history, mip blur and composite passes"
-    )]
     fn run_bloom(
         &mut self,
         ctx: &ID3D11DeviceContext,
         hdr_rtv: &ID3D11RenderTargetView,
-        hdr_srv: &ID3D11ShaderResourceView,
-        view_pos_srv: &ID3D11ShaderResourceView,
-        depth_prev_srv: &ID3D11ShaderResourceView,
-        velocity_srv: &ID3D11ShaderResourceView,
         linear_clamp: &ID3D11SamplerState,
         point_clamp: &ID3D11SamplerState,
-        prev_proj_inv: Mat4,
-        w: f32,
-        h: f32,
-        enable_taa: bool,
         composite_bloom: bool,
     ) -> Result<()> {
+        let (w, h) = (self.targets.width as f32, self.targets.height as f32);
         let empty_srvs: [Option<ID3D11ShaderResourceView>; 5] = Default::default();
         let (hw, hh) = (
             self.targets.half_dims.0 as f32,
@@ -1020,18 +996,6 @@ impl PostEffectPipeline {
             cast_slice(&[0.009803922f32, 0.0, 0.0, 0.0]),
         )?;
 
-        let prev_idx = self.glare_curr;
-        let next_idx = 1 - self.glare_curr;
-        let prev_weight = if self.glare_history_valid && self.depth_prev_valid && enable_taa {
-            0.80
-        } else {
-            0.0
-        };
-        let glare_step = [0.5 / w.max(1.0), 0.5 / h.max(1.0), 0.0, 0.0];
-        let glare_src_cb = pack_glare_source_param(prev_proj_inv, prev_weight, 0.10, w, h);
-        write_cb(ctx, &self.cb_glare_step, cast_slice(&glare_step))?;
-        write_cb(ctx, &self.cb_glare_source, &glare_src_cb)?;
-
         let mk_vp = |vw: f32, vh: f32| D3D11_VIEWPORT {
             TopLeftX: 0.0,
             TopLeftY: 0.0,
@@ -1040,46 +1004,6 @@ impl PostEffectPipeline {
             MinDepth: 0.0,
             MaxDepth: 1.0,
         };
-
-        // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
-        unsafe {
-            ctx.RSSetViewports(Some(&[mk_vp(hw, hh)]));
-            ctx.OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
-
-            // 3b. Native temporal GlareSource.shcd -> half-res linear RGB + HDR.a
-            ctx.OMSetRenderTargets(
-                Some(&[Some(self.targets.glare_src_rtv[next_idx].clone())]),
-                None,
-            );
-            ctx.VSSetShader(&self.glare_vs, None);
-            ctx.VSSetConstantBuffers(0, Some(&[Some(self.cb_glare_step.clone())]));
-            ctx.PSSetShader(&self.ps_glare_source, None);
-            ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb_glare_source.clone())]));
-            ctx.PSSetShaderResources(
-                0,
-                Some(&[
-                    Some(hdr_srv.clone()),
-                    Some(view_pos_srv.clone()),
-                    Some(depth_prev_srv.clone()),
-                    Some(velocity_srv.clone()),
-                    Some(self.targets.glare_src_srv[prev_idx].clone()),
-                ]),
-            );
-            ctx.PSSetSamplers(
-                0,
-                Some(&[
-                    Some(linear_clamp.clone()),
-                    Some(point_clamp.clone()),
-                    Some(point_clamp.clone()),
-                    Some(point_clamp.clone()),
-                    Some(linear_clamp.clone()),
-                ]),
-            );
-            ctx.Draw(3, 0);
-            ctx.PSSetShaderResources(0, Some(&empty_srvs));
-        }
-        self.glare_curr = next_idx;
-        self.glare_history_valid = true;
 
         // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
         unsafe {
@@ -1092,7 +1016,7 @@ impl PostEffectPipeline {
             ctx.PSSetShaderResources(
                 0,
                 Some(&[
-                    Some(self.targets.glare_src_srv[next_idx].clone()),
+                    Some(self.targets.glare_src_srv[self.glare_curr].clone()),
                     Some(self.targets.view_depth_srv.clone()),
                 ]),
             );

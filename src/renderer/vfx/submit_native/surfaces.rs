@@ -35,7 +35,6 @@ impl VfxRenderer {
             ..
         } = *pass;
         let mut draws = 0;
-        let alpha_bs = &self.bs_vfx_alpha_pre9;
         if !self.powder_ranges_scratch.is_empty() {
             let cam_fwd = cam_right.cross(cam_true_up).normalize_or(Vec3::Z);
             let billboard_world = Mat4::from_cols(
@@ -61,7 +60,7 @@ impl VfxRenderer {
             for i in 0..self.powder_ranges_scratch.len() {
                 let range = self.powder_ranges_scratch[i];
                 let em = &self.quad_emitters[range.em_idx];
-                let bs = self.select_native_blend_state(em.desc.blend_kind, alpha_bs);
+                let bs = self.blend_states.get(&em.desc, false);
                 // SAFETY: All pipeline states are live handles created for this device and are retained during submission.
                 unsafe {
                     ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
@@ -137,7 +136,6 @@ impl VfxRenderer {
             ..
         } = *pass;
         let mut draws = 0;
-        let alpha_bs = &self.bs_vfx_alpha_pre9;
         if !self.shape_ranges_scratch.is_empty() {
             // SAFETY: The bound layout and buffers belong to this device; the slices remain valid during the calls.
             unsafe {
@@ -156,7 +154,7 @@ impl VfxRenderer {
             for i in 0..self.shape_ranges_scratch.len() {
                 let range = self.shape_ranges_scratch[i];
                 let em = &self.quad_emitters[range.em_idx];
-                let bs = self.select_native_blend_state(em.desc.blend_kind, alpha_bs);
+                let bs = self.blend_states.get(&em.desc, false);
                 // SAFETY: All pipeline states are live handles created for this device and are retained during submission.
                 unsafe {
                     ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
@@ -236,7 +234,6 @@ impl VfxRenderer {
             ..
         } = *pass;
         let mut draws = 0;
-        let alpha_bs = &self.bs_vfx_alpha_pre9;
         if !self.decal_cmd_scratch.is_empty() {
             // SAFETY: The bound layout and buffers belong to this device; the slices remain valid during the calls.
             unsafe {
@@ -257,7 +254,7 @@ impl VfxRenderer {
             for i in 0..self.decal_cmd_scratch.len() {
                 let cmd = self.decal_cmd_scratch[i];
                 let dd = &self.decal_draws[cmd.dd_idx];
-                let bs = self.select_native_blend_state(dd.desc.blend_kind, alpha_bs);
+                let bs = self.blend_states.get(&dd.desc, false);
                 // SAFETY: All pipeline states are live handles created for this device and are retained during submission.
                 unsafe {
                     ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);

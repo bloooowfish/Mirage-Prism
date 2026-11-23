@@ -1,7 +1,14 @@
 use super::apply_envb_for_weather;
 use super::lighting_keys::patch_global_lighting_from_envb_bytes;
-use super::{AmbKeyframe, DAY_SECONDS, ZoneEnvLocation, ZoneEnvSpace, ZoneEnvironment};
-use crate::assets::{GameAssets, normalize_path, read_i32, read_u16};
+use super::weather::{
+    collect_envb_weather_owners, collect_zone_weather_candidates, extract_weather_preset_from_envb,
+    pick_amb_slot,
+};
+use super::{
+    AmbKeyframe, AmbSlotData, DAY_SECONDS, ZoneEnvLocation, ZoneEnvSpace, ZoneEnvironment,
+    ZoneWeatherPreset,
+};
+use crate::assets::{GameAssets, normalize_path};
 use glam::Vec3;
 use physis::amb::{Amb, AmbSubType, SecondOrderSphericalHarmonics};
 use physis::envb::Envb;
@@ -10,37 +17,6 @@ use physis::lgb::Lgb;
 use physis::lvb::Lvb;
 use physis::{Platform, ReadableFile};
 use std::collections::HashMap;
-
-/// Extracts `u16[32]` weather IDs from raw `.lvb` `ScnGeneralSection.weather_ids_offset`.
-pub fn extract_lvb_weather_ids_u16(lvb_bytes: &[u8]) -> [u16; 32] {
-    let mut ids = [0u16; 32];
-    if lvb_bytes.len() < 0x54
-        || lvb_bytes.get(0..4) != Some(b"LVB1")
-        || lvb_bytes.get(12..16) != Some(b"SCN1")
-    {
-        return ids;
-    }
-    let Ok(off_gen) = read_i32(lvb_bytes, 12 + 16) else {
-        return ids;
-    };
-    let Some(gen_pos) = (12 + 8usize).checked_add_signed(off_gen as isize) else {
-        return ids;
-    };
-    let Ok(w_off) = read_i32(lvb_bytes, gen_pos + 64) else {
-        return ids;
-    };
-    let Some(w_pos) = gen_pos.checked_add_signed(w_off as isize) else {
-        return ids;
-    };
-    for (i, slot) in ids.iter_mut().enumerate() {
-        if let Ok(v) = read_u16(lvb_bytes, w_pos + i * 2) {
-            *slot = v;
-        } else {
-            break;
-        }
-    }
-    ids
-}
 
 fn sh_to_dot_vec(sh: &SecondOrderSphericalHarmonics) -> Option<[f32; 4]> {
     // Retail FFXIV `SH_Project` (`0x1400862C0`) & `g_AmbientParamArray` (`0x14026ED9D`)
@@ -54,19 +30,18 @@ fn sh_to_dot_vec(sh: &SecondOrderSphericalHarmonics) -> Option<[f32; 4]> {
 }
 
 #[derive(Clone)]
-struct ParsedAmb {
-    amb_keyframes: Vec<AmbKeyframe>,
-    ambient_sh_r: [f32; 4],
-    ambient_sh_g: [f32; 4],
-    ambient_sh_b: [f32; 4],
+struct ParsedAmbAll {
     sky_vis_sh_l0: f32,
+    slots: Vec<AmbSlotData>,
 }
 
-fn parse_amb_bytes(
-    amb_path: &str,
-    amb_bytes: &[u8],
-    active_weather_slot: usize,
-) -> Option<ParsedAmb> {
+impl ParsedAmbAll {
+    fn slot_or_fallback(&self, active_slot: usize) -> Option<&AmbSlotData> {
+        pick_amb_slot(&self.slots, active_slot)
+    }
+}
+
+fn parse_amb_all_bytes(amb_path: &str, amb_bytes: &[u8]) -> Option<ParsedAmbAll> {
     let amb = match Amb::from_existing(Platform::Win32, amb_bytes) {
         Ok(a) => a,
         Err(err) => {
@@ -74,12 +49,9 @@ fn parse_amb_bytes(
             return None;
         }
     };
-    let mut out = ParsedAmb {
-        amb_keyframes: Vec::new(),
-        ambient_sh_r: [0.0; 4],
-        ambient_sh_g: [0.0; 4],
-        ambient_sh_b: [0.0; 4],
+    let mut out = ParsedAmbAll {
         sky_vis_sh_l0: 0.0,
+        slots: Vec::new(),
     };
     match &amb.data {
         AmbSubType::AmbientWeather(aw) => {
@@ -90,45 +62,45 @@ fn parse_amb_bytes(
             {
                 out.sky_vis_sh_l0 = aw.sky_visibility_spherical_harmonics.l0_constant;
             }
-            let chosen = aw
-                .entries
-                .get(active_weather_slot)
-                .filter(|list| !list.is_empty())
-                .or_else(|| aw.entries.iter().find(|list| !list.is_empty()));
-            if let Some(list) = chosen {
+            out.slots.reserve(aw.entries.len());
+            for list in &aw.entries {
+                let mut slot = AmbSlotData::default();
                 for kf in list {
                     if let (Some(r), Some(g), Some(b)) = (
                         sh_to_dot_vec(&kf.ambient_light.red),
                         sh_to_dot_vec(&kf.ambient_light.green),
                         sh_to_dot_vec(&kf.ambient_light.blue),
                     ) {
-                        out.amb_keyframes.push(AmbKeyframe {
+                        slot.amb_keyframes.push(AmbKeyframe {
                             time_sec: kf.time_of_day.rem_euclid(DAY_SECONDS),
                             rgb: [r, g, b],
                         });
                     }
                 }
-                out.amb_keyframes
+                slot.amb_keyframes
                     .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-                if let Some(first) = out.amb_keyframes.first() {
-                    out.ambient_sh_r = first.rgb[0];
-                    out.ambient_sh_g = first.rgb[1];
-                    out.ambient_sh_b = first.rgb[2];
+                if let Some(first) = slot.amb_keyframes.first() {
+                    slot.ambient_sh_r = first.rgb[0];
+                    slot.ambient_sh_g = first.rgb[1];
+                    slot.ambient_sh_b = first.rgb[2];
                 }
+                out.slots.push(slot);
             }
         }
         AmbSubType::SkylightSkySetDatabase(db) => {
+            let mut slot = AmbSlotData::default();
             if let Some(sample) = db.samples.first() {
                 if let Some(r) = sh_to_dot_vec(&sample.ambient_light.red) {
-                    out.ambient_sh_r = r;
+                    slot.ambient_sh_r = r;
                 }
                 if let Some(g) = sh_to_dot_vec(&sample.ambient_light.green) {
-                    out.ambient_sh_g = g;
+                    slot.ambient_sh_g = g;
                 }
                 if let Some(b) = sh_to_dot_vec(&sample.ambient_light.blue) {
-                    out.ambient_sh_b = b;
+                    slot.ambient_sh_b = b;
                 }
             }
+            out.slots.push(slot);
         }
     }
     Some(out)
@@ -136,69 +108,162 @@ fn parse_amb_bytes(
 
 fn load_amb_cached(
     assets: &mut GameAssets,
-    amb_cache: &mut HashMap<String, Option<ParsedAmb>>,
+    amb_cache: &mut HashMap<String, Option<ParsedAmbAll>>,
     path: &str,
-    active_slot: usize,
-) -> Option<ParsedAmb> {
+) -> Option<ParsedAmbAll> {
     if let Some(cached) = amb_cache.get(path) {
         return cached.clone();
     }
     let parsed = assets
         .try_read_bytes(path)
-        .and_then(|bytes| parse_amb_bytes(path, &bytes, active_slot));
+        .and_then(|bytes| parse_amb_all_bytes(path, &bytes));
     amb_cache.insert(path.to_string(), parsed.clone());
     parsed
 }
 
 /// Loads territory `.lvb` -> `.envb` and `.lgb` `EnvLocation` (`.amb` + cubemap `.tex`).
-pub fn load_zone_environment(assets: &mut GameAssets, bg_name: &str, lgb: &Lgb) -> ZoneEnvironment {
+pub fn load_zone_environment(
+    assets: &mut GameAssets,
+    bg_name: &str,
+    lgb: &Lgb,
+    lgb_bytes: &[u8],
+) -> ZoneEnvironment {
     let mut env = ZoneEnvironment::default();
 
     read_territory_lvb(assets, bg_name, &mut env);
+    collect_environment_locations(lgb, &super::layout::finite_ssao_masks(lgb_bytes), &mut env);
 
-    collect_environment_locations(lgb, &mut env);
+    let mut amb_cache: HashMap<String, Option<ParsedAmbAll>> = HashMap::new();
+    let candidates = populate_global_weather_presets(assets, &mut amb_cache, &mut env);
+    populate_env_spaces(assets, &mut amb_cache, &candidates, &mut env);
 
-    // 3. Parse baked .amb spherical harmonics for active LVB weather slot (deduplicated per path)
-    let mut amb_cache: HashMap<String, Option<ParsedAmb>> = HashMap::new();
-    let active_slot = env.active_weather_slot;
-    if let Some(amb_path) = env.amb_path.clone()
-        && let Some(parsed) = load_amb_cached(assets, &mut amb_cache, &amb_path, active_slot)
-    {
-        env.sky_vis_sh_l0 = parsed.sky_vis_sh_l0;
-        if !parsed.amb_keyframes.is_empty() {
-            env.amb_keyframes = parsed.amb_keyframes;
-            env.ambient_sh_r = parsed.ambient_sh_r;
-            env.ambient_sh_g = parsed.ambient_sh_g;
-            env.ambient_sh_b = parsed.ambient_sh_b;
-        } else if parsed.ambient_sh_r != [0.0; 4]
-            || parsed.ambient_sh_g != [0.0; 4]
-            || parsed.ambient_sh_b != [0.0; 4]
-        {
-            env.ambient_sh_r = parsed.ambient_sh_r;
-            env.ambient_sh_g = parsed.ambient_sh_g;
-            env.ambient_sh_b = parsed.ambient_sh_b;
-        }
-    }
+    env
+}
 
-    // 4. Parse global .envb timelines filtered by active LVB weather ID
-    let target_w = (env.active_weather_id != 0).then_some(env.active_weather_id);
-    if let Some(envb_path) = env.envb_path.clone()
-        && let Some(envb_bytes) = assets.try_read_bytes(&envb_path)
-    {
-        match Envb::from_existing(Platform::Win32, &envb_bytes) {
-            Ok(envb) => {
-                apply_envb_for_weather(&envb, target_w, &mut env);
-                patch_global_lighting_from_envb_bytes(&envb_bytes, target_w, &mut env);
-            }
+fn populate_global_weather_presets(
+    assets: &mut GameAssets,
+    amb_cache: &mut HashMap<String, Option<ParsedAmbAll>>,
+    env: &mut ZoneEnvironment,
+) -> Vec<(usize, u16)> {
+    let global_amb = env
+        .amb_path
+        .clone()
+        .and_then(|path| load_amb_cached(assets, amb_cache, &path));
+    let global_envb = env.envb_path.clone().and_then(|path| {
+        let bytes = assets.try_read_bytes(&path)?;
+        match Envb::from_existing(Platform::Win32, &bytes) {
+            Ok(parsed) => Some((parsed, bytes)),
             Err(err) => {
-                eprintln!("[env] warning: failed parsing ENVB {envb_path}: {err:?}");
+                eprintln!("[env] warning: failed parsing ENVB {path}: {err:?}");
+                None
             }
         }
+    });
+
+    let envb_owners = global_envb
+        .as_ref()
+        .map(|(envb, _)| collect_envb_weather_owners(envb))
+        .unwrap_or_default();
+    let candidates = collect_zone_weather_candidates(&env.lvb_weather_ids, &envb_owners);
+
+    if candidates.is_empty() {
+        apply_fallback_global_env(global_amb.as_ref(), global_envb.as_ref(), env);
+        return candidates;
     }
 
-    // 5. Resolve per-EnvSpace linked EnvLocation (.amb + reflection slice) & optional .envb override
+    let mut presets = Vec::with_capacity(candidates.len());
+    for &(slot, wid) in &candidates {
+        let mut preset = match &global_envb {
+            Some((envb, bytes)) => extract_weather_preset_from_envb(envb, bytes, slot, wid),
+            None => ZoneWeatherPreset {
+                slot,
+                weather_id: wid,
+                ..ZoneWeatherPreset::default()
+            },
+        };
+        if let Some(amb) = &global_amb {
+            preset.sky_vis_sh_l0 = amb.sky_vis_sh_l0;
+            if let Some(slot_data) = amb.slot_or_fallback(slot) {
+                preset.has_amb = true;
+                preset.amb_keyframes = slot_data.amb_keyframes.clone();
+                preset.ambient_sh_r = slot_data.ambient_sh_r;
+                preset.ambient_sh_g = slot_data.ambient_sh_g;
+                preset.ambient_sh_b = slot_data.ambient_sh_b;
+            }
+        }
+        presets.push(preset);
+    }
+
+    let initial_idx = presets
+        .iter()
+        .position(|p| p.weather_id == env.active_weather_id)
+        .or_else(|| presets.iter().position(|p| p.weather_id == 2))
+        .unwrap_or(0);
+    let initial = presets[initial_idx].clone();
+    env.weather_presets = presets;
+    env.apply_weather_preset(&initial);
+    candidates
+}
+
+fn apply_fallback_global_env(
+    global_amb: Option<&ParsedAmbAll>,
+    global_envb: Option<&(Envb, Vec<u8>)>,
+    env: &mut ZoneEnvironment,
+) {
+    if let Some(amb) = global_amb {
+        env.sky_vis_sh_l0 = amb.sky_vis_sh_l0;
+        if let Some(slot_data) = amb.slot_or_fallback(env.active_weather_slot) {
+            env.amb_keyframes = slot_data.amb_keyframes.clone();
+            env.ambient_sh_r = slot_data.ambient_sh_r;
+            env.ambient_sh_g = slot_data.ambient_sh_g;
+            env.ambient_sh_b = slot_data.ambient_sh_b;
+        }
+    }
+    let target_w = (env.active_weather_id != 0).then_some(env.active_weather_id);
+    if let Some((envb, bytes)) = global_envb {
+        apply_envb_for_weather(envb, target_w, env);
+        patch_global_lighting_from_envb_bytes(bytes, target_w, env);
+    }
+}
+
+fn build_sub_envb_for_candidates(
+    bytes: &[u8],
+    envb: &Envb,
+    candidates: &[(usize, u16)],
+    active_weather_id: u16,
+) -> ZoneEnvironment {
+    let mut sub = ZoneEnvironment::default();
+    if candidates.is_empty() {
+        let target_w = (active_weather_id != 0).then_some(active_weather_id);
+        apply_envb_for_weather(envb, target_w, &mut sub);
+        patch_global_lighting_from_envb_bytes(bytes, target_w, &mut sub);
+        return sub;
+    }
+    let presets: Vec<ZoneWeatherPreset> = candidates
+        .iter()
+        .map(|&(slot, wid)| extract_weather_preset_from_envb(envb, bytes, slot, wid))
+        .collect();
+    let initial_idx = presets
+        .iter()
+        .position(|p| p.weather_id == active_weather_id)
+        .unwrap_or(0);
+    let initial = presets[initial_idx].clone();
+    sub.weather_presets = presets;
+    sub.apply_weather_preset(&initial);
+    sub
+}
+
+fn populate_env_spaces(
+    assets: &mut GameAssets,
+    amb_cache: &mut HashMap<String, Option<ParsedAmbAll>>,
+    candidates: &[(usize, u16)],
+    env: &mut ZoneEnvironment,
+) {
     let unique_maps = env.unique_env_map_paths();
+    let active_slot = env.active_weather_slot;
+    let active_weather_id = env.active_weather_id;
     let mut sub_envb_cache: HashMap<String, Option<ZoneEnvironment>> = HashMap::new();
+
     for sp in &mut env.env_spaces {
         if sp.env_location_instance_id > 0
             && let Some(loc) = env
@@ -212,18 +277,17 @@ pub fn load_zone_environment(assets: &mut GameAssets, bg_name: &str, lgb: &Lgb) 
                 sp.env_map_slice = idx as u32;
             }
             if !loc.amb_path.is_empty()
-                && let Some(parsed) =
-                    load_amb_cached(assets, &mut amb_cache, &loc.amb_path, active_slot)
+                && let Some(parsed) = load_amb_cached(assets, amb_cache, &loc.amb_path)
             {
-                sp.ambient_sh_r = parsed.ambient_sh_r;
-                sp.ambient_sh_g = parsed.ambient_sh_g;
-                sp.ambient_sh_b = parsed.ambient_sh_b;
-                sp.amb_keyframes = parsed.amb_keyframes;
                 sp.sky_vis_sh_l0 = parsed.sky_vis_sh_l0;
-                sp.has_baked_amb = !sp.amb_keyframes.is_empty()
-                    || sp.ambient_sh_r != [0.0; 4]
-                    || sp.ambient_sh_g != [0.0; 4]
-                    || sp.ambient_sh_b != [0.0; 4];
+                sp.amb_slots = parsed.slots.clone();
+                if let Some(slot_data) = parsed.slot_or_fallback(active_slot) {
+                    sp.ambient_sh_r = slot_data.ambient_sh_r;
+                    sp.ambient_sh_g = slot_data.ambient_sh_g;
+                    sp.ambient_sh_b = slot_data.ambient_sh_b;
+                    sp.amb_keyframes = slot_data.amb_keyframes.clone();
+                    sp.has_baked_amb = slot_data.has_data();
+                }
             }
         }
         if !sp.envb_path.is_empty()
@@ -234,12 +298,12 @@ pub fn load_zone_environment(assets: &mut GameAssets, bg_name: &str, lgb: &Lgb) 
                 let loaded =
                     assets.try_read_bytes(&sp.envb_path).and_then(
                         |bytes| match Envb::from_existing(Platform::Win32, &bytes) {
-                            Ok(envb) => {
-                                let mut sub = ZoneEnvironment::default();
-                                apply_envb_for_weather(&envb, target_w, &mut sub);
-                                patch_global_lighting_from_envb_bytes(&bytes, target_w, &mut sub);
-                                Some(sub)
-                            }
+                            Ok(envb) => Some(build_sub_envb_for_candidates(
+                                &bytes,
+                                &envb,
+                                candidates,
+                                active_weather_id,
+                            )),
                             Err(err) => {
                                 eprintln!(
                                     "[env] warning: failed parsing sub-ENVB {}: {err:?}",
@@ -256,8 +320,6 @@ pub fn load_zone_environment(assets: &mut GameAssets, bg_name: &str, lgb: &Lgb) 
             }
         }
     }
-
-    env
 }
 
 fn read_territory_lvb(assets: &mut GameAssets, bg_name: &str, env: &mut ZoneEnvironment) {
@@ -268,7 +330,10 @@ fn read_territory_lvb(assets: &mut GameAssets, bg_name: &str, env: &mut ZoneEnvi
     let base = trimmed.strip_suffix(".lvb").unwrap_or(&trimmed);
     let lvb_path = format!("bg/{base}.lvb");
     if let Some(lvb_bytes) = assets.try_read_bytes(&lvb_path) {
-        env.lvb_weather_ids = super::extract_lvb_weather_ids_u16(&lvb_bytes);
+        if let Some(general) = super::layout::lvb_general(&lvb_bytes) {
+            env.lvb_weather_ids = super::layout::weather_ids(general);
+            env.lvb_environment = super::LvbEnvironment::from_general(general);
+        }
         if let Some(slot) = env.lvb_weather_ids.iter().position(|&w| w == 2) {
             env.active_weather_slot = slot;
             env.active_weather_id = 2;
@@ -304,7 +369,11 @@ fn read_territory_lvb(assets: &mut GameAssets, bg_name: &str, env: &mut ZoneEnvi
     }
 }
 
-fn collect_environment_locations(lgb: &Lgb, env: &mut ZoneEnvironment) {
+fn collect_environment_locations(
+    lgb: &Lgb,
+    masks: &HashMap<(u32, u32), f32>,
+    env: &mut ZoneEnvironment,
+) {
     // 2. Scan ALL LGB layers (including BG_018!) for ALL EnvSpace & EnvLocation entries
     for chunk in &lgb.chunks {
         for layer in &chunk.layers {
@@ -328,6 +397,10 @@ fn collect_environment_locations(lgb: &Lgb, env: &mut ZoneEnvironment) {
                                 env_location_instance_id: sp.bound_instance_id as i32,
                                 priority: sp.priority,
                                 effective_range: sp.effective_range,
+                                ssao_mask: masks
+                                    .get(&(layer.header.layer_id, obj.instance_id))
+                                    .copied()
+                                    .unwrap_or(1.0),
                                 center,
                                 rotation: obj.transform.rotation,
                                 half_extents,

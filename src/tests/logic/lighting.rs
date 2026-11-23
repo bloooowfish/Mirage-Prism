@@ -1,4 +1,21 @@
 #[test]
+fn fixed_and_unbound_directional_shafts_use_distinct_lighting() {
+    use crate::assets::env::ZoneEnvironment;
+    use crate::renderer::lightshaft::shaft_lighting;
+    use glam::Vec3;
+
+    let mut env = ZoneEnvironment::default().evaluate_at(0.0, Vec3::ZERO);
+    env.is_day = false;
+    assert_eq!(shaft_lighting(false, None, &env), Some((Vec3::Z, [1.0; 3])));
+    assert_eq!(shaft_lighting(true, None, &env), None);
+    env.is_day = true;
+    env.sun_dir = Vec3::X;
+    let (ray, _) = shaft_lighting(true, None, &env).unwrap();
+    assert_eq!(ray, Vec3::NEG_X);
+    assert_eq!(shaft_lighting(false, None, &env), Some((Vec3::Z, [1.0; 3])));
+}
+
+#[test]
 fn omni_shadow_index_lut_matches_shader_dot() {
     use crate::renderer::omni_shadow::{
         TETRA_FACES, TETRA_HALF_FOV_TAN, d3d11_cubemap_face_dir, perspective_rh_d3d11,
@@ -75,6 +92,92 @@ fn frustum_culling_reverse_z_and_forward_z() {
     assert!(fwd_f.intersects_aabb(Vec3::new(-0.5, -0.5, -10.0), Vec3::new(0.5, 0.5, -9.0)));
     assert!(!fwd_f.intersects_aabb(Vec3::new(-0.5, -0.5, -25.0), Vec3::new(0.5, 0.5, -22.0)));
     assert!(!fwd_f.intersects_aabb(Vec3::new(-0.5, -0.5, 1.0), Vec3::new(0.5, 0.5, 2.0)));
+}
+
+#[test]
+fn deferred_lighting_reconstructs_the_sampled_depth_texel_center() {
+    use crate::renderer::camera::{Camera, pack_common_parameter_scaled};
+    use glam::{Vec3, Vec4};
+
+    let camera = Camera::look_at(
+        Vec3::new(2.8, 1.409, 5.494),
+        Vec3::new(11.303, 3.095, 0.508),
+    );
+    for (w, h, x, y) in [(1920.0, 1080.0, 1039.5, 395.5), (257.0, 143.0, 0.5, 142.5)] {
+        let common = pack_common_parameter_scaled(w, h, 0.9999, 1.0, [0.3, 0.05]);
+        let bytes = &common[16..32];
+        let row: [f32; 4] = std::array::from_fn(|i| {
+            f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
+        });
+        let vp = camera.projection_matrix(w / h) * camera.view_matrix();
+        let actual = vp.inverse().project_point3(Vec3::new(
+            x * row[0] + row[2],
+            y * row[1] + row[3],
+            0.007558,
+        ));
+        let clip = vp * Vec4::from((actual, 1.0));
+        let sample_x = (clip.x / clip.w + 1.0) * 0.5 * w;
+        let sample_y = (1.0 - clip.y / clip.w) * 0.5 * h;
+        assert!((sample_x - x).abs() < 0.001 && (sample_y - y).abs() < 0.001);
+    }
+}
+
+#[test]
+fn spot_volume_uses_outward_winding_and_conservative_depth_sides() {
+    use crate::renderer::culling::light_volume::{CONE_SEGMENTS, DepthSideMode, SpotVolume};
+    use glam::Vec3;
+
+    let (vertices, indices) = crate::renderer::build_unit_cone_mesh();
+    let origin = Vec3::new(3.0, -2.0, 0.25);
+    for axis in [
+        Vec3::Y,
+        Vec3::NEG_Y,
+        Vec3::Z,
+        Vec3::new(1.0, -2.0, 0.5).normalize(),
+    ] {
+        let cone = SpotVolume::new(origin, axis, 24.0, 68.0, 22.0).unwrap();
+        let world = cone.world;
+        let center = world.transform_point3(Vec3::Z * 0.75);
+        let (min, max, sphere, radius) = cone.bounds();
+        let points: Vec<_> = vertices
+            .iter()
+            .map(|v| world.transform_point3((*v).into()))
+            .collect();
+        for &p in &points {
+            assert!(p.cmpge(min).all() && p.cmple(max).all());
+            assert!(p.distance(sphere) <= radius + 1e-4);
+        }
+        assert!(world.determinant() > 0.0);
+        for tri in indices.chunks_exact(3) {
+            let [a, b, c] = [
+                points[tri[0] as usize],
+                points[tri[1] as usize],
+                points[tri[2] as usize],
+            ];
+            assert!((b - a).cross(c - a).dot(a - center) > 0.0);
+        }
+        assert_eq!(
+            cone.depth_side(origin - axis, 0.45, 500.0),
+            DepthSideMode::Front
+        );
+        assert_eq!(cone.depth_side(center, 0.45, 500.0), DepthSideMode::Back);
+        assert_eq!(cone.depth_side(origin, 0.45, 500.0), DepthSideMode::Quad);
+        assert_eq!(cone.depth_side(center, 0.45, 42.0), DepthSideMode::Quad);
+        let angle = std::f32::consts::PI / CONE_SEGMENTS as f32;
+        let circumradius = 0.85;
+        let near_facet = circumradius * (1.0 + angle.cos()) * 0.5;
+        let margin_camera = world.transform_point3(Vec3::new(
+            near_facet * angle.cos(),
+            near_facet * angle.sin(),
+            circumradius,
+        ));
+        assert_eq!(
+            cone.depth_side(margin_camera, 0.0, 500.0),
+            DepthSideMode::Quad
+        );
+    }
+    assert!(SpotVolume::new(origin, Vec3::Y, 2.0, 100.0, 43.99).is_some());
+    assert!(SpotVolume::new(origin, Vec3::Y, 2.0, 100.0, 44.0).is_none());
 }
 
 #[test]
@@ -439,4 +542,15 @@ fn r14_envb_wind_wetness_lightshaft_and_envspace() {
     assert!(eval.lightshaft_present);
     assert!((eval.lightshaft_color[0] - 0.9).abs() < 1e-4);
     assert!((eval.lightshaft_scale - 1.5).abs() < 1e-4);
+}
+
+#[test]
+fn glare_normalizes_after_combining_both_timelines() {
+    use crate::assets::env::normalized_glare;
+    assert_eq!(normalized_glare([0.2, 0.6, 0.1, 0.0, 0.0]), [0.2, 0.6]);
+    for index in 2..5 {
+        let mut inputs = [0.5, 1.0, 0.0, 0.0, 0.0];
+        inputs[index] = 2.0;
+        assert_eq!(normalized_glare(inputs), [0.25, 0.5]);
+    }
 }

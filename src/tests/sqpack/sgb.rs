@@ -2,6 +2,106 @@ use crate::assets::GameAssets;
 use crate::tests::fixtures::game_dir;
 
 #[test]
+fn retail_shaft_sources_stay_local_and_optional() {
+    use crate::renderer::lightshaft::shaft_lighting;
+    use crate::scene::{Scene, TableCustomOptions};
+    use glam::Vec3;
+    let dir = game_dir();
+    if !dir.exists() {
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    let shader_path = "shader/sm5/shpk/lightshaft.shpk";
+    let package = crate::assets::shpk::ShpkPackage::parse(
+        shader_path,
+        &assets.read_bytes(shader_path).unwrap(),
+    )
+    .unwrap();
+    for (catalog, models, linked, directional) in [
+        (
+            1194,
+            &["com_lightshaft_00.mdl", "com_lightshaft_00.mdl"][..],
+            true,
+            true,
+        ),
+        (1457, &["fun_b0_m1327c.mdl"][..], false, true),
+        (1549, &["fun_b0_m1419b.mdl"][..], false, false),
+        (1397, &["fun_b0_m1267a.mdl"][..], false, false),
+    ] {
+        let scene = Scene::build_table_only(
+            &mut assets,
+            Some(catalog),
+            0,
+            &TableCustomOptions::default(),
+        )
+        .unwrap();
+        let shafts: Vec<_> = scene
+            .draw_items
+            .iter()
+            .filter(|i| models.iter().any(|s| i.mdl_path.ends_with(s)))
+            .collect();
+        assert_eq!(shafts.len(), models.len());
+        let mut env = scene.env.evaluate_at(12.0, Vec3::ZERO);
+        for shaft in shafts {
+            let material_path = scene.resolved_material_path(shaft, 0).unwrap();
+            let material =
+                crate::assets::mtrl::MtrlFile::parse(&assets.read_bytes(&material_path).unwrap())
+                    .unwrap();
+            assert_eq!(material.shpk_name, "lightshaft.shpk");
+            let selected = package.select_main_pass(&material.shader_keys).unwrap();
+            assert_eq!(selected.vs_index, u32::from(directional));
+            let emitter = shaft.shaft_light.map(|idx| &scene.point_lights[idx]);
+            assert_eq!(emitter.is_some(), linked);
+            env.sun_dir = -emitter.map_or(Vec3::Z, |e| e.world.z_axis.truncate().normalize());
+            env.is_day = true;
+            assert!(shaft_lighting(directional, emitter, &env).is_some());
+            if linked {
+                env.sun_dir = -env.sun_dir;
+                assert!(shaft_lighting(directional, emitter, &env).is_none());
+            }
+            env.is_day = false;
+            assert_eq!(
+                shaft_lighting(directional, emitter, &env).is_some(),
+                !directional
+            );
+        }
+    }
+}
+
+#[test]
+fn retail_window_obset_controls_authored_parts_and_weather() {
+    use crate::scene::{Scene, TableCustomOptions};
+    let dir = game_dir();
+    if !dir.exists() {
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    for (catalog, expected, is_night) in [(561, 1, false), (1388, 2, false), (1072, 1, true)] {
+        let scene = Scene::build_table_only(
+            &mut assets,
+            Some(catalog),
+            0,
+            &TableCustomOptions::default(),
+        )
+        .unwrap();
+        let controls: Vec<_> = scene
+            .draw_items
+            .iter()
+            .filter_map(|i| i.object_behavior.as_ref())
+            .collect();
+        assert_eq!(controls.len(), expected);
+        for control in controls {
+            assert_eq!(control.evaluate(2, 0.0), (true, f32::from(is_night)));
+            assert_eq!(control.evaluate(2, 12.0), (true, f32::from(!is_night)));
+            if is_night {
+                assert_eq!(control.evaluate(8, 12.0), (true, 1.0));
+                assert_eq!(control.evaluate(118, 0.0), (true, 0.0));
+            }
+        }
+    }
+}
+
+#[test]
 fn catalog_111_vfx_parent_stops_at_two_seconds() {
     use crate::scene::{AnimEvalContext, Scene, TableCustomOptions, eval_anim_chain};
     let mut assets = GameAssets::open(game_dir()).expect("open local SqPack");

@@ -1,3 +1,4 @@
+mod blend;
 mod eval;
 mod material;
 mod motion;
@@ -30,9 +31,9 @@ use crate::scene::{AnimChainStep, AnimEvalContext, SceneLight, eval_anim_chain};
 use anyhow::Result;
 use glam::{Mat4, Vec3, Vec4};
 use windows::Win32::Graphics::Direct3D11::{
-    ID3D11BlendState, ID3D11Buffer, ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext,
-    ID3D11InputLayout, ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView,
-    ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11VertexShader,
+    ID3D11Buffer, ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext, ID3D11InputLayout,
+    ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState,
+    ID3D11ShaderResourceView, ID3D11VertexShader,
 };
 
 #[derive(Clone)]
@@ -190,14 +191,7 @@ pub struct VfxRenderer {
     flat_dist_srv: ID3D11ShaderResourceView,
     flat_normal_srv: ID3D11ShaderResourceView,
     samplers: [[ID3D11SamplerState; 3]; 3],
-    bs_vfx_additive: ID3D11BlendState,
-    bs_vfx_screen: ID3D11BlendState,
-    bs_vfx_subtract: ID3D11BlendState,
-    bs_vfx_multiply: ID3D11BlendState,
-    bs_vfx_alpha_pre9: ID3D11BlendState,
-    bs_native_additive: ID3D11BlendState,
-    bs_native_subtract: ID3D11BlendState,
-    bs_gbuffer_decal: ID3D11BlendState,
+    blend_states: blend::BlendStates,
     native_apricot: NativeApricotShaders,
     sim_clock: VfxClock,
     parent_anims: Vec<VfxParentAnim>,

@@ -94,7 +94,6 @@ impl VfxRenderer {
             ctx.IASetIndexBuffer(&self.native_apricot.decal_ib, DXGI_FORMAT_R16_UINT, 0);
             ctx.RSSetState(rs_cull_front);
             ctx.OMSetDepthStencilState(ds_disabled, 0);
-            ctx.OMSetBlendState(&self.bs_gbuffer_decal, Some(&[0.0; 4]), 0xFFFF_FFFF);
         }
 
         let mut draws = 0usize;
@@ -162,6 +161,11 @@ impl VfxRenderer {
             );
             // SAFETY: The prepared command addresses the live geometry and bindings selected for this draw.
             unsafe {
+                ctx.OMSetBlendState(
+                    self.blend_states.get(&dd.desc, true),
+                    Some(&[0.0; 4]),
+                    0xFFFF_FFFF,
+                );
                 ctx.DrawIndexed(36, 0, 0);
             }
             draws += 1;

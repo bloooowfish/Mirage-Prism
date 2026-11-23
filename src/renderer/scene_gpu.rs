@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) struct SceneGpuData {
     pub(super) shadow_changes: ShadowChanges,
-    pub(super) last_sgb_anim_eval: Option<(bool, f32, f32)>,
+    pub(super) last_sgb_anim_eval: Option<(bool, f32, f32, u16)>,
     pub(super) anim_motion_epoch: u64,
     pub(super) batches: Vec<PreparedBatch>,
     pub(super) scene_lights: Vec<SceneLight>,

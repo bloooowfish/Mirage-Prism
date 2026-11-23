@@ -2,7 +2,7 @@ mod animation;
 mod context;
 mod objects;
 mod shared_group;
-use crate::assets::env::ZoneEnvironment;
+use crate::assets::env::{WeatherCatalog, ZoneEnvironment};
 use crate::assets::mdl::RawMdl;
 use crate::assets::{GameAssets, normalize_path};
 use crate::db::{FurnitureRow, StoredHouseInterior};
@@ -10,7 +10,7 @@ use crate::scene::lighting::{
     classify_interior_layer, extract_light_post_color_flags, is_chandelier_layer,
 };
 use crate::scene::sgb::{
-    SgbTimelineData, evaluate_sgb_timelines, extract_sgb_default_stain,
+    SgbTimelineData, evaluate_layout_timelines, extract_sgb_default_stain,
     extract_shared_group_overrides,
 };
 use crate::scene::{DrawItem, MdlQuickMeta, Scene, SceneLight, VfxInstance};
@@ -18,9 +18,7 @@ use anyhow::{Context, Result, anyhow};
 use context::{
     ClientPathCollection, LayerContext, MemberOverrideMap, collect_client_paths_from_layer,
 };
-pub(super) use context::{
-    InheritanceContext, ItemCustomContext, LayerAction, ResolvedInteriorFixtures,
-};
+pub(super) use context::{InheritanceContext, ItemCustomContext, LayerAction};
 use glam::{Mat4, Vec3, Vec4};
 use physis::layer::{Layer, LayerEntryData};
 use physis::lgb::Lgb;
@@ -30,6 +28,7 @@ use std::collections::HashMap;
 
 struct CachedSgb {
     sgb: Sgb,
+    common_behavior: Option<String>,
     default_stain_id: u8,
     post_color_flags: HashMap<u32, [u8; 4]>,
     timelines: SgbTimelineData,
@@ -41,8 +40,9 @@ pub(super) struct SceneBuilder<'a> {
     pub draw_items: Vec<DrawItem>,
     pub point_lights: Vec<SceneLight>,
     vfx_instances: Vec<VfxInstance>,
+    behavior_cache: crate::scene::obsb::BehaviorCache,
     mdl_meta_cache: HashMap<String, MdlQuickMeta>,
-    sgb_cache: HashMap<(String, u8), CachedSgb>,
+    sgb_cache: HashMap<(String, u8, bool), CachedSgb>,
     bounds_min: Vec3,
     bounds_max: Vec3,
     invisible_bg_parts: usize,
@@ -55,6 +55,7 @@ impl<'a> SceneBuilder<'a> {
             draw_items: Vec::new(),
             point_lights: Vec::new(),
             vfx_instances: Vec::new(),
+            behavior_cache: Default::default(),
             mdl_meta_cache: HashMap::new(),
             sgb_cache: HashMap::new(),
             bounds_min: Vec3::splat(f32::INFINITY),
@@ -76,11 +77,13 @@ impl<'a> SceneBuilder<'a> {
         } else {
             (Vec3::splat(-10.0), Vec3::splat(10.0))
         };
+        let weather_catalog = WeatherCatalog::from_env_and_names(&env, &self.assets.weather_names);
         Scene {
             draw_items: self.draw_items,
             point_lights: self.point_lights,
             vfx_instances: self.vfx_instances,
             env,
+            weather_catalog,
             bounds_min,
             bounds_max,
             territory_id,
@@ -97,7 +100,6 @@ impl<'a> SceneBuilder<'a> {
         lgb: &Lgb,
         lgb_bytes: &[u8],
         interior: &StoredHouseInterior,
-        fixtures: &ResolvedInteriorFixtures,
         sgb_state: u8,
     ) -> Result<()> {
         let post_color_flags = extract_light_post_color_flags(lgb_bytes);
@@ -131,7 +133,8 @@ impl<'a> SceneBuilder<'a> {
                         },
                         stain_linear: [1.0; 3],
                         action: &layer_action,
-                        fixtures: Some(fixtures),
+                        fixtures: Some(interior),
+                        common_behavior: None,
                         post_color_flags: &post_color_flags,
                         timelines: None,
                         child_sg_overrides: &sg_overrides,
@@ -147,13 +150,18 @@ impl<'a> SceneBuilder<'a> {
 
     pub(super) fn load_furniture(&mut self, rows: &[FurnitureRow], sgb_state: u8) -> Result<()> {
         for (idx, row) in rows.iter().enumerate() {
-            let Some(sgb_path) = self.assets.furniture_sgb_path(row.catalog_id) else {
+            let Some(entry) = self.assets.furniture.get(&row.catalog_id) else {
                 eprintln!(
                     "[scene] warning: furniture slot={} item={} catalog={} has no SGB path",
                     row.slot, row.item_id, row.catalog_id
                 );
                 continue;
             };
+            // The permit SGB is a placement proxy. Its employment NPC is a separate actor.
+            if entry.employment_npc_list_id().is_some() {
+                continue;
+            }
+            let sgb_path = entry.sgb_path();
             let world = Mat4::from_translation(Vec3::from_array(row.pos))
                 * Mat4::from_rotation_y(row.rotation);
             let mut custom = ItemCustomContext::from_furniture_row(self.assets, row, sgb_state);
@@ -185,8 +193,37 @@ impl<'a> SceneBuilder<'a> {
         custom: &mut ItemCustomContext,
     ) -> Result<()> {
         if ctx.inherited.depth <= 8 {
+            let bindings =
+                self.behavior_cache
+                    .background_parts(self.assets, layer, ctx.common_behavior);
+            let mut local_meshes = Vec::new();
+            let mut local_lights = Vec::new();
             for obj in &layer.objects {
-                self.process_instance(obj, ctx, custom)?;
+                let draw_index = self.draw_items.len();
+                let light_index = self.point_lights.len();
+                self.process_instance(obj, ctx, custom, bindings.get(&obj.instance_id))?;
+                // Nested SGBs resolve their own siblings during recursive traversal.
+                if ctx.timelines.is_some() {
+                    match &obj.data {
+                        LayerEntryData::BgPart(_) if self.draw_items.len() > draw_index => {
+                            local_meshes.push(draw_index)
+                        }
+                        LayerEntryData::Light(_)
+                            if self
+                                .point_lights
+                                .get(light_index)
+                                .is_some_and(|l| l.follows_directional_light) =>
+                        {
+                            local_lights.push(light_index)
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if let [light] = local_lights.as_slice() {
+                for mesh in local_meshes {
+                    self.draw_items[mesh].shaft_light = Some(*light);
+                }
             }
         }
         Ok(())
@@ -211,7 +248,8 @@ impl<'a> SceneBuilder<'a> {
         let sgb_path = normalize_path(sgb_path);
         // Apply global `--sgb-state` only at the root SGB so nested child SGBs keep auto-play timelines.
         let eff_sgb_state = if depth == 0 { custom.sgb_state } else { 0 };
-        let cache_key = (sgb_path.clone(), eff_sgb_state);
+        let placed_root = depth == 0 && inherited.is_furniture;
+        let cache_key = (sgb_path.clone(), eff_sgb_state, placed_root);
         if !self.sgb_cache.contains_key(&cache_key) {
             let bytes = self
                 .assets
@@ -221,12 +259,13 @@ impl<'a> SceneBuilder<'a> {
                 .map_err(|e| anyhow!("Failed parsing SGB {sgb_path}: {e:?}"))?;
             let default_stain_id = extract_sgb_default_stain(&bytes);
             let flags = extract_light_post_color_flags(&bytes);
-            let timelines = evaluate_sgb_timelines(&bytes, eff_sgb_state);
+            let timelines = evaluate_layout_timelines(&bytes, eff_sgb_state, placed_root);
             let member_overrides = extract_shared_group_overrides(&bytes);
             self.sgb_cache.insert(
                 cache_key.clone(),
                 CachedSgb {
                     sgb: parsed,
+                    common_behavior: crate::scene::obsb::common_path(&bytes).map(str::to_owned),
                     default_stain_id,
                     post_color_flags: flags,
                     timelines,
@@ -288,6 +327,7 @@ impl<'a> SceneBuilder<'a> {
                                 stain_linear: eff_stain_linear,
                                 action: &LayerAction::None,
                                 fixtures: None,
+                                common_behavior: cached.common_behavior.as_deref(),
                                 post_color_flags: &cached.post_color_flags,
                                 timelines: Some(&cached.timelines),
                                 child_sg_overrides: &cached.member_overrides,

@@ -610,7 +610,13 @@ impl Renderer {
 
         // 7. BG COMPOSITE PASS
         unbind_ps_srvs(&self.gpu.ctx);
-        let common_comp = pack_common_parameter_scaled(w, h, 1.0, hdr_scale);
+        let common_comp = pack_common_parameter_scaled(
+            w,
+            h,
+            1.0,
+            hdr_scale,
+            crate::assets::env::normalized_glare(eval_env.glare_inputs),
+        );
         update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_common, &common_comp)?;
         let env_loc_idx = self.scene_gpu.env.select_env_location_slice(camera.pos) as u32;
         let amb_bytes = pack_ambient_param_array_multi(
@@ -710,14 +716,12 @@ impl Renderer {
             self.gpu.ctx.Draw(3, 0);
         }
 
-        // View 30 Pass 6/7/8 VFX buckets (before SSR / Water)
-        for bucket in [
-            ApricotRenderBucket::Pass6PostComposite,
-            ApricotRenderBucket::Pass7SkyLayer,
-            ApricotRenderBucket::Pass8PreWater,
-        ] {
-            self.dispatch_vfx_bucket(frame, bucket, false)?;
+        self.dispatch_vfx_bucket(frame, ApricotRenderBucket::Pass6PostComposite, false)?;
+        self.dispatch_vfx_bucket(frame, ApricotRenderBucket::Pass7SkyLayer, false)?;
+        if matches!(options.debug_mode, 1 | 7) && (options.enable_bloom || options.enable_godrays) {
+            self.capture_pass7_glare(frame)?;
         }
+        self.dispatch_vfx_bucket(frame, ApricotRenderBucket::Pass8PreWater, false)?;
 
         // 7a / Pass 9. HALF-RES HI-Z + GENERAL SSR + WATER SSR
         let has_water = self.has_visible_forward_batches(
@@ -1036,7 +1040,6 @@ impl Renderer {
 
         // 7d. ADDITIVE LIGHTSHAFT PASS (window sunbeams -> HDR)
         if options.enable_lightshafts
-            && eval_env.is_day
             && self.has_visible_forward_batches(
                 frustum,
                 camera.pos,
@@ -1067,13 +1070,11 @@ impl Renderer {
                     .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             }
             self.bind_dummy_vbs();
-            let shaft_gain = 0.06 + 0.34 * eval_env.daylight_factor;
             self.scratch.last_draw_calls += self.draw_lightshaft_batches(
                 frustum,
                 camera.pos,
                 use_hiz,
                 eval_env,
-                shaft_gain,
                 elapsed_sec,
                 options.show_furniture,
             )?;
@@ -1240,6 +1241,14 @@ impl Renderer {
         }
         self.post.mark_depth_prev_valid();
         Ok(())
+    }
+
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    pub fn captured_adapt_lum(&self, options: &RenderOptions) -> Option<f32> {
+        if options.debug_mode != 1 || !options.enable_auto_exposure {
+            return None;
+        }
+        self.post.captured_adapt_lum(&self.gpu.ctx)
     }
 
     pub fn save_png(&self, out_path: &Path) -> Result<()> {

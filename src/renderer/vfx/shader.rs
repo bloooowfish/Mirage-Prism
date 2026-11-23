@@ -258,7 +258,7 @@ PSOut PSMain(VSOut i) {
     PSOut o;
     float blendType = 0.0;
     if (blendEnc == 1) {
-        o.color = float4(rgb * alpha, alpha);
+        o.color = float4(rgb, alpha);
         blendType = 1.0;
     } else if (blendEnc == 2) {
         o.color = float4(saturate(rgb * alpha), alpha);

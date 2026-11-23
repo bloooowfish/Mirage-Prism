@@ -16,11 +16,16 @@ pub(super) fn format_title(state: &WindowState, renderer: &Renderer, fps: f64, m
     let sprint_tag = if state.sprint.active { " [SPRINT]" } else { "" };
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     let compare_tag = format!(
-        "{}{}",
+        "{}{}{}",
         if state.debug_compare.is_sync_controlling_camera() {
             " [SYNC]"
         } else if state.debug_compare.is_sync_enabled() {
             " [SYNC-WAIT]"
+        } else {
+            ""
+        },
+        if state.debug_compare.is_write_control_enabled() {
+            " [WRITE]"
         } else {
             ""
         },
@@ -33,9 +38,10 @@ pub(super) fn format_title(state: &WindowState, renderer: &Renderer, fps: f64, m
     #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
     let compare_tag = "";
     format!(
-        "Mirage Prism | {fps:.1} FPS ({ms:.2} ms) | draws={} | UI_L={ui_light} (pkt {}) | ET={et_h:02}:{et_m:02} | {mode_name} | F={} P={} OSH={} VFX={} LS={} AO={} SH={} BL={} TAA={} FX={} | cam=({:.1},{:.1},{:.1}){cap_tag}{sprint_tag}{compare_tag}",
+        "Mirage Prism | {fps:.1} FPS ({ms:.2} ms) | draws={} | UI_L={ui_light} (pkt {}) | ET={et_h:02}:{et_m:02} | W={} | {mode_name} | F={} P={} OSH={} VFX={} LS={} AO={} SH={} BL={} TAA={} FX={} | cam=({:.1},{:.1},{:.1}){cap_tag}{sprint_tag}{compare_tag}",
         renderer.last_draw_calls(),
         state.options.light_level,
+        state.options.weather_id,
         if state.options.show_furniture {
             "on"
         } else {

@@ -16,7 +16,7 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 
 use crate::assets::GameAssets;
-use crate::cli::{default_camera, parse_args};
+use crate::cli::{CliArgs, default_camera, parse_args};
 use crate::renderer::{GtaoQuality, RenderOptions, Renderer};
 use crate::scene::{InteriorOverrides, Scene, TableCustomOptions};
 
@@ -43,7 +43,7 @@ fn main() -> Result<()> {
         );
     }
 
-    let scene = if args.table_only {
+    let mut scene = if args.table_only {
         let custom = TableCustomOptions {
             material_key: args.material_key,
             aquarium_fish: args.aquarium_fish.clone(),
@@ -69,57 +69,31 @@ fn main() -> Result<()> {
             args.sgb_state,
         )?
     };
+    apply_cli_weather(&mut scene, args.weather);
     let t_scene = t_start.elapsed();
 
     let camera = default_camera(&args);
-    let options = RenderOptions {
-        is_indoor: scene.env.is_indoor_housing,
-        debug_mode: args.debug_mode,
-        light_level: args.light_level.unwrap_or(scene.default_light_level),
-        show_furniture: !args.empty_room,
-        enable_point_lights: !args.no_point_lights,
-        enable_gtao: !args.no_gtao && args.gtao_quality != GtaoQuality::Off,
-        gtao_quality: if args.no_gtao {
-            GtaoQuality::High
-        } else {
-            args.gtao_quality
-        },
-        ssr_quality: args.ssr_quality,
-        enable_shadows: !args.no_shadows,
-        enable_omni_shadows: !args.no_omni_shadows,
-        enable_housing_ssao: scene.default_enable_ssao && !args.no_housing_ssao,
-        enable_vfx: !args.no_vfx,
-        legacy_vfx_hlsl: args.legacy_vfx_hlsl,
-        enable_lightshafts: !args.no_lightshafts,
-        enable_light_flicker: args.enable_flicker && !args.no_flicker,
-        enable_sgb_anim: !args.no_sgb_anim,
-        sgb_anim_speed: 1.0,
-        enable_bloom: !args.no_bloom,
-        enable_taa: !args.no_taa,
-        enable_fxaa: !args.no_fxaa,
-        enable_vignette: args.vignette,
-        enable_auto_exposure: args.auto_exposure,
-        enable_dof: args.dof,
-        dof_focus_dist: args.dof_focus,
-        dof_aperture: args.dof_aperture,
-        enable_motion_blur: args.motion_blur,
-        motion_blur_strength: args.motion_blur_strength,
-        enable_godrays: args.godrays,
-        output_lut_mode: args.output_lut,
-        output_lut_strength: args.output_lut_strength,
-        max_fps: args.max_fps,
-        eorzea_hour: args.eorzea_time,
-        exposure: args.exposure,
-        gamma: args.gamma,
-        soft_focus: args.soft_focus,
-        chromatic_aberration: args.chromatic_aberration,
-    };
+    let options = build_render_options(&args, &scene);
 
     println!("[mirage-prism] scene: {}", scene.summary);
     println!(
-        "[mirage-prism] env: envb={:?} amb={:?} envmap={:?}",
-        scene.env.envb_path, scene.env.amb_path, scene.env.env_map_path
+        "[mirage-prism] env: envb={:?} amb={:?} envmap={:?} weather={} ({} available)",
+        scene.env.envb_path,
+        scene.env.amb_path,
+        scene.env.env_map_path,
+        scene.weather_catalog.label(scene.env.active_weather_id),
+        scene.weather_catalog.zone_weathers.len(),
     );
+    if let Some(general) = scene.env.lvb_environment {
+        println!(
+            "[mirage-prism] LVB: fixed_ambient={} orbit_latitude={} orbit_power={} orbit_offset={} ssao_mask={}",
+            general.fixed_ambient,
+            general.orbit.latitude_deg,
+            general.orbit.power,
+            general.orbit.latitude_offset_deg,
+            general.ssao_mask
+        );
+    }
     println!(
         "[mirage-prism] load: assets={:.0} ms, scene={:.0} ms | bounds=[{:.1},{:.1},{:.1}]..[{:.1},{:.1},{:.1}]",
         t_assets.as_secs_f64() * 1000.0,
@@ -160,6 +134,10 @@ fn main() -> Result<()> {
         renderer.set_synthetic_elapsed(None);
         renderer.finish_gpu().context("GPU screenshot completion")?;
         renderer.save_png(out_png)?;
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        if let Some(adapted) = renderer.captured_adapt_lum(&options) {
+            println!("[screenshot] adapt_lum_r={adapted:.7}");
+        }
         println!("[screenshot] wrote {}", out_png.display());
         return Ok(());
     }
@@ -168,6 +146,8 @@ fn main() -> Result<()> {
     let debug_init = debug_compare::DebugCompareInit {
         ref_image: args.ref_image.clone(),
         sync_ffxiv: args.sync_ffxiv,
+        pair_dir: PathBuf::from("captures").join("AB-pair"),
+        weather_catalog: scene.weather_catalog.clone(),
     };
 
     window::run_interactive(
@@ -181,6 +161,75 @@ fn main() -> Result<()> {
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
         debug_init,
     )
+}
+
+fn build_render_options(args: &CliArgs, scene: &Scene) -> RenderOptions {
+    RenderOptions {
+        is_indoor: scene.env.is_indoor_housing,
+        debug_mode: args.debug_mode,
+        light_level: args.light_level.unwrap_or(scene.default_light_level),
+        show_furniture: !args.empty_room,
+        enable_point_lights: !args.no_point_lights,
+        enable_gtao: !args.no_gtao && args.gtao_quality != GtaoQuality::Off,
+        gtao_quality: if args.no_gtao {
+            GtaoQuality::High
+        } else {
+            args.gtao_quality
+        },
+        ssr_quality: args.ssr_quality,
+        enable_shadows: !args.no_shadows,
+        enable_omni_shadows: !args.no_omni_shadows,
+        enable_housing_ssao: scene.default_enable_ssao && !args.no_housing_ssao,
+        enable_vfx: !args.no_vfx,
+        legacy_vfx_hlsl: args.legacy_vfx_hlsl,
+        enable_lightshafts: !args.no_lightshafts,
+        enable_light_flicker: args.enable_flicker && !args.no_flicker,
+        enable_sgb_anim: !args.no_sgb_anim,
+        sgb_anim_speed: 1.0,
+        enable_bloom: !args.no_bloom,
+        enable_taa: !args.no_taa,
+        enable_fxaa: !args.no_fxaa,
+        enable_vignette: args.vignette,
+        enable_auto_exposure: args.auto_exposure,
+        enable_dof: args.dof,
+        dof_focus_dist: args.dof_focus,
+        dof_aperture: args.dof_aperture,
+        enable_motion_blur: args.motion_blur,
+        motion_blur_strength: args.motion_blur_strength,
+        enable_godrays: args.godrays,
+        output_lut_mode: args.output_lut,
+        output_lut_strength: args.output_lut_strength,
+        max_fps: args.max_fps,
+        eorzea_hour: args.eorzea_time,
+        weather_id: scene.env.active_weather_id,
+        exposure: args.exposure,
+        gamma: args.gamma,
+        soft_focus: args.soft_focus,
+        chromatic_aberration: args.chromatic_aberration,
+    }
+}
+
+fn apply_cli_weather(scene: &mut Scene, requested: Option<u16>) {
+    let Some(req_wid) = requested else {
+        return;
+    };
+    if !scene.weather_catalog.supports(req_wid) {
+        let available: Vec<String> = scene
+            .weather_catalog
+            .zone_weathers
+            .iter()
+            .map(|w| format!("{}:{}", w.id, w.name))
+            .collect();
+        eprintln!(
+            "[mirage-prism] warning: weather {} not available in territory {} (available: [{}]); keeping {}",
+            scene.weather_catalog.label(req_wid),
+            scene.territory_id,
+            available.join(", "),
+            scene.weather_catalog.label(scene.env.active_weather_id),
+        );
+        return;
+    }
+    let _ = scene.env.select_weather(req_wid);
 }
 
 fn print_renderer_stats(renderer: &Renderer, total_load_ms: f64) {

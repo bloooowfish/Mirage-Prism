@@ -11,6 +11,27 @@ struct VfxTarget {
 }
 
 impl Renderer {
+    pub(in crate::renderer) fn capture_pass7_glare(
+        &mut self,
+        frame: &FrameInputs<'_>,
+    ) -> Result<()> {
+        use crate::renderer::posteffect::GlareSourceFrame;
+        self.post.capture_glare_source(
+            &self.gpu.ctx,
+            GlareSourceFrame {
+                hdr_srv: &self.gpu.targets.hdr_srv,
+                view_pos_srv: &self.gpu.targets.view_pos_srv,
+                depth_prev_srv: &self.gpu.targets.depth_prev_srv,
+                velocity_srv: self.gtao.velocity_srv(),
+                linear_clamp: &self.states.linear_clamp,
+                point_clamp: &self.states.point_clamp,
+                rs_cull_none: &self.states.raster.cull_none,
+                prev_proj_inv: self.history.prev_proj.unwrap_or(frame.proj).inverse(),
+                enable_taa: frame.options.enable_taa,
+            },
+        )
+    }
+
     fn dispatch_vfx_to_target(&mut self, frame: &FrameInputs<'_>, target: VfxTarget) -> Result<()> {
         let FrameInputs {
             camera,

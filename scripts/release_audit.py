@@ -7,13 +7,16 @@ from pathlib import Path
 
 
 DEBUG_IMPORTS = (
-    "OpenProcess", "ReadProcessMemory", "CreateToolhelp32Snapshot", "VirtualQueryEx",
-    "Process32FirstW", "Process32NextW", "Module32FirstW", "Module32NextW",
+    "OpenProcess", "ReadProcessMemory", "WriteProcessMemory", "CreateToolhelp32Snapshot",
+    "VirtualQueryEx", "Process32FirstW", "Process32NextW", "Module32FirstW", "Module32NextW",
     "GetModuleHandleExW", "K32EnumProcessModules",
+    "PrintWindow", "EnumWindows", "GetWindowThreadProcessId",
 )
 DEBUG_MARKERS = (
     "ffxiv_dx11", "debug-compare", "sync-ffxiv", "CAM_MGR_AOB",
-    "HOUSING_MGR_AOB", "FRAMEWORK_AOB", "--ref-image", "DEBUG-ONLY A/B COMPARE",
+    "HOUSING_MGR_AOB", "FRAMEWORK_AOB", "ENV_MGR_AOB", "WEATHER_MGR_AOB",
+    "GRAPHICS_CONFIG_AOB", "GAME_MAIN_AOB", "--ref-image", "DEBUG-ONLY A/B COMPARE",
+    "PrintWindow(PW_RENDERFULLCONTENT)",
 )
 
 

@@ -1183,14 +1183,7 @@ fn parse_ptcl_chunk(
         c0[2].clamp(0.0, 2.0),
     ];
     let brightness = bri_curve.mean_or(1.0).clamp(0.05, 12.0);
-    let blend_kind = match rmt {
-        0 | 1 => AvfxBlendMode::Alpha,
-        2 => AvfxBlendMode::Additive,
-        3 => AvfxBlendMode::Subtract,
-        4 => AvfxBlendMode::Screen,
-        5 => AvfxBlendMode::Multiply,
-        _ => AvfxBlendMode::Additive,
-    };
+    let blend_kind = AvfxBlendMode::from_rmt(rmt);
     let additive = matches!(blend_kind, AvfxBlendMode::Additive | AvfxBlendMode::Screen);
     let loop_end_frames = if lp_ed > lp_st { lp_ed as f32 } else { 0.0 };
     let count = match kind {

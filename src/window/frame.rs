@@ -1,5 +1,6 @@
 use super::{Camera, NativeWindow, WindowState};
 use crate::renderer::Renderer;
+use crate::ui::UiRenderContext;
 use anyhow::Result;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -31,6 +32,18 @@ pub(super) fn update_input(
     }
 }
 pub(super) fn save_requested(state: &mut WindowState, renderer: &Renderer, screenshot_dir: &Path) {
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    if state.pair_capture_requested {
+        state.pair_capture_requested = false;
+        let dev = renderer.present_ui_targets().0;
+        if let Err(err) =
+            state
+                .debug_compare
+                .capture_ab_pair(dev, renderer, &state.camera, &state.options)
+        {
+            eprintln!("[debug-compare] A/B pair capture failed: {err:#}");
+        }
+    }
     if state.screenshot_requested {
         state.screenshot_requested = false;
         let ts = SystemTime::now()
@@ -60,7 +73,7 @@ pub(super) fn save_requested(state: &mut WindowState, renderer: &Renderer, scree
 pub(super) fn overlay(
     state: &mut WindowState,
     renderer: &Renderer,
-    window: &NativeWindow,
+    window: &mut NativeWindow,
     dt: f32,
     display_fps: f32,
     display_ms: f32,
@@ -75,21 +88,26 @@ pub(super) fn overlay(
         let draw_calls = renderer.last_draw_calls();
         let stats = renderer.stats;
         let (dev, ctx, rtv, rw, rh) = renderer.present_ui_targets();
-        state.ui.render(
-            dev,
+        let ui_frame = UiRenderContext {
+            device: dev,
             ctx,
             rtv,
-            rw,
-            rh,
-            dt,
-            display_fps,
-            display_ms,
-            &stats,
+            width: rw,
+            height: rh,
+            dt_sec: dt,
+            fps: display_fps,
+            frame_ms: display_ms,
+            stats: &stats,
             draw_calls,
+            weather_catalog: &state.weather_catalog,
+            sprint_active: state.sprint.active,
+            is_borderless: window.is_borderless(),
+        };
+        state.ui.render(
+            &ui_frame,
             &mut state.camera,
             &mut state.options,
             &mut state.limit_inactive_fps,
-            state.sprint.active,
             #[cfg(any(debug_assertions, feature = "debug-compare"))]
             &mut state.debug_compare,
         )?
@@ -114,7 +132,33 @@ pub(super) fn overlay(
                 let copied = crate::debug_compare::copy_text_to_clipboard(window.hwnd, &text);
                 state.debug_compare.copied(copied);
             }
+            crate::debug_compare::CompareRequest::FitWindowedAspect(aspect) => {
+                window.fit_windowed_aspect(aspect);
+            }
+            crate::debug_compare::CompareRequest::FitBorderlessAspect(aspect) => {
+                window.apply_borderless_aspect_fit(aspect);
+            }
+            crate::debug_compare::CompareRequest::CapturePair => {
+                state.pair_capture_requested = true;
+            }
+            crate::debug_compare::CompareRequest::PickPairDir => {
+                let initial = state.debug_compare.pair_output_dir();
+                let picked = crate::debug_compare::capture::pick_folder_dialog(
+                    Some(window.hwnd),
+                    Some(&initial),
+                );
+                if !window.messages.closing.get()
+                    && let Some(dir) = picked
+                {
+                    state.debug_compare.set_pair_output_dir(&dir);
+                }
+            }
         }
+    }
+    if !window.messages.closing.get()
+        && let Some(cmd) = ui_actions.window_cmd
+    {
+        window.apply_command(cmd);
     }
     window.messages.wants_pointer.set(state.ui.wants_pointer());
     #[cfg(any(debug_assertions, feature = "debug-compare"))]

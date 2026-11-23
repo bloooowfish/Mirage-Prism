@@ -1,4 +1,5 @@
 use super::*;
+use windows::Win32::Graphics::Dxgi::DXGI_MWA_NO_ALT_ENTER;
 
 pub(super) struct GpuDeviceAndTargets {
     pub(super) device: ID3D11Device,
@@ -64,6 +65,8 @@ impl GpuDeviceAndTargets {
                     .CreateSwapChain(&device, &sc_desc, &mut sc)
                     .ok()
                     .context("CreateSwapChain failed")?;
+                // Disabling DXGI's exclusive Alt+Enter lets NativeWindow toggle per-monitor borderless fullscreen cleanly.
+                let _ = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
             }
             Some(sc.ok_or_else(|| anyhow!("SwapChain returned null"))?)
         } else {

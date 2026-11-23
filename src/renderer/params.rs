@@ -514,19 +514,10 @@ pub fn pack_ambient_param_single(
     env_location_index: u32,
 ) -> [u8; 160] {
     let env_level = 0.1 + 0.9 * level_scale;
-    let use_indoor_override = zone_env.is_indoor_housing && eval_env.extra_ambient_intensity > 1e-4;
-    let (sh_rgb, sh_scale) = if use_indoor_override {
-        (indoor_fixed_ambient_sh(eval_env, env_level), 1.0)
-    } else {
-        (
-            (eval_env.amb_sh_r, eval_env.amb_sh_g, eval_env.amb_sh_b),
-            eval_env.ambient_scale * eval_env.ambient_scale * env_level,
-        )
-    };
+    let sh = ambient_sh_for_zone(zone_env, eval_env, view, env_level);
     let bake_light_rate = if zone_env.is_indoor_housing { 0.0 } else { 1.0 };
     let param_rows = build_ambient_light_param_rows(
-        sh_rgb,
-        sh_scale,
+        sh,
         eval_env,
         view,
         zone_env.sky_vis_sh_l0,
@@ -559,34 +550,26 @@ pub fn pack_ambient_param_array_with_loc(
     env_location_index: u32,
 ) -> [u8; 12352] {
     let env_level = 0.1 + 0.9 * level_scale;
-    let use_indoor_override = zone_env.is_indoor_housing && eval_env.extra_ambient_intensity > 1e-4;
-    let (sh_rgb, sh_scale) = if use_indoor_override {
-        (indoor_fixed_ambient_sh(eval_env, env_level), 1.0)
-    } else {
-        (
-            (eval_env.amb_sh_r, eval_env.amb_sh_g, eval_env.amb_sh_b),
-            eval_env.ambient_scale * eval_env.ambient_scale * env_level,
-        )
-    };
+    let sh = ambient_sh_for_zone(zone_env, eval_env, view, env_level);
     let bake_light_rate = if zone_env.is_indoor_housing { 0.0 } else { 1.0 };
     let mut rows = [[0.0f32; 4]; 772];
     let header = build_ambient_sky_header(zone_env, eval_env, view, level_scale, 1);
     rows[0..4].copy_from_slice(&header);
-    write_ambient_volume(
-        &mut rows,
-        0,
-        sh_rgb,
-        sh_scale,
+    let params = build_ambient_light_param_rows(
+        sh,
         eval_env,
         view,
         zone_env.sky_vis_sh_l0,
         has_cubemap,
         env_location_index,
         bake_light_rate,
-        Mat4::IDENTITY,
-        [1.0; 3],
-        -10000.0,
+    );
+    write_ambient_volume(
+        &mut rows,
         0,
+        params,
+        None,
+        zone_env.lvb_environment.map_or(1.0, |g| g.ssao_mask),
     );
     let mut out = [0u8; 12352];
     out.copy_from_slice(cast_slice(&rows));
@@ -614,9 +597,7 @@ pub fn pack_ambient_param_array_multi(
     finite.truncate(63);
 
     let env_level = 0.1 + 0.9 * level_scale;
-    let use_indoor_override = zone_env.is_indoor_housing && eval_env.extra_ambient_intensity > 1e-4;
-    let indoor_sh = use_indoor_override.then(|| indoor_fixed_ambient_sh(eval_env, env_level));
-    let non_override_scale = eval_env.ambient_scale * eval_env.ambient_scale * env_level;
+    let global_sh = ambient_sh_for_zone(zone_env, eval_env, view, env_level);
     let bake_light_rate = if zone_env.is_indoor_housing { 0.0 } else { 1.0 };
 
     let param_num = (finite.len() + 1) as u32;
@@ -627,15 +608,13 @@ pub fn pack_ambient_param_array_multi(
     let inv_view = view.inverse();
     let day_time_sec = eorzea_hour.rem_euclid(24.0) * 3600.0;
     for (slot, sp) in finite.iter().enumerate() {
-        let (sh_pair, vol_scale) = if let Some(ish) = indoor_sh {
-            (ish, 1.0)
-        } else if sp.has_baked_amb {
-            (sp.sample_amb_sh(day_time_sec), non_override_scale)
+        let sh = if global_sh.fixed_color.is_none() && sp.has_baked_amb {
+            AmbientShaderLight {
+                rgb: sp.sample_amb_sh(day_time_sec),
+                ..global_sh
+            }
         } else {
-            (
-                (eval_env.amb_sh_r, eval_env.amb_sh_g, eval_env.amb_sh_b),
-                non_override_scale,
-            )
+            global_sh
         };
         let vis_l0 = if sp.has_baked_amb && sp.sky_vis_sh_l0 > 0.0 {
             sp.sky_vis_sh_l0
@@ -653,48 +632,40 @@ pub fn pack_ambient_param_array_multi(
             .max(0.05);
             (axis_he / fade_m).clamp(1.0, 100.0)
         };
-        write_ambient_volume(
-            &mut rows,
-            slot,
-            sh_pair,
-            vol_scale,
+        let params = build_ambient_light_param_rows(
+            sh,
             eval_env,
             view,
             vis_l0,
             reflection_mapping.has_cubemap(),
             reflection_mapping.physical(sp.env_map_slice),
             bake_light_rate,
-            inv_mat,
-            [inv_range(he.x), inv_range(he.y), inv_range(he.z)],
-            sp.sort_priority(),
-            sp.shape.max(1) as u32,
         );
+        let bounds = AmbientVolumeBounds {
+            inv_matrix: inv_mat,
+            inv_range: [inv_range(he.x), inv_range(he.y), inv_range(he.z)],
+            priority: sp.sort_priority(),
+            shape: sp.shape.max(1) as u32,
+        };
+        write_ambient_volume(&mut rows, slot, params, Some(bounds), sp.ssao_mask);
     }
 
-    let (fb_sh, fb_scale) = match indoor_sh {
-        Some(ish) => (ish, 1.0),
-        None => (
-            (eval_env.amb_sh_r, eval_env.amb_sh_g, eval_env.amb_sh_b),
-            non_override_scale,
-        ),
-    };
-    write_ambient_volume(
-        &mut rows,
-        finite.len(),
-        fb_sh,
-        fb_scale,
+    let params = build_ambient_light_param_rows(
+        global_sh,
         eval_env,
         view,
         zone_env.sky_vis_sh_l0,
         reflection_mapping.has_cubemap(),
         reflection_mapping.physical(default_env_location_index),
         bake_light_rate,
-        Mat4::IDENTITY,
-        [1.0; 3],
-        -10000.0,
-        0,
     );
-
+    write_ambient_volume(
+        &mut rows,
+        finite.len(),
+        params,
+        None,
+        zone_env.lvb_environment.map_or(1.0, |g| g.ssao_mask),
+    );
     let mut out = [0u8; 12352];
     out.copy_from_slice(cast_slice(&rows));
     out
@@ -705,27 +676,67 @@ const SH_C1: f32 = 1.023_328;
 const INV_SQRT_4_PI_NORM: f32 = std::f32::consts::FRAC_2_SQRT_PI;
 const SH_AVG_L1_DIV: f32 = 1.954412;
 
-/// Retail `EnvSimulator::Update` (`0x1400726ff..0x14007281e`) -> `AmbientSet::Evaluate` (`0x14006faf0..0x14006fbb2`):
-/// when indoor fixed-ambient override (`EnvSim + 0x3A4 != 0`) is active, synthesize SH directly from
-/// `extra_ambient_rgb * extra_ambient_intensity^2 * env_level` and bypass `.amb` and `ambient_scale^2`.
-fn indoor_fixed_ambient_sh(
-    eval_env: &EvaluatedEnv,
-    env_level: f32,
-) -> ([f32; 4], [f32; 4], [f32; 4]) {
-    let extra_int_sq = eval_env.extra_ambient_intensity * eval_env.extra_ambient_intensity;
-    let w = eval_env.extra_ambient_weight.clamp(0.0, 1.0);
-    let dir = eval_env.sun_dir.normalize_or(Vec3::Y);
-    let make_ch = |ch_rgb: f32| -> [f32; 4] {
-        let c = (ch_rgb * extra_int_sq * env_level).max(0.0);
-        let l0 = c * INV_SQRT_4_PI_NORM;
-        let l1_mag = c * w * SH_AVG_L1_DIV;
-        [dir.x * l1_mag, dir.y * l1_mag, dir.z * l1_mag, l0]
-    };
-    (
-        make_ch(eval_env.extra_ambient_rgb[0]),
-        make_ch(eval_env.extra_ambient_rgb[1]),
-        make_ch(eval_env.extra_ambient_rgb[2]),
-    )
+#[derive(Clone, Copy)]
+struct AmbientShaderLight {
+    rgb: ([f32; 4], [f32; 4], [f32; 4]),
+    scale: f32,
+    fixed_color: Option<[f32; 3]>,
+}
+
+fn ambient_sh_for_zone(
+    zone: &ZoneEnvironment,
+    env: &EvaluatedEnv,
+    view: Mat4,
+    level: f32,
+) -> AmbientShaderLight {
+    let fixed = zone.lvb_environment.map_or(
+        zone.is_indoor_housing && env.extra_ambient_intensity > 1e-4,
+        |g| g.fixed_ambient,
+    );
+    if !fixed {
+        return AmbientShaderLight {
+            rgb: (env.amb_sh_r, env.amb_sh_g, env.amb_sh_b),
+            scale: env.ambient_scale.powi(2) * level,
+            fixed_color: None,
+        };
+    }
+
+    let dir = view
+        .inverse()
+        .transform_vector3(Vec3::Z)
+        .normalize_or(Vec3::Z);
+    let w = env.extra_ambient_weight.clamp(0.0, 1.0);
+    let c = env
+        .extra_ambient_rgb
+        .map(|v| (v * env.extra_ambient_intensity.powi(2) * level).max(0.0));
+    let [r, g, b] = c.map(|v| {
+        let l1 = dir * (v * w * SH_AVG_L1_DIV);
+        [l1.x, l1.y, l1.z, v * INV_SQRT_4_PI_NORM]
+    });
+    let average = fixed_sh_average(dir, w);
+    AmbientShaderLight {
+        rgb: (r, g, b),
+        scale: 1.0,
+        fixed_color: Some(c.map(|v| v * average)),
+    }
+}
+
+/// Cardinal-axis evaluation of the retail SH9 matrix (0x140086970). Mixed quadratic
+/// terms vanish on these axes; the diagonal L2 terms still affect the weighted mean.
+fn fixed_sh_average(dir: Vec3, weight: f32) -> f32 {
+    let l2_z = 1.261_566 * (3.0 * dir.z * dir.z - 1.0) * weight;
+    let l2_xy = 2.185_097 * (dir.x * dir.x - dir.y * dir.y) * weight;
+    let center = SH_C0 * INV_SQRT_4_PI_NORM - 0.247_708 * l2_z;
+    let diagonal = Vec3::new(0.429_043 * l2_xy, -0.511_664 * l2_xy, 0.743_125 * l2_z);
+    let linear = dir * (SH_C1 * SH_AVG_L1_DIV * weight);
+    let positive = center + diagonal + linear;
+    let negative = center + diagonal - linear;
+    let sum = (positive + negative).element_sum();
+    if sum > 0.0 {
+        (positive.length_squared() + negative.length_squared()) / sum
+    } else {
+        0.0
+    }
 }
 
 fn sh_to_view_vec(view: Mat4, sh: [f32; 4], scale: f32, add_l0: f32) -> [f32; 4] {
@@ -790,13 +801,8 @@ fn build_ambient_sky_header(
     ]
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "remediation: group environment and reflection inputs for the ambient shader"
-)]
 fn build_ambient_light_param_rows(
-    sh_rgb: ([f32; 4], [f32; 4], [f32; 4]),
-    sh_scale: f32,
+    sh: AmbientShaderLight,
     eval_env: &EvaluatedEnv,
     view: Mat4,
     sky_vis_sh_l0: f32,
@@ -804,10 +810,15 @@ fn build_ambient_light_param_rows(
     env_location_index: u32,
     bake_light_rate: f32,
 ) -> [[f32; 4]; 6] {
+    let sh_rgb = sh.rgb;
+    let sh_scale = sh.scale;
     let mut amb_r = sh_to_view_vec(view, sh_rgb.0, sh_scale, 0.0);
     let mut amb_g = sh_to_view_vec(view, sh_rgb.1, sh_scale, 0.0);
     let mut amb_b = sh_to_view_vec(view, sh_rgb.2, sh_scale, 0.0);
-    let amb_recip = max_sh_norm_3(amb_r, amb_g, amb_b);
+    let amb_recip = [amb_r, amb_g, amb_b]
+        .into_iter()
+        .map(|row| row.into_iter().map(f32::abs).sum::<f32>())
+        .fold(1.0, f32::max);
     for v in [&mut amb_r, &mut amb_g, &mut amb_b] {
         for x in v.iter_mut() {
             *x /= amb_recip;
@@ -819,12 +830,10 @@ fn build_ambient_light_param_rows(
             + (sh[0] + sh[1] + sh[2]) * sh_scale / SH_AVG_L1_DIV)
             .max(0.0)
     };
-    let color_row = [
-        sh_avg(sh_rgb.0),
-        sh_avg(sh_rgb.1),
-        sh_avg(sh_rgb.2),
-        amb_recip,
-    ];
+    let [r, g, b] = sh
+        .fixed_color
+        .unwrap_or_else(|| [sh_avg(sh_rgb.0), sh_avg(sh_rgb.1), sh_avg(sh_rgb.2)]);
+    let color_row = [r, g, b, amb_recip];
 
     let slope = eval_env.ambient_attenuation * 0.001;
     let intercept = slope * eval_env.ambient_atten_param0 + 1.0;
@@ -848,46 +857,36 @@ fn build_ambient_light_param_rows(
     [amb_r, amb_g, amb_b, color_row, atten_row, refl_row]
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "remediation: preserve the row, transform and scale inputs of the ambient volume ABI"
-)]
-fn write_ambient_volume(
-    rows: &mut [[f32; 4]; 772],
-    slot: usize,
-    sh_rgb: ([f32; 4], [f32; 4], [f32; 4]),
-    sh_scale: f32,
-    eval_env: &EvaluatedEnv,
-    view: Mat4,
-    sky_vis_sh_l0: f32,
-    has_cubemap: bool,
-    env_location_index: u32,
-    bake_light_rate: f32,
+struct AmbientVolumeBounds {
     inv_matrix: Mat4,
     inv_range: [f32; 3],
     priority: f32,
-    env_space_type: u32,
+    shape: u32,
+}
+
+fn write_ambient_volume(
+    rows: &mut [[f32; 4]; 772],
+    slot: usize,
+    param_rows: [[f32; 4]; 6],
+    bounds: Option<AmbientVolumeBounds>,
+    ssao_mask: f32,
 ) {
+    let AmbientVolumeBounds {
+        inv_matrix,
+        inv_range,
+        priority,
+        shape,
+    } = bounds.unwrap_or(AmbientVolumeBounds {
+        inv_matrix: Mat4::IDENTITY,
+        inv_range: [1.0; 3],
+        priority: -10000.0,
+        shape: 0,
+    });
     let base = 4 + slot * 12;
-    let param_rows = build_ambient_light_param_rows(
-        sh_rgb,
-        sh_scale,
-        eval_env,
-        view,
-        sky_vis_sh_l0,
-        has_cubemap,
-        env_location_index,
-        bake_light_rate,
-    );
     rows[base..base + 6].copy_from_slice(&param_rows);
 
     write_mat4_rows(rows, base + 6, inv_matrix, 3);
     rows[base + 9] = [inv_range[0], inv_range[1], inv_range[2], inv_range[0]];
-    rows[base + 10] = [
-        inv_range[1],
-        inv_range[2],
-        priority,
-        f32::from_bits(env_space_type),
-    ];
-    rows[base + 11] = [1.0, 1.0, 0.0, 0.0];
+    rows[base + 10] = [inv_range[1], inv_range[2], priority, f32::from_bits(shape)];
+    rows[base + 11] = [1.0, ssao_mask, 0.0, 0.0];
 }

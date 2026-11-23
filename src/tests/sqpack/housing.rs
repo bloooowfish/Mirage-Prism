@@ -367,6 +367,162 @@ fn r13_db_enable_ssao() {
 }
 
 #[test]
+fn vendor_permit_keeps_placement_identity_and_catalog_preview() {
+    let mut assets = GameAssets::open(game_dir()).expect("open retail SqPack");
+    assert_eq!(
+        assets
+            .furniture
+            .values()
+            .filter(|entry| entry.employment_npc_list_id().is_some())
+            .count(),
+        37
+    );
+    assert_eq!(assets.furniture[&686].employment_npc_list_id(), Some(10));
+    assert!(
+        assets
+            .furniture
+            .values()
+            .any(|entry| entry.usage_type == 15 && entry.employment_npc_list_id().is_none())
+    );
+
+    let placement = load_estate(db_path(), 34_000_003).expect("read reference estate");
+    let permit_index = placement
+        .furniture
+        .iter()
+        .position(|row| row.catalog_id == 686)
+        .expect("reference estate has a junkmonger permit");
+    let scene = Scene::build_estate(
+        &mut assets,
+        Some(db_path()),
+        34_000_003,
+        false,
+        None,
+        &InteriorOverrides::default(),
+        0,
+    )
+    .unwrap();
+    assert!(
+        !scene
+            .draw_items
+            .iter()
+            .any(|item| item.owner_furniture_id == Some(permit_index as u32))
+    );
+    // The next placed item keeps its DB row index after the proxy is omitted.
+    let next = &placement.furniture[permit_index + 1];
+    let next_preview = Scene::build_table_only(
+        &mut assets,
+        Some(next.catalog_id),
+        next.stain,
+        &TableCustomOptions::default(),
+    )
+    .unwrap();
+    assert!(scene.draw_items.iter().any(|item| {
+        item.owner_furniture_id == Some((permit_index + 1) as u32)
+            && next_preview
+                .draw_items
+                .iter()
+                .any(|p| p.mdl_path == item.mdl_path)
+    }));
+
+    let preview =
+        Scene::build_table_only(&mut assets, Some(686), 0, &TableCustomOptions::default()).unwrap();
+    assert!(
+        preview
+            .draw_items
+            .iter()
+            .any(|item| item.mdl_path.ends_with("fun_b0_m0243.mdl"))
+    );
+}
+
+#[test]
+fn indoor_fixtures_keep_shell_models_and_authored_door_dye() {
+    let mut assets = GameAssets::open(game_dir()).expect("open retail SqPack");
+    let scene = Scene::build_estate(
+        &mut assets,
+        Some(db_path()),
+        34_000_003,
+        true,
+        None,
+        &InteriorOverrides::default(),
+        0,
+    )
+    .expect("load reference estate fixtures");
+
+    for (model, dye) in [
+        ("s1h0_co_wid0001.mdl", 0),
+        ("s1h0_co_dor0001.mdl", 31),
+        ("s1h0_cb_dor0001.mdl", 31),
+    ] {
+        let items: Vec<_> = scene
+            .draw_items
+            .iter()
+            .filter(|item| item.mdl_path.ends_with(model))
+            .collect();
+        assert!(!items.is_empty(), "{model} missing");
+        assert!(
+            items
+                .iter()
+                .all(|item| item.stain_linear == assets.stain_rgb(dye)),
+            "{model} dye"
+        );
+    }
+    assert!(
+        !scene
+            .draw_items
+            .iter()
+            .any(|item| item.mdl_path.ends_with("s1h0_co_wid0003.mdl"))
+    );
+}
+
+#[test]
+fn housing_exterior_pathless_window_and_door_variants_resolve() {
+    let mut assets = GameAssets::open(game_dir()).expect("open retail SqPack");
+    let common: Vec<_> = assets
+        .exterior_fixtures
+        .iter()
+        .filter_map(|(&id, entry)| {
+            matches!(entry.category, 3 | 4).then_some((id, entry.category, &entry.path))
+        })
+        .filter(|(_, _, path)| path.starts_with("bgcommon/hou/dyna/com/"))
+        .map(|(id, category, _)| (id, category))
+        .collect();
+    let mut windows = 0;
+    let mut doors = 0;
+    for (id, category) in common {
+        if category == 3 {
+            assert!(assets.interior_window_sgb(id).is_some(), "window {id}");
+            windows += 1;
+        } else {
+            assert!(assets.interior_door_sgb(id).is_some(), "door {id}");
+            assert!(
+                assets.interior_door_back_sgb(id).is_some(),
+                "back door {id}"
+            );
+            doors += 1;
+        }
+    }
+    assert_eq!((windows, doors), (19, 19));
+    assert!(
+        assets
+            .interior_window_sgb(2564)
+            .unwrap()
+            .ends_with("com_ci_wid0001.sgb")
+    );
+    assert!(
+        assets
+            .interior_door_sgb(516)
+            .unwrap()
+            .ends_with("com_ci_dor0001.sgb")
+    );
+    assert!(
+        assets
+            .interior_door_back_sgb(516)
+            .unwrap()
+            .ends_with("com_cb_dor0001.sgb")
+    );
+}
+
+#[test]
 fn r15_interior_window_door_style_and_stain() {
     let game = game_dir();
     let db = db_path();

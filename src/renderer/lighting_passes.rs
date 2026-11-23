@@ -11,6 +11,7 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
 use windows::core::Interface;
 
+use super::culling::light_volume::{DepthSideMode, SpotVolume};
 use super::culling::{Frustum, transform_aabb};
 use super::d3d_helpers::{unbind_ps_srvs, update_dynamic_buffer};
 use super::params::{
@@ -20,7 +21,7 @@ use super::params::{
 };
 use super::types::SHADOW_MAP_SIZE;
 use super::{CachedDirShadow, Renderer};
-use crate::renderer::camera::pack_common_parameter;
+use crate::renderer::camera::pack_common_parameter_scaled;
 use crate::renderer::omni_shadow::{BakedShadowKind, compute_plane_skew, pack_omni_shadow_param};
 use crate::scene::SceneLightShape;
 
@@ -739,7 +740,13 @@ impl Renderer {
             );
         }
 
-        let common_light = pack_common_parameter(w, h, 0.9999);
+        let common_light = pack_common_parameter_scaled(
+            w,
+            h,
+            0.9999,
+            1.0,
+            crate::assets::env::normalized_glare(eval_env.glare_inputs),
+        );
         update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_common, &common_light)?;
         let inv_view = view.inverse();
         let vp_mat = proj * view;
@@ -751,12 +758,6 @@ impl Renderer {
             Sphere,
             Cone,
             Box,
-        }
-        #[derive(Clone, Copy, PartialEq, Eq)]
-        enum DepthSideMode {
-            Quad,
-            Front,
-            Back,
         }
 
         let mut cur_mesh: Option<VolMeshKind> = None;
@@ -808,47 +809,19 @@ impl Renderer {
             }
 
             // Frustum + conservative Hi-Z culling
-            let (bound_min, bound_max, bs_center, bs_radius) = if l.shape == SceneLightShape::Spot {
-                let outer_deg = (l.spot_angle_deg.clamp(1.0, 170.0)
-                    + l.spot_cone_falloff_deg.max(0.5))
-                .clamp(1.5, 175.0);
-                let half_outer = (outer_deg * 0.5).to_radians();
-                if half_outer < 72.0f32.to_radians() {
-                    let fwd = l.direction.normalize_or(Vec3::NEG_Y);
-                    let ref_up =
-                        if fwd.abs_diff_eq(Vec3::Y, 1e-3) || fwd.abs_diff_eq(Vec3::NEG_Y, 1e-3) {
-                            Vec3::Z
-                        } else {
-                            Vec3::Y
-                        };
-                    let right = fwd.cross(ref_up).normalize();
-                    let up = right.cross(fwd);
-                    let cone_len = l.effective_range * 1.04;
-                    let cone_rad = cone_len * half_outer.tan() * 1.06;
-                    let cone_mat = Mat4::from_cols(
-                        (right * cone_rad).extend(0.0),
-                        (up * cone_rad).extend(0.0),
-                        (fwd * cone_len).extend(0.0),
-                        l.position.extend(1.0),
-                    );
-                    let (bmin, bmax) = transform_aabb(
-                        Vec3::new(-1.0, -1.0, 0.0),
-                        Vec3::new(1.0, 1.0, 1.0),
-                        cone_mat,
-                        0.15,
-                    );
-                    let c = l.position + fwd * (cone_len * 0.5);
-                    let r = (cone_len * 0.5).hypot(cone_rad);
-                    (bmin, bmax, c, r)
-                } else {
-                    let r = l.effective_range * 1.07;
-                    (
-                        l.position - Vec3::splat(r),
-                        l.position + Vec3::splat(r),
-                        l.position,
-                        r,
-                    )
-                }
+            let spot = if l.shape == SceneLightShape::Spot {
+                SpotVolume::new(
+                    l.position,
+                    l.direction,
+                    l.effective_range,
+                    l.spot_angle_deg,
+                    l.spot_cone_falloff_deg,
+                )
+            } else {
+                None
+            };
+            let (bound_min, bound_max, bs_center, bs_radius) = if let Some(cone) = &spot {
+                cone.bounds()
             } else if l.shape == SceneLightShape::Line {
                 let sx = l.plane_extents[0].max(0.01);
                 let r = l.effective_range * 1.07;
@@ -957,49 +930,12 @@ impl Renderer {
                     }
                 }
                 SceneLightShape::Spot => {
-                    let outer_deg = (l.spot_angle_deg.clamp(1.0, 178.0)
-                        + l.spot_cone_falloff_deg.max(0.5))
-                    .clamp(1.5, 179.0);
-                    let half_outer = (outer_deg * 0.5).to_radians();
-                    if half_outer < 72.0f32.to_radians() {
-                        let fwd = l.direction.normalize_or(Vec3::NEG_Y);
-                        let ref_up = if fwd.abs_diff_eq(Vec3::Y, 1e-3)
-                            || fwd.abs_diff_eq(Vec3::NEG_Y, 1e-3)
-                        {
-                            Vec3::Z
+                    if let Some(cone) = &spot {
+                        let side = cone.depth_side(camera.pos, cam_margin, camera.far);
+                        if side == DepthSideMode::Quad {
+                            (VolMeshKind::Quad, side, Mat4::IDENTITY)
                         } else {
-                            Vec3::Y
-                        };
-                        let right = fwd.cross(ref_up).normalize();
-                        let up = right.cross(fwd);
-                        let cone_len = l.effective_range * 1.04;
-                        let cone_rad = cone_len * half_outer.tan() * 1.06;
-                        let vw = Mat4::from_cols(
-                            (right * cone_rad).extend(0.0),
-                            (up * cone_rad).extend(0.0),
-                            (fwd * cone_len).extend(0.0),
-                            l.position.extend(1.0),
-                        );
-
-                        let cam_rel = camera.pos - l.position;
-                        let z = cam_rel.dot(fwd);
-                        let perp = (cam_rel - fwd * z).length();
-                        let (sin_o, cos_o) = half_outer.sin_cos();
-                        let signed_side_out = perp * cos_o - z * sin_o;
-                        let strictly_outside = z < -cam_margin
-                            || z > cone_len + cam_margin
-                            || (signed_side_out > cam_margin && cam_rel.length() > cam_margin);
-                        let strictly_inside = z > cam_margin
-                            && z < cone_len - cam_margin
-                            && (-signed_side_out > cam_margin)
-                            && (cam_rel.length() + cone_len < camera.far * 0.92);
-
-                        if strictly_outside {
-                            (VolMeshKind::Cone, DepthSideMode::Front, vw)
-                        } else if strictly_inside {
-                            (VolMeshKind::Cone, DepthSideMode::Back, vw)
-                        } else {
-                            (VolMeshKind::Quad, DepthSideMode::Quad, Mat4::IDENTITY)
+                            (VolMeshKind::Cone, side, cone.world)
                         }
                     } else {
                         let r = l.effective_range * 1.07;

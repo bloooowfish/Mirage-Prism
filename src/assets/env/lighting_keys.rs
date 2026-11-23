@@ -95,13 +95,7 @@ fn read_color_intensity_raw(data: &[u8], base: usize, rel_off: i32) -> Option<([
     Some((color_linear_bytes(&slice[0..3]), intensity))
 }
 
-/// Parses timeline `index == 0` (`GlobalLighting`) directly from raw `.envb` bytes using the
-/// retail 44-byte header size (`0x2C`), bypassing upstream `physis` where `GlobalLighting::SIZE`
-/// (`52`) shifts all three `ColorIntensity` seek targets backward by 8 bytes.
-pub fn parse_envb_global_lighting_raw(
-    envb_bytes: &[u8],
-    target_weather_id: Option<u16>,
-) -> Vec<GlobalLightingKey> {
+fn extract_envb_sections(envb_bytes: &[u8]) -> Vec<(usize, u32)> {
     if envb_bytes.len() < 12 || envb_bytes.get(0..4) != Some(b"ENVB") {
         return Vec::new();
     }
@@ -132,7 +126,58 @@ pub fn parse_envb_global_lighting_raw(
         }
         pos += 28;
     }
+    sections
+}
 
+fn read_section_global_lighting(
+    envb_bytes: &[u8],
+    sec_pos: usize,
+    out: &mut Vec<GlobalLightingKey>,
+) {
+    let Ok(tl_off) = read_u32(envb_bytes, sec_pos) else {
+        return;
+    };
+    let Ok(tl_cnt) = read_u32(envb_bytes, sec_pos + 4) else {
+        return;
+    };
+    let tl_base = sec_pos + tl_off as usize;
+    for ti in 0..tl_cnt as usize {
+        let tl_pos = tl_base + ti * 12;
+        let (Ok(data_off), Ok(entry_cnt), Ok(index)) = (
+            read_i32(envb_bytes, tl_pos),
+            read_u32(envb_bytes, tl_pos + 4),
+            read_u32(envb_bytes, tl_pos + 8),
+        ) else {
+            continue;
+        };
+        if index != 0 {
+            continue;
+        }
+        let Some(offsets_pos) = tl_pos.checked_add_signed(data_off as isize) else {
+            continue;
+        };
+        for ki in 0..entry_cnt as usize {
+            let Ok(entry_off) = read_i32(envb_bytes, offsets_pos + ki * 4) else {
+                continue;
+            };
+            let Some(kp) = offsets_pos.checked_add_signed(entry_off as isize) else {
+                continue;
+            };
+            if let Some(key) = read_global_lighting_key(envb_bytes, kp) {
+                out.push(key);
+            }
+        }
+    }
+}
+
+/// Parses timeline `index == 0` (`GlobalLighting`) directly from raw `.envb` bytes using the
+/// retail 44-byte header size (`0x2C`), bypassing upstream `physis` where `GlobalLighting::SIZE`
+/// (`52`) shifts all three `ColorIntensity` seek targets backward by 8 bytes.
+pub fn parse_envb_global_lighting_raw(
+    envb_bytes: &[u8],
+    target_weather_id: Option<u16>,
+) -> Vec<GlobalLightingKey> {
+    let sections = extract_envb_sections(envb_bytes);
     let has_matching = target_weather_id.is_some_and(|wid| {
         wid != 0
             && sections
@@ -145,41 +190,25 @@ pub fn parse_envb_global_lighting_raw(
         if has_matching && Some(owner_id) != target_weather_id.map(u32::from) {
             continue;
         }
-        let Ok(tl_off) = read_u32(envb_bytes, sec_pos) else {
-            continue;
-        };
-        let Ok(tl_cnt) = read_u32(envb_bytes, sec_pos + 4) else {
-            continue;
-        };
-        let tl_base = sec_pos + tl_off as usize;
-        for ti in 0..tl_cnt as usize {
-            let tl_pos = tl_base + ti * 12;
-            let (Ok(data_off), Ok(entry_cnt), Ok(index)) = (
-                read_i32(envb_bytes, tl_pos),
-                read_u32(envb_bytes, tl_pos + 4),
-                read_u32(envb_bytes, tl_pos + 8),
-            ) else {
-                continue;
-            };
-            if index != 0 {
-                continue;
-            }
-            let Some(offsets_pos) = tl_pos.checked_add_signed(data_off as isize) else {
-                continue;
-            };
-            for ki in 0..entry_cnt as usize {
-                let Ok(entry_off) = read_i32(envb_bytes, offsets_pos + ki * 4) else {
-                    continue;
-                };
-                let Some(kp) = offsets_pos.checked_add_signed(entry_off as isize) else {
-                    continue;
-                };
-                if let Some(key) = read_global_lighting_key(envb_bytes, kp) {
-                    out.push(key);
-                }
-            }
+        read_section_global_lighting(envb_bytes, sec_pos, &mut out);
+    }
+    out
+}
+
+/// Strict single-owner variant of `parse_envb_global_lighting_raw` used when extracting per-weather
+/// presets: selects only sections matching `owner_id`, without merging unrelated weather sections.
+pub(super) fn parse_envb_global_lighting_for_owner(
+    envb_bytes: &[u8],
+    owner_id: u32,
+) -> Vec<GlobalLightingKey> {
+    let sections = extract_envb_sections(envb_bytes);
+    let mut out = Vec::new();
+    for &(sec_pos, sec_owner) in &sections {
+        if sec_owner == owner_id {
+            read_section_global_lighting(envb_bytes, sec_pos, &mut out);
         }
     }
+    out.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
     out
 }
 

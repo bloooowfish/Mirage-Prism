@@ -1,4 +1,5 @@
 mod controllers;
+mod initial_switch;
 mod move_path;
 mod parser;
 mod timeline;
@@ -8,8 +9,9 @@ use std::collections::{HashMap, HashSet};
 
 pub use controllers::*;
 pub use move_path::MovePathTrack;
+pub(crate) use parser::find_scn1_chunk;
 pub use parser::{extract_sgb_default_stain, extract_shared_group_overrides};
-use parser::{find_scn1_chunk, parse_action_controllers, resolve_state_sub_id};
+use parser::{parse_action_controllers, resolve_state_sub_id};
 use timeline::apply_timeline;
 pub use timeline::{BoolTrack, TmfcKeyframe, TmfcTrack};
 
@@ -64,18 +66,28 @@ pub struct SgbTimelineData {
 /// emissive parts, and VFX spawn in their authentic default client state.
 #[cfg(test)]
 pub fn evaluate_sgb_initial_state(sgb_bytes: &[u8]) -> SgbInitialState {
-    evaluate_sgb_timelines_inner(sgb_bytes, 0, false).initial
+    evaluate_sgb_timelines_inner(sgb_bytes, 0, false, false).initial
 }
 
 /// Evaluates `SCN1` timelines AND `SGActionController` handlers in an `.sgb` buffer.
+#[cfg(test)]
 pub fn evaluate_sgb_timelines(sgb_bytes: &[u8], state_index: u8) -> SgbTimelineData {
-    evaluate_sgb_timelines_inner(sgb_bytes, state_index, true)
+    evaluate_sgb_timelines_inner(sgb_bytes, state_index, true, false)
+}
+
+pub(crate) fn evaluate_layout_timelines(
+    sgb_bytes: &[u8],
+    state_index: u8,
+    placed_root: bool,
+) -> SgbTimelineData {
+    evaluate_sgb_timelines_inner(sgb_bytes, state_index, true, placed_root)
 }
 
 fn evaluate_sgb_timelines_inner(
     sgb_bytes: &[u8],
     state_index: u8,
     collect_tracks: bool,
+    placed_root: bool,
 ) -> SgbTimelineData {
     let mut out = SgbTimelineData::default();
     let Some(scn) = find_scn1_chunk(sgb_bytes) else {
@@ -109,6 +121,11 @@ fn evaluate_sgb_timelines_inner(
     let Some(tl_arr) = tl_sec.checked_add_signed(t_off as isize) else {
         return out;
     };
+
+    if placed_root && state_index == 0 {
+        out.initial = initial_switch::placed_switch_state(sgb_bytes, scn, tl_arr, t_cnt as usize)
+            .unwrap_or_default();
+    }
 
     let target_sub_id = if state_index > 0 {
         resolve_state_sub_id(sgb_bytes, scn, state_index)

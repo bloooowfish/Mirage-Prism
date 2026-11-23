@@ -1,3 +1,5 @@
+pub(crate) mod light_volume;
+
 use anyhow::{Context, Result, anyhow};
 use bytemuck::{Pod, Zeroable, cast_slice};
 use glam::{Mat4, Vec3, Vec4};

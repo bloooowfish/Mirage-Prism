@@ -16,10 +16,11 @@ impl SceneBuilder<'_> {
         obj: &InstanceObject,
         ctx: &LayerContext<'_>,
         custom: &mut ItemCustomContext,
+        behavior: Option<&crate::scene::obsb::ObjectBehavior>,
     ) -> Result<()> {
         let node = ObjectAnimation::for_instance(obj, ctx, custom);
         match &obj.data {
-            LayerEntryData::BgPart(bg) => self.add_bg_part(obj, bg, ctx, node, custom),
+            LayerEntryData::BgPart(bg) => self.add_bg_part(obj, bg, ctx, node, custom, behavior),
             LayerEntryData::SharedGroup(sg) => self.add_shared_group(obj, sg, ctx, node, custom),
             LayerEntryData::Light(light) => self.add_light(obj, light, ctx, node),
             LayerEntryData::Vfx(vfx) => self.add_vfx(obj, vfx, ctx, node),
@@ -34,6 +35,7 @@ impl SceneBuilder<'_> {
         ctx: &LayerContext<'_>,
         node: ObjectAnimation<'_>,
         custom: &mut ItemCustomContext,
+        behavior: Option<&crate::scene::obsb::ObjectBehavior>,
     ) -> Result<()> {
         let InheritanceContext {
             parent_world,
@@ -134,6 +136,8 @@ impl SceneBuilder<'_> {
             cast_omni_shadow,
             clip_distance,
             emissive_enabled: eval_emissive,
+            object_behavior: behavior.cloned(),
+            shaft_light: None,
             emissive_override: eval_color_override,
             base_visible: step_base_vis,
             visible: eval_vis,
@@ -157,7 +161,7 @@ impl SceneBuilder<'_> {
         let path_action = if depth == 0
             && let Some(fix) = fixtures
         {
-            classify_interior_bgpart_path(self.assets, mdl_path, &fix.interior)
+            classify_interior_bgpart_path(self.assets, mdl_path, fix)
         } else {
             None
         };
@@ -326,7 +330,7 @@ impl SceneBuilder<'_> {
         } = node;
         let base_vfx_active = sgb_initial
             .and_then(|s| s.vfx_active.get(&obj.instance_id).copied())
-            .unwrap_or(true);
+            .unwrap_or(vfx.active);
         if (!step_base_vis && !has_vis_track) || (!base_vfx_active && !has_vfx_track) {
             return Ok(());
         }

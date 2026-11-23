@@ -1,5 +1,5 @@
 use crate::assets::GameAssets;
-use crate::db::{FurnitureRow, StoredHouseExterior, StoredHouseInterior};
+use crate::db::{FurnitureRow, StoredHouseInterior};
 use crate::scene::lighting::InteriorOverrides;
 use crate::scene::sgb::SgbTimelineData;
 use crate::scene::{AnimChainStep, TableCustomOptions};
@@ -13,44 +13,22 @@ pub(in crate::scene) enum LayerAction {
     ReplaceChandelierSgb(String),
 }
 
-pub(in crate::scene) struct ResolvedInteriorFixtures {
-    pub interior: StoredHouseInterior,
-    pub window_style: u16,
-    pub window_stain: u8,
-    pub door_style: u16,
-    pub door_stain: u8,
-}
-
-impl ResolvedInteriorFixtures {
-    pub(in crate::scene) fn resolve(
-        interior: &StoredHouseInterior,
-        exterior: &StoredHouseExterior,
-        overrides: &InteriorOverrides,
-    ) -> Self {
-        let pick_u16 = |ov: Option<u16>, inter: u16, ext: u16| -> u16 {
-            ov.unwrap_or(if inter > 0 { inter } else { ext })
-        };
-        let pick_u8 = |ov: Option<u8>, inter: u8, ext: u8| -> u8 {
-            ov.unwrap_or(if inter > 0 { inter } else { ext })
-        };
-        Self {
-            interior: interior.clone(),
-            window_style: pick_u16(
-                overrides.window_style,
-                interior.window_style,
-                exterior.windows_id,
-            ),
-            window_stain: pick_u8(
-                overrides.window_stain,
-                interior.window_stain,
-                exterior.windows_stain,
-            ),
-            door_style: pick_u16(overrides.door_style, interior.door_style, exterior.door_id),
-            door_stain: pick_u8(
-                overrides.door_stain,
-                interior.door_stain,
-                exterior.door_stain,
-            ),
+impl InteriorOverrides {
+    pub(crate) fn apply_to(&self, interior: &mut StoredHouseInterior, is_apartment: bool) {
+        if is_apartment {
+            // Foundation sends these four fields cleared on the apartment interior packet.
+            interior.window_style = 0;
+            interior.door_style = 0;
+            interior.window_stain = 0;
+            interior.door_stain = 0;
+        }
+        interior.window_style = self.window_style.unwrap_or(interior.window_style);
+        interior.door_style = self.door_style.unwrap_or(interior.door_style);
+        if let Some(stain) = self.window_stain.filter(|id| *id != u8::MAX) {
+            interior.window_stain = stain;
+        }
+        if let Some(stain) = self.door_stain.filter(|id| *id != u8::MAX) {
+            interior.door_stain = stain;
         }
     }
 }
@@ -252,7 +230,8 @@ pub(super) struct LayerContext<'a> {
     pub(super) inherited: InheritanceContext<'a>,
     pub(super) stain_linear: [f32; 3],
     pub(super) action: &'a LayerAction,
-    pub(super) fixtures: Option<&'a ResolvedInteriorFixtures>,
+    pub(super) fixtures: Option<&'a StoredHouseInterior>,
+    pub(super) common_behavior: Option<&'a str>,
     pub(super) post_color_flags: &'a HashMap<u32, [u8; 4]>,
     pub(super) timelines: Option<&'a SgbTimelineData>,
     pub(super) child_sg_overrides: &'a HashMap<u32, MemberOverrideMap>,

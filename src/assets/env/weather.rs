@@ -1,7 +1,9 @@
-use super::lighting_keys::{GlobalLightingChannels, color_intensity_sq, color_linear};
+use super::lighting_keys::{
+    GlobalLightingChannels, color_intensity_sq, color_linear, parse_envb_global_lighting_for_owner,
+};
 use super::{
-    ColorFilterKey, DAY_SECONDS, FakeSpecularKey, FogKey, LightShaftKey, ToneMapKey, WetnessKey,
-    WindKey, ZoneEnvironment,
+    AmbSlotData, ColorFilterKey, DAY_SECONDS, FakeSpecularKey, FogKey, GlobalLightingKey,
+    LightShaftKey, ToneMapKey, WetnessKey, WindKey, ZoneEnvironment, ZoneWeatherPreset,
 };
 use physis::envb::Envb;
 use physis::envs::EnvTimelineElement;
@@ -23,27 +25,269 @@ pub fn apply_envb_for_weather(
                 .iter()
                 .any(|e| e.sections.iter().any(|s| s.owner_id == u32::from(wid)))
     });
+    let mut collected = ZoneWeatherPreset::default();
     for envs in &envb.envs {
         for sec in &envs.sections {
             if has_matching && Some(sec.owner_id) != target_weather_id.map(u32::from) {
                 continue;
             }
             for tl in &sec.timelines {
-                match &tl.data {
-                    EnvTimelineElement::GlobalLighting(list) => collect_global_lighting(list, env),
-                    EnvTimelineElement::FakeSpecular(list) => collect_fake_specular(list, env),
-                    EnvTimelineElement::ToneMapping(list) => collect_tone_mapping(list, env),
-                    EnvTimelineElement::ColorFilter(list) => collect_color_filter(list, env),
-                    EnvTimelineElement::VerticalFog(list) => collect_vertical_fog(list, env),
-                    EnvTimelineElement::Wind(list) => collect_wind(list, env),
-                    EnvTimelineElement::Wetness(list) => collect_wetness(list, env),
-                    EnvTimelineElement::LightShaft(list) => collect_light_shaft(list, env),
-                    _ => {}
+                collect_timeline_element(&tl.data, &mut collected);
+            }
+        }
+    }
+    env.lighting_keys.extend(collected.lighting_keys);
+    env.fake_specular_keys.extend(collected.fake_specular_keys);
+    env.tonemap_keys.extend(collected.tonemap_keys);
+    env.color_filter_keys.extend(collected.color_filter_keys);
+    env.fog_keys.extend(collected.fog_keys);
+    env.wind_keys.extend(collected.wind_keys);
+    env.glare.extend(collected.glare);
+    env.wetness_keys.extend(collected.wetness_keys);
+    env.lightshaft_keys.extend(collected.lightshaft_keys);
+    sort_env_keys(env);
+    env.refresh_noon_summary();
+}
+
+pub fn collect_zone_weather_candidates(
+    lvb_weather_ids: &[u16; 32],
+    envb_owners: &[u32],
+) -> Vec<(usize, u16)> {
+    let mut out: Vec<(usize, u16)> = Vec::new();
+    for (slot, &wid) in lvb_weather_ids.iter().enumerate() {
+        if wid != 0 && !out.iter().any(|&(_, existing)| existing == wid) {
+            out.push((slot, wid));
+        }
+    }
+    for &owner in envb_owners {
+        if let Ok(wid) = u16::try_from(owner)
+            && wid != 0
+            && !out.iter().any(|&(_, existing)| existing == wid)
+        {
+            out.push((0, wid));
+        }
+    }
+    out
+}
+
+pub(super) fn collect_envb_weather_owners(envb: &Envb) -> Vec<u32> {
+    let mut owners = Vec::new();
+    for envs in &envb.envs {
+        for sec in &envs.sections {
+            if sec.owner_id != 0 && !owners.contains(&sec.owner_id) {
+                owners.push(sec.owner_id);
+            }
+        }
+    }
+    owners
+}
+
+fn select_envb_owner_for_weather(envb: &Envb, weather_id: u16) -> Option<u32> {
+    let target = u32::from(weather_id);
+    let mut distinct_owners: Vec<u32> = Vec::new();
+    for envs in &envb.envs {
+        for sec in &envs.sections {
+            if sec.owner_id == target && target != 0 {
+                return Some(target);
+            }
+            if !distinct_owners.contains(&sec.owner_id) {
+                distinct_owners.push(sec.owner_id);
+            }
+        }
+    }
+    if distinct_owners.len() == 1 {
+        distinct_owners.first().copied()
+    } else if distinct_owners.contains(&0) {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+pub(super) fn extract_weather_preset_from_envb(
+    envb: &Envb,
+    envb_bytes: &[u8],
+    slot: usize,
+    weather_id: u16,
+) -> ZoneWeatherPreset {
+    let mut preset = ZoneWeatherPreset {
+        slot,
+        weather_id,
+        ..ZoneWeatherPreset::default()
+    };
+    let Some(owner_id) = select_envb_owner_for_weather(envb, weather_id) else {
+        return preset;
+    };
+    for envs in &envb.envs {
+        for sec in &envs.sections {
+            if sec.owner_id == owner_id {
+                for tl in &sec.timelines {
+                    collect_timeline_element(&tl.data, &mut preset);
                 }
             }
         }
     }
+    sort_preset_keys(&mut preset);
+    let raw_keys = parse_envb_global_lighting_for_owner(envb_bytes, owner_id);
+    if !raw_keys.is_empty() {
+        preset.lighting_keys = raw_keys;
+    }
+    preset
+}
 
+impl ZoneEnvironment {
+    pub fn available_weather_ids(&self) -> Vec<u16> {
+        if !self.weather_presets.is_empty() {
+            return self.weather_presets.iter().map(|p| p.weather_id).collect();
+        }
+        if self.active_weather_id != 0 {
+            vec![self.active_weather_id]
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn select_weather(&mut self, weather_id: u16) -> bool {
+        let Some(idx) = self
+            .weather_presets
+            .iter()
+            .position(|p| p.weather_id == weather_id)
+        else {
+            return false;
+        };
+        let target_slot = self.weather_presets[idx].slot;
+        if self.active_weather_id == weather_id && self.active_weather_slot == target_slot {
+            return false;
+        }
+        let preset = self.weather_presets[idx].clone();
+        self.apply_weather_preset(&preset);
+        true
+    }
+
+    pub(super) fn apply_weather_preset(&mut self, preset: &ZoneWeatherPreset) {
+        self.active_weather_slot = preset.slot;
+        self.active_weather_id = preset.weather_id;
+        if preset.has_amb {
+            self.sky_vis_sh_l0 = preset.sky_vis_sh_l0;
+            self.amb_keyframes = preset.amb_keyframes.clone();
+            self.ambient_sh_r = preset.ambient_sh_r;
+            self.ambient_sh_g = preset.ambient_sh_g;
+            self.ambient_sh_b = preset.ambient_sh_b;
+        }
+        self.lighting_keys = preset.lighting_keys.clone();
+        self.fake_specular_keys = preset.fake_specular_keys.clone();
+        self.tonemap_keys = preset.tonemap_keys.clone();
+        self.color_filter_keys = preset.color_filter_keys.clone();
+        self.fog_keys = preset.fog_keys.clone();
+        self.wind_keys = preset.wind_keys.clone();
+        self.glare.clone_from(&preset.glare);
+        self.wetness_keys = preset.wetness_keys.clone();
+        self.lightshaft_keys = preset.lightshaft_keys.clone();
+        self.refresh_noon_summary();
+
+        for sp in &mut self.env_spaces {
+            if let Some(slot_data) = pick_amb_slot(&sp.amb_slots, preset.slot) {
+                sp.amb_keyframes = slot_data.amb_keyframes.clone();
+                sp.ambient_sh_r = slot_data.ambient_sh_r;
+                sp.ambient_sh_g = slot_data.ambient_sh_g;
+                sp.ambient_sh_b = slot_data.ambient_sh_b;
+                sp.has_baked_amb = slot_data.has_data();
+            }
+            if let Some(sub) = sp.envb_override.as_deref_mut() {
+                sub.select_weather(preset.weather_id);
+            }
+        }
+    }
+
+    pub(super) fn refresh_noon_summary(&mut self) {
+        let eval = self.evaluate(12.0);
+        self.sunlight_color_linear = eval.key_light_rgb;
+        self.sunlight_intensity = eval.key_light_intensity;
+        self.ambient_scale = eval.ambient_scale;
+        self.ambient_saturation = eval.ambient_saturation;
+        self.tonemap_curve_blend = eval.tonemap_curve_blend;
+        self.tonemap_blend = eval.tonemap_blend;
+        self.tonemap_adapt_rate = eval.tonemap_adapt_rate;
+        self.tonemap_key_lum = eval.tonemap_key_lum;
+        self.tonemap_min_exp = eval.tonemap_min_exp;
+        self.tonemap_max_exp = eval.tonemap_max_exp;
+        self.tonemap_exposure = 1.0;
+        self.color_filter_strength = eval.color_filter_strength;
+        self.color_filter_saturation = eval.color_filter_saturation;
+        self.color_filter_brightness = eval.color_filter_brightness;
+        self.color_filter_contrast = eval.color_filter_contrast;
+        self.color_filter_black_point = eval.color_filter_black_point;
+        self.color_filter_white_point = eval.color_filter_white_point;
+    }
+}
+
+pub(super) fn pick_amb_slot(slots: &[AmbSlotData], active_slot: usize) -> Option<&AmbSlotData> {
+    slots
+        .get(active_slot)
+        .filter(|s| s.has_data())
+        .or_else(|| slots.iter().find(|s| s.has_data()))
+}
+
+fn collect_timeline_element(data: &EnvTimelineElement, out: &mut ZoneWeatherPreset) {
+    match data {
+        EnvTimelineElement::GlobalLighting(list) => {
+            collect_global_lighting(list, &mut out.lighting_keys);
+        }
+        EnvTimelineElement::FakeSpecular(list) => {
+            collect_fake_specular(list, &mut out.fake_specular_keys);
+        }
+        EnvTimelineElement::ToneMapping(list) => {
+            collect_tone_mapping(list, &mut out.tonemap_keys);
+        }
+        EnvTimelineElement::ColorFilter(list) => {
+            collect_color_filter(list, &mut out.color_filter_keys);
+        }
+        EnvTimelineElement::VerticalFog(list) => {
+            collect_vertical_fog(list, &mut out.fog_keys);
+        }
+        EnvTimelineElement::Wind(list) => collect_wind(list, &mut out.wind_keys),
+        EnvTimelineElement::Wetness(list) => {
+            collect_wetness(list, &mut out.wetness_keys);
+            out.glare.collect_surface(list);
+        }
+        EnvTimelineElement::Starfield(list) => out.glare.collect_sky(list),
+        EnvTimelineElement::LightShaft(list) => {
+            collect_light_shaft(list, &mut out.lightshaft_keys);
+        }
+        _ => {}
+    }
+}
+
+fn sort_preset_keys(preset: &mut ZoneWeatherPreset) {
+    preset.glare.sort();
+    preset
+        .lighting_keys
+        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    preset
+        .fake_specular_keys
+        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    preset
+        .tonemap_keys
+        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    preset
+        .color_filter_keys
+        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    preset
+        .fog_keys
+        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    preset
+        .wind_keys
+        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    preset
+        .wetness_keys
+        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    preset
+        .lightshaft_keys
+        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+}
+
+fn sort_env_keys(env: &mut ZoneEnvironment) {
+    env.glare.sort();
     env.lighting_keys
         .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
     env.fake_specular_keys
@@ -60,30 +304,14 @@ pub fn apply_envb_for_weather(
         .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
     env.lightshaft_keys
         .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-
-    let eval = env.evaluate(12.0);
-    env.sunlight_color_linear = eval.key_light_rgb;
-    env.sunlight_intensity = eval.key_light_intensity;
-    env.ambient_scale = eval.ambient_scale;
-    env.ambient_saturation = eval.ambient_saturation;
-    env.tonemap_curve_blend = eval.tonemap_curve_blend;
-    env.tonemap_blend = eval.tonemap_blend;
-    env.tonemap_adapt_rate = eval.tonemap_adapt_rate;
-    env.tonemap_key_lum = eval.tonemap_key_lum;
-    env.tonemap_min_exp = eval.tonemap_min_exp;
-    env.tonemap_max_exp = eval.tonemap_max_exp;
-    env.tonemap_exposure = 1.0;
-    env.color_filter_strength = eval.color_filter_strength;
-    env.color_filter_saturation = eval.color_filter_saturation;
-    env.color_filter_brightness = eval.color_filter_brightness;
-    env.color_filter_contrast = eval.color_filter_contrast;
-    env.color_filter_black_point = eval.color_filter_black_point;
-    env.color_filter_white_point = eval.color_filter_white_point;
 }
 
-fn collect_global_lighting(list: &[physis::envs::GlobalLighting], env: &mut ZoneEnvironment) {
+fn collect_global_lighting(
+    list: &[physis::envs::GlobalLighting],
+    out: &mut Vec<GlobalLightingKey>,
+) {
     for gl in list {
-        env.lighting_keys.push(
+        out.push(
             GlobalLightingChannels {
                 time: gl.time,
                 sunlight_rgb: color_linear(&gl.sunlight_color),
@@ -107,9 +335,9 @@ fn collect_global_lighting(list: &[physis::envs::GlobalLighting], env: &mut Zone
     }
 }
 
-fn collect_fake_specular(list: &[physis::envs::FakeSpecular], env: &mut ZoneEnvironment) {
+fn collect_fake_specular(list: &[physis::envs::FakeSpecular], out: &mut Vec<FakeSpecularKey>) {
     for fs in list {
-        env.fake_specular_keys.push(FakeSpecularKey {
+        out.push(FakeSpecularKey {
             time_sec: fs.time.rem_euclid(DAY_SECONDS),
             rotation_deg: if fs.rotation.is_finite() {
                 fs.rotation
@@ -126,9 +354,9 @@ fn collect_fake_specular(list: &[physis::envs::FakeSpecular], env: &mut ZoneEnvi
     }
 }
 
-fn collect_tone_mapping(list: &[physis::envs::ToneMapping], env: &mut ZoneEnvironment) {
+fn collect_tone_mapping(list: &[physis::envs::ToneMapping], out: &mut Vec<ToneMapKey>) {
     for tm in list {
-        env.tonemap_keys.push(ToneMapKey {
+        out.push(ToneMapKey {
             time_sec: tm.time.rem_euclid(DAY_SECONDS),
             adaptation_rate: if tm.adaptation_rate.is_finite() {
                 tm.adaptation_rate.clamp(0.1, 10.0)
@@ -164,7 +392,7 @@ fn collect_tone_mapping(list: &[physis::envs::ToneMapping], env: &mut ZoneEnviro
     }
 }
 
-fn collect_color_filter(list: &[physis::envs::ColorFilter], env: &mut ZoneEnvironment) {
+fn collect_color_filter(list: &[physis::envs::ColorFilter], out: &mut Vec<ColorFilterKey>) {
     let sane = |v: f32, lo: f32, hi: f32, def: f32| {
         if v.is_finite() { v.clamp(lo, hi) } else { def }
     };
@@ -197,7 +425,7 @@ fn collect_color_filter(list: &[physis::envs::ColorFilter], env: &mut ZoneEnviro
         } else {
             (0.0, 0.0, 0.0, 0.0, [0.0; 3])
         };
-        env.color_filter_keys.push(ColorFilterKey {
+        out.push(ColorFilterKey {
             time_sec: cf.time.rem_euclid(DAY_SECONDS),
             hue: sane(cf.hue, -180.0, 180.0, 0.0),
             saturation: sane(cf.saturation, -1.0, 1.0, 0.0),
@@ -221,7 +449,7 @@ fn collect_color_filter(list: &[physis::envs::ColorFilter], env: &mut ZoneEnviro
     }
 }
 
-fn collect_vertical_fog(list: &[physis::envs::VerticalFog], env: &mut ZoneEnvironment) {
+fn collect_vertical_fog(list: &[physis::envs::VerticalFog], out: &mut Vec<FogKey>) {
     let sane = |v: f32, lo: f32, hi: f32, def: f32| {
         if v.is_finite() { v.clamp(lo, hi) } else { def }
     };
@@ -237,7 +465,7 @@ fn collect_vertical_fog(list: &[physis::envs::VerticalFog], env: &mut ZoneEnviro
         } else {
             [0.0; 3]
         };
-        env.fog_keys.push(FogKey {
+        out.push(FogKey {
             time_sec: vf.time.rem_euclid(DAY_SECONDS),
             fog_color: [
                 (vf.fog_color.red as f32 / 255.0) * f_int,
@@ -316,7 +544,7 @@ fn collect_vertical_fog(list: &[physis::envs::VerticalFog], env: &mut ZoneEnviro
     }
 }
 
-fn collect_wind(list: &[physis::envs::Wind], env: &mut ZoneEnvironment) {
+fn collect_wind(list: &[physis::envs::Wind], out: &mut Vec<WindKey>) {
     for w in list {
         let az = if w.layer0_azimuth.is_finite() {
             w.layer0_azimuth
@@ -339,7 +567,7 @@ fn collect_wind(list: &[physis::envs::Wind], env: &mut ZoneEnvironment) {
             } else {
                 10.0
             };
-        env.wind_keys.push(WindKey {
+        out.push(WindKey {
             time_sec: w.time.rem_euclid(DAY_SECONDS),
             azimuth_deg: az,
             min_strength: min_s,
@@ -349,7 +577,7 @@ fn collect_wind(list: &[physis::envs::Wind], env: &mut ZoneEnvironment) {
     }
 }
 
-fn collect_wetness(list: &[physis::envs::Wetness], env: &mut ZoneEnvironment) {
+fn collect_wetness(list: &[physis::envs::Wetness], out: &mut Vec<WetnessKey>) {
     for wt in list {
         let w0 = if wt.world_wetness_parameter0.is_finite() {
             wt.world_wetness_parameter0.clamp(0.0, 1.0)
@@ -361,7 +589,7 @@ fn collect_wetness(list: &[physis::envs::Wetness], env: &mut ZoneEnvironment) {
         } else {
             0.0
         };
-        env.wetness_keys.push(WetnessKey {
+        out.push(WetnessKey {
             time_sec: wt.time.rem_euclid(DAY_SECONDS),
             world_wetness_0: w0,
             world_wetness_1: w1,
@@ -369,9 +597,9 @@ fn collect_wetness(list: &[physis::envs::Wetness], env: &mut ZoneEnvironment) {
     }
 }
 
-fn collect_light_shaft(list: &[physis::envs::LightShaft], env: &mut ZoneEnvironment) {
+fn collect_light_shaft(list: &[physis::envs::LightShaft], out: &mut Vec<LightShaftKey>) {
     for ls in list {
-        env.lightshaft_keys.push(LightShaftKey {
+        out.push(LightShaftKey {
             time_sec: ls.time.rem_euclid(DAY_SECONDS),
             color_rgb: color_linear(&ls.color),
             radiance_rgb: color_linear(&ls.radiance_color),

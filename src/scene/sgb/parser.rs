@@ -6,7 +6,7 @@ use crate::assets::{read_f32, read_i32, read_u8, read_u16, read_u32};
 use std::collections::HashMap;
 
 /// Scans an `SGB1` file for its `SCN1` chunk offset instead of assuming offset `12`.
-pub(super) fn find_scn1_chunk(sgb_bytes: &[u8]) -> Option<usize> {
+pub(crate) fn find_scn1_chunk(sgb_bytes: &[u8]) -> Option<usize> {
     if sgb_bytes.len() < 12 || sgb_bytes.get(0..4) != Some(b"SGB1") {
         return None;
     }

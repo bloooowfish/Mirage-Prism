@@ -18,6 +18,7 @@ pub mod gpu_cache;
 mod gpu_wait;
 pub mod gtao;
 mod lighting_passes;
+pub(crate) mod lightshaft;
 pub(crate) mod native_passes;
 pub mod omni_shadow;
 mod params;
@@ -228,7 +229,7 @@ impl Renderer {
         for (bi, b) in batches.iter().enumerate() {
             let mut batch_has_anim = false;
             for (ii, inst) in b.instances.iter().enumerate() {
-                if !inst.anim_chain.is_empty() {
+                if !inst.anim_chain.is_empty() || inst.object_behavior.is_some() {
                     animated_batch_instances.push((bi, ii));
                     batch_has_anim = true;
                 }
@@ -421,6 +422,16 @@ impl Renderer {
         Ok(())
     }
 
+    fn sync_active_weather(&mut self, weather_id: u16) {
+        if weather_id != 0
+            && weather_id != self.scene_gpu.env.active_weather_id
+            && self.scene_gpu.env.select_weather(weather_id)
+        {
+            self.post.reset_history();
+            self.history.prev_waving_bytes = None;
+        }
+    }
+
     pub fn render(&mut self, camera: &Camera, options: RenderOptions) -> Result<()> {
         let result = self.render_frame(camera, options);
         if result.is_err() {
@@ -488,6 +499,7 @@ impl Renderer {
         let (anim_t, anim_reset_vel) =
             self.history
                 .animation_time(elapsed_sec, cam_jumped, options);
+        self.sync_active_weather(options.weather_id);
         self.scene_gpu
             .update_animated_instances(anim_t, anim_reset_vel, options);
         let dt_sec = (elapsed_sec - self.history.prev_elapsed_sec).clamp(0.001, 0.1);
@@ -516,7 +528,13 @@ impl Renderer {
         let hdr_scale = self
             .post
             .begin_frame_hdr_scale(&self.gpu.ctx, options.enable_auto_exposure);
-        let common_bytes = pack_common_parameter_scaled(w, h, 0.0, hdr_scale);
+        let common_bytes = pack_common_parameter_scaled(
+            w,
+            h,
+            0.0,
+            hdr_scale,
+            crate::assets::env::normalized_glare(eval_env.glare_inputs),
+        );
         update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_common, &common_bytes)?;
 
         let proj_unjittered = camera.projection_matrix(aspect);

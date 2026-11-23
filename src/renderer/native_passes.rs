@@ -111,7 +111,7 @@ pub(crate) fn build_unit_sphere_mesh() -> (Vec<[f32; 3]>, Vec<u16>) {
 /// Generates a unit cone (`apex = (0,0,0)`, base disk at `z = +1.0` with `radius = 1.0`)
 /// using outward CCW triangle winding.
 pub(crate) fn build_unit_cone_mesh() -> (Vec<[f32; 3]>, Vec<u16>) {
-    const SEGMENTS: usize = 16;
+    use super::culling::light_volume::CONE_SEGMENTS as SEGMENTS;
     let mut verts = Vec::with_capacity(SEGMENTS + 2);
     verts.push([0.0, 0.0, 0.0]); // 0: apex
     verts.push([0.0, 0.0, 1.0]); // 1: base center

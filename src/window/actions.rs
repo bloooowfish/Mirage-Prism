@@ -1,6 +1,7 @@
 use super::{WindowState, wndproc::InputEvent};
+use crate::ui::WindowCommand;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VIRTUAL_KEY, VK_ESCAPE, VK_F12, VK_LSHIFT, VK_RSHIFT, VK_SHIFT, VK_TAB,
+    VIRTUAL_KEY, VK_ESCAPE, VK_F11, VK_F12, VK_LSHIFT, VK_RSHIFT, VK_SHIFT, VK_TAB,
 };
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F9, VK_F10};
@@ -15,10 +16,13 @@ pub(super) fn apply(state: &mut WindowState, input: InputEvent) {
             state.ui.on_modifiers(shift, ctrl, alt);
             state.ui.on_key(vk, down);
             if down {
-                hotkey(state, VIRTUAL_KEY(vk), repeat);
+                hotkey(state, VIRTUAL_KEY(vk), repeat, ctrl);
             }
         }
         InputEvent::ResetSprint => state.sprint.reset(),
+        InputEvent::ToggleFullscreen => {
+            state.pending_window_cmd = Some(WindowCommand::ToggleBorderlessFullscreen);
+        }
         InputEvent::Move(x, y) => state.ui.on_mouse_move(x, y),
         InputEvent::Button(x, y, b, down) => state.ui.on_mouse_button(x, y, b, down),
         InputEvent::Wheel(delta) => {
@@ -41,7 +45,7 @@ pub(super) fn apply(state: &mut WindowState, input: InputEvent) {
         InputEvent::DropFile(path) => state.pending_dropped_ref = Some(path),
     }
 }
-fn hotkey(state: &mut WindowState, vk: VIRTUAL_KEY, repeat: bool) {
+fn hotkey(state: &mut WindowState, vk: VIRTUAL_KEY, repeat: bool, ctrl: bool) {
     if !repeat && vk == VK_TAB {
         state.ui.visible = !state.ui.visible;
         return;
@@ -65,8 +69,21 @@ fn hotkey(state: &mut WindowState, vk: VIRTUAL_KEY, repeat: bool) {
             VK_ESCAPE => {
                 state.quit = true;
             }
+            VK_F11 => {
+                state.pending_window_cmd = Some(WindowCommand::ToggleBorderlessFullscreen);
+            }
             VK_F12 => {
-                state.screenshot_requested = true;
+                #[cfg(any(debug_assertions, feature = "debug-compare"))]
+                if ctrl || state.debug_compare.f12_captures_pair() {
+                    state.pair_capture_requested = true;
+                } else {
+                    state.screenshot_requested = true;
+                }
+                #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
+                {
+                    let _ = ctrl;
+                    state.screenshot_requested = true;
+                }
             }
             #[cfg(any(debug_assertions, feature = "debug-compare"))]
             VK_F9 => {

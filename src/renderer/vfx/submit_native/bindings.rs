@@ -99,10 +99,11 @@ pub(super) fn update_apricot_common_instance_cbs(
         0.0
     };
     let apply_tm = if desc.apply_tonemap { 1.0 } else { 0.0 };
+    // 7.58 shader CB 0x14037F905..32 uses RMT masks 0x1c1c and 0x202.
     let blend_state_type = match desc.blend_kind {
-        AvfxBlendMode::Alpha => 0.0,
-        AvfxBlendMode::Subtract => -1.0,
-        AvfxBlendMode::Additive | AvfxBlendMode::Screen | AvfxBlendMode::Multiply => 1.0,
+        AvfxBlendMode::Additive | AvfxBlendMode::Subtract | AvfxBlendMode::Screen => 1.0,
+        AvfxBlendMode::Multiply => -1.0,
+        _ => 0.0,
     };
     let fresnel_axis_mod = if desc.fresnel.fresnel_type != 0 {
         1.0
@@ -215,11 +216,7 @@ pub(super) fn build_apricot_request(
     point_light_count: u8,
     uv_scale_1000: bool,
 ) -> ApricotSceneRequest {
-    let blend_enc = match desc.blend_kind {
-        AvfxBlendMode::Screen => 1,
-        AvfxBlendMode::Multiply => 2,
-        AvfxBlendMode::Alpha | AvfxBlendMode::Additive | AvfxBlendMode::Subtract => 0,
-    };
+    let blend_enc = desc.blend_kind.shader_key();
     let tc2_on = desc.tc2.enabled && extra.tc2.is_some();
     let tc3_on = desc.tc3.enabled && extra.tc3.is_some();
     let tc4_on = desc.tc4.enabled && extra.tc4.is_some();

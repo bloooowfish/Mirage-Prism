@@ -70,6 +70,7 @@ pub struct RenderOptions {
     pub output_lut_strength: f32,
     pub max_fps: u32,
     pub eorzea_hour: f32,
+    pub weather_id: u16,
     pub exposure: f32,
     pub gamma: f32,
     pub soft_focus: f32,
@@ -111,6 +112,7 @@ impl Default for RenderOptions {
             output_lut_strength: 1.0,
             max_fps: 60,
             eorzea_hour: 12.0,
+            weather_id: 0,
             exposure: 1.0,
             gamma: 1.0,
             soft_focus: 0.0,
@@ -157,6 +159,9 @@ pub(crate) struct BatchInstance {
     pub(crate) clip_distance: f32,
     pub(crate) emissive_enabled: bool,
     pub(crate) base_emissive_enabled: bool,
+    pub(crate) object_behavior: Option<crate::scene::obsb::ObjectBehavior>,
+    pub(crate) shaft_light: Option<usize>,
+    pub(crate) obset_emissive_weight: f32,
     pub(crate) emissive_override: [f32; 4],
     #[expect(
         dead_code,
@@ -219,6 +224,7 @@ pub(crate) struct PreparedBatch {
     pub(crate) is_transparent: bool,
     pub(crate) is_water: bool,
     pub(crate) is_lightshaft: bool,
+    pub(crate) directional_shaft: bool,
     pub(crate) is_decal: bool,
     pub(crate) uses_prev_instancing: bool,
     #[expect(

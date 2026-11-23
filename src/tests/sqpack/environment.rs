@@ -21,7 +21,7 @@ fn zone_env_h1i3_loads_cubemap_amb_envb() {
         .read_bytes("bg/ffxiv/hou_xx/ind/h1i3/level/bg.lgb")
         .unwrap();
     let lgb = Lgb::from_existing(Platform::Win32, &lgb_bytes).expect("parse bg.lgb");
-    let env = crate::assets::env::load_zone_environment(&mut assets, &bg_name, &lgb);
+    let env = crate::assets::env::load_zone_environment(&mut assets, &bg_name, &lgb, &lgb_bytes);
     println!("[test] loaded env: {:?}", env);
 
     assert_eq!(
@@ -82,6 +82,8 @@ fn envb_r5_extra_ambient_daylight_curve() {
 
     let noon = env.evaluate(12.0);
     let midnight = env.evaluate(0.0);
+    assert_eq!(noon.glare_inputs, [0.05, 0.30, 0.17, 0.0, 0.0]);
+    assert_eq!(noon.glare_inputs, midnight.glare_inputs);
     assert!(
         noon.daylight_factor > 0.8,
         "expected noon daylight_factor > 0.8, got {}",
@@ -119,7 +121,17 @@ fn r9_ambient_sh_norm_and_light_level() {
         .read_bytes("bg/ffxiv/hou_xx/ind/h1i3/level/bg.lgb")
         .unwrap();
     let lgb = Lgb::from_existing(Platform::Win32, &lgb_bytes).unwrap();
-    let env = crate::assets::env::load_zone_environment(&mut assets, &bg_name, &lgb);
+    let env = crate::assets::env::load_zone_environment(&mut assets, &bg_name, &lgb, &lgb_bytes);
+    let general = env.lvb_environment.expect("h1i3 ScnGeneral");
+    assert!(general.fixed_ambient);
+    assert_eq!(general.orbit.latitude_deg, 50.0);
+    let (expected_noon, _) =
+        crate::assets::env::compute_retail_sun_moon_dir(43_200.0, 50.0, 1.0, 0.0, 10.0, 2.0);
+    assert!(env.evaluate(12.0).sun_dir.distance(expected_noon) < 1e-5);
+
+    assert_eq!(general.orbit.power, 1.0);
+    assert_eq!(general.orbit.latitude_offset_deg, 0.0);
+    assert_eq!(general.ssao_mask, 0.4);
     assert!(
         env.ambient_sh_r[1] < 0.0,
         "evl10854176.amb R.l1_y should preserve retail negative value without flip"
@@ -214,7 +226,7 @@ fn r9_tonemap_lut_1024_and_envb_params() {
         .read_bytes("bg/ffxiv/hou_xx/ind/h1i3/level/bg.lgb")
         .unwrap();
     let lgb = Lgb::from_existing(Platform::Win32, &lgb_bytes).unwrap();
-    let env = crate::assets::env::load_zone_environment(&mut assets, &bg_name, &lgb);
+    let env = crate::assets::env::load_zone_environment(&mut assets, &bg_name, &lgb, &lgb_bytes);
     let noon = env.evaluate(12.0);
 
     assert!((noon.tonemap_blend - 0.10).abs() < 1e-4);
@@ -250,8 +262,11 @@ fn r10_env_orbit_and_lvb_weather_u16() {
     let mut lvb = vec![0u8; 0x100];
     lvb[0..4].copy_from_slice(b"LVB1");
     lvb[12..16].copy_from_slice(b"SCN1");
-    let gen_pos = 0x50usize;
-    let w_pos = 0xA0usize;
+    lvb[4..8].copy_from_slice(&0x100i32.to_le_bytes());
+    lvb[8..12].copy_from_slice(&1i32.to_le_bytes());
+    lvb[16..20].copy_from_slice(&72i32.to_le_bytes());
+    let gen_pos = 0x54usize;
+    let w_pos = 0xB0usize;
     lvb[12 + 16..12 + 20].copy_from_slice(&((gen_pos as i32) - (12 + 8)).to_le_bytes());
     lvb[gen_pos + 64..gen_pos + 68].copy_from_slice(&((w_pos - gen_pos) as i32).to_le_bytes());
     lvb[w_pos..w_pos + 2].copy_from_slice(&0u16.to_le_bytes());
@@ -268,6 +283,135 @@ fn r10_env_orbit_and_lvb_weather_u16() {
         assert_eq!(
             real_ids[1], 2,
             "h1i3 housing indoor weather slot 1 is Fair Skies (2)"
+        );
+    }
+}
+
+#[test]
+fn weather_excel_sheet_loads_standard_names() {
+    let dir = game_dir();
+    if !dir.exists() {
+        println!("Skipping: game dir missing");
+        return;
+    }
+    let assets = GameAssets::open(dir).unwrap();
+    assert_eq!(
+        assets.weather_names.get(&1).map(String::as_str),
+        Some("Clear Skies")
+    );
+    assert_eq!(
+        assets.weather_names.get(&2).map(String::as_str),
+        Some("Fair Skies")
+    );
+    assert_eq!(
+        assets.weather_names.get(&3).map(String::as_str),
+        Some("Clouds")
+    );
+    assert_eq!(
+        assets.weather_names.get(&4).map(String::as_str),
+        Some("Fog")
+    );
+    assert_eq!(
+        assets.weather_names.get(&7).map(String::as_str),
+        Some("Rain")
+    );
+    assert_eq!(
+        assets.weather_names.get(&15).map(String::as_str),
+        Some("Snow")
+    );
+}
+
+#[test]
+fn zone_env_s1h1_runtime_weather_switching() {
+    use physis::lgb::Lgb;
+    use physis::{Platform, ReadableFile};
+
+    let dir = game_dir();
+    if !dir.exists() {
+        println!("Skipping: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    let bg_name = assets
+        .territory_bg
+        .get(&339)
+        .expect("Mist outdoor ward territory 339 should exist")
+        .clone();
+    let lgb_path = format!(
+        "bg/{}/bg.lgb",
+        bg_name.rsplit_once('/').map(|(d, _)| d).unwrap_or(&bg_name)
+    );
+    let lgb_bytes = assets.read_bytes(&lgb_path).unwrap();
+    let lgb = Lgb::from_existing(Platform::Win32, &lgb_bytes).expect("parse s1h1 bg.lgb");
+    let mut env =
+        crate::assets::env::load_zone_environment(&mut assets, &bg_name, &lgb, &lgb_bytes);
+
+    let avail = env.available_weather_ids();
+    assert_eq!(avail, vec![1, 2, 3, 4, 7, 15]);
+    assert_eq!(env.active_weather_id, 2);
+
+    let fair_noon = env.evaluate(12.0);
+    assert!(env.select_weather(7), "switching Fair -> Rain must succeed");
+    assert_eq!(env.active_weather_id, 7);
+    let rain_noon = env.evaluate(12.0);
+    assert!(
+        (rain_noon.key_light_intensity - fair_noon.key_light_intensity).abs() > 0.05
+            || (rain_noon.wetness_0 - fair_noon.wetness_0).abs() > 0.05
+            || (rain_noon.fog.fog_density - fair_noon.fog.fog_density).abs() > 1e-4,
+        "expected Rain weather to differ from Fair Skies: fair={:?} rain={:?}",
+        (fair_noon.key_light_intensity, fair_noon.wetness_0),
+        (rain_noon.key_light_intensity, rain_noon.wetness_0),
+    );
+
+    assert!(
+        env.select_weather(15),
+        "switching Rain -> Snow must succeed"
+    );
+    assert_eq!(env.active_weather_id, 15);
+    assert!(env.select_weather(2), "switching Snow -> Fair must succeed");
+    let restored = env.evaluate(12.0);
+    assert!((restored.key_light_intensity - fair_noon.key_light_intensity).abs() < 1e-5);
+    assert!((restored.wetness_0 - fair_noon.wetness_0).abs() < 1e-5);
+}
+
+#[test]
+fn zone_env_h1i3_single_weather_graceful_fallback() {
+    use physis::lgb::Lgb;
+    use physis::{Platform, ReadableFile};
+
+    let dir = game_dir();
+    if !dir.exists() {
+        println!("Skipping: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    let bg_name = assets.territory_bg.get(&1251).unwrap().clone();
+    let lgb_bytes = assets
+        .read_bytes("bg/ffxiv/hou_xx/ind/h1i3/level/bg.lgb")
+        .unwrap();
+    let lgb = Lgb::from_existing(Platform::Win32, &lgb_bytes).unwrap();
+    let mut env =
+        crate::assets::env::load_zone_environment(&mut assets, &bg_name, &lgb, &lgb_bytes);
+
+    assert_eq!(env.available_weather_ids(), vec![2]);
+    assert_eq!(env.active_weather_id, 2);
+    assert!(!env.select_weather(7));
+    assert_eq!(env.active_weather_id, 2);
+}
+
+#[test]
+fn retail_envspace_masks_independent_of_global_mask() {
+    use crate::assets::env::layout::finite_ssao_masks;
+    let Ok(mut assets) = GameAssets::open(game_dir()) else {
+        return;
+    };
+    let bg = "bg/ex5/07_mid_m6/dun/m6d1/level/bg.lgb";
+    let masks = finite_ssao_masks(&assets.read_bytes(bg).unwrap());
+    for (id, expected) in [(11_955_067, 0.7), (11_939_965, 0.5), (12_036_497, 1.0)] {
+        assert!(
+            masks
+                .iter()
+                .any(|(&(_, found), &mask)| found == id && mask == expected)
         );
     }
 }

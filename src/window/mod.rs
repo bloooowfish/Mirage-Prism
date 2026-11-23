@@ -2,18 +2,20 @@ mod actions;
 mod drag;
 mod frame;
 mod input;
+pub(crate) mod layout;
 mod native;
 mod timing;
 mod title;
 mod wndproc;
 
 use crate::assets::GameAssets;
+use crate::assets::env::WeatherCatalog;
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 use crate::debug_compare::{DebugCompareInit, DebugCompareState};
 use crate::renderer::camera::Camera;
 use crate::renderer::{RenderOptions, Renderer};
 use crate::scene::Scene;
-use crate::ui::UiOverlay;
+use crate::ui::{UiOverlay, WindowCommand};
 use anyhow::{Context, Result};
 pub(crate) use input::SprintState;
 use native::NativeWindow;
@@ -26,7 +28,11 @@ struct WindowState {
     camera: Camera,
     sprint: SprintState,
     options: RenderOptions,
+    weather_catalog: WeatherCatalog,
     screenshot_requested: bool,
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    pair_capture_requested: bool,
+    pending_window_cmd: Option<WindowCommand>,
     ui: UiOverlay,
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     debug_compare: DebugCompareState,
@@ -51,7 +57,7 @@ pub fn run_interactive(
     screenshot_dir: PathBuf,
     #[cfg(any(debug_assertions, feature = "debug-compare"))] debug_init: DebugCompareInit,
 ) -> Result<()> {
-    let window = NativeWindow::create(width, height)?;
+    let mut window = NativeWindow::create(width, height)?;
     let hwnd = window.hwnd;
     let mut renderer = Renderer::new(Some(hwnd), width, height, assets, scene)
         .context("Failed creating windowed D3D11 Renderer")?;
@@ -67,7 +73,11 @@ pub fn run_interactive(
         camera: initial_camera,
         sprint: SprintState::default(),
         options: initial_options,
+        weather_catalog: scene.weather_catalog.clone(),
         screenshot_requested: false,
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        pair_capture_requested: false,
+        pending_window_cmd: None,
         ui,
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
         debug_compare,
@@ -84,6 +94,9 @@ pub fn run_interactive(
         for event in window.messages.take() {
             actions::apply(&mut state, event);
         }
+        if let Some(cmd) = state.pending_window_cmd.take() {
+            window.apply_command(cmd);
+        }
         if state.quit || window.messages.closing.get() {
             break;
         }
@@ -96,7 +109,14 @@ pub fn run_interactive(
         frame::update_input(&mut state, &window, &renderer, dt);
         renderer.render(&state.camera, state.options)?;
         frame::save_requested(&mut state, &renderer, &screenshot_dir);
-        frame::overlay(&mut state, &renderer, &window, dt, display_fps, display_ms)?;
+        frame::overlay(
+            &mut state,
+            &renderer,
+            &mut window,
+            dt,
+            display_fps,
+            display_ms,
+        )?;
         if window.messages.closing.get() {
             break;
         }

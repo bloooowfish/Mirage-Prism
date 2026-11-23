@@ -1,4 +1,6 @@
-use crate::scene::sgb_timeline::{SgbTimelineData, evaluate_sgb_timelines};
+use crate::scene::sgb_timeline::{
+    SgbTimelineData, evaluate_layout_timelines, evaluate_sgb_timelines,
+};
 
 const ID: u32 = 9;
 
@@ -24,6 +26,10 @@ fn timeline(
     auto: bool,
     state: u8,
 ) -> SgbTimelineData {
+    evaluate_sgb_timelines(&timeline_bytes(events, looping, auto), state)
+}
+
+fn timeline_bytes(events: &[(&[u8; 4], u16, u32)], looping: bool, auto: bool) -> Vec<u8> {
     let mut data = vec![0; 0x108];
     data[..4].copy_from_slice(b"SGB1");
     data[12..16].copy_from_slice(b"SCN1");
@@ -64,7 +70,39 @@ fn timeline(
     }
     let size = (data.len() - tmb) as u32;
     put_u32(&mut data, tmb + 4, size);
-    evaluate_sgb_timelines(&data, state)
+    data
+}
+
+#[test]
+fn placed_switches_resolve_authored_slot_ids_at_frame_zero() {
+    let mut bytes = timeline_bytes(&[(b"C109", 0, 1)], false, false);
+    let off = timeline_bytes(&[(b"C109", 0, 0)], false, false);
+    let second = 0x80 + 0x2c;
+    put_u32(&mut bytes, 0x64, 2);
+    put_u32(&mut bytes, second, 2);
+    put_u32(&mut bytes, second + 8, (0x100 - second) as u32);
+    put_u32(&mut bytes, second + 12, 1);
+    let tmb_offset = (bytes.len() - second) as u32;
+    put_u32(&mut bytes, second + 20, tmb_offset);
+    bytes.extend_from_slice(&off[0x108..]);
+    let action = bytes.len();
+    bytes.resize(action + 28, 0);
+    put_u32(&mut bytes, 12 + 0x28, (action - 20) as u32);
+    put_u32(&mut bytes, action + 24, 1);
+    bytes[action + 5..action + 7].copy_from_slice(&[2, 1]);
+    let light = |bytes: &[u8], placed| {
+        evaluate_layout_timelines(bytes, 0, placed)
+            .initial
+            .light_active
+            .get(&ID)
+            .copied()
+    };
+    assert_eq!(light(&bytes, true), Some(false));
+    assert_eq!(light(&bytes, false), None);
+    bytes[action + 5..action + 7].copy_from_slice(&[1, 2]);
+    assert_eq!(light(&bytes, true), Some(true));
+    bytes[action + 7] = 3;
+    assert_eq!(light(&bytes, true), None);
 }
 
 #[test]

@@ -12,8 +12,11 @@ fn eval_uv_set(uv_sets: &[AvfxUvSet], idx: usize, frame: f32) -> [f32; 4] {
 
 pub(super) fn blend_sort_rank(kind: AvfxBlendMode) -> u8 {
     match kind {
-        AvfxBlendMode::Alpha => 0,
-        AvfxBlendMode::Multiply => 1,
+        AvfxBlendMode::Opaque | AvfxBlendMode::Alpha => 0,
+        AvfxBlendMode::Multiply
+        | AvfxBlendMode::InverseDestination
+        | AvfxBlendMode::Min
+        | AvfxBlendMode::Max => 1,
         AvfxBlendMode::Subtract => 2,
         AvfxBlendMode::Screen => 3,
         AvfxBlendMode::Additive => 4,
@@ -34,7 +37,11 @@ pub(crate) fn eval_fresnel_params(
     is_model: bool,
 ) -> ([f32; 4], [f32; 4], [f32; 4]) {
     let blend_enc = match desc.blend_kind {
-        AvfxBlendMode::Alpha => 0.0,
+        AvfxBlendMode::Alpha
+        | AvfxBlendMode::Opaque
+        | AvfxBlendMode::Min
+        | AvfxBlendMode::Max
+        | AvfxBlendMode::InverseDestination => 0.0,
         AvfxBlendMode::Additive | AvfxBlendMode::Subtract => 1.0,
         AvfxBlendMode::Screen => 2.0,
         AvfxBlendMode::Multiply => 3.0,

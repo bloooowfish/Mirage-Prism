@@ -1,4 +1,4 @@
-use crate::assets::avfx::{ApricotRenderBucket, AvfxBlendMode};
+use crate::assets::avfx::ApricotRenderBucket;
 use crate::renderer::culling::{Frustum, HiZOcclusion};
 use crate::renderer::vfx::eval::{ModelEmitter, ModelFrame, NativeModelDraw, append_model_draws};
 use crate::renderer::vfx::shader::{MAX_QUAD_VERTS, MAX_VFX_DRAWS, upload_slice};
@@ -9,8 +9,8 @@ use anyhow::Result;
 use glam::{Mat4, Vec3};
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
-    ID3D11BlendState, ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext,
-    ID3D11RasterizerState, ID3D11SamplerState, ID3D11ShaderResourceView,
+    ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext, ID3D11RasterizerState,
+    ID3D11SamplerState, ID3D11ShaderResourceView,
 };
 
 mod bindings;
@@ -213,18 +213,5 @@ impl VfxRenderer {
         }
 
         Ok(())
-    }
-    fn select_native_blend_state<'a>(
-        &'a self,
-        kind: AvfxBlendMode,
-        alpha_bs: &'a ID3D11BlendState,
-    ) -> &'a ID3D11BlendState {
-        match kind {
-            AvfxBlendMode::Alpha => alpha_bs,
-            AvfxBlendMode::Additive => &self.bs_native_additive,
-            AvfxBlendMode::Subtract => &self.bs_native_subtract,
-            AvfxBlendMode::Screen => &self.bs_vfx_screen,
-            AvfxBlendMode::Multiply => &self.bs_vfx_multiply,
-        }
     }
 }

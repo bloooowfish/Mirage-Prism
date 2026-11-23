@@ -75,6 +75,7 @@ pub struct CliArgs {
     pub output_lut_strength: f32,
     pub max_fps: u32,
     pub eorzea_time: f32,
+    pub weather: Option<u16>,
 }
 
 fn print_help() {
@@ -115,6 +116,7 @@ OPTIONS:
   --benchmark <N>        Run N offscreen frames with GPU sync and report timings
   --light-level <0..5>   Override estate light_level (0=brightest, 5=dimmest)
   --eorzea-time <0..24>  Set Eorzea time of day in hours (default: 12.0)
+  --weather <id>         Override zone weather ID (from LVB/Weather Excel sheet)
   --debug-mode <1..9>    1=Lit, 2=Albedo, 3=Normal, 4=Spec/Rough, 5=LightDiff, 6=Depth, 7=Wire, 8=GTAO, 9=Shadow
   --exposure <f>         Display exposure multiplier (default: 1.0)
   --gamma <f>            ToneAdjust gamma power (0.5..=2.0, default: 1.0)
@@ -255,6 +257,7 @@ pub fn parse_args() -> Result<CliArgs> {
         output_lut_strength: 1.0,
         max_fps: 60,
         eorzea_time: 12.0,
+        weather: None,
     };
 
     let mut it = std::env::args().skip(1);
@@ -337,6 +340,7 @@ pub fn parse_args() -> Result<CliArgs> {
                 let et: f32 = next("--eorzea-time", &mut it)?.parse()?;
                 args.eorzea_time = et.rem_euclid(24.0);
             }
+            "--weather" => args.weather = Some(next("--weather", &mut it)?.parse()?),
             "--debug-mode" => {
                 let m: u32 = next("--debug-mode", &mut it)?.parse()?;
                 args.debug_mode = m.clamp(1, 9);

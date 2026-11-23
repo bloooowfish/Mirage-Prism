@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::CStr;
 use std::path::Path;
 
@@ -81,6 +81,49 @@ pub struct ExteriorFixtureEntry {
     pub path: String,
 }
 
+impl ExteriorFixtureEntry {
+    fn from_columns(columns: &[Field]) -> Option<Self> {
+        let category = field_u8(columns.get(1))?;
+        if category == 0 {
+            return None;
+        }
+        let path = columns.get(4)?.into_string()?.to_string();
+        if !path.is_empty() {
+            return Some(Self {
+                category,
+                path: normalize_path(&path),
+            });
+        }
+
+        // HousingExterior can describe a window or door entirely by its columns.
+        let part = match category {
+            3 => "wid",
+            4 => "dor",
+            _ => return None,
+        };
+        let district = match field_u16(columns.get(2))? {
+            20 => "com",
+            22 => "s1h0",
+            23 => "f1h0",
+            24 => "w1h0",
+            2402 => "e1h0",
+            _ => return None,
+        };
+        let size = match field_u8(columns.get(3))? {
+            0 => "s",
+            1 => "m",
+            2 => "l",
+            254 => "co",
+            _ => return None,
+        };
+        let model = field_u8(columns.first())?;
+        let path = format!(
+            "bgcommon/hou/dyna/{district}/{part}/{model:04}/asset/{district}_{size}_{part}{model:04}.sgb"
+        );
+        Some(Self { category, path })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct AquariumFishEntry {
     pub water_kind: u8,
@@ -103,11 +146,26 @@ pub struct VaseFlowerEntry {
 #[derive(Clone, Debug)]
 pub struct FurnitureCatalogEntry {
     pub model_key: u16,
+    pub usage_type: u8,
+    pub usage_parameter: u32,
     #[expect(
         dead_code,
         reason = "Keep the source item ID with the furniture catalog row."
     )]
     pub item_id: u32,
+}
+
+impl FurnitureCatalogEntry {
+    pub fn employment_npc_list_id(&self) -> Option<u32> {
+        (self.usage_type == 3).then_some(self.usage_parameter)
+    }
+
+    pub fn sgb_path(&self) -> String {
+        format!(
+            "bgcommon/hou/indoor/general/{0:04}/asset/fun_b0_m{0:04}.sgb",
+            self.model_key
+        )
+    }
 }
 
 pub struct GameAssets {
@@ -120,6 +178,7 @@ pub struct GameAssets {
     pub aquarium_fish: HashMap<u32, AquariumFishEntry>,
     pub vase_flowers: HashMap<u16, VaseFlowerEntry>,
     pub stain_linear_rgb: HashMap<u8, [f32; 3]>,
+    pub weather_names: BTreeMap<u16, String>,
 }
 
 impl GameAssets {
@@ -140,6 +199,7 @@ impl GameAssets {
             aquarium_fish: HashMap::new(),
             vase_flowers: HashMap::new(),
             stain_linear_rgb: HashMap::new(),
+            weather_names: BTreeMap::new(),
         };
         assets.load_excel_tables()?;
         Ok(assets)
@@ -208,8 +268,15 @@ impl GameAssets {
             let item_id = field_u32(row.columns.get(7)).unwrap_or(0);
             if model_key > 0 {
                 let catalog_id = (row_id & 0xFFFF) as u16;
-                self.furniture
-                    .insert(catalog_id, FurnitureCatalogEntry { model_key, item_id });
+                self.furniture.insert(
+                    catalog_id,
+                    FurnitureCatalogEntry {
+                        model_key,
+                        usage_type: field_u8(row.columns.get(2)).unwrap_or(0),
+                        usage_parameter: field_u32(row.columns.get(3)).unwrap_or(0),
+                        item_id,
+                    },
+                );
             }
         }
 
@@ -230,16 +297,8 @@ impl GameAssets {
 
         let he = self.read_sheet_any("HousingExterior")?;
         for (row_id, row) in iter_sheet_rows(&he) {
-            let category = field_u8(row.columns.get(1)).unwrap_or(0);
-            let path = row
-                .columns
-                .get(4)
-                .and_then(Field::into_string)
-                .map(|s| normalize_path(&s.to_string()))
-                .unwrap_or_default();
-            if category > 0 && !path.is_empty() {
-                self.exterior_fixtures
-                    .insert(row_id, ExteriorFixtureEntry { category, path });
+            if let Some(entry) = ExteriorFixtureEntry::from_columns(&row.columns) {
+                self.exterior_fixtures.insert(row_id, entry);
             }
         }
 
@@ -295,6 +354,23 @@ impl GameAssets {
             }
         }
 
+        self.load_weather_names()?;
+        Ok(())
+    }
+
+    fn load_weather_names(&mut self) -> Result<()> {
+        let weather = self.read_sheet_any("Weather")?;
+        for (row_id, row) in iter_sheet_rows(&weather) {
+            if let Ok(id) = u16::try_from(row_id)
+                && id > 0
+                && let Some(name) = row.columns.get(1).and_then(Field::into_string)
+            {
+                let text = name.to_string();
+                if !text.is_empty() {
+                    self.weather_names.insert(id, text);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -358,11 +434,9 @@ impl GameAssets {
     }
 
     pub fn furniture_sgb_path(&self, catalog_id: u16) -> Option<String> {
-        let entry = self.furniture.get(&catalog_id)?;
-        Some(format!(
-            "bgcommon/hou/indoor/general/{0:04}/asset/fun_b0_m{0:04}.sgb",
-            entry.model_key
-        ))
+        self.furniture
+            .get(&catalog_id)
+            .map(FurnitureCatalogEntry::sgb_path)
     }
 
     pub fn resolve_custom_material(

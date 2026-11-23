@@ -111,6 +111,9 @@ pub(super) fn build_prepared_batches(
                     clip_distance: item.clip_distance,
                     emissive_enabled: item.emissive_enabled,
                     base_emissive_enabled: item.emissive_enabled,
+                    object_behavior: item.object_behavior.clone(),
+                    shaft_light: item.shaft_light,
+                    obset_emissive_weight: 1.0,
                     emissive_override: item.emissive_override,
                     base_visible: item.base_visible,
                     visible: item.visible,
@@ -246,6 +249,7 @@ pub(super) fn build_prepared_batches(
             is_transparent: mat.is_transparent,
             is_water: mat.is_water,
             is_lightshaft: mat.is_lightshaft,
+            directional_shaft: mat.is_lightshaft && mat.vs_index == 1,
             is_decal: mat.is_decal,
             uses_prev_instancing,
             has_dither_clip: enable_dither && uses_discard,
@@ -491,13 +495,14 @@ fn fill_instance_chunk(
         scratch[off + 14] = (elapsed_sec * 1.9 + inst_idx as f32 * 1.618).sin(); // m_WavingAnimNoize
         scratch[off + 15] = instance_dither_alpha(cam_pos, inst); // m_DitherAlpha
         scratch[off + 16..off + 19].copy_from_slice(&inst.stain_linear);
-        scratch[off + 19] = if !inst.emissive_enabled {
-            0.0
-        } else if inst.is_chandelier {
-            level_scale
-        } else {
-            1.0
-        };
+        scratch[off + 19] = inst.obset_emissive_weight
+            * if !inst.emissive_enabled {
+                0.0
+            } else if inst.is_chandelier {
+                level_scale
+            } else {
+                1.0
+            };
         scratch[off + 20..off + 24].copy_from_slice(&inst.emissive_override);
     }
 }
@@ -1434,39 +1439,16 @@ impl Renderer {
         Ok(draws)
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "remediation: split the legacy D3D11 pass and binding ownership"
-    )]
     pub(super) fn draw_lightshaft_batches(
         &mut self,
         frustum: &Frustum,
         cam_pos: Vec3,
         use_hiz: bool,
         eval_env: &EvaluatedEnv,
-        shaft_gain: f32,
         elapsed_sec: f32,
         show_furniture: bool,
     ) -> Result<usize> {
         let mut draws = 0usize;
-        let d = eval_env.daylight_factor.clamp(0.0, 1.0);
-        let base_rgb = [
-            0.16 + (1.0 - 0.16) * d,
-            0.24 + (0.93 - 0.24) * d,
-            0.40 + (0.80 - 0.40) * d,
-        ];
-        let (shaft_rgb, shaft_gain) = if eval_env.lightshaft_present {
-            (
-                [
-                    base_rgb[0] * eval_env.lightshaft_color[0],
-                    base_rgb[1] * eval_env.lightshaft_color[1],
-                    base_rgb[2] * eval_env.lightshaft_color[2],
-                ],
-                shaft_gain * eval_env.lightshaft_scale.clamp(0.25, 3.0),
-            )
-        } else {
-            (base_rgb, shaft_gain)
-        };
         for batch_idx in 0..self.scene_gpu.batches.len() {
             {
                 let batch = &self.scene_gpu.batches[batch_idx];
@@ -1537,7 +1519,17 @@ impl Renderer {
             let mesh_start_index = self.scene_gpu.batches[batch_idx].mesh_start_index;
             for si in 0..active_len {
                 let inst_idx = self.scratch.active_indices_scratch[si];
-                let inst_world = self.scene_gpu.batches[batch_idx].instances[inst_idx].world;
+                let batch = &self.scene_gpu.batches[batch_idx];
+                let instance = &batch.instances[inst_idx];
+                let emitter = instance
+                    .shaft_light
+                    .and_then(|index| self.scene_gpu.scene_lights.get(index));
+                let Some((beam_dir, shaft_rgb)) =
+                    super::lightshaft::shaft_lighting(batch.directional_shaft, emitter, eval_env)
+                else {
+                    continue;
+                };
+                let inst_world = instance.world;
                 let c0 = inst_world.x_axis.truncate();
                 let c1 = inst_world.y_axis.truncate();
                 let c2 = inst_world.z_axis.truncate();
@@ -1548,16 +1540,6 @@ impl Renderer {
                 let ry = (c1 / sy_inst).normalize_or(Vec3::Y);
                 let rz = (c2 / sz_inst).normalize_or(Vec3::Z);
                 let rot = Mat4::from_cols(rx.extend(0.0), ry.extend(0.0), rz.extend(0.0), Vec4::W);
-
-                let sun_local = (rot.inverse() * Vec4::from((-eval_env.sun_dir, 0.0))).truncate();
-                let z_denom = sun_local.z.abs().max(0.45);
-                let sx = (sun_local.x / z_denom).clamp(-0.28, 0.28);
-                let sy = (sun_local.y / z_denom).clamp(-0.68, -0.45);
-                let rz_l = (sx.cos() * sy.cos()).max(0.30);
-                let ray_local = Vec3::new(sx.sin(), sy.sin(), rz_l).normalize();
-                let beam_dir = (rot * Vec4::from((ray_local, 0.0)))
-                    .truncate()
-                    .normalize_or(rz);
 
                 let ls_param: [[f32; 4]; 2] = [
                     [beam_dir.x, beam_dir.y, beam_dir.z, elapsed_sec * 0.25],
@@ -1573,12 +1555,7 @@ impl Renderer {
                 write_mat4_rows(&mut rows, 0, inst_world, 3);
                 write_mat4_rows(&mut rows, 3, rot, 3);
                 rows[6] = [sx_inst, sy_inst, sz_inst, 4.0];
-                rows[7] = [
-                    shaft_rgb[0] * shaft_gain,
-                    shaft_rgb[1] * shaft_gain,
-                    shaft_rgb[2] * shaft_gain,
-                    1.0,
-                ];
+                rows[7] = [shaft_rgb[0], shaft_rgb[1], shaft_rgb[2], 1.0];
                 rows[8] = [1.0; 4];
                 rows[9] = [1.0; 4];
                 update_dynamic_buffer(

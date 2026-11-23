@@ -218,6 +218,7 @@ impl GtaoPass {
         camera: &Camera,
         frame_index: u32,
         enable_taa: bool,
+        quality: GtaoQuality,
     ) -> Result<()> {
         let c_data = gtao_frame_constants(
             self.targets.width,
@@ -225,6 +226,7 @@ impl GtaoPass {
             camera,
             frame_index,
             enable_taa,
+            quality,
         );
         write_dyn_cb(ctx, &self.cb_const, cast_slice(&c_data))?;
 
@@ -257,7 +259,7 @@ impl GtaoPass {
         let next_idx = 1 - self.curr_idx;
         self.curr_idx = next_idx;
 
-        self.upload_frame_constants(ctx, camera, frame_index, enable_taa)?;
+        self.upload_frame_constants(ctx, camera, frame_index, enable_taa, quality)?;
 
         let empty_srvs: [Option<ID3D11ShaderResourceView>; 5] = Default::default();
         let empty_uavs: [Option<ID3D11UnorderedAccessView>; 8] = Default::default();
@@ -421,12 +423,13 @@ impl GtaoPass {
     }
 }
 
-fn gtao_frame_constants(
+pub(crate) fn gtao_frame_constants(
     width: u32,
     height: u32,
     camera: &Camera,
     frame_index: u32,
     enable_taa: bool,
+    quality: GtaoQuality,
 ) -> [[f32; 4]; 6] {
     let w = width as f32;
     let h = height as f32;
@@ -442,17 +445,21 @@ fn gtao_frame_constants(
     } else {
         0.0
     };
+    let radius_multiplier = match quality {
+        GtaoQuality::Medium => 1.5,
+        GtaoQuality::High | GtaoQuality::Off => 3.0,
+    };
     [
         // EffectRadius, RadiusMultiplier, EffectFalloffRange, DenoiseBlurBeta
-        [0.75, 1.457, 0.615, 1.2],
+        [1.0, radius_multiplier, 0.43, 5.0],
         // DepthLinearizeMul, DepthLinearizeAdd (finite rev-Z RH), SampleDistributionPower, ThinOccluderComp
-        [-(near * far) / span, -near / span, 2.0, 0.0],
+        [-(near * far) / span, -near / span, 3.04, 1.5],
         // ViewportSize, ViewportPixelSize
         [w, h, 1.0 / w, 1.0 / h],
         // NDCToViewMul.xy, NDCToViewAdd.xy
         [2.0 * tan_x, -2.0 * tan_y, -tan_x, tan_y],
         // NoiseIndex, FinalValuePower, NDCToViewMul_x_PixelSize, pad
-        [noise_idx, 2.2, (2.0 * tan_x) / w, 0.0],
+        [noise_idx, 2.48, (2.0 * tan_x) / w, (-2.0 * tan_y) / h],
         // UV scale for GtaoTAA.shcd (cb0[5].zw)
         [0.0, 0.0, 1.0, 1.0],
     ]

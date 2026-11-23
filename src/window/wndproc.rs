@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_F10;
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_MENU, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_MENU, VK_RETURN, VK_SHIFT};
 use windows::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTHEADER, RID_INPUT,
     RIM_TYPEMOUSE,
@@ -29,6 +29,7 @@ pub(super) enum InputEvent {
         modifiers: [bool; 3],
     },
     ResetSprint,
+    ToggleFullscreen,
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     DropFile(PathBuf),
 }
@@ -204,6 +205,15 @@ pub(super) unsafe extern "system" fn wnd_proc(
             }
             WM_KEYDOWN | WM_KEYUP => {
                 m.key(wp, lp, msg == WM_KEYDOWN);
+                return LRESULT(0);
+            }
+            WM_SYSKEYDOWN if wp.0 as u16 == VK_RETURN.0 && (lp.0 & (1 << 29)) != 0 => {
+                if (lp.0 & (1 << 30)) == 0 {
+                    m.push(InputEvent::ToggleFullscreen);
+                }
+                return LRESULT(0);
+            }
+            WM_SYSCHAR if wp.0 as u16 == VK_RETURN.0 && (lp.0 & (1 << 29)) != 0 => {
                 return LRESULT(0);
             }
             #[cfg(any(debug_assertions, feature = "debug-compare"))]

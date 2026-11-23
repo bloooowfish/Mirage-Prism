@@ -8,15 +8,11 @@ use bytemuck::cast_slice;
 use std::mem::size_of;
 use windows::Win32::Graphics::Direct3D::D3D_SRV_DIMENSION_BUFFER;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_VERTEX_BUFFER, D3D11_BLEND,
-    D3D11_BLEND_DESC, D3D11_BLEND_DEST_COLOR, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_INV_SRC_COLOR,
-    D3D11_BLEND_ONE, D3D11_BLEND_OP, D3D11_BLEND_OP_ADD, D3D11_BLEND_OP_REV_SUBTRACT,
-    D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_SRC_COLOR, D3D11_BLEND_ZERO, D3D11_BUFFER_DESC,
-    D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_COLOR_WRITE_ENABLE_BLUE, D3D11_CPU_ACCESS_WRITE,
-    D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_INSTANCE_DATA, D3D11_INPUT_PER_VERTEX_DATA,
-    D3D11_RENDER_TARGET_BLEND_DESC, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,
-    D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_USAGE_DYNAMIC, ID3D11BlendState, ID3D11Buffer,
-    ID3D11Device, ID3D11InputLayout, ID3D11PixelShader, ID3D11ShaderResourceView,
+    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_VERTEX_BUFFER,
+    D3D11_BUFFER_DESC, D3D11_CPU_ACCESS_WRITE, D3D11_INPUT_ELEMENT_DESC,
+    D3D11_INPUT_PER_INSTANCE_DATA, D3D11_INPUT_PER_VERTEX_DATA,
+    D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_USAGE_DYNAMIC,
+    ID3D11Buffer, ID3D11Device, ID3D11InputLayout, ID3D11PixelShader, ID3D11ShaderResourceView,
     ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -187,152 +183,6 @@ impl Buffers {
             cb_frame,
             draw_buf: draw_buf.unwrap(),
             draw_srv: draw_srv.unwrap(),
-        })
-    }
-}
-pub(super) struct BlendStates {
-    pub(super) bs_vfx_additive: ID3D11BlendState,
-    pub(super) bs_vfx_screen: ID3D11BlendState,
-    pub(super) bs_vfx_subtract: ID3D11BlendState,
-    pub(super) bs_vfx_multiply: ID3D11BlendState,
-    pub(super) bs_vfx_alpha_pre9: ID3D11BlendState,
-    pub(super) bs_native_additive: ID3D11BlendState,
-    pub(super) bs_native_subtract: ID3D11BlendState,
-    pub(super) bs_gbuffer_decal: ID3D11BlendState,
-}
-impl BlendStates {
-    pub(super) fn create(device: &ID3D11Device) -> Result<Self> {
-        let make_blend = |src_rgb: D3D11_BLEND,
-                          dst_rgb: D3D11_BLEND,
-                          op_rgb: D3D11_BLEND_OP,
-                          src_a: D3D11_BLEND,
-                          dst_a: D3D11_BLEND|
-         -> Result<ID3D11BlendState> {
-            let mut desc = D3D11_BLEND_DESC {
-                IndependentBlendEnable: true.into(),
-                ..Default::default()
-            };
-            desc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
-                BlendEnable: true.into(),
-                SrcBlend: src_rgb,
-                DestBlend: dst_rgb,
-                BlendOp: op_rgb,
-                SrcBlendAlpha: src_a,
-                DestBlendAlpha: dst_a,
-                BlendOpAlpha: D3D11_BLEND_OP_ADD,
-                RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
-            };
-            desc.RenderTarget[1] = D3D11_RENDER_TARGET_BLEND_DESC {
-                BlendEnable: true.into(),
-                SrcBlend: D3D11_BLEND_SRC_ALPHA,
-                DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
-                BlendOp: D3D11_BLEND_OP_ADD,
-                SrcBlendAlpha: D3D11_BLEND_ONE,
-                DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA,
-                BlendOpAlpha: D3D11_BLEND_OP_ADD,
-                RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
-            };
-            let mut state = None;
-            // SAFETY: The blend descriptor is initialized and the writable COM output slot lives through the call.
-            unsafe {
-                device.CreateBlendState(&desc, Some(&mut state))?;
-            }
-            Ok(state.unwrap())
-        };
-        let bs_vfx_additive = make_blend(
-            D3D11_BLEND_ONE,
-            D3D11_BLEND_ONE,
-            D3D11_BLEND_OP_ADD,
-            D3D11_BLEND_ZERO,
-            D3D11_BLEND_ONE,
-        )?;
-        let bs_vfx_screen = make_blend(
-            D3D11_BLEND_ONE,
-            D3D11_BLEND_INV_SRC_COLOR,
-            D3D11_BLEND_OP_ADD,
-            D3D11_BLEND_ZERO,
-            D3D11_BLEND_ONE,
-        )?;
-        let bs_vfx_subtract = make_blend(
-            D3D11_BLEND_ONE,
-            D3D11_BLEND_ONE,
-            D3D11_BLEND_OP_REV_SUBTRACT,
-            D3D11_BLEND_ZERO,
-            D3D11_BLEND_ONE,
-        )?;
-        let bs_vfx_multiply = make_blend(
-            D3D11_BLEND_DEST_COLOR,
-            D3D11_BLEND_ZERO,
-            D3D11_BLEND_OP_ADD,
-            D3D11_BLEND_ZERO,
-            D3D11_BLEND_ONE,
-        )?;
-        let bs_vfx_alpha_pre9 = make_blend(
-            D3D11_BLEND_SRC_ALPHA,
-            D3D11_BLEND_INV_SRC_ALPHA,
-            D3D11_BLEND_OP_ADD,
-            D3D11_BLEND_ZERO,
-            D3D11_BLEND_INV_SRC_ALPHA,
-        )?;
-        let bs_native_additive = make_blend(
-            D3D11_BLEND_SRC_ALPHA,
-            D3D11_BLEND_ONE,
-            D3D11_BLEND_OP_ADD,
-            D3D11_BLEND_ZERO,
-            D3D11_BLEND_ONE,
-        )?;
-        let bs_native_subtract = make_blend(
-            D3D11_BLEND_SRC_ALPHA,
-            D3D11_BLEND_ONE,
-            D3D11_BLEND_OP_REV_SUBTRACT,
-            D3D11_BLEND_ZERO,
-            D3D11_BLEND_ONE,
-        )?;
-        let bs_gbuffer_decal = {
-            let mut desc = D3D11_BLEND_DESC {
-                IndependentBlendEnable: true.into(),
-                ..Default::default()
-            };
-            // Target 0 (GBuf0 albedo): untouched
-            desc.RenderTarget[0].RenderTargetWriteMask = 0;
-            // Target 1 (GBuf1 normal.rg + gloss.b + flags.a): multiply Blue channel only
-            desc.RenderTarget[1] = D3D11_RENDER_TARGET_BLEND_DESC {
-                BlendEnable: true.into(),
-                SrcBlend: D3D11_BLEND_ZERO,
-                DestBlend: D3D11_BLEND_SRC_COLOR,
-                BlendOp: D3D11_BLEND_OP_ADD,
-                SrcBlendAlpha: D3D11_BLEND_ZERO,
-                DestBlendAlpha: D3D11_BLEND_ONE,
-                BlendOpAlpha: D3D11_BLEND_OP_ADD,
-                RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_BLUE.0 as u8,
-            };
-            // Target 2 (GBuf2 material.rgb + shading_mode.a): alpha blend RGB, preserve GB2.a!
-            desc.RenderTarget[2] = D3D11_RENDER_TARGET_BLEND_DESC {
-                BlendEnable: true.into(),
-                SrcBlend: D3D11_BLEND_SRC_ALPHA,
-                DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
-                BlendOp: D3D11_BLEND_OP_ADD,
-                SrcBlendAlpha: D3D11_BLEND_ZERO,
-                DestBlendAlpha: D3D11_BLEND_ONE,
-                BlendOpAlpha: D3D11_BLEND_OP_ADD,
-                RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
-            };
-            let mut state = None;
-            // SAFETY: All render target blend entries and the writable output slot are initialized.
-            unsafe {
-                device.CreateBlendState(&desc, Some(&mut state))?;
-            }
-            state.unwrap()
-        };
-        Ok(Self {
-            bs_vfx_additive,
-            bs_vfx_screen,
-            bs_vfx_subtract,
-            bs_vfx_multiply,
-            bs_vfx_alpha_pre9,
-            bs_native_additive,
-            bs_native_subtract,
-            bs_gbuffer_decal,
         })
     }
 }

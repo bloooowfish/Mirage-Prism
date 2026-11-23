@@ -18,8 +18,9 @@ use windows::Win32::Graphics::Direct3D11::{
 
 mod emitters;
 mod resources;
+use super::blend::BlendStates;
 use emitters::SceneEmitters;
-use resources::{BlendStates, Buffers, Programs};
+use resources::{Buffers, Programs};
 impl VfxRenderer {
     pub fn new(
         device: &ID3D11Device,
@@ -41,16 +42,7 @@ impl VfxRenderer {
         let flat_dist_srv = create_1x1_bgra_srv(device, [128, 128, 128, 255])?;
         let flat_normal_srv = create_1x1_bgra_srv(device, [255, 128, 128, 255])?;
         let samplers = build_vfx_samplers(device)?;
-        let BlendStates {
-            bs_vfx_additive,
-            bs_vfx_screen,
-            bs_vfx_subtract,
-            bs_vfx_multiply,
-            bs_vfx_alpha_pre9,
-            bs_native_additive,
-            bs_native_subtract,
-            bs_gbuffer_decal,
-        } = BlendStates::create(device)?;
+        let blend_states = BlendStates::create(device)?;
         let native_apricot = NativeApricotShaders::load(device, assets, width, height)?;
         let SceneEmitters {
             parent_anims,
@@ -72,14 +64,7 @@ impl VfxRenderer {
             flat_dist_srv,
             flat_normal_srv,
             samplers,
-            bs_vfx_additive,
-            bs_vfx_screen,
-            bs_vfx_subtract,
-            bs_vfx_multiply,
-            bs_vfx_alpha_pre9,
-            bs_native_additive,
-            bs_native_subtract,
-            bs_gbuffer_decal,
+            blend_states,
             native_apricot,
             sim_clock: VfxClock::default(),
             parent_anims,

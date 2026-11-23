@@ -66,3 +66,8 @@ FrameTiming:
 five_fps_keeps_real_time_and_caps_camera_steps,
 a_long_frame_counts_fully_towards_the_mean,
 );
+
+suite!(
+ApricotBlend:
+retail_target_states,
+);

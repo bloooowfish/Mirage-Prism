@@ -17,11 +17,16 @@ impl SceneGpuData {
             0.0
         };
         let eorzea_hour = options.eorzea_hour;
-        if self.last_sgb_anim_eval.is_some_and(|(en, lt, lh)| {
-            en == options.enable_sgb_anim
-                && (lt - t).abs() < 1e-6
-                && (lh - eorzea_hour).abs() < 1e-5
-        }) {
+        let weather = self.env.active_weather_id;
+        if self
+            .last_sgb_anim_eval
+            .is_some_and(|(en, lt, lh, previous_weather)| {
+                previous_weather == weather
+                    && en == options.enable_sgb_anim
+                    && (lt - t).abs() < 1e-6
+                    && (lh - eorzea_hour).abs() < 1e-5
+            })
+        {
             // Keep previous-frame transform synced when animation is paused or timestamp unchanged.
             for &(bi, ii) in &self.animated_batch_instances {
                 let inst = &mut self.batches[bi].instances[ii];
@@ -30,7 +35,7 @@ impl SceneGpuData {
             return;
         }
         let first_eval = self.last_sgb_anim_eval.is_none();
-        self.last_sgb_anim_eval = Some((options.enable_sgb_anim, t, eorzea_hour));
+        self.last_sgb_anim_eval = Some((options.enable_sgb_anim, t, eorzea_hour, weather));
         let mut any_motion = false;
 
         for &(bi, ii) in &self.animated_batch_instances {
@@ -59,7 +64,12 @@ impl SceneGpuData {
             inst.world = ev.world;
             inst.emissive_enabled = ev.emissive;
             inst.emissive_override = ev.color_override.unwrap_or([0.0; 4]);
-            inst.visible = ev.visible;
+            let (behavior_visible, emissive_weight) = inst
+                .object_behavior
+                .as_ref()
+                .map_or((true, 1.0), |b| b.evaluate(weather, eorzea_hour));
+            inst.obset_emissive_weight = emissive_weight;
+            inst.visible = ev.visible && behavior_visible;
             let moved = old_vis != ev.visible || !old_world.abs_diff_eq(ev.world, 1e-4);
             if moved {
                 any_motion = true;

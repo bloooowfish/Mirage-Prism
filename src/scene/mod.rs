@@ -1,6 +1,7 @@
 mod builder;
 mod estate;
 mod lighting;
+pub(crate) mod obsb;
 pub mod sgb;
 pub use sgb as sgb_timeline;
 
@@ -15,9 +16,7 @@ use physis::lgb::Lgb;
 
 #[cfg(test)]
 pub use self::builder::resolve_mdl_material_path;
-use self::builder::{
-    InheritanceContext, ItemCustomContext, ResolvedInteriorFixtures, SceneBuilder,
-};
+use self::builder::{InheritanceContext, ItemCustomContext, SceneBuilder};
 pub use self::lighting::InteriorOverrides;
 use self::lighting::load_default_interior_env;
 #[cfg(test)]
@@ -27,7 +26,7 @@ use self::sgb_timeline::{
     SgTransformController, TmfcTrack,
 };
 use crate::assets::GameAssets;
-use crate::assets::env::{ZoneEnvironment, load_zone_environment};
+use crate::assets::env::{WeatherCatalog, ZoneEnvironment, load_zone_environment};
 use crate::db::{EstateData, load_estate};
 
 pub(crate) use estate::resolve_estate_territory;
@@ -219,6 +218,8 @@ pub struct DrawItem {
     pub cast_omni_shadow: bool,
     pub clip_distance: f32,
     pub emissive_enabled: bool,
+    pub(crate) object_behavior: Option<obsb::ObjectBehavior>,
+    pub(crate) shaft_light: Option<usize>,
     pub emissive_override: [f32; 4],
     pub base_visible: bool,
     pub visible: bool,
@@ -317,6 +318,7 @@ pub struct Scene {
     pub point_lights: Vec<SceneLight>,
     pub vfx_instances: Vec<VfxInstance>,
     pub env: ZoneEnvironment,
+    pub weather_catalog: WeatherCatalog,
     pub bounds_min: Vec3,
     pub bounds_max: Vec3,
     pub territory_id: u16,
@@ -437,17 +439,13 @@ impl Scene {
         let lgb = Lgb::from_existing(Platform::Win32, &lgb_bytes)
             .map_err(|e| anyhow!("Failed parsing LGB {lgb_path}: {e:?}"))?;
 
-        let interior = estate_data
+        let mut interior = estate_data
             .as_ref()
             .map(|e| &e.estate.interior)
             .cloned()
             .unwrap_or_default();
-        let exterior = estate_data
-            .as_ref()
-            .map(|e| &e.estate.exterior)
-            .cloned()
-            .unwrap_or_default();
-        let fixtures = ResolvedInteriorFixtures::resolve(&interior, &exterior, interior_overrides);
+        let is_apartment = estate_data.as_ref().is_some_and(|e| e.estate.is_apartment);
+        interior_overrides.apply_to(&mut interior, is_apartment);
         let default_light_level = estate_data
             .as_ref()
             .map(|e| e.estate.light_level)
@@ -457,9 +455,9 @@ impl Scene {
             .map(|e| e.estate.enable_ssao)
             .unwrap_or(true);
 
-        let env = load_zone_environment(assets, &bg_name, &lgb);
+        let env = load_zone_environment(assets, &bg_name, &lgb, &lgb_bytes);
         let mut builder = SceneBuilder::new(assets);
-        builder.load_territory_lgb(&lgb, &lgb_bytes, &interior, &fixtures, sgb_state)?;
+        builder.load_territory_lgb(&lgb, &lgb_bytes, &interior, sgb_state)?;
 
         let furn_count = if !empty_room {
             if let Some(ed) = &estate_data {
