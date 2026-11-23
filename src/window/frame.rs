@@ -95,7 +95,9 @@ pub(super) fn overlay(
         )?
     };
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
-    if let Some(request) = ui_actions.comparison {
+    if !window.messages.closing.get()
+        && let Some(request) = ui_actions.comparison
+    {
         match request {
             crate::debug_compare::CompareRequest::PickPng => {
                 let picked = crate::debug_compare::pick_png_file_dialog(Some(window.hwnd));
