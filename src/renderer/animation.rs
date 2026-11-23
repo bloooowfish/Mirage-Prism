@@ -7,6 +7,7 @@ impl Renderer {
         reset_vel: bool,
         options: RenderOptions,
     ) {
+        self.shadow_changes.clear();
         if self.animated_batch_instances.is_empty() && self.animated_lights.is_empty() {
             return;
         }
@@ -37,6 +38,7 @@ impl Renderer {
             let inst = &mut self.batches[bi].instances[ii];
             let old_world = inst.world;
             let old_vis = inst.visible;
+            let old_bounds = (inst.aabb_min, inst.aabb_max);
             let ev = eval_anim_chain(
                 inst.root_world,
                 &inst.anim_chain,
@@ -58,7 +60,8 @@ impl Renderer {
             inst.emissive_enabled = ev.emissive;
             inst.emissive_override = ev.color_override.unwrap_or([0.0; 4]);
             inst.visible = ev.visible;
-            if old_vis != ev.visible || !old_world.abs_diff_eq(ev.world, 1e-4) {
+            let moved = old_vis != ev.visible || !old_world.abs_diff_eq(ev.world, 1e-4);
+            if moved {
                 any_motion = true;
             }
             if let Some((lmin, lmax)) = inst.local_bounds {
@@ -71,6 +74,17 @@ impl Renderer {
                     inst.aabb_min = bmin;
                     inst.aabb_max = bmax;
                 }
+            }
+            if moved
+                && inst.cast_omni_shadow
+                && !inst.is_chandelier
+                && (options.show_furniture || !inst.is_furniture)
+            {
+                self.shadow_changes.caster(
+                    inst.owner_furniture_id,
+                    old_vis.then_some(old_bounds),
+                    inst.visible.then_some((inst.aabb_min, inst.aabb_max)),
+                );
             }
         }
 
@@ -131,6 +145,7 @@ impl Renderer {
                 light.color_linear = light.base_color_linear;
             }
             if old_vis != light.visible || !old_world.abs_diff_eq(ev.world, 1e-4) {
+                self.shadow_changes.lights.push(li);
                 any_motion = true;
             }
         }

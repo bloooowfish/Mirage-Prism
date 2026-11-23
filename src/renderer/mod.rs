@@ -123,7 +123,7 @@ use crate::renderer::gpu_cache::{
     GpuCache, SystemTextures, create_2d_srv, create_immutable_buffer, load_multi_cubemap_array_srv,
 };
 use crate::renderer::gtao::GtaoPass;
-use crate::renderer::omni_shadow::OmniShadowBank;
+use crate::renderer::omni_shadow::{OmniShadowBank, ShadowChanges, ShadowDepthPass, ShadowScene};
 use crate::renderer::posteffect::PostEffectPipeline;
 use crate::renderer::shaders::ShaderCache;
 use crate::renderer::ssr::SsrPipeline;
@@ -144,7 +144,7 @@ pub struct Renderer {
     native: NativePasses,
     gtao: GtaoPass,
     omni_shadows: OmniShadowBank,
-    omni_baked_furniture_state: Option<bool>,
+    shadow_changes: ShadowChanges,
     post: PostEffectPipeline,
     vfx: VfxRenderer,
     batches: Vec<PreparedBatch>,
@@ -261,8 +261,6 @@ pub struct Renderer {
     last_wall_elapsed_sec: Option<f32>,
     prev_enable_sgb_anim: bool,
     anim_motion_epoch: u64,
-    last_omni_anim_epoch: u64,
-    last_plane_shadow_hour: Option<f32>,
     last_sgb_anim_eval: Option<(bool, f32, f32)>,
     light_flicker_amp: Vec<f32>,
     animated_batch_instances: Vec<(usize, usize)>,
@@ -783,11 +781,7 @@ impl Renderer {
         let ds_depth_read_only = create_depth_read_only_ds(&device)?;
         let ds_water_surface = create_water_surface_ds(&device)?;
         let hiz = HiZOcclusion::new(&device)?;
-        let omni_shadows = OmniShadowBank::new(
-            &device,
-            &scene.point_lights,
-            sys_tex.omni_shadow_index_cube.clone(),
-        )?;
+        let omni_shadows = OmniShadowBank::new(sys_tex.omni_shadow_index_cube.clone());
 
         let mut frame_query = None;
         unsafe {
@@ -813,7 +807,7 @@ impl Renderer {
             native,
             gtao,
             omni_shadows,
-            omni_baked_furniture_state: None,
+            shadow_changes: ShadowChanges::default(),
             post,
             vfx,
             batches,
@@ -916,8 +910,6 @@ impl Renderer {
             last_wall_elapsed_sec: None,
             prev_enable_sgb_anim: true,
             anim_motion_epoch: 0,
-            last_omni_anim_epoch: 0,
-            last_plane_shadow_hour: None,
             last_sgb_anim_eval: None,
             light_flicker_amp,
             animated_batch_instances,
@@ -1153,78 +1145,34 @@ impl Renderer {
         let wetness_bytes = params::pack_wetness_param(eval_env.wetness_0, eval_env.wetness_1);
         update_dynamic_buffer(&self.ctx, &self.cb_wetness, &wetness_bytes)?;
 
-        if options.enable_omni_shadows
-            && self.omni_baked_furniture_state != Some(options.show_furniture)
-        {
-            self.omni_shadows.bake_all(
-                &self.ctx,
-                &self.shaders,
-                &self.ds_shadow_depth,
-                &self.rs_omni_shadow_back,
-                &self.rs_omni_shadow_none,
-                &self.cb_shadow_proj,
-                &self.cb_instancing,
-                &mut self.instance_scratch,
-                &self.batches,
-                options.show_furniture,
-            )?;
-            self.omni_baked_furniture_state = Some(options.show_furniture);
-            self.last_plane_shadow_hour = None;
-            self.last_omni_anim_epoch = self.anim_motion_epoch;
-        }
-
-        if options.enable_omni_shadows
-            && self
-                .last_plane_shadow_hour
-                .is_none_or(|h| (h - options.eorzea_hour).abs() >= 0.20)
-        {
-            self.omni_shadows.rebake_plane_shadows(
-                &self.ctx,
-                &self.shaders,
-                &self.ds_shadow_depth,
-                &self.rs_omni_shadow_back,
-                &self.rs_omni_shadow_none,
-                &self.cb_shadow_proj,
-                &self.cb_instancing,
-                &mut self.instance_scratch,
-                &self.batches,
-                &self.scene_lights,
-                &eval_env,
-                options.show_furniture,
-            )?;
-            self.last_plane_shadow_hour = Some(options.eorzea_hour);
-        }
-
-        if options.enable_omni_shadows && self.anim_motion_epoch != self.last_omni_anim_epoch {
-            let max_rebakes = if self.synthetic_elapsed_sec.is_some() {
-                usize::MAX
-            } else {
-                2
-            };
-            if self.omni_shadows.rebake_dynamic_shadows(
-                &self.ctx,
-                &self.shaders,
-                &self.ds_shadow_depth,
-                &self.rs_omni_shadow_back,
-                &self.rs_omni_shadow_none,
-                &self.cb_shadow_proj,
-                &self.cb_instancing,
-                &mut self.instance_scratch,
-                &self.batches,
-                &self.animated_batch_instances,
-                &self.scene_lights,
-                &eval_env,
-                options.show_furniture,
-                max_rebakes,
-                self.anim_motion_epoch,
-            )? {
-                self.last_omni_anim_epoch = self.anim_motion_epoch;
-            }
-        }
-
         if options.enable_omni_shadows {
-            self.omni_shadows
-                .update_fades(&self.scene_lights, camera.pos, dt_sec);
+            self.omni_shadows.update(
+                ShadowScene {
+                    lights: &self.scene_lights,
+                    env: &eval_env,
+                    changes: &self.shadow_changes,
+                    camera: camera.pos,
+                    show_furniture: options.show_furniture,
+                    hour: options.eorzea_hour,
+                    dt: dt_sec,
+                    synthetic: self.synthetic_elapsed_sec.is_some(),
+                },
+                &mut ShadowDepthPass {
+                    device: &self.device,
+                    ctx: &self.ctx,
+                    shaders: &self.shaders,
+                    depth_state: &self.ds_shadow_depth,
+                    back: &self.rs_omni_shadow_back,
+                    two_sided: &self.rs_omni_shadow_none,
+                    projection: &self.cb_shadow_proj,
+                    instances: &self.cb_instancing,
+                    scratch: &mut self.instance_scratch,
+                    batches: &self.batches,
+                    show_furniture: options.show_furniture,
+                },
+            )?;
+        } else {
+            self.omni_shadows.suspend();
         }
 
         let hdr_scale = self

@@ -16,6 +16,11 @@ impl RefreshQueue {
         }
     }
 
+    pub(super) fn cancel(&mut self, slot: usize) {
+        self.pending.retain(|(id, _)| *id != slot);
+        self.baked.remove(&slot);
+    }
+
     pub(super) fn next(&self) -> Option<(usize, u64)> {
         self.pending.front().copied()
     }

@@ -40,12 +40,21 @@ pub fn light_signed_distance(l: &SceneLight, cam_pos: Vec3) -> f32 {
 }
 
 /// Filters `bg_shadow_enabled` local lights, sorts ascending by signed distance, and caps to 20 slots.
+#[cfg(test)]
 pub fn rank_shadow_candidates(lights: &[SceneLight], cam_pos: Vec3) -> Vec<usize> {
+    rank_visible_shadow_candidates(lights, cam_pos, true)
+}
+
+pub(super) fn rank_visible_shadow_candidates(
+    lights: &[SceneLight],
+    cam_pos: Vec3,
+    show_furniture: bool,
+) -> Vec<usize> {
     let mut ranked: Vec<(usize, f32)> = lights
         .iter()
         .enumerate()
         .filter_map(|(idx, l)| {
-            if !l.visible || !l.bg_shadow_enabled {
+            if !l.visible || !l.bg_shadow_enabled || (l.from_furniture && !show_furniture) {
                 return None;
             }
             if !matches!(
@@ -78,4 +87,31 @@ pub fn step_shadow_fade(current: f32, active: bool, dt_sec: f32) -> f32 {
     } else {
         (current + step).min(1.0)
     }
+}
+
+/// Match existing owners first so changes within the ranking only change shader channels.
+pub(super) fn assign_ranked(
+    ranked: &[usize],
+    owners: &[Option<usize>; MAX_OMNI_SHADOWS],
+) -> [Option<(usize, usize)>; MAX_OMNI_SHADOWS] {
+    let mut slots = [None; MAX_OMNI_SHADOWS];
+    for (rank, &light) in ranked.iter().enumerate() {
+        if let Some(i) = owners.iter().position(|owner| *owner == Some(light)) {
+            slots[i] = Some((light, rank));
+        }
+    }
+    for (rank, &light) in ranked.iter().enumerate() {
+        if owners.contains(&Some(light)) {
+            continue;
+        }
+        let free = slots
+            .iter()
+            .enumerate()
+            .position(|(i, s)| s.is_none() && owners[i].is_none());
+        let i = free
+            .or_else(|| slots.iter().position(Option::is_none))
+            .expect("the ranked candidate list is capped to the slot count");
+        slots[i] = Some((light, rank));
+    }
+    slots
 }

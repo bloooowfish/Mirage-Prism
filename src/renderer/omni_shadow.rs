@@ -1,8 +1,12 @@
+mod bank;
 mod refresh;
+mod submission;
+pub(super) use bank::{OmniShadowBank, ShadowChanges, ShadowScene};
+pub(super) use submission::ShadowDepthPass;
 mod selection;
-pub use selection::{light_signed_distance, rank_shadow_candidates, step_shadow_fade};
-
-use std::collections::HashMap;
+#[cfg(test)]
+pub use selection::rank_shadow_candidates;
+pub use selection::step_shadow_fade;
 
 use anyhow::Result;
 use bytemuck::cast_slice;
@@ -23,7 +27,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use crate::assets::env::EvaluatedEnv;
 use crate::renderer::PreparedBatch;
 use crate::renderer::camera::write_mat4_rows;
-use crate::renderer::culling::{Frustum, dist_sq_point_to_aabb};
+use crate::renderer::culling::Frustum;
 use crate::renderer::shaders::ShaderCache;
 use crate::scene::{SceneLight, SceneLightShape};
 
@@ -93,14 +97,6 @@ pub fn should_exclude_self_shadow(light_owner: Option<u32>, inst_owner: Option<u
     light_owner.is_some() && inst_owner == light_owner
 }
 
-pub struct OmniShadowBank {
-    pub index_cube_srv: ID3D11ShaderResourceView,
-    /// Maps index into `Scene::point_lights` -> index in `baked`.
-    pub light_to_shadow: HashMap<usize, usize>,
-    pub baked: Vec<BakedLocalShadow>,
-    refresh: refresh::RefreshQueue,
-}
-
 /// Computes retail `ShadowPlaneNear` / `ShadowPlaneFar` (`near >= 0.1`, `Line` adds `0.5 * sx`).
 pub fn compute_shadow_near_far(l: &SceneLight) -> (f32, f32) {
     let near = if l.shadow_plane_near.is_finite() {
@@ -115,535 +111,6 @@ pub fn compute_shadow_near_far(l: &SceneLight) -> (f32, f32) {
     };
     let far = (l.effective_range + line_pad).clamp(near + 0.1, 64.0);
     (near, far)
-}
-
-impl OmniShadowBank {
-    pub fn new(
-        device: &ID3D11Device,
-        lights: &[SceneLight],
-        index_cube_srv: ID3D11ShaderResourceView,
-    ) -> Result<Self> {
-        let candidates = rank_shadow_candidates(lights, Vec3::ZERO);
-
-        let mut light_to_shadow = HashMap::with_capacity(candidates.len());
-        let mut baked = Vec::with_capacity(candidates.len());
-
-        for (slot, light_idx) in candidates.into_iter().enumerate() {
-            let l = &lights[light_idx];
-            let tier0_slot = if slot < 4 { Some(slot) } else { None };
-            let entry = match l.shape {
-                SceneLightShape::Point | SceneLightShape::Line => {
-                    create_omni_shadow_entry(device, light_idx, l, tier0_slot)?
-                }
-                SceneLightShape::Spot => {
-                    create_spot_shadow_entry(device, light_idx, l, tier0_slot)?
-                }
-                SceneLightShape::Flat => {
-                    create_plane_shadow_entry(device, light_idx, l, tier0_slot)?
-                }
-            };
-            light_to_shadow.insert(light_idx, baked.len());
-            baked.push(entry);
-        }
-
-        Ok(Self {
-            index_cube_srv,
-            light_to_shadow,
-            baked,
-            refresh: Default::default(),
-        })
-    }
-
-    pub fn update_fades(&mut self, lights: &[SceneLight], cam_pos: Vec3, dt_sec: f32) {
-        for entry in &mut self.baked {
-            let active = lights
-                .get(entry.light_idx)
-                .is_some_and(|l| light_signed_distance(l, cam_pos) <= MAX_LOCAL_SHADOW_DISTANCE);
-            entry.fade = step_shadow_fade(entry.fade, active, dt_sec);
-        }
-    }
-
-    pub fn get_for_light(&self, light_idx: usize) -> Option<&BakedLocalShadow> {
-        self.light_to_shadow
-            .get(&light_idx)
-            .and_then(|&i| self.baked.get(i))
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "remediation: share the local shadow depth pass resources across bakers"
-    )]
-    #[expect(
-        clippy::undocumented_unsafe_blocks,
-        reason = "remediation: document the individual D3D11 bindings when splitting bake_all into draw stages"
-    )]
-    pub fn bake_all(
-        &mut self,
-        ctx: &ID3D11DeviceContext,
-        shaders: &ShaderCache,
-        ds_shadow: &ID3D11DepthStencilState,
-        rs_shadow_back: &ID3D11RasterizerState,
-        rs_shadow_none: &ID3D11RasterizerState,
-        cb_shadow_proj: &ID3D11Buffer,
-        cb_instancing: &ID3D11Buffer,
-        instance_scratch: &mut [f32],
-        batches: &[PreparedBatch],
-        show_furniture: bool,
-    ) -> Result<()> {
-        if self.baked.is_empty() {
-            return Ok(());
-        }
-        unsafe {
-            ctx.OMSetDepthStencilState(ds_shadow, 0);
-            ctx.VSSetShader(&shaders.shadow_depth_vs, None);
-            ctx.PSSetShader(None, None);
-            ctx.IASetPrimitiveTopology(
-                windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
-            );
-        }
-
-        let mut active_indices = Vec::with_capacity(64);
-        for entry in &self.baked {
-            let include_furniture = show_furniture;
-            unsafe {
-                ctx.ClearDepthStencilView(&entry.dsv, D3D11_CLEAR_DEPTH.0, 1.0, 0);
-                ctx.OMSetRenderTargets(None, Some(&entry.dsv));
-            }
-            match entry.kind {
-                BakedShadowKind::Omni => {
-                    let fov = TETRA_FOV_DEG.to_radians();
-                    let proj = perspective_rh_d3d11(fov, 1.0, entry.near, entry.far);
-                    for (face_idx, &dir) in TETRA_FACES.iter().enumerate() {
-                        let tile_x = (face_idx % 2) as f32 * entry.tile_size as f32;
-                        let tile_y = (face_idx / 2) as f32 * entry.tile_size as f32;
-                        let vp = D3D11_VIEWPORT {
-                            TopLeftX: tile_x,
-                            TopLeftY: tile_y,
-                            Width: entry.tile_size as f32,
-                            Height: entry.tile_size as f32,
-                            MinDepth: 0.0,
-                            MaxDepth: 1.0,
-                        };
-                        let view = shadow_look_at_rh_dir(entry.light_pos, dir, Vec3::Y);
-                        render_depth_batches(
-                            ctx,
-                            vp,
-                            view,
-                            proj,
-                            shaders,
-                            rs_shadow_back,
-                            rs_shadow_none,
-                            cb_shadow_proj,
-                            cb_instancing,
-                            instance_scratch,
-                            &mut active_indices,
-                            batches,
-                            include_furniture,
-                            entry.owner_furniture_id,
-                        )?;
-                    }
-                }
-                BakedShadowKind::Spot => {
-                    let vp = D3D11_VIEWPORT {
-                        TopLeftX: 0.0,
-                        TopLeftY: 0.0,
-                        Width: entry.tile_size as f32,
-                        Height: entry.tile_size as f32,
-                        MinDepth: 0.0,
-                        MaxDepth: 1.0,
-                    };
-                    let proj = perspective_rh_d3d11(entry.spot_fov_rad, 1.0, entry.near, entry.far);
-                    let view = shadow_look_at_rh_dir(entry.light_pos, entry.light_dir, Vec3::Y);
-                    render_depth_batches(
-                        ctx,
-                        vp,
-                        view,
-                        proj,
-                        shaders,
-                        rs_shadow_back,
-                        rs_shadow_none,
-                        cb_shadow_proj,
-                        cb_instancing,
-                        instance_scratch,
-                        &mut active_indices,
-                        batches,
-                        include_furniture,
-                        entry.owner_furniture_id,
-                    )?;
-                }
-                BakedShadowKind::Plane => {
-                    let vp = D3D11_VIEWPORT {
-                        TopLeftX: 0.0,
-                        TopLeftY: 0.0,
-                        Width: entry.tile_size as f32,
-                        Height: entry.tile_size as f32,
-                        MinDepth: 0.0,
-                        MaxDepth: 1.0,
-                    };
-                    let [hx, hy] = entry.plane_half_extents;
-                    let proj = ortho_rh_d3d11(-hx, hx, -hy, hy, entry.near, entry.far);
-                    let view =
-                        shadow_look_at_rh_dir(entry.light_pos, entry.light_dir, entry.light_up);
-                    render_depth_batches(
-                        ctx,
-                        vp,
-                        view,
-                        proj,
-                        shaders,
-                        rs_shadow_back,
-                        rs_shadow_none,
-                        cb_shadow_proj,
-                        cb_instancing,
-                        instance_scratch,
-                        &mut active_indices,
-                        batches,
-                        include_furniture,
-                        entry.owner_furniture_id,
-                    )?;
-                }
-            }
-        }
-
-        unsafe {
-            ctx.OMSetRenderTargets(None, None);
-        }
-        self.refresh = refresh::RefreshQueue::default();
-        Ok(())
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "remediation: share the local shadow depth pass resources across bakers"
-    )]
-    #[expect(
-        clippy::undocumented_unsafe_blocks,
-        reason = "remediation: document the individual D3D11 bindings when splitting rebake_plane_shadows into draw stages"
-    )]
-    pub fn rebake_plane_shadows(
-        &mut self,
-        ctx: &ID3D11DeviceContext,
-        shaders: &ShaderCache,
-        ds_shadow: &ID3D11DepthStencilState,
-        rs_shadow_back: &ID3D11RasterizerState,
-        rs_shadow_none: &ID3D11RasterizerState,
-        cb_shadow_proj: &ID3D11Buffer,
-        cb_instancing: &ID3D11Buffer,
-        instance_scratch: &mut [f32],
-        batches: &[PreparedBatch],
-        lights: &[SceneLight],
-        eval_env: &EvaluatedEnv,
-        show_furniture: bool,
-    ) -> Result<()> {
-        if !self.baked.iter().any(|e| e.kind == BakedShadowKind::Plane) {
-            return Ok(());
-        }
-        unsafe {
-            ctx.OMSetDepthStencilState(ds_shadow, 0);
-            ctx.VSSetShader(&shaders.shadow_depth_vs, None);
-            ctx.PSSetShader(None, None);
-            ctx.IASetPrimitiveTopology(
-                windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
-            );
-        }
-
-        let tex_bias = Mat4::from_cols(
-            Vec4::new(0.5, 0.0, 0.0, 0.0),
-            Vec4::new(0.0, -0.5, 0.0, 0.0),
-            Vec4::new(0.0, 0.0, 1.0, 0.0),
-            Vec4::new(0.5, 0.5, 0.0, 1.0),
-        );
-
-        let mut active_indices = Vec::with_capacity(64);
-        for entry in &mut self.baked {
-            if entry.kind != BakedShadowKind::Plane {
-                continue;
-            }
-            let Some(l) = lights.get(entry.light_idx) else {
-                continue;
-            };
-            let (_, shadow_dir, _, m_world_skew) = compute_plane_skew(l, eval_env);
-            let [hx, hy] = entry.plane_half_extents;
-            let proj = ortho_rh_d3d11(-hx, hx, -hy, hy, entry.near, entry.far);
-            let up = (m_world_skew * Vec3::Y).normalize_or(entry.light_up);
-            let view = shadow_look_at_rh_dir(entry.light_pos, shadow_dir, up);
-            entry.light_dir = shadow_dir;
-            entry.light_up = up;
-            entry.face_world_to_atlas[0] = tex_bias * proj * view;
-
-            let vp = D3D11_VIEWPORT {
-                TopLeftX: 0.0,
-                TopLeftY: 0.0,
-                Width: entry.tile_size as f32,
-                Height: entry.tile_size as f32,
-                MinDepth: 0.0,
-                MaxDepth: 1.0,
-            };
-            unsafe {
-                ctx.ClearDepthStencilView(&entry.dsv, D3D11_CLEAR_DEPTH.0, 1.0, 0);
-                ctx.OMSetRenderTargets(None, Some(&entry.dsv));
-            }
-            render_depth_batches(
-                ctx,
-                vp,
-                view,
-                proj,
-                shaders,
-                rs_shadow_back,
-                rs_shadow_none,
-                cb_shadow_proj,
-                cb_instancing,
-                instance_scratch,
-                &mut active_indices,
-                batches,
-                show_furniture,
-                entry.owner_furniture_id,
-            )?;
-        }
-
-        unsafe {
-            ctx.OMSetRenderTargets(None, None);
-        }
-        Ok(())
-    }
-
-    /// Incrementally re-bakes local shadow maps affected by animated lights or animated shadow casters.
-    /// Returns `true` when every affected shadow map has been updated for the current animation state.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "remediation: separate dirty scheduling from local shadow draw submission"
-    )]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "remediation: separate local shadow dirty scheduling from depth submission"
-    )]
-    #[expect(
-        clippy::undocumented_unsafe_blocks,
-        reason = "remediation: document the individual D3D11 bindings when splitting rebake_dynamic_shadows into draw stages"
-    )]
-    pub fn rebake_dynamic_shadows(
-        &mut self,
-        ctx: &ID3D11DeviceContext,
-        shaders: &ShaderCache,
-        ds_shadow: &ID3D11DepthStencilState,
-        rs_shadow_back: &ID3D11RasterizerState,
-        rs_shadow_none: &ID3D11RasterizerState,
-        cb_shadow_proj: &ID3D11Buffer,
-        cb_instancing: &ID3D11Buffer,
-        instance_scratch: &mut [f32],
-        batches: &[PreparedBatch],
-        animated_batch_instances: &[(usize, usize)],
-        lights: &[SceneLight],
-        eval_env: &EvaluatedEnv,
-        show_furniture: bool,
-        max_rebakes: usize,
-        motion_epoch: u64,
-    ) -> Result<bool> {
-        if self.baked.is_empty() || max_rebakes == 0 {
-            return Ok(true);
-        }
-
-        let mut animated_casters: Vec<(Option<u32>, Vec3, Vec3)> = Vec::new();
-        for &(bi, ii) in animated_batch_instances {
-            let inst = &batches[bi].instances[ii];
-            if inst.cast_omni_shadow && (show_furniture || !inst.is_furniture) {
-                animated_casters.push((inst.owner_furniture_id, inst.aabb_min, inst.aabb_max));
-            }
-        }
-
-        for (ei, entry) in self.baked.iter().enumerate() {
-            let light_animated = lights
-                .get(entry.light_idx)
-                .is_some_and(|l| !l.anim_chain.is_empty());
-            let caster_nearby = !light_animated
-                && animated_casters.iter().any(|&(owner, bmin, bmax)| {
-                    !should_exclude_self_shadow(entry.owner_furniture_id, owner)
-                        && dist_sq_point_to_aabb(entry.light_pos, bmin, bmax)
-                            <= entry.far * entry.far
-                });
-            if light_animated || caster_nearby {
-                self.refresh.request(ei, motion_epoch);
-            }
-        }
-        if self.refresh.next().is_none() {
-            return Ok(true);
-        }
-
-        unsafe {
-            ctx.OMSetDepthStencilState(ds_shadow, 0);
-            ctx.VSSetShader(&shaders.shadow_depth_vs, None);
-            ctx.PSSetShader(None, None);
-            ctx.IASetPrimitiveTopology(
-                windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
-            );
-        }
-
-        let tex_bias = Mat4::from_cols(
-            Vec4::new(0.5, 0.0, 0.0, 0.0),
-            Vec4::new(0.0, -0.5, 0.0, 0.0),
-            Vec4::new(0.0, 0.0, 1.0, 0.0),
-            Vec4::new(0.5, 0.5, 0.0, 1.0),
-        );
-
-        let mut active_indices = Vec::with_capacity(64);
-        for _ in 0..max_rebakes {
-            let Some((ei, requested)) = self.refresh.next() else {
-                break;
-            };
-            let entry = &mut self.baked[ei];
-            if let Some(l) = lights.get(entry.light_idx)
-                && !l.anim_chain.is_empty()
-            {
-                match entry.kind {
-                    BakedShadowKind::Omni => {
-                        entry.light_pos = l.position;
-                        let proj = perspective_rh_d3d11(
-                            TETRA_FOV_DEG.to_radians(),
-                            1.0,
-                            entry.near,
-                            entry.far,
-                        );
-                        for (k, &dir) in TETRA_FACES.iter().enumerate() {
-                            let tx = (k % 2) as f32 * 0.5;
-                            let ty = (k / 2) as f32 * 0.5;
-                            let tile_bias = Mat4::from_cols(
-                                Vec4::new(0.25, 0.0, 0.0, 0.0),
-                                Vec4::new(0.0, -0.25, 0.0, 0.0),
-                                Vec4::new(0.0, 0.0, 1.0, 0.0),
-                                Vec4::new(tx + 0.25, ty + 0.25, 0.0, 1.0),
-                            );
-                            let view = shadow_look_at_rh_dir(entry.light_pos, dir, Vec3::Y);
-                            entry.face_world_to_atlas[k] = tile_bias * proj * view;
-                        }
-                    }
-                    BakedShadowKind::Spot => {
-                        entry.light_pos = l.position;
-                        entry.light_dir = l.direction;
-                        let proj =
-                            perspective_rh_d3d11(entry.spot_fov_rad, 1.0, entry.near, entry.far);
-                        let view = shadow_look_at_rh_dir(entry.light_pos, entry.light_dir, Vec3::Y);
-                        entry.face_world_to_atlas[0] = tex_bias * proj * view;
-                    }
-                    BakedShadowKind::Plane => {
-                        entry.light_pos = l.position + l.direction * 0.45;
-                        let (_, shadow_dir, _, m_world_skew) = compute_plane_skew(l, eval_env);
-                        let [hx, hy] = entry.plane_half_extents;
-                        let proj = ortho_rh_d3d11(-hx, hx, -hy, hy, entry.near, entry.far);
-                        let up = (m_world_skew * Vec3::Y).normalize_or(entry.light_up);
-                        let view = shadow_look_at_rh_dir(entry.light_pos, shadow_dir, up);
-                        entry.light_dir = shadow_dir;
-                        entry.light_up = up;
-                        entry.face_world_to_atlas[0] = tex_bias * proj * view;
-                    }
-                }
-            }
-
-            unsafe {
-                ctx.ClearDepthStencilView(&entry.dsv, D3D11_CLEAR_DEPTH.0, 1.0, 0);
-                ctx.OMSetRenderTargets(None, Some(&entry.dsv));
-            }
-            match entry.kind {
-                BakedShadowKind::Omni => {
-                    let proj = perspective_rh_d3d11(
-                        TETRA_FOV_DEG.to_radians(),
-                        1.0,
-                        entry.near,
-                        entry.far,
-                    );
-                    for (face_idx, &dir) in TETRA_FACES.iter().enumerate() {
-                        let vp = D3D11_VIEWPORT {
-                            TopLeftX: (face_idx % 2) as f32 * entry.tile_size as f32,
-                            TopLeftY: (face_idx / 2) as f32 * entry.tile_size as f32,
-                            Width: entry.tile_size as f32,
-                            Height: entry.tile_size as f32,
-                            MinDepth: 0.0,
-                            MaxDepth: 1.0,
-                        };
-                        let view = shadow_look_at_rh_dir(entry.light_pos, dir, Vec3::Y);
-                        render_depth_batches(
-                            ctx,
-                            vp,
-                            view,
-                            proj,
-                            shaders,
-                            rs_shadow_back,
-                            rs_shadow_none,
-                            cb_shadow_proj,
-                            cb_instancing,
-                            instance_scratch,
-                            &mut active_indices,
-                            batches,
-                            show_furniture,
-                            entry.owner_furniture_id,
-                        )?;
-                    }
-                }
-                BakedShadowKind::Spot => {
-                    let vp = D3D11_VIEWPORT {
-                        TopLeftX: 0.0,
-                        TopLeftY: 0.0,
-                        Width: entry.tile_size as f32,
-                        Height: entry.tile_size as f32,
-                        MinDepth: 0.0,
-                        MaxDepth: 1.0,
-                    };
-                    let proj = perspective_rh_d3d11(entry.spot_fov_rad, 1.0, entry.near, entry.far);
-                    let view = shadow_look_at_rh_dir(entry.light_pos, entry.light_dir, Vec3::Y);
-                    render_depth_batches(
-                        ctx,
-                        vp,
-                        view,
-                        proj,
-                        shaders,
-                        rs_shadow_back,
-                        rs_shadow_none,
-                        cb_shadow_proj,
-                        cb_instancing,
-                        instance_scratch,
-                        &mut active_indices,
-                        batches,
-                        show_furniture,
-                        entry.owner_furniture_id,
-                    )?;
-                }
-                BakedShadowKind::Plane => {
-                    let vp = D3D11_VIEWPORT {
-                        TopLeftX: 0.0,
-                        TopLeftY: 0.0,
-                        Width: entry.tile_size as f32,
-                        Height: entry.tile_size as f32,
-                        MinDepth: 0.0,
-                        MaxDepth: 1.0,
-                    };
-                    let [hx, hy] = entry.plane_half_extents;
-                    let proj = ortho_rh_d3d11(-hx, hx, -hy, hy, entry.near, entry.far);
-                    let view =
-                        shadow_look_at_rh_dir(entry.light_pos, entry.light_dir, entry.light_up);
-                    render_depth_batches(
-                        ctx,
-                        vp,
-                        view,
-                        proj,
-                        shaders,
-                        rs_shadow_back,
-                        rs_shadow_none,
-                        cb_shadow_proj,
-                        cb_instancing,
-                        instance_scratch,
-                        &mut active_indices,
-                        batches,
-                        show_furniture,
-                        entry.owner_furniture_id,
-                    )?;
-                }
-            }
-            self.refresh.completed(ei, requested);
-        }
-
-        unsafe {
-            ctx.OMSetRenderTargets(None, None);
-        }
-        Ok(self.refresh.next().is_none())
-    }
 }
 
 /// Computes `(ray_local, world_dir, incidence_cos, m_world_skew)` for a `PlaneLight` (`Shape == 3`).
@@ -774,18 +241,18 @@ fn ortho_rh_d3d11(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: 
 }
 
 fn create_omni_shadow_entry(
-    device: &ID3D11Device,
+    target: ShadowTexture,
     light_idx: usize,
     l: &SceneLight,
     tier0_slot: Option<usize>,
-) -> Result<BakedLocalShadow> {
+) -> BakedLocalShadow {
     let primary = tier0_slot.is_some();
     let (atlas_size, tile_size) = if primary {
         (OMNI_ATLAS_PRIMARY_SIZE, OMNI_TILE_PRIMARY_SIZE)
     } else {
         (OMNI_ATLAS_SECONDARY_SIZE, OMNI_TILE_SECONDARY_SIZE)
     };
-    let (dsv, srv) = create_depth_target(device, atlas_size)?;
+    let (dsv, srv) = target;
     let (near, far) = compute_shadow_near_far(l);
     let fov = TETRA_FOV_DEG.to_radians();
     let proj = perspective_rh_d3d11(fov, 1.0, near, far);
@@ -807,7 +274,7 @@ fn create_omni_shadow_entry(
         face_uv_minmax[k] = [tx + inset, ty + inset, tx + 0.5 - inset, ty + 0.5 - inset];
     }
 
-    Ok(BakedLocalShadow {
+    BakedLocalShadow {
         kind: BakedShadowKind::Omni,
         light_idx,
         tier0_slot,
@@ -832,16 +299,16 @@ fn create_omni_shadow_entry(
         far,
         owner_furniture_id: l.owner_furniture_id,
         is_chandelier: l.is_chandelier,
-    })
+    }
 }
 
 fn create_spot_shadow_entry(
-    device: &ID3D11Device,
+    target: ShadowTexture,
     light_idx: usize,
     l: &SceneLight,
     tier0_slot: Option<usize>,
-) -> Result<BakedLocalShadow> {
-    let (dsv, srv) = create_depth_target(device, SPOT_SHADOW_SIZE)?;
+) -> BakedLocalShadow {
+    let (dsv, srv) = target;
     let (near, far) = compute_shadow_near_far(l);
     let outer_deg = (l.spot_angle_deg + l.spot_cone_falloff_deg.max(0.0)).clamp(15.0, 150.0);
     let spot_fov_rad = (outer_deg + 4.0).to_radians();
@@ -859,7 +326,7 @@ fn create_spot_shadow_entry(
     let mut face_uv_minmax = [[0.0f32; 4]; 4];
     face_uv_minmax[0] = [inset, inset, 1.0 - inset, 1.0 - inset];
 
-    Ok(BakedLocalShadow {
+    BakedLocalShadow {
         kind: BakedShadowKind::Spot,
         light_idx,
         tier0_slot,
@@ -884,23 +351,23 @@ fn create_spot_shadow_entry(
         far,
         owner_furniture_id: l.owner_furniture_id,
         is_chandelier: l.is_chandelier,
-    })
+    }
 }
 
 fn create_plane_shadow_entry(
-    device: &ID3D11Device,
+    target: ShadowTexture,
     light_idx: usize,
     l: &SceneLight,
     tier0_slot: Option<usize>,
-) -> Result<BakedLocalShadow> {
-    let (dsv, srv) = create_depth_target(device, PLANE_SHADOW_SIZE)?;
+    env: &EvaluatedEnv,
+) -> BakedLocalShadow {
+    let (dsv, srv) = target;
     let (near, far) = compute_shadow_near_far(l);
     let f = (l.spot_cone_falloff_deg / 50.0).max(0.0001);
     let hx = 0.5 * (l.plane_extents[0] + 2.0 * f);
     let hy = 0.5 * (l.plane_extents[1] + 2.0 * f);
     let eye = l.position + l.direction * 0.45;
-    let default_env = crate::assets::env::ZoneEnvironment::default().evaluate(12.0);
-    let (_, shadow_dir, _, m_world_skew) = compute_plane_skew(l, &default_env);
+    let (_, shadow_dir, _, m_world_skew) = compute_plane_skew(l, env);
     let up = (m_world_skew * Vec3::Y).normalize_or(Vec3::Y);
     let proj = ortho_rh_d3d11(-hx, hx, -hy, hy, near, far);
     let view = shadow_look_at_rh_dir(eye, shadow_dir, up);
@@ -916,7 +383,7 @@ fn create_plane_shadow_entry(
     let mut face_uv_minmax = [[0.0f32; 4]; 4];
     face_uv_minmax[0] = [inset, inset, 1.0 - inset, 1.0 - inset];
 
-    Ok(BakedLocalShadow {
+    BakedLocalShadow {
         kind: BakedShadowKind::Plane,
         light_idx,
         tier0_slot,
@@ -941,8 +408,10 @@ fn create_plane_shadow_entry(
         far,
         owner_furniture_id: l.owner_furniture_id,
         is_chandelier: l.is_chandelier,
-    })
+    }
 }
+
+type ShadowTexture = (ID3D11DepthStencilView, ID3D11ShaderResourceView);
 
 fn create_depth_target(
     device: &ID3D11Device,
