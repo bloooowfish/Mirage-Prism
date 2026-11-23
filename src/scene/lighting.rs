@@ -322,5 +322,6 @@ pub(super) fn convert_light(
             0.1
         },
         plane_extents,
+        clip_bounds: Default::default(),
     })
 }

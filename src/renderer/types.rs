@@ -220,6 +220,7 @@ pub(crate) struct PreparedBatch {
     pub(crate) vs: ID3D11VertexShader,
     pub(crate) ps: ID3D11PixelShader,
     pub(crate) two_sided: bool,
+    pub(crate) local_shadow_two_sided: bool,
     pub(crate) uses_discard: bool,
     pub(crate) is_transparent: bool,
     pub(crate) is_water: bool,

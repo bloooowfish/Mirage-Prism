@@ -38,14 +38,16 @@ impl ShadowChanges {
             return true;
         }
         let (_, far) = compute_shadow_near_far(light);
-        let pos = if light.shape == SceneLightShape::Flat {
-            light.position + light.direction * 0.45
+        // The far corners of a square orthographic frustum extend beyond its depth.
+        let radius_sq = if light.shape == SceneLightShape::Flat {
+            let half = plane_shadow_half_extent(light.plane_extents, light.spot_cone_falloff_deg);
+            far * far + 2.0 * half * half
         } else {
-            light.position
+            far * far
         };
         self.casters.iter().any(|&(owner, (low, high))| {
             !should_exclude_self_shadow(light.owner_furniture_id, owner)
-                && dist_sq_point_to_aabb(pos, low, high) <= far * far
+                && dist_sq_point_to_aabb(light.position, low, high) <= radius_sq
         })
     }
 }

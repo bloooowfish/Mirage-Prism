@@ -380,6 +380,7 @@ pub struct ZoneEnvLocation {
 pub struct ZoneEnvironment {
     pub is_indoor_housing: bool,
     pub envb_path: Option<String>,
+    pub light_clip_path: Option<String>,
     pub amb_path: Option<String>,
     pub env_map_path: Option<String>,
     pub lvb_weather_ids: [u16; 32],
@@ -437,6 +438,7 @@ impl Default for ZoneEnvironment {
         let mut env = Self {
             is_indoor_housing: true,
             envb_path: None,
+            light_clip_path: None,
             amb_path: None,
             env_map_path: None,
             lvb_weather_ids: [0; 32],

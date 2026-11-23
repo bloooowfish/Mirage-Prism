@@ -46,6 +46,7 @@ pub(super) struct SceneBuilder<'a> {
     bounds_min: Vec3,
     bounds_max: Vec3,
     invisible_bg_parts: usize,
+    light_clips: crate::assets::light_clip::LightClipTable,
 }
 
 impl<'a> SceneBuilder<'a> {
@@ -61,6 +62,7 @@ impl<'a> SceneBuilder<'a> {
             bounds_min: Vec3::splat(f32::INFINITY),
             bounds_max: Vec3::splat(f32::NEG_INFINITY),
             invisible_bg_parts: 0,
+            light_clips: Default::default(),
         }
     }
 
@@ -93,6 +95,11 @@ impl<'a> SceneBuilder<'a> {
             summary,
             mdl_meta_cache: self.mdl_meta_cache,
         }
+    }
+
+    pub(super) fn load_light_clips(&mut self, path: Option<&str>, housing: bool) {
+        self.light_clips =
+            crate::assets::light_clip::LightClipTable::load(self.assets, path, housing);
     }
 
     pub(super) fn load_territory_lgb(

@@ -187,7 +187,7 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
 
 pub(super) const LUM_VS_HLSL: &str = r#"
 cbuffer LumStep : register(b0) {
-    float2 g_Step;
+    float2 g_Offset;
     float2 g_Pad;
 };
 
@@ -202,7 +202,7 @@ VSOut VSMain(uint id : SV_VertexID) {
     float2 p = float2((id == 1) ? 3.0 : -1.0, (id == 2) ? 3.0 : -1.0);
     o.pos = float4(p, 0.5, 1.0);
     float2 uv = float2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
-    float2 d = g_Step * 0.5;
+    float2 d = g_Offset;
     o.uv0 = float4(uv + float2(-d.x, -d.y), uv + float2(d.x, -d.y));
     o.uv1 = float4(uv + float2(-d.x,  d.y), uv + float2(d.x,  d.y));
     return o;

@@ -16,15 +16,10 @@ pub(super) fn eval_sim_particle_quad(
         let bs = smpl.eval_scale(frac);
         (frac * lf, 1.0, bs[0] * 2.0, bs[1] * 2.0)
     } else {
-        let lf = em
-            .desc
-            .emit_override_life
-            .unwrap_or(em.desc.life_frames)
-            .max(4.0);
-        let pf = frac * lf;
+        let pf = p.authored_frame(&em.desc);
         (
             pf,
-            (frac * std::f32::consts::PI).sin().max(0.20),
+            1.0,
             em.desc.scl_curves[0].eval(pf, em.desc.scale[0]).abs(),
             em.desc.scl_curves[1].eval(pf, em.desc.scale[1]).abs(),
         )

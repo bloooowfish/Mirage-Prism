@@ -245,6 +245,11 @@ pub(super) fn build_prepared_batches(
             vs: mat.vs,
             ps: mat.ps,
             two_sided: mat.two_sided,
+            local_shadow_two_sided: super::omni_shadow::local_shadow_two_sided(
+                mesh.category,
+                mat.two_sided,
+                mat.shadow_material_selector,
+            ),
             uses_discard,
             is_transparent: mat.is_transparent,
             is_water: mat.is_water,
@@ -707,6 +712,8 @@ impl Renderer {
                 .blue_noise_for_frame(self.history.frame_index)
                 .clone(),
             SysTexRole::SssKernel => self.states.sys_tex.sss_kernel.clone(),
+            SysTexRole::DetailNormal => self.states.sys_tex.detail_normal.clone(),
+            SysTexRole::DetailColor => self.states.sys_tex.detail_color.clone(),
         }
     }
 
@@ -725,6 +732,8 @@ impl Renderer {
             SysTexRole::Caustics3D
             | SysTexRole::Caustics02
             | SysTexRole::WaterDistortion
+            | SysTexRole::DetailColor
+            | SysTexRole::DetailNormal
             | SysTexRole::WaterNoise => self.states.linear_wrap.clone(),
             SysTexRole::Dither | SysTexRole::BlueNoise => self.states.point_wrap.clone(),
         }

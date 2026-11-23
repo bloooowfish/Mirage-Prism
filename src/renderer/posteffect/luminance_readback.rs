@@ -8,12 +8,12 @@ pub(super) fn read(
     flags: u32,
 ) -> windows::core::Result<f32> {
     let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-    // SAFETY: Each staging texture holds one RGBA16F pixel; copy the first half before unmapping.
+    // SAFETY: Each staging texture holds one R32_FLOAT texel. Copy it while the mapping is live.
     unsafe {
         ctx.Map(staging, 0, D3D11_MAP_READ, flags, Some(&mut mapped))?;
-        let value = *mapped.pData.cast::<u16>();
+        let value = *mapped.pData.cast::<f32>();
         ctx.Unmap(staging, 0);
-        Ok(half::f16::from_bits(value).to_f32())
+        Ok(value)
     }
 }
 

@@ -97,6 +97,8 @@ pub enum SysTexRole {
     Dither,
     BlueNoise,
     SssKernel,
+    DetailNormal,
+    DetailColor,
 }
 
 impl SysTexRole {
@@ -118,6 +120,8 @@ impl SysTexRole {
             "g_SamplerDither" => Some(Self::Dither),
             "g_SamplerBlueNoise" => Some(Self::BlueNoise),
             "g_SamplerSssKernel" => Some(Self::SssKernel),
+            "g_SamplerDetailNormalMap" => Some(Self::DetailNormal),
+            "g_SamplerDetailColorMap" => Some(Self::DetailColor),
             _ => None,
         }
     }
@@ -171,6 +175,7 @@ pub struct GpuMaterial {
     pub ps: ID3D11PixelShader,
     pub material_cb: ID3D11Buffer,
     pub two_sided: bool,
+    pub shadow_material_selector: u32,
     pub is_transparent: bool,
     pub is_water: bool,
     pub is_lightshaft: bool,
@@ -665,6 +670,7 @@ impl GpuCache {
             ps: main_bind.ps,
             material_cb,
             two_sided,
+            shadow_material_selector: (mtrl.data_flags >> 2) & 3,
             is_transparent,
             is_water,
             is_lightshaft,

@@ -130,9 +130,12 @@ fn main() -> Result<()> {
         for fi in 0..args.frames.max(1) {
             renderer.set_synthetic_elapsed(Some(args.anim_time + (fi as f32) / 30.0));
             renderer.render(&camera, options)?;
+            // The next synthetic frame must observe this frame's exposure readback.
+            renderer
+                .finish_gpu()
+                .context("GPU screenshot frame completion")?;
         }
         renderer.set_synthetic_elapsed(None);
-        renderer.finish_gpu().context("GPU screenshot completion")?;
         renderer.save_png(out_png)?;
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
         if let Some(adapted) = renderer.captured_adapt_lum(&options) {

@@ -1,7 +1,7 @@
 use super::PostEffectPipeline;
 use super::cinematic::CinematicPasses;
 use super::resources::{
-    LumTarget, OUTPUT_LUT_PATHS, PostTargets, create_1x1_rgba16f_staging, create_1x1_rgba32f_srv,
+    LumTarget, OUTPUT_LUT_PATHS, PostTargets, create_1x1_r32f_staging, create_1x1_rgba32f_srv,
     create_1x1x1_r8_3d_srv, create_blend, create_blend_separate, create_disabled_ds, create_dyn_cb,
     create_dynamic_a8_lut_ring, create_dynamic_fog_lut, create_dynamic_rgba16f_tex,
     create_identity_3d_lut_16, create_ps, create_rt, create_vs, load_output_lut_3d_srv,
@@ -281,9 +281,9 @@ impl LuminanceResources {
         ];
         let adapted_auto = [LumTarget::new(device, 1)?, LumTarget::new(device, 1)?];
         let adapt_readback_ring = [
-            create_1x1_rgba16f_staging(device)?,
-            create_1x1_rgba16f_staging(device)?,
-            create_1x1_rgba16f_staging(device)?,
+            create_1x1_r32f_staging(device)?,
+            create_1x1_r32f_staging(device)?,
+            create_1x1_r32f_staging(device)?,
         ];
         Ok(Self {
             tonemap_lut_rtv,

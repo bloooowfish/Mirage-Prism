@@ -344,6 +344,10 @@ fn read_territory_lvb(assets: &mut GameAssets, bg_name: &str, env: &mut ZoneEnvi
         match Lvb::from_existing(Platform::Win32, &lvb_bytes) {
             Ok(lvb) => {
                 for sec in &lvb.sections {
+                    let path = normalize_path(&sec.general.lcb_path.value);
+                    if env.light_clip_path.is_none() && !path.is_empty() {
+                        env.light_clip_path = Some(path);
+                    }
                     for sp in &sec.general.env_spaces {
                         let p = normalize_path(&sp.envb_path.value);
                         if !p.is_empty() {

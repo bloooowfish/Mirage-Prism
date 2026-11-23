@@ -31,20 +31,13 @@ fn compute_tint_rgba_core(
     let c = desc.col_rgb.eval(frame, desc.color);
     let a_curve = desc.col_a.eval(frame, 1.0).clamp(0.0, 1.0);
     let scla = desc.col_scla.eval(frame, 1.0).clamp(0.0, 8.0);
-    let bri = desc
-        .bri_curve
-        .eval(frame, desc.brightness)
-        .clamp(0.05, 12.0);
-    let (bri_scale, rgb_max) = if desc.additive {
-        (bri.clamp(0.05, 6.0), 6.0)
-    } else {
-        (bri.clamp(0.05, 3.0), 3.0)
-    };
+    // The retail Apricot color evaluator multiplies RGB by Bri (0x14039B390).
+    let bri_scale = desc.bri_curve.eval(frame, desc.brightness).max(0.);
     let alpha = (inst_tint[3] * a_curve * extra_a * scla * life_fade).clamp(0.0, 1.0);
     [
-        (c[0].max(0.0) * inst_tint[0] * extra_rgb[0].max(0.0) * bri_scale).min(rgb_max),
-        (c[1].max(0.0) * inst_tint[1] * extra_rgb[1].max(0.0) * bri_scale).min(rgb_max),
-        (c[2].max(0.0) * inst_tint[2] * extra_rgb[2].max(0.0) * bri_scale).min(rgb_max),
+        c[0].max(0.0) * inst_tint[0] * extra_rgb[0].max(0.0) * bri_scale,
+        c[1].max(0.0) * inst_tint[1] * extra_rgb[1].max(0.0) * bri_scale,
+        c[2].max(0.0) * inst_tint[2] * extra_rgb[2].max(0.0) * bri_scale,
         alpha,
     ]
 }
@@ -189,16 +182,11 @@ impl ModelEmitter<'_> {
         let desc = self.desc;
         let (frame, fade) = if let Some(p) = particle {
             let fraction = (p.age_sec / p.life_sec.max(0.05)).clamp(0., 1.);
-            let life = desc
-                .simple
-                .as_ref()
-                .map(|s| s.life_frames)
-                .unwrap_or_else(|| desc.emit_override_life.unwrap_or(desc.life_frames))
-                .max(4.);
-            (
-                fraction * life,
-                (fraction * std::f32::consts::PI).sin().max(0.20),
-            )
+            let frame = desc.simple.as_ref().map_or_else(
+                || p.authored_frame(desc),
+                |simple| fraction * simple.life_frames.max(4.0),
+            );
+            (frame, 1.0)
         } else {
             eval_life_frame(desc, camera.elapsed_sec, self.phase)
         };

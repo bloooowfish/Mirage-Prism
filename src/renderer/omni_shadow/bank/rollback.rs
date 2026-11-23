@@ -93,6 +93,7 @@ fn light(index: usize) -> SceneLight {
         follows_directional_light: false,
         ssao_omnishadows: true,
         shadow_plane_near: 0.05,
+        clip_bounds: Default::default(),
         plane_extents: [1.0, 1.0],
     }
 }
@@ -170,4 +171,19 @@ fn graphics_shadow_replacement_failure_preserves_complete_maps_and_retries() -> 
     );
     assert!(bank.refresh.next().is_none());
     Ok(())
+}
+
+#[test]
+fn flat_shadow_far_corner_invalidates_the_cached_map() {
+    let mut l = light(0);
+    l.shape = SceneLightShape::Flat;
+    l.plane_extents = [2.0, 2.0];
+    l.clip_bounds.max.z = 4.0;
+    let corner = l.position + Vec3::new(1.0, 1.0, 3.9);
+    let mut changes = ShadowChanges::default();
+    changes.caster(None, None, Some((corner, corner)));
+    assert!(changes.affects(0, &l));
+
+    l.shadow_plane_near = 70.0;
+    assert_eq!(compute_shadow_near_far(&l), (70.0, 70.1));
 }

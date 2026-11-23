@@ -15,7 +15,8 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_A8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM,
-    DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
+    DXGI_SAMPLE_DESC,
 };
 
 use crate::assets::GameAssets;
@@ -569,7 +570,15 @@ pub(super) struct LumTarget {
 
 impl LumTarget {
     pub(super) fn new(device: &ID3D11Device, size: u32) -> Result<Self> {
-        let (tex, rtv, srv) = create_rt(device, size, size, DXGI_FORMAT_R16G16B16A16_FLOAT)?;
+        // 0x140365100 selects R32F (0x2150) for the final 1x1 meter and RGBA16F
+        // (0x2460) for its larger intermediates. Both 1x1 AdaptLum targets are R32F
+        // at 0x140365BF4. The Bloom/ToneMap LUT keeps its own independent format.
+        let format = if size == 1 {
+            DXGI_FORMAT_R32_FLOAT
+        } else {
+            DXGI_FORMAT_R16G16B16A16_FLOAT
+        };
+        let (tex, rtv, srv) = create_rt(device, size, size, format)?;
         Ok(Self {
             size,
             tex,
@@ -614,13 +623,13 @@ pub(super) fn create_1x1_rgba32f_srv(
     srv.ok_or_else(|| anyhow!("CreateShaderResourceView (1x1 RGBA32F) null"))
 }
 
-pub(super) fn create_1x1_rgba16f_staging(device: &ID3D11Device) -> Result<ID3D11Texture2D> {
+pub(super) fn create_1x1_r32f_staging(device: &ID3D11Device) -> Result<ID3D11Texture2D> {
     let desc = D3D11_TEXTURE2D_DESC {
         Width: 1,
         Height: 1,
         MipLevels: 1,
         ArraySize: 1,
-        Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+        Format: DXGI_FORMAT_R32_FLOAT,
         SampleDesc: DXGI_SAMPLE_DESC {
             Count: 1,
             Quality: 0,

@@ -9,6 +9,7 @@ use physis::resource::{Resource, SqPackResource};
 
 pub mod avfx;
 pub mod env;
+pub mod light_clip;
 pub mod mdl;
 pub mod mtrl;
 pub mod shcd;

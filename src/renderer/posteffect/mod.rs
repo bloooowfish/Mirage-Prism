@@ -3,6 +3,7 @@ pub(super) use glare_source::GlareSourceFrame;
 mod cinematic;
 mod init;
 mod luminance_readback;
+pub(crate) mod metering;
 mod resources;
 mod shaders;
 
@@ -351,8 +352,6 @@ impl PostEffectPipeline {
             linear_clamp,
             point_clamp,
             env,
-            w,
-            h,
             exposure,
             dt_sec,
             enable_auto_exposure,
@@ -683,8 +682,6 @@ impl PostEffectPipeline {
         linear_clamp: &ID3D11SamplerState,
         point_clamp: &ID3D11SamplerState,
         env: &EvaluatedEnv,
-        w: f32,
-        h: f32,
         exposure: f32,
         dt_sec: f32,
         enable_auto_exposure: bool,
@@ -716,45 +713,19 @@ impl PostEffectPipeline {
             return Ok(self.adapted_lum_srv.clone());
         }
 
-        let stages: [(
-            &ID3D11PixelShader,
-            &ID3D11ShaderResourceView,
-            f32,
-            f32,
-            usize,
-        ); 4] = [
-            (&self.ps_measure_lum_init, hdr_srv, w, h, 0),
-            (
-                &self.ps_measure_lum_iter,
-                &self.lum_chain[0].srv,
-                64.0,
-                64.0,
-                1,
-            ),
-            (
-                &self.ps_measure_lum_iter,
-                &self.lum_chain[1].srv,
-                16.0,
-                16.0,
-                2,
-            ),
-            (
-                &self.ps_measure_lum_final,
-                &self.lum_chain[2].srv,
-                4.0,
-                4.0,
-                3,
-            ),
+        self.downsample_metering_input(ctx, hdr_srv, linear_clamp);
+        let stages = [
+            (&self.ps_measure_lum_init, &self.targets.bloom_b_srv[1]),
+            (&self.ps_measure_lum_iter, &self.lum_chain[0].srv),
+            (&self.ps_measure_lum_iter, &self.lum_chain[1].srv),
+            (&self.ps_measure_lum_final, &self.lum_chain[2].srv),
         ];
         let hs = self.frame_hdr_scale;
         write_cb(ctx, &self.cb_lum_mul, cast_slice(&[hs, 1.0 / hs, 0.0, 0.0]))?;
-        for (idx, (ps, src_srv, sw, sh, dst_idx)) in stages.into_iter().enumerate() {
-            let dst = &self.lum_chain[dst_idx];
-            write_cb(
-                ctx,
-                &self.cb_lum_step,
-                cast_slice(&[1.0 / sw, 1.0 / sh, 0.0, 0.0]),
-            )?;
+        for (idx, ((ps, src_srv), dst)) in stages.into_iter().zip(&self.lum_chain).enumerate() {
+            let source = (idx == 0).then_some(self.targets.bloom_dims[1]);
+            let offsets = metering::sample_offsets(source, dst.size);
+            write_cb(ctx, &self.cb_lum_step, cast_slice(&offsets))?;
             let sz = dst.size as f32;
             // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
             unsafe {

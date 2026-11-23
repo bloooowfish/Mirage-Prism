@@ -182,3 +182,100 @@ fn r17_avfx_emitter_pool_deterministic_step() {
         "expected positive polyline arc length, got {arc}"
     );
 }
+
+#[test]
+fn retail_override_keeps_authored_curve_in_nominal_frame_units() {
+    use crate::assets::avfx::AvfxParticleDesc;
+    use crate::renderer::vfx::sim::EmitterPoolState;
+    let mut desc = AvfxParticleDesc {
+        life_frames: 80.0,
+        emit_override_life: Some(250.0),
+        emit_override_variation: 30,
+        ..Default::default()
+    };
+    desc.emit.create_interval.keys = vec![(2., 90.)];
+    let mut pool = EmitterPoolState::new(&desc, 1, 42);
+    for _ in 0..280 {
+        pool.step_one_tick(&desc);
+    }
+    assert!(pool.particles.len() >= 2);
+    for p in &pool.particles {
+        assert!((220.0..=280.0).contains(&(p.life_sec * 30.0)));
+        let expected = p.age_sec / p.life_sec * 80.0;
+        assert!((p.authored_frame(&desc) - expected).abs() < 1e-4);
+    }
+}
+
+#[test]
+fn initial_link_keeps_one_looping_particle_across_emitter_interval_ticks() {
+    use crate::assets::avfx::AvfxParticleDesc;
+    use crate::renderer::vfx::sim::EmitterPoolState;
+    let mut desc = AvfxParticleDesc {
+        spawn_on_start: true,
+        emit_count: 1,
+        life_frames: 200.,
+        loop_start_frames: 0.,
+        loop_end_frames: 200.,
+        ..Default::default()
+    };
+    desc.emit.create_interval.keys = vec![(0., 30.)];
+    let mut pool = EmitterPoolState::new(&desc, 1, 23);
+    assert_eq!(pool.particles.len(), 1);
+    for _ in 0..900 {
+        pool.step_one_tick(&desc);
+    }
+    assert_eq!(pool.particles.len(), 1);
+    desc.loop_end_frames = 0.;
+    for _ in 0..410 {
+        pool.step_one_tick(&desc);
+    }
+    assert!(pool.particles.is_empty());
+}
+
+#[test]
+fn authored_brightness_preserves_zero_and_hdr_without_blend_dependent_caps() {
+    use crate::assets::avfx::AvfxParticleDesc;
+    use crate::renderer::vfx::compute_particle_tint_rgba;
+    for additive in [true, false] {
+        let mut desc = AvfxParticleDesc {
+            color: [0.2, 0.5, 1.0],
+            brightness: 10.,
+            additive,
+            ..Default::default()
+        };
+        let evaluate = |d: &AvfxParticleDesc| compute_particle_tint_rgba(d, [1.; 4], 0., 1., true);
+        assert_eq!(evaluate(&desc), [2., 5., 10., 1.]);
+        desc.brightness = 0.;
+        assert_eq!(evaluate(&desc), [0., 0., 0., 1.]);
+    }
+}
+
+#[test]
+fn initial_link_respects_infinite_nominal_life_probability_and_start_frame() {
+    use crate::assets::avfx::AvfxParticleDesc;
+    use crate::renderer::vfx::sim::EmitterPoolState;
+    let mut desc = AvfxParticleDesc {
+        spawn_on_start: true,
+        initial_age_frames: 5.,
+        emit_count: 3,
+        life_frames: -1.,
+        ..Default::default()
+    };
+    let mut pool = EmitterPoolState::new(&desc, 1, 42);
+    assert_eq!(pool.particles.len(), 3);
+    assert_eq!(pool.particles[0].authored_frame(&desc), 5.);
+    for _ in 0..600 {
+        pool.step_one_tick(&desc);
+    }
+    assert_eq!(pool.particles.len(), 3);
+    desc.emit.create_prob = 0.;
+    let mut pool = EmitterPoolState::new(&desc, 1, 42);
+    for _ in 0..10 {
+        pool.step_one_tick(&desc);
+    }
+    assert!(pool.particles.is_empty());
+
+    desc.emit.create_prob = 100.;
+    desc.emit_count = 0;
+    assert!(EmitterPoolState::new(&desc, 1, 42).particles.is_empty());
+}

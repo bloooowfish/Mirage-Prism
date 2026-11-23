@@ -3,7 +3,7 @@ use std::ffi::c_void;
 use anyhow::{Context, Result, anyhow, bail};
 use physis::Platform;
 use physis::ReadableFile;
-use physis::tex::{Texture, TextureFormat};
+use physis::tex::{Texture, TextureAttribute, TextureFormat};
 use windows::Win32::Graphics::Direct3D::{
     D3D11_SRV_DIMENSION_TEXTURE2D, D3D11_SRV_DIMENSION_TEXTURECUBE,
     D3D11_SRV_DIMENSION_TEXTURECUBEARRAY,
@@ -366,7 +366,87 @@ pub const BLUE_NOISE_PATHS: [&str; 16] = [
     "common/graphics/texture/-bn_64_15.tex",
 ];
 
+/// RenderManager registers these shared detail arrays for BG shaders at 0x1402787d9.
+/// TEX groups layers by mip, while D3D11 groups mips by layer.
+fn load_detail_array(
+    device: &ID3D11Device,
+    assets: &mut GameAssets,
+    path: &str,
+) -> Result<ID3D11ShaderResourceView> {
+    let bytes = assets.read_bytes(path)?;
+    let tex = Texture::from_existing(Platform::Win32, &bytes)
+        .map_err(|err| anyhow!("Parsing detail texture {path}: {err:?}"))?;
+    if tex.format != TextureFormat::BC1_UNORM
+        || !tex
+            .attribute
+            .contains(TextureAttribute::TEXTURE_TYPE2_D_ARRAY)
+        || tex.layers() < 2
+        || tex.mip_levels == 0
+    {
+        bail!("Expected a BC1 texture array with mip levels in {path}");
+    }
+
+    let mip_count = usize::from(tex.mip_levels);
+    let layer_count = usize::from(tex.layers());
+    let mut init = vec![D3D11_SUBRESOURCE_DATA::default(); mip_count * layer_count];
+    for mip in 0..tex.mip_levels {
+        let slice = tex
+            .slice(mip, 0)
+            .with_context(|| format!("Missing mip {mip} in {path}"))?;
+        let row_pitch = u32::from(slice.width).div_ceil(4) * 8;
+        let layer_size = (row_pitch * u32::from(slice.height).div_ceil(4)) as usize;
+        let mip_data = tex
+            .data
+            .get(slice.start..slice.end)
+            .and_then(|data| data.get(..layer_size * layer_count))
+            .with_context(|| format!("Truncated mip {mip} in {path}"))?;
+        for (layer, data) in mip_data.chunks_exact(layer_size).enumerate() {
+            init[layer * mip_count + usize::from(mip)] = D3D11_SUBRESOURCE_DATA {
+                pSysMem: data.as_ptr().cast(),
+                SysMemPitch: row_pitch,
+                SysMemSlicePitch: 0,
+            };
+        }
+    }
+
+    let desc = D3D11_TEXTURE2D_DESC {
+        Width: u32::from(tex.width),
+        Height: u32::from(tex.height),
+        MipLevels: u32::from(tex.mip_levels),
+        ArraySize: u32::from(tex.layers()),
+        Format: DXGI_FORMAT_BC1_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_IMMUTABLE,
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        ..Default::default()
+    };
+    let (mut texture, mut srv) = (None, None);
+    // SAFETY: Every mip and layer references a complete byte range in the live TEX data.
+    // D3D11 infers a Texture2DArray view of the whole immutable array from its descriptor.
+    unsafe {
+        device.CreateTexture2D(&desc, Some(init.as_ptr()), Some(&mut texture))?;
+        device.CreateShaderResourceView(
+            &texture.context("Missing detail texture")?,
+            None,
+            Some(&mut srv),
+        )?;
+    }
+    srv.context("Missing detail texture array view")
+}
+
+#[cfg(test)]
+#[path = "detail_arrays_tests.rs"]
+mod detail_arrays_tests;
+
+const DETAIL_NORMAL_PATH: &str = "bgcommon/nature/detail/texture/detail_n_array.tex";
+const DETAIL_COLOR_PATH: &str = "bgcommon/nature/detail/texture/detail_d_array.tex";
+
 pub struct SystemTextures {
+    pub detail_normal: ID3D11ShaderResourceView,
+    pub detail_color: ID3D11ShaderResourceView,
     pub caustics_3d: ID3D11ShaderResourceView,
     pub caustics02: ID3D11ShaderResourceView,
     pub fresnel: ID3D11ShaderResourceView,
@@ -398,6 +478,8 @@ impl SystemTextures {
             .map_err(|_| anyhow!("Failed collecting 16 blue noise SRVs"))?;
         let blue_noise_64 = blue_noise_seq[0].clone();
         Ok(Self {
+            detail_normal: load_detail_array(device, assets, DETAIL_NORMAL_PATH)?,
+            detail_color: load_detail_array(device, assets, DETAIL_COLOR_PATH)?,
             caustics_3d: load_3d_tex_srv(device, assets, SYSTEM_TEXTURE_PATHS[0])?,
             caustics02: gpu.get_or_load_texture(device, assets, SYSTEM_TEXTURE_PATHS[1])?,
             fresnel: gpu.get_or_load_texture(device, assets, SYSTEM_TEXTURE_PATHS[2])?,

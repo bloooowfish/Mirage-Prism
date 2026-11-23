@@ -31,8 +31,10 @@ pub(super) fn parse_312b_item_links(data: &[u8], crc_count: u8) -> Vec<EmitItemL
     for data in data.chunks_exact(RECORD_LEN) {
         let mut enabled = true;
         let mut target = None;
-        let mut count = 1u8;
+        let mut authored_count = 1;
         let mut ov_enb = false;
+        let mut spawn_on_start = false;
+        let mut variation = 0;
         let mut ov_life = 60.0f32;
         let mut start_frame = 0.0f32;
         let mut create_prob = 100.0f32;
@@ -56,14 +58,8 @@ pub(super) fn parse_312b_item_links(data: &[u8], crc_count: u8) -> Vec<EmitItemL
                         target = Some(t as usize);
                     }
                 }
-                "CrCn" => {
-                    let raw = read_i32_le(data, sps).unwrap_or(1);
-                    count = if raw <= 0 {
-                        crc_count
-                    } else {
-                        raw.clamp(1, 8) as u8
-                    };
-                }
+                "CrTm" => spawn_on_start = read_i32_le(data, sps) == Some(1),
+                "CrCn" => authored_count = read_i32_le(data, sps).unwrap_or(1),
                 "CrPr" => {
                     create_prob = read_f32_or_i32_le(data, sps)
                         .unwrap_or(100.0)
@@ -73,9 +69,10 @@ pub(super) fn parse_312b_item_links(data: &[u8], crc_count: u8) -> Vec<EmitItemL
                     start_frame = read_i32_le(data, sps).unwrap_or(0).max(0) as f32;
                 }
                 "bOvr" => ov_enb = read_i32_le(data, sps).unwrap_or(0) != 0,
+                "OvrR" => variation = read_i32_le(data, sps).unwrap_or(0).max(0) as u32,
                 "OvrV" => {
                     if let Some(v) = read_i32_le(data, sps) {
-                        ov_life = (v as f32).max(4.0);
+                        ov_life = v as f32;
                     }
                 }
                 _ => {}
@@ -86,11 +83,18 @@ pub(super) fn parse_312b_item_links(data: &[u8], crc_count: u8) -> Vec<EmitItemL
             p = snext;
         }
         if let Some(target_idx) = target {
+            let count = if !spawn_on_start && authored_count <= 0 {
+                crc_count
+            } else {
+                authored_count.clamp(0, 8) as u8
+            };
             links.push(EmitItemLink {
                 enabled,
                 target_idx,
                 count,
+                spawn_on_start,
                 override_life: ov_enb.then_some(ov_life),
+                override_variation: variation,
                 start_frame,
                 create_prob,
             });

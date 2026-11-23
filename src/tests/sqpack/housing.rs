@@ -10,6 +10,77 @@ use crate::tests::fixtures::game_dir;
 use std::collections::HashSet;
 
 #[test]
+fn retail_0945_main_mesh_uses_unculled_local_shadow() {
+    use crate::assets::mdl::MeshCategory;
+    use crate::renderer::omni_shadow::local_shadow_two_sided;
+
+    if !game_dir().exists() {
+        return;
+    }
+    let mut assets = GameAssets::open(game_dir()).unwrap();
+    let raw = RawMdl::parse(
+        &assets
+            .read_bytes("bgcommon/hou/indoor/general/0945/bgparts/fun_b0_m0945.mdl")
+            .unwrap(),
+    )
+    .unwrap();
+    let material = MtrlFile::parse(
+        &assets
+            .read_bytes("bgcommon/hou/indoor/general/0945/material/fun_b0_m0945_1a.mtrl")
+            .unwrap(),
+    )
+    .unwrap();
+    let mesh = raw.meshes.iter().find(|m| m.mesh_index == 0).unwrap();
+    assert_eq!(
+        (mesh.category, mesh.vertex_count, mesh.index_count),
+        (MeshCategory::Main, 114, 384)
+    );
+    assert_eq!(material.shpk_name, "bgcolorchange.shpk");
+    assert_eq!(
+        (material.material_flags, material.data_flags),
+        (0x0d, 0x20413)
+    );
+    assert!(local_shadow_two_sided(
+        mesh.category,
+        false,
+        (material.data_flags >> 2) & 3
+    ));
+}
+
+#[test]
+fn retail_partition_1495_wallpaper_0057_uses_two_sided_local_shadow() {
+    use crate::assets::mdl::MeshCategory;
+    use crate::renderer::omni_shadow::local_shadow_two_sided;
+
+    if !game_dir().exists() {
+        return;
+    }
+    let mut assets = GameAssets::open(game_dir()).unwrap();
+    let mdl = RawMdl::parse(
+        &assets
+            .read_bytes("bgcommon/hou/indoor/general/1495/bgparts/fun_b0_m1495.mdl")
+            .unwrap(),
+    )
+    .unwrap();
+    let material = MtrlFile::parse(
+        &assets
+            .read_bytes("bgcommon/hou/dyna/mat/wl/0057/material/rom_wl_20057a.mtrl")
+            .unwrap(),
+    )
+    .unwrap();
+    let mesh = mdl.meshes.iter().find(|m| m.mesh_index == 2).unwrap();
+    assert_eq!(mesh.category, MeshCategory::MaterialChange);
+    assert_eq!(mesh.material_index, u16::from(mdl.bg_change_material_index));
+    assert_eq!(material.material_flags, 0x0d);
+    assert_eq!(material.data_flags, 0x20813);
+    assert!(local_shadow_two_sided(
+        mesh.category,
+        false,
+        (material.data_flags >> 2) & 3
+    ));
+}
+
+#[test]
 fn estate_34000003_scene_resolution() {
     let game = game_dir();
     let db = db_path();
@@ -678,5 +749,51 @@ fn r15_custom_material_and_aquarium_parse() {
             .iter()
             .any(|d| d.mdl_path.contains("fsh_sm_m0040") && !d.anim_chain.is_empty()),
         "expected non-empty swim anim_chain on fish"
+    );
+}
+
+#[test]
+fn h1i3_resolves_lcb_for_shell_windows_and_floor_chandeliers() {
+    use crate::assets::light_clip::LightClipBounds;
+    use crate::scene::SceneLightShape;
+    use glam::Vec3;
+
+    let mut assets = GameAssets::open(game_dir()).unwrap();
+    let scene = Scene::build_estate(
+        &mut assets,
+        Some(db_path()),
+        34_000_003,
+        false,
+        None,
+        &InteriorOverrides::default(),
+        0,
+    )
+    .unwrap();
+    let windows: Vec<_> = scene
+        .point_lights
+        .iter()
+        .filter(|light| {
+            !light.from_furniture
+                && light.shape == SceneLightShape::Flat
+                && light.follows_directional_light
+        })
+        .collect();
+    assert_eq!(windows.len(), 14);
+    for light in windows {
+        assert_eq!(light.clip_bounds.min, Vec3::new(-8.0, -3.0, -8.0));
+        assert_eq!(light.clip_bounds.max, Vec3::new(8.0, 1.0, 8.0));
+    }
+    let basement = scene
+        .point_lights
+        .iter()
+        .find(|light| light.position.distance(Vec3::new(14.0, -2.5, 0.0)) < 0.1)
+        .unwrap();
+    assert_eq!(basement.clip_bounds.max, Vec3::new(6.4, 2.45, 12.4));
+    assert!(
+        scene
+            .point_lights
+            .iter()
+            .filter(|light| light.from_furniture)
+            .all(|light| light.clip_bounds == LightClipBounds::default())
     );
 }

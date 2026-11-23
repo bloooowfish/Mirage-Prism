@@ -81,7 +81,7 @@ impl ShadowWriter for ShadowDepthPass<'_> {
                     indices,
                     self.batches,
                     self.show_furniture,
-                    entry.owner_furniture_id,
+                    entry,
                 )
             });
         // SAFETY: A null depth view and zero color views release the current output bindings.

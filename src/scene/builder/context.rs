@@ -201,10 +201,24 @@ pub(in crate::scene) struct InheritanceContext<'a> {
     pub(super) ctrl_mask: ChildControllerMask,
     pub(super) is_furniture: bool,
     pub(super) owner_furniture_id: Option<u32>,
+    pub(super) layout_key: Option<crate::assets::light_clip::LayoutLightKey>,
     pub(super) is_chandelier: bool,
     pub(super) tag_prefix: &'a str,
 }
 impl<'a> InheritanceContext<'a> {
+    pub(super) fn layout_key_for(
+        &self,
+        id: u32,
+    ) -> Option<crate::assets::light_clip::LayoutLightKey> {
+        if self.is_furniture {
+            None
+        } else if self.depth == 0 {
+            Some(crate::assets::light_clip::LayoutLightKey::root(id))
+        } else {
+            self.layout_key?.child(id, self.depth)
+        }
+    }
+
     pub(in crate::scene) fn root(
         parent_world: Mat4,
         stain_id: u8,
@@ -215,6 +229,7 @@ impl<'a> InheritanceContext<'a> {
             parent_world,
             stain_id,
             depth: 0,
+            layout_key: None,
             parent_root_world: None,
             parent_anim_chain: &[],
             ctrl_mask: ChildControllerMask::default(),

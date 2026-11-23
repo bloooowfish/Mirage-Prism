@@ -16,6 +16,26 @@ fn fixed_and_unbound_directional_shafts_use_distinct_lighting() {
 }
 
 #[test]
+fn bg_shadow_raster_is_independent_of_color_raster() {
+    use crate::assets::mdl::MeshCategory;
+    use crate::renderer::omni_shadow::local_shadow_two_sided;
+
+    assert!(local_shadow_two_sided(
+        MeshCategory::MaterialChange,
+        false,
+        0
+    ));
+    assert!(!local_shadow_two_sided(
+        MeshCategory::MaterialChange,
+        false,
+        1
+    ));
+    assert!(local_shadow_two_sided(MeshCategory::Main, false, 0));
+    assert!(!local_shadow_two_sided(MeshCategory::Main, false, 2));
+    assert!(local_shadow_two_sided(MeshCategory::Main, true, 0));
+}
+
+#[test]
 fn omni_shadow_index_lut_matches_shader_dot() {
     use crate::renderer::omni_shadow::{
         TETRA_FACES, TETRA_HALF_FOV_TAN, d3d11_cubemap_face_dir, perspective_rh_d3d11,
@@ -251,6 +271,10 @@ fn r9_plane_light_skew_and_fade_params() {
         texture_path: None,
         follows_directional_light: true,
         ssao_omnishadows: false,
+        clip_bounds: crate::assets::light_clip::LightClipBounds {
+            min: Vec3::new(-8.0, -3.0, -8.0),
+            max: Vec3::new(8.0, 1.0, 8.0),
+        },
         plane_extents: [0.7, 1.0],
         shadow_plane_near: 0.5,
     };
@@ -279,8 +303,8 @@ fn r9_plane_light_skew_and_fade_params() {
     assert!((rows[7][1] - diag / f).abs() < 1e-4);
     assert!((rows[8][0] - 1.0 / (0.7 + 2.0 * f)).abs() < 1e-4);
     assert!((rows[8][1] - 1.0 / (1.0 + 2.0 * f)).abs() < 1e-4);
-    assert!((rows[5][2] - 13.66).abs() < 1e-4);
-    assert!((rows[5][3] - 1.0).abs() < 1e-4);
+    assert!((rows[5][2] - 8.0).abs() < 1e-4);
+    assert!((rows[5][3] - 8.0 / 13.66).abs() < 1e-4);
     // Must not double-multiply by light.intensity; applies dir_light * incidence_cos cleanly
     let expected_diff = 100.0 * 0.25 * incidence_cos;
     assert!((rows[2][0] - expected_diff).abs() < 1e-3);
@@ -336,6 +360,7 @@ fn r10_omni_shadow_20_slots_fov140_bias() {
         follows_directional_light: false,
         ssao_omnishadows: true,
         shadow_plane_near: 0.05,
+        clip_bounds: Default::default(),
         plane_extents: [4.0, 1.0],
     };
 
@@ -435,6 +460,7 @@ fn r10_linelight_capsule_cb() {
         follows_directional_light: false,
         ssao_omnishadows: true,
         shadow_plane_near: 0.2,
+        clip_bounds: Default::default(),
         plane_extents: [4.0, 1.0],
     };
 
@@ -553,4 +579,41 @@ fn glare_normalizes_after_combining_both_timelines() {
         inputs[index] = 2.0;
         assert_eq!(normalized_glare(inputs), [0.25, 0.5]);
     }
+}
+
+#[test]
+fn lcb_prefab_keys_match_member_depth_and_housing_fallback() {
+    use crate::assets::light_clip::{LayoutLightKey, LightClipBounds, LightClipTable};
+    use glam::Vec3;
+    let root = LayoutLightKey::root(42);
+    let first = root.child(4, 1).unwrap();
+    let nested = first.child(8, 2).unwrap();
+    assert_eq!(nested.members, [4, 8, 0, 0]);
+    assert!(first.child(256, 2).is_none());
+    assert!(nested.child(1, 5).is_none());
+    let early = LightClipBounds {
+        min: Vec3::splat(-8.0),
+        max: Vec3::splat(8.0),
+    };
+    let later = LightClipBounds {
+        min: Vec3::splat(-4.0),
+        max: Vec3::splat(4.0),
+    };
+    let rows = vec![(first, early), (nested, later)];
+    let strict = LightClipTable::resolve_rows(rows.clone(), false);
+    let housing = LightClipTable::resolve_rows(rows, true);
+    assert_eq!(housing.bounds(Some(nested)), later);
+    assert_eq!(housing.bounds(root.child(9, 1)), early);
+    assert_eq!(strict.bounds(root.child(9, 1)), LightClipBounds::default());
+    assert_eq!(housing.bounds(None), LightClipBounds::default());
+    assert_eq!(
+        housing.bounds(Some(LayoutLightKey::root(99))),
+        LightClipBounds::default()
+    );
+}
+
+#[test]
+fn authored_window_uses_the_padded_diagonal_for_both_shadow_axes() {
+    let half_extent = crate::renderer::omni_shadow::plane_shadow_half_extent([0.7, 1.0], 15.0);
+    assert!((half_extent - 1.3_f32.hypot(1.6)).abs() < 1e-6);
 }

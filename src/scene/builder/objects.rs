@@ -278,6 +278,9 @@ impl SceneBuilder<'_> {
             is_chandelier,
             post_color,
         ) {
+            sl.clip_bounds = self
+                .light_clips
+                .bounds(ctx.inherited.layout_key_for(obj.instance_id));
             sl.base_visible = step_base_vis;
             sl.base_light_active = base_light_active;
             sl.visible = eval_light && eval_vis;

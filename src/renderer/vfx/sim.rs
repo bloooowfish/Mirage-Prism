@@ -47,6 +47,17 @@ pub struct EmitterPoolState {
     next_sub_index: u8,
 }
 
+impl SimulatedParticle {
+    /// Retail advances particle curves by nominal life / actual life (0x1403CE620, 0x1403B0380).
+    pub(crate) fn authored_frame(&self, desc: &AvfxParticleDesc) -> f32 {
+        if desc.emit_override_life.is_some() && desc.life_frames > 0. && self.life_sec > 0. {
+            (self.age_sec / self.life_sec).clamp(0., 1.) * desc.life_frames
+        } else {
+            self.age_sec * VFX_AVFX_FPS
+        }
+    }
+}
+
 impl EmitterPoolState {
     pub fn new(desc: &AvfxParticleDesc, fallback_count: u8, seed: u32) -> Self {
         let has_simple = desc.simple.is_some();
@@ -57,7 +68,8 @@ impl EmitterPoolState {
             .unwrap_or_else(|| desc.emit_override_life.unwrap_or(desc.life_frames));
         let has_timed_spawn = !desc.emit.create_interval.keys.is_empty();
         let is_persistent = !has_simple
-            && (effective_life <= 1.0
+            && !desc.spawn_on_start
+            && ((effective_life <= 1.0 && desc.life_frames <= 1.0)
                 || (!has_timed_spawn
                     && matches!(
                         desc.kind,
@@ -124,6 +136,18 @@ impl EmitterPoolState {
                     trail,
                 });
             }
+        } else if desc.spawn_on_start && !has_simple {
+            // ItPr.CrTm=1 is dispatched once on emitter creation, separately from CrI ticks.
+            for _ in 0..desc.emit_count {
+                let roll = ((state.next_u32() & 0xffff) * 100) >> 16;
+                if (roll as f32) < desc.emit.create_prob {
+                    state.spawn_burst(desc, 1);
+                }
+            }
+            // ItPr.StFr is the new child's initial age (0x1403CE620).
+            for p in &mut state.particles {
+                p.age_sec = desc.initial_age_frames / VFX_AVFX_FPS;
+            }
         } else {
             // Pre-seed immediately and warm up so frame 0 / `--frames N` enters steady flow.
             state.spawn_burst(desc, 1);
@@ -182,7 +206,7 @@ impl EmitterPoolState {
                     p.pos_local += p.vel_local * dt;
                     p.rot += p.ang_vel * dt;
                 } else {
-                    let p_frame = p.age_sec * VFX_AVFX_FPS;
+                    let p_frame = p.authored_frame(desc);
                     let g = (g_emit + desc.ptcl_gravity.eval(p_frame, 0.0)).clamp(-20.0, 20.0);
                     let drag =
                         (ars_emit + desc.ptcl_air_resistance.eval(p_frame, 0.0)).clamp(0.0, 12.0);
@@ -196,7 +220,7 @@ impl EmitterPoolState {
             }
 
             if keep_trail {
-                let p_frame = p.age_sec * VFX_AVFX_FPS;
+                let p_frame = p.authored_frame(desc);
                 let curve_off = if has_ptcl_pos {
                     eval_ptcl_pos_offset(desc, p_frame)
                 } else {
@@ -220,6 +244,26 @@ impl EmitterPoolState {
             return;
         }
 
+        // CrTm creates the owner once; a Smpl owner keeps emitting its own CCnt/CrI/CrIC stream.
+        // Retail stores that nested block at particle definition +536 (0x1403A65C1, 0x1403E1010).
+        if desc.spawn_on_start && desc.simple.is_none() {
+            if desc.loop_end_frames > desc.loop_start_frames {
+                for p in &mut self.particles {
+                    let seconds_per_frame = if p.life_sec.is_finite() && desc.life_frames > 0. {
+                        p.life_sec / desc.life_frames
+                    } else {
+                        1. / VFX_AVFX_FPS
+                    };
+                    let end = desc.loop_end_frames * seconds_per_frame;
+                    let start = desc.loop_start_frames * seconds_per_frame;
+                    if p.age_sec >= end {
+                        p.age_sec = start + (p.age_sec - end).rem_euclid(end - start);
+                    }
+                }
+            }
+            self.particles.retain(|p| p.age_sec <= p.life_sec);
+            return;
+        }
         self.particles.retain(|p| p.age_sec < p.life_sec);
 
         let (interval, burst) = if let Some(smpl) = &desc.simple {
@@ -352,8 +396,6 @@ impl EmitterPoolState {
             return;
         }
 
-        let effective_life = desc.emit_override_life.unwrap_or(desc.life_frames).max(4.0);
-        let life_sec = effective_life / VFX_AVFX_FPS;
         let ef = self.emitter_age_frames;
 
         for _ in 0..count {
@@ -368,6 +410,7 @@ impl EmitterPoolState {
             let r2 = self.next_unit();
             let r3 = self.next_unit();
             let seed = self.next_u32();
+            let life_sec = physical_life_frames(desc, seed) / VFX_AVFX_FPS;
 
             let rad = desc.emit.radius.eval(ef, 0.0).abs().clamp(0.0, 4.0);
             let len = desc.emit.length.eval(ef, 0.0).abs().clamp(0.0, 4.0);
@@ -596,4 +639,26 @@ fn eval_trail_sample(desc: &AvfxParticleDesc, raw_local: Vec3, emit_age_frames: 
         emit_age_frames,
     )
     .transform_point3(raw_local)
+}
+
+fn physical_life_frames(desc: &AvfxParticleDesc, seed: u32) -> f32 {
+    // A negative nominal lifetime has no natural end (0x1403AFB40).
+    if desc.spawn_on_start && desc.life_frames < 0. {
+        return f32::INFINITY;
+    }
+    let Some(center) = desc.emit_override_life else {
+        return if desc.spawn_on_start {
+            desc.life_frames
+        } else {
+            desc.life_frames.max(4.)
+        };
+    };
+    let radius = i64::from(desc.emit_override_variation);
+    let offset = ((i64::from(seed & 0xffff) * (2 * radius + 1)) >> 16) - radius;
+    let actual = center + offset as f32;
+    if actual > 0. && desc.life_frames > 0. {
+        actual
+    } else {
+        desc.life_frames.max(0.)
+    }
 }

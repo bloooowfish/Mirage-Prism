@@ -127,6 +127,7 @@ impl SceneBuilder<'_> {
             custom,
             InheritanceContext {
                 parent_world: sg_world,
+                layout_key: ctx.inherited.layout_key_for(obj.instance_id),
                 stain_id: sg_stain_id,
                 tag_prefix: &child_tag,
                 depth: depth + 1,

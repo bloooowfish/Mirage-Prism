@@ -6,7 +6,9 @@ pub(super) struct EmitItemLink {
     pub(super) enabled: bool,
     pub(super) target_idx: usize,
     pub(super) count: u8,
+    pub(super) spawn_on_start: bool,
     pub(super) override_life: Option<f32>,
+    pub(super) override_variation: u32,
     pub(super) start_frame: f32,
     pub(super) create_prob: f32,
 }
@@ -38,6 +40,7 @@ struct Parent {
     world: Mat4,
     start: f32,
     life: Option<f32>,
+    variation: u32,
     binder: Option<usize>,
 }
 
@@ -69,7 +72,14 @@ impl Resolver<'_> {
             instance.emit.start_frame = parent.start + link.start_frame;
             instance.emit.create_prob = link.create_prob;
             instance.emit_override_life = link.override_life.or(parent.life);
-            instance.emit_count = link.count.clamp(1, 8);
+            instance.emit_override_variation = if link.override_life.is_some() {
+                link.override_variation
+            } else {
+                parent.variation
+            };
+            instance.spawn_on_start = link.spawn_on_start;
+            instance.initial_age_frames = link.start_frame;
+            instance.emit_count = link.count;
             instance.binder_index = parent.binder;
             instance.binder_offset = parent
                 .binder
@@ -93,6 +103,11 @@ impl Resolver<'_> {
                     world,
                     start: parent.start + link.start_frame,
                     life: link.override_life.or(parent.life),
+                    variation: if link.override_life.is_some() {
+                        link.override_variation
+                    } else {
+                        parent.variation
+                    },
                     binder: parent.binder,
                 },
                 path,
@@ -147,6 +162,7 @@ pub(super) fn resolve_particle_instances(
                     world: Mat4::IDENTITY,
                     start: 0.,
                     life: None,
+                    variation: 0,
                     binder,
                 },
                 &mut Vec::new(),

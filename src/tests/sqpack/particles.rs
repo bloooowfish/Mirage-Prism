@@ -380,7 +380,10 @@ fn r21_waterfall_simple_particles_and_retail_glare_shcds() {
     assert_eq!(wp_smpl.inject_model_index, 7);
     assert_eq!(wp_smpl.inject_positions.len(), 4);
 
-    let pool = EmitterPoolState::new(splash, splash.count, 1337);
+    assert!(splash.spawn_on_start && bubbles.spawn_on_start);
+    assert_eq!(s3.create_interval, 2.);
+    assert_eq!(s4.create_interval, 7.);
+    let mut pool = EmitterPoolState::new(splash, splash.count, 1337);
     assert!(
         !pool.is_persistent,
         "simple particle pool must not be persistent"
@@ -399,6 +402,13 @@ fn r21_waterfall_simple_particles_and_retail_glare_shcds() {
         max_spread > 0.05,
         "splash particles must spread across spawn area/velocity, got {max_spread}"
     );
+    // Four complete sprite lifetimes later the same owner must still produce young droplets.
+    for _ in 0..240 {
+        pool.step_one_tick(splash);
+    }
+    assert!(pool.particles.len() >= 10 && pool.particles.len() <= 40);
+    assert!(pool.particles.iter().any(|p| p.age_sec < 0.15));
+    assert!(pool.particles.iter().any(|p| p.age_sec > 0.5));
 }
 
 #[test]
@@ -544,4 +554,43 @@ fn avfx_apricot_tcct_tcat_and_jellyfish_waterfall_parse() {
         "Col.SclA=5.0 must apply before clamp (raw_a={raw_a}, final_a={})",
         tint[3]
     );
+}
+
+#[test]
+fn retail_apricot_housing_clock_fields() {
+    use crate::assets::avfx::{AvfxParticleKind, parse_avfx};
+    let dir = game_dir();
+    if !dir.exists() {
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    let mut load = |name| {
+        let path = format!("bgcommon/hou/common/vfx_hou_ind1/eff/{name}.avfx");
+        parse_avfx(&assets.read_bytes(&path).unwrap())
+    };
+    let smoke = load("igene_0452_y");
+    let smoke = &smoke.particles[0];
+    assert_eq!(smoke.life_frames, 80.);
+    assert_eq!(smoke.emit_override_life, Some(250.));
+    assert_eq!(smoke.emit_override_variation, 30);
+    assert_eq!(smoke.emit.create_interval.eval(2., -1.), 90.);
+    assert!(!smoke.spawn_on_start);
+
+    let holo = load("igene1397b_y");
+    for (index, brightness) in [(12, 10.), (9, 5.)] {
+        let panel = holo.particles.iter().find(|p|
+            matches!(p.kind, AvfxParticleKind::Model { model_index, .. } if model_index == index)
+                && p.blend_mode == 10).unwrap();
+        assert!(panel.spawn_on_start);
+        assert_eq!(panel.emit_count, 1);
+        assert_eq!(
+            (
+                panel.life_frames,
+                panel.loop_start_frames,
+                panel.loop_end_frames
+            ),
+            (200., 0., 200.)
+        );
+        assert_eq!(panel.bri_curve.eval(30., 1.), brightness);
+    }
 }

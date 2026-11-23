@@ -6,7 +6,9 @@ fn link(target: usize) -> EmitItemLink {
         target_idx: target,
         enabled: true,
         count: 1,
+        spawn_on_start: false,
         override_life: None,
+        override_variation: 0,
         start_frame: 0.0,
         create_prob: 100.0,
     }

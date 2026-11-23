@@ -287,6 +287,7 @@ pub struct SceneLight {
     pub ssao_omnishadows: bool,
     pub shadow_plane_near: f32,
     pub plane_extents: [f32; 2],
+    pub clip_bounds: crate::assets::light_clip::LightClipBounds,
 }
 
 #[derive(Clone, Debug)]
@@ -457,6 +458,7 @@ impl Scene {
 
         let env = load_zone_environment(assets, &bg_name, &lgb, &lgb_bytes);
         let mut builder = SceneBuilder::new(assets);
+        builder.load_light_clips(env.light_clip_path.as_deref(), env.is_indoor_housing);
         builder.load_territory_lgb(&lgb, &lgb_bytes, &interior, sgb_state)?;
 
         let furn_count = if !empty_room {

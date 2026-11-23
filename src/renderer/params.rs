@@ -347,6 +347,11 @@ pub fn pack_local_light_param_with_slot(
         ];
         rows[6] = [-10000.0; 4];
     }
+    if light.shape == SceneLightShape::Flat {
+        // 0x1402d0530..548. Plane PS rejects ray lengths beyond the authored local +Z bound.
+        rows[5][2] = light.clip_bounds.max.z;
+        rows[5][3] = light.clip_bounds.max.z / light.effective_range;
+    }
     rows[2] = diff;
     rows[3] = spec;
 

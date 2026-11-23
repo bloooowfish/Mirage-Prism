@@ -709,3 +709,15 @@ fn debug_compare_dlss_presets_and_invalid_env_daytime_fallback() {
         assert_eq!(env.day_time_hour(), None);
     }
 }
+
+#[test]
+fn luminance_meter_covers_the_initial_iterative_and_final_footprints() {
+    use crate::renderer::posteffect::metering::sample_offsets;
+
+    assert_eq!(sample_offsets(None, 16), [1.0 / 64.0, 1.0 / 64.0, 0.0, 0.0]);
+    assert_eq!(sample_offsets(None, 1), [0.25, 0.25, 0.0, 0.0]);
+    assert_eq!(
+        sample_offsets(Some((512, 128)), 64),
+        [0.25 / 64.0, 0.125 / 64.0, 0.0, 0.0]
+    );
+}

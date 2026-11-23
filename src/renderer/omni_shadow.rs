@@ -91,6 +91,18 @@ pub struct BakedLocalShadow {
     pub is_chandelier: bool,
 }
 
+/// Native regular BG and replacement meshes feed this material selector to
+/// the shadow raster writer (7.58 0x1402e0674, 0x1402e09e5, 0x14028c842).
+/// Selector zero clears the cull bit even when the color pass culls backfaces.
+pub(crate) fn local_shadow_two_sided(
+    category: crate::assets::mdl::MeshCategory,
+    main_two_sided: bool,
+    shadow_selector: u32,
+) -> bool {
+    use crate::assets::mdl::MeshCategory::{Main, MaterialChange};
+    main_two_sided || (matches!(category, Main | MaterialChange) && shadow_selector == 0)
+}
+
 /// Excludes a furniture lamp's own geometry from its local shadow map so internal domes
 /// (e.g., Jellyfish `fun_b0_m0710a.mdl`) do not self-occlude their point light.
 pub fn should_exclude_self_shadow(light_owner: Option<u32>, inst_owner: Option<u32>) -> bool {
@@ -104,12 +116,12 @@ pub fn compute_shadow_near_far(l: &SceneLight) -> (f32, f32) {
     } else {
         0.1
     };
-    let line_pad = if l.shape == SceneLightShape::Line {
-        0.5 * l.plane_extents[0]
-    } else {
-        0.0
+    let limit = match l.shape {
+        SceneLightShape::Line => l.effective_range + 0.5 * l.plane_extents[0],
+        SceneLightShape::Flat => l.effective_range.min(l.clip_bounds.max.z),
+        _ => l.effective_range,
     };
-    let far = (l.effective_range + line_pad).clamp(near + 0.1, 64.0);
+    let far = limit.min(64.0).max(near + 0.1);
     (near, far)
 }
 
@@ -354,6 +366,12 @@ fn create_spot_shadow_entry(
     }
 }
 
+/// Camera_OmniShadow 7.58 0x140265260 takes the padded diagonal for both half-extents.
+pub(crate) fn plane_shadow_half_extent([x, y]: [f32; 2], falloff_deg: f32) -> f32 {
+    let border = 2.0 * (falloff_deg / 50.0).max(0.0001);
+    (x + border).hypot(y + border)
+}
+
 fn create_plane_shadow_entry(
     target: ShadowTexture,
     light_idx: usize,
@@ -363,13 +381,19 @@ fn create_plane_shadow_entry(
 ) -> BakedLocalShadow {
     let (dsv, srv) = target;
     let (near, far) = compute_shadow_near_far(l);
-    let f = (l.spot_cone_falloff_deg / 50.0).max(0.0001);
-    let hx = 0.5 * (l.plane_extents[0] + 2.0 * f);
-    let hy = 0.5 * (l.plane_extents[1] + 2.0 * f);
-    let eye = l.position + l.direction * 0.45;
+    let half_extent = plane_shadow_half_extent(l.plane_extents, l.spot_cone_falloff_deg);
+    // Camera_OmniShadow builds the flat view from the spatial origin (7.58 0x140264AF4).
+    let eye = l.position;
     let (_, shadow_dir, _, m_world_skew) = compute_plane_skew(l, env);
     let up = (m_world_skew * Vec3::Y).normalize_or(Vec3::Y);
-    let proj = ortho_rh_d3d11(-hx, hx, -hy, hy, near, far);
+    let proj = ortho_rh_d3d11(
+        -half_extent,
+        half_extent,
+        -half_extent,
+        half_extent,
+        near,
+        far,
+    );
     let view = shadow_look_at_rh_dir(eye, shadow_dir, up);
     let tex_bias = Mat4::from_cols(
         Vec4::new(0.5, 0.0, 0.0, 0.0),
@@ -403,7 +427,7 @@ fn create_plane_shadow_entry(
         light_dir: shadow_dir,
         light_up: up,
         spot_fov_rad: 0.0,
-        plane_half_extents: [hx, hy],
+        plane_half_extents: [half_extent; 2],
         near,
         far,
         owner_furniture_id: l.owner_furniture_id,
@@ -484,7 +508,7 @@ fn render_depth_batches(
     active_indices: &mut Vec<usize>,
     batches: &[PreparedBatch],
     show_furniture: bool,
-    owner_furniture_id: Option<u32>,
+    entry: &BakedLocalShadow,
 ) -> Result<()> {
     let proj_t = light_proj.transpose();
     update_dyn(ctx, cb_shadow_proj, cast_slice(&proj_t.to_cols_array()))?;
@@ -515,7 +539,7 @@ fn render_depth_batches(
             if inst.visible
                 && !inst.is_chandelier
                 && inst.cast_omni_shadow
-                && !should_exclude_self_shadow(owner_furniture_id, inst.owner_furniture_id)
+                && !should_exclude_self_shadow(entry.owner_furniture_id, inst.owner_furniture_id)
                 && (show_furniture || !inst.is_furniture)
                 && (inst.always_visible
                     || light_frustum.intersects_aabb(inst.aabb_min, inst.aabb_max))
@@ -526,7 +550,7 @@ fn render_depth_batches(
         if active_indices.is_empty() {
             continue;
         }
-        let rs = if batch.two_sided {
+        let rs = if batch.local_shadow_two_sided {
             rs_shadow_none
         } else {
             rs_shadow_back
