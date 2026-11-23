@@ -7,7 +7,7 @@ use super::{
     AvfxParticleKind, AvfxReflectionBinding, AvfxSimpleParticle, AvfxTexBinding, AvfxUvSet,
     ParsedAvfx, bucket_from_avfx_layer,
 };
-use links::parse_312b_item_links;
+use links::{parse_312b_item_links, split_emit_link_tables};
 
 #[derive(Clone, Copy)]
 struct EmitItemLink {
@@ -197,7 +197,8 @@ fn walk_avfx_root(data: &[u8], start: usize, end: usize, out: &mut ParsedAvfx) {
 
     let parsed_emits: Vec<ParsedEmit> = raw_emits
         .into_iter()
-        .map(|(es, ee)| parse_emit_chunk(data, es, ee))
+        .enumerate()
+        .map(|(index, (es, ee))| parse_emit_chunk(data, es, ee, index, &mut out.link_warnings))
         .collect();
 
     // Pass 1: apply direct ItPr parameters onto base particles (preserves single-owner steady state)
@@ -942,7 +943,14 @@ fn parse_col_block(
     (rgb, alpha, scla, bri)
 }
 
-fn parse_emit_chunk(data: &[u8], start: usize, end: usize) -> ParsedEmit {
+fn parse_emit_chunk(
+    data: &[u8],
+    start: usize,
+    end: usize,
+    index: usize,
+    warnings: &mut Vec<String>,
+) -> ParsedEmit {
+    let (mut pr_count, mut em_count) = (None, None);
     let mut lp_st = 0i32;
     let mut lp_ed = 0i32;
     let mut params = AvfxEmitterParams::default();
@@ -1004,6 +1012,8 @@ fn parse_emit_chunk(data: &[u8], start: usize, end: usize) -> ParsedEmit {
                     sp = snext;
                 }
             }
+            "PrCn" => pr_count = read_index_any(data, ps, pe - ps),
+            "EmCn" => em_count = read_index_any(data, ps, pe - ps),
             "ItPr" => last_itpr = Some((ps, pe)),
             "ItEm" => last_item = Some((ps, pe)),
             _ => {}
@@ -1048,12 +1058,15 @@ fn parse_emit_chunk(data: &[u8], start: usize, end: usize) -> ParsedEmit {
     ];
 
     let crc_count = params.create_count.eval(0.0, 1.0).round().clamp(1.0, 8.0) as u8;
-    let ptcl_links = last_itpr
-        .map(|(ips, ipe)| parse_312b_item_links(data, ips, ipe, crc_count))
-        .unwrap_or_default();
-    let emit_links = last_item
-        .map(|(ies, iee)| parse_312b_item_links(data, ies, iee, crc_count))
-        .unwrap_or_default();
+    let particle_table = last_itpr.map_or(&[][..], |(s, e)| &data[s..e]);
+    let emitter_table = last_item.map_or(&[][..], |(s, e)| &data[s..e]);
+    let (children, recognized) =
+        split_emit_link_tables(pr_count, em_count, particle_table, emitter_table);
+    if !recognized {
+        warnings.push(format!("Emit {index}: PrCn={pr_count:?} EmCn={em_count:?}, ItPr={} B ItEm={} B; reading complete records", particle_table.len(), emitter_table.len()));
+    }
+    let ptcl_links = parse_312b_item_links(particle_table, crc_count);
+    let emit_links = parse_312b_item_links(children, crc_count);
 
     ParsedEmit {
         params,
@@ -1549,3 +1562,6 @@ fn parse_smpl_chunk(data: &[u8], start: usize, end: usize) -> AvfxSimpleParticle
     }
     out
 }
+
+#[cfg(test)]
+mod tests;

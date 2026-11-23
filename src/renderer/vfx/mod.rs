@@ -549,6 +549,9 @@ impl VfxRenderer {
             if !avfx_cache.contains_key(&inst.asset_path) {
                 let bytes = assets.try_read_bytes(&inst.asset_path);
                 let parsed = bytes.as_deref().map(parse_avfx).unwrap_or_default();
+                for warning in &parsed.link_warnings {
+                    eprintln!("[avfx] {}: {warning}", inst.asset_path);
+                }
                 let mut meshes = Vec::with_capacity(parsed.models.len());
                 for mdl in &parsed.models {
                     meshes.push(upload_avfx_model(device, mdl)?);

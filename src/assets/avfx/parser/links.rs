@@ -1,15 +1,34 @@
 use super::{EmitItemLink, decode_tag, read_f32_or_i32_le, read_i32_le};
 
-pub(super) fn parse_312b_item_links(
-    data: &[u8],
-    ips: usize,
-    ipe: usize,
-    crc_count: u8,
-) -> Vec<EmitItemLink> {
-    const RECORD_LEN: usize = 312;
+const RECORD_LEN: usize = 312;
+
+/// The last ItEm can be a snapshot of both tables. Only split a verified ItPr prefix.
+pub(super) fn split_emit_link_tables<'a>(
+    particle_count: Option<usize>,
+    emitter_count: Option<usize>,
+    particles: &[u8],
+    emitters: &'a [u8],
+) -> (&'a [u8], bool) {
+    let exact = |count: Option<usize>, bytes: &[u8]| {
+        count.and_then(|n| n.checked_mul(RECORD_LEN)) == Some(bytes.len())
+    };
+    if !exact(particle_count, particles) {
+        return (emitters, false);
+    }
+    if exact(emitter_count, emitters) {
+        return (emitters, true);
+    }
+    if let Some(children) = emitters.strip_prefix(particles)
+        && exact(emitter_count, children)
+    {
+        return (children, true);
+    }
+    (emitters, false)
+}
+
+pub(super) fn parse_312b_item_links(data: &[u8], crc_count: u8) -> Vec<EmitItemLink> {
     let mut links = Vec::new();
-    let mut off = ips;
-    while off + RECORD_LEN <= ipe {
+    for data in data.chunks_exact(RECORD_LEN) {
         let mut enabled = true;
         let mut target = None;
         let mut count = 1u8;
@@ -17,8 +36,8 @@ pub(super) fn parse_312b_item_links(
         let mut ov_life = 60.0f32;
         let mut start_frame = 0.0f32;
         let mut create_prob = 100.0f32;
-        let mut p = off;
-        let rend = off + RECORD_LEN;
+        let mut p = 0;
+        let rend = RECORD_LEN;
         while p + 8 <= rend {
             let tag = decode_tag(&data[p..p + 4]);
             let sz_i = read_i32_le(data, p + 4).unwrap_or(0);
@@ -76,7 +95,6 @@ pub(super) fn parse_312b_item_links(
                 create_prob,
             });
         }
-        off += RECORD_LEN;
     }
     links
 }
