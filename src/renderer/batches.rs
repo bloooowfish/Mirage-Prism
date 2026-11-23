@@ -1,5 +1,10 @@
 mod prepass;
+#[path = "transparent_sort.rs"]
+mod transparent_sort;
 use std::collections::BTreeMap;
+use transparent_sort::{
+    MAX_INSTANCES_PER_DRAW, VisibleInstance, consecutive_batches, sort_back_to_front,
+};
 
 use anyhow::Result;
 use bytemuck::cast_slice;
@@ -926,10 +931,6 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[expect(
-        clippy::undocumented_unsafe_blocks,
-        reason = "remediation: split the legacy D3D11 pass and binding ownership"
-    )]
     pub(super) fn draw_material_batches(
         &mut self,
         frustum: &Frustum,
@@ -946,61 +947,42 @@ impl Renderer {
     ) -> Result<usize> {
         let mut draws = 0usize;
         let mut cache = PipelineBindCache::default();
-        let mut order: Vec<(usize, f32)> = Vec::new();
+        let mut visible = Vec::new();
         for (batch_idx, batch) in self.batches.iter().enumerate() {
-            if batch.mesh_index_count == 0 {
-                continue;
-            }
             let matches_pass = match pass_kind {
                 BatchPass::Opaque => !batch.is_transparent && !batch.is_decal,
                 BatchPass::Transparent => {
                     batch.is_transparent && !batch.is_water && !batch.is_lightshaft
                 }
             };
-            if !matches_pass {
+            if batch.mesh_index_count == 0 || !matches_pass {
                 continue;
             }
-            let center = 0.5 * (batch.batch_aabb_min + batch.batch_aabb_max);
-            order.push((batch_idx, center.distance_squared(cam_pos)));
+            collect_filtered_indices(
+                batch,
+                frustum,
+                &self.hiz,
+                cam_pos,
+                use_hiz,
+                options.show_furniture,
+                &mut self.active_indices_scratch,
+            );
+            for &instance_idx in &self.active_indices_scratch {
+                let inst = &batch.instances[instance_idx];
+                let center = if inst.local_bounds.is_some() && !inst.always_visible {
+                    0.5 * inst.aabb_min + 0.5 * inst.aabb_max
+                } else {
+                    inst.world.w_axis.truncate()
+                };
+                visible.push(VisibleInstance::new(batch_idx, instance_idx, center, view));
+            }
         }
         if pass_kind == BatchPass::Transparent {
-            order.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            sort_back_to_front(&mut visible);
         }
-
-        for (batch_idx, _) in order {
-            {
-                let batch = &self.batches[batch_idx];
-                collect_filtered_indices(
-                    batch,
-                    frustum,
-                    &self.hiz,
-                    cam_pos,
-                    use_hiz,
-                    options.show_furniture,
-                    &mut self.active_indices_scratch,
-                );
-            }
-            let active_len = self.active_indices_scratch.len();
-            if active_len == 0 {
-                continue;
-            }
-            if pass_kind == BatchPass::Transparent && active_len > 1 {
-                let instances = &self.batches[batch_idx].instances;
-                self.active_indices_scratch.sort_by(|&a, &b| {
-                    let da = dist_sq_point_to_aabb(
-                        cam_pos,
-                        instances[a].aabb_min,
-                        instances[a].aabb_max,
-                    );
-                    let db = dist_sq_point_to_aabb(
-                        cam_pos,
-                        instances[b].aabb_min,
-                        instances[b].aabb_max,
-                    );
-                    db.total_cmp(&da)
-                });
-            }
-
+        let mut indices = [0; MAX_INSTANCES_PER_DRAW];
+        for run in consecutive_batches(&visible) {
+            let batch_idx = run[0].batch_idx;
             let (mesh_index_count, mesh_start_index, uses_prev) = {
                 let batch = &self.batches[batch_idx];
                 self.prepare_batch_pipeline_cached(batch, options, true, &mut cache);
@@ -1015,6 +997,7 @@ impl Renderer {
                     );
                 } else {
                     if batch.max_srv_slot > 0 {
+                        // SAFETY: the batch owns all SRVs and max_srv_slot is bounded by the slot array.
                         unsafe {
                             self.ctx.PSSetShaderResources(
                                 0,
@@ -1023,6 +1006,7 @@ impl Renderer {
                         }
                     }
                     if batch.max_sampler_slot > 0 {
+                        // SAFETY: the retained sampler slice spans exactly the active slots.
                         unsafe {
                             self.ctx.PSSetSamplers(
                                 0,
@@ -1038,11 +1022,13 @@ impl Renderer {
                 )
             };
 
-            let mut off = 0usize;
-            while off < active_len {
-                let count = (active_len - off).min(33);
+            for chunk in run.chunks(MAX_INSTANCES_PER_DRAW) {
+                let count = chunk.len();
+                for (dst, src) in indices.iter_mut().zip(chunk) {
+                    *dst = src.instance_idx;
+                }
                 fill_instance_chunk(
-                    &self.active_indices_scratch[off..off + count],
+                    &indices[..count],
                     &self.batches[batch_idx].instances,
                     &mut self.instance_scratch,
                     view,
@@ -1059,7 +1045,7 @@ impl Renderer {
                 )?;
                 if uses_prev {
                     fill_prev_instance_chunk(
-                        &self.active_indices_scratch[off..off + count],
+                        &indices[..count],
                         &self.batches[batch_idx].instances,
                         &mut self.prev_instance_scratch,
                         prev_view,
@@ -1074,6 +1060,7 @@ impl Renderer {
                         cast_slice(&self.prev_instance_scratch),
                     )?;
                 }
+                // SAFETY: the mesh buffers and the matching per-instance chunk are bound for this draw.
                 unsafe {
                     self.ctx.DrawIndexedInstanced(
                         mesh_index_count,
@@ -1084,7 +1071,6 @@ impl Renderer {
                     );
                 }
                 draws += 1;
-                off += count;
             }
         }
         Ok(draws)
