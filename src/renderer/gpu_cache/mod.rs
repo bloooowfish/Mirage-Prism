@@ -1,4 +1,6 @@
+mod env_slices;
 mod textures;
+pub(crate) use env_slices::EnvSlicePlan;
 
 use std::collections::HashMap;
 use std::ffi::c_void;

@@ -3575,7 +3575,15 @@ fn r18_multi_envspace_64_obb_sort_and_pack() {
         ..ZoneEnvironment::default()
     };
     let eval = zone.evaluate(12.0);
-    let buf = pack_ambient_param_array_multi(&zone, &eval, Mat4::IDENTITY, 1.0, true, 2, 12.0);
+    let buf = pack_ambient_param_array_multi(
+        &zone,
+        &eval,
+        Mat4::IDENTITY,
+        1.0,
+        &crate::renderer::gpu_cache::EnvSlicePlan::from_loaded([true; 4]),
+        2,
+        12.0,
+    );
 
     let param_num = u32::from_le_bytes(buf[0..4].try_into().unwrap());
     assert_eq!(param_num, 64, "expected 63 finite OBBs + 1 fallback = 64");

@@ -152,6 +152,7 @@ pub struct Renderer {
     light_gobo_srvs: Vec<Option<ID3D11ShaderResourceView>>,
     env: ZoneEnvironment,
     has_cubemap: bool,
+    reflection_mapping: gpu_cache::EnvSlicePlan,
     bounds_min: Vec3,
     bounds_max: Vec3,
     territory_id: u16,
@@ -476,16 +477,17 @@ impl Renderer {
         )?;
 
         let cube_paths = scene.env.unique_env_map_paths();
-        let (reflection_srv, reflection_cube_srv, has_cubemap) =
+        let (reflection_srv, reflection_cube_srv, reflection_mapping) =
             match load_multi_cubemap_array_srv(&device, &ctx, assets, &linear_clamp, &cube_paths) {
-                Ok((arr_srv, cube_srv, count)) => (arr_srv, cube_srv, count > 0),
+                Ok(result) => result,
                 Err(err) => {
                     eprintln!("[renderer] warning: cubemap load failed ({cube_paths:?}): {err:#}");
                     let (arr_srv, cube_srv) = create_black_cube_array_srv(&device)?;
-                    (arr_srv, cube_srv, false)
+                    (arr_srv, cube_srv, gpu_cache::EnvSlicePlan::default())
                 }
             };
 
+        let has_cubemap = reflection_mapping.has_cubemap();
         let sys_tex = SystemTextures::load(&device, assets, &mut gpu)?;
         let bank1 = create_bank1_targets(&device, width, height)?;
         let ssr = SsrPipeline::new(&device, &ctx, assets, width, height)?;
@@ -825,6 +827,7 @@ impl Renderer {
             sss_zero_srv,
             reflection_srv,
             reflection_cube_srv,
+            reflection_mapping,
             sys_tex,
             attenuation_lut_srv,
             white_1x1_srv,

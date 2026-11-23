@@ -25,6 +25,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC,
 };
 
+use super::EnvSlicePlan;
 use crate::assets::GameAssets;
 use crate::assets::shcd::ShcdProgram;
 use crate::renderer::d3d_helpers::{
@@ -170,16 +171,72 @@ pub fn load_multi_cubemap_array_srv(
     assets: &mut GameAssets,
     linear_clamp: &ID3D11SamplerState,
     paths: &[String],
-) -> Result<(ID3D11ShaderResourceView, ID3D11ShaderResourceView, usize)> {
-    if paths.is_empty() {
-        let (arr, cube) = create_black_cube_array_srv(device)?;
-        return Ok((arr, cube, 0));
-    }
-    if paths.len() == 1 {
-        let (arr, cube) = load_cubemap_array_srv(device, assets, &paths[0])?;
-        return Ok((arr, cube, 1));
-    }
+) -> Result<(
+    ID3D11ShaderResourceView,
+    ID3D11ShaderResourceView,
+    EnvSlicePlan,
+)> {
+    let loaded: Vec<_> = paths
+        .iter()
+        .map(|path| match load_cubemap_array_srv(device, assets, path) {
+            Ok(views) => Some(views),
+            Err(err) => {
+                eprintln!("[renderer] warning: skipping cubemap {path}: {err:#}");
+                None
+            }
+        })
+        .collect();
+    assemble_cube_views(device, ctx, assets, linear_clamp, loaded)
+}
 
+type CubeViews = (ID3D11ShaderResourceView, ID3D11ShaderResourceView);
+
+fn assemble_cube_views(
+    device: &ID3D11Device,
+    ctx: &ID3D11DeviceContext,
+    assets: &mut GameAssets,
+    linear_clamp: &ID3D11SamplerState,
+    loaded: Vec<Option<CubeViews>>,
+) -> Result<(
+    ID3D11ShaderResourceView,
+    ID3D11ShaderResourceView,
+    EnvSlicePlan,
+)> {
+    let first_index = loaded.iter().position(Option::is_some);
+    let plan = EnvSlicePlan::from_loaded(loaded.iter().map(Option::is_some));
+    let path_count = loaded.len();
+    let mut valid = loaded.into_iter().flatten();
+    let Some((primary_array, primary_cube)) = valid.next() else {
+        let (array, cube) = create_black_cube_array_srv(device)?;
+        return Ok((array, cube, plan));
+    };
+    let mut cubes = vec![primary_cube.clone()];
+    cubes.extend(valid.map(|(_, cube)| cube));
+    if cubes.len() == 1 {
+        return Ok((primary_array, primary_cube, plan));
+    }
+    match pack_cube_array(device, ctx, assets, linear_clamp, &cubes) {
+        Ok(array) => Ok((array, primary_cube, plan)),
+        Err(err) => {
+            eprintln!("[renderer] warning: cubemap array unavailable, using primary map: {err:#}");
+            let primary_plan =
+                EnvSlicePlan::from_loaded((0..path_count).map(|i| Some(i) == first_index));
+            Ok((primary_array, primary_cube, primary_plan))
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "reflection_tests.rs"]
+mod reflection_tests;
+
+fn pack_cube_array(
+    device: &ID3D11Device,
+    ctx: &ID3D11DeviceContext,
+    assets: &mut GameAssets,
+    linear_clamp: &ID3D11SamplerState,
+    cube_srvs: &[ID3D11ShaderResourceView],
+) -> Result<ID3D11ShaderResourceView> {
     let shcd_bytes = assets
         .read_bytes("shader/sm5/compute/CopyEnvLocation.shcd")
         .context("Missing shader/sm5/compute/CopyEnvLocation.shcd")?;
@@ -190,22 +247,6 @@ pub fn load_multi_cubemap_array_srv(
         device.CreateComputeShader(&prog.bytecode, None, Some(&mut cs))?;
     }
     let cs = cs.ok_or_else(|| anyhow!("CreateComputeShader (CopyEnvLocation) returned null"))?;
-
-    let mut cube_srvs = Vec::with_capacity(paths.len());
-    for p in paths {
-        match load_cubemap_array_srv(device, assets, p) {
-            Ok((_arr, cube)) => cube_srvs.push(cube),
-            Err(err) => eprintln!("[renderer] warning: skipping cubemap {p}: {err:#}"),
-        }
-    }
-    if cube_srvs.is_empty() {
-        let (arr, cube) = create_black_cube_array_srv(device)?;
-        return Ok((arr, cube, 0));
-    }
-    if cube_srvs.len() == 1 {
-        let (arr, cube) = load_cubemap_array_srv(device, assets, &paths[0])?;
-        return Ok((arr, cube, 1));
-    }
 
     const CUBE_SIZE: u32 = 128;
     const MIP_LEVELS: u32 = 8;
@@ -290,23 +331,7 @@ pub fn load_multi_cubemap_array_srv(
         device.CreateShaderResourceView(&array_tex, Some(&arr_srv_desc), Some(&mut array_srv))?;
     }
 
-    let mut cube0_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
-        Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
-        ViewDimension: D3D11_SRV_DIMENSION_TEXTURECUBE,
-        ..Default::default()
-    };
-    cube0_desc.Anonymous.TextureCube.MipLevels = MIP_LEVELS;
-    let mut cube0_srv = None;
-    // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
-    unsafe {
-        device.CreateShaderResourceView(&array_tex, Some(&cube0_desc), Some(&mut cube0_srv))?;
-    }
-
-    Ok((
-        array_srv.ok_or_else(|| anyhow!("CreateShaderResourceView (multi cube array) null"))?,
-        cube0_srv.ok_or_else(|| anyhow!("CreateShaderResourceView (multi cube0) null"))?,
-        cube_srvs.len(),
-    ))
+    array_srv.ok_or_else(|| anyhow!("CreateShaderResourceView (multi cube array) null"))
 }
 
 /// Generates a seamless 32x32x32 3D caustics interference volume (`water.shpk` `g_SamplerCaustics`).

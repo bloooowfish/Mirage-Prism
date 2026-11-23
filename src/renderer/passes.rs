@@ -420,7 +420,12 @@ impl Renderer {
         );
         update_dynamic_buffer(&self.ctx, &self.cb_water, &water_bytes)?;
         let env_loc_idx = self.env.select_env_location_slice(camera.pos) as u32;
-        self.update_ambient_single_cb(view, eval_env, level_scale, env_loc_idx)?;
+        self.update_ambient_single_cb(
+            view,
+            eval_env,
+            level_scale,
+            self.reflection_mapping.physical(env_loc_idx),
+        )?;
 
         let rtvs = [
             Some(self.bank1.gbuf_rtv[0].clone()),
@@ -547,12 +552,17 @@ impl Renderer {
             eval_env,
             view,
             level_scale,
-            self.has_cubemap,
+            &self.reflection_mapping,
             env_loc_idx,
             options.eorzea_hour,
         );
         update_dynamic_buffer(&self.ctx, &self.cb_ambient_array, &amb_bytes)?;
-        self.update_ambient_single_cb(view, eval_env, level_scale, env_loc_idx)?;
+        self.update_ambient_single_cb(
+            view,
+            eval_env,
+            level_scale,
+            self.reflection_mapping.physical(env_loc_idx),
+        )?;
 
         unsafe {
             self.ctx
