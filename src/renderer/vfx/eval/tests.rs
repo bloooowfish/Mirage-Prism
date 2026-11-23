@@ -128,3 +128,35 @@ fn retail_models_emit_a_draw_for_each_visible_simulated_particle() {
     );
     assert!(multi > 0 && max_alive > 1);
 }
+
+#[test]
+fn parent_color_snapshot_and_live_mode_use_different_owner_frames() {
+    use crate::assets::avfx::{ColorInheritance, EmitterColor, ParentColorSource};
+    use std::sync::Arc;
+    let mut color = EmitterColor::default();
+    color.alpha.keys = vec![(0., 0.), (10., 1.)];
+    let source = ParentColorSource {
+        mode: ColorInheritance::AtBirth,
+        color: Arc::new(color),
+        start: 0.,
+        loop_start: 0.,
+        loop_end: 0.,
+    };
+    let mut desc = AvfxParticleDesc {
+        parent_colors: vec![source],
+        ..Default::default()
+    };
+    let mut pool = EmitterPoolState::new(&desc, 1, 7);
+    pool.emitter_age_frames = 8.;
+    let mut p = pool.particles[0].clone();
+    p.emitter_frame_at_birth = 2.;
+    assert_eq!(
+        pool.parent_tint(&desc, [1.; 4], Some(&p)),
+        [1., 1., 1., 0.2]
+    );
+    desc.parent_colors[0].mode = ColorInheritance::Live;
+    assert_eq!(
+        pool.parent_tint(&desc, [1.; 4], Some(&p)),
+        [1., 1., 1., 0.8]
+    );
+}

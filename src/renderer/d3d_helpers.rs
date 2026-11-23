@@ -463,6 +463,7 @@ pub(super) fn create_simple_sampler(
     device: &ID3D11Device,
     filter: D3D11_FILTER,
     addr: D3D11_TEXTURE_ADDRESS_MODE,
+    max_lod: f32,
 ) -> Result<ID3D11SamplerState> {
     let desc = D3D11_SAMPLER_DESC {
         Filter: filter,
@@ -474,7 +475,7 @@ pub(super) fn create_simple_sampler(
         ComparisonFunc: D3D11_COMPARISON_NEVER,
         BorderColor: [0.0; 4],
         MinLOD: 0.0,
-        MaxLOD: f32::MAX,
+        MaxLOD: max_lod,
     };
     let mut s = None;
     // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
@@ -602,6 +603,13 @@ pub(super) fn create_additive_blend_state_hdr(device: &ID3D11Device) -> Result<I
 }
 
 pub(super) fn create_depth_read_only_ds(device: &ID3D11Device) -> Result<ID3D11DepthStencilState> {
+    create_reverse_depth_ds(device, D3D11_DEPTH_WRITE_MASK_ZERO)
+}
+
+pub(super) fn create_reverse_depth_ds(
+    device: &ID3D11Device,
+    write_mask: windows::Win32::Graphics::Direct3D11::D3D11_DEPTH_WRITE_MASK,
+) -> Result<ID3D11DepthStencilState> {
     let op = D3D11_DEPTH_STENCILOP_DESC {
         StencilFailOp: D3D11_STENCIL_OP_KEEP,
         StencilDepthFailOp: D3D11_STENCIL_OP_KEEP,
@@ -610,7 +618,7 @@ pub(super) fn create_depth_read_only_ds(device: &ID3D11Device) -> Result<ID3D11D
     };
     let desc = D3D11_DEPTH_STENCIL_DESC {
         DepthEnable: true.into(),
-        DepthWriteMask: D3D11_DEPTH_WRITE_MASK_ZERO,
+        DepthWriteMask: write_mask,
         DepthFunc: D3D11_COMPARISON_GREATER_EQUAL,
         StencilEnable: false.into(),
         StencilReadMask: 0,

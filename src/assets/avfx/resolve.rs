@@ -1,4 +1,4 @@
-use super::{AvfxBinder, AvfxEmitterParams, AvfxParticleDesc};
+use super::{AvfxBinder, AvfxEmitterParams, AvfxParticleDesc, ColorInheritance, ParentColorSource};
 use glam::{EulerRot, Mat4, Vec3};
 
 #[derive(Clone, Copy)]
@@ -6,6 +6,7 @@ pub(super) struct EmitItemLink {
     pub(super) enabled: bool,
     pub(super) target_idx: usize,
     pub(super) count: u8,
+    pub(super) color_inheritance: ColorInheritance,
     pub(super) spawn_on_start: bool,
     pub(super) override_life: Option<f32>,
     pub(super) override_variation: u32,
@@ -35,13 +36,36 @@ impl EmitTransform {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Parent {
+    colors: Vec<ParentColorSource>,
     world: Mat4,
     start: f32,
     life: Option<f32>,
     variation: u32,
     binder: Option<usize>,
+}
+
+impl Parent {
+    fn colors_for(
+        &self,
+        emitter: &AvfxEmitterParams,
+        mode: ColorInheritance,
+    ) -> Vec<ParentColorSource> {
+        if mode == ColorInheritance::None {
+            return Vec::new();
+        }
+        let mut colors = Vec::with_capacity(self.colors.len() + 1);
+        colors.push(ParentColorSource {
+            mode,
+            color: emitter.color.clone(),
+            start: self.start,
+            loop_start: emitter.loop_start,
+            loop_end: emitter.loop_end,
+        });
+        colors.extend_from_slice(&self.colors);
+        colors
+    }
 }
 
 struct Resolver<'a> {
@@ -69,6 +93,7 @@ impl Resolver<'_> {
             instance.emit_rot = e.static_tf.rot;
             instance.emit_scale = e.static_tf.scale;
             instance.emit = e.params.clone();
+            instance.parent_colors = parent.colors_for(&e.params, link.color_inheritance);
             instance.emit.start_frame = parent.start + link.start_frame;
             instance.emit.create_prob = link.create_prob;
             instance.emit_override_life = link.override_life.or(parent.life);
@@ -100,6 +125,7 @@ impl Resolver<'_> {
             self.walk(
                 link.target_idx,
                 Parent {
+                    colors: parent.colors_for(&e.params, link.color_inheritance),
                     world,
                     start: parent.start + link.start_frame,
                     life: link.override_life.or(parent.life),
@@ -159,6 +185,7 @@ pub(super) fn resolve_particle_instances(
             resolver.walk(
                 node,
                 Parent {
+                    colors: Vec::new(),
                     world: Mat4::IDENTITY,
                     start: 0.,
                     life: None,

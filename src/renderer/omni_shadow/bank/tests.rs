@@ -201,3 +201,23 @@ fn graphics_estate_shadows_drain_and_stay_idle_for_120_frames() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn sqpack_projected_light_uses_the_retail_base_mip_sampler() -> Result<()> {
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, D3D11_SAMPLER_DESC, D3D11_TEXTURE_ADDRESS_CLAMP,
+    };
+
+    let (mut assets, scene) = load_estate()?;
+    let renderer = Renderer::new(None, 64, 64, &mut assets, &scene)?;
+    let mut desc = D3D11_SAMPLER_DESC::default();
+    // SAFETY: The live device sampler writes its descriptor into our local value.
+    unsafe { renderer.states.projected_light_sampler.GetDesc(&mut desc) };
+    assert_eq!(desc.Filter, D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT);
+    assert_eq!(
+        [desc.AddressU, desc.AddressV, desc.AddressW],
+        [D3D11_TEXTURE_ADDRESS_CLAMP; 3]
+    );
+    assert_eq!((desc.MinLOD, desc.MaxLOD), (0.0, 0.0));
+    Ok(())
+}

@@ -30,6 +30,7 @@ struct CachedSgb {
     sgb: Sgb,
     common_behavior: Option<String>,
     default_stain_id: u8,
+    receives_room_brightness: bool,
     post_color_flags: HashMap<u32, [u8; 4]>,
     timelines: SgbTimelineData,
     member_overrides: HashMap<u32, MemberOverrideMap>,
@@ -274,6 +275,9 @@ impl<'a> SceneBuilder<'a> {
                     sgb: parsed,
                     common_behavior: crate::scene::obsb::common_path(&bytes).map(str::to_owned),
                     default_stain_id,
+                    receives_room_brightness: crate::scene::sgb::sgb_receives_room_brightness(
+                        &bytes,
+                    ),
                     post_color_flags: flags,
                     timelines,
                     member_overrides,
@@ -289,6 +293,13 @@ impl<'a> SceneBuilder<'a> {
             cached.default_stain_id
         };
         let eff_stain_linear = self.assets.stain_rgb(eff_stain_id);
+        // BrightDisp updates direct layout BG parts. For placed groups the root's
+        // housing flag gates the whole BG/SG child traversal (0x1406F94C0, 0x140702E90).
+        let receives_room_brightness = if placed_root {
+            cached.receives_room_brightness
+        } else {
+            inherited.receives_room_brightness
+        };
         let mut client_paths = ClientPathCollection::default();
         for section in &cached.sgb.sections {
             for lg in &section.layer_groups {
@@ -328,6 +339,7 @@ impl<'a> SceneBuilder<'a> {
                             &LayerContext {
                                 inherited: InheritanceContext {
                                     stain_id: eff_stain_id,
+                                    receives_room_brightness,
                                     tag_prefix: &sub_tag,
                                     ..inherited
                                 },

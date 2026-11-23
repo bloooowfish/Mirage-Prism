@@ -60,6 +60,21 @@ pub(super) struct VfxFrame<'a> {
     pub(super) cam_right: Vec3,
 }
 impl VfxRenderer {
+    pub(super) fn geometry_depth_state<'a>(
+        &'a self,
+        pass: &VfxFrame<'a>,
+        desc: &crate::assets::avfx::AvfxParticleDesc,
+    ) -> &'a ID3D11DepthStencilState {
+        // 0x1403E119A..11B8: DsDt and DsDw become bits 8 and 9. 0x140386FD0 packs test/write independently.
+        if !desc.depth_test {
+            pass.ds_disabled
+        } else if desc.depth_write {
+            &self.depth_write_state
+        } else {
+            pass.ds_read_only
+        }
+    }
+
     pub(super) fn render_native_apricot(&mut self, pass: &VfxFrame) -> Result<usize> {
         let VfxFrame {
             ctx, ds_read_only, ..
@@ -104,6 +119,7 @@ impl VfxRenderer {
         unsafe {
             let empty_ps: [Option<ID3D11ShaderResourceView>; 12] = Default::default();
             ctx.PSSetShaderResources(0, Some(&empty_ps));
+            ctx.OMSetDepthStencilState(ds_read_only, 0);
         }
         Ok(draws)
     }

@@ -385,13 +385,13 @@ fn r9_local_light_intensity_sq_and_range() {
 
 #[test]
 fn r10_bgpart_flags_and_housing_ssao() {
-    let f_off = crate::renderer::encode_instance_sky_vis(0.75, true, false);
-    let f_on = crate::renderer::encode_instance_sky_vis(0.75, true, true);
+    let f_off = crate::renderer::encode_instance_sky_vis(Some(0.75), true, false);
+    let f_on = crate::renderer::encode_instance_sky_vis(Some(0.75), true, true);
     assert!((f_off.abs() - 0.75).abs() < 1e-6);
     assert_eq!(f_off, -f_on);
 
-    let bg_off = crate::renderer::encode_instance_sky_vis(0.75, false, false);
-    let bg_on = crate::renderer::encode_instance_sky_vis(0.75, false, true);
+    let bg_off = crate::renderer::encode_instance_sky_vis(Some(0.75), false, false);
+    let bg_on = crate::renderer::encode_instance_sky_vis(Some(0.75), false, true);
     assert_eq!(bg_off, bg_on);
 
     if let Ok(mut assets) = crate::assets::GameAssets::open(game_dir())

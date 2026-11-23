@@ -1,4 +1,5 @@
 use super::*;
+use windows::Win32::Graphics::Direct3D11::D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
 
 pub(super) struct RenderPipelineStates {
     pub(super) raster: RasterizerStates,
@@ -16,6 +17,7 @@ pub(super) struct RenderPipelineStates {
     pub(super) point_wrap: ID3D11SamplerState,
     pub(super) linear_clamp: ID3D11SamplerState,
     pub(super) linear_wrap: ID3D11SamplerState,
+    pub(super) projected_light_sampler: ID3D11SamplerState,
     pub(super) bs_opaque: ID3D11BlendState,
     pub(super) bs_additive: ID3D11BlendState,
     pub(super) bs_additive_hdr: ID3D11BlendState,
@@ -215,23 +217,34 @@ impl RenderPipelineStates {
             device,
             D3D11_FILTER_MIN_MAG_MIP_POINT,
             D3D11_TEXTURE_ADDRESS_CLAMP,
+            f32::MAX,
         )?;
         let point_wrap = create_simple_sampler(
             device,
             D3D11_FILTER_MIN_MAG_MIP_POINT,
             D3D11_TEXTURE_ADDRESS_WRAP,
+            f32::MAX,
         )?;
         let linear_clamp = create_simple_sampler(
             device,
             D3D11_FILTER_MIN_MAG_MIP_LINEAR,
             D3D11_TEXTURE_ADDRESS_CLAMP,
+            f32::MAX,
         )?;
         let linear_wrap = create_simple_sampler(
             device,
             D3D11_FILTER_MIN_MAG_MIP_LINEAR,
             D3D11_TEXTURE_ADDRESS_WRAP,
+            f32::MAX,
         )?;
 
+        // Retail Flat draw 0x1402D0DAC binds sampler key 0x26A (bilinear, mip 0).
+        let projected_light_sampler = create_simple_sampler(
+            device,
+            D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT,
+            D3D11_TEXTURE_ADDRESS_CLAMP,
+            0.0,
+        )?;
         let sys_tex = SystemTextures::load(device, assets, gpu)?;
         let attenuation_lut_srv =
             gpu.get_or_load_texture(device, assets, "common/graphics/texture/-attenuation.tex")?;
@@ -288,6 +301,7 @@ impl RenderPipelineStates {
             point_wrap,
             linear_clamp,
             linear_wrap,
+            projected_light_sampler,
 
             bs_opaque,
             bs_additive,

@@ -243,7 +243,9 @@ fn authored_brightness_preserves_zero_and_hdr_without_blend_dependent_caps() {
             additive,
             ..Default::default()
         };
-        let evaluate = |d: &AvfxParticleDesc| compute_particle_tint_rgba(d, [1.; 4], 0., 1., true);
+        let evaluate = |d: &AvfxParticleDesc| {
+            compute_particle_tint_rgba(d, [1.; 4], 0., 1., Default::default())
+        };
         assert_eq!(evaluate(&desc), [2., 5., 10., 1.]);
         desc.brightness = 0.;
         assert_eq!(evaluate(&desc), [0., 0., 0., 1.]);

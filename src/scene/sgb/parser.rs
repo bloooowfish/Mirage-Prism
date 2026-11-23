@@ -503,16 +503,29 @@ fn collect_layer_sg_overrides(
 /// Reads retail `SharedGroupStainInfo.DefaultStainIndex` from raw `.sgb` `SCN1` housing settings
 /// (`SharedGroup::LoadSgbHousingData` `0x140703fb4..0x140704145`: `*(i32*)(SCN1_payload + 0x2c)` -> `byte[0]`).
 pub fn extract_sgb_default_stain(sgb_bytes: &[u8]) -> u8 {
-    let Some(scn) = find_scn1_chunk(sgb_bytes) else {
-        return 0;
+    sgb_housing_settings(sgb_bytes)
+        .and_then(|s| s.first().copied())
+        .unwrap_or(0)
+}
+
+/// SharedGroup::SetupHousingSettings (7.58 0x14070405F) copies the first
+/// attribute byte to bit 0 of the placed group's housing flags.
+pub(crate) fn sgb_receives_room_brightness(sgb_bytes: &[u8]) -> bool {
+    let Some(settings) = sgb_housing_settings(sgb_bytes) else {
+        return false;
     };
-    let scn_payload = scn + 8;
-    let extra_off = read_i32(sgb_bytes, scn_payload + 0x2c).unwrap_or(0);
-    if extra_off > 0 {
-        return scn_payload
-            .checked_add(extra_off as usize)
-            .and_then(|o| sgb_bytes.get(o).copied())
-            .unwrap_or(0);
-    }
-    0
+    let offset = read_i32(settings, 0x30)
+        .ok()
+        .and_then(|v| usize::try_from(v).ok());
+    offset
+        .filter(|&off| off != 0)
+        .and_then(|off| settings.get(off))
+        .is_some_and(|&byte| byte != 0)
+}
+
+fn sgb_housing_settings(sgb_bytes: &[u8]) -> Option<&[u8]> {
+    let start = find_scn1_chunk(sgb_bytes)? + 8;
+    let payload = sgb_bytes.get(start..)?;
+    let offset = usize::try_from(read_i32(payload, 0x2c).ok()?).ok()?;
+    (offset > 0).then(|| payload.get(offset..)).flatten()
 }

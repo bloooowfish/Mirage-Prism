@@ -104,6 +104,7 @@ pub(super) fn build_prepared_batches(
                     root_world: item.root_world,
                     stain_linear: item.stain_linear,
                     is_furniture: item.is_furniture,
+                    receives_room_brightness: item.receives_room_brightness,
                     owner_furniture_id: item.owner_furniture_id,
                     is_chandelier: item.is_chandelier,
                     cast_dir_shadow: item.cast_dir_shadow,
@@ -494,8 +495,11 @@ fn fill_instance_chunk(
         scratch[off..off + 4].copy_from_slice(&mv_t.x_axis.to_array());
         scratch[off + 4..off + 8].copy_from_slice(&mv_t.y_axis.to_array());
         scratch[off + 8..off + 12].copy_from_slice(&mv_t.z_axis.to_array());
-        scratch[off + 12] =
-            encode_instance_sky_vis(sky_vis, inst.is_furniture, enable_housing_ssao);
+        scratch[off + 12] = encode_instance_sky_vis(
+            inst.receives_room_brightness.then_some(sky_vis),
+            inst.is_furniture,
+            enable_housing_ssao,
+        );
         scratch[off + 13] = elapsed_sec; // m_WavingAnimTime (`bguvscroll.shpk`)
         scratch[off + 14] = (elapsed_sec * 1.9 + inst_idx as f32 * 1.618).sin(); // m_WavingAnimNoize
         scratch[off + 15] = instance_dither_alpha(cam_pos, inst); // m_DitherAlpha
@@ -534,8 +538,11 @@ fn fill_prev_instance_chunk(
         scratch[off..off + 4].copy_from_slice(&mv_prev_t.x_axis.to_array());
         scratch[off + 4..off + 8].copy_from_slice(&mv_prev_t.y_axis.to_array());
         scratch[off + 8..off + 12].copy_from_slice(&mv_prev_t.z_axis.to_array());
-        scratch[off + 12] =
-            encode_instance_sky_vis(sky_vis, inst.is_furniture, enable_housing_ssao);
+        scratch[off + 12] = encode_instance_sky_vis(
+            inst.receives_room_brightness.then_some(sky_vis),
+            inst.is_furniture,
+            enable_housing_ssao,
+        );
         scratch[off + 13] = prev_elapsed_sec;
         scratch[off + 14] = (prev_elapsed_sec * 1.9 + inst_idx as f32 * 1.618).sin();
         scratch[off + 15] = instance_dither_alpha(cam_pos, inst);

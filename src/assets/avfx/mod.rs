@@ -1,5 +1,9 @@
+mod color_variation;
 mod model;
+mod parent_color;
+pub(crate) use color_variation::{ColorSample, ColorVariation};
 mod parser;
+pub(crate) use parent_color::{ColorInheritance, EmitterColor, ParentColorSource};
 mod resolve;
 
 pub use parser::parse_avfx;
@@ -205,8 +209,7 @@ pub struct AvfxEmitterParams {
     pub pos_curves: [AvfxCurve1; 3],
     pub rot_curves: [AvfxCurve1; 3],
     pub scl_curves: [AvfxCurve1; 3],
-    pub col_rgb: AvfxCurve3,
-    pub col_a: AvfxCurve1,
+    pub(crate) color: std::sync::Arc<EmitterColor>,
     pub start_frame: f32,
     pub create_prob: f32,
 }
@@ -236,8 +239,7 @@ impl Default for AvfxEmitterParams {
             pos_curves: Default::default(),
             rot_curves: Default::default(),
             scl_curves: Default::default(),
-            col_rgb: AvfxCurve3::default(),
-            col_a: AvfxCurve1::default(),
+            color: Default::default(),
             start_frame: 0.0,
             create_prob: 100.0,
         }
@@ -543,6 +545,8 @@ pub struct AvfxParticleDesc {
     pub dir_light_enabled: bool,
     pub point_light_enabled: bool,
     pub depth_offset: f32,
+    pub depth_test: bool,
+    pub depth_write: bool,
     #[expect(
         dead_code,
         reason = "Retain the authored layer alongside its derived Apricot bucket."
@@ -567,6 +571,8 @@ pub struct AvfxParticleDesc {
     pub col_scla: AvfxCurve1,
     pub bri_curve: AvfxCurve1,
     pub emit_count: u8,
+    pub(crate) color_variation: Option<Box<ColorVariation>>,
+    pub(crate) parent_colors: Vec<ParentColorSource>,
     pub spawn_on_start: bool,
     pub initial_age_frames: f32,
     pub loop_start_frames: f32,
@@ -615,6 +621,8 @@ impl Default for AvfxParticleDesc {
             dir_light_enabled: false,
             point_light_enabled: false,
             depth_offset: 0.0,
+            depth_test: true,
+            depth_write: false,
             draw_layer: 0,
             render_bucket: ApricotRenderBucket::Pass11MainVfx,
             rot_base_dir: 0,
@@ -635,6 +643,8 @@ impl Default for AvfxParticleDesc {
             col_scla: AvfxCurve1::default(),
             bri_curve: AvfxCurve1::default(),
             emit_count: 1,
+            color_variation: None,
+            parent_colors: Vec::new(),
             spawn_on_start: false,
             initial_age_frames: 0.,
             loop_start_frames: 0.0,

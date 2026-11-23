@@ -1,5 +1,5 @@
 use super::sim::{EmitterPoolState, SimulatedParticle, eval_emit_transform};
-use crate::assets::avfx::AvfxParticleDesc;
+use crate::assets::avfx::{AvfxParticleDesc, ColorSample};
 use glam::{EulerRot, Mat4, Vec3, Vec4};
 
 pub(super) fn eval_life_frame(desc: &AvfxParticleDesc, elapsed_sec: f32, phase: f32) -> (f32, f32) {
@@ -27,9 +27,14 @@ fn compute_tint_rgba_core(
     life_fade: f32,
     extra_rgb: [f32; 3],
     extra_a: f32,
+    sample: ColorSample,
 ) -> [f32; 4] {
-    let c = desc.col_rgb.eval(frame, desc.color);
-    let a_curve = desc.col_a.eval(frame, 1.0).clamp(0.0, 1.0);
+    let mut c = desc.col_rgb.eval(frame, desc.color);
+    let mut a_curve = desc.col_a.eval(frame, 1.0);
+    if let Some(variation) = &desc.color_variation {
+        variation.apply(&mut c, &mut a_curve, frame, sample);
+    }
+    let a_curve = a_curve.clamp(0., 1.);
     let scla = desc.col_scla.eval(frame, 1.0).clamp(0.0, 8.0);
     // The retail Apricot color evaluator multiplies RGB by Bri (0x14039B390).
     let bri_scale = desc.bri_curve.eval(frame, desc.brightness).max(0.);
@@ -47,9 +52,17 @@ pub(super) fn compute_tint_rgba(
     inst_tint: [f32; 4],
     frame: f32,
     life_fade: f32,
-    _is_model: bool,
+    sample: ColorSample,
 ) -> [f32; 4] {
-    compute_tint_rgba_core(desc, inst_tint, frame, life_fade, [1.0, 1.0, 1.0], 1.0)
+    compute_tint_rgba_core(
+        desc,
+        inst_tint,
+        frame,
+        life_fade,
+        [1.0, 1.0, 1.0],
+        1.0,
+        sample,
+    )
 }
 
 pub(crate) fn compute_particle_tint_rgba(
@@ -57,13 +70,29 @@ pub(crate) fn compute_particle_tint_rgba(
     inst_tint: [f32; 4],
     frame: f32,
     life_fade: f32,
-    _is_model: bool,
+    sample: ColorSample,
 ) -> [f32; 4] {
     if let Some(smpl) = &desc.simple {
         let sc = smpl.eval_color(frame);
-        compute_tint_rgba_core(desc, inst_tint, frame, 1.0, [sc[0], sc[1], sc[2]], sc[3])
+        compute_tint_rgba_core(
+            desc,
+            inst_tint,
+            frame,
+            1.0,
+            [sc[0], sc[1], sc[2]],
+            sc[3],
+            sample,
+        )
     } else {
-        compute_tint_rgba_core(desc, inst_tint, frame, life_fade, [1.0, 1.0, 1.0], 1.0)
+        compute_tint_rgba_core(
+            desc,
+            inst_tint,
+            frame,
+            life_fade,
+            [1.0, 1.0, 1.0],
+            1.0,
+            sample,
+        )
     }
 }
 
@@ -190,10 +219,11 @@ impl ModelEmitter<'_> {
         } else {
             eval_life_frame(desc, camera.elapsed_sec, self.phase)
         };
+        let tint = self.pool.parent_tint(desc, self.tint, particle);
         let mut color_sqrt = if particle.is_some() {
-            compute_particle_tint_rgba(desc, self.tint, frame, fade, true)
+            compute_particle_tint_rgba(desc, tint, frame, fade, self.pool.color_sample(particle))
         } else {
-            compute_tint_rgba(desc, self.tint, frame, fade, true)
+            compute_tint_rgba(desc, tint, frame, fade, self.pool.color_sample(particle))
         };
         color_sqrt[3] *= self.alpha_scale;
         if color_sqrt[3] <= 0.005 {

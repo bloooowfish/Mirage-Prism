@@ -63,6 +63,7 @@ impl VfxRenderer {
                 let bs = self.blend_states.get(&em.desc, false);
                 // SAFETY: All pipeline states are live handles created for this device and are retained during submission.
                 unsafe {
+                    ctx.OMSetDepthStencilState(self.geometry_depth_state(pass, &em.desc), 0);
                     ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
                 }
                 update_apricot_common_instance_cbs(
@@ -157,6 +158,7 @@ impl VfxRenderer {
                 let bs = self.blend_states.get(&em.desc, false);
                 // SAFETY: All pipeline states are live handles created for this device and are retained during submission.
                 unsafe {
+                    ctx.OMSetDepthStencilState(self.geometry_depth_state(pass, &em.desc), 0);
                     ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
                 }
                 update_apricot_common_instance_cbs(

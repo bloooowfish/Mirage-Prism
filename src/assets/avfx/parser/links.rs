@@ -34,6 +34,7 @@ pub(super) fn parse_312b_item_links(data: &[u8], crc_count: u8) -> Vec<EmitItemL
         let mut authored_count = 1;
         let mut ov_enb = false;
         let mut spawn_on_start = false;
+        let mut color_inheritance = super::super::ColorInheritance::None;
         let mut variation = 0;
         let mut ov_life = 60.0f32;
         let mut start_frame = 0.0f32;
@@ -57,6 +58,11 @@ pub(super) fn parse_312b_item_links(data: &[u8], crc_count: u8) -> Vec<EmitItemL
                     {
                         target = Some(t as usize);
                     }
+                }
+                "PICo" => {
+                    color_inheritance = super::super::ColorInheritance::from_tag(
+                        read_i32_le(data, sps).unwrap_or(0),
+                    );
                 }
                 "CrTm" => spawn_on_start = read_i32_le(data, sps) == Some(1),
                 "CrCn" => authored_count = read_i32_le(data, sps).unwrap_or(1),
@@ -92,6 +98,7 @@ pub(super) fn parse_312b_item_links(data: &[u8], crc_count: u8) -> Vec<EmitItemL
                 enabled,
                 target_idx,
                 count,
+                color_inheritance,
                 spawn_on_start,
                 override_life: ov_enb.then_some(ov_life),
                 override_variation: variation,

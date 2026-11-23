@@ -234,6 +234,7 @@ impl VfxRenderer {
         let bs = self.blend_states.get(&md.desc, false);
         // SAFETY: All pipeline states are live handles created for this device and are retained during submission.
         unsafe {
+            ctx.OMSetDepthStencilState(self.geometry_depth_state(pass, &md.desc), 0);
             ctx.RSSetState(rs);
             ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
             let stride = 36u32;

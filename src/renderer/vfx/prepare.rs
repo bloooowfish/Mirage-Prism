@@ -64,6 +64,10 @@ impl VfxRenderer {
             flat_dist_srv,
             flat_normal_srv,
             samplers,
+            depth_write_state: crate::renderer::d3d_helpers::create_reverse_depth_ds(
+                device,
+                windows::Win32::Graphics::Direct3D11::D3D11_DEPTH_WRITE_MASK_ALL,
+            )?,
             blend_states,
             native_apricot,
             sim_clock: VfxClock::default(),

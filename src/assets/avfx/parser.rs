@@ -703,6 +703,51 @@ fn parse_life_frames(data: &[u8], start: usize, end: usize) -> f32 {
     -1.0
 }
 
+fn parse_color_variation(
+    data: &[u8],
+    start: usize,
+    end: usize,
+) -> Option<Box<super::ColorVariation>> {
+    let mut variation = None;
+    for (tag, ps, pe) in color_children(data, start, end) {
+        if let Some(channel) = ["RanR", "RanG", "RanB", "RanA"]
+            .iter()
+            .position(|k| *k == tag)
+        {
+            let mode = color_children(data, ps, pe)
+                .find_map(|(k, p, _)| (k == "RanT").then(|| read_i32_le(data, p).unwrap_or(0)))
+                .unwrap_or(0);
+            if (0..=5).contains(&mode) {
+                let random =
+                    variation.get_or_insert_with(|| Box::new(super::ColorVariation::default()));
+                random.channels[channel] = Some((mode as u8, parse_curve_1(data, ps, pe)));
+            }
+        }
+    }
+    variation
+}
+
+fn color_children(
+    data: &[u8],
+    mut start: usize,
+    end: usize,
+) -> impl Iterator<Item = (String, usize, usize)> + '_ {
+    std::iter::from_fn(move || {
+        if start + 8 > end {
+            return None;
+        }
+        let len = usize::try_from(read_i32_le(data, start + 4)?).ok()?;
+        let tag = decode_tag(data.get(start..start + 4)?);
+        let payload = start + 8;
+        let stop = payload.checked_add(len)?;
+        if stop > end {
+            return None;
+        }
+        start = payload.checked_add((len + 3) & !3)?;
+        Some((tag, payload, stop))
+    })
+}
+
 fn parse_col_block(
     data: &[u8],
     start: usize,
@@ -712,17 +757,7 @@ fn parse_col_block(
     let mut alpha = AvfxCurve1::default();
     let mut scla = AvfxCurve1::default();
     let mut bri = AvfxCurve1::default();
-    let mut pos = start;
-    while pos + 8 <= end {
-        let tag = decode_tag(&data[pos..pos + 4]);
-        let sz_i = read_i32_le(data, pos + 4).unwrap_or(0);
-        if sz_i < 0 {
-            break;
-        }
-        let sz = sz_i as usize;
-        let ps = pos + 8;
-        let pe = (ps + sz).min(end);
-        let next_pos = ps.saturating_add((sz + 3) & !3);
+    for (tag, ps, pe) in color_children(data, start, end) {
         match tag.as_str() {
             "RGB" => rgb = parse_curve_3(data, ps, pe),
             "A" => alpha = parse_curve_1(data, ps, pe),
@@ -730,10 +765,6 @@ fn parse_col_block(
             "Bri" => bri = parse_curve_1(data, ps, pe),
             _ => {}
         }
-        if next_pos <= pos {
-            break;
-        }
-        pos = next_pos;
     }
     (rgb, alpha, scla, bri)
 }
@@ -778,9 +809,13 @@ fn parse_emit_chunk(
             "Rot" => params.rot_curves = parse_axis_curves(data, ps, pe),
             "Scl" => params.scl_curves = parse_axis_curves(data, ps, pe),
             "Col" => {
-                let (rgb, a, _, _) = parse_col_block(data, ps, pe);
-                params.col_rgb = rgb;
-                params.col_a = a;
+                let (rgb, alpha, alpha_scale, brightness) = parse_col_block(data, ps, pe);
+                params.color = std::sync::Arc::new(super::EmitterColor {
+                    rgb,
+                    alpha,
+                    alpha_scale,
+                    brightness,
+                });
             }
             "Data" => {
                 let mut sp = ps;
@@ -920,7 +955,10 @@ fn parse_ptcl_chunk(
     let mut tr = AvfxReflectionBinding::default();
     let mut tp = AvfxPaletteBinding::default();
     let mut apply_tonemap = false;
+    let mut color_variation = None;
     let mut soft_particle = false;
+    let mut depth_write = false;
+    let mut depth_test = true;
     let mut cull_mode = 0u8;
     let mut dir_light_enabled = false;
     let mut point_light_enabled = false;
@@ -954,6 +992,8 @@ fn parse_ptcl_chunk(
                 };
             }
             "bATM" => apply_tonemap = read_i32_le(data, ps).unwrap_or(0) != 0,
+            "DsDt" => depth_test = read_i32_le(data, ps).unwrap_or(1) != 0,
+            "DsDw" => depth_write = read_i32_le(data, ps).unwrap_or(0) != 0,
             "DsSp" => soft_particle = read_i32_le(data, ps).unwrap_or(0) != 0,
             "bSCt" => use_simple = read_i32_le(data, ps).unwrap_or(0) != 0,
             "Smpl" => parsed_simple = Some(parse_smpl_chunk(data, ps, pe)),
@@ -974,7 +1014,10 @@ fn parse_ptcl_chunk(
             "Pos" => pos_curves = parse_axis_curves(data, ps, pe),
             "Rot" => rot_curves = parse_axis_curves(data, ps, pe),
             "Scl" => scl_curves = parse_axis_curves(data, ps, pe),
-            "Col" => (col_rgb, col_a, col_scla, bri_curve) = parse_col_block(data, ps, pe),
+            "Col" => {
+                (col_rgb, col_a, col_scla, bri_curve) = parse_col_block(data, ps, pe);
+                color_variation = parse_color_variation(data, ps, pe);
+            }
             "UvSt" => uv_sets.push(parse_uvset_chunk(data, ps, pe)),
             "TC1" => tc1 = parse_tex_binding(data, ps, pe),
             "TC2" => tc2 = parse_tex_binding(data, ps, pe),
@@ -1236,6 +1279,8 @@ fn parse_ptcl_chunk(
         dir_light_enabled,
         point_light_enabled,
         depth_offset,
+        depth_test,
+        depth_write,
         draw_layer,
         render_bucket: bucket_from_avfx_layer(draw_layer),
         rot_base_dir,
@@ -1256,6 +1301,8 @@ fn parse_ptcl_chunk(
         col_scla,
         bri_curve,
         emit_count: 1,
+        parent_colors: Vec::new(),
+        color_variation,
         spawn_on_start: false,
         initial_age_frames: 0.,
         loop_start_frames: lp_st.max(0) as f32,

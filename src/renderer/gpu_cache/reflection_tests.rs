@@ -134,6 +134,7 @@ fn env_slices_load_real_probe_in_either_order_and_sample_mixed_array() -> Result
         &dev,
         D3D11_FILTER_MIN_MAG_MIP_LINEAR,
         D3D11_TEXTURE_ADDRESS_CLAMP,
+        f32::MAX,
     )?;
     let game = std::env::var_os("MIRAGE_GAME_DIR")
         .map(PathBuf::from)

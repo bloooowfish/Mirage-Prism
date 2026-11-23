@@ -13,16 +13,13 @@ pub const MAX_TRAIL_POINTS: usize = 32;
 #[derive(Clone, Debug)]
 pub struct SimulatedParticle {
     pub age_sec: f32,
+    pub(super) emitter_frame_at_birth: f32,
     pub life_sec: f32,
     pub pos_local: Vec3,
     pub vel_local: Vec3,
     pub rot: Vec3,
     pub ang_vel: Vec3,
     pub scale_mul: f32,
-    #[expect(
-        dead_code,
-        reason = "Preserve the deterministic spawn identity with the simulated particle."
-    )]
     pub seed: u32,
     #[expect(
         dead_code,
@@ -125,6 +122,7 @@ impl EmitterPoolState {
                 }
                 state.particles.push(SimulatedParticle {
                     age_sec: stagger * life_sec,
+                    emitter_frame_at_birth: start_frame,
                     life_sec,
                     pos_local: Vec3::ZERO,
                     vel_local: Vec3::ZERO,
@@ -162,6 +160,46 @@ impl EmitterPoolState {
         }
         state.total_ticks = 0;
         state
+    }
+
+    pub(super) fn color_sample(
+        &self,
+        particle: Option<&SimulatedParticle>,
+    ) -> crate::assets::avfx::ColorSample {
+        crate::assets::avfx::ColorSample {
+            seed: particle.map_or(self.rng_state, |p| p.seed),
+            tick: self.total_ticks as u32,
+        }
+    }
+
+    pub(super) fn parent_tint(
+        &self,
+        desc: &AvfxParticleDesc,
+        mut tint: [f32; 4],
+        particle: Option<&SimulatedParticle>,
+    ) -> [f32; 4] {
+        use crate::assets::avfx::ColorInheritance;
+        let mut elapsed = self.total_ticks as f32 * (VFX_FIXED_DT * VFX_AVFX_FPS);
+        for (index, source) in desc.parent_colors.iter().enumerate() {
+            let frame = match (index, source.mode) {
+                (0, ColorInheritance::AtBirth) => {
+                    let age = particle.map_or(elapsed, |p| {
+                        p.age_sec * VFX_AVFX_FPS - desc.initial_age_frames
+                    });
+                    elapsed = (elapsed - age).max(0.);
+                    particle.map_or(source.start, |p| p.emitter_frame_at_birth)
+                }
+                (0, _) => self.emitter_age_frames,
+                (_, ColorInheritance::AtBirth) => {
+                    // Resolved child emitters are created with the effect instance.
+                    elapsed = 0.;
+                    source.frame_at(elapsed)
+                }
+                _ => source.frame_at(elapsed),
+            };
+            source.modulate(&mut tint, frame);
+        }
+        tint
     }
 
     pub fn set_sleeping(&mut self, sleeping: bool) {
@@ -382,6 +420,7 @@ impl EmitterPoolState {
 
                 self.particles.push(SimulatedParticle {
                     age_sec: 0.0,
+                    emitter_frame_at_birth: self.emitter_age_frames,
                     life_sec,
                     pos_local: spawn_pos,
                     vel_local: vel,
@@ -486,6 +525,7 @@ impl EmitterPoolState {
 
             self.particles.push(SimulatedParticle {
                 age_sec: 0.0,
+                emitter_frame_at_birth: self.emitter_age_frames,
                 life_sec,
                 pos_local: spawn_pos,
                 vel_local: vel,

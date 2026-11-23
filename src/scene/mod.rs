@@ -212,6 +212,7 @@ pub struct DrawItem {
     pub root_world: Mat4,
     pub stain_linear: [f32; 3],
     pub is_furniture: bool,
+    pub receives_room_brightness: bool,
     pub owner_furniture_id: Option<u32>,
     pub is_chandelier: bool,
     pub cast_dir_shadow: bool,

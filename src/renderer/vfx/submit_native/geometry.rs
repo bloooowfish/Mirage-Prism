@@ -63,7 +63,13 @@ impl VfxRenderer {
                 continue;
             }
             let (frame, life_fade) = eval_life_frame(&em.desc, elapsed_sec, em.phase);
-            let mut tint_rgba = compute_tint_rgba(&em.desc, em.tint_rgba, frame, life_fade, false);
+            let mut tint_rgba = compute_tint_rgba(
+                &em.desc,
+                em.pool.parent_tint(&em.desc, em.tint_rgba, None),
+                frame,
+                life_fade,
+                em.pool.color_sample(None),
+            );
             if em.is_chandelier {
                 tint_rgba[3] *= level_scale;
             }
@@ -252,8 +258,13 @@ fn append_shape_billboards(
         for p in &em.pool.particles {
             let (p_frame, p_fade, center, right, up, _spin_z, sx, sy) =
                 eval_sim_particle_quad(em, p, emit_world, cam_right, cam_up);
-            let mut p_col =
-                compute_particle_tint_rgba(&em.desc, em.tint_rgba, p_frame, p_fade, false);
+            let mut p_col = compute_particle_tint_rgba(
+                &em.desc,
+                em.pool.parent_tint(&em.desc, em.tint_rgba, Some(p)),
+                p_frame,
+                p_fade,
+                em.pool.color_sample(Some(p)),
+            );
             if em.is_chandelier {
                 p_col[3] *= level_scale;
             }
@@ -342,8 +353,13 @@ fn append_powder(
         for p in &em.pool.particles {
             let (p_frame, p_fade, center, _r, _u, spin_z, sx, sy) =
                 eval_sim_particle_quad(em, p, emit_world, cam_right, cam_up);
-            let mut p_col =
-                compute_particle_tint_rgba(&em.desc, em.tint_rgba, p_frame, p_fade, false);
+            let mut p_col = compute_particle_tint_rgba(
+                &em.desc,
+                em.pool.parent_tint(&em.desc, em.tint_rgba, Some(p)),
+                p_frame,
+                p_fade,
+                em.pool.color_sample(Some(p)),
+            );
             if em.is_chandelier {
                 p_col[3] *= level_scale;
             }

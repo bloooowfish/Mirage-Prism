@@ -6,6 +6,7 @@ fn link(target: usize) -> EmitItemLink {
         target_idx: target,
         enabled: true,
         count: 1,
+        color_inheritance: super::ColorInheritance::None,
         spawn_on_start: false,
         override_life: None,
         override_variation: 0,
@@ -111,4 +112,26 @@ impl crate::tests::logic::regressions::AvfxInstances {
             [Some(0), Some(1), Some(2)]
         );
     }
+}
+
+#[test]
+fn nested_particle_color_follows_its_actual_link_path() {
+    let mut root = emit(0., &[1], &[]);
+    let mut inner = emit(0., &[], &[0]);
+    inner.ptcl_links[0].color_inheritance = ColorInheritance::Live;
+    root.emit_links[0].color_inheritance = ColorInheritance::AtBirth;
+    let defs = vec![Some(AvfxParticleDesc::default())];
+    let mut emits = vec![root, inner];
+    let resolved = resolve_particle_instances(&defs, &emits, &[], &[]);
+    assert_eq!(
+        resolved[0]
+            .parent_colors
+            .iter()
+            .map(|p| p.mode)
+            .collect::<Vec<_>>(),
+        vec![ColorInheritance::Live, ColorInheritance::AtBirth]
+    );
+    emits[0].emit_links[0].color_inheritance = ColorInheritance::None;
+    let resolved = resolve_particle_instances(&defs, &emits, &[], &[]);
+    assert_eq!(resolved[0].parent_colors.len(), 1);
 }

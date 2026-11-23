@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 
 pub use controllers::*;
 pub use move_path::MovePathTrack;
-pub(crate) use parser::find_scn1_chunk;
 pub use parser::{extract_sgb_default_stain, extract_shared_group_overrides};
+pub(crate) use parser::{find_scn1_chunk, sgb_receives_room_brightness};
 use parser::{parse_action_controllers, resolve_state_sub_id};
 use timeline::apply_timeline;
 pub use timeline::{BoolTrack, TmfcKeyframe, TmfcTrack};

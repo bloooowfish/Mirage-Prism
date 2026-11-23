@@ -81,7 +81,13 @@ impl VfxRenderer {
             }
 
             let (frame, life_fade) = eval_life_frame(&md.desc, elapsed_sec, md.phase);
-            let mut tint_rgba = compute_tint_rgba(&md.desc, md.tint_rgba, frame, life_fade, true);
+            let mut tint_rgba = compute_tint_rgba(
+                &md.desc,
+                md.pool.parent_tint(&md.desc, md.tint_rgba, None),
+                frame,
+                life_fade,
+                md.pool.color_sample(None),
+            );
             if md.is_chandelier {
                 tint_rgba[3] *= level_scale;
             }
@@ -172,7 +178,13 @@ impl VfxRenderer {
             }
 
             let (frame, life_fade) = eval_life_frame(&em.desc, elapsed_sec, em.phase);
-            let mut tint_rgba = compute_tint_rgba(&em.desc, em.tint_rgba, frame, life_fade, false);
+            let mut tint_rgba = compute_tint_rgba(
+                &em.desc,
+                em.pool.parent_tint(&em.desc, em.tint_rgba, None),
+                frame,
+                life_fade,
+                em.pool.color_sample(None),
+            );
             if em.is_chandelier {
                 tint_rgba[3] *= level_scale;
             }

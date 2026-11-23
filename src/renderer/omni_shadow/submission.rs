@@ -53,19 +53,11 @@ impl ShadowWriter for ShadowDepthPass<'_> {
         } else {
             std::slice::from_ref(&entry.light_dir)
         };
-        let size = entry.tile_size as f32;
         let result = directions
             .iter()
             .enumerate()
             .try_for_each(|(face, &direction)| {
-                let viewport = D3D11_VIEWPORT {
-                    TopLeftX: (face % 2) as f32 * size,
-                    TopLeftY: (face / 2) as f32 * size,
-                    Width: size,
-                    Height: size,
-                    MinDepth: 0.0,
-                    MaxDepth: 1.0,
-                };
+                let viewport = shadow_tile_viewport(entry.kind, face, entry.tile_size);
                 let view = shadow_look_at_rh_dir(entry.light_pos, direction, entry.light_up);
                 render_depth_batches(
                     self.ctx,
@@ -89,5 +81,39 @@ impl ShadowWriter for ShadowDepthPass<'_> {
             self.ctx.OMSetRenderTargets(None, None);
         }
         result
+    }
+}
+
+fn shadow_tile_viewport(kind: BakedShadowKind, face: usize, tile_size: u32) -> D3D11_VIEWPORT {
+    // Retail CommandSetViewport 0x14022BB93/0x14022BBA8 adds half a pixel to the
+    // integer viewport origin. Projected lights keep unshifted atlas sampling UVs.
+    let origin = if kind == BakedShadowKind::Plane {
+        0.5
+    } else {
+        0.0
+    };
+    let size = tile_size as f32;
+    D3D11_VIEWPORT {
+        TopLeftX: (face % 2) as f32 * size + origin,
+        TopLeftY: (face / 2) as f32 * size + origin,
+        Width: size,
+        Height: size,
+        MinDepth: 0.0,
+        MaxDepth: 1.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flat_shadow_viewport_offsets_only_its_origin() {
+        let flat = shadow_tile_viewport(BakedShadowKind::Plane, 0, 512);
+        assert_eq!((flat.TopLeftX, flat.TopLeftY), (0.5, 0.5));
+        assert_eq!((flat.Width, flat.Height), (512.0, 512.0));
+        assert_eq!((flat.MinDepth, flat.MaxDepth), (0.0, 1.0));
+        let omni = shadow_tile_viewport(BakedShadowKind::Omni, 3, 512);
+        assert_eq!((omni.TopLeftX, omni.TopLeftY), (512.0, 512.0));
     }
 }

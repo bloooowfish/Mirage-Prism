@@ -152,6 +152,7 @@ pub(crate) struct BatchInstance {
     pub(crate) root_world: Mat4,
     pub(crate) stain_linear: [f32; 3],
     pub(crate) is_furniture: bool,
+    pub(crate) receives_room_brightness: bool,
     pub(crate) owner_furniture_id: Option<u32>,
     pub(crate) is_chandelier: bool,
     pub(crate) cast_dir_shadow: bool,
@@ -287,8 +288,13 @@ pub fn sky_visibility_scale(light_level: u8) -> f32 {
 /// Retail `HousingSSAOEnable == 0` (`0x14028B481..0x14028BD7E`) + `bg.shpk PS[3]`:
 /// negates `m_SkyVisibility` sign bit on furniture instances so `GB3.w = 0.0`, suppressing SSAO
 /// only on housing furniture while preserving room SSAO.
-pub fn encode_instance_sky_vis(sky_vis: f32, is_furniture: bool, enable_housing_ssao: bool) -> f32 {
-    let base = sky_vis.abs();
+pub fn encode_instance_sky_vis(
+    room_sky_vis: Option<f32>,
+    is_furniture: bool,
+    enable_housing_ssao: bool,
+) -> f32 {
+    // BGObject::ctor (0x140450FF5) initializes the sky-visibility byte to 255.
+    let base = room_sky_vis.unwrap_or(1.0).abs();
     if is_furniture && !enable_housing_ssao {
         -base
     } else {

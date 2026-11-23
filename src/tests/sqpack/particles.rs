@@ -548,7 +548,7 @@ fn avfx_apricot_tcct_tcat_and_jellyfish_waterfall_parse() {
     let smpl = bubbles.simple.as_ref().expect("igene_1078f1 Ptcl[4] Smpl");
     let raw_a = smpl.eval_color(2.0)[3];
     assert!(raw_a < 0.10, "expected low Smpl alpha ~0.059, got {raw_a}");
-    let tint = compute_particle_tint_rgba(bubbles, [1.0; 4], 2.0, 1.0, false);
+    let tint = compute_particle_tint_rgba(bubbles, [1.0; 4], 2.0, 1.0, Default::default());
     assert!(
         tint[3] > 0.20,
         "Col.SclA=5.0 must apply before clamp (raw_a={raw_a}, final_a={})",
@@ -577,6 +577,9 @@ fn retail_apricot_housing_clock_fields() {
     assert!(!smoke.spawn_on_start);
 
     let holo = load("igene1397b_y");
+    assert!(holo.particles.iter().all(|p| p.depth_test));
+    assert_eq!(holo.particles.iter().filter(|p| p.depth_write).count(), 2);
+    assert!(smoke.depth_test && !smoke.depth_write);
     for (index, brightness) in [(12, 10.), (9, 5.)] {
         let panel = holo.particles.iter().find(|p|
             matches!(p.kind, AvfxParticleKind::Model { model_index, .. } if model_index == index)
@@ -591,6 +594,24 @@ fn retail_apricot_housing_clock_fields() {
             ),
             (200., 0., 200.)
         );
+        let variation = panel.color_variation.as_ref().unwrap();
+        for (channel, amplitude) in variation.channels[..3].iter().zip([0.10, 0.11, 0.10]) {
+            let (mode, curve) = channel.as_ref().unwrap();
+            assert_eq!(*mode, 0);
+            assert!((curve.eval(5., 0.) - amplitude).abs() < 1e-5);
+        }
+        let source = &panel.parent_colors[0];
+        assert_eq!(source.mode, crate::assets::avfx::ColorInheritance::Live);
+        let mut parent_tint = [1.; 4];
+        source.modulate(&mut parent_tint, 6.);
+        let expected = if index == 12 {
+            [2., 2., 2., 106. / 255.]
+        } else {
+            [1., 1., 1., 0.5]
+        };
+        for (actual, authored) in parent_tint.into_iter().zip(expected) {
+            assert!((actual - authored).abs() < 1e-5);
+        }
         assert_eq!(panel.bri_curve.eval(30., 1.), brightness);
     }
 }

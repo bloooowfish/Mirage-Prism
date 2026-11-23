@@ -604,3 +604,49 @@ fn r18_real_housing_animations_sqpack() {
         );
     }
 }
+
+#[test]
+fn placed_group_brightness_gate_matches_retail_loft_and_partitions() {
+    use crate::scene::sgb::sgb_receives_room_brightness;
+    let mut assets = GameAssets::open(game_dir()).expect("open local SqPack");
+    for (model, expected) in [
+        (798, false),
+        (493, false),
+        (952, true),
+        (1008, true),
+        (1495, true),
+    ] {
+        let path = format!("bgcommon/hou/indoor/general/{model:04}/asset/fun_b0_m{model:04}.sgb");
+        let bytes = assets.read_bytes(&path).expect("retail furnishing SGB");
+        assert_eq!(sgb_receives_room_brightness(&bytes), expected, "{model}");
+    }
+    for (model, expected) in [(798, false), (1495, true)] {
+        let catalog_id = assets
+            .furniture
+            .iter()
+            .find_map(|(&id, row)| (row.model_key == model).then_some(id))
+            .expect("retail furnishing catalog entry");
+        let scene = crate::scene::Scene::build_table_only(
+            &mut assets,
+            Some(catalog_id),
+            0,
+            &crate::scene::TableCustomOptions::default(),
+        )
+        .expect("load placed root SGB and build its draw instances");
+        assert!(!scene.draw_items.is_empty());
+        assert!(
+            scene
+                .draw_items
+                .iter()
+                .all(|item| item.receives_room_brightness == expected)
+        );
+    }
+    assert_eq!(
+        crate::renderer::encode_instance_sky_vis(None, true, true),
+        1.
+    );
+    assert_eq!(
+        crate::renderer::encode_instance_sky_vis(None, true, false),
+        -1.
+    );
+}

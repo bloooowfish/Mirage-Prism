@@ -1087,7 +1087,7 @@ impl Renderer {
                                 Some(entry.srv.clone()),
                                 Some(gobo),
                                 &self.states.shadow_cmp_sampler,
-                                &self.states.linear_clamp,
+                                &self.states.projected_light_sampler,
                             )
                         } else {
                             (
@@ -1143,7 +1143,7 @@ impl Renderer {
                                 false,
                                 Some(gobo),
                                 None,
-                                &self.states.linear_clamp,
+                                &self.states.projected_light_sampler,
                                 &self.states.point_clamp,
                             )
                         } else {

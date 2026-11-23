@@ -124,6 +124,7 @@ impl SceneBuilder<'_> {
             format!("{}:{}", tag_prefix, obj.name.value)
         };
         self.draw_items.push(DrawItem {
+            receives_room_brightness: ctx.inherited.receives_room_brightness,
             mdl_path,
             material_overrides,
             world: eval_world,

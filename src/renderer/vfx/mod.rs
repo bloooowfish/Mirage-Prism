@@ -191,6 +191,7 @@ pub struct VfxRenderer {
     flat_dist_srv: ID3D11ShaderResourceView,
     flat_normal_srv: ID3D11ShaderResourceView,
     samplers: [[ID3D11SamplerState; 3]; 3],
+    depth_write_state: ID3D11DepthStencilState,
     blend_states: blend::BlendStates,
     native_apricot: NativeApricotShaders,
     sim_clock: VfxClock,
