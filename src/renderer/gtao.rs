@@ -200,6 +200,23 @@ impl GtaoPass {
         Ok(())
     }
 
+    fn upload_frame_constants(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        camera: &Camera,
+        frame_index: u32,
+        enable_taa: bool,
+    ) -> Result<()> {
+        let c_data = gtao_frame_constants(self.targets.width, self.targets.height, camera, frame_index, enable_taa);
+        write_dyn_cb(ctx, &self.cb_const, cast_slice(&c_data))?;
+
+        let taa_params: [[f32; 4]; 2] = [
+            [0.0, 0.0, 0.0, 0.0],
+            [0.92, 1.0, 1.25, 2.5],
+        ];
+        write_dyn_cb(ctx, &self.cb_taa, cast_slice(&taa_params))
+    }
+
     #[expect(clippy::too_many_arguments, reason = "remediation: group GTAO frame inputs and samplers at the pass boundary")]
     pub fn dispatch(
         &mut self,
@@ -222,41 +239,7 @@ impl GtaoPass {
         let next_idx = 1 - self.curr_idx;
         self.curr_idx = next_idx;
 
-        let w = self.targets.width as f32;
-        let h = self.targets.height as f32;
-        let aspect = w / h;
-        let tan_y = (camera.fov_y_rad * 0.5).tan();
-        let tan_x = tan_y * aspect;
-        let near = camera.near;
-        let far = camera.far;
-        let span = (far - near).max(0.01);
-
-        let noise_idx = if enable_taa {
-            (frame_index % 64) as f32
-        } else {
-            0.0
-        };
-        let c_data: [[f32; 4]; 6] = [
-            // EffectRadius, RadiusMultiplier, EffectFalloffRange, DenoiseBlurBeta
-            [0.75, 1.457, 0.615, 1.2],
-            // DepthLinearizeMul, DepthLinearizeAdd (finite rev-Z RH), SampleDistributionPower, ThinOccluderComp
-            [-(near * far) / span, -near / span, 2.0, 0.0],
-            // ViewportSize, ViewportPixelSize
-            [w, h, 1.0 / w, 1.0 / h],
-            // NDCToViewMul.xy, NDCToViewAdd.xy
-            [2.0 * tan_x, -2.0 * tan_y, -tan_x, tan_y],
-            // NoiseIndex, FinalValuePower, NDCToViewMul_x_PixelSize, pad
-            [noise_idx, 2.2, (2.0 * tan_x) / w, 0.0],
-            // UV scale for GtaoTAA.shcd (cb0[5].zw)
-            [0.0, 0.0, 1.0, 1.0],
-        ];
-        write_dyn_cb(ctx, &self.cb_const, cast_slice(&c_data))?;
-
-        let taa_params: [[f32; 4]; 2] = [
-            [0.0, 0.0, 0.0, 0.0],
-            [0.92, 1.0, 1.25, 2.5],
-        ];
-        write_dyn_cb(ctx, &self.cb_taa, cast_slice(&taa_params))?;
+        self.upload_frame_constants(ctx, camera, frame_index, enable_taa)?;
 
         let empty_srvs: [Option<ID3D11ShaderResourceView>; 5] = Default::default();
         let empty_uavs: [Option<ID3D11UnorderedAccessView>; 8] = Default::default();
@@ -394,6 +377,43 @@ impl GtaoPass {
         self.history_valid = true;
         Ok(())
     }
+}
+
+fn gtao_frame_constants(
+    width: u32,
+    height: u32,
+    camera: &Camera,
+    frame_index: u32,
+    enable_taa: bool,
+) -> [[f32; 4]; 6] {
+    let w = width as f32;
+    let h = height as f32;
+    let aspect = w / h;
+    let tan_y = (camera.fov_y_rad * 0.5).tan();
+    let tan_x = tan_y * aspect;
+    let near = camera.near;
+    let far = camera.far;
+    let span = (far - near).max(0.01);
+
+    let noise_idx = if enable_taa {
+        (frame_index % 64) as f32
+    } else {
+        0.0
+    };
+    [
+        // EffectRadius, RadiusMultiplier, EffectFalloffRange, DenoiseBlurBeta
+        [0.75, 1.457, 0.615, 1.2],
+        // DepthLinearizeMul, DepthLinearizeAdd (finite rev-Z RH), SampleDistributionPower, ThinOccluderComp
+        [-(near * far) / span, -near / span, 2.0, 0.0],
+        // ViewportSize, ViewportPixelSize
+        [w, h, 1.0 / w, 1.0 / h],
+        // NDCToViewMul.xy, NDCToViewAdd.xy
+        [2.0 * tan_x, -2.0 * tan_y, -tan_x, tan_y],
+        // NoiseIndex, FinalValuePower, NDCToViewMul_x_PixelSize, pad
+        [noise_idx, 2.2, (2.0 * tan_x) / w, 0.0],
+        // UV scale for GtaoTAA.shcd (cb0[5].zw)
+        [0.0, 0.0, 1.0, 1.0],
+    ]
 }
 
 impl GtaoTargets {

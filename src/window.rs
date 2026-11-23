@@ -1,18 +1,21 @@
+mod input;
+
+pub(crate) use input::SprintState;
+use input::{client_screen_rect_and_center, key_down, lparam_mouse_pos, update_camera_input};
+
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow};
 use egui::PointerButton;
-use glam::Vec3;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F12,
-    VK_LSHIFT, VK_MENU, VK_RSHIFT, VK_SHIFT, VK_SPACE, VK_TAB,
+    ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F12,
+    VK_LSHIFT, VK_MENU, VK_RSHIFT, VK_SHIFT, VK_TAB,
 };
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F9, VK_F10};
@@ -24,8 +27,8 @@ use windows::Win32::UI::Input::{
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRect, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, ClipCursor, CreateWindowExW,
-    DefWindowProcW, DispatchMessageW, GWLP_USERDATA, GetClientRect, GetCursorPos,
-    GetForegroundWindow, GetWindowLongPtrW, IDC_ARROW, LoadCursorW, MSG, PM_REMOVE, PeekMessageW,
+    DefWindowProcW, DispatchMessageW, GWLP_USERDATA, GetCursorPos,
+    GetWindowLongPtrW, IDC_ARROW, LoadCursorW, MSG, PM_REMOVE, PeekMessageW,
     PostQuitMessage, RegisterClassExW, SW_SHOW, SetCursorPos, SetWindowLongPtrW, SetWindowTextW,
     ShowCursor, ShowWindow, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED,
     WM_CHAR, WM_CLOSE, WM_DESTROY, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
@@ -43,32 +46,6 @@ use crate::renderer::camera::Camera;
 use crate::renderer::{RenderOptions, Renderer};
 use crate::scene::Scene;
 use crate::ui::UiOverlay;
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct SprintState {
-    pub active: bool,
-    was_moving: bool,
-}
-
-impl SprintState {
-    pub fn toggle(&mut self) {
-        self.active = !self.active;
-    }
-
-    pub fn reset(&mut self) {
-        self.active = false;
-        self.was_moving = false;
-    }
-
-    /// Maintains 3× sprint boost until movement stops (`is_moving` transitions `true -> false`).
-    pub fn step(&mut self, is_moving: bool) -> f32 {
-        if !is_moving && self.was_moving {
-            self.active = false;
-        }
-        self.was_moving = is_moving;
-        if is_moving && self.active { 3.0 } else { 1.0 }
-    }
-}
 
 struct WindowState {
     quit: bool,
@@ -433,80 +410,6 @@ fn debug_mode_name(mode: u32) -> &'static str {
     }
 }
 
-fn key_down(vk: u16) -> bool {
-    // SAFETY: GetAsyncKeyState accepts a virtual-key code by value and borrows no caller storage.
-    unsafe { (GetAsyncKeyState(i32::from(vk)) as u16 & 0x8000) != 0 }
-}
-
-fn update_camera_input(hwnd: HWND, camera: &mut Camera, sprint: &mut SprintState, dt: f32) {
-    // SAFETY: GetForegroundWindow returns a borrowed handle used only for identity comparison.
-    let focused = unsafe { GetForegroundWindow() == hwnd };
-    if !focused {
-        sprint.reset();
-        return;
-    }
-
-    let fwd = camera.forward();
-    let right = camera.right();
-    let mut move_vec = Vec3::ZERO;
-    if key_down(b'W' as u16) {
-        move_vec += fwd;
-    }
-    if key_down(b'S' as u16) {
-        move_vec -= fwd;
-    }
-    if key_down(b'D' as u16) {
-        move_vec += right;
-    }
-    if key_down(b'A' as u16) {
-        move_vec -= right;
-    }
-    if key_down(b'E' as u16) || key_down(VK_SPACE.0) {
-        move_vec += Vec3::Y;
-    }
-    if key_down(b'Q' as u16) || key_down(b'C' as u16) {
-        move_vec -= Vec3::Y;
-    }
-    let is_moving = move_vec.length_squared() > 1e-6;
-    let mult = sprint.step(is_moving);
-    if is_moving {
-        camera.pos += move_vec.normalize() * camera.move_speed * mult * dt;
-    }
-}
-
-fn client_screen_rect_and_center(hwnd: HWND) -> Option<(RECT, (i32, i32))> {
-    let mut rc = RECT::default();
-    // SAFETY: The caller's window handle is queried into initialized RECT/POINT storage valid for each call.
-    unsafe {
-        if GetClientRect(hwnd, &mut rc).is_err() {
-            return None;
-        }
-        let mut tl = POINT {
-            x: rc.left,
-            y: rc.top,
-        };
-        let mut br = POINT {
-            x: rc.right,
-            y: rc.bottom,
-        };
-        if !ClientToScreen(hwnd, &mut tl).as_bool() || !ClientToScreen(hwnd, &mut br).as_bool() {
-            return None;
-        }
-        if br.x <= tl.x || br.y <= tl.y {
-            return None;
-        }
-        let screen_rect = RECT {
-            left: tl.x,
-            top: tl.y,
-            right: br.x,
-            bottom: br.y,
-        };
-        let cx = (tl.x + br.x) / 2;
-        let cy = (tl.y + br.y) / 2;
-        Some((screen_rect, (cx, cy)))
-    }
-}
-
 #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: move capture and cursor side effects outside the mutable drag-state borrow")]
 fn begin_drag(hwnd: HWND, state: &mut WindowState) {
     if state.dragging {
@@ -547,12 +450,6 @@ fn end_drag(state: &mut WindowState) {
             state.cursor_hidden = false;
         }
     }
-}
-
-fn lparam_mouse_pos(lparam: LPARAM) -> (f32, f32) {
-    let x = (lparam.0 & 0xFFFF) as i16 as f32;
-    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-    (x, y)
 }
 
 #[expect(clippy::too_many_lines, clippy::undocumented_unsafe_blocks, reason = "remediation: split message decoding from state access to handle reentrant Win32 callbacks")]

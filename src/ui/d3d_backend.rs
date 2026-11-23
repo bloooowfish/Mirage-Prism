@@ -289,14 +289,12 @@ impl UiD3dBackend {
         self.textures.remove(id);
     }
 
-    pub(super) fn draw_primitives(
+    /// Returns whether there is mesh geometry to upload for this frame.
+    fn prepare_mesh_buffers(
         &mut self,
         ctx: &ID3D11DeviceContext,
-        rtv: &ID3D11RenderTargetView,
-        width: u32,
-        height: u32,
         primitives: &[egui::ClippedPrimitive],
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut total_verts = 0usize;
         let mut total_indices = 0usize;
         for clipped in primitives {
@@ -306,7 +304,7 @@ impl UiD3dBackend {
             }
         }
         if total_verts == 0 || total_indices == 0 {
-            return Ok(());
+            return Ok(false);
         }
 
         // SAFETY: The borrowed COM context stays alive while acquiring its device reference.
@@ -326,6 +324,20 @@ impl UiD3dBackend {
                 self.ib_cap * size_of::<u32>(),
                 D3D11_BIND_INDEX_BUFFER.0 as u32,
             )?;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn draw_primitives(
+        &mut self,
+        ctx: &ID3D11DeviceContext,
+        rtv: &ID3D11RenderTargetView,
+        width: u32,
+        height: u32,
+        primitives: &[egui::ClippedPrimitive],
+    ) -> Result<()> {
+        if !self.prepare_mesh_buffers(ctx, primitives)? {
+            return Ok(());
         }
 
         let cb_val = UiScreenCb {

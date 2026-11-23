@@ -1,6 +1,10 @@
+mod params;
+pub use params::{
+    pack_general_reflection_param, pack_water_reflection_param, pack_screen_param,
+    pack_water_instance_matrix,
+};
+
 use anyhow::{Context, Result, anyhow};
-use bytemuck::cast_slice;
-use glam::Mat4;
 use windows::Win32::Graphics::Direct3D::{
     D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D11_SRV_DIMENSION_TEXTURE2D,
 };
@@ -26,118 +30,10 @@ use windows::Win32::Graphics::Dxgi::Common::{
 
 use crate::assets::GameAssets;
 use crate::assets::shcd::ShcdProgram;
-use crate::renderer::camera::write_mat4_rows;
 use crate::renderer::d3d_helpers::{
     create_disabled_ds, create_dynamic_cb, create_rt_target, unbind_ps_srvs, update_dynamic_buffer,
 };
 use crate::renderer::types::SsrQuality;
-
-/// Packs the 80-byte (`5 * float4`) `g_ReflectionParameter` CB for `Reflection*.shcd`.
-pub fn pack_general_reflection_param(
-    w: f32,
-    h: f32,
-    mip_level: u32,
-    power_scale: f32,
-    roughness_threshold: f32,
-    enable_adjust_spec_mask: bool,
-) -> [u8; 80] {
-    let w = w.max(1.0);
-    let h = h.max(1.0);
-    let inv_w = 1.0 / w;
-    let inv_h = 1.0 / h;
-    let rows: [[f32; 4]; 5] = [
-        [inv_w, inv_h, 0.5 * inv_w, 0.5 * inv_h],
-        [16.0, 32.0, 1.0 / 16.0, 0.5],
-        [0.0, power_scale, f32::from_bits(mip_level), roughness_threshold],
-        [1.0, 1.0, 0.0, 0.0],
-        [
-            0.0,
-            0.0,
-            if enable_adjust_spec_mask { 1.0 } else { 0.0 },
-            0.0,
-        ],
-    ];
-    let mut out = [0u8; 80];
-    out.copy_from_slice(cast_slice(&rows));
-    out
-}
-
-/// Packs the 144-byte (`9 * float4`) `g_ReflectionParameter` CB for `WaterReflection*.shcd` and
-/// `WaterRaytracing*.shcd`.
-pub fn pack_water_reflection_param(
-    full_w: f32,
-    full_h: f32,
-    half_w: f32,
-    half_h: f32,
-    base_mip: u32,
-) -> [u8; 144] {
-    let fw = full_w.max(1.0);
-    let fh = full_h.max(1.0);
-    let hw = half_w.max(1.0);
-    let hh = half_h.max(1.0);
-    let inv_fw = 1.0 / fw;
-    let inv_fh = 1.0 / fh;
-    let inv_hw = 1.0 / hw;
-    let inv_hh = 1.0 / hh;
-
-    // 8 symmetric half-weights for offsets [1, 3, 5, 7, 9, 11, 13, 15], sigma = 3.5 -> sum = 0.5.
-    let offsets = [1.0f32, 3.0, 5.0, 7.0, 9.0, 11.0, 13.0, 15.0];
-    let sigma = 3.5f32;
-    let two_sigma2 = 2.0 * sigma * sigma;
-    let mut w = [0.0f32; 8];
-    let mut sum = 0.0f32;
-    for (i, &x) in offsets.iter().enumerate() {
-        let g = (-x * x / two_sigma2).exp();
-        w[i] = g;
-        sum += g;
-    }
-    let norm = 0.5 / sum;
-    for wi in &mut w {
-        *wi *= norm;
-    }
-
-    let rows: [[f32; 4]; 9] = [
-        [inv_hw, inv_hh, 0.5 * inv_hw, 0.5 * inv_hh],
-        [inv_fw, inv_fh, 0.5 * inv_fw, 0.5 * inv_fh],
-        [inv_fw, inv_fh, 0.5 * inv_fw, 0.5 * inv_fh],
-        [0.0; 4],
-        [0.0, 0.0, 1.0, 0.0],
-        [w[0], w[1], w[2], w[3]],
-        [w[4], w[5], w[6], w[7]],
-        [1.0, 1.0, 0.0, 0.0],
-        [f32::from_bits(base_mip), 0.0, 0.0, 0.0],
-    ];
-    let mut out = [0u8; 144];
-    out.copy_from_slice(cast_slice(&rows));
-    out
-}
-
-/// Packs the 48-byte (`3 * float4`) `g_ScreenParameter` CB expected by raytracing shaders.
-pub fn pack_screen_param(w: f32, h: f32) -> [u8; 48] {
-    let w = w.max(1.0);
-    let h = h.max(1.0);
-    let inv_w = 1.0 / w;
-    let inv_h = 1.0 / h;
-    let rows: [[f32; 4]; 3] = [
-        [w, h, inv_w, inv_h],
-        [w, h, inv_w, inv_h],
-        [1.0, 1.0, 1.0, 1.0],
-    ];
-    let mut out = [0u8; 48];
-    out.copy_from_slice(cast_slice(&rows));
-    out
-}
-
-/// Packs transposed 3x4 `(view * world)` rows into the 64-byte `g_InstanceParameter` CB
-/// expected by `WaterReflectionVS.shcd`.
-pub fn pack_water_instance_matrix(view: Mat4, world: Mat4) -> [u8; 64] {
-    let mut rows = [[0.0f32; 4]; 4];
-    write_mat4_rows(&mut rows, 0, view * world, 3);
-    rows[3] = [1.0, 1.0, 1.0, 1.0];
-    let mut out = [0u8; 64];
-    out.copy_from_slice(cast_slice(&rows));
-    out
-}
 
 struct SsrTargets {
     half_w: u32,
@@ -386,22 +282,8 @@ impl SsrPipeline {
     ) -> Result<()> {
         let hw = self.targets.half_w as f32;
         let hh = self.targets.half_h as f32;
-        let half_vp = D3D11_VIEWPORT {
-            TopLeftX: 0.0,
-            TopLeftY: 0.0,
-            Width: hw,
-            Height: hh,
-            MinDepth: 0.0,
-            MaxDepth: 1.0,
-        };
-        let full_vp = D3D11_VIEWPORT {
-            TopLeftX: 0.0,
-            TopLeftY: 0.0,
-            Width: full_w,
-            Height: full_h,
-            MinDepth: 0.0,
-            MaxDepth: 1.0,
-        };
+        let half_vp = viewport(hw, hh);
+        let full_vp = viewport(full_w, full_h);
 
         unbind_ps_srvs(ctx);
         let base_cb = pack_general_reflection_param(hw, hh, 0, 2.5, 0.8, false);
@@ -544,14 +426,7 @@ impl SsrPipeline {
             let mh = (self.targets.half_h >> m).max(1) as f32;
             let src_w = (self.targets.half_w >> (m - 1)).max(1) as f32;
             let src_h = (self.targets.half_h >> (m - 1)).max(1) as f32;
-            let mip_vp = D3D11_VIEWPORT {
-                TopLeftX: 0.0,
-                TopLeftY: 0.0,
-                Width: mw,
-                Height: mh,
-                MinDepth: 0.0,
-                MaxDepth: 1.0,
-            };
+            let mip_vp = viewport(mw, mh);
 
             let cb_x = pack_general_reflection_param(src_w, src_h, m, 2.5, 0.8, false);
             update_dynamic_buffer(ctx, &self.cb_refl, &cb_x)?;
@@ -661,14 +536,7 @@ impl SsrPipeline {
     ) -> Result<()> {
         let hw = self.targets.half_w as f32;
         let hh = self.targets.half_h as f32;
-        let half_vp = D3D11_VIEWPORT {
-            TopLeftX: 0.0,
-            TopLeftY: 0.0,
-            Width: hw,
-            Height: hh,
-            MinDepth: 0.0,
-            MaxDepth: 1.0,
-        };
+        let half_vp = viewport(hw, hh);
         let base_mip = if quality == SsrQuality::High { 0 } else { 1 };
         let water_cb = pack_water_reflection_param(full_w, full_h, hw, hh, base_mip);
         update_dynamic_buffer(ctx, &self.cb_water_refl, &water_cb)?;
@@ -816,6 +684,17 @@ impl SsrPipeline {
         }
         unbind_ps_srvs(ctx);
         Ok(())
+    }
+}
+
+fn viewport(width: f32, height: f32) -> D3D11_VIEWPORT {
+    D3D11_VIEWPORT {
+        TopLeftX: 0.0,
+        TopLeftY: 0.0,
+        Width: width,
+        Height: height,
+        MinDepth: 0.0,
+        MaxDepth: 1.0,
     }
 }
 

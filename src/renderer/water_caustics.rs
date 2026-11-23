@@ -196,29 +196,7 @@ impl WaterCausticsPipeline {
                 BackFace: keep_op,
             },
         )?;
-        let ds_stencil_prism = create_ds(
-            device,
-            D3D11_DEPTH_STENCIL_DESC {
-                DepthEnable: true.into(),
-                DepthWriteMask: D3D11_DEPTH_WRITE_MASK_ZERO,
-                DepthFunc: D3D11_COMPARISON_GREATER_EQUAL,
-                StencilEnable: true.into(),
-                StencilReadMask: 0xFF,
-                StencilWriteMask: 0xFF,
-                FrontFace: D3D11_DEPTH_STENCILOP_DESC {
-                    StencilFailOp: D3D11_STENCIL_OP_KEEP,
-                    StencilDepthFailOp: D3D11_STENCIL_OP_DECR,
-                    StencilPassOp: D3D11_STENCIL_OP_KEEP,
-                    StencilFunc: D3D11_COMPARISON_ALWAYS,
-                },
-                BackFace: D3D11_DEPTH_STENCILOP_DESC {
-                    StencilFailOp: D3D11_STENCIL_OP_KEEP,
-                    StencilDepthFailOp: D3D11_STENCIL_OP_INCR,
-                    StencilPassOp: D3D11_STENCIL_OP_KEEP,
-                    StencilFunc: D3D11_COMPARISON_ALWAYS,
-                },
-            },
-        )?;
+        let ds_stencil_prism = create_prism_stencil_state(device)?;
         let test_op = D3D11_DEPTH_STENCILOP_DESC {
             StencilFailOp: D3D11_STENCIL_OP_KEEP,
             StencilDepthFailOp: D3D11_STENCIL_OP_KEEP,
@@ -543,6 +521,32 @@ fn create_ps(device: &ID3D11Device, bc: &[u8], label: &str) -> Result<ID3D11Pixe
             .with_context(|| format!("CreatePixelShader {label}"))?;
     }
     sh.ok_or_else(|| anyhow!("CreatePixelShader null: {label}"))
+}
+
+fn create_prism_stencil_state(device: &ID3D11Device) -> Result<ID3D11DepthStencilState> {
+    create_ds(
+        device,
+        D3D11_DEPTH_STENCIL_DESC {
+            DepthEnable: true.into(),
+            DepthWriteMask: D3D11_DEPTH_WRITE_MASK_ZERO,
+            DepthFunc: D3D11_COMPARISON_GREATER_EQUAL,
+            StencilEnable: true.into(),
+            StencilReadMask: 0xFF,
+            StencilWriteMask: 0xFF,
+            FrontFace: D3D11_DEPTH_STENCILOP_DESC {
+                StencilFailOp: D3D11_STENCIL_OP_KEEP,
+                StencilDepthFailOp: D3D11_STENCIL_OP_DECR,
+                StencilPassOp: D3D11_STENCIL_OP_KEEP,
+                StencilFunc: D3D11_COMPARISON_ALWAYS,
+            },
+            BackFace: D3D11_DEPTH_STENCILOP_DESC {
+                StencilFailOp: D3D11_STENCIL_OP_KEEP,
+                StencilDepthFailOp: D3D11_STENCIL_OP_INCR,
+                StencilPassOp: D3D11_STENCIL_OP_KEEP,
+                StencilFunc: D3D11_COMPARISON_ALWAYS,
+            },
+        },
+    )
 }
 
 fn create_ds(
