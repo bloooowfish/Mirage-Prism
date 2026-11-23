@@ -1122,7 +1122,8 @@ pub fn load_zone_environment(assets: &mut GameAssets, bg_name: &str, lgb: &Lgb) 
 
     // 1. Derive .lvb path from TerritoryType.Bg (e.g. "ffxiv/hou_xx/ind/h1i3/level/h1i3")
     let trimmed = normalize_path(bg_name);
-    env.is_indoor_housing = trimmed.contains("/hou_xx/ind/");
+    // The housing LVB family uses the ind directory for room layouts and hou for wards.
+    env.is_indoor_housing = trimmed.split('/').nth(2) == Some("ind");
     let base = trimmed.strip_suffix(".lvb").unwrap_or(&trimmed);
     let lvb_path = format!("bg/{base}.lvb");
     if let Some(lvb_bytes) = assets.try_read_bytes(&lvb_path) {
