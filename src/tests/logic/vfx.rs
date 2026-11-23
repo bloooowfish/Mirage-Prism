@@ -1,0 +1,184 @@
+#[test]
+fn r16_apricot_cb_pack_sizes_and_offsets() {
+    use crate::renderer::vfx::native_apricot::{
+        ApricotPowderVertex, ApricotShapeVertex, pack_apricot_decal_specific,
+        pack_apricot_document_params, pack_apricot_dof_coc_param, pack_apricot_instance_extra,
+        pack_apricot_mat4, pack_apricot_model_light_params, pack_apricot_model_specific,
+        pack_apricot_per_instance, pack_apricot_ps_parameters, pack_apricot_shading_params,
+        pack_apricot_tonemap_param, pack_apricot_uv_transform,
+    };
+    use glam::{Mat4, Vec3};
+    use std::mem::{size_of, size_of_val};
+
+    assert_eq!(size_of::<ApricotPowderVertex>(), 60);
+    assert_eq!(size_of::<ApricotShapeVertex>(), 80);
+
+    let m = pack_apricot_mat4(Mat4::IDENTITY);
+    let inst = pack_apricot_per_instance(Mat4::IDENTITY, 0.25, [1.0; 4]);
+    let doc = pack_apricot_document_params(
+        1280.0,
+        720.0,
+        1.5,
+        [1.0; 4],
+        [0.0; 4],
+        [0.1, 1000.0, 0.0, 1.0],
+    );
+    let ms_on = pack_apricot_model_specific(
+        Vec3::new(1.0, 2.0, 3.0),
+        true,
+        2.5,
+        [0.1, 0.2, 0.3, 0.4],
+        [0.5, 0.6, 0.7, 0.8],
+        Vec3::ZERO,
+        [0.37, 0.61],
+    );
+    let ms_off = pack_apricot_model_specific(
+        Vec3::ZERO,
+        false,
+        2.5,
+        [0.0; 4],
+        [0.0; 4],
+        Vec3::ZERO,
+        [0.25, 0.75],
+    );
+    let ml = pack_apricot_model_light_params(
+        [0.2, 0.3, 0.4],
+        Vec3::Y,
+        [0.5, 0.6, 0.7],
+        Some((Vec3::new(1.0, 2.0, 3.0), [1.1, 1.2, 1.3], 5.0)),
+        Some((Vec3::new(-4.0, 5.0, 6.0), [2.1, 2.2, 2.3], 8.0)),
+    );
+    let uv_id = pack_apricot_uv_transform(&[], 0.0, false, false);
+    let uv_decal = pack_apricot_uv_transform(&[], 0.0, false, true);
+    let ps_p = pack_apricot_ps_parameters(0.15, 0.0, 0.0, 1.0);
+    let shade = pack_apricot_shading_params([0.1; 3], [0.2; 3], Vec3::Z);
+    let dec = pack_apricot_decal_specific([1.0; 4], [0.5; 4]);
+    let tm = pack_apricot_tonemap_param(0.5, 1.0, 1.0);
+    let ex = pack_apricot_instance_extra(1.0, 1.0, 1.0, 0.0, 1.0);
+    let dof = pack_apricot_dof_coc_param(0.1, 0.01);
+
+    assert_eq!(size_of_val(&m), 64);
+    assert_eq!(size_of_val(&inst), 96);
+    assert_eq!(size_of_val(&doc), 80);
+    assert_eq!(size_of_val(&ms_on), 96);
+    assert_eq!(size_of_val(&ml), 112);
+    assert_eq!(size_of_val(&uv_id), 128);
+    assert_eq!(size_of_val(&ps_p), 16);
+    assert_eq!(size_of_val(&shade), 64);
+    assert_eq!(size_of_val(&dec), 32);
+    assert_eq!(size_of_val(&tm), 16);
+    assert_eq!(size_of_val(&ex), 32);
+    assert_eq!(size_of_val(&dof), 16);
+
+    // Check .xyw UV transform centered [-0.5, +0.5] -> [0, 1]: (-0.25, +0.25, 1.0) -> (0.25, 0.75)
+    let u = uv_id[0][0] * -0.25 + uv_id[0][1] * 0.25 + uv_id[0][3];
+    let v = uv_id[1][0] * -0.25 + uv_id[1][1] * 0.25 + uv_id[1][3];
+    assert!((u - 0.25).abs() < 1e-5 && (v - 0.75).abs() < 1e-5);
+
+    // Check decal_centered: (0.0, 0.0, 1.0) -> (0.5, 0.5)
+    let du = uv_decal[0][3];
+    let dv = uv_decal[1][3];
+    assert!((du - 0.5).abs() < 1e-5 && (dv - 0.5).abs() < 1e-5);
+
+    // Check viewport UV & Fresnel toggle in model_specific
+    assert!((ms_on[5][0] - 0.37).abs() < 1e-5 && (ms_on[5][1] - 0.61).abs() < 1e-5);
+    assert!((ms_on[1][3] - 2.5).abs() < 1e-5);
+    assert!((ms_off[1][3]).abs() < 1e-5);
+
+    // Check point light slots in model_light_params
+    assert_eq!(ml[3], [1.0, 2.0, 3.0, 0.0]);
+    assert_eq!(ml[4], [1.1, 1.2, 1.3, 5.0]);
+    assert_eq!(ml[5], [-4.0, 5.0, 6.0, 0.0]);
+    assert_eq!(ml[6], [2.1, 2.2, 2.3, 8.0]);
+}
+
+#[test]
+fn r17_avfx_emitter_pool_deterministic_step() {
+    use glam::Vec3;
+
+    use crate::assets::avfx::{AvfxParticleDesc, AvfxParticleKind};
+    use crate::renderer::vfx::sim::{EmitterPoolState, MAX_TRAIL_POINTS, VfxClock};
+
+    let mut clock = VfxClock::default();
+    assert_eq!(clock.ticks_to_advance(0.0), (0, false));
+    assert_eq!(clock.ticks_to_advance(1.0 / 30.0), (2, false));
+    assert_eq!(clock.ticks_to_advance(1.0), (8, false));
+    assert_eq!(clock.ticks_to_advance(0.25), (0, true));
+
+    let mut desc = AvfxParticleDesc {
+        life_frames: 30.0,
+        ..Default::default()
+    };
+    desc.emit.create_interval.keys = vec![(0.0, 4.0)];
+    desc.emit.create_count.keys = vec![(0.0, 2.0)];
+    desc.emit.gravity.keys = vec![(0.0, 2.0)];
+    desc.emit.inject_speed.keys = vec![(0.0, 3.0)];
+
+    let mut pool_a = EmitterPoolState::new(&desc, 2, 42);
+    let mut pool_b = EmitterPoolState::new(&desc, 2, 42);
+    assert!(!pool_a.is_persistent);
+    for _ in 0..60 {
+        pool_a.step_one_tick(&desc);
+        pool_b.step_one_tick(&desc);
+    }
+    assert!(!pool_a.particles.is_empty());
+    assert_eq!(pool_a.particles.len(), pool_b.particles.len());
+    for (pa, pb) in pool_a.particles.iter().zip(pool_b.particles.iter()) {
+        assert!((pa.pos_local - pb.pos_local).length() < 1e-6);
+        assert!((pa.vel_local - pb.vel_local).length() < 1e-6);
+    }
+
+    let pos_before_sleep = pool_a.particles[0].pos_local;
+    pool_a.set_sleeping(true);
+    for _ in 0..10 {
+        pool_a.step_one_tick(&desc);
+    }
+    assert_eq!(pool_a.total_ticks, 60);
+    assert_eq!(pool_a.particles[0].pos_local, pos_before_sleep);
+    pool_a.set_sleeping(false);
+    pool_a.step_one_tick(&desc);
+    assert_eq!(pool_a.total_ticks, 61);
+
+    let persist_desc = AvfxParticleDesc::default();
+    let persist = EmitterPoolState::new(&persist_desc, 1, 7);
+    assert!(persist.is_persistent);
+    assert!(persist.emitter_age_frames >= 120.0);
+    assert!(!persist.particles.is_empty());
+
+    let mut poly_desc = AvfxParticleDesc {
+        kind: AvfxParticleKind::Polyline,
+        life_frames: 60.0,
+        ..Default::default()
+    };
+    poly_desc.pos_curves[0].keys = vec![(0.0, 0.0), (60.0, 3.0)];
+    poly_desc.emit.create_interval.keys = vec![(0.0, 12.0)];
+    poly_desc.emit.create_count.keys = vec![(0.0, 1.0)];
+    poly_desc.geom.point_count = 16;
+    let mut poly_pool = EmitterPoolState::new(&poly_desc, 1, 99);
+    assert!(poly_pool.keep_trail);
+    for _ in 0..40 {
+        poly_pool.step_one_tick(&poly_desc);
+    }
+    let lead = poly_pool
+        .particles
+        .iter()
+        .max_by_key(|p| p.trail.len())
+        .expect("expected active polyline particle");
+    assert!(
+        lead.trail.len() >= 4 && lead.trail.len() <= MAX_TRAIL_POINTS,
+        "unexpected trail len {}",
+        lead.trail.len()
+    );
+    let arc: f32 = lead
+        .trail
+        .iter()
+        .copied()
+        .collect::<Vec<Vec3>>()
+        .windows(2)
+        .map(|w| w[0].distance(w[1]))
+        .sum();
+    assert!(
+        arc > 0.05,
+        "expected positive polyline arc length, got {arc}"
+    );
+}

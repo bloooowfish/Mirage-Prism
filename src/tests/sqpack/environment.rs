@@ -1,0 +1,273 @@
+use crate::assets::GameAssets;
+use crate::tests::fixtures::game_dir;
+
+#[test]
+fn zone_env_h1i3_loads_cubemap_amb_envb() {
+    use physis::lgb::Lgb;
+    use physis::{Platform, ReadableFile};
+
+    let dir = game_dir();
+    if !dir.exists() {
+        println!("Skipping: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    let bg_name = assets
+        .territory_bg
+        .get(&1251)
+        .expect("Territory 1251 should exist")
+        .clone();
+    let lgb_bytes = assets
+        .read_bytes("bg/ffxiv/hou_xx/ind/h1i3/level/bg.lgb")
+        .unwrap();
+    let lgb = Lgb::from_existing(Platform::Win32, &lgb_bytes).expect("parse bg.lgb");
+    let env = crate::assets::env::load_zone_environment(&mut assets, &bg_name, &lgb);
+    println!("[test] loaded env: {:?}", env);
+
+    assert_eq!(
+        env.envb_path.as_deref(),
+        Some("bgcommon/env/global/ffxiv_genv/genv_hou_xx/genv_h1i0.envb")
+    );
+    let amb_path = env
+        .amb_path
+        .as_deref()
+        .expect("h1i3 should resolve amb_path");
+    let env_map_path = env
+        .env_map_path
+        .as_deref()
+        .expect("h1i3 should resolve env_map_path");
+    assert!(amb_path.contains("evl10854176.amb"), "amb_path={amb_path}");
+    assert!(
+        env_map_path.contains("evl10854176.tex"),
+        "env_map_path={env_map_path}"
+    );
+    assert!(
+        (env.ambient_sh_r[3] - 0.3636).abs() < 0.02,
+        "unexpected R.L0={}",
+        env.ambient_sh_r[3]
+    );
+
+    let tex_bytes = assets.read_bytes(env_map_path).unwrap();
+    let tex = physis::tex::Texture::from_existing(Platform::Win32, &tex_bytes)
+        .expect("cubemap tex parse");
+    assert_eq!(tex.width, 256);
+    assert_eq!(tex.height, 256);
+    assert_eq!(tex.mip_levels, 9);
+    assert_eq!(tex.layers(), 6);
+
+    let atten_bytes = assets
+        .read_bytes("common/graphics/texture/-attenuation.tex")
+        .unwrap();
+    let atten = physis::tex::Texture::from_existing(Platform::Win32, &atten_bytes)
+        .expect("attenuation tex parse");
+    assert_eq!(atten.width, 256);
+    assert_eq!(atten.height, 1);
+}
+
+#[test]
+fn envb_r5_extra_ambient_daylight_curve() {
+    let dir = game_dir();
+    if !dir.exists() {
+        println!("Skipping test: game dir not present");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    let bytes = assets
+        .read_bytes("bgcommon/env/global/ffxiv_genv/genv_hou_xx/genv_h1i0.envb")
+        .unwrap();
+    use physis::ReadableFile;
+    let envb = physis::envb::Envb::from_existing(physis::Platform::Win32, &bytes).unwrap();
+    let mut env = crate::assets::env::ZoneEnvironment::default();
+    crate::assets::env::apply_envb(&envb, &mut env);
+
+    let noon = env.evaluate(12.0);
+    let midnight = env.evaluate(0.0);
+    assert!(
+        noon.daylight_factor > 0.8,
+        "expected noon daylight_factor > 0.8, got {}",
+        noon.daylight_factor
+    );
+    assert!(
+        midnight.daylight_factor < 0.1,
+        "expected midnight daylight_factor < 0.1, got {}",
+        midnight.daylight_factor
+    );
+}
+
+#[test]
+fn r9_ambient_sh_norm_and_light_level() {
+    use crate::renderer::{
+        env_light_level_scale, light_level_scale, pack_ambient_param_array, sky_visibility_scale,
+    };
+    use glam::{Mat4, Vec3};
+    use physis::lgb::Lgb;
+    use physis::{Platform, ReadableFile};
+
+    assert!((env_light_level_scale(5) - 0.1).abs() < 1e-6);
+    assert!((env_light_level_scale(0) - 1.0).abs() < 1e-6);
+    assert!((sky_visibility_scale(5) - 0.01).abs() < 1e-6);
+    assert!((sky_visibility_scale(0) - 1.0).abs() < 1e-6);
+
+    let dir = game_dir();
+    if !dir.exists() {
+        println!("Skipping: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    let bg_name = assets.territory_bg.get(&1251).unwrap().clone();
+    let lgb_bytes = assets
+        .read_bytes("bg/ffxiv/hou_xx/ind/h1i3/level/bg.lgb")
+        .unwrap();
+    let lgb = Lgb::from_existing(Platform::Win32, &lgb_bytes).unwrap();
+    let env = crate::assets::env::load_zone_environment(&mut assets, &bg_name, &lgb);
+    assert!(
+        env.ambient_sh_r[1] < 0.0,
+        "evl10854176.amb R.l1_y should preserve retail negative value without flip"
+    );
+
+    let night = env.evaluate(0.0);
+    let noon = env.evaluate(12.0);
+    assert!(
+        (night.extra_ambient_intensity - 0.48).abs() < 1e-3,
+        "night extra_ambient_intensity={}",
+        night.extra_ambient_intensity
+    );
+    assert!(
+        (night.extra_ambient_rgb[0] - 1.0).abs() < 1e-3,
+        "night extra_ambient_rgb={:?}",
+        night.extra_ambient_rgb
+    );
+    assert!(
+        night.dir_light_color_sq[0] < 0.01,
+        "night dir_light_color_sq={:?}",
+        night.dir_light_color_sq
+    );
+    assert!(
+        (noon.extra_ambient_intensity - 0.48).abs() < 1e-3,
+        "noon extra_ambient_intensity={}",
+        noon.extra_ambient_intensity
+    );
+    assert!(
+        (noon.key_light_intensity - 1.4).abs() < 0.05,
+        "noon key_light_intensity={}",
+        noon.key_light_intensity
+    );
+    let amb_bytes =
+        pack_ambient_param_array(&env, &night, Mat4::IDENTITY, light_level_scale(5), true);
+    let prefix: &[[f32; 4]] = bytemuck::cast_slice(&amb_bytes[..256]);
+    assert!((prefix[8][0] - 0.002).abs() < 1e-6);
+    assert!((prefix[8][1] - 1.10).abs() < 1e-5);
+    assert!((prefix[8][2] - 0.01).abs() < 1e-6);
+    assert!(
+        prefix[9][2].abs() < 1e-6,
+        "indoor housing bakeLightRate (cb2[base+5].z) must be 0.0, got {}",
+        prefix[9][2]
+    );
+
+    let norm_r = prefix[4][3].abs() + Vec3::new(prefix[4][0], prefix[4][1], prefix[4][2]).length();
+    assert!(norm_r <= 1.0001, "normalized R SH L1+L0={norm_r}");
+    assert!(prefix[7][3] >= 1.0);
+
+    // Retail indoor housing uses EnvSimulator fixed ambient (`extra_ambient_rgb * extra_int^2 * env_level`)
+    // directly with NO ambient_scale^2 multiplier.
+    assert!(env.is_indoor_housing);
+    let l0_for = |ll: u8| -> f32 {
+        let bytes =
+            pack_ambient_param_array(&env, &night, Mat4::IDENTITY, light_level_scale(ll), true);
+        let p: &[[f32; 4]] = bytemuck::cast_slice(&bytes[..256]);
+        p[4][3] * p[7][3]
+    };
+    let expected_lv2_r = night.extra_ambient_rgb[0]
+        * night.extra_ambient_intensity.powi(2)
+        * env_light_level_scale(2);
+    assert!(
+        (l0_for(2) - expected_lv2_r).abs() < 1e-4,
+        "lv2 indoor R L0 mismatch: {} vs {expected_lv2_r}",
+        l0_for(2)
+    );
+    assert!(
+        (l0_for(2) - 0.147_456).abs() < 1e-3,
+        "lv2 indoor R L0 expected ~0.147456, got {}",
+        l0_for(2)
+    );
+    assert!(
+        l0_for(0) > l0_for(1)
+            && l0_for(1) > l0_for(2)
+            && l0_for(2) > l0_for(4)
+            && l0_for(4) > l0_for(5)
+    );
+}
+
+#[test]
+fn r9_tonemap_lut_1024_and_envb_params() {
+    use physis::lgb::Lgb;
+    use physis::{Platform, ReadableFile};
+
+    let dir = game_dir();
+    if !dir.exists() {
+        println!("Skipping: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    let bg_name = assets.territory_bg.get(&1251).unwrap().clone();
+    let lgb_bytes = assets
+        .read_bytes("bg/ffxiv/hou_xx/ind/h1i3/level/bg.lgb")
+        .unwrap();
+    let lgb = Lgb::from_existing(Platform::Win32, &lgb_bytes).unwrap();
+    let env = crate::assets::env::load_zone_environment(&mut assets, &bg_name, &lgb);
+    let noon = env.evaluate(12.0);
+
+    assert!((noon.tonemap_blend - 0.10).abs() < 1e-4);
+    assert!((noon.tonemap_curve_blend - 0.95).abs() < 1e-4);
+    assert!((noon.tonemap_key_lum - 0.30).abs() < 1e-4);
+    assert!((noon.tonemap_min_exp - 1.0).abs() < 1e-4);
+    assert!((noon.tonemap_max_exp - 3.0).abs() < 1e-4);
+    assert!((noon.tonemap_adapt_rate - 2.0).abs() < 1e-4);
+    assert_eq!(noon.fake_specular_count, 3);
+    assert!((noon.fake_specular_colors[0][0] - ((229.0f32 / 255.0) * 0.05).powi(2)).abs() < 1e-5);
+    assert!((noon.fake_specular_colors[0][1] - ((242.0f32 / 255.0) * 0.05).powi(2)).abs() < 1e-5);
+    assert!((noon.fake_specular_colors[0][2] - ((255.0f32 / 255.0) * 0.05).powi(2)).abs() < 1e-5);
+}
+
+#[test]
+fn r10_env_orbit_and_lvb_weather_u16() {
+    use crate::assets::env::{compute_retail_sun_moon_dir, extract_lvb_weather_ids_u16};
+
+    let (noon_dir, is_day_noon) =
+        compute_retail_sun_moon_dir(12.0 * 3600.0, 35.683, 1.0, 0.0, 10.0, 2.0);
+    assert!(is_day_noon);
+    assert!((noon_dir.length() - 1.0).abs() < 1e-5);
+    assert!(
+        noon_dir.y > 0.5,
+        "sun direction points up at noon: {noon_dir:?}"
+    );
+
+    let (midnight_dir, is_day_mid) = compute_retail_sun_moon_dir(0.0, 35.683, 1.0, 0.0, 10.0, 2.0);
+    assert!(!is_day_mid);
+    assert!((midnight_dir.length() - 1.0).abs() < 1e-5);
+
+    // Synthetic LVB1/SCN1 header with weather_ids_offset at gen_pos+64
+    let mut lvb = vec![0u8; 0x100];
+    lvb[0..4].copy_from_slice(b"LVB1");
+    lvb[12..16].copy_from_slice(b"SCN1");
+    let gen_pos = 0x50usize;
+    let w_pos = 0xA0usize;
+    lvb[12 + 16..12 + 20].copy_from_slice(&((gen_pos as i32) - (12 + 8)).to_le_bytes());
+    lvb[gen_pos + 64..gen_pos + 68].copy_from_slice(&((w_pos - gen_pos) as i32).to_le_bytes());
+    lvb[w_pos..w_pos + 2].copy_from_slice(&0u16.to_le_bytes());
+    lvb[w_pos + 2..w_pos + 4].copy_from_slice(&2u16.to_le_bytes());
+    lvb[w_pos + 4..w_pos + 6].copy_from_slice(&7u16.to_le_bytes());
+
+    let ids = extract_lvb_weather_ids_u16(&lvb);
+    assert_eq!(&ids[..3], &[0, 2, 7]);
+
+    if let Ok(mut assets) = crate::assets::GameAssets::open(game_dir())
+        && let Some(h1i3) = assets.try_read_bytes("bg/ffxiv/hou_xx/ind/h1i3/level/h1i3.lvb")
+    {
+        let real_ids = extract_lvb_weather_ids_u16(&h1i3);
+        assert_eq!(
+            real_ids[1], 2,
+            "h1i3 housing indoor weather slot 1 is Fair Skies (2)"
+        );
+    }
+}

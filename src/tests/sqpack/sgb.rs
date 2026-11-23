@@ -1,12 +1,10 @@
-use std::path::Path;
-
 use crate::assets::GameAssets;
-use crate::tests::GAME_DIR;
+use crate::tests::fixtures::game_dir;
 
 #[test]
 fn catalog_111_vfx_parent_stops_at_two_seconds() {
     use crate::scene::{AnimEvalContext, Scene, TableCustomOptions, eval_anim_chain};
-    let mut assets = GameAssets::open(Path::new(GAME_DIR)).expect("open local SqPack");
+    let mut assets = GameAssets::open(game_dir()).expect("open local SqPack");
     let scene =
         Scene::build_table_only(&mut assets, Some(111), 0, &TableCustomOptions::default()).unwrap();
     let inst = scene
@@ -38,7 +36,7 @@ fn catalog_111_vfx_parent_stops_at_two_seconds() {
 fn r20_sgb_default_stain_and_stain_colors() {
     use crate::scene::extract_sgb_default_stain;
 
-    let dir = Path::new(GAME_DIR);
+    let dir = game_dir();
     if !dir.exists() {
         println!("Skipping: game dir missing");
         return;
@@ -116,7 +114,7 @@ fn r18_real_housing_animations_sqpack() {
     use crate::scene::sgb_timeline::{SgClockHand, evaluate_sgb_timelines};
     use crate::scene::{AnimEvalContext, Scene, TableCustomOptions, eval_anim_chain};
 
-    let game = Path::new(GAME_DIR);
+    let game = game_dir();
     if !game.exists() {
         println!("Skipping test: game dir not present");
         return;

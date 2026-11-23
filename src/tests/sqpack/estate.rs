@@ -1,14 +1,13 @@
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use crate::assets::GameAssets;
 use crate::scene::{InteriorOverrides, Scene};
-use crate::tests::{GAME_DIR, database::Fixture};
+use crate::tests::{database::Fixture, fixtures::game_dir};
 
 #[test]
 fn estate_fixture_resolves_four_indoor_cases() {
     let db = Fixture::new();
-    let mut assets = GameAssets::open(Path::new(GAME_DIR)).expect("open local SqPack");
+    let mut assets = GameAssets::open(game_dir()).expect("open local SqPack");
     let mut build = |id| {
         Scene::build_estate(
             &mut assets,
@@ -55,7 +54,7 @@ fn outdoor_territory_override_loads_ward_environment() {
     let db = Fixture::new();
     let row = load_estate(&db.0, 2).unwrap().estate;
     let override_id = resolve_estate_territory(Some(340), Some(&row));
-    let mut assets = GameAssets::open(Path::new(GAME_DIR)).unwrap();
+    let mut assets = GameAssets::open(game_dir()).unwrap();
     let bg = assets.territory_bg[&override_id].clone();
     let (folder, _) = bg.rsplit_once('/').unwrap();
     let lgb = Lgb::from_existing(

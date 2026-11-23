@@ -1,0 +1,547 @@
+use crate::assets::GameAssets;
+use crate::assets::shpk::ShpkPackage;
+use crate::scene::Scene;
+use crate::scene::TableCustomOptions;
+use crate::tests::fixtures::game_dir;
+
+#[test]
+fn avfx_r6_modl_and_uvscroll_parse() {
+    let dir = game_dir();
+    if !dir.exists() {
+        println!("Skipping test: game dir not present");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    let bytes = assets
+        .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_0698_u.avfx")
+        .unwrap();
+    let parsed = crate::assets::avfx::parse_avfx(&bytes);
+    assert!(
+        !parsed.models.is_empty(),
+        "expected embedded 3D Modl geometry in igene_0698_u.avfx"
+    );
+    assert!(
+        parsed
+            .models
+            .iter()
+            .all(|m| !m.vertices.is_empty() && !m.indices.is_empty() && m.indices.len() % 3 == 0),
+        "expected valid non-empty triangle indices in Modl"
+    );
+    let has_uv_or_model_particle = parsed.particles.iter().any(|p| {
+        matches!(p.kind, crate::assets::avfx::AvfxParticleKind::Model { .. })
+            || !p.uv_sets.is_empty()
+    });
+    assert!(
+        has_uv_or_model_particle,
+        "expected Model particle or UvSt curve in igene_0698_u.avfx"
+    );
+
+    let fire_bytes = assets
+        .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/i_fire101_2y.avfx")
+        .unwrap();
+    let fire = crate::assets::avfx::parse_avfx(&fire_bytes);
+    assert!(
+        (fire.revised_scale[0] - 0.3).abs() < 1e-4,
+        "expected RvSx ~ 0.3 in i_fire101_2y.avfx, got {:?}",
+        fire.revised_scale
+    );
+    assert!(
+        fire.particles
+            .iter()
+            .any(|p| matches!(p.kind, crate::assets::avfx::AvfxParticleKind::Model { .. })),
+        "expected Modl flame particle in i_fire101_2y.avfx"
+    );
+}
+
+#[test]
+fn avfx_r7_holodisplay_emits_and_rmt() {
+    let dir = game_dir();
+    if !dir.exists() {
+        println!("Skipping test: game dir not present");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    let scene = Scene::build_table_only(&mut assets, Some(1534), 0, &TableCustomOptions::default())
+        .expect("build Holodisplay (cat=1534) scene");
+    let holo_inst = scene
+        .vfx_instances
+        .iter()
+        .find(|v| v.asset_path.contains("igene1397b_y.avfx"))
+        .expect("expected igene1397b_y.avfx on Holodisplay (cat=1534)");
+
+    let bytes = assets.read_bytes(&holo_inst.asset_path).unwrap();
+    let parsed = crate::assets::avfx::parse_avfx(&bytes);
+
+    assert!(
+        parsed.particles.len() >= 20,
+        "expected >= 20 particles in igene1397b_y.avfx, got {}",
+        parsed.particles.len()
+    );
+    assert!(
+        parsed
+            .particles
+            .iter()
+            .any(|p| p.blend_mode == 10 && p.additive && p.brightness >= 5.0),
+        "expected RMT==10 additive particle with brightness >= 5.0"
+    );
+    assert!(
+        parsed
+            .particles
+            .iter()
+            .any(|p| (p.emit_rot[0] + 1.46).abs() < 0.1),
+        "expected Emit[9] emit_rot[0] near -1.46 rad"
+    );
+    assert!(
+        parsed
+            .particles
+            .iter()
+            .any(|p| p.tc1.wrap_u == 2 && p.tc1.wrap_v == 2),
+        "expected TBUT/TBVT MIRROR wrap_u==2, wrap_v==2 on hologram frame particle"
+    );
+}
+
+#[test]
+fn avfx_r8_holodisplay_emit9_loop_scale_and_dpof() {
+    let dir = game_dir();
+    if !dir.exists() {
+        println!("Skipping test: game dir not present");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    let bytes = assets
+        .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene1397b_y.avfx")
+        .unwrap();
+    let parsed = crate::assets::avfx::parse_avfx(&bytes);
+
+    let kbd = parsed
+        .particles
+        .iter()
+        .find(|p| {
+            p.texture_path.contains("i1397_b_y.atex")
+                && matches!(
+                    p.kind,
+                    crate::assets::avfx::AvfxParticleKind::Model { model_index: 8, .. }
+                )
+        })
+        .expect("expected keyboard graphic particle Ptcl[19] (Modl[8], i1397_b_y.atex)");
+    assert!(
+        kbd.emit_scale[1] > 0.95 && kbd.emit_scale[1] <= 1.05,
+        "expected Emit[9] steady-state loop emit_scale[1] ~ 1.0, got {}",
+        kbd.emit_scale[1]
+    );
+    assert!(
+        (kbd.depth_offset - 0.01).abs() < 1e-4,
+        "expected DpOf ~ 0.01 on keyboard Ptcl[19], got {}",
+        kbd.depth_offset
+    );
+
+    let bg_plate = parsed
+        .particles
+        .iter()
+        .find(|p| {
+            p.texture_path.contains("cybr008_y_bc1.atex")
+                && !p.additive
+                && matches!(
+                    p.kind,
+                    crate::assets::avfx::AvfxParticleKind::Model { model_index: 9, .. }
+                )
+        })
+        .expect("expected alpha background plate Ptcl[22] on Modl[9]");
+    assert!(
+        bg_plate.depth_offset.abs() < 1e-5,
+        "expected DpOf == 0.0 on background plate, got {}",
+        bg_plate.depth_offset
+    );
+}
+
+#[test]
+fn r12_apricot_shpk_native_load() {
+    use crate::renderer::{
+        APRICOT_PASS_0, APRICOT_SAMPLER_DOF_LUT, APRICOT_SAMPLER_TONEMAP, APRICOT_SHPK_PATHS,
+        ApricotRenderBucket, bucket_from_avfx_layer, dxbc_ps_output_count,
+    };
+
+    assert_eq!(
+        bucket_from_avfx_layer(0),
+        ApricotRenderBucket::Pass11MainVfx
+    );
+    assert_eq!(
+        bucket_from_avfx_layer(3),
+        ApricotRenderBucket::Pass11MainVfx
+    );
+    assert_eq!(
+        bucket_from_avfx_layer(4),
+        ApricotRenderBucket::Pass6PostComposite
+    );
+    assert_eq!(
+        bucket_from_avfx_layer(5),
+        ApricotRenderBucket::Pass7SkyLayer
+    );
+    assert_eq!(
+        bucket_from_avfx_layer(8),
+        ApricotRenderBucket::Pass15Overlay
+    );
+    assert_eq!(
+        bucket_from_avfx_layer(9),
+        ApricotRenderBucket::Pass8PreWater
+    );
+    assert_eq!(
+        bucket_from_avfx_layer(10),
+        ApricotRenderBucket::Pass9PostSsr
+    );
+    assert_eq!(
+        bucket_from_avfx_layer(11),
+        ApricotRenderBucket::Pass10PostFog
+    );
+
+    let dir = game_dir();
+    if !dir.exists() {
+        println!("Skipping SqPack apricot_*.shpk check: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    for path in APRICOT_SHPK_PATHS {
+        let bytes = assets.read_bytes(path).unwrap();
+        let pkg = ShpkPackage::parse(path, &bytes).unwrap();
+        let pass = pkg
+            .select_pass_by_id(&[], &[], APRICOT_PASS_0)
+            .unwrap_or_else(|| panic!("{path} missing PASS_0"));
+        let ps = &pkg.pixel_shaders[pass.ps_index as usize];
+        assert_eq!(
+            dxbc_ps_output_count(&ps.bytecode),
+            2,
+            "{path} PS should output SV_Target0 + SV_Target1"
+        );
+        let has_tm = ps
+            .samplers
+            .iter()
+            .chain(ps.textures.iter())
+            .any(|r| r.id == APRICOT_SAMPLER_TONEMAP);
+        let has_dof = ps
+            .samplers
+            .iter()
+            .chain(ps.textures.iter())
+            .any(|r| r.id == APRICOT_SAMPLER_DOF_LUT);
+        assert!(has_tm, "{path} missing g_ToneMapSampler");
+        assert!(has_dof, "{path} missing g_DofLutSampler");
+    }
+}
+
+#[test]
+fn r14_avfx_fresnel_and_uv_rot_parse() {
+    use crate::assets::avfx::{AvfxBlendMode, parse_avfx};
+
+    assert_ne!(AvfxBlendMode::Subtract, AvfxBlendMode::Multiply);
+    assert_ne!(AvfxBlendMode::Screen, AvfxBlendMode::Additive);
+
+    let dir = game_dir();
+    if !dir.exists() {
+        println!("Skipping R14 SqPack AVFX Fresnel check: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).unwrap();
+    let bytes = assets
+        .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_0452_y.avfx")
+        .unwrap();
+    let parsed = parse_avfx(&bytes);
+    assert!(
+        !parsed.particles.is_empty(),
+        "expected parsed particles in igene_0452_y.avfx"
+    );
+    let p0 = &parsed.particles[0];
+    assert_eq!(p0.fresnel.fresnel_type, 1, "expected FrsT == 1 on Ptcl[0]");
+    assert!(
+        !p0.fresnel.exp_curve.keys.is_empty(),
+        "expected non-empty FrC exp curve on Ptcl[0]"
+    );
+    assert!(
+        !p0.fresnel.col_begin_rgb.keys.is_empty(),
+        "expected non-empty ColB RGB curve on Ptcl[0]"
+    );
+    assert!(
+        !p0.fresnel.col_end_rgb.keys.is_empty(),
+        "expected non-empty ColE RGB curve on Ptcl[0]"
+    );
+}
+
+#[test]
+fn r20_waterfall_avfx_parse_and_fresnel() {
+    use crate::assets::avfx::parse_avfx;
+    use crate::renderer::eval_fresnel_params;
+
+    let dir = game_dir();
+    if !dir.exists() {
+        println!("Skipping: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).expect("open GameAssets");
+    let bytes = assets
+        .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_0967_y1.avfx")
+        .expect("read igene_0967_y1.avfx");
+    let parsed = parse_avfx(&bytes);
+    assert_eq!(
+        parsed.particles.len(),
+        15,
+        "igene_0967_y1.avfx must keep all 15 particles including untextured Model Ptcl[1] & LightModel Ptcl[6]"
+    );
+    assert_eq!(
+        parsed.particles[0].cull_mode, 0,
+        "Ptcl[0] CulT=3 -> double-sided"
+    );
+    assert_eq!(
+        parsed.particles[2].cull_mode, 0,
+        "Ptcl[2] CulT=3 -> double-sided"
+    );
+
+    // Ptcl[10] (waterfall sheet) has Fresnel ColB.A=0.0, ColE.A>0 (or ColE default 1.0):
+    // cb4[2] (edge_rgba, |N.V|=0) must get ColB, cb4[3] (center_rgba, |N.V|=1) must get ColE.
+    let (edge, center, ctrl) = eval_fresnel_params(&parsed.particles[10], 0.0, true);
+    assert_eq!(ctrl[1], 1.0);
+    assert!(
+        edge[3] < 0.01,
+        "ColB.A=0 must map to edge cb4[2], got {}",
+        edge[3]
+    );
+    assert!(
+        center[3] > 0.9,
+        "ColE.A=1 must map to center cb4[3], got {}",
+        center[3]
+    );
+}
+
+#[test]
+fn r21_waterfall_simple_particles_and_retail_glare_shcds() {
+    use crate::assets::avfx::parse_avfx;
+    use crate::renderer::vfx::sim::EmitterPoolState;
+
+    let dir = game_dir();
+    if !dir.exists() {
+        println!("Skipping: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).expect("open GameAssets");
+
+    // 1. Retail bloom shaders used in PostEffectManager::RenderGlare
+    for path in [
+        "shader/sm5/posteffect/GaussBlur5x5_Linear.shcd",
+        "shader/sm5/posteffect/DownScale2x2_Linear.shcd",
+        "shader/sm5/posteffect/MergeTextures1.shcd",
+    ] {
+        let shcd_bytes = assets.read_bytes(path).unwrap();
+        let prog = crate::assets::shcd::ShcdProgram::parse(path, &shcd_bytes).unwrap();
+        assert_eq!(&prog.bytecode[0..4], b"DXBC", "invalid DXBC in {path}");
+    }
+
+    // 2. Waterfall Partition (`igene_1078f1.avfx`) simple-particle splash & bubbles (`bSCt=1`, `Smpl`)
+    let wf_bytes = assets
+        .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_1078f1.avfx")
+        .expect("read igene_1078f1.avfx");
+    let wf = parse_avfx(&wf_bytes);
+    assert_eq!(wf.particles.len(), 5);
+
+    let splash = &wf.particles[3];
+    let s3 = splash
+        .simple
+        .as_ref()
+        .expect("igene_1078f1 Ptcl[3] must parse Smpl");
+    assert_eq!(s3.create_count, 40);
+    assert!((s3.life_frames - 30.0).abs() < 1e-3);
+    assert!((s3.eval_color(2.0)[3] - (140.0 / 255.0)).abs() < 1e-3);
+
+    let bubbles = &wf.particles[4];
+    let s4 = bubbles
+        .simple
+        .as_ref()
+        .expect("igene_1078f1 Ptcl[4] must parse Smpl");
+    assert_eq!(s4.create_count, 30);
+    assert_eq!(s4.uv_cell_u, 8);
+    assert_eq!(s4.uv_cell_v, 2);
+
+    // 3. Modl.VEmt emitter vertices & Smpl.IJMN injection resolution
+    assert_eq!(s3.inject_model_index, 2);
+    assert_eq!(s3.inject_positions.len(), 7);
+    assert_eq!(s4.inject_model_index, 2);
+    assert_eq!(s4.inject_positions.len(), 7);
+    for p in &s4.inject_positions {
+        assert!((0.45..=0.52).contains(&p[1]), "unexpected VEmt y={}", p[1]);
+        assert!((0.70..=0.80).contains(&p[2]), "unexpected VEmt z={}", p[2]);
+    }
+
+    let wp_bytes = assets
+        .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_0967_y1.avfx")
+        .expect("read igene_0967_y1.avfx");
+    let wp = parse_avfx(&wp_bytes);
+    let wp_smpl = wp
+        .particles
+        .iter()
+        .filter_map(|p| p.simple.as_ref())
+        .next()
+        .expect("igene_0967_y1 must have Smpl particle");
+    assert_eq!(wp_smpl.inject_model_index, 7);
+    assert_eq!(wp_smpl.inject_positions.len(), 4);
+
+    let pool = EmitterPoolState::new(splash, splash.count, 1337);
+    assert!(
+        !pool.is_persistent,
+        "simple particle pool must not be persistent"
+    );
+    assert!(
+        pool.particles.len() >= 10,
+        "pre-warmed splash pool must have active particles, got {}",
+        pool.particles.len()
+    );
+    let max_spread = pool
+        .particles
+        .iter()
+        .map(|p| p.pos_local.length())
+        .fold(0.0f32, f32::max);
+    assert!(
+        max_spread > 0.05,
+        "splash particles must spread across spawn area/velocity, got {max_spread}"
+    );
+}
+
+#[test]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "remediation: split the AVFX texture/color fixtures during the domain test migration"
+)]
+fn avfx_apricot_tcct_tcat_and_jellyfish_waterfall_parse() {
+    use crate::assets::avfx::{AvfxParticleKind, parse_avfx};
+    use crate::renderer::vfx::native_apricot::{
+        APRICOT_KEY_COLOR2_AOP, APRICOT_KEY_COLOR2_COP, APRICOT_VAL_COLOR2_AOP_MAX,
+        APRICOT_VAL_COLOR2_AOP_MIN, APRICOT_VAL_COLOR2_AOP_MUL, APRICOT_VAL_COLOR2_AOP_NONE,
+        APRICOT_VAL_COLOR2_COP_ADD, APRICOT_VAL_COLOR2_COP_MAX, APRICOT_VAL_COLOR2_COP_MIN,
+        APRICOT_VAL_COLOR2_COP_MUL, APRICOT_VAL_COLOR2_COP_NONE, APRICOT_VAL_COLOR2_COP_SUB,
+        ApricotSceneRequest, ApricotShpkKind, build_apricot_scene_keys,
+    };
+    use crate::renderer::vfx::{compute_particle_tint_rgba, windmill_quadrants};
+
+    let expected_cop = [
+        (0, APRICOT_VAL_COLOR2_COP_MUL),
+        (1, APRICOT_VAL_COLOR2_COP_ADD),
+        (2, APRICOT_VAL_COLOR2_COP_SUB),
+        (3, APRICOT_VAL_COLOR2_COP_MAX),
+        (4, APRICOT_VAL_COLOR2_COP_MIN),
+        (5, APRICOT_VAL_COLOR2_COP_NONE),
+    ];
+    for (cop, val) in expected_cop {
+        let req = ApricotSceneRequest {
+            color2_en: true,
+            color2_cop: cop,
+            color2_aop: 0,
+            ..ApricotSceneRequest::default()
+        };
+        let (ov, _) = build_apricot_scene_keys(ApricotShpkKind::Model, &req);
+        assert!(ov.contains(&(APRICOT_KEY_COLOR2_COP, val)));
+        assert!(ov.contains(&(APRICOT_KEY_COLOR2_AOP, APRICOT_VAL_COLOR2_AOP_MUL)));
+    }
+    let expected_aop = [
+        (0, APRICOT_VAL_COLOR2_AOP_MUL),
+        (1, APRICOT_VAL_COLOR2_AOP_MAX),
+        (2, APRICOT_VAL_COLOR2_AOP_MIN),
+        (3, APRICOT_VAL_COLOR2_AOP_NONE),
+    ];
+    for (aop, val) in expected_aop {
+        let req = ApricotSceneRequest {
+            color2_en: true,
+            color2_cop: 5,
+            color2_aop: aop,
+            ..ApricotSceneRequest::default()
+        };
+        let (ov, _) = build_apricot_scene_keys(ApricotShpkKind::Model, &req);
+        assert!(ov.contains(&(APRICOT_KEY_COLOR2_COP, APRICOT_VAL_COLOR2_COP_NONE)));
+        assert!(ov.contains(&(APRICOT_KEY_COLOR2_AOP, val)));
+    }
+
+    for mirror in [false, true] {
+        let quads = windmill_quadrants(mirror);
+        assert_eq!(quads.len(), 4);
+        let mut center_count = 0usize;
+        let mut outer_corner_count = 0usize;
+        for (p_fracs, uvs) in quads {
+            for k in 0..4 {
+                let (fx, fy) = p_fracs[k];
+                if (fx, fy) == (0.0, 0.0) {
+                    assert_eq!(uvs[k], (0.5, 0.5));
+                    center_count += 1;
+                } else if fx.abs() == 1.0 && fy.abs() == 1.0 {
+                    assert_eq!(uvs[k], (-0.5, -0.5));
+                    outer_corner_count += 1;
+                }
+            }
+        }
+        assert_eq!(center_count, 4);
+        assert_eq!(outer_corner_count, 4);
+    }
+
+    let dir = game_dir();
+    if !dir.exists() {
+        println!("Skipping: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).expect("open GameAssets");
+
+    let jf_bytes = assets
+        .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_0710_u.avfx")
+        .expect("read igene_0710_u.avfx");
+    let jf = parse_avfx(&jf_bytes);
+    let lm = &jf.particles[1];
+    assert!(
+        matches!(
+            lm.kind,
+            AvfxParticleKind::Model {
+                is_light_model: true,
+                ..
+            }
+        ),
+        "expected Jellyfish Ptcl[1] LightModel, got {:?}",
+        lm.kind
+    );
+    assert_eq!(lm.rot_base_dir, 6);
+    let wm = &jf.particles[2];
+    assert_eq!(wm.kind, AvfxParticleKind::Windmill);
+    assert!(
+        (wm.scale[0] - 3.0).abs() < 1e-2,
+        "got scale[0]={}",
+        wm.scale[0]
+    );
+    assert!(
+        (wm.scale[1] - 3.0).abs() < 1e-2,
+        "got scale[1]={}",
+        wm.scale[1]
+    );
+    assert_eq!(wm.count, 1);
+    assert_eq!(wm.windmill_uv_type, 0);
+
+    let wf_bytes = assets
+        .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_1078f1.avfx")
+        .expect("read igene_1078f1.avfx");
+    let wf = parse_avfx(&wf_bytes);
+    let wf_model = &wf.particles[2];
+    assert!(
+        matches!(
+            wf_model.kind,
+            AvfxParticleKind::Model {
+                is_light_model: false,
+                ..
+            }
+        ),
+        "expected Waterfall Ptcl[2] Model, got {:?}",
+        wf_model.kind
+    );
+    assert!(wf_model.tc2.enabled);
+    assert_eq!(wf_model.tc2.color_op, 5);
+    assert_eq!(wf_model.tc2.alpha_op, 0);
+
+    let bubbles = &wf.particles[4];
+    let smpl = bubbles.simple.as_ref().expect("igene_1078f1 Ptcl[4] Smpl");
+    let raw_a = smpl.eval_color(2.0)[3];
+    assert!(raw_a < 0.10, "expected low Smpl alpha ~0.059, got {raw_a}");
+    let tint = compute_particle_tint_rgba(bubbles, [1.0; 4], 2.0, 1.0, false);
+    assert!(
+        tint[3] > 0.20,
+        "Col.SclA=5.0 must apply before clamp (raw_a={raw_a}, final_a={})",
+        tint[3]
+    );
+}
