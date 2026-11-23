@@ -1,3 +1,4 @@
+mod eval;
 pub mod native_apricot;
 mod shader;
 mod shapes;
@@ -50,6 +51,11 @@ use crate::scene::{
     AnimChainStep, AnimEvalContext, SceneLight, SceneLightShape, VfxInstance, eval_anim_chain,
 };
 
+pub(crate) use eval::compute_particle_tint_rgba;
+use eval::{
+    ModelEmitter, ModelFrame, NativeModelDraw, append_model_draws, compute_tint_rgba,
+    eval_dist_power, eval_emitter_world, eval_life_frame, eval_model_world,
+};
 use native_apricot::{
     ApricotPowderVertex, ApricotSceneRequest, ApricotShapeVertex, ApricotShpkKind, ApricotTexSlot,
     CompiledApricotPs, CompiledApricotVs, NativeApricotShaders, pack_apricot_decal_specific,
@@ -68,9 +74,7 @@ use shapes::{
     emit_disc_shape_verts, emit_laser_shape_verts, emit_line_shape_verts,
     emit_polyline_shape_verts, is_shape_emitter, push_powder_quad, push_shape_quad,
 };
-use sim::{
-    EmitterPoolState, SimulatedParticle, VfxClock, eval_emit_transform, eval_ptcl_pos_offset,
-};
+use sim::{EmitterPoolState, SimulatedParticle, VfxClock, eval_ptcl_pos_offset};
 
 #[derive(Clone)]
 struct VfxGpuMesh {
@@ -1213,7 +1217,7 @@ impl VfxRenderer {
             }
             let emit_world = eval_emitter_world(dd.base_world, &dd.desc, &dd.pool);
             let world_mat = compute_decal_world(&dd.desc, emit_world, dd.scaling_scale, frame);
-            let dist_power = eval_dist_power(&dd.desc, &dd.extra.td, frame);
+            let dist_power = eval_dist_power(&dd.desc, dd.extra.td.is_some(), frame);
             self.decal_cmd_scratch.push(NativeDecalCmd {
                 dd_idx,
                 frame,
@@ -1385,8 +1389,13 @@ impl VfxRenderer {
         let cam_true_up = inv_view.y_axis.truncate().normalize_or(Vec3::Y);
         let cam_up = cam_true_up.lerp(Vec3::Y, 0.35).normalize_or(Vec3::Y);
 
-        let mut model_evals: Vec<(usize, f32, Mat4, [f32; 4], f32)> =
-            Vec::with_capacity(self.model_draws.len().min(64));
+        let model_frame = ModelFrame {
+            elapsed_sec,
+            camera_pos,
+            cam_right,
+            cam_up: cam_true_up,
+        };
+        let mut model_evals = Vec::with_capacity(self.model_draws.len().min(64));
         for (md_idx, md) in self.model_draws.iter().enumerate() {
             if model_evals.len() >= MAX_VFX_DRAWS {
                 break;
@@ -1414,38 +1423,21 @@ impl VfxRenderer {
             ) {
                 continue;
             }
-            let (frame, life_fade) = eval_pool_frame_and_fade(
-                &md.desc,
-                &md.pool,
-                md.pool.particles.first(),
-                elapsed_sec,
-                md.phase,
+            append_model_draws(
+                &mut model_evals,
+                MAX_VFX_DRAWS,
+                &model_frame,
+                &ModelEmitter {
+                    index: md_idx,
+                    desc: &md.desc,
+                    pool: &md.pool,
+                    base_world: md.base_world,
+                    tint: md.tint_rgba,
+                    alpha_scale: if md.is_chandelier { level_scale } else { 1.0 },
+                    phase: md.phase,
+                    has_dist_texture: md.extra.td.is_some(),
+                },
             );
-            let mut tint_rgba = compute_tint_rgba(&md.desc, md.tint_rgba, frame, life_fade, true);
-            if md.is_chandelier {
-                tint_rgba[3] *= level_scale;
-            }
-            if tint_rgba[3] <= 0.005 {
-                continue;
-            }
-            let emit_world = eval_emitter_world(md.base_world, &md.desc, &md.pool);
-            let mut world_mat = eval_model_world(
-                &md.desc,
-                emit_world,
-                frame,
-                camera_pos,
-                cam_right,
-                cam_true_up,
-            );
-            if !md.pool.is_persistent
-                && let Some(p0) = md.pool.particles.first()
-            {
-                world_mat =
-                    Mat4::from_translation((emit_world * p0.pos_local.extend(0.0)).truncate())
-                        * world_mat;
-            }
-            let dist_power = eval_dist_power(&md.desc, &md.extra.td, frame);
-            model_evals.push((md_idx, frame, world_mat, tint_rgba, dist_power));
         }
 
         for (em_idx, em) in self.quad_emitters.iter().enumerate() {
@@ -1484,7 +1476,7 @@ impl VfxRenderer {
                 continue;
             }
             let color_sqrt = tint_rgba;
-            let dist_power = eval_dist_power(&em.desc, &em.extra.td, frame);
+            let dist_power = eval_dist_power(&em.desc, em.extra.td.is_some(), frame);
             let emit_world = eval_emitter_world(em.base_world, &em.desc, &em.pool);
             let base_sx = (em.desc.scl_curves[0].eval(frame, em.desc.scale[0]).abs()
                 * em.inst_scale_x)
@@ -1774,7 +1766,7 @@ impl VfxRenderer {
             }
             let emit_world = eval_emitter_world(dd.base_world, &dd.desc, &dd.pool);
             let world_mat = compute_decal_world(&dd.desc, emit_world, dd.scaling_scale, frame);
-            let dist_power = eval_dist_power(&dd.desc, &dd.extra.td, frame);
+            let dist_power = eval_dist_power(&dd.desc, dd.extra.td.is_some(), frame);
             self.decal_cmd_scratch.push(NativeDecalCmd {
                 dd_idx,
                 frame,
@@ -1835,7 +1827,14 @@ impl VfxRenderer {
             unsafe {
                 ctx.IASetInputLayout(&self.native_apricot.model_layout);
             }
-            for (md_idx, frame, world_mat, color_sqrt, dist_power) in model_evals {
+            for NativeModelDraw {
+                md_idx,
+                frame,
+                world_mat,
+                color_sqrt,
+                dist_power,
+            } in model_evals
+            {
                 let md = &self.model_draws[md_idx];
                 let rs = match md.desc.cull_mode {
                     1 => rs_cull_back,
@@ -2739,24 +2738,6 @@ impl VfxRenderer {
     }
 }
 
-fn eval_life_frame(desc: &AvfxParticleDesc, elapsed_sec: f32, phase: f32) -> (f32, f32) {
-    let life = desc.emit_override_life.unwrap_or(desc.life_frames);
-    if life > 1.0 {
-        let raw_frames = elapsed_sec * 30.0 + phase * 30.0;
-        let local = raw_frames.rem_euclid(life);
-        let frac = (local / life).clamp(0.0, 1.0);
-        let fade = (frac * std::f32::consts::PI).sin().max(0.25);
-        (local, fade)
-    } else {
-        let raw = elapsed_sec * 30.0 + phase * 30.0 + 120.0;
-        if desc.loop_end_frames > 1.0 {
-            (raw.rem_euclid(desc.loop_end_frames), 1.0)
-        } else {
-            (raw, 1.0)
-        }
-    }
-}
-
 fn eval_uv_set(uv_sets: &[AvfxUvSet], idx: usize, frame: f32) -> [f32; 4] {
     let Some(uv) = uv_sets.get(idx) else {
         return [1.0, 1.0, 0.0, 0.0];
@@ -2766,60 +2747,6 @@ fn eval_uv_set(uv_sets: &[AvfxUvSet], idx: usize, frame: f32) -> [f32; 4] {
     let ox = uv.scroll_x.eval(frame, 0.0);
     let oy = uv.scroll_y.eval(frame, 0.0);
     [sx, sy, ox, oy]
-}
-
-fn compute_tint_rgba_core(
-    desc: &AvfxParticleDesc,
-    inst_tint: [f32; 4],
-    frame: f32,
-    life_fade: f32,
-    extra_rgb: [f32; 3],
-    extra_a: f32,
-) -> [f32; 4] {
-    let c = desc.col_rgb.eval(frame, desc.color);
-    let a_curve = desc.col_a.eval(frame, 1.0).clamp(0.0, 1.0);
-    let scla = desc.col_scla.eval(frame, 1.0).clamp(0.0, 8.0);
-    let bri = desc
-        .bri_curve
-        .eval(frame, desc.brightness)
-        .clamp(0.05, 12.0);
-    let (bri_scale, rgb_max) = if desc.additive {
-        (bri.clamp(0.05, 6.0), 6.0)
-    } else {
-        (bri.clamp(0.05, 3.0), 3.0)
-    };
-    let alpha = (inst_tint[3] * a_curve * extra_a * scla * life_fade).clamp(0.0, 1.0);
-    [
-        (c[0].max(0.0) * inst_tint[0] * extra_rgb[0].max(0.0) * bri_scale).min(rgb_max),
-        (c[1].max(0.0) * inst_tint[1] * extra_rgb[1].max(0.0) * bri_scale).min(rgb_max),
-        (c[2].max(0.0) * inst_tint[2] * extra_rgb[2].max(0.0) * bri_scale).min(rgb_max),
-        alpha,
-    ]
-}
-
-fn compute_tint_rgba(
-    desc: &AvfxParticleDesc,
-    inst_tint: [f32; 4],
-    frame: f32,
-    life_fade: f32,
-    _is_model: bool,
-) -> [f32; 4] {
-    compute_tint_rgba_core(desc, inst_tint, frame, life_fade, [1.0, 1.0, 1.0], 1.0)
-}
-
-pub(crate) fn compute_particle_tint_rgba(
-    desc: &AvfxParticleDesc,
-    inst_tint: [f32; 4],
-    frame: f32,
-    life_fade: f32,
-    _is_model: bool,
-) -> [f32; 4] {
-    if let Some(smpl) = &desc.simple {
-        let sc = smpl.eval_color(frame);
-        compute_tint_rgba_core(desc, inst_tint, frame, 1.0, [sc[0], sc[1], sc[2]], sc[3])
-    } else {
-        compute_tint_rgba_core(desc, inst_tint, frame, life_fade, [1.0, 1.0, 1.0], 1.0)
-    }
 }
 
 fn blend_sort_rank(kind: AvfxBlendMode) -> u8 {
@@ -3108,37 +3035,6 @@ fn is_vfx_visible(
     true
 }
 
-fn eval_emitter_world(base_world: Mat4, desc: &AvfxParticleDesc, pool: &EmitterPoolState) -> Mat4 {
-    base_world
-        * eval_emit_transform(
-            &desc.emit,
-            desc.emit_offset,
-            desc.emit_rot,
-            desc.emit_scale,
-            pool.emitter_age_frames,
-        )
-}
-
-fn eval_pool_frame_and_fade(
-    desc: &AvfxParticleDesc,
-    pool: &EmitterPoolState,
-    p: Option<&SimulatedParticle>,
-    elapsed_sec: f32,
-    phase: f32,
-) -> (f32, f32) {
-    if pool.is_persistent {
-        return eval_life_frame(desc, elapsed_sec, phase);
-    }
-    let Some(part) = p else {
-        return eval_life_frame(desc, elapsed_sec, phase);
-    };
-    let frac = (part.age_sec / part.life_sec.max(0.05)).clamp(0.0, 1.0);
-    let life_frames = desc.emit_override_life.unwrap_or(desc.life_frames).max(4.0);
-    let local = frac * life_frames;
-    let fade = (frac * std::f32::consts::PI).sin().max(0.20);
-    (local, fade)
-}
-
 fn eval_sim_particle_quad(
     em: &VfxQuadEmitter,
     p: &SimulatedParticle,
@@ -3201,62 +3097,6 @@ fn eval_sim_particle_quad(
         }
     };
     (p_frame, p_fade, center, right, up, spin_z, sx, sy)
-}
-
-fn eval_model_world(
-    desc: &AvfxParticleDesc,
-    inst_world: Mat4,
-    frame: f32,
-    camera_pos: Vec3,
-    cam_right: Vec3,
-    cam_true_up: Vec3,
-) -> Mat4 {
-    let px = desc.pos_curves[0].eval(frame, 0.0);
-    let py = desc.pos_curves[1].eval(frame, 0.0);
-    let pz = desc.pos_curves[2].eval(frame, 0.0);
-    let rx = desc.rot_curves[0].eval(frame, 0.0);
-    let ry = desc.rot_curves[1].eval(frame, 0.0);
-    let rz = desc.rot_curves[2].eval(frame, 0.0);
-    let sx = desc.scl_curves[0].eval(frame, 1.0).abs().clamp(0.02, 8.0);
-    let sy = desc.scl_curves[1].eval(frame, 1.0).abs().clamp(0.02, 8.0);
-    let sz = desc.scl_curves[2].eval(frame, 1.0).abs().clamp(0.02, 8.0);
-    match desc.rot_base_dir {
-        4 | 6 | 10 => {
-            let origin = (inst_world * Vec4::new(px, py, pz, 1.0)).truncate();
-            let psx = inst_world.x_axis.truncate().length().max(1e-4);
-            let psy = inst_world.y_axis.truncate().length().max(1e-4);
-            let psz = inst_world.z_axis.truncate().length().max(1e-4);
-            let (x_axis, y_axis, z_axis) = if desc.rot_base_dir == 4 {
-                let to_cam = camera_pos - origin;
-                let z = Vec3::new(to_cam.x, 0.0, to_cam.z).normalize_or(Vec3::Z);
-                let y = Vec3::Y;
-                let x = y.cross(z).normalize_or(Vec3::X);
-                (x, y, z)
-            } else {
-                let z = (camera_pos - origin)
-                    .normalize_or(cam_right.cross(cam_true_up).normalize_or(Vec3::Z));
-                let x = cam_true_up.cross(z).normalize_or(cam_right);
-                let y = z.cross(x).normalize_or(cam_true_up);
-                (x, y, z)
-            };
-            let bb_rot = Mat4::from_cols(
-                x_axis.extend(0.0),
-                y_axis.extend(0.0),
-                z_axis.extend(0.0),
-                Vec4::W,
-            );
-            Mat4::from_translation(origin)
-                * bb_rot
-                * Mat4::from_euler(EulerRot::YXZ, ry, rx, rz)
-                * Mat4::from_scale(Vec3::new(psx * sx, psy * sy, psz * sz))
-        }
-        _ => {
-            let local_mat = Mat4::from_translation(Vec3::new(px, py, pz))
-                * Mat4::from_euler(EulerRot::YXZ, ry, rx, rz)
-                * Mat4::from_scale(Vec3::new(sx, sy, sz));
-            inst_world * local_mat
-        }
-    }
 }
 
 #[expect(
@@ -3344,18 +3184,6 @@ fn eval_uv_point(uv_sets: &[AvfxUvSet], idx: usize, frame: f32, du: f32, dv: f32
         cos_r * x - sin_r * y + 0.5 + ox,
         sin_r * x + cos_r * y + 0.5 + oy,
     ]
-}
-
-fn eval_dist_power(
-    desc: &AvfxParticleDesc,
-    td_srv: &Option<ID3D11ShaderResourceView>,
-    frame: f32,
-) -> f32 {
-    if desc.td.enabled && td_srv.is_some() {
-        (desc.td.power.eval(frame, 0.08).abs() * 0.18).clamp(0.0, 0.35)
-    } else {
-        0.0
-    }
 }
 
 fn to_sqrt_rgb3(rgb: [f32; 3]) -> [f32; 3] {
