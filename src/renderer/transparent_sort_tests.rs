@@ -19,47 +19,48 @@ fn panels(view: Mat4) -> Vec<VisibleInstance> {
         .to_vec()
 }
 
-#[test]
-fn transparent_runs_follow_view_depth_and_ties() {
-    for (view, expected) in [
-        (Mat4::IDENTITY, [(0, 1), (1, 0), (0, 0)]),
-        (
-            Mat4::from_rotation_y(std::f32::consts::PI),
-            [(0, 0), (1, 0), (0, 1)],
-        ),
-    ] {
-        let mut visible = panels(view);
-        sort_back_to_front(&mut visible);
-        let actual: Vec<_> = visible
-            .iter()
-            .map(|v| (v.batch_idx, v.instance_idx))
+impl crate::tests::logic::regressions::TransparentOrder {
+    pub(crate) fn transparent_runs_follow_view_depth_and_ties() {
+        for (view, expected) in [
+            (Mat4::IDENTITY, [(0, 1), (1, 0), (0, 0)]),
+            (
+                Mat4::from_rotation_y(std::f32::consts::PI),
+                [(0, 0), (1, 0), (0, 1)],
+            ),
+        ] {
+            let mut visible = panels(view);
+            sort_back_to_front(&mut visible);
+            let actual: Vec<_> = visible
+                .iter()
+                .map(|v| (v.batch_idx, v.instance_idx))
+                .collect();
+            assert_eq!(actual, expected);
+            assert_eq!(consecutive_batches(&visible).count(), 3);
+        }
+
+        // Same projected depth, including an off-axis item farther away in Euclidean distance.
+        let mut ties = [(1, 0, 0.), (0, 1, 20.), (0, 0, 0.)]
+            .map(|(b, i, x)| VisibleInstance::new(b, i, Vec3::new(x, 0., -3.), Mat4::IDENTITY));
+        sort_back_to_front(&mut ties);
+        assert_eq!(
+            ties.map(|v| (v.batch_idx, v.instance_idx)),
+            [(0, 0), (0, 1), (1, 0)]
+        );
+
+        let mut same_batch: Vec<_> = (0..34)
+            .map(|i| VisibleInstance::new(0, i, Vec3::NEG_Z * i as f32, Mat4::IDENTITY))
             .collect();
-        assert_eq!(actual, expected);
-        assert_eq!(consecutive_batches(&visible).count(), 3);
+        sort_back_to_front(&mut same_batch);
+        let mut chunks =
+            consecutive_batches(&same_batch).flat_map(|run| run.chunks(MAX_INSTANCES_PER_DRAW));
+        let first = chunks.next().unwrap();
+        assert_eq!(
+            (first.len(), first[0].instance_idx, first[32].instance_idx),
+            (33, 33, 1)
+        );
+        assert_eq!(chunks.next().unwrap()[0].instance_idx, 0);
+        assert!(chunks.next().is_none());
     }
-
-    // Same projected depth, including an off-axis item farther away in Euclidean distance.
-    let mut ties = [(1, 0, 0.), (0, 1, 20.), (0, 0, 0.)]
-        .map(|(b, i, x)| VisibleInstance::new(b, i, Vec3::new(x, 0., -3.), Mat4::IDENTITY));
-    sort_back_to_front(&mut ties);
-    assert_eq!(
-        ties.map(|v| (v.batch_idx, v.instance_idx)),
-        [(0, 0), (0, 1), (1, 0)]
-    );
-
-    let mut same_batch: Vec<_> = (0..34)
-        .map(|i| VisibleInstance::new(0, i, Vec3::NEG_Z * i as f32, Mat4::IDENTITY))
-        .collect();
-    sort_back_to_front(&mut same_batch);
-    let mut chunks =
-        consecutive_batches(&same_batch).flat_map(|run| run.chunks(MAX_INSTANCES_PER_DRAW));
-    let first = chunks.next().unwrap();
-    assert_eq!(
-        (first.len(), first[0].instance_idx, first[32].instance_idx),
-        (33, 33, 1)
-    );
-    assert_eq!(chunks.next().unwrap()[0].instance_idx, 0);
-    assert!(chunks.next().is_none());
 }
 
 const PANELS: &str = r"

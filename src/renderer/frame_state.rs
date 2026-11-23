@@ -148,30 +148,31 @@ impl FrameClockAndHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn camera_jump_and_resize_invalidate_view_history() {
-        let camera = Camera::look_at(Vec3::ZERO, Vec3::NEG_Z);
-        let mut h = FrameClockAndHistory::new();
-        assert!(h.camera_jumped(&camera));
-        h.prev_view = Some(camera.view_matrix());
-        h.prev_cam_pos = camera.pos;
-        h.prev_cam_forward = camera.forward();
-        assert!(!h.camera_jumped(&camera));
-        assert!(h.camera_jumped(&Camera::look_at(Vec3::X * 3.0, Vec3::X * 3.0 + Vec3::NEG_Z)));
-        assert!(h.camera_jumped(&Camera::look_at(Vec3::ZERO, Vec3::X)));
-        h.frame_index = 7;
-        let completed = h.prev_view;
-        h.discard_incomplete_frame();
-        assert_eq!(h.prev_view, completed);
-        assert_eq!(h.frame_index, 7);
-        assert!(h.camera_jumped(&camera));
-        h.frame_index = 8;
-        h.prev_waving_bytes = Some([1; 48]);
-        h.prev_jitter = [1.0, 1.0];
-        h.reset_view();
-        assert!(h.camera_jumped(&camera));
-        assert!(h.prev_waving_bytes.is_none());
-        assert_eq!(h.prev_jitter, [0.0; 2]);
-        assert_eq!(h.frame_index, 0);
+    impl crate::tests::logic::regressions::FrameHistory {
+        pub(crate) fn camera_jump_and_resize_invalidate_view_history() {
+            let camera = Camera::look_at(Vec3::ZERO, Vec3::NEG_Z);
+            let mut h = FrameClockAndHistory::new();
+            assert!(h.camera_jumped(&camera));
+            h.prev_view = Some(camera.view_matrix());
+            h.prev_cam_pos = camera.pos;
+            h.prev_cam_forward = camera.forward();
+            assert!(!h.camera_jumped(&camera));
+            assert!(h.camera_jumped(&Camera::look_at(Vec3::X * 3.0, Vec3::X * 3.0 + Vec3::NEG_Z)));
+            assert!(h.camera_jumped(&Camera::look_at(Vec3::ZERO, Vec3::X)));
+            h.frame_index = 7;
+            let completed = h.prev_view;
+            h.discard_incomplete_frame();
+            assert_eq!(h.prev_view, completed);
+            assert_eq!(h.frame_index, 7);
+            assert!(h.camera_jumped(&camera));
+            h.frame_index = 8;
+            h.prev_waving_bytes = Some([1; 48]);
+            h.prev_jitter = [1.0, 1.0];
+            h.reset_view();
+            assert!(h.camera_jumped(&camera));
+            assert!(h.prev_waving_bytes.is_none());
+            assert_eq!(h.prev_jitter, [0.0; 2]);
+            assert_eq!(h.frame_index, 0);
+        }
     }
 }

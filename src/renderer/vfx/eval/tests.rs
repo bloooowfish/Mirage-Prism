@@ -28,38 +28,39 @@ fn plan(
     out
 }
 
-#[test]
-fn particle_model_draw_counts_order_life_and_budget() {
-    let desc = AvfxParticleDesc {
-        life_frames: 30.,
-        ..Default::default()
-    };
-    let mut pool = EmitterPoolState::new(&desc, 1, 1234);
-    pool.is_persistent = false;
-    let mut sample = pool.particles[0].clone();
-    sample.life_sec = 1.;
-    for n in [0, 1, 7, 2049] {
-        pool.particles = (0..n)
-            .map(|i| {
-                let mut p = sample.clone();
-                p.pos_local.x = i as f32;
-                p.age_sec = (i % 7) as f32 / 7.;
-                p
-            })
-            .collect();
-        let cmds = plan(&desc, &pool, 1., 2048);
-        assert_eq!(cmds.len(), n.min(2048));
-        for (i, cmd) in cmds.iter().enumerate() {
-            assert_eq!(cmd.world_mat.w_axis.x, i as f32);
-            assert_eq!(cmd.frame, (i % 7) as f32 / 7. * 30.);
-            assert_eq!(cmd.md_idx, 4);
+impl crate::tests::logic::regressions::ModelParticles {
+    pub(crate) fn particle_model_draw_counts_order_life_and_budget() {
+        let desc = AvfxParticleDesc {
+            life_frames: 30.,
+            ..Default::default()
+        };
+        let mut pool = EmitterPoolState::new(&desc, 1, 1234);
+        pool.is_persistent = false;
+        let mut sample = pool.particles[0].clone();
+        sample.life_sec = 1.;
+        for n in [0, 1, 7, 2049] {
+            pool.particles = (0..n)
+                .map(|i| {
+                    let mut p = sample.clone();
+                    p.pos_local.x = i as f32;
+                    p.age_sec = (i % 7) as f32 / 7.;
+                    p
+                })
+                .collect();
+            let cmds = plan(&desc, &pool, 1., 2048);
+            assert_eq!(cmds.len(), n.min(2048));
+            for (i, cmd) in cmds.iter().enumerate() {
+                assert_eq!(cmd.world_mat.w_axis.x, i as f32);
+                assert_eq!(cmd.frame, (i % 7) as f32 / 7. * 30.);
+                assert_eq!(cmd.md_idx, 4);
+            }
+            assert!(plan(&desc, &pool, 0., 2048).is_empty());
         }
-        assert!(plan(&desc, &pool, 0., 2048).is_empty());
+        pool.is_persistent = true;
+        pool.particles.clear();
+        assert_eq!(plan(&desc, &pool, 1., 2048).len(), 1);
+        assert!(plan(&desc, &pool, 1., 0).is_empty());
     }
-    pool.is_persistent = true;
-    pool.particles.clear();
-    assert_eq!(plan(&desc, &pool, 1., 2048).len(), 1);
-    assert!(plan(&desc, &pool, 1., 0).is_empty());
 }
 
 #[test]

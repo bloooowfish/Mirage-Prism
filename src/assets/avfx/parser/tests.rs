@@ -32,42 +32,43 @@ fn read_effect(name: &str) -> Option<Vec<u8>> {
     )
 }
 
-#[test]
-fn normalize_independent_and_cumulative_link_tables() {
-    let mut first = vec![0; 312];
-    first[..4].copy_from_slice(b"bnEb");
-    first[4] = 4;
-    first[12..16].copy_from_slice(b"BtgT");
-    first[16] = 4;
-    first[20] = 7;
-    let mut second = first.clone();
-    second[8] = 1;
-    second[20] = 5;
-    let sum = [first.clone(), second.clone()].concat();
-    let (actual, recognized) = split_emit_link_tables(Some(1), Some(1), &first, &sum);
-    assert!(recognized);
-    assert_eq!(actual, &second);
-    assert!(!parse_312b_item_links(&first, 1)[0].enabled);
-    assert_eq!(parse_312b_item_links(actual, 1)[0].target_idx, 5);
-    assert_eq!(
-        split_emit_link_tables(Some(1), Some(1), &first, &first),
-        (&first[..], true)
-    );
-    assert_eq!(
-        split_emit_link_tables(Some(1), Some(0), &first, &first),
-        (&[][..], true)
-    );
-    assert_eq!(
-        split_emit_link_tables(Some(1), None, &first, &first),
-        (&first[..], false)
-    );
-    let mut mismatch = sum.clone();
-    mismatch[20] = 6;
-    assert_eq!(
-        split_emit_link_tables(Some(1), Some(1), &first, &mismatch),
-        (&mismatch[..], false)
-    );
-    assert_eq!(parse_312b_item_links(&sum[..313], 1).len(), 1);
+impl crate::tests::logic::regressions::AvfxLinks {
+    pub(crate) fn normalize_independent_and_cumulative_link_tables() {
+        let mut first = vec![0; 312];
+        first[..4].copy_from_slice(b"bnEb");
+        first[4] = 4;
+        first[12..16].copy_from_slice(b"BtgT");
+        first[16] = 4;
+        first[20] = 7;
+        let mut second = first.clone();
+        second[8] = 1;
+        second[20] = 5;
+        let sum = [first.clone(), second.clone()].concat();
+        let (actual, recognized) = split_emit_link_tables(Some(1), Some(1), &first, &sum);
+        assert!(recognized);
+        assert_eq!(actual, &second);
+        assert!(!parse_312b_item_links(&first, 1)[0].enabled);
+        assert_eq!(parse_312b_item_links(actual, 1)[0].target_idx, 5);
+        assert_eq!(
+            split_emit_link_tables(Some(1), Some(1), &first, &first),
+            (&first[..], true)
+        );
+        assert_eq!(
+            split_emit_link_tables(Some(1), Some(0), &first, &first),
+            (&[][..], true)
+        );
+        assert_eq!(
+            split_emit_link_tables(Some(1), None, &first, &first),
+            (&first[..], false)
+        );
+        let mut mismatch = sum.clone();
+        mismatch[20] = 6;
+        assert_eq!(
+            split_emit_link_tables(Some(1), Some(1), &first, &mismatch),
+            (&mismatch[..], false)
+        );
+        assert_eq!(parse_312b_item_links(&sum[..313], 1).len(), 1);
+    }
 }
 
 #[test]

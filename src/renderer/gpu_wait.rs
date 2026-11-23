@@ -45,20 +45,21 @@ pub(super) fn wait_for_frame(
 mod tests {
     use super::*;
 
-    #[test]
-    fn waits_for_completion_and_stops_on_error() {
-        for (statuses, expected) in [
-            (vec![S_FALSE, S_FALSE, S_OK], true),
-            (vec![S_OK], true),
-            (vec![S_FALSE, DXGI_ERROR_DEVICE_REMOVED], false),
-            (vec![HRESULT(2)], false),
-        ] {
-            let mut steps = statuses.into_iter();
-            assert_eq!(
-                wait_until_ready(|| steps.next().expect("extra poll")).is_ok(),
-                expected
-            );
-            assert!(steps.next().is_none());
+    impl crate::tests::logic::regressions::GpuWait {
+        pub(crate) fn waits_for_completion_and_stops_on_error() {
+            for (statuses, expected) in [
+                (vec![S_FALSE, S_FALSE, S_OK], true),
+                (vec![S_OK], true),
+                (vec![S_FALSE, DXGI_ERROR_DEVICE_REMOVED], false),
+                (vec![HRESULT(2)], false),
+            ] {
+                let mut steps = statuses.into_iter();
+                assert_eq!(
+                    wait_until_ready(|| steps.next().expect("extra poll")).is_ok(),
+                    expected
+                );
+                assert!(steps.next().is_none());
+            }
         }
     }
 }

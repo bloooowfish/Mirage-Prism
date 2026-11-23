@@ -137,26 +137,26 @@ impl DragState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn button_up_then_capture_callback_restores_once() {
-        let state = DragState::default();
-        assert!(state.start(Button::Left, None));
-        assert!(state.finish(End::Up(Button::Right)).is_none());
-        assert!(state.finish(End::Up(Button::Left)).is_some());
-        assert!(state.finish(End::LostCapture).is_none());
-    }
-    #[test]
-    fn focus_and_external_capture_loss_are_idempotent_in_either_order() {
-        for (first, second) in [
-            (End::LostFocus, End::LostCapture),
-            (End::LostCapture, End::LostFocus),
-        ] {
+    impl crate::tests::logic::regressions::WindowDrag {
+        pub(crate) fn button_up_then_capture_callback_restores_once() {
             let state = DragState::default();
-            assert!(state.start(Button::Right, None));
-            assert!(state.finish(first).is_some());
-            assert!(state.finish(second).is_none());
-            assert!(state.finish(End::Up(Button::Right)).is_none());
             assert!(state.start(Button::Left, None));
+            assert!(state.finish(End::Up(Button::Right)).is_none());
+            assert!(state.finish(End::Up(Button::Left)).is_some());
+            assert!(state.finish(End::LostCapture).is_none());
+        }
+        pub(crate) fn focus_and_external_capture_loss_are_idempotent_in_either_order() {
+            for (first, second) in [
+                (End::LostFocus, End::LostCapture),
+                (End::LostCapture, End::LostFocus),
+            ] {
+                let state = DragState::default();
+                assert!(state.start(Button::Right, None));
+                assert!(state.finish(first).is_some());
+                assert!(state.finish(second).is_none());
+                assert!(state.finish(End::Up(Button::Right)).is_none());
+                assert!(state.start(Button::Left, None));
+            }
         }
     }
 }

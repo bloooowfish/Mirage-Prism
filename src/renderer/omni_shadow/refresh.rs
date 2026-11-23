@@ -49,30 +49,29 @@ mod tests {
         done
     }
 
-    #[test]
-    fn paused_shadow_work_completes_and_stays_idle() {
-        let mut queue = RefreshQueue::default();
-        for expected in [2, 1, 0, 0].into_iter().chain([0; 120]) {
+    impl crate::tests::logic::regressions::ShadowQueue {
+        pub(crate) fn paused_shadow_work_completes_and_stays_idle() {
+            let mut queue = RefreshQueue::default();
+            for expected in [2, 1, 0, 0].into_iter().chain([0; 120]) {
+                for id in 0..3 {
+                    queue.request(id, 7);
+                }
+                assert_eq!(step(&mut queue, 2).len(), expected);
+            }
+        }
+        pub(crate) fn newest_pose_keeps_its_place_and_failed_work_can_retry() {
+            let mut queue = RefreshQueue::default();
             for id in 0..3 {
                 queue.request(id, 7);
             }
-            assert_eq!(step(&mut queue, 2).len(), expected);
+            assert_eq!(step(&mut queue, 2), [(0, 7), (1, 7)]);
+            for id in 0..3 {
+                queue.request(id, 8);
+            }
+            let failed = queue.next();
+            assert_eq!(failed, Some((2, 8)));
+            assert_eq!(step(&mut queue, 2), [(2, 8), (0, 8)]);
+            assert_eq!(step(&mut queue, 2), [(1, 8)]);
         }
-    }
-
-    #[test]
-    fn newest_pose_keeps_its_place_and_failed_work_can_retry() {
-        let mut queue = RefreshQueue::default();
-        for id in 0..3 {
-            queue.request(id, 7);
-        }
-        assert_eq!(step(&mut queue, 2), [(0, 7), (1, 7)]);
-        for id in 0..3 {
-            queue.request(id, 8);
-        }
-        let failed = queue.next();
-        assert_eq!(failed, Some((2, 8)));
-        assert_eq!(step(&mut queue, 2), [(2, 8), (0, 8)]);
-        assert_eq!(step(&mut queue, 2), [(1, 8)]);
     }
 }

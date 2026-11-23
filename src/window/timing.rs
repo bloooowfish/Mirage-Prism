@@ -46,16 +46,16 @@ mod tests {
         assert_eq!(stats.take_display(), None);
         (movement, display)
     }
-    #[test]
-    fn five_fps_keeps_real_time_and_caps_camera_steps() {
-        let (steps, (fps, ms)) = measure(&[200; 5]);
-        assert_eq!(steps, [0.1; 5]);
-        assert!((fps - 5.0).abs() < 1e-6 && (ms - 200.0).abs() < 1e-6);
-    }
-    #[test]
-    fn a_long_frame_counts_fully_towards_the_mean() {
-        let (steps, (fps, ms)) = measure(&[16, 16, 268]);
-        assert_eq!(steps, [0.016, 0.016, 0.1]);
-        assert!((fps - 10.0).abs() < 1e-6 && (ms - 100.0).abs() < 1e-6);
+    impl crate::tests::logic::regressions::FrameTiming {
+        pub(crate) fn five_fps_keeps_real_time_and_caps_camera_steps() {
+            let (steps, (fps, ms)) = measure(&[200; 5]);
+            assert_eq!(steps, [0.1; 5]);
+            assert!((fps - 5.0).abs() < 1e-6 && (ms - 200.0).abs() < 1e-6);
+        }
+        pub(crate) fn a_long_frame_counts_fully_towards_the_mean() {
+            let (steps, (fps, ms)) = measure(&[16, 16, 268]);
+            assert_eq!(steps, [0.016, 0.016, 0.1]);
+            assert!((fps - 10.0).abs() < 1e-6 && (ms - 100.0).abs() < 1e-6);
+        }
     }
 }
