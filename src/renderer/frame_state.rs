@@ -16,8 +16,6 @@ pub(super) struct FrameClockAndHistory {
     pub(super) anim_time_sec: f32,
     pub(super) last_wall_elapsed_sec: Option<f32>,
     pub(super) prev_enable_sgb_anim: bool,
-    pub(super) anim_motion_epoch: u64,
-    pub(super) last_sgb_anim_eval: Option<(bool, f32, f32)>,
 }
 
 impl FrameClockAndHistory {
@@ -38,8 +36,6 @@ impl FrameClockAndHistory {
             anim_time_sec: 0.0,
             last_wall_elapsed_sec: None,
             prev_enable_sgb_anim: true,
-            anim_motion_epoch: 0,
-            last_sgb_anim_eval: None,
         }
     }
 }
@@ -87,37 +83,24 @@ impl FrameClockAndHistory {
         cam_jumped: bool,
         options: RenderOptions,
     ) -> (f32, bool) {
-        let (anim_t, anim_reset_vel) = if let Some(synth) = self.synthetic_elapsed_sec {
-            let t = if options.enable_sgb_anim {
-                synth * options.sgb_anim_speed
-            } else {
-                0.0
-            };
-            (
-                t,
-                cam_jumped || options.enable_sgb_anim != self.prev_enable_sgb_anim,
-            )
-        } else {
-            let dt_wall = self
-                .last_wall_elapsed_sec
-                .map(|prev| (elapsed_sec - prev).clamp(0.0, 0.1))
-                .unwrap_or(0.0);
-            self.last_wall_elapsed_sec = Some(elapsed_sec);
-            if options.enable_sgb_anim {
-                self.anim_time_sec += dt_wall * options.sgb_anim_speed;
-            }
-            let t = if options.enable_sgb_anim {
-                self.anim_time_sec
-            } else {
-                0.0
-            };
-            (
-                t,
-                cam_jumped || options.enable_sgb_anim != self.prev_enable_sgb_anim,
-            )
-        };
+        let reset_velocity = cam_jumped || options.enable_sgb_anim != self.prev_enable_sgb_anim;
         self.prev_enable_sgb_anim = options.enable_sgb_anim;
-        (anim_t, anim_reset_vel)
+        let clock = if let Some(synthetic) = self.synthetic_elapsed_sec {
+            synthetic * options.sgb_anim_speed
+        } else {
+            let step = self
+                .last_wall_elapsed_sec
+                .replace(elapsed_sec)
+                .map_or(0.0, |previous| (elapsed_sec - previous).clamp(0.0, 0.1));
+            if options.enable_sgb_anim {
+                self.anim_time_sec += step * options.sgb_anim_speed;
+            }
+            self.anim_time_sec
+        };
+        (
+            if options.enable_sgb_anim { clock } else { 0.0 },
+            reset_velocity,
+        )
     }
 
     pub(super) fn camera_jumped(&self, camera: &Camera) -> bool {

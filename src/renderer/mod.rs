@@ -154,7 +154,6 @@ pub struct Renderer {
     native: NativePasses,
     gtao: GtaoPass,
     omni_shadows: OmniShadowBank,
-    shadow_changes: ShadowChanges,
     post: PostEffectPipeline,
     vfx: VfxRenderer,
     pub stats: RenderStats,
@@ -301,6 +300,9 @@ impl Renderer {
             states,
             history: FrameClockAndHistory::new(),
             scene_gpu: SceneGpuData {
+                shadow_changes: ShadowChanges::default(),
+                last_sgb_anim_eval: None,
+                anim_motion_epoch: 0,
                 batches,
                 scene_lights: scene.point_lights.clone(),
                 light_gobo_srvs,
@@ -328,7 +330,6 @@ impl Renderer {
             native,
             gtao,
             omni_shadows,
-            shadow_changes: ShadowChanges::default(),
             post,
             vfx,
             stats,
@@ -412,7 +413,7 @@ impl Renderer {
                 ShadowScene {
                     lights: &self.scene_gpu.scene_lights,
                     env: eval_env,
-                    changes: &self.shadow_changes,
+                    changes: &self.scene_gpu.shadow_changes,
                     camera: camera.pos,
                     show_furniture: options.show_furniture,
                     hour: options.eorzea_hour,
@@ -510,7 +511,8 @@ impl Renderer {
         let (anim_t, anim_reset_vel) =
             self.history
                 .animation_time(elapsed_sec, cam_jumped, options);
-        self.update_animated_instances(anim_t, anim_reset_vel, options);
+        self.scene_gpu
+            .update_animated_instances(anim_t, anim_reset_vel, options);
         let dt_sec = (elapsed_sec - self.history.prev_elapsed_sec).clamp(0.001, 0.1);
         let mut pbr_floats = [0.0f32; 20];
         pbr_floats[0] = elapsed_sec;

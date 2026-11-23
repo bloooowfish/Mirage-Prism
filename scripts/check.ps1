@@ -30,7 +30,8 @@ try {
     Invoke-Gate 'clippy dev' { cargo clippy --locked --all-targets -- -D warnings }
 
     if ($Mode -eq 'quick') {
-        Invoke-Gate 'tests' { cargo test --locked }
+        Invoke-Gate 'logic without installed assets' { cargo test --locked --all-features tests::logic:: }
+        Invoke-Gate 'database with temporary fixtures' { cargo test --locked --all-features tests::database:: }
     } else {
         Invoke-Gate 'clippy all features' { cargo clippy --locked --all-targets --all-features -- -D warnings }
         Invoke-Gate 'clippy release' { cargo clippy --locked --all-targets --release -- -D warnings }

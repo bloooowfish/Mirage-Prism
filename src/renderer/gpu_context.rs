@@ -96,7 +96,7 @@ impl GpuDeviceAndTargets {
         })
     }
     pub(super) fn resize_targets(&mut self, width: u32, height: u32) -> Result<()> {
-        // SAFETY: The context was unbound and the swap-chain views were dropped before replacing the buffers.
+        // SAFETY: Both operations use the retained immediate context; null targets release its OM bindings.
         unsafe {
             self.ctx.OMSetRenderTargets(None, None);
             self.ctx.Flush();
@@ -134,9 +134,7 @@ impl GpuDeviceAndTargets {
     pub(super) fn finish_gpu(&self) -> Result<()> {
         gpu_wait::wait_for_frame(&self.device, &self.ctx, &self.frame_query)
     }
-}
 
-impl GpuDeviceAndTargets {
     pub(super) fn bind_full_viewport(&self) -> D3D11_VIEWPORT {
         let vp = D3D11_VIEWPORT {
             TopLeftX: 0.0,
