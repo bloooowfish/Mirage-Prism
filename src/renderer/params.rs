@@ -548,6 +548,53 @@ pub fn pack_ambient_param_array(
     pack_ambient_param_array_with_loc(zone_env, eval_env, view, level_scale, has_cubemap, 0)
 }
 
+/// Packs the 160-byte (`10 * float4`) `g_AmbientParam` (`AMBIENT_LIGHT`) used by forward shaders
+/// such as `water.shpk PS[2]/PS[5]/PS[6]`: `param[0..6]` (no array header) + `skySh[6..9]` + `[skyShRecipScale, envLocPrev, interpRate, invAmbScale]`.
+pub fn pack_ambient_param_single(
+    zone_env: &ZoneEnvironment,
+    eval_env: &EvaluatedEnv,
+    view: Mat4,
+    level_scale: f32,
+    has_cubemap: bool,
+    env_location_index: u32,
+) -> [u8; 160] {
+    let env_level = 0.1 + 0.9 * level_scale;
+    let use_indoor_override =
+        zone_env.is_indoor_housing && eval_env.extra_ambient_intensity > 1e-4;
+    let (sh_rgb, sh_scale) = if use_indoor_override {
+        (indoor_fixed_ambient_sh(eval_env, env_level), 1.0)
+    } else {
+        (
+            (eval_env.amb_sh_r, eval_env.amb_sh_g, eval_env.amb_sh_b),
+            eval_env.ambient_scale * eval_env.ambient_scale * env_level,
+        )
+    };
+    let bake_light_rate = if zone_env.is_indoor_housing { 0.0 } else { 1.0 };
+    let param_rows = build_ambient_light_param_rows(
+        sh_rgb,
+        sh_scale,
+        eval_env,
+        view,
+        zone_env.sky_vis_sh_l0,
+        has_cubemap,
+        env_location_index,
+        bake_light_rate,
+    );
+    let sky_header = build_ambient_sky_header(zone_env, eval_env, view, level_scale, 1);
+    let mut rows = [[0.0f32; 4]; 10];
+    rows[0..6].copy_from_slice(&param_rows);
+    rows[6..9].copy_from_slice(&sky_header[1..4]);
+    rows[9] = [
+        sky_header[0][1],
+        env_location_index as f32,
+        0.0,
+        1.0 / eval_env.ambient_scale.max(0.01),
+    ];
+    let mut out = [0u8; 160];
+    out.copy_from_slice(cast_slice(&rows));
+    out
+}
+
 pub fn pack_ambient_param_array_with_loc(
     zone_env: &ZoneEnvironment,
     eval_env: &EvaluatedEnv,

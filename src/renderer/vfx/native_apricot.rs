@@ -332,18 +332,18 @@ pub fn build_apricot_scene_keys(
                 },
             ));
             let cop_val = match req.color2_cop {
-                0 => APRICOT_VAL_COLOR2_COP_NONE,
-                2 => APRICOT_VAL_COLOR2_COP_ADD,
-                3 => APRICOT_VAL_COLOR2_COP_SUB,
-                4 => APRICOT_VAL_COLOR2_COP_MAX,
-                5 => APRICOT_VAL_COLOR2_COP_MIN,
+                1 => APRICOT_VAL_COLOR2_COP_ADD,
+                2 => APRICOT_VAL_COLOR2_COP_SUB,
+                3 => APRICOT_VAL_COLOR2_COP_MAX,
+                4 => APRICOT_VAL_COLOR2_COP_MIN,
+                5 => APRICOT_VAL_COLOR2_COP_NONE,
                 _ => APRICOT_VAL_COLOR2_COP_MUL,
             };
             ov.push((APRICOT_KEY_COLOR2_COP, cop_val));
             let aop_val = match req.color2_aop {
-                1 => APRICOT_VAL_COLOR2_AOP_NONE,
-                2 => APRICOT_VAL_COLOR2_AOP_MAX,
-                3 => APRICOT_VAL_COLOR2_AOP_MIN,
+                1 => APRICOT_VAL_COLOR2_AOP_MAX,
+                2 => APRICOT_VAL_COLOR2_AOP_MIN,
+                3 => APRICOT_VAL_COLOR2_AOP_NONE,
                 _ => APRICOT_VAL_COLOR2_AOP_MUL,
             };
             ov.push((APRICOT_KEY_COLOR2_AOP, aop_val));
@@ -371,18 +371,18 @@ pub fn build_apricot_scene_keys(
                 },
             ));
             let cop3 = match req.color3_cop {
-                0 => APRICOT_VAL_COLOR3_COP_NONE,
-                2 => APRICOT_VAL_COLOR3_COP_ADD,
-                3 => APRICOT_VAL_COLOR3_COP_SUB,
-                4 => APRICOT_VAL_COLOR3_COP_MAX,
-                5 => APRICOT_VAL_COLOR3_COP_MIN,
+                1 => APRICOT_VAL_COLOR3_COP_ADD,
+                2 => APRICOT_VAL_COLOR3_COP_SUB,
+                3 => APRICOT_VAL_COLOR3_COP_MAX,
+                4 => APRICOT_VAL_COLOR3_COP_MIN,
+                5 => APRICOT_VAL_COLOR3_COP_NONE,
                 _ => APRICOT_VAL_COLOR3_COP_MUL,
             };
             ov.push((APRICOT_KEY_COLOR3_COP, cop3));
             let aop3 = match req.color3_aop {
-                1 => APRICOT_VAL_COLOR3_AOP_NONE,
-                2 => APRICOT_VAL_COLOR3_AOP_MAX,
-                3 => APRICOT_VAL_COLOR3_AOP_MIN,
+                1 => APRICOT_VAL_COLOR3_AOP_MAX,
+                2 => APRICOT_VAL_COLOR3_AOP_MIN,
+                3 => APRICOT_VAL_COLOR3_AOP_NONE,
                 _ => APRICOT_VAL_COLOR3_AOP_MUL,
             };
             ov.push((APRICOT_KEY_COLOR3_AOP, aop3));
@@ -411,18 +411,18 @@ pub fn build_apricot_scene_keys(
                     },
                 ));
                 let cop4 = match req.color4_cop {
-                    0 => APRICOT_VAL_COLOR4_COP_NONE,
-                    2 => APRICOT_VAL_COLOR4_COP_ADD,
-                    3 => APRICOT_VAL_COLOR4_COP_SUB,
-                    4 => APRICOT_VAL_COLOR4_COP_MAX,
-                    5 => APRICOT_VAL_COLOR4_COP_MIN,
+                    1 => APRICOT_VAL_COLOR4_COP_ADD,
+                    2 => APRICOT_VAL_COLOR4_COP_SUB,
+                    3 => APRICOT_VAL_COLOR4_COP_MAX,
+                    4 => APRICOT_VAL_COLOR4_COP_MIN,
+                    5 => APRICOT_VAL_COLOR4_COP_NONE,
                     _ => APRICOT_VAL_COLOR4_COP_MUL,
                 };
                 ov.push((APRICOT_KEY_COLOR4_COP, cop4));
                 let aop4 = match req.color4_aop {
-                    1 => APRICOT_VAL_COLOR4_AOP_NONE,
-                    2 => APRICOT_VAL_COLOR4_AOP_MAX,
-                    3 => APRICOT_VAL_COLOR4_AOP_MIN,
+                    1 => APRICOT_VAL_COLOR4_AOP_MAX,
+                    2 => APRICOT_VAL_COLOR4_AOP_MIN,
+                    3 => APRICOT_VAL_COLOR4_AOP_NONE,
                     _ => APRICOT_VAL_COLOR4_AOP_MUL,
                 };
                 ov.push((APRICOT_KEY_COLOR4_AOP, aop4));

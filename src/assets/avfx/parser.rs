@@ -606,6 +606,7 @@ fn parse_curve_3(data: &[u8], start: usize, end: usize) -> AvfxCurve3 {
 
 fn parse_axis_curves(data: &[u8], start: usize, end: usize) -> [AvfxCurve1; 3] {
     let mut out: [AvfxCurve1; 3] = Default::default();
+    let mut act = 0i32;
     let mut pos = start;
     while pos + 8 <= end {
         let tag = decode_tag(&data[pos..pos + 4]);
@@ -618,6 +619,7 @@ fn parse_axis_curves(data: &[u8], start: usize, end: usize) -> [AvfxCurve1; 3] {
         let pe = (ps + sz).min(end);
         let next_pos = ps.saturating_add((sz + 3) & !3);
         match tag.as_str() {
+            "ACT" => act = read_i32_le(data, ps).unwrap_or(0),
             "X" => out[0] = parse_curve_1(data, ps, pe),
             "Y" => out[1] = parse_curve_1(data, ps, pe),
             "Z" => out[2] = parse_curve_1(data, ps, pe),
@@ -627,6 +629,27 @@ fn parse_axis_curves(data: &[u8], start: usize, end: usize) -> [AvfxCurve1; 3] {
             break;
         }
         pos = next_pos;
+    }
+    match act {
+        1 => {
+            out[1] = out[0].clone();
+            out[2] = out[0].clone();
+        }
+        2 => out[1] = out[0].clone(),
+        3 => out[2] = out[0].clone(),
+        4 => {
+            out[0] = out[1].clone();
+            out[2] = out[1].clone();
+        }
+        5 => out[0] = out[1].clone(),
+        6 => out[2] = out[1].clone(),
+        7 => {
+            out[0] = out[2].clone();
+            out[1] = out[2].clone();
+        }
+        8 => out[0] = out[2].clone(),
+        9 => out[1] = out[2].clone(),
+        _ => {}
     }
     out
 }
@@ -1121,6 +1144,8 @@ fn parse_ptcl_chunk(
     let mut depth_offset = 0.0f32;
     let mut draw_layer = default_draw_layer;
     let mut has_draw_layer = false;
+    let mut rot_base_dir = 0i32;
+    let mut windmill_uv_type = 0i32;
     let mut lp_st = 0i32;
     let mut lp_ed = 0i32;
     let mut life_frames = -1.0f32;
@@ -1171,6 +1196,7 @@ fn parse_ptcl_chunk(
         match tag.as_str() {
             "PrVT" => prvt = read_i32_le(data, ps).unwrap_or(0),
             "RMT" => rmt = read_i32_le(data, ps).unwrap_or(0),
+            "RBDT" => rot_base_dir = read_i32_le(data, ps).unwrap_or(0),
             "CulT" => {
                 cull_mode = match read_i32_le(data, ps).unwrap_or(0) {
                     1 => 1,
@@ -1227,6 +1253,7 @@ fn parse_ptcl_chunk(
                                 model_index = Some(mi);
                             }
                         }
+                        "WUvT" => windmill_uv_type = read_i32_le(data, sps).unwrap_or(0),
                         "bLgt" => {
                             let v = read_i32_le(data, sps).unwrap_or(0) != 0;
                             dir_light_enabled |= v;
@@ -1403,8 +1430,15 @@ fn parse_ptcl_chunk(
         AvfxParticleKind::Model { .. }
         | AvfxParticleKind::Decal { .. }
         | AvfxParticleKind::DecalRing { .. } => 1,
+        AvfxParticleKind::Windmill => {
+            if life_frames <= 1.0 && parsed_simple.is_none() {
+                1
+            } else {
+                3
+            }
+        }
         _ => {
-            if prvt == 1 || prvt == 2 {
+            if prvt == 1 {
                 3
             } else {
                 1
@@ -1444,6 +1478,8 @@ fn parse_ptcl_chunk(
         depth_offset,
         draw_layer,
         render_bucket: bucket_from_avfx_layer(draw_layer),
+        rot_base_dir,
+        windmill_uv_type,
         count,
         blend_mode: rmt,
         blend_kind,

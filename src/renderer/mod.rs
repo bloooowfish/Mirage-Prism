@@ -29,10 +29,10 @@ pub use omni_shadow::{
 };
 #[cfg(test)]
 pub use params::{
-    pack_ambient_param_array, pack_ambient_param_array_multi, pack_caustics_material_param,
-    pack_decal_parameter, pack_fake_specular_param, pack_local_light_param,
-    pack_local_light_param_with_slot, pack_water_parameter, pack_water_parameter_dynamic,
-    pack_water_parameter_ex, pack_waving_param, pack_wetness_param,
+    pack_ambient_param_array, pack_ambient_param_array_multi, pack_ambient_param_single,
+    pack_caustics_material_param, pack_decal_parameter, pack_fake_specular_param,
+    pack_local_light_param, pack_local_light_param_with_slot, pack_water_parameter,
+    pack_water_parameter_dynamic, pack_water_parameter_ex, pack_waving_param, pack_wetness_param,
 };
 #[cfg(test)]
 pub use crate::assets::avfx::{ApricotRenderBucket, bucket_from_avfx_layer};
@@ -192,6 +192,7 @@ pub struct Renderer {
     cb_decal: ID3D11Buffer,
     cb_dir_light: ID3D11Buffer,
     cb_dir_draw_zero: ID3D11Buffer,
+    cb_light_draw_semi: ID3D11Buffer,
     cb_fake_specular: ID3D11Buffer,
     cb_dir_shadow: ID3D11Buffer,
     cb_cloud_zero: ID3D11Buffer,
@@ -199,6 +200,8 @@ pub struct Renderer {
     cb_shadow_bias: ID3D11Buffer,
     cb_omni_shadow: ID3D11Buffer,
     cb_ambient_array: ID3D11Buffer,
+    cb_ambient_single: ID3D11Buffer,
+    cb_ambient_extra_water: ID3D11Buffer,
     cb_bg_ambient: ID3D11Buffer,
     cb_water: ID3D11Buffer,
     cb_lightshaft_param: ID3D11Buffer,
@@ -520,6 +523,13 @@ impl Renderer {
         let cb_dir_light = create_dynamic_cb(&device, 400)?;
         let cb_dir_draw_zero =
             create_immutable_buffer(&device, &[0u8; 16], D3D11_BIND_CONSTANT_BUFFER.0 as u32, 0, 0)?;
+        let cb_light_draw_semi = create_immutable_buffer(
+            &device,
+            cast_slice(&[1.0f32, 0.0, 0.0, 0.0]),
+            D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            0,
+            0,
+        )?;
         let cb_fake_specular = create_dynamic_cb(&device, 96)?;
         let cb_dir_shadow = create_dynamic_cb(&device, 128)?;
         let cb_cloud_zero =
@@ -534,6 +544,9 @@ impl Renderer {
         )?;
         let cb_omni_shadow = create_dynamic_cb(&device, 672)?;
         let cb_ambient_array = create_dynamic_cb(&device, 12352)?;
+        let cb_ambient_single = create_dynamic_cb(&device, 160)?;
+        let cb_ambient_extra_water =
+            create_immutable_buffer(&device, &[0u8; 64], D3D11_BIND_CONSTANT_BUFFER.0 as u32, 0, 0)?;
         let cb_bg_ambient = create_immutable_buffer(
             &device,
             cast_slice(&[0.005f32, 0.005, 0.005, 10.0]),
@@ -775,6 +788,7 @@ impl Renderer {
             cb_decal,
             cb_dir_light,
             cb_dir_draw_zero,
+            cb_light_draw_semi,
             cb_fake_specular,
             cb_dir_shadow,
             cb_cloud_zero,
@@ -782,6 +796,8 @@ impl Renderer {
             cb_shadow_bias,
             cb_omni_shadow,
             cb_ambient_array,
+            cb_ambient_single,
+            cb_ambient_extra_water,
             cb_bg_ambient,
             cb_water,
             cb_lightshaft_param,

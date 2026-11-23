@@ -36,6 +36,7 @@ struct LightBankTargets {
     gbuf_2: ID3D11ShaderResourceView,
     gbuf_3: ID3D11ShaderResourceView,
     gbuf_4: ID3D11ShaderResourceView,
+    light_draw_cb: windows::Win32::Graphics::Direct3D11::ID3D11Buffer,
 }
 
 impl Renderer {
@@ -611,7 +612,7 @@ impl Renderer {
                             Some(self.cb_common.clone()),
                             Some(self.cb_camera.clone()),
                             Some(self.cb_dir_light.clone()),
-                            Some(self.cb_dir_draw_zero.clone()),
+                            Some(self.cb_light_draw_semi.clone()),
                             Some(self.cb_fake_specular.clone()),
                         ]),
                     );
@@ -670,7 +671,7 @@ impl Renderer {
                         Some(self.cb_common.clone()),
                         Some(self.cb_camera.clone()),
                         Some(self.cb_dir_light.clone()),
-                        Some(self.cb_dir_draw_zero.clone()),
+                        Some(self.cb_light_draw_semi.clone()),
                     ]),
                 );
                 self.ctx.PSSetShaderResources(
@@ -735,6 +736,7 @@ impl Renderer {
             gbuf_2: self.targets.gbuf_srv[2].clone(),
             gbuf_3: self.targets.gbuf_srv[3].clone(),
             gbuf_4: self.targets.gbuf_srv[4].clone(),
+            light_draw_cb: self.cb_dir_draw_zero.clone(),
         };
         self.render_local_lights_for_bank(
             camera,
@@ -778,6 +780,7 @@ impl Renderer {
             gbuf_2: self.bank1.gbuf_srv[2].clone(),
             gbuf_3: self.dummy_occlusion_srv.clone(),
             gbuf_4: self.bank1.gbuf_srv[3].clone(),
+            light_draw_cb: self.cb_light_draw_semi.clone(),
         };
         self.render_local_lights_for_bank(
             camera,
@@ -1491,7 +1494,7 @@ impl Renderer {
                                 Some(self.cb_common.clone()),
                                 Some(self.cb_camera.clone()),
                                 Some(self.cb_dir_light.clone()),
-                                Some(self.cb_dir_draw_zero.clone()),
+                                Some(bank.light_draw_cb.clone()),
                                 Some(self.cb_shadow_bias.clone()),
                                 Some(self.cb_omni_shadow.clone()),
                             ]),
@@ -1503,7 +1506,7 @@ impl Renderer {
                                 Some(self.cb_common.clone()),
                                 Some(self.cb_camera.clone()),
                                 Some(self.cb_dir_light.clone()),
-                                Some(self.cb_dir_draw_zero.clone()),
+                                Some(bank.light_draw_cb.clone()),
                             ]),
                         );
                     }

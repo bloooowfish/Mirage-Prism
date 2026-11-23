@@ -1196,6 +1196,10 @@ impl VfxRenderer {
         self.shape_ranges_scratch.clear();
         self.decal_cmd_scratch.clear();
 
+        let cam_right = inv_view.x_axis.truncate().normalize_or(Vec3::X);
+        let cam_true_up = inv_view.y_axis.truncate().normalize_or(Vec3::Y);
+        let cam_up = cam_true_up.lerp(Vec3::Y, 0.35).normalize_or(Vec3::Y);
+
         let mut model_evals: Vec<(usize, f32, Mat4, [f32; 4], f32)> =
             Vec::with_capacity(self.model_draws.len().min(64));
         for (md_idx, md) in self.model_draws.iter().enumerate() {
@@ -1232,7 +1236,14 @@ impl VfxRenderer {
                 continue;
             }
             let emit_world = eval_emitter_world(md.base_world, md.inst_world, &md.desc, &md.pool);
-            let mut world_mat = eval_model_world(&md.desc, emit_world, frame);
+            let mut world_mat = eval_model_world(
+                &md.desc,
+                emit_world,
+                frame,
+                camera_pos,
+                cam_right,
+                cam_true_up,
+            );
             if !md.pool.is_persistent
                 && let Some(p0) = md.pool.particles.first()
             {
@@ -1243,13 +1254,6 @@ impl VfxRenderer {
             let dist_power = eval_dist_power(&md.desc, &md.extra.td, frame);
             model_evals.push((md_idx, frame, world_mat, tint_rgba, dist_power));
         }
-
-        let cam_right = inv_view.x_axis.truncate().normalize_or(Vec3::X);
-        let cam_up = inv_view
-            .y_axis
-            .truncate()
-            .lerp(Vec3::Y, 0.35)
-            .normalize_or(Vec3::Y);
 
         for (em_idx, em) in self.quad_emitters.iter().enumerate() {
             if !is_vfx_visible(
@@ -1283,10 +1287,10 @@ impl VfxRenderer {
             let emit_world = eval_emitter_world(em.base_world, em.inst_world, &em.desc, &em.pool);
             let base_sx = (em.desc.scl_curves[0].eval(frame, em.desc.scale[0]).abs()
                 * em.inst_scale_x)
-                .clamp(0.04, 2.0);
+                .clamp(0.04, 10.0);
             let base_sy = (em.desc.scl_curves[1].eval(frame, em.desc.scale[1]).abs()
                 * em.inst_scale_y)
-                .clamp(0.04, 2.0);
+                .clamp(0.04, 10.0);
 
             if is_shape {
                 let start_vert = self.shape_verts_scratch.len() as u32;
@@ -1355,10 +1359,21 @@ impl VfxRenderer {
                         } else {
                             particles.len()
                         };
-                        if self.shape_verts_scratch.len() + count * 6 > MAX_QUAD_VERTS {
+                        let verts_per_inst = if em.desc.kind == AvfxParticleKind::Windmill {
+                            24
+                        } else {
+                            6
+                        };
+                        if self.shape_verts_scratch.len() + count * verts_per_inst > MAX_QUAD_VERTS
+                        {
                             continue;
                         }
                         if em.pool.is_persistent {
+                            let quad_up = if em.desc.kind == AvfxParticleKind::Windmill {
+                                cam_true_up
+                            } else {
+                                cam_up
+                            };
                             for sub_i in 0..em.count {
                                 let (center, right, up, _spin_z, flicker, sx, sy) =
                                     eval_quad_motion(
@@ -1369,7 +1384,7 @@ impl VfxRenderer {
                                         base_sx,
                                         base_sy,
                                         cam_right,
-                                        cam_up,
+                                        quad_up,
                                     );
                                 push_shape_quad(
                                     &mut self.shape_verts_scratch,
@@ -1445,11 +1460,21 @@ impl VfxRenderer {
                 } else {
                     em.pool.particles.len()
                 };
-                if self.powder_verts_scratch.len() + count * 6 > MAX_QUAD_VERTS {
+                let verts_per_inst = if em.desc.kind == AvfxParticleKind::Windmill {
+                    24
+                } else {
+                    6
+                };
+                if self.powder_verts_scratch.len() + count * verts_per_inst > MAX_QUAD_VERTS {
                     continue;
                 }
                 let start_vert = self.powder_verts_scratch.len() as u32;
                 if em.pool.is_persistent {
+                    let quad_up = if em.desc.kind == AvfxParticleKind::Windmill {
+                        cam_true_up
+                    } else {
+                        cam_up
+                    };
                     for sub_i in 0..em.count {
                         let (center, _right, _up, spin_z, flicker, sx, sy) = eval_quad_motion(
                             em,
@@ -1459,7 +1484,7 @@ impl VfxRenderer {
                             base_sx,
                             base_sy,
                             cam_right,
-                            cam_up,
+                            quad_up,
                         );
                         push_powder_quad(
                             &mut self.powder_verts_scratch,
@@ -1774,10 +1799,10 @@ impl VfxRenderer {
 
         // 2. Native Apricot Powder (`apricot_powder.shpk`)
         if !self.powder_ranges_scratch.is_empty() {
-            let cam_fwd = cam_right.cross(cam_up).normalize_or(Vec3::Z);
+            let cam_fwd = cam_right.cross(cam_true_up).normalize_or(Vec3::Z);
             let billboard_world = Mat4::from_cols(
                 cam_right.extend(0.0),
-                cam_up.extend(0.0),
+                cam_true_up.extend(0.0),
                 cam_fwd.extend(0.0),
                 Vec4::W,
             );
@@ -2072,6 +2097,8 @@ impl VfxRenderer {
         self.scratch_verts.clear();
 
         // Phase 1: CPU gather, curve evaluation, frustum & conservative Hi-Z culling
+        let cam_right = inv_view.x_axis.truncate().normalize_or(Vec3::X);
+        let cam_true_up = inv_view.y_axis.truncate().normalize_or(Vec3::Y);
         for (md_idx, md) in self.model_draws.iter().enumerate() {
             if self.draw_data_scratch.len() >= MAX_VFX_DRAWS {
                 break;
@@ -2108,20 +2135,14 @@ impl VfxRenderer {
                 continue;
             }
 
-            let px = md.desc.pos_curves[0].eval(frame, 0.0);
-            let py = md.desc.pos_curves[1].eval(frame, 0.0);
-            let pz = md.desc.pos_curves[2].eval(frame, 0.0);
-            let rx = md.desc.rot_curves[0].eval(frame, 0.0);
-            let ry = md.desc.rot_curves[1].eval(frame, 0.0);
-            let rz = md.desc.rot_curves[2].eval(frame, 0.0);
-            let sx = md.desc.scl_curves[0].eval(frame, 1.0).abs().clamp(0.02, 8.0);
-            let sy = md.desc.scl_curves[1].eval(frame, 1.0).abs().clamp(0.02, 8.0);
-            let sz = md.desc.scl_curves[2].eval(frame, 1.0).abs().clamp(0.02, 8.0);
-
-            let local_mat = Mat4::from_translation(Vec3::new(px, py, pz))
-                * Mat4::from_euler(EulerRot::YXZ, ry, rx, rz)
-                * Mat4::from_scale(Vec3::new(sx, sy, sz));
-            let world_mat = md.inst_world * local_mat;
+            let world_mat = eval_model_world(
+                &md.desc,
+                md.inst_world,
+                frame,
+                camera_pos,
+                cam_right,
+                cam_true_up,
+            );
 
             let mut world_rows = [[0.0f32; 4]; 3];
             write_mat4_rows(&mut world_rows, 0, world_mat, 3);
@@ -2145,12 +2166,7 @@ impl VfxRenderer {
             self.model_cmd_scratch.push(ModelDrawCmd { md_idx, draw_idx });
         }
 
-        let cam_right = inv_view.x_axis.truncate().normalize_or(Vec3::X);
-        let cam_up = inv_view
-            .y_axis
-            .truncate()
-            .lerp(Vec3::Y, 0.35)
-            .normalize_or(Vec3::Y);
+        let cam_up = cam_true_up.lerp(Vec3::Y, 0.35).normalize_or(Vec3::Y);
         let mut id_world_rows = [[0.0f32; 4]; 3];
         write_mat4_rows(&mut id_world_rows, 0, Mat4::IDENTITY, 3);
 
@@ -2200,10 +2216,10 @@ impl VfxRenderer {
 
             let base_sx = (em.desc.scl_curves[0].eval(frame, em.desc.scale[0]).abs()
                 * em.inst_scale_x)
-                .clamp(0.04, 2.0);
+                .clamp(0.04, 10.0);
             let base_sy = (em.desc.scl_curves[1].eval(frame, em.desc.scale[1]).abs()
                 * em.inst_scale_y)
-                .clamp(0.04, 2.0);
+                .clamp(0.04, 10.0);
 
             let start_vert = self.scratch_verts.len() as u32;
             for sub_i in 0..em.count {
@@ -2509,22 +2525,19 @@ fn compute_tint_rgba_core(
     inst_tint: [f32; 4],
     frame: f32,
     life_fade: f32,
-    is_model: bool,
     extra_rgb: [f32; 3],
     extra_a: f32,
 ) -> [f32; 4] {
     let c = desc.col_rgb.eval(frame, desc.color);
     let a_curve = desc.col_a.eval(frame, 1.0).clamp(0.0, 1.0);
-    let scla = desc.col_scla.eval(frame, 1.0).clamp(0.1, 4.0);
-    let bri = desc.bri_curve.eval(frame, desc.brightness).clamp(0.1, 12.0);
-    let effective_bri = (bri * scla.sqrt()).clamp(0.1, 12.0);
-    let (bri_scale, rgb_max) = match (is_model, desc.additive) {
-        (true, true) => ((effective_bri * 0.72).clamp(0.35, 5.5), 6.0),
-        (true, false) => ((effective_bri * 0.90).clamp(0.45, 2.2), 3.0),
-        (false, true) => ((effective_bri * 0.55).clamp(0.20, 4.2), 5.0),
-        (false, false) => ((effective_bri * 0.65).clamp(0.25, 1.5), 2.5),
+    let scla = desc.col_scla.eval(frame, 1.0).clamp(0.0, 8.0);
+    let bri = desc.bri_curve.eval(frame, desc.brightness).clamp(0.05, 12.0);
+    let (bri_scale, rgb_max) = if desc.additive {
+        (bri.clamp(0.05, 6.0), 6.0)
+    } else {
+        (bri.clamp(0.05, 3.0), 3.0)
     };
-    let alpha = (inst_tint[3] * a_curve * extra_a * life_fade).clamp(0.0, 1.0);
+    let alpha = (inst_tint[3] * a_curve * extra_a * scla * life_fade).clamp(0.0, 1.0);
     [
         (c[0].max(0.0) * inst_tint[0] * extra_rgb[0].max(0.0) * bri_scale).min(rgb_max),
         (c[1].max(0.0) * inst_tint[1] * extra_rgb[1].max(0.0) * bri_scale).min(rgb_max),
@@ -2538,31 +2551,23 @@ fn compute_tint_rgba(
     inst_tint: [f32; 4],
     frame: f32,
     life_fade: f32,
-    is_model: bool,
+    _is_model: bool,
 ) -> [f32; 4] {
-    compute_tint_rgba_core(desc, inst_tint, frame, life_fade, is_model, [1.0, 1.0, 1.0], 1.0)
+    compute_tint_rgba_core(desc, inst_tint, frame, life_fade, [1.0, 1.0, 1.0], 1.0)
 }
 
-fn compute_particle_tint_rgba(
+pub(crate) fn compute_particle_tint_rgba(
     desc: &AvfxParticleDesc,
     inst_tint: [f32; 4],
     frame: f32,
     life_fade: f32,
-    is_model: bool,
+    _is_model: bool,
 ) -> [f32; 4] {
     if let Some(smpl) = &desc.simple {
         let sc = smpl.eval_color(frame);
-        compute_tint_rgba_core(
-            desc,
-            inst_tint,
-            frame,
-            1.0,
-            is_model,
-            [sc[0], sc[1], sc[2]],
-            sc[3],
-        )
+        compute_tint_rgba_core(desc, inst_tint, frame, 1.0, [sc[0], sc[1], sc[2]], sc[3])
     } else {
-        compute_tint_rgba_core(desc, inst_tint, frame, life_fade, is_model, [1.0, 1.0, 1.0], 1.0)
+        compute_tint_rgba_core(desc, inst_tint, frame, life_fade, [1.0, 1.0, 1.0], 1.0)
     }
 }
 
@@ -2985,6 +2990,37 @@ fn make_shape_vert(
     }
 }
 
+pub(crate) type WindmillQuadrant = ([(f32, f32); 4], [(f32, f32); 4]);
+
+pub(crate) fn windmill_quadrants(mirror: bool) -> [WindmillQuadrant; 4] {
+    [
+        (
+            [(-1.0, 0.0), (0.0, 0.0), (0.0, 1.0), (-1.0, 1.0)],
+            [(-0.5, 0.5), (0.5, 0.5), (0.5, -0.5), (-0.5, -0.5)],
+        ),
+        (
+            [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)],
+            if mirror {
+                [(0.5, 0.5), (-0.5, 0.5), (-0.5, -0.5), (0.5, -0.5)]
+            } else {
+                [(0.5, 0.5), (0.5, -0.5), (-0.5, -0.5), (-0.5, 0.5)]
+            },
+        ),
+        (
+            [(0.0, -1.0), (1.0, -1.0), (1.0, 0.0), (0.0, 0.0)],
+            [(0.5, -0.5), (-0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)],
+        ),
+        (
+            [(-1.0, -1.0), (0.0, -1.0), (0.0, 0.0), (-1.0, 0.0)],
+            if mirror {
+                [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)]
+            } else {
+                [(-0.5, -0.5), (-0.5, 0.5), (0.5, 0.5), (0.5, -0.5)]
+            },
+        ),
+    ]
+}
+
 #[allow(clippy::too_many_arguments)]
 fn push_shape_quad(
     out: &mut Vec<ApricotShapeVertex>,
@@ -3000,6 +3036,29 @@ fn push_shape_quad(
 ) {
     let hx = right * (sx * 0.5);
     let hy = up * (sy * 0.5);
+    if desc.kind == AvfxParticleKind::Windmill {
+        for (p_fracs, uvs) in windmill_quadrants(desc.windmill_uv_type == 1) {
+            let mk_v = |k: usize| {
+                let (fx, fy) = p_fracs[k];
+                let (du, dv) = uvs[k];
+                make_shape_vert(
+                    desc,
+                    frame,
+                    center + hx * fx + hy * fy,
+                    col_sqrt,
+                    du,
+                    dv,
+                    dist_power,
+                )
+            };
+            let v0 = mk_v(0);
+            let v1 = mk_v(1);
+            let v2 = mk_v(2);
+            let v3 = mk_v(3);
+            out.extend_from_slice(&[v0, v1, v2, v0, v2, v3]);
+        }
+        return;
+    }
     let a = make_shape_vert(desc, frame, center - hx - hy, col_sqrt, -0.5, 0.5, dist_power);
     let b = make_shape_vert(desc, frame, center + hx - hy, col_sqrt, 0.5, 0.5, dist_power);
     let c = make_shape_vert(desc, frame, center + hx + hy, col_sqrt, 0.5, -0.5, dist_power);
@@ -3030,6 +3089,16 @@ fn push_powder_quad(
         uv: eval_desc_uv_point(desc, desc.tc1.uv_set, frame, du, dv),
         color_int4: vcol,
     };
+    if desc.kind == AvfxParticleKind::Windmill {
+        for (p_fracs, uvs) in windmill_quadrants(desc.windmill_uv_type == 1) {
+            let v0 = mk_v(p_fracs[0].0 * hx, p_fracs[0].1 * hy, uvs[0].0, uvs[0].1);
+            let v1 = mk_v(p_fracs[1].0 * hx, p_fracs[1].1 * hy, uvs[1].0, uvs[1].1);
+            let v2 = mk_v(p_fracs[2].0 * hx, p_fracs[2].1 * hy, uvs[2].0, uvs[2].1);
+            let v3 = mk_v(p_fracs[3].0 * hx, p_fracs[3].1 * hy, uvs[3].0, uvs[3].1);
+            out.extend_from_slice(&[v0, v1, v2, v0, v2, v3]);
+        }
+        return;
+    }
     let v0 = mk_v(-hx, -hy, -0.5, 0.5);
     let v1 = mk_v(hx, -hy, 0.5, 0.5);
     let v2 = mk_v(hx, hy, 0.5, -0.5);
@@ -3271,7 +3340,14 @@ fn emit_disc_shape_verts(
     }
 }
 
-fn eval_model_world(desc: &AvfxParticleDesc, inst_world: Mat4, frame: f32) -> Mat4 {
+fn eval_model_world(
+    desc: &AvfxParticleDesc,
+    inst_world: Mat4,
+    frame: f32,
+    camera_pos: Vec3,
+    cam_right: Vec3,
+    cam_true_up: Vec3,
+) -> Mat4 {
     let px = desc.pos_curves[0].eval(frame, 0.0);
     let py = desc.pos_curves[1].eval(frame, 0.0);
     let pz = desc.pos_curves[2].eval(frame, 0.0);
@@ -3281,10 +3357,43 @@ fn eval_model_world(desc: &AvfxParticleDesc, inst_world: Mat4, frame: f32) -> Ma
     let sx = desc.scl_curves[0].eval(frame, 1.0).abs().clamp(0.02, 8.0);
     let sy = desc.scl_curves[1].eval(frame, 1.0).abs().clamp(0.02, 8.0);
     let sz = desc.scl_curves[2].eval(frame, 1.0).abs().clamp(0.02, 8.0);
-    let local_mat = Mat4::from_translation(Vec3::new(px, py, pz))
-        * Mat4::from_euler(EulerRot::YXZ, ry, rx, rz)
-        * Mat4::from_scale(Vec3::new(sx, sy, sz));
-    inst_world * local_mat
+    match desc.rot_base_dir {
+        4 | 6 | 10 => {
+            let origin = (inst_world * Vec4::new(px, py, pz, 1.0)).truncate();
+            let psx = inst_world.x_axis.truncate().length().max(1e-4);
+            let psy = inst_world.y_axis.truncate().length().max(1e-4);
+            let psz = inst_world.z_axis.truncate().length().max(1e-4);
+            let (x_axis, y_axis, z_axis) = if desc.rot_base_dir == 4 {
+                let to_cam = camera_pos - origin;
+                let z = Vec3::new(to_cam.x, 0.0, to_cam.z).normalize_or(Vec3::Z);
+                let y = Vec3::Y;
+                let x = y.cross(z).normalize_or(Vec3::X);
+                (x, y, z)
+            } else {
+                let z = (camera_pos - origin)
+                    .normalize_or(cam_right.cross(cam_true_up).normalize_or(Vec3::Z));
+                let x = cam_true_up.cross(z).normalize_or(cam_right);
+                let y = z.cross(x).normalize_or(cam_true_up);
+                (x, y, z)
+            };
+            let bb_rot = Mat4::from_cols(
+                x_axis.extend(0.0),
+                y_axis.extend(0.0),
+                z_axis.extend(0.0),
+                Vec4::W,
+            );
+            Mat4::from_translation(origin)
+                * bb_rot
+                * Mat4::from_euler(EulerRot::YXZ, ry, rx, rz)
+                * Mat4::from_scale(Vec3::new(psx * sx, psy * sy, psz * sz))
+        }
+        _ => {
+            let local_mat = Mat4::from_translation(Vec3::new(px, py, pz))
+                * Mat4::from_euler(EulerRot::YXZ, ry, rx, rz)
+                * Mat4::from_scale(Vec3::new(sx, sy, sz));
+            inst_world * local_mat
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3299,7 +3408,10 @@ fn eval_quad_motion(
     cam_up: Vec3,
 ) -> (Vec3, Vec3, Vec3, f32, f32, f32, f32) {
     let p = em.phase + f32::from(sub_i) * 1.91;
-    let flicker = if em.count == 1 {
+    let steady_windmill = em.count == 1 && em.desc.kind == AvfxParticleKind::Windmill;
+    let flicker = if steady_windmill {
+        1.0
+    } else if em.count == 1 {
         0.92 + 0.08 * (elapsed_sec * 6.5 + p).sin()
     } else {
         let cycle = (elapsed_sec * 0.45 + p * 0.159).fract();
@@ -3315,6 +3427,8 @@ fn eval_quad_motion(
     } else if em.count > 1 {
         let spread = (f32::from(sub_i) / f32::from(em.count.max(2)) - 0.5) * 0.16;
         em.inst_world.x_axis.truncate().normalize_or(Vec3::X) * spread
+    } else if steady_windmill {
+        Vec3::ZERO
     } else {
         Vec3::new(0.0, (elapsed_sec * 4.2 + p).sin() * base_sy * 0.03, 0.0)
     };

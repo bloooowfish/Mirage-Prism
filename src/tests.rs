@@ -3866,3 +3866,194 @@ fn r22_furniture_lamp_self_shadow_exclusion() {
         "all Jellyfish sub-meshes must share owner_furniture_id with internal lamp light"
     );
 }
+
+#[test]
+fn water_ambient_single_cb_160b_layout() {
+    use crate::assets::env::{GlobalLightingKey, ZoneEnvironment};
+    use crate::renderer::{pack_ambient_param_array, pack_ambient_param_single};
+    use glam::Mat4;
+
+    let key = GlobalLightingKey {
+        time_sec: 43200.0,
+        sunlight_rgb: [0.8, 0.6, 0.4],
+        sunlight_intensity: 2.0,
+        moonlight_rgb: [0.1, 0.1, 0.2],
+        moonlight_intensity: 0.2,
+        ambient_scale: 1.5,
+        ambient_saturation: 0.8,
+        ambient_attenuation: 0.0,
+        extra_ambient_rgb: [0.6, 0.5, 0.4],
+        extra_ambient_intensity: 1.2,
+        extra_ambient_weight: 0.5,
+        extra_param: 1.0,
+        param0: 50.0,
+        param1: 0.01,
+        hue_shift: 0.5,
+    };
+    let indoor_zone = ZoneEnvironment {
+        is_indoor_housing: true,
+        ambient_scale: 1.5,
+        sky_vis_sh_l0: 0.75,
+        lighting_keys: vec![key],
+        ..ZoneEnvironment::default()
+    };
+    let outdoor_zone = ZoneEnvironment {
+        is_indoor_housing: false,
+        ambient_scale: 1.5,
+        sky_vis_sh_l0: 0.75,
+        lighting_keys: vec![key],
+        ..ZoneEnvironment::default()
+    };
+    let indoor_eval = indoor_zone.evaluate(12.0);
+    let outdoor_eval = outdoor_zone.evaluate(12.0);
+
+    let indoor_bytes =
+        pack_ambient_param_single(&indoor_zone, &indoor_eval, Mat4::IDENTITY, 1.0, true, 2);
+    let outdoor_bytes =
+        pack_ambient_param_single(&outdoor_zone, &outdoor_eval, Mat4::IDENTITY, 1.0, true, 2);
+    assert_eq!(indoor_bytes.len(), 160);
+    assert_eq!(outdoor_bytes.len(), 160);
+
+    let read_f32 = |buf: &[u8], row: usize, col: usize| -> f32 {
+        let off = row * 16 + col * 4;
+        f32::from_le_bytes(buf[off..off + 4].try_into().unwrap())
+    };
+
+    // No 64B header: row 3.w holds shRecipScale > 0 and row 5.z holds bakeLightRate.
+    assert!(read_f32(&indoor_bytes, 3, 3) > 0.0);
+    assert!(read_f32(&outdoor_bytes, 3, 3) > 0.0);
+    assert_eq!(read_f32(&indoor_bytes, 5, 2), 0.0);
+    assert_eq!(read_f32(&outdoor_bytes, 5, 2), 1.0);
+    assert_eq!(read_f32(&indoor_bytes, 5, 3), 2.0);
+    assert_eq!(read_f32(&outdoor_bytes, 5, 3), 2.0);
+
+    // skySh lives at rows 6..9 and skyShRecipScale at row 9.x, matching ambient array header rows 1..4 & 0.y.
+    let arr = pack_ambient_param_array(&outdoor_zone, &outdoor_eval, Mat4::IDENTITY, 1.0, true);
+    assert_eq!(&outdoor_bytes[96..144], &arr[16..64]);
+    let arr_sky_recip = f32::from_le_bytes(arr[4..8].try_into().unwrap());
+    assert!(arr_sky_recip > 0.0);
+    assert_eq!(read_f32(&outdoor_bytes, 9, 0), arr_sky_recip);
+    let expected_inv_amb = 1.0 / outdoor_eval.ambient_scale.max(0.01);
+    assert!((read_f32(&outdoor_bytes, 9, 3) - expected_inv_amb).abs() < 1e-5);
+}
+
+#[test]
+fn avfx_apricot_tcct_tcat_and_jellyfish_waterfall_parse() {
+    use crate::assets::avfx::{AvfxParticleKind, parse_avfx};
+    use crate::renderer::vfx::{compute_particle_tint_rgba, windmill_quadrants};
+    use crate::renderer::vfx::native_apricot::{
+        APRICOT_KEY_COLOR2_AOP, APRICOT_KEY_COLOR2_COP, APRICOT_VAL_COLOR2_AOP_MAX,
+        APRICOT_VAL_COLOR2_AOP_MIN, APRICOT_VAL_COLOR2_AOP_MUL, APRICOT_VAL_COLOR2_AOP_NONE,
+        APRICOT_VAL_COLOR2_COP_ADD, APRICOT_VAL_COLOR2_COP_MAX, APRICOT_VAL_COLOR2_COP_MIN,
+        APRICOT_VAL_COLOR2_COP_MUL, APRICOT_VAL_COLOR2_COP_NONE, APRICOT_VAL_COLOR2_COP_SUB,
+        ApricotSceneRequest, ApricotShpkKind, build_apricot_scene_keys,
+    };
+
+    let expected_cop = [
+        (0, APRICOT_VAL_COLOR2_COP_MUL),
+        (1, APRICOT_VAL_COLOR2_COP_ADD),
+        (2, APRICOT_VAL_COLOR2_COP_SUB),
+        (3, APRICOT_VAL_COLOR2_COP_MAX),
+        (4, APRICOT_VAL_COLOR2_COP_MIN),
+        (5, APRICOT_VAL_COLOR2_COP_NONE),
+    ];
+    for (cop, val) in expected_cop {
+        let req = ApricotSceneRequest {
+            color2_en: true,
+            color2_cop: cop,
+            color2_aop: 0,
+            ..ApricotSceneRequest::default()
+        };
+        let (ov, _) = build_apricot_scene_keys(ApricotShpkKind::Model, &req);
+        assert!(ov.contains(&(APRICOT_KEY_COLOR2_COP, val)));
+        assert!(ov.contains(&(APRICOT_KEY_COLOR2_AOP, APRICOT_VAL_COLOR2_AOP_MUL)));
+    }
+    let expected_aop = [
+        (0, APRICOT_VAL_COLOR2_AOP_MUL),
+        (1, APRICOT_VAL_COLOR2_AOP_MAX),
+        (2, APRICOT_VAL_COLOR2_AOP_MIN),
+        (3, APRICOT_VAL_COLOR2_AOP_NONE),
+    ];
+    for (aop, val) in expected_aop {
+        let req = ApricotSceneRequest {
+            color2_en: true,
+            color2_cop: 5,
+            color2_aop: aop,
+            ..ApricotSceneRequest::default()
+        };
+        let (ov, _) = build_apricot_scene_keys(ApricotShpkKind::Model, &req);
+        assert!(ov.contains(&(APRICOT_KEY_COLOR2_COP, APRICOT_VAL_COLOR2_COP_NONE)));
+        assert!(ov.contains(&(APRICOT_KEY_COLOR2_AOP, val)));
+    }
+
+    for mirror in [false, true] {
+        let quads = windmill_quadrants(mirror);
+        assert_eq!(quads.len(), 4);
+        let mut center_count = 0usize;
+        let mut outer_corner_count = 0usize;
+        for (p_fracs, uvs) in quads {
+            for k in 0..4 {
+                let (fx, fy) = p_fracs[k];
+                if (fx, fy) == (0.0, 0.0) {
+                    assert_eq!(uvs[k], (0.5, 0.5));
+                    center_count += 1;
+                } else if fx.abs() == 1.0 && fy.abs() == 1.0 {
+                    assert_eq!(uvs[k], (-0.5, -0.5));
+                    outer_corner_count += 1;
+                }
+            }
+        }
+        assert_eq!(center_count, 4);
+        assert_eq!(outer_corner_count, 4);
+    }
+
+    let dir = Path::new(GAME_DIR);
+    if !dir.exists() {
+        println!("Skipping: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).expect("open GameAssets");
+
+    let jf_bytes = assets
+        .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_0710_u.avfx")
+        .expect("read igene_0710_u.avfx");
+    let jf = parse_avfx(&jf_bytes);
+    let lm = &jf.particles[1];
+    assert!(
+        matches!(lm.kind, AvfxParticleKind::Model { is_light_model: true, .. }),
+        "expected Jellyfish Ptcl[1] LightModel, got {:?}",
+        lm.kind
+    );
+    assert_eq!(lm.rot_base_dir, 6);
+    let wm = &jf.particles[2];
+    assert_eq!(wm.kind, AvfxParticleKind::Windmill);
+    assert!((wm.scale[0] - 3.0).abs() < 1e-2, "got scale[0]={}", wm.scale[0]);
+    assert!((wm.scale[1] - 3.0).abs() < 1e-2, "got scale[1]={}", wm.scale[1]);
+    assert_eq!(wm.count, 1);
+    assert_eq!(wm.windmill_uv_type, 0);
+
+    let wf_bytes = assets
+        .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_1078f1.avfx")
+        .expect("read igene_1078f1.avfx");
+    let wf = parse_avfx(&wf_bytes);
+    let wf_model = &wf.particles[2];
+    assert!(
+        matches!(wf_model.kind, AvfxParticleKind::Model { is_light_model: false, .. }),
+        "expected Waterfall Ptcl[2] Model, got {:?}",
+        wf_model.kind
+    );
+    assert!(wf_model.tc2.enabled);
+    assert_eq!(wf_model.tc2.color_op, 5);
+    assert_eq!(wf_model.tc2.alpha_op, 0);
+
+    let bubbles = &wf.particles[4];
+    let smpl = bubbles.simple.as_ref().expect("igene_1078f1 Ptcl[4] Smpl");
+    let raw_a = smpl.eval_color(2.0)[3];
+    assert!(raw_a < 0.10, "expected low Smpl alpha ~0.059, got {raw_a}");
+    let tint = compute_particle_tint_rgba(bubbles, [1.0; 4], 2.0, 1.0, false);
+    assert!(
+        tint[3] > 0.20,
+        "Col.SclA=5.0 must apply before clamp (raw_a={raw_a}, final_a={})",
+        tint[3]
+    );
+}

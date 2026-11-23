@@ -16,7 +16,9 @@ use super::Renderer;
 use super::batches::{draw_water_caustics_geometry, draw_water_ssr_geometry};
 use super::culling::Frustum;
 use super::d3d_helpers::{unbind_ps_srvs, update_dynamic_buffer};
-use super::params::{pack_ambient_param_array_multi, pack_water_parameter_dynamic};
+use super::params::{
+    pack_ambient_param_array_multi, pack_ambient_param_single, pack_water_parameter_dynamic,
+};
 use super::posteffect::DOF_COC_LUT_RANGE;
 use super::types::{BatchPass, GtaoQuality, PresentParam, RenderOptions, SsrQuality};
 use crate::assets::avfx::ApricotRenderBucket;
@@ -40,6 +42,24 @@ impl Renderer {
                 Some(dummy_zero_offsets.as_ptr()),
             );
         }
+    }
+
+    fn update_ambient_single_cb(
+        &self,
+        view: Mat4,
+        eval_env: &EvaluatedEnv,
+        level_scale: f32,
+        env_loc_idx: u32,
+    ) -> Result<()> {
+        let single_amb = pack_ambient_param_single(
+            &self.env,
+            eval_env,
+            view,
+            level_scale,
+            self.has_cubemap,
+            env_loc_idx,
+        );
+        update_dynamic_buffer(&self.ctx, &self.cb_ambient_single, &single_amb)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -590,6 +610,8 @@ impl Renderer {
             level_scale,
         );
         update_dynamic_buffer(&self.ctx, &self.cb_water, &water_bytes)?;
+        let env_loc_idx = self.env.select_env_location_slice(camera.pos) as u32;
+        self.update_ambient_single_cb(view, eval_env, level_scale, env_loc_idx)?;
 
         let rtvs = [
             Some(self.bank1.gbuf_rtv[0].clone()),
@@ -720,6 +742,7 @@ impl Renderer {
             options.eorzea_hour,
         );
         update_dynamic_buffer(&self.ctx, &self.cb_ambient_array, &amb_bytes)?;
+        self.update_ambient_single_cb(view, eval_env, level_scale, env_loc_idx)?;
 
         unsafe {
             self.ctx
