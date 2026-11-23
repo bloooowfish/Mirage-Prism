@@ -268,26 +268,7 @@ impl SceneEmitters {
             return Ok(());
         }
 
-        if matches!(
-            desc.kind,
-            AvfxParticleKind::Decal { .. } | AvfxParticleKind::DecalRing { .. }
-        ) {
-            let (gbuffer_decal, raw_scale_bits) = match desc.kind {
-                AvfxParticleKind::Decal {
-                    gbuffer_decal,
-                    scaling_scale,
-                } => (gbuffer_decal, scaling_scale),
-                AvfxParticleKind::DecalRing { scaling_scale, .. } => (false, scaling_scale),
-                _ => (false, 1.0f32.to_bits()),
-            };
-            let base_mul = if raw_scale_bits == 0 {
-                1.0
-            } else if raw_scale_bits < 1000 {
-                raw_scale_bits as f32
-            } else {
-                f32::from_bits(raw_scale_bits).clamp(0.1, 16.0)
-            };
-            let scale_mul = desc.geom.width.eval(0.0, base_mul).abs().clamp(0.1, 16.0);
+        if let Some((gbuffer_decal, scale_mul)) = decal_scale(desc) {
             let bound_radius = (axis_max_scale * scale_mul * 2.0 + 1.5).max(1.5);
             let pool = EmitterPoolState::new(desc, 1, seed);
             self.decal_draws.push(VfxDecalDraw {
@@ -399,4 +380,24 @@ impl Placement {
             axis_max_scale,
         }
     }
+}
+
+fn decal_scale(desc: &AvfxParticleDesc) -> Option<(bool, f32)> {
+    let (gbuffer_decal, raw_scale_bits) = match desc.kind {
+        AvfxParticleKind::Decal {
+            gbuffer_decal,
+            scaling_scale,
+        } => (gbuffer_decal, scaling_scale),
+        AvfxParticleKind::DecalRing { scaling_scale, .. } => (false, scaling_scale),
+        _ => return None,
+    };
+    let base_mul = if raw_scale_bits == 0 {
+        1.0
+    } else if raw_scale_bits < 1000 {
+        raw_scale_bits as f32
+    } else {
+        f32::from_bits(raw_scale_bits).clamp(0.1, 16.0)
+    };
+    let scale_mul = desc.geom.width.eval(0.0, base_mul).abs().clamp(0.1, 16.0);
+    Some((gbuffer_decal, scale_mul))
 }

@@ -37,6 +37,10 @@ impl VfxRenderer {
             draw_buf,
             draw_srv,
         } = Buffers::create(device)?;
+        let white_srv = create_1x1_bgra_srv(device, [255, 255, 255, 255])?;
+        let flat_dist_srv = create_1x1_bgra_srv(device, [128, 128, 128, 255])?;
+        let flat_normal_srv = create_1x1_bgra_srv(device, [255, 128, 128, 255])?;
+        let samplers = build_vfx_samplers(device)?;
         let BlendStates {
             bs_vfx_additive,
             bs_vfx_screen,
@@ -47,10 +51,6 @@ impl VfxRenderer {
             bs_native_subtract,
             bs_gbuffer_decal,
         } = BlendStates::create(device)?;
-        let white_srv = create_1x1_bgra_srv(device, [255, 255, 255, 255])?;
-        let flat_dist_srv = create_1x1_bgra_srv(device, [128, 128, 128, 255])?;
-        let flat_normal_srv = create_1x1_bgra_srv(device, [255, 128, 128, 255])?;
-        let samplers = build_vfx_samplers(device)?;
         let native_apricot = NativeApricotShaders::load(device, assets, width, height)?;
         let SceneEmitters {
             parent_anims,

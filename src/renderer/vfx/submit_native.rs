@@ -1,13 +1,9 @@
 use crate::assets::avfx::{ApricotRenderBucket, AvfxBlendMode};
 use crate::renderer::culling::{Frustum, HiZOcclusion};
-use crate::renderer::vfx::eval::{
-    ModelEmitter, ModelFrame, NativeModelDraw, append_model_draws, compute_tint_rgba,
-    eval_dist_power, eval_emitter_world, eval_life_frame,
-};
-use crate::renderer::vfx::motion::compute_decal_world;
+use crate::renderer::vfx::eval::{ModelEmitter, ModelFrame, NativeModelDraw, append_model_draws};
 use crate::renderer::vfx::shader::{MAX_QUAD_VERTS, MAX_VFX_DRAWS, upload_slice};
 use crate::renderer::vfx::submit_native::bindings::upload_apricot_per_frame_cbs;
-use crate::renderer::vfx::{NativeDecalCmd, VfxRenderer, is_vfx_visible};
+use crate::renderer::vfx::{VfxRenderer, is_vfx_visible};
 use crate::scene::SceneLight;
 use anyhow::Result;
 use glam::{Mat4, Vec3};
@@ -19,6 +15,7 @@ use windows::Win32::Graphics::Direct3D11::{
 
 mod bindings;
 mod decals;
+use decals::{DecalPass, DecalView};
 mod geometry;
 mod model;
 mod surfaces;
@@ -72,10 +69,19 @@ impl VfxRenderer {
         self.shape_verts_scratch.clear();
         self.powder_ranges_scratch.clear();
         self.shape_ranges_scratch.clear();
-        self.decal_cmd_scratch.clear();
         let model_evals = self.plan_models(pass);
         self.plan_quads(pass);
-        self.plan_decals(pass);
+        self.collect_decals(
+            DecalView {
+                camera_pos: pass.camera_pos,
+                frustum: pass.frustum,
+                hiz: pass.hiz,
+                level_scale: pass.level_scale,
+                elapsed_sec: pass.elapsed_sec,
+                show_furniture: pass.show_furniture,
+            },
+            DecalPass::Hdr(pass.bucket_filter),
+        );
         if model_evals.is_empty()
             && self.powder_ranges_scratch.is_empty()
             && self.shape_ranges_scratch.is_empty()
@@ -165,61 +171,6 @@ impl VfxRenderer {
             );
         }
         model_evals
-    }
-    pub(super) fn plan_decals(&mut self, pass: &VfxFrame) {
-        let VfxFrame {
-            camera_pos,
-            frustum,
-            hiz,
-            level_scale,
-            elapsed_sec,
-            show_furniture,
-            bucket_filter,
-            ..
-        } = *pass;
-        for (dd_idx, dd) in self.decal_draws.iter().enumerate() {
-            if dd.gbuffer_decal || !dd.visible {
-                continue;
-            }
-            let eff_hiz = if dd.parent_anim_idx.is_some() {
-                None
-            } else {
-                hiz
-            };
-            if !is_vfx_visible(
-                dd.world_origin,
-                dd.bound_radius,
-                dd.from_furniture,
-                dd.is_chandelier,
-                dd.render_bucket,
-                bucket_filter,
-                show_furniture,
-                level_scale,
-                camera_pos,
-                frustum,
-                eff_hiz,
-            ) {
-                continue;
-            }
-            let (frame, life_fade) = eval_life_frame(&dd.desc, elapsed_sec, dd.phase);
-            let mut tint_rgba = compute_tint_rgba(&dd.desc, dd.tint_rgba, frame, life_fade, true);
-            if dd.is_chandelier {
-                tint_rgba[3] *= level_scale;
-            }
-            if tint_rgba[3] <= 0.005 {
-                continue;
-            }
-            let emit_world = eval_emitter_world(dd.base_world, &dd.desc, &dd.pool);
-            let world_mat = compute_decal_world(&dd.desc, emit_world, dd.scaling_scale, frame);
-            let dist_power = eval_dist_power(&dd.desc, dd.extra.td.is_some(), frame);
-            self.decal_cmd_scratch.push(NativeDecalCmd {
-                dd_idx,
-                frame,
-                world_mat,
-                color_sqrt: tint_rgba,
-                dist_power,
-            });
-        }
     }
     pub(super) fn upload_native_frame(&self, pass: &VfxFrame) -> Result<()> {
         let VfxFrame {

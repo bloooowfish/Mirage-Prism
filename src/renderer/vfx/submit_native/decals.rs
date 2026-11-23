@@ -1,3 +1,4 @@
+use crate::assets::avfx::ApricotRenderBucket;
 use crate::renderer::culling::{Frustum, HiZOcclusion};
 use crate::renderer::vfx::eval::{
     compute_tint_rgba, eval_dist_power, eval_emitter_world, eval_life_frame,
@@ -51,50 +52,17 @@ impl VfxRenderer {
         elapsed_sec: f32,
         show_furniture: bool,
     ) -> Result<usize> {
-        self.decal_cmd_scratch.clear();
-        for (dd_idx, dd) in self.decal_draws.iter().enumerate() {
-            if !dd.gbuffer_decal || !dd.visible {
-                continue;
-            }
-            let eff_hiz = if dd.parent_anim_idx.is_some() {
-                None
-            } else {
-                hiz
-            };
-            if !is_vfx_visible(
-                dd.world_origin,
-                dd.bound_radius,
-                dd.from_furniture,
-                dd.is_chandelier,
-                dd.render_bucket,
-                None,
-                show_furniture,
-                level_scale,
+        self.collect_decals(
+            DecalView {
                 camera_pos,
                 frustum,
-                eff_hiz,
-            ) {
-                continue;
-            }
-            let (frame, life_fade) = eval_life_frame(&dd.desc, elapsed_sec, dd.phase);
-            let mut tint_rgba = compute_tint_rgba(&dd.desc, dd.tint_rgba, frame, life_fade, true);
-            if dd.is_chandelier {
-                tint_rgba[3] *= level_scale;
-            }
-            if tint_rgba[3] <= 0.005 {
-                continue;
-            }
-            let emit_world = eval_emitter_world(dd.base_world, &dd.desc, &dd.pool);
-            let world_mat = compute_decal_world(&dd.desc, emit_world, dd.scaling_scale, frame);
-            let dist_power = eval_dist_power(&dd.desc, dd.extra.td.is_some(), frame);
-            self.decal_cmd_scratch.push(NativeDecalCmd {
-                dd_idx,
-                frame,
-                world_mat,
-                color_sqrt: tint_rgba,
-                dist_power,
-            });
-        }
+                hiz,
+                level_scale,
+                elapsed_sec,
+                show_furniture,
+            },
+            DecalPass::GBuffer,
+        );
         if self.decal_cmd_scratch.is_empty() {
             return Ok(0);
         }
@@ -204,5 +172,78 @@ impl VfxRenderer {
             ctx.PSSetShaderResources(0, Some(&empty_ps));
         }
         Ok(draws)
+    }
+}
+
+pub(super) enum DecalPass {
+    GBuffer,
+    Hdr(Option<ApricotRenderBucket>),
+}
+pub(super) struct DecalView<'a> {
+    pub(super) camera_pos: Vec3,
+    pub(super) frustum: &'a Frustum,
+    pub(super) hiz: Option<&'a HiZOcclusion>,
+    pub(super) level_scale: f32,
+    pub(super) elapsed_sec: f32,
+    pub(super) show_furniture: bool,
+}
+impl VfxRenderer {
+    pub(super) fn collect_decals(&mut self, view: DecalView, target: DecalPass) {
+        let DecalView {
+            camera_pos,
+            frustum,
+            hiz,
+            level_scale,
+            elapsed_sec,
+            show_furniture,
+        } = view;
+        let bucket_filter = match target {
+            DecalPass::GBuffer => None,
+            DecalPass::Hdr(bucket) => bucket,
+        };
+        self.decal_cmd_scratch.clear();
+        for (dd_idx, dd) in self.decal_draws.iter().enumerate() {
+            if dd.gbuffer_decal != matches!(target, DecalPass::GBuffer) || !dd.visible {
+                continue;
+            }
+            let eff_hiz = if dd.parent_anim_idx.is_some() {
+                None
+            } else {
+                hiz
+            };
+            if !is_vfx_visible(
+                dd.world_origin,
+                dd.bound_radius,
+                dd.from_furniture,
+                dd.is_chandelier,
+                dd.render_bucket,
+                bucket_filter,
+                show_furniture,
+                level_scale,
+                camera_pos,
+                frustum,
+                eff_hiz,
+            ) {
+                continue;
+            }
+            let (frame, life_fade) = eval_life_frame(&dd.desc, elapsed_sec, dd.phase);
+            let mut tint_rgba = compute_tint_rgba(&dd.desc, dd.tint_rgba, frame, life_fade, true);
+            if dd.is_chandelier {
+                tint_rgba[3] *= level_scale;
+            }
+            if tint_rgba[3] <= 0.005 {
+                continue;
+            }
+            let emit_world = eval_emitter_world(dd.base_world, &dd.desc, &dd.pool);
+            let world_mat = compute_decal_world(&dd.desc, emit_world, dd.scaling_scale, frame);
+            let dist_power = eval_dist_power(&dd.desc, dd.extra.td.is_some(), frame);
+            self.decal_cmd_scratch.push(NativeDecalCmd {
+                dd_idx,
+                frame,
+                world_mat,
+                color_sqrt: tint_rgba,
+                dist_power,
+            });
+        }
     }
 }
