@@ -1,0 +1,252 @@
+use crate::renderer::vfx::eval::NativeModelDraw;
+use crate::renderer::vfx::motion::to_sqrt_rgb3;
+use crate::renderer::vfx::native_apricot::{
+    ApricotShpkKind, pack_apricot_model_light_params, pack_apricot_model_specific,
+    pack_apricot_shading_params,
+};
+use crate::renderer::vfx::submit_native::VfxFrame;
+use crate::renderer::vfx::submit_native::bindings::{
+    bind_apricot_shader_and_resources, build_apricot_request, pick_nearest_point_lights,
+    update_apricot_common_instance_cbs, update_cb,
+};
+use crate::renderer::vfx::{VfxModelDraw, VfxRenderer};
+use anyhow::Result;
+use glam::{Vec3, Vec4};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
+
+impl VfxRenderer {
+    pub(super) fn submit_models(
+        &mut self,
+        pass: &VfxFrame,
+        model_evals: Vec<NativeModelDraw>,
+    ) -> Result<usize> {
+        let VfxFrame {
+            device,
+            ctx,
+            cam_near,
+            cam_far,
+            width,
+            height,
+            depth_copy_srv,
+            hdr_copy_srv,
+            reflection_cube_srv,
+            adapted_lum_srv,
+            scene_lights,
+            ambient_lin,
+            dir_toward_surface,
+            dir_col_lin,
+            point_clamp,
+            linear_clamp,
+            dof_lut_override,
+            ..
+        } = *pass;
+        let mut draws = 0;
+        if !model_evals.is_empty() {
+            let ambient_sqrt = to_sqrt_rgb3(ambient_lin);
+            let dir_col_sqrt_base = to_sqrt_rgb3(dir_col_lin);
+            // SAFETY: The bound layout and buffers belong to this device; the slices remain valid during the calls.
+            unsafe {
+                ctx.IASetInputLayout(&self.native_apricot.model_layout);
+            }
+            for NativeModelDraw {
+                md_idx,
+                frame,
+                world_mat,
+                color_sqrt,
+                dist_power,
+            } in model_evals
+            {
+                let md = &self.model_draws[md_idx];
+                self.bind_model_geometry(pass, md);
+                update_apricot_common_instance_cbs(
+                    ctx,
+                    &self.native_apricot,
+                    &md.desc,
+                    world_mat,
+                    frame,
+                    color_sqrt,
+                    dist_power,
+                    width,
+                    height,
+                    cam_near,
+                    cam_far,
+                    false,
+                )?;
+                let world_origin = (world_mat * Vec4::W).truncate();
+                self.upload_model_specific(pass, md, frame, world_origin)?;
+                let kind = if md.is_light_model {
+                    ApricotShpkKind::LightModel
+                } else {
+                    ApricotShpkKind::Model
+                };
+                let (pt0, pt1, pt_cnt) = if !md.is_light_model && md.desc.point_light_enabled {
+                    pick_nearest_point_lights(scene_lights, world_origin)
+                } else {
+                    (None, None, 0)
+                };
+                if md.is_light_model {
+                    let dcol = if md.desc.dir_light_enabled {
+                        dir_col_lin
+                    } else {
+                        [0.0; 3]
+                    };
+                    update_cb(
+                        ctx,
+                        &self.native_apricot.cb_ps_shading,
+                        &pack_apricot_shading_params(ambient_lin, dcol, dir_toward_surface),
+                    )?;
+                } else {
+                    let dcol_sq = if md.desc.dir_light_enabled {
+                        dir_col_sqrt_base
+                    } else {
+                        [0.0; 3]
+                    };
+                    update_cb(
+                        ctx,
+                        &self.native_apricot.cb_ps_model_light,
+                        &pack_apricot_model_light_params(
+                            ambient_sqrt,
+                            dir_toward_surface,
+                            dcol_sq,
+                            pt0,
+                            pt1,
+                        ),
+                    )?;
+                }
+
+                let req = build_apricot_request(
+                    &md.desc,
+                    &md.extra,
+                    md.desc.dir_light_enabled,
+                    pt_cnt,
+                    false,
+                );
+                let (vs_idx, ps_idx) = self
+                    .native_apricot
+                    .package_mut(kind)
+                    .resolve_and_compile(device, kind, req)?;
+                let (vs, ps) = self.native_apricot.package(kind).compiled(vs_idx, ps_idx);
+                bind_apricot_shader_and_resources(
+                    ctx,
+                    &self.native_apricot,
+                    vs,
+                    ps,
+                    &md.desc,
+                    &md.tc1_srv,
+                    &md.extra,
+                    &self.white_srv,
+                    &self.flat_dist_srv,
+                    &self.flat_normal_srv,
+                    depth_copy_srv,
+                    hdr_copy_srv,
+                    reflection_cube_srv,
+                    adapted_lum_srv,
+                    dof_lut_override.map(|(srv, _, _)| srv),
+                    &self.samplers,
+                    point_clamp,
+                    linear_clamp,
+                );
+                // SAFETY: The prepared command addresses the live geometry and bindings selected for this draw.
+                unsafe {
+                    ctx.DrawIndexed(md.mesh.index_count, 0, 0);
+                }
+                draws += 1;
+            }
+        }
+        Ok(draws)
+    }
+    fn upload_model_specific(
+        &self,
+        pass: &VfxFrame,
+        md: &VfxModelDraw,
+        frame: f32,
+        world_origin: Vec3,
+    ) -> Result<()> {
+        let VfxFrame {
+            ctx,
+            camera_pos,
+            vp_mat,
+            ..
+        } = *pass;
+        let clip = vp_mat * Vec4::new(world_origin.x, world_origin.y, world_origin.z, 1.0);
+        let viewport_uv = if clip.w > 1e-4 {
+            [
+                (0.5 + 0.5 * (clip.x / clip.w)).clamp(0.0, 1.0),
+                (0.5 - 0.5 * (clip.y / clip.w)).clamp(0.0, 1.0),
+            ]
+        } else {
+            [0.5, 0.5]
+        };
+        // Retail `apricot_model.shpk PS[2924]`: `lerp(cb4[2], cb4[3], pow(|N.V|, exp))`
+        // => `cb4[2]` (`edge_rgba`, |N.V|=0) = ColB (begin), `cb4[3]` (`center_rgba`, |N.V|=1) = ColE (end).
+        let fresnel_on = md.desc.fresnel.fresnel_type != 0;
+        let fresnel_exp = if fresnel_on {
+            md.desc.fresnel.exp_curve.eval(frame, 1.0).clamp(0.05, 16.0)
+        } else {
+            1.0
+        };
+        let edge_rgba = if fresnel_on {
+            let rgb = md.desc.fresnel.col_begin_rgb.eval(frame, [1.0; 3]);
+            let a = md.desc.fresnel.col_begin_a.eval(frame, 1.0).clamp(0.0, 1.0);
+            [rgb[0].max(0.0), rgb[1].max(0.0), rgb[2].max(0.0), a]
+        } else {
+            [1.0; 4]
+        };
+        let center_rgba = if fresnel_on {
+            let rgb = md.desc.fresnel.col_end_rgb.eval(frame, [1.0; 3]);
+            let a = md.desc.fresnel.col_end_a.eval(frame, 1.0).clamp(0.0, 1.0);
+            [rgb[0].max(0.0), rgb[1].max(0.0), rgb[2].max(0.0), a]
+        } else {
+            [1.0; 4]
+        };
+        update_cb(
+            ctx,
+            &self.native_apricot.cb_ps_model_specific,
+            &pack_apricot_model_specific(
+                camera_pos,
+                fresnel_on,
+                fresnel_exp,
+                edge_rgba,
+                center_rgba,
+                world_origin,
+                viewport_uv,
+            ),
+        )?;
+
+        Ok(())
+    }
+}
+
+impl VfxRenderer {
+    fn bind_model_geometry(&self, pass: &VfxFrame, md: &VfxModelDraw) {
+        let VfxFrame {
+            ctx,
+            rs_cull_front,
+            rs_cull_back,
+            rs_cull_none,
+            ..
+        } = *pass;
+        let alpha_bs = &self.bs_vfx_alpha_pre9;
+        let rs = match md.desc.cull_mode {
+            1 => rs_cull_back,
+            2 => rs_cull_front,
+            _ => rs_cull_none,
+        };
+        let bs = self.select_native_blend_state(md.desc.blend_kind, alpha_bs);
+        // SAFETY: All pipeline states are live handles created for this device and are retained during submission.
+        unsafe {
+            ctx.RSSetState(rs);
+            ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            let stride = 36u32;
+            let offset = 0u32;
+            ctx.IASetVertexBuffers(
+                0,
+                1,
+                Some(&Some(md.mesh.native_vb.clone())),
+                Some(&stride),
+                Some(&offset),
+            );
+            ctx.IASetIndexBuffer(&md.mesh.ib, DXGI_FORMAT_R16_UINT, 0);
+        }
+    }
+}
