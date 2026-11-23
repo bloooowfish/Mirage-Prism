@@ -340,84 +340,21 @@ impl DebugCompareState {
         )
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        clippy::too_many_arguments,
-        reason = "remediation: move modal and clipboard requests out of the comparison panel"
-    )]
     pub fn draw_ui(
         &mut self,
         ui: &mut egui::Ui,
         device: &ID3D11Device,
-        hwnd: HWND,
         camera: &Camera,
         options: &RenderOptions,
         viewport_w: u32,
         viewport_h: u32,
-    ) {
+    ) -> Option<CompareRequest> {
+        let mut request = None;
         ui.separator();
         let header = egui::CollapsingHeader::new("[DEBUG] 인게임 A/B 비교 도구")
             .default_open(self.auto_open_ui || self.sync_enabled || self.ref_overlay.has_ref());
         header.show(ui, |ui| {
-            let mut sync = self.sync_enabled;
-            if ui
-                .checkbox(&mut sync, "FFXIV 카메라 실시간 동기화 (Read-Only) [F10]")
-                .changed()
-            {
-                self.set_sync_enabled(sync);
-            }
-            ui.label(format!("상태: {}", self.sync_client.status()));
-
-            if let Some(sample) = self.last_sync_sample {
-                ui.label(format!(
-                    "FFXIV: Pos({:.2}, {:.2}, {:.2}) | FOV {:.1}° (v {:.1}° / {:.3} rad) | Aspect {:.3}",
-                    sample.pos.x,
-                    sample.pos.y,
-                    sample.pos.z,
-                    vfov_rad_to_hfov16x9_deg(sample.fov_y_rad),
-                    sample.fov_y_rad.to_degrees(),
-                    sample.fov_y_rad,
-                    sample.aspect
-                ));
-                let vp_aspect = viewport_w.max(1) as f32 / viewport_h.max(1) as f32;
-                let aspect_rel_diff = ((sample.aspect - vp_aspect) / vp_aspect).abs();
-                if aspect_rel_diff > 0.02 {
-                    ui.colored_label(
-                        egui::Color32::YELLOW,
-                        format!(
-                            "창 종횡비 불일치: FFXIV {:.3} vs 뷰포트 {:.3}",
-                            sample.aspect, vp_aspect
-                        ),
-                    );
-                }
-                if sample.roll_deg.abs() > 0.5 {
-                    ui.colored_label(
-                        egui::Color32::YELLOW,
-                        format!(
-                            "FFXIV 카메라 Roll 기울어짐: {:.1}° (현재 뷰어는 Roll=0)",
-                            sample.roll_deg
-                        ),
-                    );
-                }
-                let et_str = match sample.eorzea_hour {
-                    Some(hr) => {
-                        let mins = ((hr.rem_euclid(24.0) * 60.0).round() as u32) % (24 * 60);
-                        format!("ET {:02}:{:02}", mins / 60, mins % 60)
-                    }
-                    None => "ET -".to_string(),
-                };
-                let light_str = match sample.light_level {
-                    Some(ll) => format!("실내 밝기 {} (lv {})", 5u8.saturating_sub(ll.min(5)), ll),
-                    None => "실내 밝기 -".to_string(),
-                };
-                let ssao_str = match sample.housing_ssao {
-                    Some(true) => "SSAO ON",
-                    Some(false) => "SSAO OFF",
-                    None => "SSAO -",
-                };
-                ui.label(format!("상태 동기화: {et_str} | {light_str} | {ssao_str}"));
-            }
-
+            self.sync_controls(ui, viewport_w, viewport_h);
             ui.separator();
             ui.strong("레퍼런스 PNG 오버레이 (창으로 드래그 지원)");
             ui.horizontal(|ui| {
@@ -436,13 +373,14 @@ impl DebugCompareState {
                 }
             });
             ui.horizontal(|ui| {
-                if ui.small_button("파일 선택...").clicked()
-                    && let Some(picked) = pick_png_file_dialog(Some(hwnd))
-                {
-                    self.load_ref_image(device, &picked);
+                if ui.small_button("파일 선택...").clicked() {
+                    request = Some(CompareRequest::PickPng);
                 }
                 if ui
-                    .add_enabled(self.ref_overlay.has_ref(), egui::Button::new("해제").small())
+                    .add_enabled(
+                        self.ref_overlay.has_ref(),
+                        egui::Button::new("해제").small(),
+                    )
                     .clicked()
                 {
                     self.clear_ref_image();
@@ -501,16 +439,7 @@ impl DebugCompareState {
             let cli_cmd = format_compare_cli_args(camera, options);
             ui.horizontal(|ui| {
                 if ui.small_button("비교 CLI 복사").clicked() {
-                    println!("[debug-compare] {cli_cmd}");
-                    match copy_text_to_clipboard(&cli_cmd) {
-                        Ok(()) => {
-                            self.last_copied_at = Some(Instant::now());
-                            self.clipboard_err = None;
-                        }
-                        Err(err) => {
-                            self.clipboard_err = Some(format!("복사 실패: {err:#}"));
-                        }
-                    }
+                    request = Some(CompareRequest::Copy(cli_cmd.clone()));
                 }
                 if let Some(t) = self.last_copied_at
                     && t.elapsed() < Duration::from_secs(2)
@@ -522,5 +451,75 @@ impl DebugCompareState {
             });
             ui.label(egui::RichText::new(cli_cmd).monospace().size(11.0));
         });
+        request
     }
+    pub fn copied(&mut self, result: Result<()>) {
+        self.last_copied_at = result.is_ok().then(Instant::now);
+        self.clipboard_err = result.err().map(|err| format!("복사 실패: {err:#}"));
+    }
+    fn sync_controls(&mut self, ui: &mut egui::Ui, viewport_w: u32, viewport_h: u32) {
+        let mut sync = self.sync_enabled;
+        if ui
+            .checkbox(&mut sync, "FFXIV 카메라 실시간 동기화 (Read-Only) [F10]")
+            .changed()
+        {
+            self.set_sync_enabled(sync);
+        }
+        ui.label(format!("상태: {}", self.sync_client.status()));
+
+        if let Some(sample) = self.last_sync_sample {
+            ui.label(format!(
+                    "FFXIV: Pos({:.2}, {:.2}, {:.2}) | FOV {:.1}° (v {:.1}° / {:.3} rad) | Aspect {:.3}",
+                    sample.pos.x,
+                    sample.pos.y,
+                    sample.pos.z,
+                    vfov_rad_to_hfov16x9_deg(sample.fov_y_rad),
+                    sample.fov_y_rad.to_degrees(),
+                    sample.fov_y_rad,
+                    sample.aspect
+                ));
+            let vp_aspect = viewport_w.max(1) as f32 / viewport_h.max(1) as f32;
+            let aspect_rel_diff = ((sample.aspect - vp_aspect) / vp_aspect).abs();
+            if aspect_rel_diff > 0.02 {
+                ui.colored_label(
+                    egui::Color32::YELLOW,
+                    format!(
+                        "창 종횡비 불일치: FFXIV {:.3} vs 뷰포트 {:.3}",
+                        sample.aspect, vp_aspect
+                    ),
+                );
+            }
+            if sample.roll_deg.abs() > 0.5 {
+                ui.colored_label(
+                    egui::Color32::YELLOW,
+                    format!(
+                        "FFXIV 카메라 Roll 기울어짐: {:.1}° (현재 뷰어는 Roll=0)",
+                        sample.roll_deg
+                    ),
+                );
+            }
+            let et_str = match sample.eorzea_hour {
+                Some(hr) => {
+                    let mins = ((hr.rem_euclid(24.0) * 60.0).round() as u32) % (24 * 60);
+                    format!("ET {:02}:{:02}", mins / 60, mins % 60)
+                }
+                None => "ET -".to_string(),
+            };
+            let light_str = match sample.light_level {
+                Some(ll) => format!("실내 밝기 {} (lv {})", 5u8.saturating_sub(ll.min(5)), ll),
+                None => "실내 밝기 -".to_string(),
+            };
+            let ssao_str = match sample.housing_ssao {
+                Some(true) => "SSAO ON",
+                Some(false) => "SSAO OFF",
+                None => "SSAO -",
+            };
+            ui.label(format!("상태 동기화: {et_str} | {light_str} | {ssao_str}"));
+        }
+    }
+}
+
+pub enum CompareRequest {
+    PickPng,
+    Copy(String),
 }

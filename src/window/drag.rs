@@ -1,0 +1,162 @@
+use super::input::client_screen_rect_and_center;
+use std::cell::Cell;
+use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
+use windows::Win32::UI::WindowsAndMessaging::{ClipCursor, GetCursorPos, SetCursorPos, ShowCursor};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Button {
+    Left,
+    Right,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum End {
+    Up(Button),
+    LostFocus,
+    LostCapture,
+    Closed,
+}
+
+#[derive(Clone, Copy)]
+struct Gesture {
+    button: Button,
+    anchor: Option<POINT>,
+    clipped: bool,
+    hidden_steps: usize,
+}
+
+#[derive(Default)]
+pub(super) struct DragState {
+    current: Cell<Option<Gesture>>,
+    generation: Cell<u64>,
+}
+
+impl DragState {
+    pub(super) fn active(&self) -> bool {
+        self.current.get().is_some()
+    }
+    fn start(&self, button: Button, anchor: Option<POINT>) -> bool {
+        if self.active() {
+            return false;
+        }
+        self.generation.set(self.generation.get().wrapping_add(1));
+        self.current.set(Some(Gesture {
+            button,
+            anchor,
+            clipped: false,
+            hidden_steps: 0,
+        }));
+        true
+    }
+    fn finish(&self, reason: End) -> Option<Gesture> {
+        let gesture = self.current.get()?;
+        if let End::Up(button) = reason
+            && button != gesture.button
+        {
+            return None;
+        }
+        self.current.take()
+    }
+    pub(super) fn begin(&self, hwnd: HWND, button: Button) {
+        let mut anchor = POINT::default();
+        // SAFETY: anchor is writable and read only after GetCursorPos succeeds.
+        let anchor = unsafe { GetCursorPos(&mut anchor).ok().map(|()| anchor) };
+        if !self.start(button, anchor) {
+            return;
+        }
+        let generation = self.generation.get();
+        // SAFETY: hwnd belongs to the current thread. No state borrow spans capture notifications.
+        unsafe {
+            SetCapture(hwnd);
+        }
+        if self.generation.get() != generation || !self.active() {
+            return;
+        }
+        // SAFETY: GetCapture borrows the calling thread's current capture for comparison.
+        if unsafe { GetCapture() } != hwnd {
+            self.finish(End::LostCapture);
+            return;
+        }
+        let Some((rect, (cx, cy))) = client_screen_rect_and_center(hwnd) else {
+            return;
+        };
+        let Some(mut gesture) = self.current.get() else {
+            return;
+        };
+        // SAFETY: rect is a valid screen rectangle and lives throughout ClipCursor.
+        gesture.clipped = unsafe { ClipCursor(Some(&rect)).is_ok() };
+        loop {
+            gesture.hidden_steps += 1;
+            // SAFETY: ShowCursor adjusts the calling thread's counter, tracked for exact reversal.
+            if unsafe { ShowCursor(false) } < 0 {
+                break;
+            }
+        }
+        self.current.set(Some(gesture));
+        // SAFETY: Both coordinates are signed screen coordinates within this live window.
+        unsafe {
+            let _ = SetCursorPos(cx, cy);
+        }
+    }
+    pub(super) fn end(&self, hwnd: HWND, reason: End) {
+        let Some(gesture) = self.finish(reason) else {
+            return;
+        };
+        // SAFETY: All restoration data was taken before any possibly reentrant call. A capture
+        // transferred to another window is never released; only this gesture's hides are undone.
+        unsafe {
+            if reason != End::LostCapture && GetCapture() == hwnd {
+                let _ = ReleaseCapture();
+            }
+            if gesture.clipped {
+                let _ = ClipCursor(None);
+            }
+            for _ in 0..gesture.hidden_steps {
+                ShowCursor(true);
+            }
+            if matches!(reason, End::Up(_))
+                && let Some(pt) = gesture.anchor
+            {
+                let _ = SetCursorPos(pt.x, pt.y);
+            }
+        }
+    }
+    pub(super) fn recenter(&self, hwnd: HWND) {
+        let mut pos = POINT::default();
+        if let Some((_, (cx, cy))) = client_screen_rect_and_center(hwnd) {
+            // SAFETY: pos is a live writable POINT and the destination uses screen coordinates.
+            unsafe {
+                if GetCursorPos(&mut pos).is_ok() && (pos.x, pos.y) != (cx, cy) {
+                    let _ = SetCursorPos(cx, cy);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn button_up_then_capture_callback_restores_once() {
+        let state = DragState::default();
+        assert!(state.start(Button::Left, None));
+        assert!(state.finish(End::Up(Button::Right)).is_none());
+        assert!(state.finish(End::Up(Button::Left)).is_some());
+        assert!(state.finish(End::LostCapture).is_none());
+    }
+    #[test]
+    fn focus_and_external_capture_loss_are_idempotent_in_either_order() {
+        for (first, second) in [
+            (End::LostFocus, End::LostCapture),
+            (End::LostCapture, End::LostFocus),
+        ] {
+            let state = DragState::default();
+            assert!(state.start(Button::Right, None));
+            assert!(state.finish(first).is_some());
+            assert!(state.finish(second).is_none());
+            assert!(state.finish(End::Up(Button::Right)).is_none());
+            assert!(state.start(Button::Left, None));
+        }
+    }
+}

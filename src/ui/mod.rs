@@ -8,8 +8,6 @@ use egui::{
     MouseWheelUnit, PointerButton, Pos2, RawInput, Rect, Vec2,
 };
 use glam::Vec3;
-#[cfg(any(debug_assertions, feature = "debug-compare"))]
-use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView,
 };
@@ -61,6 +59,8 @@ pub const CAMERA_PRESETS: [CameraPreset; 5] = [
 
 #[derive(Default)]
 pub struct UiActions {
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    pub comparison: Option<crate::debug_compare::CompareRequest>,
     pub screenshot: bool,
     pub apply_preset: Option<CameraPreset>,
 }
@@ -191,7 +191,6 @@ impl UiOverlay {
         options: &mut RenderOptions,
         limit_inactive_fps: &mut bool,
         sprint_active: bool,
-        #[cfg(any(debug_assertions, feature = "debug-compare"))] hwnd: HWND,
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
         debug_compare: &mut crate::debug_compare::DebugCompareState,
     ) -> Result<UiActions> {
@@ -560,10 +559,9 @@ impl UiOverlay {
                     #[cfg(any(debug_assertions, feature = "debug-compare"))]
                     {
                         let opts_snapshot = *options;
-                        debug_compare.draw_ui(
+                        actions.comparison = debug_compare.draw_ui(
                             ui,
                             device,
-                            hwnd,
                             camera,
                             &opts_snapshot,
                             width,

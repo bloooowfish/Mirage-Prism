@@ -1,0 +1,135 @@
+use super::{WindowState, wndproc::InputEvent};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    VIRTUAL_KEY, VK_ESCAPE, VK_F12, VK_LSHIFT, VK_RSHIFT, VK_SHIFT, VK_TAB,
+};
+#[cfg(any(debug_assertions, feature = "debug-compare"))]
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F9, VK_F10};
+pub(super) fn apply(state: &mut WindowState, input: InputEvent) {
+    match input {
+        InputEvent::Key {
+            vk,
+            down,
+            repeat,
+            modifiers: [shift, ctrl, alt],
+        } => {
+            state.ui.on_modifiers(shift, ctrl, alt);
+            state.ui.on_key(vk, down);
+            if down {
+                hotkey(state, VIRTUAL_KEY(vk), repeat);
+            }
+        }
+        InputEvent::ResetSprint => state.sprint.reset(),
+        InputEvent::Move(x, y) => state.ui.on_mouse_move(x, y),
+        InputEvent::Button(x, y, b, down) => state.ui.on_mouse_button(x, y, b, down),
+        InputEvent::Wheel(delta) => {
+            if state.ui.wants_pointer() {
+                state.ui.on_mouse_wheel(delta);
+            } else {
+                state.camera.move_speed =
+                    (state.camera.move_speed * 1.15_f32.powf(delta)).clamp(0.5, 40.0);
+            }
+        }
+        InputEvent::Rotate(x, y) => {
+            #[cfg(any(debug_assertions, feature = "debug-compare"))]
+            if state.debug_compare.is_sync_controlling_camera() {
+                return;
+            }
+            state.camera.rotate(x as f32, y as f32);
+        }
+        InputEvent::Char(ch) => state.ui.on_char(ch),
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        InputEvent::DropFile(path) => state.pending_dropped_ref = Some(path),
+    }
+}
+fn hotkey(state: &mut WindowState, vk: VIRTUAL_KEY, repeat: bool) {
+    if !repeat && vk == VK_TAB {
+        state.ui.visible = !state.ui.visible;
+        return;
+    }
+    if state.ui.wants_keyboard() {
+        return;
+    }
+    match vk.0 {
+        0xDB => {
+            state.options.eorzea_hour = (state.options.eorzea_hour - 1.0).rem_euclid(24.0);
+            return;
+        }
+        0xDD => {
+            state.options.eorzea_hour = (state.options.eorzea_hour + 1.0).rem_euclid(24.0);
+            return;
+        }
+        _ => {}
+    }
+    if !repeat {
+        match vk {
+            VK_ESCAPE => {
+                state.quit = true;
+            }
+            VK_F12 => {
+                state.screenshot_requested = true;
+            }
+            #[cfg(any(debug_assertions, feature = "debug-compare"))]
+            VK_F9 => {
+                state.debug_compare.toggle_overlay();
+            }
+            #[cfg(any(debug_assertions, feature = "debug-compare"))]
+            VK_F10 => {
+                state.debug_compare.toggle_sync();
+            }
+            VK_SHIFT | VK_LSHIFT | VK_RSHIFT => {
+                state.sprint.toggle();
+            }
+            _ => match vk.0 as u8 {
+                b'1'..=b'9' => {
+                    state.options.debug_mode = u32::from(vk.0 as u8 - b'0');
+                }
+                b'L' => {
+                    state.options.light_level = (state.options.light_level + 1) % 6;
+                }
+                b'F' => {
+                    state.options.show_furniture = !state.options.show_furniture;
+                }
+                b'P' => {
+                    state.options.enable_point_lights = !state.options.enable_point_lights;
+                }
+                b'G' => {
+                    state.options.enable_gtao = !state.options.enable_gtao;
+                }
+                b'H' => {
+                    state.options.enable_shadows = !state.options.enable_shadows;
+                }
+                b'J' => {
+                    state.options.enable_vfx = !state.options.enable_vfx;
+                }
+                b'K' => {
+                    state.options.enable_lightshafts = !state.options.enable_lightshafts;
+                }
+                b'U' => {
+                    state.options.enable_auto_exposure = !state.options.enable_auto_exposure;
+                }
+                b'B' => {
+                    state.options.enable_bloom = !state.options.enable_bloom;
+                }
+                b'X' => {
+                    state.options.enable_fxaa = !state.options.enable_fxaa;
+                }
+                b'V' => {
+                    state.options.enable_taa = !state.options.enable_taa;
+                }
+                b'O' => {
+                    state.options.enable_omni_shadows = !state.options.enable_omni_shadows;
+                }
+                b'T' => {
+                    const PRESETS: [f32; 4] = [12.0, 17.5, 0.0, 7.0];
+                    let idx = PRESETS
+                        .iter()
+                        .position(|&h| (h - state.options.eorzea_hour).abs() < 0.6)
+                        .map(|i| (i + 1) % PRESETS.len())
+                        .unwrap_or(0);
+                    state.options.eorzea_hour = PRESETS[idx];
+                }
+                _ => {}
+            },
+        }
+    }
+}
