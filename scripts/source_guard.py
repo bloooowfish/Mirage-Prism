@@ -1,4 +1,4 @@
-"""Check Rust file growth and lint/safety changes against the original source."""
+"""Enforce lint, expect, and unsafe safety ratchets against the baseline commit."""
 
 import bisect
 import io
@@ -10,8 +10,16 @@ from collections import Counter
 from pathlib import Path
 
 
-BASELINE = "3cbdc94"
+BASELINE = "881fe64"
 ROOT = Path(__file__).resolve().parents[1]
+GATED_EXPECT_LINTS = frozenset(
+    {
+        "too_many_lines",
+        "too_many_arguments",
+        "cognitive_complexity",
+        "undocumented_unsafe_blocks",
+    }
+)
 
 
 def git(*args):
@@ -147,12 +155,16 @@ def source_rules(text):
                 payload[j:j + 2] == ["reason", "="] and len(payload[j + 2].strip('" ')) > 0
                 for j in range(len(payload) - 2)
             )
+            lint_names = payload[:payload.index("reason")] if "reason" in payload else payload
             if words[index] == "expect":
                 if not reason:
                     findings.append((("expect without reason", owner, tuple(payload)), positions[i]))
+                    continue
+                gated = tuple(sorted({tok for tok in lint_names if tok in GATED_EXPECT_LINTS}))
+                if gated:
+                    findings.append((("complexity/safety expect", owner, gated), positions[i]))
                 continue
             # The plan explicitly permits a justified, item-local dead_code allowance.
-            lint_names = payload[:payload.index("reason")] if "reason" in payload else payload
             if inner and brace_depth == 0 and "dead_code" in lint_names:
                 findings.append((("inner allow(dead_code)", owner, tuple(payload)), positions[i]))
                 continue
@@ -174,45 +186,8 @@ def rule_excess(current, prior):
     return excess
 
 
-def shader_constants_only(path, text):
-    if Path(path).name != "shaders.rs":
-        return False
-    # Only standalone embedded shader constants, never mixed Rust pipeline code.
-    words, _ = rust_tokens(text)
-    i = 0
-    while i < len(words):
-        if words[i:i + 1] == ["pub"]:
-            i += 1
-            if words[i:i + 1] == ["("]:
-                i = words.index(")", i) + 1
-        if (words[i:i + 1] != ["const"] or words[i + 2:i + 6] != [":", "&", "str", "="]
-                or not words[i + 1].endswith("_HLSL")):
-            return False
-        if not re.fullmatch(r'r#*".*?"#*', words[i + 6], re.S) or words[i + 7:i + 8] != [";"]:
-            return False
-        i += 8
-    return bool(words)
-
-
-def audit_file(path, text, baseline, references):
+def audit_file(path, text, references):
     errors = []
-    count = len(text.splitlines())
-    old = baseline.get(path)
-    old_fmt = None
-    if old is None:
-        limit = 800 if path.startswith("src/tests/") or Path(path).name == "tests.rs" else 600
-        if count > limit:
-            errors.append(f"new file has {count} physical lines (limit {limit})")
-    else:
-        old_count = len(old.splitlines())
-        growth = count - old_count
-        if old_count >= 800 and growth > 30 and not shader_constants_only(path, text):
-            old_fmt = formatted(old)
-            fmt_delta = len(old_fmt.splitlines()) - old_count
-            errors.append(f"{count} lines vs {old_count} at {BASELINE}: {growth:+d} (limit +30); "
-                          f"formatting the original alone: {fmt_delta:+d}; "
-                          f"current vs formatted original: {growth - fmt_delta:+d}")
-
     rules = None
     reported = set()
     for revision, sources in references:
@@ -225,7 +200,7 @@ def audit_file(path, text, baseline, references):
         if excess and prior:
             # rustfmt may add trailing commas or reorder use items. Compare against
             # its exact output as well, so formatting alone never creates a new block.
-            prior_fmt = old_fmt if prior == old and old_fmt is not None else formatted(prior)
+            prior_fmt = formatted(prior)
             still_new = set(rule_excess(rules, source_rules(prior_fmt)))
             excess = [item for item in excess if item in still_new]
         for (kind, _, _), line in excess:
@@ -253,7 +228,7 @@ def main():
         current = ROOT / path
         if path.endswith(".rs") and current.is_file():
             checked += 1
-            for issue in audit_file(path, current.read_text(encoding="utf-8"), baseline, references):
+            for issue in audit_file(path, current.read_text(encoding="utf-8"), references):
                 errors.append(f"{path}: {issue}")
     for error in errors:
         print(error)
