@@ -119,14 +119,66 @@ impl Drop for SqliteDb {
     }
 }
 
-struct SqliteStmt(*mut sqlite::sqlite3_stmt);
-impl Drop for SqliteStmt {
+struct SqliteStmt<'db> {
+    raw: *mut sqlite::sqlite3_stmt,
+    db: &'db SqliteDb,
+    query: &'static str,
+    land_ident: i64,
+}
+
+impl Drop for SqliteStmt<'_> {
     fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: The guard owns one prepared statement on the still-open connection.
-            unsafe {
-                sqlite::sqlite3_finalize(self.0);
-            }
+        // SAFETY: The guard owns one prepared statement on the still-open connection.
+        unsafe { sqlite::sqlite3_finalize(self.raw) };
+    }
+}
+
+impl SqliteDb {
+    fn error(&self, rc: i32, query: &str, operation: &str, land_ident: i64) -> anyhow::Error {
+        // SAFETY: The connection is open, and the error text is copied before any subsequent SQLite call.
+        let message = unsafe { cstr_to_string(sqlite::sqlite3_errmsg(self.0)) };
+        anyhow::anyhow!(
+            "{query} {operation} failed for land_ident={land_ident} (rc={rc}): {message}"
+        )
+    }
+
+    fn prepare_for_land(
+        &self,
+        text: &str,
+        query: &'static str,
+        land_ident: i64,
+    ) -> Result<SqliteStmt<'_>> {
+        let sql = CString::new(text)?;
+        let mut raw = ptr::null_mut();
+        // SAFETY: The guard keeps the connection open, sql is NUL-terminated, and raw is a writable output.
+        let rc = unsafe {
+            sqlite::sqlite3_prepare_v2(self.0, sql.as_ptr(), -1, &mut raw, ptr::null_mut())
+        };
+        if rc != sqlite::SQLITE_OK {
+            return Err(self.error(rc, query, "prepare", land_ident));
+        }
+        let stmt = SqliteStmt {
+            raw,
+            db: self,
+            query,
+            land_ident,
+        };
+        // SAFETY: Both queries contain one integer parameter at index 1; stmt owns this prepared statement.
+        let rc = unsafe { sqlite::sqlite3_bind_int64(stmt.raw, 1, land_ident) };
+        if rc != sqlite::SQLITE_OK {
+            return Err(self.error(rc, query, "bind", land_ident));
+        }
+        Ok(stmt)
+    }
+}
+
+impl SqliteStmt<'_> {
+    fn next_row(&mut self) -> Result<bool> {
+        // SAFETY: The statement and its connection are live; no column pointer survives this step.
+        match unsafe { sqlite::sqlite3_step(self.raw) } {
+            sqlite::SQLITE_ROW => Ok(true),
+            sqlite::SQLITE_DONE => Ok(false),
+            rc => Err(self.db.error(rc, self.query, "step", self.land_ident)),
         }
     }
 }
@@ -151,38 +203,30 @@ pub fn load_estate(db_path: &Path, land_ident: i64) -> Result<EstateData> {
         );
     }
 
-    let estate = query_estate(db.0, land_ident)?;
-    let furniture = query_furniture(db.0, land_ident)?;
+    let estate = query_estate(&db, land_ident)?;
+    let furniture = query_furniture(&db, land_ident)?;
     Ok(EstateData { estate, furniture })
 }
 
-fn query_estate(db: *mut sqlite::sqlite3, land_ident: i64) -> Result<EstateRow> {
-    let sql = CString::new(
+fn query_estate(db: &SqliteDb, land_ident: i64) -> Result<EstateRow> {
+    let mut stmt = db.prepare_for_land(
         "SELECT territory_type_id, plot_size, is_apartment, light_level, interior_json, enable_ssao, exterior_json \
          FROM housing_estates WHERE land_ident = ?1",
+        "estate", land_ident,
     )?;
-    let mut raw_stmt: *mut sqlite::sqlite3_stmt = ptr::null_mut();
-    // SAFETY: load_estate keeps db open, sql is NUL-terminated, and raw_stmt is a writable output.
-    let rc =
-        unsafe { sqlite::sqlite3_prepare_v2(db, sql.as_ptr(), -1, &mut raw_stmt, ptr::null_mut()) };
-    if rc != sqlite::SQLITE_OK {
-        bail!("sqlite3_prepare_v2 estate failed (rc={rc})");
+    if !stmt.next_row()? {
+        bail!("Estate land_ident={land_ident} not found in world.db");
     }
-    let stmt = SqliteStmt(raw_stmt);
-    // SAFETY: The SELECT defines bind parameter 1 and columns 0..=6. Text is copied while the row is current.
+    // SAFETY: next_row returned ROW for this seven-column SELECT. Text is copied while the row is current.
     unsafe {
-        sqlite::sqlite3_bind_int64(stmt.0, 1, land_ident);
-        if sqlite::sqlite3_step(stmt.0) != sqlite::SQLITE_ROW {
-            bail!("Estate land_ident={land_ident} not found in world.db");
-        }
-        let territory_type_id = sqlite::sqlite3_column_int(stmt.0, 0) as u16;
-        let plot_size = sqlite::sqlite3_column_int(stmt.0, 1);
-        let is_apartment = sqlite::sqlite3_column_int(stmt.0, 2) != 0;
-        let light_level = sqlite::sqlite3_column_int(stmt.0, 3).clamp(0, 5) as u8;
-        let interior_raw = cstr_to_string(sqlite::sqlite3_column_text(stmt.0, 4).cast());
+        let territory_type_id = sqlite::sqlite3_column_int(stmt.raw, 0) as u16;
+        let plot_size = sqlite::sqlite3_column_int(stmt.raw, 1);
+        let is_apartment = sqlite::sqlite3_column_int(stmt.raw, 2) != 0;
+        let light_level = sqlite::sqlite3_column_int(stmt.raw, 3).clamp(0, 5) as u8;
+        let interior_raw = cstr_to_string(sqlite::sqlite3_column_text(stmt.raw, 4).cast());
         let interior: StoredHouseInterior = serde_json::from_str(&interior_raw).unwrap_or_default();
-        let enable_ssao = sqlite::sqlite3_column_int(stmt.0, 5) != 0;
-        let exterior_raw = cstr_to_string(sqlite::sqlite3_column_text(stmt.0, 6).cast());
+        let enable_ssao = sqlite::sqlite3_column_int(stmt.raw, 5) != 0;
+        let exterior_raw = cstr_to_string(sqlite::sqlite3_column_text(stmt.raw, 6).cast());
         let exterior: StoredHouseExterior = serde_json::from_str(&exterior_raw).unwrap_or_default();
         Ok(EstateRow {
             land_ident,
@@ -197,40 +241,32 @@ fn query_estate(db: *mut sqlite::sqlite3, land_ident: i64) -> Result<EstateRow> 
     }
 }
 
-fn query_furniture(db: *mut sqlite::sqlite3, land_ident: i64) -> Result<Vec<FurnitureRow>> {
-    let sql = CString::new(
+fn query_furniture(db: &SqliteDb, land_ident: i64) -> Result<Vec<FurnitureRow>> {
+    let mut stmt = db.prepare_for_land(
         "SELECT slot, item_id, catalog_id, material_item_key, stain, pos_x, pos_y, pos_z, rotation, object_data_json \
          FROM housing_furniture WHERE land_ident = ?1 AND placed != 0 \
          ORDER BY container_type, slot",
+        "furniture", land_ident,
     )?;
-    let mut raw_stmt: *mut sqlite::sqlite3_stmt = ptr::null_mut();
-    // SAFETY: load_estate keeps db open, sql is NUL-terminated, and raw_stmt is a writable output.
-    let rc =
-        unsafe { sqlite::sqlite3_prepare_v2(db, sql.as_ptr(), -1, &mut raw_stmt, ptr::null_mut()) };
-    if rc != sqlite::SQLITE_OK {
-        bail!("sqlite3_prepare_v2 furniture failed (rc={rc})");
-    }
-    let stmt = SqliteStmt(raw_stmt);
     let mut rows = Vec::new();
-    // SAFETY: The SELECT defines bind parameter 1 and columns 0..=9. Each text value is copied before the next step.
-    unsafe {
-        sqlite::sqlite3_bind_int64(stmt.0, 1, land_ident);
-        while sqlite::sqlite3_step(stmt.0) == sqlite::SQLITE_ROW {
-            let obj_raw = cstr_to_string(sqlite::sqlite3_column_text(stmt.0, 9).cast());
+    while stmt.next_row()? {
+        // SAFETY: The query selected ten columns and returned ROW. Text is copied before the next step.
+        unsafe {
+            let obj_raw = cstr_to_string(sqlite::sqlite3_column_text(stmt.raw, 9).cast());
             let object_data: FurnitureObjectData =
                 serde_json::from_str(&obj_raw).unwrap_or_default();
             rows.push(FurnitureRow {
-                slot: sqlite::sqlite3_column_int(stmt.0, 0),
-                item_id: sqlite::sqlite3_column_int(stmt.0, 1) as u32,
-                catalog_id: sqlite::sqlite3_column_int(stmt.0, 2) as u16,
-                material_item_key: sqlite::sqlite3_column_int(stmt.0, 3).max(0) as u16,
-                stain: sqlite::sqlite3_column_int(stmt.0, 4).clamp(0, 255) as u8,
+                slot: sqlite::sqlite3_column_int(stmt.raw, 0),
+                item_id: sqlite::sqlite3_column_int(stmt.raw, 1) as u32,
+                catalog_id: sqlite::sqlite3_column_int(stmt.raw, 2) as u16,
+                material_item_key: sqlite::sqlite3_column_int(stmt.raw, 3).max(0) as u16,
+                stain: sqlite::sqlite3_column_int(stmt.raw, 4).clamp(0, 255) as u8,
                 pos: [
-                    sqlite::sqlite3_column_double(stmt.0, 5) as f32,
-                    sqlite::sqlite3_column_double(stmt.0, 6) as f32,
-                    sqlite::sqlite3_column_double(stmt.0, 7) as f32,
+                    sqlite::sqlite3_column_double(stmt.raw, 5) as f32,
+                    sqlite::sqlite3_column_double(stmt.raw, 6) as f32,
+                    sqlite::sqlite3_column_double(stmt.raw, 7) as f32,
                 ],
-                rotation: sqlite::sqlite3_column_double(stmt.0, 8) as f32,
+                rotation: sqlite::sqlite3_column_double(stmt.raw, 8) as f32,
                 object_data,
             });
         }
