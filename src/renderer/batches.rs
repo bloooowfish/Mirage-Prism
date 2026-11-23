@@ -277,7 +277,10 @@ pub(super) fn build_prepared_batches(
     Ok((batches, total_triangles))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remediation: group water SSR pass targets, buffers and draw filters"
+)]
 pub(super) fn draw_water_ssr_geometry(
     ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
     cb_water_inst: &windows::Win32::Graphics::Direct3D11::ID3D11Buffer,
@@ -350,7 +353,10 @@ pub(super) fn draw_water_ssr_geometry(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remediation: group water caustics pass targets, buffers and draw filters"
+)]
 pub(super) fn draw_water_caustics_geometry(
     ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
     cb_inst: &windows::Win32::Graphics::Direct3D11::ID3D11Buffer,
@@ -456,7 +462,10 @@ fn instance_dither_alpha(cam_pos: Vec3, inst: &BatchInstance) -> f32 {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remediation: group current-frame instance packing inputs"
+)]
 fn fill_instance_chunk(
     indices: &[usize],
     instances: &[BatchInstance],
@@ -493,7 +502,10 @@ fn fill_instance_chunk(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remediation: group previous-frame instance packing inputs"
+)]
 fn fill_prev_instance_chunk(
     indices: &[usize],
     instances: &[BatchInstance],
@@ -849,7 +861,6 @@ impl Renderer {
         false
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn bind_ps_with_sys(
         &self,
         base_srvs: &[Option<windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView>; 16],
@@ -933,7 +944,10 @@ impl Renderer {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub(super) fn draw_material_batches(
         &mut self,
         frustum: &Frustum,
@@ -1082,7 +1096,10 @@ impl Renderer {
         Ok(draws)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     #[expect(
         clippy::too_many_lines,
         reason = "remediation: split the legacy D3D11 pass and binding ownership"
@@ -1288,7 +1305,10 @@ impl Renderer {
         Ok(draws)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub(super) fn draw_water_subpass_batches(
         &mut self,
         is_light_semi: bool,
@@ -1414,7 +1434,10 @@ impl Renderer {
         Ok(draws)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub(super) fn draw_lightshaft_batches(
         &mut self,
         frustum: &Frustum,
@@ -1576,7 +1599,6 @@ impl Renderer {
         Ok(draws)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_decal_batches(
         &mut self,
         frustum: &Frustum,
