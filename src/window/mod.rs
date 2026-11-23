@@ -3,6 +3,7 @@ mod drag;
 mod frame;
 mod input;
 mod native;
+mod timing;
 mod title;
 mod wndproc;
 
@@ -75,10 +76,7 @@ pub fn run_interactive(
     };
 
     window.show();
-    let mut last_frame = Instant::now();
-    let mut title_timer = last_frame;
-    let mut accum_frames = 0;
-    let mut accum_secs = 0.0;
+    let mut timing = timing::FrameTiming::default();
     let mut display_fps = 60.0;
     let mut display_ms = 16.67;
     loop {
@@ -94,8 +92,7 @@ pub fn run_interactive(
             renderer.resize(w, h)?;
         }
         let frame_start = Instant::now();
-        let dt = (frame_start - last_frame).as_secs_f32().clamp(0.0001, 0.1);
-        last_frame = frame_start;
+        let dt = timing.begin(frame_start);
         frame::update_input(&mut state, &window, &renderer, dt);
         renderer.render(&state.camera, state.options)?;
         frame::save_requested(&mut state, &renderer, &screenshot_dir);
@@ -105,17 +102,10 @@ pub fn run_interactive(
         }
         renderer.present(false)?;
         frame::pace(&state, frame_start);
-        accum_frames += 1;
-        accum_secs += f64::from(dt);
-        if title_timer.elapsed().as_secs_f32() >= 0.25 {
-            let fps = f64::from(accum_frames) / accum_secs.max(1e-5);
-            let ms = 1000.0 / fps.max(0.01);
+        if let Some((fps, ms)) = timing.take_display() {
             display_fps = fps as f32;
             display_ms = ms as f32;
             window.title(title::format_title(&state, &renderer, fps, ms));
-            accum_frames = 0;
-            accum_secs = 0.0;
-            title_timer = Instant::now();
         }
     }
     Ok(())

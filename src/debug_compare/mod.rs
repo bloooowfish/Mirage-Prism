@@ -1,3 +1,5 @@
+mod clipboard;
+pub(crate) use clipboard::copy_text as copy_text_to_clipboard;
 pub mod ffxiv_sync;
 pub mod ref_overlay;
 
@@ -5,15 +7,11 @@ use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow};
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND};
+use anyhow::Result;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView,
 };
-use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
-};
-use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
@@ -23,8 +21,6 @@ use self::ffxiv_sync::{FfxivCameraSync, SyncedCameraSample};
 use self::ref_overlay::{RefOverlayMode, RefOverlayPass, load_png_rgba8};
 use crate::renderer::RenderOptions;
 use crate::renderer::camera::{Camera, vfov_rad_to_hfov16x9_deg};
-
-const CF_UNICODETEXT_ID: u32 = 13;
 
 #[derive(Clone, Debug, Default)]
 pub struct DebugCompareInit {
@@ -73,65 +69,6 @@ pub fn format_debug_capture_filename(
         "shot-et{hh:02}{mm:02}-b{ui_bright}-ssao{ssao}-fov{:.1}-{ts_ms}.png",
         camera.hfov_deg()
     )
-}
-
-struct ClipboardGuard;
-
-impl Drop for ClipboardGuard {
-    fn drop(&mut self) {
-        // SAFETY: The guard is created only after OpenClipboard succeeds and closes it on this thread.
-        unsafe {
-            let _ = CloseClipboard();
-        }
-    }
-}
-
-#[expect(
-    clippy::undocumented_unsafe_blocks,
-    reason = "remediation: review clipboard ownership and HGLOBAL transfer when passing the owner HWND"
-)]
-pub fn copy_text_to_clipboard(text: &str) -> Result<()> {
-    let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-    let byte_len = wide.len() * size_of::<u16>();
-
-    let hmem =
-        unsafe { GlobalAlloc(GMEM_MOVEABLE, byte_len) }.context("GlobalAlloc (클립보드) 실패")?;
-    let ptr = unsafe { GlobalLock(hmem) };
-    if ptr.is_null() {
-        unsafe {
-            let _ = GlobalFree(Some(hmem));
-        }
-        return Err(anyhow!("GlobalLock (클립보드) 실패"));
-    }
-    unsafe {
-        std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr.cast::<u16>(), wide.len());
-        let _ = GlobalUnlock(hmem);
-    }
-
-    if let Err(e) = unsafe { OpenClipboard(None) } {
-        unsafe {
-            let _ = GlobalFree(Some(hmem));
-        }
-        return Err(anyhow!("OpenClipboard 실패: {e}"));
-    }
-    let _guard = ClipboardGuard;
-
-    if let Err(e) = unsafe { EmptyClipboard() } {
-        unsafe {
-            let _ = GlobalFree(Some(hmem));
-        }
-        return Err(anyhow!("EmptyClipboard 실패: {e}"));
-    }
-
-    if let Err(e) = unsafe { SetClipboardData(CF_UNICODETEXT_ID, Some(HANDLE(hmem.0))) } {
-        unsafe {
-            let _ = GlobalFree(Some(hmem));
-        }
-        return Err(anyhow!("SetClipboardData 실패: {e}"));
-    }
-
-    // Ownership transferred to Windows clipboard on success; do not GlobalFree.
-    Ok(())
 }
 
 pub fn pick_png_file_dialog(hwnd: Option<HWND>) -> Option<PathBuf> {

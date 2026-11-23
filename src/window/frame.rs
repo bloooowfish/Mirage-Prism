@@ -109,7 +109,7 @@ pub(super) fn overlay(
             }
             crate::debug_compare::CompareRequest::Copy(text) => {
                 println!("[debug-compare] {text}");
-                let copied = crate::debug_compare::copy_text_to_clipboard(&text);
+                let copied = crate::debug_compare::copy_text_to_clipboard(window.hwnd, &text);
                 state.debug_compare.copied(copied);
             }
         }
