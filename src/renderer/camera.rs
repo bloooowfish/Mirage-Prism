@@ -180,7 +180,8 @@ pub fn pack_common_parameter_scaled(w: f32, h: f32, clip_z_w: f32, hdr_scale: f3
     let rows = [
         [1.0 / w, 1.0 / h, 0.0, 0.0],
         [2.0 / w, -2.0 / h, -1.0 - 1.0 / w, 1.0 + 1.0 / h],
-        [0.5, 1.0, 4.0, 0.2],
+        // Retail RenderManager + 0x8DE0..0x8DEC (`g_CommonParameter.m_Misc`): [0.05, 0.3, 4.0, 0.2]
+        [0.05, 0.3, 4.0, 0.2],
         [hs, 1.0 / hs, f32::MAX, clip_z_w],
     ];
     let mut out = [0u8; 64];

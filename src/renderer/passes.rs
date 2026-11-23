@@ -89,12 +89,23 @@ impl Renderer {
             }
         }
         let hiz_opt = if use_hiz { Some(&self.hiz) } else { None };
-        let amb_scale_sq = eval_env.ambient_scale.powi(2) * level_scale;
-        let ambient_lin = [
-            (eval_env.amb_sh_r[3].max(0.0) * amb_scale_sq).max(0.04),
-            (eval_env.amb_sh_g[3].max(0.0) * amb_scale_sq).max(0.04),
-            (eval_env.amb_sh_b[3].max(0.0) * amb_scale_sq).max(0.04),
-        ];
+        let env_level = 0.1 + 0.9 * level_scale;
+        let ambient_lin = if self.env.is_indoor_housing && eval_env.extra_ambient_intensity > 1e-4
+        {
+            let e_sq = eval_env.extra_ambient_intensity.powi(2) * env_level;
+            [
+                (eval_env.extra_ambient_rgb[0] * e_sq).max(0.01),
+                (eval_env.extra_ambient_rgb[1] * e_sq).max(0.01),
+                (eval_env.extra_ambient_rgb[2] * e_sq).max(0.01),
+            ]
+        } else {
+            let amb_scale_sq = eval_env.ambient_scale.powi(2) * env_level;
+            [
+                (eval_env.amb_sh_r[3].max(0.0) * amb_scale_sq).max(0.04),
+                (eval_env.amb_sh_g[3].max(0.0) * amb_scale_sq).max(0.04),
+                (eval_env.amb_sh_b[3].max(0.0) * amb_scale_sq).max(0.04),
+            ]
+        };
         let dir_col_lin = if self.territory_id != 0 {
             [0.12, 0.12, 0.12]
         } else {
@@ -712,7 +723,7 @@ impl Renderer {
 
         unsafe {
             self.ctx
-                .ClearRenderTargetView(&self.targets.hdr_rtv, &[0.18, 0.20, 0.24, 1.0]);
+                .ClearRenderTargetView(&self.targets.hdr_rtv, &[0.18, 0.20, 0.24, 0.0]);
             self.ctx.OMSetRenderTargets(
                 Some(&[Some(self.targets.hdr_rtv.clone())]),
                 Some(&self.targets.depth_dsv),
@@ -1086,7 +1097,7 @@ impl Renderer {
                     Some(&self.targets.depth_dsv),
                 );
                 self.ctx
-                    .OMSetBlendState(&self.bs_alpha, Some(&[0.0; 4]), 0xFFFF_FFFF);
+                    .OMSetBlendState(&self.bs_alpha_hdr, Some(&[0.0; 4]), 0xFFFF_FFFF);
                 self.ctx.OMSetDepthStencilState(&self.ds_depth_read_only, 0);
                 self.ctx
                     .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -1125,7 +1136,7 @@ impl Renderer {
                     Some(&self.targets.depth_dsv),
                 );
                 self.ctx
-                    .OMSetBlendState(&self.bs_additive, Some(&[0.0; 4]), 0xFFFF_FFFF);
+                    .OMSetBlendState(&self.bs_additive_hdr, Some(&[0.0; 4]), 0xFFFF_FFFF);
                 self.ctx.OMSetDepthStencilState(&self.ds_depth_read_only, 0);
                 self.ctx.RSSetState(&self.rs_cull_none);
                 self.ctx

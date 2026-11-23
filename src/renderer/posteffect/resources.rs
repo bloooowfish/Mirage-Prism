@@ -649,6 +649,7 @@ pub(super) fn load_shcd_vs(
 pub(super) struct PostTargets {
     pub width: u32,
     pub height: u32,
+    pub half_dims: (u32, u32),
     pub bloom_dims: [(u32, u32); 3],
     pub post_a_rtv: ID3D11RenderTargetView,
     pub post_a_srv: ID3D11ShaderResourceView,
@@ -660,6 +661,8 @@ pub(super) struct PostTargets {
     pub view_depth_srv: ID3D11ShaderResourceView,
     pub glare_src_rtv: [ID3D11RenderTargetView; 2],
     pub glare_src_srv: [ID3D11ShaderResourceView; 2],
+    pub glare_up_rtv: ID3D11RenderTargetView,
+    pub glare_up_srv: ID3D11ShaderResourceView,
     pub bloom_a_rtv: [ID3D11RenderTargetView; 3],
     pub bloom_a_srv: [ID3D11ShaderResourceView; 3],
     pub bloom_b_rtv: [ID3D11RenderTargetView; 3],
@@ -668,6 +671,7 @@ pub(super) struct PostTargets {
 
 impl PostTargets {
     pub(super) fn new(device: &ID3D11Device, width: u32, height: u32) -> Result<Self> {
+        let half_dims = ((width / 2).max(16), (height / 2).max(16));
         let bloom_dims = [
             ((width / 4).max(16), (height / 4).max(16)),
             ((width / 8).max(8), (height / 8).max(8)),
@@ -683,20 +687,26 @@ impl PostTargets {
             create_rt(device, width, height, DXGI_FORMAT_R8G8B8A8_UNORM)?;
         let (_, view_depth_rtv, view_depth_srv) = create_rt(
             device,
-            bloom_dims[0].0,
-            bloom_dims[0].1,
+            half_dims.0,
+            half_dims.1,
             DXGI_FORMAT_R8G8B8A8_UNORM,
         )?;
         let (_, glare_src0_rtv, glare_src0_srv) = create_rt(
             device,
-            bloom_dims[0].0,
-            bloom_dims[0].1,
+            half_dims.0,
+            half_dims.1,
             DXGI_FORMAT_R16G16B16A16_FLOAT,
         )?;
         let (_, glare_src1_rtv, glare_src1_srv) = create_rt(
             device,
-            bloom_dims[0].0,
-            bloom_dims[0].1,
+            half_dims.0,
+            half_dims.1,
+            DXGI_FORMAT_R16G16B16A16_FLOAT,
+        )?;
+        let (_, glare_up_rtv, glare_up_srv) = create_rt(
+            device,
+            half_dims.0,
+            half_dims.1,
             DXGI_FORMAT_R16G16B16A16_FLOAT,
         )?;
         let (_, ba0_r, ba0_s) = create_rt(
@@ -738,6 +748,7 @@ impl PostTargets {
         Ok(Self {
             width,
             height,
+            half_dims,
             bloom_dims,
             post_a_rtv,
             post_a_srv,
@@ -749,6 +760,8 @@ impl PostTargets {
             view_depth_srv,
             glare_src_rtv: [glare_src0_rtv, glare_src1_rtv],
             glare_src_srv: [glare_src0_srv, glare_src1_srv],
+            glare_up_rtv,
+            glare_up_srv,
             bloom_a_rtv: [ba0_r, ba1_r, ba2_r],
             bloom_a_srv: [ba0_s, ba1_s, ba2_s],
             bloom_b_rtv: [bb0_r, bb1_r, bb2_r],

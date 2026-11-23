@@ -489,23 +489,22 @@ pub(super) fn create_rasterizer_state(
     Ok(r.unwrap())
 }
 
-pub(super) fn create_blend_state(device: &ID3D11Device, additive: bool) -> Result<ID3D11BlendState> {
+fn create_rt0_blend_state(
+    device: &ID3D11Device,
+    blend_enable: bool,
+    src_blend: windows::Win32::Graphics::Direct3D11::D3D11_BLEND,
+    dest_blend: windows::Win32::Graphics::Direct3D11::D3D11_BLEND,
+    src_blend_alpha: windows::Win32::Graphics::Direct3D11::D3D11_BLEND,
+    dest_blend_alpha: windows::Win32::Graphics::Direct3D11::D3D11_BLEND,
+) -> Result<ID3D11BlendState> {
     let mut desc = D3D11_BLEND_DESC::default();
     desc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
-        BlendEnable: additive.into(),
-        SrcBlend: D3D11_BLEND_ONE,
-        DestBlend: if additive {
-            D3D11_BLEND_ONE
-        } else {
-            D3D11_BLEND_ZERO
-        },
+        BlendEnable: blend_enable.into(),
+        SrcBlend: src_blend,
+        DestBlend: dest_blend,
         BlendOp: D3D11_BLEND_OP_ADD,
-        SrcBlendAlpha: D3D11_BLEND_ONE,
-        DestBlendAlpha: if additive {
-            D3D11_BLEND_ONE
-        } else {
-            D3D11_BLEND_ZERO
-        },
+        SrcBlendAlpha: src_blend_alpha,
+        DestBlendAlpha: dest_blend_alpha,
         BlendOpAlpha: D3D11_BLEND_OP_ADD,
         RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
     };
@@ -516,23 +515,57 @@ pub(super) fn create_blend_state(device: &ID3D11Device, additive: bool) -> Resul
     Ok(b.unwrap())
 }
 
-pub(super) fn create_alpha_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
-    let mut desc = D3D11_BLEND_DESC::default();
-    desc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
-        BlendEnable: true.into(),
-        SrcBlend: D3D11_BLEND_SRC_ALPHA,
-        DestBlend: D3D11_BLEND_INV_SRC_ALPHA,
-        BlendOp: D3D11_BLEND_OP_ADD,
-        SrcBlendAlpha: D3D11_BLEND_ONE,
-        DestBlendAlpha: D3D11_BLEND_INV_SRC_ALPHA,
-        BlendOpAlpha: D3D11_BLEND_OP_ADD,
-        RenderTargetWriteMask: D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+pub(super) fn create_blend_state(device: &ID3D11Device, additive: bool) -> Result<ID3D11BlendState> {
+    let dest = if additive {
+        D3D11_BLEND_ONE
+    } else {
+        D3D11_BLEND_ZERO
     };
-    let mut b = None;
-    unsafe {
-        device.CreateBlendState(&desc, Some(&mut b))?;
-    }
-    Ok(b.unwrap())
+    create_rt0_blend_state(
+        device,
+        additive,
+        D3D11_BLEND_ONE,
+        dest,
+        D3D11_BLEND_ONE,
+        dest,
+    )
+}
+
+pub(super) fn create_alpha_blend_state(device: &ID3D11Device) -> Result<ID3D11BlendState> {
+    create_rt0_blend_state(
+        device,
+        true,
+        D3D11_BLEND_SRC_ALPHA,
+        D3D11_BLEND_INV_SRC_ALPHA,
+        D3D11_BLEND_ONE,
+        D3D11_BLEND_INV_SRC_ALPHA,
+    )
+}
+
+/// Alpha blend for HDR composite (`hdr_rtv`) before Glare: preserves/attenuates the `.a` glare mask
+/// (`SrcBlendAlpha = ZERO`, `DestBlendAlpha = INV_SRC_ALPHA`) instead of writing opacity into `.a`.
+pub(super) fn create_alpha_blend_state_hdr(device: &ID3D11Device) -> Result<ID3D11BlendState> {
+    create_rt0_blend_state(
+        device,
+        true,
+        D3D11_BLEND_SRC_ALPHA,
+        D3D11_BLEND_INV_SRC_ALPHA,
+        D3D11_BLEND_ZERO,
+        D3D11_BLEND_INV_SRC_ALPHA,
+    )
+}
+
+/// Additive blend for HDR composite (`hdr_rtv`) before Glare: leaves the `.a` glare mask untouched
+/// (`SrcBlendAlpha = ZERO`, `DestBlendAlpha = ONE`).
+pub(super) fn create_additive_blend_state_hdr(device: &ID3D11Device) -> Result<ID3D11BlendState> {
+    create_rt0_blend_state(
+        device,
+        true,
+        D3D11_BLEND_ONE,
+        D3D11_BLEND_ONE,
+        D3D11_BLEND_ZERO,
+        D3D11_BLEND_ONE,
+    )
 }
 
 pub(super) fn create_depth_read_only_ds(device: &ID3D11Device) -> Result<ID3D11DepthStencilState> {

@@ -891,6 +891,7 @@ fn r9_plane_light_skew_and_fade_params() {
         specular_enabled: true,
         bg_shadow_enabled: true,
         from_furniture: false,
+        owner_furniture_id: None,
         is_chandelier: false,
         visible: true,
         anim_chain: Vec::new(),
@@ -969,18 +970,70 @@ fn r9_ambient_sh_norm_and_light_level() {
     );
 
     let night = env.evaluate(0.0);
+    let noon = env.evaluate(12.0);
+    assert!(
+        (night.extra_ambient_intensity - 0.48).abs() < 1e-3,
+        "night extra_ambient_intensity={}",
+        night.extra_ambient_intensity
+    );
+    assert!(
+        (night.extra_ambient_rgb[0] - 1.0).abs() < 1e-3,
+        "night extra_ambient_rgb={:?}",
+        night.extra_ambient_rgb
+    );
+    assert!(
+        night.dir_light_color_sq[0] < 0.01,
+        "night dir_light_color_sq={:?}",
+        night.dir_light_color_sq
+    );
+    assert!(
+        (noon.extra_ambient_intensity - 0.48).abs() < 1e-3,
+        "noon extra_ambient_intensity={}",
+        noon.extra_ambient_intensity
+    );
+    assert!(
+        (noon.key_light_intensity - 1.4).abs() < 0.05,
+        "noon key_light_intensity={}",
+        noon.key_light_intensity
+    );
     let amb_bytes =
         pack_ambient_param_array(&env, &night, Mat4::IDENTITY, light_level_scale(5), true);
     let prefix: &[[f32; 4]] = bytemuck::cast_slice(&amb_bytes[..256]);
     assert!((prefix[8][0] - 0.002).abs() < 1e-6);
     assert!((prefix[8][1] - 1.10).abs() < 1e-5);
     assert!((prefix[8][2] - 0.01).abs() < 1e-6);
+    assert!(
+        prefix[9][2].abs() < 1e-6,
+        "indoor housing bakeLightRate (cb2[base+5].z) must be 0.0, got {}",
+        prefix[9][2]
+    );
 
     let norm_r = prefix[4][3].abs() + Vec3::new(prefix[4][0], prefix[4][1], prefix[4][2]).length();
     assert!(norm_r <= 1.0001, "normalized R SH L1+L0={norm_r}");
     assert!(prefix[7][3] >= 1.0);
-    let expected_r_l0 = night.amb_sh_r[3] * night.ambient_scale.powi(2) * 0.886_227;
-    assert!((prefix[4][3] * prefix[7][3] - expected_r_l0).abs() < 1e-4);
+
+    // Retail indoor housing uses EnvSimulator fixed ambient (`extra_ambient_rgb * extra_int^2 * env_level`)
+    // directly with NO ambient_scale^2 multiplier.
+    assert!(env.is_indoor_housing);
+    let l0_for = |ll: u8| -> f32 {
+        let bytes =
+            pack_ambient_param_array(&env, &night, Mat4::IDENTITY, light_level_scale(ll), true);
+        let p: &[[f32; 4]] = bytemuck::cast_slice(&bytes[..256]);
+        p[4][3] * p[7][3]
+    };
+    let expected_lv2_r =
+        night.extra_ambient_rgb[0] * night.extra_ambient_intensity.powi(2) * env_light_level_scale(2);
+    assert!(
+        (l0_for(2) - expected_lv2_r).abs() < 1e-4,
+        "lv2 indoor R L0 mismatch: {} vs {expected_lv2_r}",
+        l0_for(2)
+    );
+    assert!(
+        (l0_for(2) - 0.147_456).abs() < 1e-3,
+        "lv2 indoor R L0 expected ~0.147456, got {}",
+        l0_for(2)
+    );
+    assert!(l0_for(0) > l0_for(1) && l0_for(1) > l0_for(2) && l0_for(2) > l0_for(4) && l0_for(4) > l0_for(5));
 }
 
 #[test]
@@ -1345,6 +1398,7 @@ fn r10_omni_shadow_20_slots_fov140_bias() {
         specular_enabled: true,
         bg_shadow_enabled,
         from_furniture: false,
+        owner_furniture_id: None,
         is_chandelier: false,
         visible: true,
         anim_chain: Vec::new(),
@@ -1433,6 +1487,7 @@ fn r10_linelight_capsule_cb() {
         specular_enabled: false,
         bg_shadow_enabled: true,
         from_furniture: false,
+        owner_furniture_id: None,
         is_chandelier: false,
         visible: true,
         anim_chain: Vec::new(),
@@ -3609,4 +3664,205 @@ fn r19_motionblur_and_output_lut_load() {
     let d_bytes = assets.read_bytes(OUTPUT_LUT_PATHS_TEST[0]).unwrap();
     let (_, _, _, d_rgba) = parse_output_lut_3d_bgrx(&d_bytes).unwrap();
     assert_ne!(&d_rgba[15 * 4..15 * 4 + 3], &[255, 0, 0]);
+}
+
+#[test]
+fn r20_sgb_default_stain_and_stain_colors() {
+    use crate::scene::extract_sgb_default_stain;
+
+    let dir = Path::new(GAME_DIR);
+    if !dir.exists() {
+        println!("Skipping: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).expect("open GameAssets");
+    let cases = [
+        ("bgcommon/hou/indoor/general/0829/asset/fun_b0_m0829.sgb", 27u8, (142u8, 88u8, 27u8)),
+        ("bgcommon/hou/indoor/general/0702/asset/fun_b0_m0702.sgb", 23u8, (153u8, 110u8, 63u8)),
+        ("bgcommon/hou/indoor/general/1238/asset/fun_b0_m1238.sgb", 61u8, (131u8, 176u8, 210u8)),
+        ("bgcommon/hou/indoor/general/0776/asset/fun_b0_m0776.sgb", 56u8, (30u8, 42u8, 33u8)),
+    ];
+    for (sgb_path, expected_id, (r, g, b)) in cases {
+        let bytes = assets.read_bytes(sgb_path).expect("read SGB");
+        let got_id = extract_sgb_default_stain(&bytes);
+        assert_eq!(got_id, expected_id, "DefaultStainIndex mismatch for {sgb_path}");
+        let lin = assets.stain_rgb(got_id);
+        let exp = [(r as f32 / 255.0).powi(2), (g as f32 / 255.0).powi(2), (b as f32 / 255.0).powi(2)];
+        for ch in 0..3 {
+            assert!(
+                (lin[ch] - exp[ch]).abs() < 1e-3,
+                "stain_rgb({got_id})[{ch}]={} != {}",
+                lin[ch],
+                exp[ch]
+            );
+        }
+    }
+    // Child SGB 0776a has no default stain (0), so it inherits parent 0776's 56.
+    let child_bytes = assets
+        .read_bytes("bgcommon/hou/indoor/general/0776/asset/fun_b0_m0776a.sgb")
+        .expect("read child SGB 0776a");
+    assert_eq!(extract_sgb_default_stain(&child_bytes), 0);
+
+    // Explicitly dyed stain 51 (used on one Shoji Screen) matches ObjectStainTable (101, 130, 65).
+    let lin51 = assets.stain_rgb(51);
+    let exp51 = [
+        (101.0f32 / 255.0).powi(2),
+        (130.0f32 / 255.0).powi(2),
+        (65.0f32 / 255.0).powi(2),
+    ];
+    for ch in 0..3 {
+        assert!((lin51[ch] - exp51[ch]).abs() < 1e-3);
+    }
+}
+
+#[test]
+fn r20_waterfall_avfx_parse_and_fresnel() {
+    use crate::assets::avfx::parse_avfx;
+    use crate::renderer::eval_fresnel_params;
+
+    let dir = Path::new(GAME_DIR);
+    if !dir.exists() {
+        println!("Skipping: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).expect("open GameAssets");
+    let bytes = assets
+        .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_0967_y1.avfx")
+        .expect("read igene_0967_y1.avfx");
+    let parsed = parse_avfx(&bytes);
+    assert_eq!(
+        parsed.particles.len(),
+        15,
+        "igene_0967_y1.avfx must keep all 15 particles including untextured Model Ptcl[1] & LightModel Ptcl[6]"
+    );
+    assert_eq!(parsed.particles[0].cull_mode, 0, "Ptcl[0] CulT=3 -> double-sided");
+    assert_eq!(parsed.particles[2].cull_mode, 0, "Ptcl[2] CulT=3 -> double-sided");
+
+    // Ptcl[10] (waterfall sheet) has Fresnel ColB.A=0.0, ColE.A>0 (or ColE default 1.0):
+    // cb4[2] (edge_rgba, |N.V|=0) must get ColB, cb4[3] (center_rgba, |N.V|=1) must get ColE.
+    let (edge, center, ctrl) = eval_fresnel_params(&parsed.particles[10], 0.0, true);
+    assert_eq!(ctrl[1], 1.0);
+    assert!(edge[3] < 0.01, "ColB.A=0 must map to edge cb4[2], got {}", edge[3]);
+    assert!(center[3] > 0.9, "ColE.A=1 must map to center cb4[3], got {}", center[3]);
+}
+
+#[test]
+fn r21_waterfall_simple_particles_and_retail_glare_shcds() {
+    use crate::assets::avfx::parse_avfx;
+    use crate::renderer::vfx::sim::EmitterPoolState;
+
+    let dir = Path::new(GAME_DIR);
+    if !dir.exists() {
+        println!("Skipping: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).expect("open GameAssets");
+
+    // 1. Retail bloom shaders used in PostEffectManager::RenderGlare
+    for path in [
+        "shader/sm5/posteffect/GaussBlur5x5_Linear.shcd",
+        "shader/sm5/posteffect/DownScale2x2_Linear.shcd",
+        "shader/sm5/posteffect/MergeTextures1.shcd",
+    ] {
+        let shcd_bytes = assets.read_bytes(path).unwrap();
+        let prog = crate::assets::shcd::ShcdProgram::parse(path, &shcd_bytes).unwrap();
+        assert_eq!(&prog.bytecode[0..4], b"DXBC", "invalid DXBC in {path}");
+    }
+
+    // 2. Waterfall Partition (`igene_1078f1.avfx`) simple-particle splash & bubbles (`bSCt=1`, `Smpl`)
+    let wf_bytes = assets
+        .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_1078f1.avfx")
+        .expect("read igene_1078f1.avfx");
+    let wf = parse_avfx(&wf_bytes);
+    assert_eq!(wf.particles.len(), 5);
+
+    let splash = &wf.particles[3];
+    let s3 = splash
+        .simple
+        .as_ref()
+        .expect("igene_1078f1 Ptcl[3] must parse Smpl");
+    assert_eq!(s3.create_count, 40);
+    assert!((s3.life_frames - 30.0).abs() < 1e-3);
+    assert!((s3.eval_color(2.0)[3] - (140.0 / 255.0)).abs() < 1e-3);
+
+    let bubbles = &wf.particles[4];
+    let s4 = bubbles
+        .simple
+        .as_ref()
+        .expect("igene_1078f1 Ptcl[4] must parse Smpl");
+    assert_eq!(s4.create_count, 30);
+    assert_eq!(s4.uv_cell_u, 8);
+    assert_eq!(s4.uv_cell_v, 2);
+
+    // 3. Modl.VEmt emitter vertices & Smpl.IJMN injection resolution
+    assert_eq!(s3.inject_model_index, 2);
+    assert_eq!(s3.inject_positions.len(), 7);
+    assert_eq!(s4.inject_model_index, 2);
+    assert_eq!(s4.inject_positions.len(), 7);
+    for p in &s4.inject_positions {
+        assert!((0.45..=0.52).contains(&p[1]), "unexpected VEmt y={}", p[1]);
+        assert!((0.70..=0.80).contains(&p[2]), "unexpected VEmt z={}", p[2]);
+    }
+
+    let wp_bytes = assets
+        .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_0967_y1.avfx")
+        .expect("read igene_0967_y1.avfx");
+    let wp = parse_avfx(&wp_bytes);
+    let wp_smpl = wp
+        .particles
+        .iter()
+        .filter_map(|p| p.simple.as_ref())
+        .next()
+        .expect("igene_0967_y1 must have Smpl particle");
+    assert_eq!(wp_smpl.inject_model_index, 7);
+    assert_eq!(wp_smpl.inject_positions.len(), 4);
+
+    let pool = EmitterPoolState::new(splash, splash.count, 1337);
+    assert!(!pool.is_persistent, "simple particle pool must not be persistent");
+    assert!(
+        pool.particles.len() >= 10,
+        "pre-warmed splash pool must have active particles, got {}",
+        pool.particles.len()
+    );
+    let max_spread = pool
+        .particles
+        .iter()
+        .map(|p| p.pos_local.length())
+        .fold(0.0f32, f32::max);
+    assert!(
+        max_spread > 0.05,
+        "splash particles must spread across spawn area/velocity, got {max_spread}"
+    );
+}
+
+#[test]
+fn r22_furniture_lamp_self_shadow_exclusion() {
+    use crate::renderer::should_exclude_self_shadow;
+    use crate::scene::{Scene, TableCustomOptions};
+
+    assert!(should_exclude_self_shadow(Some(0), Some(0)));
+    assert!(!should_exclude_self_shadow(Some(0), Some(1)));
+    assert!(!should_exclude_self_shadow(Some(0), None));
+    assert!(!should_exclude_self_shadow(None, None));
+    assert!(!should_exclude_self_shadow(None, Some(0)));
+
+    let dir = Path::new(GAME_DIR);
+    if !dir.exists() {
+        println!("Skipping: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).expect("open GameAssets");
+    let scene = Scene::build_table_only(&mut assets, Some(766), 0, &TableCustomOptions::default())
+        .expect("build Jellyfish 766 scene");
+    assert!(!scene.draw_items.is_empty());
+    assert!(!scene.point_lights.is_empty());
+    let light_owner = scene.point_lights[0].owner_furniture_id;
+    assert_eq!(light_owner, Some(0));
+    assert!(
+        scene
+            .draw_items
+            .iter()
+            .all(|d| d.owner_furniture_id == light_owner),
+        "all Jellyfish sub-meshes must share owner_furniture_id with internal lamp light"
+    );
 }

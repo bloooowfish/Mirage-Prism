@@ -2,8 +2,8 @@ use super::model::parse_modl_chunk;
 use super::{
     AvfxBinder, AvfxBlendMode, AvfxCurve1, AvfxCurve3, AvfxDistortionBinding, AvfxEmitterParams,
     AvfxFresnel, AvfxGeomData, AvfxNormalBinding, AvfxPaletteBinding, AvfxParticleDesc,
-    AvfxParticleKind, AvfxReflectionBinding, AvfxTexBinding, AvfxUvSet, ParsedAvfx,
-    bucket_from_avfx_layer,
+    AvfxParticleKind, AvfxReflectionBinding, AvfxSimpleParticle, AvfxTexBinding, AvfxUvSet,
+    ParsedAvfx, bucket_from_avfx_layer,
 };
 
 #[derive(Clone, Copy)]
@@ -61,6 +61,16 @@ fn read_f32_le(data: &[u8], off: usize) -> Option<f32> {
     let b: [u8; 4] = data.get(off..off + 4)?.try_into().ok()?;
     let v = f32::from_le_bytes(b);
     v.is_finite().then_some(v)
+}
+
+fn read_f32_or_i32_le(data: &[u8], off: usize) -> Option<f32> {
+    let raw_i = read_i32_le(data, off)?;
+    let raw_f = f32::from_bits(raw_i as u32);
+    if raw_f == 0.0 || raw_f.is_normal() {
+        Some(raw_f)
+    } else {
+        Some(raw_i as f32)
+    }
 }
 
 fn read_index_any(data: &[u8], ps: usize, sz: usize) -> Option<usize> {
@@ -239,6 +249,20 @@ fn walk_avfx_root(data: &[u8], start: usize, end: usize, out: &mut ParsedAvfx) {
 
     out.particles.extend(raw_parsed.into_iter().flatten());
     out.particles.extend(extra_particles);
+    for desc in &mut out.particles {
+        if let Some(smpl) = desc.simple.as_mut()
+            && let Ok(mi) = usize::try_from(smpl.inject_model_index)
+            && let Some(m) = out.models.get(mi)
+        {
+            if !m.emit_vertices.is_empty() {
+                smpl.inject_positions.clone_from(&m.emit_vertices);
+                smpl.inject_normals.clone_from(&m.emit_normals);
+            } else if !m.vertices.is_empty() {
+                smpl.inject_positions = m.vertices.iter().map(|v| v.pos).collect();
+                smpl.inject_normals = m.vertices.iter().map(|v| v.normal).collect();
+            }
+        }
+    }
 }
 
 fn apply_emit_to_particle(
@@ -838,9 +862,7 @@ fn parse_life_frames(data: &[u8], start: usize, end: usize) -> f32 {
         let ps = pos + 8;
         let next_pos = ps.saturating_add((sz + 3) & !3);
         if tag == "Val" {
-            return read_f32_le(data, ps)
-                .or_else(|| read_i32_le(data, ps).map(|i| i as f32))
-                .unwrap_or(-1.0);
+            return read_f32_or_i32_le(data, ps).unwrap_or(-1.0);
         }
         if next_pos <= pos {
             break;
@@ -926,8 +948,7 @@ fn parse_312b_item_links(data: &[u8], ips: usize, ipe: usize, crc_count: u8) -> 
                     };
                 }
                 "CrPr" => {
-                    create_prob = read_f32_le(data, sps)
-                        .or_else(|| read_i32_le(data, sps).map(|i| i as f32))
+                    create_prob = read_f32_or_i32_le(data, sps)
                         .unwrap_or(100.0)
                         .clamp(0.0, 100.0);
                 }
@@ -1130,6 +1151,8 @@ fn parse_ptcl_chunk(
     let mut dir_light_enabled = false;
     let mut point_light_enabled = false;
     let mut gbuffer_decal = false;
+    let mut use_simple = false;
+    let mut parsed_simple: Option<AvfxSimpleParticle> = None;
     let mut scaling_scale = 1.0f32;
     let mut ring_fan = 1.0f32;
 
@@ -1148,9 +1171,17 @@ fn parse_ptcl_chunk(
         match tag.as_str() {
             "PrVT" => prvt = read_i32_le(data, ps).unwrap_or(0),
             "RMT" => rmt = read_i32_le(data, ps).unwrap_or(0),
-            "CulT" => cull_mode = read_i32_le(data, ps).unwrap_or(0).clamp(0, 2) as u8,
+            "CulT" => {
+                cull_mode = match read_i32_le(data, ps).unwrap_or(0) {
+                    1 => 1,
+                    2 => 2,
+                    _ => 0, // 0 = None, 3 = Max/None (double-sided sheets)
+                };
+            }
             "bATM" => apply_tonemap = read_i32_le(data, ps).unwrap_or(0) != 0,
             "DsSp" => soft_particle = read_i32_le(data, ps).unwrap_or(0) != 0,
+            "bSCt" => use_simple = read_i32_le(data, ps).unwrap_or(0) != 0,
+            "Smpl" => parsed_simple = Some(parse_smpl_chunk(data, ps, pe)),
             "DpOf" => depth_offset = read_f32_le(data, ps).unwrap_or(0.0),
             "DrLy" | "PrLy" => {
                 if let Some(dl) = read_i32_le(data, ps)
@@ -1286,6 +1317,9 @@ fn parse_ptcl_chunk(
         || tn.enabled
         || tr.enabled
         || tp.enabled
+        || (matches!(prvt, 5 | 13)
+            && model_index.is_some()
+            && (fresnel.fresnel_type != 0 || prvt == 13))
         || matches!(prvt, 3 | 4 | 6 | 11 | 12);
     if !has_any_tex {
         return None;
@@ -1432,7 +1466,87 @@ fn parse_ptcl_chunk(
         emit_override_life: None,
         emit: AvfxEmitterParams::default(),
         geom,
+        simple: if use_simple { parsed_simple } else { None },
         binder_index: None,
         binder_offset: [0.0; 3],
     })
+}
+
+fn parse_smpl_chunk(data: &[u8], start: usize, end: usize) -> AvfxSimpleParticle {
+    let mut out = AvfxSimpleParticle::default();
+    let mut pos = start;
+    while pos + 8 <= end {
+        let tag = decode_tag(&data[pos..pos + 4]);
+        let sz_i = read_i32_le(data, pos + 4).unwrap_or(0);
+        if sz_i < 0 {
+            break;
+        }
+        let sz = sz_i as usize;
+        let ps = pos + 8;
+        let pe = (ps + sz).min(end);
+        let next_pos = ps.saturating_add((sz + 3) & !3);
+        match tag.as_str() {
+            "CCnt" => out.create_count = read_i32_le(data, ps).unwrap_or(16).clamp(1, 48) as u16,
+            "CrI" => out.create_interval = read_i32_le(data, ps).unwrap_or(2).max(1) as f32,
+            "CrIR" => out.create_interval_rand = read_i32_le(data, ps).unwrap_or(0).max(0) as f32,
+            "CrIC" => {
+                out.create_interval_count = read_i32_le(data, ps).unwrap_or(1).clamp(1, 8) as u8;
+            }
+            "CrIL" => {
+                out.life_frames = (read_i32_le(data, ps).unwrap_or(30) as f32).clamp(2.0, 300.0);
+            }
+            "CrAX" => out.area[0] = read_f32_le(data, ps).unwrap_or(0.0).abs().clamp(0.0, 16.0),
+            "CrAY" => out.area[1] = read_f32_le(data, ps).unwrap_or(0.0).abs().clamp(0.0, 16.0),
+            "CrAZ" => out.area[2] = read_f32_le(data, ps).unwrap_or(0.0).abs().clamp(0.0, 16.0),
+            "CAX" => out.vel_damp[0] = read_f32_le(data, ps).unwrap_or(1.0).clamp(0.0, 1.0),
+            "CAY" => out.vel_damp[1] = read_f32_le(data, ps).unwrap_or(1.0).clamp(0.0, 1.0),
+            "CAZ" => out.vel_damp[2] = read_f32_le(data, ps).unwrap_or(1.0).clamp(0.0, 1.0),
+            "CGX" => out.gravity[0] = read_f32_le(data, ps).unwrap_or(0.0).clamp(-2.0, 2.0),
+            "CGY" => out.gravity[1] = read_f32_le(data, ps).unwrap_or(0.0).clamp(-2.0, 2.0),
+            "CGZ" => out.gravity[2] = read_f32_le(data, ps).unwrap_or(0.0).clamp(-2.0, 2.0),
+            "SBX" => out.scale_begin[0] = read_f32_le(data, ps).unwrap_or(0.1).abs().clamp(0.0, 8.0),
+            "SBY" => out.scale_begin[1] = read_f32_le(data, ps).unwrap_or(0.1).abs().clamp(0.0, 8.0),
+            "SEX" => out.scale_end[0] = read_f32_le(data, ps).unwrap_or(0.2).abs().clamp(0.0, 8.0),
+            "SEY" => out.scale_end[1] = read_f32_le(data, ps).unwrap_or(0.2).abs().clamp(0.0, 8.0),
+            "SC" => out.scale_curve = read_f32_le(data, ps).unwrap_or(0.5).clamp(0.0, 4.0),
+            "SRX0" => out.scale_rand_x[0] = read_f32_le(data, ps).unwrap_or(1.0).clamp(0.1, 4.0),
+            "SRX1" => out.scale_rand_x[1] = read_f32_le(data, ps).unwrap_or(1.0).clamp(0.1, 4.0),
+            "SRY0" => out.scale_rand_y[0] = read_f32_le(data, ps).unwrap_or(1.0).clamp(0.1, 4.0),
+            "SRY1" => out.scale_rand_y[1] = read_f32_le(data, ps).unwrap_or(1.0).clamp(0.1, 4.0),
+            "RBZ" => out.rot_begin_z = read_f32_le(data, ps).unwrap_or(0.0),
+            "RAZ" => out.rot_add_z = read_f32_le(data, ps).unwrap_or(0.0),
+            "RVZ" => out.rot_vel_z = read_f32_le(data, ps).unwrap_or(0.0),
+            "VMin" => out.vel_min = read_f32_le(data, ps).unwrap_or(0.0).clamp(-2.0, 2.0),
+            "VMax" => out.vel_max = read_f32_le(data, ps).unwrap_or(0.0).clamp(-2.0, 2.0),
+            "SIDT" => out.inject_dir_type = read_i32_le(data, ps).unwrap_or(0),
+            "IRD0" => out.inject_rad[0] = read_f32_le(data, ps).unwrap_or(0.0),
+            "IRD1" => out.inject_rad[1] = read_f32_le(data, ps).unwrap_or(0.0),
+            "IJMN" => out.inject_model_index = read_i32_le(data, ps).unwrap_or(-1),
+            "UvCU" => out.uv_cell_u = read_i32_le(data, ps).unwrap_or(1).clamp(1, 16) as u8,
+            "UvCV" => out.uv_cell_v = read_i32_le(data, ps).unwrap_or(1).clamp(1, 16) as u8,
+            "UvIv" => out.uv_interval = (read_i32_le(data, ps).unwrap_or(1) as f32).max(1.0),
+            "Cols" if pe.saturating_sub(ps) >= 16 => {
+                for i in 0..4 {
+                    let b = ps + i * 4;
+                    out.colors[i] = [
+                        f32::from(data[b]) / 255.0,
+                        f32::from(data[b + 1]) / 255.0,
+                        f32::from(data[b + 2]) / 255.0,
+                        f32::from(data[b + 3]) / 255.0,
+                    ];
+                }
+            }
+            "Frms" if pe.saturating_sub(ps) >= 8 => {
+                for i in 0..4 {
+                    out.frames[i] = f32::from(read_u16_le(data, ps + i * 2).unwrap_or(0));
+                }
+            }
+            _ => {}
+        }
+        if next_pos <= pos {
+            break;
+        }
+        pos = next_pos;
+    }
+    out
 }

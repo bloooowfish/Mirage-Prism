@@ -13,7 +13,8 @@ use super::lighting::{
     extract_light_post_color_flags, is_chandelier_layer,
 };
 use super::sgb_timeline::{
-    SgbTimelineData, evaluate_sgb_timelines, extract_shared_group_overrides,
+    SgbTimelineData, evaluate_sgb_timelines, extract_sgb_default_stain,
+    extract_shared_group_overrides,
 };
 use super::{
     AnimChainStep, DrawItem, MdlQuickMeta, Scene, SceneLight, TableCustomOptions, VfxInstance,
@@ -171,6 +172,7 @@ type MemberOverrideMap = HashMap<u32, bool>;
 
 struct CachedSgb {
     sgb: Sgb,
+    default_stain_id: u8,
     post_color_flags: HashMap<u32, [u8; 4]>,
     timelines: SgbTimelineData,
     member_overrides: HashMap<u32, MemberOverrideMap>,
@@ -259,6 +261,7 @@ impl<'a> SceneBuilder<'a> {
                 self.process_layer(
                     layer,
                     Mat4::IDENTITY,
+                    0,
                     [1.0, 1.0, 1.0],
                     &layer_action,
                     Some(fixtures),
@@ -270,6 +273,7 @@ impl<'a> SceneBuilder<'a> {
                     None,
                     &[],
                     false,
+                    None,
                     is_chandelier,
                     layer_name,
                     0,
@@ -284,7 +288,7 @@ impl<'a> SceneBuilder<'a> {
         rows: &[FurnitureRow],
         sgb_state: u8,
     ) -> Result<()> {
-        for row in rows {
+        for (idx, row) in rows.iter().enumerate() {
             let Some(sgb_path) = self.assets.furniture_sgb_path(row.catalog_id) else {
                 eprintln!(
                     "[scene] warning: furniture slot={} item={} catalog={} has no SGB path",
@@ -294,15 +298,15 @@ impl<'a> SceneBuilder<'a> {
             };
             let world = Mat4::from_translation(Vec3::from_array(row.pos))
                 * Mat4::from_rotation_y(row.rotation);
-            let stain_linear = self.assets.stain_rgb(row.stain);
             let mut custom = ItemCustomContext::from_furniture_row(self.assets, row, sgb_state);
 
             if let Err(err) = self.instantiate_sgb(
                 &sgb_path,
                 world,
-                stain_linear,
+                row.stain,
                 &mut custom,
                 true,
+                Some(idx as u32),
                 false,
                 &format!("furn:{}:{}", row.slot, row.item_id),
                 0,
@@ -324,6 +328,7 @@ impl<'a> SceneBuilder<'a> {
         &mut self,
         layer: &Layer,
         parent_world: Mat4,
+        stain_id: u8,
         stain_linear: [f32; 3],
         action: &LayerAction,
         fixtures: Option<&ResolvedInteriorFixtures>,
@@ -335,6 +340,7 @@ impl<'a> SceneBuilder<'a> {
         parent_root_world: Option<Mat4>,
         parent_anim_chain: &[AnimChainStep],
         is_furniture: bool,
+        owner_furniture_id: Option<u32>,
         is_chandelier: bool,
         tag_prefix: &str,
         depth: usize,
@@ -346,6 +352,7 @@ impl<'a> SceneBuilder<'a> {
             self.process_instance(
                 obj,
                 parent_world,
+                stain_id,
                 stain_linear,
                 action,
                 fixtures,
@@ -357,6 +364,7 @@ impl<'a> SceneBuilder<'a> {
                 parent_root_world,
                 parent_anim_chain,
                 is_furniture,
+                owner_furniture_id,
                 is_chandelier,
                 tag_prefix,
                 depth,
@@ -370,6 +378,7 @@ impl<'a> SceneBuilder<'a> {
         &mut self,
         obj: &InstanceObject,
         parent_world: Mat4,
+        stain_id: u8,
         stain_linear: [f32; 3],
         action: &LayerAction,
         fixtures: Option<&ResolvedInteriorFixtures>,
@@ -381,6 +390,7 @@ impl<'a> SceneBuilder<'a> {
         parent_root_world: Option<Mat4>,
         parent_anim_chain: &[AnimChainStep],
         is_furniture: bool,
+        owner_furniture_id: Option<u32>,
         is_chandelier: bool,
         tag_prefix: &str,
         depth: usize,
@@ -522,6 +532,7 @@ impl<'a> SceneBuilder<'a> {
                     root_world: eff_root_world.unwrap_or(eval_world),
                     stain_linear,
                     is_furniture,
+                    owner_furniture_id,
                     is_chandelier,
                     cast_dir_shadow,
                     cast_omni_shadow,
@@ -538,7 +549,7 @@ impl<'a> SceneBuilder<'a> {
                 }
                 let raw_sgb = normalize_path(&sg.asset_path.value);
                 let mut sg_world = static_world;
-                let mut sg_stain = stain_linear;
+                let mut sg_stain_id = stain_id;
                 let mut target_sgb = match action {
                     LayerAction::ReplaceChandelierSgb(ov) if depth == 0 => ov.clone(),
                     _ => raw_sgb.clone(),
@@ -554,7 +565,7 @@ impl<'a> SceneBuilder<'a> {
                             target_sgb = rep;
                         }
                         if fix.window_stain > 0 {
-                            sg_stain = self.assets.stain_rgb(fix.window_stain);
+                            sg_stain_id = fix.window_stain;
                         }
                     } else if raw_sgb.contains("_ci_dor") {
                         if fix.door_style > 0
@@ -563,7 +574,7 @@ impl<'a> SceneBuilder<'a> {
                             target_sgb = rep;
                         }
                         if fix.door_stain > 0 {
-                            sg_stain = self.assets.stain_rgb(fix.door_stain);
+                            sg_stain_id = fix.door_stain;
                         }
                     } else if raw_sgb.contains("_cb_dor") {
                         if fix.door_style > 0
@@ -573,7 +584,7 @@ impl<'a> SceneBuilder<'a> {
                             target_sgb = rep;
                         }
                         if fix.door_stain > 0 {
-                            sg_stain = self.assets.stain_rgb(fix.door_stain);
+                            sg_stain_id = fix.door_stain;
                         }
                     }
                 }
@@ -639,9 +650,10 @@ impl<'a> SceneBuilder<'a> {
                 if let Err(err) = self.instantiate_sgb(
                     &target_sgb,
                     sg_world,
-                    sg_stain,
+                    sg_stain_id,
                     custom,
                     is_furniture,
+                    owner_furniture_id,
                     is_chandelier,
                     &child_tag,
                     depth + 1,
@@ -676,9 +688,14 @@ impl<'a> SceneBuilder<'a> {
                     .get(&obj.instance_id)
                     .copied()
                     .unwrap_or([0; 4]);
-                if let Some(mut sl) =
-                    convert_light(light, eval_world, is_furniture, is_chandelier, post_color)
-                {
+                if let Some(mut sl) = convert_light(
+                    light,
+                    eval_world,
+                    is_furniture,
+                    owner_furniture_id,
+                    is_chandelier,
+                    post_color,
+                ) {
                     sl.visible = eval_light && eval_vis;
                     sl.root_world = eff_root_world.unwrap_or(eval_world);
                     sl.anim_chain = child_chain_owned;
@@ -693,9 +710,24 @@ impl<'a> SceneBuilder<'a> {
                 {
                     return Ok(());
                 }
+                let (eval_world, _, _, eval_vis) = if in_chain {
+                    eval_anim_chain(
+                        eff_root_world.unwrap_or(parent_world),
+                        &child_chain_owned,
+                        0.0,
+                        true,
+                        true,
+                        true,
+                    )
+                } else {
+                    (static_world, true, true, true)
+                };
+                if !eval_vis {
+                    return Ok(());
+                }
                 let raw_path = vfx.asset_path.value.as_str();
                 if !raw_path.is_empty() {
-                    let pos = (static_world * Vec4::W).truncate();
+                    let pos = (eval_world * Vec4::W).truncate();
                     if pos.y >= -12.0 {
                         let tint = if vfx.color.red == 0
                             && vfx.color.green == 0
@@ -714,7 +746,7 @@ impl<'a> SceneBuilder<'a> {
                         };
                         self.vfx_instances.push(VfxInstance {
                             asset_path: normalize_path(raw_path),
-                            world: static_world,
+                            world: eval_world,
                             position: pos,
                             tint,
                             from_furniture: is_furniture,
@@ -733,9 +765,10 @@ impl<'a> SceneBuilder<'a> {
         &mut self,
         sgb_path: &str,
         world: Mat4,
-        stain_linear: [f32; 3],
+        stain_id: u8,
         custom: &mut ItemCustomContext,
         is_furniture: bool,
+        owner_furniture_id: Option<u32>,
         is_chandelier: bool,
         tag_prefix: &str,
         depth: usize,
@@ -755,6 +788,7 @@ impl<'a> SceneBuilder<'a> {
                 .with_context(|| format!("Failed reading SGB {sgb_path}"))?;
             let parsed = Sgb::from_existing(Platform::Win32, &bytes)
                 .map_err(|e| anyhow!("Failed parsing SGB {sgb_path}: {e:?}"))?;
+            let default_stain_id = extract_sgb_default_stain(&bytes);
             let flags = extract_light_post_color_flags(&bytes);
             let timelines = evaluate_sgb_timelines(&bytes, custom.sgb_state);
             let member_overrides = extract_shared_group_overrides(&bytes);
@@ -762,6 +796,7 @@ impl<'a> SceneBuilder<'a> {
                 cache_key.clone(),
                 CachedSgb {
                     sgb: parsed,
+                    default_stain_id,
                     post_color_flags: flags,
                     timelines,
                     member_overrides,
@@ -771,6 +806,12 @@ impl<'a> SceneBuilder<'a> {
 
         // Remove briefly to satisfy borrow checker while recursing
         let cached = self.sgb_cache.remove(&cache_key).unwrap();
+        let eff_stain_id = if stain_id != 0 {
+            stain_id
+        } else {
+            cached.default_stain_id
+        };
+        let eff_stain_linear = self.assets.stain_rgb(eff_stain_id);
         if depth == 0
             && let Some(aq) = &mut custom.aquarium
             && aq.fish_markers.is_empty()
@@ -800,7 +841,8 @@ impl<'a> SceneBuilder<'a> {
                         self.process_layer(
                             layer,
                             world,
-                            stain_linear,
+                            eff_stain_id,
+                            eff_stain_linear,
                             &LayerAction::None,
                             None,
                             custom,
@@ -811,6 +853,7 @@ impl<'a> SceneBuilder<'a> {
                             parent_root_world,
                             parent_anim_chain,
                             is_furniture,
+                            owner_furniture_id,
                             is_chandelier,
                             &sub_tag,
                             depth,

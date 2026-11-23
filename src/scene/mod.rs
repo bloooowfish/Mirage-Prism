@@ -17,6 +17,8 @@ pub use self::builder::resolve_mdl_material_path;
 pub use self::lighting::InteriorOverrides;
 use self::lighting::load_default_interior_env;
 use self::sgb_timeline::{BoolTrack, TmfcTrack};
+#[cfg(test)]
+pub use self::sgb_timeline::extract_sgb_default_stain;
 use crate::assets::GameAssets;
 use crate::assets::env::{ZoneEnvironment, load_zone_environment};
 use crate::db::{EstateData, load_estate};
@@ -110,6 +112,7 @@ pub struct DrawItem {
     pub root_world: Mat4,
     pub stain_linear: [f32; 3],
     pub is_furniture: bool,
+    pub owner_furniture_id: Option<u32>,
     pub is_chandelier: bool,
     pub cast_dir_shadow: bool,
     pub cast_omni_shadow: bool,
@@ -155,6 +158,7 @@ pub struct SceneLight {
     pub specular_enabled: bool,
     pub bg_shadow_enabled: bool,
     pub from_furniture: bool,
+    pub owner_furniture_id: Option<u32>,
     pub is_chandelier: bool,
     pub visible: bool,
     pub anim_chain: Vec<AnimChainStep>,
@@ -233,14 +237,14 @@ impl Scene {
             (0, fallback)
         };
 
-        let stain_linear = builder.assets.stain_rgb(stain_id);
         let mut custom_ctx = ItemCustomContext::from_table_options(builder.assets, custom);
         builder.instantiate_sgb(
             &sgb_path,
             Mat4::IDENTITY,
-            stain_linear,
+            stain_id,
             &mut custom_ctx,
             true,
+            Some(0),
             false,
             &format!("table:{chosen_id}"),
             0,

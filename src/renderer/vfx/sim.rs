@@ -7,7 +7,7 @@ use crate::assets::avfx::{AvfxEmitterParams, AvfxParticleDesc, AvfxParticleKind}
 pub const VFX_SIM_HZ: f32 = 60.0;
 pub const VFX_FIXED_DT: f32 = 1.0 / VFX_SIM_HZ;
 pub const VFX_AVFX_FPS: f32 = 30.0;
-pub const MAX_POOL_PER_EMITTER: usize = 24;
+pub const MAX_POOL_PER_EMITTER: usize = 48;
 pub const MAX_TRAIL_POINTS: usize = 32;
 
 #[derive(Clone, Debug)]
@@ -41,18 +41,24 @@ pub struct EmitterPoolState {
 
 impl EmitterPoolState {
     pub fn new(desc: &AvfxParticleDesc, fallback_count: u8, seed: u32) -> Self {
-        let effective_life = desc.emit_override_life.unwrap_or(desc.life_frames);
+        let has_simple = desc.simple.is_some();
+        let effective_life = desc
+            .simple
+            .as_ref()
+            .map(|s| s.life_frames)
+            .unwrap_or_else(|| desc.emit_override_life.unwrap_or(desc.life_frames));
         let has_timed_spawn = !desc.emit.create_interval.keys.is_empty();
-        let is_persistent = effective_life <= 1.0
-            || (!has_timed_spawn
-                && matches!(
-                    desc.kind,
-                    AvfxParticleKind::Model { .. }
-                        | AvfxParticleKind::Decal { .. }
-                        | AvfxParticleKind::DecalRing { .. }
-                        | AvfxParticleKind::Laser
-                        | AvfxParticleKind::Disc
-                ));
+        let is_persistent = !has_simple
+            && (effective_life <= 1.0
+                || (!has_timed_spawn
+                    && matches!(
+                        desc.kind,
+                        AvfxParticleKind::Model { .. }
+                            | AvfxParticleKind::Decal { .. }
+                            | AvfxParticleKind::DecalRing { .. }
+                            | AvfxParticleKind::Laser
+                            | AvfxParticleKind::Disc
+                    )));
         let keep_trail = desc.kind == AvfxParticleKind::Polyline;
         let has_ptcl_pos_curve = desc.pos_curves.iter().any(|c| !c.keys.is_empty());
         let clean_count = fallback_count.clamp(1, MAX_POOL_PER_EMITTER as u8);
@@ -157,14 +163,28 @@ impl EmitterPoolState {
         for p in &mut self.particles {
             p.age_sec += dt;
             if !self.is_persistent {
-                let p_frame = p.age_sec * VFX_AVFX_FPS;
-                let g = (g_emit + desc.ptcl_gravity.eval(p_frame, 0.0)).clamp(-20.0, 20.0);
-                let drag =
-                    (ars_emit + desc.ptcl_air_resistance.eval(p_frame, 0.0)).clamp(0.0, 12.0);
-                p.vel_local.y -= g * dt;
-                p.vel_local *= (1.0 - drag * dt).max(0.0);
-                p.pos_local += p.vel_local * dt;
-                p.rot += p.ang_vel * dt;
+                if let Some(smpl) = &desc.simple {
+                    let g_vec = Vec3::from(smpl.gravity) * (VFX_AVFX_FPS * VFX_AVFX_FPS);
+                    p.vel_local += g_vec * dt;
+                    let frames_per_dt = dt * VFX_AVFX_FPS;
+                    let damp = Vec3::new(
+                        smpl.vel_damp[0].clamp(0.5, 1.0).powf(frames_per_dt),
+                        smpl.vel_damp[1].clamp(0.5, 1.0).powf(frames_per_dt),
+                        smpl.vel_damp[2].clamp(0.5, 1.0).powf(frames_per_dt),
+                    );
+                    p.vel_local *= damp;
+                    p.pos_local += p.vel_local * dt;
+                    p.rot += p.ang_vel * dt;
+                } else {
+                    let p_frame = p.age_sec * VFX_AVFX_FPS;
+                    let g = (g_emit + desc.ptcl_gravity.eval(p_frame, 0.0)).clamp(-20.0, 20.0);
+                    let drag =
+                        (ars_emit + desc.ptcl_air_resistance.eval(p_frame, 0.0)).clamp(0.0, 12.0);
+                    p.vel_local.y -= g * dt;
+                    p.vel_local *= (1.0 - drag * dt).max(0.0);
+                    p.pos_local += p.vel_local * dt;
+                    p.rot += p.ang_vel * dt;
+                }
             } else if p.life_sec > 0.0 && p.age_sec >= p.life_sec {
                 p.age_sec = p.age_sec.rem_euclid(p.life_sec);
             }
@@ -196,40 +216,49 @@ impl EmitterPoolState {
 
         self.particles.retain(|p| p.age_sec < p.life_sec);
 
-        let effective_life = desc.emit_override_life.unwrap_or(desc.life_frames).max(4.0);
-        let has_cri = !desc.emit.create_interval.keys.is_empty();
-        let default_interval = if has_cri {
-            desc.emit
-                .create_interval
-                .eval(self.emitter_age_frames, 8.0)
-                .clamp(1.0, 180.0)
+        let (interval, burst) = if let Some(smpl) = &desc.simple {
+            let iv = (smpl.create_interval.max(1.0)
+                + smpl.create_interval_rand * self.next_unit())
+                .max(1.0);
+            let cnt = usize::from(smpl.create_interval_count.clamp(1, 6));
+            (iv, cnt)
         } else {
-            (effective_life / f32::from(self.fallback_count.max(1))).clamp(2.0, 90.0)
-        };
-        let cri_rand = desc
-            .emit
-            .create_interval_rand
-            .eval(self.emitter_age_frames, 0.0)
-            .abs();
-        let interval = (default_interval + cri_rand * (self.next_unit() - 0.5)).max(1.0);
+            let effective_life = desc.emit_override_life.unwrap_or(desc.life_frames).max(4.0);
+            let has_cri = !desc.emit.create_interval.keys.is_empty();
+            let default_interval = if has_cri {
+                desc.emit
+                    .create_interval
+                    .eval(self.emitter_age_frames, 8.0)
+                    .clamp(1.0, 180.0)
+            } else {
+                (effective_life / f32::from(self.fallback_count.max(1))).clamp(2.0, 90.0)
+            };
+            let cri_rand = desc
+                .emit
+                .create_interval_rand
+                .eval(self.emitter_age_frames, 0.0)
+                .abs();
+            let interval = (default_interval + cri_rand * (self.next_unit() - 0.5)).max(1.0);
 
-        let default_crc = if !desc.emit.create_count.keys.is_empty() {
-            desc.emit
-                .create_count
-                .eval(self.emitter_age_frames, f32::from(self.fallback_count))
-        } else if has_cri {
-            f32::from(self.fallback_count.min(3))
-        } else {
-            1.0
+            let default_crc = if !desc.emit.create_count.keys.is_empty() {
+                desc.emit
+                    .create_count
+                    .eval(self.emitter_age_frames, f32::from(self.fallback_count))
+            } else if has_cri {
+                f32::from(self.fallback_count.min(3))
+            } else {
+                1.0
+            };
+            let crc_rand = desc
+                .emit
+                .create_count_rand
+                .eval(self.emitter_age_frames, 0.0)
+                .abs();
+            let burst = (default_crc + crc_rand * self.next_unit())
+                .round()
+                .clamp(1.0, 6.0) as usize;
+            (interval, burst)
         };
-        let crc_rand = desc
-            .emit
-            .create_count_rand
-            .eval(self.emitter_age_frames, 0.0)
-            .abs();
-        let burst = (default_crc + crc_rand * self.next_unit())
-            .round()
-            .clamp(1.0, 6.0) as usize;
 
         self.spawn_accum_frames += frames_per_tick;
         let mut spawns_left = 4;
@@ -246,12 +275,83 @@ impl EmitterPoolState {
     }
 
     fn spawn_burst(&mut self, desc: &AvfxParticleDesc, count: usize) {
+        let pool_cap = desc
+            .simple
+            .as_ref()
+            .map_or(MAX_POOL_PER_EMITTER, |s| {
+                usize::from(s.create_count).clamp(1, MAX_POOL_PER_EMITTER)
+            });
+        if let Some(smpl) = &desc.simple {
+            let life_sec = smpl.life_frames.max(2.0) / VFX_AVFX_FPS;
+            let lo_v = smpl.vel_min.min(smpl.vel_max);
+            let hi_v = smpl.vel_min.max(smpl.vel_max);
+            let lo_a = smpl.inject_rad[0].min(smpl.inject_rad[1]);
+            let hi_a = smpl.inject_rad[0].max(smpl.inject_rad[1]);
+            let sx0 = smpl.scale_rand_x[0].min(smpl.scale_rand_x[1]);
+            let sx1 = smpl.scale_rand_x[0].max(smpl.scale_rand_x[1]);
+            for _ in 0..count {
+                if self.particles.len() >= pool_cap {
+                    if self.is_persistent {
+                        break;
+                    }
+                    self.particles.remove(0);
+                }
+                let r0 = self.next_unit();
+                let r1 = self.next_unit();
+                let r2 = self.next_unit();
+                let r3 = self.next_unit();
+                let r4 = self.next_unit();
+                let r5 = self.next_unit();
+                let r6 = self.next_unit();
+                let seed = self.next_u32();
+
+                let base_pos = if !smpl.inject_positions.is_empty() {
+                    let vi = (self.next_u32() as usize) % smpl.inject_positions.len();
+                    Vec3::from(smpl.inject_positions[vi])
+                } else {
+                    Vec3::ZERO
+                };
+                let spawn_pos = base_pos
+                    + Vec3::new(
+                        (r0 * 2.0 - 1.0) * smpl.area[0],
+                        (r1 * 2.0 - 1.0) * smpl.area[1],
+                        (r2 * 2.0 - 1.0) * smpl.area[2],
+                    );
+                let speed = (lo_v + (hi_v - lo_v) * r3) * VFX_AVFX_FPS;
+                let tilt = lo_a + (hi_a - lo_a) * r4;
+                let azimuth = r5 * std::f32::consts::TAU;
+                let (st, ct) = tilt.sin_cos();
+                let (sa, ca) = azimuth.sin_cos();
+                let dir = Vec3::new(ca * st, ct, sa * st).normalize_or(Vec3::Y);
+                let vel = dir * speed;
+                let rot_z = self.next_unit() * smpl.rot_begin_z;
+                let ang_vel_z = (smpl.rot_add_z + smpl.rot_vel_z) * VFX_AVFX_FPS;
+                let scale_mul = (sx0 + (sx1 - sx0) * r6).clamp(0.1, 4.0);
+                let sub_index = self.next_sub_index;
+                self.next_sub_index = self.next_sub_index.wrapping_add(1);
+
+                self.particles.push(SimulatedParticle {
+                    age_sec: 0.0,
+                    life_sec,
+                    pos_local: spawn_pos,
+                    vel_local: vel,
+                    rot: Vec3::new(0.0, 0.0, rot_z),
+                    ang_vel: Vec3::new(0.0, 0.0, ang_vel_z),
+                    scale_mul,
+                    seed,
+                    sub_index,
+                    trail: VecDeque::new(),
+                });
+            }
+            return;
+        }
+
         let effective_life = desc.emit_override_life.unwrap_or(desc.life_frames).max(4.0);
         let life_sec = effective_life / VFX_AVFX_FPS;
         let ef = self.emitter_age_frames;
 
         for _ in 0..count {
-            if self.particles.len() >= MAX_POOL_PER_EMITTER {
+            if self.particles.len() >= pool_cap {
                 if self.is_persistent {
                     break;
                 }

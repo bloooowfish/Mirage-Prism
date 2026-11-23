@@ -225,6 +225,7 @@ pub(super) fn convert_light(
     light: &LightInstanceObject,
     world: Mat4,
     from_furniture: bool,
+    owner_furniture_id: Option<u32>,
     is_chandelier: bool,
     post_color: [u8; 4],
 ) -> Option<SceneLight> {
@@ -301,6 +302,7 @@ pub(super) fn convert_light(
         specular_enabled: light.enable_specular_highlights,
         bg_shadow_enabled: light.enable_bg_part_shadows,
         from_furniture,
+        owner_furniture_id,
         is_chandelier,
         visible: true,
         anim_chain: Vec::new(),

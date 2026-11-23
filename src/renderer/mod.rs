@@ -25,7 +25,7 @@ pub(crate) use native_passes::{build_unit_box_mesh, build_unit_cone_mesh, build_
 #[cfg(test)]
 pub use omni_shadow::{
     MAX_OMNI_SHADOWS, TETRA_HALF_FOV_TAN, compute_plane_skew, compute_shadow_near_far,
-    rank_shadow_candidates, step_shadow_fade,
+    rank_shadow_candidates, should_exclude_self_shadow, step_shadow_fade,
 };
 #[cfg(test)]
 pub use params::{
@@ -55,6 +55,8 @@ pub use crate::renderer::ssr::{pack_general_reflection_param, pack_water_reflect
 pub use crate::renderer::vfx::native_apricot::{
     APRICOT_PASS_0, APRICOT_SAMPLER_DOF_LUT, APRICOT_SAMPLER_TONEMAP, APRICOT_SHPK_PATHS,
 };
+#[cfg(test)]
+pub(crate) use crate::renderer::vfx::eval_fresnel_params;
 #[cfg(test)]
 pub use types::{RETAIL_SHADOW_BIAS_PARAM, env_light_level_scale};
 pub(crate) use types::PreparedBatch;
@@ -97,14 +99,14 @@ use windows::core::Interface;
 use self::batches::VisibleBatchSpan;
 use self::culling::{Frustum, HiZOcclusion, transform_aabb};
 use self::d3d_helpers::{
-    Bank1Targets, FrameTargets, create_alpha_blend_state, create_bank1_targets,
-    create_black_cube_array_srv, create_blend_state, create_composite_bg_ds,
-    create_composite_chara_ds, create_depth_read_only_ds, create_dir_light_ds, create_disabled_ds,
-    create_dynamic_cb, create_frame_targets, create_gbuffer_ds, create_gbuffer_equal_ds,
-    create_local_light_depth_ds, create_local_light_ds, create_rasterizer_state,
-    create_shadow_cmp_sampler, create_shadow_depth_ds, create_shadow_depth_target,
-    create_simple_sampler, create_ssr_merge_blend_state, create_water_surface_ds,
-    update_dynamic_buffer,
+    Bank1Targets, FrameTargets, create_additive_blend_state_hdr, create_alpha_blend_state,
+    create_alpha_blend_state_hdr, create_bank1_targets, create_black_cube_array_srv,
+    create_blend_state, create_composite_bg_ds, create_composite_chara_ds, create_depth_read_only_ds,
+    create_dir_light_ds, create_disabled_ds, create_dynamic_cb, create_frame_targets,
+    create_gbuffer_ds, create_gbuffer_equal_ds, create_local_light_depth_ds, create_local_light_ds,
+    create_rasterizer_state, create_shadow_cmp_sampler, create_shadow_depth_ds,
+    create_shadow_depth_target, create_simple_sampler, create_ssr_merge_blend_state,
+    create_water_surface_ds, update_dynamic_buffer,
 };
 use self::native_passes::{NativePasses, create_native_passes};
 use self::types::SHADOW_MAP_SIZE;
@@ -216,7 +218,9 @@ pub struct Renderer {
     rs_omni_shadow_none: ID3D11RasterizerState,
     bs_opaque: ID3D11BlendState,
     bs_additive: ID3D11BlendState,
+    bs_additive_hdr: ID3D11BlendState,
     bs_alpha: ID3D11BlendState,
+    bs_alpha_hdr: ID3D11BlendState,
     bs_ssr_merge: ID3D11BlendState,
     ds_gbuffer: ID3D11DepthStencilState,
     ds_gbuffer_equal: ID3D11DepthStencilState,
@@ -680,7 +684,9 @@ impl Renderer {
         )?;
         let bs_opaque = create_blend_state(&device, false)?;
         let bs_additive = create_blend_state(&device, true)?;
+        let bs_additive_hdr = create_additive_blend_state_hdr(&device)?;
         let bs_alpha = create_alpha_blend_state(&device)?;
+        let bs_alpha_hdr = create_alpha_blend_state_hdr(&device)?;
         let bs_ssr_merge = create_ssr_merge_blend_state(&device)?;
         let ds_gbuffer = create_gbuffer_ds(&device)?;
         let ds_gbuffer_equal = create_gbuffer_equal_ds(&device)?;
@@ -793,7 +799,9 @@ impl Renderer {
             rs_omni_shadow_none,
             bs_opaque,
             bs_additive,
+            bs_additive_hdr,
             bs_alpha,
+            bs_alpha_hdr,
             bs_ssr_merge,
             ds_gbuffer,
             ds_gbuffer_equal,

@@ -73,7 +73,7 @@ fn main() -> Result<()> {
 
     let camera = default_camera(&args);
     let options = RenderOptions {
-        is_indoor: args.territory.is_none() || scene.territory_id != 0,
+        is_indoor: scene.env.is_indoor_housing,
         debug_mode: args.debug_mode,
         light_level: args.light_level.unwrap_or(scene.default_light_level),
         show_furniture: !args.empty_room,

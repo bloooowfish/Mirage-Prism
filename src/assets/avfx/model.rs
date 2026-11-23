@@ -7,6 +7,7 @@ use super::{AvfxMeshVertex, AvfxModel};
 pub(super) fn parse_modl_chunk(data: &[u8], start: usize, end: usize) -> AvfxModel {
     let mut vdrw: Option<&[u8]> = None;
     let mut vidx: Option<&[u8]> = None;
+    let mut vemt: Option<&[u8]> = None;
     let mut pos = start;
     while pos + 8 <= end {
         let tag = decode_tag(&data[pos..pos + 4]);
@@ -22,6 +23,8 @@ pub(super) fn parse_modl_chunk(data: &[u8], start: usize, end: usize) -> AvfxMod
             vdrw = data.get(ps..pe);
         } else if tag == "VIdx" {
             vidx = data.get(ps..pe);
+        } else if tag == "VEmt" {
+            vemt = data.get(ps..pe);
         }
         if next_pos <= pos {
             break;
@@ -29,17 +32,31 @@ pub(super) fn parse_modl_chunk(data: &[u8], start: usize, end: usize) -> AvfxMod
         pos = next_pos;
     }
 
+    let (emit_vertices, emit_normals) = parse_vemt_vertices(vemt);
+
     let Some(vbytes) = vdrw else {
-        return AvfxModel::default();
+        return AvfxModel {
+            emit_vertices,
+            emit_normals,
+            ..Default::default()
+        };
     };
     let Some(ibytes) = vidx else {
-        return AvfxModel::default();
+        return AvfxModel {
+            emit_vertices,
+            emit_normals,
+            ..Default::default()
+        };
     };
 
     const STRIDE: usize = 36;
     let vcount = vbytes.len() / STRIDE;
     if vcount == 0 || ibytes.len() < 6 {
-        return AvfxModel::default();
+        return AvfxModel {
+            emit_vertices,
+            emit_normals,
+            ..Default::default()
+        };
     }
 
     let mut raw_vdrw = vbytes[..vcount * STRIDE].to_vec();
@@ -112,5 +129,30 @@ pub(super) fn parse_modl_chunk(data: &[u8], start: usize, end: usize) -> AvfxMod
         vertices,
         indices,
         raw_vdrw,
+        emit_vertices,
+        emit_normals,
     }
+}
+
+fn parse_vemt_vertices(vemt: Option<&[u8]>) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+    const VEMT_STRIDE: usize = 28; // 3*f32 pos + 3*f32 normal + 4*u8 color
+    let Some(bytes) = vemt else {
+        return (Vec::new(), Vec::new());
+    };
+    let count = bytes.len() / VEMT_STRIDE;
+    let mut positions = Vec::with_capacity(count);
+    let mut normals = Vec::with_capacity(count);
+    let read_f = |off: usize| -> f32 {
+        let b: [u8; 4] = bytes[off..off + 4].try_into().unwrap();
+        let v = f32::from_le_bytes(b);
+        if v.is_finite() { v } else { 0.0 }
+    };
+    for i in 0..count {
+        let o = i * VEMT_STRIDE;
+        let pos = [read_f(o), read_f(o + 4), read_f(o + 8)];
+        let n = Vec3::new(read_f(o + 12), read_f(o + 16), read_f(o + 20)).normalize_or(Vec3::Y);
+        positions.push(pos);
+        normals.push([n.x, n.y, n.z]);
+    }
+    (positions, normals)
 }

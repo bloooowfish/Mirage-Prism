@@ -10,7 +10,7 @@ use physis::layer::LayerEntryData;
 use physis::lgb::Lgb;
 use physis::lvb::Lvb;
 
-use super::{GameAssets, normalize_path, read_i32, read_u16};
+use super::{GameAssets, normalize_path, read_f32, read_i32, read_u16, read_u32};
 
 const DAY_SECONDS: f32 = 86_400.0;
 
@@ -335,6 +335,7 @@ pub struct ZoneEnvLocation {
 
 #[derive(Clone, Debug)]
 pub struct ZoneEnvironment {
+    pub is_indoor_housing: bool,
     pub envb_path: Option<String>,
     pub amb_path: Option<String>,
     pub env_map_path: Option<String>,
@@ -389,6 +390,7 @@ impl Default for ZoneEnvironment {
         let ambient_sh_g = [-0.000308, -0.112590, 0.000156, 0.276368];
         let ambient_sh_b = [-0.000214, -0.096126, 0.000086, 0.197175];
         let mut env = Self {
+            is_indoor_housing: true,
             envb_path: None,
             amb_path: None,
             env_map_path: None,
@@ -1170,6 +1172,7 @@ pub fn load_zone_environment(
 
     // 1. Derive .lvb path from TerritoryType.Bg (e.g. "ffxiv/hou_xx/ind/h1i3/level/h1i3")
     let trimmed = normalize_path(bg_name);
+    env.is_indoor_housing = trimmed.contains("/hou_xx/ind/");
     let base = trimmed.strip_suffix(".lvb").unwrap_or(&trimmed);
     let lvb_path = format!("bg/{base}.lvb");
     if let Some(lvb_bytes) = assets.try_read_bytes(&lvb_path) {
@@ -1307,6 +1310,7 @@ pub fn load_zone_environment(
         match Envb::from_existing(Platform::Win32, &envb_bytes) {
             Ok(envb) => {
                 apply_envb_for_weather(&envb, target_w, &mut env);
+                patch_global_lighting_from_envb_bytes(&envb_bytes, target_w, &mut env);
             }
             Err(err) => {
                 eprintln!("[env] warning: failed parsing ENVB {envb_path}: {err:?}");
@@ -1354,6 +1358,7 @@ pub fn load_zone_environment(
                         Ok(envb) => {
                             let mut sub = ZoneEnvironment::default();
                             apply_envb_for_weather(&envb, target_w, &mut sub);
+                            patch_global_lighting_from_envb_bytes(&bytes, target_w, &mut sub);
                             Some(sub)
                         }
                         Err(err) => {
@@ -1376,12 +1381,244 @@ pub fn load_zone_environment(
     env
 }
 
-fn color_linear(c: &physis::ColorIntensity) -> [f32; 3] {
+fn color_linear_bytes(rgb: &[u8]) -> [f32; 3] {
     [
-        (c.red as f32 / 255.0).powi(2),
-        (c.green as f32 / 255.0).powi(2),
-        (c.blue as f32 / 255.0).powi(2),
+        (rgb[0] as f32 / 255.0).powi(2),
+        (rgb[1] as f32 / 255.0).powi(2),
+        (rgb[2] as f32 / 255.0).powi(2),
     ]
+}
+
+fn color_linear(c: &physis::ColorIntensity) -> [f32; 3] {
+    color_linear_bytes(&[c.red, c.green, c.blue])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_global_lighting_key(
+    time: f32,
+    sunlight_rgb: [f32; 3],
+    sun_raw_int: f32,
+    moonlight_rgb: [f32; 3],
+    moon_raw_int: f32,
+    ambient_light_scale: f32,
+    ambient_light_saturation: f32,
+    ambient_attenuation: f32,
+    extra_ambient_rgb: [f32; 3],
+    extra_raw_int: f32,
+    extra_weight: f32,
+    extra_param: f32,
+    param0: f32,
+    param1: f32,
+    is_dawntrail: bool,
+    hue_shift: f32,
+) -> GlobalLightingKey {
+    let clamp_finite = |v: f32, lo: f32, hi: f32, def: f32| -> f32 {
+        if v.is_finite() { v.clamp(lo, hi) } else { def }
+    };
+    let amb_scale = if ambient_light_scale.is_finite() && ambient_light_scale > 0.0 {
+        ambient_light_scale.clamp(0.2, 4.0)
+    } else {
+        1.0
+    };
+    GlobalLightingKey {
+        time_sec: if time.is_finite() {
+            time.rem_euclid(DAY_SECONDS)
+        } else {
+            0.0
+        },
+        sunlight_rgb,
+        sunlight_intensity: clamp_finite(sun_raw_int, 0.0, 10.0, 0.5),
+        moonlight_rgb,
+        moonlight_intensity: clamp_finite(moon_raw_int, 0.0, 10.0, 0.2),
+        ambient_scale: amb_scale,
+        ambient_saturation: clamp_finite(ambient_light_saturation, 0.0, 2.0, 1.0),
+        ambient_attenuation: clamp_finite(ambient_attenuation, 0.0, 10.0, 0.0),
+        extra_ambient_rgb,
+        extra_ambient_intensity: clamp_finite(extra_raw_int, 0.0, 10.0, 0.0),
+        extra_ambient_weight: clamp_finite(extra_weight, 0.0, 1.0, 0.5),
+        extra_param: clamp_finite(extra_param, 0.0, 4.0, 1.0),
+        param0: if param0.is_finite() { param0 } else { 50.0 },
+        param1: if param1.is_finite() { param1 } else { 0.01 },
+        hue_shift: if is_dawntrail && hue_shift.is_finite() {
+            hue_shift
+        } else {
+            0.5
+        },
+    }
+}
+
+fn read_color_intensity_raw(data: &[u8], base: usize, rel_off: i32) -> Option<([f32; 3], f32)> {
+    let pos = base.checked_add_signed(rel_off as isize)?;
+    let slice = data.get(pos..pos + 8)?;
+    let intensity = read_f32(slice, 4).ok()?;
+    Some((color_linear_bytes(&slice[0..3]), intensity))
+}
+
+/// Parses timeline `index == 0` (`GlobalLighting`) directly from raw `.envb` bytes using the
+/// retail 44-byte header size (`0x2C`), bypassing upstream `physis` where `GlobalLighting::SIZE`
+/// (`52`) shifts all three `ColorIntensity` seek targets backward by 8 bytes.
+pub fn parse_envb_global_lighting_raw(
+    envb_bytes: &[u8],
+    target_weather_id: Option<u16>,
+) -> Vec<GlobalLightingKey> {
+    if envb_bytes.len() < 12 || envb_bytes.get(0..4) != Some(b"ENVB") {
+        return Vec::new();
+    }
+    let Ok(envs_count) = read_u32(envb_bytes, 8) else {
+        return Vec::new();
+    };
+    let mut sections: Vec<(usize, u32)> = Vec::new();
+    let mut pos = 12usize;
+    for _ in 0..envs_count {
+        if envb_bytes.get(pos..pos + 4) != Some(b"ENVS") {
+            break;
+        }
+        let Ok(off_sec) = read_i32(envb_bytes, pos + 12) else {
+            break;
+        };
+        let Ok(cnt_sec) = read_u32(envb_bytes, pos + 16) else {
+            break;
+        };
+        let Some(sec_start) = (pos + 8).checked_add_signed(off_sec as isize) else {
+            break;
+        };
+        for s in 0..cnt_sec as usize {
+            let sec_pos = sec_start + s * 16;
+            let Ok(owner_id) = read_u32(envb_bytes, sec_pos + 8) else {
+                break;
+            };
+            sections.push((sec_pos, owner_id));
+        }
+        pos += 28;
+    }
+
+    let has_matching = target_weather_id.is_some_and(|wid| {
+        wid != 0 && sections.iter().any(|&(_, owner_id)| owner_id == u32::from(wid))
+    });
+
+    let mut out = Vec::new();
+    for &(sec_pos, owner_id) in &sections {
+        if has_matching && Some(owner_id) != target_weather_id.map(u32::from) {
+            continue;
+        }
+        let Ok(tl_off) = read_u32(envb_bytes, sec_pos) else {
+            continue;
+        };
+        let Ok(tl_cnt) = read_u32(envb_bytes, sec_pos + 4) else {
+            continue;
+        };
+        let tl_base = sec_pos + tl_off as usize;
+        for ti in 0..tl_cnt as usize {
+            let tl_pos = tl_base + ti * 12;
+            let (Ok(data_off), Ok(entry_cnt), Ok(index)) = (
+                read_i32(envb_bytes, tl_pos),
+                read_u32(envb_bytes, tl_pos + 4),
+                read_u32(envb_bytes, tl_pos + 8),
+            ) else {
+                continue;
+            };
+            if index != 0 {
+                continue;
+            }
+            let Some(offsets_pos) = tl_pos.checked_add_signed(data_off as isize) else {
+                continue;
+            };
+            for ki in 0..entry_cnt as usize {
+                let Ok(entry_off) = read_i32(envb_bytes, offsets_pos + ki * 4) else {
+                    continue;
+                };
+                let Some(kp) = offsets_pos.checked_add_signed(entry_off as isize) else {
+                    continue;
+                };
+                if kp + 0x2C > envb_bytes.len() {
+                    continue;
+                }
+                let (
+                    Ok(time),
+                    Ok(sun_off),
+                    Ok(amb_scale),
+                    Ok(amb_sat),
+                    Ok(amb_atten),
+                    Ok(extra_off),
+                    Ok(moon_off),
+                    Ok(extra_weight),
+                    Ok(extra_param),
+                    Ok(param0),
+                    Ok(param1),
+                ) = (
+                    read_f32(envb_bytes, kp),
+                    read_i32(envb_bytes, kp + 0x04),
+                    read_f32(envb_bytes, kp + 0x08),
+                    read_f32(envb_bytes, kp + 0x0C),
+                    read_f32(envb_bytes, kp + 0x10),
+                    read_i32(envb_bytes, kp + 0x14),
+                    read_i32(envb_bytes, kp + 0x18),
+                    read_f32(envb_bytes, kp + 0x1C),
+                    read_f32(envb_bytes, kp + 0x20),
+                    read_f32(envb_bytes, kp + 0x24),
+                    read_f32(envb_bytes, kp + 0x28),
+                ) else {
+                    continue;
+                };
+                let Some((sun_rgb, sun_int)) = read_color_intensity_raw(envb_bytes, kp, sun_off) else {
+                    continue;
+                };
+                let Some((extra_rgb, extra_int)) =
+                    read_color_intensity_raw(envb_bytes, kp, extra_off)
+                else {
+                    continue;
+                };
+                let Some((moon_rgb, moon_int)) =
+                    read_color_intensity_raw(envb_bytes, kp, moon_off)
+                else {
+                    continue;
+                };
+                let is_dawntrail = envb_bytes.get(kp + 0x2C..kp + 0x30) == Some(b"007V");
+                let hue_shift = if is_dawntrail {
+                    read_f32(envb_bytes, kp + 0x30).unwrap_or(0.5)
+                } else {
+                    0.5
+                };
+                out.push(build_global_lighting_key(
+                    time,
+                    sun_rgb,
+                    sun_int,
+                    moon_rgb,
+                    moon_int,
+                    amb_scale,
+                    amb_sat,
+                    amb_atten,
+                    extra_rgb,
+                    extra_int,
+                    extra_weight,
+                    extra_param,
+                    param0,
+                    param1,
+                    is_dawntrail,
+                    hue_shift,
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn patch_global_lighting_from_envb_bytes(
+    bytes: &[u8],
+    target_weather_id: Option<u16>,
+    env: &mut ZoneEnvironment,
+) {
+    let mut raw_keys = parse_envb_global_lighting_raw(bytes, target_weather_id);
+    if raw_keys.is_empty() {
+        return;
+    }
+    raw_keys.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    env.lighting_keys = raw_keys;
+    let eval = env.evaluate(12.0);
+    env.sunlight_color_linear = eval.key_light_rgb;
+    env.sunlight_intensity = eval.key_light_intensity;
+    env.ambient_scale = eval.ambient_scale;
+    env.ambient_saturation = eval.ambient_saturation;
 }
 
 fn color_intensity_sq(c: &physis::ColorIntensity) -> [f32; 3] {
@@ -1419,67 +1656,24 @@ pub fn apply_envb_for_weather(envb: &Envb, target_weather_id: Option<u16>, env: 
                 match &tl.data {
                     EnvTimelineElement::GlobalLighting(list) => {
                         for gl in list {
-                            let sun_int = if gl.sunlight_color.intensity.is_finite() {
-                                gl.sunlight_color.intensity.clamp(0.0, 10.0)
-                            } else {
-                                0.5
-                            };
-                            let moon_int = if gl.moonlight_color.intensity.is_finite() {
-                                gl.moonlight_color.intensity.clamp(0.0, 10.0)
-                            } else {
-                                0.2
-                            };
-                            let amb_scale =
-                                if gl.ambient_light_scale.is_finite() && gl.ambient_light_scale > 0.0
-                                {
-                                    gl.ambient_light_scale.clamp(0.2, 4.0)
-                                } else {
-                                    1.0
-                                };
-                            let amb_sat = if gl.ambient_light_saturation.is_finite() {
-                                gl.ambient_light_saturation.clamp(0.0, 2.0)
-                            } else {
-                                1.0
-                            };
-                            let amb_atten = if gl.ambient_attenuation.is_finite() {
-                                gl.ambient_attenuation.clamp(0.0, 10.0)
-                            } else {
-                                0.0
-                            };
-                            let extra_int = if gl.extra_ambient_color.intensity.is_finite() {
-                                gl.extra_ambient_color.intensity.clamp(0.0, 10.0)
-                            } else {
-                                0.0
-                            };
-                            env.lighting_keys.push(GlobalLightingKey {
-                                time_sec: gl.time.rem_euclid(DAY_SECONDS),
-                                sunlight_rgb: color_linear(&gl.sunlight_color),
-                                sunlight_intensity: sun_int,
-                                moonlight_rgb: color_linear(&gl.moonlight_color),
-                                moonlight_intensity: moon_int,
-                                ambient_scale: amb_scale,
-                                ambient_saturation: amb_sat,
-                                ambient_attenuation: amb_atten,
-                                extra_ambient_rgb: color_linear(&gl.extra_ambient_color),
-                                extra_ambient_intensity: extra_int,
-                                extra_ambient_weight: if gl.extra_ambient_color_weight.is_finite() {
-                                    gl.extra_ambient_color_weight.clamp(0.0, 1.0)
-                                } else {
-                                    0.5
-                                },
-                                extra_param: if gl.extra_param.is_finite() {
-                                    gl.extra_param.clamp(0.0, 4.0)
-                                } else {
-                                    1.0
-                                },
-                                param0: if gl.param0.is_finite() { gl.param0 } else { 50.0 },
-                                param1: if gl.param1.is_finite() { gl.param1 } else { 0.01 },
-                                hue_shift: if gl.is_dawntrail && gl.hue_shift.is_finite() {
-                                    gl.hue_shift
-                                } else {
-                                    0.5
-                                },
-                            });
+                            env.lighting_keys.push(build_global_lighting_key(
+                                gl.time,
+                                color_linear(&gl.sunlight_color),
+                                gl.sunlight_color.intensity,
+                                color_linear(&gl.moonlight_color),
+                                gl.moonlight_color.intensity,
+                                gl.ambient_light_scale,
+                                gl.ambient_light_saturation,
+                                gl.ambient_attenuation,
+                                color_linear(&gl.extra_ambient_color),
+                                gl.extra_ambient_color.intensity,
+                                gl.extra_ambient_color_weight,
+                                gl.extra_param,
+                                gl.param0,
+                                gl.param1,
+                                gl.is_dawntrail,
+                                gl.hue_shift,
+                            ));
                         }
                     }
                     EnvTimelineElement::FakeSpecular(list) => {

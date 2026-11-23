@@ -74,7 +74,14 @@ pub struct BakedLocalShadow {
     pub plane_half_extents: [f32; 2],
     pub near: f32,
     pub far: f32,
+    pub owner_furniture_id: Option<u32>,
     pub is_chandelier: bool,
+}
+
+/// Excludes a furniture lamp's own geometry from its local shadow map so internal domes
+/// (e.g., Jellyfish `fun_b0_m0710a.mdl`) do not self-occlude their point light.
+pub fn should_exclude_self_shadow(light_owner: Option<u32>, inst_owner: Option<u32>) -> bool {
+    light_owner.is_some() && inst_owner == light_owner
 }
 
 pub struct OmniShadowBank {
@@ -256,7 +263,7 @@ impl OmniShadowBank {
 
         let mut active_indices = Vec::with_capacity(64);
         for entry in &self.baked {
-            let include_furniture = show_furniture && !entry.is_chandelier;
+            let include_furniture = show_furniture;
             unsafe {
                 ctx.ClearDepthStencilView(&entry.dsv, D3D11_CLEAR_DEPTH.0, 1.0, 0);
                 ctx.OMSetRenderTargets(None, Some(&entry.dsv));
@@ -291,6 +298,7 @@ impl OmniShadowBank {
                             &mut active_indices,
                             batches,
                             include_furniture,
+                            entry.owner_furniture_id,
                         )?;
                     }
                 }
@@ -319,6 +327,7 @@ impl OmniShadowBank {
                         &mut active_indices,
                         batches,
                         include_furniture,
+                        entry.owner_furniture_id,
                     )?;
                 }
                 BakedShadowKind::Plane => {
@@ -347,6 +356,7 @@ impl OmniShadowBank {
                         &mut active_indices,
                         batches,
                         include_furniture,
+                        entry.owner_furniture_id,
                     )?;
                 }
             }
@@ -436,6 +446,7 @@ impl OmniShadowBank {
                 &mut active_indices,
                 batches,
                 show_furniture,
+                entry.owner_furniture_id,
             )?;
         }
 
@@ -624,6 +635,7 @@ fn create_omni_shadow_entry(
         plane_half_extents: [1.0, 1.0],
         near,
         far,
+        owner_furniture_id: l.owner_furniture_id,
         is_chandelier: l.is_chandelier,
     })
 }
@@ -675,6 +687,7 @@ fn create_spot_shadow_entry(
         plane_half_extents: [1.0, 1.0],
         near,
         far,
+        owner_furniture_id: l.owner_furniture_id,
         is_chandelier: l.is_chandelier,
     })
 }
@@ -731,6 +744,7 @@ fn create_plane_shadow_entry(
         plane_half_extents: [hx, hy],
         near,
         far,
+        owner_furniture_id: l.owner_furniture_id,
         is_chandelier: l.is_chandelier,
     })
 }
@@ -800,6 +814,7 @@ fn render_depth_batches(
     active_indices: &mut Vec<usize>,
     batches: &[PreparedBatch],
     show_furniture: bool,
+    owner_furniture_id: Option<u32>,
 ) -> Result<()> {
     let proj_t = light_proj.transpose();
     update_dyn(ctx, cb_shadow_proj, cast_slice(&proj_t.to_cols_array()))?;
@@ -829,6 +844,7 @@ fn render_depth_batches(
             if inst.visible
                 && !inst.is_chandelier
                 && inst.cast_omni_shadow
+                && !should_exclude_self_shadow(owner_furniture_id, inst.owner_furniture_id)
                 && (show_furniture || !inst.is_furniture)
                 && (inst.always_visible || light_frustum.intersects_aabb(inst.aabb_min, inst.aabb_max))
             {

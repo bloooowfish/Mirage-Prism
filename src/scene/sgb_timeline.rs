@@ -756,3 +756,36 @@ fn collect_layer_sg_overrides(
         }
     }
 }
+
+/// Reads retail `SharedGroupStainInfo.DefaultStainIndex` from raw `.sgb` `SCN1` housing settings
+/// (`SharedGroup::LoadSgbHousingData` `0x140703fb4..0x140704145`: `*(i32*)(SCN1_payload + 0x2c)` -> `byte[0]`).
+pub fn extract_sgb_default_stain(sgb_bytes: &[u8]) -> u8 {
+    if sgb_bytes.len() < 12 || &sgb_bytes[0..4] != b"SGB1" {
+        return 0;
+    }
+    let chunk_count = read_u32(sgb_bytes, 8).unwrap_or(0) as usize;
+    let mut pos = 12usize;
+    for _ in 0..chunk_count {
+        if pos + 8 > sgb_bytes.len() {
+            break;
+        }
+        let magic = &sgb_bytes[pos..pos + 4];
+        let sz = read_i32(sgb_bytes, pos + 4).unwrap_or(0);
+        if magic == b"SCN1" {
+            let scn_payload = pos + 8;
+            let extra_off = read_i32(sgb_bytes, scn_payload + 0x2c).unwrap_or(0);
+            if extra_off > 0 {
+                return scn_payload
+                    .checked_add(extra_off as usize)
+                    .and_then(|o| sgb_bytes.get(o).copied())
+                    .unwrap_or(0);
+            }
+            return 0;
+        }
+        if sz <= 0 {
+            break;
+        }
+        pos = pos.saturating_add(sz as usize);
+    }
+    0
+}

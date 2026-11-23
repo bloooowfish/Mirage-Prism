@@ -197,7 +197,6 @@ pub struct VfxRenderer {
     bs_vfx_subtract: ID3D11BlendState,
     bs_vfx_multiply: ID3D11BlendState,
     bs_vfx_alpha_pre9: ID3D11BlendState,
-    bs_vfx_alpha: ID3D11BlendState,
     bs_native_additive: ID3D11BlendState,
     bs_native_subtract: ID3D11BlendState,
     bs_gbuffer_decal: ID3D11BlendState,
@@ -436,13 +435,6 @@ impl VfxRenderer {
             D3D11_BLEND_ZERO,
             D3D11_BLEND_INV_SRC_ALPHA,
         )?;
-        let bs_vfx_alpha = make_blend(
-            D3D11_BLEND_SRC_ALPHA,
-            D3D11_BLEND_INV_SRC_ALPHA,
-            D3D11_BLEND_OP_ADD,
-            D3D11_BLEND_ONE,
-            D3D11_BLEND_INV_SRC_ALPHA,
-        )?;
         let bs_native_additive = make_blend(
             D3D11_BLEND_SRC_ALPHA,
             D3D11_BLEND_ONE,
@@ -551,8 +543,11 @@ impl VfxRenderer {
                     || desc.tn.enabled
                     || desc.tr.enabled
                     || desc.tp.enabled
-                    || (matches!(desc.kind, AvfxParticleKind::Model { .. })
-                        && desc.fresnel.fresnel_type != 0);
+                    || matches!(
+                        desc.kind,
+                        AvfxParticleKind::Model { is_light_model, .. }
+                            if desc.fresnel.fresnel_type != 0 || is_light_model
+                    );
                 if desc.texture_path.is_empty()
                     && !desc.tc1.use_screen_copy
                     && !has_any_extra
@@ -700,7 +695,16 @@ impl VfxRenderer {
                     * Vec4::new(desc.offset[0], desc.offset[1], desc.offset[2], 1.0))
                 .truncate();
                 let spawn_count = desc.count.max(desc.emit_count).clamp(1, 8);
-                let bound_radius = (inst_scale_x.max(inst_scale_y) * 3.0 + 1.5).max(1.5);
+                let area_pad = desc
+                    .simple
+                    .as_ref()
+                    .map_or(0.0, |s| s.area[0].max(s.area[1]).max(s.area[2]) + 1.0);
+                let ptcl_scale = desc.scale[0].max(desc.scale[1]).clamp(0.1, 8.0);
+                let bound_radius = (inst_scale_x.max(inst_scale_y) * ptcl_scale.max(2.0) * 1.5
+                    + 1.5
+                    + area_pad)
+                    .max(ptcl_scale * 0.75)
+                    .max(1.5);
                 let pool = EmitterPoolState::new(desc, spawn_count, seed);
                 quad_emitters.push(VfxQuadEmitter {
                     base_world,
@@ -760,7 +764,6 @@ impl VfxRenderer {
             bs_vfx_subtract,
             bs_vfx_multiply,
             bs_vfx_alpha_pre9,
-            bs_vfx_alpha,
             bs_native_additive,
             bs_native_subtract,
             bs_gbuffer_decal,
@@ -1269,7 +1272,10 @@ impl VfxRenderer {
             if em.is_chandelier {
                 tint_rgba[3] *= level_scale;
             }
-            if tint_rgba[3] <= 0.005 {
+            let is_shape = is_shape_emitter(em);
+            if (em.pool.is_persistent || (is_shape && em.desc.simple.is_none()))
+                && tint_rgba[3] <= 0.005
+            {
                 continue;
             }
             let color_sqrt = tint_rgba;
@@ -1281,7 +1287,6 @@ impl VfxRenderer {
             let base_sy = (em.desc.scl_curves[1].eval(frame, em.desc.scale[1]).abs()
                 * em.inst_scale_y)
                 .clamp(0.04, 2.0);
-            let is_shape = is_shape_emitter(em);
 
             if is_shape {
                 let start_vert = self.shape_verts_scratch.len() as u32;
@@ -1394,7 +1399,7 @@ impl VfxRenderer {
                                         cam_right,
                                         cam_up,
                                     );
-                                let mut p_col = compute_tint_rgba(
+                                let mut p_col = compute_particle_tint_rgba(
                                     &em.desc,
                                     em.tint_rgba,
                                     p_frame,
@@ -1476,8 +1481,13 @@ impl VfxRenderer {
                     for p in &em.pool.particles {
                         let (p_frame, p_fade, center, _r, _u, spin_z, sx, sy) =
                             eval_sim_particle_quad(em, p, emit_world, cam_right, cam_up);
-                        let mut p_col =
-                            compute_tint_rgba(&em.desc, em.tint_rgba, p_frame, p_fade, false);
+                        let mut p_col = compute_particle_tint_rgba(
+                            &em.desc,
+                            em.tint_rgba,
+                            p_frame,
+                            p_fade,
+                            false,
+                        );
                         if em.is_chandelier {
                             p_col[3] *= level_scale;
                         }
@@ -1585,18 +1595,7 @@ impl VfxRenderer {
             )?;
         }
 
-        let alpha_bs = if matches!(
-            bucket_filter,
-            Some(
-                ApricotRenderBucket::Pass6PostComposite
-                    | ApricotRenderBucket::Pass7SkyLayer
-                    | ApricotRenderBucket::Pass8PreWater
-            )
-        ) {
-            &self.bs_vfx_alpha_pre9
-        } else {
-            &self.bs_vfx_alpha
-        };
+        let alpha_bs = &self.bs_vfx_alpha_pre9;
 
         unsafe {
             ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -1658,6 +1657,8 @@ impl VfxRenderer {
                 } else {
                     [0.5, 0.5]
                 };
+                // Retail `apricot_model.shpk PS[2924]`: `lerp(cb4[2], cb4[3], pow(|N.V|, exp))`
+                // => `cb4[2]` (`edge_rgba`, |N.V|=0) = ColB (begin), `cb4[3]` (`center_rgba`, |N.V|=1) = ColE (end).
                 let fresnel_on = md.desc.fresnel.fresnel_type != 0;
                 let fresnel_exp = if fresnel_on {
                     md.desc.fresnel.exp_curve.eval(frame, 1.0).clamp(0.05, 16.0)
@@ -1665,15 +1666,15 @@ impl VfxRenderer {
                     1.0
                 };
                 let edge_rgba = if fresnel_on {
-                    let rgb = md.desc.fresnel.col_end_rgb.eval(frame, [1.0; 3]);
-                    let a = md.desc.fresnel.col_end_a.eval(frame, 1.0).clamp(0.0, 1.0);
+                    let rgb = md.desc.fresnel.col_begin_rgb.eval(frame, [1.0; 3]);
+                    let a = md.desc.fresnel.col_begin_a.eval(frame, 1.0).clamp(0.0, 1.0);
                     [rgb[0].max(0.0), rgb[1].max(0.0), rgb[2].max(0.0), a]
                 } else {
                     [1.0; 4]
                 };
                 let center_rgba = if fresnel_on {
-                    let rgb = md.desc.fresnel.col_begin_rgb.eval(frame, [1.0; 3]);
-                    let a = md.desc.fresnel.col_begin_a.eval(frame, 1.0).clamp(0.0, 1.0);
+                    let rgb = md.desc.fresnel.col_end_rgb.eval(frame, [1.0; 3]);
+                    let a = md.desc.fresnel.col_end_a.eval(frame, 1.0).clamp(0.0, 1.0);
                     [rgb[0].max(0.0), rgb[1].max(0.0), rgb[2].max(0.0), a]
                 } else {
                     [1.0; 4]
@@ -2348,18 +2349,7 @@ impl VfxRenderer {
             );
         }
 
-        let alpha_bs = if matches!(
-            bucket_filter,
-            Some(
-                ApricotRenderBucket::Pass6PostComposite
-                    | ApricotRenderBucket::Pass7SkyLayer
-                    | ApricotRenderBucket::Pass8PreWater
-            )
-        ) {
-            &self.bs_vfx_alpha_pre9
-        } else {
-            &self.bs_vfx_alpha
-        };
+        let alpha_bs = &self.bs_vfx_alpha_pre9;
 
         let mut draws = 0usize;
         let mut cur_blend: Option<AvfxBlendMode> = None;
@@ -2514,12 +2504,14 @@ fn eval_uv_set(uv_sets: &[AvfxUvSet], idx: usize, frame: f32) -> [f32; 4] {
     [sx, sy, ox, oy]
 }
 
-fn compute_tint_rgba(
+fn compute_tint_rgba_core(
     desc: &AvfxParticleDesc,
     inst_tint: [f32; 4],
     frame: f32,
     life_fade: f32,
     is_model: bool,
+    extra_rgb: [f32; 3],
+    extra_a: f32,
 ) -> [f32; 4] {
     let c = desc.col_rgb.eval(frame, desc.color);
     let a_curve = desc.col_a.eval(frame, 1.0).clamp(0.0, 1.0);
@@ -2532,13 +2524,46 @@ fn compute_tint_rgba(
         (false, true) => ((effective_bri * 0.55).clamp(0.20, 4.2), 5.0),
         (false, false) => ((effective_bri * 0.65).clamp(0.25, 1.5), 2.5),
     };
-    let alpha = (inst_tint[3] * a_curve * life_fade).clamp(0.0, 1.0);
+    let alpha = (inst_tint[3] * a_curve * extra_a * life_fade).clamp(0.0, 1.0);
     [
-        (c[0].max(0.0) * inst_tint[0] * bri_scale).min(rgb_max),
-        (c[1].max(0.0) * inst_tint[1] * bri_scale).min(rgb_max),
-        (c[2].max(0.0) * inst_tint[2] * bri_scale).min(rgb_max),
+        (c[0].max(0.0) * inst_tint[0] * extra_rgb[0].max(0.0) * bri_scale).min(rgb_max),
+        (c[1].max(0.0) * inst_tint[1] * extra_rgb[1].max(0.0) * bri_scale).min(rgb_max),
+        (c[2].max(0.0) * inst_tint[2] * extra_rgb[2].max(0.0) * bri_scale).min(rgb_max),
         alpha,
     ]
+}
+
+fn compute_tint_rgba(
+    desc: &AvfxParticleDesc,
+    inst_tint: [f32; 4],
+    frame: f32,
+    life_fade: f32,
+    is_model: bool,
+) -> [f32; 4] {
+    compute_tint_rgba_core(desc, inst_tint, frame, life_fade, is_model, [1.0, 1.0, 1.0], 1.0)
+}
+
+fn compute_particle_tint_rgba(
+    desc: &AvfxParticleDesc,
+    inst_tint: [f32; 4],
+    frame: f32,
+    life_fade: f32,
+    is_model: bool,
+) -> [f32; 4] {
+    if let Some(smpl) = &desc.simple {
+        let sc = smpl.eval_color(frame);
+        compute_tint_rgba_core(
+            desc,
+            inst_tint,
+            frame,
+            1.0,
+            is_model,
+            [sc[0], sc[1], sc[2]],
+            sc[3],
+        )
+    } else {
+        compute_tint_rgba_core(desc, inst_tint, frame, life_fade, is_model, [1.0, 1.0, 1.0], 1.0)
+    }
 }
 
 fn blend_sort_rank(kind: AvfxBlendMode) -> u8 {
@@ -2559,7 +2584,8 @@ fn eval_uv_rot(uv_sets: &[AvfxUvSet], idx: usize, frame: f32) -> (f32, f32) {
     (c, s)
 }
 
-fn eval_fresnel_params(
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn eval_fresnel_params(
     desc: &AvfxParticleDesc,
     frame: f32,
     is_model: bool,
@@ -2576,9 +2602,10 @@ fn eval_fresnel_params(
         let a_b = desc.fresnel.col_begin_a.eval(frame, 1.0).clamp(0.0, 1.0);
         let c_e = desc.fresnel.col_end_rgb.eval(frame, [1.0, 1.0, 1.0]);
         let a_e = desc.fresnel.col_end_a.eval(frame, 1.0).clamp(0.0, 1.0);
+        // Retail `lerp(edge, center, pow(|N.V|, exp))`: ColB at |N.V|=0 (edge), ColE at |N.V|=1 (center).
         (
-            [c_e[0].max(0.0), c_e[1].max(0.0), c_e[2].max(0.0), a_e],
             [c_b[0].max(0.0), c_b[1].max(0.0), c_b[2].max(0.0), a_b],
+            [c_e[0].max(0.0), c_e[1].max(0.0), c_e[2].max(0.0), a_e],
             [exp, 1.0, blend_enc, 0.0],
         )
     } else {
@@ -2853,25 +2880,30 @@ fn eval_sim_particle_quad(
     cam_right: Vec3,
     cam_up: Vec3,
 ) -> (f32, f32, Vec3, Vec3, Vec3, f32, f32, f32) {
-    let life_frames = em
-        .desc
-        .emit_override_life
-        .unwrap_or(em.desc.life_frames)
-        .max(4.0);
     let frac = (p.age_sec / p.life_sec.max(0.05)).clamp(0.0, 1.0);
-    let p_frame = frac * life_frames;
-    let p_fade = (frac * std::f32::consts::PI).sin().max(0.20);
+    let (p_frame, p_fade, base_sx, base_sy) = if let Some(smpl) = &em.desc.simple {
+        let lf = smpl.life_frames.max(2.0);
+        let bs = smpl.eval_scale(frac);
+        (frac * lf, 1.0, bs[0] * 2.0, bs[1] * 2.0)
+    } else {
+        let lf = em
+            .desc
+            .emit_override_life
+            .unwrap_or(em.desc.life_frames)
+            .max(4.0);
+        let pf = frac * lf;
+        (
+            pf,
+            (frac * std::f32::consts::PI).sin().max(0.20),
+            em.desc.scl_curves[0].eval(pf, em.desc.scale[0]).abs(),
+            em.desc.scl_curves[1].eval(pf, em.desc.scale[1]).abs(),
+        )
+    };
     let ptcl_off = eval_ptcl_pos_offset(&em.desc, p_frame);
     let local = p.pos_local + ptcl_off;
     let center = (emit_world * Vec4::new(local.x, local.y, local.z, 1.0)).truncate();
-    let sx = (em.desc.scl_curves[0].eval(p_frame, em.desc.scale[0]).abs()
-        * em.inst_scale_x
-        * p.scale_mul)
-        .clamp(0.03, 2.5);
-    let sy = (em.desc.scl_curves[1].eval(p_frame, em.desc.scale[1]).abs()
-        * em.inst_scale_y
-        * p.scale_mul)
-        .clamp(0.03, 2.5);
+    let sx = (base_sx * em.inst_scale_x * p.scale_mul).clamp(0.02, 10.0);
+    let sy = (base_sy * em.inst_scale_y * p.scale_mul).clamp(0.02, 10.0);
     let mut spin_z = 0.0f32;
     let (right, up) = match em.desc.kind {
         AvfxParticleKind::Quad => {
@@ -2896,9 +2928,38 @@ fn eval_sim_particle_quad(
             let (s, c) = spin_z.sin_cos();
             (cam_right * c + cam_up * s, cam_up * c - cam_right * s)
         }
-        _ => (cam_right, cam_up),
+        _ => {
+            if em.desc.simple.is_some() {
+                spin_z = p.rot.z;
+            }
+            (cam_right, cam_up)
+        }
     };
     (p_frame, p_fade, center, right, up, spin_z, sx, sy)
+}
+
+fn eval_desc_uv_point(
+    desc: &AvfxParticleDesc,
+    idx: usize,
+    frame: f32,
+    du: f32,
+    dv: f32,
+) -> [f32; 2] {
+    let mut uv = eval_uv_point(&desc.uv_sets, idx, frame, du, dv);
+    if idx == desc.tc1.uv_set
+        && let Some(smpl) = &desc.simple
+        && (smpl.uv_cell_u > 1 || smpl.uv_cell_v > 1)
+    {
+        let cu = u32::from(smpl.uv_cell_u.max(1));
+        let cv = u32::from(smpl.uv_cell_v.max(1));
+        let total = (cu * cv).max(1);
+        let cell = ((frame / smpl.uv_interval.max(1.0)).floor().max(0.0) as u32) % total;
+        let cx = cell % cu;
+        let cy = cell / cu;
+        uv[0] = (uv[0] + cx as f32) / cu as f32;
+        uv[1] = (uv[1] + cy as f32) / cv as f32;
+    }
+    uv
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2911,10 +2972,10 @@ fn make_shape_vert(
     dv: f32,
     dist_power: f32,
 ) -> ApricotShapeVertex {
-    let u0 = eval_uv_point(&desc.uv_sets, 0, frame, du, dv);
-    let u1 = eval_uv_point(&desc.uv_sets, 1, frame, du, dv);
-    let u2 = eval_uv_point(&desc.uv_sets, 2, frame, du, dv);
-    let u3 = eval_uv_point(&desc.uv_sets, 3, frame, du, dv);
+    let u0 = eval_desc_uv_point(desc, 0, frame, du, dv);
+    let u1 = eval_desc_uv_point(desc, 1, frame, du, dv);
+    let u2 = eval_desc_uv_point(desc, 2, frame, du, dv);
+    let u3 = eval_desc_uv_point(desc, 3, frame, du, dv);
     ApricotShapeVertex {
         pos_depth: [p.x, p.y, p.z, desc.depth_offset],
         color_int4: to_int4_scaled(col_sqrt),
@@ -2966,7 +3027,7 @@ fn push_powder_quad(
         local_pos: [lx, ly, desc.depth_offset],
         rot_xyz,
         world_center: wc,
-        uv: eval_uv_point(&desc.uv_sets, desc.tc1.uv_set, frame, du, dv),
+        uv: eval_desc_uv_point(desc, desc.tc1.uv_set, frame, du, dv),
         color_int4: vcol,
     };
     let v0 = mk_v(-hx, -hy, -0.5, 0.5);

@@ -32,12 +32,42 @@ VSOut VSMain(uint id : SV_VertexID) {
     float2 p = float2((id == 1) ? 3.0 : -1.0, (id == 2) ? 3.0 : -1.0);
     o.pos = float4(p, 0.5, 1.0);
     float2 uv = float2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
-    // Symmetric 7-tap bilinear weights matched to BloomBlur_Linear.shcd ICB:
-    // uv1.xy (0.598), uv1.zw / uv3.xy (0.891 @ +-1.45), uv2.xy / uv3.zw (0.275 @ +-3.35), uv2.zw / uv0 (0.033 @ +-5.2)
-    o.uv0 = uv - g_Step * 5.20;
-    o.uv1 = float4(uv, uv + g_Step * 1.45);
-    o.uv2 = float4(uv + g_Step * 3.35, uv + g_Step * 5.20);
-    o.uv3 = float4(uv - g_Step * 1.45, uv - g_Step * 3.35);
+    // Symmetric 7-tap bilinear weights matched to BloomBlur_Linear.shcd ICB (retail PostEffectManager):
+    // uv1.xy (0.598), uv1.zw / uv3.xy (0.891 @ +-1.40733), uv2.xy / uv3.zw (0.275 @ +-3.29421), uv2.zw / uv0 (0.033 @ +-5.20181)
+    o.uv0 = uv - g_Step * 5.20181;
+    o.uv1 = float4(uv, uv + g_Step * 1.40733);
+    o.uv2 = float4(uv + g_Step * 3.29421, uv + g_Step * 5.20181);
+    o.uv3 = float4(uv - g_Step * 1.40733, uv - g_Step * 3.29421);
+    return o;
+}
+"#;
+
+pub(super) const GAUSS_5X5_VS_HLSL: &str = r#"
+cbuffer BlurStep : register(b0) {
+    float2 g_Step;
+    float2 g_Pad;
+};
+
+struct VSOut {
+    float4 pos : SV_Position;
+    float2 uv0 : TEXCOORD0;
+    float4 uv1 : TEXCOORD1;
+    float4 uv2 : TEXCOORD2;
+    float4 uv3 : TEXCOORD3;
+    float4 uv4 : TEXCOORD4;
+};
+
+VSOut VSMain(uint id : SV_VertexID) {
+    VSOut o;
+    float2 p = float2((id == 1) ? 3.0 : -1.0, (id == 2) ? 3.0 : -1.0);
+    o.pos = float4(p, 0.5, 1.0);
+    float2 uv = float2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    float2 d = g_Step * 1.182425;
+    o.uv0 = uv + float2( d.x,  d.y);
+    o.uv1 = float4(uv, uv + float2(-d.x, 0.0));
+    o.uv2 = float4(uv + float2( d.x, 0.0), uv + float2(0.0, -d.y));
+    o.uv3 = float4(uv + float2(0.0,  d.y), uv + float2(-d.x, -d.y));
+    o.uv4 = float4(uv + float2(-d.x,  d.y), uv + float2( d.x, -d.y));
     return o;
 }
 "#;

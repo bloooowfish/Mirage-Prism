@@ -129,7 +129,8 @@ OPTIONS:
   --no-taa               Disable Halton jitter + GtaoTAA + full-frame TAA
   --no-fxaa              Disable FXAA antialiasing pass
   --vignette             Enable native Vignetting post-processing pass
-  --auto-exposure        Enable native MeasureLum + AdaptLum eye adaptation
+  --auto-exposure        Enable native MeasureLum + AdaptLum eye adaptation (default: on)
+  --no-auto-exposure     Disable native eye adaptation (use fixed exposure)
   --dof                  Enable native DepthOfField pipeline (default: off)
   --dof-focus <m>        DoF focal plane distance in meters (default: 5.0)
   --dof-aperture <f>     DoF lens aperture f-stop (1.0..=16.0, default: 2.8)
@@ -217,7 +218,7 @@ pub fn parse_args() -> Result<CliArgs> {
         no_taa: false,
         no_fxaa: false,
         vignette: false,
-        auto_exposure: false,
+        auto_exposure: true,
         dof: false,
         dof_focus: 5.0,
         dof_aperture: 2.8,
@@ -351,6 +352,7 @@ pub fn parse_args() -> Result<CliArgs> {
             "--no-fxaa" => args.no_fxaa = true,
             "--vignette" => args.vignette = true,
             "--auto-exposure" => args.auto_exposure = true,
+            "--no-auto-exposure" => args.auto_exposure = false,
             "--dof" => args.dof = true,
             "--dof-focus" => {
                 let d: f32 = next("--dof-focus", &mut it)?.parse()?;

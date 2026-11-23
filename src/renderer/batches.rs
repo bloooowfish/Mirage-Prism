@@ -94,6 +94,7 @@ pub(super) fn build_prepared_batches(
                     root_world: item.root_world,
                     stain_linear: item.stain_linear,
                     is_furniture: item.is_furniture,
+                    owner_furniture_id: item.owner_furniture_id,
                     is_chandelier: item.is_chandelier,
                     cast_dir_shadow: item.cast_dir_shadow,
                     cast_omni_shadow: item.cast_omni_shadow,

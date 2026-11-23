@@ -110,6 +110,8 @@ pub struct AvfxModel {
     pub vertices: Vec<AvfxMeshVertex>,
     pub indices: Vec<u16>,
     pub raw_vdrw: Vec<u8>,
+    pub emit_vertices: Vec<[f32; 3]>,
+    pub emit_normals: Vec<[f32; 3]>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -339,6 +341,112 @@ pub struct AvfxFresnel {
     pub col_end_a: AvfxCurve1,
 }
 
+/// FFXIV `.avfx` `Ptcl.bSCt` + `Smpl` fixed simple-particle emitter descriptor.
+#[derive(Clone, Debug)]
+pub struct AvfxSimpleParticle {
+    pub create_count: u16,
+    pub create_interval: f32,
+    pub create_interval_rand: f32,
+    pub create_interval_count: u8,
+    pub life_frames: f32,
+    pub area: [f32; 3],
+    pub vel_damp: [f32; 3],
+    pub gravity: [f32; 3],
+    pub scale_begin: [f32; 2],
+    pub scale_end: [f32; 2],
+    pub scale_curve: f32,
+    pub scale_rand_x: [f32; 2],
+    pub scale_rand_y: [f32; 2],
+    pub rot_begin_z: f32,
+    pub rot_add_z: f32,
+    pub rot_vel_z: f32,
+    pub vel_min: f32,
+    pub vel_max: f32,
+    pub inject_dir_type: i32,
+    pub inject_rad: [f32; 2],
+    pub inject_model_index: i32,
+    pub inject_positions: Vec<[f32; 3]>,
+    pub inject_normals: Vec<[f32; 3]>,
+    pub uv_cell_u: u8,
+    pub uv_cell_v: u8,
+    pub uv_interval: f32,
+    pub colors: [[f32; 4]; 4],
+    pub frames: [f32; 4],
+}
+
+impl Default for AvfxSimpleParticle {
+    fn default() -> Self {
+        Self {
+            create_count: 16,
+            create_interval: 2.0,
+            create_interval_rand: 0.0,
+            create_interval_count: 1,
+            life_frames: 30.0,
+            area: [0.0; 3],
+            vel_damp: [1.0; 3],
+            gravity: [0.0; 3],
+            scale_begin: [0.1, 0.1],
+            scale_end: [0.2, 0.2],
+            scale_curve: 0.5,
+            scale_rand_x: [1.0, 1.0],
+            scale_rand_y: [1.0, 1.0],
+            rot_begin_z: 0.0,
+            rot_add_z: 0.0,
+            rot_vel_z: 0.0,
+            vel_min: 0.0,
+            vel_max: 0.0,
+            inject_dir_type: 0,
+            inject_rad: [0.0, 0.0],
+            inject_model_index: -1,
+            inject_positions: Vec::new(),
+            inject_normals: Vec::new(),
+            uv_cell_u: 1,
+            uv_cell_v: 1,
+            uv_interval: 1.0,
+            colors: [[1.0; 4]; 4],
+            frames: [0.0, 10.0, 20.0, 30.0],
+        }
+    }
+}
+
+impl AvfxSimpleParticle {
+    /// Piecewise-linear RGBA evaluation across the 4 `Frms`/`Cols` keyframes.
+    pub fn eval_color(&self, frame: f32) -> [f32; 4] {
+        if frame <= self.frames[0] {
+            return self.colors[0];
+        }
+        for i in 0..3 {
+            let t0 = self.frames[i];
+            let t1 = self.frames[i + 1];
+            if frame <= t1 || (t1 - t0).abs() <= 1e-4 && i == 2 {
+                let u = if t1 > t0 + 1e-4 {
+                    ((frame - t0) / (t1 - t0)).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let c0 = self.colors[i];
+                let c1 = self.colors[i + 1];
+                return [
+                    c0[0] + (c1[0] - c0[0]) * u,
+                    c0[1] + (c1[1] - c0[1]) * u,
+                    c0[2] + (c1[2] - c0[2]) * u,
+                    c0[3] + (c1[3] - c0[3]) * u,
+                ];
+            }
+        }
+        self.colors[3]
+    }
+
+    /// Interpolates simple-particle half-extent `[SBX/Y] -> [SEX/Y]` with normalized age `frac`.
+    pub fn eval_scale(&self, frac: f32) -> [f32; 2] {
+        let u = frac.clamp(0.0, 1.0);
+        [
+            self.scale_begin[0] + (self.scale_end[0] - self.scale_begin[0]) * u,
+            self.scale_begin[1] + (self.scale_end[1] - self.scale_begin[1]) * u,
+        ]
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum AvfxBlendMode {
     #[default]
@@ -429,6 +537,7 @@ pub struct AvfxParticleDesc {
     pub emit_override_life: Option<f32>,
     pub emit: AvfxEmitterParams,
     pub geom: AvfxGeomData,
+    pub simple: Option<AvfxSimpleParticle>,
     pub binder_index: Option<usize>,
     pub binder_offset: [f32; 3],
 }
@@ -489,6 +598,7 @@ impl Default for AvfxParticleDesc {
             emit_override_life: None,
             emit: AvfxEmitterParams::default(),
             geom: AvfxGeomData::default(),
+            simple: None,
             binder_index: None,
             binder_offset: [0.0; 3],
         }
