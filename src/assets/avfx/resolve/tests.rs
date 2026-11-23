@@ -95,3 +95,21 @@ fn preparation_cap_preserves_definition_order() {
         assert_eq!(selected, (0..count.min(64)).collect::<Vec<_>>());
     }
 }
+
+#[test]
+fn child_with_a_timeline_entry_keeps_each_callers_binder() {
+    let emits = [emit(0.0, &[1], &[]), emit(0.0, &[], &[0])];
+    let roots = [(0, Some(0)), (1, Some(1)), (1, Some(2))];
+    let binders: Vec<_> = (0..3)
+        .map(|i| AvfxBinder {
+            position: [i as f32, 0., 0.],
+            ..Default::default()
+        })
+        .collect();
+    let instances =
+        resolve_particle_instances(&[Some(Default::default())], &emits, &roots, &binders);
+    assert_eq!(
+        instances.iter().map(|d| d.binder_index).collect::<Vec<_>>(),
+        [Some(0), Some(1), Some(2)]
+    );
+}

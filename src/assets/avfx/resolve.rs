@@ -44,7 +44,6 @@ struct Parent {
 struct Resolver<'a> {
     definitions: &'a [Option<AvfxParticleDesc>],
     emits: &'a [ParsedEmit],
-    roots: &'a [(usize, Option<usize>)],
     binders: &'a [AvfxBinder],
     first: Vec<Option<AvfxParticleDesc>>,
     extra: Vec<AvfxParticleDesc>,
@@ -88,19 +87,13 @@ impl Resolver<'_> {
             .iter()
             .filter(|l| l.enabled && l.target_idx < self.emits.len())
         {
-            let binder = self
-                .roots
-                .iter()
-                .find(|(i, b)| *i == link.target_idx && b.is_some())
-                .and_then(|(_, b)| *b)
-                .or(parent.binder);
             self.walk(
                 link.target_idx,
                 Parent {
                     world,
                     start: parent.start + link.start_frame,
                     life: link.override_life.or(parent.life),
-                    binder,
+                    binder: parent.binder,
                 },
                 path,
             );
@@ -142,7 +135,6 @@ pub(super) fn resolve_particle_instances(
     let mut resolver = Resolver {
         definitions,
         emits,
-        roots: &roots,
         binders,
         first: vec![None; definitions.len()],
         extra: Vec::new(),
