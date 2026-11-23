@@ -1,5 +1,6 @@
 use super::refresh::RefreshQueue;
 use super::selection::{assign_ranked, rank_visible_shadow_candidates};
+use super::submission::ShadowWriter;
 use super::*;
 use crate::renderer::culling::dist_sq_point_to_aabb;
 use anyhow::Context;
@@ -78,6 +79,10 @@ struct Slot {
 struct TargetSpec(BakedShadowKind, u32);
 
 impl TargetSpec {
+    fn of(entry: &BakedLocalShadow) -> Self {
+        Self(entry.kind, entry.resolution[0] as u32)
+    }
+
     fn for_light(light: &SceneLight, tier: Option<usize>) -> Self {
         match light.shape {
             SceneLightShape::Point | SceneLightShape::Line => Self(
@@ -142,7 +147,7 @@ impl OmniShadowBank {
             .filter(|entry| entry.light_idx == owner)
     }
 
-    pub fn update(&mut self, scene: ShadowScene<'_>, pass: &mut ShadowDepthPass<'_>) -> Result<()> {
+    pub fn update(&mut self, scene: ShadowScene<'_>, pass: &mut impl ShadowWriter) -> Result<()> {
         let full = self.last_furniture != Some(scene.show_furniture);
         let first = self.last_camera.is_none();
         self.revision = self.revision.wrapping_add(1);
@@ -186,7 +191,11 @@ impl OmniShadowBank {
         self.published.clear();
         self.published.resize(scene.lights.len(), None);
         for (slot, map) in self.slots.iter().enumerate() {
-            if let Some(ready) = &map.ready {
+            if let Some(ready) = &map.ready
+                && map
+                    .assignment
+                    .is_some_and(|a| ready.light_idx == a.light && ready.tier0_slot == a.tier)
+            {
                 self.published[ready.light_idx] = Some(slot);
             }
         }
@@ -241,22 +250,19 @@ impl OmniShadowBank {
                 }
             }
             let spec = TargetSpec::for_light(l, a.tier);
-            if let Some(entry) = &self.slots[i].ready {
-                let same_owner = entry.light_idx == a.light;
-                let same_spec = spec == TargetSpec(entry.kind, entry.resolution[0] as u32);
-                if !same_owner || (active && !same_spec) {
-                    self.retire_map(i);
-                }
-            }
+            // Keep the last complete map and its metadata until replacement allocation succeeds.
+            let matches = self.slots[i].ready.as_ref().is_some_and(|entry| {
+                entry.light_idx == a.light && (!active || spec == TargetSpec::of(entry))
+            });
             if active
-                && (self.slots[i].ready.is_none()
+                && (!matches
                     || full
                     || (plane_due && l.shape == SceneLightShape::Flat)
                     || scene.changes.affects(a.light, l))
             {
                 self.refresh.request(i, self.revision);
             }
-            if let Some(ready) = &mut self.slots[i].ready {
+            if let Some(ready) = self.slots[i].ready.as_mut().filter(|_| matches) {
                 if active {
                     a.fade = step_shadow_fade(a.fade, true, scene.dt);
                 }
@@ -280,19 +286,28 @@ impl OmniShadowBank {
 
     fn bake_slot(
         &mut self,
-        pass: &mut ShadowDepthPass<'_>,
+        pass: &mut impl ShadowWriter,
         i: usize,
         a: Assignment,
         scene: &ShadowScene<'_>,
     ) -> Result<()> {
         let light = &scene.lights[a.light];
         let spec = TargetSpec::for_light(light, a.tier);
-        let target = if let Some(entry) = self.slots[i].ready.take() {
+        let reusable = self.slots[i]
+            .ready
+            .as_ref()
+            .is_some_and(|entry| TargetSpec::of(entry) == spec);
+        let target = if reusable {
+            // The first write invalidates the entire map, even when only one face was cleared.
+            let entry = self.slots[i]
+                .ready
+                .take()
+                .expect("checked compatible target");
             (entry.dsv, entry.srv)
         } else if let Some(index) = self.spare.iter().position(|(s, _)| *s == spec) {
             self.spare.swap_remove(index).1
         } else {
-            create_depth_target(pass.device, spec.1)?
+            pass.create_target(spec.1)?
         };
         let mut entry = match spec.0 {
             BakedShadowKind::Omni => create_omni_shadow_entry(target, a.light, light, a.tier),
@@ -304,6 +319,7 @@ impl OmniShadowBank {
         entry.fade = a.fade;
         // A partially overwritten target remains private on error. The queue keeps its revision for retry.
         pass.bake(&entry, &mut self.indices)?;
+        self.retire_map(i);
         self.slots[i].ready = Some(entry);
         Ok(())
     }
@@ -311,3 +327,6 @@ impl OmniShadowBank {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod rollback;

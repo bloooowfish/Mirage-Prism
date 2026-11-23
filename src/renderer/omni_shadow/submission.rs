@@ -14,13 +14,18 @@ pub(in crate::renderer) struct ShadowDepthPass<'a> {
     pub show_furniture: bool,
 }
 
-impl ShadowDepthPass<'_> {
+pub(in crate::renderer) trait ShadowWriter {
+    fn create_target(&self, size: u32) -> Result<ShadowTexture>;
+    fn bake(&mut self, entry: &BakedLocalShadow, indices: &mut Vec<usize>) -> Result<()>;
+}
+
+impl ShadowWriter for ShadowDepthPass<'_> {
+    fn create_target(&self, size: u32) -> Result<ShadowTexture> {
+        create_depth_target(self.device, size)
+    }
+
     /// Submit every face before exposing the entry to the lighting pass.
-    pub(super) fn bake(
-        &mut self,
-        entry: &BakedLocalShadow,
-        indices: &mut Vec<usize>,
-    ) -> Result<()> {
+    fn bake(&mut self, entry: &BakedLocalShadow, indices: &mut Vec<usize>) -> Result<()> {
         // SAFETY: The depth view and pipeline objects share this immediate context's device.
         // Subsequent draws bind their own vertex layout and buffers before submission.
         unsafe {
