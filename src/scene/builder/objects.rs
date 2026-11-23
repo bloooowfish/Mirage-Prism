@@ -37,19 +37,13 @@ impl SceneBuilder<'_> {
     ) -> Result<()> {
         let InheritanceContext {
             parent_world,
-            depth,
             is_furniture,
             owner_furniture_id,
             is_chandelier,
             tag_prefix,
             ..
         } = ctx.inherited;
-        let LayerContext {
-            stain_linear,
-            action,
-            fixtures,
-            ..
-        } = *ctx;
+        let stain_linear = ctx.stain_linear;
         let ObjectAnimation {
             static_world,
             sgb_initial,
@@ -106,46 +100,8 @@ impl SceneBuilder<'_> {
             return Ok(());
         };
 
-        let path_action = if depth == 0
-            && let Some(fix) = fixtures
-        {
-            classify_interior_bgpart_path(self.assets, &mdl_path, &fix.interior)
-        } else {
-            None
-        };
-        let eff_action = path_action.as_ref().unwrap_or(action);
-
-        let mut material_overrides = HashMap::new();
-        match eff_action {
-            LayerAction::OverrideBgChangeMtrl(mtrl_path) => {
-                let slot = meta.bg_change_material_index as usize;
-                if slot < meta.material_count {
-                    material_overrides.insert(slot, mtrl_path.clone());
-                }
-            }
-            LayerAction::None | LayerAction::ReplaceChandelierSgb(_) => {}
-        }
-
-        if custom.material_item_key != 0 && material_overrides.is_empty() {
-            let slot = meta.bg_change_material_index as usize;
-            if let Some(default_mtrl) = meta.material_paths.get(slot)
-                && let Some(resolved) = self
-                    .assets
-                    .resolve_custom_material(default_mtrl, custom.material_item_key)
-            {
-                material_overrides.insert(slot, resolved);
-            } else {
-                for (idx, default_mtrl) in meta.material_paths.iter().enumerate() {
-                    if let Some(resolved) = self
-                        .assets
-                        .resolve_custom_material(default_mtrl, custom.material_item_key)
-                    {
-                        material_overrides.insert(idx, resolved);
-                        break;
-                    }
-                }
-            }
-        }
+        let material_overrides =
+            self.bg_material_overrides(&mdl_path, &meta, ctx, custom.material_item_key);
 
         let cast_dir_shadow =
             bg.world_light_shadow_mode != ShadowMode::ForceOff && (meta.mdl_flags1 & 0x01) == 0;
@@ -186,6 +142,60 @@ impl SceneBuilder<'_> {
             tag,
         });
         Ok(())
+    }
+
+    fn bg_material_overrides(
+        &mut self,
+        mdl_path: &str,
+        meta: &crate::scene::MdlQuickMeta,
+        ctx: &LayerContext<'_>,
+        material_item_key: u16,
+    ) -> HashMap<usize, String> {
+        let depth = ctx.inherited.depth;
+        let action = ctx.action;
+        let fixtures = ctx.fixtures;
+        let path_action = if depth == 0
+            && let Some(fix) = fixtures
+        {
+            classify_interior_bgpart_path(self.assets, mdl_path, &fix.interior)
+        } else {
+            None
+        };
+        let eff_action = path_action.as_ref().unwrap_or(action);
+
+        let mut material_overrides = HashMap::new();
+        match eff_action {
+            LayerAction::OverrideBgChangeMtrl(mtrl_path) => {
+                let slot = meta.bg_change_material_index as usize;
+                if slot < meta.material_count {
+                    material_overrides.insert(slot, mtrl_path.clone());
+                }
+            }
+            LayerAction::None | LayerAction::ReplaceChandelierSgb(_) => {}
+        }
+
+        if material_item_key != 0 && material_overrides.is_empty() {
+            let slot = meta.bg_change_material_index as usize;
+            if let Some(default_mtrl) = meta.material_paths.get(slot)
+                && let Some(resolved) = self
+                    .assets
+                    .resolve_custom_material(default_mtrl, material_item_key)
+            {
+                material_overrides.insert(slot, resolved);
+            } else {
+                for (idx, default_mtrl) in meta.material_paths.iter().enumerate() {
+                    if let Some(resolved) = self
+                        .assets
+                        .resolve_custom_material(default_mtrl, material_item_key)
+                    {
+                        material_overrides.insert(idx, resolved);
+                        break;
+                    }
+                }
+            }
+        }
+
+        material_overrides
     }
 
     pub(super) fn add_light(

@@ -174,81 +174,60 @@ pub fn parse_envb_global_lighting_raw(
                 let Some(kp) = offsets_pos.checked_add_signed(entry_off as isize) else {
                     continue;
                 };
-                if kp + 0x2C > envb_bytes.len() {
-                    continue;
+                if let Some(key) = read_global_lighting_key(envb_bytes, kp) {
+                    out.push(key);
                 }
-                let (
-                    Ok(time),
-                    Ok(sun_off),
-                    Ok(amb_scale),
-                    Ok(amb_sat),
-                    Ok(amb_atten),
-                    Ok(extra_off),
-                    Ok(moon_off),
-                    Ok(extra_weight),
-                    Ok(extra_param),
-                    Ok(param0),
-                    Ok(param1),
-                ) = (
-                    read_f32(envb_bytes, kp),
-                    read_i32(envb_bytes, kp + 0x04),
-                    read_f32(envb_bytes, kp + 0x08),
-                    read_f32(envb_bytes, kp + 0x0C),
-                    read_f32(envb_bytes, kp + 0x10),
-                    read_i32(envb_bytes, kp + 0x14),
-                    read_i32(envb_bytes, kp + 0x18),
-                    read_f32(envb_bytes, kp + 0x1C),
-                    read_f32(envb_bytes, kp + 0x20),
-                    read_f32(envb_bytes, kp + 0x24),
-                    read_f32(envb_bytes, kp + 0x28),
-                )
-                else {
-                    continue;
-                };
-                let Some((sun_rgb, sun_int)) = read_color_intensity_raw(envb_bytes, kp, sun_off)
-                else {
-                    continue;
-                };
-                let Some((extra_rgb, extra_int)) =
-                    read_color_intensity_raw(envb_bytes, kp, extra_off)
-                else {
-                    continue;
-                };
-                let Some((moon_rgb, moon_int)) = read_color_intensity_raw(envb_bytes, kp, moon_off)
-                else {
-                    continue;
-                };
-                let is_dawntrail = envb_bytes.get(kp + 0x2C..kp + 0x30) == Some(b"007V");
-                let hue_shift = if is_dawntrail {
-                    read_f32(envb_bytes, kp + 0x30).unwrap_or(0.5)
-                } else {
-                    0.5
-                };
-                out.push(
-                    GlobalLightingChannels {
-                        time,
-                        sunlight_rgb: sun_rgb,
-                        sun_raw_int: sun_int,
-                        moonlight_rgb: moon_rgb,
-                        moon_raw_int: moon_int,
-                        ambient_light_scale: amb_scale,
-                        ambient_light_saturation: amb_sat,
-                        ambient_attenuation: amb_atten,
-                        extra_ambient_rgb: extra_rgb,
-                        extra_raw_int: extra_int,
-                        extra_weight,
-                        extra_param,
-                        param0,
-                        param1,
-                        is_dawntrail,
-                        hue_shift,
-                    }
-                    .into_key(),
-                );
             }
         }
     }
     out
+}
+
+fn read_global_lighting_key(envb_bytes: &[u8], kp: usize) -> Option<GlobalLightingKey> {
+    if kp + 0x2c > envb_bytes.len() {
+        return None;
+    }
+    let time = read_f32(envb_bytes, kp).ok()?;
+    let channel =
+        |offset| read_color_intensity_raw(envb_bytes, kp, read_i32(envb_bytes, kp + offset).ok()?);
+    let (sun_rgb, sun_int) = channel(0x04)?;
+    let (extra_rgb, extra_int) = channel(0x14)?;
+    let (moon_rgb, moon_int) = channel(0x18)?;
+    let scalar = |offset| read_f32(envb_bytes, kp + offset).ok();
+    let amb_scale = scalar(0x08)?;
+    let amb_sat = scalar(0x0c)?;
+    let amb_atten = scalar(0x10)?;
+    let extra_weight = scalar(0x1c)?;
+    let extra_param = scalar(0x20)?;
+    let param0 = scalar(0x24)?;
+    let param1 = scalar(0x28)?;
+    let is_dawntrail = envb_bytes.get(kp + 0x2C..kp + 0x30) == Some(b"007V");
+    let hue_shift = if is_dawntrail {
+        read_f32(envb_bytes, kp + 0x30).unwrap_or(0.5)
+    } else {
+        0.5
+    };
+    Some(
+        GlobalLightingChannels {
+            time,
+            sunlight_rgb: sun_rgb,
+            sun_raw_int: sun_int,
+            moonlight_rgb: moon_rgb,
+            moon_raw_int: moon_int,
+            ambient_light_scale: amb_scale,
+            ambient_light_saturation: amb_sat,
+            ambient_attenuation: amb_atten,
+            extra_ambient_rgb: extra_rgb,
+            extra_raw_int: extra_int,
+            extra_weight,
+            extra_param,
+            param0,
+            param1,
+            is_dawntrail,
+            hue_shift,
+        }
+        .into_key(),
+    )
 }
 
 pub(super) fn patch_global_lighting_from_envb_bytes(

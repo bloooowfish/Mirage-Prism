@@ -53,34 +53,7 @@ impl SceneBuilder<'_> {
         if depth == 0
             && let Some(fix) = fixtures
         {
-            if raw_sgb.contains("_ci_wid") {
-                if fix.window_style > 0
-                    && let Some(rep) = self.assets.interior_window_sgb(fix.window_style.into())
-                {
-                    target_sgb = rep;
-                }
-                if fix.window_stain > 0 {
-                    sg_stain_id = fix.window_stain;
-                }
-            } else if raw_sgb.contains("_ci_dor") {
-                if fix.door_style > 0
-                    && let Some(rep) = self.assets.interior_door_sgb(fix.door_style.into())
-                {
-                    target_sgb = rep;
-                }
-                if fix.door_stain > 0 {
-                    sg_stain_id = fix.door_stain;
-                }
-            } else if raw_sgb.contains("_cb_dor") {
-                if fix.door_style > 0
-                    && let Some(rep) = self.assets.interior_door_back_sgb(fix.door_style.into())
-                {
-                    target_sgb = rep;
-                }
-                if fix.door_stain > 0 {
-                    sg_stain_id = fix.door_stain;
-                }
-            }
+            (target_sgb, sg_stain_id) = self.fixture_sgb(&raw_sgb, target_sgb, sg_stain_id, fix);
         }
 
         if depth == 0
@@ -167,5 +140,40 @@ impl SceneBuilder<'_> {
             eprintln!("[scene] warning: missing/bad child SGB {target_sgb}: {err:#}");
         }
         Ok(())
+    }
+
+    fn fixture_sgb(
+        &mut self,
+        raw_sgb: &str,
+        selected: String,
+        stain: u8,
+        fix: &super::ResolvedInteriorFixtures,
+    ) -> (String, u8) {
+        let (replacement, fixture_stain) = if raw_sgb.contains("_ci_wid") {
+            let model = (fix.window_style > 0)
+                .then(|| self.assets.interior_window_sgb(fix.window_style.into()))
+                .flatten();
+            (model, fix.window_stain)
+        } else if raw_sgb.contains("_ci_dor") {
+            let model = (fix.door_style > 0)
+                .then(|| self.assets.interior_door_sgb(fix.door_style.into()))
+                .flatten();
+            (model, fix.door_stain)
+        } else if raw_sgb.contains("_cb_dor") {
+            let model = (fix.door_style > 0)
+                .then(|| self.assets.interior_door_back_sgb(fix.door_style.into()))
+                .flatten();
+            (model, fix.door_stain)
+        } else {
+            return (selected, stain);
+        };
+        (
+            replacement.unwrap_or(selected),
+            if fixture_stain == 0 {
+                stain
+            } else {
+                fixture_stain
+            },
+        )
     }
 }

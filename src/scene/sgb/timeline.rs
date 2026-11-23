@@ -220,11 +220,317 @@ impl ParsedTmbNode {
     }
 }
 
+struct TimelineNodes {
+    duration_sec: f32,
+    actors: HashMap<i32, Vec<u16>>,
+    tracks: HashMap<u16, Vec<u16>>,
+    nodes: HashMap<u16, ParsedTmbNode>,
+    curves: HashMap<u16, TmfcTrack>,
+}
+impl TimelineNodes {
+    fn decode(data: &[u8], tmb_p: usize, collect_tracks: bool) -> Option<Self> {
+        if tmb_p + 12 > data.len() || data.get(tmb_p..tmb_p + 4) != Some(b"TMLB") {
+            return None;
+        }
+        let tmb_size = read_u32(data, tmb_p + 4).unwrap_or(0) as usize;
+        let tmb_end = if tmb_size >= 12 {
+            tmb_p.saturating_add(tmb_size).min(data.len())
+        } else {
+            data.len()
+        };
+        let node_count = read_u32(data, tmb_p + 8).unwrap_or(0) as usize;
+
+        let mut timeline_dur_frames: u16 = 0;
+        let mut tmac_map: HashMap<i32, Vec<u16>> = HashMap::new();
+        let mut tmtr_map: HashMap<u16, Vec<u16>> = HashMap::new();
+        let mut nodes: HashMap<u16, ParsedTmbNode> = HashMap::new();
+        let mut tmfcs: HashMap<u16, TmfcTrack> = HashMap::new();
+
+        let mut p = tmb_p + 12;
+        for _ in 0..node_count {
+            if p + 8 > data.len() {
+                break;
+            }
+            let tag: [u8; 4] = [data[p], data[p + 1], data[p + 2], data[p + 3]];
+            let nsz = read_u32(data, p + 4).unwrap_or(0) as usize;
+            if nsz < 8 || p + nsz > data.len() {
+                break;
+            }
+            match &tag {
+                b"TMDH" if nsz >= 16 => {
+                    timeline_dur_frames = read_u16(data, p + 12).unwrap_or(0);
+                }
+                b"TMAC" if nsz >= 28 => {
+                    let time = read_u16(data, p + 10).unwrap_or(0) as i32;
+                    let loff = read_i32(data, p + 20).unwrap_or(0);
+                    let lcnt = read_i32(data, p + 24).unwrap_or(0).max(0) as usize;
+                    let ids = read_u16_list(data, p + 8, loff, lcnt);
+                    tmac_map.entry(time).or_default().extend(ids);
+                }
+                b"TMTR" if nsz >= 24 => {
+                    let id = read_u16(data, p + 8).unwrap_or(0);
+                    let loff = read_i32(data, p + 12).unwrap_or(0);
+                    let lcnt = read_i32(data, p + 16).unwrap_or(0).max(0) as usize;
+                    let ids = read_u16_list(data, p + 8, loff, lcnt);
+                    tmtr_map.entry(id).or_default().extend(ids);
+                }
+                b"TMFC" if collect_tracks && nsz >= 20 => {
+                    let id = read_u16(data, p + 8).unwrap_or(0);
+                    if let Some(parsed) = parse_tmfc(data, p, tmb_end) {
+                        tmfcs.insert(id, parsed);
+                    }
+                }
+                b"C013" if collect_tracks && nsz >= 28 => {
+                    let nid = read_u16(data, p + 8).unwrap_or(0);
+                    let c_time = read_u16(data, p + 10).unwrap_or(0);
+                    let duration = read_i32(data, p + 12).unwrap_or(0);
+                    let tmfc_id = read_i32(data, p + 20).unwrap_or(-1);
+                    let placement = read_i32(data, p + 24).unwrap_or(7);
+                    nodes.insert(
+                        nid,
+                        ParsedTmbNode::ModelAnim {
+                            time: c_time,
+                            duration,
+                            tmfc_id,
+                            placement,
+                        },
+                    );
+                }
+                _ if tag[0] == b'C' && nsz >= 24 => {
+                    let nid = read_u16(data, p + 8).unwrap_or(0);
+                    let c_time = read_u16(data, p + 10).unwrap_or(0);
+                    let arg2 = read_u32(data, p + 20).unwrap_or(0);
+                    nodes.insert(
+                        nid,
+                        ParsedTmbNode::Control {
+                            tag,
+                            time: c_time,
+                            arg2,
+                        },
+                    );
+                }
+                _ => {}
+            }
+            p += nsz;
+        }
+
+        Some(Self {
+            duration_sec: f32::from(timeline_dur_frames) / 30.0,
+            actors: tmac_map,
+            tracks: tmtr_map,
+            nodes,
+            curves: tmfcs,
+        })
+    }
+    fn events(&self, tmac_time: i32) -> Vec<ParsedTmbNode> {
+        let Some(tmtr_ids) = self.actors.get(&tmac_time) else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        for &tr_id in tmtr_ids {
+            if let Some(c_ids) = self.tracks.get(&tr_id) {
+                for &cid in c_ids {
+                    if let Some(&cn) = self.nodes.get(&cid) {
+                        events.push(cn);
+                    }
+                }
+            }
+        }
+        events.sort_by_key(ParsedTmbNode::time);
+
+        events
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Playback {
+    loop_anim: bool,
+    forced_state: bool,
+    collect_tracks: bool,
+}
+
+#[derive(Default)]
+struct InstanceTracks {
+    visibility: Vec<(f32, bool)>,
+    light: Vec<(f32, bool)>,
+    emissive: Vec<(f32, bool)>,
+    vfx: Vec<(f32, bool)>,
+    model: Vec<TmfcTrack>,
+}
+impl InstanceTracks {
+    fn apply_event(
+        &mut self,
+        inst_id: u32,
+        event: ParsedTmbNode,
+        parsed: &TimelineNodes,
+        settings: Playback,
+        initial: &mut super::SgbInitialState,
+    ) {
+        match event {
+            ParsedTmbNode::ModelAnim {
+                time,
+                duration,
+                tmfc_id,
+                placement,
+            } => {
+                if settings.collect_tracks
+                    && let Ok(tid) = u16::try_from(tmfc_id)
+                    && let Some(raw) = parsed.curves.get(&tid)
+                {
+                    let mut track = raw.clone();
+                    track.start_sec = f32::from(time) / 30.0;
+                    track.loop_anim = settings.loop_anim;
+                    track.channel_mask = if placement > 0 {
+                        (placement as u8) & 0x07
+                    } else {
+                        0x07
+                    };
+                    // Preserve exact C013/TMDH loop duration (do NOT inflate to post-duration wraparound keys).
+                    track.duration_sec = if duration > 0 {
+                        duration as f32 / 30.0
+                    } else if parsed.duration_sec > 0.0 {
+                        parsed.duration_sec
+                    } else {
+                        track.max_time_sec()
+                    };
+                    if track.has_motion() || settings.forced_state {
+                        self.model.push(track);
+                    }
+                }
+            }
+            ParsedTmbNode::Control { tag, time, arg2 } => {
+                self.apply_control(inst_id, tag, time, arg2, settings, initial)
+            }
+        }
+    }
+    fn apply_control(
+        &mut self,
+        inst_id: u32,
+        tag: [u8; 4],
+        time: u16,
+        arg2: u32,
+        settings: Playback,
+        initial: &mut super::SgbInitialState,
+    ) {
+        let t_sec = f32::from(time) / 30.0;
+        let val = (arg2 & 0xFF) != 0;
+        match &tag {
+            b"C019" => {
+                if time == 0 || settings.forced_state {
+                    initial.visibility.insert(inst_id, val);
+                }
+                if settings.collect_tracks {
+                    self.visibility.push((t_sec, val));
+                }
+            }
+            b"C109" => {
+                if time == 0 || (settings.forced_state && !settings.loop_anim) {
+                    initial.light_active.insert(inst_id, val);
+                }
+                if settings.collect_tracks {
+                    self.light.push((t_sec, val));
+                }
+            }
+            b"C110" => {
+                if time == 0 || (settings.forced_state && !settings.loop_anim) {
+                    if !val {
+                        initial.emissive_off.insert(inst_id);
+                    } else {
+                        initial.emissive_off.remove(&inst_id);
+                    }
+                }
+                if settings.collect_tracks {
+                    self.emissive.push((t_sec, val));
+                }
+            }
+            b"C058" => {
+                if time == 0 || (settings.forced_state && !settings.loop_anim) {
+                    initial.vfx_active.insert(inst_id, true);
+                }
+                if settings.collect_tracks {
+                    self.vfx.push((t_sec, true));
+                }
+            }
+            b"C059" => {
+                if (arg2 & 0xFF) == 1 {
+                    if time == 0 {
+                        initial.vfx_active.insert(inst_id, false);
+                    }
+                    if settings.collect_tracks {
+                        self.vfx.push((t_sec, false));
+                    }
+                }
+            }
+            b"C140" => {
+                if time == 0 {
+                    initial.vfx_active.insert(inst_id, false);
+                }
+                if settings.collect_tracks {
+                    self.vfx.push((t_sec, false));
+                }
+            }
+            _ => {}
+        }
+    }
+    fn store(
+        self,
+        inst_id: u32,
+        timeline_dur_sec: f32,
+        settings: Playback,
+        out: &mut SgbTimelineData,
+    ) {
+        let make_bool_track = |keys: Vec<(f32, bool)>| -> Option<BoolTrack> {
+            if keys.len() > 1
+                || keys
+                    .first()
+                    .is_some_and(|(t, _)| *t > 0.0 || settings.forced_state)
+            {
+                let last_t = keys.last().map(|k| k.0).unwrap_or(0.0);
+                Some(BoolTrack {
+                    duration_sec: timeline_dur_sec.max(last_t),
+                    loop_anim: settings.loop_anim,
+                    keys,
+                })
+            } else {
+                None
+            }
+        };
+        let vis = make_bool_track(self.visibility);
+        let light = make_bool_track(self.light);
+        let emissive = make_bool_track(self.emissive);
+        let vfx_active = make_bool_track(self.vfx);
+        if !self.model.is_empty()
+            || vis.is_some()
+            || light.is_some()
+            || emissive.is_some()
+            || vfx_active.is_some()
+        {
+            let entry = out.tracks.entry(inst_id).or_default();
+            if !self.model.is_empty() {
+                if entry.tmfc.is_none() {
+                    entry.tmfc = Some(self.model[0].clone());
+                }
+                entry.tmfc_tracks.extend(self.model);
+            }
+            if let Some(v) = vis {
+                entry.visibility = Some(v);
+            }
+            if let Some(l) = light {
+                entry.light_active = Some(l);
+            }
+            if let Some(e) = emissive {
+                entry.emissive = Some(e);
+            }
+            if let Some(va) = vfx_active {
+                entry.vfx_active = Some(va);
+            }
+        }
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
-    clippy::too_many_lines,
-    clippy::cognitive_complexity,
-    reason = "remediation: separate TMLB decoding and controller track construction"
+    reason = "the SGB parser supplies the instance and timeline offsets with playback flags"
 )]
 pub(super) fn apply_timeline(
     data: &[u8],
@@ -243,93 +549,15 @@ pub(super) fn apply_timeline(
     let Some(tmb_p) = tp.checked_add_signed(tmb_off as isize) else {
         return;
     };
-    if tmb_p + 12 > data.len() || data.get(tmb_p..tmb_p + 4) != Some(b"TMLB") {
+
+    let Some(parsed) = TimelineNodes::decode(data, tmb_p, collect_tracks) else {
         return;
-    }
-    let tmb_size = read_u32(data, tmb_p + 4).unwrap_or(0) as usize;
-    let tmb_end = if tmb_size >= 12 {
-        tmb_p.saturating_add(tmb_size).min(data.len())
-    } else {
-        data.len()
     };
-    let node_count = read_u32(data, tmb_p + 8).unwrap_or(0) as usize;
-
-    let mut timeline_dur_frames: u16 = 0;
-    let mut tmac_map: HashMap<i32, Vec<u16>> = HashMap::new();
-    let mut tmtr_map: HashMap<u16, Vec<u16>> = HashMap::new();
-    let mut nodes: HashMap<u16, ParsedTmbNode> = HashMap::new();
-    let mut tmfcs: HashMap<u16, TmfcTrack> = HashMap::new();
-
-    let mut p = tmb_p + 12;
-    for _ in 0..node_count {
-        if p + 8 > data.len() {
-            break;
-        }
-        let tag: [u8; 4] = [data[p], data[p + 1], data[p + 2], data[p + 3]];
-        let nsz = read_u32(data, p + 4).unwrap_or(0) as usize;
-        if nsz < 8 || p + nsz > data.len() {
-            break;
-        }
-        match &tag {
-            b"TMDH" if nsz >= 16 => {
-                timeline_dur_frames = read_u16(data, p + 12).unwrap_or(0);
-            }
-            b"TMAC" if nsz >= 28 => {
-                let time = read_u16(data, p + 10).unwrap_or(0) as i32;
-                let loff = read_i32(data, p + 20).unwrap_or(0);
-                let lcnt = read_i32(data, p + 24).unwrap_or(0).max(0) as usize;
-                let ids = read_u16_list(data, p + 8, loff, lcnt);
-                tmac_map.entry(time).or_default().extend(ids);
-            }
-            b"TMTR" if nsz >= 24 => {
-                let id = read_u16(data, p + 8).unwrap_or(0);
-                let loff = read_i32(data, p + 12).unwrap_or(0);
-                let lcnt = read_i32(data, p + 16).unwrap_or(0).max(0) as usize;
-                let ids = read_u16_list(data, p + 8, loff, lcnt);
-                tmtr_map.entry(id).or_default().extend(ids);
-            }
-            b"TMFC" if collect_tracks && nsz >= 20 => {
-                let id = read_u16(data, p + 8).unwrap_or(0);
-                if let Some(parsed) = parse_tmfc(data, p, tmb_end) {
-                    tmfcs.insert(id, parsed);
-                }
-            }
-            b"C013" if collect_tracks && nsz >= 28 => {
-                let nid = read_u16(data, p + 8).unwrap_or(0);
-                let c_time = read_u16(data, p + 10).unwrap_or(0);
-                let duration = read_i32(data, p + 12).unwrap_or(0);
-                let tmfc_id = read_i32(data, p + 20).unwrap_or(-1);
-                let placement = read_i32(data, p + 24).unwrap_or(7);
-                nodes.insert(
-                    nid,
-                    ParsedTmbNode::ModelAnim {
-                        time: c_time,
-                        duration,
-                        tmfc_id,
-                        placement,
-                    },
-                );
-            }
-            _ if tag[0] == b'C' && nsz >= 24 => {
-                let nid = read_u16(data, p + 8).unwrap_or(0);
-                let c_time = read_u16(data, p + 10).unwrap_or(0);
-                let arg2 = read_u32(data, p + 20).unwrap_or(0);
-                nodes.insert(
-                    nid,
-                    ParsedTmbNode::Control {
-                        tag,
-                        time: c_time,
-                        arg2,
-                    },
-                );
-            }
-            _ => {}
-        }
-        p += nsz;
-    }
-
-    let timeline_dur_sec = f32::from(timeline_dur_frames) / 30.0;
-
+    let settings = Playback {
+        loop_anim,
+        forced_state,
+        collect_tracks,
+    };
     for j in 0..inst_cnt {
         let rec = inst_base + j * 8;
         if rec + 8 > data.len() {
@@ -341,167 +569,13 @@ pub(super) fn apply_timeline(
         let Ok(inst_id) = read_u32(data, rec + 4) else {
             break;
         };
-        let Some(tmtr_ids) = tmac_map.get(&tmac_time) else {
-            continue;
-        };
-        let mut events = Vec::new();
-        for &tr_id in tmtr_ids {
-            if let Some(c_ids) = tmtr_map.get(&tr_id) {
-                for &cid in c_ids {
-                    if let Some(&cn) = nodes.get(&cid) {
-                        events.push(cn);
-                    }
-                }
-            }
+
+        let mut tracks = InstanceTracks::default();
+        for event in parsed.events(tmac_time) {
+            tracks.apply_event(inst_id, event, &parsed, settings, &mut out.initial);
         }
-        events.sort_by_key(ParsedTmbNode::time);
-
-        let mut c019_keys = Vec::new();
-        let mut c109_keys = Vec::new();
-        let mut c110_keys = Vec::new();
-        let mut vfx_keys = Vec::new();
-        let mut tmfc_tracks: Vec<TmfcTrack> = Vec::new();
-
-        for ev in events {
-            match ev {
-                ParsedTmbNode::ModelAnim {
-                    time,
-                    duration,
-                    tmfc_id,
-                    placement,
-                } => {
-                    if collect_tracks
-                        && let Ok(tid) = u16::try_from(tmfc_id)
-                        && let Some(raw) = tmfcs.get(&tid)
-                    {
-                        let mut track = raw.clone();
-                        track.start_sec = f32::from(time) / 30.0;
-                        track.loop_anim = loop_anim;
-                        track.channel_mask = if placement > 0 {
-                            (placement as u8) & 0x07
-                        } else {
-                            0x07
-                        };
-                        // Preserve exact C013/TMDH loop duration (do NOT inflate to post-duration wraparound keys).
-                        track.duration_sec = if duration > 0 {
-                            duration as f32 / 30.0
-                        } else if timeline_dur_sec > 0.0 {
-                            timeline_dur_sec
-                        } else {
-                            track.max_time_sec()
-                        };
-                        if track.has_motion() || forced_state {
-                            tmfc_tracks.push(track);
-                        }
-                    }
-                }
-                ParsedTmbNode::Control { tag, time, arg2 } => {
-                    let t_sec = f32::from(time) / 30.0;
-                    let val = (arg2 & 0xFF) != 0;
-                    match &tag {
-                        b"C019" => {
-                            if time == 0 || forced_state {
-                                out.initial.visibility.insert(inst_id, val);
-                            }
-                            if collect_tracks {
-                                c019_keys.push((t_sec, val));
-                            }
-                        }
-                        b"C109" => {
-                            if time == 0 || (forced_state && !loop_anim) {
-                                out.initial.light_active.insert(inst_id, val);
-                            }
-                            if collect_tracks {
-                                c109_keys.push((t_sec, val));
-                            }
-                        }
-                        b"C110" => {
-                            if time == 0 || (forced_state && !loop_anim) {
-                                if !val {
-                                    out.initial.emissive_off.insert(inst_id);
-                                } else {
-                                    out.initial.emissive_off.remove(&inst_id);
-                                }
-                            }
-                            if collect_tracks {
-                                c110_keys.push((t_sec, val));
-                            }
-                        }
-                        b"C058" => {
-                            if time == 0 || (forced_state && !loop_anim) {
-                                out.initial.vfx_active.insert(inst_id, true);
-                            }
-                            if collect_tracks {
-                                vfx_keys.push((t_sec, true));
-                            }
-                        }
-                        b"C059" => {
-                            if (arg2 & 0xFF) == 1 {
-                                if time == 0 {
-                                    out.initial.vfx_active.insert(inst_id, false);
-                                }
-                                if collect_tracks {
-                                    vfx_keys.push((t_sec, false));
-                                }
-                            }
-                        }
-                        b"C140" => {
-                            if time == 0 {
-                                out.initial.vfx_active.insert(inst_id, false);
-                            }
-                            if collect_tracks {
-                                vfx_keys.push((t_sec, false));
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-
         if collect_tracks {
-            let make_bool_track = |keys: Vec<(f32, bool)>| -> Option<BoolTrack> {
-                if keys.len() > 1 || keys.first().is_some_and(|(t, _)| *t > 0.0 || forced_state) {
-                    let last_t = keys.last().map(|k| k.0).unwrap_or(0.0);
-                    Some(BoolTrack {
-                        duration_sec: timeline_dur_sec.max(last_t),
-                        loop_anim,
-                        keys,
-                    })
-                } else {
-                    None
-                }
-            };
-            let vis = make_bool_track(c019_keys);
-            let light = make_bool_track(c109_keys);
-            let emissive = make_bool_track(c110_keys);
-            let vfx_active = make_bool_track(vfx_keys);
-            if !tmfc_tracks.is_empty()
-                || vis.is_some()
-                || light.is_some()
-                || emissive.is_some()
-                || vfx_active.is_some()
-            {
-                let entry = out.tracks.entry(inst_id).or_default();
-                if !tmfc_tracks.is_empty() {
-                    if entry.tmfc.is_none() {
-                        entry.tmfc = Some(tmfc_tracks[0].clone());
-                    }
-                    entry.tmfc_tracks.extend(tmfc_tracks);
-                }
-                if let Some(v) = vis {
-                    entry.visibility = Some(v);
-                }
-                if let Some(l) = light {
-                    entry.light_active = Some(l);
-                }
-                if let Some(e) = emissive {
-                    entry.emissive = Some(e);
-                }
-                if let Some(va) = vfx_active {
-                    entry.vfx_active = Some(va);
-                }
-            }
+            tracks.store(inst_id, parsed.duration_sec, settings, out);
         }
     }
 }

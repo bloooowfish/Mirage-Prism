@@ -39,7 +39,6 @@ impl<'a> ObjectAnimation<'a> {
         let LayerContext {
             timelines,
             member_overrides,
-            client_paths,
             ..
         } = *ctx;
         let local = Mat4::from(Affine3A::from(obj.transform));
@@ -82,42 +81,7 @@ impl<'a> ObjectAnimation<'a> {
         let node_visibility = node_track.and_then(|nt| nt.visibility.clone());
         let node_vfx_active = node_track.and_then(|nt| nt.vfx_active.clone());
 
-        let node_move_path = if let LayerEntryData::SharedGroup(sg) = &obj.data {
-            let mp = &sg.move_path_settings;
-            if mp.mode as i32 == 1 && mp.auto_play && sg.bound_client_path_instance_id != 0 {
-                let raw_sgb_lower = normalize_path(&sg.asset_path.value);
-                let direct_pts = client_paths.by_id.get(&sg.bound_client_path_instance_id);
-                let resolved_pts = if let Some(pts) = direct_pts
-                    && path_total_len(pts) > 1e-3
-                {
-                    Some(pts.clone())
-                } else if depth == 0
-                    && raw_sgb_lower.contains("/gyo/")
-                    && let Some(aq) = custom.aquarium.as_ref()
-                    && let Some(fallback_pts) = client_paths.multi_point.get(aq.fish_cursor)
-                {
-                    Some(fallback_pts.clone())
-                } else {
-                    None
-                };
-                resolved_pts.map(|points| MovePathTrack {
-                    points,
-                    duration_sec: f32::from(mp.time).max(1.0),
-                    loop_anim: mp.loop_animation,
-                    reverse: mp.reverse,
-                    rotation_mode: (mp.rotation as i32).clamp(0, 2) as u8,
-                    vertical_swing_range: mp.vertical_swing_range,
-                    horizontal_swing_range: mp.horizontal_swing_range,
-                    swing_move_speed_range: mp.swing_move_speed_range,
-                    swing_rotation: mp.swing_rotation,
-                    swing_rotation_speed_range: mp.swing_rotation_speed_range,
-                })
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let node_move_path = bound_move_path(obj, ctx, custom);
 
         let step_has_anim = !node_tmfc_tracks.is_empty()
             || filtered_xform_ctrl.is_some()
@@ -178,5 +142,50 @@ impl<'a> ObjectAnimation<'a> {
             init_ctx,
             anim_seed,
         }
+    }
+}
+
+fn bound_move_path(
+    obj: &InstanceObject,
+    ctx: &LayerContext<'_>,
+    custom: &ItemCustomContext,
+) -> Option<MovePathTrack> {
+    let client_paths = ctx.client_paths;
+    let depth = ctx.inherited.depth;
+    if let LayerEntryData::SharedGroup(sg) = &obj.data {
+        let mp = &sg.move_path_settings;
+        if mp.mode as i32 == 1 && mp.auto_play && sg.bound_client_path_instance_id != 0 {
+            let raw_sgb_lower = normalize_path(&sg.asset_path.value);
+            let direct_pts = client_paths.by_id.get(&sg.bound_client_path_instance_id);
+            let resolved_pts = if let Some(pts) = direct_pts
+                && path_total_len(pts) > 1e-3
+            {
+                Some(pts.clone())
+            } else if depth == 0
+                && raw_sgb_lower.contains("/gyo/")
+                && let Some(aq) = custom.aquarium.as_ref()
+                && let Some(fallback_pts) = client_paths.multi_point.get(aq.fish_cursor)
+            {
+                Some(fallback_pts.clone())
+            } else {
+                None
+            };
+            resolved_pts.map(|points| MovePathTrack {
+                points,
+                duration_sec: f32::from(mp.time).max(1.0),
+                loop_anim: mp.loop_animation,
+                reverse: mp.reverse,
+                rotation_mode: (mp.rotation as i32).clamp(0, 2) as u8,
+                vertical_swing_range: mp.vertical_swing_range,
+                horizontal_swing_range: mp.horizontal_swing_range,
+                swing_move_speed_range: mp.swing_move_speed_range,
+                swing_rotation: mp.swing_rotation,
+                swing_rotation_speed_range: mp.swing_rotation_speed_range,
+            })
+        } else {
+            None
+        }
+    } else {
+        None
     }
 }
