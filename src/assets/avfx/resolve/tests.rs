@@ -1,0 +1,97 @@
+use super::*;
+use crate::assets::avfx::ParsedAvfx;
+
+fn link(target: usize) -> EmitItemLink {
+    EmitItemLink {
+        target_idx: target,
+        enabled: true,
+        count: 1,
+        override_life: None,
+        start_frame: 0.0,
+        create_prob: 100.0,
+    }
+}
+fn emit(pos: f32, children: &[usize], particles: &[usize]) -> ParsedEmit {
+    ParsedEmit {
+        static_tf: EmitTransform {
+            pos: [pos, 0., 0.],
+            rot: [0.; 3],
+            scale: [1.; 3],
+        },
+        params: Default::default(),
+        ptcl_links: particles.iter().copied().map(link).collect(),
+        emit_links: children.iter().copied().map(link).collect(),
+    }
+}
+#[test]
+fn shared_child_keeps_two_parent_paths_and_a_cycle_does_not_hide_its_sibling() {
+    let mut left = emit(1., &[2], &[]);
+    left.emit_links[0].start_frame = 5.0;
+    left.emit_links[0].override_life = Some(10.);
+    let mut right = emit(3., &[2], &[]);
+    right.emit_links[0].start_frame = 9.;
+    let mut child = emit(2., &[2, 3], &[0]);
+    child.ptcl_links[0].start_frame = 1.;
+    let emitters = [left, right, child, emit(4., &[], &[1])];
+    let defs = vec![Some(Default::default()); 2];
+    let mut a = AvfxBinder::default();
+    a.position[0] = 11.;
+    let mut b = AvfxBinder::default();
+    b.position[0] = 22.;
+    let roots = [(0, Some(0)), (1, Some(1))];
+    let instances = resolve_particle_instances(&defs, &emitters, &roots, &[a, b]);
+    assert_eq!(instances.len(), 4);
+    let results: Vec<_> = instances
+        .iter()
+        .map(|d| {
+            (
+                d.emit_parent.transform_point3(Vec3::from(d.emit_offset)).x,
+                d.emit.start_frame,
+                d.binder_offset[0],
+                d.emit_override_life,
+            )
+        })
+        .collect();
+    assert_eq!(
+        results,
+        [
+            (3., 6., 11., Some(10.)),
+            (7., 5., 11., Some(10.)),
+            (5., 10., 22., None),
+            (9., 9., 22., None)
+        ]
+    );
+}
+#[test]
+fn disabled_or_missing_definitions_do_not_displace_the_next_live_instance() {
+    let mut root = emit(0., &[], &[0, 1, 2, 94]);
+    root.ptcl_links[0].enabled = false;
+    let defs = [
+        Some(Default::default()),
+        None,
+        Some(Default::default()),
+        Some(Default::default()),
+    ];
+    let all = resolve_particle_instances(&defs, &[root], &[], &[]);
+    assert_eq!(all.len(), 2);
+}
+#[test]
+fn preparation_cap_preserves_definition_order() {
+    for count in [63, 64, 65] {
+        let particles = (0..count)
+            .map(|i| AvfxParticleDesc {
+                emit_offset: [i as f32, 0., 0.],
+                ..Default::default()
+            })
+            .collect();
+        let effect = ParsedAvfx {
+            particles,
+            ..Default::default()
+        };
+        let selected: Vec<_> = effect
+            .prepared_particles()
+            .map(|p| p.emit_offset[0] as usize)
+            .collect();
+        assert_eq!(selected, (0..count.min(64)).collect::<Vec<_>>());
+    }
+}

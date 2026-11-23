@@ -264,11 +264,7 @@ pub(super) fn emit_polyline_shape_verts(
     let we = g.width_end.eval(frame, 0.2).abs().clamp(0.0, 4.0);
     let (col_b, col_e) = eval_ribbon_endpoints(&em.desc, frame, base_col);
 
-    let trail_world = if em.desc.emit.sub_emitter_depth == 0 {
-        em.base_world
-    } else {
-        em.inst_world
-    };
+    let trail_world = em.base_world;
     let mut pts: Vec<Vec3> = Vec::with_capacity(p.trail.len().max(4));
     for &lp in &p.trail {
         pts.push((trail_world * Vec4::new(lp.x, lp.y, lp.z, 1.0)).truncate());

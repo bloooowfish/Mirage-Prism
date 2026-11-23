@@ -607,7 +607,7 @@ impl VfxRenderer {
                 }
             }
 
-            for (ei, desc) in cached.parsed.particles.iter().take(64).enumerate() {
+            for (ei, desc) in cached.parsed.prepared_particles().enumerate() {
                 let has_geom = matches!(
                     desc.kind,
                     AvfxParticleKind::Polyline
@@ -667,7 +667,7 @@ impl VfxRenderer {
                     ^ ((ei as u32).wrapping_mul(0x85EB_CA6B))
                     ^ 0x1B87_3593;
                 let binder_vec = Vec3::from(desc.binder_offset);
-                let base_world = eff_world * Mat4::from_translation(binder_vec);
+                let base_world = eff_world * Mat4::from_translation(binder_vec) * desc.emit_parent;
                 let emit_mat = Mat4::from_translation(Vec3::from(desc.emit_offset))
                     * Mat4::from_euler(
                         EulerRot::YXZ,
@@ -919,7 +919,8 @@ impl VfxRenderer {
             if let Some(pidx) = md.parent_anim_idx {
                 let pa = &self.parent_anims[pidx];
                 md.visible = pa.visible;
-                md.base_world = pa.cur_eff_world * Mat4::from_translation(md.binder_vec);
+                md.base_world =
+                    pa.cur_eff_world * Mat4::from_translation(md.binder_vec) * md.desc.emit_parent;
                 md.inst_world = md.base_world * md.static_emit_mat;
                 md.world_origin = (md.inst_world * Vec4::W).truncate();
             }
@@ -928,7 +929,8 @@ impl VfxRenderer {
             if let Some(pidx) = dd.parent_anim_idx {
                 let pa = &self.parent_anims[pidx];
                 dd.visible = pa.visible;
-                dd.base_world = pa.cur_eff_world * Mat4::from_translation(dd.binder_vec);
+                dd.base_world =
+                    pa.cur_eff_world * Mat4::from_translation(dd.binder_vec) * dd.desc.emit_parent;
                 dd.inst_world = dd.base_world * dd.static_emit_mat;
                 dd.world_origin = (dd.inst_world * Vec4::W).truncate();
             }
@@ -937,7 +939,8 @@ impl VfxRenderer {
             if let Some(pidx) = em.parent_anim_idx {
                 let pa = &self.parent_anims[pidx];
                 em.visible = pa.visible;
-                em.base_world = pa.cur_eff_world * Mat4::from_translation(em.binder_vec);
+                em.base_world =
+                    pa.cur_eff_world * Mat4::from_translation(em.binder_vec) * em.desc.emit_parent;
                 em.inst_world = em.base_world * em.static_emit_mat;
                 em.inst_scale_x = em.inst_world.x_axis.truncate().length().clamp(0.05, 4.0);
                 em.inst_scale_y = em.inst_world.y_axis.truncate().length().clamp(0.05, 4.0);
@@ -1208,7 +1211,7 @@ impl VfxRenderer {
             if tint_rgba[3] <= 0.005 {
                 continue;
             }
-            let emit_world = eval_emitter_world(dd.base_world, dd.inst_world, &dd.desc, &dd.pool);
+            let emit_world = eval_emitter_world(dd.base_world, &dd.desc, &dd.pool);
             let world_mat = compute_decal_world(&dd.desc, emit_world, dd.scaling_scale, frame);
             let dist_power = eval_dist_power(&dd.desc, &dd.extra.td, frame);
             self.decal_cmd_scratch.push(NativeDecalCmd {
@@ -1425,7 +1428,7 @@ impl VfxRenderer {
             if tint_rgba[3] <= 0.005 {
                 continue;
             }
-            let emit_world = eval_emitter_world(md.base_world, md.inst_world, &md.desc, &md.pool);
+            let emit_world = eval_emitter_world(md.base_world, &md.desc, &md.pool);
             let mut world_mat = eval_model_world(
                 &md.desc,
                 emit_world,
@@ -1482,7 +1485,7 @@ impl VfxRenderer {
             }
             let color_sqrt = tint_rgba;
             let dist_power = eval_dist_power(&em.desc, &em.extra.td, frame);
-            let emit_world = eval_emitter_world(em.base_world, em.inst_world, &em.desc, &em.pool);
+            let emit_world = eval_emitter_world(em.base_world, &em.desc, &em.pool);
             let base_sx = (em.desc.scl_curves[0].eval(frame, em.desc.scale[0]).abs()
                 * em.inst_scale_x)
                 .clamp(0.04, 10.0);
@@ -1769,7 +1772,7 @@ impl VfxRenderer {
             if tint_rgba[3] <= 0.005 {
                 continue;
             }
-            let emit_world = eval_emitter_world(dd.base_world, dd.inst_world, &dd.desc, &dd.pool);
+            let emit_world = eval_emitter_world(dd.base_world, &dd.desc, &dd.pool);
             let world_mat = compute_decal_world(&dd.desc, emit_world, dd.scaling_scale, frame);
             let dist_power = eval_dist_power(&dd.desc, &dd.extra.td, frame);
             self.decal_cmd_scratch.push(NativeDecalCmd {
@@ -3105,24 +3108,15 @@ fn is_vfx_visible(
     true
 }
 
-fn eval_emitter_world(
-    base_world: Mat4,
-    inst_world: Mat4,
-    desc: &AvfxParticleDesc,
-    pool: &EmitterPoolState,
-) -> Mat4 {
-    if desc.emit.sub_emitter_depth == 0 {
-        base_world
-            * eval_emit_transform(
-                &desc.emit,
-                desc.emit_offset,
-                desc.emit_rot,
-                desc.emit_scale,
-                pool.emitter_age_frames,
-            )
-    } else {
-        inst_world
-    }
+fn eval_emitter_world(base_world: Mat4, desc: &AvfxParticleDesc, pool: &EmitterPoolState) -> Mat4 {
+    base_world
+        * eval_emit_transform(
+            &desc.emit,
+            desc.emit_offset,
+            desc.emit_rot,
+            desc.emit_scale,
+            pool.emitter_age_frames,
+        )
 }
 
 fn eval_pool_frame_and_fade(

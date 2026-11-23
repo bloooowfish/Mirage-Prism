@@ -96,3 +96,47 @@ fn holodisplay_child_links_follow_emit_headers() {
     assert_eq!(targets(4), [5]);
     assert_eq!(super::parse_avfx(&data).sub_emitter_links, 7);
 }
+
+#[test]
+fn two_retail_emitters_keep_independent_curves_for_shared_particles() {
+    let Some(data) = read_effect("igene_1591_c1") else {
+        return;
+    };
+    let root = chunks(&data);
+    let mut warnings = vec![];
+    let emitters: Vec<_> = chunks(root[0].1)
+        .into_iter()
+        .filter(|(tag, _)| tag == "Emit")
+        .enumerate()
+        .map(|(i, (_, d))| parse_emit_chunk(d, 0, d.len(), i, &mut warnings))
+        .collect();
+    let counts: Vec<_> = emitters
+        .iter()
+        .map(|e| e.ptcl_links.iter().filter(|l| l.enabled).count())
+        .collect();
+    assert_eq!(counts, [3, 7, 2, 4]);
+    let make_sig = |e: &super::ParsedEmit| {
+        (
+            e.params.pos_curves[1].keys.clone(),
+            e.params.scl_curves[1].keys.clone(),
+            e.static_tf.pos,
+            e.static_tf.scale,
+        )
+    };
+    assert_ne!(make_sig(&emitters[0]), make_sig(&emitters[2]));
+    let parsed = super::parse_avfx(&data);
+    assert_eq!(parsed.particles.len(), 16);
+    for (i, owner) in [(1, 0), (2, 0), (14, 2), (15, 2)] {
+        let d = &parsed.particles[i];
+        assert_eq!(
+            (
+                d.emit.pos_curves[1].keys.clone(),
+                d.emit.scl_curves[1].keys.clone(),
+                d.emit_offset,
+                d.emit_scale
+            ),
+            make_sig(&emitters[owner])
+        );
+    }
+    assert_eq!(parsed.sub_emitter_links, 0);
+}

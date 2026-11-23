@@ -1,5 +1,6 @@
 mod model;
 mod parser;
+mod resolve;
 
 pub use parser::parse_avfx;
 
@@ -208,7 +209,6 @@ pub struct AvfxEmitterParams {
     pub col_a: AvfxCurve1,
     pub start_frame: f32,
     pub create_prob: f32,
-    pub sub_emitter_depth: u8,
 }
 
 impl Default for AvfxEmitterParams {
@@ -240,7 +240,6 @@ impl Default for AvfxEmitterParams {
             col_a: AvfxCurve1::default(),
             start_frame: 0.0,
             create_prob: 100.0,
-            sub_emitter_depth: 0,
         }
     }
 }
@@ -544,6 +543,7 @@ pub struct AvfxParticleDesc {
     pub col_scla: AvfxCurve1,
     pub bri_curve: AvfxCurve1,
     pub emit_count: u8,
+    pub emit_parent: glam::Mat4,
     pub emit_offset: [f32; 3],
     pub emit_rot: [f32; 3],
     pub emit_scale: [f32; 3],
@@ -607,6 +607,7 @@ impl Default for AvfxParticleDesc {
             col_scla: AvfxCurve1::default(),
             bri_curve: AvfxCurve1::default(),
             emit_count: 1,
+            emit_parent: glam::Mat4::IDENTITY,
             emit_offset: [0.0; 3],
             emit_rot: [0.0; 3],
             emit_scale: [1.0, 1.0, 1.0],
@@ -650,5 +651,11 @@ impl Default for ParsedAvfx {
             revised_scale: [1.0, 1.0, 1.0],
             revised_color: [1.0, 1.0, 1.0],
         }
+    }
+}
+
+impl ParsedAvfx {
+    pub fn prepared_particles(&self) -> impl Iterator<Item = &AvfxParticleDesc> {
+        self.particles.iter().take(64)
     }
 }

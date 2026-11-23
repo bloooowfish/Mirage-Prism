@@ -9,29 +9,7 @@ use super::{
 };
 use links::{parse_312b_item_links, split_emit_link_tables};
 
-#[derive(Clone, Copy)]
-struct EmitItemLink {
-    enabled: bool,
-    target_idx: usize,
-    count: u8,
-    override_life: Option<f32>,
-    start_frame: f32,
-    create_prob: f32,
-}
-
-#[derive(Clone, Copy)]
-struct EmitTransform {
-    pos: [f32; 3],
-    rot: [f32; 3],
-    scale: [f32; 3],
-}
-
-struct ParsedEmit {
-    params: AvfxEmitterParams,
-    static_tf: EmitTransform,
-    ptcl_links: Vec<EmitItemLink>,
-    emit_links: Vec<EmitItemLink>,
-}
+use super::resolve::{EmitItemLink, EmitTransform, ParsedEmit, resolve_particle_instances};
 
 /// Decodes an FFXIV `.avfx` chunk container into textures, embedded 3D `Modl` meshes, and animated emitters.
 pub fn parse_avfx(data: &[u8]) -> ParsedAvfx {
@@ -88,10 +66,6 @@ fn read_index_any(data: &[u8], ps: usize, sz: usize) -> Option<usize> {
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "remediation: separate AVFX root decoding from emitter ownership resolution"
-)]
 fn walk_avfx_root(data: &[u8], start: usize, end: usize, out: &mut ParsedAvfx) {
     let mut raw_ptcls: Vec<(usize, usize)> = Vec::new();
     let mut raw_emits: Vec<(usize, usize)> = Vec::new();
@@ -158,8 +132,7 @@ fn walk_avfx_root(data: &[u8], start: usize, end: usize, out: &mut ParsedAvfx) {
         out.binders.push(parse_bind_chunk(data, bs, be));
     }
 
-    let mut emit_binder_map: Vec<Option<usize>> = vec![None; raw_emits.len()];
-    let mut timeline_root_emits: Vec<usize> = Vec::new();
+    let mut roots = Vec::new();
     for (ts, te) in raw_tmlns {
         let (bn_no, items) = parse_tmln_chunk(data, ts, te);
         if bn_no >= 0 {
@@ -169,15 +142,11 @@ fn walk_avfx_root(data: &[u8], start: usize, end: usize, out: &mut ParsedAvfx) {
             let eff_bn = if item_bn >= 0 { item_bn } else { bn_no };
             if item_em >= 0 {
                 let ei = item_em as usize;
-                if !timeline_root_emits.contains(&ei) {
-                    timeline_root_emits.push(ei);
-                }
-                if eff_bn >= 0
-                    && (eff_bn as usize) < out.binders.len()
-                    && ei < emit_binder_map.len()
-                    && emit_binder_map[ei].is_none()
-                {
-                    emit_binder_map[ei] = Some(eff_bn as usize);
+                let binder = usize::try_from(eff_bn)
+                    .ok()
+                    .filter(|&i| i < out.binders.len());
+                if ei < raw_emits.len() && !roots.contains(&(ei, binder)) {
+                    roots.push((ei, binder));
                 }
             }
         }
@@ -201,64 +170,17 @@ fn walk_avfx_root(data: &[u8], start: usize, end: usize, out: &mut ParsedAvfx) {
         .map(|(index, (es, ee))| parse_emit_chunk(data, es, ee, index, &mut out.link_warnings))
         .collect();
 
-    // Pass 1: apply direct ItPr parameters onto base particles (preserves single-owner steady state)
-    for (ei, pe) in parsed_emits.iter().enumerate() {
-        let b_idx = emit_binder_map.get(ei).copied().flatten();
-        let b_off = b_idx
-            .and_then(|bi| out.binders.get(bi))
-            .map(|b| b.position)
-            .unwrap_or([0.0; 3]);
-        for link in &pe.ptcl_links {
-            if !link.enabled {
-                continue;
-            }
-            if let Some(Some(desc)) = raw_parsed.get_mut(link.target_idx) {
-                apply_emit_to_particle(desc, pe, link, b_idx, b_off);
-            }
-        }
-        out.sub_emitter_links += pe.emit_links.iter().filter(|l| l.enabled).count();
-    }
-
-    // Pass 2: recursively propagate ItEm sub-emitter hierarchy (accumulated transforms & start_frame)
-    let mut is_child_emit = vec![false; parsed_emits.len()];
-    for pe in &parsed_emits {
-        for el in &pe.emit_links {
-            if el.enabled && el.target_idx < is_child_emit.len() {
-                is_child_emit[el.target_idx] = true;
-            }
-        }
-    }
-    let mut child_touched = vec![false; raw_parsed.len()];
-    let mut extra_particles: Vec<AvfxParticleDesc> = Vec::new();
-    let mut visited: Vec<usize> = Vec::with_capacity(8);
-    for (ei, pe) in parsed_emits.iter().enumerate() {
-        let is_root = if timeline_root_emits.is_empty() {
-            !is_child_emit[ei]
-        } else {
-            timeline_root_emits.contains(&ei) || !is_child_emit[ei]
-        };
-        if !is_root || pe.emit_links.is_empty() {
-            continue;
-        }
-        visited.clear();
-        visited.push(ei);
-        expand_sub_emitters(
-            &parsed_emits,
-            &mut raw_parsed,
-            &mut child_touched,
-            &mut extra_particles,
-            &out.binders,
-            &emit_binder_map,
-            pe,
-            pe.static_tf,
-            0.0,
-            0,
-            &mut visited,
-        );
-    }
-
-    out.particles.extend(raw_parsed.into_iter().flatten());
-    out.particles.extend(extra_particles);
+    out.sub_emitter_links += parsed_emits
+        .iter()
+        .flat_map(|emit| &emit.emit_links)
+        .filter(|link| link.enabled && link.target_idx < parsed_emits.len())
+        .count();
+    out.particles.extend(resolve_particle_instances(
+        &raw_parsed,
+        &parsed_emits,
+        &roots,
+        &out.binders,
+    ));
     for desc in &mut out.particles {
         if let Some(smpl) = desc.simple.as_mut()
             && let Ok(mi) = usize::try_from(smpl.inject_model_index)
@@ -272,133 +194,6 @@ fn walk_avfx_root(data: &[u8], start: usize, end: usize, out: &mut ParsedAvfx) {
                 smpl.inject_normals = m.vertices.iter().map(|v| v.normal).collect();
             }
         }
-    }
-}
-
-fn apply_emit_to_particle(
-    desc: &mut AvfxParticleDesc,
-    pe: &ParsedEmit,
-    link: &EmitItemLink,
-    binder_index: Option<usize>,
-    binder_offset: [f32; 3],
-) {
-    desc.emit_count = link.count.clamp(1, 8);
-    for i in 0..3 {
-        desc.emit_offset[i] += pe.static_tf.pos[i];
-        desc.emit_rot[i] += pe.static_tf.rot[i];
-        desc.emit_scale[i] *= pe.static_tf.scale[i];
-    }
-    if let Some(ov) = link.override_life {
-        desc.emit_override_life = Some(ov);
-    }
-    desc.emit = pe.params.clone();
-    desc.emit.start_frame = link.start_frame;
-    desc.emit.create_prob = link.create_prob;
-    desc.binder_index = binder_index;
-    desc.binder_offset = binder_offset;
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "remediation: separate AVFX parent path state from decoded emitter definitions"
-)]
-fn expand_sub_emitters(
-    parsed_emits: &[ParsedEmit],
-    raw_parsed: &mut [Option<AvfxParticleDesc>],
-    child_touched: &mut [bool],
-    extra_particles: &mut Vec<AvfxParticleDesc>,
-    binders: &[AvfxBinder],
-    emit_binder_map: &[Option<usize>],
-    parent: &ParsedEmit,
-    parent_tf: EmitTransform,
-    parent_start_frame: f32,
-    depth: u8,
-    visited: &mut Vec<usize>,
-) {
-    if depth >= 4 {
-        return;
-    }
-    for el in &parent.emit_links {
-        if !el.enabled || el.target_idx >= parsed_emits.len() || visited.contains(&el.target_idx) {
-            continue;
-        }
-        let child = &parsed_emits[el.target_idx];
-        let next_depth = depth + 1;
-        let next_start = parent_start_frame + el.start_frame;
-        let child_b_idx = emit_binder_map.get(el.target_idx).copied().flatten();
-        let child_b_off = child_b_idx
-            .and_then(|bi| binders.get(bi))
-            .map(|b| b.position)
-            .unwrap_or([0.0; 3]);
-        let combined_tf = EmitTransform {
-            pos: [
-                parent_tf.pos[0] + child.static_tf.pos[0],
-                parent_tf.pos[1] + child.static_tf.pos[1],
-                parent_tf.pos[2] + child.static_tf.pos[2],
-            ],
-            rot: [
-                parent_tf.rot[0] + child.static_tf.rot[0],
-                parent_tf.rot[1] + child.static_tf.rot[1],
-                parent_tf.rot[2] + child.static_tf.rot[2],
-            ],
-            scale: [
-                (parent_tf.scale[0] * child.static_tf.scale[0]).clamp(0.05, 8.0),
-                (parent_tf.scale[1] * child.static_tf.scale[1]).clamp(0.05, 8.0),
-                (parent_tf.scale[2] * child.static_tf.scale[2]).clamp(0.05, 8.0),
-            ],
-        };
-        for ptcl_link in &child.ptcl_links {
-            if !ptcl_link.enabled {
-                continue;
-            }
-            if let Some(Some(base_desc)) = raw_parsed.get_mut(ptcl_link.target_idx) {
-                if !child_touched[ptcl_link.target_idx] {
-                    child_touched[ptcl_link.target_idx] = true;
-                    for i in 0..3 {
-                        base_desc.emit_offset[i] += parent_tf.pos[i];
-                        base_desc.emit_rot[i] += parent_tf.rot[i];
-                        base_desc.emit_scale[i] =
-                            (base_desc.emit_scale[i] * parent_tf.scale[i]).clamp(0.05, 8.0);
-                    }
-                    base_desc.emit.start_frame = next_start + ptcl_link.start_frame;
-                    base_desc.emit.sub_emitter_depth = next_depth;
-                    if let Some(ov) = el.override_life {
-                        base_desc.emit_override_life = Some(ov);
-                    }
-                } else {
-                    let mut cloned = base_desc.clone();
-                    cloned.emit = child.params.clone();
-                    cloned.emit_count = ptcl_link.count.clamp(1, 8);
-                    cloned.emit_offset = combined_tf.pos;
-                    cloned.emit_rot = combined_tf.rot;
-                    cloned.emit_scale = combined_tf.scale;
-                    cloned.emit.start_frame = next_start + ptcl_link.start_frame;
-                    cloned.emit.create_prob = ptcl_link.create_prob;
-                    cloned.emit.sub_emitter_depth = next_depth;
-                    cloned.binder_index = child_b_idx;
-                    cloned.binder_offset = child_b_off;
-                    if let Some(ov) = ptcl_link.override_life.or(el.override_life) {
-                        cloned.emit_override_life = Some(ov);
-                    }
-                    extra_particles.push(cloned);
-                }
-            }
-        }
-        visited.push(el.target_idx);
-        expand_sub_emitters(
-            parsed_emits,
-            raw_parsed,
-            child_touched,
-            extra_particles,
-            binders,
-            emit_binder_map,
-            child,
-            combined_tf,
-            next_start,
-            next_depth,
-            visited,
-        );
-        visited.pop();
     }
 }
 
@@ -1468,6 +1263,7 @@ fn parse_ptcl_chunk(
         col_scla,
         bri_curve,
         emit_count: 1,
+        emit_parent: glam::Mat4::IDENTITY,
         emit_offset: [0.0; 3],
         emit_rot: [0.0; 3],
         emit_scale: [1.0, 1.0, 1.0],

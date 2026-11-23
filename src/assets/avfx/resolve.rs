@@ -1,0 +1,178 @@
+use super::{AvfxBinder, AvfxEmitterParams, AvfxParticleDesc};
+use glam::{EulerRot, Mat4, Vec3};
+
+#[derive(Clone, Copy)]
+pub(super) struct EmitItemLink {
+    pub(super) enabled: bool,
+    pub(super) target_idx: usize,
+    pub(super) count: u8,
+    pub(super) override_life: Option<f32>,
+    pub(super) start_frame: f32,
+    pub(super) create_prob: f32,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct EmitTransform {
+    pub(super) pos: [f32; 3],
+    pub(super) rot: [f32; 3],
+    pub(super) scale: [f32; 3],
+}
+
+pub(super) struct ParsedEmit {
+    pub(super) params: AvfxEmitterParams,
+    pub(super) static_tf: EmitTransform,
+    pub(super) ptcl_links: Vec<EmitItemLink>,
+    pub(super) emit_links: Vec<EmitItemLink>,
+}
+
+impl EmitTransform {
+    fn matrix(self) -> Mat4 {
+        Mat4::from_translation(Vec3::from(self.pos))
+            * Mat4::from_euler(EulerRot::YXZ, self.rot[1], self.rot[0], self.rot[2])
+            * Mat4::from_scale(Vec3::from(self.scale))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Parent {
+    world: Mat4,
+    start: f32,
+    life: Option<f32>,
+    binder: Option<usize>,
+}
+
+struct Resolver<'a> {
+    definitions: &'a [Option<AvfxParticleDesc>],
+    emits: &'a [ParsedEmit],
+    roots: &'a [(usize, Option<usize>)],
+    binders: &'a [AvfxBinder],
+    first: Vec<Option<AvfxParticleDesc>>,
+    extra: Vec<AvfxParticleDesc>,
+}
+
+impl Resolver<'_> {
+    fn walk(&mut self, node: usize, parent: Parent, path: &mut Vec<usize>) {
+        if path.len() > 4 || path.contains(&node) {
+            return;
+        }
+        let e = &self.emits[node];
+        path.push(node);
+        for link in e.ptcl_links.iter().filter(|l| l.enabled) {
+            let Some(Some(def)) = self.definitions.get(link.target_idx) else {
+                continue;
+            };
+            let mut instance = def.clone();
+            instance.emit_parent = parent.world;
+            instance.emit_offset = e.static_tf.pos;
+            instance.emit_rot = e.static_tf.rot;
+            instance.emit_scale = e.static_tf.scale;
+            instance.emit = e.params.clone();
+            instance.emit.start_frame = parent.start + link.start_frame;
+            instance.emit.create_prob = link.create_prob;
+            instance.emit_override_life = link.override_life.or(parent.life);
+            instance.emit_count = link.count.clamp(1, 8);
+            instance.binder_index = parent.binder;
+            instance.binder_offset = parent
+                .binder
+                .and_then(|i| self.binders.get(i))
+                .map_or([0.0; 3], |b| b.position);
+            if self.first[link.target_idx].is_none() {
+                self.first[link.target_idx] = Some(instance);
+            } else {
+                self.extra.push(instance);
+            }
+        }
+        let world = parent.world * e.static_tf.matrix();
+        for link in e
+            .emit_links
+            .iter()
+            .filter(|l| l.enabled && l.target_idx < self.emits.len())
+        {
+            let binder = self
+                .roots
+                .iter()
+                .find(|(i, b)| *i == link.target_idx && b.is_some())
+                .and_then(|(_, b)| *b)
+                .or(parent.binder);
+            self.walk(
+                link.target_idx,
+                Parent {
+                    world,
+                    start: parent.start + link.start_frame,
+                    life: link.override_life.or(parent.life),
+                    binder,
+                },
+                path,
+            );
+        }
+        path.pop();
+    }
+}
+
+/// Keep the original order for the first instance of each definition. Extra owners
+/// follow in root/child/direct-link order, preserving existing single-owner seeds.
+pub(super) fn resolve_particle_instances(
+    definitions: &[Option<AvfxParticleDesc>],
+    emits: &[ParsedEmit],
+    timeline_roots: &[(usize, Option<usize>)],
+    binders: &[AvfxBinder],
+) -> Vec<AvfxParticleDesc> {
+    let mut is_child = vec![false; emits.len()];
+    let mut linked = vec![false; definitions.len()];
+    for e in emits {
+        for link in &e.emit_links {
+            if let Some(flag) = is_child.get_mut(link.target_idx) {
+                *flag = true;
+            }
+        }
+        for link in &e.ptcl_links {
+            if let Some(flag) = linked.get_mut(link.target_idx) {
+                *flag = true;
+            }
+        }
+    }
+    let mut roots = timeline_roots.to_owned();
+    for (node, child) in is_child.into_iter().enumerate() {
+        if !child && !roots.iter().any(|(i, _)| *i == node) {
+            roots.push((node, None));
+        }
+    }
+    roots.sort_unstable();
+    roots.dedup();
+    let mut resolver = Resolver {
+        definitions,
+        emits,
+        roots: &roots,
+        binders,
+        first: vec![None; definitions.len()],
+        extra: Vec::new(),
+    };
+    for &(node, binder) in &roots {
+        if node < emits.len() {
+            resolver.walk(
+                node,
+                Parent {
+                    world: Mat4::IDENTITY,
+                    start: 0.,
+                    life: None,
+                    binder,
+                },
+                &mut Vec::new(),
+            );
+        }
+    }
+    for (i, def) in definitions.iter().enumerate() {
+        if !linked[i] {
+            resolver.first[i] = def.clone();
+        }
+    }
+    resolver
+        .first
+        .into_iter()
+        .flatten()
+        .chain(resolver.extra)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

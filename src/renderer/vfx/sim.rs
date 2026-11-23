@@ -588,16 +588,12 @@ impl VfxClock {
 }
 
 fn eval_trail_sample(desc: &AvfxParticleDesc, raw_local: Vec3, emit_age_frames: f32) -> Vec3 {
-    if desc.emit.sub_emitter_depth == 0 {
-        eval_emit_transform(
-            &desc.emit,
-            desc.emit_offset,
-            desc.emit_rot,
-            desc.emit_scale,
-            emit_age_frames,
-        )
-        .transform_point3(raw_local)
-    } else {
-        raw_local
-    }
+    eval_emit_transform(
+        &desc.emit,
+        desc.emit_offset,
+        desc.emit_rot,
+        desc.emit_scale,
+        emit_age_frames,
+    )
+    .transform_point3(raw_local)
 }
