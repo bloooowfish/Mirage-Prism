@@ -7,16 +7,16 @@ Pure-Rust standalone Direct3D 11 housing prototype that loads **FFXIV 7.58 local
 1. **Asset Layer (`src/assets/`)**
    - **`mod.rs`**: Opens SqPack archives & Excel sheets (`TerritoryType`, `HousingFurniture`, `HousingInterior`, `VaseFlower`, `Stain`) and preloads all 9 retail `common/graphics/texture/-*.tex` system textures via `physis`.
    - **`shpk.rs` & `shcd.rs`**: Parses Dawntrail `ShPk` v`0x0E01` and standalone `ShCd` compute/pixel shaders, slices exact DXBC bytecode, performs `O(1)` polynomial selector hash lookup across `nodes` + `node_aliases` (with retail `BGInstancingRenderer` keys: `GetNormalMap{Off,On,ParallaxOcclusion}`, `ApplyDetailMap`, `ApplyWavingAnim`, `ApplyDynamicWave`, `ApplyDitherClip`, `GetVelocity`, plus `GetRLR` for `water.shpk` and fallbacks to `subview_defaults` / `nodes.first()`), and builds `g_MaterialParameter` constant buffers.
-   - **`env.rs`**: Resolves `.lvb` weather filter tables + orbit latitude, `.envb` (cyclic `[0, 86400)` Eorzea Time `GlobalLighting`, retail sun/moon elevation-clamped orbit + horizon fade, `FakeSpecular`, `ToneMapping` with `pow(10, adapt-1)` & `key^2`, `ColorFilter` 0.0-neutral keys + dark blend parameters, and `VerticalFog` via `ZoneEnvironment::evaluate(eorzea_hour)`), and `.lgb` `EnvLocation` -> pre-baked `.amb` L1 Spherical Harmonics + `BC7_UNORM` cubemap `.tex` (`evl10854176.amb` / `evl10854176.tex` / `genv_h1i0.envb` for `h1i3`).
+   - **`env/{parse,evaluate,sample}.rs`**: Resolves `.lvb` weather filter tables + orbit latitude, `.envb` (cyclic `[0, 86400)` Eorzea Time `GlobalLighting`, retail sun/moon elevation-clamped orbit + horizon fade, `FakeSpecular`, `ToneMapping` with `pow(10, adapt-1)` & `key^2`, `ColorFilter` 0.0-neutral keys + dark blend parameters, and `VerticalFog` via `ZoneEnvironment::evaluate(eorzea_hour)`), and `.lgb` `EnvLocation` -> pre-baked `.amb` L1 Spherical Harmonics + `BC7_UNORM` cubemap `.tex` (`evl10854176.amb` / `evl10854176.tex` / `genv_h1i0.envb` for `h1i3`).
    - **`mtrl.rs` & `mdl.rs`**: Parses `.mtrl` textures/keys/constants/samplers/`AdditionalData[0]` (`data_flags`) and zero-copy LOD0 `.mdl` vertex/index buffers (`Half4`, `Half2`, `ByteFloat4`) + `bg_change_material_index` + `ExtraLod` `MeshCategory::LightShaft` (`light_shaft_mesh_index` / `light_shaft_mesh_count`).
    - **`avfx/{mod.rs, model.rs, parser.rs}`**: Parses `.avfx` curves (`AvfxCurve1` / `AvfxCurve3`), 36B-stride embedded 3D `Modl` meshes (`AvfxModel`, `AvfxMeshVertex`), `UvSt` scale/scroll/rot curves, `TC1` + `TC2` + `TD` bindings including `TBUT`/`TBVT` UV address modes (`Wrap`/`Clamp`/`Mirror`) and `TCAT`/`TCCT`, `Emit`/`ItPr` transforms + life overrides, `LpSt`/`LpEd` loop intervals, `Col/SclA` + `Col/Bri`, `Rv*` root transforms, `RMT` draw modes, `DrLy`/`PrLy` View 30 bucket classification (`ApricotRenderBucket`), and `Billboard`/`Windmill`/`Quad`/`Model` (`PrVT`) emitter descriptors.
    - **`spm.rs`**: Pure-Rust 32 KiB `g_ShaderTypeParameter` structured-buffer builder matching `ffxiv_dx11.exe` (`0x27BC30`) bit-for-bit (`sha256: b532fa89d26493d63a70483066ce5aedacca742a027dc04c279a1899994b16c3`).
-2. **Database & Scene Graph (`src/db.rs`, `src/scene/{mod.rs, builder.rs, lighting.rs, sgb_timeline.rs}`)**
+2. **Database & Scene Graph (`src/db.rs`, `src/scene/{estate.rs, builder/, lighting.rs, sgb/}`)**
    - **`db.rs`**: Loads `housing_estates` + `housing_furniture` read-only via `libsqlite3-sys`.
-   - **`scene/{mod.rs, builder.rs, sgb_timeline.rs}`**: Resolves `renovation_row_id` via `HOUSING_RENOVATION_CONTEXTS` (`18 -> Territory 1251 / h1i3`), loads `bg.lgb` (scanning `EnvLocation` across all layers including `BG_018`, skipping `BG_018` geometry), respects `BgPart` collision/shadow/occlusion flags, evaluates SGB timeline `Tmbh` initial tracks, applies `Stain` linear RGB dyes and `VaseFlower` custom material overrides, and collects `LayerEntryData::Vfx` instances (`VfxInstance`).
+   - **`scene/{estate.rs, builder/, sgb/}`**: Resolves apartment and housing interiors via `resolve_estate_territory` (`18 -> Territory 1251 / h1i3`), loads `bg.lgb` (scanning `EnvLocation` across all layers including `BG_018`, skipping `BG_018` geometry), respects `BgPart` collision/shadow/occlusion flags, evaluates SGB timeline `Tmbh` initial tracks, applies `Stain` linear RGB dyes and `VaseFlower` custom material overrides, and collects `LayerEntryData::Vfx` instances (`VfxInstance`).
    - **`scene/lighting.rs`**: Applies `interior_json` wallpaper/floor/chandelier swaps, encodes `BgObject` sky visibility & housing brightness multiplier (`0.1 + 0.9 * light_level`), tags chandelier groups (`BG_008`, `BG_012`, `BG_013`, `BG_014`) for retail 5-stage indoor brightness scaling, and extracts `LightInstanceObject` (`Point`, `Spot`, `Flat` window gobos with `plane_extents`/`skew`, and `Line`).
 3. **D3D11 Deferred, SSR, Volumetric/Local Shadows, VFX & Post Pipeline (`src/renderer/`)**
-   - **`mod.rs`, `types.rs`, `d3d_helpers.rs`, `native_passes.rs`, `params.rs`**: Manages device/swap-chain lifecycle, `RenderOptions` / `RenderStats` / `PreparedBatch`, Bank 0 & half-res Bank 1 D3D11 targets, native composite/lighting ShPk pipelines, and retail constant-buffer packing (`g_AmbientParamArray`, `g_FakeSpecularParam`, `g_LocalLightParam`, `g_WaterParameter` 304B, `g_DecalParameter` 272B, `g_ShadowBiasParameter`).
+   - **`gpu_context.rs`, `states.rs`, `frame_state.rs`, `scene_gpu.rs`, `scratch.rs`**: Own device and frame targets, shared pipeline states, frame history, animated scene data, and reusable per-pass buffers respectively. `Renderer` coordinates the passes.
    - **`culling.rs`**: Lossless frustum culling, distance culling, and conservative Hi-Z occlusion tests across geometry, lights, and VFX emitters.
    - **`gpu_cache/{mod.rs, textures.rs}`**: Caches GPU models, materials, retail system textures (`-*.tex` 9종), BC7 cubemap arrays, and fallback water/noise/caustics SRVs.
    - **`batches.rs`**: Pre-batches identical `(mtrl, mdl, mesh)` draws up to 33 instances per `DrawIndexedInstanced` (`BGInstanceData[33]` with `ModelView`, per-instance sky visibility, `g_WavingParam`, `g_DecalParameter`), executing Early-Z opaque prepass, opaque G-Buffer, Pass 2 `bgdecal.shpk` decals, Bank 1 semitransparent G-Buffer (`PASS_G_SEMITRANSPARENCY` + `PASS_LIGHTING_SEMITRANSPARENCY`), `water.shpk`, forward alpha transparents, and `lightshaft.shpk`.
@@ -25,20 +25,20 @@ Pure-Rust standalone Direct3D 11 housing prototype that loads **FFXIV 7.58 local
    - **`lighting_passes.rs` & `omni_shadow.rs`**: Directional shadow depth (`IsIndoor` disables cascades when `is_indoor`), retail `directionallighting.shpk` (`GetDirectionalLight_Disable` + 3-light `GetFakeSpecular`), and tiered `20`-slot dynamic omni/spot/plane/line shadow atlas (`pointlighting.shpk`, `spotlighting.shpk`, `planelighting.shpk`, `linelighting.shpk`) with optional non-retail candle flicker (`--enable-flicker`, off by default).
    - **`ssr.rs`**: Half-res compute Hi-Z pyramid (`CreateHierarchicalZ.shcd`) + General SSR (`ReflectionNormalPS` -> `MaskPS` -> `RaytracingPS` -> `BlurX/Y` -> `DistortionPS` -> `MergePS`) + Water SSR (`WaterRaytracing{Low,High}PS` -> `WaterReflectionFirstBlur` -> `BlurMerge`, `--ssr-quality off/low/high`).
    - **`gtao.rs`**: Native Intel XeGTAO (`High` / `Medium` / `Off`) + `GtaoTAA` with `HousingSSAOEnable` furniture gating.
-   - **`vfx/{mod.rs, native_apricot.rs, shader.rs}`**: Loads & compiles all 4 native retail `shader/sm5/shpk/apricot_{powder,shape,model,lightmodel}.shpk` packages alongside instanced HDR (`sqrt`-encoded) `.avfx` execution, MRT `SV_Target0` + `SV_Target1` (DoF CoC mask `B8G8R8A8_UNORM`), `IndependentBlendEnable` pre-9/post-9 blend states, `3×3` hardware samplers, and View 30 bucket scheduling.
+   - **`vfx/{prepare,eval,shapes,submit_native,submit_legacy}.rs`**: Loads & compiles all 4 native retail `shader/sm5/shpk/apricot_{powder,shape,model,lightmodel}.shpk` packages alongside instanced HDR (`sqrt`-encoded) `.avfx` execution, MRT `SV_Target0` + `SV_Target1` (DoF CoC mask `B8G8R8A8_UNORM`), `IndependentBlendEnable` pre-9/post-9 blend states, `3×3` hardware samplers, and View 30 bucket scheduling.
    - **`posteffect/{mod.rs, resources.rs, shaders.rs}`**: Native Eye Adaptation (`MeasureLumInitial/Iterative/Final.shcd` -> `AdaptLum.shcd`), `ToneMapLut.shcd` (`1024×1` `RGBA16F`) -> `ToneMapping.shcd` (pre-Glare `GlareComposite` onto `hdr_rtv`, `BrightPassFilterUpdate.shcd` `2.5/255` threshold -> 3-mip `BloomBlur_Linear.shcd`) -> `ColorFilter_DarkBlend.shcd` (8-stage `BuildMatrix` + `DarkMatrix` + 3-ring `256×1 A8_UNORM` curve LUT) -> YCoCg Variance-Clipped TAA -> `FXAA.shcd` -> View 31 `ToneAdjust.shcd` (identity `16^3` 3D LUT + safe swapchain output), plus Pass 10 `Fog_GU.shcd`.
-4. **Native `egui` Overlay, CLI, Input & Tests (`src/ui/{mod.rs, d3d_backend.rs}`, `src/window.rs`, `src/cli.rs`, `src/main.rs`, `src/tests.rs`)**
+4. **Native `egui` Overlay, CLI, Input & Tests (`src/ui/{mod.rs, d3d_backend.rs}`, `src/window/`, `src/cli.rs`, `src/main.rs`, `src/tests/`)**
    - `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2` + Win32 Raw Input camera look + cursor confinement and interactive FPS cap (`--max-fps`, default 60; inactive 15 FPS limit).
    - Native D3D11 `egui 0.31.1` overlay (`UiOverlay` + `UiD3dBackend`) with `C:\Windows\Fonts\malgun.ttf` Korean UI (`가구 VFX [J]`, `창문 빛줄기 [K]`, `촛불/화염 플리커 (비리테일)`, `가구 SSAO (HousingSSAOEnable)`, `XeGTAO 품질`, `SSR 품질`, `FPS 상한`, debug modes `1..9`, Eorzea Time & light-level sliders, PNG capture).
 
 ## Build & Run
 
 ```powershell
-# Run verification unit tests (against local FFXIV 7.58 install + Foundation/world.db)
-cargo test -- --nocapture
+# Full verification with local FFXIV 7.58 archives and Foundation/world.db
+.\scripts\check.ps1 -Mode full
 
-# Lint check
-cargo clippy --all-targets -- -Dwarnings
+# Fast checks with self-contained logic and database tests
+.\scripts\check.ps1 -Mode quick
 
 # Build optimized binary
 cargo build --release
@@ -84,7 +84,18 @@ cargo build --release
 - `F12`: Save timestamped PNG under `captures/`
 - `ESC`: Exit
 
-## Verified Results (2026-11-22, Phase R12)
+## Verified Results (2026-11-23)
+
+The release renderer loaded estate `34000003` with 595 furnishings and 81 lights. The all-feature suite passed 105 tests and the default release suite passed 101.
+
+Each frame was timed from CPU submission through the D3D11 completion event. The values below are medians of three runs per setting on an NVIDIA GeForce RTX 5070 (driver 32.0.16.1088), at 1280×720 with the default camera, five warm-up frames and 120 measured frames.
+
+| SSR | Mean (ms) | p95 (ms) |
+|---|---:|---:|
+| off | 14.478 | 15.587 |
+| high | 13.528 | 15.597 |
+
+## Historical Results (2026-11-22, Phase R12)
 
 - **Unit Tests (`cargo test -- --nocapture`)**: `36 passed; 0 failed` (`2.80 s`, covering SPM SHA-256, `ShPk` selector & retail `BGInstancingRenderer`/`bgdecal` keys, estate `34000003` scene resolution, XeGTAO + PostEffect + SSR SHCD parsing, retail `ambient SH` / `Plane` / `Line` / 20-slot omni shadow params, `ToneMapLut 1024×1` + `ColorFilter_DarkBlend` 8-stage matrix & 256×1 LUT, `SGB` timeline & `BgPart` flags, retail `water.shpk` + 9 system textures, all 4 native `apricot_*.shpk` + View 30 bucket mapping, and `sprint_toggle_auto_stops_when_movement_ends`).
 - **Linter**: `cargo clippy --all-targets -- -Dwarnings` passed cleanly (0 warnings).
@@ -94,9 +105,6 @@ cargo build --release
   - Draws in scene: `1,216` (`shell+fixtures`, `595` placed furniture items, `81` SGB lights routed to tiered omni/spot/plane shadow atlas)
   - Unique GPU assets: `278` MDLs, `500` MTRLs (`skipped = 0`), `1,332` TEXs (`88.8 MiB`), `14` ShPk packages (`24` VS / `91` PS)
   - Batched GPU calls: `589` draw calls, `2,592,733` triangles
-- **Hardware GPU Benchmark (`--estate 34000003 --benchmark 120 --size 1280x720`)**:
-  - **SSR OFF**: `mean = 0.784 ms` (`1275.5 FPS`), `p95 = 1.025 ms`, `min = 0.511 ms`, `max = 1.459 ms`, `wall = 94.1 ms`
-  - **SSR HIGH**: `mean = 0.778 ms` (`1284.9 FPS`), `p95 = 1.045 ms`, `min = 0.535 ms`, `max = 1.301 ms`, `wall = 93.4 ms`
 - **Phase R12 Visual Regression Captures** (inspected under `captures/` at `1280×720`):
   - `captures/r12-estate-1f-open.png`: Full estate `34000003` 1F open view (parallax/detail normal maps, `ApplyWavingAnimOn` foliage, 2-pass stencil composite, wine glasses & conservatory waterfall/pool, `ToneAdjust` + `ColorFilter_DarkBlend`)
   - `captures/r12-window-evening.png`: `--empty-room --light-level 5 --eorzea-time 16.5` (dark interior brightness floor `0.1`, zero NaNs/whiteout)
