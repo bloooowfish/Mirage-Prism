@@ -1,3 +1,4 @@
+mod refresh;
 mod selection;
 pub use selection::{light_signed_distance, rank_shadow_candidates, step_shadow_fade};
 
@@ -97,7 +98,7 @@ pub struct OmniShadowBank {
     /// Maps index into `Scene::point_lights` -> index in `baked`.
     pub light_to_shadow: HashMap<usize, usize>,
     pub baked: Vec<BakedLocalShadow>,
-    dynamic_rebake_cursor: usize,
+    refresh: refresh::RefreshQueue,
 }
 
 /// Computes retail `ShadowPlaneNear` / `ShadowPlaneFar` (`near >= 0.1`, `Line` adds `0.5 * sx`).
@@ -149,7 +150,7 @@ impl OmniShadowBank {
             index_cube_srv,
             light_to_shadow,
             baked,
-            dynamic_rebake_cursor: 0,
+            refresh: Default::default(),
         })
     }
 
@@ -177,7 +178,7 @@ impl OmniShadowBank {
         reason = "remediation: document the individual D3D11 bindings when splitting bake_all into draw stages"
     )]
     pub fn bake_all(
-        &self,
+        &mut self,
         ctx: &ID3D11DeviceContext,
         shaders: &ShaderCache,
         ds_shadow: &ID3D11DepthStencilState,
@@ -306,6 +307,7 @@ impl OmniShadowBank {
         unsafe {
             ctx.OMSetRenderTargets(None, None);
         }
+        self.refresh = refresh::RefreshQueue::default();
         Ok(())
     }
 
@@ -434,6 +436,7 @@ impl OmniShadowBank {
         eval_env: &EvaluatedEnv,
         show_furniture: bool,
         max_rebakes: usize,
+        motion_epoch: u64,
     ) -> Result<bool> {
         if self.baked.is_empty() || max_rebakes == 0 {
             return Ok(true);
@@ -447,7 +450,6 @@ impl OmniShadowBank {
             }
         }
 
-        let mut dirty: Vec<usize> = Vec::new();
         for (ei, entry) in self.baked.iter().enumerate() {
             let light_animated = lights
                 .get(entry.light_idx)
@@ -459,17 +461,12 @@ impl OmniShadowBank {
                             <= entry.far * entry.far
                 });
             if light_animated || caster_nearby {
-                dirty.push(ei);
+                self.refresh.request(ei, motion_epoch);
             }
         }
-        if dirty.is_empty() {
+        if self.refresh.next().is_none() {
             return Ok(true);
         }
-
-        let all_covered = max_rebakes >= dirty.len();
-        let count = dirty.len().min(max_rebakes);
-        let start = self.dynamic_rebake_cursor % dirty.len();
-        self.dynamic_rebake_cursor = (start + count) % dirty.len();
 
         unsafe {
             ctx.OMSetDepthStencilState(ds_shadow, 0);
@@ -488,8 +485,10 @@ impl OmniShadowBank {
         );
 
         let mut active_indices = Vec::with_capacity(64);
-        for step in 0..count {
-            let ei = dirty[(start + step) % dirty.len()];
+        for _ in 0..max_rebakes {
+            let Some((ei, requested)) = self.refresh.next() else {
+                break;
+            };
             let entry = &mut self.baked[ei];
             if let Some(l) = lights.get(entry.light_idx)
                 && !l.anim_chain.is_empty()
@@ -637,12 +636,13 @@ impl OmniShadowBank {
                     )?;
                 }
             }
+            self.refresh.completed(ei, requested);
         }
 
         unsafe {
             ctx.OMSetRenderTargets(None, None);
         }
-        Ok(all_covered)
+        Ok(self.refresh.next().is_none())
     }
 }
 

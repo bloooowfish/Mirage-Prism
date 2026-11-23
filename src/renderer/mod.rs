@@ -1216,6 +1216,7 @@ impl Renderer {
                 &eval_env,
                 options.show_furniture,
                 max_rebakes,
+                self.anim_motion_epoch,
             )? {
                 self.last_omni_anim_epoch = self.anim_motion_epoch;
             }
