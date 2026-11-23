@@ -8,7 +8,9 @@ impl Renderer {
         options: RenderOptions,
     ) {
         self.shadow_changes.clear();
-        if self.animated_batch_instances.is_empty() && self.animated_lights.is_empty() {
+        if self.scene_gpu.animated_batch_instances.is_empty()
+            && self.scene_gpu.animated_lights.is_empty()
+        {
             return;
         }
         let t = if options.enable_sgb_anim {
@@ -17,25 +19,25 @@ impl Renderer {
             0.0
         };
         let eorzea_hour = options.eorzea_hour;
-        if self.last_sgb_anim_eval.is_some_and(|(en, lt, lh)| {
+        if self.history.last_sgb_anim_eval.is_some_and(|(en, lt, lh)| {
             en == options.enable_sgb_anim
                 && (lt - t).abs() < 1e-6
                 && (lh - eorzea_hour).abs() < 1e-5
         }) {
             // Keep previous-frame transform synced when animation is paused or timestamp unchanged.
-            for &(bi, ii) in &self.animated_batch_instances {
-                let inst = &mut self.batches[bi].instances[ii];
+            for &(bi, ii) in &self.scene_gpu.animated_batch_instances {
+                let inst = &mut self.scene_gpu.batches[bi].instances[ii];
                 inst.prev_world = inst.world;
             }
             return;
         }
-        let first_eval = self.last_sgb_anim_eval.is_none();
-        self.last_sgb_anim_eval = Some((options.enable_sgb_anim, t, eorzea_hour));
+        let first_eval = self.history.last_sgb_anim_eval.is_none();
+        self.history.last_sgb_anim_eval = Some((options.enable_sgb_anim, t, eorzea_hour));
         let mut any_motion = false;
 
-        for &(bi, ii) in &self.animated_batch_instances {
-            let is_lightshaft = self.batches[bi].is_lightshaft;
-            let inst = &mut self.batches[bi].instances[ii];
+        for &(bi, ii) in &self.scene_gpu.animated_batch_instances {
+            let is_lightshaft = self.scene_gpu.batches[bi].is_lightshaft;
+            let inst = &mut self.scene_gpu.batches[bi].instances[ii];
             let old_world = inst.world;
             let old_vis = inst.visible;
             let old_bounds = (inst.aabb_min, inst.aabb_max);
@@ -88,8 +90,8 @@ impl Renderer {
             }
         }
 
-        for &bi in &self.animated_batches {
-            let batch = &mut self.batches[bi];
+        for &bi in &self.scene_gpu.animated_batches {
+            let batch = &mut self.scene_gpu.batches[bi];
             let mut bmin = Vec3::splat(f32::INFINITY);
             let mut bmax = Vec3::splat(f32::NEG_INFINITY);
             for inst in &batch.instances {
@@ -102,8 +104,8 @@ impl Renderer {
             }
         }
 
-        for &li in &self.animated_lights {
-            let light = &mut self.scene_lights[li];
+        for &li in &self.scene_gpu.animated_lights {
+            let light = &mut self.scene_gpu.scene_lights[li];
             let old_world = light.world;
             let old_vis = light.visible;
             let ev = eval_anim_chain(
@@ -151,7 +153,7 @@ impl Renderer {
         }
 
         if any_motion {
-            self.anim_motion_epoch = self.anim_motion_epoch.wrapping_add(1);
+            self.history.anim_motion_epoch = self.history.anim_motion_epoch.wrapping_add(1);
         }
     }
 }

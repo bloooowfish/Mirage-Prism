@@ -104,7 +104,7 @@ fn graphics_estate_shadows_drain_and_stay_idle_for_120_frames() -> Result<()> {
     renderer.render(&camera, options)?;
     published(
         &renderer.omni_shadows,
-        &renderer.scene_lights,
+        &renderer.scene_gpu.scene_lights,
         camera.pos,
         true,
     );
@@ -124,7 +124,7 @@ fn graphics_estate_shadows_drain_and_stay_idle_for_120_frames() -> Result<()> {
         .filter(|e| e.kind == BakedShadowKind::Plane)
     {
         let env = scene.env.evaluate_at(options.eorzea_hour, camera.pos);
-        let expected = compute_plane_skew(&renderer.scene_lights[e.light_idx], &env).1;
+        let expected = compute_plane_skew(&renderer.scene_gpu.scene_lights[e.light_idx], &env).1;
         assert!(expected.abs_diff_eq(e.light_dir, 1e-5));
     }
     camera.pos = CAMERAS[1];
@@ -140,7 +140,7 @@ fn graphics_estate_shadows_drain_and_stay_idle_for_120_frames() -> Result<()> {
     assert!(baked > 0, "camera movement must replace at least one map");
     published(
         &renderer.omni_shadows,
-        &renderer.scene_lights,
+        &renderer.scene_gpu.scene_lights,
         camera.pos,
         true,
     );
@@ -170,7 +170,7 @@ fn graphics_estate_shadows_drain_and_stay_idle_for_120_frames() -> Result<()> {
     assert!(renderer.omni_shadows.refresh.next().is_none());
     published(
         &renderer.omni_shadows,
-        &renderer.scene_lights,
+        &renderer.scene_gpu.scene_lights,
         camera.pos,
         true,
     );
@@ -178,11 +178,12 @@ fn graphics_estate_shadows_drain_and_stay_idle_for_120_frames() -> Result<()> {
     renderer.render(&camera, options)?;
     published(
         &renderer.omni_shadows,
-        &renderer.scene_lights,
+        &renderer.scene_gpu.scene_lights,
         camera.pos,
         false,
     );
     for (id, l) in renderer
+        .scene_gpu
         .scene_lights
         .iter()
         .enumerate()

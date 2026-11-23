@@ -1,3 +1,5 @@
+mod bank1;
+use crate::renderer::frame_state::FrameInputs;
 use anyhow::Result;
 use bytemuck::cast_slice;
 use glam::{Mat4, Vec3, Vec4};
@@ -16,10 +18,9 @@ use super::params::{
     pack_directional_light_param, pack_directional_shadow_param, pack_fake_specular_param,
     pack_local_light_param_with_slot,
 };
-use super::types::{RenderOptions, SHADOW_MAP_SIZE};
+use super::types::SHADOW_MAP_SIZE;
 use super::{CachedDirShadow, Renderer};
-use crate::assets::env::EvaluatedEnv;
-use crate::renderer::camera::{Camera, pack_common_parameter};
+use crate::renderer::camera::pack_common_parameter;
 use crate::renderer::omni_shadow::{BakedShadowKind, compute_plane_skew, pack_omni_shadow_param};
 use crate::scene::SceneLightShape;
 
@@ -38,106 +39,126 @@ struct LightBankTargets {
 }
 
 impl Renderer {
-    #[allow(clippy::too_many_arguments)]
     #[expect(
         clippy::too_many_lines,
-        clippy::undocumented_unsafe_blocks,
         reason = "remediation: split the legacy D3D11 pass and binding ownership"
     )]
     pub(super) fn render_directional_shadow_and_lighting(
         &mut self,
-        camera: &Camera,
-        view: Mat4,
-        eval_env: &EvaluatedEnv,
+        frame: &FrameInputs<'_>,
         active_occlusion_srv: &ID3D11ShaderResourceView,
-        level_scale: f32,
-        vp: &D3D11_VIEWPORT,
-        options: RenderOptions,
     ) -> Result<()> {
-        unbind_ps_srvs(&self.ctx);
+        let FrameInputs {
+            camera,
+            view,
+            eval_env,
+            level_scale,
+            vp,
+            options,
+            ..
+        } = *frame;
+
+        unbind_ps_srvs(&self.gpu.ctx);
         let key_dir = eval_env.sun_dir;
         if options.is_indoor {
+            // SAFETY: The indoor clears target the frame's distinct shadow mask, diffuse light and
+            // specular light RTVs with four-component clear colors.
             unsafe {
-                self.ctx
-                    .ClearRenderTargetView(&self.targets.shadow_mask_rtv, &[1.0, 1.0, 1.0, 1.0]);
-                self.ctx
-                    .ClearRenderTargetView(&self.targets.light_diff_rtv, &[0.0, 0.0, 0.0, 0.0]);
-                self.ctx
-                    .ClearRenderTargetView(&self.targets.light_spec_rtv, &[0.0, 0.0, 0.0, 0.0]);
+                self.gpu.ctx.ClearRenderTargetView(
+                    &self.gpu.targets.shadow_mask_rtv,
+                    &[1.0, 1.0, 1.0, 1.0],
+                );
+                self.gpu
+                    .ctx
+                    .ClearRenderTargetView(&self.gpu.targets.light_diff_rtv, &[0.0, 0.0, 0.0, 0.0]);
+                self.gpu
+                    .ctx
+                    .ClearRenderTargetView(&self.gpu.targets.light_spec_rtv, &[0.0, 0.0, 0.0, 0.0]);
             }
             if eval_env.fake_specular_count > 0 {
                 let lp_dummy = pack_directional_light_param(Vec3::Y, [0.0; 3], [0.0; 3]);
-                update_dynamic_buffer(&self.ctx, &self.cb_dir_light, &lp_dummy)?;
+                update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_dir_light, &lp_dummy)?;
                 let fs_bytes = pack_fake_specular_param(
                     &eval_env.fake_specular_dirs_world,
                     &eval_env.fake_specular_colors,
                     view,
                 );
-                update_dynamic_buffer(&self.ctx, &self.cb_fake_specular, &fs_bytes)?;
+                update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_fake_specular, &fs_bytes)?;
                 let ps = &self.native.dir_fake_spec_ps[(eval_env.fake_specular_count - 1).min(2)];
                 let light_rtvs = [
-                    Some(self.targets.light_diff_rtv.clone()),
-                    Some(self.targets.light_spec_rtv.clone()),
+                    Some(self.gpu.targets.light_diff_rtv.clone()),
+                    Some(self.gpu.targets.light_spec_rtv.clone()),
                 ];
+                // SAFETY: The indoor fake-specular quad has a single 12-byte stream and a six-index u16
+                // buffer. Its color targets share the frame DSV extent.
                 unsafe {
-                    self.ctx
-                        .OMSetRenderTargets(Some(&light_rtvs), Some(&self.targets.depth_dsv));
-                    self.ctx.OMSetDepthStencilState(&self.ds_dir_light, 1);
-                    self.ctx
-                        .OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
-                    self.ctx.RSSetState(&self.rs_cull_back);
-                    self.ctx.RSSetViewports(Some(&[*vp]));
-                    self.ctx.IASetInputLayout(&self.native.dir_layout);
+                    self.gpu
+                        .ctx
+                        .OMSetRenderTargets(Some(&light_rtvs), Some(&self.gpu.targets.depth_dsv));
+                    self.gpu
+                        .ctx
+                        .OMSetDepthStencilState(&self.states.ds_dir_light, 1);
+                    self.gpu.ctx.OMSetBlendState(
+                        &self.states.bs_opaque,
+                        Some(&[0.0; 4]),
+                        0xFFFF_FFFF,
+                    );
+                    self.gpu.ctx.RSSetState(&self.states.raster.cull_back);
+                    self.gpu.ctx.RSSetViewports(Some(&[*vp]));
+                    self.gpu.ctx.IASetInputLayout(&self.native.dir_layout);
                     let vb_stride = 12u32;
                     let vb_off = 0u32;
-                    self.ctx.IASetVertexBuffers(
+                    self.gpu.ctx.IASetVertexBuffers(
                         0,
                         1,
                         Some(&Some(self.native.quad_vb.clone())),
                         Some(&vb_stride),
                         Some(&vb_off),
                     );
-                    self.ctx
+                    self.gpu
+                        .ctx
                         .IASetIndexBuffer(&self.native.quad_ib, DXGI_FORMAT_R16_UINT, 0);
-                    self.ctx
+                    self.gpu
+                        .ctx
                         .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-                    self.ctx.VSSetShader(&self.native.dir_vs, None);
-                    self.ctx
-                        .VSSetConstantBuffers(0, Some(&[Some(self.cb_common.clone())]));
-                    self.ctx.PSSetShader(ps, None);
-                    self.ctx.PSSetConstantBuffers(
+                    self.gpu.ctx.VSSetShader(&self.native.dir_vs, None);
+                    self.gpu
+                        .ctx
+                        .VSSetConstantBuffers(0, Some(&[Some(self.scratch.cb_common.clone())]));
+                    self.gpu.ctx.PSSetShader(ps, None);
+                    self.gpu.ctx.PSSetConstantBuffers(
                         0,
                         Some(&[
-                            Some(self.cb_common.clone()),
-                            Some(self.cb_camera.clone()),
-                            Some(self.cb_dir_light.clone()),
-                            Some(self.cb_dir_draw_zero.clone()),
-                            Some(self.cb_fake_specular.clone()),
+                            Some(self.scratch.cb_common.clone()),
+                            Some(self.scratch.cb_camera.clone()),
+                            Some(self.scratch.cb_dir_light.clone()),
+                            Some(self.scratch.cb_dir_draw_zero.clone()),
+                            Some(self.scratch.cb_fake_specular.clone()),
                         ]),
                     );
-                    self.ctx.PSSetShaderResources(
+                    self.gpu.ctx.PSSetShaderResources(
                         0,
                         Some(&[
-                            Some(self.targets.depth_copy_srv.clone()),
-                            Some(self.spm_srv.clone()),
-                            Some(self.targets.gbuf_srv[0].clone()),
-                            Some(self.targets.gbuf_srv[1].clone()),
-                            Some(self.targets.gbuf_srv[2].clone()),
+                            Some(self.gpu.targets.depth_copy_srv.clone()),
+                            Some(self.states.spm_srv.clone()),
+                            Some(self.gpu.targets.gbuf_srv[0].clone()),
+                            Some(self.gpu.targets.gbuf_srv[1].clone()),
+                            Some(self.gpu.targets.gbuf_srv[2].clone()),
                         ]),
                     );
-                    self.ctx.PSSetSamplers(
+                    self.gpu.ctx.PSSetSamplers(
                         0,
                         Some(&[
-                            Some(self.point_clamp.clone()),
-                            Some(self.point_clamp.clone()),
-                            Some(self.point_clamp.clone()),
-                            Some(self.point_clamp.clone()),
+                            Some(self.states.point_clamp.clone()),
+                            Some(self.states.point_clamp.clone()),
+                            Some(self.states.point_clamp.clone()),
+                            Some(self.states.point_clamp.clone()),
                         ]),
                     );
-                    self.ctx.DrawIndexed(6, 0, 0);
-                    self.ctx.OMSetRenderTargets(None, None);
+                    self.gpu.ctx.DrawIndexed(6, 0, 0);
+                    self.gpu.ctx.OMSetRenderTargets(None, None);
                 }
-                unbind_ps_srvs(&self.ctx);
+                unbind_ps_srvs(&self.gpu.ctx);
             }
             let _ = active_occlusion_srv;
             return Ok(());
@@ -146,20 +167,23 @@ impl Renderer {
             let (focus, ext, eye_dist, far_z, band) = compute_shadow_focus_and_band(
                 camera,
                 key_dir,
-                self.bounds_min,
-                self.bounds_max,
-                self.territory_id,
+                self.scene_gpu.bounds_min,
+                self.scene_gpu.bounds_max,
+                self.scene_gpu.territory_id,
             );
-            let cache_hit = self.cached_dir_shadow.as_ref().is_some_and(|c| {
+            let cache_hit = self.scene_gpu.cached_dir_shadow.as_ref().is_some_and(|c| {
                 c.show_furniture == options.show_furniture
                     && c.floor_band == band
-                    && c.anim_epoch == self.anim_motion_epoch
+                    && c.anim_epoch == self.history.anim_motion_epoch
                     && c.key_dir.dot(key_dir) >= 0.99999
                     && c.focus.distance(focus) <= 1.25
             });
 
-            let (shadow_view, shadow_proj) = if let Some(cached) =
-                self.cached_dir_shadow.as_ref().filter(|_| cache_hit)
+            let (shadow_view, shadow_proj) = if let Some(cached) = self
+                .scene_gpu
+                .cached_dir_shadow
+                .as_ref()
+                .filter(|_| cache_hit)
             {
                 (cached.shadow_view, cached.shadow_proj)
             } else {
@@ -167,8 +191,8 @@ impl Renderer {
                     compute_shadow_matrices_from_focus(focus, ext, eye_dist, far_z, key_dir);
                 let sp_t = sp.transpose();
                 update_dynamic_buffer(
-                    &self.ctx,
-                    &self.cb_shadow_proj,
+                    &self.gpu.ctx,
+                    &self.scratch.cb_shadow_proj,
                     cast_slice(&sp_t.to_cols_array()),
                 )?;
 
@@ -181,30 +205,43 @@ impl Renderer {
                     MinDepth: 0.0,
                     MaxDepth: 1.0,
                 };
+                // SAFETY: The directional shadow map is bound as a depth-only target at its own
+                // viewport size, with no pixel shader or color output.
                 unsafe {
-                    self.ctx
-                        .ClearDepthStencilView(&self.shadow_dsv, D3D11_CLEAR_DEPTH.0, 1.0, 0);
-                    self.ctx.RSSetViewports(Some(&[shadow_vp]));
-                    self.ctx.OMSetRenderTargets(None, Some(&self.shadow_dsv));
-                    self.ctx.OMSetDepthStencilState(&self.ds_shadow_depth, 0);
-                    self.ctx.VSSetShader(&self.shaders.shadow_depth_vs, None);
-                    self.ctx.PSSetShader(None, None);
-                    self.ctx.VSSetConstantBuffers(
+                    self.gpu.ctx.ClearDepthStencilView(
+                        &self.scene_gpu.shadow_dsv,
+                        D3D11_CLEAR_DEPTH.0,
+                        1.0,
+                        0,
+                    );
+                    self.gpu.ctx.RSSetViewports(Some(&[shadow_vp]));
+                    self.gpu
+                        .ctx
+                        .OMSetRenderTargets(None, Some(&self.scene_gpu.shadow_dsv));
+                    self.gpu
+                        .ctx
+                        .OMSetDepthStencilState(&self.states.ds_shadow_depth, 0);
+                    self.gpu
+                        .ctx
+                        .VSSetShader(&self.shaders.shadow_depth_vs, None);
+                    self.gpu.ctx.PSSetShader(None, None);
+                    self.gpu.ctx.VSSetConstantBuffers(
                         0,
                         Some(&[
-                            Some(self.cb_shadow_proj.clone()),
-                            Some(self.cb_instancing.clone()),
+                            Some(self.scratch.cb_shadow_proj.clone()),
+                            Some(self.scratch.cb_instancing.clone()),
                         ]),
                     );
-                    self.ctx
+                    self.gpu
+                        .ctx
                         .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 }
 
                 let mut cur_cutout = false;
-                for batch_idx in 0..self.batches.len() {
-                    self.active_indices_scratch.clear();
+                for batch_idx in 0..self.scene_gpu.batches.len() {
+                    self.scratch.active_indices_scratch.clear();
                     {
-                        let batch = &self.batches[batch_idx];
+                        let batch = &self.scene_gpu.batches[batch_idx];
                         if batch.mesh_index_count == 0 || batch.is_transparent {
                             continue;
                         }
@@ -221,20 +258,20 @@ impl Renderer {
                                 && (inst.always_visible
                                     || shadow_frustum.intersects_aabb(inst.aabb_min, inst.aabb_max))
                             {
-                                self.active_indices_scratch.push(i);
+                                self.scratch.active_indices_scratch.push(i);
                             }
                         }
                     }
-                    let active_len = self.active_indices_scratch.len();
+                    let active_len = self.scratch.active_indices_scratch.len();
                     if active_len == 0 {
                         continue;
                     }
                     let (mesh_index_count, mesh_start_index) = {
-                        let batch = &self.batches[batch_idx];
+                        let batch = &self.scene_gpu.batches[batch_idx];
                         let rs = if batch.two_sided {
-                            &self.rs_shadow_none
+                            &self.states.raster.shadow_none
                         } else {
-                            &self.rs_shadow_back
+                            &self.states.raster.shadow_back
                         };
                         let cutout_setup = if batch.uses_discard {
                             batch
@@ -245,39 +282,51 @@ impl Renderer {
                         } else {
                             None
                         };
+                        // SAFETY: Cutout and depth-only shaders select their corresponding mesh
+                        // layouts. All three vertex streams have matching strides/offsets and the mesh
+                        // owns its u16 indices.
                         unsafe {
-                            self.ctx.RSSetState(rs);
+                            self.gpu.ctx.RSSetState(rs);
                             if let Some(((cutout_layout, srv), samp)) = cutout_setup {
                                 if !cur_cutout {
-                                    self.ctx.VSSetShader(&self.shaders.shadow_cutout_vs, None);
-                                    self.ctx.PSSetShader(&self.shaders.shadow_cutout_ps, None);
+                                    self.gpu
+                                        .ctx
+                                        .VSSetShader(&self.shaders.shadow_cutout_vs, None);
+                                    self.gpu
+                                        .ctx
+                                        .PSSetShader(&self.shaders.shadow_cutout_ps, None);
                                     cur_cutout = true;
                                 }
-                                self.ctx.IASetInputLayout(cutout_layout);
-                                self.ctx.PSSetShaderResources(0, Some(&[Some(srv.clone())]));
-                                self.ctx.PSSetSamplers(0, Some(&[Some(samp.clone())]));
+                                self.gpu.ctx.IASetInputLayout(cutout_layout);
+                                self.gpu
+                                    .ctx
+                                    .PSSetShaderResources(0, Some(&[Some(srv.clone())]));
+                                self.gpu.ctx.PSSetSamplers(0, Some(&[Some(samp.clone())]));
                             } else {
                                 if cur_cutout {
-                                    self.ctx.VSSetShader(&self.shaders.shadow_depth_vs, None);
-                                    self.ctx.PSSetShader(None, None);
-                                    self.ctx.PSSetShaderResources(0, Some(&[None]));
+                                    self.gpu
+                                        .ctx
+                                        .VSSetShader(&self.shaders.shadow_depth_vs, None);
+                                    self.gpu.ctx.PSSetShader(None, None);
+                                    self.gpu.ctx.PSSetShaderResources(0, Some(&[None]));
                                     cur_cutout = false;
                                 }
-                                self.ctx.IASetInputLayout(&batch.shadow_layout);
+                                self.gpu.ctx.IASetInputLayout(&batch.shadow_layout);
                             }
                             let vbs = [
                                 Some(batch.vb.clone()),
                                 Some(batch.vb.clone()),
                                 Some(batch.vb.clone()),
                             ];
-                            self.ctx.IASetVertexBuffers(
+                            self.gpu.ctx.IASetVertexBuffers(
                                 0,
                                 3,
                                 Some(vbs.as_ptr()),
                                 Some(batch.vb_strides.as_ptr()),
                                 Some(batch.vb_offsets.as_ptr()),
                             );
-                            self.ctx
+                            self.gpu
+                                .ctx
                                 .IASetIndexBuffer(&batch.ib, DXGI_FORMAT_R16_UINT, 0);
                         }
                         (batch.mesh_index_count, batch.mesh_start_index)
@@ -286,31 +335,34 @@ impl Renderer {
                     let mut off = 0usize;
                     while off < active_len {
                         let count = (active_len - off).min(33);
-                        self.instance_scratch.fill(0.0);
+                        self.scratch.instance_scratch.fill(0.0);
                         {
-                            let batch = &self.batches[batch_idx];
-                            for (ci, &inst_idx) in self.active_indices_scratch[off..off + count]
+                            let batch = &self.scene_gpu.batches[batch_idx];
+                            for (ci, &inst_idx) in self.scratch.active_indices_scratch
+                                [off..off + count]
                                 .iter()
                                 .enumerate()
                             {
                                 let inst = &batch.instances[inst_idx];
                                 let mv_t = (sv * inst.world).transpose();
                                 let s_off = ci * 24;
-                                self.instance_scratch[s_off..s_off + 4]
+                                self.scratch.instance_scratch[s_off..s_off + 4]
                                     .copy_from_slice(&mv_t.x_axis.to_array());
-                                self.instance_scratch[s_off + 4..s_off + 8]
+                                self.scratch.instance_scratch[s_off + 4..s_off + 8]
                                     .copy_from_slice(&mv_t.y_axis.to_array());
-                                self.instance_scratch[s_off + 8..s_off + 12]
+                                self.scratch.instance_scratch[s_off + 8..s_off + 12]
                                     .copy_from_slice(&mv_t.z_axis.to_array());
                             }
                         }
                         update_dynamic_buffer(
-                            &self.ctx,
-                            &self.cb_instancing,
-                            cast_slice(&self.instance_scratch),
+                            &self.gpu.ctx,
+                            &self.scratch.cb_instancing,
+                            cast_slice(&self.scratch.instance_scratch),
                         )?;
+                        // SAFETY: The shadow matrix buffer contains this chunk of up to 33 caster
+                        // transforms and the draw references the selected mesh's bound indices.
                         unsafe {
-                            self.ctx.DrawIndexedInstanced(
+                            self.gpu.ctx.DrawIndexedInstanced(
                                 mesh_index_count,
                                 count as u32,
                                 mesh_start_index,
@@ -322,19 +374,21 @@ impl Renderer {
                     }
                 }
                 if cur_cutout {
+                    // SAFETY: Removing the cutout PS and its texture at slot zero ends the alpha-tested
+                    // shadow path before reuse.
                     unsafe {
-                        self.ctx.PSSetShader(None, None);
-                        self.ctx.PSSetShaderResources(0, Some(&[None]));
+                        self.gpu.ctx.PSSetShader(None, None);
+                        self.gpu.ctx.PSSetShaderResources(0, Some(&[None]));
                     }
                 }
-                self.cached_dir_shadow = Some(CachedDirShadow {
+                self.scene_gpu.cached_dir_shadow = Some(CachedDirShadow {
                     shadow_view: sv,
                     shadow_proj: sp,
                     focus,
                     floor_band: band,
                     key_dir,
                     show_furniture: options.show_furniture,
-                    anim_epoch: self.anim_motion_epoch,
+                    anim_epoch: self.history.anim_motion_epoch,
                 });
                 (sv, sp)
             };
@@ -347,103 +401,130 @@ impl Renderer {
             );
             let shadow_from_view = tex_bias * shadow_proj * shadow_view * view.inverse();
             let dir_shadow_bytes = pack_directional_shadow_param(shadow_from_view);
-            update_dynamic_buffer(&self.ctx, &self.cb_dir_shadow, &dir_shadow_bytes)?;
+            update_dynamic_buffer(
+                &self.gpu.ctx,
+                &self.scratch.cb_dir_shadow,
+                &dir_shadow_bytes,
+            )?;
 
+            // SAFETY: The shadow map DSV is detached before sampling the shadow texture. The full-size
+            // mask RTV and frame DSV match the restored viewport and quad geometry.
             unsafe {
-                self.ctx.OMSetRenderTargets(None, None);
-                self.ctx.RSSetViewports(Some(&[*vp]));
-                self.ctx
-                    .ClearRenderTargetView(&self.targets.shadow_mask_rtv, &[1.0, 1.0, 1.0, 1.0]);
-                self.ctx.OMSetRenderTargets(
-                    Some(&[Some(self.targets.shadow_mask_rtv.clone())]),
-                    Some(&self.targets.depth_dsv),
+                self.gpu.ctx.OMSetRenderTargets(None, None);
+                self.gpu.ctx.RSSetViewports(Some(&[*vp]));
+                self.gpu.ctx.ClearRenderTargetView(
+                    &self.gpu.targets.shadow_mask_rtv,
+                    &[1.0, 1.0, 1.0, 1.0],
                 );
-                self.ctx
-                    .OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
-                self.ctx.OMSetDepthStencilState(&self.ds_local_light, 0);
-                self.ctx.RSSetState(&self.rs_cull_back);
-                self.ctx.IASetInputLayout(&self.native.dirshadow_layout);
+                self.gpu.ctx.OMSetRenderTargets(
+                    Some(&[Some(self.gpu.targets.shadow_mask_rtv.clone())]),
+                    Some(&self.gpu.targets.depth_dsv),
+                );
+                self.gpu
+                    .ctx
+                    .OMSetBlendState(&self.states.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+                self.gpu
+                    .ctx
+                    .OMSetDepthStencilState(&self.states.ds_local_light, 0);
+                self.gpu.ctx.RSSetState(&self.states.raster.cull_back);
+                self.gpu.ctx.IASetInputLayout(&self.native.dirshadow_layout);
                 let vb_stride = 12u32;
                 let vb_off = 0u32;
-                self.ctx.IASetVertexBuffers(
+                self.gpu.ctx.IASetVertexBuffers(
                     0,
                     1,
                     Some(&Some(self.native.quad_vb.clone())),
                     Some(&vb_stride),
                     Some(&vb_off),
                 );
-                self.ctx
+                self.gpu
+                    .ctx
                     .IASetIndexBuffer(&self.native.quad_ib, DXGI_FORMAT_R16_UINT, 0);
-                self.ctx
+                self.gpu
+                    .ctx
                     .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-                self.ctx.VSSetShader(&self.native.dirshadow_vs, None);
-                self.ctx.PSSetShader(&self.native.dirshadow_ps, None);
-                self.ctx
-                    .VSSetConstantBuffers(0, Some(&[Some(self.cb_dir_shadow.clone())]));
-                self.ctx.PSSetConstantBuffers(
+                self.gpu.ctx.VSSetShader(&self.native.dirshadow_vs, None);
+                self.gpu.ctx.PSSetShader(&self.native.dirshadow_ps, None);
+                self.gpu
+                    .ctx
+                    .VSSetConstantBuffers(0, Some(&[Some(self.scratch.cb_dir_shadow.clone())]));
+                self.gpu.ctx.PSSetConstantBuffers(
                     0,
                     Some(&[
-                        Some(self.cb_common.clone()),
-                        Some(self.cb_camera.clone()),
-                        Some(self.cb_dir_shadow.clone()),
+                        Some(self.scratch.cb_common.clone()),
+                        Some(self.scratch.cb_camera.clone()),
+                        Some(self.scratch.cb_dir_shadow.clone()),
                     ]),
                 );
-                self.ctx.PSSetShaderResources(
+                self.gpu.ctx.PSSetShaderResources(
                     0,
                     Some(&[
-                        Some(self.targets.depth_copy_srv.clone()),
-                        Some(self.shadow_srv.clone()),
+                        Some(self.gpu.targets.depth_copy_srv.clone()),
+                        Some(self.scene_gpu.shadow_srv.clone()),
                     ]),
                 );
-                self.ctx.PSSetSamplers(
+                self.gpu.ctx.PSSetSamplers(
                     0,
                     Some(&[
-                        Some(self.point_clamp.clone()),
-                        Some(self.shadow_cmp_sampler.clone()),
+                        Some(self.states.point_clamp.clone()),
+                        Some(self.states.shadow_cmp_sampler.clone()),
                     ]),
                 );
-                self.ctx.DrawIndexed(6, 0, 0);
+                self.gpu.ctx.DrawIndexed(6, 0, 0);
             }
-            unbind_ps_srvs(&self.ctx);
+            unbind_ps_srvs(&self.gpu.ctx);
         } else {
+            // SAFETY: With shadows disabled the frame retains the mask RTV being cleared to four white
+            // components.
             unsafe {
-                self.ctx
-                    .ClearRenderTargetView(&self.targets.shadow_mask_rtv, &[1.0, 1.0, 1.0, 1.0]);
+                self.gpu.ctx.ClearRenderTargetView(
+                    &self.gpu.targets.shadow_mask_rtv,
+                    &[1.0, 1.0, 1.0, 1.0],
+                );
             }
         }
 
         // 5. DIRECTIONAL LIGHTING PASSES (directionallighting.shpk)
         let light_rtvs = [
-            Some(self.targets.light_diff_rtv.clone()),
-            Some(self.targets.light_spec_rtv.clone()),
+            Some(self.gpu.targets.light_diff_rtv.clone()),
+            Some(self.gpu.targets.light_spec_rtv.clone()),
         ];
+        // SAFETY: The two directional-light outputs and frame DSV have the same sample dimensions. One
+        // retained quad VB has one stride/offset and six u16 indices.
         unsafe {
-            self.ctx
-                .ClearRenderTargetView(&self.targets.light_diff_rtv, &[0.0, 0.0, 0.0, 0.0]);
-            self.ctx
-                .ClearRenderTargetView(&self.targets.light_spec_rtv, &[0.0, 0.0, 0.0, 0.0]);
-            self.ctx
-                .OMSetRenderTargets(Some(&light_rtvs), Some(&self.targets.depth_dsv));
-            self.ctx.OMSetDepthStencilState(&self.ds_dir_light, 1);
-            self.ctx.RSSetState(&self.rs_cull_back);
-            self.ctx.IASetInputLayout(&self.native.dir_layout);
+            self.gpu
+                .ctx
+                .ClearRenderTargetView(&self.gpu.targets.light_diff_rtv, &[0.0, 0.0, 0.0, 0.0]);
+            self.gpu
+                .ctx
+                .ClearRenderTargetView(&self.gpu.targets.light_spec_rtv, &[0.0, 0.0, 0.0, 0.0]);
+            self.gpu
+                .ctx
+                .OMSetRenderTargets(Some(&light_rtvs), Some(&self.gpu.targets.depth_dsv));
+            self.gpu
+                .ctx
+                .OMSetDepthStencilState(&self.states.ds_dir_light, 1);
+            self.gpu.ctx.RSSetState(&self.states.raster.cull_back);
+            self.gpu.ctx.IASetInputLayout(&self.native.dir_layout);
             let vb_stride = 12u32;
             let vb_off = 0u32;
-            self.ctx.IASetVertexBuffers(
+            self.gpu.ctx.IASetVertexBuffers(
                 0,
                 1,
                 Some(&Some(self.native.quad_vb.clone())),
                 Some(&vb_stride),
                 Some(&vb_off),
             );
-            self.ctx
+            self.gpu
+                .ctx
                 .IASetIndexBuffer(&self.native.quad_ib, DXGI_FORMAT_R16_UINT, 0);
-            self.ctx.VSSetShader(&self.native.dir_vs, None);
-            self.ctx
-                .VSSetConstantBuffers(0, Some(&[Some(self.cb_common.clone())]));
+            self.gpu.ctx.VSSetShader(&self.native.dir_vs, None);
+            self.gpu
+                .ctx
+                .VSSetConstantBuffers(0, Some(&[Some(self.scratch.cb_common.clone())]));
         }
 
-        let key_diff = if self.territory_id == 0 {
+        let key_diff = if self.scene_gpu.territory_id == 0 {
             [0.95 * level_scale, 0.90 * level_scale, 0.82 * level_scale]
         } else {
             [
@@ -452,7 +533,7 @@ impl Renderer {
                 eval_env.dir_light_color_sq[2] * level_scale,
             ]
         };
-        let dir_spec_gain = if self.territory_id == 0 {
+        let dir_spec_gain = if self.scene_gpu.territory_id == 0 {
             0.70
         } else {
             eval_env.local_specular_gain_sq.sqrt()
@@ -468,418 +549,198 @@ impl Renderer {
             .truncate()
             .normalize_or_zero();
         let lp_key = pack_directional_light_param(key_dir_view, key_diff, key_spec);
-        update_dynamic_buffer(&self.ctx, &self.cb_dir_light, &lp_key)?;
+        update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_dir_light, &lp_key)?;
+        // SAFETY: The key-light shader reads frame depth/G-buffer SRVs distinct from the bound light
+        // outputs and draws exactly the six bound quad indices.
         unsafe {
-            self.ctx
-                .OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            self.gpu
+                .ctx
+                .OMSetBlendState(&self.states.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
             if options.enable_shadows {
-                self.ctx
+                self.gpu
+                    .ctx
                     .PSSetShader(&self.native.dir_shadow_masked_ps, None);
-                self.ctx.PSSetConstantBuffers(
+                self.gpu.ctx.PSSetConstantBuffers(
                     0,
                     Some(&[
-                        Some(self.cb_common.clone()),
-                        Some(self.cb_camera.clone()),
-                        Some(self.cb_dir_light.clone()),
-                        Some(self.cb_dir_draw_zero.clone()),
-                        Some(self.cb_cloud_zero.clone()),
-                        Some(self.cb_dir_shadow.clone()),
+                        Some(self.scratch.cb_common.clone()),
+                        Some(self.scratch.cb_camera.clone()),
+                        Some(self.scratch.cb_dir_light.clone()),
+                        Some(self.scratch.cb_dir_draw_zero.clone()),
+                        Some(self.scratch.cb_cloud_zero.clone()),
+                        Some(self.scratch.cb_dir_shadow.clone()),
                     ]),
                 );
-                self.ctx.PSSetShaderResources(
+                self.gpu.ctx.PSSetShaderResources(
                     0,
                     Some(&[
-                        Some(self.targets.depth_copy_srv.clone()),
-                        Some(self.sss_zero_srv.clone()),
-                        Some(self.spm_srv.clone()),
-                        Some(self.targets.gbuf_srv[0].clone()),
-                        Some(self.targets.gbuf_srv[1].clone()),
-                        Some(self.targets.gbuf_srv[2].clone()),
-                        Some(self.targets.gbuf_srv[4].clone()),
-                        Some(self.white_1x1_srv.clone()),
-                        Some(self.targets.shadow_mask_srv.clone()),
+                        Some(self.gpu.targets.depth_copy_srv.clone()),
+                        Some(self.states.sss_zero_srv.clone()),
+                        Some(self.states.spm_srv.clone()),
+                        Some(self.gpu.targets.gbuf_srv[0].clone()),
+                        Some(self.gpu.targets.gbuf_srv[1].clone()),
+                        Some(self.gpu.targets.gbuf_srv[2].clone()),
+                        Some(self.gpu.targets.gbuf_srv[4].clone()),
+                        Some(self.states.white_1x1_srv.clone()),
+                        Some(self.gpu.targets.shadow_mask_srv.clone()),
                     ]),
                 );
-                self.ctx.PSSetSamplers(
+                self.gpu.ctx.PSSetSamplers(
                     0,
                     Some(&[
-                        Some(self.point_clamp.clone()),
-                        Some(self.point_clamp.clone()),
-                        Some(self.point_clamp.clone()),
-                        Some(self.point_clamp.clone()),
-                        Some(self.point_clamp.clone()),
-                        Some(self.point_clamp.clone()),
-                        Some(self.point_clamp.clone()),
-                        Some(self.linear_clamp.clone()),
+                        Some(self.states.point_clamp.clone()),
+                        Some(self.states.point_clamp.clone()),
+                        Some(self.states.point_clamp.clone()),
+                        Some(self.states.point_clamp.clone()),
+                        Some(self.states.point_clamp.clone()),
+                        Some(self.states.point_clamp.clone()),
+                        Some(self.states.point_clamp.clone()),
+                        Some(self.states.linear_clamp.clone()),
                     ]),
                 );
             } else {
-                self.ctx.PSSetShader(&self.native.dir_ps, None);
-                self.ctx.PSSetConstantBuffers(
+                self.gpu.ctx.PSSetShader(&self.native.dir_ps, None);
+                self.gpu.ctx.PSSetConstantBuffers(
                     0,
                     Some(&[
-                        Some(self.cb_common.clone()),
-                        Some(self.cb_camera.clone()),
-                        Some(self.cb_dir_light.clone()),
-                        Some(self.cb_dir_draw_zero.clone()),
+                        Some(self.scratch.cb_common.clone()),
+                        Some(self.scratch.cb_camera.clone()),
+                        Some(self.scratch.cb_dir_light.clone()),
+                        Some(self.scratch.cb_dir_draw_zero.clone()),
                     ]),
                 );
-                self.ctx.PSSetShaderResources(
+                self.gpu.ctx.PSSetShaderResources(
                     0,
                     Some(&[
-                        Some(self.targets.depth_copy_srv.clone()),
+                        Some(self.gpu.targets.depth_copy_srv.clone()),
                         Some(active_occlusion_srv.clone()),
-                        Some(self.sss_zero_srv.clone()),
-                        Some(self.spm_srv.clone()),
-                        Some(self.targets.gbuf_srv[0].clone()),
-                        Some(self.targets.gbuf_srv[1].clone()),
-                        Some(self.targets.gbuf_srv[2].clone()),
-                        Some(self.targets.gbuf_srv[4].clone()),
+                        Some(self.states.sss_zero_srv.clone()),
+                        Some(self.states.spm_srv.clone()),
+                        Some(self.gpu.targets.gbuf_srv[0].clone()),
+                        Some(self.gpu.targets.gbuf_srv[1].clone()),
+                        Some(self.gpu.targets.gbuf_srv[2].clone()),
+                        Some(self.gpu.targets.gbuf_srv[4].clone()),
                     ]),
                 );
-                self.ctx.PSSetSamplers(
+                self.gpu.ctx.PSSetSamplers(
                     0,
                     Some(&[
-                        Some(self.point_clamp.clone()),
-                        Some(self.point_clamp.clone()),
-                        Some(self.point_clamp.clone()),
-                        Some(self.point_clamp.clone()),
-                        Some(self.point_clamp.clone()),
-                        Some(self.point_clamp.clone()),
-                        Some(self.point_clamp.clone()),
+                        Some(self.states.point_clamp.clone()),
+                        Some(self.states.point_clamp.clone()),
+                        Some(self.states.point_clamp.clone()),
+                        Some(self.states.point_clamp.clone()),
+                        Some(self.states.point_clamp.clone()),
+                        Some(self.states.point_clamp.clone()),
+                        Some(self.states.point_clamp.clone()),
                     ]),
                 );
             }
-            self.ctx.DrawIndexed(6, 0, 0);
-            self.ctx.OMSetRenderTargets(None, None);
+            self.gpu.ctx.DrawIndexed(6, 0, 0);
+            self.gpu.ctx.OMSetRenderTargets(None, None);
         }
-        unbind_ps_srvs(&self.ctx);
+        unbind_ps_srvs(&self.gpu.ctx);
         Ok(())
     }
 
-    #[expect(
-        clippy::undocumented_unsafe_blocks,
-        reason = "remediation: split the legacy D3D11 pass and binding ownership"
-    )]
-    pub(super) fn render_bank1_dir_lighting(
-        &mut self,
-        view: Mat4,
-        eval_env: &EvaluatedEnv,
-        level_scale: f32,
-        vp: &D3D11_VIEWPORT,
-        options: RenderOptions,
-    ) -> Result<()> {
-        unbind_ps_srvs(&self.ctx);
-        let light_rtvs = [
-            Some(self.bank1.light_diff_rtv.clone()),
-            Some(self.bank1.light_spec_rtv.clone()),
-        ];
-        unsafe {
-            self.ctx
-                .ClearRenderTargetView(&self.bank1.light_diff_rtv, &[0.0, 0.0, 0.0, 0.0]);
-            self.ctx
-                .ClearRenderTargetView(&self.bank1.light_spec_rtv, &[0.0, 0.0, 0.0, 0.0]);
-            self.ctx
-                .OMSetRenderTargets(Some(&light_rtvs), Some(&self.bank1.depth_dsv));
-            self.ctx.OMSetDepthStencilState(&self.ds_dir_light, 1);
-            self.ctx
-                .OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
-            self.ctx.RSSetState(&self.rs_cull_back);
-            self.ctx.RSSetViewports(Some(&[*vp]));
-            self.ctx.IASetInputLayout(&self.native.dir_layout);
-            let vb_stride = 12u32;
-            let vb_off = 0u32;
-            self.ctx.IASetVertexBuffers(
-                0,
-                1,
-                Some(&Some(self.native.quad_vb.clone())),
-                Some(&vb_stride),
-                Some(&vb_off),
-            );
-            self.ctx
-                .IASetIndexBuffer(&self.native.quad_ib, DXGI_FORMAT_R16_UINT, 0);
-            self.ctx
-                .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            self.ctx.VSSetShader(&self.native.dir_vs, None);
-            self.ctx
-                .VSSetConstantBuffers(0, Some(&[Some(self.cb_common.clone())]));
-        }
-
-        if options.is_indoor {
-            if eval_env.fake_specular_count > 0 {
-                let lp_dummy = pack_directional_light_param(Vec3::Y, [0.0; 3], [0.0; 3]);
-                update_dynamic_buffer(&self.ctx, &self.cb_dir_light, &lp_dummy)?;
-                let fs_bytes = pack_fake_specular_param(
-                    &eval_env.fake_specular_dirs_world,
-                    &eval_env.fake_specular_colors,
-                    view,
-                );
-                update_dynamic_buffer(&self.ctx, &self.cb_fake_specular, &fs_bytes)?;
-                let ps = &self.native.dir_fake_spec_ps[(eval_env.fake_specular_count - 1).min(2)];
-                unsafe {
-                    self.ctx.PSSetShader(ps, None);
-                    self.ctx.PSSetConstantBuffers(
-                        0,
-                        Some(&[
-                            Some(self.cb_common.clone()),
-                            Some(self.cb_camera.clone()),
-                            Some(self.cb_dir_light.clone()),
-                            Some(self.cb_light_draw_semi.clone()),
-                            Some(self.cb_fake_specular.clone()),
-                        ]),
-                    );
-                    self.ctx.PSSetShaderResources(
-                        0,
-                        Some(&[
-                            Some(self.bank1.depth_copy_srv.clone()),
-                            Some(self.spm_srv.clone()),
-                            Some(self.bank1.gbuf_srv[0].clone()),
-                            Some(self.bank1.gbuf_srv[1].clone()),
-                            Some(self.bank1.gbuf_srv[2].clone()),
-                        ]),
-                    );
-                    self.ctx.PSSetSamplers(
-                        0,
-                        Some(&[
-                            Some(self.point_clamp.clone()),
-                            Some(self.point_clamp.clone()),
-                            Some(self.point_clamp.clone()),
-                            Some(self.point_clamp.clone()),
-                        ]),
-                    );
-                    self.ctx.DrawIndexed(6, 0, 0);
-                }
-            }
-        } else {
-            let key_diff = if self.territory_id == 0 {
-                [0.95 * level_scale, 0.90 * level_scale, 0.82 * level_scale]
-            } else {
-                [
-                    eval_env.dir_light_color_sq[0] * level_scale,
-                    eval_env.dir_light_color_sq[1] * level_scale,
-                    eval_env.dir_light_color_sq[2] * level_scale,
-                ]
-            };
-            let dir_spec_gain = if self.territory_id == 0 {
-                0.70
-            } else {
-                eval_env.local_specular_gain_sq.sqrt()
-            };
-            let key_spec = [
-                key_diff[0] * dir_spec_gain,
-                key_diff[1] * dir_spec_gain,
-                key_diff[2] * dir_spec_gain,
-            ];
-            let key_dir_view = (view * Vec4::from((eval_env.sun_dir, 0.0)))
-                .truncate()
-                .normalize_or_zero();
-            let lp_key = pack_directional_light_param(key_dir_view, key_diff, key_spec);
-            update_dynamic_buffer(&self.ctx, &self.cb_dir_light, &lp_key)?;
-            unsafe {
-                self.ctx.PSSetShader(&self.native.dir_ps, None);
-                self.ctx.PSSetConstantBuffers(
-                    0,
-                    Some(&[
-                        Some(self.cb_common.clone()),
-                        Some(self.cb_camera.clone()),
-                        Some(self.cb_dir_light.clone()),
-                        Some(self.cb_light_draw_semi.clone()),
-                    ]),
-                );
-                self.ctx.PSSetShaderResources(
-                    0,
-                    Some(&[
-                        Some(self.bank1.depth_copy_srv.clone()),
-                        Some(self.dummy_occlusion_srv.clone()),
-                        Some(self.sss_zero_srv.clone()),
-                        Some(self.spm_srv.clone()),
-                        Some(self.bank1.gbuf_srv[0].clone()),
-                        Some(self.bank1.gbuf_srv[1].clone()),
-                        Some(self.bank1.gbuf_srv[2].clone()),
-                        Some(self.bank1.gbuf_srv[3].clone()),
-                    ]),
-                );
-                self.ctx.PSSetSamplers(
-                    0,
-                    Some(&[
-                        Some(self.point_clamp.clone()),
-                        Some(self.point_clamp.clone()),
-                        Some(self.point_clamp.clone()),
-                        Some(self.point_clamp.clone()),
-                        Some(self.point_clamp.clone()),
-                        Some(self.point_clamp.clone()),
-                        Some(self.point_clamp.clone()),
-                    ]),
-                );
-                self.ctx.DrawIndexed(6, 0, 0);
-            }
-        }
-        unsafe {
-            self.ctx.OMSetRenderTargets(None, None);
-        }
-        unbind_ps_srvs(&self.ctx);
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_local_lights(
         &mut self,
-        camera: &Camera,
-        frustum: &Frustum,
-        use_hiz: bool,
-        view: Mat4,
-        proj: Mat4,
-        eval_env: &EvaluatedEnv,
+        frame: &FrameInputs<'_>,
         active_occlusion_srv: &ID3D11ShaderResourceView,
-        level_scale: f32,
-        elapsed_sec: f32,
-        w: f32,
-        h: f32,
-        options: RenderOptions,
     ) -> Result<()> {
         let bank = LightBankTargets {
-            light_diff_rtv: self.targets.light_diff_rtv.clone(),
-            light_spec_rtv: self.targets.light_spec_rtv.clone(),
-            depth_dsv: self.targets.depth_dsv.clone(),
-            depth_copy_srv: self.targets.depth_copy_srv.clone(),
+            light_diff_rtv: self.gpu.targets.light_diff_rtv.clone(),
+            light_spec_rtv: self.gpu.targets.light_spec_rtv.clone(),
+            depth_dsv: self.gpu.targets.depth_dsv.clone(),
+            depth_copy_srv: self.gpu.targets.depth_copy_srv.clone(),
             occlusion_srv: active_occlusion_srv.clone(),
-            gbuf_0: self.targets.gbuf_srv[0].clone(),
-            gbuf_1: self.targets.gbuf_srv[1].clone(),
-            gbuf_2: self.targets.gbuf_srv[2].clone(),
-            gbuf_3: self.targets.gbuf_srv[3].clone(),
-            gbuf_4: self.targets.gbuf_srv[4].clone(),
-            light_draw_cb: self.cb_dir_draw_zero.clone(),
+            gbuf_0: self.gpu.targets.gbuf_srv[0].clone(),
+            gbuf_1: self.gpu.targets.gbuf_srv[1].clone(),
+            gbuf_2: self.gpu.targets.gbuf_srv[2].clone(),
+            gbuf_3: self.gpu.targets.gbuf_srv[3].clone(),
+            gbuf_4: self.gpu.targets.gbuf_srv[4].clone(),
+            light_draw_cb: self.scratch.cb_dir_draw_zero.clone(),
         };
-        self.render_local_lights_for_bank(
-            camera,
-            frustum,
-            use_hiz,
-            view,
-            proj,
-            eval_env,
-            level_scale,
-            elapsed_sec,
-            w,
-            h,
-            options,
-            &bank,
-        )
+        self.render_local_lights_for_bank(frame, &bank)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_bank1_local_lights(
-        &mut self,
-        camera: &Camera,
-        frustum: &Frustum,
-        use_hiz: bool,
-        view: Mat4,
-        proj: Mat4,
-        eval_env: &EvaluatedEnv,
-        level_scale: f32,
-        elapsed_sec: f32,
-        w: f32,
-        h: f32,
-        options: RenderOptions,
-    ) -> Result<()> {
-        let bank = LightBankTargets {
-            light_diff_rtv: self.bank1.light_diff_rtv.clone(),
-            light_spec_rtv: self.bank1.light_spec_rtv.clone(),
-            depth_dsv: self.bank1.depth_dsv.clone(),
-            depth_copy_srv: self.bank1.depth_copy_srv.clone(),
-            occlusion_srv: self.dummy_occlusion_srv.clone(),
-            gbuf_0: self.bank1.gbuf_srv[0].clone(),
-            gbuf_1: self.bank1.gbuf_srv[1].clone(),
-            gbuf_2: self.bank1.gbuf_srv[2].clone(),
-            gbuf_3: self.dummy_occlusion_srv.clone(),
-            gbuf_4: self.bank1.gbuf_srv[3].clone(),
-            light_draw_cb: self.cb_light_draw_semi.clone(),
-        };
-        self.render_local_lights_for_bank(
-            camera,
-            frustum,
-            use_hiz,
-            view,
-            proj,
-            eval_env,
-            level_scale,
-            elapsed_sec,
-            w,
-            h,
-            options,
-            &bank,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
     #[expect(
         clippy::cognitive_complexity,
         clippy::too_many_lines,
-        clippy::undocumented_unsafe_blocks,
         reason = "remediation: split the legacy D3D11 pass and binding ownership"
     )]
     fn render_local_lights_for_bank(
         &mut self,
-        camera: &Camera,
-        frustum: &Frustum,
-        use_hiz: bool,
-        view: Mat4,
-        proj: Mat4,
-        eval_env: &EvaluatedEnv,
-        level_scale: f32,
-        elapsed_sec: f32,
-        w: f32,
-        h: f32,
-        options: RenderOptions,
+        frame: &FrameInputs<'_>,
         bank: &LightBankTargets,
     ) -> Result<()> {
-        if !options.enable_point_lights || self.scene_lights.is_empty() {
+        let FrameInputs {
+            camera,
+            frustum,
+            use_hiz,
+            view,
+            proj,
+            eval_env,
+            level_scale,
+            elapsed_sec,
+            w,
+            h,
+            options,
+            ..
+        } = *frame;
+
+        if !options.enable_point_lights || self.scene_gpu.scene_lights.is_empty() {
             return Ok(());
         }
-        unbind_ps_srvs(&self.ctx);
+        unbind_ps_srvs(&self.gpu.ctx);
         let light_rtvs = [
             Some(bank.light_diff_rtv.clone()),
             Some(bank.light_spec_rtv.clone()),
         ];
+        // SAFETY: Both selected light-bank RTVs match its DSV. Shader inputs come from separate copied
+        // depth and G-buffer resources owned by that bank.
         unsafe {
-            self.ctx
+            self.gpu
+                .ctx
                 .OMSetRenderTargets(Some(&light_rtvs), Some(&bank.depth_dsv));
-            self.ctx
-                .OMSetBlendState(&self.bs_additive, Some(&[0.0; 4]), 0xFFFF_FFFF);
-            self.ctx
+            self.gpu
+                .ctx
+                .OMSetBlendState(&self.states.bs_additive, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            self.gpu
+                .ctx
                 .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            self.ctx.PSSetShaderResources(
+            self.gpu.ctx.PSSetShaderResources(
                 0,
                 Some(&[
                     Some(bank.depth_copy_srv.clone()),
                     Some(bank.occlusion_srv.clone()),
-                    Some(self.spm_srv.clone()),
+                    Some(self.states.spm_srv.clone()),
                     Some(bank.gbuf_0.clone()),
                     Some(bank.gbuf_1.clone()),
                     Some(bank.gbuf_2.clone()),
                     Some(bank.gbuf_3.clone()),
                     Some(bank.gbuf_4.clone()),
-                    Some(self.attenuation_lut_srv.clone()),
+                    Some(self.states.attenuation_lut_srv.clone()),
                 ]),
             );
-            self.ctx.PSSetSamplers(
+            self.gpu.ctx.PSSetSamplers(
                 0,
                 Some(&[
-                    Some(self.point_clamp.clone()),
-                    Some(self.point_clamp.clone()),
-                    Some(self.point_clamp.clone()),
-                    Some(self.point_clamp.clone()),
-                    Some(self.point_clamp.clone()),
-                    Some(self.point_clamp.clone()),
-                    Some(self.point_clamp.clone()),
-                    Some(self.linear_clamp.clone()),
-                    Some(self.shadow_cmp_sampler.clone()),
-                    Some(self.point_clamp.clone()),
+                    Some(self.states.point_clamp.clone()),
+                    Some(self.states.point_clamp.clone()),
+                    Some(self.states.point_clamp.clone()),
+                    Some(self.states.point_clamp.clone()),
+                    Some(self.states.point_clamp.clone()),
+                    Some(self.states.point_clamp.clone()),
+                    Some(self.states.point_clamp.clone()),
+                    Some(self.states.linear_clamp.clone()),
+                    Some(self.states.shadow_cmp_sampler.clone()),
+                    Some(self.states.point_clamp.clone()),
                 ]),
             );
         }
 
         let common_light = pack_common_parameter(w, h, 0.9999);
-        update_dynamic_buffer(&self.ctx, &self.cb_common, &common_light)?;
+        update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_common, &common_light)?;
         let inv_view = view.inverse();
         let vp_mat = proj * view;
         let cam_margin = camera.near * 3.0 + 0.15;
@@ -907,7 +768,7 @@ impl Renderer {
         let mut cur_use_shadow_cbs: Option<bool> = None;
         let mut cur_srv_layout_noao: Option<bool> = Some(false);
 
-        for (light_idx, l) in self.scene_lights.iter().enumerate() {
+        for (light_idx, l) in self.scene_gpu.scene_lights.iter().enumerate() {
             if !l.visible || (l.from_furniture && !options.show_furniture) {
                 continue;
             }
@@ -923,6 +784,7 @@ impl Renderer {
                 level_scale.clamp(0.01, 1.0)
             };
             let amp = self
+                .scene_gpu
                 .light_flicker_amp
                 .get(light_idx)
                 .copied()
@@ -1023,7 +885,10 @@ impl Renderer {
             }
             if use_hiz
                 && camera.pos.distance(bs_center) > bs_radius + 0.5
-                && self.hiz.is_aabb_occluded(bound_min, bound_max, camera.pos)
+                && self
+                    .scene_gpu
+                    .hiz
+                    .is_aabb_occluded(bound_min, bound_max, camera.pos)
             {
                 continue;
             }
@@ -1176,239 +1041,252 @@ impl Renderer {
                 shadow_entry.map_or(0.0, |e| e.fade),
                 shadow_entry.and_then(|e| e.tier0_slot),
             );
-            update_dynamic_buffer(&self.ctx, &self.cb_dir_light, &lp_bytes)?;
+            update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_dir_light, &lp_bytes)?;
 
-            let gobo_srv = self.light_gobo_srvs.get(light_idx).and_then(|g| g.clone());
+            let gobo_srv = self
+                .scene_gpu
+                .light_gobo_srvs
+                .get(light_idx)
+                .and_then(|g| g.clone());
 
-            let (vs, ps, layout, use_shadow_cbs, use_noao, t9, t10, s8, s9) =
-                if let Some(entry) = shadow_entry {
-                    let omni_bytes = pack_omni_shadow_param(entry, inv_view);
-                    update_dynamic_buffer(&self.ctx, &self.cb_omni_shadow, &omni_bytes)?;
-                    let noao = !l.ssao_omnishadows;
-                    match entry.kind {
-                        BakedShadowKind::Omni => {
-                            if l.shape == SceneLightShape::Line {
-                                (
-                                    if is_volume {
-                                        &self.native.line_vol_vs
-                                    } else {
-                                        &self.native.point_vs
-                                    },
-                                    if noao {
-                                        &self.native.line_shadow_noao_ps[falloff_idx]
-                                    } else {
-                                        &self.native.line_shadow_ps[falloff_idx]
-                                    },
-                                    if is_volume {
-                                        &self.native.line_vol_layout
-                                    } else {
-                                        &self.native.point_layout
-                                    },
-                                    true,
-                                    noao,
-                                    Some(entry.srv.clone()),
-                                    Some(self.omni_shadows.index_cube_srv.clone()),
-                                    &self.shadow_cmp_sampler,
-                                    &self.point_clamp,
-                                )
-                            } else {
-                                (
-                                    if is_volume {
-                                        &self.native.point_vol_vs
-                                    } else {
-                                        &self.native.point_vs
-                                    },
-                                    if noao {
-                                        &self.native.point_shadow_noao_ps[falloff_idx]
-                                    } else {
-                                        &self.native.point_shadow_ps[falloff_idx]
-                                    },
-                                    if is_volume {
-                                        &self.native.point_vol_layout
-                                    } else {
-                                        &self.native.point_layout
-                                    },
-                                    true,
-                                    noao,
-                                    Some(entry.srv.clone()),
-                                    Some(self.omni_shadows.index_cube_srv.clone()),
-                                    &self.shadow_cmp_sampler,
-                                    &self.point_clamp,
-                                )
-                            }
-                        }
-                        BakedShadowKind::Spot => (
-                            if is_volume {
-                                &self.native.spot_vol_vs
-                            } else {
-                                &self.native.spot_vs
-                            },
-                            if noao {
-                                if l.spot_cone_falloff_deg > 1.0 {
-                                    &self.native.spot_shadow_noao_ps[falloff_idx]
+            let (vs, ps, layout, use_shadow_cbs, use_noao, t9, t10, s8, s9) = if let Some(entry) =
+                shadow_entry
+            {
+                let omni_bytes = pack_omni_shadow_param(entry, inv_view);
+                update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_omni_shadow, &omni_bytes)?;
+                let noao = !l.ssao_omnishadows;
+                match entry.kind {
+                    BakedShadowKind::Omni => {
+                        if l.shape == SceneLightShape::Line {
+                            (
+                                if is_volume {
+                                    &self.native.line_vol_vs
                                 } else {
-                                    &self.native.spot_hard_shadow_noao_ps[falloff_idx]
-                                }
-                            } else if l.spot_cone_falloff_deg > 1.0 {
-                                &self.native.spot_shadow_ps[falloff_idx]
-                            } else {
-                                &self.native.spot_hard_shadow_ps[falloff_idx]
-                            },
-                            if is_volume {
-                                &self.native.spot_vol_layout
-                            } else {
-                                &self.native.spot_layout
-                            },
-                            true,
-                            noao,
-                            Some(entry.srv.clone()),
-                            None,
-                            &self.shadow_cmp_sampler,
-                            &self.point_clamp,
-                        ),
-                        BakedShadowKind::Plane => {
-                            if let Some(gobo) = gobo_srv {
-                                (
-                                    &self.native.plane_vs,
-                                    if noao {
-                                        &self.native.plane_shadow_gobo_noao_ps[falloff_idx]
-                                    } else {
-                                        &self.native.plane_shadow_gobo_ps[falloff_idx]
-                                    },
-                                    &self.native.plane_layout,
-                                    true,
-                                    noao,
-                                    Some(entry.srv.clone()),
-                                    Some(gobo),
-                                    &self.shadow_cmp_sampler,
-                                    &self.linear_clamp,
-                                )
-                            } else {
-                                (
-                                    &self.native.plane_vs,
-                                    if noao {
-                                        &self.native.plane_shadow_noao_ps[falloff_idx]
-                                    } else {
-                                        &self.native.plane_shadow_ps[falloff_idx]
-                                    },
-                                    &self.native.plane_layout,
-                                    true,
-                                    noao,
-                                    Some(entry.srv.clone()),
-                                    None,
-                                    &self.shadow_cmp_sampler,
-                                    &self.point_clamp,
-                                )
-                            }
+                                    &self.native.point_vs
+                                },
+                                if noao {
+                                    &self.native.line_shadow_noao_ps[falloff_idx]
+                                } else {
+                                    &self.native.line_shadow_ps[falloff_idx]
+                                },
+                                if is_volume {
+                                    &self.native.line_vol_layout
+                                } else {
+                                    &self.native.point_layout
+                                },
+                                true,
+                                noao,
+                                Some(entry.srv.clone()),
+                                Some(self.omni_shadows.index_cube_srv.clone()),
+                                &self.states.shadow_cmp_sampler,
+                                &self.states.point_clamp,
+                            )
+                        } else {
+                            (
+                                if is_volume {
+                                    &self.native.point_vol_vs
+                                } else {
+                                    &self.native.point_vs
+                                },
+                                if noao {
+                                    &self.native.point_shadow_noao_ps[falloff_idx]
+                                } else {
+                                    &self.native.point_shadow_ps[falloff_idx]
+                                },
+                                if is_volume {
+                                    &self.native.point_vol_layout
+                                } else {
+                                    &self.native.point_layout
+                                },
+                                true,
+                                noao,
+                                Some(entry.srv.clone()),
+                                Some(self.omni_shadows.index_cube_srv.clone()),
+                                &self.states.shadow_cmp_sampler,
+                                &self.states.point_clamp,
+                            )
                         }
                     }
-                } else {
-                    match l.shape {
-                        SceneLightShape::Spot => (
-                            if is_volume {
-                                &self.native.spot_vol_vs
-                            } else {
-                                &self.native.spot_vs
-                            },
+                    BakedShadowKind::Spot => (
+                        if is_volume {
+                            &self.native.spot_vol_vs
+                        } else {
+                            &self.native.spot_vs
+                        },
+                        if noao {
                             if l.spot_cone_falloff_deg > 1.0 {
-                                &self.native.spot_ps[falloff_idx]
+                                &self.native.spot_shadow_noao_ps[falloff_idx]
                             } else {
-                                &self.native.spot_hard_ps[falloff_idx]
-                            },
-                            if is_volume {
-                                &self.native.spot_vol_layout
-                            } else {
-                                &self.native.spot_layout
-                            },
-                            false,
-                            false,
-                            None,
-                            None,
-                            &self.shadow_cmp_sampler,
-                            &self.point_clamp,
-                        ),
-                        SceneLightShape::Flat => {
-                            if let Some(gobo) = gobo_srv {
-                                (
-                                    &self.native.plane_vs,
-                                    &self.native.plane_gobo_ps[falloff_idx],
-                                    &self.native.plane_layout,
-                                    false,
-                                    false,
-                                    Some(gobo),
-                                    None,
-                                    &self.linear_clamp,
-                                    &self.point_clamp,
-                                )
-                            } else {
-                                (
-                                    &self.native.plane_vs,
-                                    &self.native.plane_ps[falloff_idx],
-                                    &self.native.plane_layout,
-                                    false,
-                                    false,
-                                    None,
-                                    None,
-                                    &self.shadow_cmp_sampler,
-                                    &self.point_clamp,
-                                )
+                                &self.native.spot_hard_shadow_noao_ps[falloff_idx]
                             }
+                        } else if l.spot_cone_falloff_deg > 1.0 {
+                            &self.native.spot_shadow_ps[falloff_idx]
+                        } else {
+                            &self.native.spot_hard_shadow_ps[falloff_idx]
+                        },
+                        if is_volume {
+                            &self.native.spot_vol_layout
+                        } else {
+                            &self.native.spot_layout
+                        },
+                        true,
+                        noao,
+                        Some(entry.srv.clone()),
+                        None,
+                        &self.states.shadow_cmp_sampler,
+                        &self.states.point_clamp,
+                    ),
+                    BakedShadowKind::Plane => {
+                        if let Some(gobo) = gobo_srv {
+                            (
+                                &self.native.plane_vs,
+                                if noao {
+                                    &self.native.plane_shadow_gobo_noao_ps[falloff_idx]
+                                } else {
+                                    &self.native.plane_shadow_gobo_ps[falloff_idx]
+                                },
+                                &self.native.plane_layout,
+                                true,
+                                noao,
+                                Some(entry.srv.clone()),
+                                Some(gobo),
+                                &self.states.shadow_cmp_sampler,
+                                &self.states.linear_clamp,
+                            )
+                        } else {
+                            (
+                                &self.native.plane_vs,
+                                if noao {
+                                    &self.native.plane_shadow_noao_ps[falloff_idx]
+                                } else {
+                                    &self.native.plane_shadow_ps[falloff_idx]
+                                },
+                                &self.native.plane_layout,
+                                true,
+                                noao,
+                                Some(entry.srv.clone()),
+                                None,
+                                &self.states.shadow_cmp_sampler,
+                                &self.states.point_clamp,
+                            )
                         }
-                        SceneLightShape::Point => (
-                            if is_volume {
-                                &self.native.point_vol_vs
-                            } else {
-                                &self.native.point_vs
-                            },
-                            &self.native.point_ps[falloff_idx],
-                            if is_volume {
-                                &self.native.point_vol_layout
-                            } else {
-                                &self.native.point_layout
-                            },
-                            false,
-                            false,
-                            None,
-                            None,
-                            &self.shadow_cmp_sampler,
-                            &self.point_clamp,
-                        ),
-                        SceneLightShape::Line => (
-                            if is_volume {
-                                &self.native.line_vol_vs
-                            } else {
-                                &self.native.point_vs
-                            },
-                            &self.native.line_ps[falloff_idx],
-                            if is_volume {
-                                &self.native.line_vol_layout
-                            } else {
-                                &self.native.point_layout
-                            },
-                            false,
-                            false,
-                            None,
-                            None,
-                            &self.shadow_cmp_sampler,
-                            &self.point_clamp,
-                        ),
                     }
-                };
+                }
+            } else {
+                match l.shape {
+                    SceneLightShape::Spot => (
+                        if is_volume {
+                            &self.native.spot_vol_vs
+                        } else {
+                            &self.native.spot_vs
+                        },
+                        if l.spot_cone_falloff_deg > 1.0 {
+                            &self.native.spot_ps[falloff_idx]
+                        } else {
+                            &self.native.spot_hard_ps[falloff_idx]
+                        },
+                        if is_volume {
+                            &self.native.spot_vol_layout
+                        } else {
+                            &self.native.spot_layout
+                        },
+                        false,
+                        false,
+                        None,
+                        None,
+                        &self.states.shadow_cmp_sampler,
+                        &self.states.point_clamp,
+                    ),
+                    SceneLightShape::Flat => {
+                        if let Some(gobo) = gobo_srv {
+                            (
+                                &self.native.plane_vs,
+                                &self.native.plane_gobo_ps[falloff_idx],
+                                &self.native.plane_layout,
+                                false,
+                                false,
+                                Some(gobo),
+                                None,
+                                &self.states.linear_clamp,
+                                &self.states.point_clamp,
+                            )
+                        } else {
+                            (
+                                &self.native.plane_vs,
+                                &self.native.plane_ps[falloff_idx],
+                                &self.native.plane_layout,
+                                false,
+                                false,
+                                None,
+                                None,
+                                &self.states.shadow_cmp_sampler,
+                                &self.states.point_clamp,
+                            )
+                        }
+                    }
+                    SceneLightShape::Point => (
+                        if is_volume {
+                            &self.native.point_vol_vs
+                        } else {
+                            &self.native.point_vs
+                        },
+                        &self.native.point_ps[falloff_idx],
+                        if is_volume {
+                            &self.native.point_vol_layout
+                        } else {
+                            &self.native.point_layout
+                        },
+                        false,
+                        false,
+                        None,
+                        None,
+                        &self.states.shadow_cmp_sampler,
+                        &self.states.point_clamp,
+                    ),
+                    SceneLightShape::Line => (
+                        if is_volume {
+                            &self.native.line_vol_vs
+                        } else {
+                            &self.native.point_vs
+                        },
+                        &self.native.line_ps[falloff_idx],
+                        if is_volume {
+                            &self.native.line_vol_layout
+                        } else {
+                            &self.native.point_layout
+                        },
+                        false,
+                        false,
+                        None,
+                        None,
+                        &self.states.shadow_cmp_sampler,
+                        &self.states.point_clamp,
+                    ),
+                }
+            };
 
+            // SAFETY: The scissor rectangle lives through the call. Each volume selects a matching VB,
+            // u16 IB, index count and input layout; its shader tables retain the optional shadow and
+            // gobo views.
             unsafe {
-                self.ctx.RSSetScissorRects(Some(&[scissor]));
+                self.gpu.ctx.RSSetScissorRects(Some(&[scissor]));
                 if cur_depth_mode != Some(depth_mode) {
                     let (rs, ds) = match depth_mode {
-                        DepthSideMode::Front => {
-                            (&self.rs_cull_back_scissor, &self.ds_local_light_front)
-                        }
-                        DepthSideMode::Back => {
-                            (&self.rs_cull_front_scissor, &self.ds_local_light_back)
-                        }
-                        DepthSideMode::Quad => (&self.rs_cull_back_scissor, &self.ds_local_light),
+                        DepthSideMode::Front => (
+                            &self.states.raster.cull_back_scissor,
+                            &self.states.ds_local_light_front,
+                        ),
+                        DepthSideMode::Back => (
+                            &self.states.raster.cull_front_scissor,
+                            &self.states.ds_local_light_back,
+                        ),
+                        DepthSideMode::Quad => (
+                            &self.states.raster.cull_back_scissor,
+                            &self.states.ds_local_light,
+                        ),
                     };
-                    self.ctx.RSSetState(rs);
-                    self.ctx.OMSetDepthStencilState(ds, 0);
+                    self.gpu.ctx.RSSetState(rs);
+                    self.gpu.ctx.OMSetDepthStencilState(ds, 0);
                     cur_depth_mode = Some(depth_mode);
                 }
                 if cur_mesh != Some(vol_mesh) {
@@ -1420,91 +1298,91 @@ impl Renderer {
                     };
                     let vb_stride = 12u32;
                     let vb_off = 0u32;
-                    self.ctx.IASetVertexBuffers(
+                    self.gpu.ctx.IASetVertexBuffers(
                         0,
                         1,
                         Some(&Some(vb.clone())),
                         Some(&vb_stride),
                         Some(&vb_off),
                     );
-                    self.ctx.IASetIndexBuffer(ib, DXGI_FORMAT_R16_UINT, 0);
+                    self.gpu.ctx.IASetIndexBuffer(ib, DXGI_FORMAT_R16_UINT, 0);
                     cur_mesh = Some(vol_mesh);
                 }
                 let layout_ptr = layout.as_raw() as usize;
                 if cur_layout_ptr != layout_ptr {
-                    self.ctx.IASetInputLayout(layout);
+                    self.gpu.ctx.IASetInputLayout(layout);
                     cur_layout_ptr = layout_ptr;
                 }
                 let vs_ptr = vs.as_raw() as usize;
                 if cur_vs_ptr != vs_ptr {
-                    self.ctx.VSSetShader(vs, None);
+                    self.gpu.ctx.VSSetShader(vs, None);
                     cur_vs_ptr = vs_ptr;
                 }
                 let ps_ptr = ps.as_raw() as usize;
                 if cur_ps_ptr != ps_ptr {
-                    self.ctx.PSSetShader(ps, None);
+                    self.gpu.ctx.PSSetShader(ps, None);
                     cur_ps_ptr = ps_ptr;
                 }
                 if cur_vs_cb_vol != Some(is_volume) {
                     let vs_cb = if is_volume {
-                        self.cb_dir_light.clone()
+                        self.scratch.cb_dir_light.clone()
                     } else {
-                        self.cb_common.clone()
+                        self.scratch.cb_common.clone()
                     };
-                    self.ctx.VSSetConstantBuffers(0, Some(&[Some(vs_cb)]));
+                    self.gpu.ctx.VSSetConstantBuffers(0, Some(&[Some(vs_cb)]));
                     cur_vs_cb_vol = Some(is_volume);
                 }
                 if cur_srv_layout_noao != Some(use_noao) {
                     if use_noao {
-                        self.ctx.PSSetShaderResources(
+                        self.gpu.ctx.PSSetShaderResources(
                             0,
                             Some(&[
                                 Some(bank.depth_copy_srv.clone()),
-                                Some(self.spm_srv.clone()),
+                                Some(self.states.spm_srv.clone()),
                                 Some(bank.gbuf_0.clone()),
                                 Some(bank.gbuf_1.clone()),
                                 Some(bank.gbuf_2.clone()),
                                 Some(bank.gbuf_4.clone()),
-                                Some(self.attenuation_lut_srv.clone()),
+                                Some(self.states.attenuation_lut_srv.clone()),
                             ]),
                         );
-                        self.ctx.PSSetSamplers(
+                        self.gpu.ctx.PSSetSamplers(
                             0,
                             Some(&[
-                                Some(self.point_clamp.clone()),
-                                Some(self.point_clamp.clone()),
-                                Some(self.point_clamp.clone()),
-                                Some(self.point_clamp.clone()),
-                                Some(self.point_clamp.clone()),
-                                Some(self.linear_clamp.clone()),
+                                Some(self.states.point_clamp.clone()),
+                                Some(self.states.point_clamp.clone()),
+                                Some(self.states.point_clamp.clone()),
+                                Some(self.states.point_clamp.clone()),
+                                Some(self.states.point_clamp.clone()),
+                                Some(self.states.linear_clamp.clone()),
                             ]),
                         );
                     } else {
-                        self.ctx.PSSetShaderResources(
+                        self.gpu.ctx.PSSetShaderResources(
                             0,
                             Some(&[
                                 Some(bank.depth_copy_srv.clone()),
                                 Some(bank.occlusion_srv.clone()),
-                                Some(self.spm_srv.clone()),
+                                Some(self.states.spm_srv.clone()),
                                 Some(bank.gbuf_0.clone()),
                                 Some(bank.gbuf_1.clone()),
                                 Some(bank.gbuf_2.clone()),
                                 Some(bank.gbuf_3.clone()),
                                 Some(bank.gbuf_4.clone()),
-                                Some(self.attenuation_lut_srv.clone()),
+                                Some(self.states.attenuation_lut_srv.clone()),
                             ]),
                         );
-                        self.ctx.PSSetSamplers(
+                        self.gpu.ctx.PSSetSamplers(
                             0,
                             Some(&[
-                                Some(self.point_clamp.clone()),
-                                Some(self.point_clamp.clone()),
-                                Some(self.point_clamp.clone()),
-                                Some(self.point_clamp.clone()),
-                                Some(self.point_clamp.clone()),
-                                Some(self.point_clamp.clone()),
-                                Some(self.point_clamp.clone()),
-                                Some(self.linear_clamp.clone()),
+                                Some(self.states.point_clamp.clone()),
+                                Some(self.states.point_clamp.clone()),
+                                Some(self.states.point_clamp.clone()),
+                                Some(self.states.point_clamp.clone()),
+                                Some(self.states.point_clamp.clone()),
+                                Some(self.states.point_clamp.clone()),
+                                Some(self.states.point_clamp.clone()),
+                                Some(self.states.linear_clamp.clone()),
                             ]),
                         );
                     }
@@ -1512,24 +1390,24 @@ impl Renderer {
                 }
                 if cur_use_shadow_cbs != Some(use_shadow_cbs) {
                     if use_shadow_cbs {
-                        self.ctx.PSSetConstantBuffers(
+                        self.gpu.ctx.PSSetConstantBuffers(
                             0,
                             Some(&[
-                                Some(self.cb_common.clone()),
-                                Some(self.cb_camera.clone()),
-                                Some(self.cb_dir_light.clone()),
+                                Some(self.scratch.cb_common.clone()),
+                                Some(self.scratch.cb_camera.clone()),
+                                Some(self.scratch.cb_dir_light.clone()),
                                 Some(bank.light_draw_cb.clone()),
-                                Some(self.cb_shadow_bias.clone()),
-                                Some(self.cb_omni_shadow.clone()),
+                                Some(self.scratch.cb_shadow_bias.clone()),
+                                Some(self.scratch.cb_omni_shadow.clone()),
                             ]),
                         );
                     } else {
-                        self.ctx.PSSetConstantBuffers(
+                        self.gpu.ctx.PSSetConstantBuffers(
                             0,
                             Some(&[
-                                Some(self.cb_common.clone()),
-                                Some(self.cb_camera.clone()),
-                                Some(self.cb_dir_light.clone()),
+                                Some(self.scratch.cb_common.clone()),
+                                Some(self.scratch.cb_camera.clone()),
+                                Some(self.scratch.cb_dir_light.clone()),
                                 Some(bank.light_draw_cb.clone()),
                             ]),
                         );
@@ -1537,14 +1415,17 @@ impl Renderer {
                     cur_use_shadow_cbs = Some(use_shadow_cbs);
                 }
                 if use_noao {
-                    self.ctx
+                    self.gpu
+                        .ctx
                         .PSSetSamplers(6, Some(&[Some(s8.clone()), Some(s9.clone())]));
-                    self.ctx
+                    self.gpu
+                        .ctx
                         .PSSetShaderResources(7, Some(&[t9, t10, None, None]));
                 } else {
-                    self.ctx
+                    self.gpu
+                        .ctx
                         .PSSetSamplers(8, Some(&[Some(s8.clone()), Some(s9.clone())]));
-                    self.ctx.PSSetShaderResources(9, Some(&[t9, t10]));
+                    self.gpu.ctx.PSSetShaderResources(9, Some(&[t9, t10]));
                 }
                 let idx_count = match vol_mesh {
                     VolMeshKind::Quad => 6,
@@ -1552,11 +1433,13 @@ impl Renderer {
                     VolMeshKind::Cone => self.native.cone_index_count,
                     VolMeshKind::Box => self.native.box_index_count,
                 };
-                self.ctx.DrawIndexed(idx_count, 0, 0);
+                self.gpu.ctx.DrawIndexed(idx_count, 0, 0);
             }
         }
+        // SAFETY: The renderer retains the back-face rasterizer state used to restore rasterization
+        // after the local-light scissor pass.
         unsafe {
-            self.ctx.RSSetState(&self.rs_cull_back);
+            self.gpu.ctx.RSSetState(&self.states.raster.cull_back);
         }
         Ok(())
     }

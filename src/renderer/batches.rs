@@ -278,10 +278,6 @@ pub(super) fn build_prepared_batches(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[expect(
-    clippy::undocumented_unsafe_blocks,
-    reason = "remediation: split the legacy D3D11 pass and binding ownership"
-)]
 pub(super) fn draw_water_ssr_geometry(
     ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
     cb_water_inst: &windows::Win32::Graphics::Direct3D11::ID3D11Buffer,
@@ -320,6 +316,8 @@ pub(super) fn draw_water_ssr_geometry(
         } else {
             rs_cull_back
         };
+        // SAFETY: The reflection input layout matches the mesh. The three VB references, stream strides
+        // and byte offsets each contain three entries.
         unsafe {
             ctx.RSSetState(rs);
             ctx.IASetInputLayout(layout);
@@ -341,6 +339,8 @@ pub(super) fn draw_water_ssr_geometry(
             let inst_world = batch.instances[inst_idx].world;
             let bytes = pack_water_instance_matrix(view, inst_world);
             update_dynamic_buffer(ctx, cb_water_inst, &bytes)?;
+            // SAFETY: The per-instance water matrix has been uploaded to VS slot 2 and the draw uses
+            // the range of the currently bound u16 mesh index buffer.
             unsafe {
                 ctx.VSSetConstantBuffers(2, Some(&[Some(cb_water_inst.clone())]));
                 ctx.DrawIndexed(batch.mesh_index_count, batch.mesh_start_index, 0);
@@ -351,10 +351,6 @@ pub(super) fn draw_water_ssr_geometry(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[expect(
-    clippy::undocumented_unsafe_blocks,
-    reason = "remediation: split the legacy D3D11 pass and binding ownership"
-)]
 pub(super) fn draw_water_caustics_geometry(
     ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
     cb_inst: &windows::Win32::Graphics::Direct3D11::ID3D11Buffer,
@@ -393,6 +389,8 @@ pub(super) fn draw_water_caustics_geometry(
                 pack_caustics_material_param(batch.caustics_refract_rgb, 0.0085, 0.0045);
             update_dynamic_buffer(ctx, mat_cb, &mat_bytes)?;
         }
+        // SAFETY: The caustics layout and all three streams come from this water mesh. The retained u16
+        // index buffer supplies its draw range.
         unsafe {
             ctx.IASetInputLayout(layout);
             let vbs = [
@@ -413,6 +411,8 @@ pub(super) fn draw_water_caustics_geometry(
             let inst_world = batch.instances[inst_idx].world;
             let bytes = pack_water_instance_matrix(view, inst_world);
             update_dynamic_buffer(ctx, cb_inst, &bytes)?;
+            // SAFETY: The water transform just uploaded corresponds to this instance of the bound
+            // caustics mesh.
             unsafe {
                 ctx.DrawIndexed(batch.mesh_index_count, batch.mesh_start_index, 0);
             }
@@ -566,29 +566,25 @@ fn collect_filtered_indices(
 impl Renderer {
     fn resolve_batch_cb(&self, batch: &PreparedBatch, role: CbRole) -> Option<ID3D11Buffer> {
         match role {
-            CbRole::Camera => Some(self.cb_camera.clone()),
-            CbRole::Instancing => Some(self.cb_instancing.clone()),
-            CbRole::PrevInstancing => Some(self.cb_prev_instancing.clone()),
+            CbRole::Camera => Some(self.scratch.cb_camera.clone()),
+            CbRole::Instancing => Some(self.scratch.cb_instancing.clone()),
+            CbRole::PrevInstancing => Some(self.scratch.cb_prev_instancing.clone()),
             CbRole::Material => Some(batch.material_cb.clone()),
-            CbRole::PbrCommon => Some(self.cb_pbr_common.clone()),
-            CbRole::Wetness => Some(self.cb_wetness.clone()),
-            CbRole::WavingParam => Some(self.cb_waving.clone()),
-            CbRole::PrevWavingParam => Some(self.cb_prev_waving.clone()),
-            CbRole::DecalParam => Some(self.cb_decal.clone()),
-            CbRole::Common => Some(self.cb_common.clone()),
-            CbRole::AmbientParam => Some(self.cb_ambient_single.clone()),
-            CbRole::AmbientExtra => Some(self.cb_ambient_extra_water.clone()),
-            CbRole::WaterParam => Some(self.cb_water.clone()),
-            CbRole::LightShaftParam => Some(self.cb_lightshaft_param.clone()),
-            CbRole::LightShaftInst => Some(self.cb_lightshaft_inst.clone()),
-            CbRole::Zero => Some(self.cb_pbr_zero.clone()),
+            CbRole::PbrCommon => Some(self.scratch.cb_pbr_common.clone()),
+            CbRole::Wetness => Some(self.scratch.cb_wetness.clone()),
+            CbRole::WavingParam => Some(self.scratch.cb_waving.clone()),
+            CbRole::PrevWavingParam => Some(self.scratch.cb_prev_waving.clone()),
+            CbRole::DecalParam => Some(self.scratch.cb_decal.clone()),
+            CbRole::Common => Some(self.scratch.cb_common.clone()),
+            CbRole::AmbientParam => Some(self.scratch.cb_ambient_single.clone()),
+            CbRole::AmbientExtra => Some(self.scratch.cb_ambient_extra_water.clone()),
+            CbRole::WaterParam => Some(self.scratch.cb_water.clone()),
+            CbRole::LightShaftParam => Some(self.scratch.cb_lightshaft_param.clone()),
+            CbRole::LightShaftInst => Some(self.scratch.cb_lightshaft_inst.clone()),
+            CbRole::Zero => Some(self.scratch.cb_pbr_zero.clone()),
         }
     }
 
-    #[expect(
-        clippy::undocumented_unsafe_blocks,
-        reason = "remediation: split the legacy D3D11 pass and binding ownership"
-    )]
     pub(super) fn bind_vs_sys_srvs(&self, vs_sys_srvs: &[(u32, VsSrvRole)]) {
         if vs_sys_srvs.is_empty() {
             return;
@@ -599,7 +595,7 @@ impl Renderer {
             if (slot as usize) < srvs.len() {
                 let srv = match role {
                     VsSrvRole::JointMatrixArray | VsSrvRole::JointMatrixArrayPrev => {
-                        self.srv_joint_identity.clone()
+                        self.states.srv_joint_identity.clone()
                     }
                 };
                 srvs[slot as usize] = Some(srv);
@@ -607,17 +603,16 @@ impl Renderer {
             }
         }
         if max_slot > 0 {
+            // SAFETY: Only joint-palette slots within the four-entry SRV table contribute to the bound
+            // prefix.
             unsafe {
-                self.ctx
+                self.gpu
+                    .ctx
                     .VSSetShaderResources(0, Some(&srvs[..max_slot as usize]));
             }
         }
     }
 
-    #[expect(
-        clippy::undocumented_unsafe_blocks,
-        reason = "remediation: split the legacy D3D11 pass and binding ownership"
-    )]
     pub(super) fn bind_batch_vs_cbs(&self, batch: &PreparedBatch) {
         let mut vs_cbs_arr: [Option<ID3D11Buffer>; 8] = Default::default();
         let mut max_vs_cb = 0u32;
@@ -628,18 +623,17 @@ impl Renderer {
             }
         }
         if max_vs_cb > 0 {
+            // SAFETY: Only VS slots below eight contribute to max_vs_cb; the matching prefix owns the
+            // resolved constant buffers.
             unsafe {
-                self.ctx
+                self.gpu
+                    .ctx
                     .VSSetConstantBuffers(0, Some(&vs_cbs_arr[..max_vs_cb as usize]));
             }
         }
         self.bind_vs_sys_srvs(&batch.vs_sys_srvs);
     }
 
-    #[expect(
-        clippy::undocumented_unsafe_blocks,
-        reason = "remediation: split the legacy D3D11 pass and binding ownership"
-    )]
     pub(super) fn bind_batch_cbs(&self, batch: &PreparedBatch) {
         self.bind_batch_vs_cbs(batch);
 
@@ -652,8 +646,11 @@ impl Renderer {
             }
         }
         if max_ps_cb > 0 {
+            // SAFETY: The pixel-stage constant-buffer array is populated from validated slot numbers
+            // and its prefix ends at the highest populated slot.
             unsafe {
-                self.ctx
+                self.gpu
+                    .ctx
                     .PSSetConstantBuffers(0, Some(&ps_cbs_arr[..max_ps_cb as usize]));
             }
         }
@@ -661,34 +658,38 @@ impl Renderer {
 
     fn resolve_sys_srv(&self, role: SysTexRole) -> ID3D11ShaderResourceView {
         match role {
-            SysTexRole::Depth => self.targets.depth_copy_srv.clone(),
-            SysTexRole::VPosition => self.targets.view_pos_srv.clone(),
+            SysTexRole::Depth => self.gpu.targets.depth_copy_srv.clone(),
+            SysTexRole::VPosition => self.gpu.targets.view_pos_srv.clone(),
             SysTexRole::LightDiffuse => {
-                if self.bank1_active {
-                    self.bank1.light_diff_srv.clone()
+                if self.gpu.bank1_active {
+                    self.gpu.bank1.light_diff_srv.clone()
                 } else {
-                    self.targets.light_diff_srv.clone()
+                    self.gpu.targets.light_diff_srv.clone()
                 }
             }
             SysTexRole::LightSpecular => {
-                if self.bank1_active {
-                    self.bank1.light_spec_srv.clone()
+                if self.gpu.bank1_active {
+                    self.gpu.bank1.light_spec_srv.clone()
                 } else {
-                    self.targets.light_spec_srv.clone()
+                    self.gpu.targets.light_spec_srv.clone()
                 }
             }
-            SysTexRole::ReflectionArray => self.reflection_srv.clone(),
-            SysTexRole::ReflectionCube => self.reflection_cube_srv.clone(),
+            SysTexRole::ReflectionArray => self.scene_gpu.reflection_srv.clone(),
+            SysTexRole::ReflectionCube => self.scene_gpu.reflection_cube_srv.clone(),
             SysTexRole::WaterReflectionMap => self.ssr.water_reflection_srv().clone(),
-            SysTexRole::RefractionMap => self.targets.hdr_copy_srv.clone(),
-            SysTexRole::Caustics3D => self.sys_tex.caustics_3d.clone(),
-            SysTexRole::Caustics02 => self.sys_tex.caustics02.clone(),
-            SysTexRole::WaterFresnel => self.sys_tex.fresnel.clone(),
-            SysTexRole::WaterDistortion => self.sys_tex.distortion.clone(),
-            SysTexRole::WaterNoise => self.sys_tex.noise.clone(),
-            SysTexRole::Dither => self.sys_tex.dither.clone(),
-            SysTexRole::BlueNoise => self.sys_tex.blue_noise_for_frame(self.frame_index).clone(),
-            SysTexRole::SssKernel => self.sys_tex.sss_kernel.clone(),
+            SysTexRole::RefractionMap => self.gpu.targets.hdr_copy_srv.clone(),
+            SysTexRole::Caustics3D => self.states.sys_tex.caustics_3d.clone(),
+            SysTexRole::Caustics02 => self.states.sys_tex.caustics02.clone(),
+            SysTexRole::WaterFresnel => self.states.sys_tex.fresnel.clone(),
+            SysTexRole::WaterDistortion => self.states.sys_tex.distortion.clone(),
+            SysTexRole::WaterNoise => self.states.sys_tex.noise.clone(),
+            SysTexRole::Dither => self.states.sys_tex.dither.clone(),
+            SysTexRole::BlueNoise => self
+                .states
+                .sys_tex
+                .blue_noise_for_frame(self.history.frame_index)
+                .clone(),
+            SysTexRole::SssKernel => self.states.sys_tex.sss_kernel.clone(),
         }
     }
 
@@ -697,25 +698,21 @@ impl Renderer {
             SysTexRole::Depth
             | SysTexRole::VPosition
             | SysTexRole::LightDiffuse
-            | SysTexRole::LightSpecular => self.point_clamp.clone(),
+            | SysTexRole::LightSpecular => self.states.point_clamp.clone(),
             SysTexRole::ReflectionArray
             | SysTexRole::ReflectionCube
             | SysTexRole::WaterReflectionMap
             | SysTexRole::RefractionMap
             | SysTexRole::WaterFresnel
-            | SysTexRole::SssKernel => self.linear_clamp.clone(),
+            | SysTexRole::SssKernel => self.states.linear_clamp.clone(),
             SysTexRole::Caustics3D
             | SysTexRole::Caustics02
             | SysTexRole::WaterDistortion
-            | SysTexRole::WaterNoise => self.linear_wrap.clone(),
-            SysTexRole::Dither | SysTexRole::BlueNoise => self.point_wrap.clone(),
+            | SysTexRole::WaterNoise => self.states.linear_wrap.clone(),
+            SysTexRole::Dither | SysTexRole::BlueNoise => self.states.point_wrap.clone(),
         }
     }
 
-    #[expect(
-        clippy::undocumented_unsafe_blocks,
-        reason = "remediation: split the legacy D3D11 pass and binding ownership"
-    )]
     fn prepare_batch_pipeline_cached(
         &self,
         batch: &PreparedBatch,
@@ -724,11 +721,11 @@ impl Renderer {
         cache: &mut PipelineBindCache,
     ) {
         let rs = if options.debug_mode == 7 {
-            &self.rs_wireframe
+            &self.states.raster.wireframe
         } else if batch.two_sided {
-            &self.rs_cull_none
+            &self.states.raster.cull_none
         } else {
-            &self.rs_cull_back
+            &self.states.raster.cull_back
         };
 
         let rs_ptr = rs.as_raw() as usize;
@@ -746,13 +743,15 @@ impl Renderer {
         );
         let ib_ptr = batch.ib.as_raw() as usize;
 
+        // SAFETY: The batch retains its VS, PS, layout, u16 index buffer and all three vertex streams.
+        // Its stride and offset arrays each match the stream count.
         unsafe {
             if cache.rs_ptr != rs_ptr {
-                self.ctx.RSSetState(rs);
+                self.gpu.ctx.RSSetState(rs);
                 cache.rs_ptr = rs_ptr;
             }
             if cache.layout_ptr != layout_ptr {
-                self.ctx.IASetInputLayout(&batch.layout);
+                self.gpu.ctx.IASetInputLayout(&batch.layout);
                 cache.layout_ptr = layout_ptr;
             }
             if cache.vb_key != vb_key {
@@ -761,7 +760,7 @@ impl Renderer {
                     Some(batch.vb.clone()),
                     Some(batch.vb.clone()),
                 ];
-                self.ctx.IASetVertexBuffers(
+                self.gpu.ctx.IASetVertexBuffers(
                     0,
                     3,
                     Some(vbs.as_ptr()),
@@ -771,16 +770,17 @@ impl Renderer {
                 cache.vb_key = vb_key;
             }
             if cache.ib_ptr != ib_ptr {
-                self.ctx
+                self.gpu
+                    .ctx
                     .IASetIndexBuffer(&batch.ib, DXGI_FORMAT_R16_UINT, 0);
                 cache.ib_ptr = ib_ptr;
             }
             if cache.vs_ptr != vs_ptr {
-                self.ctx.VSSetShader(&batch.vs, None);
+                self.gpu.ctx.VSSetShader(&batch.vs, None);
                 cache.vs_ptr = vs_ptr;
             }
             if bind_ps && cache.ps_ptr != ps_ptr {
-                self.ctx.PSSetShader(&batch.ps, None);
+                self.gpu.ctx.PSSetShader(&batch.ps, None);
                 cache.ps_ptr = ps_ptr;
             }
         }
@@ -800,7 +800,7 @@ impl Renderer {
         show_furniture: bool,
         kind: &str,
     ) -> bool {
-        for batch in &self.batches {
+        for batch in &self.scene_gpu.batches {
             if batch.mesh_index_count == 0 {
                 continue;
             }
@@ -819,7 +819,7 @@ impl Renderer {
                     continue;
                 }
                 if use_hiz
-                    && self.hiz.is_aabb_occluded(
+                    && self.scene_gpu.hiz.is_aabb_occluded(
                         batch.batch_aabb_min,
                         batch.batch_aabb_max,
                         cam_pos,
@@ -836,9 +836,11 @@ impl Renderer {
                     || (frustum.intersects_aabb(inst.aabb_min, inst.aabb_max)
                         && (!use_hiz
                             || inst.is_animated
-                            || !self
-                                .hiz
-                                .is_aabb_occluded(inst.aabb_min, inst.aabb_max, cam_pos)))
+                            || !self.scene_gpu.hiz.is_aabb_occluded(
+                                inst.aabb_min,
+                                inst.aabb_max,
+                                cam_pos,
+                            )))
                 {
                     return true;
                 }
@@ -848,10 +850,6 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[expect(
-        clippy::undocumented_unsafe_blocks,
-        reason = "remediation: split the legacy D3D11 pass and binding ownership"
-    )]
     fn bind_ps_with_sys(
         &self,
         base_srvs: &[Option<windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView>; 16],
@@ -879,21 +877,22 @@ impl Renderer {
                 samp_n = samp_n.max(slot + 1);
             }
         }
+        // SAFETY: System overrides are restricted to the 16-entry PS resource and sampler arrays; the
+        // binding slices end at the highest accepted slot.
         unsafe {
             if srv_n > 0 {
-                self.ctx
+                self.gpu
+                    .ctx
                     .PSSetShaderResources(0, Some(&srvs[..srv_n as usize]));
             }
             if samp_n > 0 {
-                self.ctx.PSSetSamplers(0, Some(&samps[..samp_n as usize]));
+                self.gpu
+                    .ctx
+                    .PSSetSamplers(0, Some(&samps[..samp_n as usize]));
             }
         }
     }
 
-    #[expect(
-        clippy::undocumented_unsafe_blocks,
-        reason = "remediation: split the legacy D3D11 pass and binding ownership"
-    )]
     fn bind_cb_list(
         &self,
         batch: &PreparedBatch,
@@ -918,13 +917,17 @@ impl Renderer {
                 max_ps = max_ps.max(slot + 1);
             }
         }
+        // SAFETY: VS and PS slot indices are bounded independently by their local constant-buffer
+        // arrays before binding each prefix.
         unsafe {
             if max_vs > 0 {
-                self.ctx
+                self.gpu
+                    .ctx
                     .VSSetConstantBuffers(0, Some(&vs_arr[..max_vs as usize]));
             }
             if max_ps > 0 {
-                self.ctx
+                self.gpu
+                    .ctx
                     .PSSetConstantBuffers(0, Some(&ps_arr[..max_ps as usize]));
             }
         }
@@ -948,7 +951,7 @@ impl Renderer {
         let mut draws = 0usize;
         let mut cache = PipelineBindCache::default();
         let mut visible = Vec::new();
-        for (batch_idx, batch) in self.batches.iter().enumerate() {
+        for (batch_idx, batch) in self.scene_gpu.batches.iter().enumerate() {
             let matches_pass = match pass_kind {
                 BatchPass::Opaque => !batch.is_transparent && !batch.is_decal,
                 BatchPass::Transparent => {
@@ -961,13 +964,13 @@ impl Renderer {
             collect_filtered_indices(
                 batch,
                 frustum,
-                &self.hiz,
+                &self.scene_gpu.hiz,
                 cam_pos,
                 use_hiz,
                 options.show_furniture,
-                &mut self.active_indices_scratch,
+                &mut self.scratch.active_indices_scratch,
             );
-            for &instance_idx in &self.active_indices_scratch {
+            for &instance_idx in &self.scratch.active_indices_scratch {
                 let inst = &batch.instances[instance_idx];
                 let center = if inst.local_bounds.is_some() && !inst.always_visible {
                     0.5 * inst.aabb_min + 0.5 * inst.aabb_max
@@ -984,7 +987,7 @@ impl Renderer {
         for run in consecutive_batches(&visible) {
             let batch_idx = run[0].batch_idx;
             let (mesh_index_count, mesh_start_index, uses_prev) = {
-                let batch = &self.batches[batch_idx];
+                let batch = &self.scene_gpu.batches[batch_idx];
                 self.prepare_batch_pipeline_cached(batch, options, true, &mut cache);
                 if pass_kind == BatchPass::Transparent && !batch.sys_tex_slots.is_empty() {
                     self.bind_ps_with_sys(
@@ -997,18 +1000,20 @@ impl Renderer {
                     );
                 } else {
                     if batch.max_srv_slot > 0 {
-                        // SAFETY: the batch owns all SRVs and max_srv_slot is bounded by the slot array.
+                        // SAFETY: The prepared material owns the PS SRV prefix through max_srv_slot,
+                        // including any intentionally empty entries.
                         unsafe {
-                            self.ctx.PSSetShaderResources(
+                            self.gpu.ctx.PSSetShaderResources(
                                 0,
                                 Some(&batch.ps_srvs[..batch.max_srv_slot as usize]),
                             );
                         }
                     }
                     if batch.max_sampler_slot > 0 {
-                        // SAFETY: the retained sampler slice spans exactly the active slots.
+                        // SAFETY: The prepared material owns the sampler prefix for its pixel shader
+                        // through max_sampler_slot.
                         unsafe {
-                            self.ctx.PSSetSamplers(
+                            self.gpu.ctx.PSSetSamplers(
                                 0,
                                 Some(&batch.ps_samplers[..batch.max_sampler_slot as usize]),
                             );
@@ -1029,8 +1034,8 @@ impl Renderer {
                 }
                 fill_instance_chunk(
                     &indices[..count],
-                    &self.batches[batch_idx].instances,
-                    &mut self.instance_scratch,
+                    &self.scene_gpu.batches[batch_idx].instances,
+                    &mut self.scratch.instance_scratch,
                     view,
                     cam_pos,
                     level_scale,
@@ -1039,15 +1044,15 @@ impl Renderer {
                     elapsed_sec,
                 );
                 update_dynamic_buffer(
-                    &self.ctx,
-                    &self.cb_instancing,
-                    cast_slice(&self.instance_scratch),
+                    &self.gpu.ctx,
+                    &self.scratch.cb_instancing,
+                    cast_slice(&self.scratch.instance_scratch),
                 )?;
                 if uses_prev {
                     fill_prev_instance_chunk(
                         &indices[..count],
-                        &self.batches[batch_idx].instances,
-                        &mut self.prev_instance_scratch,
+                        &self.scene_gpu.batches[batch_idx].instances,
+                        &mut self.scratch.prev_instance_scratch,
                         prev_view,
                         cam_pos,
                         sky_vis,
@@ -1055,14 +1060,15 @@ impl Renderer {
                         prev_elapsed_sec,
                     );
                     update_dynamic_buffer(
-                        &self.ctx,
-                        &self.cb_prev_instancing,
-                        cast_slice(&self.prev_instance_scratch),
+                        &self.gpu.ctx,
+                        &self.scratch.cb_prev_instancing,
+                        cast_slice(&self.scratch.prev_instance_scratch),
                     )?;
                 }
-                // SAFETY: the mesh buffers and the matching per-instance chunk are bound for this draw.
+                // SAFETY: The instance count is at most 33 and matches the uploaded transform chunk;
+                // this mesh supplies the bound index range.
                 unsafe {
-                    self.ctx.DrawIndexedInstanced(
+                    self.gpu.ctx.DrawIndexedInstanced(
                         mesh_index_count,
                         count as u32,
                         mesh_start_index,
@@ -1079,7 +1085,6 @@ impl Renderer {
     #[allow(clippy::too_many_arguments)]
     #[expect(
         clippy::too_many_lines,
-        clippy::undocumented_unsafe_blocks,
         reason = "remediation: split the legacy D3D11 pass and binding ownership"
     )]
     pub(super) fn draw_water_batches(
@@ -1096,6 +1101,7 @@ impl Renderer {
     ) -> Result<usize> {
         let mut draws = 0usize;
         let mut order: Vec<(usize, f32)> = self
+            .scene_gpu
             .batches
             .iter()
             .enumerate()
@@ -1109,24 +1115,24 @@ impl Renderer {
 
         for (batch_idx, _) in order {
             {
-                let batch = &self.batches[batch_idx];
+                let batch = &self.scene_gpu.batches[batch_idx];
                 collect_filtered_indices(
                     batch,
                     frustum,
-                    &self.hiz,
+                    &self.scene_gpu.hiz,
                     cam_pos,
                     use_hiz,
                     options.show_furniture,
-                    &mut self.active_indices_scratch,
+                    &mut self.scratch.active_indices_scratch,
                 );
             }
-            let active_len = self.active_indices_scratch.len();
+            let active_len = self.scratch.active_indices_scratch.len();
             if active_len == 0 {
                 continue;
             }
             if active_len > 1 {
-                let instances = &self.batches[batch_idx].instances;
-                self.active_indices_scratch.sort_by(|&a, &b| {
+                let instances = &self.scene_gpu.batches[batch_idx].instances;
+                self.scratch.active_indices_scratch.sort_by(|&a, &b| {
                     let da = dist_sq_point_to_aabb(
                         cam_pos,
                         instances[a].aabb_min,
@@ -1142,37 +1148,42 @@ impl Renderer {
             }
 
             let uses_single_inst = {
-                let batch = &self.batches[batch_idx];
+                let batch = &self.scene_gpu.batches[batch_idx];
                 let rs = if options.debug_mode == 7 {
-                    &self.rs_wireframe
+                    &self.states.raster.wireframe
                 } else if batch.two_sided {
-                    &self.rs_cull_none
+                    &self.states.raster.cull_none
                 } else {
-                    &self.rs_cull_back
+                    &self.states.raster.cull_back
                 };
+                // SAFETY: All three water VB slots share the retained mesh buffer and have individual
+                // stride/offset entries; its indices use R16_UINT.
                 unsafe {
-                    self.ctx.RSSetState(rs);
+                    self.gpu.ctx.RSSetState(rs);
                     let vbs = [
                         Some(batch.vb.clone()),
                         Some(batch.vb.clone()),
                         Some(batch.vb.clone()),
                     ];
-                    self.ctx.IASetVertexBuffers(
+                    self.gpu.ctx.IASetVertexBuffers(
                         0,
                         3,
                         Some(vbs.as_ptr()),
                         Some(batch.vb_strides.as_ptr()),
                         Some(batch.vb_offsets.as_ptr()),
                     );
-                    self.ctx
+                    self.gpu
+                        .ctx
                         .IASetIndexBuffer(&batch.ib, DXGI_FORMAT_R16_UINT, 0);
                 }
 
                 if use_water_rlr && let Some(sub) = batch.water_rlr.as_ref() {
+                    // SAFETY: The reflection-enabled water subpass binds the input layout and both
+                    // shaders prepared together for that permutation.
                     unsafe {
-                        self.ctx.IASetInputLayout(&sub.layout);
-                        self.ctx.VSSetShader(&sub.vs, None);
-                        self.ctx.PSSetShader(&sub.ps, None);
+                        self.gpu.ctx.IASetInputLayout(&sub.layout);
+                        self.gpu.ctx.VSSetShader(&sub.vs, None);
+                        self.gpu.ctx.PSSetShader(&sub.ps, None);
                     }
                     self.bind_cb_list(batch, &sub.vs_cbs, &sub.ps_cbs);
                     self.bind_vs_sys_srvs(&sub.vs_sys_srvs);
@@ -1188,10 +1199,12 @@ impl Renderer {
                         .iter()
                         .any(|&(_, role)| role == CbRole::LightShaftInst)
                 } else {
+                    // SAFETY: The fallback water path uses the layout and vertex/pixel shaders from the
+                    // same prepared material batch.
                     unsafe {
-                        self.ctx.IASetInputLayout(&batch.layout);
-                        self.ctx.VSSetShader(&batch.vs, None);
-                        self.ctx.PSSetShader(&batch.ps, None);
+                        self.gpu.ctx.IASetInputLayout(&batch.layout);
+                        self.gpu.ctx.VSSetShader(&batch.vs, None);
+                        self.gpu.ctx.PSSetShader(&batch.ps, None);
                     }
                     self.bind_cb_list(batch, &batch.vs_cbs, &batch.ps_cbs);
                     self.bind_vs_sys_srvs(&batch.vs_sys_srvs);
@@ -1210,21 +1223,29 @@ impl Renderer {
                 }
             };
 
-            let mesh_index_count = self.batches[batch_idx].mesh_index_count;
-            let mesh_start_index = self.batches[batch_idx].mesh_start_index;
+            let mesh_index_count = self.scene_gpu.batches[batch_idx].mesh_index_count;
+            let mesh_start_index = self.scene_gpu.batches[batch_idx].mesh_start_index;
             if uses_single_inst {
                 for si in 0..active_len {
-                    let inst_idx = self.active_indices_scratch[si];
-                    let inst_world = self.batches[batch_idx].instances[inst_idx].world;
+                    let inst_idx = self.scratch.active_indices_scratch[si];
+                    let inst_world = self.scene_gpu.batches[batch_idx].instances[inst_idx].world;
                     let mv_t = (view * inst_world).transpose();
                     let mut rows = [[0.0f32; 4]; 10];
                     rows[0] = mv_t.x_axis.to_array();
                     rows[1] = mv_t.y_axis.to_array();
                     rows[2] = mv_t.z_axis.to_array();
                     rows[3] = [1.0, 1.0, 1.0, 1.0];
-                    update_dynamic_buffer(&self.ctx, &self.cb_lightshaft_inst, cast_slice(&rows))?;
+                    update_dynamic_buffer(
+                        &self.gpu.ctx,
+                        &self.scratch.cb_lightshaft_inst,
+                        cast_slice(&rows),
+                    )?;
+                    // SAFETY: The single-instance water shader has the current mesh transform uploaded
+                    // and uses the range of its bound index buffer.
                     unsafe {
-                        self.ctx.DrawIndexed(mesh_index_count, mesh_start_index, 0);
+                        self.gpu
+                            .ctx
+                            .DrawIndexed(mesh_index_count, mesh_start_index, 0);
                     }
                     draws += 1;
                 }
@@ -1233,9 +1254,9 @@ impl Renderer {
                 while off < active_len {
                     let count = (active_len - off).min(33);
                     fill_instance_chunk(
-                        &self.active_indices_scratch[off..off + count],
-                        &self.batches[batch_idx].instances,
-                        &mut self.instance_scratch,
+                        &self.scratch.active_indices_scratch[off..off + count],
+                        &self.scene_gpu.batches[batch_idx].instances,
+                        &mut self.scratch.instance_scratch,
                         view,
                         cam_pos,
                         level_scale,
@@ -1244,12 +1265,14 @@ impl Renderer {
                         elapsed_sec,
                     );
                     update_dynamic_buffer(
-                        &self.ctx,
-                        &self.cb_instancing,
-                        cast_slice(&self.instance_scratch),
+                        &self.gpu.ctx,
+                        &self.scratch.cb_instancing,
+                        cast_slice(&self.scratch.instance_scratch),
                     )?;
+                    // SAFETY: This water draw uses at most 33 visible transforms written into the
+                    // current instancing buffer.
                     unsafe {
-                        self.ctx.DrawIndexedInstanced(
+                        self.gpu.ctx.DrawIndexedInstanced(
                             mesh_index_count,
                             count as u32,
                             mesh_start_index,
@@ -1266,10 +1289,6 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[expect(
-        clippy::undocumented_unsafe_blocks,
-        reason = "remediation: split the legacy D3D11 pass and binding ownership"
-    )]
     pub(super) fn draw_water_subpass_batches(
         &mut self,
         is_light_semi: bool,
@@ -1283,9 +1302,9 @@ impl Renderer {
         options: RenderOptions,
     ) -> Result<usize> {
         let mut draws = 0usize;
-        for batch_idx in 0..self.batches.len() {
+        for batch_idx in 0..self.scene_gpu.batches.len() {
             {
-                let batch = &self.batches[batch_idx];
+                let batch = &self.scene_gpu.batches[batch_idx];
                 let has_sub = if is_light_semi {
                     batch.water_light_semi.is_some()
                 } else {
@@ -1297,50 +1316,53 @@ impl Renderer {
                 collect_filtered_indices(
                     batch,
                     frustum,
-                    &self.hiz,
+                    &self.scene_gpu.hiz,
                     cam_pos,
                     use_hiz,
                     options.show_furniture,
-                    &mut self.active_indices_scratch,
+                    &mut self.scratch.active_indices_scratch,
                 );
             }
-            let active_len = self.active_indices_scratch.len();
+            let active_len = self.scratch.active_indices_scratch.len();
             if active_len == 0 {
                 continue;
             }
             let (mesh_index_count, mesh_start_index) = {
-                let batch = &self.batches[batch_idx];
+                let batch = &self.scene_gpu.batches[batch_idx];
                 let sub = if is_light_semi {
                     batch.water_light_semi.as_ref().unwrap()
                 } else {
                     batch.water_g_semi.as_ref().unwrap()
                 };
                 let rs = if options.debug_mode == 7 {
-                    &self.rs_wireframe
+                    &self.states.raster.wireframe
                 } else if batch.two_sided {
-                    &self.rs_cull_none
+                    &self.states.raster.cull_none
                 } else {
-                    &self.rs_cull_back
+                    &self.states.raster.cull_back
                 };
+                // SAFETY: The semitransparent subpass layout and shaders match the batch; three live
+                // VB, stride and offset entries describe its mesh.
                 unsafe {
-                    self.ctx.RSSetState(rs);
-                    self.ctx.IASetInputLayout(&sub.layout);
+                    self.gpu.ctx.RSSetState(rs);
+                    self.gpu.ctx.IASetInputLayout(&sub.layout);
                     let vbs = [
                         Some(batch.vb.clone()),
                         Some(batch.vb.clone()),
                         Some(batch.vb.clone()),
                     ];
-                    self.ctx.IASetVertexBuffers(
+                    self.gpu.ctx.IASetVertexBuffers(
                         0,
                         3,
                         Some(vbs.as_ptr()),
                         Some(batch.vb_strides.as_ptr()),
                         Some(batch.vb_offsets.as_ptr()),
                     );
-                    self.ctx
+                    self.gpu
+                        .ctx
                         .IASetIndexBuffer(&batch.ib, DXGI_FORMAT_R16_UINT, 0);
-                    self.ctx.VSSetShader(&sub.vs, None);
-                    self.ctx.PSSetShader(&sub.ps, None);
+                    self.gpu.ctx.VSSetShader(&sub.vs, None);
+                    self.gpu.ctx.PSSetShader(&sub.ps, None);
                 }
                 self.bind_cb_list(batch, &sub.vs_cbs, &sub.ps_cbs);
                 self.bind_vs_sys_srvs(&sub.vs_sys_srvs);
@@ -1359,9 +1381,9 @@ impl Renderer {
             while off < active_len {
                 let count = (active_len - off).min(33);
                 fill_instance_chunk(
-                    &self.active_indices_scratch[off..off + count],
-                    &self.batches[batch_idx].instances,
-                    &mut self.instance_scratch,
+                    &self.scratch.active_indices_scratch[off..off + count],
+                    &self.scene_gpu.batches[batch_idx].instances,
+                    &mut self.scratch.instance_scratch,
                     view,
                     cam_pos,
                     level_scale,
@@ -1370,12 +1392,14 @@ impl Renderer {
                     elapsed_sec,
                 );
                 update_dynamic_buffer(
-                    &self.ctx,
-                    &self.cb_instancing,
-                    cast_slice(&self.instance_scratch),
+                    &self.gpu.ctx,
+                    &self.scratch.cb_instancing,
+                    cast_slice(&self.scratch.instance_scratch),
                 )?;
+                // SAFETY: The Bank 1 subpass uses the prepared mesh index range and at most 33
+                // just-uploaded instance records.
                 unsafe {
-                    self.ctx.DrawIndexedInstanced(
+                    self.gpu.ctx.DrawIndexedInstanced(
                         mesh_index_count,
                         count as u32,
                         mesh_start_index,
@@ -1391,10 +1415,6 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[expect(
-        clippy::undocumented_unsafe_blocks,
-        reason = "remediation: split the legacy D3D11 pass and binding ownership"
-    )]
     pub(super) fn draw_lightshaft_batches(
         &mut self,
         frustum: &Frustum,
@@ -1424,70 +1444,77 @@ impl Renderer {
         } else {
             (base_rgb, shaft_gain)
         };
-        for batch_idx in 0..self.batches.len() {
+        for batch_idx in 0..self.scene_gpu.batches.len() {
             {
-                let batch = &self.batches[batch_idx];
+                let batch = &self.scene_gpu.batches[batch_idx];
                 if !batch.is_lightshaft || batch.mesh_index_count == 0 {
                     continue;
                 }
                 collect_filtered_indices(
                     batch,
                     frustum,
-                    &self.hiz,
+                    &self.scene_gpu.hiz,
                     cam_pos,
                     use_hiz,
                     show_furniture,
-                    &mut self.active_indices_scratch,
+                    &mut self.scratch.active_indices_scratch,
                 );
             }
-            let active_len = self.active_indices_scratch.len();
+            let active_len = self.scratch.active_indices_scratch.len();
             if active_len == 0 {
                 continue;
             }
             {
-                let batch = &self.batches[batch_idx];
+                let batch = &self.scene_gpu.batches[batch_idx];
+                // SAFETY: The shaft mesh supplies three stream offsets and strides, its own index
+                // buffer and the layout for its VS.
                 unsafe {
-                    self.ctx.IASetInputLayout(&batch.layout);
+                    self.gpu.ctx.IASetInputLayout(&batch.layout);
                     let vbs = [
                         Some(batch.vb.clone()),
                         Some(batch.vb.clone()),
                         Some(batch.vb.clone()),
                     ];
-                    self.ctx.IASetVertexBuffers(
+                    self.gpu.ctx.IASetVertexBuffers(
                         0,
                         3,
                         Some(vbs.as_ptr()),
                         Some(batch.vb_strides.as_ptr()),
                         Some(batch.vb_offsets.as_ptr()),
                     );
-                    self.ctx
+                    self.gpu
+                        .ctx
                         .IASetIndexBuffer(&batch.ib, DXGI_FORMAT_R16_UINT, 0);
-                    self.ctx.VSSetShader(&batch.vs, None);
-                    self.ctx.PSSetShader(&batch.ps, None);
+                    self.gpu.ctx.VSSetShader(&batch.vs, None);
+                    self.gpu.ctx.PSSetShader(&batch.ps, None);
                 }
                 self.bind_batch_cbs(batch);
                 if batch.max_srv_slot > 0 {
+                    // SAFETY: The shaft material SRV prefix is bounded by the prepared shader slot
+                    // array.
                     unsafe {
-                        self.ctx.PSSetShaderResources(
+                        self.gpu.ctx.PSSetShaderResources(
                             0,
                             Some(&batch.ps_srvs[..batch.max_srv_slot as usize]),
                         );
                     }
                 }
                 if batch.max_sampler_slot > 0 {
+                    // SAFETY: The shaft shader sampler prefix is borrowed from the same prepared
+                    // material.
                     unsafe {
-                        self.ctx.PSSetSamplers(
+                        self.gpu.ctx.PSSetSamplers(
                             0,
                             Some(&batch.ps_samplers[..batch.max_sampler_slot as usize]),
                         );
                     }
                 }
             }
-            let mesh_index_count = self.batches[batch_idx].mesh_index_count;
-            let mesh_start_index = self.batches[batch_idx].mesh_start_index;
+            let mesh_index_count = self.scene_gpu.batches[batch_idx].mesh_index_count;
+            let mesh_start_index = self.scene_gpu.batches[batch_idx].mesh_start_index;
             for si in 0..active_len {
-                let inst_idx = self.active_indices_scratch[si];
-                let inst_world = self.batches[batch_idx].instances[inst_idx].world;
+                let inst_idx = self.scratch.active_indices_scratch[si];
+                let inst_world = self.scene_gpu.batches[batch_idx].instances[inst_idx].world;
                 let c0 = inst_world.x_axis.truncate();
                 let c1 = inst_world.y_axis.truncate();
                 let c2 = inst_world.z_axis.truncate();
@@ -1513,7 +1540,11 @@ impl Renderer {
                     [beam_dir.x, beam_dir.y, beam_dir.z, elapsed_sec * 0.25],
                     [1.0, 1.0, 1.0, 1.0],
                 ];
-                update_dynamic_buffer(&self.ctx, &self.cb_lightshaft_param, cast_slice(&ls_param))?;
+                update_dynamic_buffer(
+                    &self.gpu.ctx,
+                    &self.scratch.cb_lightshaft_param,
+                    cast_slice(&ls_param),
+                )?;
 
                 let mut rows = [[0.0f32; 4]; 10];
                 write_mat4_rows(&mut rows, 0, inst_world, 3);
@@ -1527,9 +1558,17 @@ impl Renderer {
                 ];
                 rows[8] = [1.0; 4];
                 rows[9] = [1.0; 4];
-                update_dynamic_buffer(&self.ctx, &self.cb_lightshaft_inst, cast_slice(&rows))?;
+                update_dynamic_buffer(
+                    &self.gpu.ctx,
+                    &self.scratch.cb_lightshaft_inst,
+                    cast_slice(&rows),
+                )?;
+                // SAFETY: The shaft instance constants have been uploaded and the draw uses the bound
+                // shaft mesh's start index and count.
                 unsafe {
-                    self.ctx.DrawIndexed(mesh_index_count, mesh_start_index, 0);
+                    self.gpu
+                        .ctx
+                        .DrawIndexed(mesh_index_count, mesh_start_index, 0);
                 }
                 draws += 1;
             }
@@ -1538,10 +1577,6 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[expect(
-        clippy::undocumented_unsafe_blocks,
-        reason = "remediation: split the legacy D3D11 pass and binding ownership"
-    )]
     pub(super) fn draw_decal_batches(
         &mut self,
         frustum: &Frustum,
@@ -1553,28 +1588,28 @@ impl Renderer {
     ) -> Result<usize> {
         let mut draws = 0usize;
         let mut cache = PipelineBindCache::default();
-        for batch_idx in 0..self.batches.len() {
+        for batch_idx in 0..self.scene_gpu.batches.len() {
             {
-                let batch = &self.batches[batch_idx];
+                let batch = &self.scene_gpu.batches[batch_idx];
                 if !batch.is_decal || batch.mesh_index_count == 0 {
                     continue;
                 }
                 collect_filtered_indices(
                     batch,
                     frustum,
-                    &self.hiz,
+                    &self.scene_gpu.hiz,
                     cam_pos,
                     use_hiz,
                     options.show_furniture,
-                    &mut self.active_indices_scratch,
+                    &mut self.scratch.active_indices_scratch,
                 );
             }
-            let active_len = self.active_indices_scratch.len();
+            let active_len = self.scratch.active_indices_scratch.len();
             if active_len == 0 {
                 continue;
             }
             let (mesh_index_count, mesh_start_index, decal_param, decal_mat0, decal_mat1) = {
-                let batch = &self.batches[batch_idx];
+                let batch = &self.scene_gpu.batches[batch_idx];
                 self.prepare_batch_pipeline_cached(batch, options, true, &mut cache);
                 if !batch.sys_tex_slots.is_empty() {
                     self.bind_ps_with_sys(
@@ -1587,16 +1622,20 @@ impl Renderer {
                     );
                 } else {
                     if batch.max_srv_slot > 0 {
+                        // SAFETY: The decal pass binds the prepared material's bounded PS resource
+                        // prefix while the batch remains borrowed.
                         unsafe {
-                            self.ctx.PSSetShaderResources(
+                            self.gpu.ctx.PSSetShaderResources(
                                 0,
                                 Some(&batch.ps_srvs[..batch.max_srv_slot as usize]),
                             );
                         }
                     }
                     if batch.max_sampler_slot > 0 {
+                        // SAFETY: The decal sampler slots end at the highest slot recorded in this
+                        // material's local sampler table.
                         unsafe {
-                            self.ctx.PSSetSamplers(
+                            self.gpu.ctx.PSSetSamplers(
                                 0,
                                 Some(&batch.ps_samplers[..batch.max_sampler_slot as usize]),
                             );
@@ -1612,8 +1651,8 @@ impl Renderer {
                 )
             };
             for si in 0..active_len {
-                let inst_idx = self.active_indices_scratch[si];
-                let inst = &self.batches[batch_idx].instances[inst_idx];
+                let inst_idx = self.scratch.active_indices_scratch[si];
+                let inst = &self.scene_gpu.batches[batch_idx].instances[inst_idx];
                 let mut param = decal_param;
                 param[2] = instance_dither_alpha(cam_pos, inst);
                 let mat0 = [
@@ -1629,9 +1668,13 @@ impl Renderer {
                 };
                 let decal_bytes =
                     pack_decal_parameter_ex(inst.world, view, proj, param, mat0, mat1);
-                update_dynamic_buffer(&self.ctx, &self.cb_decal, &decal_bytes)?;
+                update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_decal, &decal_bytes)?;
+                // SAFETY: The bound decal mesh index range is drawn after uploading this instance's
+                // projector and material constants.
                 unsafe {
-                    self.ctx.DrawIndexed(mesh_index_count, mesh_start_index, 0);
+                    self.gpu
+                        .ctx
+                        .DrawIndexed(mesh_index_count, mesh_start_index, 0);
                 }
                 draws += 1;
             }

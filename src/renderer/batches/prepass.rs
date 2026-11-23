@@ -8,11 +8,11 @@ impl Renderer {
         use_hiz: bool,
         show_furniture: bool,
     ) {
-        self.visible_inst_pool.clear();
-        self.visible_prepass_spans.clear();
-        self.visible_discard_spans.clear();
+        self.scratch.visible_inst_pool.clear();
+        self.scratch.visible_prepass_spans.clear();
+        self.scratch.visible_discard_spans.clear();
 
-        for (batch_idx, batch) in self.batches.iter().enumerate() {
+        for (batch_idx, batch) in self.scene_gpu.batches.iter().enumerate() {
             if batch.mesh_index_count == 0 || batch.is_transparent || batch.is_decal {
                 continue;
             }
@@ -21,7 +21,7 @@ impl Renderer {
                     continue;
                 }
                 if use_hiz
-                    && self.hiz.is_aabb_occluded(
+                    && self.scene_gpu.hiz.is_aabb_occluded(
                         batch.batch_aabb_min,
                         batch.batch_aabb_max,
                         cam_pos,
@@ -31,7 +31,7 @@ impl Renderer {
                 }
             }
 
-            let start = self.visible_inst_pool.len();
+            let start = self.scratch.visible_inst_pool.len();
             let mut min_dist_sq = f32::INFINITY;
             for (ii, inst) in batch.instances.iter().enumerate() {
                 if !inst.visible || (!show_furniture && inst.is_furniture) {
@@ -47,19 +47,21 @@ impl Renderer {
                     }
                     if use_hiz
                         && !inst.is_animated
-                        && self
-                            .hiz
-                            .is_aabb_occluded(inst.aabb_min, inst.aabb_max, cam_pos)
+                        && self.scene_gpu.hiz.is_aabb_occluded(
+                            inst.aabb_min,
+                            inst.aabb_max,
+                            cam_pos,
+                        )
                     {
                         continue;
                     }
                 }
-                self.visible_inst_pool.push(ii);
+                self.scratch.visible_inst_pool.push(ii);
                 if d2 < min_dist_sq {
                     min_dist_sq = d2;
                 }
             }
-            let len = self.visible_inst_pool.len() - start;
+            let len = self.scratch.visible_inst_pool.len() - start;
             if len > 0 {
                 let span = VisibleBatchSpan {
                     batch_idx,
@@ -68,19 +70,19 @@ impl Renderer {
                     dist_sq: min_dist_sq,
                 };
                 if batch.uses_discard {
-                    self.visible_discard_spans.push(span);
+                    self.scratch.visible_discard_spans.push(span);
                 } else {
-                    self.visible_prepass_spans.push(span);
+                    self.scratch.visible_prepass_spans.push(span);
                 }
             }
         }
 
-        self.visible_prepass_spans.sort_by(|a, b| {
+        self.scratch.visible_prepass_spans.sort_by(|a, b| {
             a.dist_sq
                 .total_cmp(&b.dist_sq)
                 .then_with(|| a.batch_idx.cmp(&b.batch_idx))
         });
-        self.visible_discard_spans.sort_by(|a, b| {
+        self.scratch.visible_discard_spans.sort_by(|a, b| {
             a.dist_sq
                 .total_cmp(&b.dist_sq)
                 .then_with(|| a.batch_idx.cmp(&b.batch_idx))
@@ -104,11 +106,11 @@ impl Renderer {
     ) -> Result<usize> {
         let mut draws = 0usize;
         let mut cache = PipelineBindCache::default();
-        let span_count = self.visible_prepass_spans.len();
+        let span_count = self.scratch.visible_prepass_spans.len();
         for span_i in 0..span_count {
-            let span = self.visible_prepass_spans[span_i];
+            let span = self.scratch.visible_prepass_spans[span_i];
             let (mesh_index_count, mesh_start_index, uses_prev) = {
-                let batch = &self.batches[span.batch_idx];
+                let batch = &self.scene_gpu.batches[span.batch_idx];
                 self.prepare_batch_pipeline_cached(batch, options, false, &mut cache);
                 (
                     batch.mesh_index_count,
@@ -120,9 +122,9 @@ impl Renderer {
             while off < span.len {
                 let count = (span.len - off).min(33);
                 fill_instance_chunk(
-                    &self.visible_inst_pool[span.start + off..span.start + off + count],
-                    &self.batches[span.batch_idx].instances,
-                    &mut self.instance_scratch,
+                    &self.scratch.visible_inst_pool[span.start + off..span.start + off + count],
+                    &self.scene_gpu.batches[span.batch_idx].instances,
+                    &mut self.scratch.instance_scratch,
                     view,
                     cam_pos,
                     level_scale,
@@ -131,15 +133,15 @@ impl Renderer {
                     elapsed_sec,
                 );
                 update_dynamic_buffer(
-                    &self.ctx,
-                    &self.cb_instancing,
-                    cast_slice(&self.instance_scratch),
+                    &self.gpu.ctx,
+                    &self.scratch.cb_instancing,
+                    cast_slice(&self.scratch.instance_scratch),
                 )?;
                 if uses_prev {
                     fill_prev_instance_chunk(
-                        &self.visible_inst_pool[span.start + off..span.start + off + count],
-                        &self.batches[span.batch_idx].instances,
-                        &mut self.prev_instance_scratch,
+                        &self.scratch.visible_inst_pool[span.start + off..span.start + off + count],
+                        &self.scene_gpu.batches[span.batch_idx].instances,
+                        &mut self.scratch.prev_instance_scratch,
                         prev_view,
                         cam_pos,
                         sky_vis,
@@ -147,14 +149,15 @@ impl Renderer {
                         prev_elapsed_sec,
                     );
                     update_dynamic_buffer(
-                        &self.ctx,
-                        &self.cb_prev_instancing,
-                        cast_slice(&self.prev_instance_scratch),
+                        &self.gpu.ctx,
+                        &self.scratch.cb_prev_instancing,
+                        cast_slice(&self.scratch.prev_instance_scratch),
                     )?;
                 }
-                // SAFETY: Prepared index buffers and a bounded instance chunk are bound on this device.
+                // SAFETY: The sorted visible span indexes this batch. Its bound index range and its
+                // uploaded chunk of at most 33 transforms describe this prepass draw.
                 unsafe {
-                    self.ctx.DrawIndexedInstanced(
+                    self.gpu.ctx.DrawIndexedInstanced(
                         mesh_index_count,
                         count as u32,
                         mesh_start_index,
@@ -188,18 +191,18 @@ impl Renderer {
         let mut draws = 0usize;
         let mut cache = PipelineBindCache::default();
         let span_count = if prepass_list {
-            self.visible_prepass_spans.len()
+            self.scratch.visible_prepass_spans.len()
         } else {
-            self.visible_discard_spans.len()
+            self.scratch.visible_discard_spans.len()
         };
         for span_i in 0..span_count {
             let span = if prepass_list {
-                self.visible_prepass_spans[span_i]
+                self.scratch.visible_prepass_spans[span_i]
             } else {
-                self.visible_discard_spans[span_i]
+                self.scratch.visible_discard_spans[span_i]
             };
             let (mesh_index_count, mesh_start_index, uses_prev) = {
-                let batch = &self.batches[span.batch_idx];
+                let batch = &self.scene_gpu.batches[span.batch_idx];
                 self.prepare_batch_pipeline_cached(batch, options, true, &mut cache);
                 if !batch.sys_tex_slots.is_empty() {
                     self.bind_ps_with_sys(
@@ -212,18 +215,20 @@ impl Renderer {
                     );
                 } else {
                     if batch.max_srv_slot > 0 {
-                        // SAFETY: The validated SRV slice stays alive through the immediate-context binding call.
+                        // SAFETY: The visible span keeps its prepared material alive; max_srv_slot
+                        // bounds the prefix of its 16-entry PS resource array.
                         unsafe {
-                            self.ctx.PSSetShaderResources(
+                            self.gpu.ctx.PSSetShaderResources(
                                 0,
                                 Some(&batch.ps_srvs[..batch.max_srv_slot as usize]),
                             );
                         }
                     }
                     if batch.max_sampler_slot > 0 {
-                        // SAFETY: The bounded sampler slice owns live states created on the same device.
+                        // SAFETY: The same span's material retains all samplers in the prefix selected
+                        // by max_sampler_slot.
                         unsafe {
-                            self.ctx.PSSetSamplers(
+                            self.gpu.ctx.PSSetSamplers(
                                 0,
                                 Some(&batch.ps_samplers[..batch.max_sampler_slot as usize]),
                             );
@@ -240,9 +245,9 @@ impl Renderer {
             while off < span.len {
                 let count = (span.len - off).min(33);
                 fill_instance_chunk(
-                    &self.visible_inst_pool[span.start + off..span.start + off + count],
-                    &self.batches[span.batch_idx].instances,
-                    &mut self.instance_scratch,
+                    &self.scratch.visible_inst_pool[span.start + off..span.start + off + count],
+                    &self.scene_gpu.batches[span.batch_idx].instances,
+                    &mut self.scratch.instance_scratch,
                     view,
                     cam_pos,
                     level_scale,
@@ -251,15 +256,15 @@ impl Renderer {
                     elapsed_sec,
                 );
                 update_dynamic_buffer(
-                    &self.ctx,
-                    &self.cb_instancing,
-                    cast_slice(&self.instance_scratch),
+                    &self.gpu.ctx,
+                    &self.scratch.cb_instancing,
+                    cast_slice(&self.scratch.instance_scratch),
                 )?;
                 if uses_prev {
                     fill_prev_instance_chunk(
-                        &self.visible_inst_pool[span.start + off..span.start + off + count],
-                        &self.batches[span.batch_idx].instances,
-                        &mut self.prev_instance_scratch,
+                        &self.scratch.visible_inst_pool[span.start + off..span.start + off + count],
+                        &self.scene_gpu.batches[span.batch_idx].instances,
+                        &mut self.scratch.prev_instance_scratch,
                         prev_view,
                         cam_pos,
                         sky_vis,
@@ -267,14 +272,15 @@ impl Renderer {
                         prev_elapsed_sec,
                     );
                     update_dynamic_buffer(
-                        &self.ctx,
-                        &self.cb_prev_instancing,
-                        cast_slice(&self.prev_instance_scratch),
+                        &self.gpu.ctx,
+                        &self.scratch.cb_prev_instancing,
+                        cast_slice(&self.scratch.prev_instance_scratch),
                     )?;
                 }
-                // SAFETY: The mesh range and 33-instance constant-buffer chunk were prepared before this draw.
+                // SAFETY: The bound mesh supplies this index range; the uploaded chunk corresponds to
+                // exactly count visible instances in the span.
                 unsafe {
-                    self.ctx.DrawIndexedInstanced(
+                    self.gpu.ctx.DrawIndexedInstanced(
                         mesh_index_count,
                         count as u32,
                         mesh_start_index,
