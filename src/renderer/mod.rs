@@ -4,6 +4,7 @@ pub mod camera;
 pub mod culling;
 mod d3d_helpers;
 pub mod gpu_cache;
+mod gpu_wait;
 pub mod gtao;
 mod lighting_passes;
 pub(crate) mod native_passes;
@@ -276,6 +277,7 @@ pub struct Renderer {
     visible_prepass_spans: Vec<VisibleBatchSpan>,
     visible_discard_spans: Vec<VisibleBatchSpan>,
     last_draw_calls: usize,
+    transparent_draws: usize,
 }
 
 pub(super) struct CachedDirShadow {
@@ -928,7 +930,12 @@ impl Renderer {
             visible_prepass_spans: Vec::with_capacity(256),
             visible_discard_spans: Vec::with_capacity(128),
             last_draw_calls: draw_calls,
+            transparent_draws: 0,
         })
+    }
+
+    pub fn transparent_draws(&self) -> usize {
+        self.transparent_draws
     }
 
     pub fn last_draw_calls(&self) -> usize {
@@ -1025,21 +1032,8 @@ impl Renderer {
         Ok(())
     }
 
-    #[expect(
-        clippy::undocumented_unsafe_blocks,
-        reason = "remediation: split the legacy D3D11 pass and binding ownership"
-    )]
-    pub fn finish_gpu(&self) {
-        unsafe {
-            self.ctx.End(&self.frame_query);
-            self.ctx.Flush();
-            loop {
-                if self.ctx.GetData(&self.frame_query, None, 0, 0).is_ok() {
-                    break;
-                }
-                std::thread::yield_now();
-            }
-        }
+    pub fn finish_gpu(&self) -> Result<()> {
+        gpu_wait::wait_for_frame(&self.device, &self.ctx, &self.frame_query)
     }
 
     #[expect(

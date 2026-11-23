@@ -20,10 +20,6 @@ use crate::cli::{default_camera, parse_args};
 use crate::renderer::{GtaoQuality, RenderOptions, Renderer};
 use crate::scene::{InteriorOverrides, Scene, TableCustomOptions};
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "remediation: split CLI execution modes"
-)]
 fn main() -> Result<()> {
     let args = parse_args()?;
     let t_start = Instant::now();
@@ -142,34 +138,14 @@ fn main() -> Result<()> {
         let t_total_load = t_start.elapsed();
         print_renderer_stats(&renderer, t_total_load.as_secs_f64() * 1000.0);
 
-        for _ in 0..5 {
-            renderer.render(&camera, options)?;
-            renderer.finish_gpu();
-        }
-
-        let mut frame_ms = Vec::with_capacity(frames as usize);
-        let t_bench = Instant::now();
-        for _ in 0..frames {
-            let tf = Instant::now();
-            renderer.render(&camera, options)?;
-            renderer.finish_gpu();
-            frame_ms.push(tf.elapsed().as_secs_f64() * 1000.0);
-        }
-        let wall_ms = t_bench.elapsed().as_secs_f64() * 1000.0;
-        frame_ms.sort_by(|a, b| a.total_cmp(b));
-        let mean_ms = frame_ms.iter().sum::<f64>() / frame_ms.len() as f64;
-        let p95_idx = ((frame_ms.len() as f64) * 0.95).ceil() as usize;
-        let p95_ms = frame_ms[p95_idx.min(frame_ms.len()).saturating_sub(1)];
-        let fps = 1000.0 / mean_ms.max(1e-4);
-
-        println!(
-            "[benchmark] {}x{}, frames={frames}: mean={mean_ms:.3} ms ({fps:.1} FPS), p95={p95_ms:.3} ms, min={:.3} ms, max={:.3} ms, wall={wall_ms:.1} ms",
+        return run_benchmark(
+            &mut renderer,
+            &camera,
+            options,
+            frames,
             args.width,
             args.height,
-            frame_ms[0],
-            *frame_ms.last().unwrap(),
         );
-        return Ok(());
     }
 
     if let Some(out_png) = &args.screenshot {
@@ -182,7 +158,7 @@ fn main() -> Result<()> {
             renderer.render(&camera, options)?;
         }
         renderer.set_synthetic_elapsed(None);
-        renderer.finish_gpu();
+        renderer.finish_gpu().context("GPU screenshot completion")?;
         renderer.save_png(out_png)?;
         println!("[screenshot] wrote {}", out_png.display());
         return Ok(());
@@ -224,4 +200,52 @@ fn print_renderer_stats(renderer: &Renderer, total_load_ms: f64) {
         s.draw_calls,
         s.triangles,
     );
+}
+
+fn run_benchmark(
+    renderer: &mut Renderer,
+    camera: &crate::renderer::camera::Camera,
+    options: RenderOptions,
+    frames: u32,
+    width: u32,
+    height: u32,
+) -> Result<()> {
+    for fi in 0..5 {
+        renderer.render(camera, options)?;
+        renderer
+            .finish_gpu()
+            .with_context(|| format!("GPU warmup frame {}", fi + 1))?;
+    }
+
+    let mut frame_ms = Vec::with_capacity(frames as usize);
+    let t_bench = Instant::now();
+    let mut transparent_draws = 0;
+    for fi in 0..frames {
+        let tf = Instant::now();
+        renderer.render(camera, options)?;
+        renderer
+            .finish_gpu()
+            .with_context(|| format!("GPU measured frame {}", fi + 1))?;
+        frame_ms.push(tf.elapsed().as_secs_f64() * 1000.0);
+        transparent_draws += renderer.transparent_draws();
+    }
+    let wall_ms = t_bench.elapsed().as_secs_f64() * 1000.0;
+    frame_ms.sort_by(|a, b| a.total_cmp(b));
+    let mean_ms = frame_ms.iter().sum::<f64>() / frame_ms.len() as f64;
+    let p95_idx = ((frame_ms.len() as f64) * 0.95).ceil() as usize;
+    let p95_ms = frame_ms[p95_idx.min(frame_ms.len()).saturating_sub(1)];
+    let fps = 1000.0 / mean_ms.max(1e-4);
+
+    println!(
+        "[benchmark] {}x{}, frames={frames}: mean={mean_ms:.3} ms ({fps:.1} FPS), p95={p95_ms:.3} ms, min={:.3} ms, max={:.3} ms, wall={wall_ms:.1} ms",
+        width,
+        height,
+        frame_ms[0],
+        *frame_ms.last().unwrap(),
+    );
+    println!(
+        "[benchmark] synchronized submission-to-completion; forward transparent draws={} over {frames} frames",
+        transparent_draws
+    );
+    Ok(())
 }

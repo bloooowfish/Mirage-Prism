@@ -917,6 +917,7 @@ impl Renderer {
         )?;
 
         // 7c. FORWARD TRANSPARENT PASS
+        self.transparent_draws = 0;
         if self.has_visible_forward_batches(
             frustum,
             camera.pos,
@@ -937,7 +938,7 @@ impl Renderer {
                     .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             }
             self.bind_dummy_vbs();
-            self.last_draw_calls += self.draw_material_batches(
+            self.transparent_draws = self.draw_material_batches(
                 frustum,
                 camera.pos,
                 use_hiz,
@@ -950,6 +951,7 @@ impl Renderer {
                 options,
                 BatchPass::Transparent,
             )?;
+            self.last_draw_calls += self.transparent_draws;
         }
 
         // 7d. ADDITIVE LIGHTSHAFT PASS (window sunbeams -> HDR)
