@@ -348,7 +348,10 @@ impl RefOverlayPass {
         Ok(self.live_copy.as_ref().unwrap())
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: preserve the comparison draw interface until its frame settings are grouped")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: preserve the comparison draw interface until its frame settings are grouped"
+    )]
     pub fn draw(
         &mut self,
         device: &ID3D11Device,
@@ -420,7 +423,11 @@ impl RefOverlayPass {
             ctx.RSSetState(&self.rs_cull_none);
             ctx.IASetInputLayout(None);
             ctx.IASetVertexBuffers(0, 1, Some(&None), Some(&stride), Some(&offset));
-            ctx.IASetIndexBuffer(None, windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN, 0);
+            ctx.IASetIndexBuffer(
+                None,
+                windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_UNKNOWN,
+                0,
+            );
             ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             ctx.VSSetShader(&self.vs, None);
             ctx.PSSetShader(&self.ps, None);

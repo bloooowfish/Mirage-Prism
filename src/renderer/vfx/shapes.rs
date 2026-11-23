@@ -84,7 +84,10 @@ pub(crate) fn windmill_quadrants(mirror: bool) -> [WindmillQuadrant; 4] {
     ]
 }
 
-#[expect(clippy::too_many_arguments, reason = "remediation: group the existing per-shape geometry inputs")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remediation: group the existing per-shape geometry inputs"
+)]
 pub(super) fn push_shape_quad(
     out: &mut Vec<ApricotShapeVertex>,
     desc: &AvfxParticleDesc,
@@ -122,14 +125,49 @@ pub(super) fn push_shape_quad(
         }
         return;
     }
-    let a = make_shape_vert(desc, frame, center - hx - hy, col_sqrt, -0.5, 0.5, dist_power);
-    let b = make_shape_vert(desc, frame, center + hx - hy, col_sqrt, 0.5, 0.5, dist_power);
-    let c = make_shape_vert(desc, frame, center + hx + hy, col_sqrt, 0.5, -0.5, dist_power);
-    let d = make_shape_vert(desc, frame, center - hx + hy, col_sqrt, -0.5, -0.5, dist_power);
+    let a = make_shape_vert(
+        desc,
+        frame,
+        center - hx - hy,
+        col_sqrt,
+        -0.5,
+        0.5,
+        dist_power,
+    );
+    let b = make_shape_vert(
+        desc,
+        frame,
+        center + hx - hy,
+        col_sqrt,
+        0.5,
+        0.5,
+        dist_power,
+    );
+    let c = make_shape_vert(
+        desc,
+        frame,
+        center + hx + hy,
+        col_sqrt,
+        0.5,
+        -0.5,
+        dist_power,
+    );
+    let d = make_shape_vert(
+        desc,
+        frame,
+        center - hx + hy,
+        col_sqrt,
+        -0.5,
+        -0.5,
+        dist_power,
+    );
     out.extend_from_slice(&[a, b, c, a, c, d]);
 }
 
-#[expect(clippy::too_many_arguments, reason = "remediation: group the existing per-shape geometry inputs")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remediation: group the existing per-shape geometry inputs"
+)]
 pub(super) fn push_powder_quad(
     out: &mut Vec<ApricotPowderVertex>,
     desc: &AvfxParticleDesc,
@@ -178,7 +216,11 @@ fn lerp_rgba(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
     ]
 }
 
-fn eval_ribbon_endpoints(desc: &AvfxParticleDesc, frame: f32, base_col: [f32; 4]) -> ([f32; 4], [f32; 4]) {
+fn eval_ribbon_endpoints(
+    desc: &AvfxParticleDesc,
+    frame: f32,
+    base_col: [f32; 4],
+) -> ([f32; 4], [f32; 4]) {
     let cb = desc.geom.col_begin_rgb.eval(frame, [1.0; 3]);
     let ab = desc.geom.col_begin_a.eval(frame, 1.0).clamp(0.0, 1.0);
     let ce = desc.geom.col_end_rgb.eval(frame, [1.0; 3]);
@@ -199,7 +241,10 @@ fn eval_ribbon_endpoints(desc: &AvfxParticleDesc, frame: f32, base_col: [f32; 4]
     )
 }
 
-#[expect(clippy::too_many_arguments, reason = "remediation: group the existing per-shape geometry inputs")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remediation: group the existing per-shape geometry inputs"
+)]
 pub(super) fn emit_polyline_shape_verts(
     out: &mut Vec<ApricotShapeVertex>,
     em: &VfxQuadEmitter,
@@ -231,8 +276,8 @@ pub(super) fn emit_polyline_shape_verts(
     let arc_len: f32 = pts.windows(2).map(|w| w[0].distance(w[1])).sum();
     if pts.len() < 2 || arc_len < 1e-3 {
         let len = (g.length.eval(frame, 0.75).abs() * axis_scale).clamp(0.1, 4.0);
-        let head = (emit_world * Vec4::new(p.pos_local.x, p.pos_local.y, p.pos_local.z, 1.0))
-            .truncate();
+        let head =
+            (emit_world * Vec4::new(p.pos_local.x, p.pos_local.y, p.pos_local.z, 1.0)).truncate();
         let dir_l = if p.vel_local.length_squared() > 1e-4 {
             p.vel_local.normalize()
         } else {
@@ -266,7 +311,12 @@ pub(super) fn emit_polyline_shape_verts(
             wc + (we - wc) * ((t - 0.5) * 2.0)
         };
         let half_w = (base_w * taper * 0.5).max(0.005);
-        (pos - side * half_w, pos + side * half_w, t, lerp_rgba(col_b, col_e, t))
+        (
+            pos - side * half_w,
+            pos + side * half_w,
+            t,
+            lerp_rgba(col_b, col_e, t),
+        )
     };
 
     let (mut l0, mut r0, mut t0, mut c0) = sample_node(0);
@@ -284,7 +334,10 @@ pub(super) fn emit_polyline_shape_verts(
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "remediation: group the existing per-shape geometry inputs")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remediation: group the existing per-shape geometry inputs"
+)]
 pub(super) fn emit_line_shape_verts(
     out: &mut Vec<ApricotShapeVertex>,
     em: &VfxQuadEmitter,
@@ -325,7 +378,10 @@ pub(super) fn emit_line_shape_verts(
     out.extend_from_slice(&[a, b, c, a, c, d]);
 }
 
-#[expect(clippy::too_many_arguments, reason = "remediation: group the existing per-shape geometry inputs")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remediation: group the existing per-shape geometry inputs"
+)]
 pub(super) fn emit_laser_shape_verts(
     out: &mut Vec<ApricotShapeVertex>,
     em: &VfxQuadEmitter,
@@ -346,7 +402,8 @@ pub(super) fn emit_laser_shape_verts(
     let p0 = (emit_world * Vec4::new(lp0.x, lp0.y, lp0.z, 1.0)).truncate();
     let beam_dir = emit_world.y_axis.truncate().normalize_or(Vec3::Y);
     let len = (em.desc.geom.length.eval(frame, 1.0).abs() * em.inst_scale_y).clamp(0.08, 8.0);
-    let hw = (em.desc.geom.width.eval(frame, base_sx).abs() * em.inst_scale_x * 0.5).clamp(0.01, 1.5);
+    let hw =
+        (em.desc.geom.width.eval(frame, base_sx).abs() * em.inst_scale_x * 0.5).clamp(0.01, 1.5);
     let p1 = p0 + beam_dir * len;
     let side = beam_dir
         .cross((camera_pos - p0).normalize_or(Vec3::Z))
@@ -372,7 +429,10 @@ pub(super) fn emit_disc_shape_verts(
     if out.len() + segs * 6 > MAX_QUAD_VERTS {
         return;
     }
-    let sweep = g.disc_angle.eval(frame, std::f32::consts::TAU).clamp(0.1, std::f32::consts::TAU);
+    let sweep = g
+        .disc_angle
+        .eval(frame, std::f32::consts::TAU)
+        .clamp(0.1, std::f32::consts::TAU);
     let axis_scale = em.inst_scale_x.max(em.inst_scale_y).clamp(0.05, 4.0);
     let r_in = (g.disc_radius_begin.eval(frame, 0.12).abs() * axis_scale).clamp(0.02, 4.0);
     let wb = g.width_begin.eval(frame, 0.25).abs() * axis_scale;
@@ -394,10 +454,42 @@ pub(super) fn emit_disc_shape_verts(
     for s in 0..segs {
         let u0 = s as f32 / segs as f32;
         let u1 = (s + 1) as f32 / segs as f32;
-        let i0 = make_shape_vert(&em.desc, frame, pt(u0, r_in, h_in), col_in, u0 - 0.5, 0.5, dist_power);
-        let o0 = make_shape_vert(&em.desc, frame, pt(u0, r_out, h_out), col_out, u0 - 0.5, -0.5, dist_power);
-        let o1 = make_shape_vert(&em.desc, frame, pt(u1, r_out, h_out), col_out, u1 - 0.5, -0.5, dist_power);
-        let i1 = make_shape_vert(&em.desc, frame, pt(u1, r_in, h_in), col_in, u1 - 0.5, 0.5, dist_power);
+        let i0 = make_shape_vert(
+            &em.desc,
+            frame,
+            pt(u0, r_in, h_in),
+            col_in,
+            u0 - 0.5,
+            0.5,
+            dist_power,
+        );
+        let o0 = make_shape_vert(
+            &em.desc,
+            frame,
+            pt(u0, r_out, h_out),
+            col_out,
+            u0 - 0.5,
+            -0.5,
+            dist_power,
+        );
+        let o1 = make_shape_vert(
+            &em.desc,
+            frame,
+            pt(u1, r_out, h_out),
+            col_out,
+            u1 - 0.5,
+            -0.5,
+            dist_power,
+        );
+        let i1 = make_shape_vert(
+            &em.desc,
+            frame,
+            pt(u1, r_in, h_in),
+            col_in,
+            u1 - 0.5,
+            0.5,
+            dist_power,
+        );
         out.extend_from_slice(&[i0, o0, o1, i0, o1, i1]);
     }
 }

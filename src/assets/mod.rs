@@ -93,14 +93,20 @@ pub struct AquariumFishEntry {
 pub struct VaseFlowerEntry {
     pub sub_id: u16,
     pub flower_kind: u8,
-    #[expect(dead_code, reason = "Keep the flower color column with the material selection row.")]
+    #[expect(
+        dead_code,
+        reason = "Keep the flower color column with the material selection row."
+    )]
     pub color_idx: u8,
 }
 
 #[derive(Clone, Debug)]
 pub struct FurnitureCatalogEntry {
     pub model_key: u16,
-    #[expect(dead_code, reason = "Keep the source item ID with the furniture catalog row.")]
+    #[expect(
+        dead_code,
+        reason = "Keep the source item ID with the furniture catalog row."
+    )]
     pub item_id: u32,
 }
 
@@ -212,8 +218,13 @@ impl GameAssets {
             let model_key = field_u8(row.columns.first()).unwrap_or(0);
             let category = field_u8(row.columns.get(1)).unwrap_or(0);
             if model_key > 0 {
-                self.interior_fixtures
-                    .insert(row_id, InteriorFixtureEntry { model_key, category });
+                self.interior_fixtures.insert(
+                    row_id,
+                    InteriorFixtureEntry {
+                        model_key,
+                        category,
+                    },
+                );
             }
         }
 
@@ -354,7 +365,11 @@ impl GameAssets {
         ))
     }
 
-    pub fn resolve_custom_material(&mut self, default_mtrl: &str, material_item_key: u16) -> Option<String> {
+    pub fn resolve_custom_material(
+        &mut self,
+        default_mtrl: &str,
+        material_item_key: u16,
+    ) -> Option<String> {
         if material_item_key == 0 || !default_mtrl.contains("/0000/") {
             return None;
         }
@@ -371,7 +386,11 @@ impl GameAssets {
         None
     }
 
-    pub fn resolve_custom_sgb(&mut self, default_sgb: &str, material_item_key: u16) -> Option<String> {
+    pub fn resolve_custom_sgb(
+        &mut self,
+        default_sgb: &str,
+        material_item_key: u16,
+    ) -> Option<String> {
         if material_item_key == 0 || !default_sgb.contains("0000") {
             return None;
         }
@@ -380,7 +399,10 @@ impl GameAssets {
         if entry.flower_kind > 0 && default_sgb.contains("_f0_m0000") {
             let flower_cand = default_sgb
                 .replace("/0000/", &format!("/{replacement}/"))
-                .replace("_f0_m0000", &format!("_f{}_m{replacement}", entry.flower_kind));
+                .replace(
+                    "_f0_m0000",
+                    &format!("_f{}_m{replacement}", entry.flower_kind),
+                );
             if flower_cand != default_sgb && self.try_read_bytes(&flower_cand).is_some() {
                 return Some(flower_cand);
             }
@@ -418,7 +440,11 @@ impl GameAssets {
         self.resolve_aquarium_sub_sgb(default_sgb, "/aqa/", trim_id)
     }
 
-    pub fn resolve_aquarium_water_sgb(&mut self, default_sgb: &str, water_id: u8) -> Option<String> {
+    pub fn resolve_aquarium_water_sgb(
+        &mut self,
+        default_sgb: &str,
+        water_id: u8,
+    ) -> Option<String> {
         self.resolve_aquarium_sub_sgb(default_sgb, "/wat/", water_id)
     }
 
@@ -426,16 +452,12 @@ impl GameAssets {
         if fish_id == 0 {
             return None;
         }
-        let entry = self
-            .aquarium_fish
-            .get(&fish_id)
-            .cloned()
-            .or_else(|| {
-                self.aquarium_fish
-                    .values()
-                    .find(|e| e.item_id == fish_id)
-                    .cloned()
-            })?;
+        let entry = self.aquarium_fish.get(&fish_id).cloned().or_else(|| {
+            self.aquarium_fish
+                .values()
+                .find(|e| e.item_id == fish_id)
+                .cloned()
+        })?;
         let size_str = match entry.size {
             1 => "sm",
             2 => "mi",

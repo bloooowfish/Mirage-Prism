@@ -21,9 +21,11 @@ impl Renderer {
                     continue;
                 }
                 if use_hiz
-                    && self
-                        .hiz
-                        .is_aabb_occluded(batch.batch_aabb_min, batch.batch_aabb_max, cam_pos)
+                    && self.hiz.is_aabb_occluded(
+                        batch.batch_aabb_min,
+                        batch.batch_aabb_max,
+                        cam_pos,
+                    )
                 {
                     continue;
                 }
@@ -45,7 +47,9 @@ impl Renderer {
                     }
                     if use_hiz
                         && !inst.is_animated
-                        && self.hiz.is_aabb_occluded(inst.aabb_min, inst.aabb_max, cam_pos)
+                        && self
+                            .hiz
+                            .is_aabb_occluded(inst.aabb_min, inst.aabb_max, cam_pos)
                     {
                         continue;
                     }
@@ -83,7 +87,10 @@ impl Renderer {
         });
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: pass inputs are shared with legacy scheduling")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: pass inputs are shared with legacy scheduling"
+    )]
     pub(in crate::renderer) fn draw_depth_prepass_batches(
         &mut self,
         view: Mat4,
@@ -162,7 +169,10 @@ impl Renderer {
         Ok(draws)
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: pass inputs are shared with legacy scheduling")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: pass inputs are shared with legacy scheduling"
+    )]
     pub(in crate::renderer) fn draw_gbuffer_span_list(
         &mut self,
         prepass_list: bool,

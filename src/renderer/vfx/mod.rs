@@ -16,8 +16,8 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_INDEX_BUFFER, D3D11_BIND_SHADER_RESOURCE,
     D3D11_BIND_VERTEX_BUFFER, D3D11_BLEND, D3D11_BLEND_DESC, D3D11_BLEND_DEST_COLOR,
     D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_INV_SRC_COLOR, D3D11_BLEND_ONE, D3D11_BLEND_OP,
-    D3D11_BLEND_OP_ADD, D3D11_BLEND_OP_REV_SUBTRACT, D3D11_BLEND_SRC_ALPHA,
-    D3D11_BLEND_SRC_COLOR, D3D11_BLEND_ZERO, D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL,
+    D3D11_BLEND_OP_ADD, D3D11_BLEND_OP_REV_SUBTRACT, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_SRC_COLOR,
+    D3D11_BLEND_ZERO, D3D11_BUFFER_DESC, D3D11_COLOR_WRITE_ENABLE_ALL,
     D3D11_COLOR_WRITE_ENABLE_BLUE, D3D11_COMPARISON_NEVER, D3D11_CPU_ACCESS_WRITE,
     D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_INSTANCE_DATA,
     D3D11_INPUT_PER_VERTEX_DATA, D3D11_RENDER_TARGET_BLEND_DESC,
@@ -51,12 +51,12 @@ use crate::scene::{
 };
 
 use native_apricot::{
-    ApricotPowderVertex, ApricotSceneRequest, ApricotShapeVertex, ApricotShpkKind,
-    ApricotTexSlot, CompiledApricotPs, CompiledApricotVs, NativeApricotShaders,
-    pack_apricot_decal_specific, pack_apricot_document_params, pack_apricot_dof_coc_param,
-    pack_apricot_instance_extra, pack_apricot_mat4, pack_apricot_model_light_params,
-    pack_apricot_model_specific, pack_apricot_per_instance, pack_apricot_ps_parameters,
-    pack_apricot_shading_params, pack_apricot_tonemap_param, pack_apricot_uv_transform,
+    ApricotPowderVertex, ApricotSceneRequest, ApricotShapeVertex, ApricotShpkKind, ApricotTexSlot,
+    CompiledApricotPs, CompiledApricotVs, NativeApricotShaders, pack_apricot_decal_specific,
+    pack_apricot_document_params, pack_apricot_dof_coc_param, pack_apricot_instance_extra,
+    pack_apricot_mat4, pack_apricot_model_light_params, pack_apricot_model_specific,
+    pack_apricot_per_instance, pack_apricot_ps_parameters, pack_apricot_shading_params,
+    pack_apricot_tonemap_param, pack_apricot_uv_transform,
 };
 use shader::{
     MAX_QUAD_VERTS, MAX_VFX_DRAWS, VFX_HLSL, VfxDrawData, VfxFrameCb, VfxVertex, upload_frame_cb,
@@ -65,8 +65,8 @@ use shader::{
 #[cfg(test)]
 pub(crate) use shapes::windmill_quadrants;
 use shapes::{
-    emit_disc_shape_verts, emit_laser_shape_verts, emit_line_shape_verts, emit_polyline_shape_verts,
-    is_shape_emitter, push_powder_quad, push_shape_quad,
+    emit_disc_shape_verts, emit_laser_shape_verts, emit_line_shape_verts,
+    emit_polyline_shape_verts, is_shape_emitter, push_powder_quad, push_shape_quad,
 };
 use sim::{
     EmitterPoolState, SimulatedParticle, VfxClock, eval_emit_transform, eval_ptcl_pos_offset,
@@ -192,7 +192,10 @@ struct NativeQuadRange {
     start_vert: u32,
     vert_count: u32,
     frame: f32,
-    #[expect(dead_code, reason = "Keep the evaluated tint with the native quad draw range.")]
+    #[expect(
+        dead_code,
+        reason = "Keep the evaluated tint with the native quad draw range."
+    )]
     color_sqrt: [f32; 4],
     dist_power: f32,
 }
@@ -248,12 +251,18 @@ pub struct VfxRenderer {
     powder_ranges_scratch: Vec<NativeQuadRange>,
     shape_ranges_scratch: Vec<NativeQuadRange>,
     decal_cmd_scratch: Vec<NativeDecalCmd>,
-    #[expect(dead_code, reason = "Keep the prepared emitter count for scene inspection.")]
+    #[expect(
+        dead_code,
+        reason = "Keep the prepared emitter count for scene inspection."
+    )]
     pub emitter_count: usize,
 }
 
 impl VfxRenderer {
-    #[expect(clippy::too_many_lines, reason = "remediation: move device setup and scene emitter preparation into separate owners")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "remediation: move device setup and scene emitter preparation into separate owners"
+    )]
     pub fn new(
         device: &ID3D11Device,
         assets: &mut GameAssets,
@@ -549,7 +558,12 @@ impl VfxRenderer {
             let cached = &avfx_cache[&inst.asset_path];
             let p = &cached.parsed;
             let root_mat = Mat4::from_translation(Vec3::from(p.revised_pos))
-                * Mat4::from_euler(EulerRot::YXZ, p.revised_rot[1], p.revised_rot[0], p.revised_rot[2])
+                * Mat4::from_euler(
+                    EulerRot::YXZ,
+                    p.revised_rot[1],
+                    p.revised_rot[0],
+                    p.revised_rot[2],
+                )
                 * Mat4::from_scale(Vec3::from(p.revised_scale));
             let eff_world = inst.world * root_mat;
             let parent_anim_idx = if !inst.anim_chain.is_empty() {
@@ -574,7 +588,8 @@ impl VfxRenderer {
                 inst.tint[3],
             ];
 
-            let mut tr_cube_cache: HashMap<String, Option<ID3D11ShaderResourceView>> = HashMap::new();
+            let mut tr_cube_cache: HashMap<String, Option<ID3D11ShaderResourceView>> =
+                HashMap::new();
             fn load_opt_2d(
                 device: &ID3D11Device,
                 gpu: &mut GpuCache,
@@ -582,7 +597,9 @@ impl VfxRenderer {
                 path: Option<&str>,
             ) -> Result<Option<ID3D11ShaderResourceView>> {
                 match path {
-                    Some(p) if !p.is_empty() => Ok(Some(gpu.get_or_load_texture(device, assets, p)?)),
+                    Some(p) if !p.is_empty() => {
+                        Ok(Some(gpu.get_or_load_texture(device, assets, p)?))
+                    }
                     _ => Ok(None),
                 }
             }
@@ -672,7 +689,8 @@ impl VfxRenderer {
                 } = desc.kind
                 {
                     if let Some(Some(mesh)) = cached.meshes.get(model_index) {
-                        let bound_radius = (axis_max_scale * mesh.local_radius * 2.5 + 1.5).max(1.5);
+                        let bound_radius =
+                            (axis_max_scale * mesh.local_radius * 2.5 + 1.5).max(1.5);
                         let pool = EmitterPoolState::new(desc, 1, seed);
                         model_draws.push(VfxModelDraw {
                             base_world,
@@ -710,9 +728,7 @@ impl VfxRenderer {
                             gbuffer_decal,
                             scaling_scale,
                         } => (gbuffer_decal, scaling_scale),
-                        AvfxParticleKind::DecalRing { scaling_scale, .. } => {
-                            (false, scaling_scale)
-                        }
+                        AvfxParticleKind::DecalRing { scaling_scale, .. } => (false, scaling_scale),
                         _ => (false, 1.0f32.to_bits()),
                     };
                     let base_mul = if raw_scale_bits == 0 {
@@ -722,12 +738,7 @@ impl VfxRenderer {
                     } else {
                         f32::from_bits(raw_scale_bits).clamp(0.1, 16.0)
                     };
-                    let scale_mul = desc
-                        .geom
-                        .width
-                        .eval(0.0, base_mul)
-                        .abs()
-                        .clamp(0.1, 16.0);
+                    let scale_mul = desc.geom.width.eval(0.0, base_mul).abs().clamp(0.1, 16.0);
                     let bound_radius = (axis_max_scale * scale_mul * 2.0 + 1.5).max(1.5);
                     let pool = EmitterPoolState::new(desc, 1, seed);
                     decal_draws.push(VfxDecalDraw {
@@ -767,11 +778,10 @@ impl VfxRenderer {
                     .as_ref()
                     .map_or(0.0, |s| s.area[0].max(s.area[1]).max(s.area[2]) + 1.0);
                 let ptcl_scale = desc.scale[0].max(desc.scale[1]).clamp(0.1, 8.0);
-                let bound_radius = (inst_scale_x.max(inst_scale_y) * ptcl_scale.max(2.0) * 1.5
-                    + 1.5
-                    + area_pad)
-                    .max(ptcl_scale * 0.75)
-                    .max(1.5);
+                let bound_radius =
+                    (inst_scale_x.max(inst_scale_y) * ptcl_scale.max(2.0) * 1.5 + 1.5 + area_pad)
+                        .max(ptcl_scale * 0.75)
+                        .max(1.5);
                 let pool = EmitterPoolState::new(desc, spawn_count, seed);
                 quad_emitters.push(VfxQuadEmitter {
                     base_world,
@@ -1028,7 +1038,10 @@ impl VfxRenderer {
             })
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: carry typed frame inputs through the existing VFX draw path")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: carry typed frame inputs through the existing VFX draw path"
+    )]
     pub fn render(
         &mut self,
         device: &ID3D11Device,
@@ -1129,7 +1142,11 @@ impl VfxRenderer {
         )
     }
 
-    #[expect(clippy::too_many_arguments, clippy::undocumented_unsafe_blocks, reason = "remediation: isolate the existing G-buffer decal submission and resource bindings")]
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: isolate the existing G-buffer decal submission and resource bindings"
+    )]
     pub fn render_gbuffer_decals(
         &mut self,
         device: &ID3D11Device,
@@ -1275,26 +1292,26 @@ impl VfxRenderer {
                 .native_apricot
                 .package(ApricotShpkKind::GBufferDecal)
                 .compiled(vs_idx, ps_idx);
-                bind_apricot_shader_and_resources(
-                    ctx,
-                    &self.native_apricot,
-                    vs,
-                    ps,
-                    &dd.desc,
-                    &dd.tc1_srv,
-                    &dd.extra,
-                    &self.white_srv,
-                    &self.flat_dist_srv,
-                    &self.flat_normal_srv,
-                    depth_copy_srv,
-                    hdr_copy_srv,
-                    reflection_cube_srv,
-                    adapted_lum_srv,
-                    None,
-                    &self.samplers,
-                    point_clamp,
-                    linear_clamp,
-                );
+            bind_apricot_shader_and_resources(
+                ctx,
+                &self.native_apricot,
+                vs,
+                ps,
+                &dd.desc,
+                &dd.tc1_srv,
+                &dd.extra,
+                &self.white_srv,
+                &self.flat_dist_srv,
+                &self.flat_normal_srv,
+                depth_copy_srv,
+                hdr_copy_srv,
+                reflection_cube_srv,
+                adapted_lum_srv,
+                None,
+                &self.samplers,
+                point_clamp,
+                linear_clamp,
+            );
             unsafe {
                 ctx.DrawIndexed(36, 0, 0);
             }
@@ -1307,7 +1324,13 @@ impl VfxRenderer {
         Ok(draws)
     }
 
-    #[expect(clippy::too_many_arguments, clippy::too_many_lines, clippy::cognitive_complexity, clippy::undocumented_unsafe_blocks, reason = "remediation: split the existing Apricot submission loops and audit their D3D11 bindings")]
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        clippy::cognitive_complexity,
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the existing Apricot submission loops and audit their D3D11 bindings"
+    )]
     fn render_native_apricot(
         &mut self,
         device: &ID3D11Device,
@@ -1579,13 +1602,7 @@ impl VfxRenderer {
                         } else {
                             for p in particles {
                                 let (p_frame, p_fade, center, right, up, _spin_z, sx, sy) =
-                                    eval_sim_particle_quad(
-                                        em,
-                                        p,
-                                        emit_world,
-                                        cam_right,
-                                        cam_up,
-                                    );
+                                    eval_sim_particle_quad(em, p, emit_world, cam_right, cam_up);
                                 let mut p_col = compute_particle_tint_rgba(
                                     &em.desc,
                                     em.tint_rgba,
@@ -2240,7 +2257,13 @@ impl VfxRenderer {
         }
     }
 
-    #[expect(clippy::too_many_arguments, clippy::too_many_lines, clippy::cognitive_complexity, clippy::undocumented_unsafe_blocks, reason = "remediation: isolate legacy HLSL submission and audit its D3D11 bindings")]
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        clippy::cognitive_complexity,
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: isolate legacy HLSL submission and audit its D3D11 bindings"
+    )]
     fn render_legacy_hlsl(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -2343,7 +2366,8 @@ impl VfxRenderer {
                 fresnel_center,
                 fresnel_ctrl,
             });
-            self.model_cmd_scratch.push(ModelDrawCmd { md_idx, draw_idx });
+            self.model_cmd_scratch
+                .push(ModelDrawCmd { md_idx, draw_idx });
         }
 
         let cam_up = cam_true_up.lerp(Vec3::Y, 0.35).normalize_or(Vec3::Y);
@@ -2440,8 +2464,7 @@ impl VfxRenderer {
                     }
                     AvfxParticleKind::Windmill => {
                         let spin = em.desc.rot_curves[2].eval(frame, 0.0)
-                            + em
-                                .desc
+                            + em.desc
                                 .uv_sets
                                 .first()
                                 .map(|u| u.rot.eval(frame, 0.0))
@@ -2463,12 +2486,48 @@ impl VfxRenderer {
 
                 let quad_n = [0.0, 0.0, 1.0];
                 self.scratch_verts.extend_from_slice(&[
-                    VfxVertex { pos: p0, normal: quad_n, uv1: [-0.5, 0.5], uv2: [-0.5, 0.5], color: vcol },
-                    VfxVertex { pos: p1, normal: quad_n, uv1: [0.5, 0.5], uv2: [0.5, 0.5], color: vcol },
-                    VfxVertex { pos: p2, normal: quad_n, uv1: [0.5, -0.5], uv2: [0.5, -0.5], color: vcol },
-                    VfxVertex { pos: p0, normal: quad_n, uv1: [-0.5, 0.5], uv2: [-0.5, 0.5], color: vcol },
-                    VfxVertex { pos: p2, normal: quad_n, uv1: [0.5, -0.5], uv2: [0.5, -0.5], color: vcol },
-                    VfxVertex { pos: p3, normal: quad_n, uv1: [-0.5, -0.5], uv2: [-0.5, -0.5], color: vcol },
+                    VfxVertex {
+                        pos: p0,
+                        normal: quad_n,
+                        uv1: [-0.5, 0.5],
+                        uv2: [-0.5, 0.5],
+                        color: vcol,
+                    },
+                    VfxVertex {
+                        pos: p1,
+                        normal: quad_n,
+                        uv1: [0.5, 0.5],
+                        uv2: [0.5, 0.5],
+                        color: vcol,
+                    },
+                    VfxVertex {
+                        pos: p2,
+                        normal: quad_n,
+                        uv1: [0.5, -0.5],
+                        uv2: [0.5, -0.5],
+                        color: vcol,
+                    },
+                    VfxVertex {
+                        pos: p0,
+                        normal: quad_n,
+                        uv1: [-0.5, 0.5],
+                        uv2: [-0.5, 0.5],
+                        color: vcol,
+                    },
+                    VfxVertex {
+                        pos: p2,
+                        normal: quad_n,
+                        uv1: [0.5, -0.5],
+                        uv2: [0.5, -0.5],
+                        color: vcol,
+                    },
+                    VfxVertex {
+                        pos: p3,
+                        normal: quad_n,
+                        uv1: [-0.5, -0.5],
+                        uv2: [-0.5, -0.5],
+                        color: vcol,
+                    },
                 ]);
             }
 
@@ -2714,7 +2773,10 @@ fn compute_tint_rgba_core(
     let c = desc.col_rgb.eval(frame, desc.color);
     let a_curve = desc.col_a.eval(frame, 1.0).clamp(0.0, 1.0);
     let scla = desc.col_scla.eval(frame, 1.0).clamp(0.0, 8.0);
-    let bri = desc.bri_curve.eval(frame, desc.brightness).clamp(0.05, 12.0);
+    let bri = desc
+        .bri_curve
+        .eval(frame, desc.brightness)
+        .clamp(0.05, 12.0);
     let (bri_scale, rgb_max) = if desc.additive {
         (bri.clamp(0.05, 6.0), 6.0)
     } else {
@@ -2955,9 +3017,21 @@ fn build_vfx_samplers(device: &ID3D11Device) -> Result<[[ID3D11SamplerState; 3];
         out.ok_or_else(|| anyhow!("Failed creating VFX sampler state"))
     };
     Ok([
-        [make(MODES[0], MODES[0])?, make(MODES[0], MODES[1])?, make(MODES[0], MODES[2])?],
-        [make(MODES[1], MODES[0])?, make(MODES[1], MODES[1])?, make(MODES[1], MODES[2])?],
-        [make(MODES[2], MODES[0])?, make(MODES[2], MODES[1])?, make(MODES[2], MODES[2])?],
+        [
+            make(MODES[0], MODES[0])?,
+            make(MODES[0], MODES[1])?,
+            make(MODES[0], MODES[2])?,
+        ],
+        [
+            make(MODES[1], MODES[0])?,
+            make(MODES[1], MODES[1])?,
+            make(MODES[1], MODES[2])?,
+        ],
+        [
+            make(MODES[2], MODES[0])?,
+            make(MODES[2], MODES[1])?,
+            make(MODES[2], MODES[2])?,
+        ],
     ])
 }
 
@@ -2980,12 +3054,18 @@ unsafe fn bind_vfx_samplers_cached(
     let s2 = &samplers[usize::from(key[2].0)][usize::from(key[2].1)];
     // SAFETY: The sampler objects and their three binding slots live through the context call.
     unsafe {
-        ctx.PSSetSamplers(0, Some(&[Some(s0.clone()), Some(s1.clone()), Some(s2.clone())]));
+        ctx.PSSetSamplers(
+            0,
+            Some(&[Some(s0.clone()), Some(s1.clone()), Some(s2.clone())]),
+        );
     }
     *cache = Some(key);
 }
 
-#[expect(clippy::too_many_arguments, reason = "remediation: carry typed frame inputs through the existing VFX draw path")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remediation: carry typed frame inputs through the existing VFX draw path"
+)]
 fn is_vfx_visible(
     origin: Vec3,
     bound_radius: f32,
@@ -3108,8 +3188,7 @@ fn eval_sim_particle_quad(
         AvfxParticleKind::Windmill => {
             spin_z = p.rot.z
                 + em.desc.rot_curves[2].eval(p_frame, 0.0)
-                + em
-                    .desc
+                + em.desc
                     .uv_sets
                     .first()
                     .map(|u| u.rot.eval(p_frame, 0.0))
@@ -3183,7 +3262,10 @@ fn eval_model_world(
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "remediation: group the existing per-shape geometry inputs")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remediation: group the existing per-shape geometry inputs"
+)]
 fn eval_quad_motion(
     em: &VfxQuadEmitter,
     sub_i: u8,
@@ -3234,8 +3316,7 @@ fn eval_quad_motion(
         }
         AvfxParticleKind::Windmill => {
             spin_z = em.desc.rot_curves[2].eval(frame, 0.0)
-                + em
-                    .desc
+                + em.desc
                     .uv_sets
                     .first()
                     .map(|u| u.rot.eval(frame, 0.0))
@@ -3309,12 +3390,17 @@ fn compute_decal_world(
     let rx = desc.rot_curves[0].eval(frame, 0.0);
     let ry = desc.rot_curves[1].eval(frame, 0.0);
     let rz = desc.rot_curves[2].eval(frame, 0.0);
-    let sx = desc.scl_curves[0].eval(frame, desc.scale[0]).abs().clamp(0.05, 16.0)
+    let sx = desc.scl_curves[0]
+        .eval(frame, desc.scale[0])
+        .abs()
+        .clamp(0.05, 16.0)
         * scaling_scale;
-    let sy = desc.scl_curves[1].eval(frame, desc.scale[1]).abs().clamp(0.05, 16.0)
+    let sy = desc.scl_curves[1]
+        .eval(frame, desc.scale[1])
+        .abs()
+        .clamp(0.05, 16.0)
         * scaling_scale;
-    let sz = desc
-        .scl_curves[2]
+    let sz = desc.scl_curves[2]
         .eval(frame, desc.scale[0].max(desc.scale[1]))
         .abs()
         .clamp(0.05, 16.0)
@@ -3333,7 +3419,10 @@ fn update_cb<T: bytemuck::Pod>(
     update_dynamic_buffer(ctx, cb, bytemuck::bytes_of(val))
 }
 
-#[expect(clippy::too_many_arguments, reason = "remediation: carry typed frame inputs through the existing VFX draw path")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remediation: carry typed frame inputs through the existing VFX draw path"
+)]
 fn upload_apricot_per_frame_cbs(
     ctx: &ID3D11DeviceContext,
     native: &NativeApricotShaders,
@@ -3371,7 +3460,10 @@ fn upload_apricot_per_frame_cbs(
     Ok(())
 }
 
-#[expect(clippy::too_many_arguments, reason = "remediation: carry typed frame inputs through the existing VFX draw path")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remediation: carry typed frame inputs through the existing VFX draw path"
+)]
 fn update_apricot_common_instance_cbs(
     ctx: &ID3D11DeviceContext,
     native: &NativeApricotShaders,
@@ -3570,7 +3662,10 @@ fn build_apricot_request(
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "remediation: carry typed frame inputs through the existing VFX draw path")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remediation: carry typed frame inputs through the existing VFX draw path"
+)]
 fn bind_apricot_shader_and_resources(
     ctx: &ID3D11DeviceContext,
     native: &NativeApricotShaders,
@@ -3629,22 +3724,28 @@ fn bind_apricot_shader_and_resources(
         for &(slot, sam_slot) in &ps.sams {
             let samp = match sam_slot {
                 ApricotTexSlot::Color1 => {
-                    &samplers[usize::from(desc.tc1.wrap_u.min(2))][usize::from(desc.tc1.wrap_v.min(2))]
+                    &samplers[usize::from(desc.tc1.wrap_u.min(2))]
+                        [usize::from(desc.tc1.wrap_v.min(2))]
                 }
                 ApricotTexSlot::Color2 => {
-                    &samplers[usize::from(desc.tc2.wrap_u.min(2))][usize::from(desc.tc2.wrap_v.min(2))]
+                    &samplers[usize::from(desc.tc2.wrap_u.min(2))]
+                        [usize::from(desc.tc2.wrap_v.min(2))]
                 }
                 ApricotTexSlot::Color3 => {
-                    &samplers[usize::from(desc.tc3.wrap_u.min(2))][usize::from(desc.tc3.wrap_v.min(2))]
+                    &samplers[usize::from(desc.tc3.wrap_u.min(2))]
+                        [usize::from(desc.tc3.wrap_v.min(2))]
                 }
                 ApricotTexSlot::Color4 => {
-                    &samplers[usize::from(desc.tc4.wrap_u.min(2))][usize::from(desc.tc4.wrap_v.min(2))]
+                    &samplers[usize::from(desc.tc4.wrap_u.min(2))]
+                        [usize::from(desc.tc4.wrap_v.min(2))]
                 }
                 ApricotTexSlot::Distortion => {
-                    &samplers[usize::from(desc.td.wrap_u.min(2))][usize::from(desc.td.wrap_v.min(2))]
+                    &samplers[usize::from(desc.td.wrap_u.min(2))]
+                        [usize::from(desc.td.wrap_v.min(2))]
                 }
                 ApricotTexSlot::Normal => {
-                    &samplers[usize::from(desc.tn.wrap_u.min(2))][usize::from(desc.tn.wrap_v.min(2))]
+                    &samplers[usize::from(desc.tn.wrap_u.min(2))]
+                        [usize::from(desc.tn.wrap_v.min(2))]
                 }
                 ApricotTexSlot::Palette => {
                     let b = usize::from(desc.tp.border_type.min(2));

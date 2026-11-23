@@ -10,7 +10,9 @@ use egui::{
 use glam::Vec3;
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView};
+use windows::Win32::Graphics::Direct3D11::{
+    ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView,
+};
 
 use self::d3d_backend::{UiD3dBackend, vk_to_egui_key};
 use crate::renderer::camera::{Camera, HFOV_MAX_DEG, HFOV_MIN_DEG};
@@ -168,7 +170,11 @@ impl UiOverlay {
         }
     }
 
-    #[expect(clippy::too_many_arguments, clippy::too_many_lines, reason = "remediation: separate the panel controls from the frame inputs and GPU submission")]
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        reason = "remediation: separate the panel controls from the frame inputs and GPU submission"
+    )]
     pub fn render(
         &mut self,
         device: &ID3D11Device,
@@ -219,7 +225,11 @@ impl UiOverlay {
                         "{fps:.1} FPS ({frame_ms:.2} ms) | Draws: {draw_calls} | Tris: {:.2}M",
                         stats.triangles as f64 / 1_000_000.0
                     ));
-                    let sprint_suffix = if sprint_active { " | 스프린트 ON" } else { "" };
+                    let sprint_suffix = if sprint_active {
+                        " | 스프린트 ON"
+                    } else {
+                        ""
+                    };
                     ui.label(format!(
                         "Cam: ({:.2}, {:.2}, {:.2}){sprint_suffix}",
                         camera.pos.x, camera.pos.y, camera.pos.z
@@ -238,7 +248,10 @@ impl UiOverlay {
                     ui.add_enabled_ui(!light_locked_by_sync, |ui| {
                         let mut ui_bright = 5u8.saturating_sub(options.light_level.min(5)) as i32;
                         if ui
-                            .add(egui::Slider::new(&mut ui_bright, 0..=5).text("하우징 밝기 (UI 5..0)"))
+                            .add(
+                                egui::Slider::new(&mut ui_bright, 0..=5)
+                                    .text("하우징 밝기 (UI 5..0)"),
+                            )
                             .changed()
                         {
                             options.light_level = (5 - ui_bright.clamp(0, 5)) as u8;
@@ -319,7 +332,11 @@ impl UiOverlay {
                     ui.checkbox(&mut options.enable_godrays, "스크린 빛번짐 (Godrays/Halo)");
                     ui.horizontal(|ui| {
                         ui.label("색각 LUT:");
-                        ui.selectable_value(&mut options.output_lut_mode, OutputLutMode::Off, "Off");
+                        ui.selectable_value(
+                            &mut options.output_lut_mode,
+                            OutputLutMode::Off,
+                            "Off",
+                        );
                         ui.selectable_value(
                             &mut options.output_lut_mode,
                             OutputLutMode::Deuteranopia,
@@ -348,10 +365,16 @@ impl UiOverlay {
                     ui.strong("VFX 및 환경 효과");
                     ui.checkbox(&mut options.enable_vfx, "가구 VFX (.avfx) [J]");
                     let mut use_native = !options.legacy_vfx_hlsl;
-                    if ui.checkbox(&mut use_native, "네이티브 Apricot VFX").changed() {
+                    if ui
+                        .checkbox(&mut use_native, "네이티브 Apricot VFX")
+                        .changed()
+                    {
                         options.legacy_vfx_hlsl = !use_native;
                     }
-                    ui.checkbox(&mut options.enable_lightshafts, "창문 빛줄기 (LightShaft) [K]");
+                    ui.checkbox(
+                        &mut options.enable_lightshafts,
+                        "창문 빛줄기 (LightShaft) [K]",
+                    );
                     ui.checkbox(&mut options.enable_sgb_anim, "SGB 애니메이션 (TMFC/점멸)");
                     ui.add_enabled(
                         options.enable_sgb_anim,
@@ -369,30 +392,32 @@ impl UiOverlay {
                     ui.separator();
 
                     ui.strong("렌더링 패스 설정");
-                    egui::Grid::new("pass_toggles").num_columns(2).show(ui, |ui| {
-                        ui.checkbox(&mut options.show_furniture, "가구 (F)");
-                        ui.checkbox(&mut options.enable_point_lights, "로컬 광원 (P)");
-                        ui.end_row();
-                        ui.checkbox(&mut options.enable_omni_shadows, "로컬 그림자 (O)");
-                        ui.checkbox(&mut options.enable_gtao, "XeGTAO+TAA (G)");
-                        ui.end_row();
-                        ui.checkbox(&mut options.enable_shadows, "방향성 그림자 (H)");
-                        ui.checkbox(&mut options.enable_taa, "TAA (V)");
-                        ui.end_row();
-                        ui.checkbox(&mut options.enable_bloom, "Bloom (B)");
-                        ui.checkbox(&mut options.enable_fxaa, "FXAA (X)");
-                        ui.end_row();
-                        ui.add_enabled_ui(!light_locked_by_sync, |ui| {
-                            ui.checkbox(
-                                &mut options.enable_housing_ssao,
-                                "가구 SSAO (HousingSSAOEnable)",
-                            );
+                    egui::Grid::new("pass_toggles")
+                        .num_columns(2)
+                        .show(ui, |ui| {
+                            ui.checkbox(&mut options.show_furniture, "가구 (F)");
+                            ui.checkbox(&mut options.enable_point_lights, "로컬 광원 (P)");
+                            ui.end_row();
+                            ui.checkbox(&mut options.enable_omni_shadows, "로컬 그림자 (O)");
+                            ui.checkbox(&mut options.enable_gtao, "XeGTAO+TAA (G)");
+                            ui.end_row();
+                            ui.checkbox(&mut options.enable_shadows, "방향성 그림자 (H)");
+                            ui.checkbox(&mut options.enable_taa, "TAA (V)");
+                            ui.end_row();
+                            ui.checkbox(&mut options.enable_bloom, "Bloom (B)");
+                            ui.checkbox(&mut options.enable_fxaa, "FXAA (X)");
+                            ui.end_row();
+                            ui.add_enabled_ui(!light_locked_by_sync, |ui| {
+                                ui.checkbox(
+                                    &mut options.enable_housing_ssao,
+                                    "가구 SSAO (HousingSSAOEnable)",
+                                );
+                            });
+                            ui.checkbox(&mut options.enable_vignette, "비네팅 (Vignetting)");
+                            ui.end_row();
+                            ui.checkbox(limit_inactive_fps, "비활성 15 FPS 제한");
+                            ui.end_row();
                         });
-                        ui.checkbox(&mut options.enable_vignette, "비네팅 (Vignetting)");
-                        ui.end_row();
-                        ui.checkbox(limit_inactive_fps, "비활성 15 FPS 제한");
-                        ui.end_row();
-                    });
                     ui.horizontal(|ui| {
                         ui.label("XeGTAO 품질:");
                         ui.add_enabled_ui(options.enable_gtao, |ui| {

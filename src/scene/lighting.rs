@@ -79,9 +79,10 @@ pub(super) fn extract_light_post_color_flags(file_bytes: &[u8]) -> HashMap<u32, 
         };
         for g in 0..num_lg.max(0) as usize {
             let lg = lg_arr + g * 16;
-            let (Some(loff_start), Some(loff_cnt)) =
-                (read_i32_le(file_bytes, lg + 8), read_i32_le(file_bytes, lg + 12))
-            else {
+            let (Some(loff_start), Some(loff_cnt)) = (
+                read_i32_le(file_bytes, lg + 8),
+                read_i32_le(file_bytes, lg + 12),
+            ) else {
                 break;
             };
             let Some(arr) = lg.checked_add_signed(loff_start as isize) else {
@@ -155,10 +156,12 @@ pub(super) fn classify_interior_bgpart_path(
     if fixture_id == 0 {
         return Some(LayerAction::None);
     }
-    Some(match assets.interior_fixture_mtrl(fixture_id, expected_cat) {
-        Some(path) => LayerAction::OverrideBgChangeMtrl(path),
-        None => LayerAction::None,
-    })
+    Some(
+        match assets.interior_fixture_mtrl(fixture_id, expected_cat) {
+            Some(path) => LayerAction::OverrideBgChangeMtrl(path),
+            None => LayerAction::None,
+        },
+    )
 }
 
 pub(super) fn classify_interior_layer(

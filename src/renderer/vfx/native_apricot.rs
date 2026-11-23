@@ -60,12 +60,18 @@ pub const APRICOT_VAL_BLEND_PREMUL: u32 = 0x1321_587A;
 pub const APRICOT_VAL_BLEND_MULT: u32 = 0x9B8D_F63B;
 
 pub const APRICOT_KEY_UV0_SCREEN: u32 = 0x4B77_C38D;
-#[expect(dead_code, reason = "Preserve the retail default selector value for native Apricot shaders.")]
+#[expect(
+    dead_code,
+    reason = "Preserve the retail default selector value for native Apricot shaders."
+)]
 pub const APRICOT_VAL_UV0_SCREEN_OFF: u32 = 0x692C_A241;
 pub const APRICOT_VAL_UV0_SCREEN_ON: u32 = 0x8F47_B02C;
 
 pub const APRICOT_KEY_UV_MODE: u32 = 0xFD7A_2BE9;
-#[expect(dead_code, reason = "Preserve the retail default selector value for native Apricot shaders.")]
+#[expect(
+    dead_code,
+    reason = "Preserve the retail default selector value for native Apricot shaders."
+)]
 pub const APRICOT_VAL_UV_MODE_DEFAULT: u32 = 0xF00A_5F39;
 pub const APRICOT_VAL_UV_MODE_ACTIVE: u32 = 0xF767_9B20;
 
@@ -259,7 +265,11 @@ pub struct ApricotSceneRequest {
     pub uv_scale_1000: bool,
 }
 
-#[expect(clippy::too_many_lines, clippy::cognitive_complexity, reason = "remediation: map retail Apricot keys for all render modes")]
+#[expect(
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "remediation: map retail Apricot keys for all render modes"
+)]
 pub fn build_apricot_scene_keys(
     kind: ApricotShpkKind,
     req: &ApricotSceneRequest,
@@ -689,14 +699,17 @@ pub struct ApricotPowderVertex {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub struct ApricotShapeVertex {
-    pub pos_depth: [f32; 4],     // [wx, wy, wz, depth_offset]
-    pub color_int4: [i32; 4],    // round(color_sqrt * 1000.0)
-    pub uv0_uv1_int4: [i32; 4],  // round([u0, v0, u1, v1] * 1000.0)
-    pub uv2_uv3_int4: [i32; 4],  // round([u2, v2, u3, v3] * 1000.0)
-    pub dist_param: [f32; 4],    // [dist_power, dist_power, 1.0, 0.0]
+    pub pos_depth: [f32; 4],    // [wx, wy, wz, depth_offset]
+    pub color_int4: [i32; 4],   // round(color_sqrt * 1000.0)
+    pub uv0_uv1_int4: [i32; 4], // round([u0, v0, u1, v1] * 1000.0)
+    pub uv2_uv3_int4: [i32; 4], // round([u2, v2, u3, v3] * 1000.0)
+    pub dist_param: [f32; 4],   // [dist_power, dist_power, 1.0, 0.0]
 }
 
-#[expect(dead_code, reason = "Retain shader package counts for native parity inspection.")]
+#[expect(
+    dead_code,
+    reason = "Retain shader package counts for native parity inspection."
+)]
 pub struct LoadedApricotPackage {
     pub path: &'static str,
     pub pkg: ShpkPackage,
@@ -843,7 +856,10 @@ impl LoadedApricotPackage {
                 device
                     .CreateVertexShader(&vs_prog.bytecode, None, Some(&mut vs))
                     .with_context(|| {
-                        format!("CreateVertexShader failed for {} vs={}", self.path, pass.vs_index)
+                        format!(
+                            "CreateVertexShader failed for {} vs={}",
+                            self.path, pass.vs_index
+                        )
                     })?;
             }
             self.vs_cache.insert(
@@ -871,7 +887,10 @@ impl LoadedApricotPackage {
                 device
                     .CreatePixelShader(&ps_prog.bytecode, None, Some(&mut ps))
                     .with_context(|| {
-                        format!("CreatePixelShader failed for {} ps={}", self.path, pass.ps_index)
+                        format!(
+                            "CreatePixelShader failed for {} ps={}",
+                            self.path, pass.ps_index
+                        )
                     })?;
             }
             self.ps_cache.insert(
@@ -937,7 +956,10 @@ pub struct NativeApricotShaders {
 }
 
 impl NativeApricotShaders {
-    #[expect(clippy::too_many_lines, reason = "remediation: Apricot initialization allocates the native pass resources and layouts")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "remediation: Apricot initialization allocates the native pass resources and layouts"
+    )]
     pub fn load(
         device: &ID3D11Device,
         assets: &mut GameAssets,
@@ -953,8 +975,12 @@ impl NativeApricotShaders {
             decal_packages.push(LoadedApricotPackage::load(device, assets, path)?);
         }
 
-        let (_, dof_mask_rtv, dof_mask_srv) =
-            create_rt_target(device, width.max(1), height.max(1), DXGI_FORMAT_B8G8R8A8_UNORM)?;
+        let (_, dof_mask_rtv, dof_mask_srv) = create_rt_target(
+            device,
+            width.max(1),
+            height.max(1),
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+        )?;
         let dof_lut_srv = create_identity_dof_lut(device)?;
 
         let model_vs_bc = &packages[2]
@@ -1032,7 +1058,8 @@ impl NativeApricotShaders {
                 APRICOT_PASS_0,
             )
             .ok_or_else(|| anyhow!("apricot_powder missing Color1 pass"))?;
-        let powder_vs_bc = &packages[0].pkg.vertex_shaders[powder_c1_pass.vs_index as usize].bytecode;
+        let powder_vs_bc =
+            &packages[0].pkg.vertex_shaders[powder_c1_pass.vs_index as usize].bytecode;
         let powder_layout = create_input_layout(
             device,
             powder_vs_bc,
@@ -1158,7 +1185,8 @@ impl NativeApricotShaders {
             }],
         )?;
 
-        let powder_vb = create_dynamic_vb(device, MAX_QUAD_VERTS * size_of::<ApricotPowderVertex>())?;
+        let powder_vb =
+            create_dynamic_vb(device, MAX_QUAD_VERTS * size_of::<ApricotPowderVertex>())?;
         let shape_vb = create_dynamic_vb(device, MAX_QUAD_VERTS * size_of::<ApricotShapeVertex>())?;
 
         let decal_verts: [[f32; 4]; 8] = [
@@ -1277,8 +1305,12 @@ impl NativeApricotShaders {
     }
 
     pub fn resize(&mut self, device: &ID3D11Device, width: u32, height: u32) -> Result<()> {
-        let (_, rtv, srv) =
-            create_rt_target(device, width.max(1), height.max(1), DXGI_FORMAT_B8G8R8A8_UNORM)?;
+        let (_, rtv, srv) = create_rt_target(
+            device,
+            width.max(1),
+            height.max(1),
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+        )?;
         self.dof_mask_rtv = rtv;
         self.dof_mask_srv = srv;
         Ok(())

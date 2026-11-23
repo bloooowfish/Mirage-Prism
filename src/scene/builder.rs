@@ -66,7 +66,11 @@ impl ResolvedInteriorFixtures {
                 exterior.windows_stain,
             ),
             door_style: pick_u16(overrides.door_style, interior.door_style, exterior.door_id),
-            door_stain: pick_u8(overrides.door_stain, interior.door_stain, exterior.door_stain),
+            door_stain: pick_u8(
+                overrides.door_stain,
+                interior.door_stain,
+                exterior.door_stain,
+            ),
         }
     }
 }
@@ -347,11 +351,7 @@ impl<'a> SceneBuilder<'a> {
         Ok(())
     }
 
-    pub(super) fn load_furniture(
-        &mut self,
-        rows: &[FurnitureRow],
-        sgb_state: u8,
-    ) -> Result<()> {
+    pub(super) fn load_furniture(&mut self, rows: &[FurnitureRow], sgb_state: u8) -> Result<()> {
         for (idx, row) in rows.iter().enumerate() {
             let Some(sgb_path) = self.assets.furniture_sgb_path(row.catalog_id) else {
                 eprintln!(
@@ -388,7 +388,10 @@ impl<'a> SceneBuilder<'a> {
         Ok(())
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: layer traversal still forwards the inherited SGB context")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: layer traversal still forwards the inherited SGB context"
+    )]
     fn process_layer(
         &mut self,
         layer: &Layer,
@@ -442,7 +445,12 @@ impl<'a> SceneBuilder<'a> {
         Ok(())
     }
 
-    #[expect(clippy::too_many_arguments, clippy::too_many_lines, clippy::cognitive_complexity, reason = "remediation: split instance dispatch and inherited animation context in C16")]
+    #[expect(
+        clippy::too_many_arguments,
+        clippy::too_many_lines,
+        clippy::cognitive_complexity,
+        reason = "remediation: split instance dispatch and inherited animation context in C16"
+    )]
     fn process_instance(
         &mut self,
         obj: &InstanceObject,
@@ -556,29 +564,30 @@ impl<'a> SceneBuilder<'a> {
 
         let in_chain = !parent_anim_chain.is_empty() || step_has_anim;
         let has_move_path = node_move_path.is_some();
-        let (eff_root_world, mut child_chain_owned): (Option<Mat4>, Vec<AnimChainStep>) = if in_chain {
-            let root = parent_root_world.unwrap_or(parent_world);
-            let mut chain = parent_anim_chain.to_vec();
-            chain.push(AnimChainStep {
-                base_pos: obj.transform.translation,
-                base_rot: obj.transform.rotation,
-                base_scale: obj.transform.scale,
-                base_visible: step_base_vis,
-                tmfc_tracks: node_tmfc_tracks,
-                transform_ctrl: filtered_xform_ctrl,
-                rotation_ctrl: filtered_rot_ctrl,
-                clock_hand: node_clock,
-                color_ctrl: filtered_color_ctrl,
-                move_path: node_move_path,
-                emissive: node_emissive,
-                light_active: node_light_active,
-                visibility: node_visibility,
-                vfx_active: node_vfx_active,
-            });
-            (Some(root), chain)
-        } else {
-            (None, Vec::new())
-        };
+        let (eff_root_world, mut child_chain_owned): (Option<Mat4>, Vec<AnimChainStep>) =
+            if in_chain {
+                let root = parent_root_world.unwrap_or(parent_world);
+                let mut chain = parent_anim_chain.to_vec();
+                chain.push(AnimChainStep {
+                    base_pos: obj.transform.translation,
+                    base_rot: obj.transform.rotation,
+                    base_scale: obj.transform.scale,
+                    base_visible: step_base_vis,
+                    tmfc_tracks: node_tmfc_tracks,
+                    transform_ctrl: filtered_xform_ctrl,
+                    rotation_ctrl: filtered_rot_ctrl,
+                    clock_hand: node_clock,
+                    color_ctrl: filtered_color_ctrl,
+                    move_path: node_move_path,
+                    emissive: node_emissive,
+                    light_active: node_light_active,
+                    visibility: node_visibility,
+                    vfx_active: node_vfx_active,
+                });
+                (Some(root), chain)
+            } else {
+                (None, Vec::new())
+            };
         let has_vis_track = child_chain_owned.iter().any(|s| s.visibility.is_some());
         let has_light_track = child_chain_owned.iter().any(|s| s.light_active.is_some());
         let has_vfx_track = child_chain_owned.iter().any(|s| s.vfx_active.is_some());
@@ -679,15 +688,15 @@ impl<'a> SceneBuilder<'a> {
                     && (meta.mdl_flags1 & 0x01) == 0;
                 let cast_omni_shadow = bg.object_light_shadow_mode != ShadowMode::ForceOff
                     && (meta.mdl_flags1 & 0x02) == 0;
-                let clip_distance =
-                    if bg.fade_out_distance.is_finite() && bg.fade_out_distance >= 1.0 {
-                        bg.fade_out_distance
-                    } else if meta.model_clip_distance.is_finite() && meta.model_clip_distance >= 1.0
-                    {
-                        meta.model_clip_distance
-                    } else {
-                        0.0
-                    };
+                let clip_distance = if bg.fade_out_distance.is_finite()
+                    && bg.fade_out_distance >= 1.0
+                {
+                    bg.fade_out_distance
+                } else if meta.model_clip_distance.is_finite() && meta.model_clip_distance >= 1.0 {
+                    meta.model_clip_distance
+                } else {
+                    0.0
+                };
 
                 self.expand_bounds(eval_world, meta.bounds_min, meta.bounds_max);
                 let tag = if obj.name.value.is_empty() {
@@ -733,7 +742,8 @@ impl<'a> SceneBuilder<'a> {
                 {
                     if raw_sgb.contains("_ci_wid") {
                         if fix.window_style > 0
-                            && let Some(rep) = self.assets.interior_window_sgb(fix.window_style.into())
+                            && let Some(rep) =
+                                self.assets.interior_window_sgb(fix.window_style.into())
                         {
                             target_sgb = rep;
                         }
@@ -766,14 +776,16 @@ impl<'a> SceneBuilder<'a> {
                     && let Some(aq) = &mut custom.aquarium
                 {
                     if target_sgb.contains("/aqa/") && aq.trim_id > 0 {
-                        if let Some(rep) =
-                            self.assets.resolve_aquarium_trim_sgb(&target_sgb, aq.trim_id)
+                        if let Some(rep) = self
+                            .assets
+                            .resolve_aquarium_trim_sgb(&target_sgb, aq.trim_id)
                         {
                             target_sgb = rep;
                         }
                     } else if target_sgb.contains("/wat/") && aq.water_id > 0 {
-                        if let Some(rep) =
-                            self.assets.resolve_aquarium_water_sgb(&target_sgb, aq.water_id)
+                        if let Some(rep) = self
+                            .assets
+                            .resolve_aquarium_water_sgb(&target_sgb, aq.water_id)
                         {
                             target_sgb = rep;
                         }
@@ -789,9 +801,11 @@ impl<'a> SceneBuilder<'a> {
                         };
                         let local_pos = Vec3::from(obj.transform.translation);
                         if !has_move_path && local_pos.length_squared() < 1e-6 {
-                            let marker_offset = aq.fish_markers.get(slot_idx).copied().unwrap_or_else(
-                                || fallback_fish_offset(&target_sgb, slot_idx),
-                            );
+                            let marker_offset = aq
+                                .fish_markers
+                                .get(slot_idx)
+                                .copied()
+                                .unwrap_or_else(|| fallback_fish_offset(&target_sgb, slot_idx));
                             if marker_offset.length_squared() > 1e-6 {
                                 sg_world *= Mat4::from_translation(marker_offset);
                                 if let Some(last) = child_chain_owned.last_mut() {
@@ -977,7 +991,10 @@ impl<'a> SceneBuilder<'a> {
         Ok(())
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: recursive SGB loading still takes separate placement and controller context")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: recursive SGB loading still takes separate placement and controller context"
+    )]
     pub(super) fn instantiate_sgb(
         &mut self,
         sgb_path: &str,
@@ -1181,7 +1198,11 @@ fn fallback_fish_offset(target_sgb: &str, slot_idx: usize) -> Vec3 {
     }
 }
 
-pub fn resolve_mdl_material_path(assets: &mut GameAssets, mdl_path: &str, mat_name: &str) -> String {
+pub fn resolve_mdl_material_path(
+    assets: &mut GameAssets,
+    mdl_path: &str,
+    mat_name: &str,
+) -> String {
     let trimmed = mat_name.trim();
     if trimmed.is_empty() {
         return String::new();

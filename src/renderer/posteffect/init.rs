@@ -1,13 +1,9 @@
 use super::PostEffectPipeline;
-use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_ZERO,
-    D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_COLOR_WRITE_ENABLE_BLUE, D3D11_COLOR_WRITE_ENABLE_GREEN,
-    D3D11_COLOR_WRITE_ENABLE_RED, ID3D11Device, ID3D11ShaderResourceView,
-};
+use super::cinematic::CinematicPasses;
 use super::resources::{
-    LumTarget, OUTPUT_LUT_PATHS, PostTargets, create_1x1_rgba32f_srv, create_1x1_rgba16f_staging,
-    create_1x1x1_r8_3d_srv, create_blend, create_blend_separate, create_disabled_ds,
-    create_dyn_cb, create_dynamic_a8_lut_ring, create_dynamic_fog_lut, create_dynamic_rgba16f_tex,
+    LumTarget, OUTPUT_LUT_PATHS, PostTargets, create_1x1_rgba16f_staging, create_1x1_rgba32f_srv,
+    create_1x1x1_r8_3d_srv, create_blend, create_blend_separate, create_disabled_ds, create_dyn_cb,
+    create_dynamic_a8_lut_ring, create_dynamic_fog_lut, create_dynamic_rgba16f_tex,
     create_identity_3d_lut_16, create_ps, create_rt, create_vs, load_output_lut_3d_srv,
     load_shcd_ps,
 };
@@ -15,14 +11,21 @@ use super::shaders::{
     BLOOM_BLUR_VS_HLSL, GAUSS_5X5_VS_HLSL, GLARE_DOWNSAMPLE_VS_HLSL, LUM_VS_HLSL, POST_VS_HLSL,
     TAA_RESOLVE_PS_HLSL, VIGNETTE_VS_HLSL,
 };
+use crate::assets::GameAssets;
 use crate::assets::env::ZoneEnvironment;
 use anyhow::Result;
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_ZERO,
+    D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_COLOR_WRITE_ENABLE_BLUE, D3D11_COLOR_WRITE_ENABLE_GREEN,
+    D3D11_COLOR_WRITE_ENABLE_RED, ID3D11Device, ID3D11ShaderResourceView,
+};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16G16B16A16_FLOAT;
-use super::cinematic::CinematicPasses;
-use crate::assets::GameAssets;
 
 impl PostEffectPipeline {
-    #[expect(clippy::too_many_lines, reason = "remediation: split postprocess resource initialization by lifetime and shader stage")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "remediation: split postprocess resource initialization by lifetime and shader stage"
+    )]
     pub fn new(
         device: &ID3D11Device,
         assets: &mut GameAssets,
@@ -39,17 +42,27 @@ impl PostEffectPipeline {
         let taa_ps = create_ps(device, TAA_RESOLVE_PS_HLSL, "PSMain")?;
         let view_depth_ps = load_shcd_ps(device, assets, "shader/sm5/posteffect/ViewDepth.shcd")?;
 
-        let ps_glare_source = load_shcd_ps(device, assets, "shader/sm5/posteffect/GlareSource.shcd")?;
-        let ps_gauss5x5 =
-            load_shcd_ps(device, assets, "shader/sm5/posteffect/GaussBlur5x5_Linear.shcd")?;
-        let ps_downscale2x2 =
-            load_shcd_ps(device, assets, "shader/sm5/posteffect/DownScale2x2_Linear.shcd")?;
+        let ps_glare_source =
+            load_shcd_ps(device, assets, "shader/sm5/posteffect/GlareSource.shcd")?;
+        let ps_gauss5x5 = load_shcd_ps(
+            device,
+            assets,
+            "shader/sm5/posteffect/GaussBlur5x5_Linear.shcd",
+        )?;
+        let ps_downscale2x2 = load_shcd_ps(
+            device,
+            assets,
+            "shader/sm5/posteffect/DownScale2x2_Linear.shcd",
+        )?;
         let ps_merge_tex1 =
             load_shcd_ps(device, assets, "shader/sm5/posteffect/MergeTextures1.shcd")?;
         let ps_glare_merge = load_shcd_ps(device, assets, "shader/sm5/posteffect/GlareMerge.shcd")?;
         let ps_soft_focus = load_shcd_ps(device, assets, "shader/sm5/posteffect/SoftFocus.shcd")?;
-        let ps_measure_lum_init =
-            load_shcd_ps(device, assets, "shader/sm5/posteffect/MeasureLumInitial.shcd")?;
+        let ps_measure_lum_init = load_shcd_ps(
+            device,
+            assets,
+            "shader/sm5/posteffect/MeasureLumInitial.shcd",
+        )?;
         let ps_measure_lum_iter = load_shcd_ps(
             device,
             assets,
@@ -59,11 +72,18 @@ impl PostEffectPipeline {
             load_shcd_ps(device, assets, "shader/sm5/posteffect/MeasureLumFinal.shcd")?;
         let ps_adapt_lum = load_shcd_ps(device, assets, "shader/sm5/posteffect/AdaptLum.shcd")?;
         let ps_tonemap_lut = load_shcd_ps(device, assets, "shader/sm5/posteffect/ToneMapLut.shcd")?;
-        let ps_tonemapping = load_shcd_ps(device, assets, "shader/sm5/posteffect/ToneMapping.shcd")?;
-        let ps_brightpass =
-            load_shcd_ps(device, assets, "shader/sm5/posteffect/BrightPassFilterUpdate.shcd")?;
-        let ps_bloom_blur =
-            load_shcd_ps(device, assets, "shader/sm5/posteffect/BloomBlur_Linear.shcd")?;
+        let ps_tonemapping =
+            load_shcd_ps(device, assets, "shader/sm5/posteffect/ToneMapping.shcd")?;
+        let ps_brightpass = load_shcd_ps(
+            device,
+            assets,
+            "shader/sm5/posteffect/BrightPassFilterUpdate.shcd",
+        )?;
+        let ps_bloom_blur = load_shcd_ps(
+            device,
+            assets,
+            "shader/sm5/posteffect/BloomBlur_Linear.shcd",
+        )?;
         let ps_glare_comp =
             load_shcd_ps(device, assets, "shader/sm5/posteffect/GlareComposite.shcd")?;
         let ps_color_filter = load_shcd_ps(
@@ -75,8 +95,11 @@ impl PostEffectPipeline {
         let ps_fxaa_luma = load_shcd_ps(device, assets, "shader/sm5/posteffect/FXAALuma.shcd")?;
         let ps_fxaa = load_shcd_ps(device, assets, "shader/sm5/posteffect/FXAA.shcd")?;
         let ps_vignetting = load_shcd_ps(device, assets, "shader/sm5/posteffect/Vignetting.shcd")?;
-        let ps_chromatic_aberration =
-            load_shcd_ps(device, assets, "shader/sm5/posteffect/ChromaticAberration.shcd")?;
+        let ps_chromatic_aberration = load_shcd_ps(
+            device,
+            assets,
+            "shader/sm5/posteffect/ChromaticAberration.shcd",
+        )?;
         let ps_tone_adjust = load_shcd_ps(device, assets, "shader/sm5/posteffect/ToneAdjust.shcd")?;
 
         let (_, tonemap_lut_rtv, tonemap_lut_srv) =
@@ -99,7 +122,8 @@ impl PostEffectPipeline {
         let color_lut_ring = create_dynamic_a8_lut_ring(device)?;
         let (fog_lut_tex, fog_lut_srv) = create_dynamic_fog_lut(device)?;
         let dummy_vol_shadow_srv = create_1x1x1_r8_3d_srv(device, 255)?;
-        let dummy_depth_normal_z_srv = create_1x1_rgba32f_srv(device, [6502.5, 6502.5, 6502.5, 1.0])?;
+        let dummy_depth_normal_z_srv =
+            create_1x1_rgba32f_srv(device, [6502.5, 6502.5, 6502.5, 1.0])?;
         let identity_lut = create_identity_3d_lut_16(device)?;
         let load_lut_or_id = |assets: &mut GameAssets, path: &str| -> ID3D11ShaderResourceView {
             match load_output_lut_3d_srv(device, assets, path) {
@@ -181,8 +205,7 @@ impl PostEffectPipeline {
             D3D11_BLEND_ONE,
             rgb_mask,
         )?;
-        let bs_rgb_only =
-            create_blend(device, false, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, rgb_mask)?;
+        let bs_rgb_only = create_blend(device, false, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, rgb_mask)?;
 
         let ds_disabled = create_disabled_ds(device)?;
         let targets = PostTargets::new(device, width, height)?;

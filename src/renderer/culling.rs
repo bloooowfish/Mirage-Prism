@@ -149,7 +149,8 @@ impl HiZOcclusion {
                 .CreateComputeShader(&cs_bc, None, Some(&mut cs_build))
                 .context("CreateComputeShader failed for HIZ_BUILD_CS_HLSL")?;
         }
-        let cs_build = cs_build.ok_or_else(|| anyhow!("CreateComputeShader returned null for Hi-Z"))?;
+        let cs_build =
+            cs_build.ok_or_else(|| anyhow!("CreateComputeShader returned null for Hi-Z"))?;
 
         let cb_desc = D3D11_BUFFER_DESC {
             ByteWidth: 16,
@@ -274,7 +275,10 @@ impl HiZOcclusion {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: group Hi-Z build inputs and readback metadata with the frame state")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: group Hi-Z build inputs and readback metadata with the frame state"
+    )]
     pub fn dispatch_and_copy(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -295,7 +299,13 @@ impl HiZOcclusion {
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         // SAFETY: cb_build holds one HiZCb. The successful write-discard mapping is distinct from cb and is unmapped before dispatch.
         unsafe {
-            ctx.Map(&self.cb_build, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
+            ctx.Map(
+                &self.cb_build,
+                0,
+                D3D11_MAP_WRITE_DISCARD,
+                0,
+                Some(&mut mapped),
+            )?;
             std::ptr::copy_nonoverlapping(
                 cast_slice(&[cb]).as_ptr(),
                 mapped.pData.cast::<u8>(),

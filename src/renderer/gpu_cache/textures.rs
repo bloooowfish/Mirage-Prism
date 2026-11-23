@@ -42,7 +42,10 @@ pub fn load_cubemap_array_srv(
     let tex = Texture::from_existing(Platform::Win32, &bytes)
         .map_err(|e| anyhow!("Parsing cubemap TEX {tex_path}: {e:?}"))?;
     if tex.layers() != 6 {
-        bail!("Expected 6-layer cubemap in {tex_path}, got {}", tex.layers());
+        bail!(
+            "Expected 6-layer cubemap in {tex_path}, got {}",
+            tex.layers()
+        );
     }
 
     let (dxgi_fmt, bc_block_bytes, pixel_bytes) = match tex.format {
@@ -154,7 +157,8 @@ pub fn load_cubemap_array_srv(
     }
 
     Ok((
-        array_srv.ok_or_else(|| anyhow!("CreateShaderResourceView (cubemap array) returned null"))?,
+        array_srv
+            .ok_or_else(|| anyhow!("CreateShaderResourceView (cubemap array) returned null"))?,
         cube_srv.ok_or_else(|| anyhow!("CreateShaderResourceView (cubemap) returned null"))?,
     ))
 }
@@ -346,7 +350,10 @@ pub struct SystemTextures {
     pub omni_shadow_index_cube: ID3D11ShaderResourceView,
     pub sss_kernel: ID3D11ShaderResourceView,
     pub dither: ID3D11ShaderResourceView,
-    #[expect(dead_code, reason = "remediation: the legacy single-noise view aliases the first entry in the frame sequence")]
+    #[expect(
+        dead_code,
+        reason = "remediation: the legacy single-noise view aliases the first entry in the frame sequence"
+    )]
     pub blue_noise_64: ID3D11ShaderResourceView,
     pub blue_noise_seq: [ID3D11ShaderResourceView; 16],
 }
@@ -458,10 +465,7 @@ pub fn load_b4g4r4a4_cubemap_srv(
     let tex = Texture::from_existing(Platform::Win32, &bytes)
         .map_err(|e| anyhow!("Failed to parse cubemap {path}: {e:?}"))?;
     if tex.format != TextureFormat::B4G4R4A4_UNORM {
-        bail!(
-            "Expected B4G4R4A4_UNORM in {path}, got {:?}",
-            tex.format
-        );
+        bail!("Expected B4G4R4A4_UNORM in {path}, got {:?}", tex.format);
     }
     let w = tex.width as usize;
     let h = tex.height as usize;
@@ -476,7 +480,8 @@ pub fn load_b4g4r4a4_cubemap_srv(
     // Little-endian u16 B4G4R4A4: bits [0..4]=B, [4..8]=G, [8..12]=R, [12..16]=A
     let mut unpacked = vec![vec![0u8; w * h * 4]; 6];
     for (face, dst) in unpacked.iter_mut().enumerate() {
-        let src = &tex.data[slice0.start + face * face_src_bytes..slice0.start + (face + 1) * face_src_bytes];
+        let src = &tex.data
+            [slice0.start + face * face_src_bytes..slice0.start + (face + 1) * face_src_bytes];
         for (px, chunk) in src.chunks_exact(2).enumerate() {
             let v = u16::from_le_bytes([chunk[0], chunk[1]]);
             let o = px * 4;
@@ -487,11 +492,12 @@ pub fn load_b4g4r4a4_cubemap_srv(
         }
     }
 
-    let subresources: [D3D11_SUBRESOURCE_DATA; 6] = std::array::from_fn(|face| D3D11_SUBRESOURCE_DATA {
-        pSysMem: unpacked[face].as_ptr().cast(),
-        SysMemPitch: (w * 4) as u32,
-        SysMemSlicePitch: 0,
-    });
+    let subresources: [D3D11_SUBRESOURCE_DATA; 6] =
+        std::array::from_fn(|face| D3D11_SUBRESOURCE_DATA {
+            pSysMem: unpacked[face].as_ptr().cast(),
+            SysMemPitch: (w * 4) as u32,
+            SysMemSlicePitch: 0,
+        });
     let desc = D3D11_TEXTURE2D_DESC {
         Width: w as u32,
         Height: h as u32,

@@ -19,7 +19,12 @@ pub fn pack_general_reflection_param(
     let rows: [[f32; 4]; 5] = [
         [inv_w, inv_h, 0.5 * inv_w, 0.5 * inv_h],
         [16.0, 32.0, 1.0 / 16.0, 0.5],
-        [0.0, power_scale, f32::from_bits(mip_level), roughness_threshold],
+        [
+            0.0,
+            power_scale,
+            f32::from_bits(mip_level),
+            roughness_threshold,
+        ],
         [1.0, 1.0, 0.0, 0.0],
         [
             0.0,

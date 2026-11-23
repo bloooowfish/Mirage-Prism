@@ -1,7 +1,12 @@
 mod decode;
 
-pub use decode::{SyncedCameraSample, decode_client_time_eorzea_hour, extract_camera_from_ffxiv_matrices};
-use decode::{read_f32_le, read_i32_le, read_i64_le, read_mat4_f32, read_u16_le, read_u32_le, read_u64_le, utf16_z_to_string};
+pub use decode::{
+    SyncedCameraSample, decode_client_time_eorzea_hour, extract_camera_from_ffxiv_matrices,
+};
+use decode::{
+    read_f32_le, read_i32_le, read_i64_le, read_mat4_f32, read_u16_le, read_u32_le, read_u64_le,
+    utf16_z_to_string,
+};
 
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -276,7 +281,13 @@ pub fn resolve_ffxiv_rvas_from_pe_bytes(exe_bytes: &[u8]) -> Option<FfxivResolve
     })
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "available to the offline camera-signature regression"))]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "available to the offline camera-signature regression"
+    )
+)]
 pub fn resolve_cam_mgr_rva_from_pe_bytes(exe_bytes: &[u8]) -> Option<u32> {
     resolve_ffxiv_rvas_from_pe_bytes(exe_bytes).map(|r| r.cam_mgr)
 }
@@ -401,15 +412,17 @@ fn try_attach_ffxiv() -> Result<AttachedProcess, String> {
     };
 
     // SAFETY: The process identifier is passed by value and the returned handle is immediately owned.
-    let raw_handle = unsafe { OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, false, pid) }
-        .map_err(|e| {
-            if e.code() == ERROR_ACCESS_DENIED.to_hresult() {
-                "권한 부족 (ffxiv_dx11.exe가 관리자 권한이면 Mirage Prism도 관리자 권한 필요)"
-                    .to_string()
-            } else {
-                format!("OpenProcess 실패 (PID {pid}): {e}")
-            }
-        })?;
+    let raw_handle =
+        unsafe { OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, false, pid) }.map_err(
+            |e| {
+                if e.code() == ERROR_ACCESS_DENIED.to_hresult() {
+                    "권한 부족 (ffxiv_dx11.exe가 관리자 권한이면 Mirage Prism도 관리자 권한 필요)"
+                        .to_string()
+                } else {
+                    format!("OpenProcess 실패 (PID {pid}): {e}")
+                }
+            },
+        )?;
     let handle = OwnedHandle(raw_handle);
 
     let module_base = find_module_base(pid, TARGET_EXE_NAME)?;
@@ -514,7 +527,8 @@ fn scan_remote_ffxiv_rvas(
         offset += step;
     }
 
-    let cam_mgr = cam_mgr.ok_or_else(|| "7.58 CameraManager AOB 미발견 (패치 불일치)".to_string())?;
+    let cam_mgr =
+        cam_mgr.ok_or_else(|| "7.58 CameraManager AOB 미발견 (패치 불일치)".to_string())?;
     Ok(FfxivResolvedRvas {
         cam_mgr,
         framework,
@@ -522,7 +536,10 @@ fn scan_remote_ffxiv_rvas(
     })
 }
 
-fn read_live_camera(handle: HANDLE, cam_mgr_ptr_va: u64) -> Result<Option<SyncedCameraSample>, String> {
+fn read_live_camera(
+    handle: HANDLE,
+    cam_mgr_ptr_va: u64,
+) -> Result<Option<SyncedCameraSample>, String> {
     let Some(cam_mgr_va) = read_remote_u64(handle, cam_mgr_ptr_va) else {
         return Err("CameraManager 포인터 읽기 실패".to_string());
     };
@@ -531,7 +548,11 @@ fn read_live_camera(handle: HANDLE, cam_mgr_ptr_va: u64) -> Result<Option<Synced
     }
 
     let mut mgr_block = [0u8; CAM_MGR_BLOCK_SIZE];
-    if !read_remote_bytes(handle, cam_mgr_va + OFF_MGR_CAM_INDEX as u64, &mut mgr_block) {
+    if !read_remote_bytes(
+        handle,
+        cam_mgr_va + OFF_MGR_CAM_INDEX as u64,
+        &mut mgr_block,
+    ) {
         return Err("CameraManager 구조체 읽기 실패".to_string());
     }
 
@@ -546,7 +567,11 @@ fn read_live_camera(handle: HANDLE, cam_mgr_ptr_va: u64) -> Result<Option<Synced
     }
 
     let mut scene_block = [0u8; SCENE_BLOCK_SIZE];
-    if !read_remote_bytes(handle, scene_cam_va + OFF_SCENE_START as u64, &mut scene_block) {
+    if !read_remote_bytes(
+        handle,
+        scene_cam_va + OFF_SCENE_START as u64,
+        &mut scene_block,
+    ) {
         return Ok(None);
     }
 
@@ -557,7 +582,11 @@ fn read_live_camera(handle: HANDLE, cam_mgr_ptr_va: u64) -> Result<Option<Synced
     let view_raw = read_mat4_f32(&scene_block[OFF_SCENE_VIEW_REL..OFF_SCENE_VIEW_REL + 64])?;
 
     let mut render_block = [0u8; RENDER_BLOCK_SIZE];
-    if !read_remote_bytes(handle, render_cam_va + OFF_RENDER_PROJ as u64, &mut render_block) {
+    if !read_remote_bytes(
+        handle,
+        render_cam_va + OFF_RENDER_PROJ as u64,
+        &mut render_block,
+    ) {
         return Ok(None);
     }
 
@@ -652,20 +681,20 @@ fn find_process_id(target_name: &str) -> Result<Option<u32>, String> {
 fn find_module_base(pid: u32, target_module: &str) -> Result<u64, String> {
     for attempt in 0..3 {
         // SAFETY: This call takes a process id by value and returns an owned module snapshot.
-        let snap = match unsafe {
-            CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid)
-        } {
-            Ok(h) => h,
-            Err(e) => {
-                // SAFETY: GetLastError reads the calling thread's last-error value and takes no pointers.
-                let err = unsafe { GetLastError() };
-                if err == ERROR_BAD_LENGTH && attempt < 2 {
-                    std::thread::sleep(Duration::from_millis(20));
-                    continue;
+        let snap =
+            match unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid) }
+            {
+                Ok(h) => h,
+                Err(e) => {
+                    // SAFETY: GetLastError reads the calling thread's last-error value and takes no pointers.
+                    let err = unsafe { GetLastError() };
+                    if err == ERROR_BAD_LENGTH && attempt < 2 {
+                        std::thread::sleep(Duration::from_millis(20));
+                        continue;
+                    }
+                    return Err(format!("모듈 스냅샷 실패 (PID {pid}): {e}"));
                 }
-                return Err(format!("모듈 스냅샷 실패 (PID {pid}): {e}"));
-            }
-        };
+            };
         let _guard = OwnedHandle(snap);
 
         let mut entry = MODULEENTRY32W {
@@ -694,7 +723,9 @@ fn find_module_base(pid: u32, target_module: &str) -> Result<u64, String> {
 fn is_process_alive(handle: HANDLE) -> bool {
     let mut exit_code = 0u32;
     // SAFETY: The attached process handle remains live and exit_code is writable for this call.
-    unsafe { GetExitCodeProcess(handle, &mut exit_code).is_ok() && exit_code == EXIT_CODE_STILL_ACTIVE }
+    unsafe {
+        GetExitCodeProcess(handle, &mut exit_code).is_ok() && exit_code == EXIT_CODE_STILL_ACTIVE
+    }
 }
 
 fn read_remote_u64(handle: HANDLE, addr: u64) -> Option<u64> {

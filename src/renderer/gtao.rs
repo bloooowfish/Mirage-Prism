@@ -6,9 +6,8 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BUFFER_DESC, D3D11_CPU_ACCESS_WRITE, D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE,
     D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
     D3D11_UAV_DIMENSION_TEXTURE2D, D3D11_UNORDERED_ACCESS_VIEW_DESC, D3D11_USAGE_DEFAULT,
-    D3D11_USAGE_DYNAMIC, ID3D11Buffer, ID3D11ComputeShader, ID3D11Device,
-    ID3D11DeviceContext, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D,
-    ID3D11UnorderedAccessView,
+    D3D11_USAGE_DYNAMIC, ID3D11Buffer, ID3D11ComputeShader, ID3D11Device, ID3D11DeviceContext,
+    ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11UnorderedAccessView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16_FLOAT,
@@ -82,13 +81,20 @@ impl GtaoPass {
         width: u32,
         height: u32,
     ) -> Result<Self> {
-        let cs_velocity = load_cs(device, assets, "shader/sm5/compute/ScreenSpaceVelocity.shcd")?;
+        let cs_velocity = load_cs(
+            device,
+            assets,
+            "shader/sm5/compute/ScreenSpaceVelocity.shcd",
+        )?;
         let cs_prefilter = load_cs(device, assets, "shader/sm5/compute/GtaoPrefilterDepth.shcd")?;
         let cs_main_high = load_cs(device, assets, "shader/sm5/compute/GtaoMainPass_High.shcd")?;
         let cs_main_med = load_cs(device, assets, "shader/sm5/compute/GtaoMainPass.shcd")?;
         let cs_denoise = load_cs(device, assets, "shader/sm5/compute/GtaoDenoise.shcd")?;
-        let cs_denoise_last =
-            load_cs(device, assets, "shader/sm5/compute/GtaoDenoiseLastPass.shcd")?;
+        let cs_denoise_last = load_cs(
+            device,
+            assets,
+            "shader/sm5/compute/GtaoDenoiseLastPass.shcd",
+        )?;
         let cs_taa = load_cs(device, assets, "shader/sm5/compute/GtaoTAA.shcd")?;
 
         let pack_bc = compile_hlsl(GTAO_PACK_CS_HLSL, "CSMain", "cs_5_0")?;
@@ -99,7 +105,8 @@ impl GtaoPass {
                 .CreateComputeShader(&pack_bc, None, Some(&mut cs_pack))
                 .context("CreateComputeShader failed for GTAO_PACK_CS_HLSL")?;
         }
-        let cs_pack = cs_pack.ok_or_else(|| anyhow!("CreateComputeShader returned null for pack"))?;
+        let cs_pack =
+            cs_pack.ok_or_else(|| anyhow!("CreateComputeShader returned null for pack"))?;
 
         let hilbert_srv = create_hilbert_lut_srv(device)?;
         let cb_const = create_dyn_cb(device, 96)?;
@@ -168,7 +175,11 @@ impl GtaoPass {
             dyn_res_change_scale: [1.0, 1.0],
         };
         write_dyn_cb(ctx, &self.cb_screen, bytemuck::bytes_of(&screen))?;
-        write_dyn_cb(ctx, &self.cb_vel_param, cast_slice(&[1.0f32, 1.0, 0.0, 0.0]))?;
+        write_dyn_cb(
+            ctx,
+            &self.cb_vel_param,
+            cast_slice(&[1.0f32, 1.0, 0.0, 0.0]),
+        )?;
 
         let empty_srvs: [Option<ID3D11ShaderResourceView>; 5] = Default::default();
         let empty_uavs: [Option<ID3D11UnorderedAccessView>; 8] = Default::default();
@@ -185,14 +196,15 @@ impl GtaoPass {
             );
             ctx.CSSetShaderResources(
                 0,
-                Some(&[
-                    Some(depth_copy_srv.clone()),
-                    Some(gbuf3_vel_srv.clone()),
-                ]),
+                Some(&[Some(depth_copy_srv.clone()), Some(gbuf3_vel_srv.clone())]),
             );
             let vel_uav = [Some(self.targets.velocity_uav.clone())];
             ctx.CSSetUnorderedAccessViews(0, 1, Some(vel_uav.as_ptr()), None);
-            ctx.Dispatch(self.targets.width.div_ceil(8), self.targets.height.div_ceil(8), 1);
+            ctx.Dispatch(
+                self.targets.width.div_ceil(8),
+                self.targets.height.div_ceil(8),
+                1,
+            );
 
             ctx.CSSetUnorderedAccessViews(0, 8, Some(empty_uavs.as_ptr()), None);
             ctx.CSSetShaderResources(0, Some(&empty_srvs));
@@ -207,17 +219,23 @@ impl GtaoPass {
         frame_index: u32,
         enable_taa: bool,
     ) -> Result<()> {
-        let c_data = gtao_frame_constants(self.targets.width, self.targets.height, camera, frame_index, enable_taa);
+        let c_data = gtao_frame_constants(
+            self.targets.width,
+            self.targets.height,
+            camera,
+            frame_index,
+            enable_taa,
+        );
         write_dyn_cb(ctx, &self.cb_const, cast_slice(&c_data))?;
 
-        let taa_params: [[f32; 4]; 2] = [
-            [0.0, 0.0, 0.0, 0.0],
-            [0.92, 1.0, 1.25, 2.5],
-        ];
+        let taa_params: [[f32; 4]; 2] = [[0.0, 0.0, 0.0, 0.0], [0.92, 1.0, 1.25, 2.5]];
         write_dyn_cb(ctx, &self.cb_taa, cast_slice(&taa_params))
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: group GTAO frame inputs and samplers at the pass boundary")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: group GTAO frame inputs and samplers at the pass boundary"
+    )]
     pub fn dispatch(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -259,7 +277,11 @@ impl GtaoPass {
             ctx.CSSetShaderResources(0, Some(&[Some(depth_copy_srv.clone())]));
             ctx.CSSetSamplers(0, Some(&[Some(point_clamp.clone())]));
             ctx.CSSetUnorderedAccessViews(0, 5, Some(prefilter_uav_opts.as_ptr()), None);
-            ctx.Dispatch(self.targets.width.div_ceil(16), self.targets.height.div_ceil(16), 1);
+            ctx.Dispatch(
+                self.targets.width.div_ceil(16),
+                self.targets.height.div_ceil(16),
+                1,
+            );
 
             ctx.CSSetUnorderedAccessViews(0, 8, Some(empty_uavs.as_ptr()), None);
             ctx.CSSetShaderResources(0, Some(&empty_srvs));
@@ -291,7 +313,11 @@ impl GtaoPass {
                 Some(self.targets.edges_uav.clone()),
             ];
             ctx.CSSetUnorderedAccessViews(5, 2, Some(main_uavs.as_ptr()), None);
-            ctx.Dispatch(self.targets.width.div_ceil(8), self.targets.height.div_ceil(8), 1);
+            ctx.Dispatch(
+                self.targets.width.div_ceil(8),
+                self.targets.height.div_ceil(8),
+                1,
+            );
 
             ctx.CSSetUnorderedAccessViews(0, 8, Some(empty_uavs.as_ptr()), None);
             ctx.CSSetShaderResources(0, Some(&empty_srvs));
@@ -309,7 +335,11 @@ impl GtaoPass {
             ctx.CSSetSamplers(0, Some(&[Some(point_clamp.clone())]));
             let denoise1_uavs = [Some(self.targets.ao_b_uav.clone())];
             ctx.CSSetUnorderedAccessViews(5, 1, Some(denoise1_uavs.as_ptr()), None);
-            ctx.Dispatch(self.targets.width.div_ceil(16), self.targets.height.div_ceil(8), 1);
+            ctx.Dispatch(
+                self.targets.width.div_ceil(16),
+                self.targets.height.div_ceil(8),
+                1,
+            );
 
             ctx.CSSetUnorderedAccessViews(0, 8, Some(empty_uavs.as_ptr()), None);
             ctx.CSSetShaderResources(0, Some(&empty_srvs));
@@ -327,7 +357,11 @@ impl GtaoPass {
             ctx.CSSetSamplers(0, Some(&[Some(point_clamp.clone())]));
             let denoise2_uavs = [Some(self.targets.ao_a_uav.clone())];
             ctx.CSSetUnorderedAccessViews(5, 1, Some(denoise2_uavs.as_ptr()), None);
-            ctx.Dispatch(self.targets.width.div_ceil(16), self.targets.height.div_ceil(8), 1);
+            ctx.Dispatch(
+                self.targets.width.div_ceil(16),
+                self.targets.height.div_ceil(8),
+                1,
+            );
 
             ctx.CSSetUnorderedAccessViews(0, 8, Some(empty_uavs.as_ptr()), None);
             ctx.CSSetShaderResources(0, Some(&empty_srvs));
@@ -360,13 +394,21 @@ impl GtaoPass {
                 );
                 let taa_uav = [Some(self.targets.occ_uav[next_idx].clone())];
                 ctx.CSSetUnorderedAccessViews(7, 1, Some(taa_uav.as_ptr()), None);
-                ctx.Dispatch(self.targets.width.div_ceil(8), self.targets.height.div_ceil(8), 1);
+                ctx.Dispatch(
+                    self.targets.width.div_ceil(8),
+                    self.targets.height.div_ceil(8),
+                    1,
+                );
             } else {
                 ctx.CSSetShader(&self.cs_pack, None);
                 ctx.CSSetShaderResources(0, Some(&[Some(self.targets.ao_a_srv.clone())]));
                 let pack_uavs = [Some(self.targets.occ_uav[next_idx].clone())];
                 ctx.CSSetUnorderedAccessViews(0, 1, Some(pack_uavs.as_ptr()), None);
-                ctx.Dispatch(self.targets.width.div_ceil(8), self.targets.height.div_ceil(8), 1);
+                ctx.Dispatch(
+                    self.targets.width.div_ceil(8),
+                    self.targets.height.div_ceil(8),
+                    1,
+                );
             }
 
             ctx.CSSetUnorderedAccessViews(0, 8, Some(empty_uavs.as_ptr()), None);
@@ -449,7 +491,11 @@ impl GtaoTargets {
         let mut prefilter_srv = None;
         // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
         unsafe {
-            device.CreateShaderResourceView(&pre_tex, Some(&pre_srv_desc), Some(&mut prefilter_srv))?;
+            device.CreateShaderResourceView(
+                &pre_tex,
+                Some(&pre_srv_desc),
+                Some(&mut prefilter_srv),
+            )?;
         }
         let prefilter_srv = prefilter_srv.unwrap();
 

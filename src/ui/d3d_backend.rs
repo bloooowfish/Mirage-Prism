@@ -348,7 +348,13 @@ impl UiD3dBackend {
         // SAFETY: The mapped buffers cover the pre-counted vertices, indices and screen constants; all CPU copies precede the corresponding Unmap.
         unsafe {
             let mut mapped_cb = D3D11_MAPPED_SUBRESOURCE::default();
-            ctx.Map(&self.cb_screen, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped_cb))?;
+            ctx.Map(
+                &self.cb_screen,
+                0,
+                D3D11_MAP_WRITE_DISCARD,
+                0,
+                Some(&mut mapped_cb),
+            )?;
             std::ptr::copy_nonoverlapping(
                 bytemuck::bytes_of(&cb_val).as_ptr(),
                 mapped_cb.pData.cast::<u8>(),
@@ -357,11 +363,23 @@ impl UiD3dBackend {
             ctx.Unmap(&self.cb_screen, 0);
 
             let mut mapped_vb = D3D11_MAPPED_SUBRESOURCE::default();
-            ctx.Map(&self.vb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped_vb))?;
+            ctx.Map(
+                &self.vb,
+                0,
+                D3D11_MAP_WRITE_DISCARD,
+                0,
+                Some(&mut mapped_vb),
+            )?;
             let vb_dst = mapped_vb.pData.cast::<UiVertex>();
 
             let mut mapped_ib = D3D11_MAPPED_SUBRESOURCE::default();
-            ctx.Map(&self.ib, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped_ib))?;
+            ctx.Map(
+                &self.ib,
+                0,
+                D3D11_MAP_WRITE_DISCARD,
+                0,
+                Some(&mut mapped_ib),
+            )?;
             let ib_dst = mapped_ib.pData.cast::<u32>();
 
             let mut v_off = 0usize;
@@ -409,7 +427,13 @@ impl UiD3dBackend {
             ctx.OMSetDepthStencilState(&self.ds_disabled, 0);
             ctx.RSSetState(&self.rs_scissor);
             ctx.IASetInputLayout(&self.layout);
-            ctx.IASetVertexBuffers(0, 1, Some(&Some(self.vb.clone())), Some(&stride), Some(&offset));
+            ctx.IASetVertexBuffers(
+                0,
+                1,
+                Some(&Some(self.vb.clone())),
+                Some(&stride),
+                Some(&offset),
+            );
             ctx.IASetIndexBuffer(&self.ib, DXGI_FORMAT_R32_UINT, 0);
             ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             ctx.VSSetShader(&self.vs, None);

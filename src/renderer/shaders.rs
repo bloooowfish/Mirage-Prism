@@ -9,19 +9,19 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device, ID3D11InputLayout, ID3D11PixelShader, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UINT, DXGI_FORMAT_R8G8B8A8_UNORM,
-    DXGI_FORMAT_R16G16_FLOAT, DXGI_FORMAT_R16G16_SINT, DXGI_FORMAT_R16G16_SNORM,
-    DXGI_FORMAT_R16G16_UINT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_SINT,
-    DXGI_FORMAT_R16G16B16A16_SNORM, DXGI_FORMAT_R16G16B16A16_UINT, DXGI_FORMAT_R32_FLOAT,
-    DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32B32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
-    DXGI_FORMAT_R32G32B32A32_SINT, DXGI_FORMAT_R32G32B32A32_UINT,
+    DXGI_FORMAT, DXGI_FORMAT_R8G8B8A8_UINT, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16_FLOAT,
+    DXGI_FORMAT_R16G16_SINT, DXGI_FORMAT_R16G16_SNORM, DXGI_FORMAT_R16G16_UINT,
+    DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R16G16B16A16_SINT, DXGI_FORMAT_R16G16B16A16_SNORM,
+    DXGI_FORMAT_R16G16B16A16_UINT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32G32_FLOAT,
+    DXGI_FORMAT_R32G32B32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32G32B32A32_SINT,
+    DXGI_FORMAT_R32G32B32A32_UINT,
 };
 use windows::core::PCSTR;
 
 use crate::assets::GameAssets;
 use crate::assets::mdl::RawVertexElement;
 use crate::assets::shpk::ShpkPackage;
-use crate::assets::{read_u32, read_u8};
+use crate::assets::{read_u8, read_u32};
 
 #[derive(Clone, Debug)]
 pub struct DxbcInputElement {
@@ -633,7 +633,10 @@ pub fn compile_hlsl(source: &str, entry: &str, target: &str) -> Result<Vec<u8>> 
             .as_ref()
             // SAFETY: The borrowed error blob owns its reported byte range while the diagnostic string is copied.
             .map(|b| unsafe {
-                let slice = std::slice::from_raw_parts(b.GetBufferPointer().cast::<u8>(), b.GetBufferSize());
+                let slice = std::slice::from_raw_parts(
+                    b.GetBufferPointer().cast::<u8>(),
+                    b.GetBufferSize(),
+                );
                 String::from_utf8_lossy(slice).into_owned()
             })
             .unwrap_or_default();
@@ -642,11 +645,8 @@ pub fn compile_hlsl(source: &str, entry: &str, target: &str) -> Result<Vec<u8>> 
     let blob = code.ok_or_else(|| anyhow!("D3DCompile returned null blob"))?;
     // SAFETY: The owned shader blob keeps GetBufferPointer valid for GetBufferSize bytes until the copy completes.
     let bytes = unsafe {
-        std::slice::from_raw_parts(
-            blob.GetBufferPointer().cast::<u8>(),
-            blob.GetBufferSize(),
-        )
-        .to_vec()
+        std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
+            .to_vec()
     };
     Ok(bytes)
 }

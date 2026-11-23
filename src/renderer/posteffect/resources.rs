@@ -2,9 +2,9 @@ use anyhow::{Context, Result, anyhow};
 use bytemuck::{Pod, Zeroable, cast_slice};
 use glam::Mat4;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
-    D3D11_BLEND, D3D11_BLEND_DESC, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_ZERO,
-    D3D11_BUFFER_DESC, D3D11_COMPARISON_ALWAYS, D3D11_CPU_ACCESS_READ, D3D11_CPU_ACCESS_WRITE,
+    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_BLEND,
+    D3D11_BLEND_DESC, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_ZERO, D3D11_BUFFER_DESC,
+    D3D11_COMPARISON_ALWAYS, D3D11_CPU_ACCESS_READ, D3D11_CPU_ACCESS_WRITE,
     D3D11_DEPTH_STENCIL_DESC, D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_MAP_WRITE_DISCARD,
     D3D11_MAPPED_SUBRESOURCE, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SUBRESOURCE_DATA,
     D3D11_TEXTURE2D_DESC, D3D11_TEXTURE3D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC,
@@ -354,9 +354,9 @@ pub fn parse_output_lut_3d_bgrx(bytes: &[u8]) -> Result<(u32, u32, u32, Vec<u8>)
     let d = u32::from(u16::from_le_bytes(bytes[12..14].try_into()?)).max(1);
     let data_off = u32::from_le_bytes(bytes[28..32].try_into()?) as usize;
     let byte_len = (w as usize) * (h as usize) * (d as usize) * 4;
-    let payload = bytes
-        .get(data_off..data_off + byte_len)
-        .ok_or_else(|| anyhow!("3D LUT .tex payload truncated (off={data_off}, need={byte_len})"))?;
+    let payload = bytes.get(data_off..data_off + byte_len).ok_or_else(|| {
+        anyhow!("3D LUT .tex payload truncated (off={data_off}, need={byte_len})")
+    })?;
     let mut rgba = Vec::with_capacity(byte_len);
     for px in payload.chunks_exact(4) {
         rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
@@ -471,7 +471,11 @@ pub(super) fn update_fog_lut(
     // SAFETY: The mapped 256x1 RGBA16F texture holds 256 eight-byte texels, the size copied from rows.
     unsafe {
         ctx.Map(tex, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut mapped))?;
-        std::ptr::copy_nonoverlapping(rows.as_ptr().cast::<u8>(), mapped.pData.cast::<u8>(), 256 * 8);
+        std::ptr::copy_nonoverlapping(
+            rows.as_ptr().cast::<u8>(),
+            mapped.pData.cast::<u8>(),
+            256 * 8,
+        );
         ctx.Unmap(tex, 0);
     }
     Ok(())
@@ -689,16 +693,10 @@ impl PostTargets {
             create_rt(device, width, height, DXGI_FORMAT_R8G8B8A8_UNORM)?;
         let (_, post_b_rtv, post_b_srv) =
             create_rt(device, width, height, DXGI_FORMAT_R8G8B8A8_UNORM)?;
-        let (_, taa0_rtv, taa0_srv) =
-            create_rt(device, width, height, DXGI_FORMAT_R8G8B8A8_UNORM)?;
-        let (_, taa1_rtv, taa1_srv) =
-            create_rt(device, width, height, DXGI_FORMAT_R8G8B8A8_UNORM)?;
-        let (_, view_depth_rtv, view_depth_srv) = create_rt(
-            device,
-            half_dims.0,
-            half_dims.1,
-            DXGI_FORMAT_R8G8B8A8_UNORM,
-        )?;
+        let (_, taa0_rtv, taa0_srv) = create_rt(device, width, height, DXGI_FORMAT_R8G8B8A8_UNORM)?;
+        let (_, taa1_rtv, taa1_srv) = create_rt(device, width, height, DXGI_FORMAT_R8G8B8A8_UNORM)?;
+        let (_, view_depth_rtv, view_depth_srv) =
+            create_rt(device, half_dims.0, half_dims.1, DXGI_FORMAT_R8G8B8A8_UNORM)?;
         let (_, glare_src0_rtv, glare_src0_srv) = create_rt(
             device,
             half_dims.0,

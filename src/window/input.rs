@@ -37,7 +37,12 @@ pub(super) fn key_down(vk: u16) -> bool {
     unsafe { (GetAsyncKeyState(i32::from(vk)) as u16 & 0x8000) != 0 }
 }
 
-pub(super) fn update_camera_input(hwnd: HWND, camera: &mut Camera, sprint: &mut SprintState, dt: f32) {
+pub(super) fn update_camera_input(
+    hwnd: HWND,
+    camera: &mut Camera,
+    sprint: &mut SprintState,
+    dt: f32,
+) {
     // SAFETY: GetForegroundWindow returns a borrowed handle used only for identity comparison.
     let focused = unsafe { GetForegroundWindow() == hwnd };
     if !focused {

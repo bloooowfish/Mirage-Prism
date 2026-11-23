@@ -20,9 +20,7 @@ use super::types::{RenderOptions, SHADOW_MAP_SIZE};
 use super::{CachedDirShadow, Renderer};
 use crate::assets::env::EvaluatedEnv;
 use crate::renderer::camera::{Camera, pack_common_parameter};
-use crate::renderer::omni_shadow::{
-    BakedShadowKind, compute_plane_skew, pack_omni_shadow_param,
-};
+use crate::renderer::omni_shadow::{BakedShadowKind, compute_plane_skew, pack_omni_shadow_param};
 use crate::scene::SceneLightShape;
 
 struct LightBankTargets {
@@ -41,7 +39,11 @@ struct LightBankTargets {
 
 impl Renderer {
     #[allow(clippy::too_many_arguments)]
-    #[expect(clippy::too_many_lines, clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::too_many_lines,
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub(super) fn render_directional_shadow_and_lighting(
         &mut self,
         camera: &Camera,
@@ -156,17 +158,19 @@ impl Renderer {
                     && c.focus.distance(focus) <= 1.25
             });
 
-            let (shadow_view, shadow_proj) = if let Some(cached) = self
-                .cached_dir_shadow
-                .as_ref()
-                .filter(|_| cache_hit)
+            let (shadow_view, shadow_proj) = if let Some(cached) =
+                self.cached_dir_shadow.as_ref().filter(|_| cache_hit)
             {
                 (cached.shadow_view, cached.shadow_proj)
             } else {
                 let (sv, sp) =
                     compute_shadow_matrices_from_focus(focus, ext, eye_dist, far_z, key_dir);
                 let sp_t = sp.transpose();
-                update_dynamic_buffer(&self.ctx, &self.cb_shadow_proj, cast_slice(&sp_t.to_cols_array()))?;
+                update_dynamic_buffer(
+                    &self.ctx,
+                    &self.cb_shadow_proj,
+                    cast_slice(&sp_t.to_cols_array()),
+                )?;
 
                 let shadow_frustum = Frustum::from_view_proj(sp * sv);
                 let shadow_vp = D3D11_VIEWPORT {
@@ -285,8 +289,9 @@ impl Renderer {
                         self.instance_scratch.fill(0.0);
                         {
                             let batch = &self.batches[batch_idx];
-                            for (ci, &inst_idx) in
-                                self.active_indices_scratch[off..off + count].iter().enumerate()
+                            for (ci, &inst_idx) in self.active_indices_scratch[off..off + count]
+                                .iter()
+                                .enumerate()
                             {
                                 let inst = &batch.instances[inst_idx];
                                 let mv_t = (sv * inst.world).transpose();
@@ -552,7 +557,10 @@ impl Renderer {
         Ok(())
     }
 
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub(super) fn render_bank1_dir_lighting(
         &mut self,
         view: Mat4,
@@ -803,7 +811,12 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[expect(clippy::cognitive_complexity, clippy::too_many_lines, clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::cognitive_complexity,
+        clippy::too_many_lines,
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     fn render_local_lights_for_bank(
         &mut self,
         camera: &Camera,
@@ -899,9 +912,7 @@ impl Renderer {
                 continue;
             }
             let is_window_flat = l.shape == SceneLightShape::Flat && l.follows_directional_light;
-            if is_window_flat
-                && (!eval_env.is_day || compute_plane_skew(l, eval_env).2 <= 0.001)
-            {
+            if is_window_flat && (!eval_env.is_day || compute_plane_skew(l, eval_env).2 <= 0.001) {
                 continue;
             }
             let base_scale = if is_window_flat || l.from_furniture {
@@ -911,7 +922,11 @@ impl Renderer {
             } else {
                 level_scale.clamp(0.01, 1.0)
             };
-            let amp = self.light_flicker_amp.get(light_idx).copied().unwrap_or(0.0);
+            let amp = self
+                .light_flicker_amp
+                .get(light_idx)
+                .copied()
+                .unwrap_or(0.0);
             let flicker = if options.enable_vfx
                 && options.enable_light_flicker
                 && amp > 0.0
@@ -931,19 +946,19 @@ impl Renderer {
             }
 
             // Frustum + conservative Hi-Z culling
-            let (bound_min, bound_max, bs_center, bs_radius) = if l.shape == SceneLightShape::Spot
-            {
+            let (bound_min, bound_max, bs_center, bs_radius) = if l.shape == SceneLightShape::Spot {
                 let outer_deg = (l.spot_angle_deg.clamp(1.0, 170.0)
                     + l.spot_cone_falloff_deg.max(0.5))
                 .clamp(1.5, 175.0);
                 let half_outer = (outer_deg * 0.5).to_radians();
                 if half_outer < 72.0f32.to_radians() {
                     let fwd = l.direction.normalize_or(Vec3::NEG_Y);
-                    let ref_up = if fwd.abs_diff_eq(Vec3::Y, 1e-3) || fwd.abs_diff_eq(Vec3::NEG_Y, 1e-3) {
-                        Vec3::Z
-                    } else {
-                        Vec3::Y
-                    };
+                    let ref_up =
+                        if fwd.abs_diff_eq(Vec3::Y, 1e-3) || fwd.abs_diff_eq(Vec3::NEG_Y, 1e-3) {
+                            Vec3::Z
+                        } else {
+                            Vec3::Y
+                        };
                     let right = fwd.cross(ref_up).normalize();
                     let up = right.cross(fwd);
                     let cone_len = l.effective_range * 1.04;
@@ -988,12 +1003,8 @@ impl Renderer {
                     az.extend(0.0),
                     l.position.extend(1.0),
                 );
-                let (bmin, bmax) = transform_aabb(
-                    Vec3::new(-hx, -r, -r),
-                    Vec3::new(hx, r, r),
-                    rot_t,
-                    0.05,
-                );
+                let (bmin, bmax) =
+                    transform_aabb(Vec3::new(-hx, -r, -r), Vec3::new(hx, r, r), rot_t, 0.05);
                 (bmin, bmax, l.position, 0.5 * sx + r)
             } else {
                 let r = l.effective_range * 1.07;
@@ -1150,7 +1161,11 @@ impl Renderer {
                 None
             };
             let is_volume = vol_mesh != VolMeshKind::Quad;
-            let vol_wvp = if is_volume { vp_mat * vol_world } else { Mat4::IDENTITY };
+            let vol_wvp = if is_volume {
+                vp_mat * vol_world
+            } else {
+                Mat4::IDENTITY
+            };
             let lp_bytes = pack_local_light_param_with_slot(
                 l,
                 eval_env,
@@ -1384,8 +1399,12 @@ impl Renderer {
                 self.ctx.RSSetScissorRects(Some(&[scissor]));
                 if cur_depth_mode != Some(depth_mode) {
                     let (rs, ds) = match depth_mode {
-                        DepthSideMode::Front => (&self.rs_cull_back_scissor, &self.ds_local_light_front),
-                        DepthSideMode::Back => (&self.rs_cull_front_scissor, &self.ds_local_light_back),
+                        DepthSideMode::Front => {
+                            (&self.rs_cull_back_scissor, &self.ds_local_light_front)
+                        }
+                        DepthSideMode::Back => {
+                            (&self.rs_cull_front_scissor, &self.ds_local_light_back)
+                        }
                         DepthSideMode::Quad => (&self.rs_cull_back_scissor, &self.ds_local_light),
                     };
                     self.ctx.RSSetState(rs);

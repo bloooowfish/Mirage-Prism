@@ -1,6 +1,5 @@
 mod links;
 
-use links::parse_312b_item_links;
 use super::model::parse_modl_chunk;
 use super::{
     AvfxBinder, AvfxBlendMode, AvfxCurve1, AvfxCurve3, AvfxDistortionBinding, AvfxEmitterParams,
@@ -8,6 +7,7 @@ use super::{
     AvfxParticleKind, AvfxReflectionBinding, AvfxSimpleParticle, AvfxTexBinding, AvfxUvSet,
     ParsedAvfx, bucket_from_avfx_layer,
 };
+use links::parse_312b_item_links;
 
 #[derive(Clone, Copy)]
 struct EmitItemLink {
@@ -88,7 +88,10 @@ fn read_index_any(data: &[u8], ps: usize, sz: usize) -> Option<usize> {
     }
 }
 
-#[expect(clippy::too_many_lines, reason = "remediation: separate AVFX root decoding from emitter ownership resolution")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "remediation: separate AVFX root decoding from emitter ownership resolution"
+)]
 fn walk_avfx_root(data: &[u8], start: usize, end: usize, out: &mut ParsedAvfx) {
     let mut raw_ptcls: Vec<(usize, usize)> = Vec::new();
     let mut raw_emits: Vec<(usize, usize)> = Vec::new();
@@ -123,7 +126,9 @@ fn walk_avfx_root(data: &[u8], start: usize, end: usize, out: &mut ParsedAvfx) {
                     }
                 }
             }
-            "Modl" => out.models.push(parse_modl_chunk(data, payload_start, payload_end)),
+            "Modl" => out
+                .models
+                .push(parse_modl_chunk(data, payload_start, payload_end)),
             "Ptcl" => raw_ptcls.push((payload_start, payload_end)),
             "Emit" => raw_emits.push((payload_start, payload_end)),
             "Bind" => raw_binds.push((payload_start, payload_end)),
@@ -292,7 +297,10 @@ fn apply_emit_to_particle(
     desc.binder_offset = binder_offset;
 }
 
-#[expect(clippy::too_many_arguments, reason = "remediation: separate AVFX parent path state from decoded emitter definitions")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remediation: separate AVFX parent path state from decoded emitter definitions"
+)]
 fn expand_sub_emitters(
     parsed_emits: &[ParsedEmit],
     raw_parsed: &mut [Option<AvfxParticleDesc>],
@@ -1059,7 +1067,11 @@ fn parse_emit_chunk(data: &[u8], start: usize, end: usize) -> ParsedEmit {
     }
 }
 
-#[expect(clippy::too_many_lines, clippy::cognitive_complexity, reason = "remediation: the retail particle tag decoder covers bindings and geometry variants")]
+#[expect(
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "remediation: the retail particle tag decoder covers bindings and geometry variants"
+)]
 fn parse_ptcl_chunk(
     data: &[u8],
     start: usize,
@@ -1292,17 +1304,35 @@ fn parse_ptcl_chunk(
     } else {
         String::new()
     };
-    let tc2_texture_path = tc2.enabled.then(|| textures.get(tc2.tex_index).cloned()).flatten();
-    let tc3_texture_path = tc3.enabled.then(|| textures.get(tc3.tex_index).cloned()).flatten();
-    let tc4_texture_path = tc4.enabled.then(|| textures.get(tc4.tex_index).cloned()).flatten();
-    let td_texture_path = td.enabled.then(|| textures.get(td.tex_index).cloned()).flatten();
-    let tn_texture_path = tn.enabled.then(|| textures.get(tn.tex_index).cloned()).flatten();
+    let tc2_texture_path = tc2
+        .enabled
+        .then(|| textures.get(tc2.tex_index).cloned())
+        .flatten();
+    let tc3_texture_path = tc3
+        .enabled
+        .then(|| textures.get(tc3.tex_index).cloned())
+        .flatten();
+    let tc4_texture_path = tc4
+        .enabled
+        .then(|| textures.get(tc4.tex_index).cloned())
+        .flatten();
+    let td_texture_path = td
+        .enabled
+        .then(|| textures.get(td.tex_index).cloned())
+        .flatten();
+    let tn_texture_path = tn
+        .enabled
+        .then(|| textures.get(tn.tex_index).cloned())
+        .flatten();
     let tr_texture_path = if tr.enabled && !tr.use_screen_copy {
         textures.get(tr.tex_index).cloned()
     } else {
         None
     };
-    let tp_texture_path = tp.enabled.then(|| textures.get(tp.tex_index).cloned()).flatten();
+    let tp_texture_path = tp
+        .enabled
+        .then(|| textures.get(tp.tex_index).cloned())
+        .flatten();
 
     let kind = match prvt {
         2 => AvfxParticleKind::Windmill,
@@ -1469,8 +1499,12 @@ fn parse_smpl_chunk(data: &[u8], start: usize, end: usize) -> AvfxSimpleParticle
             "CGX" => out.gravity[0] = read_f32_le(data, ps).unwrap_or(0.0).clamp(-2.0, 2.0),
             "CGY" => out.gravity[1] = read_f32_le(data, ps).unwrap_or(0.0).clamp(-2.0, 2.0),
             "CGZ" => out.gravity[2] = read_f32_le(data, ps).unwrap_or(0.0).clamp(-2.0, 2.0),
-            "SBX" => out.scale_begin[0] = read_f32_le(data, ps).unwrap_or(0.1).abs().clamp(0.0, 8.0),
-            "SBY" => out.scale_begin[1] = read_f32_le(data, ps).unwrap_or(0.1).abs().clamp(0.0, 8.0),
+            "SBX" => {
+                out.scale_begin[0] = read_f32_le(data, ps).unwrap_or(0.1).abs().clamp(0.0, 8.0)
+            }
+            "SBY" => {
+                out.scale_begin[1] = read_f32_le(data, ps).unwrap_or(0.1).abs().clamp(0.0, 8.0)
+            }
             "SEX" => out.scale_end[0] = read_f32_le(data, ps).unwrap_or(0.2).abs().clamp(0.0, 8.0),
             "SEY" => out.scale_end[1] = read_f32_le(data, ps).unwrap_or(0.2).abs().clamp(0.0, 8.0),
             "SC" => out.scale_curve = read_f32_le(data, ps).unwrap_or(0.5).clamp(0.0, 4.0),

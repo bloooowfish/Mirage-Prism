@@ -14,17 +14,40 @@ fn r20_sgb_default_stain_and_stain_colors() {
     }
     let mut assets = GameAssets::open(dir).expect("open GameAssets");
     let cases = [
-        ("bgcommon/hou/indoor/general/0829/asset/fun_b0_m0829.sgb", 27u8, (142u8, 88u8, 27u8)),
-        ("bgcommon/hou/indoor/general/0702/asset/fun_b0_m0702.sgb", 23u8, (153u8, 110u8, 63u8)),
-        ("bgcommon/hou/indoor/general/1238/asset/fun_b0_m1238.sgb", 61u8, (131u8, 176u8, 210u8)),
-        ("bgcommon/hou/indoor/general/0776/asset/fun_b0_m0776.sgb", 56u8, (30u8, 42u8, 33u8)),
+        (
+            "bgcommon/hou/indoor/general/0829/asset/fun_b0_m0829.sgb",
+            27u8,
+            (142u8, 88u8, 27u8),
+        ),
+        (
+            "bgcommon/hou/indoor/general/0702/asset/fun_b0_m0702.sgb",
+            23u8,
+            (153u8, 110u8, 63u8),
+        ),
+        (
+            "bgcommon/hou/indoor/general/1238/asset/fun_b0_m1238.sgb",
+            61u8,
+            (131u8, 176u8, 210u8),
+        ),
+        (
+            "bgcommon/hou/indoor/general/0776/asset/fun_b0_m0776.sgb",
+            56u8,
+            (30u8, 42u8, 33u8),
+        ),
     ];
     for (sgb_path, expected_id, (r, g, b)) in cases {
         let bytes = assets.read_bytes(sgb_path).expect("read SGB");
         let got_id = extract_sgb_default_stain(&bytes);
-        assert_eq!(got_id, expected_id, "DefaultStainIndex mismatch for {sgb_path}");
+        assert_eq!(
+            got_id, expected_id,
+            "DefaultStainIndex mismatch for {sgb_path}"
+        );
         let lin = assets.stain_rgb(got_id);
-        let exp = [(r as f32 / 255.0).powi(2), (g as f32 / 255.0).powi(2), (b as f32 / 255.0).powi(2)];
+        let exp = [
+            (r as f32 / 255.0).powi(2),
+            (g as f32 / 255.0).powi(2),
+            (b as f32 / 255.0).powi(2),
+        ];
         for ch in 0..3 {
             assert!(
                 (lin[ch] - exp[ch]).abs() < 1e-3,
@@ -53,7 +76,11 @@ fn r20_sgb_default_stain_and_stain_colors() {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, clippy::cognitive_complexity, reason = "remediation: separate retail furniture fixtures into individual SGB regression tests")]
+#[expect(
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "remediation: separate retail furniture fixtures into individual SGB regression tests"
+)]
 fn r18_real_housing_animations_sqpack() {
     use crate::scene::sgb_timeline::{SgClockHand, evaluate_sgb_timelines};
     use crate::scene::{AnimEvalContext, Scene, TableCustomOptions, eval_anim_chain};
@@ -81,7 +108,11 @@ fn r18_real_housing_animations_sqpack() {
     assert!((tr.period1_sec - 3.0).abs() < 1e-4);
     assert_eq!(tr.repeat_mode, 1);
     assert!(
-        tl_710.tracks.get(&2).and_then(|t| t.transform_ctrl).is_none(),
+        tl_710
+            .tracks
+            .get(&2)
+            .and_then(|t| t.transform_ctrl)
+            .is_none(),
         "point light id=2 must not be targeted by outer CTRL_5"
     );
 
@@ -100,8 +131,9 @@ fn r18_real_housing_animations_sqpack() {
     assert_eq!(sc.repeat_mode, 1);
 
     // Full Scene::build_table_only for Jellyfish Lamp (cat=766)
-    let jf_scene = Scene::build_table_only(&mut assets, Some(766), 0, &TableCustomOptions::default())
-        .expect("build Jellyfish Lamp scene");
+    let jf_scene =
+        Scene::build_table_only(&mut assets, Some(766), 0, &TableCustomOptions::default())
+            .expect("build Jellyfish Lamp scene");
     let bell = jf_scene
         .draw_items
         .iter()
@@ -119,24 +151,107 @@ fn r18_real_housing_animations_sqpack() {
         .expect("jellyfish VFX instance");
     assert!(!bell.anim_chain.is_empty());
     assert!(!tentacles.anim_chain.is_empty());
-    assert!(!jf_vfx.anim_chain.is_empty(), "jellyfish VFX must inherit outer bob chain");
+    assert!(
+        !jf_vfx.anim_chain.is_empty(),
+        "jellyfish VFX must inherit outer bob chain"
+    );
 
-    let bell_t0 = eval_anim_chain(bell.root_world, &bell.anim_chain, AnimEvalContext { time_sec: 0.0, ..Default::default() }, true, true, true);
-    let bell_t3 = eval_anim_chain(bell.root_world, &bell.anim_chain, AnimEvalContext { time_sec: 3.0, ..Default::default() }, true, true, true);
-    let bell_t6 = eval_anim_chain(bell.root_world, &bell.anim_chain, AnimEvalContext { time_sec: 6.0, ..Default::default() }, true, true, true);
+    let bell_t0 = eval_anim_chain(
+        bell.root_world,
+        &bell.anim_chain,
+        AnimEvalContext {
+            time_sec: 0.0,
+            ..Default::default()
+        },
+        true,
+        true,
+        true,
+    );
+    let bell_t3 = eval_anim_chain(
+        bell.root_world,
+        &bell.anim_chain,
+        AnimEvalContext {
+            time_sec: 3.0,
+            ..Default::default()
+        },
+        true,
+        true,
+        true,
+    );
+    let bell_t6 = eval_anim_chain(
+        bell.root_world,
+        &bell.anim_chain,
+        AnimEvalContext {
+            time_sec: 6.0,
+            ..Default::default()
+        },
+        true,
+        true,
+        true,
+    );
     assert!((bell_t0.world.w_axis.y - 0.60).abs() < 1e-3);
     assert!((bell_t3.world.w_axis.y - 0.70).abs() < 1e-3);
     assert!((bell_t6.world.w_axis.y - 0.60).abs() < 1e-3);
 
-    let tent_t0 = eval_anim_chain(tentacles.root_world, &tentacles.anim_chain, AnimEvalContext { time_sec: 0.0, ..Default::default() }, true, true, true);
-    let tent_t2 = eval_anim_chain(tentacles.root_world, &tentacles.anim_chain, AnimEvalContext { time_sec: 2.0, ..Default::default() }, true, true, true);
-    let tent_t4 = eval_anim_chain(tentacles.root_world, &tentacles.anim_chain, AnimEvalContext { time_sec: 4.0, ..Default::default() }, true, true, true);
+    let tent_t0 = eval_anim_chain(
+        tentacles.root_world,
+        &tentacles.anim_chain,
+        AnimEvalContext {
+            time_sec: 0.0,
+            ..Default::default()
+        },
+        true,
+        true,
+        true,
+    );
+    let tent_t2 = eval_anim_chain(
+        tentacles.root_world,
+        &tentacles.anim_chain,
+        AnimEvalContext {
+            time_sec: 2.0,
+            ..Default::default()
+        },
+        true,
+        true,
+        true,
+    );
+    let tent_t4 = eval_anim_chain(
+        tentacles.root_world,
+        &tentacles.anim_chain,
+        AnimEvalContext {
+            time_sec: 4.0,
+            ..Default::default()
+        },
+        true,
+        true,
+        true,
+    );
     assert!((tent_t0.world.y_axis.truncate().length() - 1.0).abs() < 1e-3);
     assert!((tent_t2.world.y_axis.truncate().length() - 1.2).abs() < 1e-3);
     assert!((tent_t4.world.y_axis.truncate().length() - 1.0).abs() < 1e-3);
 
-    let vfx_t0 = eval_anim_chain(jf_vfx.root_world, &jf_vfx.anim_chain, AnimEvalContext { time_sec: 0.0, ..Default::default() }, true, true, true);
-    let vfx_t3 = eval_anim_chain(jf_vfx.root_world, &jf_vfx.anim_chain, AnimEvalContext { time_sec: 3.0, ..Default::default() }, true, true, true);
+    let vfx_t0 = eval_anim_chain(
+        jf_vfx.root_world,
+        &jf_vfx.anim_chain,
+        AnimEvalContext {
+            time_sec: 0.0,
+            ..Default::default()
+        },
+        true,
+        true,
+        true,
+    );
+    let vfx_t3 = eval_anim_chain(
+        jf_vfx.root_world,
+        &jf_vfx.anim_chain,
+        AnimEvalContext {
+            time_sec: 3.0,
+            ..Default::default()
+        },
+        true,
+        true,
+        true,
+    );
     assert!(((vfx_t3.world.w_axis.y - vfx_t0.world.w_axis.y) - 0.10).abs() < 1e-3);
 
     // Root-only --sgb-state must not clobber child SGB auto-play animations
@@ -156,7 +271,10 @@ fn r18_real_housing_animations_sqpack() {
         .find(|d| d.mdl_path.contains("fun_b0_m0710b.mdl"))
         .expect("tentacles in state=1");
     assert!(
-        tent_s1.anim_chain.iter().any(|s| s.transform_ctrl.is_some()),
+        tent_s1
+            .anim_chain
+            .iter()
+            .any(|s| s.transform_ctrl.is_some()),
         "child SGB CTRL_5 must remain active when root uses --sgb-state 1"
     );
 
@@ -175,7 +293,10 @@ fn r18_real_housing_animations_sqpack() {
         assert!(rc.period_frames.abs() > 1.0);
         let q0 = rc.eval_quat(0.0);
         let q1 = rc.eval_quat(1.0);
-        assert!(q0.angle_between(q1) > 0.05, "expected rotation over 1s in {path}");
+        assert!(
+            q0.angle_between(q1) > 0.05,
+            "expected rotation over 1s in {path}"
+        );
     }
 
     // 3. SGClockActionController (Korpokkur Chronometer fun_b0_m1197 & Rousing Chronometer fun_b0_m1176)
@@ -185,9 +306,18 @@ fn r18_real_housing_animations_sqpack() {
     ] {
         let bytes = assets.read_bytes(path).unwrap();
         let tl = evaluate_sgb_timelines(&bytes, 0);
-        let has_hour = tl.tracks.values().any(|n| n.clock_hand == Some(SgClockHand::Hour));
-        let has_min = tl.tracks.values().any(|n| n.clock_hand == Some(SgClockHand::Minute));
-        assert!(has_hour && has_min, "expected Hour+Minute clock hands in {path}");
+        let has_hour = tl
+            .tracks
+            .values()
+            .any(|n| n.clock_hand == Some(SgClockHand::Hour));
+        let has_min = tl
+            .tracks
+            .values()
+            .any(|n| n.clock_hand == Some(SgClockHand::Minute));
+        assert!(
+            has_hour && has_min,
+            "expected Hour+Minute clock hands in {path}"
+        );
     }
 
     // 4. SGColorActionController & dual-controller coexistence (fun_b0_m0446 & fun_b0_m0705)
@@ -254,7 +384,10 @@ fn r18_real_housing_animations_sqpack() {
         .expect("expected placement=2 rot-only TMFC in fun_b0_m0698.sgb");
     let fallback_pos = [0.123, 0.456, 0.789];
     let (eval_p, _, _) = rot_only.eval(1.0, fallback_pos, [0.0; 3], [1.0; 3]);
-    assert_eq!(eval_p, fallback_pos, "rot-only TMFC must preserve fallback position");
+    assert_eq!(
+        eval_p, fallback_pos,
+        "rot-only TMFC must preserve fallback position"
+    );
 
     let m0040 = assets
         .read_bytes("bgcommon/hou/indoor/gyo/sm/0040/asset/fsh_sm_m0040.sgb")
@@ -271,11 +404,7 @@ fn r18_real_housing_animations_sqpack() {
         fish_tmfc.duration_sec
     );
 
-    if let Some((&marimo_cat, _)) = assets
-        .furniture
-        .iter()
-        .find(|(_, e)| e.model_key == 776)
-    {
+    if let Some((&marimo_cat, _)) = assets.furniture.iter().find(|(_, e)| e.model_key == 776) {
         let marimo_scene = Scene::build_table_only(
             &mut assets,
             Some(marimo_cat),
@@ -294,11 +423,7 @@ fn r18_real_housing_animations_sqpack() {
         );
     }
 
-    if let Some((&aq_cat, _)) = assets
-        .furniture
-        .iter()
-        .find(|(_, e)| e.model_key == 456)
-    {
+    if let Some((&aq_cat, _)) = assets.furniture.iter().find(|(_, e)| e.model_key == 456) {
         let aq_scene = Scene::build_table_only(
             &mut assets,
             Some(aq_cat),
@@ -316,8 +441,34 @@ fn r18_real_housing_animations_sqpack() {
             .iter()
             .find(|d| d.anim_chain.iter().any(|s| s.move_path.is_some()))
             .expect("expected Aquarium fish DrawItem with MovePathTrack");
-        let p0 = eval_anim_chain(fish_item.root_world, &fish_item.anim_chain, AnimEvalContext { time_sec: 0.0, ..Default::default() }, true, true, true).world.w_axis.truncate();
-        let p5 = eval_anim_chain(fish_item.root_world, &fish_item.anim_chain, AnimEvalContext { time_sec: 5.0, ..Default::default() }, true, true, true).world.w_axis.truncate();
+        let p0 = eval_anim_chain(
+            fish_item.root_world,
+            &fish_item.anim_chain,
+            AnimEvalContext {
+                time_sec: 0.0,
+                ..Default::default()
+            },
+            true,
+            true,
+            true,
+        )
+        .world
+        .w_axis
+        .truncate();
+        let p5 = eval_anim_chain(
+            fish_item.root_world,
+            &fish_item.anim_chain,
+            AnimEvalContext {
+                time_sec: 5.0,
+                ..Default::default()
+            },
+            true,
+            true,
+            true,
+        )
+        .world
+        .w_axis
+        .truncate();
         assert!(
             p0.distance(p5) > 0.2,
             "expected Aquarium fish to swim along MovePathTrack over 5s: p0={p0:?}, p5={p5:?}"

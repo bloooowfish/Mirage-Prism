@@ -204,7 +204,10 @@ pub struct EvaluatedEnv {
     pub fog_enabled: bool,
     pub wind_dir_world: Vec3,
     pub wind_strength: f32,
-    #[expect(dead_code, reason = "preserves the sampled ENVB wavelength alongside wind direction and strength")]
+    #[expect(
+        dead_code,
+        reason = "preserves the sampled ENVB wavelength alongside wind direction and strength"
+    )]
     pub wind_wavelength: f32,
     pub wetness_0: f32,
     pub wetness_1: f32,
@@ -216,7 +219,10 @@ pub struct EvaluatedEnv {
 #[derive(Clone, Debug)]
 pub struct ZoneEnvSpace {
     pub envb_path: String,
-    #[expect(dead_code, reason = "preserves the source EnvSpace index from the layer entry")]
+    #[expect(
+        dead_code,
+        reason = "preserves the source EnvSpace index from the layer entry"
+    )]
     pub index: i32,
     pub env_location_instance_id: i32,
     pub priority: u8,
@@ -530,19 +536,16 @@ pub fn extract_lvb_weather_ids_u16(lvb_bytes: &[u8]) -> [u16; 32] {
 }
 
 impl ZoneEnvironment {
-    #[expect(clippy::too_many_lines, reason = "remediation: split evaluation of environment channels in C16")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "remediation: split evaluation of environment channels in C16"
+    )]
     pub fn evaluate(&self, eorzea_hour: f32) -> EvaluatedEnv {
         let hour = eorzea_hour.rem_euclid(24.0);
         let time_sec = hour * 3600.0;
 
-        let (sun_dir, is_day) = compute_retail_sun_moon_dir(
-            time_sec,
-            self.orbit_latitude_deg,
-            1.0,
-            0.0,
-            10.0,
-            2.0,
-        );
+        let (sun_dir, is_day) =
+            compute_retail_sun_moon_dir(time_sec, self.orbit_latitude_deg, 1.0, 0.0, 10.0, 2.0);
 
         let gl = if !self.lighting_keys.is_empty() {
             sample_cyclic(&self.lighting_keys, time_sec, |a, b, t| GlobalLightingKey {
@@ -555,7 +558,11 @@ impl ZoneEnvironment {
                 ambient_saturation: lerp(a.ambient_saturation, b.ambient_saturation, t),
                 ambient_attenuation: lerp(a.ambient_attenuation, b.ambient_attenuation, t),
                 extra_ambient_rgb: lerp3(a.extra_ambient_rgb, b.extra_ambient_rgb, t),
-                extra_ambient_intensity: lerp(a.extra_ambient_intensity, b.extra_ambient_intensity, t),
+                extra_ambient_intensity: lerp(
+                    a.extra_ambient_intensity,
+                    b.extra_ambient_intensity,
+                    t,
+                ),
                 extra_ambient_weight: lerp(a.extra_ambient_weight, b.extra_ambient_weight, t),
                 extra_param: lerp(a.extra_param, b.extra_param, t),
                 param0: lerp(a.param0, b.param0, t),
@@ -604,15 +611,17 @@ impl ZoneEnvironment {
         let mut fake_specular_colors = [[0.0f32; 3]; 3];
         let mut fake_specular_count = 0usize;
         if !self.fake_specular_keys.is_empty() {
-            let fk = sample_cyclic(&self.fake_specular_keys, time_sec, |a, b, t| FakeSpecularKey {
-                time_sec: 0.0,
-                rotation_deg: lerp(a.rotation_deg, b.rotation_deg, t),
-                elevation_deg: lerp3(a.elevation_deg, b.elevation_deg, t),
-                colors_sq: [
-                    lerp3(a.colors_sq[0], b.colors_sq[0], t),
-                    lerp3(a.colors_sq[1], b.colors_sq[1], t),
-                    lerp3(a.colors_sq[2], b.colors_sq[2], t),
-                ],
+            let fk = sample_cyclic(&self.fake_specular_keys, time_sec, |a, b, t| {
+                FakeSpecularKey {
+                    time_sec: 0.0,
+                    rotation_deg: lerp(a.rotation_deg, b.rotation_deg, t),
+                    elevation_deg: lerp3(a.elevation_deg, b.elevation_deg, t),
+                    colors_sq: [
+                        lerp3(a.colors_sq[0], b.colors_sq[0], t),
+                        lerp3(a.colors_sq[1], b.colors_sq[1], t),
+                        lerp3(a.colors_sq[2], b.colors_sq[2], t),
+                    ],
+                }
             });
             const AZ_OFFSETS: [f32; 3] = [-240.0, -120.0, 0.0];
             for (i, &az_off) in AZ_OFFSETS.iter().enumerate() {
@@ -666,26 +675,28 @@ impl ZoneEnvironment {
         };
 
         let cf = if !self.color_filter_keys.is_empty() {
-            sample_cyclic(&self.color_filter_keys, time_sec, |a, b, t| ColorFilterKey {
-                time_sec: 0.0,
-                hue: lerp(a.hue, b.hue, t),
-                saturation: lerp(a.saturation, b.saturation, t),
-                brightness: lerp(a.brightness, b.brightness, t),
-                contrast: lerp(a.contrast, b.contrast, t),
-                tint_rgb: lerp3(a.tint_rgb, b.tint_rgb, t),
-                strength: lerp(a.strength, b.strength, t),
-                sepia: lerp(a.sepia, b.sepia, t),
-                grayscale: lerp(a.grayscale, b.grayscale, t),
-                negative: lerp(a.negative, b.negative, t),
-                black_point: lerp(a.black_point, b.black_point, t),
-                white_point: lerp(a.white_point, b.white_point, t),
-                curve_mid: lerp(a.curve_mid, b.curve_mid, t),
-                curve_s: lerp(a.curve_s, b.curve_s, t),
-                dark_saturation: lerp(a.dark_saturation, b.dark_saturation, t),
-                dark_threshold: lerp(a.dark_threshold, b.dark_threshold, t),
-                dark_range: lerp(a.dark_range, b.dark_range, t),
-                dark_tint_strength: lerp(a.dark_tint_strength, b.dark_tint_strength, t),
-                dark_tint_rgb: lerp3(a.dark_tint_rgb, b.dark_tint_rgb, t),
+            sample_cyclic(&self.color_filter_keys, time_sec, |a, b, t| {
+                ColorFilterKey {
+                    time_sec: 0.0,
+                    hue: lerp(a.hue, b.hue, t),
+                    saturation: lerp(a.saturation, b.saturation, t),
+                    brightness: lerp(a.brightness, b.brightness, t),
+                    contrast: lerp(a.contrast, b.contrast, t),
+                    tint_rgb: lerp3(a.tint_rgb, b.tint_rgb, t),
+                    strength: lerp(a.strength, b.strength, t),
+                    sepia: lerp(a.sepia, b.sepia, t),
+                    grayscale: lerp(a.grayscale, b.grayscale, t),
+                    negative: lerp(a.negative, b.negative, t),
+                    black_point: lerp(a.black_point, b.black_point, t),
+                    white_point: lerp(a.white_point, b.white_point, t),
+                    curve_mid: lerp(a.curve_mid, b.curve_mid, t),
+                    curve_s: lerp(a.curve_s, b.curve_s, t),
+                    dark_saturation: lerp(a.dark_saturation, b.dark_saturation, t),
+                    dark_threshold: lerp(a.dark_threshold, b.dark_threshold, t),
+                    dark_range: lerp(a.dark_range, b.dark_range, t),
+                    dark_tint_strength: lerp(a.dark_tint_strength, b.dark_tint_strength, t),
+                    dark_tint_rgb: lerp3(a.dark_tint_rgb, b.dark_tint_rgb, t),
+                }
             })
         } else {
             ColorFilterKey {
@@ -727,9 +738,7 @@ impl ZoneEnvironment {
             FogKey::default()
         };
         let fog_enabled = !self.fog_keys.is_empty()
-            && (fog.fog_intensity_0 > 1e-4
-                || fog.fog_density > 1e-6
-                || fog.fog_density_2 > 1e-6);
+            && (fog.fog_intensity_0 > 1e-4 || fog.fog_density > 1e-6 || fog.fog_density_2 > 1e-6);
 
         let (wind_dir_world, wind_strength, wind_wavelength) = if !self.wind_keys.is_empty() {
             let wk = sample_cyclic(&self.wind_keys, time_sec, |a, b, t| {
@@ -752,11 +761,7 @@ impl ZoneEnvironment {
             };
             (dir, strength, wavelength)
         } else {
-            (
-                Vec3::new(0.866, 0.0, 0.5).normalize_or(Vec3::X),
-                0.35,
-                10.0,
-            )
+            (Vec3::new(0.866, 0.0, 0.5).normalize_or(Vec3::X), 0.35, 10.0)
         };
 
         let (wetness_0, wetness_1) = if !self.wetness_keys.is_empty() {
@@ -782,9 +787,7 @@ impl ZoneEnvironment {
                     scale: lerp(a.scale, b.scale, t),
                     param: lerp(a.param, b.param, t),
                 });
-                let max_ch = ls.color_rgb[0]
-                    .max(ls.color_rgb[1])
-                    .max(ls.color_rgb[2]);
+                let max_ch = ls.color_rgb[0].max(ls.color_rgb[1]).max(ls.color_rgb[2]);
                 (ls.color_rgb, ls.scale.clamp(0.0, 4.0), max_ch > 1e-3)
             } else {
                 ([1.0, 1.0, 1.0], 1.0, false)
@@ -887,7 +890,10 @@ impl ZoneEnvironment {
         else {
             return 0;
         };
-        paths.iter().position(|p| p == &loc.env_map_path).unwrap_or(0)
+        paths
+            .iter()
+            .position(|p| p == &loc.env_map_path)
+            .unwrap_or(0)
     }
 
     /// Evaluates the zone environment at `(eorzea_hour, cam_pos)`, blending active `EnvSpace`
@@ -1017,7 +1023,11 @@ struct ParsedAmb {
     sky_vis_sh_l0: f32,
 }
 
-fn parse_amb_bytes(amb_path: &str, amb_bytes: &[u8], active_weather_slot: usize) -> Option<ParsedAmb> {
+fn parse_amb_bytes(
+    amb_path: &str,
+    amb_bytes: &[u8],
+    active_weather_slot: usize,
+) -> Option<ParsedAmb> {
     let amb = match Amb::from_existing(Platform::Win32, amb_bytes) {
         Ok(a) => a,
         Err(err) => {
@@ -1034,7 +1044,11 @@ fn parse_amb_bytes(amb_path: &str, amb_bytes: &[u8], active_weather_slot: usize)
     };
     match &amb.data {
         AmbSubType::AmbientWeather(aw) => {
-            if aw.sky_visibility_spherical_harmonics.l0_constant.is_finite() {
+            if aw
+                .sky_visibility_spherical_harmonics
+                .l0_constant
+                .is_finite()
+            {
                 out.sky_vis_sh_l0 = aw.sky_visibility_spherical_harmonics.l0_constant;
             }
             let chosen = aw
@@ -1098,12 +1112,12 @@ fn load_amb_cached(
 }
 
 /// Loads territory `.lvb` -> `.envb` and `.lgb` `EnvLocation` (`.amb` + cubemap `.tex`).
-#[expect(clippy::too_many_lines, clippy::cognitive_complexity, reason = "remediation: separate LGB discovery and environment resource loading in C16")]
-pub fn load_zone_environment(
-    assets: &mut GameAssets,
-    bg_name: &str,
-    lgb: &Lgb,
-) -> ZoneEnvironment {
+#[expect(
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "remediation: separate LGB discovery and environment resource loading in C16"
+)]
+pub fn load_zone_environment(assets: &mut GameAssets, bg_name: &str, lgb: &Lgb) -> ZoneEnvironment {
     let mut env = ZoneEnvironment::default();
 
     // 1. Derive .lvb path from TerritoryType.Bg (e.g. "ffxiv/hou_xx/ind/h1i3/level/h1i3")
@@ -1289,23 +1303,24 @@ pub fn load_zone_environment(
             && sp.envb_path.ends_with(".envb")
         {
             if !sub_envb_cache.contains_key(&sp.envb_path) {
-                let loaded = assets.try_read_bytes(&sp.envb_path).and_then(|bytes| {
-                    match Envb::from_existing(Platform::Win32, &bytes) {
-                        Ok(envb) => {
-                            let mut sub = ZoneEnvironment::default();
-                            apply_envb_for_weather(&envb, target_w, &mut sub);
-                            patch_global_lighting_from_envb_bytes(&bytes, target_w, &mut sub);
-                            Some(sub)
-                        }
-                        Err(err) => {
-                            eprintln!(
-                                "[env] warning: failed parsing sub-ENVB {}: {err:?}",
-                                sp.envb_path
-                            );
-                            None
-                        }
-                    }
-                });
+                let loaded =
+                    assets.try_read_bytes(&sp.envb_path).and_then(
+                        |bytes| match Envb::from_existing(Platform::Win32, &bytes) {
+                            Ok(envb) => {
+                                let mut sub = ZoneEnvironment::default();
+                                apply_envb_for_weather(&envb, target_w, &mut sub);
+                                patch_global_lighting_from_envb_bytes(&bytes, target_w, &mut sub);
+                                Some(sub)
+                            }
+                            Err(err) => {
+                                eprintln!(
+                                    "[env] warning: failed parsing sub-ENVB {}: {err:?}",
+                                    sp.envb_path
+                                );
+                                None
+                            }
+                        },
+                    );
                 sub_envb_cache.insert(sp.envb_path.clone(), loaded);
             }
             if let Some(sub) = sub_envb_cache.get(&sp.envb_path).and_then(|v| v.as_ref()) {
@@ -1329,7 +1344,10 @@ fn color_linear(c: &physis::ColorIntensity) -> [f32; 3] {
     color_linear_bytes(&[c.red, c.green, c.blue])
 }
 
-#[expect(clippy::too_many_arguments, reason = "remediation: the global lighting key decoder passes individual ENVB channels")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remediation: the global lighting key decoder passes individual ENVB channels"
+)]
 fn build_global_lighting_key(
     time: f32,
     sunlight_rgb: [f32; 3],
@@ -1429,7 +1447,10 @@ pub fn parse_envb_global_lighting_raw(
     }
 
     let has_matching = target_weather_id.is_some_and(|wid| {
-        wid != 0 && sections.iter().any(|&(_, owner_id)| owner_id == u32::from(wid))
+        wid != 0
+            && sections
+                .iter()
+                .any(|&(_, owner_id)| owner_id == u32::from(wid))
     });
 
     let mut out = Vec::new();
@@ -1493,10 +1514,12 @@ pub fn parse_envb_global_lighting_raw(
                     read_f32(envb_bytes, kp + 0x20),
                     read_f32(envb_bytes, kp + 0x24),
                     read_f32(envb_bytes, kp + 0x28),
-                ) else {
+                )
+                else {
                     continue;
                 };
-                let Some((sun_rgb, sun_int)) = read_color_intensity_raw(envb_bytes, kp, sun_off) else {
+                let Some((sun_rgb, sun_int)) = read_color_intensity_raw(envb_bytes, kp, sun_off)
+                else {
                     continue;
                 };
                 let Some((extra_rgb, extra_int)) =
@@ -1504,8 +1527,7 @@ pub fn parse_envb_global_lighting_raw(
                 else {
                     continue;
                 };
-                let Some((moon_rgb, moon_int)) =
-                    read_color_intensity_raw(envb_bytes, kp, moon_off)
+                let Some((moon_rgb, moon_int)) = read_color_intensity_raw(envb_bytes, kp, moon_off)
                 else {
                     continue;
                 };
@@ -1575,8 +1597,16 @@ pub fn apply_envb(envb: &Envb, env: &mut ZoneEnvironment) {
     apply_envb_for_weather(envb, None, env);
 }
 
-#[expect(clippy::too_many_lines, clippy::cognitive_complexity, reason = "remediation: separate weather selection and individual ENVB section decoders in C16")]
-pub fn apply_envb_for_weather(envb: &Envb, target_weather_id: Option<u16>, env: &mut ZoneEnvironment) {
+#[expect(
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "remediation: separate weather selection and individual ENVB section decoders in C16"
+)]
+pub fn apply_envb_for_weather(
+    envb: &Envb,
+    target_weather_id: Option<u16>,
+    env: &mut ZoneEnvironment,
+) {
     let has_matching = target_weather_id.is_some_and(|wid| {
         wid != 0
             && envb
@@ -1687,7 +1717,8 @@ pub fn apply_envb_for_weather(envb: &Envb, target_weather_id: Option<u16>, env: 
                             ];
                             let (dark_sat, dark_tx, dark_ty, dark_tz, dark_rgb) = if cf.is_dawntrail
                             {
-                                let d_int = sane(cf.dark_filter_tint_color.intensity, 0.0, 4.0, 1.0);
+                                let d_int =
+                                    sane(cf.dark_filter_tint_color.intensity, 0.0, 4.0, 1.0);
                                 (
                                     sane(cf.dark_filter_saturation, -1.0, 1.0, 0.0),
                                     sane(cf.dark_filter_parameter_x, 0.0, 1.0, 0.0),
@@ -1732,8 +1763,12 @@ pub fn apply_envb_for_weather(envb: &Envb, target_weather_id: Option<u16>, env: 
                         for vf in list {
                             let f_int = sane(vf.fog_color.intensity, 0.0, 8.0, 1.0);
                             let in_col = if vf.is_dawntrail {
-                                let i_int =
-                                    sane(vf.directional_inscattering_color.intensity, 0.0, 8.0, 1.0);
+                                let i_int = sane(
+                                    vf.directional_inscattering_color.intensity,
+                                    0.0,
+                                    8.0,
+                                    1.0,
+                                );
                                 [
                                     (vf.directional_inscattering_color.red as f32 / 255.0) * i_int,
                                     (vf.directional_inscattering_color.green as f32 / 255.0)
@@ -1800,12 +1835,22 @@ pub fn apply_envb_for_weather(envb: &Envb, target_weather_id: Option<u16>, env: 
                                     0.01
                                 },
                                 inscatter_start: if vf.is_dawntrail {
-                                    sane(vf.directional_inscattering_start_distance, 0.0, 10000.0, 0.0)
+                                    sane(
+                                        vf.directional_inscattering_start_distance,
+                                        0.0,
+                                        10000.0,
+                                        0.0,
+                                    )
                                 } else {
                                     0.0
                                 },
                                 inscatter_intensity: if vf.is_dawntrail {
-                                    sane(vf.directional_inscattering_color_intensity, 0.0, 10.0, 0.0)
+                                    sane(
+                                        vf.directional_inscattering_color_intensity,
+                                        0.0,
+                                        10.0,
+                                        0.0,
+                                    )
                                 } else {
                                     0.0
                                 },

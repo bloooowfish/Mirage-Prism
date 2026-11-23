@@ -14,13 +14,13 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
 };
 
+use self::cinematic::CinematicPasses;
 pub use self::cinematic::DOF_COC_LUT_RANGE;
 #[cfg(test)]
 pub use self::cinematic::{
     CINEMATIC_SHCD_PATHS, DOF_SHCD_PATHS, dof_disc_offsets_16, dof_upscale_offsets_4,
     pack_dof_weight_param, pack_halo_param, pack_radial_blur_param,
 };
-use self::cinematic::CinematicPasses;
 use self::resources::{
     BlurStepParam, LumTarget, PostTargets, build_color_filter_dark_cb, generate_color_filter_lut,
     is_color_filter_active, pack_chromatic_aberration_params, pack_glare_source_param,
@@ -312,7 +312,10 @@ impl PostEffectPipeline {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: group the HDR, depth and temporal pass inputs")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: group the HDR, depth and temporal pass inputs"
+    )]
     pub fn execute_pre_tonemap(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -433,10 +436,22 @@ impl PostEffectPipeline {
             self.glare_history_valid = false;
         }
 
-        self.run_tonemapping(ctx, hdr_srv, &active_lum_srv, linear_clamp, point_clamp, env, w, h)
+        self.run_tonemapping(
+            ctx,
+            hdr_srv,
+            &active_lum_srv,
+            linear_clamp,
+            point_clamp,
+            env,
+            w,
+            h,
+        )
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: group the post-tonemap targets and effect settings")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: group the post-tonemap targets and effect settings"
+    )]
     pub fn execute_post_tonemap(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -510,7 +525,10 @@ impl PostEffectPipeline {
         Ok(slot)
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: group output LUT and fullscreen presentation inputs")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: group output LUT and fullscreen presentation inputs"
+    )]
     pub fn execute_tone_adjust(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -565,8 +583,14 @@ impl PostEffectPipeline {
         Ok(())
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: retain the combined postprocessing pass signature pending pass extraction")]
-    #[expect(dead_code, reason = "remediation: retain the combined postprocessing entry point while the frame driver dispatches phases")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: retain the combined postprocessing pass signature pending pass extraction"
+    )]
+    #[expect(
+        dead_code,
+        reason = "remediation: retain the combined postprocessing entry point while the frame driver dispatches phases"
+    )]
     pub fn execute(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -657,7 +681,10 @@ impl PostEffectPipeline {
         )
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: group exposure settings with the luminance reduction targets")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: group exposure settings with the luminance reduction targets"
+    )]
     fn run_eye_adaptation(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -698,21 +725,45 @@ impl PostEffectPipeline {
             return Ok(self.adapted_lum_srv.clone());
         }
 
-        let stages: [(&ID3D11PixelShader, &ID3D11ShaderResourceView, f32, f32, usize); 4] = [
+        let stages: [(
+            &ID3D11PixelShader,
+            &ID3D11ShaderResourceView,
+            f32,
+            f32,
+            usize,
+        ); 4] = [
             (&self.ps_measure_lum_init, hdr_srv, w, h, 0),
-            (&self.ps_measure_lum_iter, &self.lum_chain[0].srv, 64.0, 64.0, 1),
-            (&self.ps_measure_lum_iter, &self.lum_chain[1].srv, 16.0, 16.0, 2),
-            (&self.ps_measure_lum_final, &self.lum_chain[2].srv, 4.0, 4.0, 3),
+            (
+                &self.ps_measure_lum_iter,
+                &self.lum_chain[0].srv,
+                64.0,
+                64.0,
+                1,
+            ),
+            (
+                &self.ps_measure_lum_iter,
+                &self.lum_chain[1].srv,
+                16.0,
+                16.0,
+                2,
+            ),
+            (
+                &self.ps_measure_lum_final,
+                &self.lum_chain[2].srv,
+                4.0,
+                4.0,
+                3,
+            ),
         ];
         let hs = self.frame_hdr_scale;
-        write_cb(
-            ctx,
-            &self.cb_lum_mul,
-            cast_slice(&[hs, 1.0 / hs, 0.0, 0.0]),
-        )?;
+        write_cb(ctx, &self.cb_lum_mul, cast_slice(&[hs, 1.0 / hs, 0.0, 0.0]))?;
         for (idx, (ps, src_srv, sw, sh, dst_idx)) in stages.into_iter().enumerate() {
             let dst = &self.lum_chain[dst_idx];
-            write_cb(ctx, &self.cb_lum_step, cast_slice(&[1.0 / sw, 1.0 / sh, 0.0, 0.0]))?;
+            write_cb(
+                ctx,
+                &self.cb_lum_step,
+                cast_slice(&[1.0 / sw, 1.0 / sh, 0.0, 0.0]),
+            )?;
             let sz = dst.size as f32;
             // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
             unsafe {
@@ -789,7 +840,10 @@ impl PostEffectPipeline {
         Ok(self.adapted_auto[next_idx].srv.clone())
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: group the tone curve and HDR/LUT resources")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: group the tone curve and HDR/LUT resources"
+    )]
     fn run_tonemapping(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -861,7 +915,10 @@ impl PostEffectPipeline {
             ctx.PSSetShader(&self.ps_tonemapping, None);
             ctx.PSSetConstantBuffers(
                 0,
-                Some(&[Some(self.cb_common_tex.clone()), Some(self.cb_tonemap.clone())]),
+                Some(&[
+                    Some(self.cb_common_tex.clone()),
+                    Some(self.cb_tonemap.clone()),
+                ]),
             );
             ctx.PSSetShaderResources(
                 0,
@@ -925,8 +982,14 @@ impl PostEffectPipeline {
         Ok(())
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: separate bright-pass history and mip-chain compositing")]
-    #[expect(clippy::too_many_lines, reason = "remediation: extract glare history, mip blur and composite passes")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: separate bright-pass history and mip-chain compositing"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "remediation: extract glare history, mip blur and composite passes"
+    )]
     fn run_bloom(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -951,7 +1014,11 @@ impl PostEffectPipeline {
         let bloom_dims = self.targets.bloom_dims;
         let (bw0, bh0) = (bloom_dims[0].0 as f32, bloom_dims[0].1 as f32);
         let (bw1, bh1) = (bloom_dims[1].0 as f32, bloom_dims[1].1 as f32);
-        write_cb(ctx, &self.cb_brightpass, cast_slice(&[0.009803922f32, 0.0, 0.0, 0.0]))?;
+        write_cb(
+            ctx,
+            &self.cb_brightpass,
+            cast_slice(&[0.009803922f32, 0.0, 0.0, 0.0]),
+        )?;
 
         let prev_idx = self.glare_curr;
         let next_idx = 1 - self.glare_curr;
@@ -1018,10 +1085,7 @@ impl PostEffectPipeline {
         unsafe {
             // 3c. BrightPassFilterUpdate (half -> quarter bloom_a[0], threshold = 2.5/255 = 0.009803922)
             ctx.RSSetViewports(Some(&[mk_vp(bw0, bh0)]));
-            ctx.OMSetRenderTargets(
-                Some(&[Some(self.targets.bloom_a_rtv[0].clone())]),
-                None,
-            );
+            ctx.OMSetRenderTargets(Some(&[Some(self.targets.bloom_a_rtv[0].clone())]), None);
             ctx.VSSetShader(&self.post_vs, None);
             ctx.PSSetShader(&self.ps_brightpass, None);
             ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb_brightpass.clone())]));
@@ -1051,10 +1115,7 @@ impl PostEffectPipeline {
                 pad: [0.0; 2],
             };
             write_cb(ctx, &self.cb_blur_step, bytemuck::bytes_of(&step_q))?;
-            ctx.OMSetRenderTargets(
-                Some(&[Some(self.targets.bloom_b_rtv[0].clone())]),
-                None,
-            );
+            ctx.OMSetRenderTargets(Some(&[Some(self.targets.bloom_b_rtv[0].clone())]), None);
             ctx.VSSetShader(&self.gauss5x5_vs, None);
             ctx.VSSetConstantBuffers(0, Some(&[Some(self.cb_blur_step.clone())]));
             ctx.PSSetShader(&self.ps_gauss5x5, None);
@@ -1065,10 +1126,7 @@ impl PostEffectPipeline {
 
             // 3e. DownScale2x2_Linear quarter -> eighth: bloom_b[0] -> bloom_a[1]
             ctx.RSSetViewports(Some(&[mk_vp(bw1, bh1)]));
-            ctx.OMSetRenderTargets(
-                Some(&[Some(self.targets.bloom_a_rtv[1].clone())]),
-                None,
-            );
+            ctx.OMSetRenderTargets(Some(&[Some(self.targets.bloom_a_rtv[1].clone())]), None);
             ctx.VSSetShader(&self.post_vs, None);
             ctx.PSSetShader(&self.ps_downscale2x2, None);
             ctx.PSSetShaderResources(0, Some(&[Some(self.targets.bloom_b_srv[0].clone())]));
@@ -1081,10 +1139,7 @@ impl PostEffectPipeline {
                 pad: [0.0; 2],
             };
             write_cb(ctx, &self.cb_blur_step, bytemuck::bytes_of(&step_e))?;
-            ctx.OMSetRenderTargets(
-                Some(&[Some(self.targets.bloom_b_rtv[1].clone())]),
-                None,
-            );
+            ctx.OMSetRenderTargets(Some(&[Some(self.targets.bloom_b_rtv[1].clone())]), None);
             ctx.VSSetShader(&self.gauss5x5_vs, None);
             ctx.VSSetConstantBuffers(0, Some(&[Some(self.cb_blur_step.clone())]));
             ctx.PSSetShader(&self.ps_gauss5x5, None);
@@ -1098,10 +1153,7 @@ impl PostEffectPipeline {
                 pad: [0.0; 2],
             };
             write_cb(ctx, &self.cb_blur_step, bytemuck::bytes_of(&step_eh))?;
-            ctx.OMSetRenderTargets(
-                Some(&[Some(self.targets.bloom_a_rtv[1].clone())]),
-                None,
-            );
+            ctx.OMSetRenderTargets(Some(&[Some(self.targets.bloom_a_rtv[1].clone())]), None);
             ctx.VSSetShader(&self.bloom_vs, None);
             ctx.VSSetConstantBuffers(0, Some(&[Some(self.cb_blur_step.clone())]));
             ctx.PSSetShader(&self.ps_bloom_blur, None);
@@ -1115,10 +1167,7 @@ impl PostEffectPipeline {
                 pad: [0.0; 2],
             };
             write_cb(ctx, &self.cb_blur_step, bytemuck::bytes_of(&step_ev))?;
-            ctx.OMSetRenderTargets(
-                Some(&[Some(self.targets.bloom_b_rtv[1].clone())]),
-                None,
-            );
+            ctx.OMSetRenderTargets(Some(&[Some(self.targets.bloom_b_rtv[1].clone())]), None);
             ctx.VSSetConstantBuffers(0, Some(&[Some(self.cb_blur_step.clone())]));
             ctx.PSSetShaderResources(0, Some(&[Some(self.targets.bloom_a_srv[1].clone())]));
             ctx.Draw(3, 0);
@@ -1131,10 +1180,7 @@ impl PostEffectPipeline {
                 cast_slice(&[1.0f32, 0.0, 10.0, 0.0]),
             )?;
             ctx.RSSetViewports(Some(&[mk_vp(bw0, bh0)]));
-            ctx.OMSetRenderTargets(
-                Some(&[Some(self.targets.bloom_b_rtv[0].clone())]),
-                None,
-            );
+            ctx.OMSetRenderTargets(Some(&[Some(self.targets.bloom_b_rtv[0].clone())]), None);
             ctx.VSSetShader(&self.post_vs, None);
             ctx.PSSetShader(&self.ps_glare_merge, None);
             ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb_glare_merge.clone())]));
@@ -1213,10 +1259,7 @@ impl PostEffectPipeline {
             ctx.VSSetShader(&self.bloom_vs, None);
             ctx.PSSetShader(&self.ps_bloom_blur, None);
             ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
-            ctx.OMSetRenderTargets(
-                Some(&[Some(self.targets.bloom_b_rtv[mip].clone())]),
-                None,
-            );
+            ctx.OMSetRenderTargets(Some(&[Some(self.targets.bloom_b_rtv[mip].clone())]), None);
             ctx.VSSetConstantBuffers(0, Some(&[Some(self.cb_blur_step.clone())]));
             ctx.PSSetShaderResources(0, Some(&[Some(src_srv.clone())]));
             ctx.Draw(3, 0);
@@ -1230,10 +1273,7 @@ impl PostEffectPipeline {
         write_cb(ctx, &self.cb_blur_step, bytemuck::bytes_of(&step_v))?;
         // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
         unsafe {
-            ctx.OMSetRenderTargets(
-                Some(&[Some(self.targets.bloom_a_rtv[mip].clone())]),
-                None,
-            );
+            ctx.OMSetRenderTargets(Some(&[Some(self.targets.bloom_a_rtv[mip].clone())]), None);
             ctx.VSSetConstantBuffers(0, Some(&[Some(self.cb_blur_step.clone())]));
             ctx.PSSetShaderResources(0, Some(&[Some(self.targets.bloom_b_srv[mip].clone())]));
             ctx.Draw(3, 0);
@@ -1315,7 +1355,10 @@ impl PostEffectPipeline {
     }
 
     /// Pass 10 `Fog_GU.shcd`: exponential height + distance LUT fog (`!env.fog_enabled` is zero-cost no-op).
-    #[expect(clippy::too_many_arguments, reason = "remediation: group the volume inputs and fog composition resources")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: group the volume inputs and fog composition resources"
+    )]
     pub fn run_fog_pass(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -1339,7 +1382,10 @@ impl PostEffectPipeline {
         let fog = &env.fog;
         let w = self.targets.width as f32;
         let h = self.targets.height as f32;
-        let max_d = fog.fog_fade_distance.max(fog.fog_start_distance + 10.0).max(50.0);
+        let max_d = fog
+            .fog_fade_distance
+            .max(fog.fog_start_distance + 10.0)
+            .max(50.0);
         update_fog_lut(ctx, &self.fog_lut_tex, fog, max_d)?;
 
         let drs_cb: [[f32; 4]; 2] = [[1.0; 4], [1.0; 4]];
@@ -1512,9 +1558,18 @@ impl PostEffectPipeline {
         Ok(true)
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: separate temporal resolve from final antialiasing")]
-    #[expect(clippy::too_many_lines, reason = "remediation: separate temporal resolve and output postprocessing")]
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: document the individual D3D11 bindings when splitting run_taa_and_fxaa into draw stages")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: separate temporal resolve from final antialiasing"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "remediation: separate temporal resolve and output postprocessing"
+    )]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: document the individual D3D11 bindings when splitting run_taa_and_fxaa into draw stages"
+    )]
     fn run_taa_and_fxaa(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -1542,18 +1597,23 @@ impl PostEffectPipeline {
             let prev_idx = self.taa_curr;
             let next_idx = 1 - self.taa_curr;
             self.taa_curr = next_idx;
-            let reset_flag = if self.taa_history_valid { 0.0f32 } else { 1.0f32 };
-            let depth_prev_flag = if self.depth_prev_valid { 1.0f32 } else { 0.0f32 };
+            let reset_flag = if self.taa_history_valid {
+                0.0f32
+            } else {
+                1.0f32
+            };
+            let depth_prev_flag = if self.depth_prev_valid {
+                1.0f32
+            } else {
+                0.0f32
+            };
             let taa_cb: [[f32; 4]; 2] = [
                 [w, h, 1.0 / w, 1.0 / h],
                 [reset_flag, 0.16, 1.25, depth_prev_flag],
             ];
             write_cb(ctx, &self.cb_taa, cast_slice(&taa_cb))?;
             unsafe {
-                ctx.OMSetRenderTargets(
-                    Some(&[Some(self.targets.taa_rtv[next_idx].clone())]),
-                    None,
-                );
+                ctx.OMSetRenderTargets(Some(&[Some(self.targets.taa_rtv[next_idx].clone())]), None);
                 ctx.VSSetShader(&self.post_vs, None);
                 ctx.PSSetShader(&self.taa_ps, None);
                 ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb_taa.clone())]));
@@ -1609,10 +1669,8 @@ impl PostEffectPipeline {
         }
 
         let tone_adjust_in_srv = if enable_fxaa {
-            let res_cb: [[f32; 4]; 2] = [
-                [1.0 / w, 1.0 / h, 1.0 - 0.5 / w, 1.0 - 0.5 / h],
-                [0.0; 4],
-            ];
+            let res_cb: [[f32; 4]; 2] =
+                [[1.0 / w, 1.0 / h, 1.0 - 0.5 / w, 1.0 - 0.5 / h], [0.0; 4]];
             let fxaa_param: [f32; 4] = [1.0 / w, 1.0 / h, 0.25, 0.166];
             write_cb(ctx, &self.cb_fxaa_res, cast_slice(&res_cb))?;
             write_cb(ctx, &self.cb_fxaa_param, cast_slice(&fxaa_param))?;
@@ -1623,7 +1681,10 @@ impl PostEffectPipeline {
                 ctx.PSSetShader(&self.ps_fxaa, None);
                 ctx.PSSetConstantBuffers(
                     0,
-                    Some(&[Some(self.cb_fxaa_res.clone()), Some(self.cb_fxaa_param.clone())]),
+                    Some(&[
+                        Some(self.cb_fxaa_res.clone()),
+                        Some(self.cb_fxaa_param.clone()),
+                    ]),
                 );
                 ctx.PSSetShaderResources(0, Some(&[Some(fxaa_input_srv.clone())]));
                 ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
@@ -1672,7 +1733,10 @@ impl PostEffectPipeline {
                 ctx.PSSetShader(&self.ps_chromatic_aberration, None);
                 ctx.PSSetConstantBuffers(
                     0,
-                    Some(&[Some(self.cb_ca_param.clone()), Some(self.cb_ca_colors.clone())]),
+                    Some(&[
+                        Some(self.cb_ca_param.clone()),
+                        Some(self.cb_ca_colors.clone()),
+                    ]),
                 );
                 ctx.PSSetShaderResources(0, Some(&[Some(tone_adjust_in_srv.clone())]));
                 ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));

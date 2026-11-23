@@ -20,7 +20,10 @@ use crate::cli::{default_camera, parse_args};
 use crate::renderer::{GtaoQuality, RenderOptions, Renderer};
 use crate::scene::{InteriorOverrides, Scene, TableCustomOptions};
 
-#[expect(clippy::too_many_lines, reason = "remediation: split CLI execution modes")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "remediation: split CLI execution modes"
+)]
 fn main() -> Result<()> {
     let args = parse_args()?;
     let t_start = Instant::now();

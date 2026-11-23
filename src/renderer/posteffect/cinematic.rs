@@ -1,7 +1,7 @@
 mod params;
 pub use params::{
-    pack_dof_weight_param, dof_disc_offsets_16, dof_upscale_offsets_4, pack_radial_blur_param,
-    pack_halo_param,
+    dof_disc_offsets_16, dof_upscale_offsets_4, pack_dof_weight_param, pack_halo_param,
+    pack_radial_blur_param,
 };
 
 use anyhow::Result;
@@ -19,7 +19,9 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::core::s;
 
-use super::resources::{create_blend, create_dyn_cb, create_rt, load_shcd_ps, load_shcd_vs, write_cb};
+use super::resources::{
+    create_blend, create_dyn_cb, create_rt, load_shcd_ps, load_shcd_vs, write_cb,
+};
 use crate::assets::GameAssets;
 use crate::assets::env::EvaluatedEnv;
 use crate::renderer::camera::write_mat4_rows;
@@ -241,8 +243,11 @@ impl CinematicPasses {
             0,
         )?;
 
-        let ps_downscale_2x2 =
-            load_shcd_ps(device, assets, "shader/sm5/posteffect/DownScale2x2_Linear.shcd")?;
+        let ps_downscale_2x2 = load_shcd_ps(
+            device,
+            assets,
+            "shader/sm5/posteffect/DownScale2x2_Linear.shcd",
+        )?;
         let ps_dof_coc_lut = load_shcd_ps(device, assets, DOF_SHCD_PATHS[0])?;
         let ps_dof_weight = load_shcd_ps(device, assets, DOF_SHCD_PATHS[1])?;
         let ps_dof_downscale = load_shcd_ps(device, assets, DOF_SHCD_PATHS[3])?;
@@ -276,8 +281,7 @@ impl CinematicPasses {
         let rgb_mask = (D3D11_COLOR_WRITE_ENABLE_RED.0
             | D3D11_COLOR_WRITE_ENABLE_GREEN.0
             | D3D11_COLOR_WRITE_ENABLE_BLUE.0) as u8;
-        let bs_add_rgb =
-            create_blend(device, true, D3D11_BLEND_ONE, D3D11_BLEND_ONE, rgb_mask)?;
+        let bs_add_rgb = create_blend(device, true, D3D11_BLEND_ONE, D3D11_BLEND_ONE, rgb_mask)?;
 
         let targets = CinematicTargets::new(device, width, height)?;
 
@@ -339,7 +343,10 @@ impl CinematicPasses {
         &self.dof_coc_lut_srv
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: group the DoF projection and fullscreen pass inputs")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: group the DoF projection and fullscreen pass inputs"
+    )]
     pub(super) fn update_dof_coc_lut(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -384,9 +391,18 @@ impl CinematicPasses {
         Ok(())
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: separate DoF history, blur and composite draw inputs")]
-    #[expect(clippy::too_many_lines, reason = "remediation: separate the depth-of-field downsample, blur and merge passes")]
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: document the individual D3D11 bindings when splitting run_dof into draw stages")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: separate DoF history, blur and composite draw inputs"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "remediation: separate the depth-of-field downsample, blur and merge passes"
+    )]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: document the individual D3D11 bindings when splitting run_dof into draw stages"
+    )]
     pub(super) fn run_dof(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -469,7 +485,10 @@ impl CinematicPasses {
             ctx.PSSetShader(&self.ps_dof_weight, None);
             ctx.PSSetConstantBuffers(
                 0,
-                Some(&[Some(self.cb_dof_dvr.clone()), Some(self.cb_dof_weight.clone())]),
+                Some(&[
+                    Some(self.cb_dof_dvr.clone()),
+                    Some(self.cb_dof_weight.clone()),
+                ]),
             );
             ctx.PSSetShaderResources(
                 0,
@@ -534,8 +553,11 @@ impl CinematicPasses {
         self.dof_history_valid = true;
 
         // 3. DepthOfFieldDownScaleNearFar_Update (VSSampling16, 2 MRTs: near1 + far1 at half-res)
-        let vs_param_rows: [[f32; 4]; 3] =
-            [[1.0, 1.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0], [0.5, 0.0, 0.0, 0.0]];
+        let vs_param_rows: [[f32; 4]; 3] = [
+            [1.0, 1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0, 0.0],
+            [0.5, 0.0, 0.0, 0.0],
+        ];
         write_cb(ctx, &self.cb_vs_sampling_param, cast_slice(&vs_param_rows))?;
         let half_disc = dof_disc_offsets_16(1.0 / hw, 1.0 / hh, 1.0);
         write_cb(ctx, &self.cb_vs_sampling_offsets, cast_slice(&half_disc))?;
@@ -723,8 +745,14 @@ impl CinematicPasses {
         Ok(())
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: group the radial blur and scene lighting inputs")]
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: document the individual D3D11 bindings when splitting run_godrays into draw stages")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: group the radial blur and scene lighting inputs"
+    )]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: document the individual D3D11 bindings when splitting run_godrays into draw stages"
+    )]
     pub(super) fn run_godrays(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -747,8 +775,15 @@ impl CinematicPasses {
         let h = self.targets.height as f32;
 
         // Project directional sun/moon key direction into screen UV
-        let light_pos_view = (view * Vec4::new(-env.sun_dir.x, -env.sun_dir.y, -env.sun_dir.z, 0.0)).truncate();
-        let clip = proj * Vec4::new(light_pos_view.x, light_pos_view.y, light_pos_view.z.min(-0.1), 1.0);
+        let light_pos_view =
+            (view * Vec4::new(-env.sun_dir.x, -env.sun_dir.y, -env.sun_dir.z, 0.0)).truncate();
+        let clip = proj
+            * Vec4::new(
+                light_pos_view.x,
+                light_pos_view.y,
+                light_pos_view.z.min(-0.1),
+                1.0,
+            );
         let sun_uv = if clip.w.abs() > 1e-4 {
             [
                 (0.5 + 0.5 * (clip.x / clip.w)).clamp(0.0, 1.0),
@@ -795,7 +830,10 @@ impl CinematicPasses {
                 ctx.PSSetShader(&self.ps_radial_blur, None);
                 ctx.PSSetConstantBuffers(
                     0,
-                    Some(&[Some(self.cb_dof_dvr.clone()), Some(self.cb_radial_blur.clone())]),
+                    Some(&[
+                        Some(self.cb_dof_dvr.clone()),
+                        Some(self.cb_radial_blur.clone()),
+                    ]),
                 );
                 ctx.PSSetShaderResources(0, Some(&[Some(src_srv.clone())]));
                 ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
@@ -827,7 +865,11 @@ impl CinematicPasses {
         }
 
         // Pass 4: GodraysMerge.shcd additively onto hdr_rtv (RGB only, preserving HDR.a)
-        write_cb(ctx, &self.cb_godrays_merge, cast_slice(&[0.35f32, 0.14, 0.0, 0.0]))?;
+        write_cb(
+            ctx,
+            &self.cb_godrays_merge,
+            cast_slice(&[0.35f32, 0.14, 0.0, 0.0]),
+        )?;
         unsafe {
             ctx.RSSetViewports(Some(&[D3D11_VIEWPORT {
                 TopLeftX: 0.0,
@@ -842,7 +884,10 @@ impl CinematicPasses {
             ctx.PSSetShader(&self.ps_godrays_merge, None);
             ctx.PSSetConstantBuffers(
                 0,
-                Some(&[Some(cb_common_tex.clone()), Some(self.cb_godrays_merge.clone())]),
+                Some(&[
+                    Some(cb_common_tex.clone()),
+                    Some(self.cb_godrays_merge.clone()),
+                ]),
             );
             ctx.PSSetShaderResources(
                 0,
@@ -863,7 +908,10 @@ impl CinematicPasses {
         Ok(())
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: group camera history and fullscreen pass resources")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: group camera history and fullscreen pass resources"
+    )]
     pub(super) fn run_motion_blur(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -888,7 +936,11 @@ impl CinematicPasses {
         write_mat4_rows(&mut prev_rows, 0, cam_vel_mat, 4);
         write_cb(ctx, &self.cb_mb_prev, cast_slice(&prev_rows))?;
         write_cb(ctx, &self.cb_mb_len, cast_slice(&[s * 0.35, 0.0, 0.0, 0.0]))?;
-        write_cb(ctx, &self.cb_mb_strength, cast_slice(&[s * 12.0, 0.0, 0.0, 0.0]))?;
+        write_cb(
+            ctx,
+            &self.cb_mb_strength,
+            cast_slice(&[s * 12.0, 0.0, 0.0, 0.0]),
+        )?;
 
         let vp_half = D3D11_VIEWPORT {
             TopLeftX: 0.0,
@@ -955,7 +1007,10 @@ impl CinematicPasses {
             ctx.PSSetConstantBuffers(0, Some(&[Some(self.cb_mb_strength.clone())]));
             ctx.PSSetShaderResources(
                 0,
-                Some(&[Some(src_srv.clone()), Some(self.targets.mb_blur_srv.clone())]),
+                Some(&[
+                    Some(src_srv.clone()),
+                    Some(self.targets.mb_blur_srv.clone()),
+                ]),
             );
             ctx.PSSetSamplers(
                 0,

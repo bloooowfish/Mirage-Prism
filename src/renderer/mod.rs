@@ -7,9 +7,9 @@ pub mod gpu_cache;
 pub mod gtao;
 mod lighting_passes;
 pub(crate) mod native_passes;
+pub mod omni_shadow;
 mod params;
 mod passes;
-pub mod omni_shadow;
 pub mod posteffect;
 pub mod shaders;
 pub mod ssr;
@@ -17,24 +17,6 @@ mod types;
 pub mod vfx;
 pub mod water_caustics;
 
-#[cfg(test)]
-pub(crate) use types::encode_instance_sky_vis;
-#[cfg(test)]
-pub(crate) use d3d_helpers::{dxbc_ps_output_count, dxbc_ps_uses_discard};
-#[cfg(test)]
-pub(crate) use native_passes::{build_unit_box_mesh, build_unit_cone_mesh, build_unit_sphere_mesh};
-#[cfg(test)]
-pub use omni_shadow::{
-    MAX_OMNI_SHADOWS, TETRA_HALF_FOV_TAN, compute_plane_skew, compute_shadow_near_far,
-    rank_shadow_candidates, should_exclude_self_shadow, step_shadow_fade,
-};
-#[cfg(test)]
-pub use params::{
-    pack_ambient_param_array, pack_ambient_param_array_multi, pack_ambient_param_single,
-    pack_caustics_material_param, pack_decal_parameter, pack_fake_specular_param,
-    pack_local_light_param, pack_local_light_param_with_slot, pack_water_parameter,
-    pack_water_parameter_dynamic, pack_water_parameter_ex, pack_waving_param, pack_wetness_param,
-};
 #[cfg(test)]
 pub use crate::assets::avfx::{ApricotRenderBucket, bucket_from_avfx_layer};
 #[cfg(test)]
@@ -53,18 +35,36 @@ pub use crate::renderer::posteffect::{
 #[cfg(test)]
 pub use crate::renderer::ssr::{pack_general_reflection_param, pack_water_reflection_param};
 #[cfg(test)]
+pub(crate) use crate::renderer::vfx::eval_fresnel_params;
+#[cfg(test)]
 pub use crate::renderer::vfx::native_apricot::{
     APRICOT_PASS_0, APRICOT_SAMPLER_DOF_LUT, APRICOT_SAMPLER_TONEMAP, APRICOT_SHPK_PATHS,
 };
 #[cfg(test)]
-pub(crate) use crate::renderer::vfx::eval_fresnel_params;
+pub(crate) use d3d_helpers::{dxbc_ps_output_count, dxbc_ps_uses_discard};
 #[cfg(test)]
-pub use types::{RETAIL_SHADOW_BIAS_PARAM, env_light_level_scale};
+pub(crate) use native_passes::{build_unit_box_mesh, build_unit_cone_mesh, build_unit_sphere_mesh};
+#[cfg(test)]
+pub use omni_shadow::{
+    MAX_OMNI_SHADOWS, TETRA_HALF_FOV_TAN, compute_plane_skew, compute_shadow_near_far,
+    rank_shadow_candidates, should_exclude_self_shadow, step_shadow_fade,
+};
+#[cfg(test)]
+pub use params::{
+    pack_ambient_param_array, pack_ambient_param_array_multi, pack_ambient_param_single,
+    pack_caustics_material_param, pack_decal_parameter, pack_fake_specular_param,
+    pack_local_light_param, pack_local_light_param_with_slot, pack_water_parameter,
+    pack_water_parameter_dynamic, pack_water_parameter_ex, pack_waving_param, pack_wetness_param,
+};
 pub(crate) use types::PreparedBatch;
+#[cfg(test)]
+pub(crate) use types::encode_instance_sky_vis;
 pub use types::{
     GtaoQuality, OutputLutMode, RenderOptions, RenderStats, SsrQuality, light_level_scale,
     sky_visibility_scale,
 };
+#[cfg(test)]
+pub use types::{RETAIL_SHADOW_BIAS_PARAM, env_light_level_scale};
 
 use std::time::Instant;
 
@@ -102,12 +102,12 @@ use self::culling::{Frustum, HiZOcclusion, transform_aabb};
 use self::d3d_helpers::{
     Bank1Targets, FrameTargets, create_additive_blend_state_hdr, create_alpha_blend_state,
     create_alpha_blend_state_hdr, create_bank1_targets, create_black_cube_array_srv,
-    create_blend_state, create_composite_bg_ds, create_composite_chara_ds, create_depth_read_only_ds,
-    create_dir_light_ds, create_disabled_ds, create_dynamic_cb, create_frame_targets,
-    create_gbuffer_ds, create_gbuffer_equal_ds, create_local_light_depth_ds, create_local_light_ds,
-    create_rasterizer_state, create_shadow_cmp_sampler, create_shadow_depth_ds,
-    create_shadow_depth_target, create_simple_sampler, create_ssr_merge_blend_state,
-    create_water_surface_ds, update_dynamic_buffer,
+    create_blend_state, create_composite_bg_ds, create_composite_chara_ds,
+    create_depth_read_only_ds, create_dir_light_ds, create_disabled_ds, create_dynamic_cb,
+    create_frame_targets, create_gbuffer_ds, create_gbuffer_equal_ds, create_local_light_depth_ds,
+    create_local_light_ds, create_rasterizer_state, create_shadow_cmp_sampler,
+    create_shadow_depth_ds, create_shadow_depth_target, create_simple_sampler,
+    create_ssr_merge_blend_state, create_water_surface_ds, update_dynamic_buffer,
 };
 use self::native_passes::{NativePasses, create_native_passes};
 use self::types::SHADOW_MAP_SIZE;
@@ -289,7 +289,11 @@ pub(super) struct CachedDirShadow {
 }
 
 impl Renderer {
-    #[expect(clippy::too_many_lines, clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::too_many_lines,
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub fn new(
         hwnd: Option<HWND>,
         width: u32,
@@ -472,20 +476,15 @@ impl Renderer {
         )?;
 
         let cube_paths = scene.env.unique_env_map_paths();
-        let (reflection_srv, reflection_cube_srv, has_cubemap) = match load_multi_cubemap_array_srv(
-            &device,
-            &ctx,
-            assets,
-            &linear_clamp,
-            &cube_paths,
-        ) {
-            Ok((arr_srv, cube_srv, count)) => (arr_srv, cube_srv, count > 0),
-            Err(err) => {
-                eprintln!("[renderer] warning: cubemap load failed ({cube_paths:?}): {err:#}");
-                let (arr_srv, cube_srv) = create_black_cube_array_srv(&device)?;
-                (arr_srv, cube_srv, false)
-            }
-        };
+        let (reflection_srv, reflection_cube_srv, has_cubemap) =
+            match load_multi_cubemap_array_srv(&device, &ctx, assets, &linear_clamp, &cube_paths) {
+                Ok((arr_srv, cube_srv, count)) => (arr_srv, cube_srv, count > 0),
+                Err(err) => {
+                    eprintln!("[renderer] warning: cubemap load failed ({cube_paths:?}): {err:#}");
+                    let (arr_srv, cube_srv) = create_black_cube_array_srv(&device)?;
+                    (arr_srv, cube_srv, false)
+                }
+            };
 
         let sys_tex = SystemTextures::load(&device, assets, &mut gpu)?;
         let bank1 = create_bank1_targets(&device, width, height)?;
@@ -530,8 +529,13 @@ impl Renderer {
         let cb_prev_waving = create_dynamic_cb(&device, 48)?;
         let cb_decal = create_dynamic_cb(&device, 272)?;
         let cb_dir_light = create_dynamic_cb(&device, 400)?;
-        let cb_dir_draw_zero =
-            create_immutable_buffer(&device, &[0u8; 16], D3D11_BIND_CONSTANT_BUFFER.0 as u32, 0, 0)?;
+        let cb_dir_draw_zero = create_immutable_buffer(
+            &device,
+            &[0u8; 16],
+            D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            0,
+            0,
+        )?;
         let cb_light_draw_semi = create_immutable_buffer(
             &device,
             cast_slice(&[1.0f32, 0.0, 0.0, 0.0]),
@@ -541,8 +545,13 @@ impl Renderer {
         )?;
         let cb_fake_specular = create_dynamic_cb(&device, 96)?;
         let cb_dir_shadow = create_dynamic_cb(&device, 128)?;
-        let cb_cloud_zero =
-            create_immutable_buffer(&device, &[0u8; 64], D3D11_BIND_CONSTANT_BUFFER.0 as u32, 0, 0)?;
+        let cb_cloud_zero = create_immutable_buffer(
+            &device,
+            &[0u8; 64],
+            D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            0,
+            0,
+        )?;
         let cb_shadow_proj = create_dynamic_cb(&device, 64)?;
         let cb_shadow_bias = create_immutable_buffer(
             &device,
@@ -554,8 +563,13 @@ impl Renderer {
         let cb_omni_shadow = create_dynamic_cb(&device, 672)?;
         let cb_ambient_array = create_dynamic_cb(&device, 12352)?;
         let cb_ambient_single = create_dynamic_cb(&device, 160)?;
-        let cb_ambient_extra_water =
-            create_immutable_buffer(&device, &[0u8; 64], D3D11_BIND_CONSTANT_BUFFER.0 as u32, 0, 0)?;
+        let cb_ambient_extra_water = create_immutable_buffer(
+            &device,
+            &[0u8; 64],
+            D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            0,
+            0,
+        )?;
         let cb_bg_ambient = create_immutable_buffer(
             &device,
             cast_slice(&[0.005f32, 0.005, 0.005, 10.0]),
@@ -615,10 +629,9 @@ impl Renderer {
                     && l.shape == SceneLightShape::Point
                     && l.color_linear[0] > l.color_linear[2] * 1.35;
                 let near_vfx = warm_point
-                    && scene
-                        .vfx_instances
-                        .iter()
-                        .any(|v| v.world.w_axis.truncate().distance_squared(l.position) <= 1.25 * 1.25);
+                    && scene.vfx_instances.iter().any(|v| {
+                        v.world.w_axis.truncate().distance_squared(l.position) <= 1.25 * 1.25
+                    });
                 if near_vfx { 0.14 } else { 0.0 }
             })
             .collect();
@@ -632,10 +645,7 @@ impl Renderer {
         )?;
 
         let (vs_count, ps_count) = shaders.shader_stage_counts();
-        let draw_calls: usize = batches
-            .iter()
-            .map(|b| b.instances.len().div_ceil(33))
-            .sum();
+        let draw_calls: usize = batches.iter().map(|b| b.instances.len().div_ceil(33)).sum();
         let stats = RenderStats {
             unique_mdls: gpu.models.len(),
             unique_mtrls: gpu.materials.len(),
@@ -650,16 +660,56 @@ impl Renderer {
             has_cubemap,
         };
 
-        let rs_cull_back =
-            create_rasterizer_state(&device, D3D11_FILL_SOLID, D3D11_CULL_BACK, true, false, 0, 0.0, 0.0)?;
-        let rs_cull_front =
-            create_rasterizer_state(&device, D3D11_FILL_SOLID, D3D11_CULL_FRONT, true, false, 0, 0.0, 0.0)?;
-        let rs_cull_back_scissor =
-            create_rasterizer_state(&device, D3D11_FILL_SOLID, D3D11_CULL_BACK, true, true, 0, 0.0, 0.0)?;
-        let rs_cull_front_scissor =
-            create_rasterizer_state(&device, D3D11_FILL_SOLID, D3D11_CULL_FRONT, true, true, 0, 0.0, 0.0)?;
-        let rs_cull_none =
-            create_rasterizer_state(&device, D3D11_FILL_SOLID, D3D11_CULL_NONE, true, false, 0, 0.0, 0.0)?;
+        let rs_cull_back = create_rasterizer_state(
+            &device,
+            D3D11_FILL_SOLID,
+            D3D11_CULL_BACK,
+            true,
+            false,
+            0,
+            0.0,
+            0.0,
+        )?;
+        let rs_cull_front = create_rasterizer_state(
+            &device,
+            D3D11_FILL_SOLID,
+            D3D11_CULL_FRONT,
+            true,
+            false,
+            0,
+            0.0,
+            0.0,
+        )?;
+        let rs_cull_back_scissor = create_rasterizer_state(
+            &device,
+            D3D11_FILL_SOLID,
+            D3D11_CULL_BACK,
+            true,
+            true,
+            0,
+            0.0,
+            0.0,
+        )?;
+        let rs_cull_front_scissor = create_rasterizer_state(
+            &device,
+            D3D11_FILL_SOLID,
+            D3D11_CULL_FRONT,
+            true,
+            true,
+            0,
+            0.0,
+            0.0,
+        )?;
+        let rs_cull_none = create_rasterizer_state(
+            &device,
+            D3D11_FILL_SOLID,
+            D3D11_CULL_NONE,
+            true,
+            false,
+            0,
+            0.0,
+            0.0,
+        )?;
         let rs_wireframe = create_rasterizer_state(
             &device,
             D3D11_FILL_WIREFRAME,
@@ -889,8 +939,10 @@ impl Renderer {
         self.synthetic_elapsed_sec = sec;
     }
 
-
-    #[expect(dead_code, reason = "offscreen viewport inspection for renderer verification")]
+    #[expect(
+        dead_code,
+        reason = "offscreen viewport inspection for renderer verification"
+    )]
     pub fn viewport_size(&self) -> (u32, u32) {
         (self.targets.width, self.targets.height)
     }
@@ -913,7 +965,10 @@ impl Renderer {
         )
     }
 
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub fn resize(&mut self, width: u32, height: u32) -> Result<()> {
         let width = width.max(64);
         let height = height.max(64);
@@ -928,7 +983,13 @@ impl Renderer {
             let dummy = create_frame_targets(&self.device, None, 64, 64)?;
             self.targets = dummy;
             unsafe {
-                sc.ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+                sc.ResizeBuffers(
+                    0,
+                    width,
+                    height,
+                    DXGI_FORMAT_UNKNOWN,
+                    DXGI_SWAP_CHAIN_FLAG(0),
+                )?;
             }
         }
         self.targets = create_frame_targets(&self.device, self.swap_chain.as_ref(), width, height)?;
@@ -948,7 +1009,10 @@ impl Renderer {
         Ok(())
     }
 
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub fn present(&self, vsync: bool) -> Result<()> {
         if let Some(sc) = &self.swap_chain {
             unsafe {
@@ -961,7 +1025,10 @@ impl Renderer {
         Ok(())
     }
 
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub fn finish_gpu(&self) {
         unsafe {
             self.ctx.End(&self.frame_query);
@@ -975,7 +1042,11 @@ impl Renderer {
         }
     }
 
-    #[expect(clippy::too_many_lines, clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::too_many_lines,
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub fn render(&mut self, camera: &Camera, options: RenderOptions) -> Result<()> {
         let w = self.targets.width as f32;
         let h = self.targets.height as f32;
@@ -1020,7 +1091,8 @@ impl Renderer {
             )
         };
 
-        let cam_bytes = pack_camera_parameter(view, proj, prev_view, prev_proj, jitter_ndc, prev_jitter);
+        let cam_bytes =
+            pack_camera_parameter(view, proj, prev_view, prev_proj, jitter_ndc, prev_jitter);
         update_dynamic_buffer(&self.ctx, &self.cb_camera, &cam_bytes)?;
 
         let elapsed_sec = self
@@ -1199,12 +1271,8 @@ impl Renderer {
                 options.eorzea_hour,
                 options.enable_sgb_anim,
             );
-            self.vfx.step_simulation(
-                elapsed_sec,
-                camera.pos,
-                options.show_furniture,
-                level_scale,
-            );
+            self.vfx
+                .step_simulation(elapsed_sec, camera.pos, options.show_furniture, level_scale);
         }
 
         self.render_gbuffer_pass(

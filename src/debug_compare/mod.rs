@@ -86,13 +86,16 @@ impl Drop for ClipboardGuard {
     }
 }
 
-#[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: review clipboard ownership and HGLOBAL transfer when passing the owner HWND")]
+#[expect(
+    clippy::undocumented_unsafe_blocks,
+    reason = "remediation: review clipboard ownership and HGLOBAL transfer when passing the owner HWND"
+)]
 pub fn copy_text_to_clipboard(text: &str) -> Result<()> {
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let byte_len = wide.len() * size_of::<u16>();
 
-    let hmem = unsafe { GlobalAlloc(GMEM_MOVEABLE, byte_len) }
-        .context("GlobalAlloc (클립보드) 실패")?;
+    let hmem =
+        unsafe { GlobalAlloc(GMEM_MOVEABLE, byte_len) }.context("GlobalAlloc (클립보드) 실패")?;
     let ptr = unsafe { GlobalLock(hmem) };
     if ptr.is_null() {
         unsafe {
@@ -155,7 +158,10 @@ pub fn pick_png_file_dialog(hwnd: Option<HWND>) -> Option<PathBuf> {
 
     // SAFETY: ofn references the live UTF-16 filter/title and writable file_buf for the entire modal call.
     if unsafe { GetOpenFileNameW(&mut ofn).as_bool() } {
-        let nul = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        let nul = file_buf
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(file_buf.len());
         if nul > 0 {
             return Some(PathBuf::from(String::from_utf16_lossy(&file_buf[..nul])));
         }
@@ -334,7 +340,11 @@ impl DebugCompareState {
         )
     }
 
-    #[expect(clippy::too_many_lines, clippy::too_many_arguments, reason = "remediation: move modal and clipboard requests out of the comparison panel")]
+    #[expect(
+        clippy::too_many_lines,
+        clippy::too_many_arguments,
+        reason = "remediation: move modal and clipboard requests out of the comparison panel"
+    )]
     pub fn draw_ui(
         &mut self,
         ui: &mut egui::Ui,

@@ -9,9 +9,15 @@ pub struct SyncedCameraSample {
     pub aspect: f32,
     pub roll_deg: f32,
     pub camera_index: i32,
-    #[expect(dead_code, reason = "remediation: retain clip distances in the captured camera sample for projection comparisons")]
+    #[expect(
+        dead_code,
+        reason = "remediation: retain clip distances in the captured camera sample for projection comparisons"
+    )]
     pub near_plane: f32,
-    #[expect(dead_code, reason = "remediation: retain clip distances in the captured camera sample for projection comparisons")]
+    #[expect(
+        dead_code,
+        reason = "remediation: retain clip distances in the captured camera sample for projection comparisons"
+    )]
     pub far_plane: f32,
     pub eorzea_hour: Option<f32>,
     pub light_level: Option<u8>,
@@ -23,7 +29,11 @@ pub fn decode_client_time_eorzea_hour(
     override_sec: i64,
     is_overridden: bool,
 ) -> f32 {
-    let effective = if is_overridden { override_sec } else { eorzea_sec };
+    let effective = if is_overridden {
+        override_sec
+    } else {
+        eorzea_sec
+    };
     (effective.rem_euclid(86_400) as f32) / 3600.0
 }
 

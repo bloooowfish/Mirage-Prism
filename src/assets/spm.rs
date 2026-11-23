@@ -8,7 +8,11 @@ use super::xiv_crc;
 const TABLE_LEN: usize = 32768;
 const ENTRY_STRIDE: usize = 128;
 
-pub fn build_shader_type_table(common_spm: &[u8], chara_spm: &[u8], bg_spm: &[u8]) -> Result<Vec<u8>> {
+pub fn build_shader_type_table(
+    common_spm: &[u8],
+    chara_spm: &[u8],
+    bg_spm: &[u8],
+) -> Result<Vec<u8>> {
     let mut table = vec![0u8; TABLE_LEN];
 
     let crc_common = xiv_crc("COMMON");

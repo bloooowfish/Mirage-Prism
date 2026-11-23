@@ -3,7 +3,10 @@ use anyhow::{Context, Result, bail};
 use super::{normalize_path, read_u8, read_u32};
 
 #[derive(Clone, Debug)]
-#[expect(dead_code, reason = "Keep package name and stage metadata with the original shader payload.")]
+#[expect(
+    dead_code,
+    reason = "Keep package name and stage metadata with the original shader payload."
+)]
 pub struct ShcdProgram {
     pub name: String,
     pub stage: u8,

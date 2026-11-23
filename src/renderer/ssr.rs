@@ -1,7 +1,7 @@
 mod params;
 pub use params::{
-    pack_general_reflection_param, pack_water_reflection_param, pack_screen_param,
-    pack_water_instance_matrix,
+    pack_general_reflection_param, pack_screen_param, pack_water_instance_matrix,
+    pack_water_reflection_param,
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -18,9 +18,9 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_STENCIL_OP_REPLACE, D3D11_TEXTURE2D_DESC, D3D11_UAV_DIMENSION_TEXTURE2D,
     D3D11_UNORDERED_ACCESS_VIEW_DESC, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT, ID3D11BlendState,
     ID3D11Buffer, ID3D11ComputeShader, ID3D11DepthStencilState, ID3D11DepthStencilView,
-    ID3D11Device, ID3D11DeviceContext, ID3D11InputLayout, ID3D11PixelShader,
-    ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
-    ID3D11Texture2D, ID3D11UnorderedAccessView, ID3D11VertexShader,
+    ID3D11Device, ID3D11DeviceContext, ID3D11InputLayout, ID3D11PixelShader, ID3D11RasterizerState,
+    ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D,
+    ID3D11UnorderedAccessView, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_R8G8B8A8_UNORM,
@@ -104,29 +104,43 @@ impl SsrPipeline {
         width: u32,
         height: u32,
     ) -> Result<Self> {
-        let cs_hiz = load_cs(device, assets, "shader/sm5/compute/CreateHierarchicalZ.shcd")?;
+        let cs_hiz = load_cs(
+            device,
+            assets,
+            "shader/sm5/compute/CreateHierarchicalZ.shcd",
+        )?;
         let refl_vs = load_vs(device, assets, "shader/sm5/shcd/ReflectionVS.shcd")?.0;
         let refl_normal_ps = load_ps(device, assets, "shader/sm5/shcd/ReflectionNormalPS.shcd")?;
         let refl_mask_ps = load_ps(device, assets, "shader/sm5/shcd/ReflectionMaskPS.shcd")?;
-        let refl_raytrace_ps =
-            load_ps(device, assets, "shader/sm5/shcd/ReflectionRaytracingPS.shcd")?;
+        let refl_raytrace_ps = load_ps(
+            device,
+            assets,
+            "shader/sm5/shcd/ReflectionRaytracingPS.shcd",
+        )?;
         let refl_blur_x_ps = load_ps(device, assets, "shader/sm5/shcd/ReflectionBlurXPS.shcd")?;
         let refl_blur_y_ps = load_ps(device, assets, "shader/sm5/shcd/ReflectionBlurYPS.shcd")?;
-        let refl_distortion_ps =
-            load_ps(device, assets, "shader/sm5/shcd/ReflectionDistortionPS.shcd")?;
+        let refl_distortion_ps = load_ps(
+            device,
+            assets,
+            "shader/sm5/shcd/ReflectionDistortionPS.shcd",
+        )?;
         let refl_merge_vs = load_vs(device, assets, "shader/sm5/shcd/ReflectionMergeVS.shcd")?.0;
         let refl_merge_ps = load_ps(device, assets, "shader/sm5/shcd/ReflectionMergePS.shcd")?;
 
         let (water_refl_vs, water_refl_vs_bytecode) =
             load_vs(device, assets, "shader/sm5/shcd/WaterReflectionVS.shcd")?;
-        let water_mask_low_ps =
-            load_ps(device, assets, "shader/sm5/shcd/WaterReflectionMaskLowPS.shcd")?;
+        let water_mask_low_ps = load_ps(
+            device,
+            assets,
+            "shader/sm5/shcd/WaterReflectionMaskLowPS.shcd",
+        )?;
         let water_mask_high_ps = load_ps(
             device,
             assets,
             "shader/sm5/shcd/WaterReflectionMaskHighPS.shcd",
         )?;
-        let water_ray_low_ps = load_ps(device, assets, "shader/sm5/shcd/WaterRaytracingLowPS.shcd")?;
+        let water_ray_low_ps =
+            load_ps(device, assets, "shader/sm5/shcd/WaterRaytracingLowPS.shcd")?;
         let water_ray_high_ps =
             load_ps(device, assets, "shader/sm5/shcd/WaterRaytracingHighPS.shcd")?;
         let water_blur1_x_vs = load_vs(
@@ -168,8 +182,7 @@ impl SsrPipeline {
         let ds_ssr_raytrace = create_stencil_equal_ds(device, false, D3D11_COMPARISON_ALWAYS)?;
         let ds_water_refl_mask =
             create_stencil_write_ds(device, true, D3D11_COMPARISON_GREATER_EQUAL)?;
-        let ds_water_refl_ray =
-            create_stencil_equal_ds(device, true, D3D11_COMPARISON_EQUAL)?;
+        let ds_water_refl_ray = create_stencil_equal_ds(device, true, D3D11_COMPARISON_EQUAL)?;
 
         let targets = create_ssr_targets(device, ctx, width, height)?;
 
@@ -259,9 +272,18 @@ impl SsrPipeline {
     }
 
     /// Executes Pass 9 General SSR (`ReflectionNormal -> Mask -> Raytrace -> Mip Blur -> Distortion -> Merge`).
-    #[expect(clippy::too_many_arguments, reason = "remediation: group the frame targets and immutable SSR pipeline state")]
-    #[expect(clippy::too_many_lines, reason = "remediation: extract the SSR mask, ray trace, blur and composite stages")]
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: document the individual D3D11 bindings when splitting render_general_ssr into draw stages")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: group the frame targets and immutable SSR pipeline state"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "remediation: extract the SSR mask, ray trace, blur and composite stages"
+    )]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: document the individual D3D11 bindings when splitting render_general_ssr into draw stages"
+    )]
     pub fn render_general_ssr(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -306,7 +328,13 @@ impl SsrPipeline {
             ctx.IASetInputLayout(comp_layout);
             let stride = 16u32;
             let offset = 0u32;
-            ctx.IASetVertexBuffers(0, 1, Some(&Some(comp_vb.clone())), Some(&stride), Some(&offset));
+            ctx.IASetVertexBuffers(
+                0,
+                1,
+                Some(&Some(comp_vb.clone())),
+                Some(&stride),
+                Some(&offset),
+            );
             ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
             // 1. ReflectionNormalPS (t0..t2 = GB0, GB1, GB4)
@@ -515,8 +543,14 @@ impl SsrPipeline {
     }
 
     /// Executes Water SSR (`WaterReflectionMask -> WaterRaytracing -> FirstBlurX -> FirstBlurY -> BlurMerge`).
-    #[expect(clippy::too_many_arguments, reason = "remediation: group the water reflection pass resources and samplers")]
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: document the individual D3D11 bindings when splitting render_water_ssr into draw stages")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: group the water reflection pass resources and samplers"
+    )]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: document the individual D3D11 bindings when splitting render_water_ssr into draw stages"
+    )]
     pub fn render_water_ssr(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -638,7 +672,13 @@ impl SsrPipeline {
             ctx.IASetInputLayout(comp_layout);
             let stride = 16u32;
             let offset = 0u32;
-            ctx.IASetVertexBuffers(0, 1, Some(&Some(comp_vb.clone())), Some(&stride), Some(&offset));
+            ctx.IASetVertexBuffers(
+                0,
+                1,
+                Some(&Some(comp_vb.clone())),
+                Some(&stride),
+                Some(&offset),
+            );
             ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
             ctx.OMSetRenderTargets(Some(&[Some(self.targets.water_tmp_rtv.clone())]), None);

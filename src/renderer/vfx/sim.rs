@@ -19,9 +19,15 @@ pub struct SimulatedParticle {
     pub rot: Vec3,
     pub ang_vel: Vec3,
     pub scale_mul: f32,
-    #[expect(dead_code, reason = "Preserve the deterministic spawn identity with the simulated particle.")]
+    #[expect(
+        dead_code,
+        reason = "Preserve the deterministic spawn identity with the simulated particle."
+    )]
     pub seed: u32,
-    #[expect(dead_code, reason = "Preserve the deterministic spawn identity with the simulated particle.")]
+    #[expect(
+        dead_code,
+        reason = "Preserve the deterministic spawn identity with the simulated particle."
+    )]
     pub sub_index: u8,
     pub trail: VecDeque<Vec3>,
 }
@@ -149,16 +155,14 @@ impl EmitterPoolState {
         self.emitter_age_frames += frames_per_tick;
         let loop_end = desc.emit.loop_end;
         if loop_end > 1.0 && self.emitter_age_frames >= loop_end {
-            self.emitter_age_frames =
-                desc.emit.loop_start + (self.emitter_age_frames - loop_end).rem_euclid(loop_end - desc.emit.loop_start.min(loop_end - 1.0));
+            self.emitter_age_frames = desc.emit.loop_start
+                + (self.emitter_age_frames - loop_end)
+                    .rem_euclid(loop_end - desc.emit.loop_start.min(loop_end - 1.0));
         }
 
         let g_emit = desc.emit.gravity.eval(self.emitter_age_frames, 0.0);
         let ars_emit = desc.emit.air_resistance.eval(self.emitter_age_frames, 0.0);
-        let max_trail = desc
-            .geom
-            .point_count
-            .clamp(4, MAX_TRAIL_POINTS as u16) as usize;
+        let max_trail = desc.geom.point_count.clamp(4, MAX_TRAIL_POINTS as u16) as usize;
         let has_ptcl_pos = self.has_ptcl_pos_curve;
         let keep_trail = self.keep_trail;
 
@@ -219,8 +223,7 @@ impl EmitterPoolState {
         self.particles.retain(|p| p.age_sec < p.life_sec);
 
         let (interval, burst) = if let Some(smpl) = &desc.simple {
-            let iv = (smpl.create_interval.max(1.0)
-                + smpl.create_interval_rand * self.next_unit())
+            let iv = (smpl.create_interval.max(1.0) + smpl.create_interval_rand * self.next_unit())
                 .max(1.0);
             let cnt = usize::from(smpl.create_interval_count.clamp(1, 6));
             (iv, cnt)
@@ -276,14 +279,14 @@ impl EmitterPoolState {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "remediation: particle initialization evaluates the supported emitter varieties")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "remediation: particle initialization evaluates the supported emitter varieties"
+    )]
     fn spawn_burst(&mut self, desc: &AvfxParticleDesc, count: usize) {
-        let pool_cap = desc
-            .simple
-            .as_ref()
-            .map_or(MAX_POOL_PER_EMITTER, |s| {
-                usize::from(s.create_count).clamp(1, MAX_POOL_PER_EMITTER)
-            });
+        let pool_cap = desc.simple.as_ref().map_or(MAX_POOL_PER_EMITTER, |s| {
+            usize::from(s.create_count).clamp(1, MAX_POOL_PER_EMITTER)
+        });
         if let Some(smpl) = &desc.simple {
             let life_sec = smpl.life_frames.max(2.0) / VFX_AVFX_FPS;
             let lo_v = smpl.vel_min.min(smpl.vel_max);
@@ -371,7 +374,11 @@ impl EmitterPoolState {
             let spd_base = desc.emit.inject_speed.eval(ef, 0.0);
             let spd_rand = desc.emit.inject_speed_rand.eval(ef, 0.0).abs();
             let speed = (spd_base + spd_rand * (r3 - 0.5)).clamp(-12.0, 12.0);
-            let cone_angle = desc.emit.inject_angle.eval(ef, 0.25).clamp(0.0, std::f32::consts::PI);
+            let cone_angle = desc
+                .emit
+                .inject_angle
+                .eval(ef, 0.25)
+                .clamp(0.0, std::f32::consts::PI);
 
             let azimuth = r0 * std::f32::consts::TAU;
             let (sin_a, cos_a) = azimuth.sin_cos();
@@ -468,9 +475,15 @@ impl EmitterPoolState {
 
 pub fn eval_ptcl_pos_offset(desc: &AvfxParticleDesc, frame: f32) -> Vec3 {
     Vec3::new(
-        desc.pos_curves[0].eval(frame, desc.offset[0]).clamp(-4.0, 4.0),
-        desc.pos_curves[1].eval(frame, desc.offset[1]).clamp(-4.0, 4.0),
-        desc.pos_curves[2].eval(frame, desc.offset[2]).clamp(-4.0, 4.0),
+        desc.pos_curves[0]
+            .eval(frame, desc.offset[0])
+            .clamp(-4.0, 4.0),
+        desc.pos_curves[1]
+            .eval(frame, desc.offset[1])
+            .clamp(-4.0, 4.0),
+        desc.pos_curves[2]
+            .eval(frame, desc.offset[2])
+            .clamp(-4.0, 4.0),
     )
 }
 
@@ -485,17 +498,23 @@ pub fn eval_emit_transform(
     let has_rot = emit.rot_curves.iter().any(|c| !c.keys.is_empty());
     let has_scl = emit.scl_curves.iter().any(|c| !c.keys.is_empty());
     let px = if has_pos {
-        emit.pos_curves[0].eval(frame, fallback_offset[0]).clamp(-4.0, 4.0)
+        emit.pos_curves[0]
+            .eval(frame, fallback_offset[0])
+            .clamp(-4.0, 4.0)
     } else {
         fallback_offset[0]
     };
     let py = if has_pos {
-        emit.pos_curves[1].eval(frame, fallback_offset[1]).clamp(-4.0, 4.0)
+        emit.pos_curves[1]
+            .eval(frame, fallback_offset[1])
+            .clamp(-4.0, 4.0)
     } else {
         fallback_offset[1]
     };
     let pz = if has_pos {
-        emit.pos_curves[2].eval(frame, fallback_offset[2]).clamp(-4.0, 4.0)
+        emit.pos_curves[2]
+            .eval(frame, fallback_offset[2])
+            .clamp(-4.0, 4.0)
     } else {
         fallback_offset[2]
     };

@@ -1,7 +1,7 @@
 mod directional_shadow;
 pub(super) use directional_shadow::{
-    pack_directional_shadow_param, compute_shadow_focus_and_band,
-    compute_shadow_matrices_from_focus,
+    compute_shadow_focus_and_band, compute_shadow_matrices_from_focus,
+    pack_directional_shadow_param,
 };
 
 use bytemuck::cast_slice;
@@ -83,12 +83,7 @@ pub fn pack_water_parameter(w: f32, h: f32, elapsed_sec: f32) -> [u8; 304] {
 }
 
 #[cfg(test)]
-pub fn pack_water_parameter_ex(
-    w: f32,
-    h: f32,
-    elapsed_sec: f32,
-    ssr_enabled: bool,
-) -> [u8; 304] {
+pub fn pack_water_parameter_ex(w: f32, h: f32, elapsed_sec: f32, ssr_enabled: bool) -> [u8; 304] {
     let w = w.max(1.0);
     let h = h.max(1.0);
     let inv_w = 1.0 / w;
@@ -146,7 +141,12 @@ pub fn pack_water_parameter_dynamic(
     rows[7] = [1.0 / 128.0, 1.0 / 128.0, 128.0, 128.0]; // m_NoiseSize (-noise.tex 128x128)
     let wind_fac = (0.65 + 0.35 * eval_env.wind_strength).clamp(0.5, 1.5);
     rows[10] = [wind_fac, wind_fac, 1.0, 1.0]; // m_WaveletAlpha
-    rows[13] = [1.0 + eval_env.wetness_0.clamp(0.0, 1.0) * 0.15, 1.0, 1.0, 1.0]; // m_Roughness
+    rows[13] = [
+        1.0 + eval_env.wetness_0.clamp(0.0, 1.0) * 0.15,
+        1.0,
+        1.0,
+        1.0,
+    ]; // m_Roughness
     rows[14] = [
         eval_env.fog.fog_color[0],
         eval_env.fog.fog_color[1],
@@ -164,8 +164,8 @@ pub fn pack_water_parameter_dynamic(
         eval_env.dir_light_color_sq[1].clamp(0.15, 1.5),
         eval_env.dir_light_color_sq[2].clamp(0.15, 1.5),
     ];
-    let amb_luma = (eval_env.amb_sh_r[3] + eval_env.amb_sh_g[3] + eval_env.amb_sh_b[3])
-        .clamp(0.15, 1.2);
+    let amb_luma =
+        (eval_env.amb_sh_r[3] + eval_env.amb_sh_g[3] + eval_env.amb_sh_b[3]).clamp(0.15, 1.2);
     let upper_gain = (0.35 + 0.45 * eval_env.daylight_factor) * env_lvl * (0.6 + 0.4 * amb_luma);
     rows[16] = [0.28, 1.0, (0.75 + 0.55 * env_lvl).clamp(0.35, 1.4), 0.04]; // m_UnderCausticsParam
     rows[17] = [
@@ -222,7 +222,10 @@ pub fn pack_local_light_param(
     )
 }
 
-#[expect(clippy::too_many_arguments, reason = "remediation: preserve the local-light shader parameter packing inputs")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remediation: preserve the local-light shader parameter packing inputs"
+)]
 pub fn pack_local_light_param_with_slot(
     light: &SceneLight,
     eval_env: &EvaluatedEnv,
@@ -248,7 +251,10 @@ pub fn pack_local_light_param_with_slot(
     let outer_deg =
         (light.spot_angle_deg + light.spot_cone_falloff_deg.max(0.0)).clamp(inner_deg, 175.0);
     let cos_inner_spot = (inner_deg * 0.5).to_radians().cos();
-    let cos_outer_spot = (outer_deg * 0.5).to_radians().cos().min(cos_inner_spot - 1e-4);
+    let cos_outer_spot = (outer_deg * 0.5)
+        .to_radians()
+        .cos()
+        .min(cos_inner_spot - 1e-4);
     let inv_range_sq = 1.0 / (light.effective_range * light.effective_range).max(0.01);
 
     let mut line_endpoints: Option<(Vec3, Vec3, f32)> = None;
@@ -323,7 +329,12 @@ pub fn pack_local_light_param_with_slot(
             .normalize_or(Vec3::NEG_Y);
         rows[0] = [pos_view.x, pos_view.y, pos_view.z, 0.0];
         rows[1] = [dir_view.x, dir_view.y, dir_view.z, 0.0];
-        rows[4] = [cos_inner_spot, cos_outer_spot, inv_range_sq, light.attenuation_scale];
+        rows[4] = [
+            cos_inner_spot,
+            cos_outer_spot,
+            inv_range_sq,
+            light.attenuation_scale,
+        ];
         rows[5] = [
             10000.0,
             10000.0,
@@ -366,7 +377,9 @@ pub fn pack_fake_specular_param(
     let mut rows = [[0.0f32; 4]; 6];
     for i in 0..3 {
         let w = Vec3::from(dirs_world[i]);
-        let dv = -(view * Vec4::from((w, 0.0))).truncate().normalize_or(Vec3::Y);
+        let dv = -(view * Vec4::from((w, 0.0)))
+            .truncate()
+            .normalize_or(Vec3::Y);
         rows[i * 2] = [dv.x, dv.y, dv.z, 0.0];
         rows[i * 2 + 1] = [colors_sq[i][0], colors_sq[i][1], colors_sq[i][2], 0.0];
     }
@@ -466,7 +479,12 @@ pub fn pack_waving_param(
 /// Packs the 32-byte `g_WetnessParameter` constant buffer (`m_WorldWetnessParameter`).
 pub fn pack_wetness_param(wetness_0: f32, wetness_1: f32) -> [u8; 32] {
     let rows = [
-        [wetness_0.clamp(0.0, 1.0), wetness_1.clamp(0.0, 1.0), 0.0, 0.0],
+        [
+            wetness_0.clamp(0.0, 1.0),
+            wetness_1.clamp(0.0, 1.0),
+            0.0,
+            0.0,
+        ],
         [0.0; 4],
     ];
     let mut out = [0u8; 32];
@@ -496,8 +514,7 @@ pub fn pack_ambient_param_single(
     env_location_index: u32,
 ) -> [u8; 160] {
     let env_level = 0.1 + 0.9 * level_scale;
-    let use_indoor_override =
-        zone_env.is_indoor_housing && eval_env.extra_ambient_intensity > 1e-4;
+    let use_indoor_override = zone_env.is_indoor_housing && eval_env.extra_ambient_intensity > 1e-4;
     let (sh_rgb, sh_scale) = if use_indoor_override {
         (indoor_fixed_ambient_sh(eval_env, env_level), 1.0)
     } else {
@@ -542,8 +559,7 @@ pub fn pack_ambient_param_array_with_loc(
     env_location_index: u32,
 ) -> [u8; 12352] {
     let env_level = 0.1 + 0.9 * level_scale;
-    let use_indoor_override =
-        zone_env.is_indoor_housing && eval_env.extra_ambient_intensity > 1e-4;
+    let use_indoor_override = zone_env.is_indoor_housing && eval_env.extra_ambient_intensity > 1e-4;
     let (sh_rgb, sh_scale) = if use_indoor_override {
         (indoor_fixed_ambient_sh(eval_env, env_level), 1.0)
     } else {
@@ -598,8 +614,7 @@ pub fn pack_ambient_param_array_multi(
     finite.truncate(63);
 
     let env_level = 0.1 + 0.9 * level_scale;
-    let use_indoor_override =
-        zone_env.is_indoor_housing && eval_env.extra_ambient_intensity > 1e-4;
+    let use_indoor_override = zone_env.is_indoor_housing && eval_env.extra_ambient_intensity > 1e-4;
     let indoor_sh = use_indoor_override.then(|| indoor_fixed_ambient_sh(eval_env, env_level));
     let non_override_scale = eval_env.ambient_scale * eval_env.ambient_scale * env_level;
     let bake_light_rate = if zone_env.is_indoor_housing { 0.0 } else { 1.0 };
@@ -693,7 +708,10 @@ const SH_AVG_L1_DIV: f32 = 1.954412;
 /// Retail `EnvSimulator::Update` (`0x1400726ff..0x14007281e`) -> `AmbientSet::Evaluate` (`0x14006faf0..0x14006fbb2`):
 /// when indoor fixed-ambient override (`EnvSim + 0x3A4 != 0`) is active, synthesize SH directly from
 /// `extra_ambient_rgb * extra_ambient_intensity^2 * env_level` and bypass `.amb` and `ambient_scale^2`.
-fn indoor_fixed_ambient_sh(eval_env: &EvaluatedEnv, env_level: f32) -> ([f32; 4], [f32; 4], [f32; 4]) {
+fn indoor_fixed_ambient_sh(
+    eval_env: &EvaluatedEnv,
+    env_level: f32,
+) -> ([f32; 4], [f32; 4], [f32; 4]) {
     let extra_int_sq = eval_env.extra_ambient_intensity * eval_env.extra_ambient_intensity;
     let w = eval_env.extra_ambient_weight.clamp(0.0, 1.0);
     let dir = eval_env.sun_dir.normalize_or(Vec3::Y);
@@ -740,9 +758,24 @@ fn build_ambient_sky_header(
         eval_env.extra_ambient_rgb[1] * extra_int_sq * env_level,
         eval_env.extra_ambient_rgb[2] * extra_int_sq * env_level,
     ];
-    let mut sky_r = sh_to_view_vec(view, zone_env.sky_sh_r, amb_scale_sq * env_level, extra_sq[0]);
-    let mut sky_g = sh_to_view_vec(view, zone_env.sky_sh_g, amb_scale_sq * env_level, extra_sq[1]);
-    let mut sky_b = sh_to_view_vec(view, zone_env.sky_sh_b, amb_scale_sq * env_level, extra_sq[2]);
+    let mut sky_r = sh_to_view_vec(
+        view,
+        zone_env.sky_sh_r,
+        amb_scale_sq * env_level,
+        extra_sq[0],
+    );
+    let mut sky_g = sh_to_view_vec(
+        view,
+        zone_env.sky_sh_g,
+        amb_scale_sq * env_level,
+        extra_sq[1],
+    );
+    let mut sky_b = sh_to_view_vec(
+        view,
+        zone_env.sky_sh_b,
+        amb_scale_sq * env_level,
+        extra_sq[2],
+    );
     let sky_recip = max_sh_norm_3(sky_r, sky_g, sky_b);
     for v in [&mut sky_r, &mut sky_g, &mut sky_b] {
         for x in v.iter_mut() {
@@ -757,7 +790,10 @@ fn build_ambient_sky_header(
     ]
 }
 
-#[expect(clippy::too_many_arguments, reason = "remediation: group environment and reflection inputs for the ambient shader")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remediation: group environment and reflection inputs for the ambient shader"
+)]
 fn build_ambient_light_param_rows(
     sh_rgb: ([f32; 4], [f32; 4], [f32; 4]),
     sh_scale: f32,
@@ -783,7 +819,12 @@ fn build_ambient_light_param_rows(
             + (sh[0] + sh[1] + sh[2]) * sh_scale / SH_AVG_L1_DIV)
             .max(0.0)
     };
-    let color_row = [sh_avg(sh_rgb.0), sh_avg(sh_rgb.1), sh_avg(sh_rgb.2), amb_recip];
+    let color_row = [
+        sh_avg(sh_rgb.0),
+        sh_avg(sh_rgb.1),
+        sh_avg(sh_rgb.2),
+        amb_recip,
+    ];
 
     let slope = eval_env.ambient_attenuation * 0.001;
     let intercept = slope * eval_env.ambient_atten_param0 + 1.0;
@@ -807,7 +848,10 @@ fn build_ambient_light_param_rows(
     [amb_r, amb_g, amb_b, color_row, atten_row, refl_row]
 }
 
-#[expect(clippy::too_many_arguments, reason = "remediation: preserve the row, transform and scale inputs of the ambient volume ABI")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remediation: preserve the row, transform and scale inputs of the ambient volume ABI"
+)]
 fn write_ambient_volume(
     rows: &mut [[f32; 4]; 772],
     slot: usize,

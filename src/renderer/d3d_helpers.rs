@@ -13,19 +13,19 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BLEND_OP_ADD, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_ZERO, D3D11_BUFFER_DESC,
     D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_COMPARISON_ALWAYS, D3D11_COMPARISON_EQUAL,
     D3D11_COMPARISON_FUNC, D3D11_COMPARISON_GREATER_EQUAL, D3D11_COMPARISON_LESS,
-    D3D11_COMPARISON_LESS_EQUAL, D3D11_COMPARISON_NEVER, D3D11_COMPARISON_NOT_EQUAL, D3D11_CPU_ACCESS_READ, D3D11_CPU_ACCESS_WRITE, D3D11_CULL_MODE,
-    D3D11_DEPTH_STENCIL_DESC, D3D11_DEPTH_STENCIL_VIEW_DESC, D3D11_DEPTH_STENCILOP_DESC,
-    D3D11_DEPTH_WRITE_MASK_ALL, D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_DSV_DIMENSION_TEXTURE2D,
-    D3D11_FILL_MODE, D3D11_FILTER, D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT,
-    D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE, D3D11_RASTERIZER_DESC,
-    D3D11_RENDER_TARGET_BLEND_DESC, D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_SAMPLER_DESC,
-    D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_REPLACE,
-    D3D11_STENCIL_OP_ZERO, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE_ADDRESS_BORDER,
-    D3D11_TEXTURE_ADDRESS_MODE,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_USAGE_IMMUTABLE,
-    D3D11_USAGE_STAGING, ID3D11BlendState, ID3D11Buffer, ID3D11DepthStencilState,
-    ID3D11DepthStencilView, ID3D11Device, ID3D11DeviceContext, ID3D11RasterizerState,
-    ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D,
+    D3D11_COMPARISON_LESS_EQUAL, D3D11_COMPARISON_NEVER, D3D11_COMPARISON_NOT_EQUAL,
+    D3D11_CPU_ACCESS_READ, D3D11_CPU_ACCESS_WRITE, D3D11_CULL_MODE, D3D11_DEPTH_STENCIL_DESC,
+    D3D11_DEPTH_STENCIL_VIEW_DESC, D3D11_DEPTH_STENCILOP_DESC, D3D11_DEPTH_WRITE_MASK_ALL,
+    D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_DSV_DIMENSION_TEXTURE2D, D3D11_FILL_MODE, D3D11_FILTER,
+    D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT, D3D11_MAP_WRITE_DISCARD,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC,
+    D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_SAMPLER_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC,
+    D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_REPLACE, D3D11_STENCIL_OP_ZERO, D3D11_SUBRESOURCE_DATA,
+    D3D11_TEXTURE_ADDRESS_BORDER, D3D11_TEXTURE_ADDRESS_MODE, D3D11_TEXTURE2D_DESC,
+    D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_USAGE_IMMUTABLE, D3D11_USAGE_STAGING,
+    ID3D11BlendState, ID3D11Buffer, ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device,
+    ID3D11DeviceContext, ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState,
+    ID3D11ShaderResourceView, ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_D32_FLOAT,
@@ -38,7 +38,10 @@ use windows::Win32::Graphics::Dxgi::IDXGISwapChain;
 pub(super) struct FrameTargets {
     pub width: u32,
     pub height: u32,
-    #[expect(dead_code, reason = "remediation: frame targets retain owning texture handles alongside the G-buffer views")]
+    #[expect(
+        dead_code,
+        reason = "remediation: frame targets retain owning texture handles alongside the G-buffer views"
+    )]
     pub gbuf_tex: [ID3D11Texture2D; 5],
     pub gbuf_rtv: [ID3D11RenderTargetView; 5],
     pub gbuf_srv: [ID3D11ShaderResourceView; 5],
@@ -481,7 +484,10 @@ pub(super) fn create_simple_sampler(
     Ok(s.unwrap())
 }
 
-#[expect(clippy::too_many_arguments, reason = "remediation: keep the rasterizer descriptor parameters explicit until pipeline state extraction")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remediation: keep the rasterizer descriptor parameters explicit until pipeline state extraction"
+)]
 pub(super) fn create_rasterizer_state(
     device: &ID3D11Device,
     fill: D3D11_FILL_MODE,
@@ -539,7 +545,10 @@ fn create_rt0_blend_state(
     Ok(b.unwrap())
 }
 
-pub(super) fn create_blend_state(device: &ID3D11Device, additive: bool) -> Result<ID3D11BlendState> {
+pub(super) fn create_blend_state(
+    device: &ID3D11Device,
+    additive: bool,
+) -> Result<ID3D11BlendState> {
     let dest = if additive {
         D3D11_BLEND_ONE
     } else {

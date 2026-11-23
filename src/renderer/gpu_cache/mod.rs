@@ -304,7 +304,10 @@ impl GpuCache {
         Ok(self.models.get(mdl_path).unwrap())
     }
 
-    #[expect(dead_code, reason = "remediation: retain the default material-variant wrapper until GPU cache API cleanup")]
+    #[expect(
+        dead_code,
+        reason = "remediation: retain the default material-variant wrapper until GPU cache API cleanup"
+    )]
     pub fn get_or_load_material(
         &mut self,
         device: &ID3D11Device,
@@ -326,14 +329,8 @@ impl GpuCache {
     ) -> Result<Option<&GpuMaterial>> {
         let key = (mtrl_path.to_string(), enable_dither, movable);
         if !self.materials.contains_key(&key) {
-            let loaded = self.build_material(
-                device,
-                assets,
-                shaders,
-                mtrl_path,
-                enable_dither,
-                movable,
-            )?;
+            let loaded =
+                self.build_material(device, assets, shaders, mtrl_path, enable_dither, movable)?;
             if loaded.is_none() {
                 self.skipped_materials.push(mtrl_path.to_string());
             }
@@ -342,7 +339,10 @@ impl GpuCache {
         Ok(self.materials.get(&key).and_then(|o| o.as_ref()))
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: separate shader selection from material resource binding")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: separate shader selection from material resource binding"
+    )]
     fn build_pass_binding(
         &mut self,
         device: &ID3D11Device,
@@ -512,7 +512,10 @@ impl GpuCache {
         Ok(Some((binding, cutout_srv, cutout_sampler)))
     }
 
-    #[expect(clippy::too_many_lines, reason = "remediation: split material creation and per-pass binding preparation")]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "remediation: split material creation and per-pass binding preparation"
+    )]
     fn build_material(
         &mut self,
         device: &ID3D11Device,
@@ -725,7 +728,8 @@ impl GpuCache {
 
         let Some(bytes) = assets.try_read_bytes(tex_path) else {
             eprintln!("[gpu_cache] warning: missing texture {tex_path}, using fallback");
-            self.textures.insert(tex_path.to_string(), self.white_srv.clone());
+            self.textures
+                .insert(tex_path.to_string(), self.white_srv.clone());
             return Ok(self.white_srv.clone());
         };
         let tex = Texture::from_existing(Platform::Win32, &bytes)
@@ -746,14 +750,21 @@ impl GpuCache {
             TextureFormat::R8_UNORM | TextureFormat::L8_UNORM => (DXGI_FORMAT_R8_UNORM, None, 1),
             TextureFormat::R16G16B16A16_FLOAT => (DXGI_FORMAT_R16G16B16A16_FLOAT, None, 8),
             other => {
-                eprintln!("[gpu_cache] warning: unsupported TEX format {:?} for {tex_path}", other);
-                self.textures.insert(tex_path.to_string(), self.white_srv.clone());
+                eprintln!(
+                    "[gpu_cache] warning: unsupported TEX format {:?} for {tex_path}",
+                    other
+                );
+                self.textures
+                    .insert(tex_path.to_string(), self.white_srv.clone());
                 return Ok(self.white_srv.clone());
             }
         };
 
-        let mut expanded_mips: Vec<Vec<u8>> =
-            Vec::with_capacity(if is_a8 { usize::from(tex.mip_levels) } else { 0 });
+        let mut expanded_mips: Vec<Vec<u8>> = Vec::with_capacity(if is_a8 {
+            usize::from(tex.mip_levels)
+        } else {
+            0
+        });
         let mut subresources = Vec::new();
         let mut tex_gpu_bytes = 0usize;
         for mip in 0..tex.mip_levels {
@@ -789,7 +800,11 @@ impl GpuCache {
                 let rp = w * pixel_bytes;
                 (rp, (rp * h) as usize)
             };
-            if tex.data.get(slice.start..slice.start + expected_len).is_none() {
+            if tex
+                .data
+                .get(slice.start..slice.start + expected_len)
+                .is_none()
+            {
                 break;
             }
             tex_gpu_bytes += expected_len;
@@ -803,7 +818,8 @@ impl GpuCache {
 
         if subresources.is_empty() {
             eprintln!("[gpu_cache] warning: empty/truncated mip0 for {tex_path}");
-            self.textures.insert(tex_path.to_string(), self.white_srv.clone());
+            self.textures
+                .insert(tex_path.to_string(), self.white_srv.clone());
             return Ok(self.white_srv.clone());
         }
 

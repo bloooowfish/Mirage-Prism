@@ -185,7 +185,10 @@ fn parse_size(s: &str) -> Result<(u32, u32)> {
     Ok((w, h))
 }
 
-#[expect(clippy::too_many_lines, reason = "remediation: keep the existing flag parsing and defaults together until the CLI parser is separated")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "remediation: keep the existing flag parsing and defaults together until the CLI parser is separated"
+)]
 pub fn parse_args() -> Result<CliArgs> {
     let mut args = CliArgs {
         game_dir: PathBuf::from(DEFAULT_GAME_DIR),
@@ -295,7 +298,9 @@ pub fn parse_args() -> Result<CliArgs> {
                 args.aquarium_fish = ids;
             }
             "--aquarium-trim" => args.aquarium_trim = next("--aquarium-trim", &mut it)?.parse()?,
-            "--aquarium-water" => args.aquarium_water = next("--aquarium-water", &mut it)?.parse()?,
+            "--aquarium-water" => {
+                args.aquarium_water = next("--aquarium-water", &mut it)?.parse()?
+            }
             "--sgb-state" => args.sgb_state = next("--sgb-state", &mut it)?.parse()?,
             "--no-sgb-anim" => args.no_sgb_anim = true,
             "--anim-time" => {

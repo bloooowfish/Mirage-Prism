@@ -1,7 +1,10 @@
 use super::*;
 
 impl Renderer {
-    #[expect(clippy::too_many_arguments, reason = "remediation: pass inputs are shared with legacy scheduling")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: pass inputs are shared with legacy scheduling"
+    )]
     pub(in crate::renderer) fn dispatch_vfx_to_target(
         &mut self,
         camera: &Camera,
@@ -35,8 +38,7 @@ impl Renderer {
                     .CopyResource(&self.targets.hdr_copy_tex, &self.targets.hdr_tex);
             }
         }
-        let dsv: Option<&ID3D11DepthStencilView> =
-            bind_depth.then_some(&self.targets.depth_dsv);
+        let dsv: Option<&ID3D11DepthStencilView> = bind_depth.then_some(&self.targets.depth_dsv);
         // SAFETY: The local viewport and live frame render/depth views outlive all immediate-context binds.
         unsafe {
             if let Some(v) = vp {
@@ -51,8 +53,7 @@ impl Renderer {
         }
         let hiz_opt = if use_hiz { Some(&self.hiz) } else { None };
         let env_level = 0.1 + 0.9 * level_scale;
-        let ambient_lin = if self.env.is_indoor_housing && eval_env.extra_ambient_intensity > 1e-4
-        {
+        let ambient_lin = if self.env.is_indoor_housing && eval_env.extra_ambient_intensity > 1e-4 {
             let e_sq = eval_env.extra_ambient_intensity.powi(2) * env_level;
             [
                 (eval_env.extra_ambient_rgb[0] * e_sq).max(0.01),
@@ -127,7 +128,10 @@ impl Renderer {
         Ok(())
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: pass inputs are shared with legacy scheduling")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: pass inputs are shared with legacy scheduling"
+    )]
     pub(in crate::renderer) fn dispatch_vfx_bucket(
         &mut self,
         camera: &Camera,
@@ -167,7 +171,10 @@ impl Renderer {
         )
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: pass inputs are shared with legacy scheduling")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: pass inputs are shared with legacy scheduling"
+    )]
     pub(in crate::renderer) fn dispatch_vfx_post_bucket(
         &mut self,
         camera: &Camera,

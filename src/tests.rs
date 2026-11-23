@@ -88,8 +88,7 @@ fn shpk_selector_matches_known_nodes() {
     let mdl = RawMdl::parse(&mdl_bytes).expect("parse table mdl");
     assert!(!mdl.material_names.is_empty());
 
-    let mtrl_path =
-        resolve_mdl_material_path(&mut assets, table_mdl_path, &mdl.material_names[0]);
+    let mtrl_path = resolve_mdl_material_path(&mut assets, table_mdl_path, &mdl.material_names[0]);
     let mtrl_bytes = assets.read_bytes(&mtrl_path).expect("read table mtrl");
     let mtrl = MtrlFile::parse(&mtrl_bytes).expect("parse table mtrl");
     println!(
@@ -254,7 +253,10 @@ fn zone_env_h1i3_loads_cubemap_amb_envb() {
         env.envb_path.as_deref(),
         Some("bgcommon/env/global/ffxiv_genv/genv_hou_xx/genv_h1i0.envb")
     );
-    let amb_path = env.amb_path.as_deref().expect("h1i3 should resolve amb_path");
+    let amb_path = env
+        .amb_path
+        .as_deref()
+        .expect("h1i3 should resolve amb_path");
     let env_map_path = env
         .env_map_path
         .as_deref()
@@ -336,7 +338,11 @@ fn omni_shadow_index_lut_matches_shader_dot() {
 
                 let view = shadow_look_at_rh_dir(Vec3::ZERO, TETRA_FACES[k], Vec3::Y);
                 let clip = proj * view * Vec4::from((dir * 3.0, 1.0));
-                assert!(clip.w > 0.0, "face {k} dir {dir:?} behind camera: w={}", clip.w);
+                assert!(
+                    clip.w > 0.0,
+                    "face {k} dir {dir:?} behind camera: w={}",
+                    clip.w
+                );
                 let ndc_x = clip.x / clip.w;
                 let ndc_y = clip.y / clip.w;
                 assert!(
@@ -372,9 +378,19 @@ fn envb_eorzea_time_and_light_level_table() {
     .unwrap();
 
     let chand_draws = scene.draw_items.iter().filter(|d| d.is_chandelier).count();
-    let chand_lights = scene.point_lights.iter().filter(|l| l.is_chandelier).count();
-    assert!(chand_draws > 0, "expected chandelier draws in estate 34000003");
-    assert!(chand_lights > 0, "expected chandelier lights in estate 34000003");
+    let chand_lights = scene
+        .point_lights
+        .iter()
+        .filter(|l| l.is_chandelier)
+        .count();
+    assert!(
+        chand_draws > 0,
+        "expected chandelier draws in estate 34000003"
+    );
+    assert!(
+        chand_lights > 0,
+        "expected chandelier lights in estate 34000003"
+    );
 
     let noon = scene.env.evaluate(12.0);
     let night = scene.env.evaluate(0.0);
@@ -618,10 +634,7 @@ fn avfx_r8_holodisplay_emit9_loop_scale_and_dpof() {
             p.texture_path.contains("i1397_b_y.atex")
                 && matches!(
                     p.kind,
-                    crate::assets::avfx::AvfxParticleKind::Model {
-                        model_index: 8,
-                        ..
-                    }
+                    crate::assets::avfx::AvfxParticleKind::Model { model_index: 8, .. }
                 )
         })
         .expect("expected keyboard graphic particle Ptcl[19] (Modl[8], i1397_b_y.atex)");
@@ -644,10 +657,7 @@ fn avfx_r8_holodisplay_emit9_loop_scale_and_dpof() {
                 && !p.additive
                 && matches!(
                     p.kind,
-                    crate::assets::avfx::AvfxParticleKind::Model {
-                        model_index: 9,
-                        ..
-                    }
+                    crate::assets::avfx::AvfxParticleKind::Model { model_index: 9, .. }
                 )
         })
         .expect("expected alpha background plate Ptcl[22] on Modl[9]");
@@ -825,9 +835,7 @@ fn r9_local_light_intensity_sq_and_range() {
         .point_lights
         .iter()
         .find(|l| {
-            l.is_chandelier
-                && l.shape == SceneLightShape::Point
-                && (l.intensity - 4.0).abs() < 1e-3
+            l.is_chandelier && l.shape == SceneLightShape::Point && (l.intensity - 4.0).abs() < 1e-3
         })
         .expect("expected I=4.0 chandelier point light in estate 34000003");
     let max_c = chandelier.color_linear[0]
@@ -1028,8 +1036,9 @@ fn r9_ambient_sh_norm_and_light_level() {
         let p: &[[f32; 4]] = bytemuck::cast_slice(&bytes[..256]);
         p[4][3] * p[7][3]
     };
-    let expected_lv2_r =
-        night.extra_ambient_rgb[0] * night.extra_ambient_intensity.powi(2) * env_light_level_scale(2);
+    let expected_lv2_r = night.extra_ambient_rgb[0]
+        * night.extra_ambient_intensity.powi(2)
+        * env_light_level_scale(2);
     assert!(
         (l0_for(2) - expected_lv2_r).abs() < 1e-4,
         "lv2 indoor R L0 mismatch: {} vs {expected_lv2_r}",
@@ -1040,7 +1049,12 @@ fn r9_ambient_sh_norm_and_light_level() {
         "lv2 indoor R L0 expected ~0.147456, got {}",
         l0_for(2)
     );
-    assert!(l0_for(0) > l0_for(1) && l0_for(1) > l0_for(2) && l0_for(2) > l0_for(4) && l0_for(4) > l0_for(5));
+    assert!(
+        l0_for(0) > l0_for(1)
+            && l0_for(1) > l0_for(2)
+            && l0_for(2) > l0_for(4)
+            && l0_for(4) > l0_for(5)
+    );
 }
 
 #[test]
@@ -1108,7 +1122,10 @@ fn r9_bloom_order_and_glare_alpha() {
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "remediation: split the timeline cases when moving the SGB tests to their domain module")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "remediation: split the timeline cases when moving the SGB tests to their domain module"
+)]
 fn r10_sgb_timeline_default_state() {
     use crate::scene::sgb_timeline::{evaluate_sgb_initial_state, extract_shared_group_overrides};
 
@@ -1132,7 +1149,8 @@ fn r10_sgb_timeline_default_state() {
     // scn + 8 = 20. Put TimelineSection at 0x60 (rel +0x4C from 20) and Action at 0x70 (rel +0x5C from 20).
     let tl_sec = 0x60usize;
     let act = 0x70usize;
-    sgb[scn + 0x18..scn + 0x1C].copy_from_slice(&((tl_sec as i32) - (scn as i32 + 8)).to_le_bytes());
+    sgb[scn + 0x18..scn + 0x1C]
+        .copy_from_slice(&((tl_sec as i32) - (scn as i32 + 8)).to_le_bytes());
     sgb[scn + 0x28..scn + 0x2C].copy_from_slice(&((act as i32) - (scn as i32 + 8)).to_le_bytes());
 
     // Action header: state_mode=3 (+24), on_sub_id=1 (+1), default_sub_id=2 (+5)
@@ -1221,11 +1239,11 @@ fn r10_sgb_timeline_default_state() {
         &mut sgb,
         &[
             (0, &[(b"C019", 0, 257), (b"C019", 29, 256)]), // inst 10 visible=true; t=29 ignored
-            (1, &[(b"C109", 0, 0)]),                      // inst 11 light_active=false
-            (2, &[(b"C110", 0, 0)]),                      // inst 12 emissive_off
-            (3, &[(b"C058", 0, 0)]),                      // inst 13 vfx_active=true
-            (4, &[(b"C059", 0, 1)]),                      // inst 14 vfx_active=false
-            (5, &[(b"C140", 0, 10.0f32.to_bits())]),      // inst 15 vfx_active=false
+            (1, &[(b"C109", 0, 0)]),                       // inst 11 light_active=false
+            (2, &[(b"C110", 0, 0)]),                       // inst 12 emissive_off
+            (3, &[(b"C058", 0, 0)]),                       // inst 13 vfx_active=true
+            (4, &[(b"C059", 0, 1)]),                       // inst 14 vfx_active=false
+            (5, &[(b"C140", 0, 10.0f32.to_bits())]),       // inst 15 vfx_active=false
         ],
     );
     sgb[tp0..tp0 + 4].copy_from_slice(&0u32.to_le_bytes()); // sub_id = 0
@@ -1255,15 +1273,28 @@ fn r10_sgb_timeline_default_state() {
     sgb[tp1 + 20..tp1 + 24].copy_from_slice(&((tmb1 - tp1) as i32).to_le_bytes());
 
     let st = evaluate_sgb_initial_state(&sgb);
-    assert_eq!(st.visibility.get(&10), Some(&true), "t=29 C019 must not clobber t=0");
+    assert_eq!(
+        st.visibility.get(&10),
+        Some(&true),
+        "t=29 C019 must not clobber t=0"
+    );
     assert_eq!(st.light_active.get(&11), Some(&false));
     assert!(st.emissive_off.contains(&12));
     assert_eq!(st.vfx_active.get(&13), Some(&true));
     assert_eq!(st.vfx_active.get(&14), Some(&false));
     assert_eq!(st.vfx_active.get(&15), Some(&false));
-    assert!(!st.visibility.contains_key(&16), "non-AutoPlay toggle timeline must not execute");
-    assert!(!st.light_active.contains_key(&17), "non-AutoPlay toggle timeline must not execute");
-    assert!(!st.vfx_active.contains_key(&18), "non-AutoPlay toggle timeline must not execute");
+    assert!(
+        !st.visibility.contains_key(&16),
+        "non-AutoPlay toggle timeline must not execute"
+    );
+    assert!(
+        !st.light_active.contains_key(&17),
+        "non-AutoPlay toggle timeline must not execute"
+    );
+    assert!(
+        !st.vfx_active.contains_key(&18),
+        "non-AutoPlay toggle timeline must not execute"
+    );
 
     // Verify extract_shared_group_overrides guards 12-byte vs 48-byte records
     let mut lgb = vec![0u8; 0x300];
@@ -1278,7 +1309,8 @@ fn r10_sgb_timeline_default_state() {
     lgb[arr_off..arr_off + 4].copy_from_slice(&((layer_off - arr_off) as i32).to_le_bytes());
 
     let obj_tbl = 0x80usize;
-    lgb[layer_off + 8..layer_off + 12].copy_from_slice(&((obj_tbl - layer_off) as i32).to_le_bytes());
+    lgb[layer_off + 8..layer_off + 12]
+        .copy_from_slice(&((obj_tbl - layer_off) as i32).to_le_bytes());
     lgb[layer_off + 12..layer_off + 16].copy_from_slice(&2i32.to_le_bytes());
 
     let obj0 = 0xA0usize;
@@ -1422,8 +1454,14 @@ fn r10_omni_shadow_20_slots_fov140_bias() {
     };
 
     let (near, far) = compute_shadow_near_far(&make_light(Vec3::ZERO, true, SceneLightShape::Line));
-    assert!((near - 0.1).abs() < 1e-6, "min ShadowPlaneNear clamp is 0.1");
-    assert!((far - 12.0).abs() < 1e-4, "Line adds 0.5*sx to ShadowPlaneFar");
+    assert!(
+        (near - 0.1).abs() < 1e-6,
+        "min ShadowPlaneNear clamp is 0.1"
+    );
+    assert!(
+        (far - 12.0).abs() < 1e-4,
+        "Line adds 0.5*sx to ShadowPlaneFar"
+    );
 
     let mut lights: Vec<SceneLight> = (0..25)
         .map(|i| {
@@ -1544,10 +1582,12 @@ fn r10_env_orbit_and_lvb_weather_u16() {
         compute_retail_sun_moon_dir(12.0 * 3600.0, 35.683, 1.0, 0.0, 10.0, 2.0);
     assert!(is_day_noon);
     assert!((noon_dir.length() - 1.0).abs() < 1e-5);
-    assert!(noon_dir.y > 0.5, "sun direction points up at noon: {noon_dir:?}");
+    assert!(
+        noon_dir.y > 0.5,
+        "sun direction points up at noon: {noon_dir:?}"
+    );
 
-    let (midnight_dir, is_day_mid) =
-        compute_retail_sun_moon_dir(0.0, 35.683, 1.0, 0.0, 10.0, 2.0);
+    let (midnight_dir, is_day_mid) = compute_retail_sun_moon_dir(0.0, 35.683, 1.0, 0.0, 10.0, 2.0);
     assert!(!is_day_mid);
     assert!((midnight_dir.length() - 1.0).abs() < 1e-5);
 
@@ -1571,12 +1611,18 @@ fn r10_env_orbit_and_lvb_weather_u16() {
     )) && let Some(h1i3) = assets.try_read_bytes("bg/ffxiv/hou_xx/ind/h1i3/level/h1i3.lvb")
     {
         let real_ids = extract_lvb_weather_ids_u16(&h1i3);
-        assert_eq!(real_ids[1], 2, "h1i3 housing indoor weather slot 1 is Fair Skies (2)");
+        assert_eq!(
+            real_ids[1], 2,
+            "h1i3 housing indoor weather slot 1 is Fair Skies (2)"
+        );
     }
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "remediation: keep per-texture assertions together through the test-module migration")]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "remediation: keep per-texture assertions together through the test-module migration"
+)]
 fn r11_system_textures_9_loaded() {
     use crate::renderer::SYSTEM_TEXTURE_PATHS;
     use crate::renderer::omni_shadow::{TETRA_FACES, d3d11_cubemap_face_dir};
@@ -1625,7 +1671,8 @@ fn r11_system_textures_9_loaded() {
                 let face_bytes = w * h * 2;
                 let mut centroids = [glam::Vec3::ZERO; 4];
                 for face in 0..6usize {
-                    let src = &tex.data[slice0.start + face * face_bytes..slice0.start + (face + 1) * face_bytes];
+                    let src = &tex.data
+                        [slice0.start + face * face_bytes..slice0.start + (face + 1) * face_bytes];
                     for y in 0..h {
                         let v = ((y as f32 + 0.5) / h as f32) * 2.0 - 1.0;
                         for x in 0..w {
@@ -1708,7 +1755,10 @@ fn r11_water_shpk_3pass_and_304b_param() {
         .select_pass_by_id(&[], &[], PASS_G_SEMITRANSPARENCY)
         .unwrap();
     let g_semi_ps = &pkg.pixel_shaders[g_semi.ps_index as usize];
-    assert_eq!(crate::renderer::dxbc_ps_output_count(&g_semi_ps.bytecode), 2);
+    assert_eq!(
+        crate::renderer::dxbc_ps_output_count(&g_semi_ps.bytecode),
+        2
+    );
 
     let _l_semi = pkg
         .select_pass_by_id(&[], &[], PASS_LIGHTING_SEMITRANSPARENCY)
@@ -2062,17 +2112,38 @@ fn r12_apricot_shpk_native_load() {
         ApricotRenderBucket, bucket_from_avfx_layer, dxbc_ps_output_count,
     };
 
-    assert_eq!(bucket_from_avfx_layer(0), ApricotRenderBucket::Pass11MainVfx);
-    assert_eq!(bucket_from_avfx_layer(3), ApricotRenderBucket::Pass11MainVfx);
+    assert_eq!(
+        bucket_from_avfx_layer(0),
+        ApricotRenderBucket::Pass11MainVfx
+    );
+    assert_eq!(
+        bucket_from_avfx_layer(3),
+        ApricotRenderBucket::Pass11MainVfx
+    );
     assert_eq!(
         bucket_from_avfx_layer(4),
         ApricotRenderBucket::Pass6PostComposite
     );
-    assert_eq!(bucket_from_avfx_layer(5), ApricotRenderBucket::Pass7SkyLayer);
-    assert_eq!(bucket_from_avfx_layer(8), ApricotRenderBucket::Pass15Overlay);
-    assert_eq!(bucket_from_avfx_layer(9), ApricotRenderBucket::Pass8PreWater);
-    assert_eq!(bucket_from_avfx_layer(10), ApricotRenderBucket::Pass9PostSsr);
-    assert_eq!(bucket_from_avfx_layer(11), ApricotRenderBucket::Pass10PostFog);
+    assert_eq!(
+        bucket_from_avfx_layer(5),
+        ApricotRenderBucket::Pass7SkyLayer
+    );
+    assert_eq!(
+        bucket_from_avfx_layer(8),
+        ApricotRenderBucket::Pass15Overlay
+    );
+    assert_eq!(
+        bucket_from_avfx_layer(9),
+        ApricotRenderBucket::Pass8PreWater
+    );
+    assert_eq!(
+        bucket_from_avfx_layer(10),
+        ApricotRenderBucket::Pass9PostSsr
+    );
+    assert_eq!(
+        bucket_from_avfx_layer(11),
+        ApricotRenderBucket::Pass10PostFog
+    );
 
     let dir = Path::new(GAME_DIR);
     if !dir.exists() {
@@ -2388,7 +2459,10 @@ fn r14_envb_wind_wetness_lightshaft_and_envspace() {
     };
 
     let paths = env.unique_env_map_paths();
-    assert_eq!(paths, vec!["cube_a.tex".to_string(), "cube_b.tex".to_string()]);
+    assert_eq!(
+        paths,
+        vec!["cube_a.tex".to_string(), "cube_b.tex".to_string()]
+    );
     assert_eq!(env.select_env_location_slice(Vec3::new(0.0, 0.0, 0.0)), 0);
     assert_eq!(env.select_env_location_slice(Vec3::new(10.0, 1.0, 10.0)), 1);
 
@@ -2536,15 +2610,22 @@ fn r15_custom_material_and_aquarium_parse() {
     )
     .expect("build Tier 4 aquarium cat 456");
     assert!(
-        !aqua.draw_items.iter().any(|d| d.mdl_path.contains("_bas00.mdl")),
+        !aqua
+            .draw_items
+            .iter()
+            .any(|d| d.mdl_path.contains("_bas00.mdl")),
         "_bas00.mdl should be replaced when trim_id > 0"
     );
     assert!(
-        aqua.draw_items.iter().any(|d| d.mdl_path.contains("aqa_ll_bas01")),
+        aqua.draw_items
+            .iter()
+            .any(|d| d.mdl_path.contains("aqa_ll_bas01")),
         "expected trim MDL aqa_ll_bas01 in aquarium"
     );
     assert!(
-        aqua.draw_items.iter().any(|d| d.mdl_path.contains("fsh_sm_m0040")),
+        aqua.draw_items
+            .iter()
+            .any(|d| d.mdl_path.contains("fsh_sm_m0040")),
         "expected fish MDL fsh_sm_m0040 in aquarium"
     );
     assert!(
@@ -2655,11 +2736,14 @@ fn r15_bgskin_joint_palette() {
     let shpk_bytes = assets.read_bytes("shader/sm5/shpk/bgskin.shpk").unwrap();
     let pkg = ShpkPackage::parse("shader/sm5/shpk/bgskin.shpk", &shpk_bytes).unwrap();
     let has_joint_srv = pkg.vertex_shaders.iter().any(|vs| {
-        vs.textures
-            .iter()
-            .any(|t| VsSrvRole::from_name(&t.name) == Some(VsSrvRole::JointMatrixArray) && t.slot == 0)
+        vs.textures.iter().any(|t| {
+            VsSrvRole::from_name(&t.name) == Some(VsSrvRole::JointMatrixArray) && t.slot == 0
+        })
     });
-    assert!(has_joint_srv, "expected g_JointMatrixArray VS SRV at slot 0 in bgskin.shpk");
+    assert!(
+        has_joint_srv,
+        "expected g_JointMatrixArray VS SRV at slot 0 in bgskin.shpk"
+    );
 }
 
 #[test]
@@ -2685,32 +2769,44 @@ fn r16_apricot_scene_key_selector_matrix() {
     let model = load(APRICOT_SHPK_PATHS[2]);
     let light_model = load(APRICOT_SHPK_PATHS[3]);
 
-    let has_ps_cb = |pkg: &ShpkPackage, kind: ApricotShpkKind, req: ApricotSceneRequest, id: u32| {
-        let (ov, hard) = build_apricot_scene_keys(kind, &req);
-        let pass = pkg
-            .select_pass_weighted(&ov, &hard, APRICOT_PASS_0)
-            .expect("select pass");
-        pkg.pixel_shaders[pass.ps_index as usize]
-            .cbs
-            .iter()
-            .any(|c| c.id == id)
-    };
-    let has_ps_tex = |pkg: &ShpkPackage, kind: ApricotShpkKind, req: ApricotSceneRequest, id: u32| {
-        let (ov, hard) = build_apricot_scene_keys(kind, &req);
-        let pass = pkg
-            .select_pass_weighted(&ov, &hard, APRICOT_PASS_0)
-            .expect("select pass");
-        let ps = &pkg.pixel_shaders[pass.ps_index as usize];
-        ps.textures.iter().any(|t| t.id == id) || ps.samplers.iter().any(|s| s.id == id)
-    };
+    let has_ps_cb =
+        |pkg: &ShpkPackage, kind: ApricotShpkKind, req: ApricotSceneRequest, id: u32| {
+            let (ov, hard) = build_apricot_scene_keys(kind, &req);
+            let pass = pkg
+                .select_pass_weighted(&ov, &hard, APRICOT_PASS_0)
+                .expect("select pass");
+            pkg.pixel_shaders[pass.ps_index as usize]
+                .cbs
+                .iter()
+                .any(|c| c.id == id)
+        };
+    let has_ps_tex =
+        |pkg: &ShpkPackage, kind: ApricotShpkKind, req: ApricotSceneRequest, id: u32| {
+            let (ov, hard) = build_apricot_scene_keys(kind, &req);
+            let pass = pkg
+                .select_pass_weighted(&ov, &hard, APRICOT_PASS_0)
+                .expect("select pass");
+            let ps = &pkg.pixel_shaders[pass.ps_index as usize];
+            ps.textures.iter().any(|t| t.id == id) || ps.samplers.iter().any(|s| s.id == id)
+        };
 
     // Model + screen_refract -> g_SamplerColor1 + g_PS_ModelSpecificParameters
     let req_refract = ApricotSceneRequest {
         screen_refract: true,
         ..Default::default()
     };
-    assert!(has_ps_tex(&model, ApricotShpkKind::Model, req_refract, 0x77B7_4A36));
-    assert!(has_ps_cb(&model, ApricotShpkKind::Model, req_refract, 0x1FEB_F18F));
+    assert!(has_ps_tex(
+        &model,
+        ApricotShpkKind::Model,
+        req_refract,
+        0x77B7_4A36
+    ));
+    assert!(has_ps_cb(
+        &model,
+        ApricotShpkKind::Model,
+        req_refract,
+        0x1FEB_F18F
+    ));
 
     // Model + color1 + soft_particle -> g_SamplerDepth + g_PS_ViewProjectionInverseMatrix
     let req_soft = ApricotSceneRequest {
@@ -2718,15 +2814,30 @@ fn r16_apricot_scene_key_selector_matrix() {
         soft_particle: true,
         ..Default::default()
     };
-    assert!(has_ps_tex(&model, ApricotShpkKind::Model, req_soft, 0x2C8F_F4B0));
-    assert!(has_ps_cb(&model, ApricotShpkKind::Model, req_soft, 0xAC2A_66C9));
+    assert!(has_ps_tex(
+        &model,
+        ApricotShpkKind::Model,
+        req_soft,
+        0x2C8F_F4B0
+    ));
+    assert!(has_ps_cb(
+        &model,
+        ApricotShpkKind::Model,
+        req_soft,
+        0xAC2A_66C9
+    ));
 
     // Model + 2 point lights -> g_PS_ModelLightParameters
     let req_pt = ApricotSceneRequest {
         point_light_count: 2,
         ..Default::default()
     };
-    assert!(has_ps_cb(&model, ApricotShpkKind::Model, req_pt, 0x988D_1ABE));
+    assert!(has_ps_cb(
+        &model,
+        ApricotShpkKind::Model,
+        req_pt,
+        0x988D_1ABE
+    ));
 
     // Model + color1 + color2 + distortion -> Color1, Color2, Distortion
     let req_multi = ApricotSceneRequest {
@@ -2736,9 +2847,24 @@ fn r16_apricot_scene_key_selector_matrix() {
         dist_t1: true,
         ..Default::default()
     };
-    assert!(has_ps_tex(&model, ApricotShpkKind::Model, req_multi, 0x77B7_4A36));
-    assert!(has_ps_tex(&model, ApricotShpkKind::Model, req_multi, 0xEEBE_1B8C));
-    assert!(has_ps_tex(&model, ApricotShpkKind::Model, req_multi, 0xD703_3544));
+    assert!(has_ps_tex(
+        &model,
+        ApricotShpkKind::Model,
+        req_multi,
+        0x77B7_4A36
+    ));
+    assert!(has_ps_tex(
+        &model,
+        ApricotShpkKind::Model,
+        req_multi,
+        0xEEBE_1B8C
+    ));
+    assert!(has_ps_tex(
+        &model,
+        ApricotShpkKind::Model,
+        req_multi,
+        0xD703_3544
+    ));
 
     // Powder + color1 + color2alpha -> Color1
     let req_powder = ApricotSceneRequest {
@@ -2746,7 +2872,12 @@ fn r16_apricot_scene_key_selector_matrix() {
         color1_c2a: true,
         ..Default::default()
     };
-    assert!(has_ps_tex(&powder, ApricotShpkKind::Powder, req_powder, 0x77B7_4A36));
+    assert!(has_ps_tex(
+        &powder,
+        ApricotShpkKind::Powder,
+        req_powder,
+        0x77B7_4A36
+    ));
 
     // Shape + color1 + dist + uv_scale_1000 -> Color1 & Distortion
     let req_shape = ApricotSceneRequest {
@@ -2756,21 +2887,34 @@ fn r16_apricot_scene_key_selector_matrix() {
         uv_scale_1000: true,
         ..Default::default()
     };
-    assert!(has_ps_tex(&shape, ApricotShpkKind::Shape, req_shape, 0x77B7_4A36));
-    assert!(has_ps_tex(&shape, ApricotShpkKind::Shape, req_shape, 0xD703_3544));
+    assert!(has_ps_tex(
+        &shape,
+        ApricotShpkKind::Shape,
+        req_shape,
+        0x77B7_4A36
+    ));
+    assert!(has_ps_tex(
+        &shape,
+        ApricotShpkKind::Shape,
+        req_shape,
+        0xD703_3544
+    ));
 
     // LightModel + color1 -> Color1
     let req_lm = ApricotSceneRequest {
         color1_en: true,
         ..Default::default()
     };
-    assert!(has_ps_tex(&light_model, ApricotShpkKind::LightModel, req_lm, 0x77B7_4A36));
+    assert!(has_ps_tex(
+        &light_model,
+        ApricotShpkKind::LightModel,
+        req_lm,
+        0x77B7_4A36
+    ));
 }
 
 #[test]
 fn r16_apricot_cb_pack_sizes_and_offsets() {
-    use glam::{Mat4, Vec3};
-    use std::mem::{size_of, size_of_val};
     use crate::renderer::vfx::native_apricot::{
         ApricotPowderVertex, ApricotShapeVertex, pack_apricot_decal_specific,
         pack_apricot_document_params, pack_apricot_dof_coc_param, pack_apricot_instance_extra,
@@ -2778,13 +2922,22 @@ fn r16_apricot_cb_pack_sizes_and_offsets() {
         pack_apricot_per_instance, pack_apricot_ps_parameters, pack_apricot_shading_params,
         pack_apricot_tonemap_param, pack_apricot_uv_transform,
     };
+    use glam::{Mat4, Vec3};
+    use std::mem::{size_of, size_of_val};
 
     assert_eq!(size_of::<ApricotPowderVertex>(), 60);
     assert_eq!(size_of::<ApricotShapeVertex>(), 80);
 
     let m = pack_apricot_mat4(Mat4::IDENTITY);
     let inst = pack_apricot_per_instance(Mat4::IDENTITY, 0.25, [1.0; 4]);
-    let doc = pack_apricot_document_params(1280.0, 720.0, 1.5, [1.0; 4], [0.0; 4], [0.1, 1000.0, 0.0, 1.0]);
+    let doc = pack_apricot_document_params(
+        1280.0,
+        720.0,
+        1.5,
+        [1.0; 4],
+        [0.0; 4],
+        [0.1, 1000.0, 0.0, 1.0],
+    );
     let ms_on = pack_apricot_model_specific(
         Vec3::new(1.0, 2.0, 3.0),
         true,
@@ -2871,7 +3024,8 @@ fn r16_apricot_decal_shpk_load() {
 
     let d_bytes = assets.read_bytes(APRICOT_DECAL_SHPK_PATHS[0]).unwrap();
     let d_pkg = ShpkPackage::parse(APRICOT_DECAL_SHPK_PATHS[0], &d_bytes).unwrap();
-    let (ov, hard) = build_apricot_scene_keys(ApricotShpkKind::Decal, &ApricotSceneRequest::default());
+    let (ov, hard) =
+        build_apricot_scene_keys(ApricotShpkKind::Decal, &ApricotSceneRequest::default());
     let d_pass = d_pkg
         .select_pass_weighted(&ov, &hard, APRICOT_PASS_0)
         .expect("apricot_decal PASS_0");
@@ -2888,8 +3042,10 @@ fn r16_apricot_decal_shpk_load() {
 
     let gb_bytes = assets.read_bytes(APRICOT_DECAL_SHPK_PATHS[1]).unwrap();
     let gb_pkg = ShpkPackage::parse(APRICOT_DECAL_SHPK_PATHS[1], &gb_bytes).unwrap();
-    let (ov_gb, hard_gb) =
-        build_apricot_scene_keys(ApricotShpkKind::GBufferDecal, &ApricotSceneRequest::default());
+    let (ov_gb, hard_gb) = build_apricot_scene_keys(
+        ApricotShpkKind::GBufferDecal,
+        &ApricotSceneRequest::default(),
+    );
     let gb_pass = gb_pkg
         .select_pass_weighted(&ov_gb, &hard_gb, APRICOT_PASS_0)
         .expect("apricot_gbuffer_decal PASS_0");
@@ -2994,7 +3150,10 @@ fn r17_avfx_emitter_pool_deterministic_step() {
         .windows(2)
         .map(|w| w[0].distance(w[1]))
         .sum();
-    assert!(arc > 0.05, "expected positive polyline arc length, got {arc}");
+    assert!(
+        arc > 0.05,
+        "expected positive polyline arc length, got {arc}"
+    );
 }
 
 #[test]
@@ -3055,13 +3214,17 @@ fn r17_avfx_ribbon_bind_subemitter_parse() {
     }
     let mut assets = GameAssets::open(game).expect("open GameAssets");
 
-    let rib_scene = Scene::build_table_only(&mut assets, Some(1417), 0, &TableCustomOptions::default())
-        .expect("build ribbon catalog 1417");
+    let rib_scene =
+        Scene::build_table_only(&mut assets, Some(1417), 0, &TableCustomOptions::default())
+            .expect("build ribbon catalog 1417");
     let mut found_poly = false;
     for vfx in &rib_scene.vfx_instances {
         let b = assets.read_bytes(&vfx.asset_path).unwrap();
         let p = parse_avfx(&b);
-        if p.particles.iter().any(|pt| pt.kind == AvfxParticleKind::Polyline) {
+        if p.particles
+            .iter()
+            .any(|pt| pt.kind == AvfxParticleKind::Polyline)
+        {
             found_poly = true;
         }
         println!(
@@ -3077,7 +3240,10 @@ fn r17_avfx_ribbon_bind_subemitter_parse() {
     let laser_scene =
         Scene::build_table_only(&mut assets, Some(460), 0, &TableCustomOptions::default())
             .expect("build laser catalog 460");
-    assert!(!laser_scene.vfx_instances.is_empty(), "expected VFX in catalog 460");
+    assert!(
+        !laser_scene.vfx_instances.is_empty(),
+        "expected VFX in catalog 460"
+    );
     for vfx in &laser_scene.vfx_instances {
         let b = assets.read_bytes(&vfx.asset_path).unwrap();
         let p = parse_avfx(&b);
@@ -3134,7 +3300,10 @@ fn r17_avfx_ribbon_bind_subemitter_parse() {
             }
         }
     }
-    assert!(parsed_named >= 3, "expected >= 3 named R17 sample .avfx assets in SqPack");
+    assert!(
+        parsed_named >= 3,
+        "expected >= 3 named R17 sample .avfx assets in SqPack"
+    );
     assert!(
         saw_extended_geom || found_poly,
         "expected extended PrVT geometry across sampled SqPack .avfx assets"
@@ -3153,8 +3322,14 @@ fn r17_avfx_tn_tr_tp_and_pass13_15() {
         build_apricot_scene_keys, pack_apricot_ps_parameters,
     };
 
-    assert_eq!(bucket_from_avfx_layer(12), ApricotRenderBucket::Pass13PostTonemap);
-    assert_eq!(bucket_from_avfx_layer(8), ApricotRenderBucket::Pass15Overlay);
+    assert_eq!(
+        bucket_from_avfx_layer(12),
+        ApricotRenderBucket::Pass13PostTonemap
+    );
+    assert_eq!(
+        bucket_from_avfx_layer(8),
+        ApricotRenderBucket::Pass15Overlay
+    );
     assert_eq!(
         pack_apricot_ps_parameters(0.15, 0.25, 0.6, 1.5),
         [0.15, 0.25, 0.6, 1.5]
@@ -3167,8 +3342,9 @@ fn r17_avfx_tn_tr_tp_and_pass13_15() {
     }
     let mut assets = GameAssets::open(game).expect("open GameAssets");
 
-    let tn_scene = Scene::build_table_only(&mut assets, Some(111), 0, &TableCustomOptions::default())
-        .expect("build catalog 111");
+    let tn_scene =
+        Scene::build_table_only(&mut assets, Some(111), 0, &TableCustomOptions::default())
+            .expect("build catalog 111");
     let mut saw_tn = false;
     let mut saw_tr = false;
     for vfx in &tn_scene.vfx_instances {
@@ -3195,7 +3371,10 @@ fn r17_avfx_tn_tr_tp_and_pass13_15() {
             }
         }
     }
-    assert!(saw_tn && saw_tr, "expected TN and TR channels on catalog 111");
+    assert!(
+        saw_tn && saw_tr,
+        "expected TN and TR channels on catalog 111"
+    );
 
     let m_bytes = assets.read_bytes(APRICOT_SHPK_PATHS[2]).unwrap();
     let m_pkg = ShpkPackage::parse(APRICOT_SHPK_PATHS[2], &m_bytes).unwrap();
@@ -3293,7 +3472,8 @@ fn r18_water_caustics_and_params() {
     let eval = ZoneEnvironment::default().evaluate(12.0);
     let dyn_full = pack_water_parameter_dynamic(1280.0, 720.0, 2.5, true, &eval, 1.0);
     let dyn_dim = pack_water_parameter_dynamic(1280.0, 720.0, 2.5, true, &eval, 0.0);
-    let read_f32 = |buf: &[u8], off: usize| f32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
+    let read_f32 =
+        |buf: &[u8], off: usize| f32::from_le_bytes(buf[off..off + 4].try_into().unwrap());
     assert!((read_f32(&dyn_full, 0) - 2.5).abs() < 1e-5);
     assert!(read_f32(&dyn_full, 16 * 16 + 8) > read_f32(&dyn_dim, 16 * 16 + 8));
     assert!(read_f32(&dyn_full, 17 * 16) > read_f32(&dyn_dim, 17 * 16));
@@ -3418,7 +3598,10 @@ fn r18_multi_envspace_64_obb_sort_and_pack() {
 
     let fb_off = (4 + 63 * 12 + 10) * 16;
     let fb_type = u32::from_le_bytes(buf[fb_off + 12..fb_off + 16].try_into().unwrap());
-    assert_eq!(fb_type, 0, "final slot paramNum-1 must be global envSpaceType=0");
+    assert_eq!(
+        fb_type, 0,
+        "final slot paramNum-1 must be global envSpaceType=0"
+    );
 
     let eval_in = zone.evaluate_at(12.0, Vec3::new(69.0 * 0.2, 0.0, 0.0));
     assert!(
@@ -3471,13 +3654,15 @@ fn r18_bluenoise_16_and_movable_velocity() {
 
     for path in BLUE_NOISE_PATHS {
         let bytes = assets.read_bytes(path).expect("read blue noise tex");
-        let tex = Texture::from_existing(physis::Platform::Win32, &bytes)
-            .expect("parse blue noise tex");
+        let tex =
+            Texture::from_existing(physis::Platform::Win32, &bytes).expect("parse blue noise tex");
         assert_eq!(tex.width, 64, "expected 64x64 for {path}");
         assert_eq!(tex.height, 64, "expected 64x64 for {path}");
     }
 
-    let bg_bytes = assets.read_bytes("shader/sm5/shpk/bg.shpk").expect("read bg.shpk");
+    let bg_bytes = assets
+        .read_bytes("shader/sm5/shpk/bg.shpk")
+        .expect("read bg.shpk");
     let bg_pkg = ShpkPackage::parse("shader/sm5/shpk/bg.shpk", &bg_bytes).expect("parse bg.shpk");
     let subview = [xiv_crc("Default"), xiv_crc("SUB_VIEW_MAIN")];
 
@@ -3623,14 +3808,11 @@ fn r19_dof_shcd_chain_load_and_params() {
         return;
     }
     let mut assets = GameAssets::open(game).expect("open GameAssets");
-    for path in DOF_SHCD_PATHS
-        .into_iter()
-        .chain([
-            "shader/sm5/posteffect/VSSampling4.shcd",
-            "shader/sm5/posteffect/VSSampling16.shcd",
-            "shader/sm5/posteffect/DownScale2x2_Linear.shcd",
-        ])
-    {
+    for path in DOF_SHCD_PATHS.into_iter().chain([
+        "shader/sm5/posteffect/VSSampling4.shcd",
+        "shader/sm5/posteffect/VSSampling16.shcd",
+        "shader/sm5/posteffect/DownScale2x2_Linear.shcd",
+    ]) {
         let b = assets.read_bytes(path).expect("read DoF SHCD");
         let prog = ShcdProgram::parse(path, &b).expect("parse DoF SHCD");
         assert!(prog.bytecode.starts_with(b"DXBC"), "invalid DXBC in {path}");
@@ -3668,7 +3850,11 @@ fn r19_motionblur_and_output_lut_load() {
         let (w, h, d, rgba) = parse_output_lut_3d_bgrx(&b).expect("parse 3D LUT");
         assert_eq!((w, h, d), (16, 16, 16), "expected 16^3 LUT for {path}");
         assert_eq!(rgba.len(), 16 * 16 * 16 * 4);
-        assert_eq!(&rgba[0..4], &[0, 0, 0, 255], "origin black mismatch in {path}");
+        assert_eq!(
+            &rgba[0..4],
+            &[0, 0, 0, 255],
+            "origin black mismatch in {path}"
+        );
         // Entry (x=15, y=0, z=0) is saturated red input in LUT space
         let red_off = 15 * 4;
         assert!(
@@ -3756,16 +3942,11 @@ fn debug_compare_camera_matrix_roundtrip() {
 
     // Live-captured FFXIV 7.58 Scene::Camera.ViewMatrix stores 0.0 in column 3 ([3,7,11,15]).
     let live_ffxiv_view: [f32; 16] = [
-        0.6270, -0.2420, 0.7405, 0.0,
-        0.0000, 0.9505, 0.3107, 0.0,
-        -0.7790, -0.1948, 0.5959, 0.0,
+        0.6270, -0.2420, 0.7405, 0.0, 0.0000, 0.9505, 0.3107, 0.0, -0.7790, -0.1948, 0.5959, 0.0,
         3.0748, -2.9869, 0.9180, 0.0,
     ];
     let live_ffxiv_proj: [f32; 16] = [
-        1.3684, 0.0, 0.0, 0.0,
-        0.0, 2.4328, 0.0, 0.0,
-        0.0, 0.0, 0.0, -1.0,
-        0.0, 0.0, 0.1, 0.0,
+        1.3684, 0.0, 0.0, 0.0, 0.0, 2.4328, 0.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.1, 0.0,
     ];
     let live = extract_camera_from_ffxiv_matrices(
         live_ffxiv_view,
@@ -3965,15 +4146,29 @@ fn r20_waterfall_avfx_parse_and_fresnel() {
         15,
         "igene_0967_y1.avfx must keep all 15 particles including untextured Model Ptcl[1] & LightModel Ptcl[6]"
     );
-    assert_eq!(parsed.particles[0].cull_mode, 0, "Ptcl[0] CulT=3 -> double-sided");
-    assert_eq!(parsed.particles[2].cull_mode, 0, "Ptcl[2] CulT=3 -> double-sided");
+    assert_eq!(
+        parsed.particles[0].cull_mode, 0,
+        "Ptcl[0] CulT=3 -> double-sided"
+    );
+    assert_eq!(
+        parsed.particles[2].cull_mode, 0,
+        "Ptcl[2] CulT=3 -> double-sided"
+    );
 
     // Ptcl[10] (waterfall sheet) has Fresnel ColB.A=0.0, ColE.A>0 (or ColE default 1.0):
     // cb4[2] (edge_rgba, |N.V|=0) must get ColB, cb4[3] (center_rgba, |N.V|=1) must get ColE.
     let (edge, center, ctrl) = eval_fresnel_params(&parsed.particles[10], 0.0, true);
     assert_eq!(ctrl[1], 1.0);
-    assert!(edge[3] < 0.01, "ColB.A=0 must map to edge cb4[2], got {}", edge[3]);
-    assert!(center[3] > 0.9, "ColE.A=1 must map to center cb4[3], got {}", center[3]);
+    assert!(
+        edge[3] < 0.01,
+        "ColB.A=0 must map to edge cb4[2], got {}",
+        edge[3]
+    );
+    assert!(
+        center[3] > 0.9,
+        "ColE.A=1 must map to center cb4[3], got {}",
+        center[3]
+    );
 }
 
 #[test]
@@ -4048,7 +4243,10 @@ fn r21_waterfall_simple_particles_and_retail_glare_shcds() {
     assert_eq!(wp_smpl.inject_positions.len(), 4);
 
     let pool = EmitterPoolState::new(splash, splash.count, 1337);
-    assert!(!pool.is_persistent, "simple particle pool must not be persistent");
+    assert!(
+        !pool.is_persistent,
+        "simple particle pool must not be persistent"
+    );
     assert!(
         pool.particles.len() >= 10,
         "pre-warmed splash pool must have active particles, got {}",
@@ -4168,10 +4366,12 @@ fn water_ambient_single_cb_160b_layout() {
 }
 
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "remediation: split the AVFX texture/color fixtures during the domain test migration")]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "remediation: split the AVFX texture/color fixtures during the domain test migration"
+)]
 fn avfx_apricot_tcct_tcat_and_jellyfish_waterfall_parse() {
     use crate::assets::avfx::{AvfxParticleKind, parse_avfx};
-    use crate::renderer::vfx::{compute_particle_tint_rgba, windmill_quadrants};
     use crate::renderer::vfx::native_apricot::{
         APRICOT_KEY_COLOR2_AOP, APRICOT_KEY_COLOR2_COP, APRICOT_VAL_COLOR2_AOP_MAX,
         APRICOT_VAL_COLOR2_AOP_MIN, APRICOT_VAL_COLOR2_AOP_MUL, APRICOT_VAL_COLOR2_AOP_NONE,
@@ -4179,6 +4379,7 @@ fn avfx_apricot_tcct_tcat_and_jellyfish_waterfall_parse() {
         APRICOT_VAL_COLOR2_COP_MUL, APRICOT_VAL_COLOR2_COP_NONE, APRICOT_VAL_COLOR2_COP_SUB,
         ApricotSceneRequest, ApricotShpkKind, build_apricot_scene_keys,
     };
+    use crate::renderer::vfx::{compute_particle_tint_rgba, windmill_quadrants};
 
     let expected_cop = [
         (0, APRICOT_VAL_COLOR2_COP_MUL),
@@ -4251,15 +4452,29 @@ fn avfx_apricot_tcct_tcat_and_jellyfish_waterfall_parse() {
     let jf = parse_avfx(&jf_bytes);
     let lm = &jf.particles[1];
     assert!(
-        matches!(lm.kind, AvfxParticleKind::Model { is_light_model: true, .. }),
+        matches!(
+            lm.kind,
+            AvfxParticleKind::Model {
+                is_light_model: true,
+                ..
+            }
+        ),
         "expected Jellyfish Ptcl[1] LightModel, got {:?}",
         lm.kind
     );
     assert_eq!(lm.rot_base_dir, 6);
     let wm = &jf.particles[2];
     assert_eq!(wm.kind, AvfxParticleKind::Windmill);
-    assert!((wm.scale[0] - 3.0).abs() < 1e-2, "got scale[0]={}", wm.scale[0]);
-    assert!((wm.scale[1] - 3.0).abs() < 1e-2, "got scale[1]={}", wm.scale[1]);
+    assert!(
+        (wm.scale[0] - 3.0).abs() < 1e-2,
+        "got scale[0]={}",
+        wm.scale[0]
+    );
+    assert!(
+        (wm.scale[1] - 3.0).abs() < 1e-2,
+        "got scale[1]={}",
+        wm.scale[1]
+    );
     assert_eq!(wm.count, 1);
     assert_eq!(wm.windmill_uv_type, 0);
 
@@ -4269,7 +4484,13 @@ fn avfx_apricot_tcct_tcat_and_jellyfish_waterfall_parse() {
     let wf = parse_avfx(&wf_bytes);
     let wf_model = &wf.particles[2];
     assert!(
-        matches!(wf_model.kind, AvfxParticleKind::Model { is_light_model: false, .. }),
+        matches!(
+            wf_model.kind,
+            AvfxParticleKind::Model {
+                is_light_model: false,
+                ..
+            }
+        ),
         "expected Waterfall Ptcl[2] Model, got {:?}",
         wf_model.kind
     );

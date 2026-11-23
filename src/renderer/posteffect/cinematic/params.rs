@@ -5,7 +5,10 @@ use super::DOF_COC_LUT_RANGE;
 use crate::renderer::camera::write_mat4_rows;
 
 /// Packs the 192-byte (`12 * float4`) retail `cWeightSamplingParam` CB for DoF shaders.
-#[expect(clippy::too_many_arguments, reason = "remediation: preserve the individual projection and focus inputs of the DoF shader ABI")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remediation: preserve the individual projection and focus inputs of the DoF shader ABI"
+)]
 pub fn pack_dof_weight_param(
     focus_dist: f32,
     aperture_fstop: f32,

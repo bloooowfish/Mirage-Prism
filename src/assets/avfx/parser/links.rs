@@ -1,6 +1,11 @@
 use super::{EmitItemLink, decode_tag, read_f32_or_i32_le, read_i32_le};
 
-pub(super) fn parse_312b_item_links(data: &[u8], ips: usize, ipe: usize, crc_count: u8) -> Vec<EmitItemLink> {
+pub(super) fn parse_312b_item_links(
+    data: &[u8],
+    ips: usize,
+    ipe: usize,
+    crc_count: u8,
+) -> Vec<EmitItemLink> {
     const RECORD_LEN: usize = 312;
     let mut links = Vec::new();
     let mut off = ips;

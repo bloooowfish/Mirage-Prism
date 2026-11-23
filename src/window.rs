@@ -14,8 +14,8 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F12,
-    VK_LSHIFT, VK_MENU, VK_RSHIFT, VK_SHIFT, VK_TAB,
+    ReleaseCapture, SetCapture, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F12, VK_LSHIFT, VK_MENU,
+    VK_RSHIFT, VK_SHIFT, VK_TAB,
 };
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F9, VK_F10};
@@ -27,13 +27,13 @@ use windows::Win32::UI::Input::{
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRect, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, ClipCursor, CreateWindowExW,
-    DefWindowProcW, DispatchMessageW, GWLP_USERDATA, GetCursorPos,
-    GetWindowLongPtrW, IDC_ARROW, LoadCursorW, MSG, PM_REMOVE, PeekMessageW,
-    PostQuitMessage, RegisterClassExW, SW_SHOW, SetCursorPos, SetWindowLongPtrW, SetWindowTextW,
-    ShowCursor, ShowWindow, TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED,
-    WM_CHAR, WM_CLOSE, WM_DESTROY, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
-    WM_RBUTTONUP, WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+    DefWindowProcW, DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetWindowLongPtrW, IDC_ARROW,
+    LoadCursorW, MSG, PM_REMOVE, PeekMessageW, PostQuitMessage, RegisterClassExW, SW_SHOW,
+    SetCursorPos, SetWindowLongPtrW, SetWindowTextW, ShowCursor, ShowWindow, TranslateMessage,
+    WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_INPUT,
+    WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SIZE, WNDCLASSEXW,
+    WS_OVERLAPPEDWINDOW,
 };
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 use windows::Win32::UI::WindowsAndMessaging::{WM_DROPFILES, WM_SYSKEYDOWN};
@@ -66,8 +66,19 @@ struct WindowState {
     pending_dropped_ref: Option<PathBuf>,
 }
 
-#[cfg_attr(any(debug_assertions, feature = "debug-compare"), expect(clippy::too_many_arguments, clippy::cognitive_complexity, reason = "remediation: the comparison build adds camera polling and its initialization argument"))]
-#[expect(clippy::too_many_lines, clippy::undocumented_unsafe_blocks, reason = "remediation: separate message dispatch and HWND ownership in the planned window lifecycle change")]
+#[cfg_attr(
+    any(debug_assertions, feature = "debug-compare"),
+    expect(
+        clippy::too_many_arguments,
+        clippy::cognitive_complexity,
+        reason = "remediation: the comparison build adds camera polling and its initialization argument"
+    )
+)]
+#[expect(
+    clippy::too_many_lines,
+    clippy::undocumented_unsafe_blocks,
+    reason = "remediation: separate message dispatch and HWND ownership in the planned window lifecycle change"
+)]
 pub fn run_interactive(
     width: u32,
     height: u32,
@@ -165,7 +176,11 @@ pub fn run_interactive(
     });
 
     unsafe {
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&mut *state as *mut WindowState) as isize);
+        SetWindowLongPtrW(
+            hwnd,
+            GWLP_USERDATA,
+            (&mut *state as *mut WindowState) as isize,
+        );
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
         DragAcceptFiles(hwnd, true);
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -227,13 +242,12 @@ pub fn run_interactive(
                 .map(|d| d.as_millis())
                 .unwrap_or(0);
             #[cfg(any(debug_assertions, feature = "debug-compare"))]
-            let out_file = screenshot_dir.join(
-                crate::debug_compare::format_debug_capture_filename(
+            let out_file =
+                screenshot_dir.join(crate::debug_compare::format_debug_capture_filename(
                     &state.camera,
                     &state.options,
                     ts,
-                ),
-            );
+                ));
             #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
             let out_file = screenshot_dir.join(format!("shot-{ts}.png"));
             if let Err(err) = renderer.save_png(&out_file) {
@@ -364,16 +378,56 @@ pub fn run_interactive(
                 "Mirage Prism | {fps:.1} FPS ({ms:.2} ms) | draws={} | UI_L={ui_light} (pkt {}) | ET={et_h:02}:{et_m:02} | {mode_name} | F={} P={} OSH={} VFX={} LS={} AO={} SH={} BL={} TAA={} FX={} | cam=({:.1},{:.1},{:.1}){cap_tag}{sprint_tag}{compare_tag}",
                 renderer.last_draw_calls(),
                 state.options.light_level,
-                if state.options.show_furniture { "on" } else { "off" },
-                if state.options.enable_point_lights { "on" } else { "off" },
-                if state.options.enable_omni_shadows { "on" } else { "off" },
-                if state.options.enable_vfx { "on" } else { "off" },
-                if state.options.enable_lightshafts { "on" } else { "off" },
-                if state.options.enable_gtao { "on" } else { "off" },
-                if state.options.enable_shadows { "on" } else { "off" },
-                if state.options.enable_bloom { "on" } else { "off" },
-                if state.options.enable_taa { "on" } else { "off" },
-                if state.options.enable_fxaa { "on" } else { "off" },
+                if state.options.show_furniture {
+                    "on"
+                } else {
+                    "off"
+                },
+                if state.options.enable_point_lights {
+                    "on"
+                } else {
+                    "off"
+                },
+                if state.options.enable_omni_shadows {
+                    "on"
+                } else {
+                    "off"
+                },
+                if state.options.enable_vfx {
+                    "on"
+                } else {
+                    "off"
+                },
+                if state.options.enable_lightshafts {
+                    "on"
+                } else {
+                    "off"
+                },
+                if state.options.enable_gtao {
+                    "on"
+                } else {
+                    "off"
+                },
+                if state.options.enable_shadows {
+                    "on"
+                } else {
+                    "off"
+                },
+                if state.options.enable_bloom {
+                    "on"
+                } else {
+                    "off"
+                },
+                if state.options.enable_taa {
+                    "on"
+                } else {
+                    "off"
+                },
+                if state.options.enable_fxaa {
+                    "on"
+                } else {
+                    "off"
+                },
                 state.camera.pos.x,
                 state.camera.pos.y,
                 state.camera.pos.z,
@@ -410,7 +464,10 @@ fn debug_mode_name(mode: u32) -> &'static str {
     }
 }
 
-#[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: move capture and cursor side effects outside the mutable drag-state borrow")]
+#[expect(
+    clippy::undocumented_unsafe_blocks,
+    reason = "remediation: move capture and cursor side effects outside the mutable drag-state borrow"
+)]
 fn begin_drag(hwnd: HWND, state: &mut WindowState) {
     if state.dragging {
         return;
@@ -432,7 +489,10 @@ fn begin_drag(hwnd: HWND, state: &mut WindowState) {
     state.dragging = true;
 }
 
-#[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: ReleaseCapture can reenter the window procedure while drag state is borrowed")]
+#[expect(
+    clippy::undocumented_unsafe_blocks,
+    reason = "remediation: ReleaseCapture can reenter the window procedure while drag state is borrowed"
+)]
 fn end_drag(state: &mut WindowState) {
     if !state.dragging && !state.cursor_hidden {
         return;
@@ -452,8 +512,17 @@ fn end_drag(state: &mut WindowState) {
     }
 }
 
-#[expect(clippy::too_many_lines, clippy::undocumented_unsafe_blocks, reason = "remediation: split message decoding from state access to handle reentrant Win32 callbacks")]
-unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+#[expect(
+    clippy::too_many_lines,
+    clippy::undocumented_unsafe_blocks,
+    reason = "remediation: split message decoding from state access to handle reentrant Win32 callbacks"
+)]
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut WindowState;
     if ptr.is_null() {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
@@ -537,13 +606,17 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_LBUTTONUP => {
             let (x, y) = lparam_mouse_pos(lparam);
-            state.ui.on_mouse_button(x, y, PointerButton::Primary, false);
+            state
+                .ui
+                .on_mouse_button(x, y, PointerButton::Primary, false);
             end_drag(state);
             LRESULT(0)
         }
         WM_RBUTTONDOWN => {
             let (x, y) = lparam_mouse_pos(lparam);
-            state.ui.on_mouse_button(x, y, PointerButton::Secondary, true);
+            state
+                .ui
+                .on_mouse_button(x, y, PointerButton::Secondary, true);
             if !state.ui.wants_pointer() {
                 begin_drag(hwnd, state);
             }
@@ -551,7 +624,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         WM_RBUTTONUP => {
             let (x, y) = lparam_mouse_pos(lparam);
-            state.ui.on_mouse_button(x, y, PointerButton::Secondary, false);
+            state
+                .ui
+                .on_mouse_button(x, y, PointerButton::Secondary, false);
             end_drag(state);
             LRESULT(0)
         }
@@ -682,7 +757,8 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                             state.options.enable_lightshafts = !state.options.enable_lightshafts;
                         }
                         b'U' => {
-                            state.options.enable_auto_exposure = !state.options.enable_auto_exposure;
+                            state.options.enable_auto_exposure =
+                                !state.options.enable_auto_exposure;
                         }
                         b'B' => {
                             state.options.enable_bloom = !state.options.enable_bloom;
@@ -714,10 +790,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
         WM_SYSKEYDOWN => {
             let repeat = (lparam.0 & (1 << 30)) != 0;
-            if !repeat
-                && VIRTUAL_KEY(wparam.0 as u16) == VK_F10
-                && !state.ui.wants_keyboard()
-            {
+            if !repeat && VIRTUAL_KEY(wparam.0 as u16) == VK_F10 && !state.ui.wants_keyboard() {
                 state.debug_compare.toggle_sync();
                 return LRESULT(0);
             }

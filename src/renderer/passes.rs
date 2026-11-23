@@ -27,7 +27,10 @@ use crate::assets::env::EvaluatedEnv;
 use crate::renderer::camera::{Camera, pack_common_parameter_scaled};
 
 impl Renderer {
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     fn bind_dummy_vbs(&self) {
         let dummy_zero_strides = [0u32, 0u32];
         let dummy_zero_offsets = [0u32, 0u32];
@@ -64,11 +67,12 @@ impl Renderer {
         update_dynamic_buffer(&self.ctx, &self.cb_ambient_single, &single_amb)
     }
 
-
-
-
     #[allow(clippy::too_many_arguments)]
-    #[expect(clippy::too_many_lines, clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::too_many_lines,
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub(super) fn render_gbuffer_pass(
         &mut self,
         camera: &Camera,
@@ -84,12 +88,7 @@ impl Renderer {
         prev_elapsed_sec: f32,
         options: RenderOptions,
     ) -> Result<()> {
-        self.collect_visible_opaque_batches(
-            frustum,
-            camera.pos,
-            use_hiz,
-            options.show_furniture,
-        );
+        self.collect_visible_opaque_batches(frustum, camera.pos, use_hiz, options.show_furniture);
 
         let rtvs: [Option<ID3D11RenderTargetView>; 5] = [
             Some(self.targets.gbuf_rtv[0].clone()),
@@ -302,7 +301,10 @@ impl Renderer {
         Ok(())
     }
 
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub(super) fn render_viewpos_and_gtao(
         &mut self,
         camera: &Camera,
@@ -374,7 +376,10 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub(super) fn render_bank1_pass(
         &mut self,
         camera: &Camera,
@@ -429,12 +434,8 @@ impl Renderer {
             }
             self.ctx
                 .CopyResource(&self.bank1.depth_tex, &self.targets.depth_tex);
-            self.ctx.ClearDepthStencilView(
-                &self.bank1.depth_dsv,
-                D3D11_CLEAR_STENCIL.0,
-                0.0,
-                0,
-            );
+            self.ctx
+                .ClearDepthStencilView(&self.bank1.depth_dsv, D3D11_CLEAR_STENCIL.0, 0.0, 0);
             self.ctx
                 .OMSetRenderTargets(Some(&rtvs), Some(&self.bank1.depth_dsv));
             self.ctx
@@ -512,7 +513,11 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[expect(clippy::too_many_lines, clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::too_many_lines,
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub(super) fn render_composite_and_forward(
         &mut self,
         camera: &Camera,
@@ -809,7 +814,8 @@ impl Renderer {
                 );
                 self.ctx
                     .OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
-                self.ctx.OMSetDepthStencilState(&self.ds_water_surface, 0x40);
+                self.ctx
+                    .OMSetDepthStencilState(&self.ds_water_surface, 0x40);
                 self.ctx
                     .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             }
@@ -1003,7 +1009,10 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub(super) fn render_post_or_debug(
         &mut self,
         camera: &Camera,
@@ -1124,7 +1133,11 @@ impl Renderer {
                 width: w,
                 height: h,
             };
-            update_dynamic_buffer(&self.ctx, &self.cb_present, bytemuck::bytes_of(&present_param))?;
+            update_dynamic_buffer(
+                &self.ctx,
+                &self.cb_present,
+                bytemuck::bytes_of(&present_param),
+            )?;
 
             unsafe {
                 self.ctx.RSSetViewports(Some(&[*vp]));
@@ -1167,7 +1180,10 @@ impl Renderer {
         Ok(())
     }
 
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub fn save_png(&self, out_path: &Path) -> Result<()> {
         if let Some(parent) = out_path.parent()
             && !parent.as_os_str().is_empty()

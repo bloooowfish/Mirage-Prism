@@ -8,12 +8,12 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_COMPARISON_GREATER_EQUAL, D3D11_COMPARISON_NOT_EQUAL, D3D11_CULL_FRONT,
     D3D11_DEPTH_STENCIL_DESC, D3D11_DEPTH_STENCIL_VIEW_DESC, D3D11_DEPTH_STENCILOP_DESC,
     D3D11_DEPTH_WRITE_MASK_ALL, D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_DSV_DIMENSION_TEXTURE2D,
-    D3D11_FILL_SOLID, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_STENCIL_OP_DECR,
-    D3D11_STENCIL_OP_INCR, D3D11_STENCIL_OP_KEEP, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT,
-    D3D11_VIEWPORT, ID3D11BlendState, ID3D11Buffer, ID3D11DepthStencilState,
-    ID3D11DepthStencilView, ID3D11Device, ID3D11DeviceContext, ID3D11GeometryShader,
-    ID3D11InputLayout, ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView,
-    ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11VertexShader,
+    D3D11_FILL_SOLID, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_STENCIL_OP_DECR, D3D11_STENCIL_OP_INCR,
+    D3D11_STENCIL_OP_KEEP, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT,
+    ID3D11BlendState, ID3D11Buffer, ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device,
+    ID3D11DeviceContext, ID3D11GeometryShader, ID3D11InputLayout, ID3D11PixelShader,
+    ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
+    ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R24G8_TYPELESS,
@@ -157,10 +157,26 @@ impl WaterCausticsPipeline {
 
         let prism_vs_bc = pkg.vertex_shaders[0].bytecode.clone();
         let vs_prism = create_vs(device, &prism_vs_bc, "watercaustics VS[0]")?;
-        let gs_stencil = create_gs(device, &pkg.geometry_shaders[0].bytecode, "watercaustics GS[0]")?;
-        let ps_stencil = create_ps(device, &pkg.pixel_shaders[0].bytecode, "watercaustics PS[0]")?;
-        let gs_height = create_gs(device, &pkg.geometry_shaders[1].bytecode, "watercaustics GS[1]")?;
-        let ps_height = create_ps(device, &pkg.pixel_shaders[1].bytecode, "watercaustics PS[1]")?;
+        let gs_stencil = create_gs(
+            device,
+            &pkg.geometry_shaders[0].bytecode,
+            "watercaustics GS[0]",
+        )?;
+        let ps_stencil = create_ps(
+            device,
+            &pkg.pixel_shaders[0].bytecode,
+            "watercaustics PS[0]",
+        )?;
+        let gs_height = create_gs(
+            device,
+            &pkg.geometry_shaders[1].bytecode,
+            "watercaustics GS[1]",
+        )?;
+        let ps_height = create_ps(
+            device,
+            &pkg.pixel_shaders[1].bytecode,
+            "watercaustics PS[1]",
+        )?;
 
         let ps_depth_down = load_shcd_ps(
             device,
@@ -218,8 +234,16 @@ impl WaterCausticsPipeline {
         )?;
         let ds_disabled = create_disabled_ds(device)?;
         // Retail prism geometry uses clockwise outward winding (FrontCounterClockwise = false).
-        let rs_cw_cull_front =
-            create_rasterizer_state(device, D3D11_FILL_SOLID, D3D11_CULL_FRONT, false, false, 0, 0.0, 0.0)?;
+        let rs_cw_cull_front = create_rasterizer_state(
+            device,
+            D3D11_FILL_SOLID,
+            D3D11_CULL_FRONT,
+            false,
+            false,
+            0,
+            0.0,
+            0.0,
+        )?;
 
         let mut blend_desc = D3D11_BLEND_DESC::default();
         blend_desc.RenderTarget[0] = D3D11_RENDER_TARGET_BLEND_DESC {
@@ -283,9 +307,18 @@ impl WaterCausticsPipeline {
         Ok(())
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: group the caustic prism and composite pass inputs")]
-    #[expect(clippy::too_many_lines, reason = "remediation: extract the caustic volume draw, blur and final composite")]
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: document the individual D3D11 bindings when splitting render into draw stages")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: group the caustic prism and composite pass inputs"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "remediation: extract the caustic volume draw, blur and final composite"
+    )]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: document the individual D3D11 bindings when splitting render into draw stages"
+    )]
     pub fn render<F>(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -358,7 +391,13 @@ impl WaterCausticsPipeline {
             ctx.OMSetRenderTargets(None, Some(&self.targets.depth_dsv));
             ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             ctx.IASetInputLayout(comp_layout);
-            ctx.IASetVertexBuffers(0, 1, Some(&Some(comp_vb.clone())), Some(&comp_stride), Some(&comp_off));
+            ctx.IASetVertexBuffers(
+                0,
+                1,
+                Some(&Some(comp_vb.clone())),
+                Some(&comp_stride),
+                Some(&comp_off),
+            );
             ctx.VSSetShader(&self.vs_render, None);
             ctx.GSSetShader(None, None);
             ctx.PSSetShader(&self.ps_depth_down, None);
@@ -422,13 +461,16 @@ impl WaterCausticsPipeline {
             );
             ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             ctx.IASetInputLayout(comp_layout);
-            ctx.IASetVertexBuffers(0, 1, Some(&Some(comp_vb.clone())), Some(&comp_stride), Some(&comp_off));
+            ctx.IASetVertexBuffers(
+                0,
+                1,
+                Some(&Some(comp_vb.clone())),
+                Some(&comp_stride),
+                Some(&comp_off),
+            );
             ctx.VSSetShader(&self.vs_render, None);
             ctx.PSSetShader(&self.ps_render, None);
-            ctx.PSSetConstantBuffers(
-                0,
-                Some(&[Some(cb_camera.clone()), Some(cb_water.clone())]),
-            );
+            ctx.PSSetConstantBuffers(0, Some(&[Some(cb_camera.clone()), Some(cb_water.clone())]));
             let srvs = [
                 Some(caustics_3d_srv.clone()),
                 Some(view_pos_srv.clone()),

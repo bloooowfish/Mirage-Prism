@@ -158,10 +158,7 @@ fn eval_curve(keys: &[TmfcKeyframe], t: f32, fallback: f32) -> f32 {
             let h10 = s3 - 2.0 * s2 + s;
             let h01 = -2.0 * s3 + 3.0 * s2;
             let h11 = s3 - s2;
-            h00 * a.value
-                + h10 * (a.out_tangent * dt)
-                + h01 * b.value
-                + h11 * (b.in_tangent * dt)
+            h00 * a.value + h10 * (a.out_tangent * dt) + h01 * b.value + h11 * (b.in_tangent * dt)
         }
         // Mode 1: Linear interpolation.
         1 => a.value + (b.value - a.value) * s,
@@ -268,7 +265,10 @@ pub struct SgTransformTimer {
     pub target: [f32; 3],
     pub random_range: f32,
     pub period1_sec: f32,
-    #[expect(dead_code, reason = "preserves the second authored transform-controller period")]
+    #[expect(
+        dead_code,
+        reason = "preserves the second authored transform-controller period"
+    )]
     pub period2_sec: f32,
     pub curve_mode: u8,
     pub repeat_mode: u8,
@@ -335,9 +335,8 @@ impl SgTransformTimer {
         for (c, slot) in out.iter_mut().enumerate() {
             let mut tv = self.target[c];
             if self.random_range.abs() > 1e-6 && tv.abs() > 1e-6 {
-                let h = det_unit_f32(
-                    seed ^ cycle.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (c as u64 + 1),
-                );
+                let h =
+                    det_unit_f32(seed ^ cycle.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (c as u64 + 1));
                 tv -= tv * self.random_range * h;
             }
             *slot = sign * tv * s;
@@ -385,7 +384,10 @@ pub struct SgRotationController {
     pub axis: u8,
     /// Signed frames per full 360° revolution at 30 fps.
     pub period_frames: f32,
-    #[expect(dead_code, reason = "preserves the authored rotation-controller ramp duration")]
+    #[expect(
+        dead_code,
+        reason = "preserves the authored rotation-controller ramp duration"
+    )]
     pub ramp_frames: f32,
 }
 
@@ -506,7 +508,10 @@ pub struct DynamicNodeTrack {
 }
 
 impl DynamicNodeTrack {
-    #[expect(dead_code, reason = "retains the full authored controller-presence predicate before per-instance filtering")]
+    #[expect(
+        dead_code,
+        reason = "retains the full authored controller-presence predicate before per-instance filtering"
+    )]
     pub fn has_any_track(&self) -> bool {
         self.tmfc.is_some()
             || !self.tmfc_tracks.is_empty()
@@ -859,8 +864,16 @@ fn parse_color_timer(data: &[u8], desc: usize, rel_off: i32) -> Option<SgColorTi
     }
     let s_int = read_f32(data, tm + 0x08).unwrap_or(1.0);
     let e_int = read_f32(data, tm + 0x10).unwrap_or(1.0);
-    let s_int = if s_int.is_finite() { s_int.max(0.0) } else { 1.0 };
-    let e_int = if e_int.is_finite() { e_int.max(0.0) } else { 1.0 };
+    let s_int = if s_int.is_finite() {
+        s_int.max(0.0)
+    } else {
+        1.0
+    };
+    let e_int = if e_int.is_finite() {
+        e_int.max(0.0)
+    } else {
+        1.0
+    };
     // Retail `0x14079a040`: linear HDR intensity multiplier applied to linearized sRGB byte color.
     let start_linear = [
         (f32::from(data[tm + 4]) / 255.0).powi(2) * s_int,
@@ -953,7 +966,12 @@ impl ParsedTmbNode {
     }
 }
 
-#[expect(clippy::too_many_arguments, clippy::too_many_lines, clippy::cognitive_complexity, reason = "remediation: separate TMLB decoding and controller track construction")]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "remediation: separate TMLB decoding and controller track construction"
+)]
 fn apply_timeline(
     data: &[u8],
     tp: usize,
@@ -1378,8 +1396,10 @@ fn collect_layer_sg_overrides(
     layer_off: usize,
     out: &mut HashMap<u32, HashMap<u32, bool>>,
 ) {
-    let (Ok(obj_rel), Ok(obj_cnt)) = (read_i32(data, layer_off + 8), read_i32(data, layer_off + 12))
-    else {
+    let (Ok(obj_rel), Ok(obj_cnt)) = (
+        read_i32(data, layer_off + 8),
+        read_i32(data, layer_off + 12),
+    ) else {
         return;
     };
     let Some(obj_base) = layer_off.checked_add_signed(obj_rel as isize) else {
@@ -1409,7 +1429,8 @@ fn collect_layer_sg_overrides(
                 let mut map = HashMap::new();
                 for m in 0..ov_cnt as usize {
                     let rec = rec_base + m * 12;
-                    if let (Ok(member_id), Ok(flags)) = (read_u32(data, rec), read_u32(data, rec + 4))
+                    if let (Ok(member_id), Ok(flags)) =
+                        (read_u32(data, rec), read_u32(data, rec + 4))
                     {
                         if (flags & 0x04) != 0 {
                             map.insert(member_id, false);

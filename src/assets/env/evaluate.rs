@@ -29,10 +29,16 @@ pub(super) fn blend_evaluated_env(dst: &mut EvaluatedEnv, src: &EvaluatedEnv, t:
     dst.color_filter_saturation = lerp(dst.color_filter_saturation, src.color_filter_saturation, t);
     dst.color_filter_brightness = lerp(dst.color_filter_brightness, src.color_filter_brightness, t);
     dst.color_filter_contrast = lerp(dst.color_filter_contrast, src.color_filter_contrast, t);
-    dst.color_filter_black_point =
-        lerp(dst.color_filter_black_point, src.color_filter_black_point, t);
-    dst.color_filter_white_point =
-        lerp(dst.color_filter_white_point, src.color_filter_white_point, t);
+    dst.color_filter_black_point = lerp(
+        dst.color_filter_black_point,
+        src.color_filter_black_point,
+        t,
+    );
+    dst.color_filter_white_point = lerp(
+        dst.color_filter_white_point,
+        src.color_filter_white_point,
+        t,
+    );
     dst.color_filter.strength = dst.color_filter_strength;
     dst.color_filter.saturation = dst.color_filter_saturation;
     dst.color_filter.brightness = dst.color_filter_brightness;
@@ -59,7 +65,11 @@ pub(super) fn lerp(a: f32, b: f32, t: f32) -> f32 {
 }
 
 pub(super) fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)]
+    [
+        lerp(a[0], b[0], t),
+        lerp(a[1], b[1], t),
+        lerp(a[2], b[2], t),
+    ]
 }
 
 pub(super) fn lerp4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {

@@ -9,10 +9,10 @@ use glam::{Mat4, Vec3, Vec4};
 use windows::Win32::Graphics::Direct3D::D3D11_SRV_DIMENSION_TEXTURE2D;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_DEPTH_STENCIL, D3D11_BIND_SHADER_RESOURCE, D3D11_CLEAR_DEPTH,
-    D3D11_DEPTH_STENCIL_VIEW_DESC, D3D11_DSV_DIMENSION_TEXTURE2D,
-    D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT,
-    ID3D11Buffer, ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device,
-    ID3D11DeviceContext, ID3D11RasterizerState, ID3D11ShaderResourceView,
+    D3D11_DEPTH_STENCIL_VIEW_DESC, D3D11_DSV_DIMENSION_TEXTURE2D, D3D11_SHADER_RESOURCE_VIEW_DESC,
+    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT, ID3D11Buffer,
+    ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device, ID3D11DeviceContext,
+    ID3D11RasterizerState, ID3D11ShaderResourceView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_TYPELESS,
@@ -79,7 +79,10 @@ pub struct BakedLocalShadow {
     pub near: f32,
     pub far: f32,
     pub owner_furniture_id: Option<u32>,
-    #[expect(dead_code, reason = "remediation: baked entries carry source light classification for local-shadow maintenance")]
+    #[expect(
+        dead_code,
+        reason = "remediation: baked entries carry source light classification for local-shadow maintenance"
+    )]
     pub is_chandelier: bool,
 }
 
@@ -152,9 +155,9 @@ impl OmniShadowBank {
 
     pub fn update_fades(&mut self, lights: &[SceneLight], cam_pos: Vec3, dt_sec: f32) {
         for entry in &mut self.baked {
-            let active = lights.get(entry.light_idx).is_some_and(|l| {
-                light_signed_distance(l, cam_pos) <= MAX_LOCAL_SHADOW_DISTANCE
-            });
+            let active = lights
+                .get(entry.light_idx)
+                .is_some_and(|l| light_signed_distance(l, cam_pos) <= MAX_LOCAL_SHADOW_DISTANCE);
             entry.fade = step_shadow_fade(entry.fade, active, dt_sec);
         }
     }
@@ -165,8 +168,14 @@ impl OmniShadowBank {
             .and_then(|&i| self.baked.get(i))
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: share the local shadow depth pass resources across bakers")]
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: document the individual D3D11 bindings when splitting bake_all into draw stages")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: share the local shadow depth pass resources across bakers"
+    )]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: document the individual D3D11 bindings when splitting bake_all into draw stages"
+    )]
     pub fn bake_all(
         &self,
         ctx: &ID3D11DeviceContext,
@@ -272,7 +281,8 @@ impl OmniShadowBank {
                     };
                     let [hx, hy] = entry.plane_half_extents;
                     let proj = ortho_rh_d3d11(-hx, hx, -hy, hy, entry.near, entry.far);
-                    let view = shadow_look_at_rh_dir(entry.light_pos, entry.light_dir, entry.light_up);
+                    let view =
+                        shadow_look_at_rh_dir(entry.light_pos, entry.light_dir, entry.light_up);
                     render_depth_batches(
                         ctx,
                         vp,
@@ -299,8 +309,14 @@ impl OmniShadowBank {
         Ok(())
     }
 
-    #[expect(clippy::too_many_arguments, reason = "remediation: share the local shadow depth pass resources across bakers")]
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: document the individual D3D11 bindings when splitting rebake_plane_shadows into draw stages")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: share the local shadow depth pass resources across bakers"
+    )]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: document the individual D3D11 bindings when splitting rebake_plane_shadows into draw stages"
+    )]
     pub fn rebake_plane_shadows(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -390,9 +406,18 @@ impl OmniShadowBank {
 
     /// Incrementally re-bakes local shadow maps affected by animated lights or animated shadow casters.
     /// Returns `true` when every affected shadow map has been updated for the current animation state.
-    #[expect(clippy::too_many_arguments, reason = "remediation: separate dirty scheduling from local shadow draw submission")]
-    #[expect(clippy::too_many_lines, reason = "remediation: separate local shadow dirty scheduling from depth submission")]
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: document the individual D3D11 bindings when splitting rebake_dynamic_shadows into draw stages")]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "remediation: separate dirty scheduling from local shadow draw submission"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "remediation: separate local shadow dirty scheduling from depth submission"
+    )]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: document the individual D3D11 bindings when splitting rebake_dynamic_shadows into draw stages"
+    )]
     pub fn rebake_dynamic_shadows(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -496,8 +521,7 @@ impl OmniShadowBank {
                         entry.light_dir = l.direction;
                         let proj =
                             perspective_rh_d3d11(entry.spot_fov_rad, 1.0, entry.near, entry.far);
-                        let view =
-                            shadow_look_at_rh_dir(entry.light_pos, entry.light_dir, Vec3::Y);
+                        let view = shadow_look_at_rh_dir(entry.light_pos, entry.light_dir, Vec3::Y);
                         entry.face_world_to_atlas[0] = tex_bias * proj * view;
                     }
                     BakedShadowKind::Plane => {
@@ -520,8 +544,12 @@ impl OmniShadowBank {
             }
             match entry.kind {
                 BakedShadowKind::Omni => {
-                    let proj =
-                        perspective_rh_d3d11(TETRA_FOV_DEG.to_radians(), 1.0, entry.near, entry.far);
+                    let proj = perspective_rh_d3d11(
+                        TETRA_FOV_DEG.to_radians(),
+                        1.0,
+                        entry.near,
+                        entry.far,
+                    );
                     for (face_idx, &dir) in TETRA_FACES.iter().enumerate() {
                         let vp = D3D11_VIEWPORT {
                             TopLeftX: (face_idx % 2) as f32 * entry.tile_size as f32,
@@ -655,7 +683,11 @@ pub fn compute_plane_skew(
 
 pub fn pack_omni_shadow_param(entry: &BakedLocalShadow, inv_cam_view: Mat4) -> [u8; 672] {
     let mut rows = [[0.0f32; 4]; 42];
-    let face_count = if entry.kind == BakedShadowKind::Omni { 4 } else { 1 };
+    let face_count = if entry.kind == BakedShadowKind::Omni {
+        4
+    } else {
+        1
+    };
     for k in 0..face_count {
         let view_to_atlas = entry.face_world_to_atlas[k] * inv_cam_view;
         write_mat4_rows(&mut rows, k * 4, view_to_atlas, 4);
@@ -965,7 +997,10 @@ fn create_depth_target(
     Ok((dsv.unwrap(), srv.unwrap()))
 }
 
-#[expect(clippy::too_many_arguments, reason = "remediation: extract a shared local shadow depth draw context")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "remediation: extract a shared local shadow depth draw context"
+)]
 fn render_depth_batches(
     ctx: &ID3D11DeviceContext,
     vp: D3D11_VIEWPORT,
@@ -1013,7 +1048,8 @@ fn render_depth_batches(
                 && inst.cast_omni_shadow
                 && !should_exclude_self_shadow(owner_furniture_id, inst.owner_furniture_id)
                 && (show_furniture || !inst.is_furniture)
-                && (inst.always_visible || light_frustum.intersects_aabb(inst.aabb_min, inst.aabb_max))
+                && (inst.always_visible
+                    || light_frustum.intersects_aabb(inst.aabb_min, inst.aabb_max))
             {
                 active_indices.push(i);
             }

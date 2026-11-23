@@ -154,15 +154,22 @@ pub(crate) fn build_unit_box_mesh() -> (Vec<[f32; 3]>, Vec<u16>) {
     (verts, indices)
 }
 
-#[expect(clippy::too_many_lines, reason = "remediation: separate loading and initialization by native pipeline")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "remediation: separate loading and initialization by native pipeline"
+)]
 pub(super) fn create_native_passes(
     device: &ID3D11Device,
     assets: &mut GameAssets,
     shaders: &mut ShaderCache,
 ) -> Result<NativePasses> {
-    let quad_verts: [f32; 12] = [-1.0, 1.0, 1.0, 1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, 1.0];
+    let quad_verts: [f32; 12] = [
+        -1.0, 1.0, 1.0, 1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, 1.0,
+    ];
     let quad_indices: [u16; 6] = [1, 0, 2, 2, 3, 1];
-    let comp_verts: [f32; 12] = [-1.0, -1.0, 0.5, 1.0, 3.0, -1.0, 0.5, 1.0, -1.0, 3.0, 0.5, 1.0];
+    let comp_verts: [f32; 12] = [
+        -1.0, -1.0, 0.5, 1.0, 3.0, -1.0, 0.5, 1.0, -1.0, 3.0, 0.5, 1.0,
+    ];
 
     let quad_vb = create_immutable_buffer(
         device,
@@ -273,15 +280,23 @@ pub(super) fn create_native_passes(
     };
 
     shaders.load_shpk(assets, "createviewposition.shpk")?;
-    let vp_vs_bc = shaders.get_shpk("createviewposition.shpk").unwrap().vertex_shaders[0]
+    let vp_vs_bc = shaders
+        .get_shpk("createviewposition.shpk")
+        .unwrap()
+        .vertex_shaders[0]
         .bytecode
         .clone();
-    let viewpos_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/createviewposition.shpk", 0)?;
-    let viewpos_ps = shaders.get_or_create_ps(device, "shader/sm5/shpk/createviewposition.shpk", 0)?;
+    let viewpos_vs =
+        shaders.get_or_create_vs(device, "shader/sm5/shpk/createviewposition.shpk", 0)?;
+    let viewpos_ps =
+        shaders.get_or_create_ps(device, "shader/sm5/shpk/createviewposition.shpk", 0)?;
     let viewpos_layout = create_pos3_layout(&vp_vs_bc)?;
 
     shaders.load_shpk(assets, "directionalshadow.shpk")?;
-    let ds_vs_bc = shaders.get_shpk("directionalshadow.shpk").unwrap().vertex_shaders[0]
+    let ds_vs_bc = shaders
+        .get_shpk("directionalshadow.shpk")
+        .unwrap()
+        .vertex_shaders[0]
         .bytecode
         .clone();
     let dirshadow_vs =
@@ -291,7 +306,10 @@ pub(super) fn create_native_passes(
     let dirshadow_layout = create_pos3_layout(&ds_vs_bc)?;
 
     shaders.load_shpk(assets, "directionallighting.shpk")?;
-    let dir_vs_bc = shaders.get_shpk("directionallighting.shpk").unwrap().vertex_shaders[0]
+    let dir_vs_bc = shaders
+        .get_shpk("directionallighting.shpk")
+        .unwrap()
+        .vertex_shaders[0]
         .bytecode
         .clone();
     let dir_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/directionallighting.shpk", 0)?;
@@ -306,10 +324,16 @@ pub(super) fn create_native_passes(
     let dir_layout = create_pos3_layout(&dir_vs_bc)?;
 
     shaders.load_shpk(assets, "pointlighting.shpk")?;
-    let point_vs_bc = shaders.get_shpk("pointlighting.shpk").unwrap().vertex_shaders[0]
+    let point_vs_bc = shaders
+        .get_shpk("pointlighting.shpk")
+        .unwrap()
+        .vertex_shaders[0]
         .bytecode
         .clone();
-    let point_vol_vs_bc = shaders.get_shpk("pointlighting.shpk").unwrap().vertex_shaders[2]
+    let point_vol_vs_bc = shaders
+        .get_shpk("pointlighting.shpk")
+        .unwrap()
+        .vertex_shaders[2]
         .bytecode
         .clone();
     let point_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/pointlighting.shpk", 0)?;
@@ -333,10 +357,16 @@ pub(super) fn create_native_passes(
     let point_vol_layout = create_pos3_layout(&point_vol_vs_bc)?;
 
     shaders.load_shpk(assets, "spotlighting.shpk")?;
-    let spot_vs_bc = shaders.get_shpk("spotlighting.shpk").unwrap().vertex_shaders[0]
+    let spot_vs_bc = shaders
+        .get_shpk("spotlighting.shpk")
+        .unwrap()
+        .vertex_shaders[0]
         .bytecode
         .clone();
-    let spot_vol_vs_bc = shaders.get_shpk("spotlighting.shpk").unwrap().vertex_shaders[2]
+    let spot_vol_vs_bc = shaders
+        .get_shpk("spotlighting.shpk")
+        .unwrap()
+        .vertex_shaders[2]
         .bytecode
         .clone();
     let spot_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/spotlighting.shpk", 0)?;
@@ -375,7 +405,10 @@ pub(super) fn create_native_passes(
     let spot_vol_layout = create_pos3_layout(&spot_vol_vs_bc)?;
 
     shaders.load_shpk(assets, "planelighting.shpk")?;
-    let plane_vs_bc = shaders.get_shpk("planelighting.shpk").unwrap().vertex_shaders[0]
+    let plane_vs_bc = shaders
+        .get_shpk("planelighting.shpk")
+        .unwrap()
+        .vertex_shaders[0]
         .bytecode
         .clone();
     let plane_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/planelighting.shpk", 0)?;
@@ -412,7 +445,10 @@ pub(super) fn create_native_passes(
     let plane_layout = create_pos3_layout(&plane_vs_bc)?;
 
     shaders.load_shpk(assets, "linelighting.shpk")?;
-    let line_vol_vs_bc = shaders.get_shpk("linelighting.shpk").unwrap().vertex_shaders[0]
+    let line_vol_vs_bc = shaders
+        .get_shpk("linelighting.shpk")
+        .unwrap()
+        .vertex_shaders[0]
         .bytecode
         .clone();
     let line_vol_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/linelighting.shpk", 0)?;
@@ -434,7 +470,10 @@ pub(super) fn create_native_passes(
     ];
 
     shaders.load_shpk(assets, "bg_composite.shpk")?;
-    let comp_vs_bc = shaders.get_shpk("bg_composite.shpk").unwrap().vertex_shaders[0]
+    let comp_vs_bc = shaders
+        .get_shpk("bg_composite.shpk")
+        .unwrap()
+        .vertex_shaders[0]
         .bytecode
         .clone();
     let comp_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/bg_composite.shpk", 0)?;

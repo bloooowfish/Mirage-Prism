@@ -1,5 +1,8 @@
 #[test]
-#[expect(clippy::cognitive_complexity, reason = "remediation: separate transform-controller scenarios during the SGB test migration")]
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "remediation: separate transform-controller scenarios during the SGB test migration"
+)]
 fn r18_sg_transform_controller_curves_and_modes() {
     use crate::scene::sgb_timeline::{SgTransformTimer, eval_sg_curve, sg_frames_to_sec};
 
@@ -109,13 +112,22 @@ fn r18_sg_transform_controller_curves_and_modes() {
     let c0 = rand_timer.eval_delta(1.0, true, 42)[1];
     let c1 = rand_timer.eval_delta(3.0, true, 42)[1];
     let c0_repeat = rand_timer.eval_delta(1.0, true, 42)[1];
-    assert!((c0 - c0_repeat).abs() < 1e-6, "random_range must be deterministic");
+    assert!(
+        (c0 - c0_repeat).abs() < 1e-6,
+        "random_range must be deterministic"
+    );
     assert!((0.5..=1.0).contains(&c0) && (0.5..=1.0).contains(&c1));
-    assert!((c0 - c1).abs() > 1e-4, "distinct cycles should vary deterministically");
+    assert!(
+        (c0 - c1).abs() > 1e-4,
+        "distinct cycles should vary deterministically"
+    );
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "remediation: separate synthetic controller scenarios during the SGB test migration")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "remediation: separate synthetic controller scenarios during the SGB test migration"
+)]
 fn r18_sg_rotation_clock_color_and_movepath_synthetic() {
     use crate::scene::sgb_timeline::{
         BoolTrack, MovePathTrack, SgClockHand, SgColorController, SgColorTimer,
@@ -131,22 +143,37 @@ fn r18_sg_rotation_clock_color_and_movepath_synthetic() {
         ramp_frames: 0.0,
     };
     let v_half = rot_y.eval_quat(1.0) * Vec3::Z;
-    assert!((v_half - Vec3::NEG_Z).length() < 1e-4, "1.0s = 180 deg Y spin, got {v_half:?}");
+    assert!(
+        (v_half - Vec3::NEG_Z).length() < 1e-4,
+        "1.0s = 180 deg Y spin, got {v_half:?}"
+    );
     let rot_neg = SgRotationController {
         axis: 2,
         period_frames: -120.0,
         ramp_frames: 0.0,
     };
     let v_q = rot_neg.eval_quat(1.0) * Vec3::X;
-    assert!((v_q - Vec3::NEG_Y).length() < 1e-4, "negative period reverses Z spin, got {v_q:?}");
+    assert!(
+        (v_q - Vec3::NEG_Y).length() < 1e-4,
+        "negative period reverses Z spin, got {v_q:?}"
+    );
 
     // SGClockActionController (clockwise -TAU around Z)
     let h3 = SgClockHand::Hour.eval_quat(3.0) * Vec3::Y;
-    assert!((h3 - Vec3::X).length() < 1e-4, "3:00 hour hand -> +X, got {h3:?}");
+    assert!(
+        (h3 - Vec3::X).length() < 1e-4,
+        "3:00 hour hand -> +X, got {h3:?}"
+    );
     let h6 = SgClockHand::Hour.eval_quat(6.0) * Vec3::Y;
-    assert!((h6 - Vec3::NEG_Y).length() < 1e-4, "6:00 hour hand -> -Y, got {h6:?}");
+    assert!(
+        (h6 - Vec3::NEG_Y).length() < 1e-4,
+        "6:00 hour hand -> -Y, got {h6:?}"
+    );
     let m15 = SgClockHand::Minute.eval_quat(12.25) * Vec3::Y;
-    assert!((m15 - Vec3::X).length() < 1e-4, "12:15 minute hand -> +X, got {m15:?}");
+    assert!(
+        (m15 - Vec3::X).length() < 1e-4,
+        "12:15 minute hand -> +X, got {m15:?}"
+    );
 
     // SGColorActionController (color_mode ping-pong & scalar_mode)
     let color_ctrl = SgColorController {
@@ -194,7 +221,10 @@ fn r18_sg_rotation_clock_color_and_movepath_synthetic() {
     assert!((p0 - Vec3::new(0.0, 0.0, 0.0)).length() < 1e-3);
     assert!((p1 - Vec3::new(2.0, 0.0, 0.0)).length() < 1e-3);
     assert!((p2 - Vec3::new(2.0, 0.0, 2.0)).length() < 1e-3);
-    assert!((q1 * Vec3::Z).y.abs() < 1e-5, "YAxisOnly must stay horizontal");
+    assert!(
+        (q1 * Vec3::Z).y.abs() < 1e-5,
+        "YAxisOnly must stay horizontal"
+    );
 
     // TMFC Hermite vs Linear vs Step, channel_mask, negative/wrap keys, start_sec fallback
     let mut tmfc = TmfcTrack {
@@ -249,7 +279,11 @@ fn r18_sg_rotation_clock_color_and_movepath_synthetic() {
     assert!((fr[1] - 0.25).abs() < 1e-6);
     // At t=1.5 (local t=0.5): Hermite overshoot above linear 45 deg, pos masked off!
     let (ep, er, _) = tmfc.eval(1.5, [1.0, 2.0, 3.0], [0.0; 3], [1.0; 3]);
-    assert_eq!(ep, [1.0, 2.0, 3.0], "channel_mask=0x02 must ignore TMFC pos");
+    assert_eq!(
+        ep,
+        [1.0, 2.0, 3.0],
+        "channel_mask=0x02 must ignore TMFC pos"
+    );
     assert!(
         er[1].to_degrees() > 55.0,
         "Hermite out_tangent=180 should arch above linear 45 deg, got {}",
@@ -301,10 +335,46 @@ fn r18_sg_rotation_clock_color_and_movepath_synthetic() {
         vfx_active: None,
     };
     let chain = [parent_step, child_step];
-    let ev0 = eval_anim_chain(Mat4::IDENTITY, &chain, AnimEvalContext { time_sec: 0.0, ..Default::default() }, true, true, true);
-    let ev1 = eval_anim_chain(Mat4::IDENTITY, &chain, AnimEvalContext { time_sec: 1.5, ..Default::default() }, true, true, true);
-    let ev2 = eval_anim_chain(Mat4::IDENTITY, &chain, AnimEvalContext { time_sec: 2.5, ..Default::default() }, true, true, true);
-    assert!(!ev0.visible, "child starts base_visible=false before key at 1.0s");
+    let ev0 = eval_anim_chain(
+        Mat4::IDENTITY,
+        &chain,
+        AnimEvalContext {
+            time_sec: 0.0,
+            ..Default::default()
+        },
+        true,
+        true,
+        true,
+    );
+    let ev1 = eval_anim_chain(
+        Mat4::IDENTITY,
+        &chain,
+        AnimEvalContext {
+            time_sec: 1.5,
+            ..Default::default()
+        },
+        true,
+        true,
+        true,
+    );
+    let ev2 = eval_anim_chain(
+        Mat4::IDENTITY,
+        &chain,
+        AnimEvalContext {
+            time_sec: 2.5,
+            ..Default::default()
+        },
+        true,
+        true,
+        true,
+    );
+    assert!(
+        !ev0.visible,
+        "child starts base_visible=false before key at 1.0s"
+    );
     assert!(ev1.visible, "both parent and child are visible at 1.5s");
-    assert!(!ev2.visible, "parent hidden at 2.5s must hide child even though child is true");
+    assert!(
+        !ev2.visible,
+        "parent hidden at 2.5s must hide child even though child is true"
+    );
 }

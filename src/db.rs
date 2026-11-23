@@ -73,9 +73,15 @@ pub struct EstateRow {
     #[expect(dead_code, reason = "preserves the database key of the loaded estate")]
     pub land_ident: i64,
     pub territory_type_id: u16,
-    #[expect(dead_code, reason = "remediation: legacy house layouts use plot size to select the interior")]
+    #[expect(
+        dead_code,
+        reason = "remediation: legacy house layouts use plot size to select the interior"
+    )]
     pub plot_size: i32,
-    #[expect(dead_code, reason = "remediation: apartment interiors use a separate district mapping")]
+    #[expect(
+        dead_code,
+        reason = "remediation: apartment interiors use a separate district mapping"
+    )]
     pub is_apartment: bool,
     pub light_level: u8,
     pub enable_ssao: bool,
@@ -139,7 +145,10 @@ pub fn load_estate(db_path: &Path, land_ident: i64) -> Result<EstateData> {
     };
     let db = SqliteDb(raw_db);
     if rc != sqlite::SQLITE_OK {
-        bail!("Failed to open world.db read-only (rc={rc}): {}", db_path.display());
+        bail!(
+            "Failed to open world.db read-only (rc={rc}): {}",
+            db_path.display()
+        );
     }
 
     let estate = query_estate(db.0, land_ident)?;
@@ -154,9 +163,8 @@ fn query_estate(db: *mut sqlite::sqlite3, land_ident: i64) -> Result<EstateRow> 
     )?;
     let mut raw_stmt: *mut sqlite::sqlite3_stmt = ptr::null_mut();
     // SAFETY: load_estate keeps db open, sql is NUL-terminated, and raw_stmt is a writable output.
-    let rc = unsafe {
-        sqlite::sqlite3_prepare_v2(db, sql.as_ptr(), -1, &mut raw_stmt, ptr::null_mut())
-    };
+    let rc =
+        unsafe { sqlite::sqlite3_prepare_v2(db, sql.as_ptr(), -1, &mut raw_stmt, ptr::null_mut()) };
     if rc != sqlite::SQLITE_OK {
         bail!("sqlite3_prepare_v2 estate failed (rc={rc})");
     }
@@ -197,9 +205,8 @@ fn query_furniture(db: *mut sqlite::sqlite3, land_ident: i64) -> Result<Vec<Furn
     )?;
     let mut raw_stmt: *mut sqlite::sqlite3_stmt = ptr::null_mut();
     // SAFETY: load_estate keeps db open, sql is NUL-terminated, and raw_stmt is a writable output.
-    let rc = unsafe {
-        sqlite::sqlite3_prepare_v2(db, sql.as_ptr(), -1, &mut raw_stmt, ptr::null_mut())
-    };
+    let rc =
+        unsafe { sqlite::sqlite3_prepare_v2(db, sql.as_ptr(), -1, &mut raw_stmt, ptr::null_mut()) };
     if rc != sqlite::SQLITE_OK {
         bail!("sqlite3_prepare_v2 furniture failed (rc={rc})");
     }

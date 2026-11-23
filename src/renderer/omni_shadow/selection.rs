@@ -1,7 +1,7 @@
 use glam::Vec3;
 
-use crate::scene::{SceneLight, SceneLightShape};
 use super::{MAX_LOCAL_SHADOW_DISTANCE, MAX_OMNI_SHADOWS, SHADOW_FADE_DURATION_SEC};
+use crate::scene::{SceneLight, SceneLightShape};
 
 /// Computes signed distance from camera to a light's bounding volume for retail `ShadowManager` sorting.
 pub fn light_signed_distance(l: &SceneLight, cam_pos: Vec3) -> f32 {

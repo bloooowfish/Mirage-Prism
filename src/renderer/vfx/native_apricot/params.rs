@@ -34,7 +34,12 @@ pub fn pack_apricot_document_params(
     cam_param: [f32; 4],
 ) -> [[f32; 4]; 5] {
     [
-        [w.max(1.0), h.max(1.0), 1.0 / w.max(1.0), soft_range.max(0.05)],
+        [
+            w.max(1.0),
+            h.max(1.0),
+            1.0 / w.max(1.0),
+            soft_range.max(0.05),
+        ],
         [w.max(1.0), h.max(1.0), 0.0, 0.0],
         modulate_rgba,
         fog_param,
@@ -42,7 +47,11 @@ pub fn pack_apricot_document_params(
             cam_param[0],
             cam_param[1],
             cam_param[2],
-            if cam_param[3] == 0.0 { 1.0 } else { cam_param[3] },
+            if cam_param[3] == 0.0 {
+                1.0
+            } else {
+                cam_param[3]
+            },
         ],
     ]
 }
@@ -64,11 +73,7 @@ pub fn pack_apricot_model_specific(
         } else {
             [0.0, 0.0, 1.0, 0.0]
         },
-        if fresnel_enabled {
-            edge_rgba
-        } else {
-            [1.0; 4]
-        },
+        if fresnel_enabled { edge_rgba } else { [1.0; 4] },
         if fresnel_enabled {
             center_rgba
         } else {
@@ -100,7 +105,12 @@ pub fn pack_apricot_model_light_params(
     let (p1a, p1b) = pack_pt(pt1);
     [
         [ambient_sqrt[0], ambient_sqrt[1], ambient_sqrt[2], 1.0],
-        [dir_toward_surface.x, dir_toward_surface.y, dir_toward_surface.z, 0.0],
+        [
+            dir_toward_surface.x,
+            dir_toward_surface.y,
+            dir_toward_surface.z,
+            0.0,
+        ],
         [dir_color_sqrt[0], dir_color_sqrt[1], dir_color_sqrt[2], 0.0],
         p0a,
         p0b,
@@ -161,7 +171,12 @@ pub fn pack_apricot_shading_params(
     [
         [ambient_lin[0], ambient_lin[1], ambient_lin[2], 1.0],
         [dir_col_lin[0], dir_col_lin[1], dir_col_lin[2], 1.0],
-        [dir_toward_surface.x, dir_toward_surface.y, dir_toward_surface.z, 0.0],
+        [
+            dir_toward_surface.x,
+            dir_toward_surface.y,
+            dir_toward_surface.z,
+            0.0,
+        ],
         [0.0, 1.0, 1.0, 0.0],
     ]
 }

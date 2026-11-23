@@ -1,6 +1,6 @@
 use anyhow::{Result, bail};
 
-use super::{normalize_path, read_cstr, read_u16, read_u32, read_u8};
+use super::{normalize_path, read_cstr, read_u8, read_u16, read_u32};
 
 #[derive(Clone, Debug)]
 pub struct MtrlSampler {

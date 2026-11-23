@@ -44,7 +44,10 @@ struct PipelineBindCache {
     ib_ptr: usize,
 }
 
-#[expect(clippy::too_many_lines, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "remediation: split the legacy D3D11 pass and binding ownership"
+)]
 pub(super) fn build_prepared_batches(
     device: &ID3D11Device,
     assets: &mut GameAssets,
@@ -270,7 +273,10 @@ pub(super) fn build_prepared_batches(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+#[expect(
+    clippy::undocumented_unsafe_blocks,
+    reason = "remediation: split the legacy D3D11 pass and binding ownership"
+)]
 pub(super) fn draw_water_ssr_geometry(
     ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
     cb_water_inst: &windows::Win32::Graphics::Direct3D11::ID3D11Buffer,
@@ -340,7 +346,10 @@ pub(super) fn draw_water_ssr_geometry(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+#[expect(
+    clippy::undocumented_unsafe_blocks,
+    reason = "remediation: split the legacy D3D11 pass and binding ownership"
+)]
 pub(super) fn draw_water_caustics_geometry(
     ctx: &windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
     cb_inst: &windows::Win32::Graphics::Direct3D11::ID3D11Buffer,
@@ -375,7 +384,8 @@ pub(super) fn draw_water_caustics_geometry(
             continue;
         }
         if let Some(mat_cb) = cb_mat {
-            let mat_bytes = pack_caustics_material_param(batch.caustics_refract_rgb, 0.0085, 0.0045);
+            let mat_bytes =
+                pack_caustics_material_param(batch.caustics_refract_rgb, 0.0085, 0.0045);
             update_dynamic_buffer(ctx, mat_cb, &mat_bytes)?;
         }
         unsafe {
@@ -519,9 +529,7 @@ fn collect_filtered_indices(
         if !frustum.intersects_aabb(batch.batch_aabb_min, batch.batch_aabb_max) {
             return;
         }
-        if use_hiz
-            && hiz.is_aabb_occluded(batch.batch_aabb_min, batch.batch_aabb_max, cam_pos)
-        {
+        if use_hiz && hiz.is_aabb_occluded(batch.batch_aabb_min, batch.batch_aabb_max, cam_pos) {
             return;
         }
     }
@@ -551,11 +559,7 @@ fn collect_filtered_indices(
 }
 
 impl Renderer {
-    fn resolve_batch_cb(
-        &self,
-        batch: &PreparedBatch,
-        role: CbRole,
-    ) -> Option<ID3D11Buffer> {
+    fn resolve_batch_cb(&self, batch: &PreparedBatch, role: CbRole) -> Option<ID3D11Buffer> {
         match role {
             CbRole::Camera => Some(self.cb_camera.clone()),
             CbRole::Instancing => Some(self.cb_instancing.clone()),
@@ -576,7 +580,10 @@ impl Renderer {
         }
     }
 
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub(super) fn bind_vs_sys_srvs(&self, vs_sys_srvs: &[(u32, VsSrvRole)]) {
         if vs_sys_srvs.is_empty() {
             return;
@@ -602,7 +609,10 @@ impl Renderer {
         }
     }
 
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub(super) fn bind_batch_vs_cbs(&self, batch: &PreparedBatch) {
         let mut vs_cbs_arr: [Option<ID3D11Buffer>; 8] = Default::default();
         let mut max_vs_cb = 0u32;
@@ -621,7 +631,10 @@ impl Renderer {
         self.bind_vs_sys_srvs(&batch.vs_sys_srvs);
     }
 
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub(super) fn bind_batch_cbs(&self, batch: &PreparedBatch) {
         self.bind_batch_vs_cbs(batch);
 
@@ -694,7 +707,10 @@ impl Renderer {
         }
     }
 
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     fn prepare_batch_pipeline_cached(
         &self,
         batch: &PreparedBatch,
@@ -771,9 +787,6 @@ impl Renderer {
         }
     }
 
-
-
-
     pub(super) fn has_visible_forward_batches(
         &self,
         frustum: &Frustum,
@@ -801,9 +814,11 @@ impl Renderer {
                     continue;
                 }
                 if use_hiz
-                    && self
-                        .hiz
-                        .is_aabb_occluded(batch.batch_aabb_min, batch.batch_aabb_max, cam_pos)
+                    && self.hiz.is_aabb_occluded(
+                        batch.batch_aabb_min,
+                        batch.batch_aabb_max,
+                        cam_pos,
+                    )
                 {
                     continue;
                 }
@@ -828,7 +843,10 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     fn bind_ps_with_sys(
         &self,
         base_srvs: &[Option<windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView>; 16],
@@ -858,7 +876,8 @@ impl Renderer {
         }
         unsafe {
             if srv_n > 0 {
-                self.ctx.PSSetShaderResources(0, Some(&srvs[..srv_n as usize]));
+                self.ctx
+                    .PSSetShaderResources(0, Some(&srvs[..srv_n as usize]));
             }
             if samp_n > 0 {
                 self.ctx.PSSetSamplers(0, Some(&samps[..samp_n as usize]));
@@ -866,8 +885,16 @@ impl Renderer {
         }
     }
 
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
-    fn bind_cb_list(&self, batch: &PreparedBatch, vs_cbs: &[(u32, CbRole)], ps_cbs: &[(u32, CbRole)]) {
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
+    fn bind_cb_list(
+        &self,
+        batch: &PreparedBatch,
+        vs_cbs: &[(u32, CbRole)],
+        ps_cbs: &[(u32, CbRole)],
+    ) {
         let mut vs_arr: [Option<windows::Win32::Graphics::Direct3D11::ID3D11Buffer>; 8] =
             Default::default();
         let mut max_vs = 0u32;
@@ -899,7 +926,10 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub(super) fn draw_material_batches(
         &mut self,
         frustum: &Frustum,
@@ -957,8 +987,16 @@ impl Renderer {
             if pass_kind == BatchPass::Transparent && active_len > 1 {
                 let instances = &self.batches[batch_idx].instances;
                 self.active_indices_scratch.sort_by(|&a, &b| {
-                    let da = dist_sq_point_to_aabb(cam_pos, instances[a].aabb_min, instances[a].aabb_max);
-                    let db = dist_sq_point_to_aabb(cam_pos, instances[b].aabb_min, instances[b].aabb_max);
+                    let da = dist_sq_point_to_aabb(
+                        cam_pos,
+                        instances[a].aabb_min,
+                        instances[a].aabb_max,
+                    );
+                    let db = dist_sq_point_to_aabb(
+                        cam_pos,
+                        instances[b].aabb_min,
+                        instances[b].aabb_max,
+                    );
                     db.total_cmp(&da)
                 });
             }
@@ -1053,7 +1091,11 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[expect(clippy::too_many_lines, clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::too_many_lines,
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub(super) fn draw_water_batches(
         &mut self,
         frustum: &Frustum,
@@ -1099,8 +1141,16 @@ impl Renderer {
             if active_len > 1 {
                 let instances = &self.batches[batch_idx].instances;
                 self.active_indices_scratch.sort_by(|&a, &b| {
-                    let da = dist_sq_point_to_aabb(cam_pos, instances[a].aabb_min, instances[a].aabb_max);
-                    let db = dist_sq_point_to_aabb(cam_pos, instances[b].aabb_min, instances[b].aabb_max);
+                    let da = dist_sq_point_to_aabb(
+                        cam_pos,
+                        instances[a].aabb_min,
+                        instances[a].aabb_max,
+                    );
+                    let db = dist_sq_point_to_aabb(
+                        cam_pos,
+                        instances[b].aabb_min,
+                        instances[b].aabb_max,
+                    );
                     db.total_cmp(&da)
                 });
             }
@@ -1186,11 +1236,7 @@ impl Renderer {
                     rows[1] = mv_t.y_axis.to_array();
                     rows[2] = mv_t.z_axis.to_array();
                     rows[3] = [1.0, 1.0, 1.0, 1.0];
-                    update_dynamic_buffer(
-                        &self.ctx,
-                        &self.cb_lightshaft_inst,
-                        cast_slice(&rows),
-                    )?;
+                    update_dynamic_buffer(&self.ctx, &self.cb_lightshaft_inst, cast_slice(&rows))?;
                     unsafe {
                         self.ctx.DrawIndexed(mesh_index_count, mesh_start_index, 0);
                     }
@@ -1234,7 +1280,10 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub(super) fn draw_water_subpass_batches(
         &mut self,
         is_light_semi: bool,
@@ -1356,7 +1405,10 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub(super) fn draw_lightshaft_batches(
         &mut self,
         frustum: &Frustum,
@@ -1459,8 +1511,7 @@ impl Renderer {
                 let rx = (c0 / sx_inst).normalize_or(Vec3::X);
                 let ry = (c1 / sy_inst).normalize_or(Vec3::Y);
                 let rz = (c2 / sz_inst).normalize_or(Vec3::Z);
-                let rot =
-                    Mat4::from_cols(rx.extend(0.0), ry.extend(0.0), rz.extend(0.0), Vec4::W);
+                let rot = Mat4::from_cols(rx.extend(0.0), ry.extend(0.0), rz.extend(0.0), Vec4::W);
 
                 let sun_local = (rot.inverse() * Vec4::from((-eval_env.sun_dir, 0.0))).truncate();
                 let z_denom = sun_local.z.abs().max(0.45);
@@ -1476,11 +1527,7 @@ impl Renderer {
                     [beam_dir.x, beam_dir.y, beam_dir.z, elapsed_sec * 0.25],
                     [1.0, 1.0, 1.0, 1.0],
                 ];
-                update_dynamic_buffer(
-                    &self.ctx,
-                    &self.cb_lightshaft_param,
-                    cast_slice(&ls_param),
-                )?;
+                update_dynamic_buffer(&self.ctx, &self.cb_lightshaft_param, cast_slice(&ls_param))?;
 
                 let mut rows = [[0.0f32; 4]; 10];
                 write_mat4_rows(&mut rows, 0, inst_world, 3);
@@ -1496,8 +1543,7 @@ impl Renderer {
                 rows[9] = [1.0; 4];
                 update_dynamic_buffer(&self.ctx, &self.cb_lightshaft_inst, cast_slice(&rows))?;
                 unsafe {
-                    self.ctx
-                        .DrawIndexed(mesh_index_count, mesh_start_index, 0);
+                    self.ctx.DrawIndexed(mesh_index_count, mesh_start_index, 0);
                 }
                 draws += 1;
             }
@@ -1506,7 +1552,10 @@ impl Renderer {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[expect(clippy::undocumented_unsafe_blocks, reason = "remediation: split the legacy D3D11 pass and binding ownership")]
+    #[expect(
+        clippy::undocumented_unsafe_blocks,
+        reason = "remediation: split the legacy D3D11 pass and binding ownership"
+    )]
     pub(super) fn draw_decal_batches(
         &mut self,
         frustum: &Frustum,
@@ -1596,8 +1645,7 @@ impl Renderer {
                     pack_decal_parameter_ex(inst.world, view, proj, param, mat0, mat1);
                 update_dynamic_buffer(&self.ctx, &self.cb_decal, &decal_bytes)?;
                 unsafe {
-                    self.ctx
-                        .DrawIndexed(mesh_index_count, mesh_start_index, 0);
+                    self.ctx.DrawIndexed(mesh_index_count, mesh_start_index, 0);
                 }
                 draws += 1;
             }

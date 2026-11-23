@@ -13,9 +13,15 @@ pub struct MovePathTrack {
     pub vertical_swing_range: [f32; 2],
     pub horizontal_swing_range: [f32; 2],
     pub swing_move_speed_range: [f32; 2],
-    #[expect(dead_code, reason = "preserves the path's authored swing rotation amplitude")]
+    #[expect(
+        dead_code,
+        reason = "preserves the path's authored swing rotation amplitude"
+    )]
     pub swing_rotation: [f32; 2],
-    #[expect(dead_code, reason = "preserves the path's authored swing rotation rate")]
+    #[expect(
+        dead_code,
+        reason = "preserves the path's authored swing rotation rate"
+    )]
     pub swing_rotation_speed_range: [f32; 2],
 }
 
@@ -98,9 +104,9 @@ impl MovePathTrack {
 
         let v_amp = 0.5 * (self.vertical_swing_range[0] + self.vertical_swing_range[1]);
         let h_amp = 0.5 * (self.horizontal_swing_range[0] + self.horizontal_swing_range[1]);
-        let swing_period = (0.5 * (self.swing_move_speed_range[0] + self.swing_move_speed_range[1]))
-            .max(1.0)
-            / 30.0;
+        let swing_period =
+            (0.5 * (self.swing_move_speed_range[0] + self.swing_move_speed_range[1])).max(1.0)
+                / 30.0;
         if v_amp.abs() > 1e-5 {
             pos.y += v_amp * (TAU * elapsed_sec / swing_period).sin();
         }
