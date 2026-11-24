@@ -508,33 +508,63 @@ impl UiOverlay {
     }
 }
 
-fn configure_fonts(ctx: &EguiContext) {
-    // Load Malgun Gothic first for crisp Korean/Latin, then Segoe UI Symbol as fallback
-    // so geometric and arrow text symbols never render as missing-glyph boxes.
+const WINDOWS_JP_FALLBACK_FONTS: [&str; 4] = [
+    r"C:\Windows\Fonts\YuGothM.ttc",
+    r"C:\Windows\Fonts\YuGothR.ttc",
+    r"C:\Windows\Fonts\meiryo.ttc",
+    r"C:\Windows\Fonts\msgothic.ttc",
+];
+
+fn insert_priority_font(
+    fonts: &mut FontDefinitions,
+    next_idx: &mut usize,
+    name: &str,
+    data: FontData,
+) {
+    fonts.font_data.insert(name.to_owned(), Arc::new(data));
+    if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
+        list.insert(*next_idx, name.to_owned());
+    }
+    if let Some(list) = fonts.families.get_mut(&FontFamily::Monospace) {
+        list.insert(*next_idx, name.to_owned());
+    }
+    *next_idx += 1;
+}
+
+pub(crate) fn build_ui_font_definitions() -> FontDefinitions {
+    // Load Malgun Gothic first for crisp Korean/Latin, then a Windows Japanese UI font
+    // (Yu Gothic / Meiryo / MS Gothic) for Katakana prolonged marks (`ー`) and JIS Kanji
+    // absent from Malgun Gothic, then Segoe UI Symbol for geometric/symbol fallback,
+    // before falling back to egui's built-in defaults.
     let mut fonts = FontDefinitions::default();
     let mut next_idx = 0usize;
     if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\malgun.ttf") {
-        fonts
-            .font_data
-            .insert("malgun".to_owned(), Arc::new(FontData::from_owned(bytes)));
-        if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
-            list.insert(next_idx, "malgun".to_owned());
-        }
-        if let Some(list) = fonts.families.get_mut(&FontFamily::Monospace) {
-            list.insert(next_idx, "malgun".to_owned());
-        }
-        next_idx += 1;
+        insert_priority_font(
+            &mut fonts,
+            &mut next_idx,
+            "malgun",
+            FontData::from_owned(bytes),
+        );
+    }
+    if let Some(bytes) = WINDOWS_JP_FALLBACK_FONTS
+        .iter()
+        .find_map(|path| std::fs::read(path).ok())
+    {
+        let mut data = FontData::from_owned(bytes);
+        data.index = 0;
+        insert_priority_font(&mut fonts, &mut next_idx, "jp_fallback", data);
     }
     if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisym.ttf") {
-        fonts
-            .font_data
-            .insert("seguisym".to_owned(), Arc::new(FontData::from_owned(bytes)));
-        if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
-            list.insert(next_idx, "seguisym".to_owned());
-        }
-        if let Some(list) = fonts.families.get_mut(&FontFamily::Monospace) {
-            list.insert(next_idx, "seguisym".to_owned());
-        }
+        insert_priority_font(
+            &mut fonts,
+            &mut next_idx,
+            "seguisym",
+            FontData::from_owned(bytes),
+        );
     }
-    ctx.set_fonts(fonts);
+    fonts
+}
+
+fn configure_fonts(ctx: &EguiContext) {
+    ctx.set_fonts(build_ui_font_definitions());
 }

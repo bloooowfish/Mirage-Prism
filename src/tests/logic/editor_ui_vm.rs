@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use egui::{Color32, FontFamily, Pos2, RawInput, Rect, TextStyle, TextureId, Vec2};
+use egui::{Color32, FontFamily, FontId, Pos2, RawInput, Rect, TextStyle, TextureId, Vec2};
 
 use crate::assets::env::WeatherCatalog;
 use crate::assets::exd_fast::ExhLang;
@@ -20,11 +20,9 @@ use crate::editor::transforms::{CoordSpace, SnapSettings};
 use crate::renderer::RenderOptions;
 use crate::renderer::camera::Camera;
 use crate::scene::ids::{GroupId, HouseSize, HousingDistrict, ObjectId, ZoneScope};
-use crate::ui::UiActions;
 use crate::ui::editor::catalog_drawer::{
-    CATALOG_GRID_SPACING, CATALOG_LIST_SPACING_Y, CatalogLangChoices, CatalogTileFlags,
-    catalog_grid_tile_height, catalog_list_row_height, catalog_role_label, catalog_sort_label,
-    draw_catalog_toolbar_measured, draw_grid_tile, draw_list_row,
+    CATALOG_GRID_SPACING, CatalogLangChoices, CatalogTileFlags, catalog_grid_tile_height,
+    catalog_role_label, catalog_sort_label, draw_catalog_toolbar_measured, draw_grid_tile,
 };
 use crate::ui::editor::dye_picker::{
     DyePickerEnv, DyeSearchSlot, collect_favorite_entries_with, draw_stain_swatch_popover,
@@ -42,15 +40,16 @@ use crate::ui::editor::ui_prefs::{
     save_ui_prefs,
 };
 use crate::ui::editor::{
-    BottomDockTab, CatalogFavMenuState, CatalogViewMode, DEFAULT_FONT_SIZE_PX, DebugTabDrawer,
-    DyeFavMenuState, EditorUiCommand, EditorUiContext, EditorUiState, EnvUiLocks, FixtureFloorTab,
-    LeftDrawerTab, MAX_FONT_SIZE_PX, MIN_FONT_SIZE_PX, OptionsTab, OutlinerDrawerState,
-    OutlinerFilter, OutlinerSort, PendingUnsavedAction, RecoveryPromptState, RightDockTab,
+    BottomDockTab, CatalogFavMenuState, DEFAULT_FONT_SIZE_PX, DebugTabDrawer, DyeFavMenuState,
+    EditorUiCommand, EditorUiContext, EditorUiState, EnvUiLocks, FixtureFloorTab, LeftDrawerTab,
+    MAX_FONT_SIZE_PX, MIN_FONT_SIZE_PX, OptionsTab, OutlinerDrawerState, OutlinerFilter,
+    OutlinerSort, PendingUnsavedAction, RecoveryPromptState, RightDockTab,
     apply_font_size_to_context, apply_font_size_to_style, clamp_font_size, draw_editor_workspace,
     small_font_size, top_bar_height,
 };
 use crate::ui::icon_atlas::{ICON_ATLAS_USER_ID, IconAtlasCache};
 use crate::ui::panels::SyncUiLocks;
+use crate::ui::{UiActions, build_ui_font_definitions};
 use crate::window::arbitration::{EditTool, GhostState, WorkspaceMode};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -240,7 +239,6 @@ fn floors_gating_and_dye_metadata_helpers() {
 #[test]
 fn filter_state_and_command_invariants() {
     let mut state = EditorUiState::new();
-    state.catalog.view_mode = CatalogViewMode::List;
     state.outliner.filter = OutlinerFilter::Locked;
     state.set_recovery_prompt(Some(RecoveryPromptState {
         preset_id: PresetId::new("test-house").expect("valid"),
@@ -643,17 +641,15 @@ fn virtualized_row_heights_match_show_rows_stride() {
 
     for px in [11.0f32, 14.0, 18.0, 20.0] {
         ui_state.set_font_size_px(px);
-        let list_h = catalog_list_row_height(px);
         let tile_w = 88.0f32;
         let tile_h = catalog_grid_tile_height(tile_w, px);
         let out_h = outliner_row_height(px);
 
-        assert!(list_h > px + small_font_size(px) + 6.0);
         assert!(tile_h > 70.0 + small_font_size(px) * 2.0);
         assert!(out_h >= px + 10.0);
 
         let rows = 5usize;
-        let mut measured = [0.0f32; 3];
+        let mut measured = [0.0f32; 2];
         let _ = ctx.run(
             RawInput {
                 screen_rect: Some(screen),
@@ -686,23 +682,6 @@ fn virtualized_row_heights_match_show_rows_stride() {
                 egui::CentralPanel::default().show(egui_ctx, |ui| {
                     measured[0] = ui
                         .scope(|ui| {
-                            ui.spacing_mut().item_spacing.y = CATALOG_LIST_SPACING_Y;
-                            for _ in 0..rows {
-                                let _ = draw_list_row(
-                                    ui,
-                                    &mut data,
-                                    &entry,
-                                    CatalogTileFlags::default(),
-                                    list_h,
-                                    px,
-                                );
-                            }
-                        })
-                        .response
-                        .rect
-                        .height();
-                    measured[1] = ui
-                        .scope(|ui| {
                             ui.spacing_mut().item_spacing.y = CATALOG_GRID_SPACING;
                             for _ in 0..rows {
                                 ui.allocate_ui_with_layout(
@@ -724,7 +703,7 @@ fn virtualized_row_heights_match_show_rows_stride() {
                         .response
                         .rect
                         .height();
-                    measured[2] = ui
+                    measured[1] = ui
                         .scope(|ui| {
                             ui.spacing_mut().item_spacing.y = OUTLINER_ROW_SPACING_Y;
                             draw_group_row(ui, &group, &[id1], px, &data, &mut cmds);
@@ -748,14 +727,10 @@ fn virtualized_row_heights_match_show_rows_stride() {
         );
 
         let expected = [
-            rows as f32 * list_h + (rows - 1) as f32 * CATALOG_LIST_SPACING_Y,
             rows as f32 * tile_h + (rows - 1) as f32 * CATALOG_GRID_SPACING,
             rows as f32 * out_h + (rows - 1) as f32 * OUTLINER_ROW_SPACING_Y,
         ];
-        for (idx, kind) in ["catalog_list", "catalog_grid", "outliner"]
-            .into_iter()
-            .enumerate()
-        {
+        for (idx, kind) in ["catalog_grid", "outliner"].into_iter().enumerate() {
             assert!(
                 (measured[idx] - expected[idx]).abs() < 0.05,
                 "{kind} drift at {px}px: measured {} vs expected {}",
@@ -786,8 +761,6 @@ fn all_vector_icons_paint_cleanly() {
         IconKind::Pin,
         IconKind::PinActive,
         IconKind::Sun,
-        IconKind::GridView,
-        IconKind::ListView,
         IconKind::Ungroup,
         IconKind::Check,
         IconKind::NoDye,
@@ -1488,4 +1461,107 @@ fn headless_dock_layout_states_and_split_inspector_smoke() {
     ui_state.inspector_expanded = true;
     let expanded_vp = run_frame(&mut ui_state, &session, 13);
     assert!((expanded_vp.right() - both_open.right()).abs() < 0.5);
+}
+
+#[test]
+fn ui_font_fallback_covers_japanese_korean_and_european_glyphs() {
+    let defs = build_ui_font_definitions();
+    let has_malgun = std::path::Path::new(r"C:\Windows\Fonts\malgun.ttf").exists();
+    let has_jp_font = [
+        r"C:\Windows\Fonts\YuGothM.ttc",
+        r"C:\Windows\Fonts\YuGothR.ttc",
+        r"C:\Windows\Fonts\meiryo.ttc",
+        r"C:\Windows\Fonts\msgothic.ttc",
+    ]
+    .iter()
+    .any(|p| std::path::Path::new(p).exists());
+    let has_seguisym = std::path::Path::new(r"C:\Windows\Fonts\seguisym.ttf").exists();
+
+    let mut expected_prefix: Vec<&str> = Vec::new();
+    if has_malgun {
+        expected_prefix.push("malgun");
+    }
+    if has_jp_font {
+        expected_prefix.push("jp_fallback");
+        assert_eq!(
+            defs.font_data
+                .get("jp_fallback")
+                .expect("jp_fallback font data")
+                .index,
+            0
+        );
+    }
+    if has_seguisym {
+        expected_prefix.push("seguisym");
+    }
+
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        let list = defs
+            .families
+            .get(&family)
+            .unwrap_or_else(|| panic!("missing font family {family:?}"));
+        let actual_prefix: Vec<&str> = list
+            .iter()
+            .take(expected_prefix.len())
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            actual_prefix, expected_prefix,
+            "unexpected priority order in {family:?}"
+        );
+    }
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(defs);
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0));
+    let samples = [
+        "金屏風EX",
+        "星芒祭のポスター2022",
+        "星芒祭の卓上絵画2025",
+        "守護天節のポスター2016",
+        "한국어 맑은고딕",
+        "äöüßÄÖÜ",
+        "éèêàçœÉÀ",
+    ];
+
+    let _ = ctx.run(
+        RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |egui_ctx| {
+            egui_ctx.fonts(|fonts| {
+                for font_id in [FontId::proportional(14.0), FontId::monospace(13.0)] {
+                    // Noncharacter U+FFFF always maps to epaint's replacement glyph ('◻').
+                    let _ = fonts.glyph_width(&font_id, '\u{FFFF}');
+                    let repl_uv = fonts.lock().fonts.font(&font_id).uv_rect('\u{FFFF}');
+                    for sample in samples {
+                        assert!(
+                            fonts.has_glyphs(&font_id, sample),
+                            "missing glyph in {sample:?} for {font_id:?}"
+                        );
+                        for ch in sample.chars().filter(|c| !c.is_whitespace()) {
+                            assert!(
+                                fonts.has_glyph(&font_id, ch),
+                                "missing glyph {ch:?} (U+{:04X}) in {sample:?} for {font_id:?}",
+                                u32::from(ch)
+                            );
+                            let width = fonts.glyph_width(&font_id, ch);
+                            assert!(
+                                width > 0.0,
+                                "zero glyph width for {ch:?} (U+{:04X}) in {font_id:?}",
+                                u32::from(ch)
+                            );
+                            let uv = fonts.lock().fonts.font(&font_id).uv_rect(ch);
+                            assert!(
+                                !uv.is_nothing() && uv != repl_uv,
+                                "replacement/empty UV rect for {ch:?} (U+{:04X}) in {font_id:?}",
+                                u32::from(ch)
+                            );
+                        }
+                    }
+                }
+            });
+        },
+    );
 }

@@ -660,3 +660,74 @@ fn sqpack_758_role_taxonomy_sgb_lights_patch_sort_and_lang_parity() {
         role_summary.join(", ")
     );
 }
+
+#[test]
+fn sqpack_758_all_languages_ui_font_glyph_coverage() {
+    let dir = game_dir();
+    if !dir.exists() {
+        return;
+    }
+
+    let assets = GameAssets::open(dir).expect("open GameAssets");
+    let fast = assets.fast_sqpack();
+    let mut pool = fast.new_reader_pool();
+    let available = detect_available_languages(&fast, &mut pool);
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(crate::ui::build_ui_font_definitions());
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(400.0, 200.0));
+
+    let mut missing: Vec<(ExhLang, char, u32, String)> = Vec::new();
+    let mut total_unique_chars = 0usize;
+    let mut checked_names = 0usize;
+
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |egui_ctx| {
+            egui_ctx.fonts(|fonts| {
+                let font_id = egui::FontId::proportional(14.0);
+                for &lang in &available {
+                    let catalog = HousingCatalog::build_from_sqpack(&fast, Some(lang))
+                        .unwrap_or_else(|err| panic!("build catalog for {lang:?}: {err}"));
+                    let mut seen = std::collections::BTreeSet::new();
+                    let names = catalog
+                        .furniture
+                        .iter()
+                        .map(|e| e.name.as_str())
+                        .chain(catalog.fixtures.iter().map(|e| e.name.as_str()))
+                        .chain(catalog.stains.iter().map(|e| e.name.as_str()))
+                        .chain(catalog.aquarium_fish.iter().map(|e| e.name.as_str()))
+                        .chain(catalog.aquarium_trims.iter().map(|e| e.name.as_str()))
+                        .chain(catalog.material_choices.iter().map(|e| e.name.as_str()))
+                        .chain(catalog.renovations.iter().map(|e| e.name.as_str()));
+                    for name in names {
+                        checked_names += 1;
+                        for ch in name
+                            .chars()
+                            .filter(|c| !c.is_whitespace() && !c.is_control())
+                        {
+                            if seen.insert(ch) && !fonts.has_glyph(&font_id, ch) {
+                                missing.push((lang, ch, u32::from(ch), name.to_owned()));
+                            }
+                        }
+                    }
+                    total_unique_chars += seen.len();
+                }
+            });
+        },
+    );
+
+    eprintln!(
+        "[sqpack_758_font_coverage] langs={available:?} checked_names={checked_names} unique_lang_chars={total_unique_chars} missing={}",
+        missing.len()
+    );
+    assert!(
+        missing.is_empty(),
+        "missing UI font glyphs in 7.58 catalog names ({} missing): {:?}",
+        missing.len(),
+        &missing[..missing.len().min(20)]
+    );
+}

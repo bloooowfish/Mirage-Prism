@@ -129,13 +129,6 @@ pub enum RightDockTab {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CatalogViewMode {
-    #[default]
-    Grid,
-    List,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OutlinerFilter {
     #[default]
     All,
@@ -331,7 +324,6 @@ pub struct CatalogDrawerState {
     pub interactive_only: bool,
     pub dyeable_only: bool,
     pub favorites_only: bool,
-    pub view_mode: CatalogViewMode,
     pub(crate) cached_key: Option<CatalogFilterKey>,
     pub(crate) cached_indices: Vec<usize>,
 }

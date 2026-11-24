@@ -11,12 +11,11 @@ use super::icons::{
     selectable_icon_button,
 };
 use super::{
-    CatalogFavMenuState, CatalogFilterKey, CatalogViewMode, EditorUiCommand, EditorUiContext,
-    EditorUiState, GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER, GLASS_CARD_BG, GLASS_CARD_SELECTED,
-    GLASS_MUTED, GLASS_TEXT, clamp_font_size, small_font_size,
+    CatalogFavMenuState, CatalogFilterKey, EditorUiCommand, EditorUiContext, EditorUiState,
+    GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER, GLASS_CARD_BG, GLASS_CARD_SELECTED, GLASS_MUTED,
+    GLASS_TEXT, clamp_font_size, small_font_size,
 };
 
-pub const CATALOG_LIST_SPACING_Y: f32 = 4.0;
 pub const CATALOG_GRID_SPACING: f32 = 6.0;
 const WIDE_CATALOG_THRESHOLD: f32 = 680.0;
 
@@ -52,11 +51,6 @@ pub fn catalog_sort_label(sort: CatalogSort) -> &'static str {
         CatalogSort::GameDefault => "게임순",
         CatalogSort::PatchOldest => "오래된순",
     }
-}
-
-pub fn catalog_list_row_height(font_size_px: f32) -> f32 {
-    let px = clamp_font_size(font_size_px);
-    (px * 2.5 + 9.0).round().max(38.0)
 }
 
 pub fn catalog_grid_tile_height(tile_w: f32, font_size_px: f32) -> f32 {
@@ -112,14 +106,7 @@ pub fn draw_catalog_drawer(
         });
     } else {
         let active_ghost_id = data.active_ghost.map(|g| g.catalog_id as u16);
-        let right_clicked = match state.catalog.view_mode {
-            CatalogViewMode::Grid => {
-                draw_catalog_grid(ui, state, data, catalog, active_ghost_id, commands)
-            }
-            CatalogViewMode::List => {
-                draw_catalog_list(ui, state, data, catalog, active_ghost_id, commands)
-            }
-        };
+        let right_clicked = draw_catalog_grid(ui, state, data, catalog, active_ghost_id, commands);
         if let Some((catalog_id, pos)) = right_clicked {
             state.catalog_fav_menu = Some(CatalogFavMenuState { catalog_id, pos });
             just_opened_fav_menu = true;
@@ -181,8 +168,7 @@ fn draw_wide_catalog_bar1(
     } else {
         (state.font_size_px * 3.2 + 18.0).round().clamp(58.0, 74.0)
     };
-    let right_reserve =
-        row_h * 3.0 + gap * 3.0 + if lang_w > 0.0 { lang_w + gap } else { 0.0 } + 8.0;
+    let right_reserve = row_h + gap + if lang_w > 0.0 { lang_w + gap } else { 0.0 } + 8.0;
     let left_budget = (avail_w - right_reserve).max(200.0);
     let combo_count = if scope == ZoneScope::Interior {
         3.0
@@ -234,7 +220,7 @@ fn draw_wide_catalog_bar1(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 ui.spacing_mut().interact_size.y = row_h;
                 ui.spacing_mut().item_spacing.x = gap;
-                draw_catalog_view_and_lang_controls(
+                draw_catalog_fav_and_lang_controls(
                     ui,
                     state,
                     lang_choices,
@@ -346,7 +332,7 @@ fn draw_catalog_header(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 ui.spacing_mut().interact_size.y = row_h;
                 ui.spacing_mut().item_spacing.x = 4.0;
-                draw_catalog_view_and_lang_controls(
+                draw_catalog_fav_and_lang_controls(
                     ui,
                     state,
                     lang_choices,
@@ -359,7 +345,7 @@ fn draw_catalog_header(
     );
 }
 
-fn draw_catalog_view_and_lang_controls(
+fn draw_catalog_fav_and_lang_controls(
     ui: &mut egui::Ui,
     state: &mut EditorUiState,
     lang_choices: CatalogLangChoices<'_>,
@@ -367,31 +353,6 @@ fn draw_catalog_view_and_lang_controls(
     lang_w: f32,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let is_list = state.catalog.view_mode == CatalogViewMode::List;
-    if selectable_icon_button(
-        ui,
-        is_list,
-        IconKind::ListView,
-        Vec2::splat(toggle_side),
-        GLASS_MUTED,
-        "목록 보기",
-    )
-    .clicked()
-    {
-        state.catalog.view_mode = CatalogViewMode::List;
-    }
-    if selectable_icon_button(
-        ui,
-        !is_list,
-        IconKind::GridView,
-        Vec2::splat(toggle_side),
-        GLASS_MUTED,
-        "격자 보기",
-    )
-    .clicked()
-    {
-        state.catalog.view_mode = CatalogViewMode::Grid;
-    }
     let fav_on = state.catalog.favorites_only;
     let fav_col = if fav_on { GLASS_AMBER } else { GLASS_MUTED };
     if selectable_icon_button(
@@ -883,136 +844,6 @@ pub(crate) fn draw_grid_tile(
     painter
         .with_clip_rect(text_rect)
         .galley(text_rect.left_top(), galley, GLASS_TEXT);
-
-    let resp = resp.on_hover_text(catalog_entry_tooltip(entry));
-    let right_clicked = resp.secondary_clicked().then(|| {
-        ui.input(|i| i.pointer.interact_pos())
-            .unwrap_or_else(|| rect.center())
-    });
-    CatalogTileAction {
-        clicked: resp.clicked(),
-        right_clicked,
-    }
-}
-
-fn draw_catalog_list(
-    ui: &mut egui::Ui,
-    state: &EditorUiState,
-    data: &mut EditorUiContext<'_>,
-    catalog: &HousingCatalog,
-    active_ghost_id: Option<u16>,
-    commands: &mut Vec<EditorUiCommand>,
-) -> Option<(u16, Pos2)> {
-    let font_size = clamp_font_size(state.font_size_px);
-    let row_h = catalog_list_row_height(font_size);
-    let total = state.catalog.cached_indices.len();
-    let mut right_clicked = None;
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = CATALOG_LIST_SPACING_Y;
-        egui::ScrollArea::vertical()
-            .id_salt("mp_catalog_list_scroll")
-            .auto_shrink([false, false])
-            .show_rows(ui, row_h, total, |ui, row_range| {
-                for row in row_range {
-                    let entry = &catalog.furniture[state.catalog.cached_indices[row]];
-                    let flags = CatalogTileFlags {
-                        armed: active_ghost_id == Some(entry.catalog_id),
-                        favorite: state.favorite_furniture.contains(&entry.catalog_id),
-                    };
-                    let act = draw_list_row(ui, data, entry, flags, row_h, font_size);
-                    if act.clicked {
-                        commands.push(EditorUiCommand::ArmPlacementGhost {
-                            catalog_id: entry.catalog_id,
-                            item_id: entry.item_id,
-                        });
-                    }
-                    if let Some(pos) = act.right_clicked {
-                        right_clicked = Some((entry.catalog_id, pos));
-                    }
-                }
-            });
-    });
-    right_clicked
-}
-
-pub(crate) fn draw_list_row(
-    ui: &mut egui::Ui,
-    data: &mut EditorUiContext<'_>,
-    entry: &FurnitureEntry,
-    flags: CatalogTileFlags,
-    row_h: f32,
-    font_size_px: f32,
-) -> CatalogTileAction {
-    let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, row_h), egui::Sense::click());
-    let bg = if flags.armed {
-        GLASS_CARD_SELECTED
-    } else if resp.hovered() {
-        Color32::from_rgba_premultiplied(34, 42, 58, 224)
-    } else {
-        GLASS_CARD_BG
-    };
-    ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
-    ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(5),
-        Stroke::new(
-            1.0,
-            if flags.armed {
-                GLASS_ACCENT
-            } else {
-                GLASS_BORDER
-            },
-        ),
-        egui::StrokeKind::Inside,
-    );
-
-    let icon_side = (row_h - 8.0).clamp(26.0, 52.0);
-    let icon_rect = Rect::from_center_size(
-        Pos2::new(rect.left() + 5.0 + icon_side * 0.5, rect.center().y),
-        Vec2::splat(icon_side),
-    );
-    paint_icon_in_rect(ui.painter(), data, entry.icon_id, icon_rect);
-
-    let right_pad = if flags.favorite { 24.0 } else { 8.0 };
-    if flags.favorite {
-        let star_center = Pos2::new(rect.right() - 12.0, rect.center().y);
-        paint_icon(
-            ui.painter(),
-            Rect::from_center_size(star_center, Vec2::splat(13.0)),
-            IconKind::Star,
-            GLASS_AMBER,
-        );
-    }
-
-    let text_left = icon_rect.right() + 8.0;
-    let text_clip = Rect::from_min_max(
-        Pos2::new(text_left, rect.top() + 2.0),
-        Pos2::new(
-            (rect.right() - right_pad).max(text_left),
-            rect.bottom() - 2.0,
-        ),
-    );
-    let clipped = ui.painter().with_clip_rect(text_clip);
-    clipped.text(
-        Pos2::new(text_left, rect.top() + row_h * 0.34),
-        egui::Align2::LEFT_CENTER,
-        &entry.name,
-        egui::FontId::proportional(font_size_px),
-        GLASS_TEXT,
-    );
-    let sub = if entry.alias_name.is_empty() {
-        format!("#{} · {}", entry.catalog_id, category_label(entry.category))
-    } else {
-        format!("{} · #{}", entry.alias_name, entry.catalog_id)
-    };
-    clipped.text(
-        Pos2::new(text_left, rect.top() + row_h * 0.72),
-        egui::Align2::LEFT_CENTER,
-        sub,
-        egui::FontId::proportional(small_font_size(font_size_px)),
-        GLASS_MUTED,
-    );
 
     let resp = resp.on_hover_text(catalog_entry_tooltip(entry));
     let right_clicked = resp.secondary_clicked().then(|| {

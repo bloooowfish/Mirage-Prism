@@ -27,8 +27,6 @@ pub enum IconKind {
     Pin,
     PinActive,
     Sun,
-    GridView,
-    ListView,
     Ungroup,
     Check,
     NoDye,
@@ -109,8 +107,6 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Co
         IconKind::Pin => paint_pin(painter, &c, color, false),
         IconKind::PinActive => paint_pin(painter, &c, color, true),
         IconKind::Sun => paint_sun(painter, &c, color),
-        IconKind::GridView => paint_grid_view(painter, &c),
-        IconKind::ListView => paint_list_view(painter, &c, color),
         IconKind::Ungroup => paint_ungroup(painter, &c),
         IconKind::NoDye => paint_no_dye(painter, &c),
         IconKind::FontSize => paint_font_size(painter, &c),
@@ -247,26 +243,6 @@ fn paint_sun(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
         let p0 = Pos2::new(center.x + cos_a * r_in, center.y + sin_a * r_in);
         let p1 = Pos2::new(center.x + cos_a * r_out, center.y + sin_a * r_out);
         painter.line_segment([p0, p1], c.stroke);
-    }
-}
-
-fn paint_grid_view(painter: &egui::Painter, c: &IconCanvas) {
-    let cells = [
-        c.rect(0.15, 0.15, 0.44, 0.44),
-        c.rect(0.56, 0.15, 0.85, 0.44),
-        c.rect(0.15, 0.56, 0.44, 0.85),
-        c.rect(0.56, 0.56, 0.85, 0.85),
-    ];
-    for r in cells {
-        painter.rect_stroke(r, CornerRadius::same(1), c.stroke, egui::StrokeKind::Inside);
-    }
-}
-
-fn paint_list_view(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
-    let dot_r = (c.side * 0.065).max(1.1);
-    for y in [0.25, 0.50, 0.75] {
-        painter.circle_filled(c.pt(0.20, y), dot_r, color);
-        painter.line_segment([c.pt(0.35, y), c.pt(0.86, y)], c.stroke);
     }
 }
 
