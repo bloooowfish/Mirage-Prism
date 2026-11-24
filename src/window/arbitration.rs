@@ -219,7 +219,7 @@ pub enum ArbitrationEffect {
     CameraDolly(f32),
     AdjustFlySpeed(f32),
     AdjustGhostElevation(f32),
-    RequestQuit,
+    RestoreHud,
 }
 
 #[derive(Clone, Debug)]
@@ -268,20 +268,17 @@ impl InputArbitrator {
         self.state
     }
 
-    /// View mode allows bare WASD/QE when not typing or holding Ctrl/Alt.
-    /// Edit mode strictly gates WASD/QE flight on active RMB free-look.
+    /// Camera WASD/QE/Space/C flight is always available (whether HUD is visible or hidden)
+    /// unless typing in UI, holding Ctrl/Alt, or actively dragging a transform gizmo.
     pub fn allows_camera_wasd(&self, ui_wants_keyboard: bool, mods: KeyMods) -> bool {
-        if ui_wants_keyboard || mods.ctrl || mods.alt {
-            return false;
-        }
-        match self.mode {
-            WorkspaceMode::View => true,
-            WorkspaceMode::Edit => matches!(self.state, InteractionState::CameraFreeLook { .. }),
-        }
+        !ui_wants_keyboard
+            && !mods.ctrl
+            && !mods.alt
+            && !matches!(self.state, InteractionState::GizmoDrag { .. })
     }
 
-    /// Edit tool hotkeys (`Q/W/E/X/G/V`) are blocked while typing, holding Ctrl/Alt,
-    /// flying the camera, or dragging a gizmo.
+    /// Edit tool hotkeys (`1/2/3/X/G/V/R/F`) are blocked while typing, holding Ctrl/Alt,
+    /// looking around with RMB, or dragging a gizmo.
     pub fn allows_edit_tool_hotkeys(&self, ui_wants_keyboard: bool, mods: KeyMods) -> bool {
         self.mode == WorkspaceMode::Edit
             && !ui_wants_keyboard
@@ -785,7 +782,10 @@ impl InputArbitrator {
                 self.state = InteractionState::Idle;
                 out.push(ArbitrationEffect::SetCapture(CaptureMode::None));
             }
-            out.push(ArbitrationEffect::RequestQuit);
+            self.ui_buttons_down = 0;
+            self.reset_click_cycle();
+            self.mode = WorkspaceMode::Edit;
+            out.push(ArbitrationEffect::RestoreHud);
             return;
         }
         match self.state {

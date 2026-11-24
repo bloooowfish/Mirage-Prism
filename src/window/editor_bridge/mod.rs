@@ -139,6 +139,7 @@ pub(super) struct EditorRuntime {
     pub ghost_item_id: u32,
     pub ghost_elev_y: f32,
     pub ghost_hover: Option<GhostHoverState>,
+    pub ghost_hover_dirty: bool,
     pub default_world_db: Option<PathBuf>,
     pub active_world_db: Option<PathBuf>,
     status_toast: Option<(String, Instant)>,
@@ -194,6 +195,7 @@ impl EditorRuntime {
             ghost_item_id: 0,
             ghost_elev_y: 0.0,
             ghost_hover: None,
+            ghost_hover_dirty: false,
             default_world_db,
             active_world_db: None,
             status_toast: None,
@@ -222,6 +224,14 @@ impl EditorRuntime {
             InteractionState::PlacementGhost(g) => Some(g),
             _ => None,
         }
+    }
+
+    pub(super) fn mark_ghost_hover_dirty(&mut self) {
+        self.ghost_hover_dirty = true;
+    }
+
+    pub(super) fn take_ghost_hover_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.ghost_hover_dirty)
     }
 
     pub(super) fn tick(&mut self, assets: &mut GameAssets) {
@@ -416,6 +426,7 @@ impl EditorRuntime {
             self.hovered_gizmo_handle = None;
             self.active_marquee = None;
             self.ghost_hover = None;
+            self.ghost_hover_dirty = false;
         }
     }
 
@@ -491,6 +502,7 @@ impl EditorRuntime {
         self.hovered_owner = None;
         self.hovered_gizmo_handle = None;
         self.ghost_hover = None;
+        self.ghost_hover_dirty = false;
         self.ui_state
             .set_recovery_prompt(recovery.map(|rec| RecoveryPromptState {
                 preset_id: rec.id,

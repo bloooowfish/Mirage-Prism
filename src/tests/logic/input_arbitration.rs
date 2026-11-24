@@ -49,7 +49,7 @@ fn assert_effects_valid(effects: &[ArbitrationEffect]) {
             | ArbitrationEffect::CancelGizmoTx(_)
             | ArbitrationEffect::CancelGhost
             | ArbitrationEffect::ClearSelection
-            | ArbitrationEffect::RequestQuit => {}
+            | ArbitrationEffect::RestoreHud => {}
             ArbitrationEffect::BeginGizmoTx {
                 handle,
                 start_px: [x, y],
@@ -695,14 +695,34 @@ fn marquee_select_promotes_above_4px_and_commits_on_release() {
     assert_eq!(arb.state(), InteractionState::Idle);
 }
 
+fn assert_wasd_allowed_with_standard_gates(arb: &InputArbitrator) {
+    let shift_mod = KeyMods {
+        shift: true,
+        ..Default::default()
+    };
+    let ctrl_mod = KeyMods {
+        ctrl: true,
+        ..Default::default()
+    };
+    let alt_mod = KeyMods {
+        alt: true,
+        ..Default::default()
+    };
+    assert!(arb.allows_camera_wasd(false, KeyMods::default()));
+    assert!(arb.allows_camera_wasd(false, shift_mod));
+    assert!(!arb.allows_camera_wasd(true, KeyMods::default()));
+    assert!(!arb.allows_camera_wasd(false, ctrl_mod));
+    assert!(!arb.allows_camera_wasd(false, alt_mod));
+}
+
 #[test]
-fn wasd_gating_and_orbit_differ_between_edit_and_view_modes() {
+fn wasd_always_on_across_idle_ghost_and_camera_states() {
     let mut arb = InputArbitrator::new(WorkspaceMode::Edit);
     arb.handle(ArbitrationEvent::SetTool(EditTool::Rotate));
     assert_eq!(arb.tool(), EditTool::Rotate);
 
-    // Edit Idle: WASD blocked so Q/W/E work as tool hotkeys; bare wheel dollies.
-    assert!(!arb.allows_camera_wasd(false, KeyMods::default()));
+    // Edit Idle: WASD + Shift sprint always available (no RMB needed); 1/2/3/X/G/V/R/F hotkeys work; wheel dollies.
+    assert_wasd_allowed_with_standard_gates(&arb);
     assert!(arb.allows_edit_tool_hotkeys(false, KeyMods::default()));
     assert!(!arb.allows_edit_tool_hotkeys(true, KeyMods::default()));
     assert!(!arb.allows_edit_tool_hotkeys(
@@ -721,7 +741,16 @@ fn wasd_gating_and_orbit_differ_between_edit_and_view_modes() {
         vec![ArbitrationEffect::CameraDolly(2.0)]
     );
 
-    // Edit RMB FreeLook: enables WASD + Shift boost, disables tool hotkeys, wheel adjusts speed.
+    // Edit PlacementGhost: WASD + Shift sprint stay available while positioning ghost.
+    arb.handle(ArbitrationEvent::ArmGhost(sample_ghost()));
+    assert!(matches!(arb.state(), InteractionState::PlacementGhost(_)));
+    assert_wasd_allowed_with_standard_gates(&arb);
+    arb.handle(ArbitrationEvent::Escape {
+        ui_wants_keyboard: false,
+        has_selection: false,
+    });
+
+    // Edit RMB FreeLook: WASD + Shift sprint enabled, tool hotkeys suppressed, wheel adjusts fly speed.
     arb.handle(mouse_down(
         MouseBtn::Right,
         [100.0, 100.0],
@@ -730,22 +759,7 @@ fn wasd_gating_and_orbit_differ_between_edit_and_view_modes() {
         None,
         None,
     ));
-    assert!(arb.allows_camera_wasd(false, KeyMods::default()));
-    assert!(arb.allows_camera_wasd(
-        false,
-        KeyMods {
-            shift: true,
-            ..Default::default()
-        }
-    ));
-    assert!(!arb.allows_camera_wasd(
-        false,
-        KeyMods {
-            ctrl: true,
-            ..Default::default()
-        }
-    ));
-    assert!(!arb.allows_camera_wasd(true, KeyMods::default()));
+    assert_wasd_allowed_with_standard_gates(&arb);
     assert!(!arb.allows_edit_tool_hotkeys(false, KeyMods::default()));
     assert_eq!(
         arb.handle(ArbitrationEvent::Wheel {
@@ -761,21 +775,50 @@ fn wasd_gating_and_orbit_differ_between_edit_and_view_modes() {
         mods: KeyMods::default(),
     });
 
-    // Alt+LMB orbits around provided pivot.
+    // Edit MMB Pan: WASD stays enabled.
+    arb.handle(mouse_down(
+        MouseBtn::Middle,
+        [100.0, 100.0],
+        KeyMods::default(),
+        false,
+        None,
+        None,
+    ));
+    assert!(matches!(arb.state(), InteractionState::CameraPan { .. }));
+    assert_wasd_allowed_with_standard_gates(&arb);
+    arb.handle(ArbitrationEvent::MouseUp {
+        btn: MouseBtn::Middle,
+        px: [100.0, 100.0],
+        mods: KeyMods::default(),
+    });
+}
+
+#[test]
+fn wasd_blocked_during_gizmo_drag_and_alt_lmb_orbits() {
+    let mut arb = InputArbitrator::new(WorkspaceMode::Edit);
+    let alt_mod = KeyMods {
+        alt: true,
+        ..Default::default()
+    };
+    let shift_mod = KeyMods {
+        shift: true,
+        ..Default::default()
+    };
+
+    // Alt+LMB CameraOrbit: orbits around pivot; WASD allowed when Alt is not held.
     assert_eq!(
         arb.handle(mouse_down(
             MouseBtn::Left,
             [120.0, 120.0],
-            KeyMods {
-                alt: true,
-                ..Default::default()
-            },
+            alt_mod,
             false,
             None,
             None,
         )),
         vec![ArbitrationEffect::SetCapture(CaptureMode::LockedLook)]
     );
+    assert!(matches!(arb.state(), InteractionState::CameraOrbit { .. }));
+    assert_wasd_allowed_with_standard_gates(&arb);
     assert_eq!(
         arb.handle(ArbitrationEvent::RawMouseDelta { dx: 8.0, dy: -3.0 }),
         vec![ArbitrationEffect::CameraOrbit {
@@ -790,10 +833,30 @@ fn wasd_gating_and_orbit_differ_between_edit_and_view_modes() {
         px: [120.0, 120.0],
         mods: KeyMods::default(),
     });
+
+    // GizmoDrag: WASD is strictly blocked while actively dragging a transform gizmo.
+    arb.handle(mouse_down(
+        MouseBtn::Left,
+        [150.0, 150.0],
+        KeyMods::default(),
+        false,
+        Some(GizmoHandle::AxisX),
+        None,
+    ));
+    assert!(matches!(arb.state(), InteractionState::GizmoDrag { .. }));
+    assert!(!arb.allows_camera_wasd(false, KeyMods::default()));
+    assert!(!arb.allows_camera_wasd(false, shift_mod));
+    assert!(!arb.allows_edit_tool_hotkeys(false, KeyMods::default()));
+    arb.handle(ArbitrationEvent::MouseUp {
+        btn: MouseBtn::Left,
+        px: [150.0, 150.0],
+        mods: KeyMods::default(),
+    });
+    assert_wasd_allowed_with_standard_gates(&arb);
 }
 
 #[test]
-fn escape_cascade_never_quits_in_edit_mode_and_quits_in_view_mode() {
+fn escape_cascade_in_edit_mode_and_restores_hud_in_view_mode() {
     let mut arb = InputArbitrator::new(WorkspaceMode::Edit);
 
     // Esc cascade in Edit mode: Ghost -> CancelGhost; Selection -> ClearSelection; Empty -> NEVER quits.
@@ -828,9 +891,18 @@ fn escape_cascade_never_quits_in_edit_mode_and_quits_in_view_mode() {
         .is_empty()
     );
 
-    // View mode: bare WASD enabled, LMB enters FreeLook, Esc requests quit.
+    // HUD hidden (View mode): bare WASD + Shift sprint enabled, LMB enters FreeLook,
+    // and Esc releases capture + restores HUD (WorkspaceMode::Edit) instead of quitting.
     arb.handle(ArbitrationEvent::SetMode(WorkspaceMode::View));
+    assert_eq!(arb.mode(), WorkspaceMode::View);
     assert!(arb.allows_camera_wasd(false, KeyMods::default()));
+    assert!(arb.allows_camera_wasd(
+        false,
+        KeyMods {
+            shift: true,
+            ..Default::default()
+        }
+    ));
     assert!(!arb.allows_camera_wasd(
         false,
         KeyMods {
@@ -850,14 +922,29 @@ fn escape_cascade_never_quits_in_edit_mode_and_quits_in_view_mode() {
         )),
         vec![ArbitrationEffect::SetCapture(CaptureMode::LockedLook)]
     );
+    let esc_capture_fx = arb.handle(ArbitrationEvent::Escape {
+        ui_wants_keyboard: false,
+        has_selection: false,
+    });
+    assert_effects_valid(&esc_capture_fx);
     assert_eq!(
-        arb.handle(ArbitrationEvent::Escape {
-            ui_wants_keyboard: false,
-            has_selection: false,
-        }),
+        esc_capture_fx,
         vec![
             ArbitrationEffect::SetCapture(CaptureMode::None),
-            ArbitrationEffect::RequestQuit,
+            ArbitrationEffect::RestoreHud,
         ]
     );
+    assert_eq!(arb.mode(), WorkspaceMode::Edit);
+    assert_eq!(arb.state(), InteractionState::Idle);
+
+    // HUD hidden while Idle (no active capture): Esc restores HUD cleanly without SetCapture.
+    arb.handle(ArbitrationEvent::SetMode(WorkspaceMode::View));
+    let esc_idle_fx = arb.handle(ArbitrationEvent::Escape {
+        ui_wants_keyboard: false,
+        has_selection: false,
+    });
+    assert_effects_valid(&esc_idle_fx);
+    assert_eq!(esc_idle_fx, vec![ArbitrationEffect::RestoreHud]);
+    assert_eq!(arb.mode(), WorkspaceMode::Edit);
+    assert_eq!(arb.state(), InteractionState::Idle);
 }

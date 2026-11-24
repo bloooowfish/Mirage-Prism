@@ -49,16 +49,18 @@ pub(super) fn update_input(
         .editor
         .arbitrator
         .allows_camera_wasd(state.ui.wants_keyboard(), mods);
-    let is_edit = state.editor.arbitrator.mode() == WorkspaceMode::Edit;
 
     if allow_manual_cam && state.window_active && allows_wasd {
-        super::input::update_camera_input(
+        let moved = super::input::update_camera_input(
             window.hwnd,
             &mut state.camera,
             &mut state.sprint,
             dt,
-            is_edit,
+            true,
         );
+        if moved && state.editor.active_ghost().is_some() {
+            state.editor.mark_ghost_hover_dirty();
+        }
     } else {
         state.sprint.reset();
     }
@@ -113,6 +115,11 @@ pub(super) fn overlay(
 ) -> Result<()> {
     let mode = state.editor.arbitrator.mode();
     if mode == WorkspaceMode::Edit {
+        if state.editor.take_ghost_hover_dirty() {
+            state
+                .editor
+                .refresh_ghost_hover_after_camera_move(&state.camera, renderer, assets);
+        }
         let overlay_frame = state.editor.build_overlay_frame(&state.camera);
         renderer.render_editor_overlay(assets, &state.camera, &overlay_frame)?;
     }

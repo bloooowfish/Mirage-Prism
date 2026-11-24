@@ -1,8 +1,7 @@
 use egui::{ImeEvent, PointerButton};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VIRTUAL_KEY, VK_BACK, VK_DELETE, VK_ESCAPE, VK_F11, VK_F12, VK_LSHIFT, VK_RSHIFT, VK_SHIFT,
-    VK_TAB,
+    VIRTUAL_KEY, VK_BACK, VK_DELETE, VK_ESCAPE, VK_F11, VK_F12, VK_SPACE, VK_TAB,
 };
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F9, VK_F10};
@@ -19,7 +18,7 @@ use crate::editor::selection::SelectionMode;
 use crate::editor::transforms::{CoordSpace, RotationPivot};
 use crate::renderer::Renderer;
 use crate::ui::WindowCommand;
-use crate::ui::editor::PendingUnsavedAction;
+use crate::ui::editor::{LeftDrawerTab, PendingUnsavedAction};
 
 pub(super) fn apply(
     state: &mut WindowState,
@@ -36,10 +35,15 @@ pub(super) fn apply(
             modifiers: [shift, ctrl, alt],
         } => {
             state.ui.on_modifiers(shift, ctrl, alt);
-            if down && ctrl && !alt && state.ui.wants_keyboard() {
+            let ui_wants_keyboard = state.ui.wants_keyboard();
+            if down && ctrl && !alt && ui_wants_keyboard {
                 synthesize_text_clipboard(state, window.hwnd, vk);
             }
-            state.ui.on_key(vk, down, repeat);
+            let block_ui_nav_key =
+                !ui_wants_keyboard && matches!(VIRTUAL_KEY(vk), VK_SPACE | VK_TAB);
+            if !block_ui_nav_key {
+                state.ui.on_key(vk, down, repeat);
+            }
             if down {
                 let mods = KeyMods { shift, ctrl, alt };
                 hotkey(
@@ -157,7 +161,6 @@ fn make_viewport_env<'a>(
             camera: &mut state.camera,
             options: &mut state.options,
             ui: &mut state.ui,
-            quit: &mut state.quit,
             camera_locked,
         },
     }
@@ -226,8 +229,12 @@ fn hotkey(
     if handle_global_function_key(state, vk, mods) {
         return;
     }
+    if mods.alt && !mods.ctrl && (u16::from(b'1')..=u16::from(b'9')).contains(&vk.0) {
+        state.options.debug_mode = u32::from((vk.0 as u8) - b'0');
+        return;
+    }
     if state.editor.arbitrator.mode() == WorkspaceMode::View {
-        handle_view_mode_hotkey(state, window, vk, mods);
+        handle_view_mode_hotkey(state, window, renderer, assets, vk, mods);
     } else {
         handle_edit_mode_hotkey(state, window, renderer, assets, vk, mods);
     }
@@ -270,20 +277,23 @@ fn handle_global_function_key(state: &mut WindowState, vk: VIRTUAL_KEY, mods: Ke
 fn handle_view_mode_hotkey(
     state: &mut WindowState,
     window: &NativeWindow,
+    renderer: &mut Renderer,
+    assets: &mut GameAssets,
     vk: VIRTUAL_KEY,
     mods: KeyMods,
 ) {
     match vk {
         VK_ESCAPE => {
-            state.editor.request_close_or_quit(
-                &mut state.ui,
-                &mut state.quit,
-                window.hwnd,
-                &window.messages.drag,
+            let mut env = make_viewport_env(state, window, renderer, assets);
+            env.editor.handle_arbitration_event(
+                ArbitrationEvent::Escape {
+                    ui_wants_keyboard: false,
+                    has_selection: false,
+                },
+                None,
+                None,
+                &mut env.ctx,
             );
-        }
-        VK_SHIFT | VK_LSHIFT | VK_RSHIFT => {
-            state.sprint.toggle();
         }
         _ if !mods.ctrl && !mods.alt => apply_view_letter_hotkey(state, vk.0 as u8),
         _ => {}
@@ -353,6 +363,11 @@ fn handle_edit_ctrl_shortcut(
 ) {
     let now_ms = state.editor.now_ms();
     match key {
+        b'1' => state.editor.ui_state.toggle_tab(LeftDrawerTab::Presets),
+        b'2' => state.editor.ui_state.toggle_tab(LeftDrawerTab::Catalog),
+        b'3' => state.editor.ui_state.toggle_tab(LeftDrawerTab::Outliner),
+        b'4' => state.editor.ui_state.toggle_tab(LeftDrawerTab::Fixtures),
+        b'5' => state.editor.ui_state.toggle_tab(LeftDrawerTab::RenderCam),
         b'Z' if shift => {
             if let Ok(deltas) = state.editor.session.redo() {
                 state
@@ -450,19 +465,19 @@ fn handle_edit_bare_letter(
     shift: bool,
 ) {
     match key {
-        b'Q' => {
+        b'1' => {
             let _ = state
                 .editor
                 .arbitrator
                 .handle(ArbitrationEvent::SetTool(EditTool::Select));
         }
-        b'W' => {
+        b'2' => {
             let _ = state
                 .editor
                 .arbitrator
                 .handle(ArbitrationEvent::SetTool(EditTool::Move));
         }
-        b'E' => {
+        b'3' => {
             let _ = state
                 .editor
                 .arbitrator
@@ -544,9 +559,6 @@ fn handle_edit_bare_letter(
 
 fn apply_view_letter_hotkey(state: &mut WindowState, key: u8) {
     match key {
-        b'1'..=b'9' => {
-            state.options.debug_mode = u32::from(key - b'0');
-        }
         b'L' => {
             state.options.light_level = (state.options.light_level + 1) % 6;
         }

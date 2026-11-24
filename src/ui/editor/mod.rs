@@ -1,12 +1,19 @@
 pub mod catalog_drawer;
 pub mod dye_picker;
 pub mod fixtures_drawer;
+pub mod icons;
 pub mod inspector_panel;
 pub mod outliner_drawer;
 pub mod presets_drawer;
 pub mod top_bar;
+pub mod ui_prefs;
 
-use egui::{Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Stroke, TextureId, Vec2};
+use std::path::Path;
+
+use egui::{
+    Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, RichText, Stroke, TextStyle,
+    TextureId, Vec2,
+};
 
 use crate::assets::env::WeatherCatalog;
 use crate::assets::exd_fast::ExhLang;
@@ -36,6 +43,71 @@ pub(crate) const GLASS_DANGER: Color32 = Color32::from_rgb(235, 92, 92);
 pub(crate) const GLASS_MUTED: Color32 = Color32::from_rgb(154, 164, 184);
 pub(crate) const GLASS_TEXT: Color32 = Color32::from_rgb(232, 237, 246);
 pub(crate) const GLASS_PLACEHOLDER: Color32 = Color32::from_rgba_premultiplied(38, 44, 58, 195);
+
+pub const DEFAULT_FONT_SIZE_PX: f32 = 14.0;
+pub const MIN_FONT_SIZE_PX: f32 = 11.0;
+pub const MAX_FONT_SIZE_PX: f32 = 20.0;
+pub const FONT_SIZE_PRESETS: [f32; 4] = [12.0, 14.0, 16.0, 18.0];
+pub const UI_SCALE_PRESETS: [(Option<f32>, &str); 5] = [
+    (None, "자동"),
+    (Some(1.0), "100%"),
+    (Some(1.15), "115%"),
+    (Some(1.25), "125%"),
+    (Some(1.5), "150%"),
+];
+
+pub fn clamp_font_size(px: f32) -> f32 {
+    if px.is_finite() {
+        px.clamp(MIN_FONT_SIZE_PX, MAX_FONT_SIZE_PX)
+    } else {
+        DEFAULT_FONT_SIZE_PX
+    }
+}
+
+pub fn small_font_size(font_size_px: f32) -> f32 {
+    (clamp_font_size(font_size_px) * 0.84).round().max(9.5)
+}
+
+pub fn top_bar_height(font_size_px: f32) -> f32 {
+    (clamp_font_size(font_size_px) * 2.3 + 6.0).max(36.0)
+}
+
+pub fn left_rail_button_size(font_size_px: f32) -> f32 {
+    (clamp_font_size(font_size_px) * 1.6 + 10.0)
+        .round()
+        .clamp(30.0, 44.0)
+}
+
+pub fn left_rail_width(font_size_px: f32) -> f32 {
+    (left_rail_button_size(font_size_px) + 12.0).max(44.0)
+}
+
+pub fn apply_font_size_to_style(style: &mut egui::Style, font_size_px: f32) {
+    let px = clamp_font_size(font_size_px);
+    style
+        .text_styles
+        .insert(TextStyle::Body, FontId::proportional(px));
+    style
+        .text_styles
+        .insert(TextStyle::Button, FontId::proportional(px));
+    style.text_styles.insert(
+        TextStyle::Monospace,
+        FontId::monospace((px - 1.0).max(10.0)),
+    );
+    style
+        .text_styles
+        .insert(TextStyle::Small, FontId::proportional(small_font_size(px)));
+    style.text_styles.insert(
+        TextStyle::Heading,
+        FontId::proportional((px * 1.25).round()),
+    );
+    style.spacing.icon_width = px.round().clamp(12.0, 20.0);
+    style.spacing.icon_width_inner = (px * 0.55).round().clamp(6.0, 12.0);
+}
+
+pub fn apply_font_size_to_context(ctx: &egui::Context, font_size_px: f32) {
+    ctx.style_mut(|style| apply_font_size_to_style(style, font_size_px));
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum LeftDrawerTab {
@@ -243,6 +315,8 @@ pub struct EditorUiState {
     pub drawer_open: bool,
     pub inspector_pinned: bool,
     pub focus_catalog_search: bool,
+    pub font_size_px: f32,
+    pub(crate) prefs_loaded: bool,
     pub ui_scale_override: Option<f32>,
     pub presets: PresetsDrawerState,
     pub catalog: CatalogDrawerState,
@@ -269,6 +343,8 @@ impl EditorUiState {
             drawer_open: true,
             inspector_pinned: false,
             focus_catalog_search: false,
+            font_size_px: DEFAULT_FONT_SIZE_PX,
+            prefs_loaded: false,
             ui_scale_override: None,
             presets: PresetsDrawerState {
                 trash_needs_refresh: true,
@@ -283,6 +359,17 @@ impl EditorUiState {
             world_db_browser: WorldDbBrowserState::default(),
             unsaved_prompt: None,
             recovery_prompt: None,
+        }
+    }
+
+    pub fn set_font_size_px(&mut self, px: f32) {
+        self.font_size_px = clamp_font_size(px);
+    }
+
+    pub fn to_ui_prefs(&self) -> ui_prefs::UiPreferences {
+        ui_prefs::UiPreferences {
+            font_size_px: clamp_font_size(self.font_size_px),
+            ui_scale_override: self.ui_scale_override,
         }
     }
 
@@ -611,18 +698,22 @@ pub fn draw_editor_workspace(
         };
     }
 
+    state.font_size_px = clamp_font_size(state.font_size_px);
+    apply_font_size_to_context(ctx, state.font_size_px);
+
     let mut commands = Vec::new();
     let has_debug = draw_debug_tab.is_some();
+    let font_extra = (state.font_size_px - DEFAULT_FONT_SIZE_PX).max(0.0) * 10.0;
 
     egui::TopBottomPanel::top("mp_editor_top_bar")
-        .exact_height(36.0)
+        .exact_height(top_bar_height(state.font_size_px))
         .frame(bar_frame())
         .show(ctx, |ui| {
             top_bar::draw_top_bar(ui, state, data, &mut commands);
         });
 
     egui::SidePanel::left("mp_editor_rail")
-        .exact_width(44.0)
+        .exact_width(left_rail_width(state.font_size_px))
         .resizable(false)
         .frame(rail_frame())
         .show(ctx, |ui| {
@@ -632,8 +723,8 @@ pub fn draw_editor_workspace(
     if state.drawer_open {
         let active = state.effective_tab(has_debug);
         egui::SidePanel::left("mp_editor_drawer")
-            .default_width(310.0)
-            .width_range(260.0..=440.0)
+            .default_width(310.0 + font_extra)
+            .width_range((260.0 + font_extra * 0.6)..=(440.0 + font_extra * 1.5))
             .frame(panel_frame())
             .show(ctx, |ui| {
                 draw_left_drawer_contents(
@@ -650,8 +741,8 @@ pub fn draw_editor_workspace(
 
     if !data.session.selection.is_empty() || state.inspector_pinned {
         egui::SidePanel::right("mp_editor_inspector")
-            .default_width(284.0)
-            .width_range(260.0..=360.0)
+            .default_width(284.0 + font_extra)
+            .width_range((260.0 + font_extra * 0.6)..=(360.0 + font_extra * 1.5))
             .frame(panel_frame())
             .show(ctx, |ui| {
                 inspector_panel::draw_inspector_panel(ui, state, data, &mut commands);
@@ -733,11 +824,18 @@ fn draw_rail_button(
     } else {
         Stroke::new(1.0, Color32::TRANSPARENT)
     };
-    let btn = egui::Button::new(RichText::new(glyph).strong().size(13.0).color(text_color))
-        .fill(fill)
-        .stroke(stroke)
-        .corner_radius(CornerRadius::same(6))
-        .min_size(Vec2::new(32.0, 32.0));
+    let btn_side = left_rail_button_size(state.font_size_px);
+    let glyph_sz = (state.font_size_px * 0.95).round().clamp(11.0, 19.0);
+    let btn = egui::Button::new(
+        RichText::new(glyph)
+            .strong()
+            .size(glyph_sz)
+            .color(text_color),
+    )
+    .fill(fill)
+    .stroke(stroke)
+    .corner_radius(CornerRadius::same(6))
+    .min_size(Vec2::splat(btn_side));
     if ui.add(btn).on_hover_text(tooltip).clicked() {
         state.toggle_tab(tab);
     }
@@ -758,7 +856,7 @@ fn draw_left_drawer_contents(
         LeftDrawerTab::Outliner => outliner_drawer::draw_outliner_drawer(ui, state, data, commands),
         LeftDrawerTab::Fixtures => fixtures_drawer::draw_fixtures_drawer(ui, state, data, commands),
         LeftDrawerTab::RenderCam => {
-            draw_render_drawer_header(ui, state, data.dpi_scale, commands);
+            draw_render_drawer_header(ui, state, data.dpi_scale, data.repo.root(), commands);
             egui::ScrollArea::vertical()
                 .id_salt("mp_render_tab_scroll")
                 .show(ui, draw_render_tab);
@@ -779,6 +877,7 @@ fn draw_render_drawer_header(
     ui: &mut egui::Ui,
     state: &mut EditorUiState,
     dpi_scale: f32,
+    repo_root: &Path,
     commands: &mut Vec<EditorUiCommand>,
 ) {
     ui.horizontal(|ui| {
@@ -787,16 +886,88 @@ fn draw_render_drawer_header(
             ui.small(format!("DPI {:.0}%", dpi_scale * 100.0));
         });
     });
+    draw_font_size_controls(ui, state, repo_root, false);
+    draw_ui_scale_controls(ui, state, repo_root, commands);
+    ui.separator();
+}
+
+pub(crate) fn draw_font_size_controls(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    repo_root: &Path,
+    show_slider: bool,
+) {
+    let mut next_px = clamp_font_size(state.font_size_px);
+    let mut changed = false;
+
+    ui.horizontal(|ui| {
+        ui.small("글꼴 크기:");
+        if ui
+            .add_enabled(next_px > MIN_FONT_SIZE_PX, egui::Button::new("-").small())
+            .on_hover_text("글꼴 크기 축소")
+            .clicked()
+        {
+            next_px = clamp_font_size((next_px - 1.0).round());
+            changed = true;
+        }
+        if show_slider {
+            if ui
+                .add(
+                    egui::Slider::new(&mut next_px, MIN_FONT_SIZE_PX..=MAX_FONT_SIZE_PX)
+                        .step_by(1.0)
+                        .suffix("px"),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+        } else {
+            ui.label(
+                RichText::new(format!("{:.0}px", next_px))
+                    .strong()
+                    .color(GLASS_TEXT),
+            );
+        }
+        if ui
+            .add_enabled(next_px < MAX_FONT_SIZE_PX, egui::Button::new("+").small())
+            .on_hover_text("글꼴 크기 확대")
+            .clicked()
+        {
+            next_px = clamp_font_size((next_px + 1.0).round());
+            changed = true;
+        }
+    });
+
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for preset in FONT_SIZE_PRESETS {
+            let selected = (next_px - preset).abs() < 0.25;
+            if ui
+                .selectable_label(selected, format!("{preset:.0}"))
+                .clicked()
+            {
+                next_px = preset;
+                changed = true;
+            }
+        }
+    });
+
+    if changed {
+        state.set_font_size_px(next_px);
+        apply_font_size_to_context(ui.ctx(), state.font_size_px);
+        ui_prefs::save_ui_prefs(repo_root, &state.to_ui_prefs());
+    }
+}
+
+pub(crate) fn draw_ui_scale_controls(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    repo_root: &Path,
+    commands: &mut Vec<EditorUiCommand>,
+) {
     ui.horizontal_wrapped(|ui| {
         ui.small("UI 배율:");
-        let presets: [(Option<f32>, &str); 5] = [
-            (None, "자동"),
-            (Some(1.0), "100%"),
-            (Some(1.15), "115%"),
-            (Some(1.25), "125%"),
-            (Some(1.5), "150%"),
-        ];
-        for (val, label) in presets {
+        for (val, label) in UI_SCALE_PRESETS {
             let selected = match (state.ui_scale_override, val) {
                 (None, None) => true,
                 (Some(a), Some(b)) => (a - b).abs() < 0.01,
@@ -805,10 +976,10 @@ fn draw_render_drawer_header(
             if ui.selectable_label(selected, label).clicked() {
                 state.ui_scale_override = val;
                 commands.push(EditorUiCommand::SetUiScale(val));
+                ui_prefs::save_ui_prefs(repo_root, &state.to_ui_prefs());
             }
         }
     });
-    ui.separator();
 }
 
 fn draw_viewport_overlays(

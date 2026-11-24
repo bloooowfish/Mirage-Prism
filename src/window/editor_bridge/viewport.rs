@@ -31,7 +31,6 @@ pub(in crate::window) struct ViewportEnv<'a> {
     pub camera: &'a mut Camera,
     pub options: &'a mut RenderOptions,
     pub ui: &'a mut UiOverlay,
-    pub quit: &'a mut bool,
     pub camera_locked: bool,
 }
 
@@ -188,6 +187,7 @@ impl EditorRuntime {
             } => self.place_ghost(px, ghost, keep_placing, ctx),
             ArbitrationEffect::CancelGhost => {
                 self.ghost_hover = None;
+                self.ghost_hover_dirty = false;
             }
             ArbitrationEffect::ClearSelection => {
                 self.session.selection.clear();
@@ -221,6 +221,11 @@ impl EditorRuntime {
                 if !ctx.camera_locked {
                     let step = (ctx.camera.move_speed * 0.25).max(0.3);
                     ctx.camera.pos += ctx.camera.forward() * (delta * step);
+                    self.refresh_ghost_hover_after_camera_move(
+                        ctx.camera,
+                        ctx.renderer,
+                        ctx.assets,
+                    );
                 }
             }
             ArbitrationEffect::AdjustFlySpeed(delta) => {
@@ -234,8 +239,8 @@ impl EditorRuntime {
                     self.update_ghost_hover(self.last_mouse_px, ghost, ctx);
                 }
             }
-            ArbitrationEffect::RequestQuit => {
-                self.request_close_or_quit(ctx.ui, ctx.quit, ctx.hwnd, ctx.drag);
+            ArbitrationEffect::RestoreHud => {
+                ctx.ui.visible = true;
             }
         }
     }
@@ -531,15 +536,38 @@ impl EditorRuntime {
         self.apply_deltas_and_sync(ctx.renderer, ctx.assets, ctx.options, &deltas);
     }
 
+    pub(in crate::window) fn refresh_ghost_hover_after_camera_move(
+        &mut self,
+        camera: &Camera,
+        renderer: &mut Renderer,
+        assets: &mut GameAssets,
+    ) {
+        if let Some(ghost) = self.active_ghost() {
+            self.update_ghost_hover_with_scene(self.last_mouse_px, ghost, camera, renderer, assets);
+        }
+    }
+
     fn update_ghost_hover(&mut self, px: [f32; 2], ghost: GhostState, ctx: &mut ViewportEnv<'_>) {
-        let Some(ray) = self.screen_ray(ctx.camera, px) else {
+        self.update_ghost_hover_with_scene(px, ghost, ctx.camera, ctx.renderer, ctx.assets);
+    }
+
+    fn update_ghost_hover_with_scene(
+        &mut self,
+        px: [f32; 2],
+        ghost: GhostState,
+        camera: &Camera,
+        renderer: &mut Renderer,
+        assets: &mut GameAssets,
+    ) {
+        self.ghost_hover_dirty = false;
+        let Some(ray) = self.screen_ray(camera, px) else {
             self.ghost_hover = None;
             return;
         };
         let elev_y = ghost.elev_y + self.ghost_elev_y;
         let hit_pos = if ghost.surface_snap {
-            ctx.renderer
-                .surface_raycast(ctx.assets, &ray, &[])
+            renderer
+                .surface_raycast(assets, &ray, &[])
                 .map(|h| h.world_pos)
                 .or_else(|| solve_plane_drag(&ray, Vec3::new(0.0, elev_y, 0.0), Vec3::Y))
         } else {

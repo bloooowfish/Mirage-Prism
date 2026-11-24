@@ -6,14 +6,12 @@ use crate::editor::document::PresetId;
 use crate::editor::repo::{PresetQuery, PresetSort, PresetSummary, TrashEntry};
 use crate::scene::ids::{HouseSize, HousingDistrict};
 
+use super::icons::{IconKind, icon_button};
 use super::{
     ALL_DISTRICTS, EditorUiCommand, EditorUiContext, EditorUiState, GLASS_ACCENT, GLASS_AMBER,
     GLASS_DANGER, GLASS_MUTED, GLASS_TEXT, PendingUnsavedAction, card_frame, district_label,
     house_size_label, house_size_short, modal_frame,
 };
-
-const PRESET_ROW_H: f32 = 66.0;
-const ESTATE_ROW_H: f32 = 34.0;
 
 pub fn draw_presets_drawer(
     ui: &mut egui::Ui,
@@ -87,9 +85,9 @@ pub fn draw_presets_drawer(
     let summaries: Vec<PresetSummary> = data.repo.list(&query).into_iter().cloned().collect();
 
     let trash_reserve = if state.presets.trash_open {
-        170.0
+        (136.0 + state.font_size_px).round()
     } else {
-        34.0
+        (18.0 + state.font_size_px).round()
     };
     let list_max_h = (ui.available_height() - trash_reserve).max(120.0);
 
@@ -104,8 +102,8 @@ pub fn draw_presets_drawer(
             .id_salt("mp_presets_list_scroll")
             .max_height(list_max_h)
             .auto_shrink([false, false])
-            .show_rows(ui, PRESET_ROW_H, summaries.len(), |ui, range| {
-                for summary in &summaries[range] {
+            .show(ui, |ui| {
+                for summary in &summaries {
                     draw_preset_card(ui, state, data, summary, commands);
                     ui.add_space(4.0);
                 }
@@ -281,13 +279,22 @@ fn draw_inline_rename_row(
     id: &PresetId,
     commands: &mut Vec<EditorUiCommand>,
 ) {
+    let btn_side = (state.font_size_px + 8.0).round().clamp(20.0, 28.0);
     ui.horizontal(|ui| {
         let resp = ui.add(
             egui::TextEdit::singleline(&mut state.presets.rename_buffer)
-                .desired_width((ui.available_width() - 64.0).max(80.0)),
+                .desired_width((ui.available_width() - btn_side * 2.0 - 16.0).max(80.0)),
         );
         let commit = (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-            || ui.small_button("✓").clicked();
+            || icon_button(
+                ui,
+                IconKind::Check,
+                Vec2::splat(btn_side),
+                GLASS_ACCENT,
+                true,
+                "이름 변경 적용",
+            )
+            .clicked();
         if commit {
             let trimmed = state.presets.rename_buffer.trim().to_owned();
             if !trimmed.is_empty() {
@@ -298,7 +305,16 @@ fn draw_inline_rename_row(
             }
             state.presets.renaming_id = None;
         }
-        if ui.small_button("✕").clicked() {
+        if icon_button(
+            ui,
+            IconKind::Close,
+            Vec2::splat(btn_side),
+            GLASS_MUTED,
+            true,
+            "취소",
+        )
+        .clicked()
+        {
             state.presets.renaming_id = None;
         }
     });
@@ -709,8 +725,9 @@ fn draw_estate_table(
     egui::ScrollArea::vertical()
         .id_salt("mp_world_db_rows")
         .max_height(280.0)
-        .show_rows(ui, ESTATE_ROW_H, rows.len(), |ui, range| {
-            for row in &rows[range] {
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for row in rows {
                 let selected = state.world_db_browser.selected_land_ident == Some(row.land_ident);
                 card_frame(selected).show(ui, |ui| {
                     ui.horizontal(|ui| {

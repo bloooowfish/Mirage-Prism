@@ -4,10 +4,13 @@ use crate::editor::transforms::{CoordSpace, SnapSettings};
 use crate::scene::ids::ZoneScope;
 use crate::window::arbitration::{EditTool, WorkspaceMode};
 
+use super::icons::{
+    IconKind, dropdown_label_button, dropdown_title_button, icon_button, icon_text_button,
+};
 use super::{
     EditorUiCommand, EditorUiContext, EditorUiState, GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER,
     GLASS_MUTED, GLASS_SOFT_ORANGE, GLASS_TEXT, LeftDrawerTab, PendingUnsavedAction,
-    ShoppingListFormat, house_size_label,
+    ShoppingListFormat, draw_font_size_controls, draw_ui_scale_controls, house_size_label,
 };
 
 const GRID_STEPS: [f32; 5] = [0.05, 0.1, 0.25, 0.5, 1.0];
@@ -23,7 +26,7 @@ pub fn draw_top_bar(
         ui.spacing_mut().item_spacing.x = 6.0;
         draw_preset_menu(ui, state, data, commands);
         ui.separator();
-        draw_history_buttons(ui, data, commands);
+        draw_history_buttons(ui, state.font_size_px, data, commands);
         ui.separator();
         draw_tool_and_snap_controls(ui, data, commands);
         if let Some(ghost) = data.active_ghost {
@@ -33,7 +36,8 @@ pub fn draw_top_bar(
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            draw_view_mode_button(ui, commands);
+            draw_view_mode_button(ui, state.font_size_px, commands);
+            draw_display_settings_popover(ui, state, data, commands);
             draw_quick_env_popover(ui, data, commands);
             ui.separator();
             draw_slot_counter(ui, data);
@@ -52,77 +56,26 @@ fn draw_preset_menu(
     let dirty = data.session.is_dirty();
     let name = &data.session.document.meta.name;
     let title = if dirty {
-        format!("{name} * ▾")
+        format!("{name} *")
     } else {
-        format!("{name} ▾")
+        name.clone()
     };
     let title_color = if dirty { GLASS_AMBER } else { GLASS_TEXT };
+    let popup_id = ui.make_persistent_id("mp_preset_menu_popup");
+    let resp = dropdown_title_button(ui, &title, title_color, "프리셋 파일 메뉴");
+    if resp.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
 
-    ui.menu_button(RichText::new(title).strong().color(title_color), |ui| {
-        ui.set_min_width(210.0);
-        if ui.button("새 프리셋...  (Ctrl+N)").clicked() {
-            ui.close_menu();
-            if dirty {
-                state.prompt_unsaved(PendingUnsavedAction::NewPreset);
-            } else {
-                let shell = &data.session.document.shell;
-                state.open_new_preset_modal(shell.size, shell.district);
-            }
-        }
-        if ui.button("프리셋 열기...  (Ctrl+1)").clicked() {
-            ui.close_menu();
-            state.select_tab(LeftDrawerTab::Presets);
-        }
-        ui.separator();
-        if ui.button("저장  (Ctrl+S)").clicked() {
-            ui.close_menu();
-            commands.push(EditorUiCommand::SavePreset);
-        }
-        if ui.button("다른 이름으로 저장...  (Ctrl+Shift+S)").clicked() {
-            ui.close_menu();
-            state.open_save_as_modal(&data.session.document.meta.name);
-        }
-        if ui.button("현재 프리셋 복제").clicked() {
-            ui.close_menu();
-            commands.push(EditorUiCommand::DuplicatePreset(
-                data.session.document.meta.id.clone(),
-            ));
-        }
-        ui.separator();
-        if ui.button("world.db 불러오기...").clicked() {
-            ui.close_menu();
-            if dirty {
-                state.prompt_unsaved(PendingUnsavedAction::ImportWorldDb);
-            } else {
-                commands.push(EditorUiCommand::BrowseWorldDbFile);
-            }
-        }
-        if ui.button("JSON 가져오기...").clicked() {
-            ui.close_menu();
-            if dirty {
-                state.prompt_unsaved(PendingUnsavedAction::ImportJson);
-            } else {
-                commands.push(EditorUiCommand::ImportJsonFile);
-            }
-        }
-        if ui.button("JSON 내보내기...").clicked() {
-            ui.close_menu();
-            commands.push(EditorUiCommand::ExportJsonFile { preset_id: None });
-        }
-        ui.separator();
-        if ui.button("쇼핑 리스트 내보내기 (CSV)...").clicked() {
-            ui.close_menu();
-            commands.push(EditorUiCommand::ExportShoppingList {
-                format: ShoppingListFormat::Csv,
-            });
-        }
-        if ui.button("쇼핑 리스트 내보내기 (Markdown)...").clicked() {
-            ui.close_menu();
-            commands.push(EditorUiCommand::ExportShoppingList {
-                format: ShoppingListFormat::Markdown,
-            });
-        }
-    });
+    egui::popup_below_widget(
+        ui,
+        popup_id,
+        &resp,
+        PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            draw_preset_menu_contents(ui, state, data, dirty, commands);
+        },
+    );
 
     let save_btn = egui::Button::new(RichText::new("저장").color(if dirty {
         GLASS_AMBER
@@ -143,8 +96,81 @@ fn draw_preset_menu(
     }
 }
 
+fn draw_preset_menu_contents(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    dirty: bool,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    ui.set_min_width(210.0);
+    if ui.button("새 프리셋...  (Ctrl+N)").clicked() {
+        ui.memory_mut(|m| m.close_popup());
+        if dirty {
+            state.prompt_unsaved(PendingUnsavedAction::NewPreset);
+        } else {
+            let shell = &data.session.document.shell;
+            state.open_new_preset_modal(shell.size, shell.district);
+        }
+    }
+    if ui.button("프리셋 열기...  (Ctrl+1)").clicked() {
+        ui.memory_mut(|m| m.close_popup());
+        state.select_tab(LeftDrawerTab::Presets);
+    }
+    ui.separator();
+    if ui.button("저장  (Ctrl+S)").clicked() {
+        ui.memory_mut(|m| m.close_popup());
+        commands.push(EditorUiCommand::SavePreset);
+    }
+    if ui.button("다른 이름으로 저장...  (Ctrl+Shift+S)").clicked() {
+        ui.memory_mut(|m| m.close_popup());
+        state.open_save_as_modal(&data.session.document.meta.name);
+    }
+    if ui.button("현재 프리셋 복제").clicked() {
+        ui.memory_mut(|m| m.close_popup());
+        commands.push(EditorUiCommand::DuplicatePreset(
+            data.session.document.meta.id.clone(),
+        ));
+    }
+    ui.separator();
+    if ui.button("world.db 불러오기...").clicked() {
+        ui.memory_mut(|m| m.close_popup());
+        if dirty {
+            state.prompt_unsaved(PendingUnsavedAction::ImportWorldDb);
+        } else {
+            commands.push(EditorUiCommand::BrowseWorldDbFile);
+        }
+    }
+    if ui.button("JSON 가져오기...").clicked() {
+        ui.memory_mut(|m| m.close_popup());
+        if dirty {
+            state.prompt_unsaved(PendingUnsavedAction::ImportJson);
+        } else {
+            commands.push(EditorUiCommand::ImportJsonFile);
+        }
+    }
+    if ui.button("JSON 내보내기...").clicked() {
+        ui.memory_mut(|m| m.close_popup());
+        commands.push(EditorUiCommand::ExportJsonFile { preset_id: None });
+    }
+    ui.separator();
+    if ui.button("쇼핑 리스트 내보내기 (CSV)...").clicked() {
+        ui.memory_mut(|m| m.close_popup());
+        commands.push(EditorUiCommand::ExportShoppingList {
+            format: ShoppingListFormat::Csv,
+        });
+    }
+    if ui.button("쇼핑 리스트 내보내기 (Markdown)...").clicked() {
+        ui.memory_mut(|m| m.close_popup());
+        commands.push(EditorUiCommand::ExportShoppingList {
+            format: ShoppingListFormat::Markdown,
+        });
+    }
+}
+
 fn draw_history_buttons(
     ui: &mut egui::Ui,
+    font_size_px: f32,
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
@@ -157,24 +183,30 @@ fn draw_history_buttons(
         .redo_label()
         .map(|l| format!("다시 실행: {l} (Ctrl+Y)"))
         .unwrap_or_else(|| "다시 실행할 작업 없음 (Ctrl+Y)".to_owned());
+    let btn_h = (font_size_px + 8.0).round().max(22.0);
+    let btn_size = Vec2::new((btn_h + 4.0).max(26.0), btn_h);
 
-    if ui
-        .add_enabled(
-            hist.can_undo(),
-            egui::Button::new("↶").min_size(Vec2::new(26.0, 22.0)),
-        )
-        .on_hover_text(undo_tip)
-        .clicked()
+    if icon_button(
+        ui,
+        IconKind::Undo,
+        btn_size,
+        GLASS_TEXT,
+        hist.can_undo(),
+        &undo_tip,
+    )
+    .clicked()
     {
         commands.push(EditorUiCommand::Undo);
     }
-    if ui
-        .add_enabled(
-            hist.can_redo(),
-            egui::Button::new("↷").min_size(Vec2::new(26.0, 22.0)),
-        )
-        .on_hover_text(redo_tip)
-        .clicked()
+    if icon_button(
+        ui,
+        IconKind::Redo,
+        btn_size,
+        GLASS_TEXT,
+        hist.can_redo(),
+        &redo_tip,
+    )
+    .clicked()
     {
         commands.push(EditorUiCommand::Redo);
     }
@@ -186,9 +218,9 @@ fn draw_tool_and_snap_controls(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let tools = [
-        (EditTool::Select, "Q 선택", "선택 · 마키 (Q)"),
-        (EditTool::Move, "W 이동", "이동 기즈모 (W)"),
-        (EditTool::Rotate, "E 회전", "회전 기즈모 (E)"),
+        (EditTool::Select, "1 선택", "선택 · 마키 (1)"),
+        (EditTool::Move, "2 이동", "이동 기즈모 (2)"),
+        (EditTool::Rotate, "3 회전", "회전 기즈모 (3)"),
     ];
     for (tool, label, tip) in tools {
         let active = data.tool == tool;
@@ -208,7 +240,7 @@ fn draw_tool_and_snap_controls(
     };
     if ui
         .selectable_label(data.coord_space == CoordSpace::Local, space_label)
-        .on_hover_text("좌표계 전환: World ↔ Local (X)")
+        .on_hover_text("좌표계 전환: World <-> Local (X)")
         .clicked()
     {
         let next = match data.coord_space {
@@ -228,7 +260,7 @@ fn draw_tool_and_snap_controls(
     };
     if ui
         .selectable_label(data.snap.free_float, float_label)
-        .on_hover_text("배치 방식 전환: 자유부양 ↔ 표면스냅 (V)")
+        .on_hover_text("배치 방식 전환: 자유부양 <-> 표면스냅 (V)")
         .clicked()
     {
         let mut next = data.snap;
@@ -244,13 +276,16 @@ fn draw_grid_snap_popover(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let label = match snap.grid_step {
-        Some(step) => format!("그리드 {step}m ▾"),
-        None => "그리드 Off ▾".to_owned(),
+        Some(step) => format!("그리드 {step}m"),
+        None => "그리드 Off".to_owned(),
     };
     let popup_id = ui.make_persistent_id("mp_grid_snap_popup");
-    let resp = ui
-        .selectable_label(snap.grid_step.is_some(), label)
-        .on_hover_text("이동 그리드 스냅 간격 설정 (G)");
+    let resp = dropdown_label_button(
+        ui,
+        snap.grid_step.is_some(),
+        &label,
+        "이동 그리드 스냅 간격 설정 (G)",
+    );
     if resp.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup_id));
     }
@@ -296,13 +331,16 @@ fn draw_angle_snap_popover(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let label = match snap.angle_step_deg {
-        Some(deg) => format!("각도 {deg}° ▾"),
-        None => "각도 Off ▾".to_owned(),
+        Some(deg) => format!("각도 {deg}°"),
+        None => "각도 Off".to_owned(),
     };
     let popup_id = ui.make_persistent_id("mp_angle_snap_popup");
-    let resp = ui
-        .selectable_label(snap.angle_step_deg.is_some(), label)
-        .on_hover_text("회전 각도 스냅 설정 (Shift+G)");
+    let resp = dropdown_label_button(
+        ui,
+        snap.angle_step_deg.is_some(),
+        &label,
+        "회전 각도 스냅 설정 (Shift+G)",
+    );
     if resp.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup_id));
     }
@@ -405,12 +443,17 @@ fn draw_quick_env_popover(
     let et_h = (et_min / 60) % 24;
     let et_m = et_min % 60;
     let ui_bright = 5u8.saturating_sub(data.options.light_level.min(5));
-    let label = format!("☀ {et_h:02}:{et_m:02} · L{ui_bright}");
+    let label = format!("{et_h:02}:{et_m:02} · L{ui_bright}");
 
     let popup_id = ui.make_persistent_id("mp_quick_env_popup");
-    let resp = ui
-        .button(label)
-        .on_hover_text("빠른 조명 · 시간 · 날씨 · 헬퍼 설정");
+    let resp = icon_text_button(
+        ui,
+        false,
+        IconKind::Sun,
+        &label,
+        GLASS_AMBER,
+        "빠른 조명 · 시간 · 날씨 · 헬퍼 설정",
+    );
     if resp.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup_id));
     }
@@ -422,6 +465,42 @@ fn draw_quick_env_popover(
         PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
             draw_quick_env_contents(ui, data, commands);
+        },
+    );
+}
+
+fn draw_display_settings_popover(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let label = format!("Aa {:.0}", state.font_size_px);
+    let popup_id = ui.make_persistent_id("mp_display_settings_popup");
+    let resp = icon_text_button(
+        ui,
+        false,
+        IconKind::FontSize,
+        &label,
+        GLASS_TEXT,
+        "글꼴 크기 · UI 배율 설정",
+    );
+    if resp.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+
+    egui::popup_below_widget(
+        ui,
+        popup_id,
+        &resp,
+        PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            ui.set_min_width(240.0);
+            ui.strong("화면 표시 설정");
+            ui.separator();
+            draw_font_size_controls(ui, state, data.repo.root(), true);
+            ui.separator();
+            draw_ui_scale_controls(ui, state, data.repo.root(), commands);
         },
     );
 }
@@ -515,14 +594,22 @@ fn draw_quick_env_contents(
     }
 }
 
-fn draw_view_mode_button(ui: &mut egui::Ui, commands: &mut Vec<EditorUiCommand>) {
-    let btn = egui::Button::new("👁")
-        .min_size(Vec2::new(26.0, 22.0))
-        .corner_radius(CornerRadius::same(5));
-    if ui
-        .add(btn)
-        .on_hover_text("뷰 모드 (Zero-HUD) 전환 (Tab)")
-        .clicked()
+fn draw_view_mode_button(
+    ui: &mut egui::Ui,
+    font_size_px: f32,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let btn_h = (font_size_px + 8.0).round().max(22.0);
+    let btn_size = Vec2::new((btn_h + 4.0).max(26.0), btn_h);
+    if icon_button(
+        ui,
+        IconKind::HudHide,
+        btn_size,
+        GLASS_TEXT,
+        true,
+        "HUD 숨기기 / 표시 (Tab · Esc로 복귀)",
+    )
+    .clicked()
     {
         commands.push(EditorUiCommand::SetWorkspaceMode(WorkspaceMode::View));
     }

@@ -152,20 +152,7 @@ impl UiOverlay {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
         let ctx = EguiContext::default();
 
-        // Load Windows Malgun Gothic so Korean labels render crisply without tofu glyphs
-        let mut fonts = FontDefinitions::default();
-        if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\malgun.ttf") {
-            fonts
-                .font_data
-                .insert("malgun".to_owned(), Arc::new(FontData::from_owned(bytes)));
-            if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
-                list.insert(0, "malgun".to_owned());
-            }
-            if let Some(list) = fonts.families.get_mut(&FontFamily::Monospace) {
-                list.insert(0, "malgun".to_owned());
-            }
-        }
-        ctx.set_fonts(fonts);
+        configure_fonts(&ctx);
 
         let mut visuals = egui::Visuals::dark();
         visuals.window_fill = egui::Color32::from_rgba_unmultiplied(16, 18, 24, 215);
@@ -323,6 +310,15 @@ impl UiOverlay {
             debug_compare,
         } = inputs;
 
+        if !editor_state.prefs_loaded {
+            editor_state.prefs_loaded = true;
+            if let Some(prefs) = editor::ui_prefs::load_ui_prefs(editor_ctx.repo.root()) {
+                editor_state.set_font_size_px(prefs.font_size_px);
+                editor_state.ui_scale_override = prefs.ui_scale_override;
+                self.set_ui_scale_override(prefs.ui_scale_override);
+            }
+        }
+
         let ppp = self.effective_pixels_per_point(frame.dpi_scale);
         self.pixels_per_point = ppp;
         let logical_w = frame.width.max(1) as f32 / ppp;
@@ -378,6 +374,7 @@ impl UiOverlay {
         let mut comparison = None;
 
         let full_output = self.ctx.run(raw_input, |ui_ctx| {
+            editor::apply_font_size_to_context(ui_ctx, editor_state.font_size_px);
             let draw_render_tab = |ui: &mut egui::Ui| {
                 let mut guard = shared_cam_opts.borrow_mut();
                 let (cam, opts) = &mut *guard;
@@ -463,4 +460,35 @@ impl UiOverlay {
             },
         }
     }
+}
+
+fn configure_fonts(ctx: &EguiContext) {
+    // Load Malgun Gothic first for crisp Korean/Latin, then Segoe UI Symbol as fallback
+    // so geometric and arrow text symbols never render as missing-glyph boxes.
+    let mut fonts = FontDefinitions::default();
+    let mut next_idx = 0usize;
+    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\malgun.ttf") {
+        fonts
+            .font_data
+            .insert("malgun".to_owned(), Arc::new(FontData::from_owned(bytes)));
+        if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
+            list.insert(next_idx, "malgun".to_owned());
+        }
+        if let Some(list) = fonts.families.get_mut(&FontFamily::Monospace) {
+            list.insert(next_idx, "malgun".to_owned());
+        }
+        next_idx += 1;
+    }
+    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisym.ttf") {
+        fonts
+            .font_data
+            .insert("seguisym".to_owned(), Arc::new(FontData::from_owned(bytes)));
+        if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
+            list.insert(next_idx, "seguisym".to_owned());
+        }
+        if let Some(list) = fonts.families.get_mut(&FontFamily::Monospace) {
+            list.insert(next_idx, "seguisym".to_owned());
+        }
+    }
+    ctx.set_fonts(fonts);
 }

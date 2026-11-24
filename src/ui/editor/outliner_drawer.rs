@@ -9,13 +9,19 @@ use crate::editor::selection::SelectionMode;
 use crate::scene::ids::{GroupId, ObjectId, ZoneScope};
 
 use super::dye_picker::stain_color32;
+use super::icons::{IconKind, frameless_icon_button};
 use super::{
     EditorUiCommand, EditorUiContext, EditorUiState, GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER,
     GLASS_CARD_BG, GLASS_CARD_SELECTED, GLASS_DANGER, GLASS_MUTED, GLASS_TEXT, OutlinerFilter,
-    draw_icon_tile, matches_folded_query, resolve_object_name,
+    clamp_font_size, draw_icon_tile, matches_folded_query, resolve_object_name,
 };
 
-const ROW_HEIGHT: f32 = 28.0;
+pub const OUTLINER_ROW_SPACING_Y: f32 = 3.0;
+
+pub fn outliner_row_height(font_size_px: f32) -> f32 {
+    let px = clamp_font_size(font_size_px);
+    (px * 1.65 + 7.0).round().max(26.0)
+}
 
 enum OutlinerRow {
     Group {
@@ -66,32 +72,45 @@ pub fn draw_outliner_drawer(
         })
         .collect();
 
-    egui::ScrollArea::vertical()
-        .id_salt("mp_outliner_scroll")
-        .auto_shrink([false, false])
-        .show_rows(ui, ROW_HEIGHT, rows.len(), |ui, range| {
-            for row in &rows[range] {
-                match row {
-                    OutlinerRow::Group {
-                        group_idx,
-                        member_ids,
-                    } => {
-                        draw_group_row(ui, &groups[*group_idx], member_ids, data, commands);
-                    }
-                    OutlinerRow::Object { obj_idx, indented } => {
-                        draw_object_row(
-                            ui,
-                            &objects[*obj_idx],
-                            *indented,
-                            &visible_obj_ids,
-                            state,
-                            data,
-                            commands,
-                        );
+    let font_size = clamp_font_size(state.font_size_px);
+    let row_h = outliner_row_height(font_size);
+
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = OUTLINER_ROW_SPACING_Y;
+        egui::ScrollArea::vertical()
+            .id_salt("mp_outliner_scroll")
+            .auto_shrink([false, false])
+            .show_rows(ui, row_h, rows.len(), |ui, range| {
+                for row in &rows[range] {
+                    match row {
+                        OutlinerRow::Group {
+                            group_idx,
+                            member_ids,
+                        } => {
+                            draw_group_row(
+                                ui,
+                                &groups[*group_idx],
+                                member_ids,
+                                font_size,
+                                data,
+                                commands,
+                            );
+                        }
+                        OutlinerRow::Object { obj_idx, indented } => {
+                            draw_object_row(
+                                ui,
+                                &objects[*obj_idx],
+                                *indented,
+                                &visible_obj_ids,
+                                state,
+                                data,
+                                commands,
+                            );
+                        }
                     }
                 }
-            }
-        });
+            });
+    });
 }
 
 fn draw_outliner_header(
@@ -120,13 +139,14 @@ fn draw_outliner_header(
 }
 
 fn draw_outliner_search_and_filter(ui: &mut egui::Ui, state: &mut EditorUiState) {
+    let clear_side = (state.font_size_px + 6.0).round().clamp(18.0, 26.0);
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         let w = (ui.available_width()
             - if state.outliner.search.is_empty() {
                 0.0
             } else {
-                24.0
+                clear_side + 6.0
             })
         .max(100.0);
         ui.add(
@@ -134,7 +154,17 @@ fn draw_outliner_search_and_filter(ui: &mut egui::Ui, state: &mut EditorUiState)
                 .desired_width(w)
                 .hint_text("배치 가구 · 라벨 · 그룹 검색..."),
         );
-        if !state.outliner.search.is_empty() && ui.small_button("✕").clicked() {
+        if !state.outliner.search.is_empty()
+            && frameless_icon_button(
+                ui,
+                IconKind::Close,
+                Vec2::splat(clear_side),
+                GLASS_MUTED,
+                true,
+                "검색어 지우기",
+            )
+            .clicked()
+        {
             state.outliner.search.clear();
         }
     });
@@ -255,10 +285,11 @@ fn passes_object_filter(
     id_text.contains(query)
 }
 
-fn draw_group_row(
+pub(crate) fn draw_group_row(
     ui: &mut egui::Ui,
     group: &ObjectGroup,
     member_ids: &[ObjectId],
+    font_size_px: f32,
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
@@ -270,82 +301,144 @@ fn draw_group_row(
     } else {
         GLASS_CARD_BG
     };
+    let row_h = outliner_row_height(font_size_px);
+    let btn_side = (row_h - 6.0).clamp(18.0, 26.0);
 
-    egui::Frame::new()
-        .fill(bg)
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(egui::Margin::symmetric(4, 2))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let arrow = if group.collapsed { "▸" } else { "▾" };
-                if ui.small_button(arrow).clicked() {
-                    commands.push(EditorUiCommand::ToggleGroupCollapsed {
-                        id: group.id,
-                        collapsed: !group.collapsed,
-                    });
-                }
-                if let Some([r, g, b]) = group.color_rgb {
-                    let (dot_rect, _) =
-                        ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
-                    ui.painter()
-                        .circle_filled(dot_rect.center(), 4.0, Color32::from_rgb(r, g, b));
-                }
-                let title = format!("{} ({})", group.name, member_ids.len());
-                if ui
-                    .add(egui::Button::new(RichText::new(title).strong()).frame(false))
-                    .clicked()
-                    && !member_ids.is_empty()
-                {
-                    commands.push(EditorUiCommand::SelectObjects {
-                        ids: member_ids.to_vec(),
-                        mode: SelectionMode::Replace,
-                        drill_down: true,
-                    });
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    if ui.small_button("⊟").on_hover_text("그룹 해제").clicked() {
-                        commands.push(EditorUiCommand::UngroupGroup(group.id));
-                    }
-                    let lock_col = if group.locked {
-                        GLASS_AMBER
-                    } else {
-                        GLASS_MUTED
-                    };
-                    if ui
-                        .small_button(
-                            RichText::new(if group.locked { "🔒" } else { "🔓" }).color(lock_col),
-                        )
-                        .on_hover_text("그룹 잠금 전환")
-                        .clicked()
-                    {
-                        commands.push(EditorUiCommand::ToggleGroupLocked {
-                            id: group.id,
-                            locked: !group.locked,
-                        });
-                    }
-                    let eye_col = if group.hidden {
-                        GLASS_MUTED
-                    } else {
-                        GLASS_TEXT
-                    };
-                    if ui
-                        .small_button(RichText::new("👁").color(eye_col))
-                        .on_hover_text("그룹 숨김 전환")
-                        .clicked()
-                    {
-                        commands.push(EditorUiCommand::ToggleGroupHidden {
-                            id: group.id,
-                            hidden: !group.hidden,
-                        });
-                    }
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), row_h),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().interact_size.y = btn_side;
+            let row_rect = ui.max_rect();
+            ui.painter()
+                .rect_filled(row_rect, CornerRadius::same(4), bg);
+            ui.add_space(4.0);
+
+            let chevron = if group.collapsed {
+                IconKind::ChevronRight
+            } else {
+                IconKind::ChevronDown
+            };
+            let collapse_tip = if group.collapsed {
+                "그룹 펼치기"
+            } else {
+                "그룹 접기"
+            };
+            if frameless_icon_button(
+                ui,
+                chevron,
+                Vec2::splat(btn_side),
+                GLASS_TEXT,
+                true,
+                collapse_tip,
+            )
+            .clicked()
+            {
+                commands.push(EditorUiCommand::ToggleGroupCollapsed {
+                    id: group.id,
+                    collapsed: !group.collapsed,
                 });
+            }
+            if let Some([r, g, b]) = group.color_rgb {
+                let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
+                ui.painter()
+                    .circle_filled(dot_rect.center(), 4.0, Color32::from_rgb(r, g, b));
+            }
+            let right_reserve = btn_side * 3.0 + 16.0;
+            let title_w = (ui.available_width() - right_reserve).max(40.0);
+            let (title_rect, title_resp) =
+                ui.allocate_exact_size(Vec2::new(title_w, btn_side), egui::Sense::click());
+            let title = format!("{} ({})", group.name, member_ids.len());
+            let title_col = if any_selected {
+                GLASS_ACCENT
+            } else {
+                GLASS_TEXT
+            };
+            ui.painter().with_clip_rect(title_rect).text(
+                Pos2::new(title_rect.left(), title_rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                title,
+                egui::FontId::proportional(font_size_px),
+                title_col,
+            );
+            if title_resp.clicked() && !member_ids.is_empty() {
+                commands.push(EditorUiCommand::SelectObjects {
+                    ids: member_ids.to_vec(),
+                    mode: SelectionMode::Replace,
+                    drill_down: true,
+                });
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.add_space(4.0);
+                if frameless_icon_button(
+                    ui,
+                    IconKind::Ungroup,
+                    Vec2::splat(btn_side),
+                    GLASS_MUTED,
+                    true,
+                    "그룹 해제",
+                )
+                .clicked()
+                {
+                    commands.push(EditorUiCommand::UngroupGroup(group.id));
+                }
+                let lock_col = if group.locked {
+                    GLASS_AMBER
+                } else {
+                    GLASS_MUTED
+                };
+                if frameless_icon_button(
+                    ui,
+                    if group.locked {
+                        IconKind::Lock
+                    } else {
+                        IconKind::Unlock
+                    },
+                    Vec2::splat(btn_side),
+                    lock_col,
+                    true,
+                    "그룹 잠금 전환",
+                )
+                .clicked()
+                {
+                    commands.push(EditorUiCommand::ToggleGroupLocked {
+                        id: group.id,
+                        locked: !group.locked,
+                    });
+                }
+                let eye_col = if group.hidden {
+                    GLASS_MUTED.gamma_multiply(0.55)
+                } else {
+                    GLASS_TEXT
+                };
+                if frameless_icon_button(
+                    ui,
+                    if group.hidden {
+                        IconKind::EyeOff
+                    } else {
+                        IconKind::Eye
+                    },
+                    Vec2::splat(btn_side),
+                    eye_col,
+                    true,
+                    "그룹 숨김 전환",
+                )
+                .clicked()
+                {
+                    commands.push(EditorUiCommand::ToggleGroupHidden {
+                        id: group.id,
+                        hidden: !group.hidden,
+                    });
+                }
             });
-        });
+        },
+    );
 }
 
-fn draw_object_row(
+pub(crate) fn draw_object_row(
     ui: &mut egui::Ui,
     obj: &PlacedObject,
     indented: bool,
@@ -368,49 +461,59 @@ fn draw_object_row(
     } else {
         Color32::TRANSPARENT
     };
+    let font_size = clamp_font_size(state.font_size_px);
+    let row_h = outliner_row_height(font_size);
+    let icon_side = (row_h - 8.0).clamp(18.0, 28.0);
+    let btn_side = (row_h - 6.0).clamp(18.0, 26.0);
 
-    egui::Frame::new()
-        .fill(bg)
-        .corner_radius(CornerRadius::same(4))
-        .inner_margin(egui::Margin::symmetric(4, 2))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                if indented {
-                    ui.add_space(14.0);
-                }
-                draw_icon_tile(
-                    ui,
-                    data.icon_atlas,
-                    data.icon_atlas_texture_id,
-                    data.frame_index,
-                    icon_id,
-                    Vec2::splat(20.0),
-                );
-                draw_stain_dot(ui, obj.stain, data.catalog);
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), row_h),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.spacing_mut().interact_size.y = btn_side;
+            let row_rect = ui.max_rect();
+            if bg != Color32::TRANSPARENT {
+                ui.painter()
+                    .rect_filled(row_rect, CornerRadius::same(4), bg);
+            }
+            ui.add_space(4.0);
+            if indented {
+                ui.add_space(14.0);
+            }
+            draw_icon_tile(
+                ui,
+                data.icon_atlas,
+                data.icon_atlas_texture_id,
+                data.frame_index,
+                icon_id,
+                Vec2::splat(icon_side),
+            );
+            draw_stain_dot(ui, obj.stain, data.catalog);
 
-                let text_w = (ui.available_width() - 78.0).max(60.0);
-                let (rect, resp) =
-                    ui.allocate_exact_size(Vec2::new(text_w, 20.0), egui::Sense::click());
-                let text_col = if obj.hidden {
-                    GLASS_MUTED.gamma_multiply(0.7)
-                } else if selected {
-                    GLASS_ACCENT
-                } else {
-                    GLASS_TEXT
-                };
-                ui.painter().with_clip_rect(rect).text(
-                    Pos2::new(rect.left(), rect.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    &name,
-                    egui::FontId::proportional(12.0),
-                    text_col,
-                );
+            let right_reserve = btn_side * 3.0 + 18.0;
+            let text_w = (ui.available_width() - right_reserve).max(48.0);
+            let (rect, resp) =
+                ui.allocate_exact_size(Vec2::new(text_w, btn_side), egui::Sense::click());
+            let text_col = if obj.hidden {
+                GLASS_MUTED.gamma_multiply(0.7)
+            } else if selected {
+                GLASS_ACCENT
+            } else {
+                GLASS_TEXT
+            };
+            ui.painter().with_clip_rect(rect).text(
+                Pos2::new(rect.left(), rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                &name,
+                egui::FontId::proportional(font_size),
+                text_col,
+            );
 
-                handle_row_selection_clicks(&resp, ui, obj.id, visible_obj_ids, state, commands);
-                draw_object_row_buttons(ui, obj, commands);
-            });
-        });
+            handle_row_selection_clicks(&resp, ui, obj.id, visible_obj_ids, state, commands);
+            draw_object_row_buttons(ui, obj, btn_side, commands);
+        },
+    );
 }
 
 fn draw_stain_dot(ui: &mut egui::Ui, stain: u8, catalog: Option<&HousingCatalog>) {
@@ -478,36 +581,42 @@ fn collect_range_ids(
 fn draw_object_row_buttons(
     ui: &mut egui::Ui,
     obj: &PlacedObject,
+    btn_side: f32,
     commands: &mut Vec<EditorUiCommand>,
 ) {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        if ui
-            .add_enabled(
-                !obj.locked,
-                egui::Button::new(RichText::new("✕").small().color(GLASS_DANGER)).frame(false),
-            )
-            .on_hover_text("가구 삭제")
-            .clicked()
+        ui.add_space(4.0);
+        if frameless_icon_button(
+            ui,
+            IconKind::Close,
+            Vec2::splat(btn_side),
+            GLASS_DANGER,
+            !obj.locked,
+            "가구 삭제",
+        )
+        .clicked()
         {
             commands.push(EditorUiCommand::DeleteObjects(vec![obj.id]));
         }
         let lock_col = if obj.locked { GLASS_AMBER } else { GLASS_MUTED };
-        if ui
-            .add(
-                egui::Button::new(
-                    RichText::new(if obj.locked { "🔒" } else { "🔓" })
-                        .small()
-                        .color(lock_col),
-                )
-                .frame(false),
-            )
-            .on_hover_text(if obj.locked {
+        if frameless_icon_button(
+            ui,
+            if obj.locked {
+                IconKind::Lock
+            } else {
+                IconKind::Unlock
+            },
+            Vec2::splat(btn_side),
+            lock_col,
+            true,
+            if obj.locked {
                 "잠금 해제"
             } else {
                 "잠금"
-            })
-            .clicked()
+            },
+        )
+        .clicked()
         {
             commands.push(EditorUiCommand::ToggleObjectLocked {
                 id: obj.id,
@@ -519,10 +628,19 @@ fn draw_object_row_buttons(
         } else {
             GLASS_TEXT
         };
-        if ui
-            .add(egui::Button::new(RichText::new("👁").small().color(eye_col)).frame(false))
-            .on_hover_text(if obj.hidden { "표시" } else { "숨기기" })
-            .clicked()
+        if frameless_icon_button(
+            ui,
+            if obj.hidden {
+                IconKind::EyeOff
+            } else {
+                IconKind::Eye
+            },
+            Vec2::splat(btn_side),
+            eye_col,
+            true,
+            if obj.hidden { "표시" } else { "숨기기" },
+        )
+        .clicked()
         {
             commands.push(EditorUiCommand::ToggleObjectHidden {
                 id: obj.id,

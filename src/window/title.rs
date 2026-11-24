@@ -9,9 +9,9 @@ pub(super) fn format_title(state: &WindowState, renderer: &Renderer, fps: f64, m
     } else {
         ""
     };
-    let workspace_tag = match state.editor.arbitrator.mode() {
-        WorkspaceMode::Edit => "EDIT",
-        WorkspaceMode::View => "VIEW",
+    let hud_tag = match state.editor.arbitrator.mode() {
+        WorkspaceMode::Edit => "",
+        WorkspaceMode::View => " [HUD OFF]",
     };
     let mode_name = debug_mode_name(state.options.debug_mode);
     let et_total_min = (state.options.eorzea_hour.rem_euclid(24.0) * 60.0).round() as u32;
@@ -55,7 +55,7 @@ pub(super) fn format_title(state: &WindowState, renderer: &Renderer, fps: f64, m
         .budget_status(state.editor.session.active_scope());
 
     format!(
-        "Mirage Prism — {preset_name}{dirty_mark} [{workspace_tag}] | {fps:.1} FPS ({ms:.2} ms) | {}/{} items | draws={} | UI_L={ui_light} | ET={et_h:02}:{et_m:02} | {mode_name} | cam=({:.1},{:.1},{:.1}){cap_tag}{sprint_tag}{compare_tag}",
+        "Mirage Prism — {preset_name}{dirty_mark}{hud_tag} | {fps:.1} FPS ({ms:.2} ms) | {}/{} items | draws={} | UI_L={ui_light} | ET={et_h:02}:{et_m:02} | {mode_name} | cam=({:.1},{:.1},{:.1}){cap_tag}{sprint_tag}{compare_tag}",
         budget.used,
         budget.limit,
         renderer.last_draw_calls(),

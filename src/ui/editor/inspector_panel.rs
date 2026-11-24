@@ -10,9 +10,12 @@ use crate::editor::transforms::{AlignMode, Axis, CoordSpace, RotationPivot};
 use crate::scene::ids::{ObjectId, ZoneScope};
 
 use super::dye_picker::draw_stain_swatch_popover;
+use super::icons::{
+    IconKind, dropdown_box_button, frameless_icon_button, icon_text_button, paint_inline_icon_label,
+};
 use super::{
     ActiveMultiDrag, ActiveSingleDrag, EditorUiCommand, EditorUiContext, EditorUiState,
-    GLASS_ACCENT, GLASS_AMBER, GLASS_DANGER, GLASS_MUTED, card_frame, draw_icon_tile,
+    GLASS_ACCENT, GLASS_AMBER, GLASS_DANGER, GLASS_MUTED, GLASS_TEXT, card_frame, draw_icon_tile,
     matches_folded_query,
 };
 
@@ -25,15 +28,20 @@ pub fn draw_inspector_panel(
     ui.horizontal(|ui| {
         ui.strong("인스펙터");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let pin_txt = if state.inspector_pinned {
-                "📌 고정됨"
+            let (pin_icon, pin_txt, pin_col) = if state.inspector_pinned {
+                (IconKind::PinActive, "고정됨", GLASS_ACCENT)
             } else {
-                "📌 고정"
+                (IconKind::Pin, "고정", GLASS_MUTED)
             };
-            if ui
-                .selectable_label(state.inspector_pinned, RichText::new(pin_txt).small())
-                .on_hover_text("선택 해제 시에도 인스펙터 패널 유지")
-                .clicked()
+            if icon_text_button(
+                ui,
+                state.inspector_pinned,
+                pin_icon,
+                pin_txt,
+                pin_col,
+                "선택 해제 시에도 인스펙터 패널 유지",
+            )
+            .clicked()
             {
                 state.inspector_pinned = !state.inspector_pinned;
             }
@@ -143,13 +151,14 @@ fn draw_single_identity_card(
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             let icon_id = entry.map(|e| e.icon_id).unwrap_or(0);
+            let icon_side = (state.font_size_px * 2.85).round().clamp(36.0, 52.0);
             draw_icon_tile(
                 ui,
                 data.icon_atlas,
                 data.icon_atlas_texture_id,
                 data.frame_index,
                 icon_id,
-                Vec2::splat(40.0),
+                Vec2::splat(icon_side),
             );
             ui.vertical(|ui| {
                 let title = entry.map(|e| e.name.as_str()).unwrap_or("알 수 없는 가구");
@@ -197,32 +206,42 @@ fn draw_single_quick_actions(
         {
             commands.push(EditorUiCommand::FocusObject(obj.id));
         }
-        if ui
-            .selectable_label(
-                obj.locked,
-                if obj.locked {
-                    "🔒 잠김"
-                } else {
-                    "🔓 잠금"
-                },
-            )
-            .clicked()
+        if icon_text_button(
+            ui,
+            obj.locked,
+            if obj.locked {
+                IconKind::Lock
+            } else {
+                IconKind::Unlock
+            },
+            if obj.locked { "잠김" } else { "잠금" },
+            if obj.locked { GLASS_AMBER } else { GLASS_MUTED },
+            if obj.locked {
+                "잠금 해제"
+            } else {
+                "잠금"
+            },
+        )
+        .clicked()
         {
             commands.push(EditorUiCommand::ToggleObjectLocked {
                 id: obj.id,
                 locked: !obj.locked,
             });
         }
-        if ui
-            .selectable_label(
-                obj.hidden,
-                if obj.hidden {
-                    "숨김됨"
-                } else {
-                    "👁 숨김"
-                },
-            )
-            .clicked()
+        if icon_text_button(
+            ui,
+            obj.hidden,
+            if obj.hidden {
+                IconKind::EyeOff
+            } else {
+                IconKind::Eye
+            },
+            if obj.hidden { "숨김됨" } else { "숨김" },
+            if obj.hidden { GLASS_MUTED } else { GLASS_TEXT },
+            if obj.hidden { "표시" } else { "숨기기" },
+        )
+        .clicked()
         {
             commands.push(EditorUiCommand::ToggleObjectHidden {
                 id: obj.id,
@@ -257,7 +276,7 @@ fn draw_single_transform_card(
         ui.horizontal(|ui| {
             ui.label(RichText::new("위치 · 회전").strong());
             if is_locked {
-                ui.colored_label(GLASS_AMBER, "🔒 잠금됨");
+                paint_inline_icon_label(ui, IconKind::Lock, "잠금됨", GLASS_AMBER);
             }
         });
         ui.add_space(4.0);
@@ -570,11 +589,16 @@ fn draw_material_slot_editor(
             .unwrap_or_else(|| format!("Material #{}", obj.material_item_key))
     };
 
+    let btn_h = (state.font_size_px + 10.0).round().max(24.0);
+    let row_h = (state.font_size_px + 12.0).round().max(26.0);
+    let icon_side = (row_h - 6.0).clamp(18.0, 26.0);
+
     let popup_id = ui.make_persistent_id("mp_insp_material_popup");
-    let resp = ui.add(
-        egui::Button::new(format!("{current_name} ▾"))
-            .min_size(Vec2::new(ui.available_width(), 24.0))
-            .truncate(),
+    let resp = dropdown_box_button(
+        ui,
+        &current_name,
+        Vec2::new(ui.available_width(), btn_h),
+        "커스텀 재질 선택",
     );
     if resp.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup_id));
@@ -611,33 +635,42 @@ fn draw_material_slot_editor(
                 })
                 .collect();
 
-            egui::ScrollArea::vertical()
-                .id_salt("mp_insp_material_scroll")
-                .max_height(240.0)
-                .show_rows(ui, 26.0, filtered.len(), |ui, range| {
-                    for choice in &filtered[range] {
-                        ui.horizontal(|ui| {
-                            draw_icon_tile(
-                                ui,
-                                data.icon_atlas,
-                                data.icon_atlas_texture_id,
-                                data.frame_index,
-                                choice.icon_id,
-                                Vec2::splat(20.0),
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                egui::ScrollArea::vertical()
+                    .id_salt("mp_insp_material_scroll")
+                    .max_height(240.0)
+                    .auto_shrink([false, false])
+                    .show_rows(ui, row_h, filtered.len(), |ui, range| {
+                        for choice in &filtered[range] {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(ui.available_width(), row_h),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().interact_size.y = (row_h - 4.0).max(18.0);
+                                    draw_icon_tile(
+                                        ui,
+                                        data.icon_atlas,
+                                        data.icon_atlas_texture_id,
+                                        data.frame_index,
+                                        choice.icon_id,
+                                        Vec2::splat(icon_side),
+                                    );
+                                    if ui
+                                        .selectable_label(
+                                            obj.material_item_key == choice.vase_flower_row_id,
+                                            &choice.name,
+                                        )
+                                        .clicked()
+                                    {
+                                        next_key = Some(choice.vase_flower_row_id);
+                                        ui.memory_mut(|m| m.close_popup());
+                                    }
+                                },
                             );
-                            if ui
-                                .selectable_label(
-                                    obj.material_item_key == choice.vase_flower_row_id,
-                                    &choice.name,
-                                )
-                                .clicked()
-                            {
-                                next_key = Some(choice.vase_flower_row_id);
-                                ui.memory_mut(|m| m.close_popup());
-                            }
-                        });
-                    }
-                });
+                        }
+                    });
+            });
         },
     );
 
@@ -805,18 +838,35 @@ fn draw_aquarium_fish_slot(
             .unwrap_or_else(|| format!("슬롯 {}: Fish #{}", slot + 1, *fish_item_id))
     };
 
+    let font_sz = ui
+        .style()
+        .text_styles
+        .get(&egui::TextStyle::Body)
+        .map(|f| f.size)
+        .unwrap_or(14.0);
+    let btn_h = (font_sz + 8.0).round().max(22.0);
+    let row_h = (font_sz + 12.0).round().max(26.0);
+    let icon_side = (row_h - 6.0).clamp(18.0, 26.0);
+
     let popup_id = ui.make_persistent_id(("mp_aq_fish", slot));
     let mut changed = false;
     let btn_resp = ui
         .horizontal(|ui| {
-            let btn_w =
-                (ui.available_width() - if *fish_item_id != 0 { 26.0 } else { 0.0 }).max(110.0);
-            let resp = ui.add(
-                egui::Button::new(format!("{current_name} ▾"))
-                    .min_size(Vec2::new(btn_w, 22.0))
-                    .truncate(),
-            );
-            if *fish_item_id != 0 && ui.small_button("✕").clicked() {
+            let clear_reserve = if *fish_item_id != 0 { btn_h + 6.0 } else { 0.0 };
+            let btn_w = (ui.available_width() - clear_reserve).max(110.0);
+            let resp =
+                dropdown_box_button(ui, &current_name, Vec2::new(btn_w, btn_h), "물고기 선택");
+            if *fish_item_id != 0
+                && frameless_icon_button(
+                    ui,
+                    IconKind::Close,
+                    Vec2::splat(btn_h),
+                    GLASS_MUTED,
+                    true,
+                    "슬롯 비우기",
+                )
+                .clicked()
+            {
                 *fish_item_id = 0;
                 changed = true;
             }
@@ -857,34 +907,43 @@ fn draw_aquarium_fish_slot(
                 })
                 .collect();
 
-            egui::ScrollArea::vertical()
-                .id_salt(("mp_aq_fish_scroll", slot))
-                .max_height(220.0)
-                .show_rows(ui, 26.0, list.len(), |ui, range| {
-                    for fish in &list[range] {
-                        ui.horizontal(|ui| {
-                            draw_icon_tile(
-                                ui,
-                                data.icon_atlas,
-                                data.icon_atlas_texture_id,
-                                data.frame_index,
-                                fish.icon_id,
-                                Vec2::splat(20.0),
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                egui::ScrollArea::vertical()
+                    .id_salt(("mp_aq_fish_scroll", slot))
+                    .max_height(220.0)
+                    .auto_shrink([false, false])
+                    .show_rows(ui, row_h, list.len(), |ui, range| {
+                        for fish in &list[range] {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(ui.available_width(), row_h),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().interact_size.y = (row_h - 4.0).max(18.0);
+                                    draw_icon_tile(
+                                        ui,
+                                        data.icon_atlas,
+                                        data.icon_atlas_texture_id,
+                                        data.frame_index,
+                                        fish.icon_id,
+                                        Vec2::splat(icon_side),
+                                    );
+                                    if ui
+                                        .selectable_label(
+                                            *fish_item_id == fish.item_id,
+                                            format!("{} (S{})", fish.name, fish.size),
+                                        )
+                                        .clicked()
+                                    {
+                                        *fish_item_id = fish.item_id;
+                                        changed = true;
+                                        ui.memory_mut(|m| m.close_popup());
+                                    }
+                                },
                             );
-                            if ui
-                                .selectable_label(
-                                    *fish_item_id == fish.item_id,
-                                    format!("{} (S{})", fish.name, fish.size),
-                                )
-                                .clicked()
-                            {
-                                *fish_item_id = fish.item_id;
-                                changed = true;
-                                ui.memory_mut(|m| m.close_popup());
-                            }
-                        });
-                    }
-                });
+                        }
+                    });
+            });
         },
     );
     changed

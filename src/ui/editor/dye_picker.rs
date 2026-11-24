@@ -1,14 +1,17 @@
-use egui::{Color32, CornerRadius, PopupCloseBehavior, Pos2, Rect, RichText, Stroke, Vec2};
+use egui::{
+    Color32, CornerRadius, FontId, PopupCloseBehavior, Pos2, Rect, RichText, Stroke, TextStyle,
+    Vec2,
+};
 
 use crate::catalog::HousingCatalog;
 use crate::catalog::search::fold_text;
 use crate::catalog::types::StainEntry;
 
+use super::icons::{IconKind, frameless_icon_button, icon_text_full_width_button, paint_icon};
 use super::{GLASS_ACCENT, GLASS_BORDER, GLASS_MUTED, matches_folded_query};
 
 const SHADE_ORDER: [u8; 8] = [2, 4, 5, 6, 7, 8, 9, 10];
 const SWATCH_COLS: usize = 8;
-const SWATCH_SIZE: f32 = 22.0;
 
 pub fn shade_group_label(shade: u8) -> &'static str {
     match shade {
@@ -61,6 +64,9 @@ pub fn draw_stain_swatch_popover(
         ui.memory_mut(|m| m.toggle_popup(popup_id));
     }
 
+    let body_sz = active_body_font_size(ui);
+    let swatch_size = (body_sz * 1.55).round().clamp(20.0, 28.0);
+    let popup_w = (SWATCH_COLS as f32 * (swatch_size + 4.0) + 28.0).max(236.0);
     let mut picked = None;
     egui::popup_below_widget(
         ui,
@@ -68,8 +74,8 @@ pub fn draw_stain_swatch_popover(
         &btn_resp,
         PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
-            ui.set_min_width(236.0);
-            ui.set_max_width(248.0);
+            ui.set_min_width(popup_w);
+            ui.set_max_width(popup_w + 16.0);
             if let Some(new_stain) = draw_dye_palette_contents(ui, current_stain, catalog, search) {
                 picked = Some(new_stain);
                 ui.memory_mut(|m| m.close_popup());
@@ -79,13 +85,23 @@ pub fn draw_stain_swatch_popover(
     picked
 }
 
+fn active_body_font_size(ui: &egui::Ui) -> f32 {
+    ui.style()
+        .text_styles
+        .get(&TextStyle::Body)
+        .map(|f| f.size)
+        .unwrap_or(14.0)
+}
+
 fn draw_stain_trigger_button(
     ui: &mut egui::Ui,
     stain_id: u8,
     catalog: Option<&HousingCatalog>,
 ) -> egui::Response {
     let name = stain_display_name(stain_id, catalog);
-    let desired = Vec2::new(ui.available_width().clamp(110.0, 220.0), 24.0);
+    let font_sz = active_body_font_size(ui);
+    let btn_h = (font_sz + 10.0).round().max(24.0);
+    let desired = Vec2::new(ui.available_width().clamp(110.0, 240.0), btn_h);
     let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
     let painter = ui.painter();
 
@@ -102,18 +118,32 @@ fn draw_stain_trigger_button(
         egui::StrokeKind::Inside,
     );
 
-    let swatch_rect = Rect::from_min_size(
-        Pos2::new(rect.left() + 5.0, rect.top() + 4.0),
-        Vec2::splat(16.0),
+    let swatch_side = (btn_h - 8.0).clamp(14.0, 24.0);
+    let swatch_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + 5.0 + swatch_side * 0.5, rect.center().y),
+        Vec2::splat(swatch_side),
     );
     paint_swatch_box(painter, swatch_rect, stain_id, catalog, false);
 
-    let text_pos = Pos2::new(swatch_rect.right() + 7.0, rect.center().y);
-    painter.text(
+    let chevron_side = (font_sz * 0.72).clamp(9.0, 15.0);
+    let chevron_center = Pos2::new(rect.right() - 7.0 - chevron_side * 0.5, rect.center().y);
+    let chevron_rect = Rect::from_center_size(chevron_center, Vec2::splat(chevron_side));
+    paint_icon(painter, chevron_rect, IconKind::ChevronDown, GLASS_MUTED);
+
+    let text_left = swatch_rect.right() + 7.0;
+    let text_clip = Rect::from_min_max(
+        Pos2::new(text_left, rect.top() + 1.0),
+        Pos2::new(
+            (chevron_rect.left() - 4.0).max(text_left),
+            rect.bottom() - 1.0,
+        ),
+    );
+    let text_pos = Pos2::new(text_left, rect.center().y);
+    painter.with_clip_rect(text_clip).text(
         text_pos,
         egui::Align2::LEFT_CENTER,
         &name,
-        egui::FontId::proportional(12.0),
+        FontId::proportional(font_sz),
         if stain_id == 0 {
             GLASS_MUTED
         } else {
@@ -130,23 +160,48 @@ pub fn draw_dye_palette_contents(
     search: &mut String,
 ) -> Option<u8> {
     let mut picked = None;
+    let body_sz = active_body_font_size(ui);
+    let clear_side = (body_sz + 6.0).round().clamp(18.0, 26.0);
     ui.horizontal(|ui| {
+        let search_w = (ui.available_width()
+            - if search.is_empty() {
+                0.0
+            } else {
+                clear_side + 6.0
+            })
+        .max(120.0);
         ui.add(
             egui::TextEdit::singleline(search)
                 .hint_text("염료 검색 (한글/영문/초성)")
-                .desired_width(164.0),
+                .desired_width(search_w),
         );
-        if !search.is_empty() && ui.small_button("✕").clicked() {
+        if !search.is_empty()
+            && frameless_icon_button(
+                ui,
+                IconKind::Close,
+                Vec2::splat(clear_side),
+                GLASS_MUTED,
+                true,
+                "검색어 지우기",
+            )
+            .clicked()
+        {
             search.clear();
         }
     });
     ui.add_space(4.0);
 
     let no_color_name = stain_display_name(0, catalog);
-    let no_color_btn = egui::Button::new(format!("⊘ {no_color_name} (0)"))
-        .selected(current_stain == 0)
-        .min_size(Vec2::new(ui.available_width(), 22.0));
-    if ui.add(no_color_btn).clicked() {
+    if icon_text_full_width_button(
+        ui,
+        current_stain == 0,
+        IconKind::NoDye,
+        &format!("{no_color_name} (0)"),
+        GLASS_MUTED,
+        "염색 없음으로 초기화",
+    )
+    .clicked()
+    {
         return Some(0);
     }
 
@@ -237,6 +292,7 @@ fn draw_shade_group(
     current_stain: u8,
 ) -> Option<u8> {
     let mut picked = None;
+    let swatch_size = (active_body_font_size(ui) * 1.55).round().clamp(20.0, 28.0);
     ui.label(RichText::new(title).small().color(GLASS_MUTED));
     ui.add_space(2.0);
     for chunk in entries.chunks(SWATCH_COLS) {
@@ -245,7 +301,7 @@ fn draw_shade_group(
             for stain in chunk {
                 let selected = stain.id == current_stain;
                 let (rect, resp) =
-                    ui.allocate_exact_size(Vec2::splat(SWATCH_SIZE), egui::Sense::click());
+                    ui.allocate_exact_size(Vec2::splat(swatch_size), egui::Sense::click());
                 paint_entry_swatch(ui.painter(), rect, stain, selected || resp.hovered());
                 let tip = if stain.alias_name.is_empty() {
                     format!("{} (#{})", stain.name, stain.id)

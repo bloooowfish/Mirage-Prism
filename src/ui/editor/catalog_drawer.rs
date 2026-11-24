@@ -5,15 +5,26 @@ use crate::catalog::types::{FurnitureEntry, FurnitureSubTags, PlacementCategory,
 use crate::catalog::{CatalogLoadState, HousingCatalog};
 use crate::scene::ids::ZoneScope;
 
+use super::icons::{IconKind, frameless_icon_button, selectable_icon_button};
 use super::{
     CatalogFilterKey, CatalogViewMode, EditorUiCommand, EditorUiContext, EditorUiState,
     GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER, GLASS_CARD_BG, GLASS_CARD_SELECTED, GLASS_MUTED,
-    GLASS_TEXT,
+    GLASS_TEXT, clamp_font_size, small_font_size,
 };
 
-const GRID_TILE_W: f32 = 88.0;
-const GRID_TILE_H: f32 = 104.0;
-const LIST_ROW_H: f32 = 42.0;
+pub const CATALOG_LIST_SPACING_Y: f32 = 4.0;
+pub const CATALOG_GRID_SPACING: f32 = 6.0;
+
+pub fn catalog_list_row_height(font_size_px: f32) -> f32 {
+    let px = clamp_font_size(font_size_px);
+    (px * 2.5 + 9.0).round().max(38.0)
+}
+
+pub fn catalog_grid_tile_height(tile_w: f32, font_size_px: f32) -> f32 {
+    let small_sz = small_font_size(font_size_px);
+    let icon_side = (tile_w - 20.0).clamp(44.0, 66.0);
+    (7.0 + icon_side + 5.0 + (small_sz * 2.65).ceil() + 5.0).round()
+}
 
 pub fn draw_catalog_drawer(
     ui: &mut egui::Ui,
@@ -102,21 +113,32 @@ fn draw_catalog_header(
     catalog: &HousingCatalog,
     commands: &mut Vec<EditorUiCommand>,
 ) {
+    let toggle_side = (state.font_size_px + 8.0).round().clamp(20.0, 28.0);
     ui.horizontal(|ui| {
         ui.strong("카탈로그");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let is_list = state.catalog.view_mode == CatalogViewMode::List;
-            if ui
-                .selectable_label(is_list, "☰")
-                .on_hover_text("목록 보기")
-                .clicked()
+            if selectable_icon_button(
+                ui,
+                is_list,
+                IconKind::ListView,
+                Vec2::splat(toggle_side),
+                GLASS_MUTED,
+                "목록 보기",
+            )
+            .clicked()
             {
                 state.catalog.view_mode = CatalogViewMode::List;
             }
-            if ui
-                .selectable_label(!is_list, "⊞")
-                .on_hover_text("격자 보기")
-                .clicked()
+            if selectable_icon_button(
+                ui,
+                !is_list,
+                IconKind::GridView,
+                Vec2::splat(toggle_side),
+                GLASS_MUTED,
+                "격자 보기",
+            )
+            .clicked()
             {
                 state.catalog.view_mode = CatalogViewMode::Grid;
             }
@@ -146,13 +168,14 @@ fn draw_catalog_header(
 }
 
 fn draw_search_bar(ui: &mut egui::Ui, state: &mut EditorUiState) {
+    let clear_side = (state.font_size_px + 6.0).round().clamp(18.0, 26.0);
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         let w = (ui.available_width()
             - if state.catalog.search.is_empty() {
                 0.0
             } else {
-                24.0
+                clear_side + 6.0
             })
         .max(100.0);
         let resp = ui.add(
@@ -164,7 +187,17 @@ fn draw_search_bar(ui: &mut egui::Ui, state: &mut EditorUiState) {
             resp.request_focus();
             state.focus_catalog_search = false;
         }
-        if !state.catalog.search.is_empty() && ui.small_button("✕").clicked() {
+        if !state.catalog.search.is_empty()
+            && frameless_icon_button(
+                ui,
+                IconKind::Close,
+                Vec2::splat(clear_side),
+                GLASS_MUTED,
+                true,
+                "검색어 지우기",
+            )
+            .clicked()
+        {
             state.catalog.search.clear();
         }
     });
@@ -321,48 +354,59 @@ fn draw_catalog_grid(
     active_ghost_id: Option<u16>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let spacing = 6.0;
-    let avail_w = ui.available_width().max(GRID_TILE_W * 2.0);
-    let cols = ((avail_w + spacing) / (GRID_TILE_W + spacing))
+    let spacing = CATALOG_GRID_SPACING;
+    let font_size = clamp_font_size(state.font_size_px);
+    let min_tile_w = (80.0 + font_size * 0.6).round();
+    let avail_w = ui.available_width().max(min_tile_w * 2.0);
+    let cols = ((avail_w + spacing) / (min_tile_w + spacing))
         .floor()
         .max(2.0) as usize;
     let tile_w = ((avail_w - spacing * (cols as f32 - 1.0)) / cols as f32).max(68.0);
+    let tile_h = catalog_grid_tile_height(tile_w, font_size);
+    let tile_size = Vec2::new(tile_w, tile_h);
     let total = state.catalog.cached_indices.len();
     let row_count = total.div_ceil(cols);
 
-    egui::ScrollArea::vertical()
-        .id_salt("mp_catalog_grid_scroll")
-        .auto_shrink([false, false])
-        .show_rows(ui, GRID_TILE_H + spacing, row_count, |ui, row_range| {
-            for row in row_range {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = spacing;
-                    let start = row * cols;
-                    let end = (start + cols).min(total);
-                    for &entry_idx in &state.catalog.cached_indices[start..end] {
-                        let entry = &catalog.furniture[entry_idx];
-                        let armed = active_ghost_id == Some(entry.catalog_id);
-                        if draw_grid_tile(ui, data, entry, tile_w, armed) {
-                            commands.push(EditorUiCommand::ArmPlacementGhost {
-                                catalog_id: entry.catalog_id,
-                                item_id: entry.item_id,
-                            });
-                        }
-                    }
-                });
-                ui.add_space(spacing * 0.5);
-            }
-        });
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = spacing;
+        egui::ScrollArea::vertical()
+            .id_salt("mp_catalog_grid_scroll")
+            .auto_shrink([false, false])
+            .show_rows(ui, tile_h, row_count, |ui, row_range| {
+                for row in row_range {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(ui.available_width(), tile_h),
+                        egui::Layout::left_to_right(egui::Align::Min),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = spacing;
+                            let start = row * cols;
+                            let end = (start + cols).min(total);
+                            for &entry_idx in &state.catalog.cached_indices[start..end] {
+                                let entry = &catalog.furniture[entry_idx];
+                                let armed = active_ghost_id == Some(entry.catalog_id);
+                                if draw_grid_tile(ui, data, entry, tile_size, armed, font_size) {
+                                    commands.push(EditorUiCommand::ArmPlacementGhost {
+                                        catalog_id: entry.catalog_id,
+                                        item_id: entry.item_id,
+                                    });
+                                }
+                            }
+                        },
+                    );
+                }
+            });
+    });
 }
 
-fn draw_grid_tile(
+pub(crate) fn draw_grid_tile(
     ui: &mut egui::Ui,
     data: &mut EditorUiContext<'_>,
     entry: &FurnitureEntry,
-    tile_w: f32,
+    tile_size: Vec2,
     armed: bool,
+    font_size_px: f32,
 ) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(tile_w, GRID_TILE_H), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(tile_size, egui::Sense::click());
     let bg = if armed {
         GLASS_CARD_SELECTED
     } else if resp.hovered() {
@@ -385,7 +429,7 @@ fn draw_grid_tile(
         egui::StrokeKind::Inside,
     );
 
-    let icon_side = (tile_w - 20.0).clamp(44.0, 62.0);
+    let icon_side = (tile_size.x - 20.0).clamp(44.0, 66.0);
     let icon_min = Pos2::new(rect.center().x - icon_side * 0.5, rect.top() + 7.0);
     let icon_rect = Rect::from_min_size(icon_min, Vec2::splat(icon_side));
     paint_icon_in_rect(painter, data, entry.icon_id, icon_rect);
@@ -411,7 +455,7 @@ fn draw_grid_tile(
     );
     let galley = painter.layout(
         entry.name.clone(),
-        egui::FontId::proportional(11.0),
+        egui::FontId::proportional(small_font_size(font_size_px)),
         GLASS_TEXT,
         text_rect.width(),
     );
@@ -430,33 +474,39 @@ fn draw_catalog_list(
     active_ghost_id: Option<u16>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
+    let font_size = clamp_font_size(state.font_size_px);
+    let row_h = catalog_list_row_height(font_size);
     let total = state.catalog.cached_indices.len();
-    egui::ScrollArea::vertical()
-        .id_salt("mp_catalog_list_scroll")
-        .auto_shrink([false, false])
-        .show_rows(ui, LIST_ROW_H, total, |ui, row_range| {
-            for row in row_range {
-                let entry = &catalog.furniture[state.catalog.cached_indices[row]];
-                let armed = active_ghost_id == Some(entry.catalog_id);
-                if draw_list_row(ui, data, entry, armed) {
-                    commands.push(EditorUiCommand::ArmPlacementGhost {
-                        catalog_id: entry.catalog_id,
-                        item_id: entry.item_id,
-                    });
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = CATALOG_LIST_SPACING_Y;
+        egui::ScrollArea::vertical()
+            .id_salt("mp_catalog_list_scroll")
+            .auto_shrink([false, false])
+            .show_rows(ui, row_h, total, |ui, row_range| {
+                for row in row_range {
+                    let entry = &catalog.furniture[state.catalog.cached_indices[row]];
+                    let armed = active_ghost_id == Some(entry.catalog_id);
+                    if draw_list_row(ui, data, entry, armed, row_h, font_size) {
+                        commands.push(EditorUiCommand::ArmPlacementGhost {
+                            catalog_id: entry.catalog_id,
+                            item_id: entry.item_id,
+                        });
+                    }
                 }
-            }
-        });
+            });
+    });
 }
 
-fn draw_list_row(
+pub(crate) fn draw_list_row(
     ui: &mut egui::Ui,
     data: &mut EditorUiContext<'_>,
     entry: &FurnitureEntry,
     armed: bool,
+    row_h: f32,
+    font_size_px: f32,
 ) -> bool {
     let width = ui.available_width();
-    let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(width, LIST_ROW_H - 4.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, row_h), egui::Sense::click());
     let bg = if armed {
         GLASS_CARD_SELECTED
     } else if resp.hovered() {
@@ -472,23 +522,24 @@ fn draw_list_row(
         egui::StrokeKind::Inside,
     );
 
-    let icon_rect = Rect::from_min_size(
-        Pos2::new(rect.left() + 5.0, rect.top() + 3.0),
-        Vec2::splat(32.0),
+    let icon_side = (row_h - 8.0).clamp(26.0, 52.0);
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + 5.0 + icon_side * 0.5, rect.center().y),
+        Vec2::splat(icon_side),
     );
     paint_icon_in_rect(ui.painter(), data, entry.icon_id, icon_rect);
 
     let text_left = icon_rect.right() + 8.0;
     let text_clip = Rect::from_min_max(
-        Pos2::new(text_left, rect.top() + 3.0),
-        Pos2::new(rect.right() - 8.0, rect.bottom() - 3.0),
+        Pos2::new(text_left, rect.top() + 2.0),
+        Pos2::new((rect.right() - 8.0).max(text_left), rect.bottom() - 2.0),
     );
     let clipped = ui.painter().with_clip_rect(text_clip);
     clipped.text(
-        Pos2::new(text_left, rect.top() + 11.0),
+        Pos2::new(text_left, rect.top() + row_h * 0.34),
         egui::Align2::LEFT_CENTER,
         &entry.name,
-        egui::FontId::proportional(12.0),
+        egui::FontId::proportional(font_size_px),
         GLASS_TEXT,
     );
     let sub = if entry.alias_name.is_empty() {
@@ -497,10 +548,10 @@ fn draw_list_row(
         format!("{} · #{}", entry.alias_name, entry.catalog_id)
     };
     clipped.text(
-        Pos2::new(text_left, rect.top() + 26.0),
+        Pos2::new(text_left, rect.top() + row_h * 0.72),
         egui::Align2::LEFT_CENTER,
         sub,
-        egui::FontId::proportional(10.5),
+        egui::FontId::proportional(small_font_size(font_size_px)),
         GLASS_MUTED,
     );
 

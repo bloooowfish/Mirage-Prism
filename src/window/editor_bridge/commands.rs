@@ -128,7 +128,6 @@ impl EditorRuntime {
                     camera: env.camera,
                     options: env.options,
                     ui: env.ui,
-                    quit: env.quit,
                     camera_locked: false,
                 };
                 self.set_workspace_mode(mode, &mut vp);
@@ -219,7 +218,6 @@ impl EditorRuntime {
                     camera: env.camera,
                     options: env.options,
                     ui: env.ui,
-                    quit: env.quit,
                     camera_locked: false,
                 };
                 self.handle_arbitration_event(
@@ -239,7 +237,6 @@ impl EditorRuntime {
                     camera: env.camera,
                     options: env.options,
                     ui: env.ui,
-                    quit: env.quit,
                     camera_locked: false,
                 };
                 self.handle_arbitration_event(

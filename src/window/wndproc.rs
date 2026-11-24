@@ -378,6 +378,13 @@ impl Messages {
                 Some(LRESULT(0))
             }
             WM_SYSCHAR if wp.0 as u16 == VK_RETURN.0 && (lp.0 & (1 << 29)) != 0 => Some(LRESULT(0)),
+            WM_SYSKEYDOWN if is_alt_digit_hotkey(wp, lp) && !self.wants_keyboard.get() => {
+                self.key(wp, lp, true);
+                Some(LRESULT(0))
+            }
+            WM_SYSCHAR if is_alt_digit_hotkey(wp, lp) && !self.wants_keyboard.get() => {
+                Some(LRESULT(0))
+            }
             #[cfg(any(debug_assertions, feature = "debug-compare"))]
             WM_SYSKEYDOWN if wp.0 as u16 == VK_F10.0 && !self.wants_keyboard.get() => {
                 self.key(wp, lp, true);
@@ -393,6 +400,10 @@ impl Messages {
             _ => None,
         }
     }
+}
+
+fn is_alt_digit_hotkey(wp: WPARAM, lp: LPARAM) -> bool {
+    (u16::from(b'1')..=u16::from(b'9')).contains(&(wp.0 as u16)) && (lp.0 & (1 << 29)) != 0
 }
 
 fn mouse_delta(lp: LPARAM) -> Option<(i32, i32)> {

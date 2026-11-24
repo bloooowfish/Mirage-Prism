@@ -92,7 +92,7 @@ pub(super) fn draw_quick_action_bar(
         if ui.small_button(fs_label).clicked() {
             actions.window_cmd = Some(WindowCommand::ToggleBorderlessFullscreen);
         }
-        ui.small("Tab: 숨김");
+        ui.small("Tab: HUD 숨김");
     });
     ui.separator();
 }
@@ -382,7 +382,7 @@ pub(super) fn draw_camera_and_presets(
     ui.add(
         egui::Slider::new(&mut camera.move_speed, 0.5..=30.0)
             .step_by(0.5)
-            .text("카메라 속도 (Shift 토글 3×)"),
+            .text("카메라 속도 (WASD/QE 상시 이동 · Shift 3×)"),
     );
     ui.add_enabled_ui(!locks.camera, |ui| {
         let mut hfov_deg = camera.hfov_deg();

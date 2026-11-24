@@ -7,13 +7,12 @@ use crate::db::StoredHouseInterior;
 use crate::scene::ids::{HouseSize, ZoneScope};
 
 use super::dye_picker::draw_stain_swatch_popover;
+use super::icons::dropdown_box_button;
 use super::{
     ALL_DISTRICTS, EditorUiCommand, EditorUiContext, EditorUiState, FixtureFloorTab, GLASS_ACCENT,
     GLASS_AMBER, GLASS_MUTED, card_frame, district_label, draw_icon_tile, house_size_label,
     matches_folded_query,
 };
-
-const FIXTURE_PICKER_ROW_H: f32 = 30.0;
 
 pub fn draw_fixtures_drawer(
     ui: &mut egui::Ui,
@@ -418,6 +417,16 @@ fn draw_fixture_picker(
     });
     let current_icon = current_entry.map(|f| f.icon_id).unwrap_or(0);
 
+    let font_sz = ui
+        .style()
+        .text_styles
+        .get(&egui::TextStyle::Body)
+        .map(|f| f.size)
+        .unwrap_or(14.0);
+    let btn_h = (font_sz + 10.0).round().max(24.0);
+    let row_h = (font_sz + 14.0).round().max(28.0);
+    let icon_side = (row_h - 6.0).clamp(20.0, 28.0);
+
     let mut trigger_clicked = false;
     let trigger_resp = ui
         .horizontal(|ui| {
@@ -427,12 +436,14 @@ fn draw_fixture_picker(
                 data.icon_atlas_texture_id,
                 data.frame_index,
                 current_icon,
-                Vec2::splat(22.0),
+                Vec2::splat(btn_h),
             );
-            let btn = egui::Button::new(format!("{current_name} ▾"))
-                .min_size(Vec2::new((ui.available_width() - 4.0).max(120.0), 22.0))
-                .truncate();
-            let resp = ui.add(btn);
+            let resp = dropdown_box_button(
+                ui,
+                &current_name,
+                Vec2::new((ui.available_width() - 4.0).max(120.0), btn_h),
+                "내장재 선택",
+            );
             if resp.clicked() {
                 trigger_clicked = true;
             }
@@ -481,34 +492,43 @@ fn draw_fixture_picker(
                 })
                 .collect();
 
-            egui::ScrollArea::vertical()
-                .id_salt((id_salt, "scroll"))
-                .max_height(260.0)
-                .show_rows(ui, FIXTURE_PICKER_ROW_H, filtered.len(), |ui, range| {
-                    for entry in &filtered[range] {
-                        ui.horizontal(|ui| {
-                            draw_icon_tile(
-                                ui,
-                                data.icon_atlas,
-                                data.icon_atlas_texture_id,
-                                data.frame_index,
-                                entry.icon_id,
-                                Vec2::splat(22.0),
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
+                egui::ScrollArea::vertical()
+                    .id_salt((id_salt, "scroll"))
+                    .max_height(260.0)
+                    .auto_shrink([false, false])
+                    .show_rows(ui, row_h, filtered.len(), |ui, range| {
+                        for entry in &filtered[range] {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(ui.available_width(), row_h),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().interact_size.y = (row_h - 4.0).max(18.0);
+                                    draw_icon_tile(
+                                        ui,
+                                        data.icon_atlas,
+                                        data.icon_atlas_texture_id,
+                                        data.frame_index,
+                                        entry.icon_id,
+                                        Vec2::splat(icon_side),
+                                    );
+                                    if ui
+                                        .selectable_label(
+                                            *current_id == entry.fixture_id,
+                                            format!("{} (#{})", entry.name, entry.fixture_id),
+                                        )
+                                        .clicked()
+                                    {
+                                        *current_id = entry.fixture_id;
+                                        changed = true;
+                                        ui.memory_mut(|m| m.close_popup());
+                                    }
+                                },
                             );
-                            if ui
-                                .selectable_label(
-                                    *current_id == entry.fixture_id,
-                                    format!("{} (#{})", entry.name, entry.fixture_id),
-                                )
-                                .clicked()
-                            {
-                                *current_id = entry.fixture_id;
-                                changed = true;
-                                ui.memory_mut(|m| m.close_popup());
-                            }
-                        });
-                    }
-                });
+                        }
+                    });
+            });
         },
     );
     changed
