@@ -3,14 +3,16 @@ use bytemuck::{Pod, Zeroable, cast_slice};
 use glam::{Mat4, Vec3};
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_COMPARISON_ALWAYS, D3D11_COMPARISON_LESS, D3D11_CULL_BACK, D3D11_CULL_NONE,
-    D3D11_DEPTH_STENCIL_DESC, D3D11_DEPTH_STENCILOP_DESC, D3D11_DEPTH_WRITE_MASK_ZERO,
-    D3D11_FILL_SOLID, D3D11_STENCIL_OP_KEEP, D3D11_VIEWPORT, ID3D11BlendState, ID3D11Buffer,
-    ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device, ID3D11DeviceContext,
-    ID3D11InputLayout, ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView,
-    ID3D11ShaderResourceView, ID3D11VertexShader,
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CULL_BACK, D3D11_CULL_MODE,
+    D3D11_CULL_NONE, D3D11_FILL_SOLID, D3D11_RASTERIZER_DESC, D3D11_TEXTURE2D_DESC,
+    D3D11_USAGE_DEFAULT, D3D11_VIEWPORT, ID3D11BlendState, ID3D11Buffer, ID3D11DepthStencilState,
+    ID3D11DepthStencilView, ID3D11Device, ID3D11DeviceContext, ID3D11InputLayout,
+    ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11ShaderResourceView,
+    ID3D11Texture2D, ID3D11VertexShader,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R16_UINT};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R16_UINT, DXGI_SAMPLE_DESC,
+};
 
 use crate::renderer::d3d_helpers::{
     create_dynamic_cb, create_rasterizer_state, create_rt_target, update_dynamic_buffer,
@@ -19,7 +21,6 @@ use crate::renderer::editor_overlay::primitives::PrimitiveBatcher;
 use crate::renderer::shaders::{ShaderCache, compile_hlsl};
 
 const HOVER_BRACKET_COLOR: [u8; 4] = [175, 232, 255, 225];
-const MASK_VALUE_OCCLUDED: [f32; 4] = [0.4, 0.0, 0.0, 1.0];
 const MASK_VALUE_VISIBLE: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 
 #[repr(C)]
@@ -49,54 +50,134 @@ pub(crate) struct OutlineDrawCtx<'a> {
     pub(crate) ds_disabled: &'a ID3D11DepthStencilState,
     pub(crate) bs_opaque: &'a ID3D11BlendState,
     pub(crate) bs_alpha: &'a ID3D11BlendState,
-    pub(crate) rs_cull_back: &'a ID3D11RasterizerState,
     pub(crate) rs_cull_none: &'a ID3D11RasterizerState,
     pub(crate) cb_shadow_proj: &'a ID3D11Buffer,
     pub(crate) cb_instancing: &'a ID3D11Buffer,
     pub(crate) instance_scratch: &'a mut [f32],
     pub(crate) view: Mat4,
+    pub(crate) proj_unjittered: Mat4,
     pub(crate) proj_jittered: Mat4,
     pub(crate) viewport: D3D11_VIEWPORT,
+}
+
+struct CoverageTargets {
+    msaa_count: u32,
+    resolve_pair: Option<(ID3D11Texture2D, ID3D11Texture2D)>,
+    rtv: ID3D11RenderTargetView,
+    srv: ID3D11ShaderResourceView,
 }
 
 pub(crate) struct OutlinePass {
     width: u32,
     height: u32,
-    mask_rtv: ID3D11RenderTargetView,
-    mask_srv: ID3D11ShaderResourceView,
+    coverage: CoverageTargets,
+    vis_rtv: ID3D11RenderTargetView,
+    vis_srv: ID3D11ShaderResourceView,
     silhouette_ps: ID3D11PixelShader,
     composite_vs: ID3D11VertexShader,
     composite_ps: ID3D11PixelShader,
     cb_mask: ID3D11Buffer,
     cb_composite: ID3D11Buffer,
-    ds_depth_less_ro: ID3D11DepthStencilState,
+    rs_msaa_back: ID3D11RasterizerState,
+    rs_msaa_none: ID3D11RasterizerState,
     rs_bias_back: ID3D11RasterizerState,
     rs_bias_none: ID3D11RasterizerState,
 }
 
-fn create_depth_less_ro_ds(device: &ID3D11Device) -> Result<ID3D11DepthStencilState> {
-    let op = D3D11_DEPTH_STENCILOP_DESC {
-        StencilFailOp: D3D11_STENCIL_OP_KEEP,
-        StencilDepthFailOp: D3D11_STENCIL_OP_KEEP,
-        StencilPassOp: D3D11_STENCIL_OP_KEEP,
-        StencilFunc: D3D11_COMPARISON_ALWAYS,
-    };
-    let desc = D3D11_DEPTH_STENCIL_DESC {
-        DepthEnable: true.into(),
-        DepthWriteMask: D3D11_DEPTH_WRITE_MASK_ZERO,
-        DepthFunc: D3D11_COMPARISON_LESS,
-        StencilEnable: false.into(),
-        StencilReadMask: 0,
-        StencilWriteMask: 0,
-        FrontFace: op,
-        BackFace: op,
-    };
-    let mut ds = None;
-    // SAFETY: The initialized depth-stencil descriptor and output slot remain live for the call.
-    unsafe {
-        device.CreateDepthStencilState(&desc, Some(&mut ds))?;
+fn query_msaa_sample_count(device: &ID3D11Device) -> u32 {
+    // SAFETY: Querying supported MSAA quality levels for a standard DXGI format has no pointer preconditions.
+    let levels = unsafe { device.CheckMultisampleQualityLevels(DXGI_FORMAT_R8_UNORM, 4) };
+    if levels.unwrap_or(0) > 0 { 4 } else { 1 }
+}
+
+fn create_coverage_targets(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+    msaa_count: u32,
+) -> Result<CoverageTargets> {
+    if msaa_count <= 1 {
+        let (_, rtv, srv) = create_rt_target(device, width, height, DXGI_FORMAT_R8_UNORM)?;
+        return Ok(CoverageTargets {
+            msaa_count: 1,
+            resolve_pair: None,
+            rtv,
+            srv,
+        });
     }
-    ds.ok_or_else(|| anyhow!("CreateDepthStencilState (outline less) returned null"))
+
+    let msaa_desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_R8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: msaa_count,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_DEFAULT,
+        BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+    };
+    let resolved_desc = D3D11_TEXTURE2D_DESC {
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+        ..msaa_desc
+    };
+
+    let mut msaa_tex = None;
+    let mut resolved_tex = None;
+    let mut rtv = None;
+    let mut srv = None;
+    // SAFETY: Local texture descriptors and COM output slots remain live throughout device creation.
+    unsafe {
+        device.CreateTexture2D(&msaa_desc, None, Some(&mut msaa_tex))?;
+        device.CreateTexture2D(&resolved_desc, None, Some(&mut resolved_tex))?;
+        let msaa = msaa_tex
+            .ok_or_else(|| anyhow!("CreateTexture2D (outline MSAA coverage) returned null"))?;
+        let resolved = resolved_tex
+            .ok_or_else(|| anyhow!("CreateTexture2D (outline resolved coverage) returned null"))?;
+        device.CreateRenderTargetView(&msaa, None, Some(&mut rtv))?;
+        device.CreateShaderResourceView(&resolved, None, Some(&mut srv))?;
+        Ok(CoverageTargets {
+            msaa_count,
+            resolve_pair: Some((msaa, resolved)),
+            rtv: rtv
+                .ok_or_else(|| anyhow!("CreateRenderTargetView (outline MSAA) returned null"))?,
+            srv: srv.ok_or_else(|| {
+                anyhow!("CreateShaderResourceView (outline resolved) returned null")
+            })?,
+        })
+    }
+}
+
+fn create_msaa_rasterizer_state(
+    device: &ID3D11Device,
+    cull: D3D11_CULL_MODE,
+) -> Result<ID3D11RasterizerState> {
+    let desc = D3D11_RASTERIZER_DESC {
+        FillMode: D3D11_FILL_SOLID,
+        CullMode: cull,
+        FrontCounterClockwise: true.into(),
+        DepthBias: 0,
+        DepthBiasClamp: 0.0,
+        SlopeScaledDepthBias: 0.0,
+        DepthClipEnable: true.into(),
+        ScissorEnable: false.into(),
+        MultisampleEnable: true.into(),
+        AntialiasedLineEnable: false.into(),
+    };
+    let mut rs = None;
+    // SAFETY: The initialized rasterizer descriptor and output COM slot remain live for the call.
+    unsafe {
+        device.CreateRasterizerState(&desc, Some(&mut rs))?;
+    }
+    rs.ok_or_else(|| anyhow!("CreateRasterizerState (outline MSAA) returned null"))
 }
 
 pub(crate) fn emit_hover_brackets(batcher: &mut PrimitiveBatcher, bmin: Vec3, bmax: Vec3) {
@@ -107,8 +188,9 @@ impl OutlinePass {
     pub(crate) fn new(device: &ID3D11Device, width: u32, height: u32) -> Result<Self> {
         let width = width.max(1);
         let height = height.max(1);
-        let (_, mask_rtv, mask_srv) =
-            create_rt_target(device, width, height, DXGI_FORMAT_R8_UNORM)?;
+        let msaa_count = query_msaa_sample_count(device);
+        let coverage = create_coverage_targets(device, width, height, msaa_count)?;
+        let (_, vis_rtv, vis_srv) = create_rt_target(device, width, height, DXGI_FORMAT_R8_UNORM)?;
 
         let sil_ps_bc = compile_hlsl(SILHOUETTE_PS_HLSL, "PSMain", "ps_5_0")?;
         let comp_vs_bc = compile_hlsl(OUTLINE_COMPOSITE_HLSL, "VSMain", "vs_5_0")?;
@@ -127,18 +209,19 @@ impl OutlinePass {
         let cb_mask = create_dynamic_cb(device, 16)?;
         let cb_composite =
             create_dynamic_cb(device, std::mem::size_of::<CompositeCbData>() as u32)?;
-        let ds_depth_less_ro = create_depth_less_ro_ds(device)?;
-        // Small positive bias in Reverse-Z nudges visible silhouette triangles slightly closer to near
-        // so Pass A (GREATER_EQUAL) avoids 1-ULP Z-fighting with the main GBuffer depth pass.
+        let rs_msaa_back = create_msaa_rasterizer_state(device, D3D11_CULL_BACK)?;
+        let rs_msaa_none = create_msaa_rasterizer_state(device, D3D11_CULL_NONE)?;
+        // Generous positive bias in Reverse-Z nudges visible silhouette triangles closer to near
+        // so Pass 2 (GREATER_EQUAL) never self-Z-fights with GBuffer depth on grazing surfaces.
         let rs_bias_back = create_rasterizer_state(
             device,
             D3D11_FILL_SOLID,
             D3D11_CULL_BACK,
             true,
             false,
-            4,
-            0.0005,
-            0.25,
+            24,
+            0.002,
+            1.0,
         )?;
         let rs_bias_none = create_rasterizer_state(
             device,
@@ -146,16 +229,17 @@ impl OutlinePass {
             D3D11_CULL_NONE,
             true,
             false,
-            4,
-            0.0005,
-            0.25,
+            24,
+            0.002,
+            1.0,
         )?;
 
         Ok(Self {
             width,
             height,
-            mask_rtv,
-            mask_srv,
+            coverage,
+            vis_rtv,
+            vis_srv,
             silhouette_ps: silhouette_ps
                 .ok_or_else(|| anyhow!("CreatePixelShader (outline silhouette) returned null"))?,
             composite_vs: composite_vs
@@ -164,7 +248,8 @@ impl OutlinePass {
                 .ok_or_else(|| anyhow!("CreatePixelShader (outline composite) returned null"))?,
             cb_mask,
             cb_composite,
-            ds_depth_less_ro,
+            rs_msaa_back,
+            rs_msaa_none,
             rs_bias_back,
             rs_bias_none,
         })
@@ -176,18 +261,24 @@ impl OutlinePass {
         if width == self.width && height == self.height {
             return Ok(());
         }
-        let (_, mask_rtv, mask_srv) =
-            create_rt_target(device, width, height, DXGI_FORMAT_R8_UNORM)?;
+        let coverage = create_coverage_targets(device, width, height, self.coverage.msaa_count)?;
+        let (_, vis_rtv, vis_srv) = create_rt_target(device, width, height, DXGI_FORMAT_R8_UNORM)?;
         self.width = width;
         self.height = height;
-        self.mask_rtv = mask_rtv;
-        self.mask_srv = mask_srv;
+        self.coverage = coverage;
+        self.vis_rtv = vis_rtv;
+        self.vis_srv = vis_srv;
         Ok(())
     }
 
     #[cfg(test)]
     pub(crate) fn dimensions(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn msaa_sample_count(&self) -> u32 {
+        self.coverage.msaa_count
     }
 
     pub(crate) fn render_draws(
@@ -199,21 +290,10 @@ impl OutlinePass {
             return Ok(());
         }
 
-        let proj_t = draw_ctx.proj_jittered.transpose();
-        update_dynamic_buffer(
-            draw_ctx.ctx,
-            draw_ctx.cb_shadow_proj,
-            cast_slice(&proj_t.to_cols_array()),
-        )?;
+        update_dynamic_buffer(draw_ctx.ctx, &self.cb_mask, cast_slice(&MASK_VALUE_VISIBLE))?;
 
-        let zero = [0.0f32; 4];
-        // SAFETY: mask_rtv and depth_dsv share this device; binding silhouette shaders and CBs matches shadow_layout.
+        // SAFETY: Silhouette shaders, constant buffers, viewport, and blend state belong to this device.
         unsafe {
-            draw_ctx.ctx.ClearRenderTargetView(&self.mask_rtv, &zero);
-            draw_ctx.ctx.OMSetRenderTargets(
-                Some(&[Some(self.mask_rtv.clone())]),
-                Some(draw_ctx.depth_dsv),
-            );
             draw_ctx.ctx.RSSetViewports(Some(&[draw_ctx.viewport]));
             draw_ctx
                 .ctx
@@ -237,40 +317,65 @@ impl OutlinePass {
                 .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         }
 
-        // Pass B (occluded behind scene geometry -> 0.4) runs first so Pass A overwrites visible pixels with 1.0.
-        self.submit_silhouette_pass(
-            draw_ctx,
-            draws,
-            MASK_VALUE_OCCLUDED,
-            &self.ds_depth_less_ro,
-            (draw_ctx.rs_cull_back, draw_ctx.rs_cull_none),
+        // Pass 1: Unjittered 4x MSAA coverage silhouette without depth testing (temporally rock-steady).
+        let proj_unjit_t = draw_ctx.proj_unjittered.transpose();
+        update_dynamic_buffer(
+            draw_ctx.ctx,
+            draw_ctx.cb_shadow_proj,
+            cast_slice(&proj_unjit_t.to_cols_array()),
         )?;
-        // Pass A (visible foreground -> 1.0) uses slight Reverse-Z bias to prevent self-Z-fighting.
-        self.submit_silhouette_pass(
-            draw_ctx,
-            draws,
-            MASK_VALUE_VISIBLE,
-            draw_ctx.ds_depth_read_only,
-            (&self.rs_bias_back, &self.rs_bias_none),
+        let zero = [0.0f32; 4];
+        // SAFETY: Coverage RTV and disabled depth state share this device and stay live for Pass 1.
+        unsafe {
+            draw_ctx
+                .ctx
+                .ClearRenderTargetView(&self.coverage.rtv, &zero);
+            draw_ctx
+                .ctx
+                .OMSetRenderTargets(Some(&[Some(self.coverage.rtv.clone())]), None);
+            draw_ctx.ctx.OMSetDepthStencilState(draw_ctx.ds_disabled, 0);
+        }
+        self.submit_silhouette_draws(draw_ctx, draws, (&self.rs_msaa_back, &self.rs_msaa_none))?;
+
+        // Pass 2: Jittered 1x visibility mask depth-tested against the scene GBuffer depth.
+        let proj_jit_t = draw_ctx.proj_jittered.transpose();
+        update_dynamic_buffer(
+            draw_ctx.ctx,
+            draw_ctx.cb_shadow_proj,
+            cast_slice(&proj_jit_t.to_cols_array()),
         )?;
+        // SAFETY: Binding vis_rtv with depth_dsv unbinds coverage.rtv before ResolveSubresource.
+        unsafe {
+            draw_ctx.ctx.ClearRenderTargetView(&self.vis_rtv, &zero);
+            draw_ctx.ctx.OMSetRenderTargets(
+                Some(&[Some(self.vis_rtv.clone())]),
+                Some(draw_ctx.depth_dsv),
+            );
+            draw_ctx
+                .ctx
+                .OMSetDepthStencilState(draw_ctx.ds_depth_read_only, 0);
+        }
+        self.submit_silhouette_draws(draw_ctx, draws, (&self.rs_bias_back, &self.rs_bias_none))?;
+
+        if let Some((msaa_tex, resolved_tex)) = &self.coverage.resolve_pair {
+            // SAFETY: msaa_tex and resolved_tex have identical dimensions and DXGI_FORMAT_R8_UNORM;
+            // neither is bound to OM or SRV slots here.
+            unsafe {
+                draw_ctx
+                    .ctx
+                    .ResolveSubresource(resolved_tex, 0, msaa_tex, 0, DXGI_FORMAT_R8_UNORM);
+            }
+        }
 
         self.composite_outline(draw_ctx)
     }
 
-    fn submit_silhouette_pass(
+    fn submit_silhouette_draws(
         &self,
         draw_ctx: &mut OutlineDrawCtx<'_>,
         draws: &[OutlineBatchDraw<'_>],
-        mask_value: [f32; 4],
-        depth_state: &ID3D11DepthStencilState,
         rasters: (&ID3D11RasterizerState, &ID3D11RasterizerState),
     ) -> Result<()> {
-        update_dynamic_buffer(draw_ctx.ctx, &self.cb_mask, cast_slice(&mask_value))?;
-        // SAFETY: Depth-stencil state belongs to this device and stays alive throughout the pass.
-        unsafe {
-            draw_ctx.ctx.OMSetDepthStencilState(depth_state, 0);
-        }
-
         for draw in draws {
             if draw.mesh_index_count == 0 || draw.worlds.is_empty() {
                 continue;
@@ -344,8 +449,8 @@ impl OutlinePass {
             cast_slice(std::slice::from_ref(&comp_cb)),
         )?;
 
-        // SAFETY: Switching OM target to present_rtv releases mask_rtv before binding mask_srv,
-        // and mask_srv is unbound immediately after the fullscreen triangle draw.
+        // SAFETY: Switching OM target to present_rtv releases vis_rtv before binding coverage/vis SRVs,
+        // and both SRV slots are unbound immediately after the fullscreen triangle draw.
         unsafe {
             draw_ctx
                 .ctx
@@ -364,11 +469,12 @@ impl OutlinePass {
             draw_ctx
                 .ctx
                 .PSSetConstantBuffers(0, Some(&[Some(self.cb_composite.clone())]));
-            draw_ctx
-                .ctx
-                .PSSetShaderResources(0, Some(&[Some(self.mask_srv.clone())]));
+            draw_ctx.ctx.PSSetShaderResources(
+                0,
+                Some(&[Some(self.coverage.srv.clone()), Some(self.vis_srv.clone())]),
+            );
             draw_ctx.ctx.Draw(3, 0);
-            draw_ctx.ctx.PSSetShaderResources(0, Some(&[None]));
+            draw_ctx.ctx.PSSetShaderResources(0, Some(&[None, None]));
         }
         Ok(())
     }
@@ -389,7 +495,8 @@ cbuffer OutlineCompositeParam : register(b0) {
     float4 g_TexSize; // xy = width, height; zw = invWidth, invHeight
 };
 
-Texture2D<float> tMask : register(t0);
+Texture2D<float> tCoverage : register(t0);
+Texture2D<float> tVisMask  : register(t1);
 
 struct VSOut {
     float4 pos : SV_Position;
@@ -402,55 +509,68 @@ VSOut VSMain(uint id : SV_VertexID) {
     return o;
 }
 
-float loadMask(int2 coord, int2 maxCoord) {
+float loadTex(Texture2D<float> tex, int2 coord, int2 maxCoord) {
     int2 c = clamp(coord, int2(0, 0), maxCoord);
-    return tMask.Load(int3(c, 0));
+    return tex.Load(int3(c, 0));
 }
 
 float4 PSMain(VSOut input) : SV_Target {
     int2 px = int2(input.pos.xy);
     int2 maxCoord = int2(g_TexSize.xy) - int2(1, 1);
-    float center = loadMask(px, maxCoord);
-    // Preserve interior surface color untouched so dye editing stays exact.
-    if (center > 0.2) {
+    float center = loadTex(tCoverage, px, maxCoord);
+    // Preserve fully covered interior pixels untouched so dye editing stays exact.
+    float innerCut = saturate(1.0 - center);
+    if (innerCut <= 0.004) {
         discard;
     }
 
-    float m1 = 0.0;
+    // Circular radial coverage dilation over the unjittered 4x MSAA silhouette.
+    float edgePeak = 0.0;
     [unroll]
-    for (int dy = -1; dy <= 1; ++dy) {
+    for (int dy = -2; dy <= 2; ++dy) {
         [unroll]
-        for (int dx = -1; dx <= 1; ++dx) {
-            if (dx != 0 || dy != 0) {
-                m1 = max(m1, loadMask(px + int2(dx, dy), maxCoord));
+        for (int dx = -2; dx <= 2; ++dx) {
+            if (dx == 0 && dy == 0) {
+                continue;
             }
+            float d = length(float2(dx, dy));
+            if (d > 2.25) {
+                continue;
+            }
+            float w = saturate((2.25 - d) / 1.15);
+            float cov = loadTex(tCoverage, px + int2(dx, dy), maxCoord);
+            edgePeak = max(edgePeak, cov * w);
         }
     }
 
-    static const int2 RING2[12] = {
-        int2(-2,  0), int2( 2,  0), int2( 0, -2), int2( 0,  2),
-        int2(-2, -1), int2(-2,  1), int2( 2, -1), int2( 2,  1),
-        int2(-1, -2), int2( 1, -2), int2(-1,  2), int2( 1,  2),
-    };
-    float m2 = 0.0;
-    [unroll]
-    for (int k = 0; k < 12; ++k) {
-        m2 = max(m2, loadMask(px + RING2[k], maxCoord));
-    }
-
-    float peak = max(m1, m2);
-    if (peak <= 0.2) {
+    float outlineCov = saturate(edgePeak) * innerCut;
+    if (outlineCov <= 0.004) {
         discard;
     }
 
-    if (peak > 0.7) {
-        // Visible foreground selection: crisp 2px amber/gold border.
-        float alpha = (m1 > 0.7) ? 0.96 : 0.62;
-        return float4(1.0, 0.68, 0.14, alpha);
+    // Coverage-normalized visibility blend over a 7x7 kernel absorbs +/-0.5px TAA jitter
+    // in tVisMask at outer corners while blending smoothly across wall occlusion edges.
+    float visSum = 0.0;
+    float covSum = 0.0;
+    [unroll]
+    for (int dy = -3; dy <= 3; ++dy) {
+        [unroll]
+        for (int dx = -3; dx <= 3; ++dx) {
+            float d = length(float2(dx, dy));
+            float vw = saturate((5.5 - d) / 5.5);
+            int2 coord = px + int2(dx, dy);
+            visSum += loadTex(tVisMask, coord, maxCoord) * vw;
+            covSum += loadTex(tCoverage, coord, maxCoord) * vw;
+        }
     }
 
-    // Occluded selection behind walls/partitions: subtle dim cyan x-ray outline.
-    float alpha = (m1 > 0.2) ? 0.56 : 0.30;
-    return float4(0.24, 0.76, 0.92, alpha);
+    float vis = saturate((visSum / max(covSum, 1e-4)) * 3.0);
+    float3 col = lerp(float3(0.24, 0.76, 0.92), float3(1.0, 0.68, 0.14), vis);
+    float maxAlpha = lerp(0.50, 0.94, vis);
+    float alpha = outlineCov * maxAlpha;
+    if (alpha <= 0.004) {
+        discard;
+    }
+    return float4(col, alpha);
 }
 "#;

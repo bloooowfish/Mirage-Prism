@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_SRC_ALPHA,
     D3D11_BLEND_ZERO, D3D11_BUFFER_DESC, D3D11_CLEAR_DEPTH, D3D11_COLOR_WRITE_ENABLE_ALL,
     D3D11_COMPARISON_ALWAYS, D3D11_COMPARISON_GREATER_EQUAL, D3D11_CPU_ACCESS_READ,
-    D3D11_CPU_ACCESS_WRITE, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CULL_BACK, D3D11_CULL_NONE,
+    D3D11_CPU_ACCESS_WRITE, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CULL_NONE,
     D3D11_DEPTH_STENCIL_DESC, D3D11_DEPTH_STENCIL_VIEW_DESC, D3D11_DEPTH_STENCILOP_DESC,
     D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_DSV_DIMENSION_TEXTURE2D, D3D11_FILL_SOLID, D3D11_MAP_READ,
     D3D11_MAPPED_SUBRESOURCE, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC,
@@ -30,7 +30,7 @@ use crate::renderer::editor_overlay::ghost::GhostMeshDraw;
 use crate::renderer::editor_overlay::gizmo::{GizmoDrawInput, emit_gizmo};
 use crate::renderer::editor_overlay::light_helpers::emit_light_helpers;
 use crate::renderer::editor_overlay::outline::{
-    OutlineBatchDraw, OutlineDrawCtx, emit_hover_brackets,
+    OutlineBatchDraw, OutlineDrawCtx, OutlinePass, emit_hover_brackets,
 };
 use crate::renderer::editor_overlay::primitives::PrimitiveBatcher;
 use crate::renderer::editor_overlay::{
@@ -54,7 +54,6 @@ struct TestGpuHarness {
     bs_alpha: ID3D11BlendState,
     ds_depth_ro: ID3D11DepthStencilState,
     ds_disabled: ID3D11DepthStencilState,
-    rs_cull_back: ID3D11RasterizerState,
     rs_cull_none: ID3D11RasterizerState,
     cb_shadow_proj: ID3D11Buffer,
     cb_instancing: ID3D11Buffer,
@@ -163,14 +162,10 @@ fn make_depth_state(device: &ID3D11Device, enabled: bool) -> ID3D11DepthStencilS
     out.expect("depth state")
 }
 
-fn make_raster(device: &ID3D11Device, cull_back: bool) -> ID3D11RasterizerState {
+fn make_raster_cull_none(device: &ID3D11Device) -> ID3D11RasterizerState {
     let desc = D3D11_RASTERIZER_DESC {
         FillMode: D3D11_FILL_SOLID,
-        CullMode: if cull_back {
-            D3D11_CULL_BACK
-        } else {
-            D3D11_CULL_NONE
-        },
+        CullMode: D3D11_CULL_NONE,
         FrontCounterClockwise: true.into(),
         DepthBias: 0,
         DepthBiasClamp: 0.0,
@@ -275,8 +270,7 @@ impl TestGpuHarness {
             bs_alpha: make_blend(&device, true),
             ds_depth_ro: make_depth_state(&device, true),
             ds_disabled: make_depth_state(&device, false),
-            rs_cull_back: make_raster(&device, true),
-            rs_cull_none: make_raster(&device, false),
+            rs_cull_none: make_raster_cull_none(&device),
             cb_shadow_proj: make_dyn_cb(&device, 64),
             cb_instancing: make_dyn_cb(&device, 3168),
             device,
@@ -474,10 +468,154 @@ fn count_lit_pixels(pixels: &[[u8; 4]]) -> usize {
         .count()
 }
 
+struct OutlineTestFrame {
+    view: Mat4,
+    proj_unjittered: Mat4,
+    proj_jittered: Mat4,
+    clear_depth: f32,
+}
+
+fn render_outline_frame(
+    harness: &TestGpuHarness,
+    shaders: &ShaderCache,
+    outline: &OutlinePass,
+    draws: &[OutlineBatchDraw<'_>],
+    inst_scratch: &mut [f32],
+    frame: &OutlineTestFrame,
+) -> Vec<[u8; 4]> {
+    harness.clear(frame.clear_depth);
+    let mut ctx = OutlineDrawCtx {
+        ctx: &harness.ctx,
+        shaders,
+        present_rtv: &harness.rtv,
+        depth_dsv: &harness.dsv,
+        ds_depth_read_only: &harness.ds_depth_ro,
+        ds_disabled: &harness.ds_disabled,
+        bs_opaque: &harness.bs_opaque,
+        bs_alpha: &harness.bs_alpha,
+        rs_cull_none: &harness.rs_cull_none,
+        cb_shadow_proj: &harness.cb_shadow_proj,
+        cb_instancing: &harness.cb_instancing,
+        instance_scratch: inst_scratch,
+        view: frame.view,
+        proj_unjittered: frame.proj_unjittered,
+        proj_jittered: frame.proj_jittered,
+        viewport: harness.viewport(),
+    };
+    outline
+        .render_draws(&mut ctx, draws)
+        .expect("outline render pass");
+    harness.readback_rgba()
+}
+
+fn verify_outline_aa_and_stability(
+    harness: &TestGpuHarness,
+    shaders: &ShaderCache,
+    outline: &OutlinePass,
+    camera: &Camera,
+    outline_draws: &[OutlineBatchDraw<'_>],
+    mats: (Mat4, Mat4, Mat4),
+    vis_pixels: &[[u8; 4]],
+) {
+    let (view, proj, cube_world) = mats;
+    let mut inst_scratch = vec![0.0f32; 33 * 24];
+    let center_idx = ((harness.height / 2) * harness.width + harness.width / 2) as usize;
+
+    // Zero TAA jitter shimmer: two distinct Halton sub-pixel jitters in proj_jittered
+    // with the same proj_unjittered must produce 100% identical RGBA frames.
+    let w = harness.width as f32;
+    let h = harness.height as f32;
+    let aspect = w / h;
+    let proj_jit_a = camera.projection_matrix_jittered(aspect, [0.35 * 2.0 / w, -0.25 * 2.0 / h]);
+    let proj_jit_b = camera.projection_matrix_jittered(aspect, [-0.40 * 2.0 / w, 0.30 * 2.0 / h]);
+    let jit_a_pixels = render_outline_frame(
+        harness,
+        shaders,
+        outline,
+        outline_draws,
+        &mut inst_scratch,
+        &OutlineTestFrame {
+            view,
+            proj_unjittered: proj,
+            proj_jittered: proj_jit_a,
+            clear_depth: 0.0,
+        },
+    );
+    let jit_b_pixels = render_outline_frame(
+        harness,
+        shaders,
+        outline,
+        outline_draws,
+        &mut inst_scratch,
+        &OutlineTestFrame {
+            view,
+            proj_unjittered: proj,
+            proj_jittered: proj_jit_b,
+            clear_depth: 0.0,
+        },
+    );
+    let diff_ab = jit_a_pixels
+        .iter()
+        .zip(jit_b_pixels.iter())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        diff_ab, 0,
+        "unjittered MSAA outline must have zero TAA jitter shimmer, got {diff_ab} differing pixels"
+    );
+    assert_eq!(
+        jit_a_pixels, vis_pixels,
+        "jittered visibility pass must match unjittered reference with zero pixel diffs"
+    );
+
+    // Smooth anti-aliased diagonal coverage: cube rotated 28° around Y produces smooth
+    // intermediate amber gradient levels while keeping the interior untouched.
+    let rotated_worlds = [cube_world * Mat4::from_rotation_y(28.0_f32.to_radians())];
+    let rotated_draws = [OutlineBatchDraw {
+        worlds: &rotated_worlds,
+        ..outline_draws[0]
+    }];
+    let diag_pixels = render_outline_frame(
+        harness,
+        shaders,
+        outline,
+        &rotated_draws,
+        &mut inst_scratch,
+        &OutlineTestFrame {
+            view,
+            proj_unjittered: proj,
+            proj_jittered: proj,
+            clear_depth: 0.0,
+        },
+    );
+    assert_eq!(
+        diag_pixels[center_idx][0], 0,
+        "rotated cube interior must remain untouched"
+    );
+    assert!(
+        diag_pixels.iter().all(|px| px[2] <= px[0]),
+        "fully visible diagonal outline must stay pure amber with zero cyan fringing"
+    );
+    let mut mid_levels = [false; 256];
+    let mut mid_count = 0usize;
+    for px in &diag_pixels {
+        if px[0] > 15 && px[0] < 210 {
+            mid_count += 1;
+            mid_levels[px[0] as usize] = true;
+        }
+    }
+    let distinct_mid_levels = mid_levels.into_iter().filter(|&seen| seen).count();
+    assert!(
+        mid_count > 40 && distinct_mid_levels >= 4,
+        "expected smooth anti-aliased diagonal coverage (4x MSAA + radial feathering), got {mid_count} mid pixels across {distinct_mid_levels} levels"
+    );
+}
+
 fn verify_outline_passes(
     harness: &TestGpuHarness,
     shaders: &ShaderCache,
     overlay: &EditorOverlayRenderer,
+    camera: &Camera,
     cube: (&ID3D11Buffer, &ID3D11Buffer, &ID3D11InputLayout, u32),
     mats: (Mat4, Mat4, Mat4),
 ) {
@@ -496,34 +634,26 @@ fn verify_outline_passes(
         worlds: &cube_worlds,
     }];
     let mut inst_scratch = vec![0.0f32; 33 * 24];
+    assert_eq!(
+        overlay.outline.msaa_sample_count(),
+        4,
+        "D3D11 FL11.0 hardware/WARP must support 4x MSAA R8_UNORM outline coverage"
+    );
 
-    // Pass A: DSV = 0.0 (cube is visible -> crisp amber outline, untouched interior).
-    harness.clear(0.0);
-    {
-        let mut ctx = OutlineDrawCtx {
-            ctx: &harness.ctx,
-            shaders,
-            present_rtv: &harness.rtv,
-            depth_dsv: &harness.dsv,
-            ds_depth_read_only: &harness.ds_depth_ro,
-            ds_disabled: &harness.ds_disabled,
-            bs_opaque: &harness.bs_opaque,
-            bs_alpha: &harness.bs_alpha,
-            rs_cull_back: &harness.rs_cull_back,
-            rs_cull_none: &harness.rs_cull_none,
-            cb_shadow_proj: &harness.cb_shadow_proj,
-            cb_instancing: &harness.cb_instancing,
-            instance_scratch: &mut inst_scratch,
+    // Pass A: DSV = 0.0 (cube is visible -> smooth amber outline, untouched interior).
+    let vis_pixels = render_outline_frame(
+        harness,
+        shaders,
+        &overlay.outline,
+        &outline_draws,
+        &mut inst_scratch,
+        &OutlineTestFrame {
             view,
+            proj_unjittered: proj,
             proj_jittered: proj,
-            viewport: harness.viewport(),
-        };
-        overlay
-            .outline
-            .render_draws(&mut ctx, &outline_draws)
-            .expect("outline visible pass");
-    }
-    let vis_pixels = harness.readback_rgba();
+            clear_depth: 0.0,
+        },
+    );
     let amber_count = vis_pixels
         .iter()
         .filter(|px| px[0] > 140 && px[1] > 80 && px[0] > px[2].saturating_add(60))
@@ -532,39 +662,26 @@ fn verify_outline_passes(
         amber_count > 60,
         "expected crisp amber outline pixels for visible cube, got {amber_count}"
     );
-    let center_px = vis_pixels[((harness.height / 2) * harness.width + harness.width / 2) as usize];
+    let center_idx = ((harness.height / 2) * harness.width + harness.width / 2) as usize;
     assert_eq!(
-        center_px[0], 0,
+        vis_pixels[center_idx][0], 0,
         "outline interior must stay untouched to preserve dye colors"
     );
 
     // Pass B: DSV = 0.999 (wall in front of cube -> dim cyan x-ray border).
-    harness.clear(0.999);
-    {
-        let mut ctx = OutlineDrawCtx {
-            ctx: &harness.ctx,
-            shaders,
-            present_rtv: &harness.rtv,
-            depth_dsv: &harness.dsv,
-            ds_depth_read_only: &harness.ds_depth_ro,
-            ds_disabled: &harness.ds_disabled,
-            bs_opaque: &harness.bs_opaque,
-            bs_alpha: &harness.bs_alpha,
-            rs_cull_back: &harness.rs_cull_back,
-            rs_cull_none: &harness.rs_cull_none,
-            cb_shadow_proj: &harness.cb_shadow_proj,
-            cb_instancing: &harness.cb_instancing,
-            instance_scratch: &mut inst_scratch,
+    let occ_pixels = render_outline_frame(
+        harness,
+        shaders,
+        &overlay.outline,
+        &outline_draws,
+        &mut inst_scratch,
+        &OutlineTestFrame {
             view,
+            proj_unjittered: proj,
             proj_jittered: proj,
-            viewport: harness.viewport(),
-        };
-        overlay
-            .outline
-            .render_draws(&mut ctx, &outline_draws)
-            .expect("outline occluded pass");
-    }
-    let occ_pixels = harness.readback_rgba();
+            clear_depth: 0.999,
+        },
+    );
     let cyan_count = occ_pixels
         .iter()
         .filter(|px| px[2] > 40 && px[2] > px[0].saturating_add(20))
@@ -572,6 +689,16 @@ fn verify_outline_passes(
     assert!(
         cyan_count > 60,
         "expected dim cyan x-ray outline pixels for occluded cube, got {cyan_count}"
+    );
+
+    verify_outline_aa_and_stability(
+        harness,
+        shaders,
+        &overlay.outline,
+        camera,
+        &outline_draws,
+        mats,
+        &vis_pixels,
     );
 }
 
@@ -781,6 +908,7 @@ fn editor_overlay_lazy_contract_and_d3d11_passes() {
         &harness,
         &shaders,
         &overlay,
+        &camera,
         (&cube_vb, &cube_ib, &shadow_layout, cube_indices),
         (view, proj, cube_world),
     );

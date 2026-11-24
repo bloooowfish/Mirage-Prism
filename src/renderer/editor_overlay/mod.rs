@@ -187,8 +187,8 @@ struct OverlayViewMatrices {
     width: f32,
     height: f32,
     view: Mat4,
+    proj_unjittered: Mat4,
     proj_jittered: Mat4,
-    vp_jittered: Mat4,
     vp_unjittered: Mat4,
     light_dir: Vec3,
     viewport: D3D11_VIEWPORT,
@@ -207,8 +207,8 @@ fn compute_view_matrices(renderer: &Renderer, camera: &Camera) -> OverlayViewMat
         width,
         height,
         view,
+        proj_unjittered,
         proj_jittered,
-        vp_jittered: proj_jittered * view,
         vp_unjittered: proj_unjittered * view,
         light_dir,
         viewport,
@@ -253,7 +253,7 @@ fn render_primitive_layers(
         overlay.primitives.draw(
             device,
             ctx,
-            vm.vp_jittered,
+            vm.vp_unjittered,
             vm.light_dir,
             &overlay.depth_batcher,
         )?;
@@ -334,12 +334,12 @@ fn render_selected_outline(
         ds_disabled: &renderer.states.ds_disabled,
         bs_opaque: &renderer.states.bs_opaque,
         bs_alpha: &renderer.states.bs_alpha,
-        rs_cull_back: &renderer.states.raster.cull_back,
         rs_cull_none: &renderer.states.raster.cull_none,
         cb_shadow_proj: &renderer.scratch.cb_shadow_proj,
         cb_instancing: &renderer.scratch.cb_instancing,
         instance_scratch: &mut renderer.scratch.instance_scratch,
         view: vm.view,
+        proj_unjittered: vm.proj_unjittered,
         proj_jittered: vm.proj_jittered,
         viewport: vm.viewport,
     };
@@ -368,7 +368,7 @@ fn render_overlay_passes(
         }
         overlay
             .grid
-            .render(ctx, vm.vp_jittered, camera.pos, grid_y, frame.grid_step)?;
+            .render(ctx, vm.vp_unjittered, camera.pos, grid_y, frame.grid_step)?;
     }
 
     let grouped_selected = {
@@ -418,7 +418,7 @@ fn render_overlay_passes(
         };
         overlay
             .ghost
-            .render_live(&mut ghost_io, vm.vp_jittered, camera.pos, ghost_spec)?;
+            .render_live(&mut ghost_io, vm.vp_unjittered, camera.pos, ghost_spec)?;
     }
 
     overlay.depth_batcher.clear();
