@@ -667,6 +667,13 @@ pub(super) fn load_shcd_vs(
     Ok((vs, prog.bytecode))
 }
 
+/// Retail 7.58 post-tonemap targets (`0x1402D5150`, `0x14035C260`):
+/// `post_a` (`RTM+104`), `post_b` (`RTM+600`), and temporal history (`RTM+1680`)
+/// use `R16G16B16A16_FLOAT` (`9312`) so `ToneMapping.shcd` highlights > 1.0 survive
+/// filtering/AA; final pre-`ToneAdjust` `post_ldr` (`RTM+880`) uses `R8G8B8A8_UNORM` (`5200`).
+pub(crate) const POST_HDR_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
+pub(crate) const POST_LDR_FORMAT: DXGI_FORMAT = DXGI_FORMAT_R8G8B8A8_UNORM;
+
 pub(super) struct PostTargets {
     pub width: u32,
     pub height: u32,
@@ -676,6 +683,8 @@ pub(super) struct PostTargets {
     pub post_a_srv: ID3D11ShaderResourceView,
     pub post_b_rtv: ID3D11RenderTargetView,
     pub post_b_srv: ID3D11ShaderResourceView,
+    pub post_ldr_rtv: ID3D11RenderTargetView,
+    pub post_ldr_srv: ID3D11ShaderResourceView,
     pub taa_rtv: [ID3D11RenderTargetView; 2],
     pub taa_srv: [ID3D11ShaderResourceView; 2],
     pub view_depth_rtv: ID3D11RenderTargetView,
@@ -698,12 +707,11 @@ impl PostTargets {
             ((width / 8).max(8), (height / 8).max(8)),
             ((width / 16).max(4), (height / 16).max(4)),
         ];
-        let (_, post_a_rtv, post_a_srv) =
-            create_rt(device, width, height, DXGI_FORMAT_R8G8B8A8_UNORM)?;
-        let (_, post_b_rtv, post_b_srv) =
-            create_rt(device, width, height, DXGI_FORMAT_R8G8B8A8_UNORM)?;
-        let (_, taa0_rtv, taa0_srv) = create_rt(device, width, height, DXGI_FORMAT_R8G8B8A8_UNORM)?;
-        let (_, taa1_rtv, taa1_srv) = create_rt(device, width, height, DXGI_FORMAT_R8G8B8A8_UNORM)?;
+        let (_, post_a_rtv, post_a_srv) = create_rt(device, width, height, POST_HDR_FORMAT)?;
+        let (_, post_b_rtv, post_b_srv) = create_rt(device, width, height, POST_HDR_FORMAT)?;
+        let (_, post_ldr_rtv, post_ldr_srv) = create_rt(device, width, height, POST_LDR_FORMAT)?;
+        let (_, taa0_rtv, taa0_srv) = create_rt(device, width, height, POST_HDR_FORMAT)?;
+        let (_, taa1_rtv, taa1_srv) = create_rt(device, width, height, POST_HDR_FORMAT)?;
         let (_, view_depth_rtv, view_depth_srv) =
             create_rt(device, half_dims.0, half_dims.1, DXGI_FORMAT_R8G8B8A8_UNORM)?;
         let (_, glare_src0_rtv, glare_src0_srv) = create_rt(
@@ -769,6 +777,8 @@ impl PostTargets {
             post_a_srv,
             post_b_rtv,
             post_b_srv,
+            post_ldr_rtv,
+            post_ldr_srv,
             taa_rtv: [taa0_rtv, taa1_rtv],
             taa_srv: [taa0_srv, taa1_srv],
             view_depth_rtv,

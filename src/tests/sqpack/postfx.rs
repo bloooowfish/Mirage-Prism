@@ -486,3 +486,15 @@ fn r19_motionblur_and_output_lut_load() {
     let (_, _, _, d_rgba) = parse_output_lut_3d_bgrx(&d_bytes).unwrap();
     assert_ne!(&d_rgba[15 * 4..15 * 4 + 3], &[255, 0, 0]);
 }
+
+#[test]
+fn retail_post_tonemap_and_ldr_target_formats() {
+    use windows::Win32::Graphics::Dxgi::Common::{
+        DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
+    };
+
+    use crate::renderer::posteffect::{POST_HDR_FORMAT, POST_LDR_FORMAT};
+
+    assert_eq!(POST_HDR_FORMAT, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    assert_eq!(POST_LDR_FORMAT, DXGI_FORMAT_R8G8B8A8_UNORM);
+}

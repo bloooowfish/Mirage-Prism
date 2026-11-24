@@ -112,7 +112,7 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     int2 bestPx = px;
     float3 m1 = 0.0;
     float3 m2 = 0.0;
-    float3 rgbMin = 1.0;
+    float3 rgbMin = 65504.0;
     float3 rgbMax = 0.0;
     float3 nTop = 0.0, nBot = 0.0, nLeft = 0.0, nRight = 0.0;
     float3 currCenter = 0.0;
@@ -127,7 +127,7 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
                 bestDepth = d;
                 bestPx = p;
             }
-            float3 c = saturate(tCurrent.Load(int3(p, 0)).rgb);
+            float3 c = max(tCurrent.Load(int3(p, 0)).rgb, 0.0);
             rgbMin = min(rgbMin, c);
             rgbMax = max(rgbMax, c);
             if (dx == 0 && dy == 0) currCenter = c;
@@ -171,17 +171,17 @@ float4 PSMain(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     float3 boxMin = mean - stddev;
     float3 boxMax = mean + stddev;
 
-    float3 histRgb = saturate(tHistory.SampleLevel(sLinear, prevUv, 0).rgb);
+    float3 histRgb = max(tHistory.SampleLevel(sLinear, prevUv, 0).rgb, 0.0);
     float3 histYcc = clamp(RgbToYCoCg(histRgb), boxMin, boxMax);
-    float3 clippedHist = saturate(YCoCgToRgb(histYcc));
+    float3 clippedHist = max(YCoCgToRgb(histYcc), 0.0);
 
     // Anti-ringing 5-tap edge sharpen clamped to local 3x3 min/max bounds
     float3 blurAvg = 0.25 * (nTop + nBot + nLeft + nRight);
     float3 currSharp = clamp(currCenter + (currCenter - blurAvg) * g_TaaCtrl.y, rgbMin, rgbMax);
 
-    float alpha = lerp(0.10, 0.45, motionFactor);
+    float alpha = lerp(0.20, 0.45, motionFactor);
     float3 resolved = lerp(clippedHist, currSharp, alpha);
-    return float4(saturate(resolved), 1.0);
+    return float4(max(resolved, 0.0), 1.0);
 }
 "#;
 
