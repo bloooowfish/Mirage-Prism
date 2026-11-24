@@ -423,7 +423,15 @@ impl PostEffectPipeline {
 
         if enable_bloom || enable_godrays {
             self.run_view_depth(ctx, depth_copy_srv, point_clamp, cam_near, cam_far)?;
-            self.run_bloom(ctx, hdr_rtv, linear_clamp, point_clamp, enable_bloom)?;
+            let glare_merge_x = crate::assets::env::glare_merge_weight_x(env.glare_inputs);
+            self.run_bloom(
+                ctx,
+                hdr_rtv,
+                linear_clamp,
+                point_clamp,
+                enable_bloom,
+                glare_merge_x,
+            )?;
             if enable_godrays {
                 self.ensure_cinematic()?;
                 self.cinematic.as_mut().unwrap().run_godrays(
@@ -989,6 +997,7 @@ impl PostEffectPipeline {
         linear_clamp: &ID3D11SamplerState,
         point_clamp: &ID3D11SamplerState,
         composite_bloom: bool,
+        merge_weight_x: f32,
     ) -> Result<()> {
         let (w, h) = (self.targets.width as f32, self.targets.height as f32);
         let empty_srvs: [Option<ID3D11ShaderResourceView>; 5] = Default::default();
@@ -1106,11 +1115,11 @@ impl PostEffectPipeline {
             ctx.Draw(3, 0);
             ctx.PSSetShaderResources(0, Some(&empty_srvs));
 
-            // 3i. GlareMerge.shcd eighth -> quarter (cMergeWeight=[1.0, 0.0, 10.0, 0.0]): bloom_b[1] -> bloom_b[0]
+            // 3i. GlareMerge.shcd eighth -> quarter (cMergeWeight=[merge_weight_x, 0.0, 10.0, 0.0]): bloom_b[1] -> bloom_b[0]
             write_cb(
                 ctx,
                 &self.cb_glare_merge,
-                cast_slice(&[1.0f32, 0.0, 10.0, 0.0]),
+                cast_slice(&[merge_weight_x, 0.0, 10.0, 0.0]),
             )?;
             ctx.RSSetViewports(Some(&[mk_vp(bw0, bh0)]));
             ctx.OMSetRenderTargets(Some(&[Some(self.targets.bloom_b_rtv[0].clone())]), None);

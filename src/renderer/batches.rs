@@ -292,6 +292,39 @@ fn bind_instancing_slot_cached(
     }
 }
 
+fn pack_lightshaft_instance_rows(
+    inst_world: Mat4,
+    cam_pos: Vec3,
+    clip_distance: f32,
+) -> [[f32; 4]; 10] {
+    let c0 = inst_world.x_axis.truncate();
+    let c1 = inst_world.y_axis.truncate();
+    let c2 = inst_world.z_axis.truncate();
+    let sx_inst = c0.length().max(0.01);
+    let sy_inst = c1.length().max(0.01);
+    let sz_inst = c2.length().max(0.01);
+    let rx = (c0 / sx_inst).normalize_or(Vec3::X);
+    let ry = (c1 / sy_inst).normalize_or(Vec3::Y);
+    let rz = (c2 / sz_inst).normalize_or(Vec3::Z);
+    let rot = Mat4::from_cols(rx.extend(0.0), ry.extend(0.0), rz.extend(0.0), Vec4::W);
+
+    let dist = (inst_world.w_axis.truncate() - cam_pos).length();
+    let dist_fade = if clip_distance > 1e-3 {
+        1.0 - (dist / clip_distance).clamp(0.0, 1.0).powi(8)
+    } else {
+        1.0
+    };
+
+    let mut rows = [[0.0f32; 4]; 10];
+    write_mat4_rows(&mut rows, 0, inst_world, 3);
+    write_mat4_rows(&mut rows, 3, rot, 3);
+    rows[6] = [sx_inst, sy_inst, sz_inst, dist];
+    rows[7] = [dist_fade, dist_fade, dist_fade, 1.0];
+    rows[8] = [1.0; 4];
+    rows[9] = [1.0; 4];
+    rows
+}
+
 fn find_cb_slot(cbs: &[(u32, CbRole)], target: CbRole) -> Option<u32> {
     cbs.iter()
         .find_map(|&(slot, role)| (role == target && slot < 8).then_some(slot))
@@ -1972,6 +2005,12 @@ impl Renderer {
             }
             {
                 let batch = &self.scene_gpu.batches[batch_idx];
+                let rs = if batch.two_sided {
+                    &self.states.raster.cull_none
+                } else {
+                    &self.states.raster.cull_back
+                };
+                let rs_ptr = rs.as_raw() as usize;
                 let layout_ptr = batch.layout.as_raw() as usize;
                 let vs_ptr = batch.vs.as_raw() as usize;
                 let ps_ptr = batch.ps.as_raw() as usize;
@@ -1981,9 +2020,13 @@ impl Renderer {
                     batch.vb_strides,
                 );
                 let ib_ptr = batch.ib.as_raw() as usize;
-                // SAFETY: The shaft mesh supplies its own retained layout, shaders, and u16 index
-                // buffer.
+                // SAFETY: The shaft mesh supplies its own retained layout, shaders, rasterizer
+                // state (`0x1402AF040` honors material `two_sided`), and u16 index buffer.
                 unsafe {
+                    if cache.rs_ptr != rs_ptr {
+                        self.gpu.ctx.RSSetState(rs);
+                        cache.rs_ptr = rs_ptr;
+                    }
                     if cache.layout_ptr != layout_ptr {
                         self.gpu.ctx.IASetInputLayout(&batch.layout);
                         cache.layout_ptr = layout_ptr;
@@ -2047,20 +2090,9 @@ impl Renderer {
                     continue;
                 };
                 let inst_world = instance.world;
-                let c0 = inst_world.x_axis.truncate();
-                let c1 = inst_world.y_axis.truncate();
-                let c2 = inst_world.z_axis.truncate();
-                let sx_inst = c0.length().max(0.01);
-                let sy_inst = c1.length().max(0.01);
-                let sz_inst = c2.length().max(0.01);
-                let rx = (c0 / sx_inst).normalize_or(Vec3::X);
-                let ry = (c1 / sy_inst).normalize_or(Vec3::Y);
-                let rz = (c2 / sz_inst).normalize_or(Vec3::Z);
-                let rot = Mat4::from_cols(rx.extend(0.0), ry.extend(0.0), rz.extend(0.0), Vec4::W);
-
                 let ls_param: [[f32; 4]; 2] = [
                     [beam_dir.x, beam_dir.y, beam_dir.z, elapsed_sec * 0.25],
-                    [1.0, 1.0, 1.0, 1.0],
+                    [shaft_rgb[0], shaft_rgb[1], shaft_rgb[2], 1.0],
                 ];
                 update_dynamic_buffer(
                     &self.gpu.ctx,
@@ -2068,13 +2100,8 @@ impl Renderer {
                     cast_slice(&ls_param),
                 )?;
 
-                let mut rows = [[0.0f32; 4]; 10];
-                write_mat4_rows(&mut rows, 0, inst_world, 3);
-                write_mat4_rows(&mut rows, 3, rot, 3);
-                rows[6] = [sx_inst, sy_inst, sz_inst, 4.0];
-                rows[7] = [shaft_rgb[0], shaft_rgb[1], shaft_rgb[2], 1.0];
-                rows[8] = [1.0; 4];
-                rows[9] = [1.0; 4];
+                let rows =
+                    pack_lightshaft_instance_rows(inst_world, cam_pos, instance.clip_distance);
                 update_dynamic_buffer(
                     &self.gpu.ctx,
                     &self.scratch.cb_lightshaft_inst,

@@ -75,3 +75,14 @@ pub(crate) fn normalized_glare(values: [f32; 5]) -> [f32; 2] {
     let divisor = values.iter().copied().fold(1.0, f32::max);
     [values[0] / divisor, values[1] / divisor]
 }
+
+/// Retail `EnvManager` (`0x140070760:1213-1241`, `0x14035E360:2303`) `cMergeWeight.x`:
+/// undoes `1 / max(1.0, max_glare)` in `cb_common[2].xy`, or `0.0` when all glare terms are zero.
+pub(crate) fn glare_merge_weight_x(values: [f32; 5]) -> f32 {
+    let max_glare = values.iter().copied().fold(0.0_f32, f32::max);
+    if max_glare <= 0.0 {
+        0.0
+    } else {
+        max_glare.max(1.0)
+    }
+}

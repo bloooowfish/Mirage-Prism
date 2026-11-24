@@ -10,6 +10,7 @@ fn fixed_and_unbound_directional_shafts_use_distinct_lighting() {
     assert_eq!(shaft_lighting(true, None, &env), None);
     env.is_day = true;
     env.sun_dir = Vec3::X;
+    env.celestial_light_ray = Vec3::NEG_X;
     let (ray, _) = shaft_lighting(true, None, &env).unwrap();
     assert_eq!(ray, Vec3::NEG_X);
     assert_eq!(shaft_lighting(false, None, &env), Some((Vec3::Z, [1.0; 3])));

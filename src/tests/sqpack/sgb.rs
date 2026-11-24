@@ -52,11 +52,14 @@ fn retail_shaft_sources_stay_local_and_optional() {
             assert_eq!(selected.vs_index, u32::from(directional));
             let emitter = shaft.shaft_light.map(|idx| &scene.point_lights[idx]);
             assert_eq!(emitter.is_some(), linked);
-            env.sun_dir = -emitter.map_or(Vec3::Z, |e| e.world.z_axis.truncate().normalize());
+            let axis = emitter.map_or(Vec3::Z, |e| e.world.z_axis.truncate().normalize());
+            env.sun_dir = -axis;
+            env.celestial_light_ray = axis;
             env.is_day = true;
             assert!(shaft_lighting(directional, emitter, &env).is_some());
             if linked {
                 env.sun_dir = -env.sun_dir;
+                env.celestial_light_ray = -env.celestial_light_ray;
                 assert!(shaft_lighting(directional, emitter, &env).is_none());
             }
             env.is_day = false;

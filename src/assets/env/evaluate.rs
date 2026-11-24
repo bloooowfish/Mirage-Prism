@@ -138,6 +138,21 @@ impl ZoneEnvironment {
             10.0,
             2.0,
         );
+        // Retail `EnvManager + 1680` (`sub_14007ACB0`): unclamped celestial light ray (`min_elev = 0°`),
+        // negated if `y >= 0`, consumed by `lightshaft.shpk` (`0x1402AE910`).
+        let (celestial_to_light, _) = super::compute_retail_sun_moon_dir(
+            time_sec,
+            orbit.latitude_deg,
+            orbit.power,
+            orbit.latitude_offset_deg,
+            0.0,
+            1.0,
+        );
+        let mut celestial_light_ray = -celestial_to_light;
+        if celestial_light_ray.y >= 0.0 {
+            celestial_light_ray = -celestial_light_ray;
+        }
+        let celestial_light_ray = celestial_light_ray.normalize_or(Vec3::NEG_Y);
 
         let gl = self.lighting(time_sec);
 
@@ -176,10 +191,11 @@ impl ZoneEnvironment {
 
         let (wetness_0, wetness_1) = self.wetness(time_sec);
 
-        let (lightshaft_color, lightshaft_scale, lightshaft_present) = self.lightshaft(time_sec);
+        let (lightshaft_color, _lightshaft_scale, lightshaft_present) = self.lightshaft(time_sec);
 
         EvaluatedEnv {
             sun_dir,
+            celestial_light_ray,
             is_day,
             daylight_factor,
             key_light_rgb: key_rgb,
@@ -225,7 +241,8 @@ impl ZoneEnvironment {
             wetness_0,
             wetness_1,
             lightshaft_color,
-            lightshaft_scale,
+            #[cfg(test)]
+            lightshaft_scale: _lightshaft_scale,
             lightshaft_present,
         }
     }

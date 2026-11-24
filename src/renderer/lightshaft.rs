@@ -2,8 +2,6 @@ use crate::assets::env::EvaluatedEnv;
 use crate::scene::SceneLight;
 use glam::Vec3;
 
-use super::omni_shadow::compute_plane_skew;
-
 pub(crate) fn shaft_lighting(
     directional: bool,
     emitter: Option<&SceneLight>,
@@ -16,30 +14,20 @@ pub(crate) fn shaft_lighting(
     if !environment.is_day {
         return None;
     }
-    let ray = if let Some(light) = emitter {
-        let (_, ray, incidence, _) = compute_plane_skew(light, environment);
-        if !light.visible || incidence <= 0.001 {
+    // Retail `0x1402AE910`: `cb3[0].xyz` = unclamped celestial light ray (`EnvManager + 1680`),
+    // `cb3[1].xyz` = `EnvManager + 1280` (`dir_light_color_sq * horizon_fade`).
+    let ray = environment.celestial_light_ray.try_normalize()?;
+    if let Some(light) = emitter {
+        let win_z = light.world.z_axis.truncate().normalize_or(Vec3::Z);
+        if !light.visible || win_z.dot(ray) <= 0.001 {
             return None;
         }
-        ray
-    } else {
-        // Some directional shafts (e.g. mk1327) have no Flat. VS[1] evaluates the
-        // transformed material axis against this world ray and applies saturate(dot)^2.
-        (-environment.sun_dir).try_normalize()?
-    };
-    let daylight = environment.daylight_factor.clamp(0.0, 1.0);
-    let mut color = [
-        0.16 + 0.84 * daylight,
-        0.24 + 0.69 * daylight,
-        0.40 + 0.40 * daylight,
-    ];
-    let gain = 0.06 + 0.34 * daylight;
-    for (channel, output) in color.iter_mut().enumerate() {
-        *output *= gain;
-        if environment.lightshaft_present {
-            *output *=
-                environment.lightshaft_color[channel] * environment.lightshaft_scale.max(0.0);
-        }
     }
+    let horizon_fade = (ray.y.abs() / 0.01).clamp(0.0, 1.0);
+    let color = [
+        environment.dir_light_color_sq[0] * horizon_fade,
+        environment.dir_light_color_sq[1] * horizon_fade,
+        environment.dir_light_color_sq[2] * horizon_fade,
+    ];
     Some((ray, color))
 }

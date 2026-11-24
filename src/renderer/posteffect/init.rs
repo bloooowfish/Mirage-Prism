@@ -430,6 +430,9 @@ impl PostStates {
             D3D11_BLEND_ONE,
             D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
         )?;
+        let rgb_mask = (D3D11_COLOR_WRITE_ENABLE_RED.0
+            | D3D11_COLOR_WRITE_ENABLE_GREEN.0
+            | D3D11_COLOR_WRITE_ENABLE_BLUE.0) as u8;
         let bs_glare_comp = create_blend_separate(
             device,
             true,
@@ -437,11 +440,8 @@ impl PostStates {
             D3D11_BLEND_INV_SRC_ALPHA,
             D3D11_BLEND_ZERO,
             D3D11_BLEND_ONE,
-            D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8,
+            rgb_mask,
         )?;
-        let rgb_mask = (D3D11_COLOR_WRITE_ENABLE_RED.0
-            | D3D11_COLOR_WRITE_ENABLE_GREEN.0
-            | D3D11_COLOR_WRITE_ENABLE_BLUE.0) as u8;
         let bs_fog_blend = create_blend_separate(
             device,
             true,

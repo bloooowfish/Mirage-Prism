@@ -256,7 +256,9 @@ impl GtaoPass {
         );
         write_dyn_cb(ctx, &self.cb_const, cast_slice(&c_data))?;
 
-        let taa_params: [[f32; 4]; 2] = [[0.0, 0.0, 0.0, 0.0], [0.92, 1.0, 1.25, 2.5]];
+        // Retail `0x14034DA40:348-367` `GtaoTAA` `cConstant1`:
+        // `[dx, dy, temporal_enable, 0.0], [0.99, 1.0, 0.75, 6.0]`.
+        let taa_params: [[f32; 4]; 2] = [[0.0, 0.0, 1.0, 0.0], [0.99, 1.0, 0.75, 6.0]];
         if self.last_taa_params != Some(taa_params) {
             write_dyn_cb(ctx, &self.cb_taa, cast_slice(&taa_params))?;
             self.last_taa_params = Some(taa_params);
@@ -502,8 +504,8 @@ pub(crate) fn gtao_frame_constants(
         [2.0 * tan_x, -2.0 * tan_y, -tan_x, tan_y],
         // NoiseIndex, FinalValuePower, NDCToViewMul_x_PixelSize, pad
         [noise_idx, 2.48, (2.0 * tan_x) / w, (-2.0 * tan_y) / h],
-        // UV scale for GtaoTAA.shcd (cb0[5].zw)
-        [0.0, 0.0, 1.0, 1.0],
+        // Retail `0x14034E7C0:45-47`: class-1/7 ThinOccluderComp `[6.0, 30.0]` + GtaoTAA UV scale `[1.0, 1.0]`
+        [6.0, 30.0, 1.0, 1.0],
     ]
 }
 

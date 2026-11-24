@@ -32,14 +32,20 @@ pub(super) fn eval_sim_particle_quad(
     let mut spin_z = 0.0f32;
     let (right, up) = match em.desc.kind {
         AvfxParticleKind::Quad => {
-            let rx_e = em.desc.rot_curves[0].eval(p_frame, 0.0) + p.rot.x;
-            let ry_e = em.desc.rot_curves[1].eval(p_frame, 0.0) + p.rot.y;
-            let rz_e = em.desc.rot_curves[2].eval(p_frame, 0.0) + p.rot.z;
-            let q_mat = emit_world * Mat4::from_euler(EulerRot::YXZ, ry_e, rx_e, rz_e);
-            (
-                q_mat.x_axis.truncate().normalize_or(Vec3::X),
-                q_mat.y_axis.truncate().normalize_or(Vec3::Y),
-            )
+            if em.desc.rot_base_dir == 6 {
+                let rz_e = em.desc.rot_curves[2].eval(p_frame, 0.0) + p.rot.z;
+                let (s, c) = rz_e.sin_cos();
+                (cam_right * c + cam_up * s, cam_up * c - cam_right * s)
+            } else {
+                let rx_e = em.desc.rot_curves[0].eval(p_frame, 0.0) + p.rot.x;
+                let ry_e = em.desc.rot_curves[1].eval(p_frame, 0.0) + p.rot.y;
+                let rz_e = em.desc.rot_curves[2].eval(p_frame, 0.0) + p.rot.z;
+                let q_mat = emit_world * Mat4::from_euler(EulerRot::YXZ, ry_e, rx_e, rz_e);
+                (
+                    q_mat.x_axis.truncate().normalize_or(Vec3::X),
+                    q_mat.y_axis.truncate().normalize_or(Vec3::Y),
+                )
+            }
         }
         AvfxParticleKind::Windmill => {
             spin_z = p.rot.z
@@ -105,14 +111,20 @@ pub(super) fn eval_quad_motion(
     let mut spin_z = 0.0f32;
     let (right, up) = match em.desc.kind {
         AvfxParticleKind::Quad => {
-            let rx_e = em.desc.rot_curves[0].eval(frame, 0.0);
-            let ry_e = em.desc.rot_curves[1].eval(frame, 0.0);
-            let rz_e = em.desc.rot_curves[2].eval(frame, 0.0);
-            let q_mat = em.inst_world * Mat4::from_euler(EulerRot::YXZ, ry_e, rx_e, rz_e);
-            (
-                q_mat.x_axis.truncate().normalize_or(Vec3::X),
-                q_mat.y_axis.truncate().normalize_or(Vec3::Y),
-            )
+            if em.desc.rot_base_dir == 6 {
+                let rz_e = em.desc.rot_curves[2].eval(frame, 0.0);
+                let (s, c) = rz_e.sin_cos();
+                (cam_right * c + cam_up * s, cam_up * c - cam_right * s)
+            } else {
+                let rx_e = em.desc.rot_curves[0].eval(frame, 0.0);
+                let ry_e = em.desc.rot_curves[1].eval(frame, 0.0);
+                let rz_e = em.desc.rot_curves[2].eval(frame, 0.0);
+                let q_mat = em.inst_world * Mat4::from_euler(EulerRot::YXZ, ry_e, rx_e, rz_e);
+                (
+                    q_mat.x_axis.truncate().normalize_or(Vec3::X),
+                    q_mat.y_axis.truncate().normalize_or(Vec3::Y),
+                )
+            }
         }
         AvfxParticleKind::Windmill => {
             spin_z = em.desc.rot_curves[2].eval(frame, 0.0)

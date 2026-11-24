@@ -312,13 +312,13 @@ impl VfxRenderer {
         let (ticks, reset) = self.sim_clock.ticks_to_advance(elapsed_sec);
         if reset {
             for md in &mut self.model_draws {
-                md.pool = EmitterPoolState::new(&md.desc, 1, md.seed);
+                md.pool = EmitterPoolState::new_prewarmed(&md.desc, 1, md.seed);
             }
             for em in &mut self.quad_emitters {
-                em.pool = EmitterPoolState::new(&em.desc, em.count, em.seed);
+                em.pool = EmitterPoolState::new_prewarmed(&em.desc, em.count, em.seed);
             }
             for dd in &mut self.decal_draws {
-                dd.pool = EmitterPoolState::new(&dd.desc, 1, dd.seed);
+                dd.pool = EmitterPoolState::new_prewarmed(&dd.desc, 1, dd.seed);
             }
             return;
         }

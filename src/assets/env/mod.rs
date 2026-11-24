@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 pub use evaluate::compute_retail_sun_moon_dir;
 use glam::Vec3;
 use glare::GlareTimeline;
-pub(crate) use glare::normalized_glare;
+pub(crate) use glare::{glare_merge_weight_x, normalized_glare};
 pub use layout::LvbEnvironment;
 #[cfg(test)]
 pub use layout::extract_lvb_weather_ids_u16;
@@ -171,6 +171,7 @@ pub struct LightShaftKey {
 #[derive(Clone, Debug)]
 pub struct EvaluatedEnv {
     pub sun_dir: Vec3,
+    pub celestial_light_ray: Vec3,
     pub is_day: bool,
     pub daylight_factor: f32,
     pub key_light_rgb: [f32; 3],
@@ -220,6 +221,7 @@ pub struct EvaluatedEnv {
     pub wetness_0: f32,
     pub wetness_1: f32,
     pub lightshaft_color: [f32; 3],
+    #[cfg(test)]
     pub lightshaft_scale: f32,
     pub lightshaft_present: bool,
 }

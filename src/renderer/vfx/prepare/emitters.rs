@@ -361,7 +361,7 @@ impl SceneEmitters {
         {
             if let Some(Some(mesh)) = cached.meshes.get(model_index) {
                 let bound_radius = (axis_max_scale * mesh.local_radius * 2.5 + 1.5).max(1.5);
-                let pool = EmitterPoolState::new(desc, 1, seed);
+                let pool = EmitterPoolState::new_prewarmed(desc, 1, seed);
                 self.model_draws.push(VfxModelDraw {
                     base_world,
                     inst_world: emitter_world,
@@ -390,7 +390,7 @@ impl SceneEmitters {
 
         if let Some((gbuffer_decal, scale_mul)) = decal_scale(desc) {
             let bound_radius = (axis_max_scale * scale_mul * 2.0 + 1.5).max(1.5);
-            let pool = EmitterPoolState::new(desc, 1, seed);
+            let pool = EmitterPoolState::new_prewarmed(desc, 1, seed);
             self.decal_draws.push(VfxDecalDraw {
                 base_world,
                 inst_world: emitter_world,
@@ -432,7 +432,7 @@ impl SceneEmitters {
             (inst_scale_x.max(inst_scale_y) * ptcl_scale.max(2.0) * 1.5 + 1.5 + area_pad)
                 .max(ptcl_scale * 0.75)
                 .max(1.5);
-        let pool = EmitterPoolState::new(desc, spawn_count, seed);
+        let pool = EmitterPoolState::new_prewarmed(desc, spawn_count, seed);
         self.quad_emitters.push(VfxQuadEmitter {
             base_world,
             inst_world: emitter_world,

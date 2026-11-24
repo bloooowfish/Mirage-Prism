@@ -162,6 +162,23 @@ impl EmitterPoolState {
         state
     }
 
+    /// Creates a scene emitter pool and pre-warms infinite-life (`Life.Val < 0`) startup
+    /// particles (e.g. lantern glow `igene_0776au.avfx`) into their steady-state ramp while
+    /// keeping `EmitterPoolState::new` faithful to `ItPr.StFr` at creation time.
+    pub fn new_prewarmed(desc: &AvfxParticleDesc, fallback_count: u8, seed: u32) -> Self {
+        let mut state = Self::new(desc, fallback_count, seed);
+        if desc.spawn_on_start
+            && desc.simple.is_none()
+            && state.particles.iter().any(|p| p.life_sec.is_infinite())
+        {
+            for _ in 0..90 {
+                state.step_one_tick(desc);
+            }
+            state.total_ticks = 0;
+        }
+        state
+    }
+
     pub(super) fn color_sample(
         &self,
         particle: Option<&SimulatedParticle>,
