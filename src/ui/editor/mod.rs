@@ -16,6 +16,7 @@ use egui::{
     TextureId, Vec2,
 };
 
+use self::icons::{IconKind, frameless_icon_button, icon_text_full_width_button};
 use crate::assets::env::WeatherCatalog;
 use crate::assets::exd_fast::ExhLang;
 use crate::catalog::search::{CatalogSort, SpecialFilter};
@@ -73,16 +74,6 @@ pub fn top_bar_height(font_size_px: f32) -> f32 {
     (clamp_font_size(font_size_px) * 2.3 + 6.0).max(36.0)
 }
 
-pub fn left_rail_button_size(font_size_px: f32) -> f32 {
-    (clamp_font_size(font_size_px) * 1.6 + 10.0)
-        .round()
-        .clamp(30.0, 44.0)
-}
-
-pub fn left_rail_width(font_size_px: f32) -> f32 {
-    (left_rail_button_size(font_size_px) + 12.0).max(44.0)
-}
-
 pub fn apply_font_size_to_style(style: &mut egui::Style, font_size_px: f32) {
     let px = clamp_font_size(font_size_px);
     style
@@ -118,6 +109,22 @@ pub enum LeftDrawerTab {
     Outliner,
     Fixtures,
     RenderCam,
+    DebugCompare,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BottomDockTab {
+    #[default]
+    Catalog,
+    Fixtures,
+    Presets,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum RightDockTab {
+    #[default]
+    Scene,
+    Atmosphere,
     DebugCompare,
 }
 
@@ -391,8 +398,11 @@ impl Default for InspectorPanelState {
 
 #[derive(Clone, Debug)]
 pub struct EditorUiState {
-    pub active_tab: LeftDrawerTab,
-    pub drawer_open: bool,
+    pub bottom_tab: BottomDockTab,
+    pub bottom_dock_open: bool,
+    pub right_tab: RightDockTab,
+    pub right_dock_open: bool,
+    pub inspector_expanded: bool,
     pub inspector_pinned: bool,
     pub focus_catalog_search: bool,
     pub font_size_px: f32,
@@ -426,8 +436,11 @@ impl Default for EditorUiState {
 impl EditorUiState {
     pub fn new() -> Self {
         Self {
-            active_tab: LeftDrawerTab::Catalog,
-            drawer_open: true,
+            bottom_tab: BottomDockTab::Catalog,
+            bottom_dock_open: true,
+            right_tab: RightDockTab::Scene,
+            right_dock_open: true,
+            inspector_expanded: false,
             inspector_pinned: false,
             focus_catalog_search: false,
             font_size_px: DEFAULT_FONT_SIZE_PX,
@@ -509,23 +522,59 @@ impl EditorUiState {
         dye || cat
     }
 
+    pub fn select_bottom_tab(&mut self, tab: BottomDockTab) {
+        self.bottom_tab = tab;
+        self.bottom_dock_open = true;
+    }
+
+    pub fn toggle_bottom_tab(&mut self, tab: BottomDockTab) {
+        if self.bottom_dock_open && self.bottom_tab == tab {
+            self.bottom_dock_open = false;
+        } else {
+            self.bottom_tab = tab;
+            self.bottom_dock_open = true;
+        }
+    }
+
+    pub fn select_right_tab(&mut self, tab: RightDockTab) {
+        self.right_tab = tab;
+        self.right_dock_open = true;
+    }
+
+    pub fn toggle_right_tab(&mut self, tab: RightDockTab) {
+        if self.right_dock_open && self.right_tab == tab {
+            self.right_dock_open = false;
+        } else {
+            self.right_tab = tab;
+            self.right_dock_open = true;
+        }
+    }
+
     pub fn select_tab(&mut self, tab: LeftDrawerTab) {
-        self.active_tab = tab;
-        self.drawer_open = true;
+        match tab {
+            LeftDrawerTab::Presets => self.select_bottom_tab(BottomDockTab::Presets),
+            LeftDrawerTab::Catalog => self.select_bottom_tab(BottomDockTab::Catalog),
+            LeftDrawerTab::Fixtures => self.select_bottom_tab(BottomDockTab::Fixtures),
+            LeftDrawerTab::Outliner => self.select_right_tab(RightDockTab::Scene),
+            LeftDrawerTab::RenderCam => self.select_right_tab(RightDockTab::Atmosphere),
+            LeftDrawerTab::DebugCompare => self.select_right_tab(RightDockTab::DebugCompare),
+        }
     }
 
     pub fn toggle_tab(&mut self, tab: LeftDrawerTab) {
-        if self.drawer_open && self.active_tab == tab {
-            self.drawer_open = false;
-        } else {
-            self.active_tab = tab;
-            self.drawer_open = true;
+        match tab {
+            LeftDrawerTab::Presets => self.toggle_bottom_tab(BottomDockTab::Presets),
+            LeftDrawerTab::Catalog => self.toggle_bottom_tab(BottomDockTab::Catalog),
+            LeftDrawerTab::Fixtures => self.toggle_bottom_tab(BottomDockTab::Fixtures),
+            LeftDrawerTab::Outliner => self.toggle_right_tab(RightDockTab::Scene),
+            LeftDrawerTab::RenderCam => self.toggle_right_tab(RightDockTab::Atmosphere),
+            LeftDrawerTab::DebugCompare => self.toggle_right_tab(RightDockTab::DebugCompare),
         }
     }
 
     pub fn focus_catalog_search(&mut self) {
-        self.active_tab = LeftDrawerTab::Catalog;
-        self.drawer_open = true;
+        self.bottom_tab = BottomDockTab::Catalog;
+        self.bottom_dock_open = true;
         self.focus_catalog_search = true;
     }
 
@@ -611,11 +660,11 @@ impl EditorUiState {
         false
     }
 
-    pub fn effective_tab(&self, has_debug_tab: bool) -> LeftDrawerTab {
-        if self.active_tab == LeftDrawerTab::DebugCompare && !has_debug_tab {
-            LeftDrawerTab::Catalog
+    pub fn effective_right_tab(&self, has_debug_tab: bool) -> RightDockTab {
+        if self.right_tab == RightDockTab::DebugCompare && !has_debug_tab {
+            RightDockTab::Scene
         } else {
-            self.active_tab
+            self.right_tab
         }
     }
 }
@@ -850,8 +899,6 @@ pub fn draw_editor_workspace(
     apply_font_size_to_context(ctx, state.font_size_px);
 
     let mut commands = Vec::new();
-    let has_debug = draw_debug_tab.is_some();
-    let font_extra = (state.font_size_px - DEFAULT_FONT_SIZE_PX).max(0.0) * 10.0;
 
     egui::TopBottomPanel::top("mp_editor_top_bar")
         .exact_height(top_bar_height(state.font_size_px))
@@ -860,48 +907,16 @@ pub fn draw_editor_workspace(
             top_bar::draw_top_bar(ui, state, data, &mut commands);
         });
 
-    egui::SidePanel::left("mp_editor_rail")
-        .exact_width(left_rail_width(state.font_size_px))
-        .resizable(false)
-        .frame(rail_frame())
-        .show(ctx, |ui| {
-            draw_left_rail(ui, state, has_debug);
-        });
+    draw_right_dock(
+        ctx,
+        state,
+        data,
+        &mut commands,
+        draw_render_tab,
+        draw_debug_tab,
+    );
 
-    if state.drawer_open {
-        let active = state.effective_tab(has_debug);
-        egui::SidePanel::left("mp_editor_drawer")
-            .default_width(310.0 + font_extra)
-            .width_range((260.0 + font_extra * 0.6)..=(440.0 + font_extra * 1.5))
-            .frame(panel_frame())
-            .show(ctx, |ui| {
-                draw_constrained_panel(ui, |ui| {
-                    draw_left_drawer_contents(
-                        ui,
-                        active,
-                        state,
-                        data,
-                        &mut commands,
-                        draw_render_tab,
-                        draw_debug_tab,
-                    );
-                });
-            });
-    } else {
-        state.catalog_fav_menu = None;
-    }
-
-    if !data.session.selection.is_empty() || state.inspector_pinned {
-        egui::SidePanel::right("mp_editor_inspector")
-            .default_width(284.0 + font_extra)
-            .width_range((260.0 + font_extra * 0.6)..=(360.0 + font_extra * 1.5))
-            .frame(panel_frame())
-            .show(ctx, |ui| {
-                draw_constrained_panel(ui, |ui| {
-                    inspector_panel::draw_inspector_panel(ui, state, data, &mut commands);
-                });
-            });
-    }
+    draw_bottom_dock(ctx, state, data, &mut commands);
 
     let viewport_rect = ctx.available_rect();
     draw_viewport_overlays(ctx, viewport_rect, state, data, &mut commands);
@@ -924,125 +939,397 @@ fn draw_constrained_panel(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui
     );
     child.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
     child.set_max_width(exact_rect.width());
+    child.set_max_height(exact_rect.height());
     child.set_clip_rect(child.clip_rect().intersect(exact_rect));
     add_contents(&mut child);
 }
 
-fn draw_left_rail(ui: &mut egui::Ui, state: &mut EditorUiState, has_debug: bool) {
-    ui.vertical_centered(|ui| {
-        ui.add_space(6.0);
-        let items: [(LeftDrawerTab, &str, &str); 5] = [
-            (LeftDrawerTab::Presets, "P", "프리셋 관리 (Ctrl+1)"),
-            (
-                LeftDrawerTab::Catalog,
-                "C",
-                "가구 카탈로그 (Ctrl+2 / Ctrl+F)",
-            ),
-            (
-                LeftDrawerTab::Outliner,
-                "O",
-                "배치 목록 아웃라이너 (Ctrl+3)",
-            ),
-            (LeftDrawerTab::Fixtures, "F", "내장재 · 리노베이션 (Ctrl+4)"),
-            (LeftDrawerTab::RenderCam, "R", "씬 환경 · 포토 (Ctrl+5)"),
-        ];
-        for (tab, glyph, tip) in items {
-            draw_rail_button(ui, state, tab, glyph, tip, false);
-            ui.add_space(4.0);
-        }
-        if has_debug {
-            ui.separator();
-            ui.add_space(4.0);
-            draw_rail_button(
-                ui,
-                state,
-                LeftDrawerTab::DebugCompare,
-                "AB",
-                "A/B 비교 도구",
-                true,
-            );
-        }
-    });
-}
-
-fn draw_rail_button(
-    ui: &mut egui::Ui,
-    state: &mut EditorUiState,
-    tab: LeftDrawerTab,
-    glyph: &str,
-    tooltip: &str,
-    accent_amber: bool,
-) {
-    let active = state.drawer_open && state.active_tab == tab;
-    let fill = if active {
-        GLASS_CARD_SELECTED
-    } else {
-        Color32::TRANSPARENT
-    };
-    let text_color = if active {
-        if accent_amber {
-            GLASS_AMBER
-        } else {
-            GLASS_ACCENT
-        }
-    } else {
-        GLASS_MUTED
-    };
-    let stroke = if active {
-        Stroke::new(1.0, text_color)
-    } else {
-        Stroke::new(1.0, Color32::TRANSPARENT)
-    };
-    let btn_side = left_rail_button_size(state.font_size_px);
-    let glyph_sz = (state.font_size_px * 0.95).round().clamp(11.0, 19.0);
-    let btn = egui::Button::new(
-        RichText::new(glyph)
-            .strong()
-            .size(glyph_sz)
-            .color(text_color),
-    )
-    .fill(fill)
-    .stroke(stroke)
-    .corner_radius(CornerRadius::same(6))
-    .min_size(Vec2::splat(btn_side));
-    if ui.add(btn).on_hover_text(tooltip).clicked() {
-        state.toggle_tab(tab);
-    }
-}
-
-fn draw_left_drawer_contents(
-    ui: &mut egui::Ui,
-    active: LeftDrawerTab,
+fn draw_right_dock(
+    ctx: &egui::Context,
     state: &mut EditorUiState,
     data: &mut EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
     draw_render_tab: impl FnOnce(&mut egui::Ui),
     draw_debug_tab: Option<DebugTabDrawer<'_>>,
 ) {
-    if active != LeftDrawerTab::Catalog {
-        state.catalog_fav_menu = None;
+    if !state.right_dock_open {
+        egui::SidePanel::right("mp_editor_right_dock_collapsed")
+            .exact_width(28.0)
+            .resizable(false)
+            .frame(collapsed_rail_frame())
+            .show(ctx, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(6.0);
+                    if frameless_icon_button(
+                        ui,
+                        IconKind::ChevronLeft,
+                        Vec2::splat(22.0),
+                        GLASS_TEXT,
+                        true,
+                        "우측 패널 펼치기 (Ctrl+3)",
+                    )
+                    .clicked()
+                    {
+                        state.right_dock_open = true;
+                    }
+                });
+            });
+        return;
     }
+
+    let font_extra = (state.font_size_px - DEFAULT_FONT_SIZE_PX).max(0.0) * 10.0;
+    let has_debug = draw_debug_tab.is_some();
+    egui::SidePanel::right("mp_editor_right_dock")
+        .default_width(316.0 + font_extra)
+        .width_range((276.0 + font_extra * 0.6)..=(460.0 + font_extra * 1.5))
+        .frame(panel_frame())
+        .show(ctx, |ui| {
+            draw_constrained_panel(ui, |ui| {
+                draw_right_dock_tab_bar(ui, state, has_debug);
+                ui.separator();
+                draw_right_dock_body(ui, state, data, commands, draw_render_tab, draw_debug_tab);
+            });
+        });
+}
+
+fn draw_right_dock_tab_bar(ui: &mut egui::Ui, state: &mut EditorUiState, has_debug: bool) {
+    let active = state.effective_right_tab(has_debug);
+    let row_h = (state.font_size_px + 8.0).round().clamp(22.0, 28.0);
+    let avail_w = ui.available_width();
+    ui.allocate_ui_with_layout(
+        Vec2::new(avail_w, row_h),
+        egui::Layout::left_to_right(egui::Align::Min),
+        |ui| {
+            ui.spacing_mut().interact_size.y = row_h;
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if draw_dock_tab_button(
+                ui,
+                active == RightDockTab::Scene,
+                "배치 · 속성",
+                row_h,
+                false,
+                "배치 목록 및 선택 속성 (Ctrl+3)",
+            )
+            .clicked()
+            {
+                state.select_right_tab(RightDockTab::Scene);
+            }
+            if draw_dock_tab_button(
+                ui,
+                active == RightDockTab::Atmosphere,
+                "환경",
+                row_h,
+                false,
+                "씬 환경 · 포토 (Ctrl+5)",
+            )
+            .clicked()
+            {
+                state.select_right_tab(RightDockTab::Atmosphere);
+            }
+            if has_debug
+                && draw_dock_tab_button(
+                    ui,
+                    active == RightDockTab::DebugCompare,
+                    "A/B",
+                    row_h,
+                    true,
+                    "A/B 비교 도구",
+                )
+                .clicked()
+            {
+                state.select_tab(LeftDrawerTab::DebugCompare);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                if frameless_icon_button(
+                    ui,
+                    IconKind::ChevronRight,
+                    Vec2::splat(row_h),
+                    GLASS_MUTED,
+                    true,
+                    "우측 패널 접기",
+                )
+                .clicked()
+                {
+                    state.right_dock_open = false;
+                }
+            });
+        },
+    );
+}
+
+fn draw_right_dock_body(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+    draw_render_tab: impl FnOnce(&mut egui::Ui),
+    draw_debug_tab: Option<DebugTabDrawer<'_>>,
+) {
+    let active = state.effective_right_tab(draw_debug_tab.is_some());
     match active {
-        LeftDrawerTab::Presets => presets_drawer::draw_presets_drawer(ui, state, data, commands),
-        LeftDrawerTab::Catalog => catalog_drawer::draw_catalog_drawer(ui, state, data, commands),
-        LeftDrawerTab::Outliner => outliner_drawer::draw_outliner_drawer(ui, state, data, commands),
-        LeftDrawerTab::Fixtures => fixtures_drawer::draw_fixtures_drawer(ui, state, data, commands),
-        LeftDrawerTab::RenderCam => {
+        RightDockTab::Scene => draw_scene_right_body(ui, state, data, commands),
+        RightDockTab::Atmosphere => {
             draw_render_drawer_header(ui);
             egui::ScrollArea::vertical()
                 .id_salt("mp_render_tab_scroll")
+                .auto_shrink([false, false])
                 .show(ui, draw_render_tab);
         }
-        LeftDrawerTab::DebugCompare => {
+        RightDockTab::DebugCompare => {
             if let Some(draw_dbg) = draw_debug_tab {
                 egui::ScrollArea::vertical()
                     .id_salt("mp_ab_tab_scroll")
+                    .auto_shrink([false, false])
                     .show(ui, draw_dbg);
             } else {
-                catalog_drawer::draw_catalog_drawer(ui, state, data, commands);
+                draw_scene_right_body(ui, state, data, commands);
             }
         }
     }
+}
+
+fn draw_scene_right_body(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let show_inspector = !data.session.selection.is_empty() || state.inspector_pinned;
+    if !show_inspector {
+        outliner_drawer::draw_outliner_drawer(ui, state, data, commands);
+        return;
+    }
+
+    if state.inspector_expanded {
+        if icon_text_full_width_button(
+            ui,
+            false,
+            IconKind::ChevronLeft,
+            "배치 목록 함께 보기",
+            GLASS_ACCENT,
+            "배치 목록과 선택 속성 분할 보기로 돌아가기",
+        )
+        .clicked()
+        {
+            state.inspector_expanded = false;
+        }
+        ui.add_space(4.0);
+        inspector_panel::draw_inspector_panel(ui, state, data, commands);
+        return;
+    }
+
+    let avail = ui.available_size();
+    let sep_space = 10.0;
+    let max_top = (avail.y - 190.0 - sep_space).max(90.0);
+    let min_top = 150.0f32.min(max_top);
+    let top_h = (avail.y * 0.42).clamp(min_top, max_top);
+
+    let (_, top_rect) = ui.allocate_space(Vec2::new(avail.x, top_h));
+    let mut top_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(top_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    top_ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+    top_ui.set_max_width(top_rect.width());
+    top_ui.set_max_height(top_rect.height());
+    top_ui.set_clip_rect(top_ui.clip_rect().intersect(top_rect));
+    outliner_drawer::draw_outliner_drawer(&mut top_ui, state, data, commands);
+
+    ui.separator();
+
+    let bot_h = ui.available_height().max(40.0);
+    let (_, bot_rect) = ui.allocate_space(Vec2::new(avail.x, bot_h));
+    let mut bot_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(bot_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    bot_ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+    bot_ui.set_max_width(bot_rect.width());
+    bot_ui.set_max_height(bot_rect.height());
+    bot_ui.set_clip_rect(bot_ui.clip_rect().intersect(bot_rect));
+    inspector_panel::draw_inspector_panel(&mut bot_ui, state, data, commands);
+}
+
+fn draw_bottom_dock(
+    ctx: &egui::Context,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    if !state.bottom_dock_open || state.bottom_tab != BottomDockTab::Catalog {
+        state.catalog_fav_menu = None;
+    }
+
+    if !state.bottom_dock_open {
+        let bar_h = top_bar_height(state.font_size_px).min(34.0);
+        egui::TopBottomPanel::bottom("mp_editor_bottom_dock_collapsed")
+            .exact_height(bar_h)
+            .resizable(false)
+            .frame(collapsed_bar_frame())
+            .show(ctx, |ui| {
+                draw_bottom_dock_collapsed_bar(ui, state);
+            });
+        return;
+    }
+
+    let font_extra = (state.font_size_px - DEFAULT_FONT_SIZE_PX).max(0.0) * 10.0;
+    egui::TopBottomPanel::bottom("mp_editor_bottom_dock")
+        .resizable(true)
+        .default_height(268.0 + font_extra * 0.8)
+        .height_range((200.0 + font_extra * 0.6)..=(480.0 + font_extra * 1.5))
+        .frame(panel_frame())
+        .show(ctx, |ui| {
+            draw_constrained_panel(ui, |ui| {
+                draw_bottom_dock_tab_bar(ui, state);
+                ui.separator();
+                match state.bottom_tab {
+                    BottomDockTab::Catalog => {
+                        catalog_drawer::draw_catalog_drawer(ui, state, data, commands);
+                    }
+                    BottomDockTab::Fixtures => {
+                        fixtures_drawer::draw_fixtures_drawer(ui, state, data, commands);
+                    }
+                    BottomDockTab::Presets => {
+                        presets_drawer::draw_presets_drawer(ui, state, data, commands);
+                    }
+                }
+            });
+        });
+}
+
+fn draw_bottom_dock_tab_bar(ui: &mut egui::Ui, state: &mut EditorUiState) {
+    let row_h = (state.font_size_px + 8.0).round().clamp(22.0, 28.0);
+    let avail_w = ui.available_width();
+    let tabs = [
+        (
+            BottomDockTab::Catalog,
+            "카탈로그",
+            "가구 카탈로그 (Ctrl+2 / Ctrl+F)",
+        ),
+        (
+            BottomDockTab::Fixtures,
+            "내장재",
+            "내장재 · 리노베이션 (Ctrl+4)",
+        ),
+        (BottomDockTab::Presets, "프리셋", "프리셋 관리 (Ctrl+1)"),
+    ];
+    ui.allocate_ui_with_layout(
+        Vec2::new(avail_w, row_h),
+        egui::Layout::left_to_right(egui::Align::Min),
+        |ui| {
+            ui.spacing_mut().interact_size.y = row_h;
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (tab, label, tip) in tabs {
+                if draw_dock_tab_button(ui, state.bottom_tab == tab, label, row_h, false, tip)
+                    .clicked()
+                {
+                    state.toggle_bottom_tab(tab);
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                if frameless_icon_button(
+                    ui,
+                    IconKind::ChevronDown,
+                    Vec2::splat(row_h),
+                    GLASS_MUTED,
+                    true,
+                    "하단 패널 접기",
+                )
+                .clicked()
+                {
+                    state.bottom_dock_open = false;
+                }
+            });
+        },
+    );
+}
+
+fn draw_bottom_dock_collapsed_bar(ui: &mut egui::Ui, state: &mut EditorUiState) {
+    let row_h = ui.available_height().clamp(20.0, 28.0);
+    let avail_w = ui.available_width();
+    let tabs = [
+        (
+            BottomDockTab::Catalog,
+            "카탈로그",
+            "가구 카탈로그 펼치기 (Ctrl+2 / Ctrl+F)",
+        ),
+        (
+            BottomDockTab::Fixtures,
+            "내장재",
+            "내장재 · 리노베이션 펼치기 (Ctrl+4)",
+        ),
+        (
+            BottomDockTab::Presets,
+            "프리셋",
+            "프리셋 관리 펼치기 (Ctrl+1)",
+        ),
+    ];
+    ui.allocate_ui_with_layout(
+        Vec2::new(avail_w, row_h),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().interact_size.y = row_h;
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (tab, label, tip) in tabs {
+                if draw_dock_tab_button(ui, false, label, row_h, false, tip).clicked() {
+                    state.select_bottom_tab(tab);
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if frameless_icon_button(
+                    ui,
+                    IconKind::ChevronUp,
+                    Vec2::splat(row_h),
+                    GLASS_TEXT,
+                    true,
+                    "하단 패널 펼치기",
+                )
+                .clicked()
+                {
+                    state.bottom_dock_open = true;
+                }
+            });
+        },
+    );
+}
+
+fn draw_dock_tab_button(
+    ui: &mut egui::Ui,
+    active: bool,
+    label: &str,
+    height: f32,
+    accent_amber: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let accent = if accent_amber {
+        GLASS_AMBER
+    } else {
+        GLASS_ACCENT
+    };
+    let fill = if active {
+        GLASS_CARD_SELECTED
+    } else {
+        Color32::TRANSPARENT
+    };
+    let text_color = if active { accent } else { GLASS_MUTED };
+    let stroke = if active {
+        Stroke::new(1.0, accent)
+    } else {
+        Stroke::new(1.0, Color32::TRANSPARENT)
+    };
+    let text = if active {
+        RichText::new(label).strong().color(text_color)
+    } else {
+        RichText::new(label).color(text_color)
+    };
+    let btn = egui::Button::new(text)
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(5))
+        .min_size(Vec2::new(0.0, height));
+    ui.add(btn).on_hover_text(tooltip)
 }
 
 fn draw_render_drawer_header(ui: &mut egui::Ui) {
@@ -1257,11 +1544,18 @@ pub(crate) fn bar_frame() -> Frame {
         .inner_margin(Margin::symmetric(8, 4))
 }
 
-pub(crate) fn rail_frame() -> Frame {
+pub(crate) fn collapsed_bar_frame() -> Frame {
     Frame::new()
         .fill(GLASS_BAR_BG)
         .stroke(Stroke::new(1.0, GLASS_BORDER))
-        .inner_margin(Margin::symmetric(4, 4))
+        .inner_margin(Margin::symmetric(8, 2))
+}
+
+pub(crate) fn collapsed_rail_frame() -> Frame {
+    Frame::new()
+        .fill(GLASS_BAR_BG)
+        .stroke(Stroke::new(1.0, GLASS_BORDER))
+        .inner_margin(Margin::symmetric(2, 4))
 }
 
 pub(crate) fn panel_frame() -> Frame {

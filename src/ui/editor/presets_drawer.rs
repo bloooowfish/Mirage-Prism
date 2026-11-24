@@ -13,60 +13,29 @@ use super::{
     house_size_label, house_size_short, modal_frame,
 };
 
+const WIDE_PRESETS_THRESHOLD: f32 = 640.0;
+
 pub fn draw_presets_drawer(
     ui: &mut egui::Ui,
     state: &mut EditorUiState,
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    ui.strong("프리셋 관리");
-    ui.add_space(3.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
-        if ui
-            .small_button(RichText::new("+ 새 프리셋").color(GLASS_ACCENT))
-            .clicked()
-        {
-            request_or_prompt_unsaved(state, data, PendingUnsavedAction::NewPreset, commands);
-        }
-        if ui
-            .small_button("world.db")
-            .on_hover_text("world.db에서 하우징 불러오기")
-            .clicked()
-        {
-            request_or_prompt_unsaved(state, data, PendingUnsavedAction::ImportWorldDb, commands);
-        }
-        if ui
-            .small_button("JSON")
-            .on_hover_text("JSON 프리셋 가져오기")
-            .clicked()
-        {
-            request_or_prompt_unsaved(state, data, PendingUnsavedAction::ImportJson, commands);
-        }
-    });
-
-    if let Some(rec) = state.recovery_prompt.clone() {
-        ui.add_space(4.0);
-        card_frame(false).show(ui, |ui| {
-            ui.colored_label(
-                GLASS_AMBER,
-                format!("복구본 있음: {} ({}개)", rec.preset_name, rec.object_count),
-            );
-            ui.horizontal(|ui| {
-                if ui.small_button("복구").clicked() {
-                    commands.push(EditorUiCommand::RestoreRecovery(rec.preset_id.clone()));
-                    state.recovery_prompt = None;
-                }
-                if ui.small_button("무시").clicked() {
-                    commands.push(EditorUiCommand::DiscardRecovery(rec.preset_id.clone()));
-                    state.recovery_prompt = None;
-                }
-            });
-        });
+    let wide = ui.available_width() >= WIDE_PRESETS_THRESHOLD;
+    if wide {
+        draw_wide_presets_toolbar(ui, state, data, commands);
+    } else {
+        ui.strong("프리셋 관리");
+        ui.add_space(3.0);
+        draw_preset_action_buttons(ui, state, data, commands);
     }
 
-    ui.add_space(4.0);
-    draw_preset_filters(ui, state);
+    draw_recovery_card_if_any(ui, state, wide, commands);
+
+    if !wide {
+        ui.add_space(4.0);
+        draw_preset_filters(ui, state);
+    }
     ui.separator();
 
     let query = PresetQuery {
@@ -80,11 +49,11 @@ pub fn draw_presets_drawer(
     let summaries: Vec<PresetSummary> = data.repo.list(&query).into_iter().cloned().collect();
 
     let trash_reserve = if state.presets.trash_open {
-        (136.0 + state.font_size_px).round()
+        (116.0 + state.font_size_px).round()
     } else {
-        (18.0 + state.font_size_px).round()
+        (22.0 + state.font_size_px).round()
     };
-    let list_max_h = (ui.available_height() - trash_reserve).max(120.0);
+    let list_max_h = (ui.available_height() - trash_reserve).max(68.0);
 
     if summaries.is_empty() {
         let avail_w = ui.available_width();
@@ -100,15 +69,187 @@ pub fn draw_presets_drawer(
             .max_height(list_max_h)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for summary in &summaries {
-                    draw_preset_card(ui, state, data, summary, commands);
-                    ui.add_space(4.0);
+                if wide {
+                    draw_preset_cards_grid(ui, state, data, &summaries, commands);
+                } else {
+                    for summary in &summaries {
+                        draw_preset_card(ui, state, data, summary, commands);
+                        ui.add_space(4.0);
+                    }
                 }
             });
     }
 
     ui.separator();
     draw_trash_section(ui, state, data, commands);
+}
+
+fn draw_preset_action_buttons(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+        draw_preset_action_buttons_inline(ui, state, data, commands);
+    });
+}
+
+fn draw_preset_action_buttons_inline(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    if ui
+        .small_button(RichText::new("+ 새 프리셋").color(GLASS_ACCENT))
+        .clicked()
+    {
+        request_or_prompt_unsaved(state, data, PendingUnsavedAction::NewPreset, commands);
+    }
+    if ui
+        .small_button("world.db")
+        .on_hover_text("world.db에서 하우징 불러오기")
+        .clicked()
+    {
+        request_or_prompt_unsaved(state, data, PendingUnsavedAction::ImportWorldDb, commands);
+    }
+    if ui
+        .small_button("JSON")
+        .on_hover_text("JSON 프리셋 가져오기")
+        .clicked()
+    {
+        request_or_prompt_unsaved(state, data, PendingUnsavedAction::ImportJson, commands);
+    }
+}
+
+fn draw_wide_presets_toolbar(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let avail_w = ui.available_width();
+    let row_h = (state.font_size_px + 8.0).round().clamp(22.0, 28.0);
+    let single_line = avail_w >= 820.0;
+
+    ui.allocate_ui_with_layout(
+        Vec2::new(avail_w, row_h),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().interact_size.y = row_h;
+            ui.spacing_mut().item_spacing.x = 5.0;
+            draw_preset_action_buttons_inline(ui, state, data, commands);
+            ui.separator();
+
+            let sort_w = 82.0;
+            let search_w = if single_line {
+                (avail_w - 500.0).clamp(130.0, 220.0)
+            } else {
+                (ui.available_width() - sort_w - 14.0).clamp(110.0, 220.0)
+            };
+            ui.add(
+                egui::TextEdit::singleline(&mut state.presets.search)
+                    .desired_width(search_w)
+                    .hint_text("프리셋 검색..."),
+            );
+            draw_preset_sort_combo(ui, state, sort_w);
+
+            if single_line {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    draw_size_filter_chips_reversed(ui, state);
+                });
+            }
+        },
+    );
+
+    if !single_line {
+        ui.add_space(3.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+            draw_size_filter_chips(ui, state);
+        });
+    }
+}
+
+fn draw_recovery_card_if_any(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    wide: bool,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let Some(rec) = state.recovery_prompt.clone() else {
+        return;
+    };
+    ui.add_space(4.0);
+    card_frame(false).show(ui, |ui| {
+        if wide {
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    GLASS_AMBER,
+                    format!("복구본 있음: {} ({}개)", rec.preset_name, rec.object_count),
+                );
+                if ui.small_button("복구").clicked() {
+                    commands.push(EditorUiCommand::RestoreRecovery(rec.preset_id.clone()));
+                    state.recovery_prompt = None;
+                }
+                if ui.small_button("무시").clicked() {
+                    commands.push(EditorUiCommand::DiscardRecovery(rec.preset_id.clone()));
+                    state.recovery_prompt = None;
+                }
+            });
+        } else {
+            ui.colored_label(
+                GLASS_AMBER,
+                format!("복구본 있음: {} ({}개)", rec.preset_name, rec.object_count),
+            );
+            ui.horizontal(|ui| {
+                if ui.small_button("복구").clicked() {
+                    commands.push(EditorUiCommand::RestoreRecovery(rec.preset_id.clone()));
+                    state.recovery_prompt = None;
+                }
+                if ui.small_button("무시").clicked() {
+                    commands.push(EditorUiCommand::DiscardRecovery(rec.preset_id.clone()));
+                    state.recovery_prompt = None;
+                }
+            });
+        }
+    });
+}
+
+fn draw_preset_cards_grid(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    summaries: &[PresetSummary],
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let inner_w = ui.available_width();
+    let cols = if inner_w >= 940.0 { 3 } else { 2 };
+    let gap = 6.0;
+    let card_w = ((inner_w - gap * (cols as f32 - 1.0)) / cols as f32)
+        .floor()
+        .max(180.0);
+
+    for chunk in summaries.chunks(cols) {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for summary in chunk {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(card_w, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(card_w);
+                        ui.set_max_width(card_w);
+                        draw_preset_card(ui, state, data, summary, commands);
+                    },
+                );
+            }
+        });
+        ui.add_space(4.0);
+    }
 }
 
 fn draw_preset_filters(ui: &mut egui::Ui, state: &mut EditorUiState) {
@@ -121,41 +262,68 @@ fn draw_preset_filters(ui: &mut egui::Ui, state: &mut EditorUiState) {
                 .desired_width(search_w)
                 .hint_text("프리셋 검색..."),
         );
-        egui::ComboBox::from_id_salt("mp_preset_sort")
-            .width(sort_w)
-            .selected_text(preset_sort_label(state.presets.sort))
-            .show_ui(ui, |ui| {
-                for sort in [
-                    PresetSort::UpdatedDesc,
-                    PresetSort::NameAsc,
-                    PresetSort::SizeAsc,
-                    PresetSort::ObjectCountDesc,
-                ] {
-                    ui.selectable_value(&mut state.presets.sort, sort, preset_sort_label(sort));
-                }
-            });
+        draw_preset_sort_combo(ui, state, sort_w);
     });
 
     ui.add_space(3.0);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+        draw_size_filter_chips(ui, state);
+    });
+}
+
+fn draw_preset_sort_combo(ui: &mut egui::Ui, state: &mut EditorUiState, sort_w: f32) {
+    egui::ComboBox::from_id_salt("mp_preset_sort")
+        .width(sort_w)
+        .selected_text(preset_sort_label(state.presets.sort))
+        .show_ui(ui, |ui| {
+            for sort in [
+                PresetSort::UpdatedDesc,
+                PresetSort::NameAsc,
+                PresetSort::SizeAsc,
+                PresetSort::ObjectCountDesc,
+            ] {
+                ui.selectable_value(&mut state.presets.sort, sort, preset_sort_label(sort));
+            }
+        });
+}
+
+fn draw_size_filter_chips(ui: &mut egui::Ui, state: &mut EditorUiState) {
+    if ui
+        .selectable_label(state.presets.size_filter.is_none(), "전체")
+        .clicked()
+    {
+        state.presets.size_filter = None;
+    }
+    for size in HouseSize::ALL {
+        let selected = state.presets.size_filter == Some(size);
         if ui
-            .selectable_label(state.presets.size_filter.is_none(), "전체")
+            .selectable_label(selected, house_size_short(size))
+            .on_hover_text(house_size_label(size))
             .clicked()
         {
-            state.presets.size_filter = None;
+            state.presets.size_filter = Some(size);
         }
-        for size in HouseSize::ALL {
-            let selected = state.presets.size_filter == Some(size);
-            if ui
-                .selectable_label(selected, house_size_short(size))
-                .on_hover_text(house_size_label(size))
-                .clicked()
-            {
-                state.presets.size_filter = Some(size);
-            }
+    }
+}
+
+fn draw_size_filter_chips_reversed(ui: &mut egui::Ui, state: &mut EditorUiState) {
+    for &size in HouseSize::ALL.iter().rev() {
+        let selected = state.presets.size_filter == Some(size);
+        if ui
+            .selectable_label(selected, house_size_short(size))
+            .on_hover_text(house_size_label(size))
+            .clicked()
+        {
+            state.presets.size_filter = Some(size);
         }
-    });
+    }
+    if ui
+        .selectable_label(state.presets.size_filter.is_none(), "전체")
+        .clicked()
+    {
+        state.presets.size_filter = None;
+    }
 }
 
 fn preset_sort_label(sort: PresetSort) -> &'static str {

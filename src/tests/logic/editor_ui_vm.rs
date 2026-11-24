@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use egui::{Color32, FontFamily, Pos2, RawInput, Rect, TextStyle, TextureId, Vec2};
 
 use crate::assets::env::WeatherCatalog;
+use crate::assets::exd_fast::ExhLang;
 use crate::catalog::CatalogLoadState;
 use crate::catalog::search::{CatalogQuery, CatalogSort, fold_text, search_furniture};
 use crate::catalog::types::{
@@ -21,8 +22,9 @@ use crate::renderer::camera::Camera;
 use crate::scene::ids::{GroupId, HouseSize, HousingDistrict, ObjectId, ZoneScope};
 use crate::ui::UiActions;
 use crate::ui::editor::catalog_drawer::{
-    CATALOG_GRID_SPACING, CATALOG_LIST_SPACING_Y, CatalogTileFlags, catalog_grid_tile_height,
-    catalog_list_row_height, catalog_role_label, catalog_sort_label, draw_grid_tile, draw_list_row,
+    CATALOG_GRID_SPACING, CATALOG_LIST_SPACING_Y, CatalogLangChoices, CatalogTileFlags,
+    catalog_grid_tile_height, catalog_list_row_height, catalog_role_label, catalog_sort_label,
+    draw_catalog_toolbar_measured, draw_grid_tile, draw_list_row,
 };
 use crate::ui::editor::dye_picker::{
     DyePickerEnv, DyeSearchSlot, collect_favorite_entries_with, draw_stain_swatch_popover,
@@ -40,12 +42,12 @@ use crate::ui::editor::ui_prefs::{
     save_ui_prefs,
 };
 use crate::ui::editor::{
-    CatalogFavMenuState, CatalogViewMode, DEFAULT_FONT_SIZE_PX, DebugTabDrawer, DyeFavMenuState,
-    EditorUiCommand, EditorUiContext, EditorUiState, EnvUiLocks, FixtureFloorTab, LeftDrawerTab,
-    MAX_FONT_SIZE_PX, MIN_FONT_SIZE_PX, OptionsTab, OutlinerDrawerState, OutlinerFilter,
-    OutlinerSort, PendingUnsavedAction, RecoveryPromptState, apply_font_size_to_context,
-    apply_font_size_to_style, clamp_font_size, draw_editor_workspace, small_font_size,
-    top_bar_height,
+    BottomDockTab, CatalogFavMenuState, CatalogViewMode, DEFAULT_FONT_SIZE_PX, DebugTabDrawer,
+    DyeFavMenuState, EditorUiCommand, EditorUiContext, EditorUiState, EnvUiLocks, FixtureFloorTab,
+    LeftDrawerTab, MAX_FONT_SIZE_PX, MIN_FONT_SIZE_PX, OptionsTab, OutlinerDrawerState,
+    OutlinerFilter, OutlinerSort, PendingUnsavedAction, RecoveryPromptState, RightDockTab,
+    apply_font_size_to_context, apply_font_size_to_style, clamp_font_size, draw_editor_workspace,
+    small_font_size, top_bar_height,
 };
 use crate::ui::icon_atlas::{ICON_ATLAS_USER_ID, IconAtlasCache};
 use crate::ui::panels::SyncUiLocks;
@@ -78,31 +80,49 @@ impl Drop for TempRepoDir {
 #[test]
 fn drawer_switching_and_collapsing_invariants() {
     let mut state = EditorUiState::new();
-    assert_eq!(state.active_tab, LeftDrawerTab::Catalog);
-    assert!(state.drawer_open);
+    assert_eq!(state.bottom_tab, BottomDockTab::Catalog);
+    assert!(state.bottom_dock_open);
+    assert_eq!(state.right_tab, RightDockTab::Scene);
+    assert!(state.right_dock_open);
+    assert!(!state.inspector_expanded);
 
-    // Clicking active tab collapses drawer
+    // Clicking active bottom tab collapses bottom dock without disturbing right dock
     state.toggle_tab(LeftDrawerTab::Catalog);
-    assert!(!state.drawer_open);
-    assert_eq!(state.active_tab, LeftDrawerTab::Catalog);
+    assert!(!state.bottom_dock_open);
+    assert_eq!(state.bottom_tab, BottomDockTab::Catalog);
+    assert!(state.right_dock_open);
 
-    // Clicking another tab re-opens and switches
+    // Clicking another bottom tab re-opens bottom dock and switches tab
     state.toggle_tab(LeftDrawerTab::Presets);
-    assert!(state.drawer_open);
-    assert_eq!(state.active_tab, LeftDrawerTab::Presets);
+    assert!(state.bottom_dock_open);
+    assert_eq!(state.bottom_tab, BottomDockTab::Presets);
 
-    // Focus catalog search always opens Catalog and arms focus flag
-    state.toggle_tab(LeftDrawerTab::Presets);
-    assert!(!state.drawer_open);
+    state.select_tab(LeftDrawerTab::Fixtures);
+    assert!(state.bottom_dock_open);
+    assert_eq!(state.bottom_tab, BottomDockTab::Fixtures);
+
+    // Focus catalog search always opens Bottom Dock on Catalog and arms focus flag
+    state.toggle_tab(LeftDrawerTab::Fixtures);
+    assert!(!state.bottom_dock_open);
     state.focus_catalog_search();
-    assert!(state.drawer_open);
-    assert_eq!(state.active_tab, LeftDrawerTab::Catalog);
+    assert!(state.bottom_dock_open);
+    assert_eq!(state.bottom_tab, BottomDockTab::Catalog);
     assert!(state.focus_catalog_search);
 
-    // DebugCompare falls back cleanly when no debug closure is provided
+    // Right dock routing via Outliner / RenderCam / DebugCompare
+    state.toggle_tab(LeftDrawerTab::Outliner);
+    assert!(!state.right_dock_open);
+    assert_eq!(state.right_tab, RightDockTab::Scene);
+    assert!(state.bottom_dock_open);
+
+    state.toggle_tab(LeftDrawerTab::RenderCam);
+    assert!(state.right_dock_open);
+    assert_eq!(state.right_tab, RightDockTab::Atmosphere);
+
+    // DebugCompare falls back cleanly to Scene when no debug closure is provided
     state.select_tab(LeftDrawerTab::DebugCompare);
-    assert_eq!(state.effective_tab(true), LeftDrawerTab::DebugCompare);
-    assert_eq!(state.effective_tab(false), LeftDrawerTab::Catalog);
+    assert_eq!(state.effective_right_tab(true), RightDockTab::DebugCompare);
+    assert_eq!(state.effective_right_tab(false), RightDockTab::Scene);
 }
 
 #[test]
@@ -753,8 +773,11 @@ fn all_vector_icons_paint_cleanly() {
     let all_icons = [
         IconKind::Undo,
         IconKind::Redo,
+        IconKind::ChevronUp,
         IconKind::ChevronDown,
+        IconKind::ChevronLeft,
         IconKind::ChevronRight,
+        IconKind::PanelRight,
         IconKind::Close,
         IconKind::Eye,
         IconKind::EyeOff,
@@ -1228,7 +1251,8 @@ fn side_panel_bounds_never_detach_from_resize_edge() {
         LeftDrawerTab::Fixtures,
         LeftDrawerTab::RenderCam,
     ];
-    let mut recorded_left_edges = Vec::new();
+    let mut recorded_right_edges = Vec::new();
+    let mut recorded_bottom_edges = Vec::new();
     for (idx, tab) in tabs.into_iter().enumerate() {
         ui_state.select_tab(tab);
         let _ = egui_ctx.run(
@@ -1273,16 +1297,195 @@ fn side_panel_bounds_never_detach_from_resize_edge() {
                     },
                     None,
                 );
-                recorded_left_edges.push(out.viewport_rect.left());
+                assert!(
+                    out.viewport_rect.left().abs() < 0.5,
+                    "left edge must stay completely open: got {}",
+                    out.viewport_rect.left()
+                );
+                recorded_right_edges.push(out.viewport_rect.right());
+                recorded_bottom_edges.push(out.viewport_rect.bottom());
             },
         );
     }
-    // Every tab must preserve the exact same left drawer edge (never pushed right by overflowing children)
-    let first = recorded_left_edges[0];
-    for edge in recorded_left_edges {
+    // Every tab must preserve the exact same right dock and bottom dock edges (never pushed by overflowing children)
+    let first_r = recorded_right_edges[0];
+    for edge in recorded_right_edges {
         assert!(
-            (edge - first).abs() < 0.5,
-            "left drawer edge drifted across tabs: {edge} vs {first}"
+            (edge - first_r).abs() < 0.5,
+            "right dock edge drifted across tabs: {edge} vs {first_r}"
         );
     }
+    let first_b = recorded_bottom_edges[0];
+    for edge in recorded_bottom_edges {
+        assert!(
+            (edge - first_b).abs() < 0.5,
+            "bottom dock edge drifted across tabs: {edge} vs {first_b}"
+        );
+    }
+}
+
+#[test]
+fn catalog_comboboxes_have_zero_vertical_stagger() {
+    let ctx = egui::Context::default();
+    let langs = [ExhLang::Ko, ExhLang::En, ExhLang::Ja];
+    let lang_choices = CatalogLangChoices {
+        active_lang: ExhLang::En,
+        available_langs: &langs,
+    };
+
+    for width in [1280.0f32, 320.0] {
+        for px in [11.0f32, 14.0, 18.0, 20.0] {
+            let mut ui_state = EditorUiState::new();
+            ui_state.set_font_size_px(px);
+            let mut rects = Vec::new();
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 400.0));
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |egui_ctx| {
+                    apply_font_size_to_context(egui_ctx, px);
+                    egui::CentralPanel::default().show(egui_ctx, |ui| {
+                        let mut cmds = Vec::new();
+                        rects = draw_catalog_toolbar_measured(
+                            ui,
+                            &mut ui_state,
+                            ZoneScope::Interior,
+                            lang_choices,
+                            &mut cmds,
+                        );
+                    });
+                },
+            );
+
+            assert_eq!(
+                rects.len(),
+                3,
+                "expected 3 filter ComboBoxes at width={width}, px={px}"
+            );
+            let y0 = rects[0].min.y;
+            let y1 = rects[1].min.y;
+            let y2 = rects[2].min.y;
+            assert!(
+                (y0 - y1).abs() < 0.5 && (y0 - y2).abs() < 0.5,
+                "ComboBox y_min stagger at width={width}, px={px}: y0={y0}, y1={y1}, y2={y2}"
+            );
+            let h0 = rects[0].height();
+            let h1 = rects[1].height();
+            let h2 = rects[2].height();
+            assert!(
+                (h0 - h1).abs() < 0.5 && (h0 - h2).abs() < 0.5,
+                "ComboBox height mismatch at width={width}, px={px}: h0={h0}, h1={h1}, h2={h2}"
+            );
+        }
+    }
+}
+
+#[test]
+fn headless_dock_layout_states_and_split_inspector_smoke() {
+    let (_tmp, mut repo, mut session) = setup_test_session("dock_states");
+    let _ = repo.create_blank(
+        "Second Preset".to_owned(),
+        HouseSize::Medium,
+        HousingDistrict::Mist,
+        1_700_000_001,
+    );
+    let _ = repo.create_blank(
+        "Third Preset".to_owned(),
+        HouseSize::Small,
+        HousingDistrict::Shirogane,
+        1_700_000_002,
+    );
+    let (id1, _) = session
+        .spawn_object(1, 1001, Transform3D::default(), 100)
+        .expect("spawn 1");
+
+    let egui_ctx = egui::Context::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0));
+    let weather_catalog = WeatherCatalog::default();
+    let options = RenderOptions::default();
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+
+    let mut run_frame = |state: &mut EditorUiState, sess: &EditorSession, frame: u64| -> Rect {
+        let mut vp = Rect::NOTHING;
+        let _ = egui_ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                let mut data = EditorUiContext {
+                    session: sess,
+                    repo: &repo,
+                    catalog: None,
+                    catalog_state: &catalog_state,
+                    icon_atlas: &mut atlas,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: frame,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Select,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings::default(),
+                    active_ghost: None,
+                    options: &options,
+                    weather_catalog: &weather_catalog,
+                    env_locks: EnvUiLocks::default(),
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    dpi_scale: 1.0,
+                    status_toast: None,
+                };
+                let out = draw_editor_workspace(ctx, state, &mut data, |_| {}, None);
+                vp = out.viewport_rect;
+            },
+        );
+        vp
+    };
+
+    // (a) Both docks open across all 3 bottom tabs (Catalog, Fixtures, Presets)
+    let mut both_open = Rect::NOTHING;
+    for (idx, btab) in [
+        BottomDockTab::Catalog,
+        BottomDockTab::Fixtures,
+        BottomDockTab::Presets,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ui_state.select_bottom_tab(btab);
+        both_open = run_frame(&mut ui_state, &session, idx as u64 + 1);
+        assert!(both_open.left().abs() < 0.5);
+        assert!(both_open.right() < screen.width() - 250.0);
+        assert!(both_open.bottom() < screen.height() - 180.0);
+    }
+
+    // (b) Bottom dock collapsed -> viewport height expands significantly
+    ui_state.bottom_dock_open = false;
+    let bottom_collapsed = run_frame(&mut ui_state, &session, 10);
+    assert!(bottom_collapsed.left().abs() < 0.5);
+    assert!(bottom_collapsed.height() > both_open.height() + 150.0);
+    assert!(bottom_collapsed.bottom() >= screen.height() - 40.0);
+
+    // (c) Right dock collapsed -> viewport width expands significantly (28px collapsed strip only)
+    ui_state.bottom_dock_open = true;
+    ui_state.right_dock_open = false;
+    let right_collapsed = run_frame(&mut ui_state, &session, 11);
+    assert!(right_collapsed.left().abs() < 0.5);
+    assert!(right_collapsed.width() > both_open.width() + 240.0);
+    assert!(right_collapsed.right() >= screen.width() - 34.0);
+
+    // (d) Right dock split Outliner + Inspector with active selection, then expanded Inspector
+    ui_state.right_dock_open = true;
+    ui_state.select_right_tab(RightDockTab::Scene);
+    session.select(&[id1], SelectionMode::Replace, true);
+    ui_state.inspector_expanded = false;
+    let split_vp = run_frame(&mut ui_state, &session, 12);
+    assert!((split_vp.right() - both_open.right()).abs() < 0.5);
+
+    ui_state.inspector_expanded = true;
+    let expanded_vp = run_frame(&mut ui_state, &session, 13);
+    assert!((expanded_vp.right() - both_open.right()).abs() < 0.5);
 }

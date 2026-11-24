@@ -14,14 +14,19 @@ use super::{
     matches_folded_query,
 };
 
+const WIDE_FIXTURES_THRESHOLD: f32 = 760.0;
+
 pub fn draw_fixtures_drawer(
     ui: &mut egui::Ui,
     state: &mut EditorUiState,
     data: &mut EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    ui.strong("내장재 · 리노베이션");
-    ui.separator();
+    let wide = ui.available_width() >= WIDE_FIXTURES_THRESHOLD;
+    if !wide {
+        ui.strong("내장재 · 리노베이션");
+        ui.separator();
+    }
 
     if data.session.active_scope() == ZoneScope::Exterior {
         ui.colored_label(GLASS_MUTED, "실외 외장재 편집은 추후 업데이트 예정입니다.");
@@ -36,25 +41,75 @@ pub fn draw_fixtures_drawer(
         .id_salt("mp_fixtures_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            draw_shell_and_renovation_section(ui, &shell, data.catalog, commands);
-            ui.add_space(6.0);
-            draw_window_door_section(
-                ui,
-                shell.size,
-                &mut fixtures,
-                &mut fixtures_changed,
-                state,
-                data,
-            );
-            ui.add_space(6.0);
-            draw_floor_fixtures_section(
-                ui,
-                shell.size,
-                &mut fixtures,
-                &mut fixtures_changed,
-                state,
-                data,
-            );
+            if wide {
+                let gap = 8.0;
+                let avail_w = ui.available_width();
+                let col_w = ((avail_w - gap * 2.0) / 3.0).floor().max(220.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(col_w, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(col_w);
+                            ui.set_max_width(col_w);
+                            draw_shell_and_renovation_section(ui, &shell, data.catalog, commands);
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(col_w, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(col_w);
+                            ui.set_max_width(col_w);
+                            draw_window_door_section(
+                                ui,
+                                shell.size,
+                                &mut fixtures,
+                                &mut fixtures_changed,
+                                state,
+                                data,
+                            );
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(col_w, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(col_w);
+                            ui.set_max_width(col_w);
+                            draw_floor_fixtures_section(
+                                ui,
+                                shell.size,
+                                &mut fixtures,
+                                &mut fixtures_changed,
+                                state,
+                                data,
+                            );
+                        },
+                    );
+                });
+            } else {
+                draw_shell_and_renovation_section(ui, &shell, data.catalog, commands);
+                ui.add_space(6.0);
+                draw_window_door_section(
+                    ui,
+                    shell.size,
+                    &mut fixtures,
+                    &mut fixtures_changed,
+                    state,
+                    data,
+                );
+                ui.add_space(6.0);
+                draw_floor_fixtures_section(
+                    ui,
+                    shell.size,
+                    &mut fixtures,
+                    &mut fixtures_changed,
+                    state,
+                    data,
+                );
+            }
         });
 
     if fixtures_changed {
@@ -77,7 +132,7 @@ fn draw_shell_and_renovation_section(
 
         let mut next_size = shell.size;
         let mut next_district = shell.district;
-        let combo_w = (ui.available_width() - 56.0).clamp(100.0, 176.0);
+        let combo_w = (ui.available_width() - 56.0).clamp(100.0, 260.0);
         egui::Grid::new("mp_shell_grid")
             .num_columns(2)
             .spacing([8.0, 6.0])
@@ -126,7 +181,7 @@ fn draw_shell_and_renovation_section(
         let mut reno_changed = false;
         ui.horizontal_wrapped(|ui| {
             ui.label("리노베이션");
-            let reno_w = (ui.available_width() - 8.0).clamp(110.0, 172.0);
+            let reno_w = (ui.available_width() - 8.0).clamp(110.0, 240.0);
             egui::ComboBox::from_id_salt("mp_fix_renovation")
                 .width(reno_w)
                 .selected_text(selected_label)

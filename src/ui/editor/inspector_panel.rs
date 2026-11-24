@@ -11,7 +11,8 @@ use crate::scene::ids::{ObjectId, ZoneScope};
 
 use super::dye_picker::{DyePickerEnv, DyeSearchSlot, draw_stain_swatch_popover};
 use super::icons::{
-    IconKind, dropdown_box_button, frameless_icon_button, icon_text_button, paint_inline_icon_label,
+    IconKind, dropdown_box_button, frameless_icon_button, icon_text_button,
+    paint_inline_icon_label, selectable_icon_button,
 };
 use super::{
     ActiveMultiDrag, ActiveSingleDrag, EditorUiCommand, EditorUiContext, EditorUiState,
@@ -28,6 +29,24 @@ pub fn draw_inspector_panel(
     ui.horizontal(|ui| {
         ui.strong("인스펙터");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let exp_side = (state.font_size_px + 8.0).round().clamp(20.0, 28.0);
+            let (exp_icon, exp_tip) = if state.inspector_expanded {
+                (IconKind::ChevronDown, "배치 목록과 함께 분할 보기")
+            } else {
+                (IconKind::ChevronUp, "인스펙터 전체 높이로 펼치기")
+            };
+            if selectable_icon_button(
+                ui,
+                state.inspector_expanded,
+                exp_icon,
+                Vec2::splat(exp_side),
+                GLASS_MUTED,
+                exp_tip,
+            )
+            .clicked()
+            {
+                state.inspector_expanded = !state.inspector_expanded;
+            }
             let (pin_icon, pin_txt, pin_col) = if state.inspector_pinned {
                 (IconKind::PinActive, "고정됨", GLASS_ACCENT)
             } else {
@@ -756,8 +775,9 @@ fn draw_aquarium_trim_combo(
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.label("배경:");
+        let combo_w = (ui.available_width() - 8.0).clamp(110.0, 240.0);
         egui::ComboBox::from_id_salt("mp_aq_trim")
-            .width(182.0)
+            .width(combo_w)
             .selected_text(selected_name)
             .show_ui(ui, |ui| {
                 if ui
@@ -797,8 +817,9 @@ fn draw_aquarium_water_combo(
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.label("수질:");
+        let combo_w = (ui.available_width() - 8.0).clamp(110.0, 240.0);
         egui::ComboBox::from_id_salt("mp_aq_water")
-            .width(182.0)
+            .width(combo_w)
             .selected_text(selected_name)
             .show_ui(ui, |ui| {
                 if ui

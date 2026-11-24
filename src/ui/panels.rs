@@ -163,7 +163,7 @@ fn draw_weather_selector(
     locked: bool,
 ) {
     if catalog.zone_weathers.len() > 1 {
-        let combo_w = (ui.available_width() - 48.0).clamp(88.0, 176.0);
+        let combo_w = (ui.available_width() - 48.0).clamp(88.0, 260.0);
         ui.add_enabled_ui(!locked, |ui| {
             egui::ComboBox::from_label("날씨")
                 .width(combo_w)

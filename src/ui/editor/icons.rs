@@ -14,8 +14,11 @@ use super::{
 pub enum IconKind {
     Undo,
     Redo,
+    ChevronUp,
     ChevronDown,
+    ChevronLeft,
     ChevronRight,
+    PanelRight,
     Close,
     Eye,
     EyeOff,
@@ -79,12 +82,19 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Co
     match kind {
         IconKind::Undo => paint_undo_redo(painter, &c, false),
         IconKind::Redo => paint_undo_redo(painter, &c, true),
+        IconKind::ChevronUp => {
+            c.path(painter, &[(0.22, 0.64), (0.50, 0.34), (0.78, 0.64)], false);
+        }
         IconKind::ChevronDown => {
             c.path(painter, &[(0.22, 0.36), (0.50, 0.66), (0.78, 0.36)], false);
+        }
+        IconKind::ChevronLeft => {
+            c.path(painter, &[(0.64, 0.22), (0.34, 0.50), (0.64, 0.78)], false);
         }
         IconKind::ChevronRight => {
             c.path(painter, &[(0.36, 0.22), (0.66, 0.50), (0.36, 0.78)], false);
         }
+        IconKind::PanelRight => paint_panel_right(painter, &c, color),
         IconKind::Close => {
             painter.line_segment([c.pt(0.24, 0.24), c.pt(0.76, 0.76)], c.stroke);
             painter.line_segment([c.pt(0.76, 0.24), c.pt(0.24, 0.76)], c.stroke);
@@ -367,6 +377,23 @@ fn paint_gear(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
         painter.line_segment([p0, p1], tooth_stroke);
     }
     painter.circle_stroke(center, r_mid, Stroke::new(ring_w, color));
+}
+
+fn paint_panel_right(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    let outer = c.rect(0.14, 0.18, 0.86, 0.82);
+    let right_pane = c.rect(0.60, 0.18, 0.86, 0.82);
+    painter.rect_filled(
+        right_pane,
+        CornerRadius::same(1),
+        color.gamma_multiply(0.28),
+    );
+    painter.rect_stroke(
+        outer,
+        CornerRadius::same(2),
+        c.stroke,
+        egui::StrokeKind::Middle,
+    );
+    painter.line_segment([c.pt(0.60, 0.18), c.pt(0.60, 0.82)], c.stroke);
 }
 
 pub fn icon_button(

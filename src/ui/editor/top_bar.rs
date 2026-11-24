@@ -6,6 +6,7 @@ use crate::window::arbitration::{EditTool, WorkspaceMode};
 
 use super::icons::{
     IconKind, dropdown_label_button, dropdown_title_button, icon_button, icon_text_button,
+    selectable_icon_button,
 };
 use super::{
     EditorUiCommand, EditorUiContext, EditorUiState, GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER,
@@ -37,6 +38,7 @@ pub fn draw_top_bar(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             draw_view_mode_button(ui, state.font_size_px, commands);
+            draw_right_dock_toggle_button(ui, state);
             draw_options_button(ui, state);
             draw_display_settings_popover(ui, state, data, commands);
             draw_quick_env_popover(ui, data, commands);
@@ -623,6 +625,28 @@ fn draw_options_button(ui: &mut egui::Ui, state: &mut EditorUiState) {
     .clicked()
     {
         state.options_modal_open = !state.options_modal_open;
+    }
+}
+
+fn draw_right_dock_toggle_button(ui: &mut egui::Ui, state: &mut EditorUiState) {
+    let btn_h = (state.font_size_px + 8.0).round().max(22.0);
+    let btn_size = Vec2::new((btn_h + 4.0).max(26.0), btn_h);
+    let tooltip = if state.right_dock_open {
+        "우측 패널 접기 (Ctrl+3)"
+    } else {
+        "우측 패널 펼치기 (Ctrl+3)"
+    };
+    if selectable_icon_button(
+        ui,
+        state.right_dock_open,
+        IconKind::PanelRight,
+        btn_size,
+        GLASS_TEXT,
+        tooltip,
+    )
+    .clicked()
+    {
+        state.right_dock_open = !state.right_dock_open;
     }
 }
 

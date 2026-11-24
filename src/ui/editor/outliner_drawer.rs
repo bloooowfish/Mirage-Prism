@@ -172,35 +172,43 @@ fn draw_outliner_search_and_filter(ui: &mut egui::Ui, state: &mut EditorUiState)
         }
     });
     ui.add_space(3.0);
-    ui.horizontal(|ui| {
-        let filters = [
-            (OutlinerFilter::All, "전체"),
-            (OutlinerFilter::Hidden, "숨김"),
-            (OutlinerFilter::Locked, "잠금"),
-        ];
-        for (flt, lbl) in filters {
-            if ui
-                .selectable_label(state.outliner.filter == flt, lbl)
-                .clicked()
-            {
-                state.outliner.filter = flt;
+    let row_h = (state.font_size_px + 8.0).round().clamp(22.0, 28.0);
+    let avail_w = ui.available_width();
+    ui.allocate_ui_with_layout(
+        Vec2::new(avail_w, row_h),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().interact_size.y = row_h;
+            let filters = [
+                (OutlinerFilter::All, "전체"),
+                (OutlinerFilter::Hidden, "숨김"),
+                (OutlinerFilter::Locked, "잠금"),
+            ];
+            for (flt, lbl) in filters {
+                if ui
+                    .selectable_label(state.outliner.filter == flt, lbl)
+                    .clicked()
+                {
+                    state.outliner.filter = flt;
+                }
             }
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let scale = clamp_font_size(state.font_size_px) / DEFAULT_FONT_SIZE_PX;
-            let sort_w = (84.0 * scale).round().clamp(78.0, 124.0);
-            egui::ComboBox::from_id_salt("mp_outliner_sort")
-                .width(sort_w)
-                .selected_text(state.outliner.sort.label())
-                .show_ui(ui, |ui| {
-                    for sort in OutlinerSort::ALL {
-                        ui.selectable_value(&mut state.outliner.sort, sort, sort.label());
-                    }
-                })
-                .response
-                .on_hover_text("아웃라이너 정렬 기준");
-        });
-    });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().interact_size.y = row_h;
+                let scale = clamp_font_size(state.font_size_px) / DEFAULT_FONT_SIZE_PX;
+                let sort_w = (84.0 * scale).round().clamp(78.0, 124.0);
+                egui::ComboBox::from_id_salt("mp_outliner_sort")
+                    .width(sort_w)
+                    .selected_text(state.outliner.sort.label())
+                    .show_ui(ui, |ui| {
+                        for sort in OutlinerSort::ALL {
+                            ui.selectable_value(&mut state.outliner.sort, sort, sort.label());
+                        }
+                    })
+                    .response
+                    .on_hover_text("아웃라이너 정렬 기준");
+            });
+        },
+    );
 }
 
 fn build_visible_rows(
