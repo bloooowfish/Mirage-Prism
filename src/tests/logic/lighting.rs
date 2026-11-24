@@ -618,3 +618,30 @@ fn authored_window_uses_the_padded_diagonal_for_both_shadow_axes() {
     let half_extent = crate::renderer::omni_shadow::plane_shadow_half_extent([0.7, 1.0], 15.0);
     assert!((half_extent - 1.3_f32.hypot(1.6)).abs() < 1e-6);
 }
+
+#[test]
+fn lightshaft_param_uses_retail_scroll_rate_and_downward_ray() {
+    use crate::assets::env::ZoneEnvironment;
+    use crate::renderer::lightshaft::{
+        LIGHTSHAFT_SCROLL_RATE_PER_SEC, pack_lightshaft_param, shaft_lighting,
+    };
+    use glam::Vec3;
+
+    assert!((LIGHTSHAFT_SCROLL_RATE_PER_SEC - 0.001).abs() < 1e-7);
+    let p0 = pack_lightshaft_param(Vec3::new(0.0, -1.0, 0.0), [0.8, 0.7, 0.6], 250.0);
+    assert_eq!(p0[0][0..3], [0.0, -1.0, 0.0]);
+    assert!((p0[0][3] - 0.25).abs() < 1e-6);
+    assert_eq!(p0[1], [0.8, 0.7, 0.6, 0.0]);
+
+    // Wraps cleanly into [0, 1) across 1000s cycle boundaries.
+    let p_wrap = pack_lightshaft_param(Vec3::NEG_Y, [1.0; 3], 1250.0);
+    assert!((p_wrap[0][3] - 0.25).abs() < 1e-5);
+    assert!((0.0..1.0).contains(&p_wrap[0][3]));
+
+    // Upward celestial rays are flipped downward matching retail 0x1402AE977..0x1402AE9A3.
+    let mut env = ZoneEnvironment::default().evaluate(12.0);
+    env.is_day = true;
+    env.celestial_light_ray = Vec3::new(0.3, 0.9, 0.2).normalize();
+    let (ray, _) = shaft_lighting(true, None, &env).expect("daytime directional shaft");
+    assert!(ray.y < 0.0);
+}

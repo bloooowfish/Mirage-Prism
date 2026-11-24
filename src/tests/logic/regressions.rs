@@ -48,6 +48,12 @@ suite!(
 ShadowQueue:
 paused_shadow_work_completes_and_stays_idle,
 newest_pose_keeps_its_place_and_failed_work_can_retry,
+urgent_bakes_preempt_and_promote_deferred_caster_refreshes,
+);
+
+suite!(
+ShadowSelection:
+cold_ranking_matches_zero_hysteresis_and_boundaries_resist_chatter,
 );
 
 suite!(

@@ -39,6 +39,10 @@ pub fn light_signed_distance(l: &SceneLight, cam_pos: Vec3) -> f32 {
     }
 }
 
+/// Distance hysteresis (meters) applied to previous active/Tier-0 owners during continuous camera
+/// motion so walking near a bisector cannot thrash `rank 3 <-> 4` or `rank 19 <-> 20`.
+pub(super) const SHADOW_RANK_HYSTERESIS_M: f32 = 0.5;
+
 /// Filters `bg_shadow_enabled` local lights, sorts ascending by signed distance, and caps to 20 slots.
 #[cfg(test)]
 pub fn rank_shadow_candidates(lights: &[SceneLight], cam_pos: Vec3) -> Vec<usize> {
@@ -49,6 +53,19 @@ pub(super) fn rank_visible_shadow_candidates(
     lights: &[SceneLight],
     cam_pos: Vec3,
     show_furniture: bool,
+) -> Vec<usize> {
+    rank_visible_shadow_candidates_with_hysteresis(lights, cam_pos, show_furniture, &[], &[])
+}
+
+/// Ranks visible local-shadow candidates with optional boundary hysteresis for lights that already
+/// held an active slot (`prev_active`) or Tier-0 slot (`prev_tier0`). Passing empty slices yields
+/// bit-identical cold ranking.
+pub(super) fn rank_visible_shadow_candidates_with_hysteresis(
+    lights: &[SceneLight],
+    cam_pos: Vec3,
+    show_furniture: bool,
+    prev_active: &[Option<usize>],
+    prev_tier0: &[Option<usize>],
 ) -> Vec<usize> {
     let mut ranked: Vec<(usize, f32)> = lights
         .iter()
@@ -74,8 +91,38 @@ pub(super) fn rank_visible_shadow_candidates(
         })
         .collect();
 
-    ranked.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    let has_active_bias = prev_active.iter().any(Option::is_some);
+    let has_tier0_bias = prev_tier0.iter().any(Option::is_some);
+    let active_score = |idx: usize, dist: f32| -> f32 {
+        if has_active_bias && prev_active.contains(&Some(idx)) {
+            dist - SHADOW_RANK_HYSTERESIS_M
+        } else {
+            dist
+        }
+    };
+    ranked.sort_by(|a, b| {
+        active_score(a.0, a.1)
+            .total_cmp(&active_score(b.0, b.1))
+            .then_with(|| a.1.total_cmp(&b.1))
+            .then_with(|| a.0.cmp(&b.0))
+    });
     ranked.truncate(MAX_OMNI_SHADOWS);
+
+    if has_tier0_bias {
+        let tier_score = |idx: usize, dist: f32| -> f32 {
+            if prev_tier0.contains(&Some(idx)) {
+                dist - SHADOW_RANK_HYSTERESIS_M
+            } else {
+                dist
+            }
+        };
+        ranked.sort_by(|a, b| {
+            tier_score(a.0, a.1)
+                .total_cmp(&tier_score(b.0, b.1))
+                .then_with(|| a.1.total_cmp(&b.1))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+    }
     ranked.into_iter().map(|(i, _)| i).collect()
 }
 
@@ -114,4 +161,107 @@ pub(super) fn assign_ranked(
         slots[i] = Some((light, rank));
     }
     slots
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glam::Mat4;
+
+    fn point_light(pos: Vec3, range: f32) -> SceneLight {
+        SceneLight {
+            shape: SceneLightShape::Point,
+            position: pos,
+            direction: Vec3::NEG_Y,
+            world: Mat4::from_translation(pos),
+            root_world: Mat4::from_translation(pos),
+            world_scale: 1.0,
+            base_color_linear: [1.0; 3],
+            color_linear: [1.0; 3],
+            intensity: 1.0,
+            falloff_type: crate::scene::LightFalloffType::Linear,
+            range_rate: 1.0,
+            effective_range: range,
+            attenuation_scale: 1.0,
+            spot_angle_deg: 0.0,
+            spot_cone_falloff_deg: 0.0,
+            flat_skew_rad: [0.0; 2],
+            specular_enabled: false,
+            bg_shadow_enabled: true,
+            from_furniture: false,
+            owner_furniture_id: None,
+            is_chandelier: false,
+            base_visible: true,
+            base_light_active: true,
+            visible: true,
+            anim_seed: 0,
+            anim_chain: Vec::new(),
+            texture_path: None,
+            follows_directional_light: false,
+            ssao_omnishadows: true,
+            shadow_plane_near: 0.1,
+            clip_bounds: Default::default(),
+            plane_extents: [1.0, 1.0],
+        }
+    }
+
+    impl crate::tests::logic::regressions::ShadowSelection {
+        pub(crate) fn cold_ranking_matches_zero_hysteresis_and_boundaries_resist_chatter() {
+            // 22 point lights along +X so we can test both rank 3<->4 and rank 19<->20 boundaries.
+            let mut lights = Vec::new();
+            // 0..3 are guaranteed Tier-0 anchors at x = -10.
+            for _ in 0..3 {
+                lights.push(point_light(Vec3::new(-10.0, 0.0, 0.0), 30.0));
+            }
+            // Light 3 (at x = 0) vs Light 4 (at x = 10) meet at bisector x = 5.0 (rank 3 <-> 4).
+            lights.push(point_light(Vec3::new(0.0, 0.0, 0.0), 20.0));
+            lights.push(point_light(Vec3::new(10.0, 0.0, 0.0), 20.0));
+            // Lights 5..19 fill slots 5..18 reliably.
+            for i in 0..14 {
+                lights.push(point_light(Vec3::new(5.0, 0.0, 0.0), 10.0 - i as f32 * 0.1));
+            }
+            // Light 19 (at x = 0, range 1) vs Light 20 (at x = 10, range 1) meet at x = 5.0 (rank 19 <-> 20).
+            lights.push(point_light(Vec3::new(0.0, 0.0, 0.0), 1.0));
+            lights.push(point_light(Vec3::new(10.0, 0.0, 0.0), 1.0));
+
+            let cam_left = Vec3::new(4.9, 0.0, 0.0);
+            let cold = rank_visible_shadow_candidates(&lights, cam_left, true);
+            let cold_explicit =
+                rank_visible_shadow_candidates_with_hysteresis(&lights, cam_left, true, &[], &[]);
+            assert_eq!(cold, cold_explicit);
+            assert!(cold[..4].contains(&3));
+            assert!(!cold[..4].contains(&4));
+            assert!(cold.contains(&19));
+            assert!(!cold.contains(&20));
+
+            let active: Vec<_> = cold.iter().copied().map(Some).collect();
+            let tier0: Vec<_> = cold[..4].iter().copied().map(Some).collect();
+
+            // Stepping 0.2m past the bisector (delta_dist = 0.2m < 0.5m) holds both rank 3 and rank 19.
+            let near_right = rank_visible_shadow_candidates_with_hysteresis(
+                &lights,
+                Vec3::new(5.1, 0.0, 0.0),
+                true,
+                &active,
+                &tier0,
+            );
+            assert!(near_right[..4].contains(&3));
+            assert!(!near_right[..4].contains(&4));
+            assert!(near_right.contains(&19));
+            assert!(!near_right.contains(&20));
+
+            // Stepping 0.4m past the bisector (delta_dist = 0.8m > 0.5m) cleanly flips both boundaries.
+            let far_right = rank_visible_shadow_candidates_with_hysteresis(
+                &lights,
+                Vec3::new(5.4, 0.0, 0.0),
+                true,
+                &active,
+                &tier0,
+            );
+            assert!(far_right[..4].contains(&4));
+            assert!(!far_right[..4].contains(&3));
+            assert!(far_right.contains(&20));
+            assert!(!far_right.contains(&19));
+        }
+    }
 }

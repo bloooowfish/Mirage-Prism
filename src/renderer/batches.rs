@@ -2090,10 +2090,8 @@ impl Renderer {
                     continue;
                 };
                 let inst_world = instance.world;
-                let ls_param: [[f32; 4]; 2] = [
-                    [beam_dir.x, beam_dir.y, beam_dir.z, elapsed_sec * 0.25],
-                    [shaft_rgb[0], shaft_rgb[1], shaft_rgb[2], 1.0],
-                ];
+                let ls_param =
+                    super::lightshaft::pack_lightshaft_param(beam_dir, shaft_rgb, elapsed_sec);
                 update_dynamic_buffer(
                     &self.gpu.ctx,
                     &self.scratch.cb_lightshaft_param,

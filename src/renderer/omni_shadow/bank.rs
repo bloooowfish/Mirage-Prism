@@ -1,5 +1,7 @@
 use super::refresh::RefreshQueue;
-use super::selection::{assign_ranked, rank_visible_shadow_candidates};
+use super::selection::{
+    assign_ranked, rank_visible_shadow_candidates, rank_visible_shadow_candidates_with_hysteresis,
+};
 use super::submission::ShadowWriter;
 use super::*;
 use crate::renderer::culling::dist_sq_point_to_aabb;
@@ -209,8 +211,32 @@ impl OmniShadowBank {
         let first = self.last_camera.is_none();
         self.revision = self.revision.wrapping_add(1);
         if full || self.last_camera != Some(scene.camera) || !scene.changes.lights.is_empty() {
-            let ranked =
-                rank_visible_shadow_candidates(scene.lights, scene.camera, scene.show_furniture);
+            let camera_jumped = self
+                .last_camera
+                .is_none_or(|prev| prev.distance_squared(scene.camera) > 2.5 * 2.5);
+            let ranked = if full || scene.synthetic || camera_jumped {
+                rank_visible_shadow_candidates(scene.lights, scene.camera, scene.show_furniture)
+            } else {
+                let mut active_owners = [None; MAX_OMNI_SHADOWS];
+                let mut tier0_owners = [None; 4];
+                let mut tier0_len = 0usize;
+                for (idx, slot) in self.slots.iter().enumerate() {
+                    if let Some(a) = slot.assignment.filter(|a| a.selected) {
+                        active_owners[idx] = Some(a.light);
+                        if a.tier.is_some() && tier0_len < tier0_owners.len() {
+                            tier0_owners[tier0_len] = Some(a.light);
+                            tier0_len += 1;
+                        }
+                    }
+                }
+                rank_visible_shadow_candidates_with_hysteresis(
+                    scene.lights,
+                    scene.camera,
+                    scene.show_furniture,
+                    &active_owners,
+                    &tier0_owners,
+                )
+            };
             let owners = self.slots.each_ref().map(|s| s.assignment.map(|a| a.light));
             self.layout = assign_ranked(&ranked, &owners);
         }
@@ -250,9 +276,7 @@ impl OmniShadowBank {
         self.published.resize(scene.lights.len(), None);
         for (slot, map) in self.slots.iter().enumerate() {
             if let Some(ready) = &map.ready
-                && map
-                    .assignment
-                    .is_some_and(|a| ready.light_idx == a.light && ready.tier0_slot == a.tier)
+                && map.assignment.is_some_and(|a| ready.light_idx == a.light)
             {
                 self.published[ready.light_idx] = Some(slot);
             }
@@ -314,6 +338,10 @@ impl OmniShadowBank {
             }
             let spec = TargetSpec::for_light(l, a.tier);
             // Keep the last complete map and its metadata until replacement allocation succeeds.
+            let same_light = self.slots[i]
+                .ready
+                .as_ref()
+                .is_some_and(|entry| entry.light_idx == a.light);
             let matches = self.slots[i].ready.as_ref().is_some_and(|entry| {
                 entry.light_idx == a.light && (!active || spec == TargetSpec::of(entry))
             });
@@ -337,11 +365,11 @@ impl OmniShadowBank {
                             .is_some_and(|entry| scene.changes.affects_baked(entry));
                     if caster_hit {
                         self.slots[i].caster_dirty = true;
-                        self.refresh.request(i, self.revision);
+                        self.refresh.request_deferred(i, self.revision);
                     }
                 }
             }
-            if let Some(ready) = self.slots[i].ready.as_mut().filter(|_| matches) {
+            if let Some(ready) = self.slots[i].ready.as_mut().filter(|_| same_light) {
                 if active {
                     a.fade = step_shadow_fade(a.fade, true, scene.dt);
                 }
