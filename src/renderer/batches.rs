@@ -394,6 +394,7 @@ pub(super) fn build_prepared_batches(
     } else {
         f32::INFINITY
     };
+    gpu.ensure_scene_materials_prefetched(device, assets, shaders)?;
     let mut ps_dxbc_cache: HashMap<(String, u32), (u32, bool)> = HashMap::new();
     let mut mtrl_has_add_cache: HashMap<String, bool> = HashMap::new();
     let mut batches = Vec::with_capacity(grouped.len());
@@ -402,12 +403,7 @@ pub(super) fn build_prepared_batches(
         let movable = instances.iter().any(|i| !i.anim_chain.is_empty());
         let has_add_data = *mtrl_has_add_cache
             .entry(mtrl_path.clone())
-            .or_insert_with(|| {
-                assets
-                    .try_read_bytes(&mtrl_path)
-                    .and_then(|b| b.get(15).copied())
-                    .is_some_and(|sz| sz >= 4)
-            });
+            .or_insert_with(|| gpu.material_has_additional_data(assets, &mtrl_path));
         // Preserve `build_bg_scene_overrides` entry (detail maps) when `!has_add_data && !movable`;
         // otherwise drop unused dither-clip PS variants when no instance can enter the fade band.
         let enable_dither = if !has_add_data && !movable {
@@ -471,13 +467,8 @@ pub(super) fn build_prepared_batches(
             .or_insert_with(|| {
                 shaders
                     .get_shpk(&mat.shpk_path)
-                    .and_then(|pkg| pkg.pixel_shaders.get(mat.ps_index as usize))
-                    .map(|stage| {
-                        (
-                            dxbc_ps_output_count(&stage.bytecode),
-                            dxbc_ps_uses_discard(&stage.bytecode),
-                        )
-                    })
+                    .and_then(|pkg| pkg.pixel_shaders.bytecode(mat.ps_index as usize))
+                    .map(|bc| (dxbc_ps_output_count(bc), dxbc_ps_uses_discard(bc)))
                     .unwrap_or((0, true))
             });
         let shadow_cutout_layout = if uses_discard && mat.cutout_srv.is_some() {

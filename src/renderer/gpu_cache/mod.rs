@@ -776,7 +776,7 @@ impl GpuCache {
 
         let unique_mtrls: Vec<String> = manifest
             .iter()
-            .map(|(p, _, _)| p.clone())
+            .map(|e| e.path.clone())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .filter(|p| !self.prefetched_mtrls.contains_key(p))
@@ -798,16 +798,21 @@ impl GpuCache {
         }
 
         let mut targets = MaterialPrefetchTargets::default();
-        for (mtrl_path, enable_dither, movable) in &manifest {
-            let Some(mtrl) = self.prefetched_mtrls.get(mtrl_path) else {
+        for entry in &manifest {
+            let Some(mtrl) = self.prefetched_mtrls.get(&entry.path) else {
                 continue;
             };
             let shpk_path = shpk_full_path(&mtrl.shpk_name);
             let Some(pkg) = shaders.get_shpk(&shpk_path) else {
                 continue;
             };
+            let enable_dither = if !mtrl.has_additional_data && !entry.movable {
+                entry.any_clip
+            } else {
+                entry.bounded_dither
+            };
             let Some(selected) =
-                select_material_passes(pkg, mtrl, &shpk_path, *enable_dither, *movable)
+                select_material_passes(pkg, mtrl, &shpk_path, enable_dither, entry.movable)
             else {
                 continue;
             };
@@ -894,6 +899,25 @@ impl GpuCache {
         mtrl_path: &str,
     ) -> Result<Option<&GpuMaterial>> {
         self.get_or_load_material_variant(device, assets, shaders, mtrl_path, false, false)
+    }
+
+    pub fn ensure_scene_materials_prefetched(
+        &mut self,
+        device: &ID3D11Device,
+        assets: &mut GameAssets,
+        shaders: &mut ShaderCache,
+    ) -> Result<()> {
+        self.prefetch_scene_materials(device, assets, shaders)
+    }
+
+    pub fn material_has_additional_data(&self, assets: &mut GameAssets, mtrl_path: &str) -> bool {
+        if let Some(mtrl) = self.prefetched_mtrls.get(mtrl_path) {
+            return mtrl.has_additional_data;
+        }
+        assets
+            .try_read_bytes(mtrl_path)
+            .and_then(|b| b.get(15).copied())
+            .is_some_and(|sz| sz >= 4)
     }
 
     pub fn get_or_load_material_variant(

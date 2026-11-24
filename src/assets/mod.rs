@@ -674,13 +674,21 @@ fn should_cache_raw(norm: &str) -> bool {
         || ends_with_ignore_ascii_case(b, b".avfx"))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SceneMtrlManifestEntry {
+    pub path: String,
+    pub any_clip: bool,
+    pub bounded_dither: bool,
+    pub movable: bool,
+}
+
 pub struct GameAssets {
     pub resource: SqPackResource,
     fast: Arc<FastSqPack>,
     reader_pool: SqPackReaderPool,
     raw_cache: HashMap<String, Arc<[u8]>>,
     scene_mdl_manifest: Vec<String>,
-    scene_mtrl_manifest: Vec<(String, bool, bool)>,
+    scene_mtrl_manifest: Vec<SceneMtrlManifestEntry>,
     pub territory_bg: HashMap<u16, String>,
     pub furniture: HashMap<u16, FurnitureCatalogEntry>,
     pub interior_fixtures: HashMap<u32, InteriorFixtureEntry>,
@@ -770,7 +778,7 @@ impl GameAssets {
     pub fn set_scene_prefetch_manifest(
         &mut self,
         mdls: Vec<String>,
-        mtrls: Vec<(String, bool, bool)>,
+        mtrls: Vec<SceneMtrlManifestEntry>,
     ) {
         self.scene_mdl_manifest = mdls;
         self.scene_mtrl_manifest = mtrls;
@@ -780,7 +788,7 @@ impl GameAssets {
         std::mem::take(&mut self.scene_mdl_manifest)
     }
 
-    pub fn take_scene_mtrl_manifest(&mut self) -> Vec<(String, bool, bool)> {
+    pub fn take_scene_mtrl_manifest(&mut self) -> Vec<SceneMtrlManifestEntry> {
         std::mem::take(&mut self.scene_mtrl_manifest)
     }
 

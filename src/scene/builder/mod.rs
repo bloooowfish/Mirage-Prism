@@ -82,16 +82,21 @@ impl<'a> SceneBuilder<'a> {
         } else {
             (Vec3::splat(-10.0), Vec3::splat(10.0))
         };
+        let scene_diag = (bounds_max - bounds_min).length();
         let weather_catalog = WeatherCatalog::from_env_and_names(&env, &self.assets.weather_names);
         let mut unique_mdls = BTreeSet::new();
-        let mut batch_flags: BTreeMap<(String, String, usize), (bool, bool)> = BTreeMap::new();
+        let mut batch_flags: BTreeMap<(String, String, usize), [bool; 3]> = BTreeMap::new();
         for item in &self.draw_items {
             unique_mdls.insert(item.mdl_path.clone());
             let Some(mesh_mats) = self.mdl_mesh_materials.get(&item.mdl_path) else {
                 continue;
             };
             let meta = self.mdl_meta_cache.get(&item.mdl_path);
-            let item_dither = item.clip_distance >= 1.0;
+            let item_any_clip = item.clip_distance >= 1.0;
+            let item_bounded_dither = item_any_clip && {
+                let fade_band = (item.clip_distance * 0.15).clamp(0.5, 3.0);
+                item.clip_distance - fade_band <= scene_diag + 4.0
+            };
             let item_movable = !item.anim_chain.is_empty();
             for (mi, &mat_idx) in mesh_mats.iter().enumerate() {
                 let slot = usize::from(mat_idx);
@@ -107,14 +112,20 @@ impl<'a> SceneBuilder<'a> {
                 }
                 let entry = batch_flags
                     .entry((mtrl_path.clone(), item.mdl_path.clone(), mi))
-                    .or_insert((false, false));
-                entry.0 |= item_dither;
-                entry.1 |= item_movable;
+                    .or_insert([false; 3]);
+                entry[0] |= item_any_clip;
+                entry[1] |= item_bounded_dither;
+                entry[2] |= item_movable;
             }
         }
         let mut unique_mtrl_variants = BTreeSet::new();
-        for ((mtrl_path, _, _), (dither, movable)) in batch_flags {
-            unique_mtrl_variants.insert((mtrl_path, dither, movable));
+        for ((mtrl_path, _, _), [any_clip, bounded_dither, movable]) in batch_flags {
+            unique_mtrl_variants.insert(crate::assets::SceneMtrlManifestEntry {
+                path: mtrl_path,
+                any_clip,
+                bounded_dither,
+                movable,
+            });
         }
         self.assets.set_scene_prefetch_manifest(
             unique_mdls.into_iter().collect(),
