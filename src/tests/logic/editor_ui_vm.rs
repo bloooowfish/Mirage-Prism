@@ -6,32 +6,39 @@ use egui::{Color32, FontFamily, Pos2, RawInput, Rect, TextStyle, TextureId, Vec2
 
 use crate::assets::env::WeatherCatalog;
 use crate::catalog::CatalogLoadState;
-use crate::catalog::types::{FurnitureEntry, PlacementCategory, SpecialBehavior};
+use crate::catalog::search::fold_text;
+use crate::catalog::types::{FurnitureEntry, PlacementCategory, SpecialBehavior, StainEntry};
 use crate::db::EstateSummaryRow;
 use crate::editor::EditorSession;
-use crate::editor::document::{ObjectGroup, PresetDocument, PresetId, Transform3D};
+use crate::editor::document::{ObjectGroup, PlacedObject, PresetDocument, PresetId, Transform3D};
 use crate::editor::repo::PresetRepository;
 use crate::editor::selection::SelectionMode;
 use crate::editor::transforms::{CoordSpace, SnapSettings};
 use crate::renderer::RenderOptions;
-use crate::scene::ids::{GroupId, HouseSize, HousingDistrict, ZoneScope};
+use crate::scene::ids::{GroupId, HouseSize, HousingDistrict, ObjectId, ZoneScope};
 use crate::ui::editor::catalog_drawer::{
     CATALOG_GRID_SPACING, CATALOG_LIST_SPACING_Y, catalog_grid_tile_height,
     catalog_list_row_height, draw_grid_tile, draw_list_row,
 };
-use crate::ui::editor::dye_picker::{shade_group_label, stain_color32, stain_display_name};
+use crate::ui::editor::dye_picker::{
+    DyePickerEnv, DyeSearchSlot, collect_favorite_entries_with, draw_stain_swatch_popover,
+    shade_group_label, stain_color32, stain_display_name,
+};
 use crate::ui::editor::fixtures_drawer::floors_for_size;
 use crate::ui::editor::icons::{IconKind, paint_icon};
 use crate::ui::editor::outliner_drawer::{
-    OUTLINER_ROW_SPACING_Y, draw_group_row, draw_object_row, outliner_row_height,
+    OUTLINER_ROW_SPACING_Y, OutlinerRow, build_outliner_rows, draw_group_row, draw_object_row,
+    outliner_row_height, sort_object_indices_with,
 };
-use crate::ui::editor::ui_prefs::{UiPreferences, load_ui_prefs, prefs_path, save_ui_prefs};
+use crate::ui::editor::ui_prefs::{
+    MAX_FAVORITE_STAINS, UiPreferences, load_ui_prefs, prefs_path, save_ui_prefs,
+};
 use crate::ui::editor::{
-    CatalogViewMode, DEFAULT_FONT_SIZE_PX, DebugTabDrawer, EditorUiCommand, EditorUiContext,
-    EditorUiState, EnvUiLocks, FixtureFloorTab, LeftDrawerTab, MAX_FONT_SIZE_PX, MIN_FONT_SIZE_PX,
-    OutlinerFilter, PendingUnsavedAction, RecoveryPromptState, apply_font_size_to_context,
-    apply_font_size_to_style, clamp_font_size, draw_editor_workspace, small_font_size,
-    top_bar_height,
+    CatalogViewMode, DEFAULT_FONT_SIZE_PX, DebugTabDrawer, DyeFavMenuState, EditorUiCommand,
+    EditorUiContext, EditorUiState, EnvUiLocks, FixtureFloorTab, LeftDrawerTab, MAX_FONT_SIZE_PX,
+    MIN_FONT_SIZE_PX, OutlinerDrawerState, OutlinerFilter, OutlinerSort, PendingUnsavedAction,
+    RecoveryPromptState, apply_font_size_to_context, apply_font_size_to_style, clamp_font_size,
+    draw_editor_workspace, small_font_size, top_bar_height,
 };
 use crate::ui::icon_atlas::{ICON_ATLAS_USER_ID, IconAtlasCache};
 use crate::window::arbitration::{EditTool, GhostState, WorkspaceMode};
@@ -444,23 +451,67 @@ fn ui_prefs_round_trip_and_corrupt_handling() {
     let prefs = UiPreferences {
         font_size_px: 17.0,
         ui_scale_override: Some(1.25),
+        favorite_stains: vec![42, 7, 101],
     };
     save_ui_prefs(&tmp.0, &prefs);
     assert!(prefs_path(&tmp.0).exists());
     assert_eq!(load_ui_prefs(&tmp.0), Some(prefs));
 
-    // Out-of-bounds values are clamped cleanly on save and load
+    // Out-of-bounds values, zeros, duplicates, and >64 favorites are sanitized cleanly
+    let mut noisy_favs = vec![0, 15, 3, 15, 0, 9];
+    for id in 10..=100u8 {
+        noisy_favs.push(id);
+    }
     let extreme = UiPreferences {
         font_size_px: 99.0,
         ui_scale_override: Some(8.0),
+        favorite_stains: noisy_favs,
     };
     save_ui_prefs(&tmp.0, &extreme);
+    let loaded = load_ui_prefs(&tmp.0).expect("load sanitized");
+    assert_eq!(loaded.font_size_px, MAX_FONT_SIZE_PX);
+    assert_eq!(loaded.ui_scale_override, Some(2.5));
+    assert_eq!(loaded.favorite_stains.len(), MAX_FAVORITE_STAINS);
+    assert_eq!(&loaded.favorite_stains[..4], &[15, 3, 9, 10]);
+    assert!(!loaded.favorite_stains.contains(&0));
+
+    // Legacy JSON without `favorite_stains` deserializes backwards-compatibly
+    fs::write(
+        prefs_path(&tmp.0),
+        r#"{"font_size_px": 15.0, "ui_scale_override": 1.15}"#,
+    )
+    .expect("write legacy");
     assert_eq!(
         load_ui_prefs(&tmp.0),
         Some(UiPreferences {
-            font_size_px: MAX_FONT_SIZE_PX,
-            ui_scale_override: Some(2.5),
+            font_size_px: 15.0,
+            ui_scale_override: Some(1.15),
+            favorite_stains: Vec::new(),
         })
+    );
+
+    // Toggling favorites persists while preserving font_size_px & ui_scale_override
+    let mut state = EditorUiState::new();
+    state.set_font_size_px(16.0);
+    state.ui_scale_override = Some(1.25);
+    state.toggle_favorite_stain(0, &tmp.0);
+    assert!(state.favorite_stains.is_empty());
+    state.toggle_favorite_stain(12, &tmp.0);
+    state.toggle_favorite_stain(5, &tmp.0);
+    assert_eq!(state.favorite_stains, vec![12, 5]);
+    assert_eq!(
+        load_ui_prefs(&tmp.0),
+        Some(UiPreferences {
+            font_size_px: 16.0,
+            ui_scale_override: Some(1.25),
+            favorite_stains: vec![12, 5],
+        })
+    );
+    state.toggle_favorite_stain(12, &tmp.0);
+    assert_eq!(state.favorite_stains, vec![5]);
+    assert_eq!(
+        load_ui_prefs(&tmp.0).expect("reload").favorite_stains,
+        vec![5]
     );
 
     // Corrupt JSON is ignored silently
@@ -659,6 +710,8 @@ fn all_vector_icons_paint_cleanly() {
         IconKind::NoDye,
         IconKind::FontSize,
         IconKind::HudHide,
+        IconKind::Star,
+        IconKind::StarOutline,
     ];
     let out = ctx.run(
         RawInput {
@@ -675,4 +728,279 @@ fn all_vector_icons_paint_cleanly() {
         },
     );
     assert!(!out.shapes.is_empty());
+}
+
+fn mock_placed(
+    raw_id: u64,
+    label: &str,
+    y: f32,
+    group_id: Option<GroupId>,
+    hidden: bool,
+    locked: bool,
+) -> PlacedObject {
+    PlacedObject {
+        id: ObjectId::new(raw_id).expect("non-zero id"),
+        catalog_id: raw_id as u16,
+        item_id: 1000 + raw_id as u32,
+        transform: Transform3D {
+            pos: [0.0, y, 0.0],
+            rotation_rad: 0.0,
+        },
+        group_id,
+        hidden,
+        locked,
+        label: label.to_owned(),
+        ..PlacedObject::default()
+    }
+}
+
+fn mock_group(raw_id: u64, name: &str) -> ObjectGroup {
+    ObjectGroup {
+        id: GroupId::new(raw_id).expect("non-zero gid"),
+        name: name.to_owned(),
+        parent_id: None,
+        color_rgb: None,
+        collapsed: false,
+        hidden: false,
+        locked: false,
+    }
+}
+
+#[test]
+fn outliner_sort_orders_and_filter_invariants() {
+    // Exhaustive match proves `OutlinerFilter::Selected` has been removed
+    for flt in [
+        OutlinerFilter::All,
+        OutlinerFilter::Hidden,
+        OutlinerFilter::Locked,
+    ] {
+        let lbl = match flt {
+            OutlinerFilter::All => "전체",
+            OutlinerFilter::Hidden => "숨김",
+            OutlinerFilter::Locked => "잠금",
+        };
+        assert!(!lbl.is_empty());
+    }
+    assert_eq!(
+        OutlinerSort::ALL.map(OutlinerSort::label),
+        ["배치순", "이름순", "카테고리순", "높은순", "낮은순"]
+    );
+
+    let g_z = mock_group(1, "Zulu Group");
+    let g_a = mock_group(2, "alpha group");
+    let groups = [g_z.clone(), g_a.clone()];
+    let objects = [
+        mock_placed(10, "Beta", 1.0, Some(g_z.id), false, false),
+        mock_placed(11, "alpha", 3.5, Some(g_z.id), false, true),
+        mock_placed(12, "Alpha", 3.5, Some(g_z.id), false, false),
+        mock_placed(20, "Charlie", 0.25, None, true, false),
+        mock_placed(21, "bravo", 2.0, None, false, false),
+        mock_placed(22, "aardvark", -0.5, None, false, true),
+    ];
+
+    let row_obj_ids = |rows: &[OutlinerRow]| -> Vec<u64> {
+        rows.iter()
+            .filter_map(|r| match r {
+                OutlinerRow::Object { obj_idx, .. } => Some(objects[*obj_idx].id.0.get()),
+                OutlinerRow::Group { .. } => None,
+            })
+            .collect()
+    };
+    let row_group_ids = |rows: &[OutlinerRow]| -> Vec<u64> {
+        rows.iter()
+            .filter_map(|r| match r {
+                OutlinerRow::Group { group_idx, .. } => Some(groups[*group_idx].id.0.get()),
+                OutlinerRow::Object { .. } => None,
+            })
+            .collect()
+    };
+
+    // PlacementOrder preserves original group & slice order
+    let mut outliner = OutlinerDrawerState::default();
+    let rows = build_outliner_rows(&outliner, &objects, &groups, ZoneScope::Interior, None);
+    assert_eq!(row_group_ids(&rows), vec![1, 2]);
+    assert_eq!(row_obj_ids(&rows), vec![10, 11, 12, 20, 21, 22]);
+
+    // NameAsc sorts groups alphabetically (folded) + group members + ungrouped, tie-broken by id
+    outliner.sort = OutlinerSort::NameAsc;
+    let rows = build_outliner_rows(&outliner, &objects, &groups, ZoneScope::Interior, None);
+    assert_eq!(row_group_ids(&rows), vec![2, 1]);
+    assert_eq!(row_obj_ids(&rows), vec![11, 12, 10, 22, 21, 20]);
+
+    // HeightDesc keeps group order and sorts members + ungrouped descending by Y, tie-broken by id
+    outliner.sort = OutlinerSort::HeightDesc;
+    let rows = build_outliner_rows(&outliner, &objects, &groups, ZoneScope::Interior, None);
+    assert_eq!(row_group_ids(&rows), vec![1, 2]);
+    assert_eq!(row_obj_ids(&rows), vec![11, 12, 10, 21, 20, 22]);
+
+    // HeightAsc sorts ascending by Y, tie-broken by id
+    outliner.sort = OutlinerSort::HeightAsc;
+    let rows = build_outliner_rows(&outliner, &objects, &groups, ZoneScope::Interior, None);
+    assert_eq!(row_group_ids(&rows), vec![1, 2]);
+    assert_eq!(row_obj_ids(&rows), vec![10, 11, 12, 22, 20, 21]);
+
+    // Hidden & Locked filters narrow rows properly
+    outliner.sort = OutlinerSort::PlacementOrder;
+    outliner.filter = OutlinerFilter::Hidden;
+    let rows = build_outliner_rows(&outliner, &objects, &groups, ZoneScope::Interior, None);
+    assert_eq!(row_obj_ids(&rows), vec![20]);
+
+    outliner.filter = OutlinerFilter::Locked;
+    let rows = build_outliner_rows(&outliner, &objects, &groups, ZoneScope::Interior, None);
+    assert_eq!(row_obj_ids(&rows), vec![11, 22]);
+
+    // Category sort orders Floor(0) < Table(1) < Tabletop(2) < WallMounted(3) < Rug(4) < Outdoor(5) < Unknown(6)
+    let cat_objs = [
+        mock_placed(1, "Unknown Item", 0.0, None, false, false),
+        mock_placed(2, "Outdoor Item", 0.0, None, false, false),
+        mock_placed(3, "Rug Item", 0.0, None, false, false),
+        mock_placed(4, "Wall Item", 0.0, None, false, false),
+        mock_placed(5, "Tabletop B", 0.0, None, false, false),
+        mock_placed(6, "Tabletop A", 0.0, None, false, false),
+        mock_placed(7, "Table Item", 0.0, None, false, false),
+        mock_placed(8, "Floor Item", 0.0, None, false, false),
+    ];
+    let mut idxs: Vec<usize> = (0..cat_objs.len()).collect();
+    sort_object_indices_with(
+        &mut idxs,
+        &cat_objs,
+        OutlinerSort::Category,
+        |o| o.label.clone(),
+        |o| match o.id.0.get() {
+            2 => Some(PlacementCategory::OutdoorFurnishing),
+            3 => Some(PlacementCategory::Rug),
+            4 => Some(PlacementCategory::WallMounted),
+            5 | 6 => Some(PlacementCategory::Tabletop),
+            7 => Some(PlacementCategory::Table),
+            8 => Some(PlacementCategory::Floor),
+            _ => None,
+        },
+    );
+    let sorted_ids: Vec<u64> = idxs.iter().map(|&i| cat_objs[i].id.0.get()).collect();
+    assert_eq!(sorted_ids, vec![8, 7, 6, 5, 4, 3, 2, 1]);
+}
+
+fn mock_stain(id: u8, name: &str, alias: &str, applicable: bool) -> StainEntry {
+    StainEntry {
+        id,
+        shade: 4,
+        sub_order: id,
+        item_id: 5000 + u32::from(id),
+        srgb: [200, 40, 40],
+        linear_rgb: [0.6, 0.02, 0.02],
+        is_metallic: false,
+        is_housing_applicable: applicable,
+        name: name.to_owned(),
+        alias_name: alias.to_owned(),
+        name_folded: fold_text(name),
+        alias_folded: fold_text(alias),
+        chosung: String::new(),
+    }
+}
+
+#[test]
+fn dye_favorites_collection_and_right_click_clear_smoke() {
+    let stains = [
+        mock_stain(3, "순백색", "Pure White", true),
+        mock_stain(17, "달라가브 빨간색", "Dalamud Red", true),
+        mock_stain(44, "칠흑색", "Jet Black", true),
+        mock_stain(99, "비적용", "Non Housing", false),
+    ];
+    let lookup = |id: u8| stains.iter().find(|s| s.id == id);
+
+    // Preserves favorite order, skips 0 / unknown / non-housing stains
+    let favs = vec![44, 0, 17, 250, 99, 3];
+    let all = collect_favorite_entries_with(&favs, "", lookup);
+    let ids: Vec<u8> = all.iter().map(|s| s.id).collect();
+    assert_eq!(ids, vec![44, 17, 3]);
+
+    // Bilingual search matches alias_folded while display name remains active-language only
+    let by_alias = collect_favorite_entries_with(&favs, "dalamud", lookup);
+    assert_eq!(by_alias.len(), 1);
+    assert_eq!(by_alias[0].id, 17);
+    assert_eq!(by_alias[0].name, "달라가브 빨간색");
+
+    // Headless render of trigger button + right-click immediately clears to 0 and clears fav menu
+    let tmp = TempRepoDir::new("dye_rc");
+    let ctx = egui::Context::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0));
+    let mut ui_state = EditorUiState::new();
+    ui_state.favorite_stains = vec![17];
+    ui_state.dye_fav_menu = Some(DyeFavMenuState {
+        popup_salt: "test_dye".to_owned(),
+        stain_id: 17,
+        pos: Pos2::new(60.0, 60.0),
+    });
+    let dye_env = DyePickerEnv {
+        catalog: None,
+        presets_root: &tmp.0,
+    };
+
+    // Frame 1: measure button center
+    let mut trigger_center = Pos2::new(60.0, 20.0);
+    let _ = ctx.run(
+        RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |egui_ctx| {
+            egui::CentralPanel::default().show(egui_ctx, |ui| {
+                let before = ui.cursor().min;
+                let _ = draw_stain_swatch_popover(
+                    ui,
+                    "test_dye",
+                    17,
+                    DyeSearchSlot::Inspector,
+                    &mut ui_state,
+                    &dye_env,
+                );
+                trigger_center = Pos2::new(before.x + 30.0, before.y + 12.0);
+            });
+        },
+    );
+    // Stale fav menu cleared because popup was closed on Frame 1
+    assert!(ui_state.dye_fav_menu.is_none());
+
+    // Frame 2: right-click trigger button -> returns Some(0)
+    ui_state.dye_fav_menu = Some(DyeFavMenuState {
+        popup_salt: "test_dye".to_owned(),
+        stain_id: 17,
+        pos: Pos2::new(60.0, 60.0),
+    });
+    let mut picked = None;
+    let _ = ctx.run(
+        RawInput {
+            screen_rect: Some(screen),
+            events: vec![
+                egui::Event::PointerMoved(trigger_center),
+                egui::Event::PointerButton {
+                    pos: trigger_center,
+                    button: egui::PointerButton::Secondary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: trigger_center,
+                    button: egui::PointerButton::Secondary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+        |egui_ctx| {
+            egui::CentralPanel::default().show(egui_ctx, |ui| {
+                picked = draw_stain_swatch_popover(
+                    ui,
+                    "test_dye",
+                    17,
+                    DyeSearchSlot::Inspector,
+                    &mut ui_state,
+                    &dye_env,
+                );
+            });
+        },
+    );
+    assert_eq!(picked, Some(0));
+    assert!(ui_state.dye_fav_menu.is_none());
 }

@@ -5,7 +5,8 @@ use crate::assets::tex::{
 };
 use crate::catalog::search::{
     CatalogQuery, SpecialFilter, contains_hangul_jamo, extract_hangul_chosung, fold_text,
-    infer_furniture_sub_tags, search_furniture, slice_vase_range, sort_stains,
+    infer_furniture_sub_tags, infer_furniture_sub_tags_for_langs, search_furniture,
+    slice_vase_range, sort_stains,
 };
 use crate::catalog::types::{
     DistrictDefaultPreset, FurnitureEntry, FurnitureSubTags, MaterialChoiceEntry,
@@ -609,4 +610,294 @@ fn raw_tex_premul_decode_and_box_downscale() {
         ]
     );
     assert_eq!(downscale_box_premul(&down, 2, 2), down);
+}
+
+#[test]
+fn sub_tagger_prevents_cross_language_and_substring_false_positives() {
+    let moonlit = infer_furniture_sub_tags_for_langs(
+        "Imitation Moonlit Window",
+        ExhLang::En,
+        "イミテーション・ムーンライトウィンドウ",
+        Some(ExhLang::Ja),
+        SpecialBehavior::None,
+    );
+    assert_eq!(moonlit, FurnitureSubTags::FAUX_WINDOW);
+    assert_eq!(
+        infer_furniture_sub_tags(
+            "Imitation Moonlit Window",
+            "イミテーション・ムーンライトウィンドウ",
+            SpecialBehavior::None,
+        ),
+        FurnitureSubTags::FAUX_WINDOW
+    );
+
+    let candlelit = infer_furniture_sub_tags_for_langs(
+        "Candlelit Sundries",
+        ExhLang::En,
+        "サンドリーキャンドルセット",
+        Some(ExhLang::Ja),
+        SpecialBehavior::None,
+    );
+    assert_eq!(candlelit, FurnitureSubTags::LIGHTING);
+    assert_eq!(
+        infer_furniture_sub_tags_for_langs(
+            "Candlelit Sundries",
+            ExhLang::En,
+            "",
+            None,
+            SpecialBehavior::None,
+        ),
+        FurnitureSubTags::LIGHTING
+    );
+
+    let broken_heart_chair = infer_furniture_sub_tags_for_langs(
+        "Broken Heart Chair (Right)",
+        ExhLang::En,
+        "ライトハートチェア",
+        Some(ExhLang::Ja),
+        SpecialBehavior::InteractiveSwitch,
+    );
+    assert_eq!(broken_heart_chair, FurnitureSubTags::SEATING);
+
+    let skylight = infer_furniture_sub_tags_for_langs(
+        "Imitation Wooden Skylight",
+        ExhLang::En,
+        "イミテーション・ウッドルーフウィンドウ",
+        Some(ExhLang::Ja),
+        SpecialBehavior::None,
+    );
+    assert_eq!(skylight, FurnitureSubTags::FAUX_WINDOW);
+
+    let platform_bed = infer_furniture_sub_tags_for_langs(
+        "Everkeep Platform Bed",
+        ExhLang::En,
+        "エバーキープ・ローベッド",
+        Some(ExhLang::Ja),
+        SpecialBehavior::None,
+    );
+    assert_eq!(platform_bed, FurnitureSubTags::SEATING);
+
+    let crafting_bench = infer_furniture_sub_tags_for_langs(
+        "Woodworking Bench",
+        ExhLang::En,
+        "ウッドワークベンチ",
+        Some(ExhLang::Ja),
+        SpecialBehavior::CraftingFacility { class_param: 1 },
+    );
+    assert_eq!(crafting_bench, FurnitureSubTags::NONE);
+}
+
+#[test]
+fn sub_tagger_rejects_substring_and_cross_language_traps() {
+    let zero_tag_cases = [
+        ("Cottage Roof Decor", ExhLang::En, "", None),
+        (
+            "Terracotta Pot",
+            ExhLang::En,
+            "素焼きの壺",
+            Some(ExhLang::Ja),
+        ),
+        ("Monarch's Research Notes", ExhLang::En, "", None),
+        ("Flowerbed Planter", ExhLang::En, "", None),
+        (
+            "Wildflower Bed",
+            ExhLang::En,
+            "ワイルドグラスガーデン",
+            Some(ExhLang::Ja),
+        ),
+        (
+            "Combed Wool Rug",
+            ExhLang::En,
+            "コームドウールラグ",
+            Some(ExhLang::Ja),
+        ),
+        (
+            "Archon Egg Pile",
+            ExhLang::En,
+            "アルコンエッグス",
+            Some(ExhLang::Ja),
+        ),
+        (
+            "Manor Marching Horn",
+            ExhLang::En,
+            "御用邸のホルン",
+            Some(ExhLang::Ja),
+        ),
+        (
+            "Fat Cat Bank",
+            ExhLang::En,
+            "ファットキャット・コインバンク",
+            Some(ExhLang::Ja),
+        ),
+        (
+            "First Chair's Trumpet",
+            ExhLang::En,
+            "首席奏者のトランペット",
+            Some(ExhLang::Ja),
+        ),
+        (
+            "Adventuring Pack",
+            ExhLang::En,
+            "アドベンチャラーバッグ",
+            Some(ExhLang::Ja),
+        ),
+        (
+            "Miniature Aetheryte",
+            ExhLang::En,
+            "プライベート・エーテライト",
+            Some(ExhLang::Ja),
+        ),
+        (
+            "Trophy of Light",
+            ExhLang::En,
+            "トロフィー・オブ・ライト",
+            Some(ExhLang::Ja),
+        ),
+        (
+            "Starlight Wreath",
+            ExhLang::En,
+            "スターライトリース",
+            Some(ExhLang::Ja),
+        ),
+        (
+            "Storm Trophy (Right)",
+            ExhLang::En,
+            "ロミンサントロフィー・ライト",
+            Some(ExhLang::Ja),
+        ),
+        (
+            "Little Ladies' Day Banner",
+            ExhLang::En,
+            "プリンセスデーバナー",
+            Some(ExhLang::Ja),
+        ),
+        (
+            "Cosmomodule Floor Panel",
+            ExhLang::En,
+            "コスモフロアパネル",
+            Some(ExhLang::Ja),
+        ),
+        (
+            "Azim Steppe Phasmascape",
+            ExhLang::En,
+            "マジックランドスケープ:アジムステップ",
+            Some(ExhLang::Ja),
+        ),
+        (
+            "Lavender Beds Phasmascape",
+            ExhLang::En,
+            "マジックランドスケープ:ラベンダーベッド",
+            Some(ExhLang::Ja),
+        ),
+        ("Zimmerer-Werkbank", ExhLang::De, "", None),
+        ("Stolperville-Regenbogen", ExhLang::De, "", None),
+        ("Vitrine vide", ExhLang::Fr, "", None),
+    ];
+    for (name, lang, alias, alias_lang) in zero_tag_cases {
+        let got = infer_furniture_sub_tags_for_langs(
+            name,
+            lang,
+            alias,
+            alias_lang,
+            SpecialBehavior::None,
+        );
+        assert_eq!(
+            got,
+            FurnitureSubTags::NONE,
+            "unexpected sub-tags {got:#x} for {name:?} ({lang:?}) / {alias:?}"
+        );
+    }
+}
+
+#[test]
+fn sub_tagger_matches_genuine_furniture_across_five_languages() {
+    let cases = [
+        // English
+        ("Wooden Loft", ExhLang::En, FurnitureSubTags::LOFT),
+        ("Marble Archway", ExhLang::En, FurnitureSubTags::PARTITION),
+        ("Pendant Light", ExhLang::En, FurnitureSubTags::LIGHTING),
+        ("Floor Light", ExhLang::En, FurnitureSubTags::LIGHTING),
+        ("Wall Light", ExhLang::En, FurnitureSubTags::LIGHTING),
+        ("Ceiling Light", ExhLang::En, FurnitureSubTags::LIGHTING),
+        ("Table Light", ExhLang::En, FurnitureSubTags::LIGHTING),
+        ("Faux Window", ExhLang::En, FurnitureSubTags::FAUX_WINDOW),
+        ("Wooden Staircase", ExhLang::En, FurnitureSubTags::STAGE),
+        ("Riviera Armchair", ExhLang::En, FurnitureSubTags::SEATING),
+        ("Storm Utility Cot", ExhLang::En, FurnitureSubTags::SEATING),
+        // Korean
+        ("나무 로프트", ExhLang::Ko, FurnitureSubTags::LOFT),
+        ("화이트 파티션", ExhLang::Ko, FurnitureSubTags::PARTITION),
+        ("양초 잡화", ExhLang::Ko, FurnitureSubTags::LIGHTING),
+        ("모조 달빛 창문", ExhLang::Ko, FurnitureSubTags::FAUX_WINDOW),
+        ("나무 계단", ExhLang::Ko, FurnitureSubTags::STAGE),
+        ("라노시아 의자", ExhLang::Ko, FurnitureSubTags::SEATING),
+        // Japanese
+        ("ウッドロフト", ExhLang::Ja, FurnitureSubTags::LOFT),
+        ("障子衝立", ExhLang::Ja, FurnitureSubTags::PARTITION),
+        ("スポットライト", ExhLang::Ja, FurnitureSubTags::LIGHTING),
+        ("フロアライト", ExhLang::Ja, FurnitureSubTags::LIGHTING),
+        ("ペンダントライト", ExhLang::Ja, FurnitureSubTags::LIGHTING),
+        ("白銀置行燈", ExhLang::Ja, FurnitureSubTags::LIGHTING),
+        ("石灯篭", ExhLang::Ja, FurnitureSubTags::LIGHTING),
+        ("だまし窓", ExhLang::Ja, FurnitureSubTags::FAUX_WINDOW),
+        ("複製サレタ階段", ExhLang::Ja, FurnitureSubTags::STAGE),
+        ("ラノシアン・ベッド", ExhLang::Ja, FurnitureSubTags::SEATING),
+        // German
+        ("Hölzerne Empore", ExhLang::De, FurnitureSubTags::LOFT),
+        (
+            "Riviera-Raumteiler",
+            ExhLang::De,
+            FurnitureSubTags::PARTITION,
+        ),
+        (
+            "Schiebetür-Trennwand",
+            ExhLang::De,
+            FurnitureSubTags::PARTITION,
+        ),
+        ("Inferno-Wandlampe", ExhLang::De, FurnitureSubTags::LIGHTING),
+        ("Riviera-Stehlampe", ExhLang::De, FurnitureSubTags::LIGHTING),
+        (
+            "Schlichtes Bogenfenster",
+            ExhLang::De,
+            FurnitureSubTags::FAUX_WINDOW,
+        ),
+        ("Holztreppe", ExhLang::De, FurnitureSubTags::STAGE),
+        (
+            "Ronka-Schaukelstuhl",
+            ExhLang::De,
+            FurnitureSubTags::SEATING,
+        ),
+        ("Oasen-Bank", ExhLang::De, FurnitureSubTags::SEATING),
+        // French
+        ("Mezzanine en bois", ExhLang::Fr, FurnitureSubTags::LOFT),
+        (
+            "Cloison en marbre",
+            ExhLang::Fr,
+            FurnitureSubTags::PARTITION,
+        ),
+        (
+            "Lampe murale suspendue",
+            ExhLang::Fr,
+            FurnitureSubTags::LIGHTING,
+        ),
+        (
+            "Imitation de fenêtre au clair de lune",
+            ExhLang::Fr,
+            FurnitureSubTags::FAUX_WINDOW,
+        ),
+        ("Escalier en bois", ExhLang::Fr, FurnitureSubTags::STAGE),
+        ("Lit en acajou", ExhLang::Fr, FurnitureSubTags::SEATING),
+        (
+            "Chaise en bois noscéenne",
+            ExhLang::Fr,
+            FurnitureSubTags::SEATING,
+        ),
+    ];
+    for (name, lang, expected) in cases {
+        let got = infer_furniture_sub_tags_for_langs(name, lang, "", None, SpecialBehavior::None);
+        assert_eq!(
+            got, expected,
+            "wrong sub-tags for {name:?} ({lang:?}): got {got:#x}, expected {expected:#x}"
+        );
+    }
 }

@@ -9,7 +9,7 @@ use crate::editor::document::{PlacedObject, Transform3D, normalize_yaw};
 use crate::editor::transforms::{AlignMode, Axis, CoordSpace, RotationPivot};
 use crate::scene::ids::{ObjectId, ZoneScope};
 
-use super::dye_picker::draw_stain_swatch_popover;
+use super::dye_picker::{DyePickerEnv, DyeSearchSlot, draw_stain_swatch_popover};
 use super::icons::{
     IconKind, dropdown_box_button, frameless_icon_button, icon_text_button, paint_inline_icon_label,
 };
@@ -305,8 +305,7 @@ fn draw_single_transform_card(
                         let resp = ui.add(
                             egui::DragValue::new(&mut tf.pos[idx])
                                 .speed(0.02)
-                                .fixed_decimals(3)
-                                .suffix(" m"),
+                                .fixed_decimals(3),
                         );
                         any_started |= resp.drag_started();
                         any_stopped |= resp.drag_stopped();
@@ -408,7 +407,7 @@ fn draw_nudge_controls(
         for (lbl, delta) in nudges {
             if ui
                 .small_button(lbl)
-                .on_hover_text(format!("{step}m 스냅 이동"))
+                .on_hover_text(format!("{step} 스냅 이동"))
                 .clicked()
             {
                 commands.push(EditorUiCommand::TranslateSelected {
@@ -458,12 +457,17 @@ fn draw_single_stain_card(
             return;
         }
         ui.add_enabled_ui(!is_locked, |ui| {
+            let dye_env = DyePickerEnv {
+                catalog: data.catalog,
+                presets_root: data.repo.root(),
+            };
             if let Some(stain) = draw_stain_swatch_popover(
                 ui,
                 "mp_insp_single_dye",
                 obj.stain,
-                data.catalog,
-                &mut state.inspector.dye_search,
+                DyeSearchSlot::Inspector,
+                state,
+                &dye_env,
             ) && stain != obj.stain
             {
                 commands.push(EditorUiCommand::DyeSelected { stain });
@@ -1064,8 +1068,7 @@ fn draw_multi_relative_transform_card(
                         let resp = ui.add(
                             egui::DragValue::new(&mut delta_pos[idx])
                                 .speed(0.02)
-                                .fixed_decimals(3)
-                                .suffix(" m"),
+                                .fixed_decimals(3),
                         );
                         started |= resp.drag_started();
                         stopped |= resp.drag_stopped();
@@ -1301,12 +1304,17 @@ fn draw_multi_batch_dye_card(
         ui.set_width(ui.available_width());
         ui.label(RichText::new("일괄 염색 (Batch Dye)").strong());
         ui.add_enabled_ui(can_edit, |ui| {
+            let dye_env = DyePickerEnv {
+                catalog: data.catalog,
+                presets_root: data.repo.root(),
+            };
             if let Some(stain) = draw_stain_swatch_popover(
                 ui,
                 "mp_insp_batch_dye",
                 0,
-                data.catalog,
-                &mut state.inspector.dye_search,
+                DyeSearchSlot::Inspector,
+                state,
+                &dye_env,
             ) {
                 commands.push(EditorUiCommand::DyeSelected { stain });
             }

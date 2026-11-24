@@ -6,7 +6,7 @@ use crate::catalog::types::{FixtureEntry, FixtureSlotKind};
 use crate::db::StoredHouseInterior;
 use crate::scene::ids::{HouseSize, ZoneScope};
 
-use super::dye_picker::draw_stain_swatch_popover;
+use super::dye_picker::{DyePickerEnv, DyeSearchSlot, draw_stain_swatch_popover};
 use super::icons::dropdown_box_button;
 use super::{
     ALL_DISTRICTS, EditorUiCommand, EditorUiContext, EditorUiState, FixtureFloorTab, GLASS_ACCENT,
@@ -218,12 +218,17 @@ fn draw_window_door_section(
             fixtures.window_style = win_id as u16;
             *changed = true;
         }
+        let dye_env = DyePickerEnv {
+            catalog: data.catalog,
+            presets_root: data.repo.root(),
+        };
         if let Some(stain) = draw_stain_swatch_popover(
             ui,
             "mp_fix_window_stain",
             fixtures.window_stain,
-            data.catalog,
-            &mut state.fixtures.window_stain_search,
+            DyeSearchSlot::FixtureWindow,
+            state,
+            &dye_env,
         ) && stain != fixtures.window_stain
         {
             fixtures.window_stain = stain;
@@ -252,8 +257,9 @@ fn draw_window_door_section(
             ui,
             "mp_fix_door_stain",
             fixtures.door_stain,
-            data.catalog,
-            &mut state.fixtures.door_stain_search,
+            DyeSearchSlot::FixtureDoor,
+            state,
+            &dye_env,
         ) && stain != fixtures.door_stain
         {
             fixtures.door_stain = stain;

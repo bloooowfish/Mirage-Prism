@@ -1,6 +1,6 @@
-use std::f32::consts::TAU;
+use std::f32::consts::{FRAC_PI_2, TAU};
 
-use egui::epaint::PathShape;
+use egui::epaint::{Mesh, PathShape};
 use egui::{
     Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, TextStyle, Vec2,
 };
@@ -31,6 +31,8 @@ pub enum IconKind {
     NoDye,
     FontSize,
     HudHide,
+    Star,
+    StarOutline,
 }
 
 struct IconCanvas {
@@ -102,6 +104,8 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Co
         IconKind::NoDye => paint_no_dye(painter, &c),
         IconKind::FontSize => paint_font_size(painter, &c),
         IconKind::HudHide => paint_hud_hide(painter, &c, color),
+        IconKind::Star => paint_star(painter, &c, color, true),
+        IconKind::StarOutline => paint_star(painter, &c, color, false),
     }
 }
 
@@ -306,6 +310,43 @@ fn paint_hud_hide(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
         true,
     );
     painter.circle_filled(c.pt(0.50, 0.50), (c.side * 0.10).max(1.3), color);
+}
+
+fn paint_star(painter: &egui::Painter, c: &IconCanvas, color: Color32, filled: bool) {
+    let center = c.pt(0.50, 0.52);
+    let r_out = c.side * 0.43;
+    let r_in = c.side * 0.19;
+    let mut ring = Vec::with_capacity(10);
+    for k in 0..10 {
+        let ang = -FRAC_PI_2 + (k as f32) * (TAU / 10.0);
+        let r = if k % 2 == 0 { r_out } else { r_in };
+        let (sin_a, cos_a) = ang.sin_cos();
+        ring.push(Pos2::new(center.x + cos_a * r, center.y + sin_a * r));
+    }
+    if filled {
+        let mut mesh = Mesh::default();
+        mesh.colored_vertex(center, color);
+        for &pt in &ring {
+            mesh.colored_vertex(pt, color);
+        }
+        for k in 0..10u32 {
+            mesh.add_triangle(0, 1 + k, 1 + ((k + 1) % 10));
+        }
+        painter.add(Shape::mesh(mesh));
+        painter.add(Shape::Path(PathShape {
+            points: ring,
+            closed: true,
+            fill: Color32::TRANSPARENT,
+            stroke: Stroke::new((c.stroke.width * 0.65).clamp(0.9, 1.4), color).into(),
+        }));
+    } else {
+        painter.add(Shape::Path(PathShape {
+            points: ring,
+            closed: true,
+            fill: Color32::TRANSPARENT,
+            stroke: c.stroke.into(),
+        }));
+    }
 }
 
 pub fn icon_button(

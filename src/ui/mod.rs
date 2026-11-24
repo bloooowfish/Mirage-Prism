@@ -315,6 +315,7 @@ impl UiOverlay {
             if let Some(prefs) = editor::ui_prefs::load_ui_prefs(editor_ctx.repo.root()) {
                 editor_state.set_font_size_px(prefs.font_size_px);
                 editor_state.ui_scale_override = prefs.ui_scale_override;
+                editor_state.favorite_stains = prefs.favorite_stains;
                 self.set_ui_scale_override(prefs.ui_scale_override);
             }
         }

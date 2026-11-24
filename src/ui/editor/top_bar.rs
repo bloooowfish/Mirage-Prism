@@ -276,7 +276,7 @@ fn draw_grid_snap_popover(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let label = match snap.grid_step {
-        Some(step) => format!("그리드 {step}m"),
+        Some(step) => format!("그리드 {step}"),
         None => "그리드 Off".to_owned(),
     };
     let popup_id = ui.make_persistent_id("mp_grid_snap_popup");
@@ -308,7 +308,7 @@ fn draw_grid_snap_popover(
             }
             for step in GRID_STEPS {
                 let selected = snap.grid_step.is_some_and(|s| (s - step).abs() < 1e-4);
-                if ui.selectable_label(selected, format!("{step} m")).clicked() {
+                if ui.selectable_label(selected, format!("{step}")).clicked() {
                     commands.push(EditorUiCommand::SetSnapSettings(SnapSettings {
                         grid_step: Some(step),
                         ..snap

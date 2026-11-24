@@ -1,6 +1,8 @@
+use std::path::Path;
+
 use egui::{
-    Color32, CornerRadius, FontId, PopupCloseBehavior, Pos2, Rect, RichText, Stroke, TextStyle,
-    Vec2,
+    Color32, CornerRadius, FontId, Frame, Margin, PopupCloseBehavior, Pos2, Rect, RichText, Stroke,
+    TextStyle, Vec2,
 };
 
 use crate::catalog::HousingCatalog;
@@ -8,10 +10,48 @@ use crate::catalog::search::fold_text;
 use crate::catalog::types::StainEntry;
 
 use super::icons::{IconKind, frameless_icon_button, icon_text_full_width_button, paint_icon};
-use super::{GLASS_ACCENT, GLASS_BORDER, GLASS_MUTED, matches_folded_query};
+use super::{
+    DyeFavMenuState, EditorUiState, GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER, GLASS_MUTED,
+    GLASS_TEXT, matches_folded_query,
+};
 
 const SHADE_ORDER: [u8; 8] = [2, 4, 5, 6, 7, 8, 9, 10];
 const SWATCH_COLS: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DyeSearchSlot {
+    Inspector,
+    FixtureWindow,
+    FixtureDoor,
+}
+
+pub struct DyePickerEnv<'a> {
+    pub catalog: Option<&'a HousingCatalog>,
+    pub presets_root: &'a Path,
+}
+
+#[derive(Default)]
+struct PaletteOutcome {
+    picked: Option<u8>,
+    right_clicked: Option<(u8, Pos2)>,
+}
+
+impl PaletteOutcome {
+    fn merge(&mut self, other: Self) {
+        if other.picked.is_some() {
+            self.picked = other.picked;
+        }
+        if other.right_clicked.is_some() {
+            self.right_clicked = other.right_clicked;
+        }
+    }
+}
+
+struct SwatchGridCtx<'a> {
+    current_stain: u8,
+    favorite_stains: &'a [u8],
+    suppress_instant_tip: bool,
+}
 
 pub fn shade_group_label(shade: u8) -> &'static str {
     match shade {
@@ -50,39 +90,190 @@ pub fn stain_display_name(stain_id: u8, catalog: Option<&HousingCatalog>) -> Str
         .unwrap_or_else(|| format!("Stain #{stain_id}"))
 }
 
+fn is_fav_menu_for(menu: &Option<DyeFavMenuState>, id_salt: &str) -> bool {
+    menu.as_ref().is_some_and(|m| m.popup_salt == id_salt)
+}
+
+fn clear_stale_fav_menu(menu: &mut Option<DyeFavMenuState>, id_salt: &str) {
+    if is_fav_menu_for(menu, id_salt) {
+        *menu = None;
+    }
+}
+
 /// Renders a compact swatch button + popover palette for selecting a housing `Stain` (`0`..=`255`).
 pub fn draw_stain_swatch_popover(
     ui: &mut egui::Ui,
     id_salt: &str,
     current_stain: u8,
-    catalog: Option<&HousingCatalog>,
-    search: &mut String,
+    search_slot: DyeSearchSlot,
+    state: &mut EditorUiState,
+    env: &DyePickerEnv<'_>,
 ) -> Option<u8> {
     let popup_id = ui.make_persistent_id(id_salt);
-    let btn_resp = draw_stain_trigger_button(ui, current_stain, catalog);
+    let btn_resp = draw_stain_trigger_button(ui, current_stain, env.catalog);
+
+    if btn_resp.secondary_clicked() {
+        if ui.memory(|m| m.is_popup_open(popup_id)) {
+            ui.memory_mut(|m| m.close_popup());
+        }
+        state.dye_fav_menu = None;
+        return Some(0);
+    }
+
     if btn_resp.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup_id));
     }
+
+    if !ui.memory(|m| m.is_popup_open(popup_id)) {
+        clear_stale_fav_menu(&mut state.dye_fav_menu, id_salt);
+        return None;
+    }
+
+    let mut fav_menu_open = is_fav_menu_for(&state.dye_fav_menu, id_salt);
+    if fav_menu_open && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        state.dye_fav_menu = None;
+        fav_menu_open = false;
+    }
+
+    let close_behavior = if fav_menu_open {
+        PopupCloseBehavior::IgnoreClicks
+    } else {
+        PopupCloseBehavior::CloseOnClickOutside
+    };
 
     let body_sz = active_body_font_size(ui);
     let swatch_size = (body_sz * 1.55).round().clamp(20.0, 28.0);
     let popup_w = (SWATCH_COLS as f32 * (swatch_size + 4.0) + 28.0).max(236.0);
     let mut picked = None;
-    egui::popup_below_widget(
-        ui,
-        popup_id,
-        &btn_resp,
-        PopupCloseBehavior::CloseOnClickOutside,
-        |ui| {
-            ui.set_min_width(popup_w);
-            ui.set_max_width(popup_w + 16.0);
-            if let Some(new_stain) = draw_dye_palette_contents(ui, current_stain, catalog, search) {
-                picked = Some(new_stain);
-                ui.memory_mut(|m| m.close_popup());
-            }
-        },
-    );
+    let mut just_opened_fav_menu = false;
+
+    egui::popup_below_widget(ui, popup_id, &btn_resp, close_behavior, |ui| {
+        ui.set_min_width(popup_w);
+        ui.set_max_width(popup_w + 16.0);
+        let suppress_instant_tip = state.dye_fav_menu.is_some();
+        let search = match search_slot {
+            DyeSearchSlot::Inspector => &mut state.inspector.dye_search,
+            DyeSearchSlot::FixtureWindow => &mut state.fixtures.window_stain_search,
+            DyeSearchSlot::FixtureDoor => &mut state.fixtures.door_stain_search,
+        };
+        let outcome = draw_dye_palette_contents(
+            ui,
+            current_stain,
+            env.catalog,
+            search,
+            &state.favorite_stains,
+            suppress_instant_tip,
+        );
+        if let Some(new_stain) = outcome.picked {
+            picked = Some(new_stain);
+            state.dye_fav_menu = None;
+            ui.memory_mut(|m| m.close_popup());
+        } else if let Some((stain_id, pos)) = outcome.right_clicked {
+            state.dye_fav_menu = Some(DyeFavMenuState {
+                popup_salt: id_salt.to_owned(),
+                stain_id,
+                pos,
+            });
+            just_opened_fav_menu = true;
+        }
+    });
+
+    if !ui.memory(|m| m.is_popup_open(popup_id)) {
+        clear_stale_fav_menu(&mut state.dye_fav_menu, id_salt);
+        return picked;
+    }
+
+    if is_fav_menu_for(&state.dye_fav_menu, id_salt) {
+        draw_dye_fav_context_menu(
+            ui,
+            id_salt,
+            popup_id,
+            &btn_resp,
+            just_opened_fav_menu,
+            state,
+            env,
+        );
+    }
+
     picked
+}
+
+fn draw_dye_fav_context_menu(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    popup_id: egui::Id,
+    btn_resp: &egui::Response,
+    just_opened: bool,
+    state: &mut EditorUiState,
+    env: &DyePickerEnv<'_>,
+) {
+    let Some(menu) = state.dye_fav_menu.clone() else {
+        return;
+    };
+    let is_fav = state.favorite_stains.contains(&menu.stain_id);
+    let stain_name = stain_display_name(menu.stain_id, env.catalog);
+    let menu_w = (active_body_font_size(ui) * 12.5)
+        .round()
+        .clamp(168.0, 240.0);
+    let mut toggled = false;
+
+    let area_resp = egui::Area::new(egui::Id::new(("mp_dye_fav_menu", id_salt)))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(menu.pos)
+        .show(ui.ctx(), |ui| {
+            fav_menu_frame().show(ui, |ui| {
+                ui.set_min_width(menu_w);
+                ui.set_max_width(menu_w + 48.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let (swatch_rect, _) =
+                        ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+                    paint_swatch_box(ui.painter(), swatch_rect, menu.stain_id, env.catalog, false);
+                    ui.label(RichText::new(&stain_name).strong().color(GLASS_TEXT));
+                    ui.label(
+                        RichText::new(format!("(#{})", menu.stain_id))
+                            .small()
+                            .color(GLASS_MUTED),
+                    );
+                });
+                ui.add_space(6.0);
+                let (icon, label, color) = if is_fav {
+                    (IconKind::Close, "즐겨찾기에서 제거", GLASS_MUTED)
+                } else {
+                    (IconKind::Star, "즐겨찾기에 추가", GLASS_AMBER)
+                };
+                if icon_text_full_width_button(ui, false, icon, label, color, "").clicked() {
+                    toggled = true;
+                }
+            });
+        });
+
+    if toggled {
+        state.toggle_favorite_stain(menu.stain_id, env.presets_root);
+        state.dye_fav_menu = None;
+        return;
+    }
+
+    if !just_opened && area_resp.response.clicked_elsewhere() {
+        state.dye_fav_menu = None;
+        let click_pos = ui.input(|i| i.pointer.interact_pos());
+        let popup_rect = ui.ctx().memory(|m| m.area_rect(popup_id));
+        let outside_popup = match (click_pos, popup_rect) {
+            (Some(p), Some(r)) => !r.contains(p),
+            _ => true,
+        };
+        if outside_popup && btn_resp.clicked_elsewhere() {
+            ui.memory_mut(|m| m.close_popup());
+        }
+    }
+}
+
+fn fav_menu_frame() -> Frame {
+    Frame::new()
+        .fill(Color32::from_rgba_premultiplied(16, 20, 29, 248))
+        .stroke(Stroke::new(1.0, GLASS_ACCENT.gamma_multiply(0.55)))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(8))
 }
 
 fn active_body_font_size(ui: &egui::Ui) -> f32 {
@@ -150,16 +341,23 @@ fn draw_stain_trigger_button(
             Color32::WHITE
         },
     );
-    resp.on_hover_text(format!("{name} (#{stain_id}) — 클릭하여 염색 선택"))
+    let tip = if stain_id != 0 {
+        format!("{name} (#{stain_id}) — 좌클릭: 염색 선택 · 우클릭: 염색 해제")
+    } else {
+        format!("{name} — 좌클릭: 염색 선택")
+    };
+    resp.on_hover_text(tip)
 }
 
-pub fn draw_dye_palette_contents(
+fn draw_dye_palette_contents(
     ui: &mut egui::Ui,
     current_stain: u8,
     catalog: Option<&HousingCatalog>,
     search: &mut String,
-) -> Option<u8> {
-    let mut picked = None;
+    favorite_stains: &[u8],
+    suppress_instant_tip: bool,
+) -> PaletteOutcome {
+    let mut outcome = PaletteOutcome::default();
     let body_sz = active_body_font_size(ui);
     let clear_side = (body_sz + 6.0).round().clamp(18.0, 26.0);
     ui.horizontal(|ui| {
@@ -202,46 +400,106 @@ pub fn draw_dye_palette_contents(
     )
     .clicked()
     {
-        return Some(0);
+        outcome.picked = Some(0);
+        return outcome;
     }
 
     let Some(cat) = catalog else {
         ui.add_space(4.0);
         ui.colored_label(GLASS_MUTED, "카탈로그 로딩 중...");
-        return None;
+        return outcome;
     };
 
     ui.separator();
     let query_folded = fold_text(search);
+    let grid_ctx = SwatchGridCtx {
+        current_stain,
+        favorite_stains,
+        suppress_instant_tip,
+    };
     egui::ScrollArea::vertical()
         .id_salt("mp_dye_palette_scroll")
         .max_height(300.0)
         .show(ui, |ui| {
             let mut any_shown = false;
+            if !favorite_stains.is_empty() {
+                let fav_entries =
+                    collect_favorite_entries_with(favorite_stains, &query_folded, |id| {
+                        cat.stain_by_id(id)
+                    });
+                if !fav_entries.is_empty() {
+                    any_shown = true;
+                    draw_favorites_header(ui, fav_entries.len());
+                    ui.add_space(2.0);
+                    outcome.merge(draw_swatch_grid(ui, &fav_entries, false, &grid_ctx));
+                    ui.separator();
+                    ui.add_space(2.0);
+                }
+            }
             for shade in SHADE_ORDER {
                 let entries = collect_shade_entries(&cat.stains, shade, &query_folded);
                 if entries.is_empty() {
                     continue;
                 }
                 any_shown = true;
-                if let Some(id) =
-                    draw_shade_group(ui, shade_group_label(shade), &entries, current_stain)
-                {
-                    picked = Some(id);
-                }
+                ui.label(
+                    RichText::new(shade_group_label(shade))
+                        .small()
+                        .color(GLASS_MUTED),
+                );
+                ui.add_space(2.0);
+                outcome.merge(draw_swatch_grid(ui, &entries, true, &grid_ctx));
             }
             let others = collect_other_shade_entries(&cat.stains, &query_folded);
             if !others.is_empty() {
                 any_shown = true;
-                if let Some(id) = draw_shade_group(ui, "기타", &others, current_stain) {
-                    picked = Some(id);
-                }
+                ui.label(RichText::new("기타").small().color(GLASS_MUTED));
+                ui.add_space(2.0);
+                outcome.merge(draw_swatch_grid(ui, &others, true, &grid_ctx));
             }
             if !any_shown {
                 ui.colored_label(GLASS_MUTED, "일치하는 염료가 없습니다.");
             }
         });
-    picked
+    outcome
+}
+
+fn draw_favorites_header(ui: &mut egui::Ui, count: usize) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let icon_side = (active_body_font_size(ui) * 0.78).clamp(10.0, 14.0);
+        let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(icon_side), egui::Sense::hover());
+        paint_icon(ui.painter(), icon_rect, IconKind::Star, GLASS_AMBER);
+        ui.label(
+            RichText::new(format!("즐겨찾기 ({count})"))
+                .small()
+                .color(GLASS_AMBER),
+        );
+    });
+}
+
+fn stain_matches_query(stain: &StainEntry, query_folded: &str) -> bool {
+    let id_str = stain.id.to_string();
+    matches_folded_query(
+        &stain.name_folded,
+        &stain.alias_folded,
+        &stain.chosung,
+        &id_str,
+        query_folded,
+    )
+}
+
+pub(crate) fn collect_favorite_entries_with<'a>(
+    favorite_stains: &[u8],
+    query_folded: &str,
+    lookup: impl Fn(u8) -> Option<&'a StainEntry>,
+) -> Vec<&'a StainEntry> {
+    favorite_stains
+        .iter()
+        .filter(|&&id| id != 0)
+        .filter_map(|&id| lookup(id))
+        .filter(|s| s.is_housing_applicable && stain_matches_query(s, query_folded))
+        .collect()
 }
 
 fn collect_shade_entries<'a>(
@@ -252,16 +510,7 @@ fn collect_shade_entries<'a>(
     stains
         .iter()
         .filter(|s| s.id != 0 && s.is_housing_applicable && s.shade == shade)
-        .filter(|s| {
-            let id_str = s.id.to_string();
-            matches_folded_query(
-                &s.name_folded,
-                &s.alias_folded,
-                &s.chosung,
-                &id_str,
-                query_folded,
-            )
-        })
+        .filter(|s| stain_matches_query(s, query_folded))
         .collect()
 }
 
@@ -272,51 +521,81 @@ fn collect_other_shade_entries<'a>(
     stains
         .iter()
         .filter(|s| s.id != 0 && s.is_housing_applicable && !SHADE_ORDER.contains(&s.shade))
-        .filter(|s| {
-            let id_str = s.id.to_string();
-            matches_folded_query(
-                &s.name_folded,
-                &s.alias_folded,
-                &s.chosung,
-                &id_str,
-                query_folded,
-            )
-        })
+        .filter(|s| stain_matches_query(s, query_folded))
         .collect()
 }
 
-fn draw_shade_group(
+fn draw_swatch_grid(
     ui: &mut egui::Ui,
-    title: &str,
     entries: &[&StainEntry],
-    current_stain: u8,
-) -> Option<u8> {
-    let mut picked = None;
+    show_fav_pip: bool,
+    grid: &SwatchGridCtx<'_>,
+) -> PaletteOutcome {
+    let mut outcome = PaletteOutcome::default();
     let swatch_size = (active_body_font_size(ui) * 1.55).round().clamp(20.0, 28.0);
-    ui.label(RichText::new(title).small().color(GLASS_MUTED));
-    ui.add_space(2.0);
     for chunk in entries.chunks(SWATCH_COLS) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(4.0);
             for stain in chunk {
-                let selected = stain.id == current_stain;
+                let selected = stain.id == grid.current_stain;
+                let is_fav = grid.favorite_stains.contains(&stain.id);
                 let (rect, resp) =
                     ui.allocate_exact_size(Vec2::splat(swatch_size), egui::Sense::click());
-                paint_entry_swatch(ui.painter(), rect, stain, selected || resp.hovered());
-                let tip = if stain.alias_name.is_empty() {
-                    format!("{} (#{})", stain.name, stain.id)
-                } else {
-                    format!("{} / {} (#{})", stain.name, stain.alias_name, stain.id)
-                };
-                if resp.on_hover_text(tip).clicked() {
-                    picked = Some(stain.id);
+                paint_entry_swatch(
+                    ui.painter(),
+                    rect,
+                    stain,
+                    selected || resp.hovered(),
+                    show_fav_pip && is_fav,
+                );
+                if resp.hovered() && !grid.suppress_instant_tip {
+                    show_instant_stain_tooltip(ui, stain, is_fav);
+                }
+                if resp.clicked() {
+                    outcome.picked = Some(stain.id);
+                } else if resp.secondary_clicked() {
+                    let pos = ui
+                        .input(|i| i.pointer.interact_pos())
+                        .unwrap_or_else(|| rect.right_top());
+                    outcome.right_clicked = Some((stain.id, pos));
                 }
             }
         });
         ui.add_space(3.0);
     }
     ui.add_space(4.0);
-    picked
+    outcome
+}
+
+fn show_instant_stain_tooltip(ui: &egui::Ui, stain: &StainEntry, is_fav: bool) {
+    let tip_id = egui::Id::new("mp_dye_instant_tip");
+    egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), tip_id, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (preview_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+            paint_entry_swatch(ui.painter(), preview_rect, stain, false, false);
+            ui.label(RichText::new(&stain.name).strong().color(GLASS_TEXT));
+            ui.label(
+                RichText::new(format!("(#{})", stain.id))
+                    .small()
+                    .color(GLASS_MUTED),
+            );
+            if is_fav {
+                let (star_rect, _) =
+                    ui.allocate_exact_size(Vec2::splat(13.0), egui::Sense::hover());
+                paint_icon(ui.painter(), star_rect, IconKind::Star, GLASS_AMBER);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if !is_fav {
+                let (star_rect, _) =
+                    ui.allocate_exact_size(Vec2::splat(11.0), egui::Sense::hover());
+                paint_icon(ui.painter(), star_rect, IconKind::StarOutline, GLASS_MUTED);
+            }
+            ui.label(RichText::new("우클릭: 즐겨찾기").small().color(GLASS_MUTED));
+        });
+    });
 }
 
 fn paint_swatch_box(
@@ -347,7 +626,13 @@ fn paint_swatch_box(
     );
 }
 
-fn paint_entry_swatch(painter: &egui::Painter, rect: Rect, stain: &StainEntry, highlighted: bool) {
+fn paint_entry_swatch(
+    painter: &egui::Painter,
+    rect: Rect,
+    stain: &StainEntry,
+    highlighted: bool,
+    show_fav_pip: bool,
+) {
     let color = Color32::from_rgb(stain.srgb[0], stain.srgb[1], stain.srgb[2]);
     painter.rect_filled(rect, CornerRadius::same(4), color);
     if stain.is_metallic {
@@ -357,6 +642,16 @@ fn paint_entry_swatch(painter: &egui::Painter, rect: Rect, stain: &StainEntry, h
             [sheen_a, sheen_b],
             Stroke::new(2.0, Color32::from_rgba_premultiplied(255, 255, 255, 140)),
         );
+    }
+    if show_fav_pip {
+        let pip_r = (rect.width() * 0.13).clamp(2.2, 3.4);
+        let pip_center = Pos2::new(rect.right() - pip_r - 2.0, rect.top() + pip_r + 2.0);
+        painter.circle_filled(
+            pip_center,
+            pip_r + 1.0,
+            Color32::from_rgba_premultiplied(12, 14, 20, 210),
+        );
+        painter.circle_filled(pip_center, pip_r, GLASS_AMBER);
     }
     let stroke = if highlighted {
         Stroke::new(2.0, GLASS_ACCENT)

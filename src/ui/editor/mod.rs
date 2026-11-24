@@ -131,9 +131,45 @@ pub enum CatalogViewMode {
 pub enum OutlinerFilter {
     #[default]
     All,
-    Selected,
     Hidden,
     Locked,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OutlinerSort {
+    #[default]
+    PlacementOrder,
+    NameAsc,
+    Category,
+    HeightDesc,
+    HeightAsc,
+}
+
+impl OutlinerSort {
+    pub const ALL: [Self; 5] = [
+        Self::PlacementOrder,
+        Self::NameAsc,
+        Self::Category,
+        Self::HeightDesc,
+        Self::HeightAsc,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::PlacementOrder => "배치순",
+            Self::NameAsc => "이름순",
+            Self::Category => "카테고리순",
+            Self::HeightDesc => "높은순",
+            Self::HeightAsc => "낮은순",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DyeFavMenuState {
+    pub popup_salt: String,
+    pub stain_id: u8,
+    pub pos: Pos2,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -254,6 +290,7 @@ pub struct CatalogDrawerState {
 pub struct OutlinerDrawerState {
     pub search: String,
     pub filter: OutlinerFilter,
+    pub sort: OutlinerSort,
     pub last_clicked_id: Option<ObjectId>,
 }
 
@@ -318,6 +355,8 @@ pub struct EditorUiState {
     pub font_size_px: f32,
     pub(crate) prefs_loaded: bool,
     pub ui_scale_override: Option<f32>,
+    pub favorite_stains: Vec<u8>,
+    pub dye_fav_menu: Option<DyeFavMenuState>,
     pub presets: PresetsDrawerState,
     pub catalog: CatalogDrawerState,
     pub outliner: OutlinerDrawerState,
@@ -346,6 +385,8 @@ impl EditorUiState {
             font_size_px: DEFAULT_FONT_SIZE_PX,
             prefs_loaded: false,
             ui_scale_override: None,
+            favorite_stains: Vec::new(),
+            dye_fav_menu: None,
             presets: PresetsDrawerState {
                 trash_needs_refresh: true,
                 ..PresetsDrawerState::default()
@@ -370,7 +411,22 @@ impl EditorUiState {
         ui_prefs::UiPreferences {
             font_size_px: clamp_font_size(self.font_size_px),
             ui_scale_override: self.ui_scale_override,
+            favorite_stains: ui_prefs::sanitize_favorite_stains(self.favorite_stains.clone()),
         }
+    }
+
+    pub fn toggle_favorite_stain(&mut self, stain_id: u8, presets_root: &Path) {
+        if stain_id == 0 {
+            return;
+        }
+        if let Some(pos) = self.favorite_stains.iter().position(|&id| id == stain_id) {
+            self.favorite_stains.remove(pos);
+        } else {
+            self.favorite_stains.push(stain_id);
+            self.favorite_stains =
+                ui_prefs::sanitize_favorite_stains(std::mem::take(&mut self.favorite_stains));
+        }
+        ui_prefs::save_ui_prefs(presets_root, &self.to_ui_prefs());
     }
 
     pub fn select_tab(&mut self, tab: LeftDrawerTab) {
@@ -1065,7 +1121,7 @@ fn draw_ghost_hint_pill(
                     ui.colored_label(GLASS_ACCENT, format!("배치 중: {item_name}"));
                     ui.separator();
                     ui.small(format!(
-                        "각도 {yaw_deg:.0}° · 높이 {:.2}m · {snap_label}",
+                        "각도 {yaw_deg:.0}° · 높이 {:.2} · {snap_label}",
                         ghost.elev_y
                     ));
                     ui.separator();

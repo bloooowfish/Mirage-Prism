@@ -8,7 +8,7 @@ use crate::assets::exd_fast::{
 };
 use crate::assets::{FastSqPack, SqPackReaderPool};
 use crate::catalog::search::{
-    extract_hangul_chosung, fold_text, infer_furniture_sub_tags, sort_stains,
+    extract_hangul_chosung, fold_text, infer_furniture_sub_tags_for_langs, sort_stains,
 };
 use crate::catalog::types::{
     AquariumFishCatalogEntry, AquariumTrimEntry, DistrictDefaultPreset, FixtureEntry,
@@ -667,7 +667,13 @@ fn build_furniture_entries(
         }
         let alias_name = lookup.alias_name(raw.item_id);
         let special = classify_indoor_special(raw);
-        let sub_tags = infer_furniture_sub_tags(&name, &alias_name, special);
+        let sub_tags = infer_furniture_sub_tags_for_langs(
+            &name,
+            lookup.active_lang,
+            &alias_name,
+            lookup.alias_lang,
+            special,
+        );
         let name_folded = fold_text(&name);
         let alias_folded = fold_text(&alias_name);
         let chosung = extract_hangul_chosung(&name);
@@ -704,7 +710,13 @@ fn build_furniture_entries(
         }
         let alias_name = lookup.alias_name(raw.item_id);
         let special = classify_yard_special(raw);
-        let sub_tags = infer_furniture_sub_tags(&name, &alias_name, special);
+        let sub_tags = infer_furniture_sub_tags_for_langs(
+            &name,
+            lookup.active_lang,
+            &alias_name,
+            lookup.alias_lang,
+            special,
+        );
         let name_folded = fold_text(&name);
         let alias_folded = fold_text(&alias_name);
         let chosung = extract_hangul_chosung(&name);

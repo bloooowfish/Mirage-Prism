@@ -6,7 +6,7 @@ use crate::assets::icon_loader::decode_icon_rgba8;
 use crate::assets::tex::downscale_box_premul;
 use crate::assets::{FastSqPack, GameAssets};
 use crate::catalog::search::CatalogQuery;
-use crate::catalog::types::{FixtureSlotKind, SpecialBehavior};
+use crate::catalog::types::{FixtureSlotKind, FurnitureSubTags, SpecialBehavior};
 use crate::catalog::{
     CatalogLoadState, CatalogLoader, HousingCatalog, select_alias_language, select_default_language,
 };
@@ -403,4 +403,105 @@ fn sqpack_758_icon_decode_and_background_loader_language_switch() {
         assert_eq!(switched.active_lang, alt_lang);
         assert_eq!(switched.furniture.len(), cat.furniture.len());
     }
+}
+
+#[test]
+fn sqpack_758_sub_tag_audit_has_no_cross_language_false_positives() {
+    let dir = game_dir();
+    if !dir.exists() {
+        return;
+    }
+
+    let assets = GameAssets::open(dir).expect("open GameAssets");
+    let fast = assets.fast_sqpack();
+    let mut pool = fast.new_reader_pool();
+    let available = detect_available_languages(&fast, &mut pool);
+
+    for &lang in &available {
+        let catalog = HousingCatalog::build_from_sqpack(&fast, Some(lang))
+            .unwrap_or_else(|err| panic!("build catalog for {lang:?}: {err}"));
+
+        let moonlit = catalog
+            .furniture_by_catalog(ZoneScope::Interior, 1383)
+            .expect("Imitation Moonlit Window (cat 1383)");
+        assert_eq!(
+            moonlit.sub_tags,
+            FurnitureSubTags::FAUX_WINDOW,
+            "Imitation Moonlit Window ({lang:?}) must be FAUX_WINDOW only, got {:#x}",
+            moonlit.sub_tags
+        );
+
+        let candlelit = catalog
+            .furniture_by_catalog(ZoneScope::Interior, 1185)
+            .expect("Candlelit Sundries (cat 1185)");
+        assert_eq!(
+            candlelit.sub_tags,
+            FurnitureSubTags::LIGHTING,
+            "Candlelit Sundries ({lang:?}) must be LIGHTING only, got {:#x}",
+            candlelit.sub_tags
+        );
+
+        let lighting_and_seating: Vec<_> = catalog
+            .furniture
+            .iter()
+            .filter(|e| {
+                (e.sub_tags & (FurnitureSubTags::LIGHTING | FurnitureSubTags::SEATING))
+                    == (FurnitureSubTags::LIGHTING | FurnitureSubTags::SEATING)
+            })
+            .map(|e| (e.catalog_id, e.name.as_str()))
+            .collect();
+        assert!(
+            lighting_and_seating.is_empty(),
+            "unexpected LIGHTING & SEATING items for {lang:?}: {lighting_and_seating:?}"
+        );
+    }
+
+    let default_cat =
+        HousingCatalog::build_from_sqpack(&fast, None).expect("build default HousingCatalog");
+    let expected_exact = [
+        (ZoneScope::Interior, 407, FurnitureSubTags::SEATING), // Broken Heart Chair (Right)
+        (ZoneScope::Interior, 515, FurnitureSubTags::SEATING), // Authentic Broken Heart Chair (Right)
+        (ZoneScope::Interior, 1036, FurnitureSubTags::FAUX_WINDOW), // Slanted Skylight
+        (ZoneScope::Interior, 1194, FurnitureSubTags::FAUX_WINDOW), // Imitation Wooden Skylight
+        (ZoneScope::Interior, 1743, FurnitureSubTags::SEATING), // Everkeep Platform Bed
+        (ZoneScope::Interior, 16, FurnitureSubTags::NONE),     // Terracotta Pot
+        (ZoneScope::Interior, 23, FurnitureSubTags::NONE),     // Woodworking Bench
+        (ZoneScope::Interior, 239, FurnitureSubTags::NONE),    // Manor Marching Horn
+        (ZoneScope::Interior, 293, FurnitureSubTags::NONE),    // Starlight Dodo
+        (ZoneScope::Interior, 470, FurnitureSubTags::NONE),    // Combed Wool Rug
+        (ZoneScope::Interior, 490, FurnitureSubTags::NONE), // Little Ladies' Day MMXVI Advertisement
+        (ZoneScope::Interior, 797, FurnitureSubTags::NONE), // Adventuring Pack
+        (ZoneScope::Interior, 818, FurnitureSubTags::NONE), // Archon Egg Pile
+        (ZoneScope::Interior, 825, FurnitureSubTags::NONE), // Fat Cat Bank
+        (ZoneScope::Interior, 992, FurnitureSubTags::NONE), // First Chair's Trumpet
+        (ZoneScope::Interior, 1039, FurnitureSubTags::NONE), // Trophy of Light
+        (ZoneScope::Interior, 1509, FurnitureSubTags::NONE), // Lavender Beds Phasmascape
+        (ZoneScope::Exterior, 22, FurnitureSubTags::NONE),  // Miniature Aetheryte
+        (ZoneScope::Exterior, 328, FurnitureSubTags::NONE), // Wildflower Bed
+        (ZoneScope::Exterior, 359, FurnitureSubTags::NONE), // Hedge-trimmed Flower Bed
+    ];
+    for (scope, cat_id, expected) in expected_exact {
+        let entry = default_cat
+            .furniture_by_catalog(scope, cat_id)
+            .unwrap_or_else(|| panic!("missing catalog item {scope:?}:{cat_id}"));
+        assert_eq!(
+            entry.sub_tags, expected,
+            "wrong sub-tags for {scope:?}:{cat_id} ({:?}): got {:#x}, expected {expected:#x}",
+            entry.name, entry.sub_tags
+        );
+    }
+
+    let count_tag = |bit: u16| {
+        default_cat
+            .furniture
+            .iter()
+            .filter(|e| (e.sub_tags & bit) != 0)
+            .count()
+    };
+    assert!(count_tag(FurnitureSubTags::LOFT) >= 10);
+    assert!(count_tag(FurnitureSubTags::PARTITION) >= 100);
+    assert!(count_tag(FurnitureSubTags::LIGHTING) >= 130);
+    assert!(count_tag(FurnitureSubTags::FAUX_WINDOW) >= 25);
+    assert!(count_tag(FurnitureSubTags::STAGE) >= 15);
+    assert!(count_tag(FurnitureSubTags::SEATING) >= 150);
 }

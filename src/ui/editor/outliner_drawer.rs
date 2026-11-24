@@ -4,6 +4,7 @@ use egui::{Color32, CornerRadius, Pos2, RichText, Stroke, Vec2};
 
 use crate::catalog::HousingCatalog;
 use crate::catalog::search::fold_text;
+use crate::catalog::types::PlacementCategory;
 use crate::editor::document::{ObjectGroup, PlacedObject};
 use crate::editor::selection::SelectionMode;
 use crate::scene::ids::{GroupId, ObjectId, ZoneScope};
@@ -11,9 +12,10 @@ use crate::scene::ids::{GroupId, ObjectId, ZoneScope};
 use super::dye_picker::stain_color32;
 use super::icons::{IconKind, frameless_icon_button};
 use super::{
-    EditorUiCommand, EditorUiContext, EditorUiState, GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER,
-    GLASS_CARD_BG, GLASS_CARD_SELECTED, GLASS_DANGER, GLASS_MUTED, GLASS_TEXT, OutlinerFilter,
-    clamp_font_size, draw_icon_tile, matches_folded_query, resolve_object_name,
+    DEFAULT_FONT_SIZE_PX, EditorUiCommand, EditorUiContext, EditorUiState, GLASS_ACCENT,
+    GLASS_AMBER, GLASS_BORDER, GLASS_CARD_BG, GLASS_CARD_SELECTED, GLASS_DANGER, GLASS_MUTED,
+    GLASS_TEXT, OutlinerDrawerState, OutlinerFilter, OutlinerSort, clamp_font_size, draw_icon_tile,
+    matches_folded_query, resolve_object_name,
 };
 
 pub const OUTLINER_ROW_SPACING_Y: f32 = 3.0;
@@ -23,7 +25,8 @@ pub fn outliner_row_height(font_size_px: f32) -> f32 {
     (px * 1.65 + 7.0).round().max(26.0)
 }
 
-enum OutlinerRow {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OutlinerRow {
     Group {
         group_idx: usize,
         member_ids: Vec<ObjectId>,
@@ -172,7 +175,6 @@ fn draw_outliner_search_and_filter(ui: &mut egui::Ui, state: &mut EditorUiState)
     ui.horizontal(|ui| {
         let filters = [
             (OutlinerFilter::All, "전체"),
-            (OutlinerFilter::Selected, "선택"),
             (OutlinerFilter::Hidden, "숨김"),
             (OutlinerFilter::Locked, "잠금"),
         ];
@@ -184,6 +186,20 @@ fn draw_outliner_search_and_filter(ui: &mut egui::Ui, state: &mut EditorUiState)
                 state.outliner.filter = flt;
             }
         }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let scale = clamp_font_size(state.font_size_px) / DEFAULT_FONT_SIZE_PX;
+            let sort_w = (84.0 * scale).round().clamp(78.0, 124.0);
+            egui::ComboBox::from_id_salt("mp_outliner_sort")
+                .width(sort_w)
+                .selected_text(state.outliner.sort.label())
+                .show_ui(ui, |ui| {
+                    for sort in OutlinerSort::ALL {
+                        ui.selectable_value(&mut state.outliner.sort, sort, sort.label());
+                    }
+                })
+                .response
+                .on_hover_text("아웃라이너 정렬 기준");
+        });
     });
 }
 
@@ -194,12 +210,22 @@ fn build_visible_rows(
     groups: &[ObjectGroup],
     scope: ZoneScope,
 ) -> Vec<OutlinerRow> {
-    let query = fold_text(&state.outliner.search);
+    build_outliner_rows(&state.outliner, objects, groups, scope, data.catalog)
+}
+
+pub(crate) fn build_outliner_rows(
+    outliner: &OutlinerDrawerState,
+    objects: &[PlacedObject],
+    groups: &[ObjectGroup],
+    scope: ZoneScope,
+    catalog: Option<&HousingCatalog>,
+) -> Vec<OutlinerRow> {
+    let query = fold_text(&outliner.search);
     let mut by_group: HashMap<GroupId, Vec<usize>> = HashMap::new();
     let mut ungrouped: Vec<usize> = Vec::new();
 
     for (idx, obj) in objects.iter().enumerate() {
-        if !passes_object_filter(obj, state.outliner.filter, &query, data, scope) {
+        if !passes_object_filter(obj, outliner.filter, &query, catalog, scope) {
             continue;
         }
         if let Some(gid) = obj.group_id
@@ -211,11 +237,21 @@ fn build_visible_rows(
         }
     }
 
+    let mut group_order: Vec<usize> = (0..groups.len()).collect();
+    if outliner.sort == OutlinerSort::NameAsc {
+        group_order.sort_by_cached_key(|&g_idx| {
+            let group = &groups[g_idx];
+            (fold_text(&group.name), group.id.0.get())
+        });
+    }
+
     let mut rows = Vec::with_capacity(groups.len() + objects.len());
-    for (g_idx, group) in groups.iter().enumerate() {
-        let matched = by_group.remove(&group.id).unwrap_or_default();
+    for g_idx in group_order {
+        let group = &groups[g_idx];
+        let mut matched = by_group.remove(&group.id).unwrap_or_default();
+        sort_object_indices(&mut matched, objects, scope, catalog, outliner.sort);
         let group_matches = query.is_empty() || fold_text(&group.name).contains(&query);
-        if matched.is_empty() && (!group_matches || state.outliner.filter != OutlinerFilter::All) {
+        if matched.is_empty() && (!group_matches || outliner.filter != OutlinerFilter::All) {
             continue;
         }
         let all_members: Vec<ObjectId> = objects
@@ -237,6 +273,7 @@ fn build_visible_rows(
         }
     }
 
+    sort_object_indices(&mut ungrouped, objects, scope, catalog, outliner.sort);
     for obj_idx in ungrouped {
         rows.push(OutlinerRow::Object {
             obj_idx,
@@ -246,16 +283,93 @@ fn build_visible_rows(
     rows
 }
 
+fn placement_category_rank(category: Option<PlacementCategory>) -> u8 {
+    match category {
+        Some(PlacementCategory::Floor) => 0,
+        Some(PlacementCategory::Table) => 1,
+        Some(PlacementCategory::Tabletop) => 2,
+        Some(PlacementCategory::WallMounted) => 3,
+        Some(PlacementCategory::Rug) => 4,
+        Some(PlacementCategory::OutdoorFurnishing) => 5,
+        None => 6,
+    }
+}
+
+fn sort_object_indices(
+    indices: &mut [usize],
+    objects: &[PlacedObject],
+    scope: ZoneScope,
+    catalog: Option<&HousingCatalog>,
+    sort: OutlinerSort,
+) {
+    sort_object_indices_with(
+        indices,
+        objects,
+        sort,
+        |obj| resolve_object_name(obj, scope, catalog),
+        |obj| {
+            catalog
+                .and_then(|c| c.furniture_by_catalog(scope, obj.catalog_id))
+                .map(|e| e.category)
+        },
+    );
+}
+
+pub(crate) fn sort_object_indices_with(
+    indices: &mut [usize],
+    objects: &[PlacedObject],
+    sort: OutlinerSort,
+    name_of: impl Fn(&PlacedObject) -> String,
+    category_of: impl Fn(&PlacedObject) -> Option<PlacementCategory>,
+) {
+    match sort {
+        OutlinerSort::PlacementOrder => {}
+        OutlinerSort::NameAsc => {
+            indices.sort_by_cached_key(|&idx| {
+                let obj = &objects[idx];
+                (fold_text(&name_of(obj)), obj.id.0.get())
+            });
+        }
+        OutlinerSort::Category => {
+            indices.sort_by_cached_key(|&idx| {
+                let obj = &objects[idx];
+                (
+                    placement_category_rank(category_of(obj)),
+                    fold_text(&name_of(obj)),
+                    obj.id.0.get(),
+                )
+            });
+        }
+        OutlinerSort::HeightDesc => {
+            indices.sort_by(|&a, &b| {
+                let oa = &objects[a];
+                let ob = &objects[b];
+                ob.transform.pos[1]
+                    .total_cmp(&oa.transform.pos[1])
+                    .then_with(|| oa.id.0.get().cmp(&ob.id.0.get()))
+            });
+        }
+        OutlinerSort::HeightAsc => {
+            indices.sort_by(|&a, &b| {
+                let oa = &objects[a];
+                let ob = &objects[b];
+                oa.transform.pos[1]
+                    .total_cmp(&ob.transform.pos[1])
+                    .then_with(|| oa.id.0.get().cmp(&ob.id.0.get()))
+            });
+        }
+    }
+}
+
 fn passes_object_filter(
     obj: &PlacedObject,
     filter: OutlinerFilter,
     query: &str,
-    data: &EditorUiContext<'_>,
+    catalog: Option<&HousingCatalog>,
     scope: ZoneScope,
 ) -> bool {
     let state_ok = match filter {
         OutlinerFilter::All => true,
-        OutlinerFilter::Selected => data.session.selection.contains(obj.id),
         OutlinerFilter::Hidden => obj.hidden,
         OutlinerFilter::Locked => obj.locked,
     };
@@ -270,10 +384,7 @@ fn passes_object_filter(
         return true;
     }
     let id_text = obj.catalog_id.to_string();
-    if let Some(entry) = data
-        .catalog
-        .and_then(|c| c.furniture_by_catalog(scope, obj.catalog_id))
-    {
+    if let Some(entry) = catalog.and_then(|c| c.furniture_by_catalog(scope, obj.catalog_id)) {
         return matches_folded_query(
             &entry.name_folded,
             &entry.alias_folded,
