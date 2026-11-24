@@ -1,5 +1,6 @@
 use crate::assets::GameAssets;
-use crate::db::{FurnitureRow, StoredHouseInterior};
+use crate::db::{FurnitureObjectData, FurnitureRow, StoredHouseInterior};
+use crate::scene::ids::SceneOwner;
 use crate::scene::lighting::InteriorOverrides;
 use crate::scene::sgb::SgbTimelineData;
 use crate::scene::{AnimChainStep, TableCustomOptions};
@@ -80,19 +81,14 @@ impl ItemCustomContext {
         }
     }
 
-    pub(in crate::scene) fn from_furniture_row(
+    pub(in crate::scene) fn from_object_data(
         assets: &GameAssets,
-        row: &FurnitureRow,
+        material_item_key: u16,
+        object_data: &FurnitureObjectData,
         sgb_state: u8,
     ) -> Self {
-        let aquarium = row.object_data.aquarium.as_ref().map(|aq| {
-            let trim_id = if aq.trim_item_id > 0 && aq.trim_item_id < 100 {
-                aq.trim_item_id as u8
-            } else if aq.trim_item_id > 0 {
-                1
-            } else {
-                0
-            };
+        let aquarium = object_data.aquarium.as_ref().map(|aq| {
+            let trim_id = resolve_aquarium_trim_id(aq.trim_item_id);
             let fish_ids: Vec<u32> = aq.fish_item_ids.to_vec();
             let water_id = if aq.water_param > 0 {
                 aq.water_param as u8
@@ -108,10 +104,33 @@ impl ItemCustomContext {
             }
         });
         Self {
-            material_item_key: row.material_item_key,
+            material_item_key,
             aquarium,
             sgb_state,
         }
+    }
+
+    pub(in crate::scene) fn from_furniture_row(
+        assets: &GameAssets,
+        row: &FurnitureRow,
+        sgb_state: u8,
+    ) -> Self {
+        Self::from_object_data(assets, row.material_item_key, &row.object_data, sgb_state)
+    }
+}
+
+/// Maps FFXIV 7.58 aquarium trim item IDs (`Item.FilterGroup == 33`) to SGB trim variant IDs `1..=6`.
+fn resolve_aquarium_trim_id(raw: u32) -> u8 {
+    match raw {
+        0 => 0,
+        16_065 => 1,
+        16_066 => 2,
+        17_047 => 3,
+        17_995 => 4,
+        20_774 => 5,
+        24_540 => 6,
+        1..=6 => raw as u8,
+        _ => 1,
     }
 }
 
@@ -195,15 +214,18 @@ pub(super) fn collect_client_paths_from_layer(layer: &Layer, out: &mut ClientPat
 pub(in crate::scene) struct InheritanceContext<'a> {
     pub(super) parent_world: Mat4,
     pub(super) stain_id: u8,
+    pub(super) default_stain_id: u8,
     pub(super) depth: usize,
     pub(super) parent_root_world: Option<Mat4>,
     pub(super) parent_anim_chain: &'a [AnimChainStep],
     pub(super) ctrl_mask: ChildControllerMask,
     pub(super) is_furniture: bool,
     pub(super) receives_room_brightness: bool,
+    pub(in crate::scene) owner: SceneOwner,
     pub(super) owner_furniture_id: Option<u32>,
     pub(super) layout_key: Option<crate::assets::light_clip::LayoutLightKey>,
     pub(super) is_chandelier: bool,
+    pub(in crate::scene) editor_hidden: bool,
     pub(super) tag_prefix: &'a str,
 }
 impl<'a> InheritanceContext<'a> {
@@ -229,6 +251,7 @@ impl<'a> InheritanceContext<'a> {
         Self {
             parent_world,
             stain_id,
+            default_stain_id: 0,
             depth: 0,
             layout_key: None,
             parent_root_world: None,
@@ -236,8 +259,10 @@ impl<'a> InheritanceContext<'a> {
             ctrl_mask: ChildControllerMask::default(),
             is_furniture: owner_furniture_id.is_some(),
             receives_room_brightness: true,
+            owner: SceneOwner::Shell,
             owner_furniture_id,
             is_chandelier: false,
+            editor_hidden: false,
             tag_prefix,
         }
     }
@@ -246,6 +271,7 @@ impl<'a> InheritanceContext<'a> {
 pub(super) struct LayerContext<'a> {
     pub(super) inherited: InheritanceContext<'a>,
     pub(super) stain_linear: [f32; 3],
+    pub(super) default_stain_linear: [f32; 3],
     pub(super) action: &'a LayerAction,
     pub(super) fixtures: Option<&'a StoredHouseInterior>,
     pub(super) common_behavior: Option<&'a str>,

@@ -11,15 +11,17 @@ use anyhow::Context;
 type Bounds = (Vec3, Vec3);
 
 #[derive(Default)]
-pub(in crate::renderer) struct ShadowChanges {
+pub(crate) struct ShadowChanges {
     pub lights: Vec<usize>,
     casters: Vec<(Option<u32>, Bounds)>,
+    static_retire: Vec<(Option<u32>, Bounds)>,
 }
 
 impl ShadowChanges {
     pub fn clear(&mut self) {
         self.lights.clear();
         self.casters.clear();
+        self.static_retire.clear();
     }
 
     pub fn caster(
@@ -36,11 +38,12 @@ impl ShadowChanges {
         );
     }
 
+    pub fn retire_static_caster(&mut self, owner: Option<u32>, bounds: Bounds) {
+        self.static_retire.push((owner, bounds));
+    }
+
     #[cfg(test)]
-    fn affects(&self, index: usize, light: &SceneLight) -> bool {
-        if self.lights.contains(&index) {
-            return true;
-        }
+    fn list_affects_light(list: &[(Option<u32>, Bounds)], light: &SceneLight) -> bool {
         let (_, far) = compute_shadow_near_far(light);
         // The far corners of a square orthographic frustum extend beyond its depth.
         let radius_sq = if light.shape == SceneLightShape::Flat {
@@ -49,17 +52,32 @@ impl ShadowChanges {
         } else {
             far * far
         };
-        self.casters.iter().any(|&(owner, (low, high))| {
+        list.iter().any(|&(owner, (low, high))| {
             !should_exclude_self_shadow(light.owner_furniture_id, owner)
                 && dist_sq_point_to_aabb(light.position, low, high) <= radius_sq
         })
     }
 
-    fn affects_baked(&self, entry: &BakedLocalShadow) -> bool {
-        if self.lights.contains(&entry.light_idx) {
+    #[cfg(test)]
+    fn affects(&self, index: usize, light: &SceneLight) -> bool {
+        if self.lights.contains(&index) {
             return true;
         }
-        if self.casters.is_empty() {
+        Self::list_affects_light(&self.casters, light)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn static_retire_affects(&self, light: &SceneLight) -> bool {
+        Self::list_affects_light(&self.static_retire, light)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn static_retire_count(&self) -> usize {
+        self.static_retire.len()
+    }
+
+    fn bounds_list_affects_baked(list: &[(Option<u32>, Bounds)], entry: &BakedLocalShadow) -> bool {
+        if list.is_empty() {
             return false;
         }
         let radius_sq = if entry.kind == BakedShadowKind::Plane {
@@ -73,13 +91,24 @@ impl ShadowChanges {
         } else {
             1
         };
-        self.casters.iter().any(|&(owner, (low, high))| {
+        list.iter().any(|&(owner, (low, high))| {
             !should_exclude_self_shadow(entry.owner_furniture_id, owner)
                 && dist_sq_point_to_aabb(entry.light_pos, low, high) <= radius_sq
                 && entry.face_frustums[..face_count]
                     .iter()
                     .any(|f| f.intersects_aabb(low, high))
         })
+    }
+
+    fn affects_baked(&self, entry: &BakedLocalShadow) -> bool {
+        if self.lights.contains(&entry.light_idx) {
+            return true;
+        }
+        Self::bounds_list_affects_baked(&self.casters, entry)
+    }
+
+    fn static_retire_affects_baked(&self, entry: &BakedLocalShadow) -> bool {
+        Self::bounds_list_affects_baked(&self.static_retire, entry)
     }
 }
 
@@ -196,6 +225,42 @@ impl OmniShadowBank {
     pub fn suspend(&mut self) {
         // Moving casters may cross and leave a map while shadows are disabled.
         self.last_furniture = None;
+    }
+
+    pub fn evict_light(&mut self, light_idx: usize) {
+        if let Some(slot) = self.published.get_mut(light_idx) {
+            *slot = None;
+        }
+        for i in 0..MAX_OMNI_SHADOWS {
+            let matches_assignment = self.slots[i]
+                .assignment
+                .is_some_and(|a| a.light == light_idx);
+            let matches_ready = self.slots[i]
+                .ready
+                .as_ref()
+                .is_some_and(|r| r.light_idx == light_idx);
+            if matches_assignment || matches_ready {
+                self.refresh.cancel(i);
+                self.slots[i].assignment = None;
+                self.retire_map(i);
+                self.layout[i] = None;
+            }
+        }
+    }
+
+    pub fn reset_all(&mut self) {
+        for i in 0..MAX_OMNI_SHADOWS {
+            self.refresh.cancel(i);
+            self.slots[i].assignment = None;
+            self.retire_map(i);
+            self.layout[i] = None;
+        }
+        self.published.clear();
+        self.last_camera = None;
+        self.last_furniture = None;
+        self.last_plane_hour = None;
+        self.last_plane_day = None;
+        self.light_cache.invalidate();
     }
 
     pub fn get_for_light(&self, owner: usize) -> Option<&BakedLocalShadow> {
@@ -355,18 +420,7 @@ impl OmniShadowBank {
                     self.slots[i].needs_full_bake = true;
                     self.refresh.request(i, self.revision);
                 } else {
-                    let dormant_window = l.shape == SceneLightShape::Flat
-                        && l.follows_directional_light
-                        && (!scene.env.is_day || compute_plane_skew(l, scene.env).2 <= 0.001);
-                    let caster_hit = !dormant_window
-                        && self.slots[i]
-                            .ready
-                            .as_ref()
-                            .is_some_and(|entry| scene.changes.affects_baked(entry));
-                    if caster_hit {
-                        self.slots[i].caster_dirty = true;
-                        self.refresh.request_deferred(i, self.revision);
-                    }
+                    self.check_active_slot_casters(i, l, scene);
                 }
             }
             if let Some(ready) = self.slots[i].ready.as_mut().filter(|_| same_light) {
@@ -377,6 +431,33 @@ impl OmniShadowBank {
                 ready.fade = a.fade;
             }
             self.slots[i].assignment = Some(a);
+        }
+    }
+
+    fn check_active_slot_casters(&mut self, i: usize, l: &SceneLight, scene: &ShadowScene<'_>) {
+        let dormant_window = l.shape == SceneLightShape::Flat
+            && l.follows_directional_light
+            && (!scene.env.is_day || compute_plane_skew(l, scene.env).2 <= 0.001);
+        if dormant_window {
+            return;
+        }
+        let static_retired = self.slots[i]
+            .ready
+            .as_ref()
+            .is_some_and(|entry| scene.changes.static_retire_affects_baked(entry));
+        if static_retired {
+            self.retire_static_base(i);
+            self.slots[i].caster_dirty = true;
+            self.refresh.request_deferred(i, self.revision);
+            return;
+        }
+        let caster_hit = self.slots[i]
+            .ready
+            .as_ref()
+            .is_some_and(|entry| scene.changes.affects_baked(entry));
+        if caster_hit {
+            self.slots[i].caster_dirty = true;
+            self.refresh.request_deferred(i, self.revision);
         }
     }
 

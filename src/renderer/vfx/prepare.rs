@@ -20,8 +20,45 @@ use windows::Win32::Graphics::Direct3D11::{
 mod emitters;
 mod resources;
 use super::blend::BlendStates;
-use emitters::SceneEmitters;
+use super::{VfxDecalDraw, VfxModelDraw, VfxQuadEmitter};
+pub(super) use emitters::SceneEmitters;
 use resources::{Buffers, Programs};
+
+pub(super) fn compute_vfx_masks(
+    model_draws: &[VfxModelDraw],
+    quad_emitters: &[VfxQuadEmitter],
+    decal_draws: &[VfxDecalDraw],
+) -> (u16, u16, bool) {
+    let mut bucket_mask = 0u16;
+    let mut bucket_hdr_copy_mask = 0u16;
+    for md in model_draws {
+        let bit = bucket_bit(md.render_bucket);
+        bucket_mask |= bit;
+        if md.desc.tc1.use_screen_copy {
+            bucket_hdr_copy_mask |= bit;
+        }
+    }
+    for em in quad_emitters {
+        let bit = bucket_bit(em.render_bucket);
+        bucket_mask |= bit;
+        if em.desc.tc1.use_screen_copy {
+            bucket_hdr_copy_mask |= bit;
+        }
+    }
+    let mut has_gbuffer_decals_flag = false;
+    for dd in decal_draws {
+        if dd.gbuffer_decal {
+            has_gbuffer_decals_flag = true;
+        } else {
+            let bit = bucket_bit(dd.render_bucket);
+            bucket_mask |= bit;
+            if dd.desc.tc1.use_screen_copy {
+                bucket_hdr_copy_mask |= bit;
+            }
+        }
+    }
+    (bucket_mask, bucket_hdr_copy_mask, has_gbuffer_decals_flag)
+}
 impl VfxRenderer {
     pub fn new(
         device: &ID3D11Device,
@@ -91,34 +128,8 @@ impl VfxRenderer {
         // Transient raw SqPack and prefetched MTRL buffers are no longer needed once VFX init ends.
         gpu.clear_prefetch_cache();
         assets.clear_raw_cache();
-        let mut bucket_mask = 0u16;
-        let mut bucket_hdr_copy_mask = 0u16;
-        for md in &model_draws {
-            let bit = bucket_bit(md.render_bucket);
-            bucket_mask |= bit;
-            if md.desc.tc1.use_screen_copy {
-                bucket_hdr_copy_mask |= bit;
-            }
-        }
-        for em in &quad_emitters {
-            let bit = bucket_bit(em.render_bucket);
-            bucket_mask |= bit;
-            if em.desc.tc1.use_screen_copy {
-                bucket_hdr_copy_mask |= bit;
-            }
-        }
-        let mut has_gbuffer_decals_flag = false;
-        for dd in &decal_draws {
-            if dd.gbuffer_decal {
-                has_gbuffer_decals_flag = true;
-            } else {
-                let bit = bucket_bit(dd.render_bucket);
-                bucket_mask |= bit;
-                if dd.desc.tc1.use_screen_copy {
-                    bucket_hdr_copy_mask |= bit;
-                }
-            }
-        }
+        let (bucket_mask, bucket_hdr_copy_mask, has_gbuffer_decals_flag) =
+            compute_vfx_masks(&model_draws, &quad_emitters, &decal_draws);
         let emitter_count = model_draws.len() + quad_emitters.len() + decal_draws.len();
         Ok(Self {
             vs,
@@ -141,6 +152,9 @@ impl VfxRenderer {
             native_apricot,
             sim_clock: VfxClock::default(),
             parent_anims,
+            free_parent_anims: Vec::new(),
+            owner_map: std::collections::HashMap::new(),
+            next_live_seed_idx: instances.len(),
             last_parent_anim_eval: None,
             model_draws,
             quad_emitters,

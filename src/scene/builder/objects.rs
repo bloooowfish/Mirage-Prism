@@ -2,7 +2,10 @@ use super::SceneBuilder;
 use super::animation::ObjectAnimation;
 use super::context::{InheritanceContext, ItemCustomContext, LayerAction, LayerContext};
 use crate::assets::normalize_path;
-use crate::scene::lighting::{classify_interior_bgpart_path, convert_light};
+use crate::scene::ids::SceneOwner;
+use crate::scene::lighting::{
+    classify_interior_bgpart_path, classify_interior_bgpart_slot, convert_light,
+};
 use crate::scene::{DrawItem, VfxInstance, eval_anim_chain};
 use anyhow::Result;
 use glam::Vec4;
@@ -104,6 +107,12 @@ impl SceneBuilder<'_> {
 
         let material_overrides =
             self.bg_material_overrides(&mdl_path, &meta, ctx, custom.material_item_key);
+        let item_owner = if ctx.inherited.depth == 0 && ctx.fixtures.is_some() {
+            classify_interior_bgpart_slot(&mdl_path)
+                .map_or(ctx.inherited.owner, SceneOwner::Fixture)
+        } else {
+            ctx.inherited.owner
+        };
 
         let cast_dir_shadow =
             bg.world_light_shadow_mode != ShadowMode::ForceOff && (meta.mdl_flags1 & 0x01) == 0;
@@ -123,6 +132,7 @@ impl SceneBuilder<'_> {
         } else {
             format!("{}:{}", tag_prefix, obj.name.value)
         };
+        let editor_hidden = ctx.inherited.editor_hidden;
         self.draw_items.push(DrawItem {
             receives_room_brightness: ctx.inherited.receives_room_brightness,
             mdl_path,
@@ -130,7 +140,9 @@ impl SceneBuilder<'_> {
             world: eval_world,
             root_world: eff_root_world.unwrap_or(eval_world),
             stain_linear,
+            default_stain_linear: ctx.default_stain_linear,
             is_furniture,
+            owner: item_owner,
             owner_furniture_id,
             is_chandelier,
             cast_dir_shadow,
@@ -141,7 +153,8 @@ impl SceneBuilder<'_> {
             shaft_light: None,
             emissive_override: eval_color_override,
             base_visible: step_base_vis,
-            visible: eval_vis,
+            visible: eval_vis && !editor_hidden,
+            editor_hidden,
             anim_seed,
             anim_chain: child_chain_owned,
             tag,
@@ -279,12 +292,15 @@ impl SceneBuilder<'_> {
             is_chandelier,
             post_color,
         ) {
+            sl.owner = ctx.inherited.owner;
+            sl.editor_hidden = ctx.inherited.editor_hidden;
             sl.clip_bounds = self
                 .light_clips
+                .as_ref()
                 .bounds(ctx.inherited.layout_key_for(obj.instance_id));
             sl.base_visible = step_base_vis;
             sl.base_light_active = base_light_active;
-            sl.visible = eval_light && eval_vis;
+            sl.visible = eval_light && eval_vis && !ctx.inherited.editor_hidden;
             sl.anim_seed = anim_seed;
             sl.root_world = eff_root_world.unwrap_or(eval_world);
             sl.anim_chain = child_chain_owned;
@@ -381,10 +397,12 @@ impl SceneBuilder<'_> {
                     position: pos,
                     tint,
                     from_furniture: is_furniture,
+                    owner: ctx.inherited.owner,
                     is_chandelier,
                     base_visible: step_base_vis,
                     base_vfx_active,
-                    visible: eval_active,
+                    visible: eval_active && !ctx.inherited.editor_hidden,
+                    editor_hidden: ctx.inherited.editor_hidden,
                     anim_seed,
                     anim_chain: child_chain_owned,
                 });

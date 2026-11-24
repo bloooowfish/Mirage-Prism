@@ -7,7 +7,6 @@ impl SceneGpuData {
         reset_vel: bool,
         options: RenderOptions,
     ) {
-        self.shadow_changes.clear();
         if self.animated_batch_instances.is_empty() && self.animated_lights.is_empty() {
             return;
         }
@@ -70,7 +69,7 @@ impl SceneGpuData {
                 .as_ref()
                 .map_or((true, 1.0), |b| b.evaluate(weather, eorzea_hour));
             inst.obset_emissive_weight = emissive_weight;
-            inst.visible = ev.visible && behavior_visible;
+            inst.visible = ev.visible && behavior_visible && !inst.editor_hidden;
             let moved = old_vis != inst.visible || !old_world.abs_diff_eq(ev.world, 1e-4);
             if moved {
                 any_motion = true;
@@ -148,7 +147,7 @@ impl SceneGpuData {
             let c2 = ev.world.z_axis.truncate();
             light.world_scale = ((c0.length() + c1.length() + c2.length()) / 3.0).max(0.1);
             light.plane_extents = [c0.length().max(0.01), c1.length().max(0.01)];
-            light.visible = ev.light_active && ev.visible;
+            light.visible = ev.light_active && ev.visible && !light.editor_hidden;
             if let Some(ov) = ev.light_color_override
                 && ov[3] > 0.0
             {

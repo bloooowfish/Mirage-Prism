@@ -1,7 +1,8 @@
 mod bank;
 mod refresh;
 mod submission;
-pub(super) use bank::{OmniShadowBank, ShadowChanges, ShadowScene};
+pub(crate) use bank::ShadowChanges;
+pub(super) use bank::{OmniShadowBank, ShadowScene};
 pub(super) use submission::ShadowDepthPass;
 mod selection;
 #[cfg(test)]
@@ -512,18 +513,22 @@ fn create_depth_target(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CasterFilter {
+pub(crate) enum CasterFilter {
     All,
     StaticOnly,
     DynamicOnly,
 }
 
 impl CasterFilter {
-    fn matches_instance(self, inst: &BatchInstance) -> bool {
+    pub(crate) fn matches_instance(self, inst: &BatchInstance) -> bool {
         match self {
             Self::All => true,
-            Self::StaticOnly => !inst.is_animated && inst.object_behavior.is_none(),
-            Self::DynamicOnly => inst.is_animated || inst.object_behavior.is_some(),
+            Self::StaticOnly => {
+                !inst.is_animated && inst.object_behavior.is_none() && !inst.shadow_dynamic
+            }
+            Self::DynamicOnly => {
+                inst.is_animated || inst.object_behavior.is_some() || inst.shadow_dynamic
+            }
         }
     }
 }

@@ -1,0 +1,346 @@
+pub(crate) mod fixtures;
+pub(crate) mod handles;
+pub(crate) mod pick_cache;
+pub(crate) mod splice;
+pub(crate) mod tier1;
+
+use std::collections::HashMap;
+
+use anyhow::Result;
+use glam::{Mat4, Vec3};
+
+use crate::assets::GameAssets;
+use crate::assets::light_clip::LightClipTable;
+use crate::db::StoredHouseInterior;
+use crate::editor::delta::SceneDelta;
+use crate::editor::document::AtmosphereSettings;
+use crate::editor::picking::{
+    PickHit, PickInstance, PickRay, marquee_select, pick_sorted, ray_aabb, surface_raycast,
+};
+use crate::editor::scene_adapter::SceneInput;
+use crate::renderer::Renderer;
+use crate::renderer::batches::InitialBatchMeta;
+use crate::renderer::gpu_cache::GpuCache;
+use crate::renderer::live_edit::handles::{BatchMeta, LiveHandleIndex, safe_inverse};
+use crate::renderer::live_edit::pick_cache::PickMeshCache;
+use crate::renderer::types::PreparedBatch;
+use crate::renderer::vfx::VfxRenderer;
+use crate::scene::ids::{ObjectId, SceneOwner, ZoneScope};
+use crate::scene::{FixtureMount, MdlQuickMeta, Scene};
+
+/// Resident incremental live-edit state stored strictly inside `SceneGpuData::live_edit`.
+/// Stays `None` in headless CLI (`--benchmark`, `--screenshot`) for zero overhead.
+pub(crate) struct LiveEditRuntime {
+    pub(crate) gpu: GpuCache,
+    pub(crate) index: LiveHandleIndex,
+    pub(crate) pick_cache: PickMeshCache,
+    pub(crate) mdl_meta_cache: HashMap<String, MdlQuickMeta>,
+    pub(crate) light_clips: LightClipTable,
+    pub(crate) fixture_mounts: Vec<FixtureMount>,
+    pub(crate) interior: StoredHouseInterior,
+    pub(crate) active_scope: ZoneScope,
+    pub(crate) pending_atmosphere: Option<AtmosphereSettings>,
+}
+
+impl LiveEditRuntime {
+    pub(in crate::renderer) fn from_initial_scene(
+        gpu: GpuCache,
+        scene: &Scene,
+        batches: &[PreparedBatch],
+        initial_meta: Vec<InitialBatchMeta>,
+        vfx: &mut VfxRenderer,
+    ) -> Self {
+        let scene_diag = if scene.bounds_min.is_finite() && scene.bounds_max.is_finite() {
+            (scene.bounds_max - scene.bounds_min).length()
+        } else {
+            100.0
+        };
+        let (batch_metas, default_stains): (Vec<BatchMeta>, Vec<Vec<[f32; 3]>>) = initial_meta
+            .into_iter()
+            .map(|m| {
+                (
+                    BatchMeta {
+                        key: m.key,
+                        is_bg_change_slot: m.is_bg_change_slot,
+                        default_mtrl_path: m.default_mtrl_path,
+                        texture_paths: m.texture_paths,
+                    },
+                    m.default_stains,
+                )
+            })
+            .unzip();
+
+        let owner_worlds = &scene.owner_worlds;
+        vfx.init_live_owner_index(owner_worlds);
+
+        let mut index = LiveHandleIndex::new(scene_diag);
+        index.populate_initial(
+            batches,
+            batch_metas,
+            &default_stains,
+            &scene.point_lights,
+            owner_worlds,
+        );
+        for (&owner, handle) in &mut index.handles {
+            handle.has_vfx = vfx.has_owner(owner);
+        }
+
+        Self {
+            gpu,
+            index,
+            pick_cache: PickMeshCache::new(),
+            mdl_meta_cache: scene.mdl_meta_cache.clone(),
+            light_clips: scene.light_clips.clone(),
+            fixture_mounts: scene.fixture_mounts.clone(),
+            interior: StoredHouseInterior::default(),
+            active_scope: ZoneScope::Interior,
+            pending_atmosphere: None,
+        }
+    }
+}
+
+fn collect_ray_pick_candidates(
+    renderer: &mut Renderer,
+    assets: &mut GameAssets,
+    ray: &PickRay,
+    include_shell: bool,
+) -> Vec<PickInstance> {
+    let mut candidates = Vec::new();
+    let scene_gpu = &mut renderer.scene_gpu;
+    let Some(rt) = scene_gpu.live_edit.as_mut() else {
+        return candidates;
+    };
+
+    for (bi, batch) in scene_gpu.batches.iter().enumerate() {
+        if batch.is_lightshaft || batch.instances.is_empty() {
+            continue;
+        }
+        if !batch.any_always_visible
+            && ray_aabb(ray, batch.batch_aabb_min, batch.batch_aabb_max).is_none()
+        {
+            continue;
+        }
+        let Some(Some(meta)) = rt.index.batch_meta.get(bi) else {
+            continue;
+        };
+        let mdl_path = meta.key.mdl_path.as_str();
+        let mesh_idx = meta.key.mesh_idx;
+
+        for inst in &batch.instances {
+            if !inst.visible {
+                continue;
+            }
+            if !include_shell && !matches!(inst.owner, SceneOwner::Placed(_)) {
+                continue;
+            }
+            if ray_aabb(ray, inst.aabb_min, inst.aabb_max).is_none() {
+                continue;
+            }
+            let Some(mesh_id) = rt
+                .pick_cache
+                .get_or_load_mesh_id(assets, mdl_path, mesh_idx)
+            else {
+                continue;
+            };
+            candidates.push(PickInstance {
+                owner: inst.owner,
+                world: inst.world,
+                inv_world: safe_inverse(inst.world),
+                world_aabb: (inst.aabb_min, inst.aabb_max),
+                mesh_id,
+                pickable: true,
+            });
+        }
+    }
+    candidates
+}
+
+impl Renderer {
+    #[cfg(test)]
+    pub(crate) fn pick_cache_bytes(&self) -> usize {
+        self.scene_gpu
+            .live_edit
+            .as_ref()
+            .map_or(0, |rt| rt.pick_cache.total_bytes())
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired in M3 editor UI"))]
+    pub fn is_live_edit_enabled(&self) -> bool {
+        self.scene_gpu.live_edit.is_some()
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired in M3 editor UI"))]
+    pub fn take_pending_atmosphere(&mut self) -> Option<AtmosphereSettings> {
+        self.scene_gpu
+            .live_edit
+            .as_mut()
+            .and_then(|rt| rt.pending_atmosphere.take())
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired in M3 editor UI"))]
+    pub fn owner_world_aabb(&self, owner: SceneOwner) -> Option<(Vec3, Vec3)> {
+        self.scene_gpu
+            .live_edit
+            .as_ref()
+            .and_then(|rt| rt.index.handles.get(&owner))
+            .filter(|h| h.has_valid_bounds())
+            .map(|h| h.world_aabb)
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired in M3 editor UI"))]
+    pub fn owner_instance_count(&self, owner: SceneOwner) -> usize {
+        self.scene_gpu
+            .live_edit
+            .as_ref()
+            .and_then(|rt| rt.index.handles.get(&owner))
+            .map_or(0, |h| h.instances.len())
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired in M3 editor UI"))]
+    pub fn rebuild_shell(&mut self, assets: &mut GameAssets, input: &SceneInput) -> Result<()> {
+        fixtures::rebuild_shell(self, assets, input)
+    }
+
+    /// Applies an ordered batch of Tier 1/2/3 `SceneDelta` mutations against resident GPU state.
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired in M3 editor UI"))]
+    pub fn apply_scene_deltas(
+        &mut self,
+        assets: &mut GameAssets,
+        deltas: &[SceneDelta],
+        rebuild_input: Option<&SceneInput>,
+    ) -> Result<()> {
+        if self.scene_gpu.live_edit.is_none() || deltas.is_empty() {
+            return Ok(());
+        }
+        // If any delta requires a full warm shell rebuild and `rebuild_input` is supplied,
+        // rebuild once from the authoritative post-mutation `SceneInput`.
+        if deltas
+            .iter()
+            .any(|d| matches!(d, SceneDelta::RebuildShell { .. }))
+            && let Some(input) = rebuild_input
+        {
+            return fixtures::rebuild_shell(self, assets, input);
+        }
+
+        for delta in deltas {
+            self.apply_one_delta(assets, delta)?;
+        }
+        Ok(())
+    }
+
+    fn apply_one_delta(&mut self, assets: &mut GameAssets, delta: &SceneDelta) -> Result<()> {
+        match delta {
+            SceneDelta::BeginDrag { ids, .. } => tier1::apply_begin_drag(self, ids),
+            SceneDelta::EndDrag { ids, .. } => tier1::apply_end_drag(self, ids),
+            SceneDelta::SetTransform {
+                id,
+                transform,
+                teleport,
+                ..
+            } => tier1::apply_set_transform(self, *id, transform.to_mat4(), *teleport),
+            SceneDelta::SetHidden { id, hidden, .. } => tier1::apply_set_hidden(self, *id, *hidden),
+            SceneDelta::SetStain { id, stain, .. } => {
+                tier1::apply_set_stain(self, assets, SceneOwner::Placed(*id), *stain);
+            }
+            SceneDelta::SetFixtureStain { slot, stain } => {
+                tier1::apply_set_stain(self, assets, SceneOwner::Fixture(*slot), *stain);
+            }
+            SceneDelta::UpdateAtmosphere(atmo) => {
+                if let Some(wid) = atmo.weather_id {
+                    self.sync_active_weather(wid);
+                }
+                if let Some(rt) = self.scene_gpu.live_edit.as_mut() {
+                    rt.pending_atmosphere = Some(*atmo);
+                }
+            }
+            SceneDelta::AddObject(spec) => splice::apply_add_object(self, assets, spec)?,
+            SceneDelta::RemoveObject { id, .. } => {
+                splice::remove_owner(self, SceneOwner::Placed(*id));
+            }
+            SceneDelta::ReplaceObject(spec) => splice::apply_replace_object(self, assets, spec)?,
+            SceneDelta::SetFixtureStyle {
+                slot,
+                fixture_id,
+                stain,
+            } => fixtures::apply_set_fixture_style(self, assets, *slot, *fixture_id, *stain)?,
+            SceneDelta::UpdateExteriorFixtures(_) | SceneDelta::RebuildShell { .. } => {}
+        }
+        Ok(())
+    }
+
+    /// Two-phase CPU raycast returning all deduplicated `PickHit`s sorted nearest-first.
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired in M3 editor UI"))]
+    pub fn pick_ray(
+        &mut self,
+        assets: &mut GameAssets,
+        ray: &PickRay,
+        include_shell: bool,
+    ) -> Vec<PickHit> {
+        let candidates = collect_ray_pick_candidates(self, assets, ray, include_shell);
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        let Some(rt) = self.scene_gpu.live_edit.as_ref() else {
+            return Vec::new();
+        };
+        pick_sorted(ray, &candidates, rt.pick_cache.meshes())
+    }
+
+    /// Two-phase CPU raycast returning the closest surface hit + unit normal for placement snapping.
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired in M3 editor UI"))]
+    pub fn surface_raycast(
+        &mut self,
+        assets: &mut GameAssets,
+        ray: &PickRay,
+        exclude_owners: &[SceneOwner],
+    ) -> Option<PickHit> {
+        let candidates = collect_ray_pick_candidates(self, assets, ray, true);
+        if candidates.is_empty() {
+            return None;
+        }
+        let rt = self.scene_gpu.live_edit.as_ref()?;
+        surface_raycast(ray, &candidates, rt.pick_cache.meshes(), exclude_owners)
+    }
+
+    /// Screen-space box/marquee selection over all visible `SceneOwner::Placed(id)` bounds.
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired in M3 editor UI"))]
+    pub fn marquee_select(
+        &self,
+        view_proj: Mat4,
+        rect_min_px: [f32; 2],
+        rect_max_px: [f32; 2],
+        viewport_size: [f32; 2],
+    ) -> Vec<ObjectId> {
+        let Some(rt) = self.scene_gpu.live_edit.as_ref() else {
+            return Vec::new();
+        };
+        let instances: Vec<PickInstance> = rt
+            .index
+            .handles
+            .iter()
+            .filter_map(|(&owner, handle)| {
+                if !matches!(owner, SceneOwner::Placed(_))
+                    || handle.editor_hidden
+                    || !handle.has_valid_bounds()
+                {
+                    return None;
+                }
+                Some(PickInstance {
+                    owner,
+                    world: handle.owner_world,
+                    inv_world: safe_inverse(handle.owner_world),
+                    world_aabb: handle.world_aabb,
+                    mesh_id: 0,
+                    pickable: true,
+                })
+            })
+            .collect();
+        marquee_select(
+            view_proj,
+            rect_min_px,
+            rect_max_px,
+            viewport_size,
+            &instances,
+        )
+    }
+}

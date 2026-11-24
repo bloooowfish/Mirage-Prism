@@ -193,6 +193,11 @@ impl WaterOcclusionTracker {
         Some(slot_idx)
     }
 
+    pub(super) fn invalidate(&mut self) {
+        self.cached = None;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
     pub(super) fn end_probe(
         &mut self,
         ctx: &ID3D11DeviceContext,
@@ -292,6 +297,11 @@ impl PassFrameScratch {
     pub(super) fn buckets(&self, batches: &[PreparedBatch]) -> &BatchBuckets {
         self.batch_buckets
             .get_or_init(|| BatchBuckets::from_batches(batches))
+    }
+
+    pub(super) fn invalidate_buckets(&mut self) {
+        self.batch_buckets.take();
+        self.water_occ.invalidate();
     }
 
     pub(super) fn device_context1(

@@ -2,7 +2,7 @@ mod env_slices;
 mod textures;
 pub(crate) use env_slices::EnvSlicePlan;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
@@ -191,6 +191,7 @@ pub struct GpuMaterial {
     pub water_g_semi: Option<MaterialPassBinding>,
     pub water_light_semi: Option<MaterialPassBinding>,
     pub water_rlr: Option<MaterialPassBinding>,
+    pub texture_paths: Vec<String>,
 }
 
 pub struct GpuCache {
@@ -205,6 +206,10 @@ pub struct GpuCache {
     pub total_tex_bytes: usize,
     pub skipped_materials: Vec<String>,
     prefetched_mtrls: HashMap<String, MtrlFile>,
+    use_gen: u64,
+    model_last_used: HashMap<String, u64>,
+    material_last_used: HashMap<(String, bool, bool), u64>,
+    texture_meta: HashMap<String, (usize, u64)>,
 }
 
 type BuiltPassBinding = (
@@ -601,7 +606,59 @@ impl GpuCache {
             total_tex_bytes: 0,
             skipped_materials: Vec::new(),
             prefetched_mtrls: HashMap::new(),
+            use_gen: 0,
+            model_last_used: HashMap::new(),
+            material_last_used: HashMap::new(),
+            texture_meta: HashMap::new(),
         })
+    }
+
+    fn bump_gen(&mut self) -> u64 {
+        self.use_gen = self.use_gen.wrapping_add(1);
+        self.use_gen
+    }
+
+    pub fn gc_unreferenced(
+        &mut self,
+        active_mdls: &HashSet<&str>,
+        active_mtrls: &HashSet<(&str, bool, bool)>,
+        active_texs: &HashSet<&str>,
+        max_tex_bytes: usize,
+    ) -> usize {
+        if self.total_tex_bytes <= max_tex_bytes {
+            return 0;
+        }
+        self.materials
+            .retain(|(p, d, m), _| active_mtrls.contains(&(p.as_str(), *d, *m)));
+        self.material_last_used
+            .retain(|k, _| self.materials.contains_key(k));
+        self.models.retain(|p, _| active_mdls.contains(p.as_str()));
+        self.model_last_used
+            .retain(|k, _| self.models.contains_key(k));
+
+        let mut candidates: Vec<(u64, String, usize)> = self
+            .textures
+            .keys()
+            .filter(|k| !active_texs.contains(k.as_str()))
+            .map(|k| {
+                let (bytes, last_gen) = self.texture_meta.get(k).copied().unwrap_or((0, 0));
+                (last_gen, k.clone(), bytes)
+            })
+            .collect();
+        candidates.sort_by_key(|(last_gen, _, _)| *last_gen);
+
+        let mut evicted = 0usize;
+        for (_, key, bytes) in candidates {
+            if self.total_tex_bytes <= max_tex_bytes {
+                break;
+            }
+            if self.textures.remove(&key).is_some() {
+                self.texture_meta.remove(&key);
+                self.total_tex_bytes = self.total_tex_bytes.saturating_sub(bytes);
+                evicted += 1;
+            }
+        }
+        evicted
     }
 
     pub fn clear_prefetch_cache(&mut self) {
@@ -668,7 +725,9 @@ impl GpuCache {
             all
         });
         results.sort_by_key(|(idx, _, _)| *idx);
+        let generation = self.bump_gen();
         for (_, path, res) in results {
+            self.model_last_used.insert(path.clone(), generation);
             self.models.insert(path, res?);
         }
         Ok(())
@@ -737,24 +796,30 @@ impl GpuCache {
                 all
             });
         results.sort_by_key(|(idx, _, _)| *idx);
+        let generation = self.bump_gen();
         for (_, tex_path, res) in results {
             match res? {
                 Some(Decoded2dTex::Created { srv, gpu_bytes }) => {
                     self.total_tex_bytes += gpu_bytes;
+                    self.texture_meta
+                        .insert(tex_path.clone(), (gpu_bytes, generation));
                     self.textures.insert(tex_path, srv);
                 }
                 Some(Decoded2dTex::UnsupportedFormat(raw_fmt)) => {
                     eprintln!(
                         "[gpu_cache] warning: unsupported TEX format 0x{raw_fmt:X} for {tex_path}"
                     );
+                    self.texture_meta.insert(tex_path.clone(), (0, generation));
                     self.textures.insert(tex_path, self.white_srv.clone());
                 }
                 Some(Decoded2dTex::EmptyMip0) => {
                     eprintln!("[gpu_cache] warning: empty/truncated mip0 for {tex_path}");
+                    self.texture_meta.insert(tex_path.clone(), (0, generation));
                     self.textures.insert(tex_path, self.white_srv.clone());
                 }
                 None => {
                     eprintln!("[gpu_cache] warning: missing texture {tex_path}, using fallback");
+                    self.texture_meta.insert(tex_path.clone(), (0, generation));
                     self.textures.insert(tex_path, self.white_srv.clone());
                 }
             }
@@ -877,6 +942,7 @@ impl GpuCache {
         mdl_path: &str,
     ) -> Result<&GpuModel> {
         self.prefetch_scene_models(device, assets)?;
+        let generation = self.bump_gen();
         if !self.models.contains_key(mdl_path) {
             let bytes = assets
                 .read_uncached(mdl_path)
@@ -884,6 +950,8 @@ impl GpuCache {
             let model = create_gpu_model_from_bytes(device, mdl_path, &bytes)?;
             self.models.insert(mdl_path.to_string(), model);
         }
+        self.model_last_used
+            .insert(mdl_path.to_string(), generation);
         Ok(self.models.get(mdl_path).unwrap())
     }
 
@@ -930,6 +998,7 @@ impl GpuCache {
         movable: bool,
     ) -> Result<Option<&GpuMaterial>> {
         self.prefetch_scene_materials(device, assets, shaders)?;
+        let generation = self.bump_gen();
         let key = (mtrl_path.to_string(), enable_dither, movable);
         if !self.materials.contains_key(&key) {
             let loaded =
@@ -939,6 +1008,7 @@ impl GpuCache {
             }
             self.materials.insert(key.clone(), loaded);
         }
+        self.material_last_used.insert(key.clone(), generation);
         Ok(self.materials.get(&key).and_then(|o| o.as_ref()))
     }
 
@@ -1237,6 +1307,11 @@ impl GpuCache {
             water_g_semi,
             water_light_semi,
             water_rlr,
+            texture_paths: mtrl
+                .texture_paths
+                .into_iter()
+                .filter(|p| !p.is_empty())
+                .collect(),
         }))
     }
 
@@ -1274,12 +1349,18 @@ impl GpuCache {
         if tex_path.is_empty() {
             return Ok(self.white_srv.clone());
         }
-        if let Some(srv) = self.textures.get(tex_path) {
-            return Ok(srv.clone());
+        let generation = self.bump_gen();
+        if let Some(srv) = self.textures.get(tex_path).cloned() {
+            if let Some((_, last_gen)) = self.texture_meta.get_mut(tex_path) {
+                *last_gen = generation;
+            }
+            return Ok(srv);
         }
 
         let Some(bytes) = assets.try_read_uncached(tex_path) else {
             eprintln!("[gpu_cache] warning: missing texture {tex_path}, using fallback");
+            self.texture_meta
+                .insert(tex_path.to_string(), (0, generation));
             self.textures
                 .insert(tex_path.to_string(), self.white_srv.clone());
             return Ok(self.white_srv.clone());
@@ -1287,6 +1368,8 @@ impl GpuCache {
         match create_2d_tex_from_bytes(device, tex_path, &bytes)? {
             Decoded2dTex::Created { srv, gpu_bytes } => {
                 self.total_tex_bytes += gpu_bytes;
+                self.texture_meta
+                    .insert(tex_path.to_string(), (gpu_bytes, generation));
                 self.textures.insert(tex_path.to_string(), srv.clone());
                 Ok(srv)
             }
@@ -1294,12 +1377,16 @@ impl GpuCache {
                 eprintln!(
                     "[gpu_cache] warning: unsupported TEX format 0x{raw_fmt:X} for {tex_path}"
                 );
+                self.texture_meta
+                    .insert(tex_path.to_string(), (0, generation));
                 self.textures
                     .insert(tex_path.to_string(), self.white_srv.clone());
                 Ok(self.white_srv.clone())
             }
             Decoded2dTex::EmptyMip0 => {
                 eprintln!("[gpu_cache] warning: empty/truncated mip0 for {tex_path}");
+                self.texture_meta
+                    .insert(tex_path.to_string(), (0, generation));
                 self.textures
                     .insert(tex_path.to_string(), self.white_srv.clone());
                 Ok(self.white_srv.clone())

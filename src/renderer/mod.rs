@@ -19,6 +19,7 @@ mod gpu_wait;
 pub mod gtao;
 mod lighting_passes;
 pub(crate) mod lightshaft;
+pub(crate) mod live_edit;
 pub(crate) mod native_passes;
 pub mod omni_shadow;
 mod params;
@@ -27,7 +28,7 @@ pub mod posteffect;
 mod profiler;
 pub mod shaders;
 pub mod ssr;
-mod types;
+pub(crate) mod types;
 pub mod vfx;
 pub mod water_caustics;
 
@@ -166,18 +167,22 @@ pub struct Renderer {
     pub stats: RenderStats,
 }
 
-fn collect_animated_indices(
-    batches: &[PreparedBatch],
+pub(super) fn collect_animated_indices_and_tag(
+    batches: &mut [PreparedBatch],
     lights: &[SceneLight],
 ) -> (Vec<(usize, usize)>, Vec<usize>, Vec<usize>) {
     let mut animated_batch_instances = Vec::new();
     let mut animated_batches = Vec::new();
-    for (bi, b) in batches.iter().enumerate() {
+    for (bi, b) in batches.iter_mut().enumerate() {
         let mut batch_has_anim = false;
-        for (ii, inst) in b.instances.iter().enumerate() {
+        for (ii, inst) in b.instances.iter_mut().enumerate() {
             if !inst.anim_chain.is_empty() || inst.object_behavior.is_some() {
+                let slot = animated_batch_instances.len();
                 animated_batch_instances.push((bi, ii));
+                inst.anim_list_slot = Some(slot);
                 batch_has_anim = true;
+            } else {
+                inst.anim_list_slot = None;
             }
         }
         if batch_has_anim {
@@ -190,6 +195,28 @@ fn collect_animated_indices(
         .filter_map(|(li, l)| (!l.anim_chain.is_empty()).then_some(li))
         .collect();
     (animated_batch_instances, animated_batches, animated_lights)
+}
+
+fn load_scene_cubemaps(
+    device: &ID3D11Device,
+    ctx: &ID3D11DeviceContext,
+    assets: &mut GameAssets,
+    linear_clamp: &ID3D11SamplerState,
+    scene: &Scene,
+) -> Result<(
+    ID3D11ShaderResourceView,
+    ID3D11ShaderResourceView,
+    gpu_cache::EnvSlicePlan,
+)> {
+    let cube_paths = scene.env.unique_env_map_paths();
+    match load_multi_cubemap_array_srv(device, ctx, assets, linear_clamp, &cube_paths) {
+        Ok(result) => Ok(result),
+        Err(err) => {
+            eprintln!("[renderer] warning: cubemap load failed ({cube_paths:?}): {err:#}");
+            let (arr_srv, cube_srv) = create_black_cube_array_srv(device)?;
+            Ok((arr_srv, cube_srv, gpu_cache::EnvSlicePlan::default()))
+        }
+    }
 }
 
 pub(super) struct CachedDirShadow {
@@ -209,6 +236,28 @@ impl Renderer {
         height: u32,
         assets: &mut GameAssets,
         scene: &Scene,
+    ) -> Result<Self> {
+        Self::new_with_live_edit(hwnd, width, height, assets, scene, false)
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "wired in M3 editor UI"))]
+    pub fn new_interactive(
+        hwnd: Option<HWND>,
+        width: u32,
+        height: u32,
+        assets: &mut GameAssets,
+        scene: &Scene,
+    ) -> Result<Self> {
+        Self::new_with_live_edit(hwnd, width, height, assets, scene, true)
+    }
+
+    fn new_with_live_edit(
+        hwnd: Option<HWND>,
+        width: u32,
+        height: u32,
+        assets: &mut GameAssets,
+        scene: &Scene,
+        enable_live_edit: bool,
     ) -> Result<Self> {
         let width = width.max(64);
         let height = height.max(64);
@@ -232,22 +281,8 @@ impl Renderer {
 
         let states = RenderPipelineStates::new(&device, assets, &mut gpu)?;
         load_timer.profile_mut().states_systex_ms = load_timer.lap();
-        let cube_paths = scene.env.unique_env_map_paths();
         let (reflection_srv, reflection_cube_srv, reflection_mapping) =
-            match load_multi_cubemap_array_srv(
-                &device,
-                &ctx,
-                assets,
-                &states.linear_clamp,
-                &cube_paths,
-            ) {
-                Ok(result) => result,
-                Err(err) => {
-                    eprintln!("[renderer] warning: cubemap load failed ({cube_paths:?}): {err:#}");
-                    let (arr_srv, cube_srv) = create_black_cube_array_srv(&device)?;
-                    (arr_srv, cube_srv, gpu_cache::EnvSlicePlan::default())
-                }
-            };
+            load_scene_cubemaps(&device, &ctx, assets, &states.linear_clamp, scene)?;
         load_timer.profile_mut().cubemap_ms = load_timer.lap();
 
         let has_cubemap = reflection_mapping.has_cubemap();
@@ -257,23 +292,27 @@ impl Renderer {
         load_timer.profile_mut().caustics_init_ms = load_timer.lap();
 
         let (shadow_dsv, shadow_srv) = create_shadow_depth_target(&device, SHADOW_MAP_SIZE)?;
-        let (batches, total_triangles) = self::batches::build_prepared_batches(
+        let mut initial_meta = Vec::new();
+        let (mut batches, total_triangles) = self::batches::build_prepared_batches(
             &device,
             assets,
             &mut shaders,
             &mut gpu,
             scene,
-            &ssr.water_refl_vs_bytecode,
-            water_caustics.prism_vs_bytecode(),
+            (
+                &ssr.water_refl_vs_bytecode,
+                water_caustics.prism_vs_bytecode(),
+            ),
+            enable_live_edit.then_some(&mut initial_meta),
         )?;
         let (animated_batch_instances, animated_batches, animated_lights) =
-            collect_animated_indices(&batches, &scene.point_lights);
+            collect_animated_indices_and_tag(&mut batches, &scene.point_lights);
         load_timer.profile_mut().batches_ms = load_timer.lap();
 
         let light_gobo_srvs = scene_gpu::load_light_gobos(&device, assets, &mut gpu, scene);
         let light_flicker_amp = scene_gpu::light_flicker_amplitudes(scene);
         load_timer.profile_mut().light_gobos_ms = load_timer.lap();
-        let vfx = VfxRenderer::new(
+        let mut vfx = VfxRenderer::new(
             &device,
             assets,
             &mut gpu,
@@ -299,6 +338,19 @@ impl Renderer {
             has_cubemap,
         };
 
+        let (light_alive, live_edit) = if enable_live_edit {
+            let rt = live_edit::LiveEditRuntime::from_initial_scene(
+                gpu,
+                scene,
+                &batches,
+                initial_meta,
+                &mut vfx,
+            );
+            (vec![true; scene.point_lights.len()], Some(rt))
+        } else {
+            (Vec::new(), None)
+        };
+
         let hiz = HiZOcclusion::new(&device)?;
         let omni_shadows = OmniShadowBank::new(states.sys_tex.omni_shadow_index_cube.clone());
 
@@ -316,6 +368,7 @@ impl Renderer {
                 anim_motion_epoch: 0,
                 batches,
                 scene_lights: scene.point_lights.clone(),
+                light_alive,
                 light_gobo_srvs,
                 env: scene.env.clone(),
                 has_cubemap,
@@ -334,6 +387,7 @@ impl Renderer {
                 animated_batch_instances,
                 animated_batches,
                 animated_lights,
+                live_edit,
             },
             scratch,
             ssr,
@@ -493,6 +547,7 @@ impl Renderer {
         } else {
             self.omni_shadows.suspend();
         }
+        self.scene_gpu.shadow_changes.clear();
 
         Ok(())
     }

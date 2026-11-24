@@ -14,11 +14,11 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11ShaderResourceView};
 
 #[derive(Default)]
-pub(super) struct SceneEmitters {
-    pub(super) parent_anims: Vec<VfxParentAnim>,
-    pub(super) model_draws: Vec<VfxModelDraw>,
-    pub(super) quad_emitters: Vec<VfxQuadEmitter>,
-    pub(super) decal_draws: Vec<VfxDecalDraw>,
+pub(in crate::renderer::vfx) struct SceneEmitters {
+    pub(in crate::renderer::vfx) parent_anims: Vec<VfxParentAnim>,
+    pub(in crate::renderer::vfx) model_draws: Vec<VfxModelDraw>,
+    pub(in crate::renderer::vfx) quad_emitters: Vec<VfxQuadEmitter>,
+    pub(in crate::renderer::vfx) decal_draws: Vec<VfxDecalDraw>,
 }
 struct AssetInputs<'a> {
     device: &'a ID3D11Device,
@@ -219,6 +219,17 @@ impl SceneEmitters {
         instances: &[VfxInstance],
         white_srv: &ID3D11ShaderResourceView,
     ) -> Result<Self> {
+        Self::prepare_with_seed_offset(device, assets, gpu, instances, white_srv, 0)
+    }
+
+    pub(in crate::renderer::vfx) fn prepare_with_seed_offset(
+        device: &ID3D11Device,
+        assets: &mut GameAssets,
+        gpu: &mut GpuCache,
+        instances: &[VfxInstance],
+        white_srv: &ID3D11ShaderResourceView,
+        seed_offset: usize,
+    ) -> Result<Self> {
         let avfx_cache = prefetch_avfx_assets(device, assets, instances)?;
 
         // Prefetch all unique 2D VFX textures in parallel before instantiating emitters
@@ -274,13 +285,17 @@ impl SceneEmitters {
             let parent_anim_idx = if !inst.anim_chain.is_empty() {
                 let idx = scene.parent_anims.len();
                 scene.parent_anims.push(VfxParentAnim {
+                    owner: inst.owner,
                     root_world: inst.root_world,
+                    local_root_in_owner: inst.root_world,
                     root_mat,
                     anim_chain: inst.anim_chain.clone(),
                     base_vfx_active: inst.base_vfx_active,
                     anim_seed: inst.anim_seed,
                     cur_eff_world: eff_world,
-                    visible: inst.visible,
+                    editor_hidden: inst.editor_hidden,
+                    alive: true,
+                    visible: inst.visible && !inst.editor_hidden,
                 });
                 Some(idx)
             } else {
@@ -294,7 +309,7 @@ impl SceneEmitters {
             ];
 
             let info = InstanceInputs {
-                inst_idx,
+                inst_idx: seed_offset.saturating_add(inst_idx),
                 inst,
                 eff_tint,
                 eff_world,
@@ -363,6 +378,8 @@ impl SceneEmitters {
                 let bound_radius = (axis_max_scale * mesh.local_radius * 2.5 + 1.5).max(1.5);
                 let pool = EmitterPoolState::new_prewarmed(desc, 1, seed);
                 self.model_draws.push(VfxModelDraw {
+                    owner: inst.owner,
+                    local_in_owner: eff_world,
                     base_world,
                     inst_world: emitter_world,
                     world_origin,
@@ -379,7 +396,9 @@ impl SceneEmitters {
                     parent_anim_idx,
                     binder_vec,
                     static_emit_mat: emit_mat,
-                    visible: inst.visible,
+                    base_visible: inst.visible,
+                    editor_hidden: inst.editor_hidden,
+                    visible: inst.visible && !inst.editor_hidden,
                     phase,
                     seed,
                     pool,
@@ -392,6 +411,8 @@ impl SceneEmitters {
             let bound_radius = (axis_max_scale * scale_mul * 2.0 + 1.5).max(1.5);
             let pool = EmitterPoolState::new_prewarmed(desc, 1, seed);
             self.decal_draws.push(VfxDecalDraw {
+                owner: inst.owner,
+                local_in_owner: eff_world,
                 base_world,
                 inst_world: emitter_world,
                 world_origin,
@@ -408,7 +429,9 @@ impl SceneEmitters {
                 parent_anim_idx,
                 binder_vec,
                 static_emit_mat: emit_mat,
-                visible: inst.visible,
+                base_visible: inst.visible,
+                editor_hidden: inst.editor_hidden,
+                visible: inst.visible && !inst.editor_hidden,
                 phase,
                 seed,
                 pool,
@@ -434,6 +457,8 @@ impl SceneEmitters {
                 .max(1.5);
         let pool = EmitterPoolState::new_prewarmed(desc, spawn_count, seed);
         self.quad_emitters.push(VfxQuadEmitter {
+            owner: inst.owner,
+            local_in_owner: eff_world,
             base_world,
             inst_world: emitter_world,
             world_pos,
@@ -451,7 +476,9 @@ impl SceneEmitters {
             parent_anim_idx,
             binder_vec,
             static_emit_mat: emit_mat,
-            visible: inst.visible,
+            base_visible: inst.visible,
+            editor_hidden: inst.editor_hidden,
+            visible: inst.visible && !inst.editor_hidden,
             phase,
             seed,
             pool,

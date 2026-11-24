@@ -39,7 +39,7 @@ impl LayoutLightKey {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct LightClipTable {
     entries: Vec<(LayoutLightKey, LightClipBounds)>,
     housing: bool,

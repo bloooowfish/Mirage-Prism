@@ -3,20 +3,28 @@ mod context;
 mod objects;
 mod shared_group;
 use crate::assets::env::{WeatherCatalog, ZoneEnvironment};
+use crate::assets::light_clip::{LayoutLightKey, LightClipTable};
 use crate::assets::mdl::RawMdl;
-use crate::assets::{GameAssets, normalize_path};
+use crate::assets::{GameAssets, normalize_path, yard_sgb_path};
 use crate::db::{FurnitureRow, StoredHouseInterior};
+use crate::editor::delta::ObjectBuildSpec;
+use crate::editor::scene_adapter::SceneInputObject;
+use crate::scene::ids::{FixtureSlot, ObjectId, SceneOwner, ZoneScope};
 use crate::scene::lighting::{
-    classify_interior_layer, extract_light_post_color_flags, is_chandelier_layer,
+    classify_interior_layer, classify_interior_layer_slot, extract_light_post_color_flags,
+    is_chandelier_layer,
 };
 use crate::scene::sgb::{
     SgbTimelineData, evaluate_layout_timelines, extract_sgb_default_stain,
     extract_shared_group_overrides,
 };
-use crate::scene::{DrawItem, MdlQuickMeta, Scene, SceneLight, VfxInstance};
+use crate::scene::{
+    DrawItem, FixtureMount, MdlQuickMeta, Scene, SceneLight, SingleObjectScene, VfxInstance,
+};
 use anyhow::{Context, Result, anyhow};
 use context::{
-    ClientPathCollection, LayerContext, MemberOverrideMap, collect_client_paths_from_layer,
+    ChildControllerMask, ClientPathCollection, LayerContext, MemberOverrideMap,
+    collect_client_paths_from_layer,
 };
 pub(super) use context::{InheritanceContext, ItemCustomContext, LayerAction};
 use glam::{Mat4, Vec3, Vec4};
@@ -36,19 +44,70 @@ struct CachedSgb {
     member_overrides: HashMap<u32, MemberOverrideMap>,
 }
 
+pub(super) enum LightClipsRef<'a> {
+    Owned(LightClipTable),
+    Borrowed(&'a LightClipTable),
+}
+
+impl LightClipsRef<'_> {
+    pub(super) fn as_ref(&self) -> &LightClipTable {
+        match self {
+            Self::Owned(t) => t,
+            Self::Borrowed(t) => t,
+        }
+    }
+
+    fn into_owned(self) -> LightClipTable {
+        match self {
+            Self::Owned(t) => t,
+            Self::Borrowed(t) => t.clone(),
+        }
+    }
+}
+
+enum MetaCacheRef<'a> {
+    Owned(HashMap<String, MdlQuickMeta>),
+    Borrowed(&'a mut HashMap<String, MdlQuickMeta>),
+}
+
+impl MetaCacheRef<'_> {
+    fn as_ref(&self) -> &HashMap<String, MdlQuickMeta> {
+        match self {
+            Self::Owned(m) => m,
+            Self::Borrowed(m) => m,
+        }
+    }
+
+    fn as_mut(&mut self) -> &mut HashMap<String, MdlQuickMeta> {
+        match self {
+            Self::Owned(m) => m,
+            Self::Borrowed(m) => m,
+        }
+    }
+
+    fn into_owned(self) -> HashMap<String, MdlQuickMeta> {
+        match self {
+            Self::Owned(m) => m,
+            Self::Borrowed(m) => m.clone(),
+        }
+    }
+}
+
 pub(super) struct SceneBuilder<'a> {
     pub assets: &'a mut GameAssets,
     pub draw_items: Vec<DrawItem>,
     pub point_lights: Vec<SceneLight>,
     vfx_instances: Vec<VfxInstance>,
+    pub(super) fixture_mounts: Vec<FixtureMount>,
+    owner_worlds: HashMap<SceneOwner, Mat4>,
     behavior_cache: crate::scene::obsb::BehaviorCache,
-    mdl_meta_cache: HashMap<String, MdlQuickMeta>,
+    mdl_meta_cache: MetaCacheRef<'a>,
     mdl_mesh_materials: HashMap<String, Vec<u16>>,
     sgb_cache: HashMap<(String, u8, bool), CachedSgb>,
     bounds_min: Vec3,
     bounds_max: Vec3,
     invisible_bg_parts: usize,
-    light_clips: crate::assets::light_clip::LightClipTable,
+    pub(super) light_clips: LightClipsRef<'a>,
 }
 
 impl<'a> SceneBuilder<'a> {
@@ -58,14 +117,54 @@ impl<'a> SceneBuilder<'a> {
             draw_items: Vec::new(),
             point_lights: Vec::new(),
             vfx_instances: Vec::new(),
+            fixture_mounts: Vec::new(),
+            owner_worlds: HashMap::new(),
             behavior_cache: Default::default(),
-            mdl_meta_cache: HashMap::new(),
+            mdl_meta_cache: MetaCacheRef::Owned(HashMap::new()),
             mdl_mesh_materials: HashMap::new(),
             sgb_cache: HashMap::new(),
             bounds_min: Vec3::splat(f32::INFINITY),
             bounds_max: Vec3::splat(f32::NEG_INFINITY),
             invisible_bg_parts: 0,
-            light_clips: Default::default(),
+            light_clips: LightClipsRef::Owned(LightClipTable::default()),
+        }
+    }
+
+    fn new_borrowed(
+        assets: &'a mut GameAssets,
+        light_clips: &'a LightClipTable,
+        mdl_meta_cache: &'a mut HashMap<String, MdlQuickMeta>,
+    ) -> Self {
+        Self {
+            assets,
+            draw_items: Vec::new(),
+            point_lights: Vec::new(),
+            vfx_instances: Vec::new(),
+            fixture_mounts: Vec::new(),
+            owner_worlds: HashMap::new(),
+            behavior_cache: Default::default(),
+            mdl_meta_cache: MetaCacheRef::Borrowed(mdl_meta_cache),
+            mdl_mesh_materials: HashMap::new(),
+            sgb_cache: HashMap::new(),
+            bounds_min: Vec3::splat(f32::INFINITY),
+            bounds_max: Vec3::splat(f32::NEG_INFINITY),
+            invisible_bg_parts: 0,
+            light_clips: LightClipsRef::Borrowed(light_clips),
+        }
+    }
+
+    fn finish_single(self) -> SingleObjectScene {
+        let (bounds_min, bounds_max) = if self.bounds_min.x.is_finite() {
+            (self.bounds_min, self.bounds_max)
+        } else {
+            (Vec3::ZERO, Vec3::ZERO)
+        };
+        SingleObjectScene {
+            draw_items: self.draw_items,
+            point_lights: self.point_lights,
+            vfx_instances: self.vfx_instances,
+            bounds_min,
+            bounds_max,
         }
     }
 
@@ -91,7 +190,7 @@ impl<'a> SceneBuilder<'a> {
             let Some(mesh_mats) = self.mdl_mesh_materials.get(&item.mdl_path) else {
                 continue;
             };
-            let meta = self.mdl_meta_cache.get(&item.mdl_path);
+            let meta = self.mdl_meta_cache.as_ref().get(&item.mdl_path);
             let item_any_clip = item.clip_distance >= 1.0;
             let item_bounded_dither = item_any_clip && {
                 let fade_band = (item.clip_distance * 0.15).clamp(0.5, 3.0);
@@ -135,6 +234,9 @@ impl<'a> SceneBuilder<'a> {
             draw_items: self.draw_items,
             point_lights: self.point_lights,
             vfx_instances: self.vfx_instances,
+            fixture_mounts: self.fixture_mounts,
+            owner_worlds: self.owner_worlds,
+            light_clips: self.light_clips.into_owned(),
             env,
             weather_catalog,
             bounds_min,
@@ -144,13 +246,16 @@ impl<'a> SceneBuilder<'a> {
             default_enable_ssao,
             invisible_bg_parts: self.invisible_bg_parts,
             summary,
-            mdl_meta_cache: self.mdl_meta_cache,
+            mdl_meta_cache: self.mdl_meta_cache.into_owned(),
         }
     }
 
+    pub(super) fn record_owner_world(&mut self, owner: SceneOwner, world: Mat4) {
+        self.owner_worlds.insert(owner, world);
+    }
+
     pub(super) fn load_light_clips(&mut self, path: Option<&str>, housing: bool) {
-        self.light_clips =
-            crate::assets::light_clip::LightClipTable::load(self.assets, path, housing);
+        self.light_clips = LightClipsRef::Owned(LightClipTable::load(self.assets, path, housing));
     }
 
     pub(super) fn load_territory_lgb(
@@ -181,15 +286,19 @@ impl<'a> SceneBuilder<'a> {
                     continue;
                 }
                 let layer_action = classify_interior_layer(self.assets, layer_name, interior);
+                let layer_owner = classify_interior_layer_slot(layer_name)
+                    .map_or(SceneOwner::Shell, SceneOwner::Fixture);
                 let is_chandelier = is_chandelier_layer(layer_name);
                 self.process_layer(
                     layer,
                     &LayerContext {
                         inherited: InheritanceContext {
+                            owner: layer_owner,
                             is_chandelier,
                             ..InheritanceContext::root(Mat4::IDENTITY, 0, None, layer_name)
                         },
                         stain_linear: [1.0; 3],
+                        default_stain_linear: [1.0; 3],
                         action: &layer_action,
                         fixtures: Some(interior),
                         common_behavior: None,
@@ -223,18 +332,14 @@ impl<'a> SceneBuilder<'a> {
             let world = Mat4::from_translation(Vec3::from_array(row.pos))
                 * Mat4::from_rotation_y(row.rotation);
             let mut custom = ItemCustomContext::from_furniture_row(self.assets, row, sgb_state);
+            let obj_id = ObjectId::new((idx as u64) + 1).expect("1-based furniture id is non-zero");
+            let owner = SceneOwner::Placed(obj_id);
+            let tag = format!("furn:{}:{}", row.slot, row.item_id);
+            let mut root_ctx = InheritanceContext::root(world, row.stain, Some(idx as u32), &tag);
+            root_ctx.owner = owner;
+            self.owner_worlds.insert(owner, world);
 
-            if let Err(err) = self.instantiate_sgb(
-                &sgb_path,
-                &mut custom,
-                InheritanceContext::root(
-                    world,
-                    row.stain,
-                    Some(idx as u32),
-                    &format!("furn:{}:{}", row.slot, row.item_id),
-                ),
-                None,
-            ) {
+            if let Err(err) = self.instantiate_sgb(&sgb_path, &mut custom, root_ctx, None) {
                 eprintln!(
                     "[scene] warning: failed furniture {} ({sgb_path}): {err:#}",
                     row.item_id
@@ -242,6 +347,133 @@ impl<'a> SceneBuilder<'a> {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn load_input_objects(
+        &mut self,
+        scope: ZoneScope,
+        objects: &[SceneInputObject],
+    ) -> Result<()> {
+        for obj in objects {
+            let Some(sgb_path) = resolve_object_sgb_path(self.assets, scope, obj.catalog_id) else {
+                continue;
+            };
+            let world = obj.transform.to_mat4();
+            let mut custom = ItemCustomContext::from_object_data(
+                self.assets,
+                obj.material_item_key,
+                &obj.object_data,
+                obj.sgb_state,
+            );
+            let owner = SceneOwner::Placed(obj.id);
+            let tag = format!("obj:{}:{}", obj.id.0.get(), obj.catalog_id);
+            let mut root_ctx =
+                InheritanceContext::root(world, obj.stain, Some(obj.id.0.get() as u32), &tag);
+            root_ctx.owner = owner;
+            root_ctx.editor_hidden = obj.hidden;
+            self.owner_worlds.insert(owner, world);
+
+            if let Err(err) = self.instantiate_sgb(&sgb_path, &mut custom, root_ctx, None) {
+                eprintln!(
+                    "[scene] warning: failed object {} ({sgb_path}): {err:#}",
+                    obj.id.0.get()
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn build_single_object(
+        assets: &mut GameAssets,
+        light_clips: &LightClipTable,
+        mdl_meta_cache: &mut HashMap<String, MdlQuickMeta>,
+        owner: SceneOwner,
+        spec: &ObjectBuildSpec,
+    ) -> Result<SingleObjectScene> {
+        let sgb_path = match spec.scope {
+            ZoneScope::Interior => {
+                let entry = assets.furniture.get(&spec.catalog_id).ok_or_else(|| {
+                    anyhow!("Furniture catalog_id {} has no SGB path", spec.catalog_id)
+                })?;
+                if entry.employment_npc_list_id().is_some() {
+                    return Ok(SingleObjectScene::empty());
+                }
+                entry.sgb_path()
+            }
+            ZoneScope::Exterior => {
+                let &model_key = assets.yard_objects.get(&spec.catalog_id).ok_or_else(|| {
+                    anyhow!("Yard object catalog_id {} has no SGB path", spec.catalog_id)
+                })?;
+                yard_sgb_path(model_key)
+            }
+        };
+
+        let mut custom = ItemCustomContext::from_object_data(
+            assets,
+            spec.material_item_key,
+            &spec.object_data,
+            spec.sgb_state,
+        );
+        let owner_furniture_id = match owner {
+            SceneOwner::Placed(id) => Some(id.0.get() as u32),
+            SceneOwner::Shell | SceneOwner::Fixture(_) => None,
+        };
+        let tag = format!("obj:{}:{}", spec.id.0.get(), spec.catalog_id);
+        let mut root_ctx =
+            InheritanceContext::root(spec.world, spec.stain, owner_furniture_id, &tag);
+        root_ctx.owner = owner;
+        root_ctx.is_furniture = matches!(owner, SceneOwner::Placed(_));
+        root_ctx.editor_hidden = spec.hidden;
+
+        let mut builder = SceneBuilder::new_borrowed(assets, light_clips, mdl_meta_cache);
+        builder.instantiate_sgb(&sgb_path, &mut custom, root_ctx, None)?;
+        Ok(builder.finish_single())
+    }
+
+    pub(super) fn build_fixture_mounts(
+        assets: &mut GameAssets,
+        light_clips: &LightClipTable,
+        mdl_meta_cache: &mut HashMap<String, MdlQuickMeta>,
+        slot: FixtureSlot,
+        fixture_id: u32,
+        stain: u8,
+        mounts: &[FixtureMount],
+    ) -> Result<SingleObjectScene> {
+        let mut builder = SceneBuilder::new_borrowed(assets, light_clips, mdl_meta_cache);
+        let eff_stain = if stain == u8::MAX { 0 } else { stain };
+        for mount in mounts.iter().filter(|m| m.slot == slot) {
+            let sgb_path = resolve_fixture_mount_sgb(builder.assets, mount, fixture_id);
+            if sgb_path.is_empty() {
+                continue;
+            }
+            let mut custom = ItemCustomContext::default();
+            let inherited = InheritanceContext {
+                parent_world: mount.world,
+                stain_id: eff_stain,
+                default_stain_id: 0,
+                depth: 1,
+                layout_key: mount.layout_instance_id.map(LayoutLightKey::root),
+                parent_root_world: None,
+                parent_anim_chain: &[],
+                ctrl_mask: ChildControllerMask::default(),
+                is_furniture: false,
+                receives_room_brightness: true,
+                owner: SceneOwner::Fixture(slot),
+                owner_furniture_id: None,
+                is_chandelier: mount.is_chandelier,
+                editor_hidden: false,
+                tag_prefix: &mount.layer_name,
+            };
+            if let Err(err) = builder.instantiate_sgb(
+                &sgb_path,
+                &mut custom,
+                inherited,
+                mount.member_overrides.as_ref(),
+            ) {
+                eprintln!("[scene] warning: missing/bad fixture SGB {sgb_path}: {err:#}");
+            }
+        }
+        Ok(builder.finish_single())
     }
 
     fn process_layer(
@@ -342,7 +574,13 @@ impl<'a> SceneBuilder<'a> {
         } else {
             cached.default_stain_id
         };
+        let eff_default_stain_id = if inherited.default_stain_id != 0 {
+            inherited.default_stain_id
+        } else {
+            cached.default_stain_id
+        };
         let eff_stain_linear = self.assets.stain_rgb(eff_stain_id);
+        let eff_default_stain_linear = self.assets.stain_rgb(eff_default_stain_id);
         // BrightDisp updates direct layout BG parts. For placed groups the root's
         // housing flag gates the whole BG/SG child traversal (0x1406F94C0, 0x140702E90).
         let receives_room_brightness = if placed_root {
@@ -389,11 +627,13 @@ impl<'a> SceneBuilder<'a> {
                             &LayerContext {
                                 inherited: InheritanceContext {
                                     stain_id: eff_stain_id,
+                                    default_stain_id: eff_default_stain_id,
                                     receives_room_brightness,
                                     tag_prefix: &sub_tag,
                                     ..inherited
                                 },
                                 stain_linear: eff_stain_linear,
+                                default_stain_linear: eff_default_stain_linear,
                                 action: &LayerAction::None,
                                 fixtures: None,
                                 common_behavior: cached.common_behavior.as_deref(),
@@ -415,16 +655,8 @@ impl<'a> SceneBuilder<'a> {
     }
 
     fn ensure_mdl_meta(&mut self, mdl_path: &str) -> Result<Option<MdlQuickMeta>> {
-        if let Some(m) = self.mdl_meta_cache.get(mdl_path) {
-            return Ok(Some(MdlQuickMeta {
-                bg_change_material_index: m.bg_change_material_index,
-                mdl_flags1: m.mdl_flags1,
-                model_clip_distance: m.model_clip_distance,
-                material_count: m.material_count,
-                material_paths: m.material_paths.clone(),
-                bounds_min: m.bounds_min,
-                bounds_max: m.bounds_max,
-            }));
+        if let Some(m) = self.mdl_meta_cache.as_ref().get(mdl_path) {
+            return Ok(Some(m.clone()));
         }
         let Some(bytes) = self.assets.try_read_uncached(mdl_path) else {
             return Ok(None);
@@ -446,18 +678,9 @@ impl<'a> SceneBuilder<'a> {
         };
         self.mdl_mesh_materials
             .insert(mdl_path.to_string(), raw.mesh_material_indices);
-        self.mdl_meta_cache.insert(
-            mdl_path.to_string(),
-            MdlQuickMeta {
-                bg_change_material_index: meta.bg_change_material_index,
-                mdl_flags1: meta.mdl_flags1,
-                model_clip_distance: meta.model_clip_distance,
-                material_count: meta.material_count,
-                material_paths: meta.material_paths.clone(),
-                bounds_min: meta.bounds_min,
-                bounds_max: meta.bounds_max,
-            },
-        );
+        self.mdl_meta_cache
+            .as_mut()
+            .insert(mdl_path.to_string(), meta.clone());
         Ok(Some(meta))
     }
 
@@ -481,6 +704,67 @@ impl<'a> SceneBuilder<'a> {
             }
         }
     }
+}
+
+fn resolve_object_sgb_path(
+    assets: &GameAssets,
+    scope: ZoneScope,
+    catalog_id: u16,
+) -> Option<String> {
+    match scope {
+        ZoneScope::Interior => {
+            let Some(entry) = assets.furniture.get(&catalog_id) else {
+                eprintln!("[scene] warning: furniture catalog={catalog_id} has no SGB path");
+                return None;
+            };
+            if entry.employment_npc_list_id().is_some() {
+                return None;
+            }
+            Some(entry.sgb_path())
+        }
+        ZoneScope::Exterior => {
+            let Some(&model_key) = assets.yard_objects.get(&catalog_id) else {
+                eprintln!("[scene] warning: yard object catalog={catalog_id} has no SGB path");
+                return None;
+            };
+            Some(yard_sgb_path(model_key))
+        }
+    }
+}
+
+fn resolve_fixture_mount_sgb(
+    assets: &mut GameAssets,
+    mount: &FixtureMount,
+    fixture_id: u32,
+) -> String {
+    if fixture_id == 0 {
+        return mount.default_sgb.clone();
+    }
+    let replacement = match mount.slot {
+        FixtureSlot::GroundChandelier
+        | FixtureSlot::TopChandelier
+        | FixtureSlot::CellarChandelier
+        | FixtureSlot::GrandChandelier => assets.interior_chandelier_sgb(fixture_id),
+        FixtureSlot::InteriorWindow => assets.interior_window_sgb(fixture_id),
+        FixtureSlot::InteriorDoor => {
+            if mount.is_door_back {
+                assets.interior_door_back_sgb(fixture_id)
+            } else {
+                assets.interior_door_sgb(fixture_id)
+            }
+        }
+        FixtureSlot::Exterior(_) => assets
+            .exterior_fixtures
+            .get(&fixture_id)
+            .map(|e| e.path.clone()),
+        FixtureSlot::GroundWalls
+        | FixtureSlot::GroundFloor
+        | FixtureSlot::TopWalls
+        | FixtureSlot::TopFloor
+        | FixtureSlot::CellarWalls
+        | FixtureSlot::CellarFloor => None,
+    };
+    replacement.unwrap_or_else(|| mount.default_sgb.clone())
 }
 
 fn fallback_fish_offset(target_sgb: &str, slot_idx: usize) -> Vec3 {

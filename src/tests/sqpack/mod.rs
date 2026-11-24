@@ -5,6 +5,7 @@ mod client;
 mod environment;
 mod estate;
 mod housing;
+mod live_edit;
 mod materials;
 mod particles;
 mod postfx;

@@ -1,6 +1,6 @@
 mod builder;
 mod estate;
-pub(crate) mod ids;
+pub mod ids;
 mod lighting;
 pub(crate) mod obsb;
 pub mod sgb;
@@ -18,6 +18,7 @@ use physis::lgb::Lgb;
 #[cfg(test)]
 pub use self::builder::resolve_mdl_material_path;
 use self::builder::{InheritanceContext, ItemCustomContext, SceneBuilder};
+pub use self::ids::{FixtureSlot, ObjectId, SceneOwner};
 pub use self::lighting::InteriorOverrides;
 use self::lighting::load_default_interior_env;
 #[cfg(test)]
@@ -28,7 +29,10 @@ use self::sgb_timeline::{
 };
 use crate::assets::GameAssets;
 use crate::assets::env::{WeatherCatalog, ZoneEnvironment, load_zone_environment};
+use crate::assets::light_clip::LightClipTable;
 use crate::db::{EstateData, load_estate};
+use crate::editor::delta::ObjectBuildSpec;
+use crate::editor::scene_adapter::SceneInput;
 
 pub(crate) use estate::resolve_estate_territory;
 pub(crate) use estate::resolve_shell_territory;
@@ -213,8 +217,10 @@ pub struct DrawItem {
     pub world: Mat4,
     pub root_world: Mat4,
     pub stain_linear: [f32; 3],
+    pub default_stain_linear: [f32; 3],
     pub is_furniture: bool,
     pub receives_room_brightness: bool,
+    pub owner: SceneOwner,
     pub owner_furniture_id: Option<u32>,
     pub is_chandelier: bool,
     pub cast_dir_shadow: bool,
@@ -226,6 +232,7 @@ pub struct DrawItem {
     pub emissive_override: [f32; 4],
     pub base_visible: bool,
     pub visible: bool,
+    pub editor_hidden: bool,
     pub anim_seed: u64,
     pub anim_chain: Vec<AnimChainStep>,
     #[expect(
@@ -278,11 +285,13 @@ pub struct SceneLight {
     pub specular_enabled: bool,
     pub bg_shadow_enabled: bool,
     pub from_furniture: bool,
+    pub owner: SceneOwner,
     pub owner_furniture_id: Option<u32>,
     pub is_chandelier: bool,
     pub base_visible: bool,
     pub base_light_active: bool,
     pub visible: bool,
+    pub editor_hidden: bool,
     pub anim_seed: u64,
     pub anim_chain: Vec<AnimChainStep>,
     pub texture_path: Option<String>,
@@ -305,6 +314,7 @@ pub struct VfxInstance {
     pub position: Vec3,
     pub tint: [f32; 4],
     pub from_furniture: bool,
+    pub owner: SceneOwner,
     pub is_chandelier: bool,
     #[expect(
         dead_code,
@@ -313,14 +323,54 @@ pub struct VfxInstance {
     pub base_visible: bool,
     pub base_vfx_active: bool,
     pub visible: bool,
+    pub editor_hidden: bool,
     pub anim_seed: u64,
     pub anim_chain: Vec<AnimChainStep>,
+}
+
+/// Captures an architectural SGB mount point (chandelier, interior window, or interior door)
+/// from the territory LGB so Tier 3 fixture style swaps can splice replacements in place.
+#[derive(Clone, Debug)]
+pub struct FixtureMount {
+    pub slot: FixtureSlot,
+    pub world: Mat4,
+    pub default_sgb: String,
+    pub is_chandelier: bool,
+    pub is_door_back: bool,
+    pub layer_name: String,
+    pub layout_instance_id: Option<u32>,
+    pub member_overrides: Option<HashMap<u32, bool>>,
+}
+
+/// Scoped scene build result for a single placed item or a set of architectural fixture mounts.
+#[derive(Clone, Debug)]
+pub struct SingleObjectScene {
+    pub draw_items: Vec<DrawItem>,
+    pub point_lights: Vec<SceneLight>,
+    pub vfx_instances: Vec<VfxInstance>,
+    pub bounds_min: Vec3,
+    pub bounds_max: Vec3,
+}
+
+impl SingleObjectScene {
+    pub fn empty() -> Self {
+        Self {
+            draw_items: Vec::new(),
+            point_lights: Vec::new(),
+            vfx_instances: Vec::new(),
+            bounds_min: Vec3::ZERO,
+            bounds_max: Vec3::ZERO,
+        }
+    }
 }
 
 pub struct Scene {
     pub draw_items: Vec<DrawItem>,
     pub point_lights: Vec<SceneLight>,
     pub vfx_instances: Vec<VfxInstance>,
+    pub fixture_mounts: Vec<FixtureMount>,
+    pub owner_worlds: HashMap<SceneOwner, Mat4>,
+    pub light_clips: LightClipTable,
     pub env: ZoneEnvironment,
     pub weather_catalog: WeatherCatalog,
     pub bounds_min: Vec3,
@@ -337,9 +387,10 @@ pub struct Scene {
     )]
     pub invisible_bg_parts: usize,
     pub summary: String,
-    mdl_meta_cache: HashMap<String, MdlQuickMeta>,
+    pub mdl_meta_cache: HashMap<String, MdlQuickMeta>,
 }
 
+#[derive(Clone, Debug)]
 pub struct MdlQuickMeta {
     pub bg_change_material_index: u8,
     pub mdl_flags1: u8,
@@ -384,17 +435,13 @@ impl Scene {
         };
 
         let mut custom_ctx = ItemCustomContext::from_table_options(builder.assets, custom);
-        builder.instantiate_sgb(
-            &sgb_path,
-            &mut custom_ctx,
-            InheritanceContext::root(
-                Mat4::IDENTITY,
-                stain_id,
-                Some(0),
-                &format!("table:{chosen_id}"),
-            ),
-            None,
-        )?;
+        let table_tag = format!("table:{chosen_id}");
+        let mut root_ctx = InheritanceContext::root(Mat4::IDENTITY, stain_id, Some(0), &table_tag);
+        let table_owner =
+            SceneOwner::Placed(ObjectId::new(1).expect("table object id is non-zero"));
+        root_ctx.owner = table_owner;
+        builder.record_owner_world(table_owner, Mat4::IDENTITY);
+        builder.instantiate_sgb(&sgb_path, &mut custom_ctx, root_ctx, None)?;
 
         let env = load_default_interior_env(builder.assets);
         Ok(builder.finish(
@@ -423,25 +470,7 @@ impl Scene {
 
         let territory_id =
             resolve_estate_territory(territory_override, estate_data.as_ref().map(|e| &e.estate));
-
-        let bg_name = assets
-            .territory_bg
-            .get(&territory_id)
-            .cloned()
-            .ok_or_else(|| anyhow!("Territory {} has no Bg entry", territory_id))?;
-
-        let lgb_path = format!(
-            "bg/{}/bg.lgb",
-            bg_name
-                .rsplit_once('/')
-                .map(|(dir, _)| dir)
-                .unwrap_or(bg_name.as_str())
-        );
-        let lgb_bytes = assets
-            .read_bytes(&lgb_path)
-            .with_context(|| format!("Failed reading territory LGB {lgb_path}"))?;
-        let lgb = Lgb::from_existing(Platform::Win32, &lgb_bytes)
-            .map_err(|e| anyhow!("Failed parsing LGB {lgb_path}: {e:?}"))?;
+        let (bg_name, lgb_path, lgb_bytes, lgb) = load_territory_lgb_bytes(assets, territory_id)?;
 
         let mut interior = estate_data
             .as_ref()
@@ -492,6 +521,71 @@ impl Scene {
         ))
     }
 
+    pub fn build_from_input(assets: &mut GameAssets, input: &SceneInput) -> Result<Self> {
+        let (bg_name, lgb_path, lgb_bytes, lgb) =
+            load_territory_lgb_bytes(assets, input.territory_id)?;
+
+        let mut interior = input.interior.clone();
+        if input.is_single_room {
+            interior.window_style = 0;
+            interior.door_style = 0;
+            interior.window_stain = 0;
+            interior.door_stain = 0;
+        }
+
+        let env = load_zone_environment(assets, &bg_name, &lgb, &lgb_bytes);
+        let mut builder = SceneBuilder::new(assets);
+        builder.load_light_clips(env.light_clip_path.as_deref(), env.is_indoor_housing);
+        builder.load_territory_lgb(&lgb, &lgb_bytes, &interior, 0)?;
+        builder.load_input_objects(input.scope, &input.objects)?;
+
+        let summary = format!(
+            "territory={} ({}) | shell+fixtures+items={} draws, objects={}, lights={}",
+            input.territory_id,
+            lgb_path,
+            builder.draw_items.len(),
+            input.objects.len(),
+            builder.point_lights.len()
+        );
+        Ok(builder.finish(
+            input.territory_id,
+            input.light_level.min(5),
+            input.enable_ssao,
+            env,
+            summary,
+        ))
+    }
+
+    pub fn build_single_object(
+        assets: &mut GameAssets,
+        light_clips: &LightClipTable,
+        mdl_meta_cache: &mut HashMap<String, MdlQuickMeta>,
+        owner: SceneOwner,
+        spec: &ObjectBuildSpec,
+    ) -> Result<SingleObjectScene> {
+        SceneBuilder::build_single_object(assets, light_clips, mdl_meta_cache, owner, spec)
+    }
+
+    pub fn build_fixture_mounts(
+        assets: &mut GameAssets,
+        light_clips: &LightClipTable,
+        mdl_meta_cache: &mut HashMap<String, MdlQuickMeta>,
+        slot: FixtureSlot,
+        fixture_id: u32,
+        stain: u8,
+        mounts: &[FixtureMount],
+    ) -> Result<SingleObjectScene> {
+        SceneBuilder::build_fixture_mounts(
+            assets,
+            light_clips,
+            mdl_meta_cache,
+            slot,
+            fixture_id,
+            stain,
+            mounts,
+        )
+    }
+
     pub fn mdl_meta(&self, path: &str) -> Option<&MdlQuickMeta> {
         self.mdl_meta_cache.get(path)
     }
@@ -503,13 +597,46 @@ impl Scene {
         out
     }
 
-    pub fn resolved_material_path(&self, item: &DrawItem, slot: usize) -> Option<String> {
+    pub fn resolve_draw_item_material_path(
+        mdl_meta_cache: &HashMap<String, MdlQuickMeta>,
+        item: &DrawItem,
+        slot: usize,
+    ) -> Option<String> {
         if let Some(ov) = item.material_overrides.get(&slot) {
             return Some(ov.clone());
         }
-        self.mdl_meta_cache
+        mdl_meta_cache
             .get(&item.mdl_path)
             .and_then(|m| m.material_paths.get(slot))
             .cloned()
     }
+
+    pub fn resolved_material_path(&self, item: &DrawItem, slot: usize) -> Option<String> {
+        Self::resolve_draw_item_material_path(&self.mdl_meta_cache, item, slot)
+    }
+}
+
+fn load_territory_lgb_bytes(
+    assets: &mut GameAssets,
+    territory_id: u16,
+) -> Result<(String, String, Vec<u8>, Lgb)> {
+    let bg_name = assets
+        .territory_bg
+        .get(&territory_id)
+        .cloned()
+        .ok_or_else(|| anyhow!("Territory {territory_id} has no Bg entry"))?;
+
+    let lgb_path = format!(
+        "bg/{}/bg.lgb",
+        bg_name
+            .rsplit_once('/')
+            .map(|(dir, _)| dir)
+            .unwrap_or(bg_name.as_str())
+    );
+    let lgb_bytes = assets
+        .read_bytes(&lgb_path)
+        .with_context(|| format!("Failed reading territory LGB {lgb_path}"))?;
+    let lgb = Lgb::from_existing(Platform::Win32, &lgb_bytes)
+        .map_err(|e| anyhow!("Failed parsing LGB {lgb_path}: {e:?}"))?;
+    Ok((bg_name, lgb_path, lgb_bytes, lgb))
 }

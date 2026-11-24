@@ -1,0 +1,537 @@
+use std::collections::HashMap;
+
+use glam::{Mat4, Vec3, Vec4};
+
+use crate::editor::picking::{
+    BVH_TRIANGLE_THRESHOLD, PickHit, PickInstance, PickMesh, PickRay, marquee_select, pick_sorted,
+    ray_aabb, ray_triangle, surface_raycast,
+};
+use crate::renderer::camera::Camera;
+use crate::scene::ids::{FixtureSlot, ObjectId, SceneOwner};
+
+fn obj(id: u64) -> ObjectId {
+    ObjectId::new(id).expect("non-zero test ObjectId")
+}
+
+fn quad_mesh_z0(half_w: f32, half_h: f32) -> PickMesh {
+    PickMesh::new(
+        vec![
+            [-half_w, -half_h, 0.0],
+            [half_w, -half_h, 0.0],
+            [half_w, half_h, 0.0],
+            [-half_w, half_h, 0.0],
+        ],
+        vec![0, 1, 2, 0, 2, 3],
+    )
+}
+
+fn quad_mesh_y0(half_x: f32, half_z: f32) -> PickMesh {
+    PickMesh::new(
+        vec![
+            [-half_x, 0.0, -half_z],
+            [half_x, 0.0, -half_z],
+            [half_x, 0.0, half_z],
+            [-half_x, 0.0, half_z],
+        ],
+        vec![0, 2, 1, 0, 3, 2],
+    )
+}
+
+fn world_aabb_for(world: Mat4, local_aabb: (Vec3, Vec3)) -> (Vec3, Vec3) {
+    let (lmin, lmax) = local_aabb;
+    let mut wmin = Vec3::splat(f32::INFINITY);
+    let mut wmax = Vec3::splat(f32::NEG_INFINITY);
+    for dx in [lmin.x, lmax.x] {
+        for dy in [lmin.y, lmax.y] {
+            for dz in [lmin.z, lmax.z] {
+                let p = world.transform_point3(Vec3::new(dx, dy, dz));
+                wmin = wmin.min(p);
+                wmax = wmax.max(p);
+            }
+        }
+    }
+    (wmin, wmax)
+}
+
+fn make_instance(
+    owner: SceneOwner,
+    world: Mat4,
+    mesh_id: u32,
+    mesh: &PickMesh,
+    pickable: bool,
+) -> PickInstance {
+    PickInstance {
+        owner,
+        world,
+        inv_world: world.inverse(),
+        world_aabb: world_aabb_for(world, mesh.local_aabb),
+        mesh_id,
+        pickable,
+    }
+}
+
+fn make_grid_mesh(cells_x: u16, cells_y: u16) -> PickMesh {
+    let cols = cells_x + 1;
+    let mut positions = Vec::with_capacity((cols as usize) * ((cells_y + 1) as usize));
+    for iy in 0..=cells_y {
+        for ix in 0..=cells_x {
+            let u = ix as f32 / cells_x as f32;
+            let v = iy as f32 / cells_y as f32;
+            let x = (u - 0.5) * 4.0;
+            let y = (v - 0.5) * 4.0;
+            let z = (x * 1.3).sin() * 0.25 + (y * 0.9).cos() * 0.15;
+            positions.push([x, y, z]);
+        }
+    }
+    let mut indices = Vec::with_capacity((cells_x as usize) * (cells_y as usize) * 6);
+    for iy in 0..cells_y {
+        for ix in 0..cells_x {
+            let i00 = iy * cols + ix;
+            let i10 = i00 + 1;
+            let i01 = (iy + 1) * cols + ix;
+            let i11 = i01 + 1;
+            indices.extend_from_slice(&[i00, i10, i11, i00, i11, i01]);
+        }
+    }
+    PickMesh::new(positions, indices)
+}
+
+fn brute_force_mesh_hit(mesh: &PickMesh, ray: &PickRay) -> Option<(f32, Vec3)> {
+    let mut best: Option<(f32, Vec3)> = None;
+    for tri in mesh.indices.chunks_exact(3) {
+        let v0 = Vec3::from_array(mesh.positions[tri[0] as usize]);
+        let v1 = Vec3::from_array(mesh.positions[tri[1] as usize]);
+        let v2 = Vec3::from_array(mesh.positions[tri[2] as usize]);
+        if let Some((t, n)) = ray_triangle(ray, v0, v1, v2)
+            && best.is_none_or(|(bt, _)| t < bt)
+        {
+            best = Some((t, n));
+        }
+    }
+    best
+}
+
+#[test]
+fn pick_ray_from_screen_px_matches_real_camera_reverse_z_finite_and_infinite() {
+    let viewport = [1920.0f32, 1080.0];
+    let aspect = viewport[0] / viewport[1];
+    let cam = Camera::look_at(Vec3::new(2.5, 3.2, 8.0), Vec3::new(-1.0, 1.4, -3.5));
+    let view = cam.view_matrix();
+    let proj_finite = cam.projection_matrix(aspect);
+    let vp_finite = proj_finite * view;
+
+    // Center pixel must produce a ray starting on the near plane pointing straight along forward().
+    let center_ray = PickRay::from_screen_px(
+        vp_finite.inverse(),
+        [viewport[0] * 0.5, viewport[1] * 0.5],
+        viewport,
+    )
+    .expect("valid center pick ray");
+    let expected_origin = cam.pos + cam.forward() * cam.near;
+    assert!((center_ray.dir - cam.forward()).length() < 1e-5);
+    assert!((center_ray.origin - expected_origin).length() < 1e-4);
+
+    // Off-center world point projected to screen must lie directly on the unprojected PickRay.
+    let target = Vec3::new(1.8, 2.9, -1.2);
+    let clip = vp_finite * target.extend(1.0);
+    assert!(clip.w > 0.0);
+    let ndc = clip.truncate() / clip.w;
+    let px = [
+        (ndc.x + 1.0) * 0.5 * viewport[0],
+        (1.0 - ndc.y) * 0.5 * viewport[1],
+    ];
+    let ray = PickRay::from_screen_px(vp_finite.inverse(), px, viewport)
+        .expect("valid off-center pick ray");
+    let expected_dir = (target - cam.pos).normalize();
+    assert!((ray.dir - expected_dir).length() < 1e-4);
+    let dist = (target - ray.origin).dot(ray.dir);
+    assert!(dist > 0.0);
+    assert!((ray.point_at(dist) - target).length() < 1e-3);
+
+    // Infinite Reverse-Z projection (-near -> 1.0, -inf -> 0.0) must work identically.
+    let f = 1.0 / (cam.fov_y_rad * 0.5).tan();
+    let proj_inf = Mat4::from_cols(
+        Vec4::new(f / aspect, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, f, 0.0, 0.0),
+        Vec4::new(0.0, 0.0, 0.0, -1.0),
+        Vec4::new(0.0, 0.0, cam.near, 0.0),
+    );
+    let vp_inf = proj_inf * view;
+    let inf_ray =
+        PickRay::from_screen_px(vp_inf.inverse(), px, viewport).expect("infinite reverse-z ray");
+    assert!((inf_ray.dir - ray.dir).length() < 1e-4);
+    assert!((inf_ray.origin - ray.origin).length() < 1e-4);
+
+    // Invalid viewport / non-finite inputs / singular matrix return None.
+    assert!(PickRay::from_screen_px(vp_finite.inverse(), px, [0.0, 1080.0]).is_none());
+    assert!(PickRay::from_screen_px(vp_finite.inverse(), [f32::NAN, 10.0], viewport).is_none());
+    assert!(PickRay::from_screen_px(Mat4::ZERO, px, viewport).is_none());
+}
+
+#[test]
+fn ray_aabb_and_ray_triangle_cover_edges_inside_and_two_sided_normals() {
+    let bmin = Vec3::new(-1.0, -1.0, -1.0);
+    let bmax = Vec3::new(1.0, 1.0, 1.0);
+
+    // Front hit, miss, behind-ray, inside-box, parallel-inside, parallel-outside, flat rug, invalid.
+    let front = PickRay {
+        origin: Vec3::new(0.0, 0.0, 5.0),
+        dir: -Vec3::Z,
+    };
+    assert!((ray_aabb(&front, bmin, bmax).expect("front hit") - 4.0).abs() < 1e-6);
+
+    let miss = PickRay {
+        origin: Vec3::new(2.5, 0.0, 5.0),
+        dir: -Vec3::Z,
+    };
+    assert!(ray_aabb(&miss, bmin, bmax).is_none());
+
+    let behind = PickRay {
+        origin: Vec3::new(0.0, 0.0, -5.0),
+        dir: -Vec3::Z,
+    };
+    assert!(ray_aabb(&behind, bmin, bmax).is_none());
+
+    let inside = PickRay {
+        origin: Vec3::new(0.2, -0.3, 0.4),
+        dir: Vec3::X,
+    };
+    assert_eq!(ray_aabb(&inside, bmin, bmax), Some(0.0));
+
+    let flat_min = Vec3::new(-2.0, 0.0, -2.0);
+    let flat_max = Vec3::new(2.0, 0.0, 2.0);
+    let down = PickRay {
+        origin: Vec3::new(0.5, 3.0, -0.5),
+        dir: -Vec3::Y,
+    };
+    assert!((ray_aabb(&down, flat_min, flat_max).expect("flat hit") - 3.0).abs() < 1e-6);
+    assert!(ray_aabb(&front, bmax, bmin).is_none());
+    let nan_x = PickRay {
+        origin: Vec3::new(f32::NAN, 0.0, 5.0),
+        dir: -Vec3::Z,
+    };
+    assert!(ray_aabb(&nan_x, bmin, bmax).is_none());
+
+    // Two-sided triangle hit from both +Z and -Z flips normal toward ray origin.
+    let v0 = Vec3::new(-1.0, -1.0, 0.0);
+    let v1 = Vec3::new(1.0, -1.0, 0.0);
+    let v2 = Vec3::new(0.0, 1.0, 0.0);
+    let (tf, nf) = ray_triangle(&front, v0, v1, v2).expect("front tri hit");
+    assert!((tf - 5.0).abs() < 1e-6);
+    assert!((nf - Vec3::Z).length() < 1e-6);
+
+    let back = PickRay {
+        origin: Vec3::new(0.0, 0.0, -5.0),
+        dir: Vec3::Z,
+    };
+    let (tb, nb) = ray_triangle(&back, v0, v1, v2).expect("back tri hit");
+    assert!((tb - 5.0).abs() < 1e-6);
+    assert!((nb + Vec3::Z).length() < 1e-6);
+
+    // Shared edge, miss, parallel, degenerate triangle.
+    let edge_ray = PickRay {
+        origin: Vec3::new(0.0, -1.0, 3.0),
+        dir: -Vec3::Z,
+    };
+    assert!(ray_triangle(&edge_ray, v0, v1, v2).is_some());
+    assert!(ray_triangle(&miss, v0, v1, v2).is_none());
+    let parallel = PickRay {
+        origin: Vec3::new(0.0, 0.0, 1.0),
+        dir: Vec3::X,
+    };
+    assert!(ray_triangle(&parallel, v0, v1, v2).is_none());
+    assert!(ray_triangle(&front, v0, v0, v2).is_none());
+}
+
+#[test]
+fn flat_bvh_above_threshold_matches_brute_force_parity() {
+    let small = make_grid_mesh(10, 10);
+    assert_eq!(small.indices.len() / 3, 200);
+    assert!(small.indices.len() / 3 <= BVH_TRIANGLE_THRESHOLD);
+    assert!(small.bvh.is_none());
+
+    let large = make_grid_mesh(16, 16);
+    assert_eq!(large.indices.len() / 3, 512);
+    assert!(large.indices.len() / 3 > BVH_TRIANGLE_THRESHOLD);
+    let bvh = large.bvh.as_ref().expect("BVH built above 256 tris");
+    assert_eq!(bvh.triangle_count(), 512);
+    assert!(bvh.node_count() > 1);
+    assert!(large.approx_bytes() > bvh.approx_bytes());
+
+    let mut hit_count = 0usize;
+    let mut miss_count = 0usize;
+    for iy in -5..=5 {
+        for ix in -5..=5 {
+            let x = ix as f32 * 0.45;
+            let y = iy as f32 * 0.45;
+            for (origin, target) in [
+                (Vec3::new(x, y, 5.0), Vec3::new(x * 0.85, y * 0.85, 0.0)),
+                (Vec3::new(x, y, -5.0), Vec3::new(x * 0.9, y * 0.9, 0.0)),
+            ] {
+                let ray = PickRay {
+                    origin,
+                    dir: (target - origin).normalize(),
+                };
+                let bvh_hit = large.ray_intersect(&ray);
+                let ref_hit = brute_force_mesh_hit(&large, &ray);
+                match (bvh_hit, ref_hit) {
+                    (Some((tb, nb)), Some((tr, nr))) => {
+                        hit_count += 1;
+                        assert!(
+                            (tb - tr).abs() < 1e-5,
+                            "BVH t mismatch: bvh={tb} brute={tr} ray={ray:?}"
+                        );
+                        assert!(nb.dot(nr) > 0.9999, "BVH normal mismatch: {nb:?} vs {nr:?}");
+                    }
+                    (None, None) => miss_count += 1,
+                    (b, r) => panic!("BVH hit parity mismatch: bvh={b:?} brute={r:?}"),
+                }
+            }
+        }
+    }
+    assert!(hit_count > 100 && miss_count > 20);
+}
+
+#[test]
+fn pick_sorted_orders_overlapping_glass_and_deduplicates_owner() {
+    let mut meshes = HashMap::new();
+    let pane = quad_mesh_z0(1.0, 1.0);
+    meshes.insert(1, pane.clone());
+
+    let glass_id = obj(10);
+    let table_id = obj(20);
+    let buried_id = obj(30);
+    let hidden_id = obj(40);
+
+    let instances = vec![
+        // Non-pickable object closest to camera must be ignored.
+        make_instance(
+            SceneOwner::Placed(hidden_id),
+            Mat4::from_translation(Vec3::new(0.0, 0.0, 4.0)),
+            1,
+            &pane,
+            false,
+        ),
+        // Buried item farthest back.
+        make_instance(
+            SceneOwner::Placed(buried_id),
+            Mat4::from_translation(Vec3::new(0.0, 0.0, -2.0)),
+            1,
+            &pane,
+            true,
+        ),
+        // Multi-submesh owner: back submesh first, front submesh second -> deduplicate to closest.
+        make_instance(
+            SceneOwner::Placed(table_id),
+            Mat4::from_translation(Vec3::new(0.0, 0.0, 0.0)),
+            1,
+            &pane,
+            true,
+        ),
+        make_instance(
+            SceneOwner::Placed(table_id),
+            Mat4::from_translation(Vec3::new(0.0, 0.0, 0.8)),
+            1,
+            &pane,
+            true,
+        ),
+        // Transparent glass sheet in front.
+        make_instance(
+            SceneOwner::Placed(glass_id),
+            Mat4::from_translation(Vec3::new(0.0, 0.0, 2.5)),
+            1,
+            &pane,
+            true,
+        ),
+    ];
+
+    let ray = PickRay {
+        origin: Vec3::new(0.1, -0.1, 6.0),
+        dir: -Vec3::Z,
+    };
+    let hits: Vec<PickHit> = pick_sorted(&ray, &instances, &meshes);
+    assert_eq!(hits.len(), 3);
+    assert_eq!(hits[0].owner, SceneOwner::Placed(glass_id));
+    assert_eq!(hits[1].owner, SceneOwner::Placed(table_id));
+    assert_eq!(hits[2].owner, SceneOwner::Placed(buried_id));
+    assert!((hits[0].t - 3.5).abs() < 1e-5);
+    assert!((hits[1].t - 5.2).abs() < 1e-5);
+    assert!((hits[2].t - 8.0).abs() < 1e-5);
+    assert!((hits[1].world_pos - Vec3::new(0.1, -0.1, 0.8)).length() < 1e-5);
+}
+
+#[test]
+fn surface_raycast_applies_exclusions_and_non_uniform_scale_normal() {
+    let mut meshes = HashMap::new();
+    let floor = quad_mesh_y0(5.0, 5.0);
+    // Sloped triangle in local space with local normal (1, 1, 0).normalize().
+    let ramp = PickMesh::new(
+        vec![[-1.0, 1.0, -1.0], [1.0, -1.0, -1.0], [0.0, 0.0, 2.0]],
+        vec![0, 1, 2],
+    );
+    meshes.insert(1, floor.clone());
+    meshes.insert(2, ramp.clone());
+
+    let table_id = obj(1);
+    let ghost_id = obj(2);
+    let ramp_id = obj(3);
+
+    let instances = vec![
+        make_instance(SceneOwner::Shell, Mat4::IDENTITY, 1, &floor, true),
+        make_instance(
+            SceneOwner::Placed(table_id),
+            Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)),
+            1,
+            &floor,
+            true,
+        ),
+        make_instance(
+            SceneOwner::Placed(ghost_id),
+            Mat4::from_translation(Vec3::new(0.0, 2.0, 0.0)),
+            1,
+            &floor,
+            true,
+        ),
+        make_instance(
+            SceneOwner::Placed(ramp_id),
+            Mat4::from_translation(Vec3::new(10.0, 0.0, 0.0))
+                * Mat4::from_scale(Vec3::new(2.0, 1.0, 1.0)),
+            2,
+            &ramp,
+            true,
+        ),
+    ];
+
+    let down_ray = PickRay {
+        origin: Vec3::new(0.0, 5.0, 0.0),
+        dir: -Vec3::Y,
+    };
+    let on_table = surface_raycast(
+        &down_ray,
+        &instances,
+        &meshes,
+        &[SceneOwner::Placed(ghost_id)],
+    )
+    .expect("hit table");
+    assert_eq!(on_table.owner, SceneOwner::Placed(table_id));
+    assert!((on_table.world_pos.y - 1.0).abs() < 1e-5);
+    assert!((on_table.world_normal - Vec3::Y).length() < 1e-5);
+
+    let on_floor = surface_raycast(
+        &down_ray,
+        &instances,
+        &meshes,
+        &[SceneOwner::Placed(ghost_id), SceneOwner::Placed(table_id)],
+    )
+    .expect("hit shell floor");
+    assert_eq!(on_floor.owner, SceneOwner::Shell);
+    assert!((on_floor.world_pos.y - 0.0).abs() < 1e-5);
+
+    // Non-uniform X=2 scale stretches local slope (1, 1, 0) to world normal (0.5, 1, 0).normalize().
+    let ramp_ray = PickRay {
+        origin: Vec3::new(10.0, 4.0, 0.0),
+        dir: -Vec3::Y,
+    };
+    let on_ramp = surface_raycast(&ramp_ray, &instances, &meshes, &[]).expect("hit scaled ramp");
+    let expected_n = Vec3::new(0.5, 1.0, 0.0).normalize();
+    assert_eq!(on_ramp.owner, SceneOwner::Placed(ramp_id));
+    assert!((on_ramp.t - 4.0).abs() < 1e-5);
+    assert!((on_ramp.world_normal - expected_n).length() < 1e-5);
+}
+
+#[test]
+fn marquee_select_handles_inside_outside_occluded_behind_and_spanning() {
+    let viewport = [1280.0f32, 720.0];
+    let cam = Camera::look_at(Vec3::new(0.0, 1.5, 10.0), Vec3::new(0.0, 1.5, 0.0));
+    let vp = cam.projection_matrix(viewport[0] / viewport[1]) * cam.view_matrix();
+
+    let box_mesh = PickMesh::new(vec![[-0.4, -0.4, -0.4], [0.4, 0.4, 0.4]], vec![]);
+    let inside_id = obj(1);
+    let occluded_id = obj(2);
+    let outside_id = obj(3);
+    let behind_id = obj(4);
+    let hidden_id = obj(5);
+    let spanning_id = obj(6);
+
+    let instances = vec![
+        make_instance(
+            SceneOwner::Shell,
+            Mat4::from_translation(Vec3::new(0.0, 1.5, 0.0)),
+            1,
+            &box_mesh,
+            true,
+        ),
+        make_instance(
+            SceneOwner::Fixture(FixtureSlot::GroundWalls),
+            Mat4::from_translation(Vec3::new(0.0, 1.5, 0.0)),
+            1,
+            &box_mesh,
+            true,
+        ),
+        make_instance(
+            SceneOwner::Placed(inside_id),
+            Mat4::from_translation(Vec3::new(0.0, 1.5, 2.0)),
+            1,
+            &box_mesh,
+            true,
+        ),
+        // Duplicate submesh for inside_id must not produce duplicate ObjectId.
+        make_instance(
+            SceneOwner::Placed(inside_id),
+            Mat4::from_translation(Vec3::new(0.2, 1.5, 2.0)),
+            1,
+            &box_mesh,
+            true,
+        ),
+        // Strictly behind inside_id along camera view ray (occluded, still selected!).
+        make_instance(
+            SceneOwner::Placed(occluded_id),
+            Mat4::from_translation(Vec3::new(0.0, 1.5, -4.0)),
+            1,
+            &box_mesh,
+            true,
+        ),
+        // Far to the right outside marquee box.
+        make_instance(
+            SceneOwner::Placed(outside_id),
+            Mat4::from_translation(Vec3::new(8.0, 1.5, 0.0)),
+            1,
+            &box_mesh,
+            true,
+        ),
+        // Behind the camera at z = +16.0.
+        make_instance(
+            SceneOwner::Placed(behind_id),
+            Mat4::from_translation(Vec3::new(0.0, 1.5, 16.0)),
+            1,
+            &box_mesh,
+            true,
+        ),
+        // Hidden item at center.
+        make_instance(
+            SceneOwner::Placed(hidden_id),
+            Mat4::from_translation(Vec3::new(0.0, 1.5, 1.0)),
+            1,
+            &box_mesh,
+            false,
+        ),
+        // Long horizontal bar whose corners sit outside the marquee while its body crosses it.
+        PickInstance {
+            owner: SceneOwner::Placed(spanning_id),
+            world: Mat4::IDENTITY,
+            inv_world: Mat4::IDENTITY,
+            world_aabb: (Vec3::new(-12.0, 1.4, -1.0), Vec3::new(12.0, 1.6, -0.8)),
+            mesh_id: 1,
+            pickable: true,
+        },
+    ];
+
+    let rect_min = [540.0, 260.0];
+    let rect_max = [740.0, 460.0];
+    let selected = marquee_select(vp, rect_min, rect_max, viewport, &instances);
+    assert_eq!(selected, vec![inside_id, occluded_id, spanning_id]);
+
+    // Reversed drag corners (bottom-right to top-left) produce the exact same selection.
+    let reversed = marquee_select(vp, rect_max, rect_min, viewport, &instances);
+    assert_eq!(reversed, selected);
+}

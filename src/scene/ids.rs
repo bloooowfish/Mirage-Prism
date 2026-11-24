@@ -176,10 +176,6 @@ pub enum FixtureSlot {
 
 /// Ownership tag attached to GPU instances, lights, and VFX emitters for O(1) incremental updates.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into SceneGpuData reverse index in M2")
-)]
 pub enum SceneOwner {
     #[default]
     Shell,

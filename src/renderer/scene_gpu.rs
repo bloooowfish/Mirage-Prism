@@ -21,7 +21,7 @@ impl BatchBuckets {
         let mut lightshaft = Vec::new();
 
         for (idx, batch) in batches.iter().enumerate() {
-            if batch.mesh_index_count == 0 {
+            if batch.mesh_index_count == 0 || batch.instances.is_empty() {
                 continue;
             }
             if !batch.is_transparent && !batch.is_decal {
@@ -65,6 +65,7 @@ pub(super) struct SceneGpuData {
     pub(super) anim_motion_epoch: u64,
     pub(super) batches: Vec<PreparedBatch>,
     pub(super) scene_lights: Vec<SceneLight>,
+    pub(super) light_alive: Vec<bool>,
     pub(super) light_gobo_srvs: Vec<Option<ID3D11ShaderResourceView>>,
     pub(super) env: ZoneEnvironment,
     pub(super) has_cubemap: bool,
@@ -83,6 +84,7 @@ pub(super) struct SceneGpuData {
     pub(super) animated_batch_instances: Vec<(usize, usize)>,
     pub(super) animated_batches: Vec<usize>,
     pub(super) animated_lights: Vec<usize>,
+    pub(super) live_edit: Option<live_edit::LiveEditRuntime>,
 }
 
 pub(super) fn load_light_gobos(
@@ -102,20 +104,24 @@ pub(super) fn load_light_gobos(
     light_gobo_srvs
 }
 
+pub(super) fn compute_light_flicker_amp(
+    l: &SceneLight,
+    vfx_instances: &[crate::scene::VfxInstance],
+) -> f32 {
+    let warm_point = l.from_furniture
+        && l.shape == SceneLightShape::Point
+        && l.color_linear[0] > l.color_linear[2] * 1.35;
+    let near_vfx = warm_point
+        && vfx_instances
+            .iter()
+            .any(|v| v.world.w_axis.truncate().distance_squared(l.position) <= 1.25 * 1.25);
+    if near_vfx { 0.14 } else { 0.0 }
+}
+
 pub(super) fn light_flicker_amplitudes(scene: &Scene) -> Vec<f32> {
     scene
         .point_lights
         .iter()
-        .map(|l| {
-            let warm_point = l.from_furniture
-                && l.shape == SceneLightShape::Point
-                && l.color_linear[0] > l.color_linear[2] * 1.35;
-            let near_vfx = warm_point
-                && scene
-                    .vfx_instances
-                    .iter()
-                    .any(|v| v.world.w_axis.truncate().distance_squared(l.position) <= 1.25 * 1.25);
-            if near_vfx { 0.14 } else { 0.0 }
-        })
+        .map(|l| compute_light_flicker_amp(l, &scene.vfx_instances))
         .collect()
 }

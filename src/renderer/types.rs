@@ -154,6 +154,7 @@ pub(crate) struct BatchInstance {
     pub(crate) is_furniture: bool,
     pub(crate) receives_room_brightness: bool,
     pub(crate) owner_furniture_id: Option<u32>,
+    pub(crate) owner: crate::scene::ids::SceneOwner,
     pub(crate) is_chandelier: bool,
     pub(crate) cast_dir_shadow: bool,
     pub(crate) cast_omni_shadow: bool,
@@ -164,17 +165,16 @@ pub(crate) struct BatchInstance {
     pub(crate) shaft_light: Option<usize>,
     pub(crate) obset_emissive_weight: f32,
     pub(crate) emissive_override: [f32; 4],
-    #[expect(
-        dead_code,
-        reason = "remediation: prepared instances retain the original SGB visibility for animation bookkeeping"
-    )]
     pub(crate) base_visible: bool,
+    pub(crate) editor_hidden: bool,
+    pub(crate) shadow_dynamic: bool,
     pub(crate) visible: bool,
     pub(crate) local_bounds: Option<(Vec3, Vec3)>,
     pub(crate) aabb_min: Vec3,
     pub(crate) aabb_max: Vec3,
     pub(crate) always_visible: bool,
     pub(crate) is_animated: bool,
+    pub(crate) anim_list_slot: Option<usize>,
     pub(crate) anim_seed: u64,
     pub(crate) anim_chain: Vec<crate::scene::AnimChainStep>,
 }

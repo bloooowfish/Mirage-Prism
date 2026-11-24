@@ -7,6 +7,7 @@ use physis::layer::{LightInstanceObject, LightShape};
 use physis::lgb::Lgb;
 
 use super::builder::LayerAction;
+use super::ids::{FixtureSlot, SceneOwner};
 use super::{LightFalloffType, SceneLight, SceneLightShape};
 use crate::assets::env::{ZoneEnvironment, load_zone_environment};
 use crate::assets::{GameAssets, normalize_path};
@@ -132,36 +133,87 @@ pub struct InteriorOverrides {
     pub door_stain: Option<u8>,
 }
 
+pub(super) fn classify_interior_layer_slot(layer_name: &str) -> Option<FixtureSlot> {
+    match layer_name {
+        "BG_006" => Some(FixtureSlot::GroundFloor),
+        "BG_015" => Some(FixtureSlot::GroundWalls),
+        "BG_016" => Some(FixtureSlot::TopFloor),
+        "BG_017" => Some(FixtureSlot::TopWalls),
+        "BG_010" => Some(FixtureSlot::CellarFloor),
+        "BG_011" => Some(FixtureSlot::CellarWalls),
+        "BG_008" => Some(FixtureSlot::GrandChandelier),
+        "BG_012" => Some(FixtureSlot::CellarChandelier),
+        "BG_013" => Some(FixtureSlot::GroundChandelier),
+        "BG_014" => Some(FixtureSlot::TopChandelier),
+        _ => None,
+    }
+}
+
+pub(super) fn classify_interior_bgpart_slot(mdl_path: &str) -> Option<FixtureSlot> {
+    let lower = mdl_path.to_ascii_lowercase();
+    if lower.contains("_f1_fl_") {
+        Some(FixtureSlot::GroundFloor)
+    } else if lower.contains("_f1_wl_") {
+        Some(FixtureSlot::GroundWalls)
+    } else if lower.contains("_f2_fl_") {
+        Some(FixtureSlot::TopFloor)
+    } else if lower.contains("_f2_wl_") {
+        Some(FixtureSlot::TopWalls)
+    } else if lower.contains("_b1_fl_") {
+        Some(FixtureSlot::CellarFloor)
+    } else if lower.contains("_b1_wl_") {
+        Some(FixtureSlot::CellarWalls)
+    } else {
+        None
+    }
+}
+
+fn fixture_action_for_slot(
+    assets: &GameAssets,
+    slot: FixtureSlot,
+    interior: &StoredHouseInterior,
+) -> LayerAction {
+    let mtrl_action = |fixture_id: u32, expected_cat: u8| -> LayerAction {
+        if fixture_id == 0 {
+            return LayerAction::None;
+        }
+        assets
+            .interior_fixture_mtrl(fixture_id, expected_cat)
+            .map_or(LayerAction::None, LayerAction::OverrideBgChangeMtrl)
+    };
+    let chandelier_action = |fixture_id: u32| -> LayerAction {
+        if fixture_id == 0 {
+            return LayerAction::None;
+        }
+        assets
+            .interior_chandelier_sgb(fixture_id)
+            .map_or(LayerAction::None, LayerAction::ReplaceChandelierSgb)
+    };
+    // Expected category in HousingInterior: 9 = Walls, 10 = Floor, 11 = Chandelier
+    match slot {
+        FixtureSlot::GroundFloor => mtrl_action(interior.ground_floor, 10),
+        FixtureSlot::GroundWalls => mtrl_action(interior.ground_walls, 9),
+        FixtureSlot::TopFloor => mtrl_action(interior.top_floor, 10),
+        FixtureSlot::TopWalls => mtrl_action(interior.top_walls, 9),
+        FixtureSlot::CellarFloor => mtrl_action(interior.cellar_floor, 10),
+        FixtureSlot::CellarWalls => mtrl_action(interior.cellar_walls, 9),
+        FixtureSlot::GrandChandelier => chandelier_action(interior.grand_chandelier),
+        FixtureSlot::CellarChandelier => chandelier_action(interior.cellar_chandelier),
+        FixtureSlot::GroundChandelier => chandelier_action(interior.ground_chandelier),
+        FixtureSlot::TopChandelier => chandelier_action(interior.top_chandelier),
+        FixtureSlot::InteriorWindow | FixtureSlot::InteriorDoor | FixtureSlot::Exterior(_) => {
+            LayerAction::None
+        }
+    }
+}
+
 pub(super) fn classify_interior_bgpart_path(
     assets: &GameAssets,
     mdl_path: &str,
     interior: &StoredHouseInterior,
 ) -> Option<LayerAction> {
-    let lower = mdl_path.to_ascii_lowercase();
-    let (fixture_id, expected_cat) = if lower.contains("_f1_fl_") {
-        (interior.ground_floor, 10)
-    } else if lower.contains("_f1_wl_") {
-        (interior.ground_walls, 9)
-    } else if lower.contains("_f2_fl_") {
-        (interior.top_floor, 10)
-    } else if lower.contains("_f2_wl_") {
-        (interior.top_walls, 9)
-    } else if lower.contains("_b1_fl_") {
-        (interior.cellar_floor, 10)
-    } else if lower.contains("_b1_wl_") {
-        (interior.cellar_walls, 9)
-    } else {
-        return None;
-    };
-    if fixture_id == 0 {
-        return Some(LayerAction::None);
-    }
-    Some(
-        match assets.interior_fixture_mtrl(fixture_id, expected_cat) {
-            Some(path) => LayerAction::OverrideBgChangeMtrl(path),
-            None => LayerAction::None,
-        },
-    )
+    classify_interior_bgpart_slot(mdl_path)
+        .map(|slot| fixture_action_for_slot(assets, slot, interior))
 }
 
 pub(super) fn classify_interior_layer(
@@ -169,39 +221,9 @@ pub(super) fn classify_interior_layer(
     layer_name: &str,
     interior: &StoredHouseInterior,
 ) -> LayerAction {
-    let mtrl_action = |fixture_id: u32, expected_cat: u8| -> LayerAction {
-        if fixture_id == 0 {
-            return LayerAction::None;
-        }
-        match assets.interior_fixture_mtrl(fixture_id, expected_cat) {
-            Some(path) => LayerAction::OverrideBgChangeMtrl(path),
-            None => LayerAction::None,
-        }
-    };
-    let chandelier_action = |fixture_id: u32| -> LayerAction {
-        if fixture_id == 0 {
-            return LayerAction::None;
-        }
-        match assets.interior_chandelier_sgb(fixture_id) {
-            Some(path) => LayerAction::ReplaceChandelierSgb(path),
-            None => LayerAction::None,
-        }
-    };
-
-    // Expected category in HousingInterior: 9 = Walls, 10 = Floor, 11 = Chandelier
-    match layer_name {
-        "BG_006" => mtrl_action(interior.ground_floor, 10),
-        "BG_015" => mtrl_action(interior.ground_walls, 9),
-        "BG_016" => mtrl_action(interior.top_floor, 10),
-        "BG_017" => mtrl_action(interior.top_walls, 9),
-        "BG_010" => mtrl_action(interior.cellar_floor, 10),
-        "BG_011" => mtrl_action(interior.cellar_walls, 9),
-        "BG_008" => chandelier_action(interior.grand_chandelier),
-        "BG_012" => chandelier_action(interior.cellar_chandelier),
-        "BG_013" => chandelier_action(interior.ground_chandelier),
-        "BG_014" => chandelier_action(interior.top_chandelier),
-        _ => LayerAction::None,
-    }
+    classify_interior_layer_slot(layer_name).map_or(LayerAction::None, |slot| {
+        fixture_action_for_slot(assets, slot, interior)
+    })
 }
 
 pub(super) fn load_default_interior_env(assets: &mut GameAssets) -> ZoneEnvironment {
@@ -306,11 +328,13 @@ pub(super) fn convert_light(
         specular_enabled: light.enable_specular_highlights,
         bg_shadow_enabled: light.enable_bg_part_shadows,
         from_furniture,
+        owner: SceneOwner::Shell,
         owner_furniture_id,
         is_chandelier,
         base_visible: true,
         base_light_active: true,
         visible: true,
+        editor_hidden: false,
         anim_seed: 0,
         anim_chain: Vec::new(),
         texture_path,

@@ -177,6 +177,10 @@ impl FurnitureCatalogEntry {
     }
 }
 
+pub fn yard_sgb_path(model_key: u16) -> String {
+    format!("bgcommon/hou/outdoor/general/{model_key:04}/asset/gar_b0_m{model_key:04}.sgb")
+}
+
 const JAMCRC_TABLE: [u32; 256] = {
     let mut table = [0u32; 256];
     let polynomial: u32 = 0xEDB8_8320;
@@ -339,19 +343,54 @@ impl Seek for CachedReader {
 /// Per-thread pool of open `.dat` file handles wrapped in `CachedReader`.
 #[derive(Default)]
 pub struct SqPackReaderPool {
-    readers: HashMap<PathBuf, CachedReader>,
+    readers: HashMap<PathBuf, (CachedReader, u64)>,
+    access_clock: u64,
+    max_open: Option<usize>,
 }
 
 impl SqPackReaderPool {
+    pub fn cap(&mut self, max_open: usize) {
+        if max_open == 0 {
+            self.readers.clear();
+            self.readers.shrink_to_fit();
+            self.max_open = None;
+            return;
+        }
+        self.max_open = Some(max_open);
+        self.evict_to(max_open);
+    }
+
+    fn evict_to(&mut self, limit: usize) {
+        while self.readers.len() > limit {
+            let oldest = self
+                .readers
+                .iter()
+                .min_by_key(|(_, (_, stamp))| *stamp)
+                .map(|(k, _)| k.clone());
+            let Some(key) = oldest else {
+                break;
+            };
+            self.readers.remove(&key);
+        }
+    }
+
     fn reader_for(&mut self, dat_path: &Path) -> io::Result<&mut CachedReader> {
+        self.access_clock = self.access_clock.wrapping_add(1);
+        let stamp = self.access_clock;
         if !self.readers.contains_key(dat_path) {
+            if let Some(limit) = self.max_open {
+                self.evict_to(limit.saturating_sub(1));
+            }
             let file = File::open(dat_path)?;
             self.readers
-                .insert(dat_path.to_path_buf(), CachedReader::new(file));
+                .insert(dat_path.to_path_buf(), (CachedReader::new(file), stamp));
         }
-        self.readers
+        let (reader, last_used) = self
+            .readers
             .get_mut(dat_path)
-            .ok_or_else(|| io::Error::other("missing reader"))
+            .ok_or_else(|| io::Error::other("missing reader"))?;
+        *last_used = stamp;
+        Ok(reader)
     }
 }
 
@@ -686,14 +725,16 @@ pub struct SceneMtrlManifestEntry {
 }
 
 pub struct GameAssets {
-    pub resource: SqPackResource,
+    pub resource: Option<SqPackResource>,
     fast: Arc<FastSqPack>,
     reader_pool: SqPackReaderPool,
-    raw_cache: HashMap<String, Arc<[u8]>>,
+    raw_cache: HashMap<String, (Arc<[u8]>, u64)>,
+    raw_cache_clock: u64,
     scene_mdl_manifest: Vec<String>,
     scene_mtrl_manifest: Vec<SceneMtrlManifestEntry>,
     pub territory_bg: HashMap<u16, String>,
     pub furniture: HashMap<u16, FurnitureCatalogEntry>,
+    pub yard_objects: HashMap<u16, u16>,
     pub interior_fixtures: HashMap<u32, InteriorFixtureEntry>,
     pub exterior_fixtures: HashMap<u32, ExteriorFixtureEntry>,
     pub aquarium_fish: HashMap<u32, AquariumFishEntry>,
@@ -716,14 +757,16 @@ impl GameAssets {
         }
 
         let mut assets = Self {
-            resource,
+            resource: Some(resource),
             fast,
             reader_pool: SqPackReaderPool::default(),
             raw_cache: HashMap::new(),
+            raw_cache_clock: 0,
             scene_mdl_manifest: Vec::new(),
             scene_mtrl_manifest: Vec::new(),
             territory_bg: HashMap::new(),
             furniture: HashMap::new(),
+            yard_objects: HashMap::new(),
             interior_fixtures: HashMap::new(),
             exterior_fixtures: HashMap::new(),
             aquarium_fish: HashMap::new(),
@@ -739,6 +782,61 @@ impl GameAssets {
         Arc::clone(&self.fast)
     }
 
+    /// Drops the `physis::SqPackResource` Excel reader after startup tables finish loading,
+    /// freeing ~15-30 MiB of redundant index buffers while `FastSqPack` handles runtime reads.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "invoked by live-edit session runtime after startup Excel/catalog load"
+        )
+    )]
+    pub fn drop_excel_reader(&mut self) {
+        self.resource = None;
+    }
+
+    pub fn cap_reader_pool(&mut self, max_open: usize) {
+        self.reader_pool.cap(max_open);
+    }
+
+    pub fn trim_raw_cache(&mut self, max_entries: usize) {
+        if max_entries == 0 {
+            self.clear_raw_cache();
+            return;
+        }
+        if self.raw_cache.len() <= max_entries {
+            return;
+        }
+        let mut entries: Vec<(u64, String)> = self
+            .raw_cache
+            .iter()
+            .map(|(k, (_, stamp))| (*stamp, k.clone()))
+            .collect();
+        entries.sort_unstable_by_key(|(stamp, _)| *stamp);
+        let to_remove = self.raw_cache.len().saturating_sub(max_entries);
+        for (_, key) in entries.into_iter().take(to_remove) {
+            self.raw_cache.remove(&key);
+        }
+        self.raw_cache.shrink_to_fit();
+    }
+
+    fn next_raw_stamp(&mut self) -> u64 {
+        self.raw_cache_clock = self.raw_cache_clock.wrapping_add(1);
+        self.raw_cache_clock
+    }
+
+    fn raw_cache_get(&mut self, norm: &str) -> Option<Arc<[u8]>> {
+        let stamp = self.next_raw_stamp();
+        let (bytes, last_used) = self.raw_cache.get_mut(norm)?;
+        *last_used = stamp;
+        Some(Arc::clone(bytes))
+    }
+
+    fn raw_cache_insert(&mut self, norm: String, bytes: Arc<[u8]>) {
+        let stamp = self.next_raw_stamp();
+        self.raw_cache.insert(norm, (bytes, stamp));
+    }
+
     pub fn exists(&self, path: &str) -> bool {
         let norm = normalize_path(path);
         self.raw_cache.contains_key(&norm) || self.fast.exists(&norm)
@@ -746,20 +844,20 @@ impl GameAssets {
 
     pub fn read_shared(&mut self, path: &str) -> Result<Arc<[u8]>> {
         let norm = normalize_path(path);
-        if let Some(cached) = self.raw_cache.get(&norm) {
-            return Ok(Arc::clone(cached));
+        if let Some(cached) = self.raw_cache_get(&norm) {
+            return Ok(cached);
         }
         let data = self.fast.read_with_pool(&norm, &mut self.reader_pool)?;
         let arc: Arc<[u8]> = Arc::from(data);
         if should_cache_raw(&norm) {
-            self.raw_cache.insert(norm, Arc::clone(&arc));
+            self.raw_cache_insert(norm, Arc::clone(&arc));
         }
         Ok(arc)
     }
 
     pub fn read_uncached(&mut self, path: &str) -> Result<Vec<u8>> {
         let norm = normalize_path(path);
-        if let Some(cached) = self.raw_cache.get(&norm) {
+        if let Some(cached) = self.raw_cache_get(&norm) {
             return Ok(cached.to_vec());
         }
         self.fast.read_with_pool(&norm, &mut self.reader_pool)
@@ -767,7 +865,7 @@ impl GameAssets {
 
     pub fn try_read_uncached(&mut self, path: &str) -> Option<Vec<u8>> {
         let norm = normalize_path(path);
-        if let Some(cached) = self.raw_cache.get(&norm) {
+        if let Some(cached) = self.raw_cache_get(&norm) {
             return Some(cached.to_vec());
         }
         self.fast.read_with_pool(&norm, &mut self.reader_pool).ok()
@@ -797,19 +895,19 @@ impl GameAssets {
 
     pub fn read_bytes(&mut self, path: &str) -> Result<Vec<u8>> {
         let norm = normalize_path(path);
-        if let Some(cached) = self.raw_cache.get(&norm) {
+        if let Some(cached) = self.raw_cache_get(&norm) {
             return Ok(cached.to_vec());
         }
         let data = self.fast.read_with_pool(&norm, &mut self.reader_pool)?;
         if should_cache_raw(&norm) {
-            self.raw_cache.insert(norm, Arc::from(data.as_slice()));
+            self.raw_cache_insert(norm, Arc::from(data.as_slice()));
         }
         Ok(data)
     }
 
     pub fn try_read_bytes(&mut self, path: &str) -> Option<Vec<u8>> {
         let norm = normalize_path(path);
-        if let Some(cached) = self.raw_cache.get(&norm) {
+        if let Some(cached) = self.raw_cache_get(&norm) {
             return Some(cached.to_vec());
         }
         let data = self
@@ -817,26 +915,28 @@ impl GameAssets {
             .read_with_pool(&norm, &mut self.reader_pool)
             .ok()?;
         if should_cache_raw(&norm) {
-            self.raw_cache.insert(norm, Arc::from(data.as_slice()));
+            self.raw_cache_insert(norm, Arc::from(data.as_slice()));
         }
         Some(data)
     }
 
     fn read_sheet_any(&mut self, name: &str) -> Result<Sheet> {
-        let exh = self
+        let resource = self
             .resource
+            .as_mut()
+            .context("Excel reader has been dropped via drop_excel_reader()")?;
+        let exh = resource
             .read_excel_sheet_header(name)
             .with_context(|| format!("Missing EXH for {name}"))?;
         for lang in [Language::None, Language::English, Language::Japanese] {
             if exh.languages.contains(&lang)
-                && let Ok(sheet) = self.resource.read_excel_sheet(&exh, name, lang)
+                && let Ok(sheet) = resource.read_excel_sheet(&exh, name, lang)
             {
                 return Ok(sheet);
             }
         }
         if let Some(&lang) = exh.languages.first() {
-            return self
-                .resource
+            return resource
                 .read_excel_sheet(&exh, name, lang)
                 .with_context(|| format!("Failed reading Excel sheet {name}"));
         }
@@ -948,7 +1048,22 @@ impl GameAssets {
             }
         }
 
+        self.load_yard_objects()?;
         self.load_weather_names()?;
+        Ok(())
+    }
+
+    fn load_yard_objects(&mut self) -> Result<()> {
+        let Ok(hy) = self.read_sheet_any("HousingYardObject") else {
+            return Ok(());
+        };
+        for (row_id, row) in iter_sheet_rows(&hy) {
+            let model_key = field_u16(row.columns.first()).unwrap_or(0);
+            if model_key > 0 {
+                let catalog_id = (row_id & 0xFFFF) as u16;
+                self.yard_objects.insert(catalog_id, model_key);
+            }
+        }
         Ok(())
     }
 
@@ -1028,6 +1143,20 @@ impl GameAssets {
         self.furniture
             .get(&catalog_id)
             .map(FurnitureCatalogEntry::sgb_path)
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "used by Phase 2 exterior single-object scene builds"
+        )
+    )]
+    pub fn yard_object_sgb_path(&self, catalog_id: u16) -> Option<String> {
+        self.yard_objects
+            .get(&catalog_id)
+            .copied()
+            .map(yard_sgb_path)
     }
 
     pub fn resolve_custom_material(

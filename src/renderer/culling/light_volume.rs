@@ -471,6 +471,7 @@ impl Bank1WaterBounds {
 #[derive(Default)]
 pub(crate) struct LocalLightGeomCache {
     entries: Vec<CachedLightGeom>,
+    dirty_lights: Vec<usize>,
     anim_epoch: u64,
     sun_dir: Vec3,
     initialized: bool,
@@ -478,6 +479,17 @@ pub(crate) struct LocalLightGeomCache {
 }
 
 impl LocalLightGeomCache {
+    pub(crate) fn mark_dirty(&mut self, li: usize) {
+        if self.initialized && !self.dirty_lights.contains(&li) {
+            self.dirty_lights.push(li);
+        }
+    }
+
+    pub(crate) fn invalidate(&mut self) {
+        self.initialized = false;
+        self.dirty_lights.clear();
+    }
+
     pub(crate) fn sync(
         &mut self,
         lights: &[SceneLight],
@@ -491,10 +503,18 @@ impl LocalLightGeomCache {
             for l in lights {
                 self.entries.push(CachedLightGeom::build(l, eval_env));
             }
+            self.dirty_lights.clear();
             self.anim_epoch = anim_epoch;
             self.sun_dir = eval_env.sun_dir;
             self.initialized = true;
             return;
+        }
+        if !self.dirty_lights.is_empty() {
+            for li in self.dirty_lights.drain(..) {
+                if let Some(l) = lights.get(li) {
+                    self.entries[li] = CachedLightGeom::build(l, eval_env);
+                }
+            }
         }
         if self.anim_epoch != anim_epoch {
             for &li in animated_lights {
@@ -735,9 +755,11 @@ mod unit_tests {
             bg_shadow_enabled: false,
             from_furniture: true,
             owner_furniture_id: None,
+            owner: crate::scene::ids::SceneOwner::Shell,
             is_chandelier: false,
             base_visible: true,
             base_light_active: true,
+            editor_hidden: false,
             visible: true,
             anim_seed: 0,
             anim_chain: Vec::new(),

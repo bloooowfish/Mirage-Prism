@@ -330,6 +330,30 @@ fn find_cb_slot(cbs: &[(u32, CbRole)], target: CbRole) -> Option<u32> {
         .find_map(|&(slot, role)| (role == target && slot < 8).then_some(slot))
 }
 
+pub(super) struct InitialBatchMeta {
+    pub(super) key: super::live_edit::handles::BatchKey,
+    pub(super) is_bg_change_slot: bool,
+    pub(super) default_mtrl_path: String,
+    pub(super) texture_paths: Vec<String>,
+    pub(super) default_stains: Vec<[f32; 3]>,
+}
+
+pub(super) fn compute_enable_dither(
+    has_add_data: bool,
+    movable: bool,
+    clip_distance: f32,
+    scene_diag: f32,
+) -> bool {
+    if !has_add_data && !movable {
+        clip_distance >= 1.0
+    } else if clip_distance < 1.0 {
+        false
+    } else {
+        let fade_band = (clip_distance * 0.15).clamp(0.5, 3.0);
+        clip_distance - fade_band <= scene_diag + 4.0
+    }
+}
+
 fn instance_needs_dither(inst: &BatchInstance, scene_diag: f32) -> bool {
     if inst.clip_distance < 1.0 {
         return false;
@@ -352,11 +376,14 @@ pub(super) fn build_prepared_batches(
     shaders: &mut ShaderCache,
     gpu: &mut GpuCache,
     scene: &Scene,
-    water_refl_vs_bc: &[u8],
-    water_caustics_vs_bc: &[u8],
+    water_vs: (&[u8], &[u8]),
+    mut meta_out: Option<&mut Vec<InitialBatchMeta>>,
 ) -> Result<(Vec<PreparedBatch>, usize)> {
+    let (water_refl_vs_bc, water_caustics_vs_bc) = water_vs;
     type BatchKey = (String, String, usize);
     let mut grouped: BTreeMap<BatchKey, Vec<BatchInstance>> = BTreeMap::new();
+    let mut grouped_default_stains: HashMap<BatchKey, Vec<[f32; 3]>> = HashMap::new();
+    let collect_meta = meta_out.is_some();
     for item in &scene.draw_items {
         let model = gpu.get_or_load_model(device, assets, &item.mdl_path)?;
         let mesh_metas: Vec<(usize, u16)> = model
@@ -388,37 +415,45 @@ pub(super) fn build_prepared_batches(
             if mtrl_path.is_empty() {
                 continue;
             }
-            grouped
-                .entry((mtrl_path, item.mdl_path.clone(), mi))
-                .or_default()
-                .push(BatchInstance {
-                    world: item.world,
-                    prev_world: item.world,
-                    root_world: item.root_world,
-                    stain_linear: item.stain_linear,
-                    is_furniture: item.is_furniture,
-                    receives_room_brightness: item.receives_room_brightness,
-                    owner_furniture_id: item.owner_furniture_id,
-                    is_chandelier: item.is_chandelier,
-                    cast_dir_shadow: item.cast_dir_shadow,
-                    cast_omni_shadow: item.cast_omni_shadow,
-                    clip_distance: item.clip_distance,
-                    emissive_enabled: item.emissive_enabled,
-                    base_emissive_enabled: item.emissive_enabled,
-                    object_behavior: item.object_behavior.clone(),
-                    shaft_light: item.shaft_light,
-                    obset_emissive_weight: 1.0,
-                    emissive_override: item.emissive_override,
-                    base_visible: item.base_visible,
-                    visible: item.visible,
-                    local_bounds,
-                    aabb_min,
-                    aabb_max,
-                    always_visible,
-                    is_animated: !item.anim_chain.is_empty(),
-                    anim_seed: item.anim_seed,
-                    anim_chain: item.anim_chain.clone(),
-                });
+            let key = (mtrl_path, item.mdl_path.clone(), mi);
+            if collect_meta {
+                grouped_default_stains
+                    .entry(key.clone())
+                    .or_default()
+                    .push(item.default_stain_linear);
+            }
+            grouped.entry(key).or_default().push(BatchInstance {
+                world: item.world,
+                prev_world: item.world,
+                root_world: item.root_world,
+                stain_linear: item.stain_linear,
+                is_furniture: item.is_furniture,
+                receives_room_brightness: item.receives_room_brightness,
+                owner_furniture_id: item.owner_furniture_id,
+                owner: item.owner,
+                is_chandelier: item.is_chandelier,
+                cast_dir_shadow: item.cast_dir_shadow,
+                cast_omni_shadow: item.cast_omni_shadow,
+                clip_distance: item.clip_distance,
+                emissive_enabled: item.emissive_enabled,
+                base_emissive_enabled: item.emissive_enabled,
+                object_behavior: item.object_behavior.clone(),
+                shaft_light: item.shaft_light,
+                obset_emissive_weight: 1.0,
+                emissive_override: item.emissive_override,
+                base_visible: item.base_visible,
+                editor_hidden: item.editor_hidden,
+                shadow_dynamic: false,
+                visible: item.visible && !item.editor_hidden,
+                local_bounds,
+                aabb_min,
+                aabb_max,
+                always_visible,
+                is_animated: !item.anim_chain.is_empty(),
+                anim_list_slot: None,
+                anim_seed: item.anim_seed,
+                anim_chain: item.anim_chain.clone(),
+            });
         }
     }
 
@@ -539,6 +574,33 @@ pub(super) fn build_prepared_batches(
         } else {
             None
         };
+
+        if let Some(out) = meta_out.as_deref_mut() {
+            let slot = usize::from(mesh.material_index);
+            let mdl_meta = scene.mdl_meta(&mdl_path);
+            let is_bg_change_slot =
+                mdl_meta.is_some_and(|m| usize::from(m.bg_change_material_index) == slot);
+            let default_mtrl_path = mdl_meta
+                .and_then(|m| m.material_paths.get(slot))
+                .cloned()
+                .unwrap_or_default();
+            let default_stains = grouped_default_stains
+                .remove(&(mtrl_path.clone(), mdl_path.clone(), mesh_idx))
+                .unwrap_or_default();
+            out.push(InitialBatchMeta {
+                key: super::live_edit::handles::BatchKey {
+                    mtrl_path,
+                    mdl_path,
+                    mesh_idx,
+                    enable_dither,
+                    movable,
+                },
+                is_bg_change_slot,
+                default_mtrl_path,
+                texture_paths: mat.texture_paths,
+                default_stains,
+            });
+        }
 
         total_triangles += (mesh.index_count as usize / 3) * instances.len();
         batches.push(PreparedBatch {
@@ -733,7 +795,7 @@ pub(super) fn draw_water_caustics_geometry(
     Ok(draws)
 }
 
-fn build_prepared_subpass(
+pub(super) fn build_prepared_subpass(
     device: &ID3D11Device,
     shaders: &mut ShaderCache,
     shpk_path: &str,

@@ -1,5 +1,6 @@
 mod blend;
 mod eval;
+mod live;
 mod material;
 mod motion;
 pub mod native_apricot;
@@ -9,6 +10,8 @@ mod shapes;
 pub mod sim;
 mod submit_legacy;
 mod submit_native;
+
+pub(crate) use live::VfxLiveIo;
 
 #[cfg(test)]
 pub(crate) use eval::compute_particle_tint_rgba;
@@ -28,9 +31,11 @@ use crate::renderer::vfx::native_apricot::{
 use crate::renderer::vfx::shader::{VfxDrawData, VfxVertex};
 use crate::renderer::vfx::sim::{EmitterPoolState, VfxClock};
 use crate::renderer::vfx::submit_native::VfxFrame;
+use crate::scene::ids::SceneOwner;
 use crate::scene::{AnimChainStep, AnimEvalContext, SceneLight, eval_anim_chain};
 use anyhow::Result;
 use glam::{Mat4, Vec3, Vec4};
+use std::collections::HashMap;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Buffer, ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext, ID3D11InputLayout,
     ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState,
@@ -58,16 +63,22 @@ struct VfxExtraTexSrvs {
 }
 
 struct VfxParentAnim {
+    owner: SceneOwner,
     root_world: Mat4,
+    local_root_in_owner: Mat4,
     root_mat: Mat4,
     anim_chain: Vec<AnimChainStep>,
     base_vfx_active: bool,
     anim_seed: u64,
     cur_eff_world: Mat4,
+    editor_hidden: bool,
+    alive: bool,
     visible: bool,
 }
 
 struct VfxModelDraw {
+    owner: SceneOwner,
+    local_in_owner: Mat4,
     base_world: Mat4,
     inst_world: Mat4,
     world_origin: Vec3,
@@ -84,6 +95,8 @@ struct VfxModelDraw {
     parent_anim_idx: Option<usize>,
     binder_vec: Vec3,
     static_emit_mat: Mat4,
+    base_visible: bool,
+    editor_hidden: bool,
     visible: bool,
     phase: f32,
     seed: u32,
@@ -91,6 +104,8 @@ struct VfxModelDraw {
 }
 
 struct VfxQuadEmitter {
+    owner: SceneOwner,
+    local_in_owner: Mat4,
     base_world: Mat4,
     inst_world: Mat4,
     world_pos: Vec3,
@@ -108,6 +123,8 @@ struct VfxQuadEmitter {
     parent_anim_idx: Option<usize>,
     binder_vec: Vec3,
     static_emit_mat: Mat4,
+    base_visible: bool,
+    editor_hidden: bool,
     visible: bool,
     phase: f32,
     seed: u32,
@@ -115,6 +132,8 @@ struct VfxQuadEmitter {
 }
 
 struct VfxDecalDraw {
+    owner: SceneOwner,
+    local_in_owner: Mat4,
     base_world: Mat4,
     inst_world: Mat4,
     world_origin: Vec3,
@@ -131,6 +150,8 @@ struct VfxDecalDraw {
     parent_anim_idx: Option<usize>,
     binder_vec: Vec3,
     static_emit_mat: Mat4,
+    base_visible: bool,
+    editor_hidden: bool,
     visible: bool,
     phase: f32,
     seed: u32,
@@ -197,6 +218,9 @@ pub struct VfxRenderer {
     native_apricot: NativeApricotShaders,
     sim_clock: VfxClock,
     parent_anims: Vec<VfxParentAnim>,
+    free_parent_anims: Vec<usize>,
+    owner_map: HashMap<SceneOwner, live::VfxOwnerSlots>,
+    next_live_seed_idx: usize,
     last_parent_anim_eval: Option<(bool, f32, f32)>,
     model_draws: Vec<VfxModelDraw>,
     quad_emitters: Vec<VfxQuadEmitter>,
@@ -214,10 +238,6 @@ pub struct VfxRenderer {
     powder_ranges_scratch: Vec<NativeQuadRange>,
     shape_ranges_scratch: Vec<NativeQuadRange>,
     decal_cmd_scratch: Vec<NativeDecalCmd>,
-    #[expect(
-        dead_code,
-        reason = "Keep the prepared emitter count for scene inspection."
-    )]
     pub emitter_count: usize,
 }
 
@@ -250,6 +270,9 @@ impl VfxRenderer {
         self.last_parent_anim_eval = Some((enable_anim, t, eorzea_hour));
 
         for pa in &mut self.parent_anims {
+            if !pa.alive {
+                continue;
+            }
             let ev = eval_anim_chain(
                 pa.root_world,
                 &pa.anim_chain,
@@ -263,13 +286,13 @@ impl VfxRenderer {
                 pa.base_vfx_active,
             );
             pa.cur_eff_world = ev.world * pa.root_mat;
-            pa.visible = ev.visible && ev.vfx_active;
+            pa.visible = ev.visible && ev.vfx_active && !pa.editor_hidden;
         }
 
         for md in &mut self.model_draws {
             if let Some(pidx) = md.parent_anim_idx {
                 let pa = &self.parent_anims[pidx];
-                md.visible = pa.visible;
+                md.visible = pa.visible && !md.editor_hidden;
                 md.base_world =
                     pa.cur_eff_world * Mat4::from_translation(md.binder_vec) * md.desc.emit_parent;
                 md.inst_world = md.base_world * md.static_emit_mat;
@@ -279,7 +302,7 @@ impl VfxRenderer {
         for dd in &mut self.decal_draws {
             if let Some(pidx) = dd.parent_anim_idx {
                 let pa = &self.parent_anims[pidx];
-                dd.visible = pa.visible;
+                dd.visible = pa.visible && !dd.editor_hidden;
                 dd.base_world =
                     pa.cur_eff_world * Mat4::from_translation(dd.binder_vec) * dd.desc.emit_parent;
                 dd.inst_world = dd.base_world * dd.static_emit_mat;
@@ -289,7 +312,7 @@ impl VfxRenderer {
         for em in &mut self.quad_emitters {
             if let Some(pidx) = em.parent_anim_idx {
                 let pa = &self.parent_anims[pidx];
-                em.visible = pa.visible;
+                em.visible = pa.visible && !em.editor_hidden;
                 em.base_world =
                     pa.cur_eff_world * Mat4::from_translation(em.binder_vec) * em.desc.emit_parent;
                 em.inst_world = em.base_world * em.static_emit_mat;
