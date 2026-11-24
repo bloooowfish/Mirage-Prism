@@ -521,8 +521,13 @@ impl EmitterPoolState {
             };
 
             let mut vel = dir * speed;
-            // Subtle deterministic buoyancy if non-curve particle has neither velocity nor Ptcl.Pos keys
-            if vel.length_squared() < 1e-5 && !self.has_ptcl_pos_curve && rad < 1e-4 {
+            // Subtle deterministic buoyancy only for continuous-stream emitters without velocity or Ptcl.Pos keys.
+            // Startup-anchored (`spawn_on_start`) particles (e.g. lantern halos) stay at their authored origin.
+            if !desc.spawn_on_start
+                && vel.length_squared() < 1e-5
+                && !self.has_ptcl_pos_curve
+                && rad < 1e-4
+            {
                 vel = Vec3::new((r0 - 0.5) * 0.08, 0.14 + r1 * 0.10, (r2 - 0.5) * 0.08);
             }
 

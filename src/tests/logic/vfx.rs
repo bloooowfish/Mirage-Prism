@@ -281,3 +281,22 @@ fn initial_link_respects_infinite_nominal_life_probability_and_start_frame() {
     desc.emit_count = 0;
     assert!(EmitterPoolState::new(&desc, 1, 42).particles.is_empty());
 }
+
+#[test]
+fn prewarmed_infinite_startup_particle_stays_anchored_without_buoyancy() {
+    use crate::assets::avfx::AvfxParticleDesc;
+    use crate::renderer::vfx::sim::EmitterPoolState;
+    use glam::Vec3;
+
+    let desc = AvfxParticleDesc {
+        spawn_on_start: true,
+        emit_count: 1,
+        life_frames: -1.,
+        ..Default::default()
+    };
+    let pool = EmitterPoolState::new_prewarmed(&desc, 1, 77);
+    assert_eq!(pool.particles.len(), 1);
+    assert!(pool.particles[0].authored_frame(&desc) >= 44.5);
+    assert_eq!(pool.particles[0].vel_local, Vec3::ZERO);
+    assert_eq!(pool.particles[0].pos_local, Vec3::ZERO);
+}
