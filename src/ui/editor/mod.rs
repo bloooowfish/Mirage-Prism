@@ -68,12 +68,13 @@ pub const DEFAULT_FONT_SIZE_PX: f32 = 14.0;
 pub const MIN_FONT_SIZE_PX: f32 = 11.0;
 pub const MAX_FONT_SIZE_PX: f32 = 20.0;
 pub const FONT_SIZE_PRESETS: [f32; 4] = [12.0, 14.0, 16.0, 18.0];
+pub const DEFAULT_UI_SCALE_OVERRIDE: Option<f32> = Some(1.5);
 pub const UI_SCALE_PRESETS: [(Option<f32>, &str); 5] = [
     (None, "자동"),
     (Some(1.0), "100%"),
-    (Some(1.15), "115%"),
     (Some(1.25), "125%"),
     (Some(1.5), "150%"),
+    (Some(1.75), "175%"),
 ];
 
 pub fn clamp_font_size(px: f32) -> f32 {
@@ -451,7 +452,7 @@ impl EditorUiState {
             focus_catalog_search: false,
             font_size_px: DEFAULT_FONT_SIZE_PX,
             prefs_loaded: false,
-            ui_scale_override: None,
+            ui_scale_override: DEFAULT_UI_SCALE_OVERRIDE,
             favorite_stains: Vec::new(),
             favorite_furniture: Vec::new(),
             dye_fav_menu: None,
@@ -1087,9 +1088,12 @@ fn draw_recovery_banner(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let min_top = viewport_rect.top() + top_bar_height(state.font_size_px).max(46.0) + 10.0;
+    let strip_clear = hud
+        .utility_strip
+        .map_or(min_top, |r| (r.bottom() + 6.0).max(min_top));
     let pill_clear = hud
         .top_left_pill
-        .map_or(min_top, |r| (r.bottom() + 6.0).max(min_top));
+        .map_or(strip_clear, |r| (r.bottom() + 6.0).max(strip_clear));
     let pos = Pos2::new(viewport_rect.center().x, pill_clear);
     egui::Area::new(egui::Id::new("mp_recovery_banner"))
         .pivot(egui::Align2::CENTER_TOP)
@@ -1172,18 +1176,16 @@ fn draw_status_toast(
     let left_floor = hud
         .category_rail
         .map_or(viewport_rect.left() + 14.0, |r| r.right() + 12.0);
-    let right_obstacle = hud
-        .inspector_card
-        .or(hud.right_panel)
-        .map(|r| r.left() - 12.0)
-        .unwrap_or_else(|| {
-            hud.utility_strip
-                .map_or(viewport_rect.right() - 14.0, |r| r.left() - 10.0)
-        });
-    let anchor_x = right_obstacle.max(left_floor + 120.0);
     let anchor_y = hud
         .bottom_overlay
         .map_or(viewport_rect.bottom() - 14.0, |r| r.top() - 10.0);
+    let right_obstacle = hud
+        .inspector_card
+        .or(hud.right_panel)
+        .or(hud.outliner_card)
+        .filter(|r| r.bottom() + 8.0 > anchor_y - 36.0)
+        .map_or(viewport_rect.right() - 14.0, |r| r.left() - 12.0);
+    let anchor_x = right_obstacle.max(left_floor + 120.0);
     let pos = Pos2::new(anchor_x, anchor_y);
     egui::Area::new(egui::Id::new("mp_status_toast"))
         .pivot(egui::Align2::RIGHT_BOTTOM)

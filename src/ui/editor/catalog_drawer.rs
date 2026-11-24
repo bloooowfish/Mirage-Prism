@@ -16,7 +16,7 @@ use super::{
     GLASS_OVERLAY_BG, GLASS_PLACEHOLDER, GLASS_TEXT, clamp_font_size, small_font_size,
 };
 
-pub const CATALOG_GRID_SPACING: f32 = 8.0;
+pub const CATALOG_GRID_SPACING: f32 = 5.0;
 const WIDE_CATALOG_THRESHOLD: f32 = 640.0;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -55,8 +55,20 @@ pub fn catalog_sort_label(sort: CatalogSort) -> &'static str {
 
 pub fn catalog_grid_tile_height(tile_w: f32, font_size_px: f32) -> f32 {
     let small_sz = small_font_size(font_size_px);
-    let icon_side = (tile_w - 16.0).clamp(54.0, 74.0);
-    (8.0 + icon_side + 5.0 + (small_sz * 2.65).ceil() + 6.0).round()
+    let icon_side = (tile_w - 14.0).clamp(42.0, 58.0);
+    (5.0 + icon_side + 4.0 + (small_sz * 2.45).ceil() + 4.0).round()
+}
+
+pub(crate) fn catalog_grid_columns(avail_w: f32, font_size_px: f32) -> (usize, f32) {
+    let spacing = CATALOG_GRID_SPACING;
+    let font_size = clamp_font_size(font_size_px);
+    let min_tile_w = (74.0 + font_size * 0.6).round();
+    let effective_w = avail_w.max(min_tile_w * 2.0);
+    let cols = ((effective_w + spacing) / (min_tile_w + spacing))
+        .floor()
+        .max(2.0) as usize;
+    let tile_w = ((effective_w - spacing * (cols as f32 - 1.0)) / cols as f32).max(68.0);
+    (cols, tile_w)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -757,12 +769,7 @@ pub(crate) fn draw_catalog_grid_entries(
 ) -> Option<(u16, Pos2)> {
     let spacing = CATALOG_GRID_SPACING;
     let font_size = clamp_font_size(state.font_size_px);
-    let min_tile_w = (92.0 + font_size * 0.8).round();
-    let avail_w = ui.available_width().max(min_tile_w * 2.0);
-    let cols = ((avail_w + spacing) / (min_tile_w + spacing))
-        .floor()
-        .max(2.0) as usize;
-    let tile_w = ((avail_w - spacing * (cols as f32 - 1.0)) / cols as f32).max(76.0);
+    let (cols, tile_w) = catalog_grid_columns(ui.available_width(), font_size);
     let tile_h = catalog_grid_tile_height(tile_w, font_size);
     let tile_size = Vec2::new(tile_w, tile_h);
     let total = state.catalog.cached_indices.len();
@@ -843,22 +850,22 @@ pub(crate) fn draw_grid_tile(
         );
     }
 
-    let icon_side = (tile_size.x - 16.0).clamp(54.0, 74.0);
-    let icon_min = Pos2::new(rect.center().x - icon_side * 0.5, rect.top() + 8.0);
+    let icon_side = (tile_size.x - 14.0).clamp(42.0, 58.0);
+    let icon_min = Pos2::new(rect.center().x - icon_side * 0.5, rect.top() + 5.0);
     let icon_rect = Rect::from_min_size(icon_min, Vec2::splat(icon_side));
     paint_icon_in_rect(painter, data, entry.icon_id, icon_rect);
 
     if entry.dye_count > 0 {
         painter.circle_filled(
-            Pos2::new(rect.right() - 8.0, rect.top() + 8.0),
-            3.2,
+            Pos2::new(rect.right() - 7.0, rect.top() + 7.0),
+            3.0,
             GLASS_ACCENT,
         );
     }
     if !matches!(entry.special, SpecialBehavior::None) {
         painter.circle_filled(
-            Pos2::new(rect.left() + 8.0, rect.top() + 8.0),
-            3.2,
+            Pos2::new(rect.left() + 7.0, rect.top() + 7.0),
+            3.0,
             GLASS_AMBER,
         );
     }

@@ -166,7 +166,7 @@ impl UiOverlay {
             modifiers: Modifiers::default(),
             last_pointer_pos: Pos2::ZERO,
             pixels_per_point: 1.0,
-            ui_scale_override: None,
+            ui_scale_override: editor::DEFAULT_UI_SCALE_OVERRIDE,
             icon_atlas_created: false,
             d3d,
         })

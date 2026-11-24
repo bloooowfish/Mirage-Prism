@@ -627,6 +627,18 @@ pub fn draw_inspector_panel(
     data: &mut EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
+    let max_content_h = ui.available_height();
+    draw_inspector_panel_bounded(ui, state, data, max_content_h, commands);
+}
+
+pub fn draw_inspector_panel_bounded(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+    max_content_h: f32,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let start_y = ui.cursor().top();
     ui.horizontal(|ui| {
         ui.strong("인스펙터");
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -688,15 +700,18 @@ pub fn draw_inspector_panel(
     if sel_len == 0 {
         state.inspector.active_single_drag = None;
         state.inspector.active_multi_drag = None;
-        ui.add_space(16.0);
+        ui.add_space(6.0);
         ui.colored_label(GLASS_MUTED, "선택된 가구가 없습니다.");
         ui.small("뷰포트에서 가구를 클릭하거나 아웃라이너에서 선택하세요.");
         return;
     }
 
+    let used_h = (ui.cursor().top() - start_y).max(0.0);
+    let scroll_max_h = (max_content_h - used_h).max(80.0);
     egui::ScrollArea::vertical()
         .id_salt("mp_inspector_scroll")
-        .auto_shrink([false, false])
+        .max_height(scroll_max_h)
+        .auto_shrink([false, true])
         .show(ui, |ui| {
             if sel_len == 1 {
                 state.inspector.active_multi_drag = None;

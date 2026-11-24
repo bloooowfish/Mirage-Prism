@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use egui::{Color32, CornerRadius, Pos2, RichText, Stroke, Vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, RichText, Stroke, Vec2};
 
 use crate::catalog::HousingCatalog;
 use crate::catalog::search::fold_text;
@@ -38,40 +38,76 @@ pub(crate) enum OutlinerRow {
     },
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OutlinerLayoutRects {
+    pub header: Rect,
+    pub list: Rect,
+    pub footer: Rect,
+}
+
 pub fn draw_outliner_drawer(
     ui: &mut egui::Ui,
     state: &mut EditorUiState,
     data: &mut EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
+    let _ = draw_outliner_drawer_impl(ui, state, data, commands);
+}
+
+#[cfg(test)]
+pub(crate) fn draw_outliner_drawer_measured(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) -> OutlinerLayoutRects {
+    let (header, list, footer) = draw_outliner_drawer_impl(ui, state, data, commands);
+    OutlinerLayoutRects {
+        header,
+        list,
+        footer,
+    }
+}
+
+fn draw_outliner_drawer_impl(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) -> (Rect, Rect, Rect) {
     let scope = data.session.active_scope();
     let objects = data.session.document.scope_objects(scope);
     let groups = data.session.document.scope_groups(scope);
     let selected_count = data.session.selection.len();
     let hidden_count = objects.iter().filter(|o| o.hidden).count();
+    let font_size = clamp_font_size(state.font_size_px);
+    let row_ctrl_h = (font_size + 8.0).round().clamp(22.0, 28.0);
 
-    draw_outliner_header(ui, objects.len(), selected_count);
+    let header = draw_outliner_header(
+        ui,
+        objects.len(),
+        selected_count,
+        hidden_count,
+        row_ctrl_h,
+        commands,
+    );
     draw_outliner_search_and_filter(ui, state);
     ui.add_space(4.0);
 
-    let font_size = clamp_font_size(state.font_size_px);
-    let has_actions = selected_count > 0 || hidden_count > 0;
-    let footer_row_h = (font_size + 8.0).round().clamp(22.0, 28.0);
-    let footer_h = if has_actions {
-        footer_row_h * 2.0 + 12.0
-    } else {
-        footer_row_h + 10.0
-    };
+    let footer_h = row_ctrl_h + 10.0;
     let list_h = (ui.available_height() - footer_h).max(32.0);
 
     let rows = build_visible_rows(state, data, objects, groups, scope);
-    if rows.is_empty() {
+    let list = if rows.is_empty() {
         let avail_w = ui.available_width();
         ui.allocate_ui(Vec2::new(avail_w, list_h), |ui| {
             ui.centered_and_justified(|ui| {
                 ui.colored_label(GLASS_MUTED, "표시할 배치 가구가 없습니다.");
             });
-        });
+        })
+        .response
+        .rect
     } else {
         let visible_obj_ids: Vec<ObjectId> = rows
             .iter()
@@ -118,75 +154,139 @@ pub fn draw_outliner_drawer(
                         }
                     }
                 });
-        });
+        })
+        .response
+        .rect
+    };
+
+    let footer = draw_outliner_footer(ui, data, row_ctrl_h, commands);
+    (header, list, footer)
+}
+
+fn estimate_header_actions_width(ui: &egui::Ui, has_selected: bool, has_hidden: bool) -> f32 {
+    let font_id = ui
+        .style()
+        .text_styles
+        .get(&egui::TextStyle::Small)
+        .cloned()
+        .unwrap_or_else(|| egui::FontId::proportional(12.0));
+    let pad_x = ui.spacing().button_padding.x * 2.0 + 4.0;
+    let mut w = 0.0f32;
+    if has_selected {
+        w += ui
+            .painter()
+            .layout_no_wrap("선택해제".to_owned(), font_id.clone(), GLASS_TEXT)
+            .size()
+            .x
+            .ceil()
+            + pad_x;
     }
-
-    draw_outliner_footer(
-        ui,
-        data,
-        selected_count,
-        hidden_count,
-        footer_row_h,
-        commands,
-    );
+    if has_hidden {
+        if w > 0.0 {
+            w += 3.0;
+        }
+        w += ui
+            .painter()
+            .layout_no_wrap("모두표시".to_owned(), font_id, GLASS_TEXT)
+            .size()
+            .x
+            .ceil()
+            + pad_x;
+    }
+    if w > 0.0 {
+        w += 4.0;
+    }
+    w
 }
 
-fn draw_outliner_header(ui: &mut egui::Ui, total: usize, selected: usize) {
-    ui.horizontal(|ui| {
-        ui.strong("아웃라이너");
-        let summary = if selected > 0 {
-            format!("{total}개 · 선택 {selected}")
-        } else {
-            format!("{total}개")
-        };
-        ui.label(RichText::new(summary).small().color(GLASS_MUTED));
-    });
-}
-
-fn draw_outliner_footer(
+fn draw_outliner_header(
     ui: &mut egui::Ui,
-    data: &EditorUiContext<'_>,
+    total: usize,
     selected: usize,
     hidden: usize,
     row_h: f32,
     commands: &mut Vec<EditorUiCommand>,
-) {
-    ui.add_space(2.0);
-    let sep_rect = ui.allocate_space(Vec2::new(ui.available_width(), 1.0)).1;
-    ui.painter().line_segment(
-        [sep_rect.left_center(), sep_rect.right_center()],
-        Stroke::new(1.0, GLASS_BORDER),
-    );
-    ui.add_space(3.0);
-
-    if selected > 0 || hidden > 0 {
-        ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), row_h),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if selected > 0 && ui.small_button("선택해제").clicked() {
-                    commands.push(EditorUiCommand::ClearSelection);
-                }
-                if hidden > 0 && ui.small_button("모두표시").clicked() {
-                    commands.push(EditorUiCommand::UnhideAll);
-                }
-            },
-        );
-    }
-
+) -> Rect {
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), row_h),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            draw_slot_counter(ui, data);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                draw_zone_pill(ui, data, commands);
-            });
+            ui.spacing_mut().button_padding = Vec2::new(4.0, 1.0);
+            ui.strong("아웃라이너");
+            let summary = if selected > 0 {
+                format!("{total}개 · 선택 {selected}")
+            } else {
+                format!("{total}개")
+            };
+            let right_reserve = estimate_header_actions_width(ui, selected > 0, hidden > 0);
+            let summary_w = (ui.available_width() - right_reserve).max(24.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(summary_w, row_h),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(&summary).small().color(GLASS_MUTED))
+                            .truncate(),
+                    );
+                },
+            );
+            if selected > 0 || hidden > 0 {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    if selected > 0
+                        && ui
+                            .add(egui::Button::new(RichText::new("선택해제").small()).small())
+                            .on_hover_text("선택 해제")
+                            .clicked()
+                    {
+                        commands.push(EditorUiCommand::ClearSelection);
+                    }
+                    if hidden > 0
+                        && ui
+                            .add(egui::Button::new(RichText::new("모두표시").small()).small())
+                            .on_hover_text("숨겨진 가구 모두 표시")
+                            .clicked()
+                    {
+                        commands.push(EditorUiCommand::UnhideAll);
+                    }
+                });
+            }
         },
-    );
+    )
+    .response
+    .rect
+}
+
+fn draw_outliner_footer(
+    ui: &mut egui::Ui,
+    data: &EditorUiContext<'_>,
+    row_h: f32,
+    commands: &mut Vec<EditorUiCommand>,
+) -> Rect {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let sep_rect = ui.allocate_space(Vec2::new(ui.available_width(), 1.0)).1;
+        ui.painter().line_segment(
+            [sep_rect.left_center(), sep_rect.right_center()],
+            Stroke::new(1.0, GLASS_BORDER),
+        );
+        ui.add_space(2.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), row_h),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                draw_slot_counter(ui, data);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    draw_zone_pill(ui, data, commands);
+                });
+            },
+        );
+    })
+    .response
+    .rect
 }
 
 fn draw_outliner_search_and_filter(ui: &mut egui::Ui, state: &mut EditorUiState) {

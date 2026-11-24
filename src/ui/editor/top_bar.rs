@@ -6,9 +6,10 @@ use crate::window::arbitration::EditTool;
 
 use super::icons::{IconKind, dropdown_label_button, dropdown_title_button, icon_button};
 use super::{
-    EditorUiCommand, EditorUiContext, EditorUiState, GLASS_AMBER, GLASS_BORDER, GLASS_BTN_BG,
-    GLASS_BTN_STROKE, GLASS_DANGER, GLASS_MUTED, GLASS_SOFT_ORANGE, GLASS_TEXT, LeftDrawerTab,
-    PendingUnsavedAction, ShoppingListFormat, house_size_label,
+    EditorUiCommand, EditorUiContext, EditorUiState, GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER,
+    GLASS_BTN_BG, GLASS_BTN_STROKE, GLASS_CARD_SELECTED, GLASS_DANGER, GLASS_MUTED,
+    GLASS_SOFT_ORANGE, GLASS_TEXT, LeftDrawerTab, PendingUnsavedAction, ShoppingListFormat,
+    house_size_label, rgba_glass,
 };
 
 const GRID_STEPS: [f32; 5] = [0.05, 0.1, 0.25, 0.5, 1.0];
@@ -23,7 +24,7 @@ pub fn draw_floating_top_left_bar(
 ) {
     let clamped_w = max_width.max(320.0);
     ui.set_max_width(clamped_w);
-    let compact = state.font_size_px >= 17.0 && clamped_w < 940.0;
+    let compact = state.font_size_px >= 17.0 && clamped_w < 1080.0;
     let effective_px = if compact {
         state.font_size_px.min(16.0)
     } else {
@@ -411,19 +412,51 @@ pub(crate) fn draw_zone_pill(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let scope = data.session.active_scope();
-    ui.add_enabled(
-        false,
-        egui::Button::new(RichText::new("실외(준비 중)").small().color(GLASS_MUTED)).small(),
-    )
-    .on_disabled_hover_text("실외 마당 편집은 추후 업데이트 예정입니다.");
-    if ui
-        .selectable_label(scope == ZoneScope::Interior, RichText::new("실내").small())
-        .on_hover_text("실내 편집 구역")
-        .clicked()
-        && scope != ZoneScope::Interior
-    {
-        commands.push(EditorUiCommand::SetActiveScope(ZoneScope::Interior));
-    }
+    let interior_active = scope == ZoneScope::Interior;
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = Vec2::new(7.0, 2.0);
+        ui.spacing_mut().item_spacing.x = 4.0;
+
+        // Right-to-left parent layout places `[실외]` flush-right and `[실내]` immediately to its left.
+        let outdoor_btn = egui::Button::new(RichText::new("실외").small().color(GLASS_MUTED))
+            .fill(rgba_glass(28, 34, 48, 150))
+            .stroke(Stroke::new(1.0, rgba_glass(255, 255, 255, 34)))
+            .corner_radius(CornerRadius::same(4))
+            .small()
+            .sense(egui::Sense::hover());
+        ui.add(outdoor_btn)
+            .on_hover_text("실외 마당 편집은 추후 업데이트 예정입니다.");
+
+        let interior_text = if interior_active {
+            RichText::new("실내").small().strong().color(GLASS_ACCENT)
+        } else {
+            RichText::new("실내").small().color(GLASS_TEXT)
+        };
+        let interior_btn = egui::Button::new(interior_text)
+            .fill(if interior_active {
+                GLASS_CARD_SELECTED
+            } else {
+                rgba_glass(28, 34, 48, 150)
+            })
+            .stroke(Stroke::new(
+                1.0,
+                if interior_active {
+                    GLASS_ACCENT
+                } else {
+                    GLASS_BORDER
+                },
+            ))
+            .corner_radius(CornerRadius::same(4))
+            .small();
+        if ui
+            .add(interior_btn)
+            .on_hover_text("실내 편집 구역")
+            .clicked()
+            && !interior_active
+        {
+            commands.push(EditorUiCommand::SetActiveScope(ZoneScope::Interior));
+        }
+    });
 }
 
 pub(crate) fn draw_slot_counter(ui: &mut egui::Ui, data: &EditorUiContext<'_>) {

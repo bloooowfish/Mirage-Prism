@@ -21,8 +21,8 @@ use crate::renderer::RenderOptions;
 use crate::renderer::camera::Camera;
 use crate::scene::ids::{GroupId, HouseSize, HousingDistrict, ObjectId, ZoneScope};
 use crate::ui::editor::catalog_drawer::{
-    CATALOG_GRID_SPACING, CatalogLangChoices, CatalogTileFlags, catalog_grid_tile_height,
-    catalog_role_label, catalog_sort_label, draw_catalog_grid_entries,
+    CATALOG_GRID_SPACING, CatalogLangChoices, CatalogTileFlags, catalog_grid_columns,
+    catalog_grid_tile_height, catalog_role_label, catalog_sort_label, draw_catalog_grid_entries,
     draw_catalog_toolbar_measured, draw_grid_tile,
 };
 use crate::ui::editor::dye_picker::{
@@ -34,20 +34,20 @@ use crate::ui::editor::floating_hud::{FloatingHudRects, draw_floating_hud_measur
 use crate::ui::editor::icons::{IconKind, paint_icon, role_icon_kind};
 use crate::ui::editor::options_modal::{OptionsDisplayInfo, OptionsModalArgs, draw_options_modal};
 use crate::ui::editor::outliner_drawer::{
-    OUTLINER_ROW_SPACING_Y, OutlinerRow, build_outliner_rows, draw_group_row, draw_object_row,
-    outliner_row_height, sort_object_indices_with,
+    OUTLINER_ROW_SPACING_Y, OutlinerLayoutRects, OutlinerRow, build_outliner_rows, draw_group_row,
+    draw_object_row, draw_outliner_drawer_measured, outliner_row_height, sort_object_indices_with,
 };
 use crate::ui::editor::ui_prefs::{
     MAX_FAVORITE_FURNITURE, MAX_FAVORITE_STAINS, UiPreferences, load_ui_prefs, prefs_path,
     save_ui_prefs,
 };
 use crate::ui::editor::{
-    BottomDockTab, CatalogFavMenuState, DEFAULT_FONT_SIZE_PX, DebugTabDrawer, DyeFavMenuState,
-    EditorUiCommand, EditorUiContext, EditorUiState, EnvUiLocks, FixtureFloorTab, LeftDrawerTab,
-    MAX_FONT_SIZE_PX, MIN_FONT_SIZE_PX, OptionsTab, OutlinerDrawerState, OutlinerFilter,
-    OutlinerSort, PendingUnsavedAction, RecoveryPromptState, RightDockTab,
-    apply_font_size_to_context, apply_font_size_to_style, clamp_font_size, draw_editor_workspace,
-    small_font_size, top_bar_height,
+    BottomDockTab, CatalogFavMenuState, DEFAULT_FONT_SIZE_PX, DEFAULT_UI_SCALE_OVERRIDE,
+    DebugTabDrawer, DyeFavMenuState, EditorUiCommand, EditorUiContext, EditorUiState, EnvUiLocks,
+    FixtureFloorTab, LeftDrawerTab, MAX_FONT_SIZE_PX, MIN_FONT_SIZE_PX, OptionsTab,
+    OutlinerDrawerState, OutlinerFilter, OutlinerSort, PendingUnsavedAction, RecoveryPromptState,
+    RightDockTab, UI_SCALE_PRESETS, apply_font_size_to_context, apply_font_size_to_style,
+    clamp_font_size, draw_editor_workspace, small_font_size, top_bar_height,
 };
 use crate::ui::icon_atlas::{ICON_ATLAS_USER_ID, IconAtlasCache};
 use crate::ui::panels::SyncUiLocks;
@@ -1445,6 +1445,55 @@ fn assert_floating_hud_disjoint(hud: &FloatingHudRects, screen: Rect, label: &st
             );
         }
     }
+    let expected_right = screen.right() - 10.0;
+    let strip = hud.utility_strip.expect("utility_strip visible");
+    assert!(
+        strip.width() > strip.height(),
+        "{label}: utility strip must be horizontal, got {strip:?}"
+    );
+    assert!(
+        (strip.right() - expected_right).abs() < 1.0,
+        "{label}: utility strip right {} != {expected_right}",
+        strip.right()
+    );
+    if let Some(out) = hud.outliner_card {
+        assert!(
+            (out.right() - expected_right).abs() < 1.0,
+            "{label}: outliner right {} != {expected_right}",
+            out.right()
+        );
+        assert!(
+            out.top() > strip.bottom(),
+            "{label}: outliner top {} must sit below utility strip bottom {}",
+            out.top(),
+            strip.bottom()
+        );
+    }
+    if let Some(insp) = hud.inspector_card {
+        assert!(
+            (insp.right() - expected_right).abs() < 1.0,
+            "{label}: inspector right {} != {expected_right}",
+            insp.right()
+        );
+        assert!(
+            insp.top() > strip.bottom(),
+            "{label}: inspector top {} must sit below utility strip bottom {}",
+            insp.top(),
+            strip.bottom()
+        );
+    }
+    if let Some(overlay) = hud.bottom_overlay {
+        assert!(
+            overlay.height() <= 376.5,
+            "{label}: bottom overlay height {} exceeded 376.0",
+            overlay.height()
+        );
+        assert!(
+            overlay.width() <= 880.5,
+            "{label}: bottom overlay width {} exceeded 880.0",
+            overlay.width()
+        );
+    }
 }
 
 #[test]
@@ -1471,7 +1520,7 @@ fn headless_dock_layout_states_and_split_inspector_smoke() {
     let catalog_state = CatalogLoadState::Idle;
     let mut atlas = IconAtlasCache::new();
 
-    for (res_w, res_h) in [(1280.0f32, 720.0f32), (1920.0, 1080.0)] {
+    for (res_w, res_h) in [(1280.0f32, 720.0f32), (1707.0, 960.0), (1920.0, 1080.0)] {
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(res_w, res_h));
         for font_px in [14.0f32, 20.0f32] {
             let egui_ctx = egui::Context::default();
@@ -1823,4 +1872,300 @@ fn ui_font_fallback_covers_japanese_korean_and_european_glyphs() {
             });
         },
     );
+}
+
+#[test]
+fn default_ui_scale_is_150_percent_and_presets_updated() {
+    assert_eq!(DEFAULT_UI_SCALE_OVERRIDE, Some(1.5));
+    assert_eq!(EditorUiState::new().ui_scale_override, Some(1.5));
+    assert_eq!(UiPreferences::default().ui_scale_override, Some(1.5));
+    assert_eq!(
+        UI_SCALE_PRESETS,
+        [
+            (None, "자동"),
+            (Some(1.0), "100%"),
+            (Some(1.25), "125%"),
+            (Some(1.5), "150%"),
+            (Some(1.75), "175%"),
+        ]
+    );
+
+    let tmp = TempRepoDir::new("ui_scale_default");
+    // Missing ui_scale_override field falls back to default Some(1.5).
+    fs::write(prefs_path(&tmp.0), r#"{"font_size_px": 14.0}"#).expect("write omitted scale");
+    assert_eq!(
+        load_ui_prefs(&tmp.0)
+            .expect("load omitted")
+            .ui_scale_override,
+        Some(1.5)
+    );
+    // Explicit null preserves user's "자동" (None) choice.
+    fs::write(
+        prefs_path(&tmp.0),
+        r#"{"font_size_px": 14.0, "ui_scale_override": null}"#,
+    )
+    .expect("write null scale");
+    assert_eq!(
+        load_ui_prefs(&tmp.0).expect("load null").ui_scale_override,
+        None
+    );
+}
+
+fn run_hud_with_debug_frames(
+    egui_ctx: &egui::Context,
+    screen: Rect,
+    ui_state: &mut EditorUiState,
+    session: &EditorSession,
+    repo: &PresetRepository,
+    atlas: &mut IconAtlasCache,
+) -> FloatingHudRects {
+    let weather_catalog = WeatherCatalog::default();
+    let options = RenderOptions::default();
+    let catalog_state = CatalogLoadState::Idle;
+    let mut hud = FloatingHudRects::default();
+    for frame in 1..=2u64 {
+        let _ = egui_ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                let mut data = EditorUiContext {
+                    session,
+                    repo,
+                    catalog: None,
+                    catalog_state: &catalog_state,
+                    icon_atlas: atlas,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: frame,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Move,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings {
+                        grid_step: Some(0.25),
+                        angle_step_deg: Some(15.0),
+                        free_float: false,
+                    },
+                    active_ghost: None,
+                    options: &options,
+                    weather_catalog: &weather_catalog,
+                    env_locks: EnvUiLocks::default(),
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    dpi_scale: 1.0,
+                    status_toast: None,
+                };
+                crate::ui::apply_editor_visuals(ctx);
+                apply_font_size_to_context(ctx, ui_state.font_size_px);
+                let mut cmds = Vec::new();
+                let dbg: Option<DebugTabDrawer<'_>> = Some(Box::new(|ui: &mut egui::Ui| {
+                    ui.label("AB");
+                }));
+                hud = draw_floating_hud_measured(ctx, ui_state, &mut data, &mut cmds, |_| {}, dbg);
+            },
+        );
+    }
+    hud
+}
+
+#[test]
+fn auto_height_inspector_fits_content_and_debug_bar_stays_disjoint() {
+    let (_tmp, repo, mut session) = setup_test_session("auto_inspector");
+    let (id1, _) = session
+        .spawn_object(1, 1001, Transform3D::default(), 100)
+        .expect("spawn 1");
+    let mut atlas = IconAtlasCache::new();
+
+    for (res_w, res_h) in [(1280.0f32, 720.0f32), (1707.0, 960.0), (1920.0, 1080.0)] {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(res_w, res_h));
+        for font_px in [14.0f32, 20.0f32] {
+            session.select(&[id1], SelectionMode::Replace, true);
+            let egui_ctx = egui::Context::default();
+            let mut ui_state = EditorUiState::new();
+            ui_state.set_font_size_px(font_px);
+            ui_state.select_bottom_tab(BottomDockTab::Catalog);
+
+            let hud = run_hud_with_debug_frames(
+                &egui_ctx,
+                screen,
+                &mut ui_state,
+                &session,
+                &repo,
+                &mut atlas,
+            );
+            let tag = format!("{res_w:.0}x{res_h:.0}@{font_px:.0}px debug");
+            assert_floating_hud_disjoint(&hud, screen, &tag);
+            let insp = hud.inspector_card.expect("inspector visible");
+            let max_remaining = screen.bottom() - insp.top() - 12.0;
+            assert!(
+                insp.height() <= max_remaining + 1.0,
+                "{tag}: inspector height {} exceeded max {max_remaining}",
+                insp.height()
+            );
+            if res_h >= 960.0 && font_px <= 14.5 {
+                assert!(
+                    insp.height() < max_remaining - 20.0,
+                    "{tag}: single-item inspector ({}) failed to auto-shrink below max ({max_remaining})",
+                    insp.height()
+                );
+            }
+
+            // Expanded single-object inspector also auto-fits content without dangling empty glass.
+            ui_state.inspector_expanded = true;
+            let exp_hud = run_hud_with_debug_frames(
+                &egui_ctx,
+                screen,
+                &mut ui_state,
+                &session,
+                &repo,
+                &mut atlas,
+            );
+            assert_floating_hud_disjoint(&exp_hud, screen, &format!("{tag} expanded"));
+            let exp_insp = exp_hud.inspector_card.expect("expanded inspector visible");
+            let exp_max = screen.bottom() - exp_insp.top() - 12.0;
+            if font_px <= 14.5 {
+                assert!(
+                    exp_insp.height() < exp_max - 20.0,
+                    "{tag} expanded: inspector ({}) failed to auto-shrink below max ({exp_max})",
+                    exp_insp.height()
+                );
+            }
+
+            // Pinned empty inspector stays compact (no giant blank card).
+            session.selection.clear();
+            ui_state.inspector_expanded = false;
+            ui_state.inspector_pinned = true;
+            let empty_hud = run_hud_with_debug_frames(
+                &egui_ctx,
+                screen,
+                &mut ui_state,
+                &session,
+                &repo,
+                &mut atlas,
+            );
+            assert_floating_hud_disjoint(&empty_hud, screen, &format!("{tag} pinned-empty"));
+            let empty_insp = empty_hud.inspector_card.expect("pinned empty inspector");
+            assert!(
+                empty_insp.height() < 180.0,
+                "{tag} pinned-empty: inspector height {} unexpectedly tall",
+                empty_insp.height()
+            );
+        }
+    }
+}
+
+#[test]
+fn outliner_footer_height_invariant_and_catalog_density() {
+    let (_tmp, repo, mut session) = setup_test_session("outliner_footer");
+    let (id1, _) = session
+        .spawn_object(1, 1001, Transform3D::default(), 100)
+        .expect("spawn 1");
+    let (id2, _) = session
+        .spawn_object(2, 1002, Transform3D::default(), 101)
+        .expect("spawn 2");
+
+    let weather_catalog = WeatherCatalog::default();
+    let options = RenderOptions::default();
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let card_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(266.0, 326.0));
+
+    for font_px in [14.0f32, 20.0f32] {
+        let mut states_rects: Vec<OutlinerLayoutRects> = Vec::new();
+        for case in 0..3 {
+            session.selection.clear();
+            for obj in &mut session.document.interior.furniture {
+                obj.hidden = false;
+            }
+            if case >= 1 {
+                session.select(&[id1], SelectionMode::Replace, true);
+            }
+            if case == 2 {
+                session.select(&[id1, id2], SelectionMode::Replace, true);
+                session.document.interior.furniture[1].hidden = true;
+            }
+
+            let ctx = egui::Context::default();
+            let mut ui_state = EditorUiState::new();
+            ui_state.set_font_size_px(font_px);
+            let mut measured = OutlinerLayoutRects {
+                header: Rect::NOTHING,
+                list: Rect::NOTHING,
+                footer: Rect::NOTHING,
+            };
+            let _ = ctx.run(
+                RawInput {
+                    screen_rect: Some(card_rect),
+                    ..Default::default()
+                },
+                |egui_ctx| {
+                    apply_font_size_to_context(egui_ctx, font_px);
+                    let mut data = EditorUiContext {
+                        session: &session,
+                        repo: &repo,
+                        catalog: None,
+                        catalog_state: &catalog_state,
+                        icon_atlas: &mut atlas,
+                        icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                        frame_index: case as u64 + 1,
+                        mode: WorkspaceMode::Edit,
+                        tool: EditTool::Select,
+                        coord_space: CoordSpace::World,
+                        snap: SnapSettings::default(),
+                        active_ghost: None,
+                        options: &options,
+                        weather_catalog: &weather_catalog,
+                        env_locks: EnvUiLocks::default(),
+                        show_light_helpers: false,
+                        show_snap_grid: false,
+                        dpi_scale: 1.0,
+                        status_toast: None,
+                    };
+                    let mut cmds = Vec::new();
+                    egui::CentralPanel::default().show(egui_ctx, |ui| {
+                        measured =
+                            draw_outliner_drawer_measured(ui, &mut ui_state, &mut data, &mut cmds);
+                    });
+                },
+            );
+            states_rects.push(measured);
+        }
+
+        let base_footer_h = states_rects[0].footer.height();
+        let base_header_h = states_rects[0].header.height();
+        let base_list_h = states_rects[0].list.height();
+        for (case, r) in states_rects.iter().enumerate() {
+            assert!(
+                (r.footer.height() - base_footer_h).abs() < 0.5,
+                "outliner footer height shifted at {font_px}px case={case}: {} vs {base_footer_h}",
+                r.footer.height()
+            );
+            assert!(
+                (r.header.height() - base_header_h).abs() < 0.5,
+                "outliner header height shifted at {font_px}px case={case}: {} vs {base_header_h}",
+                r.header.height()
+            );
+            assert!(
+                (r.list.height() - base_list_h).abs() < 0.5,
+                "outliner list height shifted at {font_px}px case={case}: {} vs {base_list_h}",
+                r.list.height()
+            );
+            assert!(
+                r.footer.bottom() <= card_rect.bottom() + 0.5,
+                "outliner footer clipped at {font_px}px case={case}: {} > {}",
+                r.footer.bottom(),
+                card_rect.bottom()
+            );
+        }
+    }
+
+    // Denser catalog grid for 150% scale: 5px spacing, >=9 cols in 840px at 14px (previously 7).
+    assert_eq!(CATALOG_GRID_SPACING, 5.0);
+    let (cols_14, tile_w_14) = catalog_grid_columns(840.0, 14.0);
+    assert!(
+        cols_14 >= 9,
+        "expected >=9 columns at 840px/14px, got {cols_14}"
+    );
+    assert!(tile_w_14 >= 68.0);
+    assert!(catalog_grid_tile_height(tile_w_14, 14.0) <= 105.0);
 }

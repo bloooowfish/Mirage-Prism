@@ -20,8 +20,6 @@ const HUD_EDGE_MARGIN: f32 = 10.0;
 const HUD_BOTTOM_MARGIN: f32 = 12.0;
 const HUD_CARD_GAP: f32 = 8.0;
 const OVERLAY_GAP: f32 = 10.0;
-const RIGHT_CARD_INSET: f32 = 58.0;
-const UTILITY_STRIP_RESERVE_W: f32 = 42.0;
 const RAIL_BTN_SIDE: f32 = 29.0;
 const STRIP_BTN_SIDE: f32 = 28.0;
 
@@ -40,9 +38,8 @@ pub(crate) struct FloatingHudRects {
 struct RightHudSlots {
     right_card_left: f32,
     outliner_rect: Option<Rect>,
-    inspector_rect: Option<Rect>,
+    inspector_max_rect: Option<Rect>,
     right_panel_rect: Option<Rect>,
-    right_hud_bottom: f32,
 }
 
 pub(crate) fn draw_floating_hud_measured(
@@ -61,20 +58,18 @@ pub(crate) fn draw_floating_hud_measured(
     let has_debug = draw_debug_tab.is_some();
     let active_right_tab = state.effective_right_tab(has_debug);
     let show_inspector = !data.session.selection.is_empty() || state.inspector_pinned;
-    let right_slots = compute_right_hud_slots(screen, state, active_right_tab, show_inspector);
 
     let utility_strip =
         draw_utility_strip(ctx, screen, state, active_right_tab, has_debug, commands);
-    let top_obstacle_left = if state.right_dock_open {
-        right_slots.right_card_left
-    } else {
-        utility_strip.left()
-    };
     let top_left_max_w =
-        (top_obstacle_left - screen.left() - HUD_EDGE_MARGIN - OVERLAY_GAP).max(320.0);
+        (utility_strip.left() - screen.left() - HUD_EDGE_MARGIN - OVERLAY_GAP).max(320.0);
 
     let top_left_pill = draw_top_left_pill(ctx, screen, state, data, top_left_max_w, commands);
     let category_rail = draw_category_launcher_rail(ctx, screen, state);
+
+    let right_top_y = utility_strip.bottom() + HUD_CARD_GAP;
+    let right_slots =
+        compute_right_hud_slots(screen, right_top_y, state, active_right_tab, show_inspector);
 
     let mut rects = FloatingHudRects {
         top_left_pill: Some(top_left_pill),
@@ -105,12 +100,19 @@ pub(crate) fn draw_floating_hud_measured(
         }
     }
 
+    let actual_right_hud_bottom = rects
+        .inspector_card
+        .or(rects.outliner_card)
+        .or(rects.right_panel)
+        .map_or(utility_strip.bottom(), |r| r.bottom());
+
     if state.bottom_dock_open {
         let overlay_rect = compute_bottom_overlay_rect(
             screen,
             category_rail,
             utility_strip,
-            &right_slots,
+            right_slots.right_card_left,
+            actual_right_hud_bottom,
             state.right_dock_open,
         );
         let rendered = draw_bottom_overlay(ctx, overlay_rect, state, data, commands);
@@ -122,6 +124,7 @@ pub(crate) fn draw_floating_hud_measured(
 
 fn compute_right_hud_slots(
     screen: Rect,
+    top_y: f32,
     state: &EditorUiState,
     active_right_tab: RightDockTab,
     show_inspector: bool,
@@ -132,22 +135,20 @@ fn compute_right_hud_slots(
     let right_w = (266.0 + font_extra * 0.7)
         .clamp(250.0, 340.0)
         .min((screen_w - 140.0).max(200.0));
-    let right_edge = screen.right() - RIGHT_CARD_INSET;
+    let right_edge = screen.right() - HUD_EDGE_MARGIN;
     let right_card_left = (right_edge - right_w).max(screen.left() + 60.0);
-    let top_y = screen.top() + HUD_EDGE_MARGIN;
 
     if !state.right_dock_open {
         return RightHudSlots {
             right_card_left,
             outliner_rect: None,
-            inspector_rect: None,
+            inspector_max_rect: None,
             right_panel_rect: None,
-            right_hud_bottom: top_y,
         };
     }
 
     if active_right_tab != RightDockTab::Scene {
-        let panel_h = (screen_h - 24.0).clamp(160.0, 640.0);
+        let panel_h = (screen.bottom() - top_y - HUD_BOTTOM_MARGIN).clamp(160.0, 640.0);
         let panel_rect = Rect::from_min_size(
             Pos2::new(right_card_left, top_y),
             Vec2::new(right_w, panel_h),
@@ -155,58 +156,54 @@ fn compute_right_hud_slots(
         return RightHudSlots {
             right_card_left,
             outliner_rect: None,
-            inspector_rect: None,
+            inspector_max_rect: None,
             right_panel_rect: Some(panel_rect),
-            right_hud_bottom: panel_rect.bottom(),
         };
     }
 
     if show_inspector && state.inspector_expanded {
-        let insp_h = (screen_h - 24.0).max(160.0);
+        let insp_max_h = (screen.bottom() - top_y - HUD_BOTTOM_MARGIN).max(160.0);
         let insp_rect = Rect::from_min_size(
             Pos2::new(right_card_left, top_y),
-            Vec2::new(right_w, insp_h),
+            Vec2::new(right_w, insp_max_h),
         );
         return RightHudSlots {
             right_card_left,
             outliner_rect: None,
-            inspector_rect: Some(insp_rect),
+            inspector_max_rect: Some(insp_rect),
             right_panel_rect: None,
-            right_hud_bottom: insp_rect.bottom(),
         };
     }
 
     if show_inspector {
-        let max_out_h = (screen_h - 190.0).max(120.0);
-        let out_h = (screen_h * 0.34).clamp(185.0, 285.0).min(max_out_h);
+        let max_out_h = (screen.bottom() - top_y - 240.0).max(160.0);
+        let out_h = (screen_h * 0.42).clamp(220.0, 326.0).min(max_out_h);
         let out_rect =
             Rect::from_min_size(Pos2::new(right_card_left, top_y), Vec2::new(right_w, out_h));
         let insp_top = out_rect.bottom() + HUD_CARD_GAP;
-        let insp_h = (screen.bottom() - insp_top - 14.0).max(160.0);
+        let insp_max_h = (screen.bottom() - insp_top - HUD_BOTTOM_MARGIN).max(160.0);
         let insp_rect = Rect::from_min_size(
             Pos2::new(right_card_left, insp_top),
-            Vec2::new(right_w, insp_h),
+            Vec2::new(right_w, insp_max_h),
         );
         return RightHudSlots {
             right_card_left,
             outliner_rect: Some(out_rect),
-            inspector_rect: Some(insp_rect),
+            inspector_max_rect: Some(insp_rect),
             right_panel_rect: None,
-            right_hud_bottom: insp_rect.bottom(),
         };
     }
 
-    let out_h = (screen_h * 0.38)
-        .clamp(210.0, 330.0)
-        .min((screen_h - 40.0).max(120.0));
+    let out_h = (screen_h * 0.50)
+        .clamp(250.0, 396.0)
+        .min((screen.bottom() - top_y - 24.0).max(140.0));
     let out_rect =
         Rect::from_min_size(Pos2::new(right_card_left, top_y), Vec2::new(right_w, out_h));
     RightHudSlots {
         right_card_left,
         outliner_rect: Some(out_rect),
-        inspector_rect: None,
+        inspector_max_rect: None,
         right_panel_rect: None,
-        right_hud_bottom: out_rect.bottom(),
     }
 }
 
@@ -214,28 +211,25 @@ fn compute_bottom_overlay_rect(
     screen: Rect,
     category_rail: Rect,
     utility_strip: Rect,
-    right_slots: &RightHudSlots,
+    right_card_left: f32,
+    actual_right_hud_bottom: f32,
     right_dock_open: bool,
 ) -> Rect {
     let screen_w = screen.width().max(320.0);
     let screen_h = screen.height().max(320.0);
-    let overlay_h = (screen_h * 0.50)
-        .clamp(280.0, 480.0)
-        .min((screen_h - 90.0).max(160.0));
+    let overlay_h = (screen_h * 0.40)
+        .clamp(236.0, 376.0)
+        .min((screen_h - 96.0).max(160.0));
     let overlay_bottom = screen.bottom() - HUD_BOTTOM_MARGIN;
     let overlay_top = overlay_bottom - overlay_h;
     let overlay_left = category_rail.right() + OVERLAY_GAP;
-    let panoramic_right =
-        (overlay_left + (screen_w - 64.0)).min(screen.right() - HUD_BOTTOM_MARGIN);
+    let focused_max_w = (screen_w * 0.68).clamp(520.0, 880.0);
 
-    let mut overlay_right = panoramic_right;
-    if right_dock_open && right_slots.right_hud_bottom + HUD_CARD_GAP > overlay_top {
-        overlay_right = overlay_right.min(right_slots.right_card_left - OVERLAY_GAP);
+    let mut overlay_right = (overlay_left + focused_max_w).min(screen.right() - HUD_EDGE_MARGIN);
+    if right_dock_open && actual_right_hud_bottom + HUD_CARD_GAP > overlay_top {
+        overlay_right = overlay_right.min(right_card_left - OVERLAY_GAP);
     } else if utility_strip.bottom() + HUD_CARD_GAP > overlay_top {
-        overlay_right = overlay_right.min(
-            (screen.right() - HUD_EDGE_MARGIN - UTILITY_STRIP_RESERVE_W - OVERLAY_GAP)
-                .min(utility_strip.left() - OVERLAY_GAP),
-        );
+        overlay_right = overlay_right.min(utility_strip.left() - OVERLAY_GAP);
     }
 
     let overlay_w = (overlay_right - overlay_left).max(260.0);
@@ -254,7 +248,7 @@ fn draw_top_left_pill(
     commands: &mut Vec<EditorUiCommand>,
 ) -> Rect {
     let frame = hud_pill_frame();
-    let pad_x = f32::from(frame.inner_margin.left) + f32::from(frame.inner_margin.right);
+    let pad_x = frame.total_margin().sum().x;
     let max_inner_w = (max_outer_w - pad_x).max(240.0);
     let pos = Pos2::new(
         screen.left() + HUD_EDGE_MARGIN,
@@ -281,7 +275,7 @@ fn draw_category_launcher_rail(
     let catalog_open = state.bottom_dock_open && state.bottom_tab == BottomDockTab::Catalog;
     let btn_size = Vec2::splat(RAIL_BTN_SIDE);
     let frame = hud_rail_frame();
-    let pad_y = f32::from(frame.inner_margin.top) + f32::from(frame.inner_margin.bottom);
+    let pad_y = frame.total_margin().sum().y;
     let item_count = (CatalogRole::ALL.len() + 2) as f32;
     let rail_h = item_count * RAIL_BTN_SIDE + 7.0 + item_count * 3.0 + pad_y;
     let pos = Pos2::new(
@@ -359,9 +353,13 @@ fn draw_utility_strip(
     commands: &mut Vec<EditorUiCommand>,
 ) -> Rect {
     let btn_size = Vec2::splat(STRIP_BTN_SIDE);
-    let frame = hud_rail_frame();
-    let pad_x = f32::from(frame.inner_margin.left) + f32::from(frame.inner_margin.right);
-    let strip_w = STRIP_BTN_SIDE + pad_x;
+    let spacing_x = 3.0;
+    let divider_w = 7.0;
+    let btn_count = if has_debug { 7 } else { 6 };
+    let inner_w = btn_count as f32 * STRIP_BTN_SIDE + divider_w + btn_count as f32 * spacing_x;
+    let frame = hud_utility_bar_frame();
+    let pad_x = frame.total_margin().sum().x;
+    let strip_w = inner_w + pad_x;
     let pos = Pos2::new(
         screen.right() - HUD_EDGE_MARGIN - strip_w,
         screen.top() + HUD_EDGE_MARGIN,
@@ -372,103 +370,109 @@ fn draw_utility_strip(
         .interactable(true)
         .show(ctx, |ui| {
             frame.show(ui, |ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(0.0, 3.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(inner_w, STRIP_BTN_SIDE),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(spacing_x, 0.0);
 
-                let outliner_active =
-                    state.right_dock_open && active_right_tab == RightDockTab::Scene;
-                if selectable_icon_button(
-                    ui,
-                    outliner_active,
-                    IconKind::Outliner,
-                    btn_size,
-                    GLASS_TEXT,
-                    "배치 목록 (Ctrl+3)",
-                )
-                .clicked()
-                {
-                    state.toggle_right_tab(RightDockTab::Scene);
-                }
+                        let outliner_active =
+                            state.right_dock_open && active_right_tab == RightDockTab::Scene;
+                        if selectable_icon_button(
+                            ui,
+                            outliner_active,
+                            IconKind::Outliner,
+                            btn_size,
+                            GLASS_TEXT,
+                            "배치 목록 (Ctrl+3)",
+                        )
+                        .clicked()
+                        {
+                            state.toggle_right_tab(RightDockTab::Scene);
+                        }
 
-                let fixtures_active =
-                    state.bottom_dock_open && state.bottom_tab == BottomDockTab::Fixtures;
-                if selectable_icon_button(
-                    ui,
-                    fixtures_active,
-                    IconKind::Fixtures,
-                    btn_size,
-                    GLASS_TEXT,
-                    "내장재 · 리노베이션 (Ctrl+4)",
-                )
-                .clicked()
-                {
-                    state.toggle_bottom_tab(BottomDockTab::Fixtures);
-                }
+                        let fixtures_active =
+                            state.bottom_dock_open && state.bottom_tab == BottomDockTab::Fixtures;
+                        if selectable_icon_button(
+                            ui,
+                            fixtures_active,
+                            IconKind::Fixtures,
+                            btn_size,
+                            GLASS_TEXT,
+                            "내장재 · 리노베이션 (Ctrl+4)",
+                        )
+                        .clicked()
+                        {
+                            state.toggle_bottom_tab(BottomDockTab::Fixtures);
+                        }
 
-                let presets_active =
-                    state.bottom_dock_open && state.bottom_tab == BottomDockTab::Presets;
-                if selectable_icon_button(
-                    ui,
-                    presets_active,
-                    IconKind::Presets,
-                    btn_size,
-                    GLASS_TEXT,
-                    "프리셋 관리 (Ctrl+1)",
-                )
-                .clicked()
-                {
-                    state.toggle_bottom_tab(BottomDockTab::Presets);
-                }
+                        let presets_active =
+                            state.bottom_dock_open && state.bottom_tab == BottomDockTab::Presets;
+                        if selectable_icon_button(
+                            ui,
+                            presets_active,
+                            IconKind::Presets,
+                            btn_size,
+                            GLASS_TEXT,
+                            "프리셋 관리 (Ctrl+1)",
+                        )
+                        .clicked()
+                        {
+                            state.toggle_bottom_tab(BottomDockTab::Presets);
+                        }
 
-                let atmo_active =
-                    state.right_dock_open && active_right_tab == RightDockTab::Atmosphere;
-                if selectable_icon_button(
-                    ui,
-                    atmo_active,
-                    IconKind::Sun,
-                    btn_size,
-                    if atmo_active { GLASS_AMBER } else { GLASS_TEXT },
-                    "씬 환경 · 포토 (Ctrl+5)",
-                )
-                .clicked()
-                {
-                    state.toggle_right_tab(RightDockTab::Atmosphere);
-                }
+                        let atmo_active =
+                            state.right_dock_open && active_right_tab == RightDockTab::Atmosphere;
+                        if selectable_icon_button(
+                            ui,
+                            atmo_active,
+                            IconKind::Sun,
+                            btn_size,
+                            if atmo_active { GLASS_AMBER } else { GLASS_TEXT },
+                            "씬 환경 · 포토 (Ctrl+5)",
+                        )
+                        .clicked()
+                        {
+                            state.toggle_right_tab(RightDockTab::Atmosphere);
+                        }
 
-                draw_rail_divider(ui, STRIP_BTN_SIDE);
+                        draw_strip_vertical_divider(ui, STRIP_BTN_SIDE);
 
-                if selectable_icon_button(
-                    ui,
-                    false,
-                    IconKind::HudHide,
-                    btn_size,
-                    GLASS_TEXT,
-                    "HUD 숨기기 / 3D 보기 (Tab · Esc로 복귀)",
-                )
-                .clicked()
-                {
-                    commands.push(EditorUiCommand::SetWorkspaceMode(WorkspaceMode::View));
-                }
+                        if selectable_icon_button(
+                            ui,
+                            false,
+                            IconKind::HudHide,
+                            btn_size,
+                            GLASS_TEXT,
+                            "HUD 숨기기 / 3D 보기 (Tab · Esc로 복귀)",
+                        )
+                        .clicked()
+                        {
+                            commands.push(EditorUiCommand::SetWorkspaceMode(WorkspaceMode::View));
+                        }
 
-                if selectable_icon_button(
-                    ui,
-                    state.options_modal_open,
-                    IconKind::Gear,
-                    btn_size,
-                    GLASS_TEXT,
-                    "설정 (화면 · 그래픽 · 인터페이스 · 카메라)",
-                )
-                .clicked()
-                {
-                    state.options_modal_open = !state.options_modal_open;
-                }
+                        if selectable_icon_button(
+                            ui,
+                            state.options_modal_open,
+                            IconKind::Gear,
+                            btn_size,
+                            GLASS_TEXT,
+                            "설정 (화면 · 그래픽 · 인터페이스 · 카메라)",
+                        )
+                        .clicked()
+                        {
+                            state.options_modal_open = !state.options_modal_open;
+                        }
 
-                if has_debug {
-                    let dbg_active =
-                        state.right_dock_open && active_right_tab == RightDockTab::DebugCompare;
-                    if draw_debug_compare_strip_button(ui, dbg_active, btn_size).clicked() {
-                        state.toggle_tab(LeftDrawerTab::DebugCompare);
-                    }
-                }
+                        if has_debug {
+                            let dbg_active = state.right_dock_open
+                                && active_right_tab == RightDockTab::DebugCompare;
+                            if draw_debug_compare_strip_button(ui, dbg_active, btn_size).clicked() {
+                                state.toggle_tab(LeftDrawerTab::DebugCompare);
+                            }
+                        }
+                    },
+                );
             });
         });
     resp.response.rect
@@ -528,14 +532,17 @@ fn draw_right_scene_cards(
         rects.outliner_card = Some(rendered);
     }
 
-    if let Some(insp_rect) = slots.inspector_rect {
-        let rendered = draw_fixed_glass_card(
+    if let Some(insp_max) = slots.inspector_max_rect {
+        let rendered = draw_auto_height_glass_card(
             ctx,
             "mp_hud_inspector_card",
-            insp_rect,
+            insp_max.min,
+            insp_max.width(),
+            insp_max.height(),
             panel_frame(),
-            |ui| {
+            |ui, max_inner_h| {
                 if state.inspector_expanded {
+                    let start_y = ui.cursor().top();
                     if icon_text_full_width_button(
                         ui,
                         false,
@@ -549,8 +556,12 @@ fn draw_right_scene_cards(
                         state.inspector_expanded = false;
                     }
                     ui.add_space(4.0);
+                    let top_used = (ui.cursor().top() - start_y).max(0.0);
+                    let rem_h = (max_inner_h - top_used).max(80.0);
+                    inspector_panel::draw_inspector_panel_bounded(ui, state, data, rem_h, commands);
+                } else {
+                    inspector_panel::draw_inspector_panel(ui, state, data, commands);
                 }
-                inspector_panel::draw_inspector_panel(ui, state, data, commands);
             },
         );
         rects.inspector_card = Some(rendered);
@@ -881,6 +892,45 @@ fn draw_rail_divider(ui: &mut egui::Ui, width: f32) {
     );
 }
 
+fn draw_strip_vertical_divider(ui: &mut egui::Ui, height: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(7.0, height), egui::Sense::hover());
+    ui.painter().line_segment(
+        [
+            Pos2::new(rect.center().x, rect.top() + 4.0),
+            Pos2::new(rect.center().x, rect.bottom() - 4.0),
+        ],
+        Stroke::new(1.0, GLASS_BORDER),
+    );
+}
+
+fn draw_auto_height_glass_card(
+    ctx: &egui::Context,
+    id: &str,
+    pos: Pos2,
+    width: f32,
+    max_height: f32,
+    frame: Frame,
+    add_contents: impl FnOnce(&mut egui::Ui, f32),
+) -> Rect {
+    let margin = frame.total_margin().sum();
+    let inner_w = (width - margin.x).max(40.0);
+    let max_inner_h = (max_height - margin.y).max(40.0);
+    let area = egui::Area::new(egui::Id::new(id))
+        .fixed_pos(pos)
+        .constrain(false)
+        .interactable(true)
+        .show(ctx, |ui| {
+            frame.show(ui, |ui| {
+                ui.set_width(inner_w);
+                ui.set_max_width(inner_w);
+                ui.set_max_height(max_inner_h);
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                add_contents(ui, max_inner_h);
+            });
+        });
+    area.response.rect
+}
+
 fn draw_fixed_glass_card(
     ctx: &egui::Context,
     id: &str,
@@ -888,9 +938,9 @@ fn draw_fixed_glass_card(
     frame: Frame,
     add_contents: impl FnOnce(&mut egui::Ui),
 ) -> Rect {
-    let margin = frame.inner_margin;
-    let inner_w = (rect.width() - f32::from(margin.left) - f32::from(margin.right)).max(40.0);
-    let inner_h = (rect.height() - f32::from(margin.top) - f32::from(margin.bottom)).max(40.0);
+    let margin = frame.total_margin().sum();
+    let inner_w = (rect.width() - margin.x).max(40.0);
+    let inner_h = (rect.height() - margin.y).max(40.0);
     let area = egui::Area::new(egui::Id::new(id))
         .fixed_pos(rect.min)
         .constrain(false)
@@ -920,6 +970,14 @@ fn hud_pill_frame() -> Frame {
         .stroke(Stroke::new(1.0, GLASS_BORDER))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(8, 5))
+}
+
+fn hud_utility_bar_frame() -> Frame {
+    Frame::new()
+        .fill(GLASS_HUD_BG)
+        .stroke(Stroke::new(1.0, GLASS_BORDER))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(6, 5))
 }
 
 fn hud_rail_frame() -> Frame {

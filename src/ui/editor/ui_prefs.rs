@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use super::{DEFAULT_FONT_SIZE_PX, clamp_font_size};
+use super::{DEFAULT_FONT_SIZE_PX, DEFAULT_UI_SCALE_OVERRIDE, clamp_font_size};
 
 pub const UI_SETTINGS_FILE: &str = "ui_settings.json";
 pub const MAX_FAVORITE_STAINS: usize = 64;
@@ -30,7 +30,7 @@ impl Default for UiPreferences {
     fn default() -> Self {
         Self {
             font_size_px: DEFAULT_FONT_SIZE_PX,
-            ui_scale_override: None,
+            ui_scale_override: DEFAULT_UI_SCALE_OVERRIDE,
             favorite_stains: Vec::new(),
             favorite_furniture: Vec::new(),
         }
