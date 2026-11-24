@@ -1,0 +1,1141 @@
+use std::path::PathBuf;
+
+use glam::Vec3;
+use windows::Win32::Foundation::HWND;
+
+use super::{EditorRuntime, ViewportEnv};
+use crate::assets::GameAssets;
+use crate::db::list_estates;
+use crate::editor::command::{EditOp, MergeKey, ObjectFlagsPatch};
+use crate::editor::delta::SceneDelta;
+use crate::editor::document::PresetId;
+use crate::editor::interchange::{
+    build_shopping_list, export_shopping_csv, export_shopping_markdown,
+};
+use crate::editor::picking::PickRay;
+use crate::editor::repo::current_unix_seconds;
+use crate::renderer::camera::Camera;
+use crate::renderer::{RenderOptions, Renderer};
+use crate::scene::ids::{GroupId, HouseSize, HousingDistrict, SceneOwner, ZoneScope};
+use crate::ui::UiOverlay;
+use crate::ui::editor::{EditorUiCommand, PendingUnsavedAction, ShoppingListFormat};
+use crate::window::arbitration::{ArbitrationEvent, GhostState};
+use crate::window::drag::DragState;
+use crate::window::file_dialog::{FileFilter, open_file_dialog, save_file_dialog};
+
+pub(in crate::window) struct CommandDispatchEnv<'a> {
+    pub hwnd: HWND,
+    pub drag: &'a DragState,
+    pub renderer: &'a mut Renderer,
+    pub assets: &'a mut GameAssets,
+    pub camera: &'a mut Camera,
+    pub options: &'a mut RenderOptions,
+    pub ui: &'a mut UiOverlay,
+    pub quit: &'a mut bool,
+}
+
+impl EditorRuntime {
+    pub(in crate::window) fn dispatch_ui_commands(
+        &mut self,
+        commands: Vec<EditorUiCommand>,
+        mut env: CommandDispatchEnv<'_>,
+    ) {
+        for cmd in commands {
+            self.dispatch_one_command(cmd, &mut env);
+            if *env.quit {
+                break;
+            }
+        }
+    }
+
+    fn dispatch_one_command(&mut self, cmd: EditorUiCommand, env: &mut CommandDispatchEnv<'_>) {
+        match cmd {
+            EditorUiCommand::SetWorkspaceMode(_)
+            | EditorUiCommand::SetTool(_)
+            | EditorUiCommand::SetCoordSpace(_)
+            | EditorUiCommand::SetSnapSettings(_)
+            | EditorUiCommand::SetActiveScope(_)
+            | EditorUiCommand::SetShowLightHelpers(_)
+            | EditorUiCommand::SetShowSnapGrid(_)
+            | EditorUiCommand::SetUiScale(_)
+            | EditorUiCommand::Undo
+            | EditorUiCommand::Redo
+            | EditorUiCommand::SetLightLevel(_)
+            | EditorUiCommand::SetEorzeaHour(_)
+            | EditorUiCommand::SetWeatherId(_)
+            | EditorUiCommand::SetCatalogLanguage(_)
+            | EditorUiCommand::RetryCatalogLoad
+            | EditorUiCommand::ArmPlacementGhost { .. }
+            | EditorUiCommand::CancelPlacementGhost => {
+                self.handle_workspace_and_catalog_cmd(cmd, env);
+            }
+            EditorUiCommand::CreateBlankPreset { .. }
+            | EditorUiCommand::OpenPreset(_)
+            | EditorUiCommand::SavePreset
+            | EditorUiCommand::SavePresetAs { .. }
+            | EditorUiCommand::DuplicatePreset(_)
+            | EditorUiCommand::RenamePreset { .. }
+            | EditorUiCommand::SoftDeletePreset(_)
+            | EditorUiCommand::RestoreTrashEntry { .. }
+            | EditorUiCommand::PurgeTrashEntry { .. }
+            | EditorUiCommand::EmptyTrash
+            | EditorUiCommand::BrowseWorldDbFile
+            | EditorUiCommand::ImportWorldDbEstate { .. }
+            | EditorUiCommand::ImportJsonFile
+            | EditorUiCommand::ExportJsonFile { .. }
+            | EditorUiCommand::ExportShoppingList { .. }
+            | EditorUiCommand::ResolveUnsaved { .. }
+            | EditorUiCommand::RestoreRecovery(_)
+            | EditorUiCommand::DiscardRecovery(_) => {
+                self.handle_preset_io_cmd(cmd, env);
+            }
+            EditorUiCommand::SelectObjects { .. }
+            | EditorUiCommand::ClearSelection
+            | EditorUiCommand::FocusSelected
+            | EditorUiCommand::FocusObject(_)
+            | EditorUiCommand::ToggleObjectHidden { .. }
+            | EditorUiCommand::ToggleObjectLocked { .. }
+            | EditorUiCommand::UnhideAll
+            | EditorUiCommand::SetObjectLabel { .. }
+            | EditorUiCommand::DeleteObjects(_)
+            | EditorUiCommand::DeleteSelected
+            | EditorUiCommand::DuplicateSelected
+            | EditorUiCommand::GroupSelected { .. }
+            | EditorUiCommand::UngroupSelected
+            | EditorUiCommand::UngroupGroup(_)
+            | EditorUiCommand::ToggleGroupCollapsed { .. }
+            | EditorUiCommand::ToggleGroupHidden { .. }
+            | EditorUiCommand::ToggleGroupLocked { .. } => {
+                self.handle_selection_outliner_cmd(cmd, env);
+            }
+            _ => self.handle_transform_and_appearance_cmd(cmd, env),
+        }
+    }
+
+    fn handle_workspace_and_catalog_cmd(
+        &mut self,
+        cmd: EditorUiCommand,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        let now_ms = self.now_ms();
+        match cmd {
+            EditorUiCommand::SetWorkspaceMode(mode) => {
+                let mut vp = ViewportEnv {
+                    hwnd: env.hwnd,
+                    drag: env.drag,
+                    renderer: env.renderer,
+                    assets: env.assets,
+                    camera: env.camera,
+                    options: env.options,
+                    ui: env.ui,
+                    quit: env.quit,
+                    camera_locked: false,
+                };
+                self.set_workspace_mode(mode, &mut vp);
+            }
+            EditorUiCommand::SetTool(tool) => {
+                let _ = self.arbitrator.handle(ArbitrationEvent::SetTool(tool));
+            }
+            EditorUiCommand::SetCoordSpace(space) => self.coord_space = space,
+            EditorUiCommand::SetSnapSettings(snap) => {
+                self.session.snap = snap;
+                if let Some(mut g) = self.active_ghost() {
+                    g.surface_snap = !snap.free_float;
+                    let _ = self.arbitrator.handle(ArbitrationEvent::ArmGhost(g));
+                }
+            }
+            EditorUiCommand::SetActiveScope(scope) => {
+                if scope == ZoneScope::Exterior {
+                    self.show_toast("실외(Exterior) 편집은 Phase 2에서 지원 예정입니다.");
+                    return;
+                }
+                let mut shell = self.session.document.shell.clone();
+                shell.active_scope = scope;
+                if let Ok(deltas) = self.session.set_shell_config(shell, None, now_ms) {
+                    self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+                }
+            }
+            EditorUiCommand::SetShowLightHelpers(v) => self.show_light_helpers = v,
+            EditorUiCommand::SetShowSnapGrid(v) => self.show_snap_grid = v,
+            EditorUiCommand::SetUiScale(scale) => env.ui.set_ui_scale_override(scale),
+            EditorUiCommand::Undo => {
+                if let Ok(deltas) = self.session.undo() {
+                    self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+                }
+            }
+            EditorUiCommand::Redo => {
+                if let Ok(deltas) = self.session.redo() {
+                    self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+                }
+            }
+            EditorUiCommand::SetLightLevel(ll) => {
+                let mut atmo = self.session.document.atmosphere;
+                atmo.light_level = ll.min(5);
+                env.options.light_level = atmo.light_level;
+                if let Ok(deltas) = self.session.set_atmosphere(atmo, true, now_ms) {
+                    self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+                }
+            }
+            EditorUiCommand::SetEorzeaHour(hr) => {
+                let mut atmo = self.session.document.atmosphere;
+                atmo.eorzea_hour = hr.rem_euclid(24.0);
+                env.options.eorzea_hour = atmo.eorzea_hour;
+                if let Ok(deltas) = self.session.set_atmosphere(atmo, true, now_ms) {
+                    self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+                }
+            }
+            EditorUiCommand::SetWeatherId(wid) => {
+                let mut atmo = self.session.document.atmosphere;
+                atmo.weather_id = Some(wid);
+                env.options.weather_id = wid;
+                if let Ok(deltas) = self.session.set_atmosphere(atmo, true, now_ms) {
+                    self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+                }
+            }
+            EditorUiCommand::SetCatalogLanguage(lang) => {
+                self.catalog_loader
+                    .reload(env.assets.fast_sqpack(), Some(lang));
+            }
+            EditorUiCommand::RetryCatalogLoad => {
+                self.catalog_loader.reload(env.assets.fast_sqpack(), None);
+            }
+            EditorUiCommand::ArmPlacementGhost {
+                catalog_id,
+                item_id,
+            } => {
+                self.ghost_item_id = item_id;
+                self.ghost_elev_y = 0.0;
+                let ghost = GhostState {
+                    catalog_id: u32::from(catalog_id),
+                    yaw_rad: 0.0,
+                    elev_y: 0.0,
+                    surface_snap: !self.session.snap.free_float,
+                };
+                let mut vp = ViewportEnv {
+                    hwnd: env.hwnd,
+                    drag: env.drag,
+                    renderer: env.renderer,
+                    assets: env.assets,
+                    camera: env.camera,
+                    options: env.options,
+                    ui: env.ui,
+                    quit: env.quit,
+                    camera_locked: false,
+                };
+                self.handle_arbitration_event(
+                    ArbitrationEvent::ArmGhost(ghost),
+                    None,
+                    None,
+                    &mut vp,
+                );
+            }
+            EditorUiCommand::CancelPlacementGhost => {
+                self.ghost_hover = None;
+                let mut vp = ViewportEnv {
+                    hwnd: env.hwnd,
+                    drag: env.drag,
+                    renderer: env.renderer,
+                    assets: env.assets,
+                    camera: env.camera,
+                    options: env.options,
+                    ui: env.ui,
+                    quit: env.quit,
+                    camera_locked: false,
+                };
+                self.handle_arbitration_event(
+                    ArbitrationEvent::Escape {
+                        ui_wants_keyboard: false,
+                        has_selection: false,
+                    },
+                    None,
+                    None,
+                    &mut vp,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_preset_io_cmd(&mut self, cmd: EditorUiCommand, env: &mut CommandDispatchEnv<'_>) {
+        let now_unix = current_unix_seconds();
+        match cmd {
+            EditorUiCommand::CreateBlankPreset {
+                name,
+                size,
+                district,
+                renovation_row_id,
+            } => self.create_and_open_blank(name, size, district, renovation_row_id, now_unix, env),
+            EditorUiCommand::OpenPreset(id) => {
+                if self.session.is_dirty() {
+                    self.ui_state
+                        .prompt_unsaved(PendingUnsavedAction::OpenPreset(id));
+                } else {
+                    self.open_preset_now(&id, env);
+                }
+            }
+            EditorUiCommand::SavePreset => self.save_active_preset(),
+            EditorUiCommand::SavePresetAs { new_name } => {
+                match self
+                    .repo
+                    .save_as(&self.session.document, new_name, now_unix)
+                {
+                    Ok(saved) => {
+                        self.session.document.meta = saved.meta;
+                        self.session.mark_saved();
+                        let name = self.session.document.meta.name.clone();
+                        self.show_toast(format!("다른 이름으로 저장 완료: {name}"));
+                    }
+                    Err(err) => self.show_toast(format!("저장 실패: {err}")),
+                }
+            }
+            EditorUiCommand::DuplicatePreset(id) => {
+                match self.repo.duplicate(&id, None, now_unix) {
+                    Ok(dup) => self.show_toast(format!("복제 완료: {}", dup.meta.name)),
+                    Err(err) => self.show_toast(format!("복제 실패: {err}")),
+                }
+            }
+            EditorUiCommand::RenamePreset { id, new_name } => {
+                let patch = crate::editor::repo::PresetMetadataPatch {
+                    name: new_name.clone(),
+                    description: self
+                        .repo
+                        .get_summary(&id)
+                        .map(|s| s.description.clone())
+                        .unwrap_or_default(),
+                    tags: self
+                        .repo
+                        .get_summary(&id)
+                        .map(|s| s.tags.clone())
+                        .unwrap_or_default(),
+                };
+                match self.repo.update_metadata(&id, patch, now_unix) {
+                    Ok(_) => {
+                        if self.session.document.meta.id == id {
+                            self.session.document.meta.name = new_name;
+                        }
+                        self.show_toast("이름이 변경되었습니다.");
+                    }
+                    Err(err) => self.show_toast(format!("이름 변경 실패: {err}")),
+                }
+            }
+            EditorUiCommand::SoftDeletePreset(id) => match self.repo.soft_delete(&id, now_unix) {
+                Ok(entry) => {
+                    self.ui_state.invalidate_trash_cache();
+                    self.show_toast(format!("휴지통으로 이동: {}", entry.name));
+                }
+                Err(err) => self.show_toast(format!("삭제 실패: {err}")),
+            },
+            EditorUiCommand::RestoreTrashEntry { size, file_name } => {
+                match self.repo.restore_from_trash(size, &file_name, now_unix) {
+                    Ok(doc) => {
+                        self.ui_state.invalidate_trash_cache();
+                        self.show_toast(format!("복원 완료: {}", doc.meta.name));
+                    }
+                    Err(err) => self.show_toast(format!("복원 실패: {err}")),
+                }
+            }
+            EditorUiCommand::PurgeTrashEntry { size, file_name } => {
+                match self.repo.purge_trash(size, &file_name) {
+                    Ok(()) => {
+                        self.ui_state.invalidate_trash_cache();
+                        self.show_toast("영구 삭제 완료");
+                    }
+                    Err(err) => self.show_toast(format!("영구 삭제 실패: {err}")),
+                }
+            }
+            EditorUiCommand::EmptyTrash => match self.repo.empty_trash() {
+                Ok(n) => {
+                    self.ui_state.invalidate_trash_cache();
+                    self.show_toast(format!("휴지통 비움 ({n}개 삭제)"));
+                }
+                Err(err) => self.show_toast(format!("휴지통 비우기 실패: {err}")),
+            },
+            EditorUiCommand::BrowseWorldDbFile => self.browse_world_db_file(env.hwnd),
+            EditorUiCommand::ImportWorldDbEstate {
+                land_ident,
+                name_override,
+            } => self.import_world_db_estate(land_ident, name_override, now_unix, env),
+            EditorUiCommand::ImportJsonFile => {
+                if self.session.is_dirty() {
+                    self.ui_state
+                        .prompt_unsaved(PendingUnsavedAction::ImportJson);
+                } else {
+                    self.import_json_now(now_unix, env);
+                }
+            }
+            EditorUiCommand::ExportJsonFile { preset_id } => {
+                self.export_json_file(preset_id.as_ref(), env.hwnd);
+            }
+            EditorUiCommand::ExportShoppingList { format } => {
+                self.export_shopping_list(format, env.hwnd);
+            }
+            EditorUiCommand::ResolveUnsaved { action, save_first } => {
+                self.resolve_unsaved(action, save_first, now_unix, env);
+            }
+            EditorUiCommand::RestoreRecovery(id) => {
+                if let Some(rec) = self.repo.check_recovery(&id) {
+                    self.switch_active_preset(
+                        rec.document,
+                        false,
+                        env.renderer,
+                        env.assets,
+                        env.options,
+                    );
+                    self.ui_state.set_recovery_prompt(None);
+                }
+            }
+            EditorUiCommand::DiscardRecovery(id) => {
+                let _ = self.repo.discard_recovery(&id);
+                self.ui_state.set_recovery_prompt(None);
+            }
+            _ => {}
+        }
+    }
+
+    fn create_and_open_blank(
+        &mut self,
+        name: String,
+        size: HouseSize,
+        district: HousingDistrict,
+        renovation_row_id: u16,
+        now_unix: u64,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        match self.repo.create_blank(name, size, district, now_unix) {
+            Ok(mut doc) => {
+                if renovation_row_id > 0 {
+                    doc.shell.renovation_row_id = renovation_row_id;
+                    doc.interior.fixtures.renovation_row_id = renovation_row_id;
+                    let _ = self.repo.save(&mut doc, now_unix);
+                }
+                self.switch_active_preset(doc, true, env.renderer, env.assets, env.options);
+            }
+            Err(err) => self.show_toast(format!("프리셋 생성 실패: {err}")),
+        }
+    }
+
+    fn open_preset_now(&mut self, id: &PresetId, env: &mut CommandDispatchEnv<'_>) {
+        match self.repo.load(id) {
+            Ok(doc) => self.switch_active_preset(doc, true, env.renderer, env.assets, env.options),
+            Err(err) => self.show_toast(format!("열기 실패: {err}")),
+        }
+    }
+
+    fn browse_world_db_file(&mut self, hwnd: HWND) {
+        let initial_dir = self
+            .active_world_db
+            .as_deref()
+            .or(self.default_world_db.as_deref())
+            .and_then(|p| p.parent());
+        let filters = [
+            FileFilter {
+                label: "SQLite World DB (*.db)",
+                pattern: "*.db;*.sqlite;*.sqlite3",
+            },
+            FileFilter {
+                label: "All Files (*.*)",
+                pattern: "*.*",
+            },
+        ];
+        let Some(path) = open_file_dialog(Some(hwnd), "world.db 선택", &filters, initial_dir)
+        else {
+            return;
+        };
+        self.load_world_db_browser(path);
+    }
+
+    fn load_world_db_browser(&mut self, path: PathBuf) {
+        match list_estates(&path) {
+            Ok(estates) => {
+                let label = path.display().to_string();
+                self.active_world_db = Some(path);
+                self.ui_state.open_world_db_browser(label, estates);
+            }
+            Err(err) => {
+                self.ui_state.set_world_db_error(format!("{err:#}"));
+                self.show_toast(format!("world.db 읽기 실패: {err}"));
+            }
+        }
+    }
+
+    fn import_world_db_estate(
+        &mut self,
+        land_ident: i64,
+        name_override: Option<String>,
+        now_unix: u64,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        let Some(db_path) = self
+            .active_world_db
+            .clone()
+            .or_else(|| self.default_world_db.clone())
+        else {
+            self.show_toast("선택된 world.db 파일이 없습니다.");
+            return;
+        };
+        match self
+            .repo
+            .import_world_db(&db_path, land_ident, name_override, now_unix)
+        {
+            Ok(doc) => self.switch_active_preset(doc, true, env.renderer, env.assets, env.options),
+            Err(err) => self.show_toast(format!("Estate 가져오기 실패: {err}")),
+        }
+    }
+
+    fn import_json_now(&mut self, now_unix: u64, env: &mut CommandDispatchEnv<'_>) {
+        let filters = [FileFilter {
+            label: "Mirage Prism Preset (*.mprism.json)",
+            pattern: "*.mprism.json;*.json",
+        }];
+        let Some(path) = open_file_dialog(Some(env.hwnd), "프리셋 JSON 가져오기", &filters, None)
+        else {
+            return;
+        };
+        match self.repo.import_json_file(&path, now_unix) {
+            Ok(doc) => self.switch_active_preset(doc, true, env.renderer, env.assets, env.options),
+            Err(err) => self.show_toast(format!("JSON 가져오기 실패: {err}")),
+        }
+    }
+
+    fn export_json_file(&mut self, preset_id: Option<&PresetId>, hwnd: HWND) {
+        let doc = match preset_id {
+            Some(id) if *id != self.session.document.meta.id => match self.repo.load(id) {
+                Ok(d) => d,
+                Err(err) => {
+                    self.show_toast(format!("내보내기 실패: {err}"));
+                    return;
+                }
+            },
+            _ => self.session.document.clone(),
+        };
+        let default_name = format!("{}.mprism.json", doc.meta.id.as_str());
+        let filters = [FileFilter {
+            label: "Mirage Prism Preset (*.mprism.json)",
+            pattern: "*.mprism.json",
+        }];
+        let Some(dst) = save_file_dialog(
+            Some(hwnd),
+            "프리셋 JSON 내보내기",
+            &filters,
+            Some("mprism.json"),
+            Some(&default_name),
+            None,
+        ) else {
+            return;
+        };
+        match self.repo.export_json_file(&doc, &dst) {
+            Ok(()) => self.show_toast(format!("내보내기 완료: {}", dst.display())),
+            Err(err) => self.show_toast(format!("내보내기 실패: {err}")),
+        }
+    }
+
+    fn export_shopping_list(&mut self, format: ShoppingListFormat, hwnd: HWND) {
+        let scope = self.session.active_scope();
+        let list = build_shopping_list(&self.session.document, scope);
+        let catalog = self.catalog.clone();
+        let resolve_item = |catalog_id: u16, item_id: u32| -> String {
+            catalog
+                .as_deref()
+                .and_then(|c| c.furniture_by_catalog(scope, catalog_id))
+                .map(|e| e.name.clone())
+                .unwrap_or_else(|| format!("Catalog #{catalog_id} (Item {item_id})"))
+        };
+        let resolve_stain = |stain_id: u8| -> String {
+            if stain_id == 0 {
+                return "None".to_owned();
+            }
+            catalog
+                .as_deref()
+                .and_then(|c| c.stain_by_id(stain_id))
+                .map(|s| s.name.clone())
+                .unwrap_or_else(|| format!("Stain #{stain_id}"))
+        };
+        let (ext, filter_label, pattern, text) = match format {
+            ShoppingListFormat::Csv => (
+                "csv",
+                "CSV Shopping List (*.csv)",
+                "*.csv",
+                export_shopping_csv(&list, resolve_item, resolve_stain),
+            ),
+            ShoppingListFormat::Markdown => (
+                "md",
+                "Markdown Shopping List (*.md)",
+                "*.md",
+                export_shopping_markdown(&list, resolve_item, resolve_stain),
+            ),
+        };
+        let default_name = format!("{}-shopping.{ext}", self.session.document.meta.id.as_str());
+        let filters = [FileFilter {
+            label: filter_label,
+            pattern,
+        }];
+        let Some(dst) = save_file_dialog(
+            Some(hwnd),
+            "쇼핑 리스트 내보내기",
+            &filters,
+            Some(ext),
+            Some(&default_name),
+            None,
+        ) else {
+            return;
+        };
+        match std::fs::write(&dst, text) {
+            Ok(()) => self.show_toast(format!("쇼핑 리스트 저장: {}", dst.display())),
+            Err(err) => self.show_toast(format!("쇼핑 리스트 저장 실패: {err}")),
+        }
+    }
+
+    fn resolve_unsaved(
+        &mut self,
+        action: PendingUnsavedAction,
+        save_first: bool,
+        now_unix: u64,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        if save_first {
+            self.save_active_preset();
+            if self.session.is_dirty() {
+                return;
+            }
+        }
+        match action {
+            PendingUnsavedAction::CloseApp => *env.quit = true,
+            PendingUnsavedAction::NewPreset => {
+                let shell = &self.session.document.shell;
+                self.ui_state
+                    .open_new_preset_modal(shell.size, shell.district);
+            }
+            PendingUnsavedAction::OpenPreset(id) => self.open_preset_now(&id, env),
+            PendingUnsavedAction::ImportJson => self.import_json_now(now_unix, env),
+            PendingUnsavedAction::ImportWorldDb => self.browse_world_db_file(env.hwnd),
+        }
+    }
+
+    fn handle_selection_outliner_cmd(
+        &mut self,
+        cmd: EditorUiCommand,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        let now_ms = self.now_ms();
+        let scope = self.session.active_scope();
+        match cmd {
+            EditorUiCommand::SelectObjects {
+                ids,
+                mode,
+                drill_down,
+            } => self.session.select(&ids, mode, drill_down),
+            EditorUiCommand::ClearSelection => self.session.selection.clear(),
+            EditorUiCommand::FocusSelected => {
+                let ids = self.session.selection.ordered_ids().to_vec();
+                self.frame_objects(&ids, env.renderer, env.camera);
+            }
+            EditorUiCommand::FocusObject(id) => {
+                self.frame_objects(&[id], env.renderer, env.camera);
+            }
+            EditorUiCommand::ToggleObjectHidden { id, hidden } => {
+                let patch = ObjectFlagsPatch {
+                    id,
+                    locked: None,
+                    hidden: Some(hidden),
+                    label: None,
+                    group_id: None,
+                };
+                self.apply_object_flag_patches(vec![patch], "Toggle visibility", None, true, env);
+            }
+            EditorUiCommand::ToggleObjectLocked { id, locked } => {
+                let patch = ObjectFlagsPatch {
+                    id,
+                    locked: Some(locked),
+                    hidden: None,
+                    label: None,
+                    group_id: None,
+                };
+                self.apply_object_flag_patches(vec![patch], "Toggle lock", None, false, env);
+            }
+            EditorUiCommand::UnhideAll => {
+                let patches: Vec<ObjectFlagsPatch> = self
+                    .session
+                    .document
+                    .scope_objects(scope)
+                    .iter()
+                    .filter(|o| o.hidden)
+                    .map(|o| ObjectFlagsPatch {
+                        id: o.id,
+                        locked: None,
+                        hidden: Some(false),
+                        label: None,
+                        group_id: None,
+                    })
+                    .collect();
+                if !patches.is_empty() {
+                    self.apply_object_flag_patches(patches, "Unhide all", None, false, env);
+                }
+            }
+            EditorUiCommand::SetObjectLabel { id, label } => {
+                let patch = ObjectFlagsPatch {
+                    id,
+                    locked: None,
+                    hidden: None,
+                    label: Some(label),
+                    group_id: None,
+                };
+                self.apply_object_flag_patches(
+                    vec![patch],
+                    "Rename object",
+                    Some(MergeKey::Label(id)),
+                    false,
+                    env,
+                );
+            }
+            EditorUiCommand::DeleteObjects(ids) => {
+                if let Ok(deltas) = self.session.history.execute(
+                    &mut self.session.document,
+                    &self.session.selection,
+                    "Delete furniture",
+                    None,
+                    now_ms,
+                    vec![EditOp::RemoveObjects { scope, ids }],
+                ) {
+                    self.session.selection.prune(&self.session.document, scope);
+                    self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+                }
+            }
+            EditorUiCommand::DeleteSelected => {
+                if let Ok((_, skipped, deltas)) = self.session.delete_selected(now_ms) {
+                    self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+                    if skipped > 0 {
+                        self.show_toast(format!("잠긴 항목 {skipped}개는 삭제되지 않았습니다."));
+                    }
+                }
+            }
+            EditorUiCommand::DuplicateSelected => {
+                match self.session.duplicate_selected([0.25, 0.0, 0.25], now_ms) {
+                    Ok(deltas) => {
+                        self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+                    }
+                    Err(err) => self.show_toast(format!("복제 실패: {err}")),
+                }
+            }
+            EditorUiCommand::GroupSelected { name } => {
+                let _ = self.session.group_selected(name, now_ms);
+            }
+            EditorUiCommand::UngroupSelected => {
+                let _ = self.session.ungroup_selected(now_ms);
+            }
+            EditorUiCommand::UngroupGroup(gid) => self.ungroup_group(gid, now_ms),
+            EditorUiCommand::ToggleGroupCollapsed { id, collapsed } => {
+                if let Some(g) = self
+                    .session
+                    .document
+                    .scope_groups_mut(scope)
+                    .iter_mut()
+                    .find(|g| g.id == id)
+                {
+                    g.collapsed = collapsed;
+                }
+            }
+            EditorUiCommand::ToggleGroupHidden { id, hidden } => {
+                self.toggle_group_hidden(id, hidden, now_ms, env);
+            }
+            EditorUiCommand::ToggleGroupLocked { id, locked } => {
+                self.toggle_group_locked(id, locked, now_ms);
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_object_flag_patches(
+        &mut self,
+        entries: Vec<ObjectFlagsPatch>,
+        label: &str,
+        merge_key: Option<MergeKey>,
+        prune_selection: bool,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        let scope = self.session.active_scope();
+        let now_ms = self.now_ms();
+        if let Ok(deltas) = self.session.history.execute(
+            &mut self.session.document,
+            &self.session.selection,
+            label,
+            merge_key,
+            now_ms,
+            vec![EditOp::SetEditorFlags { scope, entries }],
+        ) {
+            if prune_selection {
+                self.session.selection.prune(&self.session.document, scope);
+            }
+            self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+        }
+    }
+
+    fn ungroup_group(&mut self, gid: GroupId, now_ms: u64) {
+        let scope = self.session.active_scope();
+        let patches: Vec<ObjectFlagsPatch> = self
+            .session
+            .document
+            .scope_objects(scope)
+            .iter()
+            .filter(|o| o.group_id == Some(gid))
+            .map(|o| ObjectFlagsPatch {
+                id: o.id,
+                locked: None,
+                hidden: None,
+                label: None,
+                group_id: Some(None),
+            })
+            .collect();
+        let mut ops = Vec::new();
+        if !patches.is_empty() {
+            ops.push(EditOp::SetEditorFlags {
+                scope,
+                entries: patches,
+            });
+        }
+        ops.push(EditOp::RemoveGroup { scope, id: gid });
+        let _ = self.session.history.execute(
+            &mut self.session.document,
+            &self.session.selection,
+            "Ungroup",
+            None,
+            now_ms,
+            ops,
+        );
+    }
+
+    fn toggle_group_hidden(
+        &mut self,
+        gid: GroupId,
+        hidden: bool,
+        now_ms: u64,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        let scope = self.session.active_scope();
+        let Some(mut group) = self
+            .session
+            .document
+            .scope_groups(scope)
+            .iter()
+            .find(|g| g.id == gid)
+            .cloned()
+        else {
+            return;
+        };
+        group.hidden = hidden;
+        let patches: Vec<ObjectFlagsPatch> = self
+            .session
+            .document
+            .scope_objects(scope)
+            .iter()
+            .filter(|o| o.group_id == Some(gid))
+            .map(|o| ObjectFlagsPatch {
+                id: o.id,
+                locked: None,
+                hidden: Some(hidden),
+                label: None,
+                group_id: None,
+            })
+            .collect();
+        let mut ops = vec![EditOp::UpsertGroup { scope, group }];
+        if !patches.is_empty() {
+            ops.push(EditOp::SetEditorFlags {
+                scope,
+                entries: patches,
+            });
+        }
+        if let Ok(deltas) = self.session.history.execute(
+            &mut self.session.document,
+            &self.session.selection,
+            "Toggle group visibility",
+            None,
+            now_ms,
+            ops,
+        ) {
+            self.session.selection.prune(&self.session.document, scope);
+            self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+        }
+    }
+
+    fn toggle_group_locked(&mut self, gid: GroupId, locked: bool, now_ms: u64) {
+        let scope = self.session.active_scope();
+        let Some(mut group) = self
+            .session
+            .document
+            .scope_groups(scope)
+            .iter()
+            .find(|g| g.id == gid)
+            .cloned()
+        else {
+            return;
+        };
+        group.locked = locked;
+        let _ = self.session.history.execute(
+            &mut self.session.document,
+            &self.session.selection,
+            "Toggle group lock",
+            None,
+            now_ms,
+            vec![EditOp::UpsertGroup { scope, group }],
+        );
+    }
+
+    fn handle_transform_and_appearance_cmd(
+        &mut self,
+        cmd: EditorUiCommand,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        match cmd {
+            EditorUiCommand::BeginTransformGesture { .. }
+            | EditorUiCommand::PreviewTransformGesture { .. }
+            | EditorUiCommand::CommitTransformGesture
+            | EditorUiCommand::CancelTransformGesture => {
+                self.handle_transform_gesture_cmd(cmd, env);
+            }
+            EditorUiCommand::DyeSelected { .. }
+            | EditorUiCommand::SetObjectCustomData { .. }
+            | EditorUiCommand::SetRenovation { .. }
+            | EditorUiCommand::SetShellSizeDistrict { .. }
+            | EditorUiCommand::SetInteriorFixtures { .. } => {
+                self.handle_appearance_and_shell_cmd(cmd, env);
+            }
+            _ => self.handle_immediate_transform_cmd(cmd, env),
+        }
+    }
+
+    fn handle_transform_gesture_cmd(
+        &mut self,
+        cmd: EditorUiCommand,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        let now_ms = self.now_ms();
+        let scope = self.session.active_scope();
+        match cmd {
+            EditorUiCommand::BeginTransformGesture { label } => {
+                let (editable, _) = self
+                    .session
+                    .selection
+                    .partition_editable(&self.session.document, scope);
+                if self
+                    .session
+                    .history
+                    .begin_gesture(label, &self.session.selection)
+                    .is_ok()
+                {
+                    self.active_gesture_ids = editable.clone();
+                    if !editable.is_empty() {
+                        let d = [SceneDelta::BeginDrag {
+                            scope,
+                            ids: editable,
+                        }];
+                        self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &d);
+                    }
+                }
+            }
+            EditorUiCommand::PreviewTransformGesture { entries } => {
+                if let Ok(deltas) = self.session.history.preview_gesture(
+                    &mut self.session.document,
+                    vec![EditOp::SetTransforms {
+                        scope,
+                        entries,
+                        teleport: false,
+                    }],
+                ) {
+                    self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+                }
+            }
+            EditorUiCommand::CommitTransformGesture => {
+                let _ = self
+                    .session
+                    .history
+                    .commit_gesture(&self.session.selection, now_ms);
+                let ids = std::mem::take(&mut self.active_gesture_ids);
+                if !ids.is_empty() {
+                    let d = [SceneDelta::EndDrag { scope, ids }];
+                    self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &d);
+                }
+            }
+            EditorUiCommand::CancelTransformGesture => {
+                let mut deltas = self
+                    .session
+                    .history
+                    .cancel_gesture(&mut self.session.document, &mut self.session.selection)
+                    .unwrap_or_default();
+                let ids = std::mem::take(&mut self.active_gesture_ids);
+                if !ids.is_empty() {
+                    deltas.push(SceneDelta::EndDrag { scope, ids });
+                }
+                self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_immediate_transform_cmd(
+        &mut self,
+        cmd: EditorUiCommand,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        let now_ms = self.now_ms();
+        let scope = self.session.active_scope();
+        let deltas = match cmd {
+            EditorUiCommand::SetObjectTransform { id, transform } => self
+                .session
+                .history
+                .execute(
+                    &mut self.session.document,
+                    &self.session.selection,
+                    "Set transform",
+                    Some(MergeKey::Nudge(vec![id])),
+                    now_ms,
+                    vec![EditOp::SetTransforms {
+                        scope,
+                        entries: vec![(id, transform)],
+                        teleport: false,
+                    }],
+                )
+                .ok(),
+            EditorUiCommand::TranslateSelected {
+                delta,
+                space,
+                merge,
+            } => self
+                .session
+                .translate_selected(delta, space, merge, now_ms)
+                .ok(),
+            EditorUiCommand::RotateSelected { delta_rad, pivot } => {
+                self.session.rotate_selected(delta_rad, pivot, now_ms).ok()
+            }
+            EditorUiCommand::DropSelectedToFloor => {
+                self.drop_selected_to_floor(now_ms, env);
+                None
+            }
+            EditorUiCommand::AlignSelected { axis, mode } => {
+                self.session.align_selected(axis, mode, now_ms).ok()
+            }
+            EditorUiCommand::DistributeSelected { axis } => {
+                self.session.distribute_selected(axis, now_ms).ok()
+            }
+            EditorUiCommand::MirrorSelected {
+                axis,
+                mirror_rotation,
+            } => self
+                .session
+                .mirror_selected(axis, mirror_rotation, now_ms)
+                .ok(),
+            _ => None,
+        };
+        if let Some(deltas) = deltas {
+            self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+        }
+    }
+
+    fn handle_appearance_and_shell_cmd(
+        &mut self,
+        cmd: EditorUiCommand,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        let now_ms = self.now_ms();
+        let deltas = match cmd {
+            EditorUiCommand::DyeSelected { stain } => self.session.dye_selected(stain, now_ms).ok(),
+            EditorUiCommand::SetObjectCustomData {
+                id,
+                material_item_key,
+                sgb_state,
+                object_data,
+            } => self
+                .session
+                .set_custom_data(id, material_item_key, sgb_state, *object_data, now_ms)
+                .ok(),
+            EditorUiCommand::SetRenovation { renovation_row_id } => {
+                let mut shell = self.session.document.shell.clone();
+                shell.renovation_row_id = renovation_row_id;
+                let mut fixtures = self.session.document.interior.fixtures.clone();
+                fixtures.renovation_row_id = renovation_row_id;
+                self.session
+                    .set_shell_config(shell, Some(fixtures), now_ms)
+                    .ok()
+            }
+            EditorUiCommand::SetShellSizeDistrict { size, district } => {
+                let mut shell = self.session.document.shell.clone();
+                shell.size = size;
+                shell.district = district;
+                shell.territory_override = None;
+                self.session.set_shell_config(shell, None, now_ms).ok()
+            }
+            EditorUiCommand::SetInteriorFixtures { fixtures } => {
+                self.session.set_interior_fixtures(*fixtures, now_ms).ok()
+            }
+            _ => None,
+        };
+        if let Some(deltas) = deltas {
+            self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+        }
+    }
+
+    fn drop_selected_to_floor(&mut self, now_ms: u64, env: &mut CommandDispatchEnv<'_>) {
+        let scope = self.session.active_scope();
+        let (editable, _) = self
+            .session
+            .selection
+            .partition_editable(&self.session.document, scope);
+        if editable.is_empty() {
+            return;
+        }
+        let exclude: Vec<SceneOwner> = editable.iter().map(|&id| SceneOwner::Placed(id)).collect();
+        let mut entries = Vec::with_capacity(editable.len());
+        for &id in &editable {
+            let Some(obj) = self
+                .session
+                .document
+                .scope_objects(scope)
+                .iter()
+                .find(|o| o.id == id)
+            else {
+                continue;
+            };
+            let (origin, bottom_y) =
+                if let Some((bmin, bmax)) = env.renderer.owner_world_aabb(SceneOwner::Placed(id)) {
+                    let cx = 0.5 * (bmin.x + bmax.x);
+                    let cz = 0.5 * (bmin.z + bmax.z);
+                    (Vec3::new(cx, bmax.y + 0.05, cz), bmin.y)
+                } else {
+                    (
+                        Vec3::new(
+                            obj.transform.pos[0],
+                            obj.transform.pos[1] + 0.2,
+                            obj.transform.pos[2],
+                        ),
+                        obj.transform.pos[1],
+                    )
+                };
+            let ray = PickRay {
+                origin,
+                dir: -Vec3::Y,
+            };
+            let target_y = env
+                .renderer
+                .surface_raycast(env.assets, &ray, &exclude)
+                .map(|h| h.world_pos.y)
+                .unwrap_or(0.0);
+            let mut next = obj.transform;
+            next.pos[1] += target_y - bottom_y;
+            entries.push((id, next));
+        }
+        if !entries.is_empty()
+            && let Ok(deltas) = self.session.history.execute(
+                &mut self.session.document,
+                &self.session.selection,
+                "Drop to floor",
+                None,
+                now_ms,
+                vec![EditOp::SetTransforms {
+                    scope,
+                    entries,
+                    teleport: false,
+                }],
+            )
+        {
+            self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+        }
+    }
+}

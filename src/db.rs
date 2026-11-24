@@ -120,16 +120,19 @@ pub struct EstateData {
 }
 
 #[derive(Clone, Debug)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into world.db estate browser in M3")
-)]
 pub struct EstateSummaryRow {
     pub land_ident: i64,
     pub territory_type_id: u16,
     pub plot_size: i32,
     pub is_apartment: bool,
     pub is_fc_room: bool,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "read by world.db estate tests and future estate details"
+        )
+    )]
     pub renovation_row_id: u16,
     pub estate_name: String,
     pub owner_name: String,
@@ -264,10 +267,6 @@ pub fn load_estate(db_path: &Path, land_ident: i64) -> Result<EstateData> {
     Ok(EstateData { estate, furniture })
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into world.db estate browser in M3")
-)]
 pub fn list_estates(db_path: &Path) -> Result<Vec<EstateSummaryRow>> {
     let db = open_readonly(db_path)?;
     let cols = estate_table_columns(&db)?;

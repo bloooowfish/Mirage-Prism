@@ -19,6 +19,10 @@ pub(super) struct FrameClockAndHistory {
 }
 
 impl FrameClockAndHistory {
+    pub(super) fn last_jitter(&self) -> [f32; 2] {
+        self.prev_jitter
+    }
+
     pub(super) fn elapsed_seconds(&self) -> f32 {
         self.synthetic_elapsed_sec
             .unwrap_or_else(|| self.start_time.elapsed().as_secs_f32())

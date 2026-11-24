@@ -14,6 +14,48 @@ pub(super) struct SyncUiLocks {
     pub write_control_active: bool,
 }
 
+pub(super) struct RenderDrawerArgs<'a> {
+    pub frame: &'a UiRenderContext<'a>,
+    pub camera: &'a mut Camera,
+    pub options: &'a mut RenderOptions,
+    pub limit_inactive_fps: &'a mut bool,
+    pub locks: SyncUiLocks,
+    pub actions: &'a mut UiActions,
+}
+
+pub(super) fn draw_render_drawer(ui: &mut egui::Ui, args: &mut RenderDrawerArgs<'_>) {
+    draw_header_stats(ui, args.frame, args.camera);
+    draw_quick_action_bar(ui, args.frame.is_borderless, args.actions);
+    egui::CollapsingHeader::new("조명 · 시간 · 날씨")
+        .default_open(true)
+        .show(ui, |ui| {
+            draw_lighting_time_weather(ui, args.options, args.frame.weather_catalog, args.locks);
+        });
+    egui::CollapsingHeader::new("시네마틱 · DoF · 색각 LUT")
+        .default_open(false)
+        .show(ui, |ui| draw_cinematic_and_lut(ui, args.options));
+    egui::CollapsingHeader::new("VFX · 환경 · 애니메이션")
+        .default_open(false)
+        .show(ui, |ui| draw_vfx_and_env(ui, args.options));
+    egui::CollapsingHeader::new("렌더링 패스 · 품질 · FPS")
+        .default_open(false)
+        .show(ui, |ui| {
+            draw_render_passes(ui, args.options, args.limit_inactive_fps, args.locks);
+        });
+    egui::CollapsingHeader::new("카메라 · FOV · 프리셋 · 창")
+        .default_open(false)
+        .show(ui, |ui| {
+            draw_camera_and_presets(
+                ui,
+                args.camera,
+                args.options,
+                args.locks,
+                args.frame.is_borderless,
+                args.actions,
+            );
+        });
+}
+
 pub(super) fn draw_header_stats(ui: &mut egui::Ui, frame: &UiRenderContext<'_>, camera: &Camera) {
     ui.label(format!(
         "{:.1} FPS ({:.2} ms) | Draws: {} | Tris: {:.2}M",

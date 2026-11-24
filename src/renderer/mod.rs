@@ -14,6 +14,7 @@ mod batches;
 pub mod camera;
 pub mod culling;
 mod d3d_helpers;
+pub(crate) mod editor_overlay;
 pub mod gpu_cache;
 mod gpu_wait;
 pub mod gtao;
@@ -240,7 +241,6 @@ impl Renderer {
         Self::new_with_live_edit(hwnd, width, height, assets, scene, false)
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired in M3 editor UI"))]
     pub fn new_interactive(
         hwnd: Option<HWND>,
         width: u32,
@@ -457,6 +457,11 @@ impl Renderer {
             .resize(&self.gpu.device, width, height)?;
         self.post.resize(&self.gpu.device, width, height)?;
         self.vfx.resize(&self.gpu.device, width, height)?;
+        if let Some(rt) = self.scene_gpu.live_edit.as_mut()
+            && let Some(overlay) = rt.overlay.as_mut()
+        {
+            overlay.resize(&self.gpu.device, width, height)?;
+        }
         self.scene_gpu.hiz.invalidate();
         self.history.reset_view();
         Ok(())
@@ -578,6 +583,15 @@ impl Renderer {
             p.end_frame(&self.gpu.ctx);
         }
         result
+    }
+
+    pub fn render_editor_overlay(
+        &mut self,
+        assets: &mut GameAssets,
+        camera: &Camera,
+        frame: &editor_overlay::EditorOverlayFrame,
+    ) -> Result<()> {
+        editor_overlay::render_editor_overlay(self, assets, camera, frame)
     }
 
     fn render_passes(&mut self, frame: &FrameInputs<'_>) -> Result<()> {

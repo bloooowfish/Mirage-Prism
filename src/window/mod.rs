@@ -1,15 +1,8 @@
 mod actions;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "pure input arbitration FSM wired into edit viewport in M3"
-    )
-)]
 pub(crate) mod arbitration;
 pub(crate) mod clipboard;
 mod drag;
-#[expect(dead_code, reason = "wired into preset UI dialogs in M3")]
+mod editor_bridge;
 pub(crate) mod file_dialog;
 mod frame;
 mod input;
@@ -19,19 +12,40 @@ mod timing;
 mod title;
 mod wndproc;
 
+use std::path::PathBuf;
+use std::time::Instant;
+
+use anyhow::{Context, Result};
+
 use crate::assets::GameAssets;
 use crate::assets::env::WeatherCatalog;
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 use crate::debug_compare::{DebugCompareInit, DebugCompareState};
+use crate::editor::document::PresetDocument;
+use crate::editor::repo::PresetRepository;
 use crate::renderer::camera::Camera;
 use crate::renderer::{RenderOptions, Renderer};
 use crate::scene::Scene;
 use crate::ui::{UiOverlay, WindowCommand};
-use anyhow::{Context, Result};
+
+use self::editor_bridge::EditorRuntime;
 pub(crate) use input::SprintState;
 use native::NativeWindow;
-use std::path::PathBuf;
-use std::time::Instant;
+
+pub struct InteractiveLaunch {
+    pub width: u32,
+    pub height: u32,
+    pub assets: GameAssets,
+    pub scene: Scene,
+    pub repo: PresetRepository,
+    pub initial_preset: PresetDocument,
+    pub default_world_db: Option<PathBuf>,
+    pub initial_camera: Camera,
+    pub initial_options: RenderOptions,
+    pub screenshot_dir: PathBuf,
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    pub debug_init: DebugCompareInit,
+}
 
 struct WindowState {
     quit: bool,
@@ -46,38 +60,51 @@ struct WindowState {
     pair_capture_requested: bool,
     pending_window_cmd: Option<WindowCommand>,
     ui: UiOverlay,
+    editor: EditorRuntime,
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     debug_compare: DebugCompareState,
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     pending_dropped_ref: Option<PathBuf>,
 }
 
-#[cfg_attr(
-    any(debug_assertions, feature = "debug-compare"),
-    expect(
-        clippy::too_many_arguments,
-        reason = "the existing launch API accepts additional comparison settings in development builds"
-    )
-)]
-pub fn run_interactive(
-    width: u32,
-    height: u32,
-    assets: &mut GameAssets,
-    scene: &Scene,
-    initial_camera: Camera,
-    initial_options: RenderOptions,
-    screenshot_dir: PathBuf,
-    #[cfg(any(debug_assertions, feature = "debug-compare"))] debug_init: DebugCompareInit,
-) -> Result<()> {
+pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
+    let InteractiveLaunch {
+        width,
+        height,
+        mut assets,
+        scene,
+        repo,
+        initial_preset,
+        default_world_db,
+        initial_camera,
+        initial_options,
+        screenshot_dir,
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        debug_init,
+    } = launch;
+
     let mut window = NativeWindow::create(width, height)?;
     let hwnd = window.hwnd;
-    let mut renderer = Renderer::new(Some(hwnd), width, height, assets, scene)
+    let mut renderer = Renderer::new_interactive(Some(hwnd), width, height, &mut assets, &scene)
         .context("Failed creating windowed D3D11 Renderer")?;
+    let weather_catalog = scene.weather_catalog.clone();
+    // Reclaim CPU scene memory immediately after GPU upload completes.
+    drop(scene);
+
     let ui_device = renderer.present_ui_targets().0.clone();
     let mut ui = UiOverlay::new(&ui_device)?;
     ui.set_pixels_per_point(window.dpi_scale());
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     let debug_compare = DebugCompareState::new(&ui_device, debug_init)?;
+
+    let editor = EditorRuntime::new(
+        &assets,
+        repo,
+        initial_preset,
+        default_world_db,
+        width,
+        height,
+    );
 
     let mut state = WindowState {
         quit: false,
@@ -86,12 +113,13 @@ pub fn run_interactive(
         camera: initial_camera,
         sprint: SprintState::default(),
         options: initial_options,
-        weather_catalog: scene.weather_catalog.clone(),
+        weather_catalog,
         screenshot_requested: false,
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
         pair_capture_requested: false,
         pending_window_cmd: None,
         ui,
+        editor,
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
         debug_compare,
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
@@ -106,7 +134,7 @@ pub fn run_interactive(
         window.pump();
         state.ui.set_pixels_per_point(window.dpi_scale());
         for event in window.messages.take() {
-            actions::apply(&mut state, window.hwnd, event);
+            actions::apply(&mut state, &window, &mut renderer, &mut assets, event);
         }
         if let Some(cmd) = state.pending_window_cmd.take() {
             window.apply_command(cmd);
@@ -117,21 +145,26 @@ pub fn run_interactive(
         state.window_active = window.messages.active.get();
         if let Some((w, h)) = window.messages.resize.take() {
             renderer.resize(w, h)?;
+            state.editor.last_viewport_size = [w, h];
         }
         let frame_start = Instant::now();
         let dt = timing.begin(frame_start);
+        state.editor.tick(&mut assets);
         frame::update_input(&mut state, &window, &renderer, dt);
         renderer.render(&state.camera, state.options)?;
         frame::save_requested(&mut state, &renderer, &screenshot_dir);
         frame::overlay(
             &mut state,
-            &renderer,
+            &mut renderer,
+            &mut assets,
             &mut window,
-            dt,
-            display_fps,
-            display_ms,
+            frame::OverlayFrameTiming {
+                dt,
+                display_fps,
+                display_ms,
+            },
         )?;
-        if window.messages.closing.get() {
+        if state.quit || window.messages.closing.get() {
             break;
         }
         renderer.present(false)?;

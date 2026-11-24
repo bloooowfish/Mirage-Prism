@@ -214,6 +214,10 @@ pub fn save_file_dialog(
     show_and_extract_path(&dialog, hwnd)
 }
 
+#[expect(
+    dead_code,
+    reason = "reserved for presets-dir picker and batch export in M4"
+)]
 pub fn pick_folder_dialog(
     hwnd: Option<HWND>,
     title: &str,

@@ -256,7 +256,6 @@ impl UiD3dBackend {
         self.insert_rgba_texture(device, id, w as u32, h as u32, &rgba)
     }
 
-    #[expect(dead_code, reason = "wired into catalog icon atlas in M3")]
     pub(super) fn create_user_atlas(
         &mut self,
         device: &ID3D11Device,
@@ -275,7 +274,6 @@ impl UiD3dBackend {
         self.insert_rgba_texture(device, TextureId::User(user_id), width, height, &zeroed)
     }
 
-    #[expect(dead_code, reason = "wired into catalog icon atlas in M3")]
     pub(super) fn update_user_atlas_cell(
         &self,
         ctx: &ID3D11DeviceContext,

@@ -9,16 +9,13 @@ use windows::Win32::UI::WindowsAndMessaging::{ClipCursor, GetCursorPos, SetCurso
 pub(super) enum Button {
     Left,
     Right,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "wired into MMB pan ClientVisible capture in M3")
-    )]
     Middle,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum End {
     Up(Button),
+    Cancelled,
     LostFocus,
     LostCapture,
     Closed,
@@ -80,10 +77,6 @@ impl DragState {
             return None;
         }
         self.current.take()
-    }
-
-    pub(super) fn begin(&self, hwnd: HWND, button: Button) {
-        self.begin_with_mode(hwnd, button, CaptureMode::LockedLook);
     }
 
     pub(super) fn begin_with_mode(&self, hwnd: HWND, button: Button, mode: CaptureMode) {
@@ -155,7 +148,7 @@ impl DragState {
                 ShowCursor(true);
             }
             if gesture.mode == CaptureMode::LockedLook
-                && matches!(reason, End::Up(_))
+                && matches!(reason, End::Up(_) | End::Cancelled)
                 && let Some(pt) = gesture.anchor
             {
                 let _ = SetCursorPos(pt.x, pt.y);

@@ -12,13 +12,6 @@ pub fn icon_sd_path(icon_id: u32) -> String {
 }
 
 /// Decodes a game UI icon (`_hr1.tex` preferred, SD `.tex` fallback) into premultiplied RGBA8.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired into egui catalog icon atlas uploader in M3"
-    )
-)]
 pub fn decode_icon_rgba8(
     fast: &FastSqPack,
     pool: &mut SqPackReaderPool,

@@ -381,13 +381,6 @@ pub fn decode_tex_mip0_premul_rgba8(bytes: &[u8]) -> Result<DecodedRgba8> {
 }
 
 /// Bilinear/area box downscale for fitting large `Picture`/`HousingRenovation` artwork into `80x80` slots.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "wired into egui catalog preview/thumbnail uploader in M3"
-    )
-)]
 pub fn downscale_box_premul(src: &DecodedRgba8, dst_w: u32, dst_h: u32) -> DecodedRgba8 {
     let dst_w = dst_w.max(1);
     let dst_h = dst_h.max(1);

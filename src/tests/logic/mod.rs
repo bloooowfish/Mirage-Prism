@@ -3,6 +3,7 @@ mod camera;
 mod capture;
 mod catalog;
 mod editor_kernel;
+mod editor_ui_vm;
 mod environment;
 mod fixtures;
 mod gizmo;

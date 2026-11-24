@@ -1,7 +1,7 @@
 use glam::Vec3;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SPACE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT, VK_SPACE};
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow};
 
 use crate::renderer::camera::Camera;
@@ -42,6 +42,7 @@ pub(super) fn update_camera_input(
     camera: &mut Camera,
     sprint: &mut SprintState,
     dt: f32,
+    hold_shift_sprint: bool,
 ) {
     // SAFETY: GetForegroundWindow returns a borrowed handle used only for identity comparison.
     let focused = unsafe { GetForegroundWindow() == hwnd };
@@ -72,7 +73,13 @@ pub(super) fn update_camera_input(
         move_vec -= Vec3::Y;
     }
     let is_moving = move_vec.length_squared() > 1e-6;
-    let mult = sprint.step(is_moving);
+    let mult = if hold_shift_sprint {
+        let boost = key_down(VK_SHIFT.0);
+        sprint.active = is_moving && boost;
+        if boost { 3.0 } else { 1.0 }
+    } else {
+        sprint.step(is_moving)
+    };
     if is_moving {
         camera.pos += move_vec.normalize() * camera.move_speed * mult * dt;
     }

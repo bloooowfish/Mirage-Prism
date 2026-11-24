@@ -1,9 +1,23 @@
-use super::{Camera, NativeWindow, WindowState, clipboard};
-use crate::renderer::Renderer;
-use crate::ui::UiRenderContext;
-use anyhow::Result;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::Result;
+use egui::TextureId;
+
+use super::arbitration::{KeyMods, WorkspaceMode};
+use super::{Camera, NativeWindow, WindowState, clipboard};
+use crate::assets::GameAssets;
+use crate::renderer::Renderer;
+use crate::ui::editor::{EditorUiContext, EnvUiLocks};
+use crate::ui::icon_atlas::ICON_ATLAS_USER_ID;
+use crate::ui::{UiRenderContext, UiRenderInputs};
+
+#[derive(Clone, Copy)]
+pub(super) struct OverlayFrameTiming {
+    pub dt: f32,
+    pub display_fps: f32,
+    pub display_ms: f32,
+}
 
 pub(super) fn update_input(
     state: &mut WindowState,
@@ -26,8 +40,25 @@ pub(super) fn update_input(
     #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
     let allow_manual_cam = true;
 
-    if allow_manual_cam && state.window_active && !state.ui.wants_keyboard() {
-        super::input::update_camera_input(window.hwnd, &mut state.camera, &mut state.sprint, dt);
+    let mods = KeyMods {
+        shift: super::input::key_down(windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT.0),
+        ctrl: super::input::key_down(windows::Win32::UI::Input::KeyboardAndMouse::VK_CONTROL.0),
+        alt: super::input::key_down(windows::Win32::UI::Input::KeyboardAndMouse::VK_MENU.0),
+    };
+    let allows_wasd = state
+        .editor
+        .arbitrator
+        .allows_camera_wasd(state.ui.wants_keyboard(), mods);
+    let is_edit = state.editor.arbitrator.mode() == WorkspaceMode::Edit;
+
+    if allow_manual_cam && state.window_active && allows_wasd {
+        super::input::update_camera_input(
+            window.hwnd,
+            &mut state.camera,
+            &mut state.sprint,
+            dt,
+            is_edit,
+        );
     } else {
         state.sprint.reset();
     }
@@ -75,12 +106,17 @@ pub(super) fn save_requested(state: &mut WindowState, renderer: &Renderer, scree
 
 pub(super) fn overlay(
     state: &mut WindowState,
-    renderer: &Renderer,
+    renderer: &mut Renderer,
+    assets: &mut GameAssets,
     window: &mut NativeWindow,
-    dt: f32,
-    display_fps: f32,
-    display_ms: f32,
+    timing: OverlayFrameTiming,
 ) -> Result<()> {
+    let mode = state.editor.arbitrator.mode();
+    if mode == WorkspaceMode::Edit {
+        let overlay_frame = state.editor.build_overlay_frame(&state.camera);
+        renderer.render_editor_overlay(assets, &state.camera, &overlay_frame)?;
+    }
+
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     {
         let (dev, ctx, rtv, rw, rh) = renderer.present_ui_targets();
@@ -88,90 +124,33 @@ pub(super) fn overlay(
     }
 
     let dpi_scale = window.dpi_scale();
-    let ui_actions = {
-        let draw_calls = renderer.last_draw_calls();
-        let stats = renderer.stats;
-        let (dev, ctx, rtv, rw, rh) = renderer.present_ui_targets();
-        let ui_frame = UiRenderContext {
-            device: dev,
-            ctx,
-            rtv,
-            width: rw,
-            height: rh,
-            dpi_scale,
-            dt_sec: dt,
-            fps: display_fps,
-            frame_ms: display_ms,
-            stats: &stats,
-            draw_calls,
-            weather_catalog: &state.weather_catalog,
-            sprint_active: state.sprint.active,
-            is_borderless: window.is_borderless(),
-        };
-        state.ui.render(
-            &ui_frame,
-            &mut state.camera,
-            &mut state.options,
-            &mut state.limit_inactive_fps,
-            #[cfg(any(debug_assertions, feature = "debug-compare"))]
-            &mut state.debug_compare,
-        )?
-    };
+    if mode == WorkspaceMode::Edit {
+        let (dev, ctx, _, _, _) = renderer.present_ui_targets();
+        let dev = dev.clone();
+        let ctx = ctx.clone();
+        state.ui.ensure_icon_atlas(&dev)?;
+        state.editor.pump_icon_atlas(assets, &state.ui, &ctx)?;
+    }
+
+    let options_before = state.options;
+    let ui_actions = render_ui_pass(state, renderer, window, dpi_scale, timing)?;
+    sync_render_drawer_atmosphere(state, options_before);
+
     if let Some(text) = ui_actions.platform.copy_text {
         let _ = clipboard::copy_text(window.hwnd, &text);
     }
-    window.sync_ime(ui_actions.platform.ime, dpi_scale);
+    let effective_ppp = state.ui.effective_pixels_per_point(dpi_scale);
+    window.sync_ime(ui_actions.platform.ime, effective_ppp);
     window.apply_cursor_icon(ui_actions.platform.cursor_icon);
 
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
-    if !window.messages.closing.get()
-        && let Some(request) = ui_actions.comparison
-    {
-        match request {
-            crate::debug_compare::CompareRequest::PickPng => {
-                let picked = crate::debug_compare::pick_png_file_dialog(Some(window.hwnd));
-                if !window.messages.closing.get()
-                    && let Some(path) = picked
-                {
-                    state
-                        .debug_compare
-                        .load_ref_image(renderer.present_ui_targets().0, &path);
-                }
-            }
-            crate::debug_compare::CompareRequest::Copy(text) => {
-                println!("[debug-compare] {text}");
-                let copied = crate::debug_compare::copy_text_to_clipboard(window.hwnd, &text);
-                state.debug_compare.copied(copied);
-            }
-            crate::debug_compare::CompareRequest::FitWindowedAspect(aspect) => {
-                window.fit_windowed_aspect(aspect);
-            }
-            crate::debug_compare::CompareRequest::FitBorderlessAspect(aspect) => {
-                window.apply_borderless_aspect_fit(aspect);
-            }
-            crate::debug_compare::CompareRequest::CapturePair => {
-                state.pair_capture_requested = true;
-            }
-            crate::debug_compare::CompareRequest::PickPairDir => {
-                let initial = state.debug_compare.pair_output_dir();
-                let picked = crate::debug_compare::capture::pick_folder_dialog(
-                    Some(window.hwnd),
-                    Some(&initial),
-                );
-                if !window.messages.closing.get()
-                    && let Some(dir) = picked
-                {
-                    state.debug_compare.set_pair_output_dir(&dir);
-                }
-            }
-        }
-    }
+    handle_debug_compare_request(state, renderer, window, ui_actions.comparison);
+
     if !window.messages.closing.get()
         && let Some(cmd) = ui_actions.window_cmd
     {
         window.apply_command(cmd);
     }
-    window.messages.wants_pointer.set(state.ui.wants_pointer());
     window
         .messages
         .wants_keyboard
@@ -180,19 +159,184 @@ pub(super) fn overlay(
         state.screenshot_requested = true;
     }
     if let Some(preset) = ui_actions.apply_preset {
-        #[cfg(any(debug_assertions, feature = "debug-compare"))]
-        state.debug_compare.set_sync_enabled(false);
-        let speed = state.camera.move_speed;
-        let fov_rad = state.camera.fov_y_rad;
-        state.camera = Camera::look_at(preset.pos, preset.look);
-        state.camera.move_speed = speed;
-        state.camera.fov_y_rad = fov_rad;
-        if let Some(ll) = preset.light_level {
-            state.options.light_level = ll;
-        }
+        apply_camera_preset(state, preset);
+    }
+
+    if !ui_actions.editor_commands.is_empty() {
+        state.editor.dispatch_ui_commands(
+            ui_actions.editor_commands,
+            super::editor_bridge::CommandDispatchEnv {
+                hwnd: window.hwnd,
+                drag: &window.messages.drag,
+                renderer,
+                assets,
+                camera: &mut state.camera,
+                options: &mut state.options,
+                ui: &mut state.ui,
+                quit: &mut state.quit,
+            },
+        );
     }
 
     Ok(())
+}
+
+fn render_ui_pass(
+    state: &mut WindowState,
+    renderer: &Renderer,
+    window: &NativeWindow,
+    dpi_scale: f32,
+    timing: OverlayFrameTiming,
+) -> Result<crate::ui::UiActions> {
+    let draw_calls = renderer.last_draw_calls();
+    let stats = renderer.stats;
+    let (dev, ctx, rtv, rw, rh) = renderer.present_ui_targets();
+    state.editor.last_viewport_size = [rw, rh];
+    let options_snapshot = state.options;
+    let toast_text = state.editor.active_toast().map(str::to_owned);
+    let active_ghost = state.editor.active_ghost();
+    let mode = state.editor.arbitrator.mode();
+    let tool = state.editor.arbitrator.tool();
+    let coord_space = state.editor.coord_space;
+    let snap = state.editor.session.snap;
+    let show_light_helpers = state.editor.show_light_helpers;
+    let show_snap_grid = state.editor.show_snap_grid;
+    let frame_index = state.editor.frame_index;
+    let catalog_ref = state.editor.catalog.clone();
+
+    let ui_frame = UiRenderContext {
+        device: dev,
+        ctx,
+        rtv,
+        width: rw,
+        height: rh,
+        dpi_scale,
+        dt_sec: timing.dt,
+        fps: timing.display_fps,
+        frame_ms: timing.display_ms,
+        stats: &stats,
+        draw_calls,
+        weather_catalog: &state.weather_catalog,
+        sprint_active: state.sprint.active,
+        is_borderless: window.is_borderless(),
+    };
+    let mut editor_ctx = EditorUiContext {
+        session: &state.editor.session,
+        repo: &state.editor.repo,
+        catalog: catalog_ref.as_deref(),
+        catalog_state: state.editor.catalog_loader.poll(),
+        icon_atlas: &mut state.editor.icon_atlas,
+        icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+        frame_index,
+        mode,
+        tool,
+        coord_space,
+        snap,
+        active_ghost,
+        options: &options_snapshot,
+        weather_catalog: &state.weather_catalog,
+        env_locks: EnvUiLocks::default(),
+        show_light_helpers,
+        show_snap_grid,
+        dpi_scale,
+        status_toast: toast_text.as_deref(),
+    };
+
+    state.ui.render(UiRenderInputs {
+        frame: &ui_frame,
+        camera: &mut state.camera,
+        options: &mut state.options,
+        limit_inactive_fps: &mut state.limit_inactive_fps,
+        editor_state: &mut state.editor.ui_state,
+        editor_ctx: &mut editor_ctx,
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        debug_compare: &mut state.debug_compare,
+    })
+}
+
+fn sync_render_drawer_atmosphere(state: &mut WindowState, before: crate::renderer::RenderOptions) {
+    let after = state.options;
+    let changed = after.light_level != before.light_level
+        || (after.eorzea_hour - before.eorzea_hour).abs() > 1e-4
+        || after.weather_id != before.weather_id
+        || after.enable_housing_ssao != before.enable_housing_ssao;
+    if !changed {
+        return;
+    }
+    let atmo = crate::editor::document::AtmosphereSettings {
+        light_level: after.light_level.min(5),
+        enable_ssao: after.enable_housing_ssao,
+        eorzea_hour: after.eorzea_hour.rem_euclid(24.0),
+        weather_id: Some(after.weather_id),
+    };
+    let now_ms = state.editor.now_ms();
+    let _ = state.editor.session.set_atmosphere(atmo, true, now_ms);
+}
+
+#[cfg(any(debug_assertions, feature = "debug-compare"))]
+fn handle_debug_compare_request(
+    state: &mut WindowState,
+    renderer: &Renderer,
+    window: &mut NativeWindow,
+    request: Option<crate::debug_compare::CompareRequest>,
+) {
+    if window.messages.closing.get() {
+        return;
+    }
+    let Some(request) = request else {
+        return;
+    };
+    match request {
+        crate::debug_compare::CompareRequest::PickPng => {
+            let picked = crate::debug_compare::pick_png_file_dialog(Some(window.hwnd));
+            if !window.messages.closing.get()
+                && let Some(path) = picked
+            {
+                state
+                    .debug_compare
+                    .load_ref_image(renderer.present_ui_targets().0, &path);
+            }
+        }
+        crate::debug_compare::CompareRequest::Copy(text) => {
+            println!("[debug-compare] {text}");
+            let copied = crate::debug_compare::copy_text_to_clipboard(window.hwnd, &text);
+            state.debug_compare.copied(copied);
+        }
+        crate::debug_compare::CompareRequest::FitWindowedAspect(aspect) => {
+            window.fit_windowed_aspect(aspect);
+        }
+        crate::debug_compare::CompareRequest::FitBorderlessAspect(aspect) => {
+            window.apply_borderless_aspect_fit(aspect);
+        }
+        crate::debug_compare::CompareRequest::CapturePair => {
+            state.pair_capture_requested = true;
+        }
+        crate::debug_compare::CompareRequest::PickPairDir => {
+            let initial = state.debug_compare.pair_output_dir();
+            let picked = crate::debug_compare::capture::pick_folder_dialog(
+                Some(window.hwnd),
+                Some(&initial),
+            );
+            if !window.messages.closing.get()
+                && let Some(dir) = picked
+            {
+                state.debug_compare.set_pair_output_dir(&dir);
+            }
+        }
+    }
+}
+
+fn apply_camera_preset(state: &mut WindowState, preset: crate::ui::CameraPreset) {
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    state.debug_compare.set_sync_enabled(false);
+    let speed = state.camera.move_speed;
+    let fov_rad = state.camera.fov_y_rad;
+    state.camera = Camera::look_at(preset.pos, preset.look);
+    state.camera.move_speed = speed;
+    state.camera.fov_y_rad = fov_rad;
+    if let Some(ll) = preset.light_level {
+        state.options.light_level = ll;
+    }
 }
 
 pub(super) fn pace(state: &WindowState, frame_start: Instant) {

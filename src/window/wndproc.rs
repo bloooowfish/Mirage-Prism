@@ -1,4 +1,4 @@
-use super::drag::{Button, DragState, End};
+use super::drag::{DragState, End};
 use super::input::{key_down, lparam_mouse_pos};
 use super::native::apply_win32_cursor;
 use egui::{CursorIcon, PointerButton};
@@ -31,8 +31,17 @@ pub(super) enum ImeInput {
 pub(super) enum InputEvent {
     Move(f32, f32),
     Rotate(i32, i32),
-    Button(f32, f32, PointerButton, bool),
-    Wheel(f32),
+    Button {
+        x: f32,
+        y: f32,
+        button: PointerButton,
+        down: bool,
+        modifiers: [bool; 3],
+    },
+    Wheel {
+        delta: f32,
+        modifiers: [bool; 3],
+    },
     Char(char),
     Ime(ImeInput),
     Key {
@@ -42,9 +51,20 @@ pub(super) enum InputEvent {
         modifiers: [bool; 3],
     },
     ResetSprint,
+    FocusLost,
+    CaptureLost,
+    CloseRequested,
     ToggleFullscreen,
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     DropFile(PathBuf),
+}
+
+fn current_modifiers() -> [bool; 3] {
+    [
+        key_down(VK_SHIFT.0),
+        key_down(VK_CONTROL.0),
+        key_down(VK_MENU.0),
+    ]
 }
 
 struct ImmContext {
@@ -103,7 +123,6 @@ pub(super) struct Messages {
     pub(super) destroyed: Cell<bool>,
     pub(super) active: Cell<bool>,
     pub(super) resize: Cell<Option<(u32, u32)>>,
-    pub(super) wants_pointer: Cell<bool>,
     pub(super) wants_keyboard: Cell<bool>,
     pub(super) dpi_scale: Cell<f32>,
     pub(super) cursor_icon: Cell<CursorIcon>,
@@ -119,7 +138,6 @@ impl Default for Messages {
             destroyed: Cell::new(false),
             active: Cell::new(false),
             resize: Cell::new(None),
-            wants_pointer: Cell::new(false),
             wants_keyboard: Cell::new(false),
             dpi_scale: Cell::new(1.0),
             cursor_icon: Cell::new(CursorIcon::Default),
@@ -137,24 +155,23 @@ impl Messages {
         self.events.take()
     }
 
-    fn pointer_button(&self, hwnd: HWND, msg: u32, pos: LPARAM) {
-        let (pointer, button, down) = match msg {
-            WM_LBUTTONDOWN => (PointerButton::Primary, Some(Button::Left), true),
-            WM_LBUTTONUP => (PointerButton::Primary, Some(Button::Left), false),
-            WM_RBUTTONDOWN => (PointerButton::Secondary, Some(Button::Right), true),
-            WM_RBUTTONUP => (PointerButton::Secondary, Some(Button::Right), false),
-            WM_MBUTTONDOWN => (PointerButton::Middle, None, true),
-            _ => (PointerButton::Middle, None, false),
+    fn pointer_button(&self, msg: u32, pos: LPARAM) {
+        let (button, down) = match msg {
+            WM_LBUTTONDOWN => (PointerButton::Primary, true),
+            WM_LBUTTONUP => (PointerButton::Primary, false),
+            WM_RBUTTONDOWN => (PointerButton::Secondary, true),
+            WM_RBUTTONUP => (PointerButton::Secondary, false),
+            WM_MBUTTONDOWN => (PointerButton::Middle, true),
+            _ => (PointerButton::Middle, false),
         };
         let (x, y) = lparam_mouse_pos(pos);
-        self.push(InputEvent::Button(x, y, pointer, down));
-        if let Some(button) = button {
-            if !down {
-                self.drag.end(hwnd, End::Up(button));
-            } else if !self.wants_pointer.get() {
-                self.drag.begin(hwnd, button);
-            }
-        }
+        self.push(InputEvent::Button {
+            x,
+            y,
+            button,
+            down,
+            modifiers: current_modifiers(),
+        });
     }
 
     fn key(&self, vk: WPARAM, flags: LPARAM, down: bool) {
@@ -162,11 +179,7 @@ impl Messages {
             vk: vk.0 as u16,
             down,
             repeat: flags.0 & (1 << 30) != 0,
-            modifiers: [
-                key_down(VK_SHIFT.0),
-                key_down(VK_CONTROL.0),
-                key_down(VK_MENU.0),
-            ],
+            modifiers: current_modifiers(),
         });
     }
 
@@ -271,7 +284,12 @@ impl Messages {
                 }
                 None
             }
-            WM_CLOSE | WM_DESTROY => {
+            WM_CLOSE => {
+                self.drag.end(hwnd, End::Closed);
+                self.push(InputEvent::CloseRequested);
+                Some(LRESULT(0))
+            }
+            WM_DESTROY => {
                 self.closing.set(true);
                 self.drag.end(hwnd, End::Closed);
                 Some(LRESULT(0))
@@ -283,6 +301,7 @@ impl Messages {
                     self.pending_high_surrogate.set(None);
                     self.drag.end(hwnd, End::LostFocus);
                     self.push(InputEvent::ResetSprint);
+                    self.push(InputEvent::FocusLost);
                 }
                 Some(LRESULT(0))
             }
@@ -290,10 +309,17 @@ impl Messages {
                 self.pending_high_surrogate.set(None);
                 self.drag.end(hwnd, End::LostFocus);
                 self.push(InputEvent::ResetSprint);
+                self.push(InputEvent::FocusLost);
                 Some(LRESULT(0))
             }
             WM_CAPTURECHANGED => {
-                self.drag.end(hwnd, End::LostCapture);
+                if self.drag.active() {
+                    self.drag.end(hwnd, End::LostCapture);
+                    self.push(InputEvent::CaptureLost);
+                }
+                Some(LRESULT(0))
+            }
+            WM_SYSCOMMAND if (wp.0 & 0xFFF0) == SC_KEYMENU as usize && lp.0 == 0 => {
                 Some(LRESULT(0))
             }
             WM_DPICHANGED => Some(self.handle_dpi_changed(hwnd, wp, lp)),
@@ -318,7 +344,7 @@ impl Messages {
             }
             WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN
             | WM_MBUTTONUP => {
-                self.pointer_button(hwnd, msg, lp);
+                self.pointer_button(msg, lp);
                 Some(LRESULT(0))
             }
             WM_MOUSEMOVE => {
@@ -331,9 +357,10 @@ impl Messages {
                 Some(LRESULT(0))
             }
             WM_MOUSEWHEEL => {
-                self.push(InputEvent::Wheel(
-                    ((wp.0 >> 16) & 0xffff) as i16 as f32 / 120.0,
-                ));
+                self.push(InputEvent::Wheel {
+                    delta: ((wp.0 >> 16) & 0xffff) as i16 as f32 / 120.0,
+                    modifiers: current_modifiers(),
+                });
                 Some(LRESULT(0))
             }
             WM_CHAR => {

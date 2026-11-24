@@ -169,10 +169,24 @@ impl IconAtlasCache {
         self.missing_icons.insert(icon_id);
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "verified by icon_atlas unit tests and future diagnostics"
+        )
+    )]
     pub fn is_missing(&self, icon_id: u32) -> bool {
         self.missing_icons.contains(&icon_id)
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "verified by icon_atlas unit tests and future diagnostics"
+        )
+    )]
     pub fn resident_count(&self) -> usize {
         self.resident.len()
     }

@@ -1,11 +1,9 @@
 mod d3d_backend;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "wired into catalog icon atlas in M3")
-)]
+pub(crate) mod editor;
 pub(crate) mod icon_atlas;
 mod panels;
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -20,13 +18,15 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 
 use self::d3d_backend::{UiD3dBackend, vk_to_egui_key};
-use self::panels::{
-    SyncUiLocks, draw_camera_and_presets, draw_cinematic_and_lut, draw_header_stats,
-    draw_lighting_time_weather, draw_quick_action_bar, draw_render_passes, draw_vfx_and_env,
+use self::editor::{
+    DebugTabDrawer, EditorUiCommand, EditorUiContext, EditorUiState, EnvUiLocks,
+    draw_editor_workspace,
 };
+use self::panels::{RenderDrawerArgs, SyncUiLocks, draw_render_drawer};
 use crate::assets::env::WeatherCatalog;
 use crate::renderer::camera::Camera;
 use crate::renderer::{RenderOptions, RenderStats};
+use crate::window::arbitration::WorkspaceMode;
 
 #[derive(Clone, Copy, Debug)]
 pub struct CameraPreset {
@@ -92,6 +92,17 @@ pub struct UiRenderContext<'a> {
     pub is_borderless: bool,
 }
 
+pub struct UiRenderInputs<'a, 'e> {
+    pub frame: &'a UiRenderContext<'a>,
+    pub camera: &'a mut Camera,
+    pub options: &'a mut RenderOptions,
+    pub limit_inactive_fps: &'a mut bool,
+    pub editor_state: &'a mut EditorUiState,
+    pub editor_ctx: &'a mut EditorUiContext<'e>,
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    pub debug_compare: &'a mut crate::debug_compare::DebugCompareState,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct UiPlatformSync {
     pub ime: Option<egui::output::IMEOutput>,
@@ -99,7 +110,6 @@ pub struct UiPlatformSync {
     pub cursor_icon: CursorIcon,
 }
 
-#[derive(Default)]
 pub struct UiActions {
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     pub comparison: Option<crate::debug_compare::CompareRequest>,
@@ -107,6 +117,23 @@ pub struct UiActions {
     pub apply_preset: Option<CameraPreset>,
     pub window_cmd: Option<WindowCommand>,
     pub platform: UiPlatformSync,
+    pub editor_commands: Vec<EditorUiCommand>,
+    pub viewport_rect: Rect,
+}
+
+impl Default for UiActions {
+    fn default() -> Self {
+        Self {
+            #[cfg(any(debug_assertions, feature = "debug-compare"))]
+            comparison: None,
+            screenshot: false,
+            apply_preset: None,
+            window_cmd: None,
+            platform: UiPlatformSync::default(),
+            editor_commands: Vec::new(),
+            viewport_rect: Rect::NOTHING,
+        }
+    }
 }
 
 pub struct UiOverlay {
@@ -116,6 +143,8 @@ pub struct UiOverlay {
     modifiers: Modifiers,
     last_pointer_pos: Pos2,
     pixels_per_point: f32,
+    ui_scale_override: Option<f32>,
+    icon_atlas_created: bool,
     d3d: UiD3dBackend,
 }
 
@@ -152,12 +181,53 @@ impl UiOverlay {
             modifiers: Modifiers::default(),
             last_pointer_pos: Pos2::ZERO,
             pixels_per_point: 1.0,
+            ui_scale_override: None,
+            icon_atlas_created: false,
             d3d,
         })
     }
 
-    pub fn set_pixels_per_point(&mut self, ppp: f32) {
-        self.pixels_per_point = ppp.clamp(0.5, 4.0);
+    pub fn set_pixels_per_point(&mut self, dpi_scale: f32) {
+        let mult = self.ui_scale_override.unwrap_or(1.0);
+        self.pixels_per_point = (dpi_scale * mult).clamp(0.5, 4.0);
+    }
+
+    pub fn set_ui_scale_override(&mut self, scale: Option<f32>) {
+        self.ui_scale_override = scale.map(|s| s.clamp(0.5, 2.5));
+    }
+
+    pub fn effective_pixels_per_point(&self, dpi_scale: f32) -> f32 {
+        let mult = self.ui_scale_override.unwrap_or(1.0);
+        (dpi_scale * mult).clamp(0.5, 4.0)
+    }
+
+    pub fn ensure_icon_atlas(&mut self, device: &ID3D11Device) -> Result<()> {
+        if !self.icon_atlas_created {
+            self.d3d.create_user_atlas(
+                device,
+                icon_atlas::ICON_ATLAS_USER_ID,
+                icon_atlas::ATLAS_W,
+                icon_atlas::ATLAS_H,
+            )?;
+            self.icon_atlas_created = true;
+        }
+        Ok(())
+    }
+
+    pub fn upload_icon_atlas_cell(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        dst_px: [u32; 2],
+        size: [u32; 2],
+        premul_rgba: &[u8],
+    ) -> Result<()> {
+        self.d3d.update_user_atlas_cell(
+            ctx,
+            icon_atlas::ICON_ATLAS_USER_ID,
+            dst_px,
+            size,
+            premul_rgba,
+        )
     }
 
     pub fn wants_pointer(&self) -> bool {
@@ -241,27 +311,41 @@ impl UiOverlay {
         }
     }
 
-    pub fn render(
-        &mut self,
-        frame: &UiRenderContext<'_>,
-        camera: &mut Camera,
-        options: &mut RenderOptions,
-        limit_inactive_fps: &mut bool,
-        #[cfg(any(debug_assertions, feature = "debug-compare"))]
-        debug_compare: &mut crate::debug_compare::DebugCompareState,
-    ) -> Result<UiActions> {
-        let mut actions = UiActions::default();
+    pub fn render(&mut self, inputs: UiRenderInputs<'_, '_>) -> Result<UiActions> {
+        let UiRenderInputs {
+            frame,
+            camera,
+            options,
+            limit_inactive_fps,
+            editor_state,
+            editor_ctx,
+            #[cfg(any(debug_assertions, feature = "debug-compare"))]
+            debug_compare,
+        } = inputs;
 
-        let ppp = frame.dpi_scale.clamp(0.5, 4.0);
+        let ppp = self.effective_pixels_per_point(frame.dpi_scale);
         self.pixels_per_point = ppp;
         let logical_w = frame.width.max(1) as f32 / ppp;
         let logical_h = frame.height.max(1) as f32 / ppp;
+        let full_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(logical_w, logical_h));
 
+        let show_edit_ui = self.visible && editor_ctx.mode == WorkspaceMode::Edit;
+        if !show_edit_ui {
+            self.pending_events.clear();
+            return Ok(UiActions {
+                viewport_rect: full_rect,
+                ..UiActions::default()
+            });
+        }
+
+        self.ensure_icon_atlas(frame.device)?;
+
+        let mut actions = UiActions {
+            viewport_rect: full_rect,
+            ..UiActions::default()
+        };
         let mut raw_input = RawInput {
-            screen_rect: Some(Rect::from_min_size(
-                Pos2::ZERO,
-                Vec2::new(logical_w, logical_h),
-            )),
+            screen_rect: Some(full_rect),
             predicted_dt: frame.dt_sec.clamp(0.001, 0.25),
             modifiers: self.modifiers,
             events: std::mem::take(&mut self.pending_events),
@@ -283,62 +367,55 @@ impl UiOverlay {
         #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
         let locks = SyncUiLocks::default();
 
-        let visible = self.visible;
+        editor_ctx.env_locks = EnvUiLocks {
+            light_level: locks.light_level,
+            eorzea_time: locks.eorzea_time,
+            weather: locks.weather,
+        };
+
+        let shared_cam_opts = RefCell::new((camera, options));
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        let mut comparison = None;
+
         let full_output = self.ctx.run(raw_input, |ui_ctx| {
-            if !visible {
-                return;
-            }
-            egui::Window::new("Mirage Prism")
-                .default_pos(Pos2::new(12.0, 12.0))
-                .default_width(305.0)
-                .max_height((logical_h - 24.0).max(200.0))
-                .vscroll(true)
-                .resizable(true)
-                .collapsible(true)
-                .show(ui_ctx, |ui| {
-                    draw_header_stats(ui, frame, camera);
-                    draw_quick_action_bar(ui, frame.is_borderless, &mut actions);
-                    #[cfg(any(debug_assertions, feature = "debug-compare"))]
-                    {
-                        actions.comparison = debug_compare.draw_ui(
-                            ui,
-                            frame.device,
-                            camera,
-                            options,
-                            [frame.width, frame.height],
-                        );
-                    }
-                    egui::CollapsingHeader::new("조명 · 시간 · 날씨")
-                        .default_open(true)
-                        .show(ui, |ui| {
-                            draw_lighting_time_weather(ui, options, frame.weather_catalog, locks);
-                        });
-                    egui::CollapsingHeader::new("시네마틱 · DoF · 색각 LUT")
-                        .default_open(false)
-                        .show(ui, |ui| draw_cinematic_and_lut(ui, options));
-                    egui::CollapsingHeader::new("VFX · 환경 · 애니메이션")
-                        .default_open(false)
-                        .show(ui, |ui| draw_vfx_and_env(ui, options));
-                    egui::CollapsingHeader::new("렌더링 패스 · 품질 · FPS")
-                        .default_open(false)
-                        .show(ui, |ui| {
-                            draw_render_passes(ui, options, limit_inactive_fps, locks);
-                        });
-                    egui::CollapsingHeader::new("카메라 · FOV · 프리셋 · 창")
-                        .default_open(false)
-                        .show(ui, |ui| {
-                            draw_camera_and_presets(
-                                ui,
-                                camera,
-                                options,
-                                locks,
-                                frame.is_borderless,
-                                &mut actions,
-                            );
-                        });
-                });
+            let draw_render_tab = |ui: &mut egui::Ui| {
+                let mut guard = shared_cam_opts.borrow_mut();
+                let (cam, opts) = &mut *guard;
+                let mut drawer_args = RenderDrawerArgs {
+                    frame,
+                    camera: cam,
+                    options: opts,
+                    limit_inactive_fps,
+                    locks,
+                    actions: &mut actions,
+                };
+                draw_render_drawer(ui, &mut drawer_args);
+            };
+            #[cfg(any(debug_assertions, feature = "debug-compare"))]
+            let draw_debug_tab: Option<DebugTabDrawer<'_>> = Some(Box::new(|ui: &mut egui::Ui| {
+                let mut guard = shared_cam_opts.borrow_mut();
+                let (cam, opts) = &mut *guard;
+                comparison =
+                    debug_compare.draw_ui(ui, frame.device, cam, opts, [frame.width, frame.height]);
+            }));
+            #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
+            let draw_debug_tab: Option<DebugTabDrawer<'_>> = None;
+
+            let out = draw_editor_workspace(
+                ui_ctx,
+                editor_state,
+                editor_ctx,
+                draw_render_tab,
+                draw_debug_tab,
+            );
+            actions.editor_commands = out.commands;
+            actions.viewport_rect = out.viewport_rect;
         });
 
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        {
+            actions.comparison = comparison;
+        }
         actions.platform = self.extract_platform_sync(&full_output.platform_output);
 
         for (id, delta) in &full_output.textures_delta.set {

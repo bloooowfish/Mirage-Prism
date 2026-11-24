@@ -13,6 +13,8 @@ pub const DEFAULT_DB_PATH: &str = r"E:\FF14\Repos\PrivateTest\Foundation\world.d
 pub struct CliArgs {
     pub game_dir: PathBuf,
     pub db_path: Option<PathBuf>,
+    pub presets_dir: Option<PathBuf>,
+    pub preset: Option<String>,
     pub estate_id: i64,
     pub territory: Option<u16>,
     pub table_only: bool,
@@ -91,6 +93,8 @@ OPTIONS:
   --game <path>          FFXIV game directory containing sqpack/
                          (default: {DEFAULT_GAME_DIR})
   --db <path>            SQLite world.db path (default: {DEFAULT_DB_PATH})
+  --presets-dir <path>   Override portable presets directory (default: <exe_dir>/presets)
+  --preset <id_or_path>  Open a preset by ID or .mprism.json file path on startup
   --estate <id>          land_ident from housing_estates (default: 34000003)
   --territory <id>       Override TerritoryType ID (e.g. 1251)
   --table-only           Render single furniture item only (no house shell)
@@ -197,6 +201,8 @@ pub fn parse_args() -> Result<CliArgs> {
     let mut args = CliArgs {
         game_dir: PathBuf::from(DEFAULT_GAME_DIR),
         db_path: Some(PathBuf::from(DEFAULT_DB_PATH)),
+        presets_dir: None,
+        preset: None,
         estate_id: 34_000_003,
         territory: None,
         table_only: false,
@@ -282,6 +288,10 @@ pub fn parse_args() -> Result<CliArgs> {
                     Some(PathBuf::from(val))
                 };
             }
+            "--presets-dir" => {
+                args.presets_dir = Some(PathBuf::from(next("--presets-dir", &mut it)?));
+            }
+            "--preset" => args.preset = Some(next("--preset", &mut it)?),
             "--estate" => args.estate_id = next("--estate", &mut it)?.parse()?,
             "--territory" => args.territory = Some(next("--territory", &mut it)?.parse()?),
             "--table-only" => args.table_only = true,

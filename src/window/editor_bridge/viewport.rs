@@ -1,0 +1,725 @@
+use egui::PointerButton;
+use glam::{Mat4, Vec3};
+use windows::Win32::Foundation::HWND;
+
+use super::{EditorRuntime, GhostHoverState, GizmoDragSession};
+use crate::assets::GameAssets;
+use crate::editor::command::EditOp;
+use crate::editor::delta::SceneDelta;
+use crate::editor::document::{Transform3D, normalize_yaw};
+use crate::editor::gizmo::{
+    GizmoBasis, hit_test_gizmo_oriented, solve_axis_drag, solve_plane_drag, solve_yaw_drag,
+};
+use crate::editor::picking::PickRay;
+use crate::editor::selection::SelectionMode;
+use crate::editor::transforms::{selection_centroid, snap_position, snap_yaw};
+use crate::renderer::camera::Camera;
+use crate::renderer::{RenderOptions, Renderer};
+use crate::scene::ids::{ObjectId, SceneOwner};
+use crate::ui::UiOverlay;
+use crate::window::arbitration::{
+    ArbitrationEffect, ArbitrationEvent, CaptureMode, GhostState, GizmoHandle, InteractionState,
+    KeyMods, MouseBtn, PickSelectOp, WorkspaceMode,
+};
+use crate::window::drag::{Button, DragState, End};
+
+pub(in crate::window) struct ViewportEnv<'a> {
+    pub hwnd: HWND,
+    pub drag: &'a DragState,
+    pub renderer: &'a mut Renderer,
+    pub assets: &'a mut GameAssets,
+    pub camera: &'a mut Camera,
+    pub options: &'a mut RenderOptions,
+    pub ui: &'a mut UiOverlay,
+    pub quit: &'a mut bool,
+    pub camera_locked: bool,
+}
+
+impl EditorRuntime {
+    pub(in crate::window) fn handle_mouse_button(
+        &mut self,
+        px: [f32; 2],
+        btn: MouseBtn,
+        down: bool,
+        mods: KeyMods,
+        ctx: &mut ViewportEnv<'_>,
+    ) {
+        self.last_mouse_px = px;
+        let ptr_btn = mouse_to_pointer_btn(btn);
+        let event = if down {
+            let ui_wants_pointer = ctx.ui.wants_pointer();
+            let (gizmo_hit, object_hit) = if self.arbitrator.mode() == WorkspaceMode::Edit
+                && !ui_wants_pointer
+                && btn == MouseBtn::Left
+                && !mods.alt
+                && matches!(self.arbitrator.state(), InteractionState::Idle)
+            {
+                self.pick_viewport_lmb_down(px, ctx)
+            } else {
+                (None, None)
+            };
+            let (orbit_pivot, orbit_distance) = self.compute_orbit_pivot(ctx.camera);
+            ArbitrationEvent::MouseDown {
+                btn,
+                px,
+                mods,
+                ui_wants_pointer,
+                gizmo_hit,
+                object_hit,
+                orbit_pivot,
+                orbit_distance,
+            }
+        } else {
+            ArbitrationEvent::MouseUp { btn, px, mods }
+        };
+        let forward_click = Some((px, ptr_btn, down));
+        self.handle_arbitration_event(event, Some(btn), forward_click, ctx);
+    }
+
+    pub(in crate::window) fn handle_mouse_move(&mut self, px: [f32; 2], ctx: &mut ViewportEnv<'_>) {
+        self.last_mouse_px = px;
+        self.handle_arbitration_event(ArbitrationEvent::MouseMove { px }, None, None, ctx);
+        if self.arbitrator.mode() == WorkspaceMode::Edit
+            && matches!(self.arbitrator.state(), InteractionState::Idle)
+            && !ctx.ui.wants_pointer()
+        {
+            self.update_idle_hover(px, ctx);
+        } else if !matches!(self.arbitrator.state(), InteractionState::GizmoDrag { .. }) {
+            self.hovered_gizmo_handle = None;
+            self.hovered_owner = None;
+        }
+    }
+
+    pub(in crate::window) fn handle_raw_mouse_delta(
+        &mut self,
+        dx: f32,
+        dy: f32,
+        ctx: &mut ViewportEnv<'_>,
+    ) {
+        self.handle_arbitration_event(ArbitrationEvent::RawMouseDelta { dx, dy }, None, None, ctx);
+    }
+
+    pub(in crate::window) fn handle_mouse_wheel(
+        &mut self,
+        delta: f32,
+        mods: KeyMods,
+        ctx: &mut ViewportEnv<'_>,
+    ) {
+        let ui_wants_pointer = ctx.ui.wants_pointer();
+        let effects = self.arbitrator.handle(ArbitrationEvent::Wheel {
+            delta,
+            mods,
+            ui_wants_pointer,
+        });
+        for effect in effects {
+            if matches!(effect, ArbitrationEffect::ForwardToUi) {
+                ctx.ui.on_mouse_wheel(delta);
+            } else {
+                self.apply_effect(effect, None, None, ctx);
+            }
+        }
+    }
+
+    pub(in crate::window) fn handle_arbitration_event(
+        &mut self,
+        event: ArbitrationEvent,
+        trigger_btn: Option<MouseBtn>,
+        forward_click: Option<([f32; 2], PointerButton, bool)>,
+        ctx: &mut ViewportEnv<'_>,
+    ) {
+        let effects = self.arbitrator.handle(event);
+        for effect in effects {
+            self.apply_effect(effect, trigger_btn, forward_click, ctx);
+        }
+    }
+
+    fn apply_effect(
+        &mut self,
+        effect: ArbitrationEffect,
+        trigger_btn: Option<MouseBtn>,
+        forward_click: Option<([f32; 2], PointerButton, bool)>,
+        ctx: &mut ViewportEnv<'_>,
+    ) {
+        match effect {
+            ArbitrationEffect::SetCapture(mode) => {
+                apply_capture_mode(ctx.hwnd, ctx.drag, mode, trigger_btn);
+            }
+            ArbitrationEffect::ForwardToUi => {
+                if let Some((px, btn, down)) = forward_click {
+                    ctx.ui.on_mouse_button(px[0], px[1], btn, down);
+                }
+            }
+            ArbitrationEffect::BeginGizmoTx {
+                handle,
+                start_px,
+                tx_id,
+            } => self.begin_gizmo_drag(handle, start_px, tx_id, ctx),
+            ArbitrationEffect::UpdateGizmoDrag {
+                handle,
+                cur_px,
+                tx_id,
+            } => self.update_gizmo_drag(handle, cur_px, tx_id, ctx),
+            ArbitrationEffect::CommitGizmoTx(tx_id) => self.commit_gizmo_drag(tx_id, ctx),
+            ArbitrationEffect::CancelGizmoTx(tx_id) => self.cancel_gizmo_drag(tx_id, ctx),
+            ArbitrationEffect::PickClick {
+                hit,
+                op,
+                cycle_index,
+                ..
+            } => self.apply_pick_click(hit, op, cycle_index),
+            ArbitrationEffect::UpdateMarquee { start_px, cur_px } => {
+                self.active_marquee = Some((start_px, cur_px));
+            }
+            ArbitrationEffect::CommitMarquee {
+                start_px,
+                end_px,
+                mods,
+            } => self.commit_marquee(start_px, end_px, mods, ctx),
+            ArbitrationEffect::UpdateGhostHover { px, ghost } => {
+                self.update_ghost_hover(px, ghost, ctx);
+            }
+            ArbitrationEffect::GhostResume(ghost) => {
+                self.update_ghost_hover(self.last_mouse_px, ghost, ctx);
+            }
+            ArbitrationEffect::PlaceGhost {
+                px,
+                ghost,
+                keep_placing,
+            } => self.place_ghost(px, ghost, keep_placing, ctx),
+            ArbitrationEffect::CancelGhost => {
+                self.ghost_hover = None;
+            }
+            ArbitrationEffect::ClearSelection => {
+                self.session.selection.clear();
+            }
+            ArbitrationEffect::CameraRotate { dx, dy } => {
+                if !ctx.camera_locked {
+                    ctx.camera.rotate(dx, dy);
+                }
+            }
+            ArbitrationEffect::CameraPan { dx, dy } => {
+                if !ctx.camera_locked {
+                    let right = ctx.camera.right();
+                    let up = right.cross(ctx.camera.forward()).normalize_or_zero();
+                    let scale = (ctx.camera.move_speed * 0.0025).clamp(0.002, 0.05);
+                    ctx.camera.pos += (-right * dx + up * dy) * scale;
+                }
+            }
+            ArbitrationEffect::CameraOrbit {
+                pivot,
+                distance,
+                dx,
+                dy,
+            } => {
+                if !ctx.camera_locked {
+                    ctx.camera.rotate(dx, dy);
+                    let piv = Vec3::from_array(pivot);
+                    ctx.camera.pos = piv - ctx.camera.forward() * distance.max(0.25);
+                }
+            }
+            ArbitrationEffect::CameraDolly(delta) => {
+                if !ctx.camera_locked {
+                    let step = (ctx.camera.move_speed * 0.25).max(0.3);
+                    ctx.camera.pos += ctx.camera.forward() * (delta * step);
+                }
+            }
+            ArbitrationEffect::AdjustFlySpeed(delta) => {
+                ctx.camera.move_speed =
+                    (ctx.camera.move_speed * 1.15_f32.powf(delta)).clamp(0.5, 40.0);
+            }
+            ArbitrationEffect::AdjustGhostElevation(delta) => {
+                let step = self.session.snap.grid_step.unwrap_or(0.1);
+                self.ghost_elev_y += delta * step;
+                if let Some(ghost) = self.active_ghost() {
+                    self.update_ghost_hover(self.last_mouse_px, ghost, ctx);
+                }
+            }
+            ArbitrationEffect::RequestQuit => {
+                self.request_close_or_quit(ctx.ui, ctx.quit, ctx.hwnd, ctx.drag);
+            }
+        }
+    }
+
+    fn viewport_matrices(&self, camera: &Camera) -> (Mat4, Mat4, [f32; 2]) {
+        let w = self.last_viewport_size[0].max(1) as f32;
+        let h = self.last_viewport_size[1].max(1) as f32;
+        let aspect = (w / h).max(0.01);
+        let vp = camera.projection_matrix(aspect) * camera.view_matrix();
+        (vp, vp.inverse(), [w, h])
+    }
+
+    fn screen_ray(&self, camera: &Camera, px: [f32; 2]) -> Option<PickRay> {
+        let (_, inv_vp, size) = self.viewport_matrices(camera);
+        PickRay::from_screen_px(inv_vp, px, size)
+    }
+
+    fn compute_orbit_pivot(&self, camera: &Camera) -> ([f32; 3], f32) {
+        let scope = self.session.active_scope();
+        let ids = self.session.selection.ordered_ids();
+        if let Some(c) = selection_centroid(&self.session.document, scope, ids) {
+            let dist = (camera.pos - Vec3::from_array(c))
+                .length()
+                .clamp(0.5, 100.0);
+            return (c, dist);
+        }
+        if !ids.is_empty() {
+            let objs = self.session.document.scope_objects(scope);
+            let mut sum = Vec3::ZERO;
+            let mut count = 0usize;
+            for &id in ids {
+                if let Some(o) = objs.iter().find(|o| o.id == id) {
+                    sum += Vec3::from_array(o.transform.pos);
+                    count += 1;
+                }
+            }
+            if count > 0 {
+                let piv = sum / count as f32;
+                let dist = (camera.pos - piv).length().clamp(0.5, 100.0);
+                return (piv.to_array(), dist);
+            }
+        }
+        let piv = camera.pos + camera.forward() * 5.0;
+        (piv.to_array(), 5.0)
+    }
+
+    fn pick_viewport_lmb_down(
+        &mut self,
+        px: [f32; 2],
+        ctx: &mut ViewportEnv<'_>,
+    ) -> (Option<GizmoHandle>, Option<ObjectId>) {
+        let Some(ray) = self.screen_ray(ctx.camera, px) else {
+            return (None, None);
+        };
+        if let Some(basis) = self.compute_gizmo_basis(ctx.camera)
+            && let Some(gh) =
+                hit_test_gizmo_oriented(&ray, &basis, self.arbitrator.tool(), Some(ctx.camera.pos))
+        {
+            return (Some(gh.handle), None);
+        }
+        let hits = ctx.renderer.pick_ray(ctx.assets, &ray, false);
+        self.last_click_hits = hits
+            .iter()
+            .filter_map(|h| match h.owner {
+                SceneOwner::Placed(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        (None, self.last_click_hits.first().copied())
+    }
+
+    fn update_idle_hover(&mut self, px: [f32; 2], ctx: &mut ViewportEnv<'_>) {
+        let Some(ray) = self.screen_ray(ctx.camera, px) else {
+            self.hovered_gizmo_handle = None;
+            self.hovered_owner = None;
+            return;
+        };
+        if let Some(basis) = self.compute_gizmo_basis(ctx.camera)
+            && let Some(gh) =
+                hit_test_gizmo_oriented(&ray, &basis, self.arbitrator.tool(), Some(ctx.camera.pos))
+        {
+            self.hovered_gizmo_handle = Some(gh.handle);
+            self.hovered_owner = None;
+            return;
+        }
+        self.hovered_gizmo_handle = None;
+        let hits = ctx.renderer.pick_ray(ctx.assets, &ray, false);
+        self.hovered_owner = hits.first().map(|h| h.owner);
+    }
+
+    fn apply_pick_click(&mut self, hit: Option<ObjectId>, op: PickSelectOp, cycle_index: usize) {
+        match op {
+            PickSelectOp::Clear => self.session.selection.clear(),
+            PickSelectOp::Replace => {
+                if let Some(id) = hit {
+                    self.session.select(&[id], SelectionMode::Replace, false);
+                }
+            }
+            PickSelectOp::CycleNext => {
+                let chosen = if !self.last_click_hits.is_empty() {
+                    Some(self.last_click_hits[cycle_index % self.last_click_hits.len()])
+                } else {
+                    hit
+                };
+                if let Some(id) = chosen {
+                    self.session.select(&[id], SelectionMode::Replace, false);
+                }
+            }
+            PickSelectOp::Toggle => {
+                if let Some(id) = hit {
+                    self.session.select(&[id], SelectionMode::Toggle, false);
+                }
+            }
+            PickSelectOp::Add => {
+                if let Some(id) = hit {
+                    self.session.select(&[id], SelectionMode::Add, false);
+                }
+            }
+        }
+    }
+
+    fn commit_marquee(
+        &mut self,
+        start_px: [f32; 2],
+        end_px: [f32; 2],
+        mods: KeyMods,
+        ctx: &mut ViewportEnv<'_>,
+    ) {
+        self.active_marquee = None;
+        let (vp, _, size) = self.viewport_matrices(ctx.camera);
+        let ids = ctx.renderer.marquee_select(vp, start_px, end_px, size);
+        let mode = if mods.ctrl {
+            SelectionMode::Toggle
+        } else if mods.shift {
+            SelectionMode::Add
+        } else {
+            SelectionMode::Replace
+        };
+        self.session.select(&ids, mode, false);
+    }
+
+    fn begin_gizmo_drag(
+        &mut self,
+        handle: GizmoHandle,
+        start_px: [f32; 2],
+        tx_id: u64,
+        ctx: &mut ViewportEnv<'_>,
+    ) {
+        let scope = self.session.active_scope();
+        let (editable, _) = self
+            .session
+            .selection
+            .partition_editable(&self.session.document, scope);
+        if editable.is_empty() {
+            return;
+        }
+        let Some(basis) = self.compute_gizmo_basis(ctx.camera) else {
+            return;
+        };
+        let Some(ray) = self.screen_ray(ctx.camera, start_px) else {
+            return;
+        };
+        let objects = self.session.document.scope_objects(scope);
+        let initial_transforms: Vec<(ObjectId, Transform3D)> = editable
+            .iter()
+            .filter_map(|&id| {
+                objects
+                    .iter()
+                    .find(|o| o.id == id)
+                    .map(|o| (id, o.transform))
+            })
+            .collect();
+        if initial_transforms.is_empty() {
+            return;
+        }
+        let anchor_scalar = axis_dir_for_handle(&basis, handle)
+            .and_then(|dir| solve_axis_drag(&ray, basis.origin, dir))
+            .unwrap_or(0.0);
+        let anchor_plane_pt = plane_normal_for_handle(&basis, handle)
+            .and_then(|n| solve_plane_drag(&ray, basis.origin, n))
+            .unwrap_or(basis.origin);
+        let anchor_yaw_vec = solve_plane_drag(&ray, basis.origin, Vec3::Y)
+            .map(|p| p - basis.origin)
+            .filter(|v| Vec3::new(v.x, 0.0, v.z).length_squared() > 1e-6)
+            .unwrap_or(Vec3::X);
+
+        let label = if handle == GizmoHandle::RotateYaw {
+            "Rotate furniture"
+        } else {
+            "Move furniture"
+        };
+        if self
+            .session
+            .history
+            .begin_gesture(label, &self.session.selection)
+            .is_err()
+        {
+            return;
+        }
+        let begin_delta = [SceneDelta::BeginDrag {
+            scope,
+            ids: editable.clone(),
+        }];
+        self.apply_deltas_and_sync(ctx.renderer, ctx.assets, ctx.options, &begin_delta);
+
+        self.active_gizmo_drag = Some(GizmoDragSession {
+            tx_id,
+            handle,
+            basis,
+            ids: editable,
+            initial_transforms,
+            anchor_scalar,
+            anchor_plane_pt,
+            anchor_yaw_vec,
+            current_yaw_delta: (handle == GizmoHandle::RotateYaw).then_some(0.0),
+        });
+    }
+
+    fn update_gizmo_drag(
+        &mut self,
+        handle: GizmoHandle,
+        cur_px: [f32; 2],
+        tx_id: u64,
+        ctx: &mut ViewportEnv<'_>,
+    ) {
+        let Some(ray) = self.screen_ray(ctx.camera, cur_px) else {
+            return;
+        };
+        let snap = self.session.snap;
+        let entries = {
+            let Some(drag) = self.active_gizmo_drag.as_mut() else {
+                return;
+            };
+            if drag.tx_id != tx_id {
+                return;
+            }
+            let Some(sol) = solve_gizmo_drag_entries(drag, handle, &ray, snap) else {
+                return;
+            };
+            drag.current_yaw_delta = sol.yaw_delta;
+            sol.entries
+        };
+        let scope = self.session.active_scope();
+        if let Ok(deltas) = self.session.history.preview_gesture(
+            &mut self.session.document,
+            vec![EditOp::SetTransforms {
+                scope,
+                entries,
+                teleport: false,
+            }],
+        ) {
+            self.apply_deltas_and_sync(ctx.renderer, ctx.assets, ctx.options, &deltas);
+        }
+    }
+
+    fn commit_gizmo_drag(&mut self, tx_id: u64, ctx: &mut ViewportEnv<'_>) {
+        let Some(drag) = self.active_gizmo_drag.take() else {
+            return;
+        };
+        if drag.tx_id != tx_id {
+            self.active_gizmo_drag = Some(drag);
+            return;
+        }
+        let now_ms = self.now_ms();
+        let _ = self
+            .session
+            .history
+            .commit_gesture(&self.session.selection, now_ms);
+        let end_delta = [SceneDelta::EndDrag {
+            scope: self.session.active_scope(),
+            ids: drag.ids,
+        }];
+        self.apply_deltas_and_sync(ctx.renderer, ctx.assets, ctx.options, &end_delta);
+    }
+
+    fn cancel_gizmo_drag(&mut self, tx_id: u64, ctx: &mut ViewportEnv<'_>) {
+        let Some(drag) = self.active_gizmo_drag.take() else {
+            return;
+        };
+        if drag.tx_id != tx_id {
+            self.active_gizmo_drag = Some(drag);
+            return;
+        }
+        let mut deltas = self
+            .session
+            .history
+            .cancel_gesture(&mut self.session.document, &mut self.session.selection)
+            .unwrap_or_default();
+        deltas.push(SceneDelta::EndDrag {
+            scope: self.session.active_scope(),
+            ids: drag.ids,
+        });
+        self.apply_deltas_and_sync(ctx.renderer, ctx.assets, ctx.options, &deltas);
+    }
+
+    fn update_ghost_hover(&mut self, px: [f32; 2], ghost: GhostState, ctx: &mut ViewportEnv<'_>) {
+        let Some(ray) = self.screen_ray(ctx.camera, px) else {
+            self.ghost_hover = None;
+            return;
+        };
+        let elev_y = ghost.elev_y + self.ghost_elev_y;
+        let hit_pos = if ghost.surface_snap {
+            ctx.renderer
+                .surface_raycast(ctx.assets, &ray, &[])
+                .map(|h| h.world_pos)
+                .or_else(|| solve_plane_drag(&ray, Vec3::new(0.0, elev_y, 0.0), Vec3::Y))
+        } else {
+            solve_plane_drag(&ray, Vec3::new(0.0, elev_y, 0.0), Vec3::Y)
+        };
+        if let Some(pos) = hit_pos {
+            let snapped = snap_position(pos.to_array(), self.session.snap.grid_step);
+            self.ghost_hover = Some(GhostHoverState {
+                world_pos: Vec3::from_array(snapped),
+                valid: snapped.iter().all(|v| v.is_finite()),
+            });
+        } else {
+            self.ghost_hover = None;
+        }
+    }
+
+    fn place_ghost(
+        &mut self,
+        px: [f32; 2],
+        ghost: GhostState,
+        keep_placing: bool,
+        ctx: &mut ViewportEnv<'_>,
+    ) {
+        self.update_ghost_hover(px, ghost, ctx);
+        let Some(hover) = self.ghost_hover.filter(|h| h.valid) else {
+            return;
+        };
+        let tf = Transform3D {
+            pos: hover.world_pos.to_array(),
+            rotation_rad: ghost.yaw_rad,
+        };
+        let now_ms = self.now_ms();
+        match self
+            .session
+            .spawn_object(ghost.catalog_id as u16, self.ghost_item_id, tf, now_ms)
+        {
+            Ok((_, deltas)) => {
+                self.apply_deltas_and_sync(ctx.renderer, ctx.assets, ctx.options, &deltas);
+            }
+            Err(err) => self.show_toast(format!("배치 실패: {err}")),
+        }
+        if !keep_placing {
+            self.ghost_hover = None;
+        }
+    }
+}
+
+fn axis_dir_for_handle(basis: &GizmoBasis, handle: GizmoHandle) -> Option<Vec3> {
+    match handle {
+        GizmoHandle::AxisX => Some(basis.axes[0]),
+        GizmoHandle::AxisY => Some(basis.axes[1]),
+        GizmoHandle::AxisZ => Some(basis.axes[2]),
+        _ => None,
+    }
+}
+
+fn plane_normal_for_handle(basis: &GizmoBasis, handle: GizmoHandle) -> Option<Vec3> {
+    match handle {
+        GizmoHandle::PlaneXY => Some(basis.axes[2]),
+        GizmoHandle::PlaneXZ => Some(basis.axes[1]),
+        GizmoHandle::PlaneYZ => Some(basis.axes[0]),
+        _ => None,
+    }
+}
+
+struct GizmoDragSolution {
+    entries: Vec<(ObjectId, Transform3D)>,
+    yaw_delta: Option<f32>,
+}
+
+fn solve_gizmo_drag_entries(
+    drag: &GizmoDragSession,
+    handle: GizmoHandle,
+    ray: &PickRay,
+    snap: crate::editor::transforms::SnapSettings,
+) -> Option<GizmoDragSolution> {
+    if let Some(axis_dir) = axis_dir_for_handle(&drag.basis, handle) {
+        let cur_s = solve_axis_drag(ray, drag.basis.origin, axis_dir)?;
+        let delta = axis_dir * (cur_s - drag.anchor_scalar);
+        let entries = drag
+            .initial_transforms
+            .iter()
+            .map(|&(id, tf)| {
+                let mut next = tf;
+                next.pos = snap_position(
+                    (Vec3::from_array(tf.pos) + delta).to_array(),
+                    snap.grid_step,
+                );
+                (id, next)
+            })
+            .collect();
+        return Some(GizmoDragSolution {
+            entries,
+            yaw_delta: None,
+        });
+    }
+    if let Some(normal) = plane_normal_for_handle(&drag.basis, handle) {
+        let cur_pt = solve_plane_drag(ray, drag.basis.origin, normal)?;
+        let delta = cur_pt - drag.anchor_plane_pt;
+        let entries = drag
+            .initial_transforms
+            .iter()
+            .map(|&(id, tf)| {
+                let mut next = tf;
+                next.pos = snap_position(
+                    (Vec3::from_array(tf.pos) + delta).to_array(),
+                    snap.grid_step,
+                );
+                (id, next)
+            })
+            .collect();
+        return Some(GizmoDragSolution {
+            entries,
+            yaw_delta: None,
+        });
+    }
+    let raw_delta = solve_yaw_drag(ray, drag.basis.origin, drag.anchor_yaw_vec)?;
+    let snapped_delta = snap_yaw(raw_delta, snap.angle_step_deg);
+    let (sin_d, cos_d) = snapped_delta.sin_cos();
+    let piv_x = drag.basis.origin.x;
+    let piv_z = drag.basis.origin.z;
+    let multi = drag.initial_transforms.len() > 1;
+    let entries = drag
+        .initial_transforms
+        .iter()
+        .map(|&(id, tf)| {
+            let mut next = tf;
+            next.rotation_rad = normalize_yaw(tf.rotation_rad + snapped_delta);
+            if multi {
+                let dx = tf.pos[0] - piv_x;
+                let dz = tf.pos[2] - piv_z;
+                next.pos[0] = piv_x + dx * cos_d + dz * sin_d;
+                next.pos[2] = piv_z - dx * sin_d + dz * cos_d;
+                next.pos = snap_position(next.pos, snap.grid_step);
+            }
+            (id, next)
+        })
+        .collect();
+    Some(GizmoDragSolution {
+        entries,
+        yaw_delta: Some(snapped_delta),
+    })
+}
+
+fn mouse_to_pointer_btn(btn: MouseBtn) -> PointerButton {
+    match btn {
+        MouseBtn::Left => PointerButton::Primary,
+        MouseBtn::Right => PointerButton::Secondary,
+        MouseBtn::Middle => PointerButton::Middle,
+    }
+}
+
+fn mouse_to_drag_btn(btn: MouseBtn) -> Button {
+    match btn {
+        MouseBtn::Left => Button::Left,
+        MouseBtn::Right => Button::Right,
+        MouseBtn::Middle => Button::Middle,
+    }
+}
+
+fn apply_capture_mode(
+    hwnd: HWND,
+    drag: &DragState,
+    mode: CaptureMode,
+    trigger_btn: Option<MouseBtn>,
+) {
+    match mode {
+        CaptureMode::None => {
+            if let Some(btn) = trigger_btn {
+                drag.end(hwnd, End::Up(mouse_to_drag_btn(btn)));
+                if drag.active() {
+                    drag.end(hwnd, End::Cancelled);
+                }
+            } else {
+                drag.end(hwnd, End::Cancelled);
+            }
+        }
+        CaptureMode::ClientVisible | CaptureMode::LockedLook => {
+            let btn = trigger_btn.map_or(Button::Left, mouse_to_drag_btn);
+            drag.begin_with_mode(hwnd, btn, mode);
+        }
+    }
+}

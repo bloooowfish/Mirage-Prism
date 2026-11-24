@@ -784,13 +784,6 @@ impl GameAssets {
 
     /// Drops the `physis::SqPackResource` Excel reader after startup tables finish loading,
     /// freeing ~15-30 MiB of redundant index buffers while `FastSqPack` handles runtime reads.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "invoked by live-edit session runtime after startup Excel/catalog load"
-        )
-    )]
     pub fn drop_excel_reader(&mut self) {
         self.resource = None;
     }

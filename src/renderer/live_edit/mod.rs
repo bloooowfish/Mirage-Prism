@@ -40,6 +40,7 @@ pub(crate) struct LiveEditRuntime {
     pub(crate) interior: StoredHouseInterior,
     pub(crate) active_scope: ZoneScope,
     pub(crate) pending_atmosphere: Option<AtmosphereSettings>,
+    pub(crate) overlay: Option<crate::renderer::editor_overlay::EditorOverlayRenderer>,
 }
 
 impl LiveEditRuntime {
@@ -95,6 +96,7 @@ impl LiveEditRuntime {
             interior: StoredHouseInterior::default(),
             active_scope: ZoneScope::Interior,
             pending_atmosphere: None,
+            overlay: None,
         }
     }
 }
@@ -169,7 +171,6 @@ impl Renderer {
         self.scene_gpu.live_edit.is_some()
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired in M3 editor UI"))]
     pub fn take_pending_atmosphere(&mut self) -> Option<AtmosphereSettings> {
         self.scene_gpu
             .live_edit
@@ -177,7 +178,6 @@ impl Renderer {
             .and_then(|rt| rt.pending_atmosphere.take())
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired in M3 editor UI"))]
     pub fn owner_world_aabb(&self, owner: SceneOwner) -> Option<(Vec3, Vec3)> {
         self.scene_gpu
             .live_edit
@@ -196,13 +196,11 @@ impl Renderer {
             .map_or(0, |h| h.instances.len())
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired in M3 editor UI"))]
     pub fn rebuild_shell(&mut self, assets: &mut GameAssets, input: &SceneInput) -> Result<()> {
         fixtures::rebuild_shell(self, assets, input)
     }
 
     /// Applies an ordered batch of Tier 1/2/3 `SceneDelta` mutations against resident GPU state.
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired in M3 editor UI"))]
     pub fn apply_scene_deltas(
         &mut self,
         assets: &mut GameAssets,
@@ -269,7 +267,6 @@ impl Renderer {
     }
 
     /// Two-phase CPU raycast returning all deduplicated `PickHit`s sorted nearest-first.
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired in M3 editor UI"))]
     pub fn pick_ray(
         &mut self,
         assets: &mut GameAssets,
@@ -287,7 +284,6 @@ impl Renderer {
     }
 
     /// Two-phase CPU raycast returning the closest surface hit + unit normal for placement snapping.
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired in M3 editor UI"))]
     pub fn surface_raycast(
         &mut self,
         assets: &mut GameAssets,
@@ -303,7 +299,6 @@ impl Renderer {
     }
 
     /// Screen-space box/marquee selection over all visible `SceneOwner::Placed(id)` bounds.
-    #[cfg_attr(not(test), expect(dead_code, reason = "wired in M3 editor UI"))]
     pub fn marquee_select(
         &self,
         view_proj: Mat4,

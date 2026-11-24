@@ -1,0 +1,581 @@
+mod commands;
+mod viewport;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+use glam::Vec3;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext;
+
+pub(super) use self::commands::CommandDispatchEnv;
+pub(super) use self::viewport::ViewportEnv;
+
+use super::arbitration::{
+    ArbitrationEvent, EditTool, GhostState, GizmoHandle, InputArbitrator, InteractionState,
+    WorkspaceMode,
+};
+use super::clipboard;
+use super::drag::{DragState, End};
+use crate::assets::icon_loader::decode_icon_rgba8;
+use crate::assets::tex::downscale_box_premul;
+use crate::assets::{GameAssets, SqPackReaderPool};
+use crate::catalog::{CatalogLoadState, CatalogLoader, HousingCatalog};
+use crate::editor::EditorSession;
+use crate::editor::clipboard::{build_clipboard_payload, decode_clipboard_json};
+use crate::editor::delta::SceneDelta;
+use crate::editor::document::{PresetDocument, Transform3D};
+use crate::editor::gizmo::GizmoBasis;
+use crate::editor::repo::{PresetRepository, current_unix_seconds};
+use crate::editor::scene_adapter::SceneInput;
+use crate::editor::transforms::{CoordSpace, selection_centroid};
+use crate::renderer::camera::Camera;
+use crate::renderer::editor_overlay::{EditorOverlayFrame, GhostPreviewSpec, GhostVisualStatus};
+use crate::renderer::{RenderOptions, Renderer};
+use crate::scene::ids::{ObjectId, SceneOwner};
+use crate::ui::UiOverlay;
+use crate::ui::editor::{EditorUiState, PendingUnsavedAction, RecoveryPromptState};
+use crate::ui::icon_atlas::{ICON_SIZE, IconAtlasCache};
+
+const MAX_ICON_UPLOADS_PER_FRAME: usize = 6;
+const ICON_UPLOAD_BUDGET_US: u64 = 1_500;
+const AUTOSAVE_IDLE_SECS: u64 = 30;
+const AUTOSAVE_MAX_SECS: u64 = 60;
+const TOAST_TTL_SECS: u64 = 4;
+
+pub(super) struct GizmoDragSession {
+    pub tx_id: u64,
+    pub handle: GizmoHandle,
+    pub basis: GizmoBasis,
+    pub ids: Vec<ObjectId>,
+    pub initial_transforms: Vec<(ObjectId, Transform3D)>,
+    pub anchor_scalar: f32,
+    pub anchor_plane_pt: Vec3,
+    pub anchor_yaw_vec: Vec3,
+    pub current_yaw_delta: Option<f32>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct GhostHoverState {
+    pub world_pos: Vec3,
+    pub valid: bool,
+}
+
+#[derive(Default)]
+struct AutosaveTracker {
+    last_seen_rev: u64,
+    last_saved_rev: Option<u64>,
+    last_edit_at: Option<Instant>,
+    first_dirty_at: Option<Instant>,
+}
+
+impl AutosaveTracker {
+    fn reset(&mut self, rev: u64) {
+        self.last_seen_rev = rev;
+        self.last_saved_rev = Some(rev);
+        self.last_edit_at = None;
+        self.first_dirty_at = None;
+    }
+
+    fn tick(&mut self, session: &EditorSession, repo: &PresetRepository) {
+        if !session.is_dirty() {
+            self.reset(session.history.current_revision());
+            return;
+        }
+        if session.history.gesture_active() {
+            return;
+        }
+        let now = Instant::now();
+        let rev = session.history.current_revision();
+        if rev != self.last_seen_rev {
+            self.last_seen_rev = rev;
+            self.last_edit_at = Some(now);
+            if self.first_dirty_at.is_none() {
+                self.first_dirty_at = Some(now);
+            }
+        }
+        if self.last_saved_rev == Some(rev) {
+            return;
+        }
+        let idle_due = self
+            .last_edit_at
+            .is_some_and(|t| now.duration_since(t) >= Duration::from_secs(AUTOSAVE_IDLE_SECS));
+        let max_due = self
+            .first_dirty_at
+            .is_some_and(|t| now.duration_since(t) >= Duration::from_secs(AUTOSAVE_MAX_SECS));
+        if idle_due || max_due {
+            if let Err(err) = repo.write_autosave(&session.document, current_unix_seconds()) {
+                eprintln!("[mirage-prism] autosave failed: {err:#}");
+            } else {
+                self.last_saved_rev = Some(rev);
+                self.first_dirty_at = None;
+            }
+        }
+    }
+}
+
+pub(super) struct EditorRuntime {
+    pub session: EditorSession,
+    pub repo: PresetRepository,
+    pub catalog_loader: CatalogLoader,
+    pub catalog: Option<Arc<HousingCatalog>>,
+    excel_dropped: bool,
+    pub arbitrator: InputArbitrator,
+    pub ui_state: EditorUiState,
+    pub icon_atlas: IconAtlasCache,
+    icon_reader_pool: SqPackReaderPool,
+    pub coord_space: CoordSpace,
+    pub show_light_helpers: bool,
+    pub show_snap_grid: bool,
+    pub frame_index: u64,
+    start_instant: Instant,
+    pub last_mouse_px: [f32; 2],
+    pub hovered_owner: Option<SceneOwner>,
+    pub hovered_gizmo_handle: Option<GizmoHandle>,
+    pub active_gizmo_drag: Option<GizmoDragSession>,
+    pub active_marquee: Option<([f32; 2], [f32; 2])>,
+    pub ghost_item_id: u32,
+    pub ghost_elev_y: f32,
+    pub ghost_hover: Option<GhostHoverState>,
+    pub default_world_db: Option<PathBuf>,
+    pub active_world_db: Option<PathBuf>,
+    status_toast: Option<(String, Instant)>,
+    autosave: AutosaveTracker,
+    pub last_click_hits: Vec<ObjectId>,
+    pub last_viewport_size: [u32; 2],
+    pub active_gesture_ids: Vec<ObjectId>,
+}
+
+impl EditorRuntime {
+    pub(super) fn new(
+        assets: &GameAssets,
+        repo: PresetRepository,
+        initial_preset: PresetDocument,
+        default_world_db: Option<PathBuf>,
+        width: u32,
+        height: u32,
+    ) -> Self {
+        let catalog_loader = CatalogLoader::spawn(assets.fast_sqpack(), None);
+        let mut ui_state = EditorUiState::default();
+        if let Some(rec) = repo.check_recovery(&initial_preset.meta.id) {
+            ui_state.set_recovery_prompt(Some(RecoveryPromptState {
+                preset_id: rec.id,
+                preset_name: rec.document.meta.name.clone(),
+                autosaved_at_unix: rec.autosaved_at_unix,
+                object_count: rec.document.interior.furniture.len(),
+            }));
+        }
+        let session = EditorSession::new(initial_preset);
+        let mut autosave = AutosaveTracker::default();
+        autosave.reset(session.history.current_revision());
+
+        Self {
+            session,
+            repo,
+            catalog_loader,
+            catalog: None,
+            excel_dropped: false,
+            arbitrator: InputArbitrator::new(WorkspaceMode::Edit),
+            ui_state,
+            icon_atlas: IconAtlasCache::new(),
+            icon_reader_pool: SqPackReaderPool::default(),
+            coord_space: CoordSpace::World,
+            show_light_helpers: false,
+            show_snap_grid: false,
+            frame_index: 0,
+            start_instant: Instant::now(),
+            last_mouse_px: [0.0, 0.0],
+            hovered_owner: None,
+            hovered_gizmo_handle: None,
+            active_gizmo_drag: None,
+            active_marquee: None,
+            ghost_item_id: 0,
+            ghost_elev_y: 0.0,
+            ghost_hover: None,
+            default_world_db,
+            active_world_db: None,
+            status_toast: None,
+            autosave,
+            last_click_hits: Vec::new(),
+            last_viewport_size: [width.max(1), height.max(1)],
+            active_gesture_ids: Vec::new(),
+        }
+    }
+
+    pub(super) fn now_ms(&self) -> u64 {
+        self.start_instant.elapsed().as_millis() as u64
+    }
+
+    pub(super) fn show_toast(&mut self, msg: impl Into<String>) {
+        self.status_toast = Some((msg.into(), Instant::now()));
+    }
+
+    pub(super) fn active_toast(&self) -> Option<&str> {
+        let (msg, at) = self.status_toast.as_ref()?;
+        (at.elapsed() < Duration::from_secs(TOAST_TTL_SECS)).then_some(msg.as_str())
+    }
+
+    pub(super) fn active_ghost(&self) -> Option<GhostState> {
+        match self.arbitrator.state() {
+            InteractionState::PlacementGhost(g) => Some(g),
+            _ => None,
+        }
+    }
+
+    pub(super) fn tick(&mut self, assets: &mut GameAssets) {
+        self.frame_index = self.frame_index.wrapping_add(1);
+        if let CatalogLoadState::Ready(cat) = self.catalog_loader.poll()
+            && self
+                .catalog
+                .as_ref()
+                .is_none_or(|prev| !Arc::ptr_eq(prev, cat))
+        {
+            self.catalog = Some(Arc::clone(cat));
+            if !self.excel_dropped {
+                assets.drop_excel_reader();
+                self.excel_dropped = true;
+            }
+        }
+        self.autosave.tick(&self.session, &self.repo);
+    }
+
+    pub(super) fn pump_icon_atlas(
+        &mut self,
+        assets: &GameAssets,
+        ui: &UiOverlay,
+        ctx: &ID3D11DeviceContext,
+    ) -> Result<()> {
+        if self.icon_atlas.pending_count() == 0 {
+            return Ok(());
+        }
+        let fast = assets.fast_sqpack();
+        let start = Instant::now();
+        let budget = Duration::from_micros(ICON_UPLOAD_BUDGET_US);
+        for idx in 0..MAX_ICON_UPLOADS_PER_FRAME {
+            if idx > 0 && start.elapsed() >= budget {
+                break;
+            }
+            let ops = self.icon_atlas.plan_uploads(1);
+            let Some(op) = ops.into_iter().next() else {
+                break;
+            };
+            if let Some(decoded) = decode_icon_rgba8(&fast, &mut self.icon_reader_pool, op.icon_id)
+            {
+                let fitted = if decoded.width == ICON_SIZE && decoded.height == ICON_SIZE {
+                    decoded
+                } else {
+                    downscale_box_premul(&decoded, ICON_SIZE, ICON_SIZE)
+                };
+                ui.upload_icon_atlas_cell(
+                    ctx,
+                    op.dst_px,
+                    [ICON_SIZE, ICON_SIZE],
+                    &fitted.premul_rgba,
+                )?;
+                self.icon_atlas
+                    .mark_uploaded(op.icon_id, op.slot, self.frame_index);
+            } else {
+                self.icon_atlas.mark_missing(op.icon_id);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn compute_gizmo_basis(&self, camera: &Camera) -> Option<GizmoBasis> {
+        if self.arbitrator.mode() != WorkspaceMode::Edit {
+            return None;
+        }
+        if !matches!(self.arbitrator.tool(), EditTool::Move | EditTool::Rotate) {
+            return None;
+        }
+        let scope = self.session.active_scope();
+        let origin = selection_centroid(
+            &self.session.document,
+            scope,
+            self.session.selection.ordered_ids(),
+        )?;
+        let local_yaw = match self.coord_space {
+            CoordSpace::World => None,
+            CoordSpace::Local => self.session.selection.primary().and_then(|pid| {
+                self.session
+                    .document
+                    .scope_objects(scope)
+                    .iter()
+                    .find(|o| o.id == pid)
+                    .map(|o| o.transform.rotation_rad)
+            }),
+        };
+        Some(GizmoBasis::new(
+            Vec3::from_array(origin),
+            local_yaw,
+            camera.pos,
+            camera.fov_y_rad,
+        ))
+    }
+
+    pub(super) fn build_overlay_frame(&self, camera: &Camera) -> EditorOverlayFrame {
+        if self.arbitrator.mode() != WorkspaceMode::Edit {
+            return EditorOverlayFrame::default();
+        }
+        let gizmo_basis = self.compute_gizmo_basis(camera);
+        let selected_owners: Vec<SceneOwner> = self
+            .session
+            .selection
+            .ordered_ids()
+            .iter()
+            .map(|&id| SceneOwner::Placed(id))
+            .collect();
+        let ghost = self.build_ghost_overlay_spec();
+        let show_grid = self.show_snap_grid || self.active_gizmo_drag.is_some() || ghost.is_some();
+        let grid_y = show_grid.then_some(if let Some(h) = self.ghost_hover {
+            h.world_pos.y
+        } else if let Some(b) = gizmo_basis {
+            b.origin.y
+        } else {
+            0.0
+        });
+        EditorOverlayFrame {
+            active: true,
+            tool: self.arbitrator.tool(),
+            gizmo_basis,
+            hovered_handle: self.hovered_gizmo_handle,
+            active_handle: self.active_gizmo_drag.as_ref().map(|d| d.handle),
+            rotate_delta_rad: self
+                .active_gizmo_drag
+                .as_ref()
+                .and_then(|d| d.current_yaw_delta),
+            selected_owners,
+            hovered_owner: self.hovered_owner,
+            grid_y,
+            grid_step: self.session.snap.grid_step.unwrap_or(0.25),
+            ghost,
+            show_light_helpers: self.show_light_helpers,
+            marquee_rect_px: self.active_marquee,
+        }
+    }
+
+    fn build_ghost_overlay_spec(&self) -> Option<GhostPreviewSpec> {
+        let ghost = self.active_ghost()?;
+        let hover = self.ghost_hover?;
+        let scope = self.session.active_scope();
+        let status = if !hover.valid {
+            GhostVisualStatus::Invalid
+        } else if self.session.budget_status(scope).over_limit {
+            GhostVisualStatus::OverLimit
+        } else {
+            GhostVisualStatus::Valid
+        };
+        let world = Transform3D {
+            pos: hover.world_pos.to_array(),
+            rotation_rad: ghost.yaw_rad,
+        }
+        .to_mat4();
+        Some(GhostPreviewSpec {
+            catalog_id: ghost.catalog_id as u16,
+            scope,
+            world,
+            status,
+        })
+    }
+
+    pub(super) fn apply_deltas_and_sync(
+        &mut self,
+        renderer: &mut Renderer,
+        assets: &mut GameAssets,
+        options: &mut RenderOptions,
+        deltas: &[SceneDelta],
+    ) {
+        if deltas.is_empty() {
+            return;
+        }
+        let needs_rebuild = deltas
+            .iter()
+            .any(|d| matches!(d, SceneDelta::RebuildShell { .. }));
+        let rebuild_input = needs_rebuild.then(|| SceneInput::from_preset(&self.session.document));
+        if let Err(err) = renderer.apply_scene_deltas(assets, deltas, rebuild_input.as_ref()) {
+            eprintln!("[mirage-prism] live scene delta error: {err:#}");
+            self.show_toast(format!("렌더 업데이트 오류: {err}"));
+        }
+        if let Some(atmo) = renderer.take_pending_atmosphere() {
+            options.light_level = atmo.light_level.min(5);
+            options.enable_housing_ssao = atmo.enable_ssao;
+            options.eorzea_hour = atmo.eorzea_hour.rem_euclid(24.0);
+            if let Some(wid) = atmo.weather_id {
+                options.weather_id = wid;
+            }
+        }
+    }
+
+    pub(super) fn set_workspace_mode(&mut self, next: WorkspaceMode, ctx: &mut ViewportEnv<'_>) {
+        self.handle_arbitration_event(ArbitrationEvent::SetMode(next), None, None, ctx);
+        ctx.ui.visible = next == WorkspaceMode::Edit;
+        if next == WorkspaceMode::View {
+            self.hovered_owner = None;
+            self.hovered_gizmo_handle = None;
+            self.active_marquee = None;
+            self.ghost_hover = None;
+        }
+    }
+
+    pub(super) fn request_close_or_quit(
+        &mut self,
+        ui: &mut UiOverlay,
+        quit: &mut bool,
+        hwnd: HWND,
+        drag: &DragState,
+    ) {
+        if !self.session.is_dirty() {
+            *quit = true;
+            return;
+        }
+        if self.arbitrator.mode() == WorkspaceMode::View {
+            let _ = self
+                .arbitrator
+                .handle(ArbitrationEvent::SetMode(WorkspaceMode::Edit));
+            drag.end(hwnd, End::Cancelled);
+            ui.visible = true;
+        }
+        self.ui_state.prompt_unsaved(PendingUnsavedAction::CloseApp);
+    }
+
+    pub(super) fn save_active_preset(&mut self) {
+        let now_unix = current_unix_seconds();
+        match self.repo.save(&mut self.session.document, now_unix) {
+            Ok(_) => {
+                self.session.mark_saved();
+                self.autosave.reset(self.session.history.current_revision());
+                let name = self.session.document.meta.name.clone();
+                self.show_toast(format!("저장 완료: {name}"));
+            }
+            Err(err) => {
+                eprintln!("[mirage-prism] preset save failed: {err:#}");
+                self.show_toast(format!("저장 실패: {err}"));
+            }
+        }
+    }
+
+    pub(super) fn switch_active_preset(
+        &mut self,
+        doc: PresetDocument,
+        mark_clean: bool,
+        renderer: &mut Renderer,
+        assets: &mut GameAssets,
+        options: &mut RenderOptions,
+    ) {
+        let input = SceneInput::from_preset(&doc);
+        if let Err(err) = renderer.rebuild_shell(assets, &input) {
+            eprintln!("[mirage-prism] preset shell rebuild failed: {err:#}");
+            self.show_toast(format!("프리셋 로드 실패: {err}"));
+            return;
+        }
+        options.light_level = doc.atmosphere.light_level.min(5);
+        options.enable_housing_ssao = doc.atmosphere.enable_ssao;
+        options.eorzea_hour = doc.atmosphere.eorzea_hour.rem_euclid(24.0);
+        if let Some(wid) = doc.atmosphere.weather_id {
+            options.weather_id = wid;
+        }
+        let recovery = self.repo.check_recovery(&doc.meta.id);
+        let name = doc.meta.name.clone();
+        self.session = EditorSession::new(doc);
+        if !mark_clean {
+            // Leave dirty for recovered unsaved snapshots by bumping an unsaved mark.
+            let _ =
+                self.session
+                    .set_atmosphere(self.session.document.atmosphere, false, self.now_ms());
+        }
+        self.autosave.reset(self.session.history.current_revision());
+        self.active_gizmo_drag = None;
+        self.active_marquee = None;
+        self.hovered_owner = None;
+        self.hovered_gizmo_handle = None;
+        self.ghost_hover = None;
+        self.ui_state
+            .set_recovery_prompt(recovery.map(|rec| RecoveryPromptState {
+                preset_id: rec.id,
+                preset_name: rec.document.meta.name.clone(),
+                autosaved_at_unix: rec.autosaved_at_unix,
+                object_count: rec.document.interior.furniture.len(),
+            }));
+        self.show_toast(format!("열림: {name}"));
+    }
+
+    pub(super) fn copy_selected_to_clipboard(&mut self, hwnd: HWND) {
+        let scope = self.session.active_scope();
+        let Some(payload) = build_clipboard_payload(
+            &self.session.document,
+            scope,
+            self.session.selection.ordered_ids(),
+        ) else {
+            return;
+        };
+        if let Ok(json) = serde_json::to_string(&payload)
+            && clipboard::copy_text(hwnd, &json).is_ok()
+        {
+            self.show_toast(format!("{}개 복사됨", payload.objects.len()));
+        }
+    }
+
+    pub(super) fn paste_from_clipboard(
+        &mut self,
+        hwnd: HWND,
+        renderer: &mut Renderer,
+        assets: &mut GameAssets,
+        options: &mut RenderOptions,
+    ) {
+        let Ok(Some(text)) = clipboard::read_text(hwnd) else {
+            return;
+        };
+        let Ok(payload) = decode_clipboard_json(&text) else {
+            return;
+        };
+        let now_ms = self.now_ms();
+        match self
+            .session
+            .paste_payload(&payload, [0.25, 0.0, 0.25], now_ms)
+        {
+            Ok(deltas) => {
+                self.apply_deltas_and_sync(renderer, assets, options, &deltas);
+                self.show_toast(format!("{}개 붙여넣기 완료", payload.objects.len()));
+            }
+            Err(err) => self.show_toast(format!("붙여넣기 실패: {err}")),
+        }
+    }
+
+    pub(super) fn frame_objects(&self, ids: &[ObjectId], renderer: &Renderer, camera: &mut Camera) {
+        if ids.is_empty() {
+            return;
+        }
+        let scope = self.session.active_scope();
+        let mut bmin = Vec3::splat(f32::INFINITY);
+        let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+        let mut found = false;
+        for &id in ids {
+            if let Some((mn, mx)) = renderer.owner_world_aabb(SceneOwner::Placed(id)) {
+                bmin = bmin.min(mn);
+                bmax = bmax.max(mx);
+                found = true;
+            } else if let Some(obj) = self
+                .session
+                .document
+                .scope_objects(scope)
+                .iter()
+                .find(|o| o.id == id)
+            {
+                let p = Vec3::from_array(obj.transform.pos);
+                bmin = bmin.min(p - Vec3::splat(0.5));
+                bmax = bmax.max(p + Vec3::splat(0.5));
+                found = true;
+            }
+        }
+        if !found {
+            return;
+        }
+        let center = 0.5 * (bmin + bmax);
+        let radius = (0.5 * (bmax - bmin)).length().max(0.6);
+        let half_sin = (camera.fov_y_rad * 0.5).sin().max(0.2);
+        let dist = (radius / half_sin * 1.35).clamp(1.2, 40.0);
+        camera.pos = center - camera.forward() * dist;
+    }
+}

@@ -1,7 +1,10 @@
 mod assets;
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "housing catalog wired to editor UI in M3")
+    expect(
+        dead_code,
+        reason = "contains Phase 2 exterior and catalog lookup helpers verified by unit tests"
+    )
 )]
 mod catalog;
 mod cli;
@@ -12,7 +15,7 @@ mod debug_compare;
     not(test),
     expect(
         dead_code,
-        reason = "pure editor domain kernel wired to UI and renderer in M2/M3"
+        reason = "contains Phase 2 exterior and editor domain helpers verified by unit tests"
     )
 )]
 mod editor;
@@ -30,7 +33,13 @@ use anyhow::{Context, Result};
 
 use crate::assets::GameAssets;
 use crate::cli::{CliArgs, default_camera, parse_args};
+use crate::db::load_estate_full;
+use crate::editor::document::{PresetDocument, PresetId};
+use crate::editor::interchange::{NativeMprismCodec, PresetCodec};
+use crate::editor::repo::{PresetRepository, current_unix_seconds, resolve_presets_root};
+use crate::editor::scene_adapter::{SceneInput, preset_from_full_estate};
 use crate::renderer::{GtaoQuality, RenderOptions, Renderer};
+use crate::scene::ids::{HouseSize, HousingDistrict};
 use crate::scene::{InteriorOverrides, Scene, TableCustomOptions};
 
 fn main() -> Result<()> {
@@ -41,13 +50,81 @@ fn main() -> Result<()> {
         .with_context(|| format!("Opening game assets at {}", args.game_dir.display()))?;
     let t_assets = t_start.elapsed();
 
-    let db_ref: Option<&Path> = if args.table_only {
-        None
-    } else {
-        args.db_path.as_deref().filter(|p| p.exists())
-    };
-    if !args.table_only
-        && db_ref.is_none()
+    if args.benchmark.is_some() || args.screenshot.is_some() {
+        return run_headless(&args, &mut assets, t_start, t_assets);
+    }
+
+    run_interactive_launch(&args, assets, t_start, t_assets)
+}
+
+fn open_preset_repository(args: &CliArgs) -> Result<PresetRepository> {
+    let env_dir = std::env::var_os("MIRAGE_PRISM_PRESETS_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let root = resolve_presets_root(
+        args.presets_dir.as_deref(),
+        env_dir.as_deref(),
+        exe_dir.as_deref(),
+    );
+    PresetRepository::open(root)
+}
+
+fn load_preset_from_spec(spec: &str, repo: &PresetRepository) -> Result<PresetDocument> {
+    let as_path = Path::new(spec);
+    if as_path.is_file() {
+        let raw = std::fs::read_to_string(as_path)
+            .with_context(|| format!("Reading preset file {}", as_path.display()))?;
+        return NativeMprismCodec.decode(&raw);
+    }
+    let id = PresetId::new(spec)
+        .with_context(|| format!("Invalid preset ID or missing file '{spec}'"))?;
+    repo.load(&id)
+}
+
+fn apply_cli_overrides_to_preset(doc: &mut PresetDocument, args: &CliArgs) {
+    if args.empty_room {
+        doc.interior.furniture.clear();
+    }
+    if let Some(tid) = args.territory {
+        doc.shell.territory_override = Some(tid);
+    }
+    if !doc.shell.size.is_single_room() {
+        if let Some(ws) = args.window_style {
+            doc.interior.fixtures.window_style = ws;
+        }
+        if let Some(wst) = args.window_stain {
+            doc.interior.fixtures.window_stain = wst;
+        }
+        if let Some(ds) = args.door_style {
+            doc.interior.fixtures.door_style = ds;
+        }
+        if let Some(dst) = args.door_stain {
+            doc.interior.fixtures.door_stain = dst;
+        }
+    }
+    if let Some(ll) = args.light_level {
+        doc.atmosphere.light_level = ll.min(5);
+    }
+    if let Some(wid) = args.weather {
+        doc.atmosphere.weather_id = Some(wid);
+    }
+    if args.sgb_state > 0 {
+        for obj in &mut doc.interior.furniture {
+            obj.sgb_state = args.sgb_state;
+        }
+    }
+}
+
+fn resolve_db_path(args: &CliArgs) -> Option<&Path> {
+    if args.table_only {
+        return None;
+    }
+    let db_ref = args.db_path.as_deref().filter(|p| p.exists());
+    if db_ref.is_none()
+        && args.preset.is_none()
         && let Some(dbp) = &args.db_path
     {
         eprintln!(
@@ -55,16 +132,85 @@ fn main() -> Result<()> {
             dbp.display()
         );
     }
+    db_ref
+}
 
+fn load_initial_interactive_preset(
+    args: &CliArgs,
+    repo: &PresetRepository,
+    db_ref: Option<&Path>,
+) -> Result<PresetDocument> {
+    let now_unix = current_unix_seconds();
+    let mut doc = if let Some(spec) = &args.preset {
+        load_preset_from_spec(spec, repo)?
+    } else if !args.table_only
+        && let Some(db_path) = db_ref
+    {
+        match load_estate_full(db_path, args.estate_id) {
+            Ok(full) => {
+                let fallback_name = if full.estate_name.trim().is_empty() {
+                    format!("Estate {}", full.estate.land_ident)
+                } else {
+                    full.estate_name.clone()
+                };
+                let id = repo.allocate_unique_id(&fallback_name);
+                preset_from_full_estate(&full, id, None, now_unix)
+            }
+            Err(err) => {
+                eprintln!(
+                    "[mirage-prism] warning: failed loading estate {} from {}: {err:#}; starting blank preset",
+                    args.estate_id,
+                    db_path.display()
+                );
+                let id = repo.allocate_unique_id("Untitled Preset");
+                PresetDocument::new_blank(
+                    id,
+                    "Untitled Preset".to_owned(),
+                    HouseSize::Large,
+                    HousingDistrict::LavenderBeds,
+                    now_unix,
+                )
+            }
+        }
+    } else {
+        let id = repo.allocate_unique_id("Untitled Preset");
+        PresetDocument::new_blank(
+            id,
+            "Untitled Preset".to_owned(),
+            HouseSize::Large,
+            HousingDistrict::LavenderBeds,
+            now_unix,
+        )
+    };
+    apply_cli_overrides_to_preset(&mut doc, args);
+    Ok(doc)
+}
+
+fn build_table_scene(args: &CliArgs, assets: &mut GameAssets) -> Result<Scene> {
+    let custom = TableCustomOptions {
+        material_key: args.material_key,
+        aquarium_fish: args.aquarium_fish.clone(),
+        aquarium_trim: args.aquarium_trim,
+        aquarium_water: args.aquarium_water,
+        sgb_state: args.sgb_state,
+    };
+    Scene::build_table_only(assets, args.catalog, args.stain, &custom)
+}
+
+fn run_headless(
+    args: &CliArgs,
+    assets: &mut GameAssets,
+    t_start: Instant,
+    t_assets: std::time::Duration,
+) -> Result<()> {
+    let db_ref = resolve_db_path(args);
     let mut scene = if args.table_only {
-        let custom = TableCustomOptions {
-            material_key: args.material_key,
-            aquarium_fish: args.aquarium_fish.clone(),
-            aquarium_trim: args.aquarium_trim,
-            aquarium_water: args.aquarium_water,
-            sgb_state: args.sgb_state,
-        };
-        Scene::build_table_only(&mut assets, args.catalog, args.stain, &custom)?
+        build_table_scene(args, assets)?
+    } else if let Some(spec) = &args.preset {
+        let repo = open_preset_repository(args)?;
+        let mut doc = load_preset_from_spec(spec, &repo)?;
+        apply_cli_overrides_to_preset(&mut doc, args);
+        Scene::build_from_input(assets, &SceneInput::from_preset(&doc))?
     } else {
         let overrides = InteriorOverrides {
             window_style: args.window_style,
@@ -73,7 +219,7 @@ fn main() -> Result<()> {
             door_stain: args.door_stain,
         };
         Scene::build_estate(
-            &mut assets,
+            assets,
             db_ref,
             args.estate_id,
             args.empty_room,
@@ -84,10 +230,125 @@ fn main() -> Result<()> {
     };
     apply_cli_weather(&mut scene, args.weather);
     let t_scene = t_start.elapsed();
+    let (assets_ms, scene_ms) = print_scene_summary(&scene, t_assets, t_scene);
+    let camera = default_camera(args);
+    let options = build_render_options(args, &scene);
 
-    let camera = default_camera(&args);
-    let options = build_render_options(&args, &scene);
+    if let Some(bench_frames) = args.benchmark {
+        let frames = bench_frames.max(1);
+        let mut renderer = Renderer::new(None, args.width, args.height, assets, &scene)?;
+        let total_load_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+        print_renderer_stats(&renderer, total_load_ms);
 
+        return run_benchmark(
+            &mut renderer,
+            &camera,
+            options,
+            BenchmarkRun {
+                frames,
+                width: args.width,
+                height: args.height,
+                profile_passes: args.profile_passes,
+                assets_ms,
+                scene_ms,
+                total_load_ms,
+            },
+        );
+    }
+
+    if let Some(out_png) = &args.screenshot {
+        let mut renderer = Renderer::new(None, args.width, args.height, assets, &scene)?;
+        let total_load_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+        print_renderer_stats(&renderer, total_load_ms);
+        if args.profile_passes {
+            renderer.enable_pass_profiler()?;
+        }
+
+        for fi in 0..args.frames.max(1) {
+            renderer.set_synthetic_elapsed(Some(args.anim_time + (fi as f32) / 30.0));
+            renderer.render(&camera, options)?;
+            // The next synthetic frame must observe this frame's exposure readback.
+            renderer
+                .finish_gpu()
+                .context("GPU screenshot frame completion")?;
+            renderer.resolve_profiler_frame()?;
+        }
+        renderer.set_synthetic_elapsed(None);
+        renderer.save_png(out_png)?;
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        if let Some(adapted) = renderer.captured_adapt_lum(&options) {
+            println!("[screenshot] adapt_lum_r={adapted:.7}");
+        }
+        println!("[screenshot] wrote {}", out_png.display());
+        if args.profile_passes {
+            renderer
+                .load_profile
+                .print_report(assets_ms, scene_ms, total_load_ms, None);
+            renderer.print_profiler_report();
+        }
+    }
+    Ok(())
+}
+
+fn run_interactive_launch(
+    args: &CliArgs,
+    mut assets: GameAssets,
+    t_start: Instant,
+    t_assets: std::time::Duration,
+) -> Result<()> {
+    let repo = open_preset_repository(args)?;
+    let db_ref = resolve_db_path(args);
+    let mut initial_preset = load_initial_interactive_preset(args, &repo, db_ref)?;
+
+    let mut scene = if args.table_only {
+        build_table_scene(args, &mut assets)?
+    } else {
+        Scene::build_from_input(&mut assets, &SceneInput::from_preset(&initial_preset))?
+    };
+    let req_weather = args.weather.or(initial_preset.atmosphere.weather_id);
+    apply_cli_weather(&mut scene, req_weather);
+    let t_scene = t_start.elapsed();
+    let _ = print_scene_summary(&scene, t_assets, t_scene);
+
+    let camera = default_camera(args);
+    let mut options = build_render_options(args, &scene);
+    if args.preset.is_some() && args.eorzea_time == 12.0 {
+        options.eorzea_hour = initial_preset.atmosphere.eorzea_hour;
+    }
+    initial_preset.atmosphere.light_level = options.light_level;
+    initial_preset.atmosphere.enable_ssao = options.enable_housing_ssao;
+    initial_preset.atmosphere.eorzea_hour = options.eorzea_hour;
+    initial_preset.atmosphere.weather_id = Some(options.weather_id);
+
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    let debug_init = debug_compare::DebugCompareInit {
+        ref_image: args.ref_image.clone(),
+        sync_ffxiv: args.sync_ffxiv,
+        pair_dir: PathBuf::from("captures").join("AB-pair"),
+        weather_catalog: scene.weather_catalog.clone(),
+    };
+
+    window::run_interactive(window::InteractiveLaunch {
+        width: args.width,
+        height: args.height,
+        assets,
+        scene,
+        repo,
+        initial_preset,
+        default_world_db: args.db_path.clone(),
+        initial_camera: camera,
+        initial_options: options,
+        screenshot_dir: PathBuf::from("captures"),
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        debug_init,
+    })
+}
+
+fn print_scene_summary(
+    scene: &Scene,
+    t_assets: std::time::Duration,
+    t_scene: std::time::Duration,
+) -> (f64, f64) {
     println!("[mirage-prism] scene: {}", scene.summary);
     println!(
         "[mirage-prism] env: envb={:?} amb={:?} envmap={:?} weather={} ({} available)",
@@ -120,81 +381,7 @@ fn main() -> Result<()> {
         scene.bounds_max.y,
         scene.bounds_max.z,
     );
-
-    if let Some(bench_frames) = args.benchmark {
-        let frames = bench_frames.max(1);
-        let mut renderer = Renderer::new(None, args.width, args.height, &mut assets, &scene)?;
-        let total_load_ms = t_start.elapsed().as_secs_f64() * 1000.0;
-        print_renderer_stats(&renderer, total_load_ms);
-
-        return run_benchmark(
-            &mut renderer,
-            &camera,
-            options,
-            BenchmarkRun {
-                frames,
-                width: args.width,
-                height: args.height,
-                profile_passes: args.profile_passes,
-                assets_ms,
-                scene_ms,
-                total_load_ms,
-            },
-        );
-    }
-
-    if let Some(out_png) = &args.screenshot {
-        let mut renderer = Renderer::new(None, args.width, args.height, &mut assets, &scene)?;
-        let total_load_ms = t_start.elapsed().as_secs_f64() * 1000.0;
-        print_renderer_stats(&renderer, total_load_ms);
-        if args.profile_passes {
-            renderer.enable_pass_profiler()?;
-        }
-
-        for fi in 0..args.frames.max(1) {
-            renderer.set_synthetic_elapsed(Some(args.anim_time + (fi as f32) / 30.0));
-            renderer.render(&camera, options)?;
-            // The next synthetic frame must observe this frame's exposure readback.
-            renderer
-                .finish_gpu()
-                .context("GPU screenshot frame completion")?;
-            renderer.resolve_profiler_frame()?;
-        }
-        renderer.set_synthetic_elapsed(None);
-        renderer.save_png(out_png)?;
-        #[cfg(any(debug_assertions, feature = "debug-compare"))]
-        if let Some(adapted) = renderer.captured_adapt_lum(&options) {
-            println!("[screenshot] adapt_lum_r={adapted:.7}");
-        }
-        println!("[screenshot] wrote {}", out_png.display());
-        if args.profile_passes {
-            renderer
-                .load_profile
-                .print_report(assets_ms, scene_ms, total_load_ms, None);
-            renderer.print_profiler_report();
-        }
-        return Ok(());
-    }
-
-    #[cfg(any(debug_assertions, feature = "debug-compare"))]
-    let debug_init = debug_compare::DebugCompareInit {
-        ref_image: args.ref_image.clone(),
-        sync_ffxiv: args.sync_ffxiv,
-        pair_dir: PathBuf::from("captures").join("AB-pair"),
-        weather_catalog: scene.weather_catalog.clone(),
-    };
-
-    window::run_interactive(
-        args.width,
-        args.height,
-        &mut assets,
-        &scene,
-        camera,
-        options,
-        PathBuf::from("captures"),
-        #[cfg(any(debug_assertions, feature = "debug-compare"))]
-        debug_init,
-    )
+    (assets_ms, scene_ms)
 }
 
 fn build_render_options(args: &CliArgs, scene: &Scene) -> RenderOptions {
