@@ -316,6 +316,18 @@ fn handle_edit_mode_hotkey(
             state.editor.ui_state.dismiss_top_modal();
             return;
         }
+        let active_viewport_op = matches!(
+            state.editor.arbitrator.state(),
+            InteractionState::PlacementGhost(_)
+                | InteractionState::GizmoDrag { .. }
+                | InteractionState::MarqueeSelect { .. }
+                | InteractionState::CameraFreeLook { .. }
+                | InteractionState::CameraPan { .. }
+                | InteractionState::CameraOrbit { .. }
+        );
+        if !active_viewport_op && state.editor.ui_state.dismiss_floating_overlay() {
+            return;
+        }
         let has_sel = !state.editor.session.selection.is_empty();
         let mut env = make_viewport_env(state, window, renderer, assets);
         env.editor.handle_arbitration_event(

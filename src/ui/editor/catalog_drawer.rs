@@ -12,12 +12,12 @@ use super::icons::{
 };
 use super::{
     CatalogFavMenuState, CatalogFilterKey, EditorUiCommand, EditorUiContext, EditorUiState,
-    GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER, GLASS_CARD_BG, GLASS_CARD_SELECTED, GLASS_MUTED,
-    GLASS_TEXT, clamp_font_size, small_font_size,
+    GLASS_ACCENT, GLASS_AMBER, GLASS_CARD_SELECTED, GLASS_INPUT_STROKE, GLASS_MUTED,
+    GLASS_OVERLAY_BG, GLASS_PLACEHOLDER, GLASS_TEXT, clamp_font_size, small_font_size,
 };
 
-pub const CATALOG_GRID_SPACING: f32 = 6.0;
-const WIDE_CATALOG_THRESHOLD: f32 = 680.0;
+pub const CATALOG_GRID_SPACING: f32 = 8.0;
+const WIDE_CATALOG_THRESHOLD: f32 = 640.0;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct CatalogTileFlags {
@@ -55,8 +55,8 @@ pub fn catalog_sort_label(sort: CatalogSort) -> &'static str {
 
 pub fn catalog_grid_tile_height(tile_w: f32, font_size_px: f32) -> f32 {
     let small_sz = small_font_size(font_size_px);
-    let icon_side = (tile_w - 20.0).clamp(44.0, 66.0);
-    (7.0 + icon_side + 5.0 + (small_sz * 2.65).ceil() + 5.0).round()
+    let icon_side = (tile_w - 16.0).clamp(54.0, 74.0);
+    (8.0 + icon_side + 5.0 + (small_sz * 2.65).ceil() + 6.0).round()
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -78,20 +78,25 @@ pub fn draw_catalog_drawer(
     };
 
     let scope = data.session.active_scope();
+    refresh_catalog_cache(state, catalog, scope);
     let lang_choices = CatalogLangChoices {
         active_lang: catalog.active_lang,
         available_langs: &catalog.available_langs,
     };
     let wide = ui.available_width() >= WIDE_CATALOG_THRESHOLD;
+    let inline_attrs =
+        wide && wide_single_bar_fits(ui.available_width(), state.font_size_px, scope);
     let _ = draw_catalog_toolbar_measured(ui, state, scope, lang_choices, commands);
     refresh_catalog_cache(state, catalog, scope);
-    if wide {
+    if !inline_attrs {
         ui.add_space(3.0);
-        draw_wide_catalog_bar2(ui, state, scope);
-    } else {
-        draw_narrow_result_bar(ui, state);
+        if wide {
+            draw_compact_secondary_bar(ui, state);
+        } else {
+            draw_narrow_result_bar(ui, state);
+        }
     }
-    ui.separator();
+    ui.add_space(4.0);
 
     let mut just_opened_fav_menu = false;
     if state.catalog.cached_indices.is_empty() {
@@ -153,6 +158,17 @@ fn catalog_toolbar_row_height(ui: &egui::Ui, font_size_px: f32) -> f32 {
         .ceil()
 }
 
+fn wide_single_bar_fits(avail_w: f32, font_size_px: f32, scope: ZoneScope) -> bool {
+    let scale = clamp_font_size(font_size_px) / super::DEFAULT_FONT_SIZE_PX;
+    let combo_cnt = if scope == ZoneScope::Interior {
+        3.0
+    } else {
+        2.0
+    };
+    let needed = (150.0 + combo_cnt * 96.0 + 160.0 + 178.0) * scale.max(1.0);
+    avail_w >= needed
+}
+
 fn draw_wide_catalog_bar1(
     ui: &mut egui::Ui,
     state: &mut EditorUiState,
@@ -163,26 +179,35 @@ fn draw_wide_catalog_bar1(
     let avail_w = ui.available_width();
     let gap = 4.0;
     let row_h = catalog_toolbar_row_height(ui, state.font_size_px);
+    let scale = clamp_font_size(state.font_size_px) / super::DEFAULT_FONT_SIZE_PX;
+    let inline_attrs = wide_single_bar_fits(avail_w, state.font_size_px, scope);
     let lang_w = if lang_choices.available_langs.is_empty() {
         0.0
     } else {
         (state.font_size_px * 3.2 + 18.0).round().clamp(58.0, 74.0)
     };
-    let right_reserve = row_h + gap + if lang_w > 0.0 { lang_w + gap } else { 0.0 } + 8.0;
-    let left_budget = (avail_w - right_reserve).max(200.0);
+    let count_w = (68.0 * scale).ceil();
+    let right_reserve =
+        count_w + gap + row_h + gap + if lang_w > 0.0 { lang_w + gap } else { 0.0 } + 8.0;
+    let attr_reserve = if inline_attrs {
+        (146.0 * scale).ceil()
+    } else {
+        0.0
+    };
+    let left_budget = (avail_w - right_reserve - attr_reserve).max(180.0);
     let combo_count = if scope == ZoneScope::Interior {
         3.0
     } else {
         2.0
     };
-    let combo_w = (left_budget * 0.18).floor().clamp(94.0, 118.0);
+    let combo_w = (left_budget * 0.20).floor().clamp(88.0, 114.0);
     let combos_total = combo_w * combo_count + gap * combo_count;
     let clear_reserve = if state.catalog.search.is_empty() {
         0.0
     } else {
         row_h + gap
     };
-    let search_w = (left_budget - combos_total - clear_reserve - gap).clamp(140.0, 260.0);
+    let search_w = (left_budget - combos_total - clear_reserve - gap).clamp(124.0, 240.0);
 
     let mut combo_rects = Vec::with_capacity(3);
     ui.allocate_ui_with_layout(
@@ -192,11 +217,17 @@ fn draw_wide_catalog_bar1(
             ui.spacing_mut().interact_size.y = row_h;
             ui.spacing_mut().item_spacing.x = gap;
 
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut state.catalog.search)
-                    .desired_width(search_w)
-                    .hint_text("이름 · 초성(ㅍㅌㅅ) · ID 검색 (Ctrl+F)"),
-            );
+            let resp = ui
+                .scope(|ui| {
+                    ui.visuals_mut().widgets.inactive.bg_stroke =
+                        Stroke::new(1.0, GLASS_INPUT_STROKE);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.catalog.search)
+                            .desired_width(search_w)
+                            .hint_text("이름 · 초성(ㅍㅌㅅ) 검색 (Ctrl+F)"),
+                    )
+                })
+                .inner;
             if state.focus_catalog_search {
                 resp.request_focus();
                 state.focus_catalog_search = false;
@@ -217,9 +248,24 @@ fn draw_wide_catalog_bar1(
 
             combo_rects = draw_catalog_filter_combos(ui, state, scope, combo_w);
 
+            if inline_attrs {
+                draw_attribute_filter_chips(ui, state);
+            }
+
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 ui.spacing_mut().interact_size.y = row_h;
                 ui.spacing_mut().item_spacing.x = gap;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(count_w, row_h),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        ui.label(
+                            RichText::new(format!("결과 {}개", state.catalog.cached_indices.len()))
+                                .small()
+                                .color(GLASS_MUTED),
+                        );
+                    },
+                );
                 draw_catalog_fav_and_lang_controls(
                     ui,
                     state,
@@ -234,39 +280,13 @@ fn draw_wide_catalog_bar1(
     combo_rects
 }
 
-fn draw_wide_catalog_bar2(ui: &mut egui::Ui, state: &mut EditorUiState, scope: ZoneScope) {
-    let avail_w = ui.available_width();
-    let has_filters = has_active_filters(&state.catalog);
-    let font_scale = clamp_font_size(state.font_size_px) / super::DEFAULT_FONT_SIZE_PX;
-    let stats_w = (if has_filters { 156.0 } else { 78.0 } * font_scale).ceil();
-    let chips_w = (avail_w - stats_w - 8.0).max(200.0);
-
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.allocate_ui_with_layout(
-            Vec2::new(chips_w, 0.0),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.set_max_width(chips_w);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
-                    draw_role_filter_chips(ui, state, scope);
-                    ui.separator();
-                    draw_attribute_filter_chips(ui, state);
-                });
-            },
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            if has_filters && ui.small_button("필터 초기화").clicked() {
-                clear_catalog_filters(&mut state.catalog);
-            }
-            ui.label(
-                RichText::new(format!("결과 {}개", state.catalog.cached_indices.len()))
-                    .small()
-                    .color(GLASS_MUTED),
-            );
-        });
+fn draw_compact_secondary_bar(ui: &mut egui::Ui, state: &mut EditorUiState) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+        draw_attribute_filter_chips(ui, state);
+        if has_active_filters(&state.catalog) && ui.small_button("필터 초기화").clicked() {
+            clear_catalog_filters(&mut state.catalog);
+        }
     });
 }
 
@@ -401,11 +421,16 @@ fn draw_search_bar(ui: &mut egui::Ui, state: &mut EditorUiState) {
                 clear_side + 6.0
             })
         .max(80.0);
-        let resp = ui.add(
-            egui::TextEdit::singleline(&mut state.catalog.search)
-                .desired_width(w)
-                .hint_text("이름 · 초성(ㅍㅌㅅ) · ID 검색 (Ctrl+F)"),
-        );
+        let resp = ui
+            .scope(|ui| {
+                ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, GLASS_INPUT_STROKE);
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.catalog.search)
+                        .desired_width(w)
+                        .hint_text("이름 · 초성(ㅍㅌㅅ) 검색 (Ctrl+F)"),
+                )
+            })
+            .inner;
         if state.focus_catalog_search {
             resp.request_focus();
             state.focus_catalog_search = false;
@@ -706,25 +731,44 @@ pub(crate) fn refresh_catalog_cache(
 
 fn draw_catalog_grid(
     ui: &mut egui::Ui,
-    state: &EditorUiState,
+    state: &mut EditorUiState,
     data: &mut EditorUiContext<'_>,
     catalog: &HousingCatalog,
     active_ghost_id: Option<u16>,
     commands: &mut Vec<EditorUiCommand>,
 ) -> Option<(u16, Pos2)> {
+    draw_catalog_grid_entries(
+        ui,
+        state,
+        data,
+        &catalog.furniture,
+        active_ghost_id,
+        commands,
+    )
+}
+
+pub(crate) fn draw_catalog_grid_entries(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+    entries: &[FurnitureEntry],
+    active_ghost_id: Option<u16>,
+    commands: &mut Vec<EditorUiCommand>,
+) -> Option<(u16, Pos2)> {
     let spacing = CATALOG_GRID_SPACING;
     let font_size = clamp_font_size(state.font_size_px);
-    let min_tile_w = (80.0 + font_size * 0.6).round();
+    let min_tile_w = (92.0 + font_size * 0.8).round();
     let avail_w = ui.available_width().max(min_tile_w * 2.0);
     let cols = ((avail_w + spacing) / (min_tile_w + spacing))
         .floor()
         .max(2.0) as usize;
-    let tile_w = ((avail_w - spacing * (cols as f32 - 1.0)) / cols as f32).max(68.0);
+    let tile_w = ((avail_w - spacing * (cols as f32 - 1.0)) / cols as f32).max(76.0);
     let tile_h = catalog_grid_tile_height(tile_w, font_size);
     let tile_size = Vec2::new(tile_w, tile_h);
     let total = state.catalog.cached_indices.len();
     let row_count = total.div_ceil(cols);
     let mut right_clicked = None;
+    let mut armed_click = false;
 
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = spacing;
@@ -741,7 +785,7 @@ fn draw_catalog_grid(
                             let start = row * cols;
                             let end = (start + cols).min(total);
                             for &entry_idx in &state.catalog.cached_indices[start..end] {
-                                let entry = &catalog.furniture[entry_idx];
+                                let entry = &entries[entry_idx];
                                 let flags = CatalogTileFlags {
                                     armed: active_ghost_id == Some(entry.catalog_id),
                                     favorite: state.favorite_furniture.contains(&entry.catalog_id),
@@ -753,6 +797,7 @@ fn draw_catalog_grid(
                                         catalog_id: entry.catalog_id,
                                         item_id: entry.item_id,
                                     });
+                                    armed_click = true;
                                 }
                                 if let Some(pos) = act.right_clicked {
                                     right_clicked = Some((entry.catalog_id, pos));
@@ -763,6 +808,10 @@ fn draw_catalog_grid(
                 }
             });
     });
+    if armed_click {
+        state.bottom_dock_open = false;
+        state.catalog_fav_menu = None;
+    }
     right_clicked
 }
 
@@ -778,27 +827,24 @@ pub(crate) fn draw_grid_tile(
     let bg = if flags.armed {
         GLASS_CARD_SELECTED
     } else if resp.hovered() {
-        Color32::from_rgba_premultiplied(34, 42, 58, 224)
+        Color32::from_rgba_unmultiplied(255, 255, 255, 14)
     } else {
-        GLASS_CARD_BG
-    };
-    let border = if flags.armed || resp.hovered() {
-        GLASS_ACCENT
-    } else {
-        GLASS_BORDER
+        Color32::from_rgba_unmultiplied(255, 255, 255, 4)
     };
 
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(6), bg);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(6),
-        Stroke::new(1.0, border),
-        egui::StrokeKind::Inside,
-    );
+    painter.rect_filled(rect, CornerRadius::same(7), bg);
+    if flags.armed {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(7),
+            Stroke::new(1.5, GLASS_ACCENT),
+            egui::StrokeKind::Inside,
+        );
+    }
 
-    let icon_side = (tile_size.x - 20.0).clamp(44.0, 66.0);
-    let icon_min = Pos2::new(rect.center().x - icon_side * 0.5, rect.top() + 7.0);
+    let icon_side = (tile_size.x - 16.0).clamp(54.0, 74.0);
+    let icon_min = Pos2::new(rect.center().x - icon_side * 0.5, rect.top() + 8.0);
     let icon_rect = Rect::from_min_size(icon_min, Vec2::splat(icon_side));
     paint_icon_in_rect(painter, data, entry.icon_id, icon_rect);
 
@@ -889,11 +935,6 @@ fn draw_catalog_fav_context_menu(
                 ui.set_max_width(menu_w + 56.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&item_name).strong().color(GLASS_TEXT));
-                    ui.label(
-                        RichText::new(format!("(#{})", menu.catalog_id))
-                            .small()
-                            .color(GLASS_MUTED),
-                    );
                 });
                 ui.add_space(6.0);
                 let (icon, label, color) = if is_fav {
@@ -920,7 +961,7 @@ fn draw_catalog_fav_context_menu(
 
 fn catalog_fav_menu_frame() -> Frame {
     Frame::new()
-        .fill(Color32::from_rgba_premultiplied(16, 20, 29, 248))
+        .fill(GLASS_OVERLAY_BG)
         .stroke(Stroke::new(1.0, GLASS_ACCENT.gamma_multiply(0.55)))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(8))
@@ -932,7 +973,7 @@ fn paint_icon_in_rect(
     icon_id: u32,
     rect: Rect,
 ) {
-    painter.rect_filled(rect, CornerRadius::same(4), super::GLASS_PLACEHOLDER);
+    painter.rect_filled(rect, CornerRadius::same(6), GLASS_PLACEHOLDER);
     if icon_id != 0
         && let Some(uv) = data.icon_atlas.request_uv(icon_id, data.frame_index)
     {
@@ -941,15 +982,9 @@ fn paint_icon_in_rect(
         painter.circle_filled(
             rect.center(),
             4.0,
-            Color32::from_rgba_premultiplied(120, 134, 158, 90),
+            Color32::from_rgba_unmultiplied(120, 134, 158, 90),
         );
     }
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(4),
-        Stroke::new(1.0, GLASS_BORDER),
-        egui::StrokeKind::Inside,
-    );
 }
 
 fn category_label(cat: PlacementCategory) -> &'static str {
@@ -965,9 +1000,6 @@ fn category_label(cat: PlacementCategory) -> &'static str {
 
 fn catalog_entry_tooltip(entry: &FurnitureEntry) -> String {
     let mut lines = vec![entry.name.clone()];
-    if !entry.alias_name.is_empty() {
-        lines.push(entry.alias_name.clone());
-    }
     let dye_str = if entry.dye_count > 0 {
         "염색 가능"
     } else {
@@ -979,12 +1011,10 @@ fn catalog_entry_tooltip(entry: &FurnitureEntry) -> String {
         ""
     };
     lines.push(format!(
-        "{} · {}{} · 가구 #{} · 아이템 #{}",
+        "{} · {}{}",
         category_label(entry.category),
         dye_str,
-        light_str,
-        entry.catalog_id,
-        entry.item_id
+        light_str
     ));
     lines.push("좌클릭: 배치 고스트 시작 · 우클릭: 즐겨찾기".to_owned());
     lines.join("\n")

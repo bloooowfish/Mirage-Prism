@@ -98,7 +98,6 @@ impl EditorRuntime {
             | EditorUiCommand::ToggleObjectHidden { .. }
             | EditorUiCommand::ToggleObjectLocked { .. }
             | EditorUiCommand::UnhideAll
-            | EditorUiCommand::SetObjectLabel { .. }
             | EditorUiCommand::DeleteObjects(_)
             | EditorUiCommand::DeleteSelected
             | EditorUiCommand::DuplicateSelected
@@ -677,22 +676,6 @@ impl EditorRuntime {
                 if !patches.is_empty() {
                     self.apply_object_flag_patches(patches, "Unhide all", None, false, env);
                 }
-            }
-            EditorUiCommand::SetObjectLabel { id, label } => {
-                let patch = ObjectFlagsPatch {
-                    id,
-                    locked: None,
-                    hidden: None,
-                    label: Some(label),
-                    group_id: None,
-                };
-                self.apply_object_flag_patches(
-                    vec![patch],
-                    "Rename object",
-                    Some(MergeKey::Label(id)),
-                    false,
-                    env,
-                );
             }
             EditorUiCommand::DeleteObjects(ids) => {
                 if let Ok(deltas) = self.session.history.execute(

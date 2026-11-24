@@ -2,58 +2,72 @@ use egui::{CornerRadius, PopupCloseBehavior, RichText, Stroke, Vec2};
 
 use crate::editor::transforms::{CoordSpace, SnapSettings};
 use crate::scene::ids::ZoneScope;
-use crate::window::arbitration::{EditTool, WorkspaceMode};
+use crate::window::arbitration::EditTool;
 
-use super::icons::{
-    IconKind, dropdown_label_button, dropdown_title_button, icon_button, icon_text_button,
-    selectable_icon_button,
-};
+use super::icons::{IconKind, dropdown_label_button, dropdown_title_button, icon_button};
 use super::{
-    EditorUiCommand, EditorUiContext, EditorUiState, GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER,
-    GLASS_DANGER, GLASS_MUTED, GLASS_SOFT_ORANGE, GLASS_TEXT, LeftDrawerTab, PendingUnsavedAction,
-    ShoppingListFormat, draw_font_size_controls, draw_ui_scale_controls, house_size_label,
+    EditorUiCommand, EditorUiContext, EditorUiState, GLASS_AMBER, GLASS_BORDER, GLASS_BTN_BG,
+    GLASS_BTN_STROKE, GLASS_DANGER, GLASS_MUTED, GLASS_SOFT_ORANGE, GLASS_TEXT, LeftDrawerTab,
+    PendingUnsavedAction, ShoppingListFormat, house_size_label,
 };
 
 const GRID_STEPS: [f32; 5] = [0.05, 0.1, 0.25, 0.5, 1.0];
 const ANGLE_STEPS: [f32; 4] = [5.0, 15.0, 45.0, 90.0];
 
-pub fn draw_top_bar(
+pub fn draw_floating_top_left_bar(
     ui: &mut egui::Ui,
     state: &mut EditorUiState,
     data: &EditorUiContext<'_>,
+    max_width: f32,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    ui.horizontal_centered(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        draw_preset_menu(ui, state, data, commands);
-        ui.separator();
-        draw_history_buttons(ui, state.font_size_px, data, commands);
-        ui.separator();
-        draw_tool_and_snap_controls(ui, data, commands);
-        if let Some(ghost) = data.active_ghost {
-            ui.separator();
-            draw_ghost_status_badge(ui, ghost.catalog_id as u16, data, commands);
-        }
+    let clamped_w = max_width.max(320.0);
+    ui.set_max_width(clamped_w);
+    let compact = state.font_size_px >= 17.0 && clamped_w < 940.0;
+    let effective_px = if compact {
+        state.font_size_px.min(16.0)
+    } else {
+        state.font_size_px
+    };
+    let title_max_w = if compact {
+        (clamped_w - 720.0).clamp(64.0, 124.0)
+    } else {
+        (clamped_w - 620.0).clamp(96.0, 172.0)
+    };
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            draw_view_mode_button(ui, state.font_size_px, commands);
-            draw_right_dock_toggle_button(ui, state);
-            draw_options_button(ui, state);
-            draw_display_settings_popover(ui, state, data, commands);
-            draw_quick_env_popover(ui, data, commands);
-            ui.separator();
-            draw_slot_counter(ui, data);
-            ui.separator();
-            draw_zone_pill(ui, data, commands);
+    ui.scope(|ui| {
+        if compact {
+            super::apply_font_size_to_style(ui.style_mut(), effective_px);
+            ui.spacing_mut().button_padding = Vec2::new(4.0, 2.0);
+        }
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = if compact { 3.0 } else { 5.0 };
+            draw_preset_menu(ui, state, data, title_max_w, commands);
+            draw_pill_divider(ui, effective_px);
+            draw_history_buttons(ui, effective_px, data, commands);
+            draw_pill_divider(ui, effective_px);
+            draw_tool_and_snap_controls(ui, data, commands);
         });
     });
+}
+
+fn draw_pill_divider(ui: &mut egui::Ui, font_size_px: f32) {
+    let h = (font_size_px + 2.0).clamp(14.0, 22.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(5.0, h), egui::Sense::hover());
+    ui.painter().line_segment(
+        [
+            egui::Pos2::new(rect.center().x, rect.top() + 2.0),
+            egui::Pos2::new(rect.center().x, rect.bottom() - 2.0),
+        ],
+        Stroke::new(1.0, GLASS_BORDER),
+    );
 }
 
 fn draw_preset_menu(
     ui: &mut egui::Ui,
     state: &mut EditorUiState,
     data: &EditorUiContext<'_>,
+    title_max_w: f32,
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let dirty = data.session.is_dirty();
@@ -65,7 +79,7 @@ fn draw_preset_menu(
     };
     let title_color = if dirty { GLASS_AMBER } else { GLASS_TEXT };
     let popup_id = ui.make_persistent_id("mp_preset_menu_popup");
-    let resp = dropdown_title_button(ui, &title, title_color, "프리셋 파일 메뉴");
+    let resp = dropdown_title_button(ui, &title, title_color, title_max_w, "프리셋 파일 메뉴");
     if resp.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup_id));
     }
@@ -83,11 +97,12 @@ fn draw_preset_menu(
     let save_btn = egui::Button::new(RichText::new("저장").color(if dirty {
         GLASS_AMBER
     } else {
-        GLASS_MUTED
+        GLASS_TEXT
     }))
+    .fill(GLASS_BTN_BG)
     .stroke(Stroke::new(
         1.0,
-        if dirty { GLASS_AMBER } else { GLASS_BORDER },
+        if dirty { GLASS_AMBER } else { GLASS_BTN_STROKE },
     ))
     .corner_radius(CornerRadius::same(5));
     if ui
@@ -198,8 +213,8 @@ fn draw_history_buttons(
         .redo_label()
         .map(|l| format!("다시 실행: {l} (Ctrl+Y)"))
         .unwrap_or_else(|| "다시 실행할 작업 없음 (Ctrl+Y)".to_owned());
-    let btn_h = (font_size_px + 8.0).round().max(22.0);
-    let btn_size = Vec2::new((btn_h + 4.0).max(26.0), btn_h);
+    let btn_h = (font_size_px + 6.0).round().clamp(22.0, 28.0);
+    let btn_size = Vec2::new((btn_h + 2.0).clamp(24.0, 30.0), btn_h);
 
     if icon_button(
         ui,
@@ -248,7 +263,7 @@ fn draw_tool_and_snap_controls(
         }
     }
 
-    ui.separator();
+    draw_pill_divider(ui, ui.text_style_height(&egui::TextStyle::Body));
     let space_label = match data.coord_space {
         CoordSpace::World => "World",
         CoordSpace::Local => "Local",
@@ -390,34 +405,19 @@ fn draw_angle_snap_popover(
     );
 }
 
-fn draw_ghost_status_badge(
-    ui: &mut egui::Ui,
-    catalog_id: u16,
-    data: &EditorUiContext<'_>,
-    commands: &mut Vec<EditorUiCommand>,
-) {
-    let scope = data.session.active_scope();
-    let name = data
-        .catalog
-        .and_then(|c| c.furniture_by_catalog(scope, catalog_id))
-        .map(|e| e.name.as_str())
-        .unwrap_or("가구");
-    ui.colored_label(GLASS_ACCENT, format!("배치중: {name}"));
-    if ui.small_button("Esc").clicked() {
-        commands.push(EditorUiCommand::CancelPlacementGhost);
-    }
-}
-
-fn draw_zone_pill(
+pub(crate) fn draw_zone_pill(
     ui: &mut egui::Ui,
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let scope = data.session.active_scope();
-    ui.add_enabled(false, egui::Button::new("실외 (준비 중)").small())
-        .on_disabled_hover_text("실외 마당 편집은 추후 업데이트 예정입니다.");
+    ui.add_enabled(
+        false,
+        egui::Button::new(RichText::new("실외(준비 중)").small().color(GLASS_MUTED)).small(),
+    )
+    .on_disabled_hover_text("실외 마당 편집은 추후 업데이트 예정입니다.");
     if ui
-        .selectable_label(scope == ZoneScope::Interior, "실내")
+        .selectable_label(scope == ZoneScope::Interior, RichText::new("실내").small())
         .on_hover_text("실내 편집 구역")
         .clicked()
         && scope != ZoneScope::Interior
@@ -426,7 +426,7 @@ fn draw_zone_pill(
     }
 }
 
-fn draw_slot_counter(ui: &mut egui::Ui, data: &EditorUiContext<'_>) {
+pub(crate) fn draw_slot_counter(ui: &mut egui::Ui, data: &EditorUiContext<'_>) {
     let scope = data.session.active_scope();
     let status = data.session.budget_status(scope);
     let color = if status.over_limit {
@@ -445,228 +445,6 @@ fn draw_slot_counter(ui: &mut egui::Ui, data: &EditorUiContext<'_>) {
     if status.hidden_count > 0 {
         tip.push_str(&format!("\n숨김 처리된 가구: {}개", status.hidden_count));
     }
-    ui.label(RichText::new(text).strong().color(color))
+    ui.label(RichText::new(text).small().strong().color(color))
         .on_hover_text(tip);
-}
-
-fn draw_quick_env_popover(
-    ui: &mut egui::Ui,
-    data: &EditorUiContext<'_>,
-    commands: &mut Vec<EditorUiCommand>,
-) {
-    let et_min = (data.options.eorzea_hour.rem_euclid(24.0) * 60.0).round() as u32;
-    let et_h = (et_min / 60) % 24;
-    let et_m = et_min % 60;
-    let ui_bright = 5u8.saturating_sub(data.options.light_level.min(5));
-    let label = format!("{et_h:02}:{et_m:02} · L{ui_bright}");
-
-    let popup_id = ui.make_persistent_id("mp_quick_env_popup");
-    let resp = icon_text_button(
-        ui,
-        false,
-        IconKind::Sun,
-        &label,
-        GLASS_AMBER,
-        "빠른 조명 · 시간 · 날씨 · 헬퍼 설정",
-    );
-    if resp.clicked() {
-        ui.memory_mut(|m| m.toggle_popup(popup_id));
-    }
-
-    egui::popup_below_widget(
-        ui,
-        popup_id,
-        &resp,
-        PopupCloseBehavior::CloseOnClickOutside,
-        |ui| {
-            draw_quick_env_contents(ui, data, commands);
-        },
-    );
-}
-
-fn draw_display_settings_popover(
-    ui: &mut egui::Ui,
-    state: &mut EditorUiState,
-    data: &EditorUiContext<'_>,
-    commands: &mut Vec<EditorUiCommand>,
-) {
-    let label = format!("Aa {:.0}", state.font_size_px);
-    let popup_id = ui.make_persistent_id("mp_display_settings_popup");
-    let resp = icon_text_button(
-        ui,
-        false,
-        IconKind::FontSize,
-        &label,
-        GLASS_TEXT,
-        "글꼴 크기 · UI 배율 설정",
-    );
-    if resp.clicked() {
-        ui.memory_mut(|m| m.toggle_popup(popup_id));
-    }
-
-    egui::popup_below_widget(
-        ui,
-        popup_id,
-        &resp,
-        PopupCloseBehavior::CloseOnClickOutside,
-        |ui| {
-            ui.set_min_width(240.0);
-            ui.strong("화면 표시 설정");
-            ui.separator();
-            draw_font_size_controls(ui, state, data.repo.root(), true);
-            ui.separator();
-            draw_ui_scale_controls(ui, state, data.repo.root(), commands);
-        },
-    );
-}
-
-fn draw_quick_env_contents(
-    ui: &mut egui::Ui,
-    data: &EditorUiContext<'_>,
-    commands: &mut Vec<EditorUiCommand>,
-) {
-    ui.set_min_width(248.0);
-    ui.strong("빠른 환경 설정");
-    ui.separator();
-
-    ui.add_enabled_ui(!data.env_locks.light_level, |ui| {
-        let mut bright = 5u8.saturating_sub(data.options.light_level.min(5)) as i32;
-        if ui
-            .add(egui::Slider::new(&mut bright, 0..=5).text("실내 밝기 (L0..L5)"))
-            .changed()
-        {
-            let next_level = (5 - bright.clamp(0, 5)) as u8;
-            commands.push(EditorUiCommand::SetLightLevel(next_level));
-        }
-    });
-
-    ui.add_enabled_ui(!data.env_locks.eorzea_time, |ui| {
-        let mut hour = data.options.eorzea_hour.rem_euclid(24.0);
-        if ui
-            .add(
-                egui::Slider::new(&mut hour, 0.0..=24.0)
-                    .step_by(0.25)
-                    .text("에오르제아 시간"),
-            )
-            .changed()
-        {
-            commands.push(EditorUiCommand::SetEorzeaHour(hour));
-        }
-        ui.horizontal(|ui| {
-            for (lbl, hr) in [
-                ("07:00", 7.0),
-                ("12:00", 12.0),
-                ("17:30", 17.5),
-                ("00:00", 0.0),
-            ] {
-                if ui.small_button(lbl).clicked() {
-                    commands.push(EditorUiCommand::SetEorzeaHour(hr));
-                }
-            }
-        });
-    });
-
-    let weather_cat = data.weather_catalog;
-    if weather_cat.zone_weathers.len() > 1 {
-        ui.add_enabled_ui(!data.env_locks.weather, |ui| {
-            let mut wid = data.options.weather_id;
-            let mut changed = false;
-            egui::ComboBox::from_id_salt("mp_quick_weather")
-                .selected_text(weather_cat.label(wid))
-                .show_ui(ui, |ui| {
-                    for w in &weather_cat.zone_weathers {
-                        if ui
-                            .selectable_value(&mut wid, w.id, weather_cat.label(w.id))
-                            .changed()
-                        {
-                            changed = true;
-                        }
-                    }
-                });
-            if changed {
-                commands.push(EditorUiCommand::SetWeatherId(wid));
-            }
-        });
-    } else {
-        ui.label(
-            RichText::new(format!(
-                "날씨: {}",
-                weather_cat.label(data.options.weather_id)
-            ))
-            .small()
-            .color(GLASS_MUTED),
-        );
-    }
-
-    ui.separator();
-    let mut light_helpers = data.show_light_helpers;
-    if ui.checkbox(&mut light_helpers, "광원 헬퍼 표시").changed() {
-        commands.push(EditorUiCommand::SetShowLightHelpers(light_helpers));
-    }
-    let mut snap_grid = data.show_snap_grid;
-    if ui.checkbox(&mut snap_grid, "스냅 그리드 표시").changed() {
-        commands.push(EditorUiCommand::SetShowSnapGrid(snap_grid));
-    }
-}
-
-fn draw_options_button(ui: &mut egui::Ui, state: &mut EditorUiState) {
-    if icon_text_button(
-        ui,
-        state.options_modal_open,
-        IconKind::Gear,
-        "설정",
-        if state.options_modal_open {
-            GLASS_ACCENT
-        } else {
-            GLASS_TEXT
-        },
-        "화면 · 그래픽 · 인터페이스 · 카메라 설정",
-    )
-    .clicked()
-    {
-        state.options_modal_open = !state.options_modal_open;
-    }
-}
-
-fn draw_right_dock_toggle_button(ui: &mut egui::Ui, state: &mut EditorUiState) {
-    let btn_h = (state.font_size_px + 8.0).round().max(22.0);
-    let btn_size = Vec2::new((btn_h + 4.0).max(26.0), btn_h);
-    let tooltip = if state.right_dock_open {
-        "우측 패널 접기 (Ctrl+3)"
-    } else {
-        "우측 패널 펼치기 (Ctrl+3)"
-    };
-    if selectable_icon_button(
-        ui,
-        state.right_dock_open,
-        IconKind::PanelRight,
-        btn_size,
-        GLASS_TEXT,
-        tooltip,
-    )
-    .clicked()
-    {
-        state.right_dock_open = !state.right_dock_open;
-    }
-}
-
-fn draw_view_mode_button(
-    ui: &mut egui::Ui,
-    font_size_px: f32,
-    commands: &mut Vec<EditorUiCommand>,
-) {
-    let btn_h = (font_size_px + 8.0).round().max(22.0);
-    let btn_size = Vec2::new((btn_h + 4.0).max(26.0), btn_h);
-    if icon_button(
-        ui,
-        IconKind::HudHide,
-        btn_size,
-        GLASS_TEXT,
-        true,
-        "HUD 숨기기 / 표시 (Tab · Esc로 복귀)",
-    )
-    .clicked()
-    {
-        commands.push(EditorUiCommand::SetWorkspaceMode(WorkspaceMode::View));
-    }
 }

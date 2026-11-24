@@ -5,9 +5,11 @@ use egui::{
     Color32, CornerRadius, FontId, Pos2, Rect, Response, Sense, Shape, Stroke, TextStyle, Vec2,
 };
 
+use crate::catalog::types::CatalogRole;
+
 use super::{
-    DEFAULT_FONT_SIZE_PX, GLASS_ACCENT, GLASS_BORDER, GLASS_CARD_BG, GLASS_CARD_SELECTED,
-    GLASS_MUTED, GLASS_TEXT,
+    DEFAULT_FONT_SIZE_PX, GLASS_ACCENT, GLASS_BORDER, GLASS_BTN_ACTIVE, GLASS_BTN_BG,
+    GLASS_BTN_HOVER, GLASS_BTN_STROKE, GLASS_CARD_SELECTED, GLASS_MUTED, GLASS_TEXT,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -18,7 +20,6 @@ pub enum IconKind {
     ChevronDown,
     ChevronLeft,
     ChevronRight,
-    PanelRight,
     Close,
     Eye,
     EyeOff,
@@ -30,11 +31,37 @@ pub enum IconKind {
     Ungroup,
     Check,
     NoDye,
-    FontSize,
     HudHide,
     Star,
     StarOutline,
     Gear,
+    Search,
+    Outliner,
+    Fixtures,
+    Presets,
+    RoleStructure,
+    RoleWindowsDrapes,
+    RoleLighting,
+    RoleSeatingBeds,
+    RoleTablesStorage,
+    RoleNatureGreenery,
+    RoleWallFabric,
+    RoleFoodProps,
+    RoleFunctionalNpc,
+}
+
+pub const fn role_icon_kind(role: CatalogRole) -> IconKind {
+    match role {
+        CatalogRole::Structure => IconKind::RoleStructure,
+        CatalogRole::WindowsDrapes => IconKind::RoleWindowsDrapes,
+        CatalogRole::Lighting => IconKind::RoleLighting,
+        CatalogRole::SeatingBeds => IconKind::RoleSeatingBeds,
+        CatalogRole::TablesStorage => IconKind::RoleTablesStorage,
+        CatalogRole::NatureGreenery => IconKind::RoleNatureGreenery,
+        CatalogRole::WallFabric => IconKind::RoleWallFabric,
+        CatalogRole::FoodProps => IconKind::RoleFoodProps,
+        CatalogRole::FunctionalNpc => IconKind::RoleFunctionalNpc,
+    }
 }
 
 struct IconCanvas {
@@ -92,7 +119,6 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Co
         IconKind::ChevronRight => {
             c.path(painter, &[(0.36, 0.22), (0.66, 0.50), (0.36, 0.78)], false);
         }
-        IconKind::PanelRight => paint_panel_right(painter, &c, color),
         IconKind::Close => {
             painter.line_segment([c.pt(0.24, 0.24), c.pt(0.76, 0.76)], c.stroke);
             painter.line_segment([c.pt(0.76, 0.24), c.pt(0.24, 0.76)], c.stroke);
@@ -109,11 +135,23 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Co
         IconKind::Sun => paint_sun(painter, &c, color),
         IconKind::Ungroup => paint_ungroup(painter, &c),
         IconKind::NoDye => paint_no_dye(painter, &c),
-        IconKind::FontSize => paint_font_size(painter, &c),
         IconKind::HudHide => paint_hud_hide(painter, &c, color),
         IconKind::Star => paint_star(painter, &c, color, true),
         IconKind::StarOutline => paint_star(painter, &c, color, false),
         IconKind::Gear => paint_gear(painter, &c, color),
+        IconKind::Search => paint_search(painter, &c),
+        IconKind::Outliner => paint_outliner(painter, &c, color),
+        IconKind::Fixtures => paint_fixtures(painter, &c),
+        IconKind::Presets => paint_presets(painter, &c, color),
+        IconKind::RoleStructure => paint_role_structure(painter, &c),
+        IconKind::RoleWindowsDrapes => paint_role_windows(painter, &c),
+        IconKind::RoleLighting => paint_role_lighting(painter, &c, color),
+        IconKind::RoleSeatingBeds => paint_role_seating(painter, &c, color),
+        IconKind::RoleTablesStorage => paint_role_tables(painter, &c, color),
+        IconKind::RoleNatureGreenery => paint_role_nature(painter, &c, color),
+        IconKind::RoleWallFabric => paint_role_wall_fabric(painter, &c),
+        IconKind::RoleFoodProps => paint_role_food_props(painter, &c, color),
+        IconKind::RoleFunctionalNpc => paint_role_functional_npc(painter, &c, color),
     }
 }
 
@@ -271,13 +309,6 @@ fn paint_no_dye(painter: &egui::Painter, c: &IconCanvas) {
     );
 }
 
-fn paint_font_size(painter: &egui::Painter, c: &IconCanvas) {
-    c.path(painter, &[(0.12, 0.80), (0.35, 0.20), (0.58, 0.80)], false);
-    painter.line_segment([c.pt(0.20, 0.61), c.pt(0.50, 0.61)], c.stroke);
-    c.path(painter, &[(0.62, 0.80), (0.76, 0.44), (0.90, 0.80)], false);
-    painter.line_segment([c.pt(0.67, 0.68), c.pt(0.85, 0.68)], c.stroke);
-}
-
 fn paint_hud_hide(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
     c.path(painter, &[(0.12, 0.30), (0.12, 0.14), (0.28, 0.14)], false);
     c.path(painter, &[(0.72, 0.14), (0.88, 0.14), (0.88, 0.30)], false);
@@ -355,21 +386,206 @@ fn paint_gear(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
     painter.circle_stroke(center, r_mid, Stroke::new(ring_w, color));
 }
 
-fn paint_panel_right(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
-    let outer = c.rect(0.14, 0.18, 0.86, 0.82);
-    let right_pane = c.rect(0.60, 0.18, 0.86, 0.82);
-    painter.rect_filled(
-        right_pane,
-        CornerRadius::same(1),
-        color.gamma_multiply(0.28),
+fn paint_search(painter: &egui::Painter, c: &IconCanvas) {
+    painter.circle_stroke(c.pt(0.42, 0.42), c.side * 0.26, c.stroke);
+    painter.line_segment([c.pt(0.61, 0.61), c.pt(0.85, 0.85)], c.stroke);
+}
+
+fn paint_outliner(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    let r = (c.side * 0.065).max(1.2);
+    painter.circle_filled(c.pt(0.18, 0.25), r, color);
+    painter.line_segment([c.pt(0.34, 0.25), c.pt(0.84, 0.25)], c.stroke);
+    painter.circle_filled(c.pt(0.26, 0.50), r, color);
+    painter.line_segment([c.pt(0.42, 0.50), c.pt(0.84, 0.50)], c.stroke);
+    painter.circle_filled(c.pt(0.18, 0.75), r, color);
+    painter.line_segment([c.pt(0.34, 0.75), c.pt(0.84, 0.75)], c.stroke);
+}
+
+fn paint_fixtures(painter: &egui::Painter, c: &IconCanvas) {
+    c.path(painter, &[(0.12, 0.46), (0.50, 0.16), (0.88, 0.46)], false);
+    c.path(
+        painter,
+        &[(0.24, 0.46), (0.24, 0.84), (0.76, 0.84), (0.76, 0.46)],
+        false,
     );
+    c.path(
+        painter,
+        &[(0.42, 0.84), (0.42, 0.58), (0.58, 0.58), (0.58, 0.84)],
+        false,
+    );
+}
+
+fn paint_presets(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    let poly = vec![
+        c.pt(0.14, 0.24),
+        c.pt(0.42, 0.24),
+        c.pt(0.50, 0.34),
+        c.pt(0.86, 0.34),
+        c.pt(0.86, 0.80),
+        c.pt(0.14, 0.80),
+    ];
+    painter.add(Shape::Path(PathShape {
+        points: poly,
+        closed: true,
+        fill: color.gamma_multiply(0.14),
+        stroke: c.stroke.into(),
+    }));
+}
+
+fn paint_role_structure(painter: &egui::Painter, c: &IconCanvas) {
+    painter.line_segment([c.pt(0.14, 0.22), c.pt(0.86, 0.22)], c.stroke);
+    painter.line_segment([c.pt(0.14, 0.82), c.pt(0.86, 0.82)], c.stroke);
+    painter.line_segment([c.pt(0.26, 0.22), c.pt(0.26, 0.82)], c.stroke);
+    painter.line_segment([c.pt(0.50, 0.22), c.pt(0.50, 0.82)], c.stroke);
+    painter.line_segment([c.pt(0.74, 0.22), c.pt(0.74, 0.82)], c.stroke);
+}
+
+fn paint_role_windows(painter: &egui::Painter, c: &IconCanvas) {
+    let frame = c.rect(0.18, 0.16, 0.82, 0.84);
     painter.rect_stroke(
-        outer,
+        frame,
         CornerRadius::same(2),
         c.stroke,
         egui::StrokeKind::Middle,
     );
-    painter.line_segment([c.pt(0.60, 0.18), c.pt(0.60, 0.82)], c.stroke);
+    painter.line_segment([c.pt(0.50, 0.16), c.pt(0.50, 0.84)], c.stroke);
+    painter.line_segment([c.pt(0.18, 0.50), c.pt(0.82, 0.50)], c.stroke);
+}
+
+fn paint_role_lighting(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    let shade = vec![
+        c.pt(0.24, 0.52),
+        c.pt(0.34, 0.24),
+        c.pt(0.66, 0.24),
+        c.pt(0.76, 0.52),
+    ];
+    painter.add(Shape::Path(PathShape {
+        points: shade,
+        closed: true,
+        fill: color.gamma_multiply(0.18),
+        stroke: c.stroke.into(),
+    }));
+    painter.line_segment([c.pt(0.50, 0.14), c.pt(0.50, 0.24)], c.stroke);
+    painter.line_segment([c.pt(0.50, 0.52), c.pt(0.50, 0.82)], c.stroke);
+    painter.line_segment([c.pt(0.32, 0.82), c.pt(0.68, 0.82)], c.stroke);
+}
+
+fn paint_role_seating(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    let seat = c.rect(0.22, 0.52, 0.78, 0.72);
+    painter.rect_filled(seat, CornerRadius::same(1), color.gamma_multiply(0.18));
+    c.path(
+        painter,
+        &[(0.24, 0.52), (0.24, 0.24), (0.76, 0.24), (0.76, 0.52)],
+        false,
+    );
+    c.path(
+        painter,
+        &[
+            (0.14, 0.44),
+            (0.22, 0.44),
+            (0.22, 0.72),
+            (0.78, 0.72),
+            (0.78, 0.44),
+            (0.86, 0.44),
+        ],
+        false,
+    );
+    painter.line_segment([c.pt(0.22, 0.52), c.pt(0.78, 0.52)], c.stroke);
+    painter.line_segment([c.pt(0.24, 0.72), c.pt(0.24, 0.84)], c.stroke);
+    painter.line_segment([c.pt(0.76, 0.72), c.pt(0.76, 0.84)], c.stroke);
+}
+
+fn paint_role_tables(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    painter.line_segment([c.pt(0.12, 0.30), c.pt(0.88, 0.30)], c.stroke);
+    let apron = c.rect(0.18, 0.30, 0.82, 0.50);
+    painter.rect_filled(apron, CornerRadius::same(1), color.gamma_multiply(0.16));
+    painter.rect_stroke(
+        apron,
+        CornerRadius::same(1),
+        c.stroke,
+        egui::StrokeKind::Middle,
+    );
+    painter.circle_filled(c.pt(0.50, 0.40), (c.side * 0.05).max(1.0), color);
+    painter.line_segment([c.pt(0.22, 0.50), c.pt(0.22, 0.82)], c.stroke);
+    painter.line_segment([c.pt(0.78, 0.50), c.pt(0.78, 0.82)], c.stroke);
+}
+
+fn paint_role_nature(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    let leaf = vec![
+        c.pt(0.22, 0.78),
+        c.pt(0.22, 0.44),
+        c.pt(0.44, 0.22),
+        c.pt(0.80, 0.18),
+        c.pt(0.78, 0.54),
+        c.pt(0.56, 0.76),
+    ];
+    painter.add(Shape::Path(PathShape {
+        points: leaf,
+        closed: true,
+        fill: color.gamma_multiply(0.18),
+        stroke: c.stroke.into(),
+    }));
+    painter.line_segment([c.pt(0.16, 0.84), c.pt(0.64, 0.36)], c.stroke);
+}
+
+fn paint_role_wall_fabric(painter: &egui::Painter, c: &IconCanvas) {
+    c.path(painter, &[(0.34, 0.28), (0.50, 0.14), (0.66, 0.28)], false);
+    let frame = c.rect(0.18, 0.28, 0.82, 0.82);
+    painter.rect_stroke(
+        frame,
+        CornerRadius::same(2),
+        c.stroke,
+        egui::StrokeKind::Middle,
+    );
+    c.path(
+        painter,
+        &[
+            (0.26, 0.72),
+            (0.43, 0.48),
+            (0.57, 0.64),
+            (0.68, 0.53),
+            (0.76, 0.72),
+        ],
+        false,
+    );
+}
+
+fn paint_role_food_props(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    painter.line_segment([c.pt(0.12, 0.76), c.pt(0.88, 0.76)], c.stroke);
+    let dome = vec![
+        c.pt(0.20, 0.76),
+        c.pt(0.24, 0.50),
+        c.pt(0.36, 0.36),
+        c.pt(0.50, 0.32),
+        c.pt(0.64, 0.36),
+        c.pt(0.76, 0.50),
+        c.pt(0.80, 0.76),
+    ];
+    painter.add(Shape::Path(PathShape {
+        points: dome,
+        closed: true,
+        fill: color.gamma_multiply(0.16),
+        stroke: c.stroke.into(),
+    }));
+    painter.circle_filled(c.pt(0.50, 0.24), (c.side * 0.065).max(1.2), color);
+}
+
+fn paint_role_functional_npc(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    painter.circle_stroke(c.pt(0.50, 0.30), c.side * 0.15, c.stroke);
+    let body = vec![
+        c.pt(0.20, 0.82),
+        c.pt(0.24, 0.62),
+        c.pt(0.38, 0.54),
+        c.pt(0.62, 0.54),
+        c.pt(0.76, 0.62),
+        c.pt(0.80, 0.82),
+    ];
+    painter.add(Shape::Path(PathShape {
+        points: body,
+        closed: true,
+        fill: color.gamma_multiply(0.16),
+        stroke: c.stroke.into(),
+    }));
 }
 
 pub fn icon_button(
@@ -387,16 +603,18 @@ pub fn icon_button(
     };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let bg = if !enabled {
-        Color32::from_rgba_premultiplied(20, 24, 33, 150)
+        Color32::from_rgba_unmultiplied(24, 28, 38, 120)
     } else if resp.is_pointer_button_down_on() {
-        GLASS_CARD_SELECTED
+        GLASS_BTN_ACTIVE
     } else if resp.hovered() {
-        Color32::from_rgba_premultiplied(40, 48, 66, 230)
+        GLASS_BTN_HOVER
     } else {
-        GLASS_CARD_BG
+        GLASS_BTN_BG
     };
     let border = if enabled && resp.hovered() {
         GLASS_ACCENT
+    } else if enabled {
+        GLASS_BTN_STROKE
     } else {
         GLASS_BORDER
     };
@@ -467,14 +685,14 @@ pub fn selectable_icon_button(
     let bg = if selected {
         GLASS_CARD_SELECTED
     } else if resp.hovered() {
-        Color32::from_rgba_premultiplied(40, 48, 66, 210)
+        GLASS_BTN_HOVER.gamma_multiply(0.82)
     } else {
         Color32::TRANSPARENT
     };
     let border = if selected {
         GLASS_ACCENT
     } else if resp.hovered() {
-        GLASS_BORDER
+        GLASS_BTN_STROKE
     } else {
         Color32::TRANSPARENT
     };
@@ -553,6 +771,7 @@ pub fn dropdown_title_button(
     ui: &mut egui::Ui,
     text: &str,
     color: Color32,
+    max_text_w: f32,
     tooltip: &str,
 ) -> Response {
     let font_id = button_font(ui);
@@ -562,18 +781,13 @@ pub fn dropdown_title_button(
     let chevron_side = (font_h * 0.72).clamp(9.0, 15.0);
     let gap = 5.0;
     let btn_h = (font_h + 8.0).round().max(22.0);
-    let max_text_w = 210.0;
-    let text_w = galley.size().x.min(max_text_w);
+    let text_w = galley.size().x.min(max_text_w.max(48.0));
     let btn_w = (pad_x * 2.0 + text_w + gap + chevron_side).ceil();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(btn_w, btn_h), Sense::click());
 
     let painter = ui.painter();
     if resp.hovered() {
-        painter.rect_filled(
-            rect,
-            CornerRadius::same(5),
-            Color32::from_rgba_premultiplied(40, 48, 66, 215),
-        );
+        painter.rect_filled(rect, CornerRadius::same(5), GLASS_BTN_HOVER);
     }
     let text_clip = Rect::from_min_max(
         Pos2::new(rect.left() + pad_x, rect.top()),
@@ -599,14 +813,14 @@ pub fn dropdown_box_button(ui: &mut egui::Ui, text: &str, size: Vec2, tooltip: &
         .layout_no_wrap(text.to_owned(), font_id, GLASS_TEXT);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let bg = if resp.hovered() {
-        Color32::from_rgba_premultiplied(40, 48, 64, 230)
+        GLASS_BTN_HOVER
     } else {
-        GLASS_CARD_BG
+        GLASS_BTN_BG
     };
     let border = if resp.hovered() {
         GLASS_ACCENT
     } else {
-        GLASS_BORDER
+        GLASS_BTN_STROKE
     };
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(5), bg);
@@ -637,17 +851,6 @@ pub fn dropdown_box_button(ui: &mut egui::Ui, text: &str, size: Vec2, tooltip: &
     paint_icon(painter, chevron_rect, IconKind::ChevronDown, GLASS_MUTED);
 
     attach_tooltip(resp, true, tooltip)
-}
-
-pub fn icon_text_button(
-    ui: &mut egui::Ui,
-    selected: bool,
-    kind: IconKind,
-    text: &str,
-    icon_color: Color32,
-    tooltip: &str,
-) -> Response {
-    draw_icon_text_button_impl(ui, selected, kind, text, icon_color, tooltip, false)
 }
 
 pub fn icon_text_full_width_button(
@@ -689,14 +892,14 @@ fn draw_icon_text_button_impl(
     let bg = if selected {
         GLASS_CARD_SELECTED
     } else if resp.hovered() {
-        Color32::from_rgba_premultiplied(40, 48, 66, 230)
+        GLASS_BTN_HOVER
     } else {
-        GLASS_CARD_BG
+        GLASS_BTN_BG
     };
     let border = if selected || resp.hovered() {
         GLASS_ACCENT
     } else {
-        GLASS_BORDER
+        GLASS_BTN_STROKE
     };
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(5), bg);

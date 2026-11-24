@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use egui::{
-    Context as EguiContext, CursorIcon, Event, FontData, FontDefinitions, FontFamily, ImeEvent,
-    Modifiers, MouseWheelUnit, OutputCommand, PointerButton, Pos2, RawInput, Rect, Vec2,
-    ViewportId,
+    Color32, Context as EguiContext, CursorIcon, Event, FontData, FontDefinitions, FontFamily,
+    ImeEvent, Modifiers, MouseWheelUnit, OutputCommand, PointerButton, Pos2, RawInput, Rect,
+    Stroke, Vec2, ViewportId,
 };
 use glam::Vec3;
 use windows::Win32::Graphics::Direct3D11::{
@@ -155,11 +155,7 @@ impl UiOverlay {
         let ctx = EguiContext::default();
 
         configure_fonts(&ctx);
-
-        let mut visuals = egui::Visuals::dark();
-        visuals.window_fill = egui::Color32::from_rgba_unmultiplied(16, 18, 24, 215);
-        visuals.panel_fill = visuals.window_fill;
-        ctx.set_visuals(visuals);
+        apply_editor_visuals(&ctx);
 
         let d3d = UiD3dBackend::new(device)?;
 
@@ -567,4 +563,44 @@ pub(crate) fn build_ui_font_definitions() -> FontDefinitions {
 
 fn configure_fonts(ctx: &EguiContext) {
     ctx.set_fonts(build_ui_font_definitions());
+}
+
+pub(crate) fn apply_editor_visuals(ctx: &EguiContext) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.window_fill = editor::GLASS_OVERLAY_BG;
+    visuals.panel_fill = editor::GLASS_HUD_BG;
+    visuals.faint_bg_color = editor::GLASS_SECTION_BG;
+    visuals.extreme_bg_color = editor::GLASS_INPUT_BG;
+    visuals.window_stroke = Stroke::new(1.0, editor::GLASS_BORDER);
+    visuals.popup_shadow = egui::epaint::Shadow::NONE;
+
+    visuals.widgets.noninteractive.bg_fill = Color32::TRANSPARENT;
+    visuals.widgets.noninteractive.weak_bg_fill = Color32::TRANSPARENT;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, editor::GLASS_BORDER);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, editor::GLASS_TEXT);
+
+    visuals.widgets.inactive.bg_fill = editor::GLASS_BTN_BG;
+    visuals.widgets.inactive.weak_bg_fill = editor::GLASS_BTN_BG;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, editor::GLASS_BTN_STROKE);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, editor::GLASS_TEXT);
+
+    visuals.widgets.hovered.bg_fill = editor::GLASS_BTN_HOVER;
+    visuals.widgets.hovered.weak_bg_fill = editor::GLASS_BTN_HOVER;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, editor::GLASS_ACCENT.gamma_multiply(0.75));
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.2, Color32::WHITE);
+
+    visuals.widgets.active.bg_fill = editor::GLASS_BTN_ACTIVE;
+    visuals.widgets.active.weak_bg_fill = editor::GLASS_BTN_ACTIVE;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, editor::GLASS_ACCENT);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.5, Color32::WHITE);
+
+    visuals.widgets.open.bg_fill = editor::GLASS_BTN_ACTIVE;
+    visuals.widgets.open.weak_bg_fill = editor::GLASS_BTN_ACTIVE;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, editor::GLASS_ACCENT);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+
+    visuals.selection.bg_fill = editor::GLASS_CARD_SELECTED;
+    visuals.selection.stroke = Stroke::new(1.0, editor::GLASS_ACCENT);
+
+    ctx.set_visuals(visuals);
 }

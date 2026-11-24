@@ -11,9 +11,10 @@ use crate::scene::ids::{GroupId, ObjectId, ZoneScope};
 
 use super::dye_picker::stain_color32;
 use super::icons::{IconKind, frameless_icon_button};
+use super::top_bar::{draw_slot_counter, draw_zone_pill};
 use super::{
     DEFAULT_FONT_SIZE_PX, EditorUiCommand, EditorUiContext, EditorUiState, GLASS_ACCENT,
-    GLASS_AMBER, GLASS_BORDER, GLASS_CARD_BG, GLASS_CARD_SELECTED, GLASS_DANGER, GLASS_MUTED,
+    GLASS_AMBER, GLASS_BORDER, GLASS_CARD_SELECTED, GLASS_DANGER, GLASS_INPUT_STROKE, GLASS_MUTED,
     GLASS_TEXT, OutlinerDrawerState, OutlinerFilter, OutlinerSort, clamp_font_size, draw_icon_tile,
     matches_folded_query, resolve_object_name,
 };
@@ -46,99 +47,146 @@ pub fn draw_outliner_drawer(
     let scope = data.session.active_scope();
     let objects = data.session.document.scope_objects(scope);
     let groups = data.session.document.scope_groups(scope);
+    let selected_count = data.session.selection.len();
     let hidden_count = objects.iter().filter(|o| o.hidden).count();
 
-    draw_outliner_header(
-        ui,
-        objects.len(),
-        data.session.selection.len(),
-        hidden_count,
-        commands,
-    );
+    draw_outliner_header(ui, objects.len(), selected_count);
     draw_outliner_search_and_filter(ui, state);
-    ui.separator();
+    ui.add_space(4.0);
+
+    let font_size = clamp_font_size(state.font_size_px);
+    let has_actions = selected_count > 0 || hidden_count > 0;
+    let footer_row_h = (font_size + 8.0).round().clamp(22.0, 28.0);
+    let footer_h = if has_actions {
+        footer_row_h * 2.0 + 12.0
+    } else {
+        footer_row_h + 10.0
+    };
+    let list_h = (ui.available_height() - footer_h).max(32.0);
 
     let rows = build_visible_rows(state, data, objects, groups, scope);
     if rows.is_empty() {
-        ui.add_space(16.0);
-        ui.centered_and_justified(|ui| {
-            ui.colored_label(GLASS_MUTED, "표시할 배치 가구가 없습니다.");
+        let avail_w = ui.available_width();
+        ui.allocate_ui(Vec2::new(avail_w, list_h), |ui| {
+            ui.centered_and_justified(|ui| {
+                ui.colored_label(GLASS_MUTED, "표시할 배치 가구가 없습니다.");
+            });
         });
-        return;
-    }
+    } else {
+        let visible_obj_ids: Vec<ObjectId> = rows
+            .iter()
+            .filter_map(|r| match r {
+                OutlinerRow::Object { obj_idx, .. } => Some(objects[*obj_idx].id),
+                OutlinerRow::Group { .. } => None,
+            })
+            .collect();
+        let row_h = outliner_row_height(font_size);
 
-    let visible_obj_ids: Vec<ObjectId> = rows
-        .iter()
-        .filter_map(|r| match r {
-            OutlinerRow::Object { obj_idx, .. } => Some(objects[*obj_idx].id),
-            OutlinerRow::Group { .. } => None,
-        })
-        .collect();
-
-    let font_size = clamp_font_size(state.font_size_px);
-    let row_h = outliner_row_height(font_size);
-
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = OUTLINER_ROW_SPACING_Y;
-        egui::ScrollArea::vertical()
-            .id_salt("mp_outliner_scroll")
-            .auto_shrink([false, false])
-            .show_rows(ui, row_h, rows.len(), |ui, range| {
-                for row in &rows[range] {
-                    match row {
-                        OutlinerRow::Group {
-                            group_idx,
-                            member_ids,
-                        } => {
-                            draw_group_row(
-                                ui,
-                                &groups[*group_idx],
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = OUTLINER_ROW_SPACING_Y;
+            egui::ScrollArea::vertical()
+                .id_salt("mp_outliner_scroll")
+                .max_height(list_h)
+                .auto_shrink([false, false])
+                .show_rows(ui, row_h, rows.len(), |ui, range| {
+                    for row in &rows[range] {
+                        match row {
+                            OutlinerRow::Group {
+                                group_idx,
                                 member_ids,
-                                font_size,
-                                data,
-                                commands,
-                            );
-                        }
-                        OutlinerRow::Object { obj_idx, indented } => {
-                            draw_object_row(
-                                ui,
-                                &objects[*obj_idx],
-                                *indented,
-                                &visible_obj_ids,
-                                state,
-                                data,
-                                commands,
-                            );
+                            } => {
+                                draw_group_row(
+                                    ui,
+                                    &groups[*group_idx],
+                                    member_ids,
+                                    font_size,
+                                    data,
+                                    commands,
+                                );
+                            }
+                            OutlinerRow::Object { obj_idx, indented } => {
+                                draw_object_row(
+                                    ui,
+                                    &objects[*obj_idx],
+                                    *indented,
+                                    &visible_obj_ids,
+                                    state,
+                                    data,
+                                    commands,
+                                );
+                            }
                         }
                     }
-                }
-            });
+                });
+        });
+    }
+
+    draw_outliner_footer(
+        ui,
+        data,
+        selected_count,
+        hidden_count,
+        footer_row_h,
+        commands,
+    );
+}
+
+fn draw_outliner_header(ui: &mut egui::Ui, total: usize, selected: usize) {
+    ui.horizontal(|ui| {
+        ui.strong("아웃라이너");
+        let summary = if selected > 0 {
+            format!("{total}개 · 선택 {selected}")
+        } else {
+            format!("{total}개")
+        };
+        ui.label(RichText::new(summary).small().color(GLASS_MUTED));
     });
 }
 
-fn draw_outliner_header(
+fn draw_outliner_footer(
     ui: &mut egui::Ui,
-    total: usize,
+    data: &EditorUiContext<'_>,
     selected: usize,
     hidden: usize,
+    row_h: f32,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    ui.horizontal(|ui| {
-        ui.strong("아웃라이너");
-        ui.label(
-            RichText::new(format!("{total}개 (선택 {selected})"))
-                .small()
-                .color(GLASS_MUTED),
+    ui.add_space(2.0);
+    let sep_rect = ui.allocate_space(Vec2::new(ui.available_width(), 1.0)).1;
+    ui.painter().line_segment(
+        [sep_rect.left_center(), sep_rect.right_center()],
+        Stroke::new(1.0, GLASS_BORDER),
+    );
+    ui.add_space(3.0);
+
+    if selected > 0 || hidden > 0 {
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), row_h),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if selected > 0 && ui.small_button("선택해제").clicked() {
+                    commands.push(EditorUiCommand::ClearSelection);
+                }
+                if hidden > 0 && ui.small_button("모두표시").clicked() {
+                    commands.push(EditorUiCommand::UnhideAll);
+                }
+            },
         );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if selected > 0 && ui.small_button("선택해제").clicked() {
-                commands.push(EditorUiCommand::ClearSelection);
-            }
-            if hidden > 0 && ui.small_button("모두표시").clicked() {
-                commands.push(EditorUiCommand::UnhideAll);
-            }
-        });
-    });
+    }
+
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), row_h),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            draw_slot_counter(ui, data);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                draw_zone_pill(ui, data, commands);
+            });
+        },
+    );
 }
 
 fn draw_outliner_search_and_filter(ui: &mut egui::Ui, state: &mut EditorUiState) {
@@ -152,11 +200,14 @@ fn draw_outliner_search_and_filter(ui: &mut egui::Ui, state: &mut EditorUiState)
                 clear_side + 6.0
             })
         .max(100.0);
-        ui.add(
-            egui::TextEdit::singleline(&mut state.outliner.search)
-                .desired_width(w)
-                .hint_text("배치 가구 · 라벨 · 그룹 검색..."),
-        );
+        ui.scope(|ui| {
+            ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, GLASS_INPUT_STROKE);
+            ui.add(
+                egui::TextEdit::singleline(&mut state.outliner.search)
+                    .desired_width(w)
+                    .hint_text("배치 가구 · 그룹 검색..."),
+            );
+        });
         if !state.outliner.search.is_empty()
             && frameless_icon_button(
                 ui,
@@ -411,11 +462,6 @@ pub(crate) fn draw_group_row(
     let any_selected = member_ids
         .iter()
         .any(|id| data.session.selection.contains(*id));
-    let bg = if any_selected {
-        GLASS_CARD_SELECTED
-    } else {
-        GLASS_CARD_BG
-    };
     let row_h = outliner_row_height(font_size_px);
     let btn_side = (row_h - 6.0).clamp(18.0, 26.0);
 
@@ -426,6 +472,14 @@ pub(crate) fn draw_group_row(
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.spacing_mut().interact_size.y = btn_side;
             let row_rect = ui.max_rect();
+            let row_hovered = ui.rect_contains_pointer(row_rect);
+            let bg = if any_selected {
+                GLASS_CARD_SELECTED
+            } else if row_hovered {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 16)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 8)
+            };
             ui.painter()
                 .rect_filled(row_rect, CornerRadius::same(4), bg);
             ui.add_space(4.0);
@@ -571,11 +625,6 @@ pub(crate) fn draw_object_row(
         .unwrap_or(0);
     let name = resolve_object_name(obj, scope, data.catalog);
 
-    let bg = if selected {
-        GLASS_CARD_SELECTED
-    } else {
-        Color32::TRANSPARENT
-    };
     let font_size = clamp_font_size(state.font_size_px);
     let row_h = outliner_row_height(font_size);
     let icon_side = (row_h - 8.0).clamp(18.0, 28.0);
@@ -588,6 +637,13 @@ pub(crate) fn draw_object_row(
             ui.spacing_mut().item_spacing.x = 5.0;
             ui.spacing_mut().interact_size.y = btn_side;
             let row_rect = ui.max_rect();
+            let bg = if selected {
+                GLASS_CARD_SELECTED
+            } else if ui.rect_contains_pointer(row_rect) {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 14)
+            } else {
+                Color32::TRANSPARENT
+            };
             if bg != Color32::TRANSPARENT {
                 ui.painter()
                     .rect_filled(row_rect, CornerRadius::same(4), bg);

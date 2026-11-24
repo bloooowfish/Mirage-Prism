@@ -22,14 +22,16 @@ use crate::renderer::camera::Camera;
 use crate::scene::ids::{GroupId, HouseSize, HousingDistrict, ObjectId, ZoneScope};
 use crate::ui::editor::catalog_drawer::{
     CATALOG_GRID_SPACING, CatalogLangChoices, CatalogTileFlags, catalog_grid_tile_height,
-    catalog_role_label, catalog_sort_label, draw_catalog_toolbar_measured, draw_grid_tile,
+    catalog_role_label, catalog_sort_label, draw_catalog_grid_entries,
+    draw_catalog_toolbar_measured, draw_grid_tile,
 };
 use crate::ui::editor::dye_picker::{
     DyePickerEnv, DyeSearchSlot, collect_favorite_entries_with, draw_stain_swatch_popover,
     shade_group_label, stain_color32, stain_display_name,
 };
 use crate::ui::editor::fixtures_drawer::floors_for_size;
-use crate::ui::editor::icons::{IconKind, paint_icon};
+use crate::ui::editor::floating_hud::{FloatingHudRects, draw_floating_hud_measured};
+use crate::ui::editor::icons::{IconKind, paint_icon, role_icon_kind};
 use crate::ui::editor::options_modal::{OptionsDisplayInfo, OptionsModalArgs, draw_options_modal};
 use crate::ui::editor::outliner_drawer::{
     OUTLINER_ROW_SPACING_Y, OutlinerRow, build_outliner_rows, draw_group_row, draw_object_row,
@@ -80,18 +82,24 @@ impl Drop for TempRepoDir {
 fn drawer_switching_and_collapsing_invariants() {
     let mut state = EditorUiState::new();
     assert_eq!(state.bottom_tab, BottomDockTab::Catalog);
-    assert!(state.bottom_dock_open);
+    assert!(!state.bottom_dock_open);
     assert_eq!(state.right_tab, RightDockTab::Scene);
     assert!(state.right_dock_open);
     assert!(!state.inspector_expanded);
 
-    // Clicking active bottom tab collapses bottom dock without disturbing right dock
+    // Toggling catalog from startup default opens catalog overlay without disturbing right HUD
+    state.toggle_tab(LeftDrawerTab::Catalog);
+    assert!(state.bottom_dock_open);
+    assert_eq!(state.bottom_tab, BottomDockTab::Catalog);
+    assert!(state.right_dock_open);
+
+    // Clicking active bottom tab collapses overlay
     state.toggle_tab(LeftDrawerTab::Catalog);
     assert!(!state.bottom_dock_open);
     assert_eq!(state.bottom_tab, BottomDockTab::Catalog);
     assert!(state.right_dock_open);
 
-    // Clicking another bottom tab re-opens bottom dock and switches tab
+    // Clicking another bottom tab re-opens overlay and switches tab
     state.toggle_tab(LeftDrawerTab::Presets);
     assert!(state.bottom_dock_open);
     assert_eq!(state.bottom_tab, BottomDockTab::Presets);
@@ -100,7 +108,7 @@ fn drawer_switching_and_collapsing_invariants() {
     assert!(state.bottom_dock_open);
     assert_eq!(state.bottom_tab, BottomDockTab::Fixtures);
 
-    // Focus catalog search always opens Bottom Dock on Catalog and arms focus flag
+    // Focus catalog search always opens Bottom Overlay on Catalog and arms focus flag
     state.toggle_tab(LeftDrawerTab::Fixtures);
     assert!(!state.bottom_dock_open);
     state.focus_catalog_search();
@@ -112,7 +120,6 @@ fn drawer_switching_and_collapsing_invariants() {
     state.toggle_tab(LeftDrawerTab::Outliner);
     assert!(!state.right_dock_open);
     assert_eq!(state.right_tab, RightDockTab::Scene);
-    assert!(state.bottom_dock_open);
 
     state.toggle_tab(LeftDrawerTab::RenderCam);
     assert!(state.right_dock_open);
@@ -122,6 +129,49 @@ fn drawer_switching_and_collapsing_invariants() {
     state.select_tab(LeftDrawerTab::DebugCompare);
     assert_eq!(state.effective_right_tab(true), RightDockTab::DebugCompare);
     assert_eq!(state.effective_right_tab(false), RightDockTab::Scene);
+}
+
+#[test]
+fn floating_rail_and_esc_overlay_dismissal_invariants() {
+    let mut state = EditorUiState::new();
+    assert!(!state.bottom_dock_open);
+
+    // Category launcher role toggle: open role -> switch role -> click active role closes overlay
+    state.toggle_catalog_role(CatalogRole::Lighting);
+    assert!(state.bottom_dock_open);
+    assert_eq!(state.bottom_tab, BottomDockTab::Catalog);
+    assert!(!state.catalog.favorites_only);
+    assert_eq!(state.catalog.role, Some(CatalogRole::Lighting));
+
+    state.toggle_catalog_role(CatalogRole::SeatingBeds);
+    assert!(state.bottom_dock_open);
+    assert_eq!(state.catalog.role, Some(CatalogRole::SeatingBeds));
+
+    state.toggle_catalog_role(CatalogRole::SeatingBeds);
+    assert!(!state.bottom_dock_open);
+
+    // Favorites rail button toggles Catalog filtered to Favorites
+    state.toggle_catalog_favorites();
+    assert!(state.bottom_dock_open);
+    assert_eq!(state.bottom_tab, BottomDockTab::Catalog);
+    assert!(state.catalog.favorites_only);
+    assert_eq!(state.catalog.role, None);
+
+    state.toggle_catalog_favorites();
+    assert!(!state.bottom_dock_open);
+
+    // Esc floating overlay dismissal priority: bottom overlay first, then non-Scene right panel
+    state.select_right_tab(RightDockTab::Atmosphere);
+    state.select_bottom_tab(BottomDockTab::Catalog);
+    assert!(state.dismiss_floating_overlay());
+    assert!(!state.bottom_dock_open);
+    assert_eq!(state.right_tab, RightDockTab::Atmosphere);
+
+    assert!(state.dismiss_floating_overlay());
+    assert_eq!(state.right_tab, RightDockTab::Scene);
+    assert!(state.right_dock_open);
+
+    assert!(!state.dismiss_floating_overlay());
 }
 
 #[test]
@@ -433,9 +483,7 @@ fn headless_edit_mode_renders_all_tabs_and_inspector() {
             },
         );
 
-        assert!(edit_rect.width() > 400.0 && edit_rect.width() < screen.width());
-        assert!(edit_rect.height() > 400.0 && edit_rect.height() < screen.height());
-        assert!(edit_rect.top() >= 36.0);
+        assert_eq!(edit_rect, screen);
     }
     // Headless render without user click must NOT persist ui_settings.json
     assert!(!prefs_path(repo.root()).exists());
@@ -752,7 +800,6 @@ fn all_vector_icons_paint_cleanly() {
         IconKind::ChevronDown,
         IconKind::ChevronLeft,
         IconKind::ChevronRight,
-        IconKind::PanelRight,
         IconKind::Close,
         IconKind::Eye,
         IconKind::EyeOff,
@@ -764,12 +811,27 @@ fn all_vector_icons_paint_cleanly() {
         IconKind::Ungroup,
         IconKind::Check,
         IconKind::NoDye,
-        IconKind::FontSize,
         IconKind::HudHide,
         IconKind::Star,
         IconKind::StarOutline,
         IconKind::Gear,
+        IconKind::Search,
+        IconKind::Outliner,
+        IconKind::Fixtures,
+        IconKind::Presets,
+        IconKind::RoleStructure,
+        IconKind::RoleWindowsDrapes,
+        IconKind::RoleLighting,
+        IconKind::RoleSeatingBeds,
+        IconKind::RoleTablesStorage,
+        IconKind::RoleNatureGreenery,
+        IconKind::RoleWallFabric,
+        IconKind::RoleFoodProps,
+        IconKind::RoleFunctionalNpc,
     ];
+    for role in CatalogRole::ALL {
+        assert!(all_icons.contains(&role_icon_kind(role)));
+    }
     let out = ctx.run(
         RawInput {
             screen_rect: Some(screen),
@@ -1208,7 +1270,7 @@ fn catalog_roles_sort_labels_and_options_modal_headless_smoke() {
 fn side_panel_bounds_never_detach_from_resize_edge() {
     let (_tmp, repo, session) = setup_test_session("sidepanel_clip");
     let egui_ctx = egui::Context::default();
-    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 720.0));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
     let weather_catalog = WeatherCatalog::default();
     let options = RenderOptions::default();
     let catalog_state = CatalogLoadState::Idle;
@@ -1224,8 +1286,7 @@ fn side_panel_bounds_never_detach_from_resize_edge() {
         LeftDrawerTab::Fixtures,
         LeftDrawerTab::RenderCam,
     ];
-    let mut recorded_right_edges = Vec::new();
-    let mut recorded_bottom_edges = Vec::new();
+    let mut right_widths = Vec::new();
     for (idx, tab) in tabs.into_iter().enumerate() {
         ui_state.select_tab(tab);
         let _ = egui_ctx.run(
@@ -1255,12 +1316,16 @@ fn side_panel_bounds_never_detach_from_resize_edge() {
                     dpi_scale: 1.25,
                     status_toast: None,
                 };
-                let out = draw_editor_workspace(
+                crate::ui::apply_editor_visuals(ctx);
+                apply_font_size_to_context(ctx, ui_state.font_size_px);
+                let mut cmds = Vec::new();
+                let hud = draw_floating_hud_measured(
                     ctx,
                     &mut ui_state,
                     &mut data,
+                    &mut cmds,
                     |ui| {
-                        // Deliberately inject a very wide non-wrapping label to verify strict panel containment
+                        // Deliberately inject a very wide non-wrapping label to verify strict card containment
                         ui.add(
                             egui::Label::new(
                                 "WIDE_UNWRAPPED_TEST_CONTENT_1234567890_ABCDEFGHIJKLMN",
@@ -1270,29 +1335,21 @@ fn side_panel_bounds_never_detach_from_resize_edge() {
                     },
                     None,
                 );
-                assert!(
-                    out.viewport_rect.left().abs() < 0.5,
-                    "left edge must stay completely open: got {}",
-                    out.viewport_rect.left()
-                );
-                recorded_right_edges.push(out.viewport_rect.right());
-                recorded_bottom_edges.push(out.viewport_rect.bottom());
+                assert_eq!(ctx.screen_rect(), screen);
+                let right_w = hud
+                    .outliner_card
+                    .or(hud.right_panel)
+                    .expect("right HUD card visible")
+                    .width();
+                right_widths.push(right_w);
             },
         );
     }
-    // Every tab must preserve the exact same right dock and bottom dock edges (never pushed by overflowing children)
-    let first_r = recorded_right_edges[0];
-    for edge in recorded_right_edges {
+    let first_w = right_widths[0];
+    for width in right_widths {
         assert!(
-            (edge - first_r).abs() < 0.5,
-            "right dock edge drifted across tabs: {edge} vs {first_r}"
-        );
-    }
-    let first_b = recorded_bottom_edges[0];
-    for edge in recorded_bottom_edges {
-        assert!(
-            (edge - first_b).abs() < 0.5,
-            "bottom dock edge drifted across tabs: {edge} vs {first_b}"
+            (width - first_w).abs() < 0.5,
+            "floating right HUD width drifted across tabs: {width} vs {first_w}"
         );
     }
 }
@@ -1355,6 +1412,41 @@ fn catalog_comboboxes_have_zero_vertical_stagger() {
     }
 }
 
+fn assert_floating_hud_disjoint(hud: &FloatingHudRects, screen: Rect, label: &str) {
+    let clusters: [(&str, Option<Rect>); 7] = [
+        ("top_left_pill", hud.top_left_pill),
+        ("category_rail", hud.category_rail),
+        ("bottom_overlay", hud.bottom_overlay),
+        ("utility_strip", hud.utility_strip),
+        ("outliner_card", hud.outliner_card),
+        ("inspector_card", hud.inspector_card),
+        ("right_panel", hud.right_panel),
+    ];
+    let active: Vec<(&str, Rect)> = clusters
+        .into_iter()
+        .filter_map(|(name, rect)| rect.map(|r| (name, r)))
+        .collect();
+    for &(name, rect) in &active {
+        assert!(
+            rect.left() >= screen.left() - 0.5
+                && rect.top() >= screen.top() - 0.5
+                && rect.right() <= screen.right() + 0.5
+                && rect.bottom() <= screen.bottom() + 0.5,
+            "{label}: {name} rect {rect:?} escaped screen {screen:?}"
+        );
+    }
+    for i in 0..active.len() {
+        for j in (i + 1)..active.len() {
+            let (name_a, rect_a) = active[i];
+            let (name_b, rect_b) = active[j];
+            assert!(
+                !rect_a.intersects(rect_b),
+                "{label}: overlap between {name_a} ({rect_a:?}) and {name_b} ({rect_b:?})"
+            );
+        }
+    }
+}
+
 #[test]
 fn headless_dock_layout_states_and_split_inspector_smoke() {
     let (_tmp, mut repo, mut session) = setup_test_session("dock_states");
@@ -1374,93 +1466,260 @@ fn headless_dock_layout_states_and_split_inspector_smoke() {
         .spawn_object(1, 1001, Transform3D::default(), 100)
         .expect("spawn 1");
 
-    let egui_ctx = egui::Context::default();
-    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0));
+    let weather_catalog = WeatherCatalog::default();
+    let options = RenderOptions::default();
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+
+    for (res_w, res_h) in [(1280.0f32, 720.0f32), (1920.0, 1080.0)] {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(res_w, res_h));
+        for font_px in [14.0f32, 20.0f32] {
+            let egui_ctx = egui::Context::default();
+            let mut ui_state = EditorUiState::new();
+            ui_state.set_font_size_px(font_px);
+            session.selection.clear();
+
+            let mut run_measured = |state: &mut EditorUiState,
+                                    sess: &EditorSession,
+                                    frame: u64|
+             -> (Rect, FloatingHudRects) {
+                let mut vp = Rect::NOTHING;
+                let mut hud = FloatingHudRects::default();
+                let _ = egui_ctx.run(
+                    RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        let mut data = EditorUiContext {
+                            session: sess,
+                            repo: &repo,
+                            catalog: None,
+                            catalog_state: &catalog_state,
+                            icon_atlas: &mut atlas,
+                            icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                            frame_index: frame,
+                            mode: WorkspaceMode::Edit,
+                            tool: EditTool::Move,
+                            coord_space: CoordSpace::World,
+                            snap: SnapSettings {
+                                grid_step: Some(0.25),
+                                angle_step_deg: Some(15.0),
+                                free_float: false,
+                            },
+                            active_ghost: None,
+                            options: &options,
+                            weather_catalog: &weather_catalog,
+                            env_locks: EnvUiLocks::default(),
+                            show_light_helpers: false,
+                            show_snap_grid: false,
+                            dpi_scale: 1.0,
+                            status_toast: None,
+                        };
+                        crate::ui::apply_editor_visuals(ctx);
+                        apply_font_size_to_context(ctx, state.font_size_px);
+                        let mut cmds = Vec::new();
+                        hud = draw_floating_hud_measured(
+                            ctx,
+                            state,
+                            &mut data,
+                            &mut cmds,
+                            |_| {},
+                            None,
+                        );
+                        vp = ctx.screen_rect();
+                    },
+                );
+                (vp, hud)
+            };
+
+            let tag = format!("{res_w:.0}x{res_h:.0}@{font_px:.0}px");
+
+            // (a) Default startup: catalog closed, no inspector, compact outliner, 100% viewport
+            let (vp, hud) = run_measured(&mut ui_state, &session, 1);
+            assert_eq!(vp, screen);
+            assert!(hud.bottom_overlay.is_none());
+            assert!(hud.inspector_card.is_none());
+            assert!(hud.outliner_card.is_some());
+            assert!(hud.category_rail.expect("rail").height() <= 400.0);
+            assert_floating_hud_disjoint(&hud, screen, &format!("{tag} startup"));
+
+            // (b) Bottom overlay open across all 3 tabs with no selection -> panoramic width
+            for (idx, btab) in [
+                BottomDockTab::Catalog,
+                BottomDockTab::Fixtures,
+                BottomDockTab::Presets,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                ui_state.select_bottom_tab(btab);
+                let (vp, hud) = run_measured(&mut ui_state, &session, idx as u64 + 2);
+                assert_eq!(vp, screen);
+                assert!(hud.bottom_overlay.is_some());
+                assert!(hud.inspector_card.is_none());
+                assert_floating_hud_disjoint(&hud, screen, &format!("{tag} {btab:?} panoramic"));
+            }
+
+            // (c) Selection active + Catalog open -> compact Outliner + Floating Inspector + clamped overlay
+            session.select(&[id1], SelectionMode::Replace, true);
+            ui_state.select_bottom_tab(BottomDockTab::Catalog);
+            ui_state.select_right_tab(RightDockTab::Scene);
+            ui_state.inspector_expanded = false;
+            let (vp, hud) = run_measured(&mut ui_state, &session, 10);
+            assert_eq!(vp, screen);
+            assert!(hud.outliner_card.is_some());
+            assert!(hud.inspector_card.is_some());
+            assert!(hud.bottom_overlay.is_some());
+            assert_floating_hud_disjoint(&hud, screen, &format!("{tag} split+catalog"));
+
+            // (d) Expanded Inspector hides Outliner and spans full right height without overlap
+            ui_state.inspector_expanded = true;
+            let (vp, hud) = run_measured(&mut ui_state, &session, 11);
+            assert_eq!(vp, screen);
+            assert!(hud.outliner_card.is_none());
+            assert!(hud.inspector_card.is_some());
+            assert_floating_hud_disjoint(&hud, screen, &format!("{tag} expanded"));
+
+            // (e) Atmosphere panel open alongside Catalog overlay
+            ui_state.inspector_expanded = false;
+            ui_state.select_right_tab(RightDockTab::Atmosphere);
+            let (vp, hud) = run_measured(&mut ui_state, &session, 12);
+            assert_eq!(vp, screen);
+            assert!(hud.right_panel.is_some());
+            assert!(hud.outliner_card.is_none());
+            assert!(hud.inspector_card.is_none());
+            assert_floating_hud_disjoint(&hud, screen, &format!("{tag} atmosphere"));
+        }
+    }
+}
+
+#[test]
+fn catalog_tile_click_arms_placement_and_auto_closes_overlay() {
+    let (_tmp, repo, session) = setup_test_session("catalog_autoclose");
+    let entries = [mock_furniture_entry(42, "라노시아 소파")];
     let weather_catalog = WeatherCatalog::default();
     let options = RenderOptions::default();
     let catalog_state = CatalogLoadState::Idle;
     let mut atlas = IconAtlasCache::new();
     let mut ui_state = EditorUiState::new();
+    ui_state.select_bottom_tab(BottomDockTab::Catalog);
+    ui_state.catalog.cached_indices = vec![0];
 
-    let mut run_frame = |state: &mut EditorUiState, sess: &EditorSession, frame: u64| -> Rect {
-        let mut vp = Rect::NOTHING;
-        let _ = egui_ctx.run(
-            RawInput {
-                screen_rect: Some(screen),
-                ..Default::default()
-            },
-            |ctx| {
-                let mut data = EditorUiContext {
-                    session: sess,
-                    repo: &repo,
-                    catalog: None,
-                    catalog_state: &catalog_state,
-                    icon_atlas: &mut atlas,
-                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
-                    frame_index: frame,
-                    mode: WorkspaceMode::Edit,
-                    tool: EditTool::Select,
-                    coord_space: CoordSpace::World,
-                    snap: SnapSettings::default(),
-                    active_ghost: None,
-                    options: &options,
-                    weather_catalog: &weather_catalog,
-                    env_locks: EnvUiLocks::default(),
-                    show_light_helpers: false,
-                    show_snap_grid: false,
-                    dpi_scale: 1.0,
-                    status_toast: None,
-                };
-                let out = draw_editor_workspace(ctx, state, &mut data, |_| {}, None);
-                vp = out.viewport_rect;
-            },
-        );
-        vp
-    };
+    let ctx = egui::Context::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 360.0));
 
-    // (a) Both docks open across all 3 bottom tabs (Catalog, Fixtures, Presets)
-    let mut both_open = Rect::NOTHING;
-    for (idx, btab) in [
-        BottomDockTab::Catalog,
-        BottomDockTab::Fixtures,
-        BottomDockTab::Presets,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        ui_state.select_bottom_tab(btab);
-        both_open = run_frame(&mut ui_state, &session, idx as u64 + 1);
-        assert!(both_open.left().abs() < 0.5);
-        assert!(both_open.right() < screen.width() - 250.0);
-        assert!(both_open.bottom() < screen.height() - 180.0);
-    }
+    // Frame 1: lay out grid so tile hit area is established
+    let mut click_pos = Pos2::new(60.0, 60.0);
+    let _ = ctx.run(
+        RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |egui_ctx| {
+            let mut data = EditorUiContext {
+                session: &session,
+                repo: &repo,
+                catalog: None,
+                catalog_state: &catalog_state,
+                icon_atlas: &mut atlas,
+                icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                frame_index: 1,
+                mode: WorkspaceMode::Edit,
+                tool: EditTool::Select,
+                coord_space: CoordSpace::World,
+                snap: SnapSettings::default(),
+                active_ghost: None,
+                options: &options,
+                weather_catalog: &weather_catalog,
+                env_locks: EnvUiLocks::default(),
+                show_light_helpers: false,
+                show_snap_grid: false,
+                dpi_scale: 1.0,
+                status_toast: None,
+            };
+            let mut cmds = Vec::new();
+            egui::CentralPanel::default().show(egui_ctx, |ui| {
+                let top_left = ui.cursor().min;
+                click_pos = Pos2::new(top_left.x + 40.0, top_left.y + 40.0);
+                let _ = draw_catalog_grid_entries(
+                    ui,
+                    &mut ui_state,
+                    &mut data,
+                    &entries,
+                    None,
+                    &mut cmds,
+                );
+            });
+        },
+    );
+    assert!(ui_state.bottom_dock_open);
 
-    // (b) Bottom dock collapsed -> viewport height expands significantly
-    ui_state.bottom_dock_open = false;
-    let bottom_collapsed = run_frame(&mut ui_state, &session, 10);
-    assert!(bottom_collapsed.left().abs() < 0.5);
-    assert!(bottom_collapsed.height() > both_open.height() + 150.0);
-    assert!(bottom_collapsed.bottom() >= screen.height() - 40.0);
+    // Frame 2: click the tile -> emits ArmPlacementGhost AND closes bottom overlay
+    let mut cmds = Vec::new();
+    let _ = ctx.run(
+        RawInput {
+            screen_rect: Some(screen),
+            events: vec![
+                egui::Event::PointerMoved(click_pos),
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+        |egui_ctx| {
+            let mut data = EditorUiContext {
+                session: &session,
+                repo: &repo,
+                catalog: None,
+                catalog_state: &catalog_state,
+                icon_atlas: &mut atlas,
+                icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                frame_index: 2,
+                mode: WorkspaceMode::Edit,
+                tool: EditTool::Select,
+                coord_space: CoordSpace::World,
+                snap: SnapSettings::default(),
+                active_ghost: None,
+                options: &options,
+                weather_catalog: &weather_catalog,
+                env_locks: EnvUiLocks::default(),
+                show_light_helpers: false,
+                show_snap_grid: false,
+                dpi_scale: 1.0,
+                status_toast: None,
+            };
+            egui::CentralPanel::default().show(egui_ctx, |ui| {
+                let _ = draw_catalog_grid_entries(
+                    ui,
+                    &mut ui_state,
+                    &mut data,
+                    &entries,
+                    None,
+                    &mut cmds,
+                );
+            });
+        },
+    );
 
-    // (c) Right dock collapsed -> viewport width expands significantly (28px collapsed strip only)
-    ui_state.bottom_dock_open = true;
-    ui_state.right_dock_open = false;
-    let right_collapsed = run_frame(&mut ui_state, &session, 11);
-    assert!(right_collapsed.left().abs() < 0.5);
-    assert!(right_collapsed.width() > both_open.width() + 240.0);
-    assert!(right_collapsed.right() >= screen.width() - 34.0);
-
-    // (d) Right dock split Outliner + Inspector with active selection, then expanded Inspector
-    ui_state.right_dock_open = true;
-    ui_state.select_right_tab(RightDockTab::Scene);
-    session.select(&[id1], SelectionMode::Replace, true);
-    ui_state.inspector_expanded = false;
-    let split_vp = run_frame(&mut ui_state, &session, 12);
-    assert!((split_vp.right() - both_open.right()).abs() < 0.5);
-
-    ui_state.inspector_expanded = true;
-    let expanded_vp = run_frame(&mut ui_state, &session, 13);
-    assert!((expanded_vp.right() - both_open.right()).abs() < 0.5);
+    assert_eq!(
+        cmds,
+        vec![EditorUiCommand::ArmPlacementGhost {
+            catalog_id: 42,
+            item_id: 10_042,
+        }]
+    );
+    assert!(!ui_state.bottom_dock_open);
 }
 
 #[test]
