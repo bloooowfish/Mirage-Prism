@@ -24,6 +24,7 @@ pub mod omni_shadow;
 mod params;
 mod passes;
 pub mod posteffect;
+mod profiler;
 pub mod shaders;
 pub mod ssr;
 mod types;
@@ -123,6 +124,8 @@ use self::d3d_helpers::{
     create_ssr_merge_blend_state, create_water_surface_ds, update_dynamic_buffer,
 };
 use self::native_passes::{NativePasses, create_native_passes};
+pub use self::profiler::LoadProfile;
+use self::profiler::{LoadTimer, PassProfiler, ProfilePass};
 use self::types::SHADOW_MAP_SIZE;
 use crate::assets::GameAssets;
 use crate::assets::env::ZoneEnvironment;
@@ -157,7 +160,36 @@ pub struct Renderer {
     omni_shadows: OmniShadowBank,
     post: PostEffectPipeline,
     vfx: VfxRenderer,
+    gpu_sync: gpu_wait::FrameGpuSync,
+    profiler: Option<PassProfiler>,
+    pub load_profile: LoadProfile,
     pub stats: RenderStats,
+}
+
+fn collect_animated_indices(
+    batches: &[PreparedBatch],
+    lights: &[SceneLight],
+) -> (Vec<(usize, usize)>, Vec<usize>, Vec<usize>) {
+    let mut animated_batch_instances = Vec::new();
+    let mut animated_batches = Vec::new();
+    for (bi, b) in batches.iter().enumerate() {
+        let mut batch_has_anim = false;
+        for (ii, inst) in b.instances.iter().enumerate() {
+            if !inst.anim_chain.is_empty() || inst.object_behavior.is_some() {
+                animated_batch_instances.push((bi, ii));
+                batch_has_anim = true;
+            }
+        }
+        if batch_has_anim {
+            animated_batches.push(bi);
+        }
+    }
+    let animated_lights: Vec<usize> = lights
+        .iter()
+        .enumerate()
+        .filter_map(|(li, l)| (!l.anim_chain.is_empty()).then_some(li))
+        .collect();
+    (animated_batch_instances, animated_batches, animated_lights)
 }
 
 pub(super) struct CachedDirShadow {
@@ -180,18 +212,26 @@ impl Renderer {
     ) -> Result<Self> {
         let width = width.max(64);
         let height = height.max(64);
+        let mut load_timer = LoadTimer::start();
 
         let gpu_targets = GpuDeviceAndTargets::new(hwnd, width, height)?;
+        load_timer.profile_mut().gpu_device_ms = load_timer.lap();
         let device = gpu_targets.device.clone();
         let ctx = gpu_targets.ctx.clone();
         let mut shaders = ShaderCache::new(&device)?;
+        load_timer.profile_mut().shaders_hlsl_ms = load_timer.lap();
         let mut gpu = GpuCache::new(&device)?;
+        load_timer.profile_mut().gpu_cache_ms = load_timer.lap();
 
         let native = create_native_passes(&device, assets, &mut shaders)?;
+        load_timer.profile_mut().native_passes_ms = load_timer.lap();
         let gtao = GtaoPass::new(&device, assets, width, height)?;
+        load_timer.profile_mut().gtao_init_ms = load_timer.lap();
         let post = PostEffectPipeline::new(&device, assets, &scene.env, width, height)?;
+        load_timer.profile_mut().post_init_ms = load_timer.lap();
 
         let states = RenderPipelineStates::new(&device, assets, &mut gpu)?;
+        load_timer.profile_mut().states_systex_ms = load_timer.lap();
         let cube_paths = scene.env.unique_env_map_paths();
         let (reflection_srv, reflection_cube_srv, reflection_mapping) =
             match load_multi_cubemap_array_srv(
@@ -208,10 +248,13 @@ impl Renderer {
                     (arr_srv, cube_srv, gpu_cache::EnvSlicePlan::default())
                 }
             };
+        load_timer.profile_mut().cubemap_ms = load_timer.lap();
 
         let has_cubemap = reflection_mapping.has_cubemap();
         let ssr = SsrPipeline::new(&device, &ctx, assets, width, height)?;
+        load_timer.profile_mut().ssr_init_ms = load_timer.lap();
         let water_caustics = WaterCausticsPipeline::new(&device, assets, width, height)?;
+        load_timer.profile_mut().caustics_init_ms = load_timer.lap();
 
         let (shadow_dsv, shadow_srv) = create_shadow_depth_target(&device, SHADOW_MAP_SIZE)?;
         let (batches, total_triangles) = self::batches::build_prepared_batches(
@@ -223,30 +266,13 @@ impl Renderer {
             &ssr.water_refl_vs_bytecode,
             water_caustics.prism_vs_bytecode(),
         )?;
-
-        let mut animated_batch_instances = Vec::new();
-        let mut animated_batches = Vec::new();
-        for (bi, b) in batches.iter().enumerate() {
-            let mut batch_has_anim = false;
-            for (ii, inst) in b.instances.iter().enumerate() {
-                if !inst.anim_chain.is_empty() || inst.object_behavior.is_some() {
-                    animated_batch_instances.push((bi, ii));
-                    batch_has_anim = true;
-                }
-            }
-            if batch_has_anim {
-                animated_batches.push(bi);
-            }
-        }
-        let animated_lights: Vec<usize> = scene
-            .point_lights
-            .iter()
-            .enumerate()
-            .filter_map(|(li, l)| (!l.anim_chain.is_empty()).then_some(li))
-            .collect();
+        let (animated_batch_instances, animated_batches, animated_lights) =
+            collect_animated_indices(&batches, &scene.point_lights);
+        load_timer.profile_mut().batches_ms = load_timer.lap();
 
         let light_gobo_srvs = scene_gpu::load_light_gobos(&device, assets, &mut gpu, scene);
         let light_flicker_amp = scene_gpu::light_flicker_amplitudes(scene);
+        load_timer.profile_mut().light_gobos_ms = load_timer.lap();
         let vfx = VfxRenderer::new(
             &device,
             assets,
@@ -255,6 +281,7 @@ impl Renderer {
             width,
             height,
         )?;
+        load_timer.profile_mut().vfx_prep_ms = load_timer.lap();
 
         let (vs_count, ps_count) = shaders.shader_stage_counts();
         let draw_calls: usize = batches.iter().map(|b| b.instances.len().div_ceil(33)).sum();
@@ -276,6 +303,9 @@ impl Renderer {
         let omni_shadows = OmniShadowBank::new(states.sys_tex.omni_shadow_index_cube.clone());
 
         let scratch = PassFrameScratch::new(&device, draw_calls)?;
+        let gpu_sync = gpu_wait::FrameGpuSync::new(&device, &ctx);
+        load_timer.profile_mut().hiz_scratch_ms = load_timer.lap();
+        let load_profile = load_timer.finish();
         Ok(Self {
             gpu: gpu_targets,
             states,
@@ -313,6 +343,9 @@ impl Renderer {
             omni_shadows,
             post,
             vfx,
+            gpu_sync,
+            profiler: None,
+            load_profile,
             stats,
         })
     }
@@ -379,7 +412,48 @@ impl Renderer {
     }
 
     pub fn finish_gpu(&self) -> Result<()> {
-        self.gpu.finish_gpu()
+        if !self.gpu_sync.try_wait(&self.gpu.device, &self.gpu.ctx)? {
+            self.gpu.finish_gpu()?;
+        }
+        Ok(())
+    }
+
+    pub fn enable_pass_profiler(&mut self) -> Result<()> {
+        if self.profiler.is_none() {
+            self.profiler = Some(PassProfiler::new(&self.gpu.device)?);
+        }
+        Ok(())
+    }
+
+    pub fn reset_profiler_stats(&mut self) {
+        if let Some(p) = &mut self.profiler {
+            p.reset_stats();
+        }
+    }
+
+    pub fn resolve_profiler_frame(&mut self) -> Result<()> {
+        if let Some(p) = &mut self.profiler {
+            p.resolve_frame(&self.gpu.device, &self.gpu.ctx)?;
+        }
+        Ok(())
+    }
+
+    pub fn print_profiler_report(&self) {
+        if let Some(p) = &self.profiler {
+            p.print_report(self.gpu.targets.width, self.gpu.targets.height);
+        }
+    }
+
+    fn profile_begin(&mut self, pass: ProfilePass) {
+        if let Some(p) = &mut self.profiler {
+            p.begin_pass(&self.gpu.ctx, pass);
+        }
+    }
+
+    fn profile_end(&mut self, pass: ProfilePass) {
+        if let Some(p) = &mut self.profiler {
+            p.end_pass(&self.gpu.ctx, pass);
+        }
     }
 
     fn update_local_shadows(
@@ -433,16 +507,42 @@ impl Renderer {
     }
 
     pub fn render(&mut self, camera: &Camera, options: RenderOptions) -> Result<()> {
+        if let Some(p) = &mut self.profiler {
+            p.begin_frame(&self.gpu.ctx);
+        }
         let result = self.render_frame(camera, options);
         if result.is_err() {
+            if let Some(p) = &mut self.profiler {
+                p.abort_frame(&self.gpu.ctx);
+            }
             // CPU simulation has already advanced. Keep the last completed frame for diagnostics,
             // and reject partially written temporal buffers on the next submission.
             self.history.discard_incomplete_frame();
+        } else if let Some(p) = &mut self.profiler {
+            p.end_frame(&self.gpu.ctx);
         }
         result
     }
 
+    fn render_passes(&mut self, frame: &FrameInputs<'_>) -> Result<()> {
+        self.render_gbuffer_pass(frame)?;
+        let active_occlusion_srv = self.render_viewpos_and_gtao(frame.camera, frame.options)?;
+        self.profile_begin(ProfilePass::DirShadowLight);
+        self.render_directional_shadow_and_lighting(frame, &active_occlusion_srv)?;
+        self.profile_end(ProfilePass::DirShadowLight);
+        self.profile_begin(ProfilePass::LocalLights);
+        self.render_local_lights(frame, &active_occlusion_srv)?;
+        self.profile_end(ProfilePass::LocalLights);
+        self.profile_begin(ProfilePass::Bank1Water);
+        self.render_bank1_pass(frame)?;
+        self.profile_end(ProfilePass::Bank1Water);
+        self.render_composite_and_forward(frame, &active_occlusion_srv)?;
+        self.render_post_or_debug(frame, &active_occlusion_srv)?;
+        Ok(())
+    }
+
     fn render_frame(&mut self, camera: &Camera, options: RenderOptions) -> Result<()> {
+        self.profile_begin(ProfilePass::FramePrep);
         let w = self.gpu.targets.width as f32;
         let h = self.gpu.targets.height as f32;
         let aspect = w / h;
@@ -524,7 +624,11 @@ impl Renderer {
             previous_waving,
         )?;
 
+        self.profile_end(ProfilePass::FramePrep);
+        self.profile_begin(ProfilePass::OmniShadow);
         self.update_local_shadows(camera, &eval_env, dt_sec, options)?;
+        self.profile_end(ProfilePass::OmniShadow);
+        self.profile_begin(ProfilePass::VfxSim);
         let hdr_scale = self
             .post
             .begin_frame_hdr_scale(&self.gpu.ctx, options.enable_auto_exposure);
@@ -563,6 +667,7 @@ impl Renderer {
             self.vfx
                 .step_simulation(elapsed_sec, camera.pos, options.show_furniture, level_scale);
         }
+        self.profile_end(ProfilePass::VfxSim);
 
         let frame = FrameInputs {
             camera,
@@ -585,13 +690,7 @@ impl Renderer {
             cam_vel_mat,
             options,
         };
-        self.render_gbuffer_pass(&frame)?;
-        let active_occlusion_srv = self.render_viewpos_and_gtao(camera, options)?;
-        self.render_directional_shadow_and_lighting(&frame, &active_occlusion_srv)?;
-        self.render_local_lights(&frame, &active_occlusion_srv)?;
-        self.render_bank1_pass(&frame)?;
-        self.render_composite_and_forward(&frame, &active_occlusion_srv)?;
-        self.render_post_or_debug(&frame, &active_occlusion_srv)?;
+        self.render_passes(&frame)?;
 
         self.history
             .complete_frame(&frame, proj_unjittered, jitter_ndc, waving_bytes);

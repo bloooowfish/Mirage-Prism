@@ -21,6 +21,7 @@ use super::params::{
     pack_ambient_param_array_multi, pack_ambient_param_single, pack_water_parameter_dynamic,
 };
 use super::posteffect::DOF_COC_LUT_RANGE;
+use super::profiler::ProfilePass;
 use super::types::{BatchPass, GtaoQuality, PresentParam, RenderOptions, SsrQuality};
 use crate::assets::avfx::ApricotRenderBucket;
 use crate::assets::env::EvaluatedEnv;
@@ -86,6 +87,7 @@ impl Renderer {
             ..
         } = *frame;
 
+        self.profile_begin(ProfilePass::OpaqueCullClear);
         self.collect_visible_opaque_batches(frustum, camera.pos, use_hiz, options.show_furniture);
 
         let rtvs: [Option<ID3D11RenderTargetView>; 5] = [
@@ -121,9 +123,11 @@ impl Renderer {
                 .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         }
         self.bind_dummy_vbs();
+        self.profile_end(ProfilePass::OpaqueCullClear);
 
         let mut frame_draws = 0usize;
         if options.debug_mode != 7 {
+            self.profile_begin(ProfilePass::DepthPrepass);
             // 1a. Non-discard Depth Pre-Pass (depth/stencil write only -> eliminates G-Buffer 5xMRT overdraw)
             // SAFETY: The depth-only prepass binds the frame DSV with zero color outputs and a null
             // pixel shader.
@@ -146,7 +150,9 @@ impl Renderer {
                 prev_elapsed_sec,
                 options,
             )?;
+            self.profile_end(ProfilePass::DepthPrepass);
 
+            self.profile_begin(ProfilePass::GBuffer);
             // 1b. G-Buffer shading: pre-passed batches use EQUAL (zero overdraw), discard batches use GREATER_EQUAL
             // SAFETY: All five retained G-buffer outputs match the prepass depth surface dimensions and
             // sample count.
@@ -188,6 +194,7 @@ impl Renderer {
                 options,
             )?;
         } else {
+            self.profile_begin(ProfilePass::GBuffer);
             // SAFETY: The wireframe path binds the same five G-buffer views and frame DSV without the
             // depth prepass.
             unsafe {
@@ -233,6 +240,8 @@ impl Renderer {
                 &self.gpu.targets.depth_tex,
             );
         }
+        self.profile_end(ProfilePass::GBuffer);
+        self.profile_begin(ProfilePass::Decals);
         // Pass 2 DecalRenderer (`0x140296050`): bgdecal.shpk PS[1] outputs o0, o1, o2, o4 (leaving o3 velocity intact)
         if self.has_visible_forward_batches(
             frustum,
@@ -330,6 +339,8 @@ impl Renderer {
                     .OMSetBlendState(&self.states.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
             }
         }
+        self.profile_end(ProfilePass::Decals);
+        self.profile_begin(ProfilePass::HiZBuild);
         if options.debug_mode != 7 {
             self.scene_gpu.hiz.dispatch_and_copy(
                 &self.gpu.ctx,
@@ -344,6 +355,7 @@ impl Renderer {
         } else {
             self.scene_gpu.hiz.invalidate();
         }
+        self.profile_end(ProfilePass::HiZBuild);
         Ok(())
     }
 
@@ -352,6 +364,7 @@ impl Renderer {
         camera: &Camera,
         options: RenderOptions,
     ) -> Result<ID3D11ShaderResourceView> {
+        self.profile_begin(ProfilePass::Gtao);
         let gtao_active = options.enable_gtao && options.gtao_quality != GtaoQuality::Off;
         let active_occlusion_srv = if gtao_active {
             self.gtao.dispatch(
@@ -380,6 +393,8 @@ impl Renderer {
             }
             self.states.dummy_occlusion_srv.clone()
         };
+        self.profile_end(ProfilePass::Gtao);
+        self.profile_begin(ProfilePass::ViewPos);
 
         // SAFETY: The view-position pass writes its own RTV while sampling the separate depth copy. Its
         // quad uses one 12-byte vertex stream and six u16 indices.
@@ -427,6 +442,7 @@ impl Renderer {
                 .PSSetSamplers(0, Some(&[Some(self.states.point_clamp.clone())]));
             self.gpu.ctx.DrawIndexed(6, 0, 0);
         }
+        self.profile_end(ProfilePass::ViewPos);
         Ok(active_occlusion_srv)
     }
 
@@ -609,6 +625,7 @@ impl Renderer {
         } = *frame;
 
         // 7. BG COMPOSITE PASS
+        self.profile_begin(ProfilePass::Composite);
         unbind_ps_srvs(&self.gpu.ctx);
         let common_comp = pack_common_parameter_scaled(
             w,
@@ -715,15 +732,23 @@ impl Renderer {
                 .OMSetDepthStencilState(&self.states.ds_composite_chara, 0x20);
             self.gpu.ctx.Draw(3, 0);
         }
+        self.profile_end(ProfilePass::Composite);
 
+        self.profile_begin(ProfilePass::VfxForward);
         self.dispatch_vfx_bucket(frame, ApricotRenderBucket::Pass6PostComposite, false)?;
         self.dispatch_vfx_bucket(frame, ApricotRenderBucket::Pass7SkyLayer, false)?;
+        self.profile_end(ProfilePass::VfxForward);
+        self.profile_begin(ProfilePass::GlareCapture);
         if matches!(options.debug_mode, 1 | 7) && (options.enable_bloom || options.enable_godrays) {
             self.capture_pass7_glare(frame)?;
         }
+        self.profile_end(ProfilePass::GlareCapture);
+        self.profile_begin(ProfilePass::VfxForward);
         self.dispatch_vfx_bucket(frame, ApricotRenderBucket::Pass8PreWater, false)?;
+        self.profile_end(ProfilePass::VfxForward);
 
         // 7a / Pass 9. HALF-RES HI-Z + GENERAL SSR + WATER SSR
+        self.profile_begin(ProfilePass::Ssr);
         let has_water = self.has_visible_forward_batches(
             frustum,
             camera.pos,
@@ -826,10 +851,14 @@ impl Renderer {
                 self.gpu.ctx.RSSetViewports(Some(&[full_vp]));
             }
         }
+        self.profile_end(ProfilePass::Ssr);
 
+        self.profile_begin(ProfilePass::VfxForward);
         self.dispatch_vfx_bucket(frame, ApricotRenderBucket::Pass9PostSsr, false)?;
+        self.profile_end(ProfilePass::VfxForward);
 
         // 7b. WATER CAUSTICS + WATER PASS (PASS_WATER outputs sqrt-HDR after internal refraction -> bs_opaque)
+        self.profile_begin(ProfilePass::Water);
         if has_water {
             unbind_ps_srvs(&self.gpu.ctx);
             let water_bytes =
@@ -922,8 +951,10 @@ impl Renderer {
                 );
             }
         }
+        self.profile_end(ProfilePass::Water);
 
         // Pass 10a. RETAIL `Fog_GU.shcd` (before Forward Transparent / Main VFX)
+        self.profile_begin(ProfilePass::Fog);
         if eval_env.fog_enabled && options.debug_mode == 1 {
             unbind_ps_srvs(&self.gpu.ctx);
             // SAFETY: Fog samples the matching HDR copy after color output and PS input views have been
@@ -951,7 +982,9 @@ impl Renderer {
                 options.is_indoor,
             )?;
         }
+        self.profile_end(ProfilePass::Fog);
 
+        self.profile_begin(ProfilePass::VfxForward);
         if options.enable_dof && (options.debug_mode == 1 || options.debug_mode == 7) {
             self.post.update_dof_coc_lut(
                 &self.gpu.ctx,
@@ -991,8 +1024,10 @@ impl Renderer {
         }
 
         self.dispatch_vfx_bucket(frame, ApricotRenderBucket::Pass10PostFog, true)?;
+        self.profile_end(ProfilePass::VfxForward);
 
         // 7c. FORWARD TRANSPARENT PASS
+        self.profile_begin(ProfilePass::Transparent);
         self.scratch.transparent_draws = 0;
         if self.has_visible_forward_batches(
             frustum,
@@ -1037,8 +1072,10 @@ impl Renderer {
             )?;
             self.scratch.last_draw_calls += self.scratch.transparent_draws;
         }
+        self.profile_end(ProfilePass::Transparent);
 
         // 7d. ADDITIVE LIGHTSHAFT PASS (window sunbeams -> HDR)
+        self.profile_begin(ProfilePass::Lightshaft);
         if options.enable_lightshafts
             && self.has_visible_forward_batches(
                 frustum,
@@ -1079,9 +1116,70 @@ impl Renderer {
                 options.show_furniture,
             )?;
         }
+        self.profile_end(ProfilePass::Lightshaft);
 
         // 7e. View 30 Pass 11 .AVFX FURNITURE PARTICLE BILLBOARDS / RIBBONS / MODELS
+        self.profile_begin(ProfilePass::VfxForward);
         self.dispatch_vfx_bucket(frame, ApricotRenderBucket::Pass11MainVfx, true)?;
+        self.profile_end(ProfilePass::VfxForward);
+        Ok(())
+    }
+
+    fn render_debug_present(
+        &self,
+        frame: &FrameInputs<'_>,
+        active_occlusion_srv: &ID3D11ShaderResourceView,
+    ) -> Result<()> {
+        let present_param = PresentParam {
+            mode: frame.options.debug_mode,
+            exposure: frame.options.exposure,
+            width: frame.w,
+            height: frame.h,
+        };
+        update_dynamic_buffer(
+            &self.gpu.ctx,
+            &self.scratch.cb_present,
+            bytemuck::bytes_of(&present_param),
+        )?;
+
+        // SAFETY: The debug shader writes the present target while reading separate frame textures.
+        // Its procedural triangle uses three vertex IDs and no vertex buffers.
+        unsafe {
+            self.gpu.ctx.RSSetViewports(Some(&[*frame.vp]));
+            self.gpu
+                .ctx
+                .OMSetRenderTargets(Some(&[Some(self.gpu.targets.present_rtv.clone())]), None);
+            self.gpu
+                .ctx
+                .OMSetBlendState(&self.states.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            self.gpu
+                .ctx
+                .OMSetDepthStencilState(&self.states.ds_disabled, 0);
+            self.gpu.ctx.RSSetState(&self.states.raster.cull_none);
+            self.gpu.ctx.IASetInputLayout(None);
+            self.gpu
+                .ctx
+                .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            self.gpu.ctx.VSSetShader(&self.shaders.present_vs, None);
+            self.gpu.ctx.PSSetShader(&self.shaders.present_ps, None);
+            self.gpu
+                .ctx
+                .PSSetConstantBuffers(0, Some(&[Some(self.scratch.cb_present.clone())]));
+            self.gpu.ctx.PSSetShaderResources(
+                0,
+                Some(&[
+                    Some(self.gpu.targets.hdr_srv.clone()),
+                    Some(self.gpu.targets.gbuf_srv[0].clone()),
+                    Some(self.gpu.targets.gbuf_srv[1].clone()),
+                    Some(self.gpu.targets.gbuf_srv[2].clone()),
+                    Some(self.gpu.targets.light_diff_srv.clone()),
+                    Some(self.gpu.targets.depth_copy_srv.clone()),
+                    Some(active_occlusion_srv.clone()),
+                    Some(self.gpu.targets.shadow_mask_srv.clone()),
+                ]),
+            );
+            self.gpu.ctx.Draw(3, 0);
+        }
         Ok(())
     }
 
@@ -1096,16 +1194,14 @@ impl Renderer {
             proj,
             cam_vel_mat,
             eval_env,
-            vp,
             dt_sec,
-            w,
-            h,
             options,
             ..
         } = *frame;
 
         unbind_ps_srvs(&self.gpu.ctx);
         if options.debug_mode == 1 || options.debug_mode == 7 {
+            self.profile_begin(ProfilePass::PostPreTonemap);
             let prev_proj_inv = self.history.prev_proj.unwrap_or(proj).inverse();
             self.post.execute_pre_tonemap(
                 &self.gpu.ctx,
@@ -1135,6 +1231,8 @@ impl Renderer {
                 options.enable_godrays,
                 options.enable_taa,
             )?;
+            self.profile_end(ProfilePass::PostPreTonemap);
+            self.profile_begin(ProfilePass::VfxForward);
             let post_a_rtv = self.post.post_a_rtv().clone();
             self.dispatch_vfx_post_bucket(
                 frame,
@@ -1142,6 +1240,8 @@ impl Renderer {
                 post_a_rtv,
                 true,
             )?;
+            self.profile_end(ProfilePass::VfxForward);
+            self.profile_begin(ProfilePass::PostTonemap);
             let out_slot = self.post.execute_post_tonemap(
                 &self.gpu.ctx,
                 &self.gpu.targets.depth_copy_srv,
@@ -1160,6 +1260,8 @@ impl Renderer {
                 options.enable_motion_blur,
                 options.motion_blur_strength,
             )?;
+            self.profile_end(ProfilePass::PostTonemap);
+            self.profile_begin(ProfilePass::VfxForward);
             let overlay_rtv = self.post.slot_rtv(out_slot).clone();
             self.dispatch_vfx_post_bucket(
                 frame,
@@ -1167,6 +1269,8 @@ impl Renderer {
                 overlay_rtv,
                 false,
             )?;
+            self.profile_end(ProfilePass::VfxForward);
+            self.profile_begin(ProfilePass::ToneAdjust);
             self.post.execute_tone_adjust(
                 &self.gpu.ctx,
                 out_slot,
@@ -1178,56 +1282,8 @@ impl Renderer {
                 options.output_lut_strength,
             )?;
         } else {
-            let present_param = PresentParam {
-                mode: options.debug_mode,
-                exposure: options.exposure,
-                width: w,
-                height: h,
-            };
-            update_dynamic_buffer(
-                &self.gpu.ctx,
-                &self.scratch.cb_present,
-                bytemuck::bytes_of(&present_param),
-            )?;
-
-            // SAFETY: The debug shader writes the present target while reading separate frame textures.
-            // Its procedural triangle uses three vertex IDs and no vertex buffers.
-            unsafe {
-                self.gpu.ctx.RSSetViewports(Some(&[*vp]));
-                self.gpu
-                    .ctx
-                    .OMSetRenderTargets(Some(&[Some(self.gpu.targets.present_rtv.clone())]), None);
-                self.gpu
-                    .ctx
-                    .OMSetBlendState(&self.states.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
-                self.gpu
-                    .ctx
-                    .OMSetDepthStencilState(&self.states.ds_disabled, 0);
-                self.gpu.ctx.RSSetState(&self.states.raster.cull_none);
-                self.gpu.ctx.IASetInputLayout(None);
-                self.gpu
-                    .ctx
-                    .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-                self.gpu.ctx.VSSetShader(&self.shaders.present_vs, None);
-                self.gpu.ctx.PSSetShader(&self.shaders.present_ps, None);
-                self.gpu
-                    .ctx
-                    .PSSetConstantBuffers(0, Some(&[Some(self.scratch.cb_present.clone())]));
-                self.gpu.ctx.PSSetShaderResources(
-                    0,
-                    Some(&[
-                        Some(self.gpu.targets.hdr_srv.clone()),
-                        Some(self.gpu.targets.gbuf_srv[0].clone()),
-                        Some(self.gpu.targets.gbuf_srv[1].clone()),
-                        Some(self.gpu.targets.gbuf_srv[2].clone()),
-                        Some(self.gpu.targets.light_diff_srv.clone()),
-                        Some(self.gpu.targets.depth_copy_srv.clone()),
-                        Some(active_occlusion_srv.clone()),
-                        Some(self.gpu.targets.shadow_mask_srv.clone()),
-                    ]),
-                );
-                self.gpu.ctx.Draw(3, 0);
-            }
+            self.profile_begin(ProfilePass::ToneAdjust);
+            self.render_debug_present(frame, active_occlusion_srv)?;
         }
         unbind_ps_srvs(&self.gpu.ctx);
         // SAFETY: The two distinct depth copy resources share layout and dimensions; detaching outputs
@@ -1240,6 +1296,7 @@ impl Renderer {
             );
         }
         self.post.mark_depth_prev_valid();
+        self.profile_end(ProfilePass::ToneAdjust);
         Ok(())
     }
 

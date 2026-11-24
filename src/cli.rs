@@ -42,6 +42,7 @@ pub struct CliArgs {
     pub height: u32,
     pub frames: u32,
     pub benchmark: Option<u32>,
+    pub profile_passes: bool,
     pub light_level: Option<u8>,
     pub debug_mode: u32,
     pub exposure: f32,
@@ -114,6 +115,7 @@ OPTIONS:
   --size <WxH>           Window/render resolution (default: 1280x720)
   --frames <N>           Number of warmup frames before screenshot (default: 8)
   --benchmark <N>        Run N offscreen frames with GPU sync and report timings
+  --profile-passes       Record per-pass GPU/CPU timings and load breakdown (zero overhead when off)
   --light-level <0..5>   Override estate light_level (0=brightest, 5=dimmest)
   --eorzea-time <0..24>  Set Eorzea time of day in hours (default: 12.0)
   --weather <id>         Override zone weather ID (from LVB/Weather Excel sheet)
@@ -224,6 +226,7 @@ pub fn parse_args() -> Result<CliArgs> {
         height: 720,
         frames: 8,
         benchmark: None,
+        profile_passes: false,
         light_level: None,
         debug_mode: 1,
         exposure: 1.0,
@@ -332,6 +335,7 @@ pub fn parse_args() -> Result<CliArgs> {
             }
             "--frames" => args.frames = next("--frames", &mut it)?.parse()?,
             "--benchmark" => args.benchmark = Some(next("--benchmark", &mut it)?.parse()?),
+            "--profile-passes" => args.profile_passes = true,
             "--light-level" => {
                 let ll: u8 = next("--light-level", &mut it)?.parse()?;
                 args.light_level = Some(ll.min(5));

@@ -94,10 +94,12 @@ fn main() -> Result<()> {
             general.ssao_mask
         );
     }
+    let assets_ms = t_assets.as_secs_f64() * 1000.0;
+    let scene_ms = (t_scene - t_assets).as_secs_f64() * 1000.0;
     println!(
         "[mirage-prism] load: assets={:.0} ms, scene={:.0} ms | bounds=[{:.1},{:.1},{:.1}]..[{:.1},{:.1},{:.1}]",
-        t_assets.as_secs_f64() * 1000.0,
-        (t_scene - t_assets).as_secs_f64() * 1000.0,
+        assets_ms,
+        scene_ms,
         scene.bounds_min.x,
         scene.bounds_min.y,
         scene.bounds_min.z,
@@ -109,23 +111,32 @@ fn main() -> Result<()> {
     if let Some(bench_frames) = args.benchmark {
         let frames = bench_frames.max(1);
         let mut renderer = Renderer::new(None, args.width, args.height, &mut assets, &scene)?;
-        let t_total_load = t_start.elapsed();
-        print_renderer_stats(&renderer, t_total_load.as_secs_f64() * 1000.0);
+        let total_load_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+        print_renderer_stats(&renderer, total_load_ms);
 
         return run_benchmark(
             &mut renderer,
             &camera,
             options,
-            frames,
-            args.width,
-            args.height,
+            BenchmarkRun {
+                frames,
+                width: args.width,
+                height: args.height,
+                profile_passes: args.profile_passes,
+                assets_ms,
+                scene_ms,
+                total_load_ms,
+            },
         );
     }
 
     if let Some(out_png) = &args.screenshot {
         let mut renderer = Renderer::new(None, args.width, args.height, &mut assets, &scene)?;
-        let t_total_load = t_start.elapsed();
-        print_renderer_stats(&renderer, t_total_load.as_secs_f64() * 1000.0);
+        let total_load_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+        print_renderer_stats(&renderer, total_load_ms);
+        if args.profile_passes {
+            renderer.enable_pass_profiler()?;
+        }
 
         for fi in 0..args.frames.max(1) {
             renderer.set_synthetic_elapsed(Some(args.anim_time + (fi as f32) / 30.0));
@@ -134,6 +145,7 @@ fn main() -> Result<()> {
             renderer
                 .finish_gpu()
                 .context("GPU screenshot frame completion")?;
+            renderer.resolve_profiler_frame()?;
         }
         renderer.set_synthetic_elapsed(None);
         renderer.save_png(out_png)?;
@@ -142,6 +154,12 @@ fn main() -> Result<()> {
             println!("[screenshot] adapt_lum_r={adapted:.7}");
         }
         println!("[screenshot] wrote {}", out_png.display());
+        if args.profile_passes {
+            renderer
+                .load_profile
+                .print_report(assets_ms, scene_ms, total_load_ms, None);
+            renderer.print_profiler_report();
+        }
         return Ok(());
     }
 
@@ -254,19 +272,46 @@ fn print_renderer_stats(renderer: &Renderer, total_load_ms: f64) {
     );
 }
 
+struct BenchmarkRun {
+    frames: u32,
+    width: u32,
+    height: u32,
+    profile_passes: bool,
+    assets_ms: f64,
+    scene_ms: f64,
+    total_load_ms: f64,
+}
+
 fn run_benchmark(
     renderer: &mut Renderer,
     camera: &crate::renderer::camera::Camera,
     options: RenderOptions,
-    frames: u32,
-    width: u32,
-    height: u32,
+    run: BenchmarkRun,
 ) -> Result<()> {
+    let BenchmarkRun {
+        frames,
+        width,
+        height,
+        profile_passes,
+        assets_ms,
+        scene_ms,
+        total_load_ms,
+    } = run;
+    let mut warmup_frame0_ms = 0.0;
     for fi in 0..5 {
+        let tw = Instant::now();
         renderer.render(camera, options)?;
         renderer
             .finish_gpu()
             .with_context(|| format!("GPU warmup frame {}", fi + 1))?;
+        if fi == 0 {
+            warmup_frame0_ms = tw.elapsed().as_secs_f64() * 1000.0;
+        }
+    }
+
+    if profile_passes {
+        renderer.enable_pass_profiler()?;
+        renderer.reset_profiler_stats();
     }
 
     let mut frame_ms = Vec::with_capacity(frames as usize);
@@ -279,6 +324,7 @@ fn run_benchmark(
             .finish_gpu()
             .with_context(|| format!("GPU measured frame {}", fi + 1))?;
         frame_ms.push(tf.elapsed().as_secs_f64() * 1000.0);
+        renderer.resolve_profiler_frame()?;
         transparent_draws += renderer.transparent_draws();
     }
     let wall_ms = t_bench.elapsed().as_secs_f64() * 1000.0;
@@ -299,5 +345,14 @@ fn run_benchmark(
         "[benchmark] synchronized submission-to-completion; forward transparent draws={} over {frames} frames",
         transparent_draws
     );
+    if profile_passes {
+        renderer.load_profile.print_report(
+            assets_ms,
+            scene_ms,
+            total_load_ms,
+            Some(warmup_frame0_ms),
+        );
+        renderer.print_profiler_report();
+    }
     Ok(())
 }
