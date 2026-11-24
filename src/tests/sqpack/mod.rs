@@ -6,6 +6,7 @@ mod environment;
 mod estate;
 mod housing;
 mod live_edit;
+mod m4_stress;
 mod materials;
 mod particles;
 mod postfx;

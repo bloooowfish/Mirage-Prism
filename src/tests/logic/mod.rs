@@ -11,6 +11,7 @@ mod icon_atlas;
 mod input_arbitration;
 mod lighting;
 mod live_edit;
+mod m4_integration;
 mod object_behavior;
 mod picking;
 mod preset_repo;
