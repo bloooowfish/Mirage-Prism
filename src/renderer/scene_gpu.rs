@@ -1,5 +1,64 @@
 use super::*;
 
+pub(super) struct BatchBuckets {
+    pub(super) opaque: Vec<usize>,
+    pub(super) decal: Vec<usize>,
+    pub(super) water: Vec<usize>,
+    pub(super) water_g_semi: Vec<usize>,
+    pub(super) water_light_semi: Vec<usize>,
+    pub(super) transparent: Vec<usize>,
+    pub(super) lightshaft: Vec<usize>,
+}
+
+impl BatchBuckets {
+    pub(super) fn from_batches(batches: &[PreparedBatch]) -> Self {
+        let mut opaque = Vec::with_capacity(batches.len());
+        let mut decal = Vec::new();
+        let mut water = Vec::new();
+        let mut water_g_semi = Vec::new();
+        let mut water_light_semi = Vec::new();
+        let mut transparent = Vec::new();
+        let mut lightshaft = Vec::new();
+
+        for (idx, batch) in batches.iter().enumerate() {
+            if batch.mesh_index_count == 0 {
+                continue;
+            }
+            if !batch.is_transparent && !batch.is_decal {
+                opaque.push(idx);
+            }
+            if batch.is_decal {
+                decal.push(idx);
+            }
+            if batch.is_water {
+                water.push(idx);
+                if batch.water_g_semi.is_some() {
+                    water_g_semi.push(idx);
+                }
+                if batch.water_light_semi.is_some() {
+                    water_light_semi.push(idx);
+                }
+            }
+            if batch.is_transparent && !batch.is_water && !batch.is_lightshaft {
+                transparent.push(idx);
+            }
+            if batch.is_lightshaft {
+                lightshaft.push(idx);
+            }
+        }
+
+        Self {
+            opaque,
+            decal,
+            water,
+            water_g_semi,
+            water_light_semi,
+            transparent,
+            lightshaft,
+        }
+    }
+}
+
 pub(super) struct SceneGpuData {
     pub(super) shadow_changes: ShadowChanges,
     pub(super) last_sgb_anim_eval: Option<(bool, f32, f32, u16)>,
