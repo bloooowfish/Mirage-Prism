@@ -3,6 +3,7 @@ use super::selection::{assign_ranked, rank_visible_shadow_candidates};
 use super::submission::ShadowWriter;
 use super::*;
 use crate::renderer::culling::dist_sq_point_to_aabb;
+use crate::renderer::culling::light_volume::LocalLightGeomCache;
 use anyhow::Context;
 
 type Bounds = (Vec3, Vec3);
@@ -33,6 +34,7 @@ impl ShadowChanges {
         );
     }
 
+    #[cfg(test)]
     fn affects(&self, index: usize, light: &SceneLight) -> bool {
         if self.lights.contains(&index) {
             return true;
@@ -48,6 +50,33 @@ impl ShadowChanges {
         self.casters.iter().any(|&(owner, (low, high))| {
             !should_exclude_self_shadow(light.owner_furniture_id, owner)
                 && dist_sq_point_to_aabb(light.position, low, high) <= radius_sq
+        })
+    }
+
+    fn affects_baked(&self, entry: &BakedLocalShadow) -> bool {
+        if self.lights.contains(&entry.light_idx) {
+            return true;
+        }
+        if self.casters.is_empty() {
+            return false;
+        }
+        let radius_sq = if entry.kind == BakedShadowKind::Plane {
+            let [hx, hy] = entry.plane_half_extents;
+            entry.far * entry.far + hx * hx + hy * hy
+        } else {
+            entry.far * entry.far
+        };
+        let face_count = if entry.kind == BakedShadowKind::Omni {
+            4
+        } else {
+            1
+        };
+        self.casters.iter().any(|&(owner, (low, high))| {
+            !should_exclude_self_shadow(entry.owner_furniture_id, owner)
+                && dist_sq_point_to_aabb(entry.light_pos, low, high) <= radius_sq
+                && entry.face_frustums[..face_count]
+                    .iter()
+                    .any(|f| f.intersects_aabb(low, high))
         })
     }
 }
@@ -71,10 +100,32 @@ struct Assignment {
     fade: f32,
 }
 
+struct StaticShadowBase {
+    target: ShadowTexture,
+    spec: TargetSpec,
+    light_idx: usize,
+    show_furniture: bool,
+    light_pos: Vec3,
+    light_dir: Vec3,
+}
+
+impl StaticShadowBase {
+    fn matches(&self, entry: &BakedLocalShadow, spec: TargetSpec, show_furniture: bool) -> bool {
+        self.spec == spec
+            && self.light_idx == entry.light_idx
+            && self.show_furniture == show_furniture
+            && self.light_pos.abs_diff_eq(entry.light_pos, 1e-5)
+            && self.light_dir.abs_diff_eq(entry.light_dir, 1e-5)
+    }
+}
+
 #[derive(Default)]
 struct Slot {
     assignment: Option<Assignment>,
     ready: Option<BakedLocalShadow>,
+    static_base: Option<StaticShadowBase>,
+    needs_full_bake: bool,
+    caster_dirty: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -111,8 +162,10 @@ pub(in crate::renderer) struct OmniShadowBank {
     last_camera: Option<Vec3>,
     last_furniture: Option<bool>,
     last_plane_hour: Option<f32>,
+    last_plane_day: Option<bool>,
     revision: u64,
     indices: Vec<usize>,
+    pub(in crate::renderer) light_cache: LocalLightGeomCache,
     #[cfg(test)]
     last_bake_count: usize,
 }
@@ -129,8 +182,10 @@ impl OmniShadowBank {
             last_camera: None,
             last_furniture: None,
             last_plane_hour: None,
+            last_plane_day: None,
             revision: 0,
             indices: Vec::new(),
+            light_cache: LocalLightGeomCache::default(),
             #[cfg(test)]
             last_bake_count: 0,
         }
@@ -161,7 +216,8 @@ impl OmniShadowBank {
         }
         let plane_due = self
             .last_plane_hour
-            .is_none_or(|h| (h - scene.hour).abs() >= 0.20);
+            .is_none_or(|h| (h - scene.hour).abs() >= 0.20)
+            || self.last_plane_day != Some(scene.env.is_day);
         self.assign(&scene, first, full, plane_due);
         let budget = if full || scene.synthetic {
             MAX_OMNI_SHADOWS
@@ -206,6 +262,7 @@ impl OmniShadowBank {
         }
         if plane_due {
             self.last_plane_hour = Some(scene.hour);
+            self.last_plane_day = Some(scene.env.is_day);
         }
         self.last_furniture = Some(scene.show_furniture);
         self.last_camera = Some(scene.camera);
@@ -219,6 +276,7 @@ impl OmniShadowBank {
             let mut a = match (target, self.slots[i].assignment) {
                 (Some((light, rank)), Some(old)) if old.light == light => {
                     if !old.selected {
+                        self.slots[i].needs_full_bake = true;
                         self.refresh.request(i, self.revision);
                     }
                     Assignment {
@@ -228,6 +286,9 @@ impl OmniShadowBank {
                     }
                 }
                 (Some((light, rank)), _) => {
+                    self.retire_static_base(i);
+                    self.slots[i].needs_full_bake = true;
+                    self.slots[i].caster_dirty = false;
                     self.refresh.request(i, self.revision);
                     Assignment {
                         light,
@@ -256,13 +317,29 @@ impl OmniShadowBank {
             let matches = self.slots[i].ready.as_ref().is_some_and(|entry| {
                 entry.light_idx == a.light && (!active || spec == TargetSpec::of(entry))
             });
-            if active
-                && (!matches
+            if active {
+                let full_rebuild = !matches
                     || full
                     || (plane_due && l.shape == SceneLightShape::Flat)
-                    || scene.changes.affects(a.light, l))
-            {
-                self.refresh.request(i, self.revision);
+                    || scene.changes.lights.contains(&a.light);
+                if full_rebuild {
+                    self.retire_static_base(i);
+                    self.slots[i].needs_full_bake = true;
+                    self.refresh.request(i, self.revision);
+                } else {
+                    let dormant_window = l.shape == SceneLightShape::Flat
+                        && l.follows_directional_light
+                        && (!scene.env.is_day || compute_plane_skew(l, scene.env).2 <= 0.001);
+                    let caster_hit = !dormant_window
+                        && self.slots[i]
+                            .ready
+                            .as_ref()
+                            .is_some_and(|entry| scene.changes.affects_baked(entry));
+                    if caster_hit {
+                        self.slots[i].caster_dirty = true;
+                        self.refresh.request(i, self.revision);
+                    }
+                }
             }
             if let Some(ready) = self.slots[i].ready.as_mut().filter(|_| matches) {
                 if active {
@@ -275,7 +352,18 @@ impl OmniShadowBank {
         }
     }
 
+    fn retire_static_base(&mut self, i: usize) {
+        if let Some(base) = self.slots[i].static_base.take()
+            && self.spare.len() < MAX_OMNI_SHADOWS
+        {
+            self.spare.push((base.spec, base.target));
+        }
+    }
+
     fn retire_map(&mut self, i: usize) {
+        self.retire_static_base(i);
+        self.slots[i].needs_full_bake = false;
+        self.slots[i].caster_dirty = false;
         if let Some(map) = self.slots[i].ready.take()
             && self.spare.len() < MAX_OMNI_SHADOWS
         {
@@ -283,6 +371,18 @@ impl OmniShadowBank {
                 TargetSpec(map.kind, map.resolution[0] as u32),
                 (map.dsv, map.srv),
             ));
+        }
+    }
+
+    fn acquire_target(
+        &mut self,
+        pass: &impl ShadowWriter,
+        spec: TargetSpec,
+    ) -> Result<ShadowTexture> {
+        if let Some(index) = self.spare.iter().position(|(s, _)| *s == spec) {
+            Ok(self.spare.swap_remove(index).1)
+        } else {
+            pass.create_target(spec.1)
         }
     }
 
@@ -306,10 +406,8 @@ impl OmniShadowBank {
                 .take()
                 .expect("checked compatible target");
             (entry.dsv, entry.srv)
-        } else if let Some(index) = self.spare.iter().position(|(s, _)| *s == spec) {
-            self.spare.swap_remove(index).1
         } else {
-            pass.create_target(spec.1)?
+            self.acquire_target(pass, spec)?
         };
         let mut entry = match spec.0 {
             BakedShadowKind::Omni => create_omni_shadow_entry(target, a.light, light, a.tier),
@@ -319,10 +417,50 @@ impl OmniShadowBank {
             }
         };
         entry.fade = a.fade;
+
         // A partially overwritten target remains private on error. The queue keeps its revision for retry.
-        pass.bake(&entry, &mut self.indices)?;
-        self.retire_map(i);
+        let use_static_cache = pass.supports_static_base()
+            && self.slots[i].caster_dirty
+            && !self.slots[i].needs_full_bake;
+        if use_static_cache {
+            let base_valid = self.slots[i]
+                .static_base
+                .as_ref()
+                .is_some_and(|b| b.matches(&entry, spec, scene.show_furniture));
+            if base_valid {
+                let base = self.slots[i]
+                    .static_base
+                    .as_ref()
+                    .expect("checked matching static shadow base");
+                pass.bake_from_static_base(&entry, &base.target, &mut self.indices)?;
+            } else {
+                self.retire_static_base(i);
+                let static_target = self.acquire_target(pass, spec)?;
+                pass.bake_static_and_dynamic(&entry, &static_target, &mut self.indices)?;
+                self.slots[i].static_base = Some(StaticShadowBase {
+                    target: static_target,
+                    spec,
+                    light_idx: entry.light_idx,
+                    show_furniture: scene.show_furniture,
+                    light_pos: entry.light_pos,
+                    light_dir: entry.light_dir,
+                });
+            }
+        } else {
+            pass.bake(&entry, &mut self.indices)?;
+        }
+
+        if let Some(old_map) = self.slots[i].ready.take()
+            && self.spare.len() < MAX_OMNI_SHADOWS
+        {
+            self.spare.push((
+                TargetSpec(old_map.kind, old_map.resolution[0] as u32),
+                (old_map.dsv, old_map.srv),
+            ));
+        }
         self.slots[i].ready = Some(entry);
+        self.slots[i].needs_full_bake = false;
+        self.slots[i].caster_dirty = false;
         Ok(())
     }
 }

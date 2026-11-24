@@ -29,7 +29,9 @@ use crate::renderer::PreparedBatch;
 use crate::renderer::camera::write_mat4_rows;
 use crate::renderer::culling::Frustum;
 use crate::renderer::shaders::ShaderCache;
+use crate::renderer::types::BatchInstance;
 use crate::scene::{SceneLight, SceneLightShape};
+use windows::core::Interface;
 
 /// Retail `ShadowManager` (`0x1402BC870..0x1402BEF40`): max 20 active local shadow slots
 /// (Tier 0: slots `0..4`, Tier 1: slots `4..20`).
@@ -76,6 +78,7 @@ pub struct BakedLocalShadow {
     pub resolution: [f32; 4],
     pub face_world_to_atlas: [Mat4; 4],
     pub face_uv_minmax: [[f32; 4]; 4],
+    pub face_frustums: [Frustum; 4],
     pub light_pos: Vec3,
     pub light_dir: Vec3,
     pub light_up: Vec3,
@@ -272,6 +275,9 @@ fn create_omni_shadow_entry(
 
     let mut face_world_to_atlas = [Mat4::IDENTITY; 4];
     let mut face_uv_minmax = [[0.0f32; 4]; 4];
+    let mut face_frustums = [Frustum {
+        planes: [Vec4::ZERO; 6],
+    }; 4];
     for (k, &dir) in TETRA_FACES.iter().enumerate() {
         let tx = (k % 2) as f32 * 0.5;
         let ty = (k / 2) as f32 * 0.5;
@@ -282,8 +288,10 @@ fn create_omni_shadow_entry(
             Vec4::new(tx + 0.25, ty + 0.25, 0.0, 1.0),
         );
         let view = shadow_look_at_rh_dir(l.position, dir, Vec3::Y);
-        face_world_to_atlas[k] = tile_bias * proj * view;
+        let vp = proj * view;
+        face_world_to_atlas[k] = tile_bias * vp;
         face_uv_minmax[k] = [tx + inset, ty + inset, tx + 0.5 - inset, ty + 0.5 - inset];
+        face_frustums[k] = Frustum::from_view_proj(vp);
     }
 
     BakedLocalShadow {
@@ -302,6 +310,7 @@ fn create_omni_shadow_entry(
         ],
         face_world_to_atlas,
         face_uv_minmax,
+        face_frustums,
         light_pos: l.position,
         light_dir: Vec3::NEG_Y,
         light_up: Vec3::Y,
@@ -332,11 +341,16 @@ fn create_spot_shadow_entry(
         Vec4::new(0.0, 0.0, 1.0, 0.0),
         Vec4::new(0.5, 0.5, 0.0, 1.0),
     );
+    let vp = proj * view;
     let mut face_world_to_atlas = [Mat4::IDENTITY; 4];
-    face_world_to_atlas[0] = tex_bias * proj * view;
+    face_world_to_atlas[0] = tex_bias * vp;
     let inset = 1.5 / SPOT_SHADOW_SIZE as f32;
     let mut face_uv_minmax = [[0.0f32; 4]; 4];
     face_uv_minmax[0] = [inset, inset, 1.0 - inset, 1.0 - inset];
+    let mut face_frustums = [Frustum {
+        planes: [Vec4::ZERO; 6],
+    }; 4];
+    face_frustums[0] = Frustum::from_view_proj(vp);
 
     BakedLocalShadow {
         kind: BakedShadowKind::Spot,
@@ -354,6 +368,7 @@ fn create_spot_shadow_entry(
         ],
         face_world_to_atlas,
         face_uv_minmax,
+        face_frustums,
         light_pos: l.position,
         light_dir: l.direction,
         light_up: Vec3::Y,
@@ -401,11 +416,16 @@ fn create_plane_shadow_entry(
         Vec4::new(0.0, 0.0, 1.0, 0.0),
         Vec4::new(0.5, 0.5, 0.0, 1.0),
     );
+    let vp = proj * view;
     let mut face_world_to_atlas = [Mat4::IDENTITY; 4];
-    face_world_to_atlas[0] = tex_bias * proj * view;
+    face_world_to_atlas[0] = tex_bias * vp;
     let inset = 1.5 / PLANE_SHADOW_SIZE as f32;
     let mut face_uv_minmax = [[0.0f32; 4]; 4];
     face_uv_minmax[0] = [inset, inset, 1.0 - inset, 1.0 - inset];
+    let mut face_frustums = [Frustum {
+        planes: [Vec4::ZERO; 6],
+    }; 4];
+    face_frustums[0] = Frustum::from_view_proj(vp);
 
     BakedLocalShadow {
         kind: BakedShadowKind::Plane,
@@ -423,6 +443,7 @@ fn create_plane_shadow_entry(
         ],
         face_world_to_atlas,
         face_uv_minmax,
+        face_frustums,
         light_pos: eye,
         light_dir: shadow_dir,
         light_up: up,
@@ -490,71 +511,58 @@ fn create_depth_target(
     Ok((dsv.unwrap(), srv.unwrap()))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "remediation: extract a shared local shadow depth draw context"
-)]
-fn render_depth_batches(
-    ctx: &ID3D11DeviceContext,
-    vp: D3D11_VIEWPORT,
-    light_view: Mat4,
-    light_proj: Mat4,
-    shaders: &ShaderCache,
-    rs_shadow_back: &ID3D11RasterizerState,
-    rs_shadow_none: &ID3D11RasterizerState,
-    cb_shadow_proj: &ID3D11Buffer,
-    cb_instancing: &ID3D11Buffer,
-    instance_scratch: &mut [f32],
-    active_indices: &mut Vec<usize>,
-    batches: &[PreparedBatch],
-    show_furniture: bool,
-    entry: &BakedLocalShadow,
-) -> Result<()> {
-    let proj_t = light_proj.transpose();
-    update_dyn(ctx, cb_shadow_proj, cast_slice(&proj_t.to_cols_array()))?;
-    let light_frustum = Frustum::from_view_proj(light_proj * light_view);
-    let mut cur_cutout = false;
-    // SAFETY: The viewport is borrowed for the call and each bound pipeline state belongs to the context device.
-    unsafe {
-        ctx.RSSetViewports(Some(&[vp]));
-        ctx.VSSetShader(&shaders.shadow_depth_vs, None);
-        ctx.PSSetShader(None, None);
-        ctx.VSSetConstantBuffers(
-            0,
-            Some(&[Some(cb_shadow_proj.clone()), Some(cb_instancing.clone())]),
-        );
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CasterFilter {
+    All,
+    StaticOnly,
+    DynamicOnly,
+}
 
-    for batch in batches {
-        if batch.mesh_index_count == 0 || batch.is_transparent {
-            continue;
+impl CasterFilter {
+    fn matches_instance(self, inst: &BatchInstance) -> bool {
+        match self {
+            Self::All => true,
+            Self::StaticOnly => !inst.is_animated && inst.object_behavior.is_none(),
+            Self::DynamicOnly => inst.is_animated || inst.object_behavior.is_some(),
         }
-        if !batch.any_always_visible
-            && !light_frustum.intersects_aabb(batch.batch_aabb_min, batch.batch_aabb_max)
-        {
-            continue;
-        }
-        active_indices.clear();
-        for (i, inst) in batch.instances.iter().enumerate() {
-            if inst.visible
-                && !inst.is_chandelier
-                && inst.cast_omni_shadow
-                && !should_exclude_self_shadow(entry.owner_furniture_id, inst.owner_furniture_id)
-                && (show_furniture || !inst.is_furniture)
-                && (inst.always_visible
-                    || light_frustum.intersects_aabb(inst.aabb_min, inst.aabb_max))
-            {
-                active_indices.push(i);
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ShadowBindCache {
+    rs_two_sided: Option<bool>,
+    cutout: bool,
+    layout: usize,
+    vb: usize,
+    vb_strides: [u32; 3],
+    vb_offsets: [u32; 3],
+    ib: usize,
+    srv: usize,
+    samp: usize,
+}
+
+impl ShadowBindCache {
+    pub(super) fn bind_batch(
+        &mut self,
+        ctx: &ID3D11DeviceContext,
+        shaders: &ShaderCache,
+        rs_shadow_back: &ID3D11RasterizerState,
+        rs_shadow_none: &ID3D11RasterizerState,
+        batch: &PreparedBatch,
+    ) {
+        if self.rs_two_sided != Some(batch.local_shadow_two_sided) {
+            let rs = if batch.local_shadow_two_sided {
+                rs_shadow_none
+            } else {
+                rs_shadow_back
+            };
+            // SAFETY: Both rasterizer states belong to this context's device.
+            unsafe {
+                ctx.RSSetState(rs);
             }
+            self.rs_two_sided = Some(batch.local_shadow_two_sided);
         }
-        if active_indices.is_empty() {
-            continue;
-        }
-        let rs = if batch.local_shadow_two_sided {
-            rs_shadow_none
-        } else {
-            rs_shadow_back
-        };
+
         let cutout_setup = if batch.uses_discard {
             batch
                 .shadow_cutout_layout
@@ -564,56 +572,219 @@ fn render_depth_batches(
         } else {
             None
         };
-        // SAFETY: The three vertex bindings have three matching strides and offsets, all borrowed for the bind call.
+
+        // SAFETY: All bound layouts, shaders, SRVs, samplers, and buffers belong to this device
+        // and match the prepared batch's vertex streams and u16 index buffer.
         unsafe {
-            ctx.RSSetState(rs);
             if let Some(((cutout_layout, srv), samp)) = cutout_setup {
-                if !cur_cutout {
+                if !self.cutout {
                     ctx.VSSetShader(&shaders.shadow_cutout_vs, None);
                     ctx.PSSetShader(&shaders.shadow_cutout_ps, None);
-                    cur_cutout = true;
+                    self.cutout = true;
                 }
-                ctx.IASetInputLayout(cutout_layout);
-                ctx.PSSetShaderResources(0, Some(&[Some(srv.clone())]));
-                ctx.PSSetSamplers(0, Some(&[Some(samp.clone())]));
+                let layout_ptr = cutout_layout.as_raw() as usize;
+                if self.layout != layout_ptr {
+                    ctx.IASetInputLayout(cutout_layout);
+                    self.layout = layout_ptr;
+                }
+                let srv_ptr = srv.as_raw() as usize;
+                if self.srv != srv_ptr {
+                    ctx.PSSetShaderResources(0, Some(&[Some(srv.clone())]));
+                    self.srv = srv_ptr;
+                }
+                let samp_ptr = samp.as_raw() as usize;
+                if self.samp != samp_ptr {
+                    ctx.PSSetSamplers(0, Some(&[Some(samp.clone())]));
+                    self.samp = samp_ptr;
+                }
             } else {
-                if cur_cutout {
+                if self.cutout {
                     ctx.VSSetShader(&shaders.shadow_depth_vs, None);
                     ctx.PSSetShader(None, None);
                     ctx.PSSetShaderResources(0, Some(&[None]));
-                    cur_cutout = false;
+                    self.cutout = false;
+                    self.srv = 0;
                 }
-                ctx.IASetInputLayout(&batch.shadow_layout);
+                let layout_ptr = batch.shadow_layout.as_raw() as usize;
+                if self.layout != layout_ptr {
+                    ctx.IASetInputLayout(&batch.shadow_layout);
+                    self.layout = layout_ptr;
+                }
             }
-            let vbs = [
-                Some(batch.vb.clone()),
-                Some(batch.vb.clone()),
-                Some(batch.vb.clone()),
-            ];
-            ctx.IASetVertexBuffers(
-                0,
-                3,
-                Some(vbs.as_ptr()),
-                Some(batch.vb_strides.as_ptr()),
-                Some(batch.vb_offsets.as_ptr()),
-            );
-            ctx.IASetIndexBuffer(&batch.ib, DXGI_FORMAT_R16_UINT, 0);
-        }
 
-        for chunk in active_indices.chunks(33) {
-            instance_scratch.fill(0.0);
-            for (ci, &inst_idx) in chunk.iter().enumerate() {
+            let vb_ptr = batch.vb.as_raw() as usize;
+            if self.vb != vb_ptr
+                || self.vb_strides != batch.vb_strides
+                || self.vb_offsets != batch.vb_offsets
+            {
+                let vbs = [
+                    Some(batch.vb.clone()),
+                    Some(batch.vb.clone()),
+                    Some(batch.vb.clone()),
+                ];
+                ctx.IASetVertexBuffers(
+                    0,
+                    3,
+                    Some(vbs.as_ptr()),
+                    Some(batch.vb_strides.as_ptr()),
+                    Some(batch.vb_offsets.as_ptr()),
+                );
+                self.vb = vb_ptr;
+                self.vb_strides = batch.vb_strides;
+                self.vb_offsets = batch.vb_offsets;
+            }
+
+            let ib_ptr = batch.ib.as_raw() as usize;
+            if self.ib != ib_ptr {
+                ctx.IASetIndexBuffer(&batch.ib, DXGI_FORMAT_R16_UINT, 0);
+                self.ib = ib_ptr;
+            }
+        }
+    }
+
+    pub(super) fn finish(&mut self, ctx: &ID3D11DeviceContext, shaders: &ShaderCache) {
+        if self.cutout {
+            // SAFETY: Restoring depth-only VS and unbinding PS/SRV[0] leaves the context clean.
+            unsafe {
+                ctx.PSSetShader(None, None);
+                ctx.PSSetShaderResources(0, Some(&[None]));
+                ctx.VSSetShader(&shaders.shadow_depth_vs, None);
+            }
+            self.cutout = false;
+            self.srv = 0;
+        }
+    }
+}
+
+pub(super) fn collect_light_candidate_batches(
+    batches: &[PreparedBatch],
+    entry: &BakedLocalShadow,
+    show_furniture: bool,
+    filter: CasterFilter,
+    out: &mut Vec<usize>,
+) {
+    out.clear();
+    let face_count = if entry.kind == BakedShadowKind::Omni {
+        4
+    } else {
+        1
+    };
+    for (bi, batch) in batches.iter().enumerate() {
+        if batch.mesh_index_count == 0 || batch.is_transparent {
+            continue;
+        }
+        if !batch.any_always_visible
+            && !entry.face_frustums[..face_count]
+                .iter()
+                .any(|f| f.intersects_aabb(batch.batch_aabb_min, batch.batch_aabb_max))
+        {
+            continue;
+        }
+        let has_caster = batch.instances.iter().any(|inst| {
+            inst.visible
+                && !inst.is_chandelier
+                && inst.cast_omni_shadow
+                && filter.matches_instance(inst)
+                && !should_exclude_self_shadow(entry.owner_furniture_id, inst.owner_furniture_id)
+                && (show_furniture || !inst.is_furniture)
+        });
+        if has_caster {
+            out.push(bi);
+        }
+    }
+    out.sort_unstable_by_key(|&bi| {
+        let b = &batches[bi];
+        (
+            b.uses_discard,
+            b.local_shadow_two_sided,
+            b.vb.as_raw() as usize,
+            b.ib.as_raw() as usize,
+        )
+    });
+}
+
+pub(super) struct ShadowFaceState<'a> {
+    pub ctx: &'a ID3D11DeviceContext,
+    pub shaders: &'a ShaderCache,
+    pub rs_shadow_back: &'a ID3D11RasterizerState,
+    pub rs_shadow_none: &'a ID3D11RasterizerState,
+    pub cb_instancing: &'a ID3D11Buffer,
+    pub instance_scratch: &'a mut [f32],
+    pub batches: &'a [PreparedBatch],
+    pub show_furniture: bool,
+    pub entry: &'a BakedLocalShadow,
+    pub filter: CasterFilter,
+    pub cand_len: usize,
+}
+
+pub(super) fn render_depth_face(
+    state: &mut ShadowFaceState<'_>,
+    cache: &mut ShadowBindCache,
+    vp: D3D11_VIEWPORT,
+    light_view: Mat4,
+    light_frustum: &Frustum,
+    indices: &mut Vec<usize>,
+) -> Result<()> {
+    // SAFETY: The viewport slice lives through the RSSetViewports call.
+    unsafe {
+        state.ctx.RSSetViewports(Some(&[vp]));
+    }
+    let entry = state.entry;
+    let filter = state.filter;
+    let cand_len = state.cand_len;
+
+    for ci in 0..cand_len {
+        let batch_idx = indices[ci];
+        let batch = &state.batches[batch_idx];
+        if !batch.any_always_visible
+            && !light_frustum.intersects_aabb(batch.batch_aabb_min, batch.batch_aabb_max)
+        {
+            continue;
+        }
+        indices.truncate(cand_len);
+        for (i, inst) in batch.instances.iter().enumerate() {
+            if inst.visible
+                && !inst.is_chandelier
+                && inst.cast_omni_shadow
+                && filter.matches_instance(inst)
+                && !should_exclude_self_shadow(entry.owner_furniture_id, inst.owner_furniture_id)
+                && (state.show_furniture || !inst.is_furniture)
+                && (inst.always_visible
+                    || light_frustum.intersects_aabb(inst.aabb_min, inst.aabb_max))
+            {
+                indices.push(i);
+            }
+        }
+        if indices.len() == cand_len {
+            continue;
+        }
+        cache.bind_batch(
+            state.ctx,
+            state.shaders,
+            state.rs_shadow_back,
+            state.rs_shadow_none,
+            batch,
+        );
+
+        let active = &indices[cand_len..];
+        for chunk in active.chunks(33) {
+            for (slot, &inst_idx) in chunk.iter().enumerate() {
                 let inst = &batch.instances[inst_idx];
                 let mv_t = (light_view * inst.world).transpose();
-                let off = ci * 24;
-                instance_scratch[off..off + 4].copy_from_slice(&mv_t.x_axis.to_array());
-                instance_scratch[off + 4..off + 8].copy_from_slice(&mv_t.y_axis.to_array());
-                instance_scratch[off + 8..off + 12].copy_from_slice(&mv_t.z_axis.to_array());
+                let off = slot * 24;
+                state.instance_scratch[off..off + 4].copy_from_slice(&mv_t.x_axis.to_array());
+                state.instance_scratch[off + 4..off + 8].copy_from_slice(&mv_t.y_axis.to_array());
+                state.instance_scratch[off + 8..off + 12].copy_from_slice(&mv_t.z_axis.to_array());
             }
-            update_dyn(ctx, cb_instancing, cast_slice(instance_scratch))?;
+            let used_floats = chunk.len() * 24 - 12;
+            update_dyn(
+                state.ctx,
+                state.cb_instancing,
+                cast_slice(&state.instance_scratch[..used_floats]),
+            )?;
             // SAFETY: Mesh index ranges come from the prepared batch; each draw uses at most the 33 uploaded transforms.
             unsafe {
-                ctx.DrawIndexedInstanced(
+                state.ctx.DrawIndexedInstanced(
                     batch.mesh_index_count,
                     chunk.len() as u32,
                     batch.mesh_start_index,
@@ -623,14 +794,7 @@ fn render_depth_batches(
             }
         }
     }
-    if cur_cutout {
-        // SAFETY: The resource-slot slice is valid for the duration of the context call.
-        unsafe {
-            ctx.PSSetShader(None, None);
-            ctx.PSSetShaderResources(0, Some(&[None]));
-            ctx.VSSetShader(&shaders.shadow_depth_vs, None);
-        }
-    }
+    indices.truncate(cand_len);
     Ok(())
 }
 

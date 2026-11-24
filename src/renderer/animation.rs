@@ -40,6 +40,7 @@ impl SceneGpuData {
 
         for &(bi, ii) in &self.animated_batch_instances {
             let is_lightshaft = self.batches[bi].is_lightshaft;
+            let is_transparent = self.batches[bi].is_transparent;
             let inst = &mut self.batches[bi].instances[ii];
             let old_world = inst.world;
             let old_vis = inst.visible;
@@ -70,7 +71,7 @@ impl SceneGpuData {
                 .map_or((true, 1.0), |b| b.evaluate(weather, eorzea_hour));
             inst.obset_emissive_weight = emissive_weight;
             inst.visible = ev.visible && behavior_visible;
-            let moved = old_vis != ev.visible || !old_world.abs_diff_eq(ev.world, 1e-4);
+            let moved = old_vis != inst.visible || !old_world.abs_diff_eq(ev.world, 1e-4);
             if moved {
                 any_motion = true;
             }
@@ -86,6 +87,7 @@ impl SceneGpuData {
                 }
             }
             if moved
+                && !is_transparent
                 && inst.cast_omni_shadow
                 && !inst.is_chandelier
                 && (options.show_furniture || !inst.is_furniture)

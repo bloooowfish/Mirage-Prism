@@ -17,28 +17,54 @@ pub(in crate::renderer) struct ShadowDepthPass<'a> {
 pub(in crate::renderer) trait ShadowWriter {
     fn create_target(&self, size: u32) -> Result<ShadowTexture>;
     fn bake(&mut self, entry: &BakedLocalShadow, indices: &mut Vec<usize>) -> Result<()>;
-}
 
-impl ShadowWriter for ShadowDepthPass<'_> {
-    fn create_target(&self, size: u32) -> Result<ShadowTexture> {
-        create_depth_target(self.device, size)
+    fn supports_static_base(&self) -> bool {
+        false
     }
 
-    /// Submit every face before exposing the entry to the lighting pass.
-    fn bake(&mut self, entry: &BakedLocalShadow, indices: &mut Vec<usize>) -> Result<()> {
-        // SAFETY: The depth view and pipeline objects share this immediate context's device.
-        // Subsequent draws bind their own vertex layout and buffers before submission.
-        unsafe {
-            self.ctx.OMSetDepthStencilState(self.depth_state, 0);
-            self.ctx.VSSetShader(&self.shaders.shadow_depth_vs, None);
-            self.ctx.PSSetShader(None, None);
-            self.ctx.IASetPrimitiveTopology(
-                windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
-            );
-            self.ctx
-                .ClearDepthStencilView(&entry.dsv, D3D11_CLEAR_DEPTH.0, 1.0, 0);
-            self.ctx.OMSetRenderTargets(None, Some(&entry.dsv));
+    fn bake_static_and_dynamic(
+        &mut self,
+        entry: &BakedLocalShadow,
+        static_target: &ShadowTexture,
+        indices: &mut Vec<usize>,
+    ) -> Result<()> {
+        let _ = static_target;
+        self.bake(entry, indices)
+    }
+
+    fn bake_from_static_base(
+        &mut self,
+        entry: &BakedLocalShadow,
+        static_target: &ShadowTexture,
+        indices: &mut Vec<usize>,
+    ) -> Result<()> {
+        let _ = static_target;
+        self.bake(entry, indices)
+    }
+}
+
+impl ShadowDepthPass<'_> {
+    fn bake_faces(
+        &mut self,
+        entry: &BakedLocalShadow,
+        target_dsv: &ID3D11DepthStencilView,
+        clear_depth: bool,
+        filter: CasterFilter,
+        indices: &mut Vec<usize>,
+    ) -> Result<()> {
+        collect_light_candidate_batches(self.batches, entry, self.show_furniture, filter, indices);
+        let cand_len = indices.len();
+        if clear_depth {
+            // SAFETY: target_dsv is a writable depth view belonging to this context's device.
+            unsafe {
+                self.ctx
+                    .ClearDepthStencilView(target_dsv, D3D11_CLEAR_DEPTH.0, 1.0, 0);
+            }
         }
+        if cand_len == 0 {
+            return Ok(());
+        }
+
         let proj = match entry.kind {
             BakedShadowKind::Omni | BakedShadowKind::Spot => {
                 perspective_rh_d3d11(entry.spot_fov_rad, 1.0, entry.near, entry.far)
@@ -48,10 +74,47 @@ impl ShadowWriter for ShadowDepthPass<'_> {
                 ortho_rh_d3d11(-hx, hx, -hy, hy, entry.near, entry.far)
             }
         };
+        let proj_t = proj.transpose();
+        update_dyn(
+            self.ctx,
+            self.projection,
+            cast_slice(&proj_t.to_cols_array()),
+        )?;
+
+        // SAFETY: The depth view and pipeline objects share this immediate context's device.
+        // Subsequent draws bind their own vertex layout and buffers via ShadowBindCache.
+        unsafe {
+            self.ctx.OMSetDepthStencilState(self.depth_state, 0);
+            self.ctx.VSSetShader(&self.shaders.shadow_depth_vs, None);
+            self.ctx.PSSetShader(None, None);
+            self.ctx.VSSetConstantBuffers(
+                0,
+                Some(&[Some(self.projection.clone()), Some(self.instances.clone())]),
+            );
+            self.ctx.IASetPrimitiveTopology(
+                windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,
+            );
+            self.ctx.OMSetRenderTargets(None, Some(target_dsv));
+        }
+
         let directions: &[Vec3] = if entry.kind == BakedShadowKind::Omni {
             &TETRA_FACES
         } else {
             std::slice::from_ref(&entry.light_dir)
+        };
+        let mut cache = ShadowBindCache::default();
+        let mut state = ShadowFaceState {
+            ctx: self.ctx,
+            shaders: self.shaders,
+            rs_shadow_back: self.back,
+            rs_shadow_none: self.two_sided,
+            cb_instancing: self.instances,
+            instance_scratch: self.scratch,
+            batches: self.batches,
+            show_furniture: self.show_furniture,
+            entry,
+            filter,
+            cand_len,
         };
         let result = directions
             .iter()
@@ -59,28 +122,78 @@ impl ShadowWriter for ShadowDepthPass<'_> {
             .try_for_each(|(face, &direction)| {
                 let viewport = shadow_tile_viewport(entry.kind, face, entry.tile_size);
                 let view = shadow_look_at_rh_dir(entry.light_pos, direction, entry.light_up);
-                render_depth_batches(
-                    self.ctx,
+                render_depth_face(
+                    &mut state,
+                    &mut cache,
                     viewport,
                     view,
-                    proj,
-                    self.shaders,
-                    self.back,
-                    self.two_sided,
-                    self.projection,
-                    self.instances,
-                    self.scratch,
+                    &entry.face_frustums[face],
                     indices,
-                    self.batches,
-                    self.show_furniture,
-                    entry,
                 )
             });
+        cache.finish(self.ctx, self.shaders);
         // SAFETY: A null depth view and zero color views release the current output bindings.
         unsafe {
             self.ctx.OMSetRenderTargets(None, None);
         }
         result
+    }
+}
+
+fn copy_dsv_depth(
+    ctx: &ID3D11DeviceContext,
+    dst_dsv: &ID3D11DepthStencilView,
+    src_dsv: &ID3D11DepthStencilView,
+) -> Result<()> {
+    // SAFETY: Both DSVs belong to this device, are unbound from OM targets, and wrap
+    // identically formatted and sized R32_TYPELESS depth textures.
+    unsafe {
+        let dst = dst_dsv.GetResource()?;
+        let src = src_dsv.GetResource()?;
+        ctx.CopyResource(&dst, &src);
+    }
+    Ok(())
+}
+
+impl ShadowWriter for ShadowDepthPass<'_> {
+    fn create_target(&self, size: u32) -> Result<ShadowTexture> {
+        create_depth_target(self.device, size)
+    }
+
+    /// Submit every face before exposing the entry to the lighting pass.
+    fn bake(&mut self, entry: &BakedLocalShadow, indices: &mut Vec<usize>) -> Result<()> {
+        self.bake_faces(entry, &entry.dsv, true, CasterFilter::All, indices)
+    }
+
+    fn supports_static_base(&self) -> bool {
+        true
+    }
+
+    fn bake_static_and_dynamic(
+        &mut self,
+        entry: &BakedLocalShadow,
+        static_target: &ShadowTexture,
+        indices: &mut Vec<usize>,
+    ) -> Result<()> {
+        self.bake_faces(
+            entry,
+            &static_target.0,
+            true,
+            CasterFilter::StaticOnly,
+            indices,
+        )?;
+        copy_dsv_depth(self.ctx, &entry.dsv, &static_target.0)?;
+        self.bake_faces(entry, &entry.dsv, false, CasterFilter::DynamicOnly, indices)
+    }
+
+    fn bake_from_static_base(
+        &mut self,
+        entry: &BakedLocalShadow,
+        static_target: &ShadowTexture,
+        indices: &mut Vec<usize>,
+    ) -> Result<()> {
+        copy_dsv_depth(self.ctx, &entry.dsv, &static_target.0)?;
+        self.bake_faces(entry, &entry.dsv, false, CasterFilter::DynamicOnly, indices)
     }
 }
 

@@ -132,6 +132,7 @@ impl Default for StagingMeta {
 pub struct HiZOcclusion {
     cs_build: ID3D11ComputeShader,
     cb_build: ID3D11Buffer,
+    last_cb_size: (u32, u32),
     hiz_tex: ID3D11Texture2D,
     hiz_uav: ID3D11UnorderedAccessView,
     staging: [ID3D11Texture2D; 2],
@@ -216,6 +217,7 @@ impl HiZOcclusion {
         Ok(Self {
             cs_build,
             cb_build,
+            last_cb_size: (0, 0),
             hiz_tex: hiz_tex.unwrap(),
             hiz_uav: hiz_uav.unwrap(),
             staging: [st0.unwrap(), st1.unwrap()],
@@ -292,29 +294,35 @@ impl HiZOcclusion {
         cam_fwd: Vec3,
         show_furniture: bool,
     ) -> Result<()> {
-        let cb = HiZCb {
-            src_w,
-            src_h,
-            dst_w: HIZ_W,
-            dst_h: HIZ_H,
-        };
-        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        // SAFETY: cb_build holds one HiZCb. The successful write-discard mapping is distinct from cb and is unmapped before dispatch.
-        unsafe {
-            ctx.Map(
-                &self.cb_build,
-                0,
-                D3D11_MAP_WRITE_DISCARD,
-                0,
-                Some(&mut mapped),
-            )?;
-            std::ptr::copy_nonoverlapping(
-                cast_slice(&[cb]).as_ptr(),
-                mapped.pData.cast::<u8>(),
-                std::mem::size_of::<HiZCb>(),
-            );
-            ctx.Unmap(&self.cb_build, 0);
+        if self.last_cb_size != (src_w, src_h) {
+            let cb = HiZCb {
+                src_w,
+                src_h,
+                dst_w: HIZ_W,
+                dst_h: HIZ_H,
+            };
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            // SAFETY: cb_build holds one HiZCb. The successful write-discard mapping is distinct from cb and is unmapped before dispatch.
+            unsafe {
+                ctx.Map(
+                    &self.cb_build,
+                    0,
+                    D3D11_MAP_WRITE_DISCARD,
+                    0,
+                    Some(&mut mapped),
+                )?;
+                std::ptr::copy_nonoverlapping(
+                    cast_slice(&[cb]).as_ptr(),
+                    mapped.pData.cast::<u8>(),
+                    std::mem::size_of::<HiZCb>(),
+                );
+                ctx.Unmap(&self.cb_build, 0);
+            }
+            self.last_cb_size = (src_w, src_h);
+        }
 
+        // SAFETY: All compute shader resources, UAVs, CBs, and staging targets belong to this context's device.
+        unsafe {
             let empty_srvs: [Option<ID3D11ShaderResourceView>; 1] = [None];
             let empty_uavs: [Option<ID3D11UnorderedAccessView>; 1] = [None];
             ctx.CSSetShader(&self.cs_build, None);
@@ -322,7 +330,7 @@ impl HiZOcclusion {
             ctx.CSSetShaderResources(0, Some(&[Some(depth_copy_srv.clone())]));
             let uavs = [Some(self.hiz_uav.clone())];
             ctx.CSSetUnorderedAccessViews(0, 1, Some(uavs.as_ptr()), None);
-            ctx.Dispatch(HIZ_W.div_ceil(8), HIZ_H.div_ceil(8), 1);
+            ctx.Dispatch(HIZ_W, HIZ_H, 1);
 
             ctx.CSSetUnorderedAccessViews(0, 1, Some(empty_uavs.as_ptr()), None);
             ctx.CSSetShaderResources(0, Some(&empty_srvs));
@@ -367,9 +375,27 @@ impl HiZOcclusion {
             return false;
         }
 
-        let xs = [min.x, max.x];
-        let ys = [min.y, max.y];
-        let zs = [min.z, max.z];
+        let base = meta.vp.x_axis * min.x
+            + meta.vp.y_axis * min.y
+            + meta.vp.z_axis * min.z
+            + meta.vp.w_axis;
+        let dx = meta.vp.x_axis * (max.x - min.x);
+        let dy = meta.vp.y_axis * (max.y - min.y);
+        let dz = meta.vp.z_axis * (max.z - min.z);
+        let c000 = base;
+        let c100 = c000 + dx;
+        let c010 = c000 + dy;
+        let c110 = c100 + dy;
+        let corners = [
+            c000,
+            c100,
+            c010,
+            c110,
+            c000 + dz,
+            c100 + dz,
+            c010 + dz,
+            c110 + dz,
+        ];
 
         let mut min_u = f32::INFINITY;
         let mut max_u = f32::NEG_INFINITY;
@@ -377,26 +403,19 @@ impl HiZOcclusion {
         let mut max_v = f32::NEG_INFINITY;
         let mut max_ndc_z = 0.0f32;
 
-        for &x in &xs {
-            for &y in &ys {
-                for &z in &zs {
-                    let clip = meta.vp * Vec4::new(x, y, z, 1.0);
-                    if clip.w <= 0.15 {
-                        return false;
-                    }
-                    let inv_w = 1.0 / clip.w;
-                    let ndc_x = clip.x * inv_w;
-                    let ndc_y = clip.y * inv_w;
-                    let ndc_z = clip.z * inv_w;
-                    let u = ndc_x * 0.5 + 0.5;
-                    let v = 0.5 - ndc_y * 0.5;
-                    min_u = min_u.min(u);
-                    max_u = max_u.max(u);
-                    min_v = min_v.min(v);
-                    max_v = max_v.max(v);
-                    max_ndc_z = max_ndc_z.max(ndc_z);
-                }
+        for clip in corners {
+            if clip.w <= 0.15 {
+                return false;
             }
+            let inv_w = 1.0 / clip.w;
+            let u = (clip.x * inv_w) * 0.5 + 0.5;
+            let v = 0.5 - (clip.y * inv_w) * 0.5;
+            let ndc_z = clip.z * inv_w;
+            min_u = min_u.min(u);
+            max_u = max_u.max(u);
+            min_v = min_v.min(v);
+            max_v = max_v.max(v);
+            max_ndc_z = max_ndc_z.max(ndc_z);
         }
 
         if max_u <= 0.0 || min_u >= 1.0 || max_v <= 0.0 || min_v >= 1.0 {
@@ -412,18 +431,16 @@ impl HiZOcclusion {
         let y0 = ((v0 * HIZ_H as f32).floor() as i32 - 1).clamp(0, HIZ_H as i32 - 1) as u32;
         let y1 = ((v1 * HIZ_H as f32).ceil() as i32 + 1).clamp(0, HIZ_H as i32 - 1) as u32;
 
-        let mut tile_min_z = 1.0f32;
+        let threshold = max_ndc_z + HIZ_Z_BIAS;
         for ty in y0..=y1 {
             let row_off = (ty * HIZ_W) as usize;
-            for tx in x0..=x1 {
-                let z = self.cpu_depths[row_off + tx as usize];
-                if z < tile_min_z {
-                    tile_min_z = z;
+            for &z in &self.cpu_depths[row_off + x0 as usize..=row_off + x1 as usize] {
+                if z <= threshold || z.is_nan() {
+                    return false;
                 }
             }
         }
-
-        max_ndc_z + HIZ_Z_BIAS < tile_min_z
+        true
     }
 }
 
@@ -438,22 +455,36 @@ cbuffer HiZCb : register(b0) {
 Texture2D<float> tDepth : register(t0);
 RWTexture2D<float> uOut : register(u0);
 
-[numthreads(8, 8, 1)]
-void CSMain(uint3 id : SV_DispatchThreadID) {
-    if (id.x >= g_DstW || id.y >= g_DstH) {
+groupshared float gs_min[256];
+
+[numthreads(16, 16, 1)]
+void CSMain(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint gidx : SV_GroupIndex) {
+    if (gid.x >= g_DstW || gid.y >= g_DstH) {
         return;
     }
-    uint x0 = (id.x * g_SrcW) / g_DstW;
-    uint x1 = min(((id.x + 1u) * g_SrcW + g_DstW - 1u) / g_DstW, g_SrcW);
-    uint y0 = (id.y * g_SrcH) / g_DstH;
-    uint y1 = min(((id.y + 1u) * g_SrcH + g_DstH - 1u) / g_DstH, g_SrcH);
+    uint x0 = (gid.x * g_SrcW) / g_DstW;
+    uint x1 = min(((gid.x + 1u) * g_SrcW + g_DstW - 1u) / g_DstW, g_SrcW);
+    uint y0 = (gid.y * g_SrcH) / g_DstH;
+    uint y1 = min(((gid.y + 1u) * g_SrcH + g_DstH - 1u) / g_DstH, g_SrcH);
 
     float minZ = 1.0;
-    for (uint y = y0; y < y1; ++y) {
-        for (uint x = x0; x < x1; ++x) {
+    for (uint y = y0 + gtid.y; y < y1; y += 16u) {
+        for (uint x = x0 + gtid.x; x < x1; x += 16u) {
             minZ = min(minZ, tDepth.Load(int3(x, y, 0)));
         }
     }
-    uOut[id.xy] = minZ;
+    gs_min[gidx] = minZ;
+    GroupMemoryBarrierWithGroupSync();
+
+    [unroll]
+    for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+        if (gidx < stride) {
+            gs_min[gidx] = min(gs_min[gidx], gs_min[gidx + stride]);
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (gidx == 0u) {
+        uOut[gid.xy] = gs_min[0];
+    }
 }
 "#;

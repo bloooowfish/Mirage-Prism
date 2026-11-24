@@ -1,7 +1,99 @@
 use super::*;
+use crate::renderer::culling::dist_sq_point_to_aabb;
+use crate::renderer::culling::light_volume::union_rects;
 
 impl Renderer {
-    fn bind_bank1_dir_targets(&self, vp: &D3D11_VIEWPORT) {
+    fn update_bank1_water_bounds(&mut self, frame: &FrameInputs<'_>) -> Option<RECT> {
+        let FrameInputs {
+            camera,
+            frustum,
+            use_hiz,
+            view,
+            proj,
+            w,
+            h,
+            options,
+            ..
+        } = *frame;
+
+        let sp = ScissorProjection {
+            view,
+            proj,
+            near: camera.near,
+            width: w.max(1.0) as u32,
+            height: h.max(1.0) as u32,
+        };
+        let full_rect = RECT {
+            left: 0,
+            top: 0,
+            right: sp.width as i32,
+            bottom: sp.height as i32,
+        };
+
+        let bounds = &mut self.omni_shadows.light_cache.bank1_water;
+        bounds.clear();
+
+        for batch in &self.scene_gpu.batches {
+            if !batch.is_water || batch.mesh_index_count == 0 || batch.water_g_semi.is_none() {
+                continue;
+            }
+            if !batch.any_always_visible {
+                if !frustum.intersects_aabb(batch.batch_aabb_min, batch.batch_aabb_max) {
+                    continue;
+                }
+                if use_hiz
+                    && self.scene_gpu.hiz.is_aabb_occluded(
+                        batch.batch_aabb_min,
+                        batch.batch_aabb_max,
+                        camera.pos,
+                    )
+                {
+                    continue;
+                }
+            }
+            for inst in &batch.instances {
+                if !inst.visible || (!options.show_furniture && inst.is_furniture) {
+                    continue;
+                }
+                if inst.clip_distance >= 1.0
+                    && dist_sq_point_to_aabb(camera.pos, inst.aabb_min, inst.aabb_max)
+                        > inst.clip_distance * inst.clip_distance
+                {
+                    continue;
+                }
+                if inst.always_visible {
+                    bounds.fullscreen = true;
+                    bounds.scissor = Some(full_rect);
+                    return bounds.scissor;
+                }
+                if !frustum.intersects_aabb(inst.aabb_min, inst.aabb_max) {
+                    continue;
+                }
+                if use_hiz
+                    && !inst.is_animated
+                    && self
+                        .scene_gpu
+                        .hiz
+                        .is_aabb_occluded(inst.aabb_min, inst.aabb_max, camera.pos)
+                {
+                    continue;
+                }
+                if let Some(sc) = project_aabb_scissor(inst.aabb_min, inst.aabb_max, sp, camera.pos)
+                {
+                    bounds.union_min = bounds.union_min.min(inst.aabb_min);
+                    bounds.union_max = bounds.union_max.max(inst.aabb_max);
+                    bounds.inst_aabbs.push((inst.aabb_min, inst.aabb_max));
+                    bounds.scissor = Some(match bounds.scissor {
+                        Some(prev) => union_rects(prev, sc),
+                        None => sc,
+                    });
+                }
+            }
+        }
+        bounds.scissor
+    }
+
+    fn bind_bank1_dir_targets(&self, vp: &D3D11_VIEWPORT, scissor: Option<RECT>) {
         unbind_ps_srvs(&self.gpu.ctx);
         let light_rtvs = [
             Some(self.gpu.bank1.light_diff_rtv.clone()),
@@ -16,6 +108,9 @@ impl Renderer {
             self.gpu
                 .ctx
                 .ClearRenderTargetView(&self.gpu.bank1.light_spec_rtv, &[0.0, 0.0, 0.0, 0.0]);
+            let Some(sc) = scissor else {
+                return;
+            };
             self.gpu
                 .ctx
                 .OMSetRenderTargets(Some(&light_rtvs), Some(&self.gpu.bank1.depth_dsv));
@@ -25,7 +120,10 @@ impl Renderer {
             self.gpu
                 .ctx
                 .OMSetBlendState(&self.states.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
-            self.gpu.ctx.RSSetState(&self.states.raster.cull_back);
+            self.gpu
+                .ctx
+                .RSSetState(&self.states.raster.cull_back_scissor);
+            self.gpu.ctx.RSSetScissorRects(Some(&[sc]));
             self.gpu.ctx.RSSetViewports(Some(&[*vp]));
             self.gpu.ctx.IASetInputLayout(&self.native.dir_layout);
             let vb_stride = 12u32;
@@ -63,7 +161,11 @@ impl Renderer {
             ..
         } = *frame;
 
-        self.bind_bank1_dir_targets(vp);
+        let water_scissor = self.update_bank1_water_bounds(frame);
+        self.bind_bank1_dir_targets(vp, water_scissor);
+        if water_scissor.is_none() {
+            return Ok(());
+        }
 
         if options.is_indoor {
             if eval_env.fake_specular_count > 0 {
@@ -179,8 +281,9 @@ impl Renderer {
             }
         }
         // SAFETY: Detaching Bank 1 light outputs releases their write bindings before they are sampled
-        // downstream.
+        // downstream and restores non-scissored back-face rasterization.
         unsafe {
+            self.gpu.ctx.RSSetState(&self.states.raster.cull_back);
             self.gpu.ctx.OMSetRenderTargets(None, None);
         }
         unbind_ps_srvs(&self.gpu.ctx);
@@ -191,6 +294,9 @@ impl Renderer {
         &mut self,
         frame: &FrameInputs<'_>,
     ) -> Result<()> {
+        if self.omni_shadows.light_cache.bank1_water.scissor.is_none() {
+            return Ok(());
+        }
         let bank = LightBankTargets {
             light_diff_rtv: self.gpu.bank1.light_diff_rtv.clone(),
             light_spec_rtv: self.gpu.bank1.light_spec_rtv.clone(),
@@ -204,6 +310,6 @@ impl Renderer {
             gbuf_4: self.gpu.bank1.gbuf_srv[3].clone(),
             light_draw_cb: self.scratch.cb_light_draw_semi.clone(),
         };
-        self.render_local_lights_for_bank(frame, &bank)
+        self.render_local_lights_for_bank(frame, &bank, true)
     }
 }
