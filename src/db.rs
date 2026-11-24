@@ -1,14 +1,15 @@
+use std::collections::HashSet;
 use std::ffi::CString;
 use std::path::Path;
 use std::ptr;
 
 use anyhow::{Result, bail};
 use libsqlite3_sys as sqlite;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::assets::cstr_to_string;
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StoredHouseInterior {
     pub renovation_row_id: u16,
@@ -28,7 +29,39 @@ pub struct StoredHouseInterior {
     pub grand_chandelier: u32,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StoredHouseExterior {
+    #[serde(alias = "roof")]
+    pub roof_id: u32,
+    #[serde(alias = "walls")]
+    pub walls_id: u32,
+    #[serde(alias = "windows")]
+    pub windows_id: u32,
+    #[serde(alias = "door")]
+    pub door_id: u32,
+    #[serde(alias = "roof_decor")]
+    pub roof_fixture_id: u32,
+    #[serde(alias = "wall_decor")]
+    pub wall_fixture_id: u32,
+    #[serde(alias = "signboard")]
+    pub above_door_banner_id: u32,
+    #[serde(alias = "fence")]
+    pub fence_id: u32,
+    pub roof_stain: u8,
+    pub walls_stain: u8,
+    pub windows_stain: u8,
+    pub door_stain: u8,
+    #[serde(alias = "roof_decor_stain")]
+    pub roof_fixture_stain: u8,
+    #[serde(alias = "wall_decor_stain")]
+    pub wall_fixture_stain: u8,
+    #[serde(alias = "signboard_stain")]
+    pub above_door_banner_stain: u8,
+    pub fence_stain: u8,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AquariumObjectState {
     pub trim_item_id: u32,
@@ -37,7 +70,7 @@ pub struct AquariumObjectState {
     pub fish_params: [u16; 4],
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FurnitureObjectData {
     pub aquarium: Option<AquariumObjectState>,
@@ -47,9 +80,18 @@ pub struct FurnitureObjectData {
     pub param_c: Vec<u8>,
 }
 
+impl FurnitureObjectData {
+    pub fn is_empty(&self) -> bool {
+        self.aquarium.is_none()
+            && self.values.is_empty()
+            && self.param_a.is_empty()
+            && self.param_b.is_empty()
+            && self.param_c.is_empty()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct EstateRow {
-    #[expect(dead_code, reason = "preserves the database key of the loaded estate")]
     pub land_ident: i64,
     pub territory_type_id: u16,
     pub plot_size: i32,
@@ -75,6 +117,37 @@ pub struct FurnitureRow {
 pub struct EstateData {
     pub estate: EstateRow,
     pub furniture: Vec<FurnitureRow>,
+}
+
+#[derive(Clone, Debug)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into world.db estate browser in M3")
+)]
+pub struct EstateSummaryRow {
+    pub land_ident: i64,
+    pub territory_type_id: u16,
+    pub plot_size: i32,
+    pub is_apartment: bool,
+    pub is_fc_room: bool,
+    pub renovation_row_id: u16,
+    pub estate_name: String,
+    pub owner_name: String,
+    pub ward_index: Option<i32>,
+    pub plot_index: Option<i32>,
+    pub room_number: Option<i32>,
+    pub indoor_count: usize,
+    pub outdoor_count: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct FullEstateData {
+    pub estate: EstateRow,
+    pub estate_name: String,
+    pub is_fc_room: bool,
+    pub exterior: Option<StoredHouseExterior>,
+    pub indoor_furniture: Vec<FurnitureRow>,
+    pub outdoor_furniture: Vec<FurnitureRow>,
 }
 
 struct SqliteDb(*mut sqlite::sqlite3);
@@ -118,6 +191,21 @@ impl SqliteDb {
         query: &'static str,
         land_ident: i64,
     ) -> Result<SqliteStmt<'_>> {
+        let stmt = self.prepare_unbound(text, query, land_ident)?;
+        // SAFETY: Both queries contain one integer parameter at index 1; stmt owns this prepared statement.
+        let rc = unsafe { sqlite::sqlite3_bind_int64(stmt.raw, 1, land_ident) };
+        if rc != sqlite::SQLITE_OK {
+            return Err(self.error(rc, query, "bind", land_ident));
+        }
+        Ok(stmt)
+    }
+
+    fn prepare_unbound(
+        &self,
+        text: &str,
+        query: &'static str,
+        land_ident: i64,
+    ) -> Result<SqliteStmt<'_>> {
         let sql = CString::new(text)?;
         let mut raw = ptr::null_mut();
         // SAFETY: The guard keeps the connection open, sql is NUL-terminated, and raw is a writable output.
@@ -127,33 +215,16 @@ impl SqliteDb {
         if rc != sqlite::SQLITE_OK {
             return Err(self.error(rc, query, "prepare", land_ident));
         }
-        let stmt = SqliteStmt {
+        Ok(SqliteStmt {
             raw,
             db: self,
             query,
             land_ident,
-        };
-        // SAFETY: Both queries contain one integer parameter at index 1; stmt owns this prepared statement.
-        let rc = unsafe { sqlite::sqlite3_bind_int64(stmt.raw, 1, land_ident) };
-        if rc != sqlite::SQLITE_OK {
-            return Err(self.error(rc, query, "bind", land_ident));
-        }
-        Ok(stmt)
+        })
     }
 }
 
-impl SqliteStmt<'_> {
-    fn next_row(&mut self) -> Result<bool> {
-        // SAFETY: The statement and its connection are live; no column pointer survives this step.
-        match unsafe { sqlite::sqlite3_step(self.raw) } {
-            sqlite::SQLITE_ROW => Ok(true),
-            sqlite::SQLITE_DONE => Ok(false),
-            rc => Err(self.db.error(rc, self.query, "step", self.land_ident)),
-        }
-    }
-}
-
-pub fn load_estate(db_path: &Path, land_ident: i64) -> Result<EstateData> {
+fn open_readonly(db_path: &Path) -> Result<SqliteDb> {
     let c_path = CString::new(db_path.to_string_lossy().as_bytes())?;
     let mut raw_db: *mut sqlite::sqlite3 = ptr::null_mut();
     // SAFETY: The path stays NUL-terminated during the call, raw_db is writable, and a null VFS selects the default.
@@ -172,10 +243,79 @@ pub fn load_estate(db_path: &Path, land_ident: i64) -> Result<EstateData> {
             db_path.display()
         );
     }
+    Ok(db)
+}
 
+impl SqliteStmt<'_> {
+    fn next_row(&mut self) -> Result<bool> {
+        // SAFETY: The statement and its connection are live; no column pointer survives this step.
+        match unsafe { sqlite::sqlite3_step(self.raw) } {
+            sqlite::SQLITE_ROW => Ok(true),
+            sqlite::SQLITE_DONE => Ok(false),
+            rc => Err(self.db.error(rc, self.query, "step", self.land_ident)),
+        }
+    }
+}
+
+pub fn load_estate(db_path: &Path, land_ident: i64) -> Result<EstateData> {
+    let db = open_readonly(db_path)?;
     let estate = query_estate(&db, land_ident)?;
     let furniture = query_furniture(&db, land_ident)?;
     Ok(EstateData { estate, furniture })
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into world.db estate browser in M3")
+)]
+pub fn list_estates(db_path: &Path) -> Result<Vec<EstateSummaryRow>> {
+    let db = open_readonly(db_path)?;
+    let cols = estate_table_columns(&db)?;
+    let counts = query_furniture_counts(&db)?;
+    let opt = |name: &str, fallback: &str| {
+        if cols.contains(name) {
+            format!("COALESCE({name}, {fallback})")
+        } else {
+            fallback.to_owned()
+        }
+    };
+    let sql = format!(
+        "SELECT land_ident, territory_type_id, plot_size, is_apartment, interior_json, {}, {}, {}, {}, {} \
+         FROM housing_estates ORDER BY land_ident",
+        opt("estate_name", "''"),
+        opt("owner_name", "''"),
+        opt("ward_index", "NULL"),
+        opt("plot_index", "NULL"),
+        opt("room_number", "NULL"),
+    );
+    let mut stmt = db.prepare_unbound(&sql, "list_estates", 0)?;
+    let mut out = Vec::new();
+    while stmt.next_row()? {
+        out.push(read_summary_row(&stmt, &counts));
+    }
+    Ok(out)
+}
+
+pub fn load_estate_full(db_path: &Path, land_ident: i64) -> Result<FullEstateData> {
+    let db = open_readonly(db_path)?;
+    let cols = estate_table_columns(&db)?;
+    let estate = query_estate(&db, land_ident)?;
+    let (estate_name, room_number, exterior) = query_estate_extras(&db, &cols, land_ident)?;
+    let is_fc_room = !estate.is_apartment && room_number.is_some_and(|r| r > 0);
+    let indoor_furniture = query_furniture(&db, land_ident)?;
+    let outdoor_furniture = query_furniture_range(
+        &db,
+        land_ident,
+        &format!("container_type IN ({FIRST_OUTDOOR_PLACED}, {EXTERIOR_YARD_CONTAINER})"),
+    )?;
+    Ok(FullEstateData {
+        estate,
+        estate_name,
+        is_fc_room,
+        exterior,
+        indoor_furniture,
+        outdoor_furniture,
+    })
 }
 
 fn query_estate(db: &SqliteDb, land_ident: i64) -> Result<EstateRow> {
@@ -211,14 +351,154 @@ fn query_estate(db: &SqliteDb, land_ident: i64) -> Result<EstateRow> {
 // Foundation HousingInteriorPlacedItems1 through HousingInteriorPlacedItems12.
 const FIRST_INDOOR_PLACED: i32 = 25003;
 const LAST_INDOOR_PLACED: i32 = 25014;
+// Foundation HousingExteriorPlacedItems / yard placed item containers.
+const FIRST_OUTDOOR_PLACED: i32 = 25001;
+const EXTERIOR_YARD_CONTAINER: i32 = 25200;
+
+fn estate_table_columns(db: &SqliteDb) -> Result<HashSet<String>> {
+    let mut stmt = db.prepare_unbound("PRAGMA table_info(housing_estates)", "table_info", 0)?;
+    let mut cols = HashSet::new();
+    while stmt.next_row()? {
+        // SAFETY: PRAGMA table_info returns column name at index 1 while next_row holds ROW.
+        let name = unsafe { cstr_to_string(sqlite::sqlite3_column_text(stmt.raw, 1).cast()) };
+        if !name.is_empty() {
+            cols.insert(name);
+        }
+    }
+    Ok(cols)
+}
+
+fn query_furniture_counts(db: &SqliteDb) -> Result<std::collections::HashMap<i64, (usize, usize)>> {
+    let sql = format!(
+        "SELECT land_ident, \
+         SUM(CASE WHEN container_type BETWEEN {FIRST_INDOOR_PLACED} AND {LAST_INDOOR_PLACED} THEN 1 ELSE 0 END), \
+         SUM(CASE WHEN container_type IN ({FIRST_OUTDOOR_PLACED}, {EXTERIOR_YARD_CONTAINER}) THEN 1 ELSE 0 END) \
+         FROM housing_furniture WHERE placed != 0 GROUP BY land_ident"
+    );
+    let mut stmt = db.prepare_unbound(&sql, "furniture_counts", 0)?;
+    let mut counts = std::collections::HashMap::new();
+    while stmt.next_row()? {
+        // SAFETY: SELECT returns 3 integer columns while next_row holds ROW.
+        unsafe {
+            let land = sqlite::sqlite3_column_int64(stmt.raw, 0);
+            let indoor = sqlite::sqlite3_column_int64(stmt.raw, 1).max(0) as usize;
+            let outdoor = sqlite::sqlite3_column_int64(stmt.raw, 2).max(0) as usize;
+            counts.insert(land, (indoor, outdoor));
+        }
+    }
+    Ok(counts)
+}
+
+fn optional_col_i32(stmt: &SqliteStmt<'_>, idx: i32) -> Option<i32> {
+    // SAFETY: Caller verified column index for active ROW before invoking.
+    unsafe {
+        if sqlite::sqlite3_column_type(stmt.raw, idx) == sqlite::SQLITE_NULL {
+            None
+        } else {
+            Some(sqlite::sqlite3_column_int(stmt.raw, idx))
+        }
+    }
+}
+
+fn read_summary_row(
+    stmt: &SqliteStmt<'_>,
+    counts: &std::collections::HashMap<i64, (usize, usize)>,
+) -> EstateSummaryRow {
+    // SAFETY: list_estates selects ten columns in fixed order while stmt holds ROW.
+    unsafe {
+        let land_ident = sqlite::sqlite3_column_int64(stmt.raw, 0);
+        let territory_type_id = sqlite::sqlite3_column_int(stmt.raw, 1) as u16;
+        let plot_size = sqlite::sqlite3_column_int(stmt.raw, 2);
+        let is_apartment = sqlite::sqlite3_column_int(stmt.raw, 3) != 0;
+        let interior_raw = cstr_to_string(sqlite::sqlite3_column_text(stmt.raw, 4).cast());
+        let interior: StoredHouseInterior = serde_json::from_str(&interior_raw).unwrap_or_default();
+        let estate_name = cstr_to_string(sqlite::sqlite3_column_text(stmt.raw, 5).cast());
+        let owner_name = cstr_to_string(sqlite::sqlite3_column_text(stmt.raw, 6).cast());
+        let ward_index = optional_col_i32(stmt, 7);
+        let plot_index = optional_col_i32(stmt, 8);
+        let room_number = optional_col_i32(stmt, 9);
+        let is_fc_room = !is_apartment && room_number.is_some_and(|r| r > 0);
+        let (indoor_count, outdoor_count) = counts.get(&land_ident).copied().unwrap_or((0, 0));
+        EstateSummaryRow {
+            land_ident,
+            territory_type_id,
+            plot_size,
+            is_apartment,
+            is_fc_room,
+            renovation_row_id: interior.renovation_row_id,
+            estate_name,
+            owner_name,
+            ward_index,
+            plot_index,
+            room_number,
+            indoor_count,
+            outdoor_count,
+        }
+    }
+}
+
+fn query_estate_extras(
+    db: &SqliteDb,
+    cols: &HashSet<String>,
+    land_ident: i64,
+) -> Result<(String, Option<i32>, Option<StoredHouseExterior>)> {
+    let name_col = if cols.contains("estate_name") {
+        "COALESCE(estate_name, '')"
+    } else {
+        "''"
+    };
+    let room_col = if cols.contains("room_number") {
+        "room_number"
+    } else {
+        "NULL"
+    };
+    let ext_col = if cols.contains("exterior_json") {
+        "COALESCE(exterior_json, '')"
+    } else {
+        "''"
+    };
+    let sql = format!(
+        "SELECT {name_col}, {room_col}, {ext_col} FROM housing_estates WHERE land_ident = ?1"
+    );
+    let mut stmt = db.prepare_for_land(&sql, "estate_extras", land_ident)?;
+    if !stmt.next_row()? {
+        return Ok((String::new(), None, None));
+    }
+    // SAFETY: SELECT returns 3 columns while next_row holds ROW.
+    unsafe {
+        let estate_name = cstr_to_string(sqlite::sqlite3_column_text(stmt.raw, 0).cast());
+        let room_number = optional_col_i32(&stmt, 1);
+        let ext_raw = cstr_to_string(sqlite::sqlite3_column_text(stmt.raw, 2).cast());
+        let exterior = if ext_raw.trim().is_empty() || ext_raw.trim() == "{}" {
+            None
+        } else {
+            serde_json::from_str::<StoredHouseExterior>(&ext_raw).ok()
+        };
+        Ok((estate_name, room_number, exterior))
+    }
+}
 
 fn query_furniture(db: &SqliteDb, land_ident: i64) -> Result<Vec<FurnitureRow>> {
+    query_furniture_range(
+        db,
+        land_ident,
+        &format!("container_type BETWEEN {FIRST_INDOOR_PLACED} AND {LAST_INDOOR_PLACED}"),
+    )
+}
+
+fn query_furniture_range(
+    db: &SqliteDb,
+    land_ident: i64,
+    container_filter: &str,
+) -> Result<Vec<FurnitureRow>> {
     let mut stmt = db.prepare_for_land(
-        &format!("SELECT slot, item_id, catalog_id, material_item_key, stain, pos_x, pos_y, pos_z, rotation, object_data_json \
-         FROM housing_furniture WHERE land_ident = ?1 AND placed != 0 \
-         AND container_type BETWEEN {FIRST_INDOOR_PLACED} AND {LAST_INDOOR_PLACED} \
-         ORDER BY container_type, slot"),
-        "furniture", land_ident,
+        &format!(
+            "SELECT slot, item_id, catalog_id, material_item_key, stain, pos_x, pos_y, pos_z, rotation, object_data_json \
+             FROM housing_furniture WHERE land_ident = ?1 AND placed != 0 \
+             AND {container_filter} ORDER BY container_type, slot"
+        ),
+        "furniture",
+        land_ident,
     )?;
     let mut rows = Vec::new();
     while stmt.next_row()? {

@@ -1,0 +1,612 @@
+use crate::assets::exd_fast::{ExhLang, decode_sestring_plain, parse_exh};
+use crate::assets::icon_loader::{icon_hr1_path, icon_sd_path};
+use crate::assets::tex::{
+    DecodedRgba8, RawTex, decode_tex_mip0_premul_rgba8, downscale_box_premul,
+};
+use crate::catalog::search::{
+    CatalogQuery, SpecialFilter, contains_hangul_jamo, extract_hangul_chosung, fold_text,
+    infer_furniture_sub_tags, search_furniture, slice_vase_range, sort_stains,
+};
+use crate::catalog::types::{
+    DistrictDefaultPreset, FurnitureEntry, FurnitureSubTags, MaterialChoiceEntry,
+    PlacementCategory, SpecialBehavior, StainEntry,
+};
+use crate::catalog::{
+    CatalogLoadState, CatalogLoader, select_alias_language, select_default_language,
+};
+use crate::scene::ids::ZoneScope;
+
+struct FurnitureSpec<'a> {
+    catalog_id: u16,
+    item_id: u32,
+    name: &'a str,
+    alias: &'a str,
+    category: PlacementCategory,
+    special: SpecialBehavior,
+    dye_count: u8,
+    sort_key: u16,
+}
+
+fn make_furniture(spec: FurnitureSpec<'_>) -> FurnitureEntry {
+    FurnitureEntry {
+        domain: spec.category.scope(),
+        catalog_id: spec.catalog_id,
+        item_id: spec.item_id,
+        model_key: spec.catalog_id,
+        category: spec.category,
+        sub_tags: infer_furniture_sub_tags(spec.name, spec.alias, spec.special),
+        special: spec.special,
+        dye_count: spec.dye_count,
+        destroy_on_removal: matches!(spec.special, SpecialBehavior::Food),
+        allow_storeroom: !matches!(spec.special, SpecialBehavior::NpcPermit { .. }),
+        icon_id: 50_000 + u32::from(spec.catalog_id),
+        sort_key: spec.sort_key,
+        name: spec.name.to_owned(),
+        description: format!("Description for {}", spec.name),
+        alias_name: spec.alias.to_owned(),
+        name_folded: fold_text(spec.name),
+        alias_folded: fold_text(spec.alias),
+        chosung: extract_hangul_chosung(spec.name),
+    }
+}
+
+fn synthetic_tex(format_raw: u32, width: u16, height: u16, payload: &[u8]) -> Vec<u8> {
+    let mut buf = vec![0u8; 80 + payload.len()];
+    buf[0..4].copy_from_slice(&0x0020_0000u32.to_le_bytes()); // TEXTURE_TYPE2_D
+    buf[4..8].copy_from_slice(&format_raw.to_le_bytes());
+    buf[8..10].copy_from_slice(&width.to_le_bytes());
+    buf[10..12].copy_from_slice(&height.to_le_bytes());
+    buf[12..14].copy_from_slice(&1u16.to_le_bytes());
+    buf[14] = 1;
+    buf[15] = 1;
+    buf[28..32].copy_from_slice(&80u32.to_le_bytes());
+    buf[80..].copy_from_slice(payload);
+    buf
+}
+
+#[test]
+fn language_policy_prioritizes_ko_and_supports_global_four() {
+    let global = [ExhLang::Ja, ExhLang::En, ExhLang::De, ExhLang::Fr];
+    assert_eq!(select_default_language(&global), ExhLang::En);
+    assert_eq!(
+        select_alias_language(ExhLang::En, &global),
+        Some(ExhLang::Ja)
+    );
+    assert_eq!(
+        select_alias_language(ExhLang::Ja, &global),
+        Some(ExhLang::En)
+    );
+    assert_eq!(
+        select_alias_language(ExhLang::De, &global),
+        Some(ExhLang::En)
+    );
+    assert_eq!(
+        select_alias_language(ExhLang::Fr, &global),
+        Some(ExhLang::En)
+    );
+
+    let korean_only = [ExhLang::Ko];
+    assert_eq!(select_default_language(&korean_only), ExhLang::Ko);
+    assert_eq!(select_alias_language(ExhLang::Ko, &korean_only), None);
+
+    let korean_and_en = [ExhLang::En, ExhLang::Ko];
+    assert_eq!(select_default_language(&korean_and_en), ExhLang::Ko);
+    assert_eq!(
+        select_alias_language(ExhLang::Ko, &korean_and_en),
+        Some(ExhLang::En)
+    );
+
+    assert_eq!(select_default_language(&[ExhLang::Ja]), ExhLang::Ja);
+    assert_eq!(select_alias_language(ExhLang::Ja, &[ExhLang::Ja]), None);
+    assert_eq!(select_default_language(&[]), ExhLang::En);
+
+    assert_eq!(ExhLang::Ko.code(), "ko");
+    assert_eq!(ExhLang::En.code(), "en");
+    assert_eq!(ExhLang::Ja.code(), "ja");
+    assert_eq!(ExhLang::De.code(), "de");
+    assert_eq!(ExhLang::Fr.code(), "fr");
+    assert!(ExhLang::Ko.display_label().contains("KO"));
+    assert!(ExhLang::En.display_label().contains("EN"));
+}
+
+#[test]
+fn exh_parser_reads_two_byte_le_language_table_including_korean() {
+    let mut bytes = vec![0u8; 0x20 + 4 + 8 + 14];
+    bytes[0..4].copy_from_slice(b"EXHF");
+    bytes[0x06..0x08].copy_from_slice(&4u16.to_be_bytes());
+    bytes[0x08..0x0A].copy_from_slice(&1u16.to_be_bytes());
+    bytes[0x0A..0x0C].copy_from_slice(&1u16.to_be_bytes());
+    bytes[0x0C..0x0E].copy_from_slice(&7u16.to_be_bytes());
+    bytes[0x11] = 1;
+    bytes[0x20..0x24].copy_from_slice(&[0x00, 0x03, 0x00, 0x00]);
+    bytes[0x24..0x28].copy_from_slice(&0u32.to_be_bytes());
+    bytes[0x28..0x2C].copy_from_slice(&500u32.to_be_bytes());
+    let mut off = 0x2C;
+    for code in [1u16, 2, 3, 4, 5, 7, 8] {
+        bytes[off..off + 2].copy_from_slice(&code.to_le_bytes());
+        off += 2;
+    }
+
+    let exh = parse_exh(&bytes).expect("parse synthetic EXH");
+    assert_eq!(exh.row_size, 4);
+    assert_eq!(exh.pages.len(), 1);
+    assert_eq!(exh.pages[0].row_count, 500);
+    assert_eq!(
+        exh.languages,
+        vec![
+            ExhLang::Ja,
+            ExhLang::En,
+            ExhLang::De,
+            ExhLang::Fr,
+            ExhLang::Chs,
+            ExhLang::Ko,
+            ExhLang::Tc,
+        ]
+    );
+
+    let sestring = b"White\x02\x10\x01\x03Partition\x02\x1F\x01\x03Test";
+    assert_eq!(decode_sestring_plain(sestring), "White Partition-Test");
+}
+
+#[test]
+fn hangul_chosung_and_text_folding_handle_korean_and_ascii() {
+    assert_eq!(fold_text("  White   Partition\t"), "white partition");
+    assert_eq!(fold_text("ＡＢＣ’s  Loft"), "abc's loft");
+    assert_eq!(extract_hangul_chosung("화이트 파티션"), "ㅎㅇㅌ ㅍㅌㅅ");
+    assert_eq!(extract_hangul_chosung("Tier 4 수족관"), "tier 4 ㅅㅈㄱ");
+    assert_eq!(extract_hangul_chosung("ㅍㅌㅅ"), "ㅍㅌㅅ");
+    assert!(contains_hangul_jamo("ㅍㅌㅅ"));
+    assert!(contains_hangul_jamo("화이트 ㅍㅌㅅ"));
+    assert!(!contains_hangul_jamo("화이트 파티션"));
+    assert!(!contains_hangul_jamo("white partition"));
+}
+
+#[test]
+fn search_furniture_multi_token_chosung_and_deterministic_ranking() {
+    let entries = vec![
+        make_furniture(FurnitureSpec {
+            catalog_id: 10,
+            item_id: 1010,
+            name: "화이트 파티션",
+            alias: "White Partition",
+            category: PlacementCategory::Floor,
+            special: SpecialBehavior::None,
+            dye_count: 1,
+            sort_key: 20,
+        }),
+        make_furniture(FurnitureSpec {
+            catalog_id: 11,
+            item_id: 1011,
+            name: "Partition Wall",
+            alias: "파티션 벽",
+            category: PlacementCategory::Floor,
+            special: SpecialBehavior::None,
+            dye_count: 1,
+            sort_key: 50,
+        }),
+        make_furniture(FurnitureSpec {
+            catalog_id: 12,
+            item_id: 1012,
+            name: "White Partition",
+            alias: "ホワイトパーティション",
+            category: PlacementCategory::Floor,
+            special: SpecialBehavior::None,
+            dye_count: 1,
+            sort_key: 10,
+        }),
+        make_furniture(FurnitureSpec {
+            catalog_id: 13,
+            item_id: 1013,
+            name: "Subpartition Frame",
+            alias: "Frame",
+            category: PlacementCategory::WallMounted,
+            special: SpecialBehavior::MaterialSlot { vase_kind: 2 },
+            dye_count: 0,
+            sort_key: 5,
+        }),
+        make_furniture(FurnitureSpec {
+            catalog_id: 14,
+            item_id: 1014,
+            name: "Marble Arch",
+            alias: "White Partition Arch",
+            category: PlacementCategory::Floor,
+            special: SpecialBehavior::None,
+            dye_count: 1,
+            sort_key: 1,
+        }),
+        make_furniture(FurnitureSpec {
+            catalog_id: 15,
+            item_id: 1015,
+            name: "White Rectangular Partition",
+            alias: "ホワイトパーティション",
+            category: PlacementCategory::Floor,
+            special: SpecialBehavior::None,
+            dye_count: 1,
+            sort_key: 5,
+        }),
+    ];
+
+    let q_cho = CatalogQuery {
+        text: "ㅍㅌㅅ".to_owned(),
+        ..CatalogQuery::default()
+    };
+    assert_eq!(search_furniture(&entries, &q_cho), vec![0]);
+
+    let q_cho_compact = CatalogQuery {
+        text: "ㅎㅇㅌㅍㅌㅅ".to_owned(),
+        ..CatalogQuery::default()
+    };
+    assert_eq!(search_furniture(&entries, &q_cho_compact), vec![0]);
+
+    let q_ko = CatalogQuery {
+        text: "화이트 파티션".to_owned(),
+        ..CatalogQuery::default()
+    };
+    assert_eq!(search_furniture(&entries, &q_ko), vec![0]);
+
+    // Prefix > word boundary > substring > alias, tie-break sort_key then catalog_id
+    let q_rank = CatalogQuery {
+        text: "partition".to_owned(),
+        ..CatalogQuery::default()
+    };
+    assert_eq!(search_furniture(&entries, &q_rank), vec![1, 5, 2, 3, 4, 0]);
+
+    let q_multi = CatalogQuery {
+        text: "white partition".to_owned(),
+        ..CatalogQuery::default()
+    };
+    let multi = search_furniture(&entries, &q_multi);
+    assert_eq!(multi[0], 2);
+    assert_eq!(multi[1], 5);
+    assert_eq!(multi.len(), 4);
+
+    let q_cat = CatalogQuery {
+        text: "13".to_owned(),
+        ..CatalogQuery::default()
+    };
+    assert_eq!(search_furniture(&entries, &q_cat), vec![3]);
+
+    let q_item = CatalogQuery {
+        text: "1014".to_owned(),
+        ..CatalogQuery::default()
+    };
+    assert_eq!(search_furniture(&entries, &q_item), vec![4]);
+}
+
+#[test]
+fn facet_filters_and_bilingual_sub_tagger() {
+    assert_eq!(
+        PlacementCategory::from_housing_item_category(12),
+        Some(PlacementCategory::Floor)
+    );
+    assert_eq!(
+        PlacementCategory::from_housing_item_category(13),
+        Some(PlacementCategory::Table)
+    );
+    assert_eq!(
+        PlacementCategory::from_housing_item_category(14),
+        Some(PlacementCategory::Tabletop)
+    );
+    assert_eq!(
+        PlacementCategory::from_housing_item_category(15),
+        Some(PlacementCategory::WallMounted)
+    );
+    assert_eq!(
+        PlacementCategory::from_housing_item_category(16),
+        Some(PlacementCategory::Rug)
+    );
+    assert_eq!(
+        PlacementCategory::from_housing_item_category(17),
+        Some(PlacementCategory::OutdoorFurnishing)
+    );
+    assert_eq!(PlacementCategory::from_housing_item_category(99), None);
+
+    let entries = vec![
+        make_furniture(FurnitureSpec {
+            catalog_id: 1,
+            item_id: 101,
+            name: "Wooden Loft",
+            alias: "ウッドロフト",
+            category: PlacementCategory::WallMounted,
+            special: SpecialBehavior::None,
+            dye_count: 1,
+            sort_key: 1,
+        }),
+        make_furniture(FurnitureSpec {
+            catalog_id: 2,
+            item_id: 102,
+            name: "Imitation Stained Crystal Window",
+            alias: "모조 창문",
+            category: PlacementCategory::WallMounted,
+            special: SpecialBehavior::None,
+            dye_count: 0,
+            sort_key: 2,
+        }),
+        make_furniture(FurnitureSpec {
+            catalog_id: 3,
+            item_id: 103,
+            name: "Indirect Stand Lighting",
+            alias: "간접 조명",
+            category: PlacementCategory::Floor,
+            special: SpecialBehavior::InteractiveSwitch,
+            dye_count: 1,
+            sort_key: 3,
+        }),
+        make_furniture(FurnitureSpec {
+            catalog_id: 4,
+            item_id: 104,
+            name: "Wooden Steps Stage",
+            alias: "계단 무대",
+            category: PlacementCategory::Floor,
+            special: SpecialBehavior::None,
+            dye_count: 1,
+            sort_key: 4,
+        }),
+        make_furniture(FurnitureSpec {
+            catalog_id: 5,
+            item_id: 105,
+            name: "Riviera Armchair",
+            alias: "의자",
+            category: PlacementCategory::Floor,
+            special: SpecialBehavior::None,
+            dye_count: 1,
+            sort_key: 5,
+        }),
+        make_furniture(FurnitureSpec {
+            catalog_id: 6,
+            item_id: 106,
+            name: "Junkmonger Permit",
+            alias: "",
+            category: PlacementCategory::Floor,
+            special: SpecialBehavior::NpcPermit { npc_list_id: 10 },
+            dye_count: 0,
+            sort_key: 6,
+        }),
+        make_furniture(FurnitureSpec {
+            catalog_id: 7,
+            item_id: 107,
+            name: "Blank Riviera Partition",
+            alias: "",
+            category: PlacementCategory::Floor,
+            special: SpecialBehavior::MaterialSlot { vase_kind: 3 },
+            dye_count: 0,
+            sort_key: 7,
+        }),
+        make_furniture(FurnitureSpec {
+            catalog_id: 8,
+            item_id: 108,
+            name: "Garden Patch",
+            alias: "",
+            category: PlacementCategory::OutdoorFurnishing,
+            special: SpecialBehavior::GardenPatch,
+            dye_count: 0,
+            sort_key: 8,
+        }),
+    ];
+
+    assert_ne!(entries[0].sub_tags & FurnitureSubTags::LOFT, 0);
+    assert_ne!(entries[1].sub_tags & FurnitureSubTags::FAUX_WINDOW, 0);
+    assert_ne!(entries[2].sub_tags & FurnitureSubTags::LIGHTING, 0);
+    assert_ne!(entries[3].sub_tags & FurnitureSubTags::STAGE, 0);
+    assert_ne!(entries[4].sub_tags & FurnitureSubTags::SEATING, 0);
+    assert_ne!(entries[6].sub_tags & FurnitureSubTags::PARTITION, 0);
+    assert!(!entries[5].allow_storeroom);
+    assert!(!entries[0].destroy_on_removal);
+    assert_eq!(
+        entries[0].sgb_path(),
+        "bgcommon/hou/indoor/general/0001/asset/fun_b0_m0001.sgb"
+    );
+    assert_eq!(
+        entries[7].sgb_path(),
+        "bgcommon/hou/outdoor/general/0008/asset/gar_b0_m0008.sgb"
+    );
+
+    let q_ext = CatalogQuery {
+        domain: Some(ZoneScope::Exterior),
+        ..CatalogQuery::default()
+    };
+    assert_eq!(search_furniture(&entries, &q_ext), vec![7]);
+
+    let q_dye = CatalogQuery {
+        domain: Some(ZoneScope::Interior),
+        dyeable_only: true,
+        hide_npc_permits: true,
+        ..CatalogQuery::default()
+    };
+    assert_eq!(search_furniture(&entries, &q_dye), vec![0, 2, 3, 4]);
+
+    let q_wall_window = CatalogQuery {
+        category: Some(PlacementCategory::WallMounted),
+        sub_tags_mask: FurnitureSubTags::FAUX_WINDOW,
+        ..CatalogQuery::default()
+    };
+    assert_eq!(search_furniture(&entries, &q_wall_window), vec![1]);
+
+    let q_blank = CatalogQuery {
+        special: Some(SpecialFilter::BlankPartition),
+        ..CatalogQuery::default()
+    };
+    assert_eq!(search_furniture(&entries, &q_blank), vec![6]);
+}
+
+#[test]
+fn special_filter_covers_all_special_behavior_variants() {
+    assert!(!SpecialFilter::AnySpecial.matches(SpecialBehavior::None));
+    assert!(SpecialFilter::InteractiveSwitch.matches(SpecialBehavior::InteractiveSwitch));
+    assert!(SpecialFilter::Aquarium.matches(SpecialBehavior::Aquarium { tier: 2 }));
+    assert!(SpecialFilter::MaterialSlot.matches(SpecialBehavior::MaterialSlot { vase_kind: 1 }));
+    assert!(SpecialFilter::Vase.matches(SpecialBehavior::MaterialSlot { vase_kind: 1 }));
+    assert!(SpecialFilter::PictureFrame.matches(SpecialBehavior::MaterialSlot { vase_kind: 2 }));
+    assert!(SpecialFilter::BlankPartition.matches(SpecialBehavior::MaterialSlot { vase_kind: 3 }));
+    assert!(SpecialFilter::AnglersCanvas.matches(SpecialBehavior::MaterialSlot { vase_kind: 5 }));
+    assert!(SpecialFilter::Food.matches(SpecialBehavior::Food));
+    assert!(SpecialFilter::NpcPermit.matches(SpecialBehavior::NpcPermit { npc_list_id: 1 }));
+    assert!(SpecialFilter::Orchestrion.matches(SpecialBehavior::Orchestrion));
+
+    for variant in [
+        SpecialBehavior::CraftingFacility { class_param: 1 },
+        SpecialBehavior::AetherialWheel { grade: 3 },
+        SpecialBehavior::TripleTriad,
+        SpecialBehavior::Flowerpot,
+        SpecialBehavior::MessageBook,
+        SpecialBehavior::Mannequin,
+        SpecialBehavior::GardenPatch,
+        SpecialBehavior::ChocoboStable,
+        SpecialBehavior::StrikingDummy {
+            training_doll_id: 1,
+        },
+    ] {
+        assert!(SpecialFilter::AnySpecial.matches(variant));
+    }
+}
+
+#[test]
+fn stain_sorting_vase_slicing_and_preset_conversion() {
+    let mk_stain = |id: u8, shade: u8, sub_order: u8, name: &str| StainEntry {
+        id,
+        shade,
+        sub_order,
+        item_id: u32::from(id) + 5700,
+        srgb: [255, 255, 255],
+        linear_rgb: [1.0, 1.0, 1.0],
+        is_metallic: false,
+        is_housing_applicable: true,
+        name: name.to_owned(),
+        alias_name: String::new(),
+        name_folded: fold_text(name),
+        alias_folded: String::new(),
+        chosung: extract_hangul_chosung(name),
+    };
+
+    let mut stains = vec![
+        mk_stain(31, 4, 2, "Dalamud Red"),
+        mk_stain(1, 2, 1, "Snow White"),
+        mk_stain(0, 0, 0, "No Color"),
+        mk_stain(30, 4, 1, "Rose Pink"),
+    ];
+    sort_stains(&mut stains);
+    let order: Vec<u8> = stains.iter().map(|s| s.id).collect();
+    assert_eq!(order, vec![0, 1, 30, 31]);
+    assert_eq!(stains[0].name_folded, "no color");
+    assert_eq!(stains[1].chosung, "snow white");
+
+    let mk_choice = |row_id: u16| MaterialChoiceEntry {
+        vase_flower_row_id: row_id,
+        sub_id: row_id,
+        flower_kind: 1,
+        color_idx: 0,
+        item_id: u32::from(row_id) + 10_000,
+        icon_id: 25_999,
+        preview_picture_icon_id: (1000..2000).contains(&row_id).then_some(81_001),
+        name: format!("Choice {row_id}"),
+        alias_name: String::new(),
+        name_folded: format!("choice {row_id}"),
+        alias_folded: String::new(),
+        chosung: format!("choice {row_id}"),
+    };
+    let choices = vec![
+        mk_choice(1),
+        mk_choice(244),
+        mk_choice(1001),
+        mk_choice(1365),
+        mk_choice(2001),
+    ];
+    assert_eq!(slice_vase_range(&choices, 0, 244).len(), 2);
+    assert_eq!(slice_vase_range(&choices, 1, 244).len(), 2);
+    assert_eq!(slice_vase_range(&choices, 1001, 1365).len(), 2);
+    assert_eq!(slice_vase_range(&choices, 2001, 2067).len(), 1);
+    assert!(slice_vase_range(&choices, 3001, 3616).is_empty());
+    assert!(slice_vase_range(&choices, 0, 0).is_empty());
+    assert!(slice_vase_range(&choices, 500, 100).is_empty());
+
+    let preset = DistrictDefaultPreset {
+        preset_id: 262_195,
+        place_name_id: 22,
+        housing_size: 2,
+        exterior_items: [1, 2, 3, 4],
+        interior_items: [44_870, 44_871, 44_872, 0, 0, 0, 0, 0, 0, 0],
+        exterior_fixtures: [10, 20, 2564, 516],
+        interior_fixtures: [
+            66_111, 65_591, 65_848, 66_111, 65_591, 65_848, 66_111, 65_591, 65_848, 65_848,
+        ],
+    };
+    assert_eq!(preset.exterior_items[0], 1);
+    let stored = preset.to_stored_interior(16);
+    assert_eq!(stored.renovation_row_id, 16);
+    assert_eq!(stored.window_style, 2564);
+    assert_eq!(stored.door_style, 516);
+    assert_eq!(stored.ground_walls, 66_111);
+    assert_eq!(stored.grand_chandelier, 65_848);
+
+    let mut loader = CatalogLoader::default();
+    assert!(matches!(loader.poll(), CatalogLoadState::Idle));
+}
+
+#[test]
+fn raw_tex_premul_decode_and_box_downscale() {
+    assert_eq!(icon_hr1_path(52_431), "ui/icon/052000/052431_hr1.tex");
+    assert_eq!(icon_sd_path(52_431), "ui/icon/052000/052431.tex");
+
+    // Synthetic 2x2 BGRA8 (0x1450)
+    let bgra_payload: [u8; 16] = [
+        200, 100, 50, 128, // premul -> [25, 50, 100, 128]
+        255, 128, 64, 0, // premul -> [0, 0, 0, 0]
+        10, 20, 30, 255, // premul -> [30, 20, 10, 255]
+        0, 255, 0, 255, // premul -> [0, 255, 0, 255]
+    ];
+    let bgra_bytes = synthetic_tex(0x1450, 2, 2, &bgra_payload);
+    let parsed = RawTex::parse(&bgra_bytes).expect("parse synthetic BGRA8");
+    assert_eq!((parsed.width, parsed.height, parsed.mip_levels), (2, 2, 1));
+    let decoded = decode_tex_mip0_premul_rgba8(&bgra_bytes).expect("decode BGRA8");
+    assert_eq!((decoded.width, decoded.height), (2, 2));
+    assert_eq!(
+        decoded.premul_rgba,
+        vec![
+            25, 50, 100, 128, //
+            0, 0, 0, 0, //
+            30, 20, 10, 255, //
+            0, 255, 0, 255,
+        ]
+    );
+
+    // Synthetic 2x1 B4G4R4A4 (0x1440)
+    let mut b4_payload = Vec::new();
+    b4_payload.extend_from_slice(&0x8F80u16.to_le_bytes());
+    b4_payload.extend_from_slice(&0x0FFFu16.to_le_bytes());
+    let b4_bytes = synthetic_tex(0x1440, 2, 1, &b4_payload);
+    let b4_dec = decode_tex_mip0_premul_rgba8(&b4_bytes).expect("decode B4G4R4A4");
+    assert_eq!((b4_dec.width, b4_dec.height), (2, 1));
+    assert_eq!(b4_dec.premul_rgba, vec![136, 73, 0, 136, 0, 0, 0, 0]);
+
+    // Box downscale 4x4 -> 2x2 across 4 distinct solid quadrants
+    let mut quad_rgba = vec![0u8; 4 * 4 * 4];
+    for y in 0..4usize {
+        for x in 0..4usize {
+            let color = match (x < 2, y < 2) {
+                (true, true) => [200, 0, 0, 255],
+                (false, true) => [0, 200, 0, 255],
+                (true, false) => [0, 0, 200, 255],
+                (false, false) => [100, 100, 100, 100],
+            };
+            let off = (y * 4 + x) * 4;
+            quad_rgba[off..off + 4].copy_from_slice(&color);
+        }
+    }
+    let src = DecodedRgba8 {
+        width: 4,
+        height: 4,
+        premul_rgba: quad_rgba,
+    };
+    let down = downscale_box_premul(&src, 2, 2);
+    assert_eq!((down.width, down.height), (2, 2));
+    assert_eq!(
+        down.premul_rgba,
+        vec![
+            200, 0, 0, 255, //
+            0, 200, 0, 255, //
+            0, 0, 200, 255, //
+            100, 100, 100, 100,
+        ]
+    );
+    assert_eq!(downscale_box_premul(&down, 2, 2), down);
+}

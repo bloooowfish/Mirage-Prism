@@ -1,0 +1,406 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crate::assets::exd_fast::{ExhLang, detect_available_languages};
+use crate::assets::icon_loader::decode_icon_rgba8;
+use crate::assets::tex::downscale_box_premul;
+use crate::assets::{FastSqPack, GameAssets};
+use crate::catalog::search::CatalogQuery;
+use crate::catalog::types::{FixtureSlotKind, SpecialBehavior};
+use crate::catalog::{
+    CatalogLoadState, CatalogLoader, HousingCatalog, select_alias_language, select_default_language,
+};
+use crate::scene::ids::ZoneScope;
+use crate::tests::fixtures::game_dir;
+
+fn poll_loader_ready(
+    loader: &mut CatalogLoader,
+    expected_req: Option<ExhLang>,
+) -> Arc<HousingCatalog> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        match loader.poll() {
+            CatalogLoadState::Ready(cat) => return Arc::clone(cat),
+            CatalogLoadState::Failed(err) => panic!("CatalogLoader failed: {err}"),
+            CatalogLoadState::Loading { requested_lang } => {
+                assert_eq!(*requested_lang, expected_req);
+                assert!(Instant::now() < deadline, "CatalogLoader timed out");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            CatalogLoadState::Idle => panic!("CatalogLoader unexpectedly Idle"),
+        }
+    }
+}
+
+fn assert_furniture_and_yard(catalog: &HousingCatalog, fast: &FastSqPack) {
+    let indoor_count = catalog
+        .furniture
+        .iter()
+        .filter(|e| e.domain == ZoneScope::Interior)
+        .count();
+    let yard_count = catalog
+        .furniture
+        .iter()
+        .filter(|e| e.domain == ZoneScope::Exterior)
+        .count();
+    assert_eq!(indoor_count, 1_733, "7.58 indoor furniture count");
+    assert_eq!(yard_count, 379, "7.58 outdoor yard object count");
+
+    for entry in &catalog.furniture {
+        assert!(!entry.name.is_empty());
+        assert!(entry.model_key > 0 && entry.item_id > 0 && entry.icon_id > 0);
+        if catalog.alias_lang.is_some() {
+            assert!(!entry.alias_name.is_empty());
+        }
+    }
+
+    let permit = catalog
+        .furniture_by_catalog(ZoneScope::Interior, 686)
+        .expect("junkmonger permit cat 686");
+    assert_eq!(
+        permit.special,
+        SpecialBehavior::NpcPermit { npc_list_id: 10 }
+    );
+    assert!(!permit.allow_storeroom);
+    assert!(!permit.description.is_empty());
+
+    let aqua = catalog
+        .furniture_by_catalog(ZoneScope::Interior, 456)
+        .expect("tier 4 aquarium cat 456");
+    assert_eq!(aqua.special, SpecialBehavior::Aquarium { tier: 4 });
+    assert!(aqua.allow_storeroom);
+    assert!(fast.exists(&aqua.sgb_path()));
+
+    let meal = catalog
+        .furniture
+        .iter()
+        .find(|e| e.special == SpecialBehavior::Food)
+        .expect("expected at least one meal item");
+    assert!(meal.destroy_on_removal);
+
+    assert_eq!(
+        catalog
+            .furniture_by_catalog(ZoneScope::Interior, 220)
+            .expect("vase 220")
+            .special,
+        SpecialBehavior::MaterialSlot { vase_kind: 1 }
+    );
+    assert_eq!(
+        catalog
+            .furniture_by_catalog(ZoneScope::Interior, 1538)
+            .expect("painting 1538")
+            .special,
+        SpecialBehavior::MaterialSlot { vase_kind: 2 }
+    );
+
+    let sample_yard = catalog
+        .furniture
+        .iter()
+        .find(|e| e.domain == ZoneScope::Exterior)
+        .expect("at least one yard object");
+    assert!(fast.exists(&sample_yard.sgb_path()));
+}
+
+fn assert_fixtures_and_stains(catalog: &HousingCatalog) {
+    let walls = catalog
+        .fixtures_by_kind(FixtureSlotKind::InteriorWall)
+        .count();
+    let floors = catalog
+        .fixtures_by_kind(FixtureSlotKind::InteriorFloor)
+        .count();
+    let chandeliers = catalog
+        .fixtures_by_kind(FixtureSlotKind::Chandelier)
+        .count();
+    assert_eq!(
+        walls + floors + chandeliers,
+        180,
+        "7.58 HousingInterior count"
+    );
+
+    let windows: Vec<_> = catalog
+        .fixtures_by_kind(FixtureSlotKind::InteriorWindow)
+        .collect();
+    let doors: Vec<_> = catalog
+        .fixtures_by_kind(FixtureSlotKind::InteriorDoor)
+        .collect();
+    assert_eq!(windows.len(), 34, "7.58 interior window count");
+    assert_eq!(doors.len(), 34, "7.58 interior door count");
+    for fixture in windows.iter().chain(doors.iter()) {
+        assert_eq!(fixture.domain, ZoneScope::Interior);
+        assert!(
+            !fixture.name.is_empty(),
+            "unnamed fixture {}",
+            fixture.fixture_id
+        );
+        assert!(fixture.item_id > 0 && fixture.icon_id > 0);
+        assert!(!fixture.name_folded.is_empty());
+        let _ = (
+            fixture.plot_size,
+            fixture.dye_count,
+            &fixture.alias_name,
+            &fixture.alias_folded,
+            &fixture.chosung,
+        );
+    }
+
+    assert_eq!(
+        catalog
+            .fixtures_by_kind(FixtureSlotKind::ExteriorWindow)
+            .count(),
+        34
+    );
+    assert_eq!(
+        catalog
+            .fixtures_by_kind(FixtureSlotKind::ExteriorDoor)
+            .count(),
+        34
+    );
+    for ext_kind in [
+        FixtureSlotKind::Roof,
+        FixtureSlotKind::ExteriorWall,
+        FixtureSlotKind::RoofDeco,
+        FixtureSlotKind::WallDeco,
+        FixtureSlotKind::Placard,
+        FixtureSlotKind::Fence,
+        FixtureSlotKind::UnitedExterior,
+    ] {
+        assert!(
+            catalog.fixtures_by_kind(ext_kind).next().is_some(),
+            "expected exterior fixtures for {ext_kind:?}"
+        );
+    }
+
+    assert_eq!(catalog.stains.len(), 110, "7.58 housing stain count");
+    assert_eq!(catalog.stains[0].id, 0);
+    assert_eq!(
+        catalog.stain_by_id(0).expect("stain 0").linear_rgb,
+        [1.0, 1.0, 1.0]
+    );
+    let red = catalog.stain_by_id(31).expect("stain 31");
+    assert!(!red.is_metallic && red.is_housing_applicable && red.srgb[0] > red.srgb[2]);
+    for stain in &catalog.stains {
+        assert_eq!(stain.name, stain.name.trim());
+        assert!(!stain.name.is_empty() && !stain.name_folded.is_empty());
+        let _ = (
+            stain.item_id,
+            &stain.alias_name,
+            &stain.alias_folded,
+            &stain.chosung,
+        );
+    }
+}
+
+fn assert_aquarium_vase_renovation_and_presets(catalog: &HousingCatalog) {
+    assert_eq!(catalog.aquarium_fish.len(), 263, "7.58 aquarium fish count");
+    assert_eq!(
+        catalog.aquarium_waters.len(),
+        2,
+        "7.58 aquarium water count"
+    );
+    assert_eq!(catalog.aquarium_trims.len(), 6, "7.58 aquarium trim count");
+    for fish in &catalog.aquarium_fish {
+        assert!(fish.fish_id > 0 && fish.item_id > 0 && fish.model_key > 0 && fish.icon_id > 0);
+        assert!(matches!(fish.water_kind, 1 | 2) && matches!(fish.size, 1..=4));
+        assert!(!fish.name.is_empty());
+        let _ = (
+            &fish.alias_name,
+            &fish.name_folded,
+            &fish.alias_folded,
+            &fish.chosung,
+        );
+    }
+    for trim in &catalog.aquarium_trims {
+        assert_eq!(catalog.trim_id_for_item(trim.item_id), Some(trim.trim_id));
+        assert!(trim.icon_id > 0 && !trim.name.is_empty());
+        let _ = (
+            &trim.alias_name,
+            &trim.name_folded,
+            &trim.alias_folded,
+            &trim.chosung,
+        );
+    }
+    assert_eq!(catalog.trim_id_for_item(0), None);
+
+    assert_eq!(
+        catalog.renovations.len(),
+        21,
+        "7.58 HousingRenovation count"
+    );
+    assert_eq!(catalog.renovations[0].row_id, 1);
+    assert_eq!(catalog.renovations[20].row_id, 21);
+    for reno in &catalog.renovations {
+        assert!(reno.territory_id > 0 && reno.icon_id >= 82_101 && !reno.name.is_empty());
+        let _ = &reno.description;
+    }
+
+    let flowers = catalog.material_choices_for_vase(1);
+    let paintings = catalog.material_choices_for_vase(2);
+    let wallpapers = catalog.material_choices_for_vase(3);
+    assert!(
+        flowers.len() > 200 && paintings.len() > 300,
+        "flowers={}, paintings={}, wallpapers={}, total_choices={}",
+        flowers.len(),
+        paintings.len(),
+        wallpapers.len(),
+        catalog.material_choices.len()
+    );
+    assert_eq!(wallpapers.len(), 66, "blank partition wallpapers");
+    let missing_previews: Vec<_> = paintings
+        .iter()
+        .filter(|p| p.preview_picture_icon_id.is_none())
+        .map(|p| (p.vase_flower_row_id, p.sub_id, p.item_id, p.name.as_str()))
+        .collect();
+    assert!(
+        missing_previews.is_empty(),
+        "paintings missing preview ({}/{}): {:?}",
+        missing_previews.len(),
+        paintings.len(),
+        &missing_previews[..missing_previews.len().min(5)]
+    );
+    assert!(flowers.iter().all(|f| f.preview_picture_icon_id.is_none()));
+    for kind in 4..=7u8 {
+        assert!(!catalog.material_choices_for_vase(kind).is_empty());
+    }
+    assert!(catalog.material_choices_for_vase(0).is_empty());
+    if let Some(p) = paintings.first() {
+        let _ = (
+            p.sub_id,
+            p.flower_kind,
+            p.color_idx,
+            p.item_id,
+            p.icon_id,
+            &p.name,
+            &p.alias_name,
+            &p.name_folded,
+            &p.alias_folded,
+            &p.chosung,
+        );
+    }
+
+    let minimalist = catalog
+        .presets
+        .iter()
+        .find(|p| p.preset_id == 262_195)
+        .expect("Minimalist preset 262195");
+    assert_eq!(&minimalist.interior_items[0..3], &[44_870, 44_871, 44_872]);
+    assert_eq!(
+        &minimalist.interior_fixtures[0..3],
+        &[66_111, 65_591, 65_848]
+    );
+    let sample_preset = &catalog.presets[0];
+    assert!(
+        catalog
+            .default_preset(sample_preset.place_name_id, sample_preset.housing_size)
+            .is_some()
+    );
+}
+
+#[test]
+fn sqpack_758_catalog_counts_and_lookups() {
+    let dir = game_dir();
+    if !dir.exists() {
+        return;
+    }
+
+    let assets = GameAssets::open(dir).expect("open GameAssets");
+    let fast = assets.fast_sqpack();
+    let mut pool = fast.new_reader_pool();
+
+    let available = detect_available_languages(&fast, &mut pool);
+    assert!(!available.is_empty());
+    let default_lang = select_default_language(&available);
+    if available.contains(&ExhLang::Ko) {
+        assert_eq!(default_lang, ExhLang::Ko);
+    } else if available.contains(&ExhLang::En) {
+        assert_eq!(default_lang, ExhLang::En);
+        for lang in [ExhLang::Ja, ExhLang::En, ExhLang::De, ExhLang::Fr] {
+            assert!(
+                available.contains(&lang),
+                "missing {lang:?} in {available:?}"
+            );
+        }
+        assert_eq!(
+            select_alias_language(default_lang, &available),
+            Some(ExhLang::Ja)
+        );
+    }
+
+    let catalog = HousingCatalog::build_from_sqpack(&fast, None).expect("build HousingCatalog");
+    assert_eq!(catalog.active_lang, default_lang);
+    assert!(!catalog.language_code().is_empty());
+    assert!(!catalog.language_label().is_empty());
+    assert_eq!(catalog.available_langs, available);
+
+    assert_furniture_and_yard(&catalog, &fast);
+    assert_fixtures_and_stains(&catalog);
+    assert_aquarium_vase_renovation_and_presets(&catalog);
+
+    let hits = catalog.search(&CatalogQuery {
+        text: "686".to_owned(),
+        domain: Some(ZoneScope::Interior),
+        ..CatalogQuery::default()
+    });
+    assert_eq!(catalog.furniture[hits[0]].catalog_id, 686);
+}
+
+#[test]
+fn sqpack_758_icon_decode_and_background_loader_language_switch() {
+    let dir = game_dir();
+    if !dir.exists() {
+        return;
+    }
+
+    let assets = GameAssets::open(dir).expect("open GameAssets");
+    let fast = assets.fast_sqpack();
+
+    let mut loader = CatalogLoader::spawn(Arc::clone(&fast), None);
+    let cat = poll_loader_ready(&mut loader, None);
+    assert_eq!(
+        cat.furniture
+            .iter()
+            .filter(|e| e.domain == ZoneScope::Interior)
+            .count(),
+        1_733
+    );
+
+    let mut pool = fast.new_reader_pool();
+    let mut saw_transparent_corner = false;
+    for entry in cat.furniture.iter().take(16) {
+        let icon = decode_icon_rgba8(&fast, &mut pool, entry.icon_id)
+            .unwrap_or_else(|| panic!("failed to decode icon {}", entry.icon_id));
+        assert_eq!((icon.width, icon.height), (80, 80));
+        assert_eq!(icon.premul_rgba.len(), 80 * 80 * 4);
+        for px in icon.premul_rgba.chunks_exact(4) {
+            let [r, g, b, a] = [px[0], px[1], px[2], px[3]];
+            assert!(
+                r <= a && g <= a && b <= a,
+                "non-premultiplied pixel [{r},{g},{b},{a}] in icon {}",
+                entry.icon_id
+            );
+            if a == 0 {
+                saw_transparent_corner = true;
+            }
+        }
+    }
+    assert!(saw_transparent_corner, "expected transparent BC1 corners");
+
+    if let Some(reno) = cat.renovations.first() {
+        let banner = decode_icon_rgba8(&fast, &mut pool, reno.icon_id)
+            .expect("decode HousingRenovation banner");
+        assert_eq!((banner.width, banner.height), (752, 336));
+        let thumb = downscale_box_premul(&banner, 80, 80);
+        assert_eq!((thumb.width, thumb.height), (80, 80));
+        assert_eq!(thumb.premul_rgba.len(), 80 * 80 * 4);
+    }
+
+    if let Some(&alt_lang) = cat
+        .available_langs
+        .iter()
+        .find(|&&lang| lang != cat.active_lang)
+    {
+        loader.reload(Arc::clone(&fast), Some(alt_lang));
+        let switched = poll_loader_ready(&mut loader, Some(alt_lang));
+        assert_eq!(switched.active_lang, alt_lang);
+        assert_eq!(switched.furniture.len(), cat.furniture.len());
+    }
+}

@@ -4,13 +4,19 @@ use super::layout::fit_centered_aspect_rect;
 use super::layout::{ScreenRect, WindowDisplayMode, fit_windowed_client_rect};
 use super::wndproc::{Messages, wnd_proc};
 use anyhow::{Context, Result, anyhow};
-use windows::Win32::Foundation::{HINSTANCE, HWND, RECT};
+use egui::CursorIcon;
+use windows::Win32::Foundation::{HINSTANCE, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
+};
+use windows::Win32::UI::Input::Ime::{
+    CANDIDATEFORM, CFS_EXCLUDE, CFS_POINT, COMPOSITIONFORM, HIMC, IACE_DEFAULT,
+    ImmAssociateContextEx, ImmGetContext, ImmReleaseContext, ImmSetCandidateWindow,
+    ImmSetCompositionWindow,
 };
 use windows::Win32::UI::Input::{
     RAWINPUTDEVICE, RAWINPUTDEVICE_FLAGS, RIDEV_REMOVE, RegisterRawInputDevices,
@@ -21,7 +27,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
 const CLASS: PCWSTR = w!("MiragePrismWindow");
+
 struct WindowClass(HINSTANCE);
+
 impl WindowClass {
     fn register() -> Result<Self> {
         // SAFETY: The process has a live executable module and the class name and callback are static.
@@ -44,11 +52,60 @@ impl WindowClass {
         }
     }
 }
+
 impl Drop for WindowClass {
     fn drop(&mut self) {
         // SAFETY: The owning NativeWindow is destroyed before its class guard is dropped.
         unsafe {
             let _ = UnregisterClassW(CLASS, Some(self.0));
+        }
+    }
+}
+
+pub(super) fn apply_win32_cursor(icon: CursorIcon) {
+    if icon == CursorIcon::None {
+        // SAFETY: Clearing the current thread's cursor takes no borrowed pointers.
+        unsafe {
+            let _ = SetCursor(None);
+        }
+        return;
+    }
+    let idc = match icon {
+        CursorIcon::Default
+        | CursorIcon::ContextMenu
+        | CursorIcon::Cell
+        | CursorIcon::Alias
+        | CursorIcon::Copy
+        | CursorIcon::ZoomIn
+        | CursorIcon::ZoomOut => IDC_ARROW,
+        CursorIcon::Help => IDC_HELP,
+        CursorIcon::PointingHand | CursorIcon::Grab | CursorIcon::Grabbing => IDC_HAND,
+        CursorIcon::Progress => IDC_APPSTARTING,
+        CursorIcon::Wait => IDC_WAIT,
+        CursorIcon::Crosshair => IDC_CROSS,
+        CursorIcon::Text | CursorIcon::VerticalText => IDC_IBEAM,
+        CursorIcon::Move | CursorIcon::AllScroll => IDC_SIZEALL,
+        CursorIcon::NoDrop | CursorIcon::NotAllowed => IDC_NO,
+        CursorIcon::ResizeHorizontal
+        | CursorIcon::ResizeEast
+        | CursorIcon::ResizeWest
+        | CursorIcon::ResizeColumn => IDC_SIZEWE,
+        CursorIcon::ResizeVertical
+        | CursorIcon::ResizeNorth
+        | CursorIcon::ResizeSouth
+        | CursorIcon::ResizeRow => IDC_SIZENS,
+        CursorIcon::ResizeNeSw | CursorIcon::ResizeNorthEast | CursorIcon::ResizeSouthWest => {
+            IDC_SIZENESW
+        }
+        CursorIcon::ResizeNwSe | CursorIcon::ResizeNorthWest | CursorIcon::ResizeSouthEast => {
+            IDC_SIZENWSE
+        }
+        CursorIcon::None => return,
+    };
+    // SAFETY: Standard system cursor IDs are static OS resources loaded without heap allocation.
+    unsafe {
+        if let Ok(handle) = LoadCursorW(None, idc) {
+            let _ = SetCursor(Some(handle));
         }
     }
 }
@@ -60,8 +117,10 @@ pub(super) struct NativeWindow {
     display_mode: WindowDisplayMode,
     saved_windowed_rect: Option<RECT>,
     saved_was_maximized: bool,
+    ime_enabled: Option<bool>,
     _class: WindowClass,
 }
+
 impl NativeWindow {
     pub(super) fn create(width: u32, height: u32) -> Result<Self> {
         let class = WindowClass::register()?;
@@ -97,6 +156,7 @@ impl NativeWindow {
             display_mode: WindowDisplayMode::Windowed,
             saved_windowed_rect: None,
             saved_was_maximized: false,
+            ime_enabled: None,
             _class: class,
         };
         let ptr = std::ptr::from_ref(window.messages.as_ref()) as isize;
@@ -119,15 +179,91 @@ impl NativeWindow {
             #[cfg(any(debug_assertions, feature = "debug-compare"))]
             DragAcceptFiles(hwnd, true);
         }
+        // SAFETY: hwnd is a valid window owned by the calling thread.
+        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        let scale = if dpi > 0 {
+            (dpi as f32 / 96.0).clamp(0.5, 4.0)
+        } else {
+            1.0
+        };
+        window.messages.dpi_scale.set(scale);
         window.messages.active.set(true);
         Ok(window)
     }
+
+    pub(super) fn dpi_scale(&self) -> f32 {
+        self.messages.dpi_scale.get()
+    }
+
+    pub(super) fn sync_ime(&mut self, ime: Option<egui::output::IMEOutput>, ppp: f32) {
+        let want_enabled = ime.is_some();
+        if self.ime_enabled != Some(want_enabled) {
+            let flags = if want_enabled { IACE_DEFAULT } else { 0 };
+            // SAFETY: hwnd is owned by this thread; HIMC::default() associates default/disabled IME context per flags.
+            unsafe {
+                let _ = ImmAssociateContextEx(self.hwnd, HIMC::default(), flags);
+            }
+            self.ime_enabled = Some(want_enabled);
+        }
+        let Some(ime_out) = ime else {
+            return;
+        };
+        // SAFETY: hwnd is valid on this thread; released immediately below when valid.
+        let himc = unsafe { ImmGetContext(self.hwnd) };
+        if himc.is_invalid() {
+            return;
+        }
+        let scale = ppp.max(0.5);
+        let cursor_x = (ime_out.cursor_rect.min.x * scale).round() as i32;
+        let cursor_y = (ime_out.cursor_rect.max.y * scale).round() as i32;
+        let comp = COMPOSITIONFORM {
+            dwStyle: CFS_POINT,
+            ptCurrentPos: POINT {
+                x: cursor_x,
+                y: cursor_y,
+            },
+            rcArea: RECT::default(),
+        };
+        let exclude = RECT {
+            left: (ime_out.cursor_rect.min.x * scale).floor() as i32,
+            top: (ime_out.cursor_rect.min.y * scale).floor() as i32,
+            right: (ime_out.cursor_rect.max.x * scale).ceil() as i32,
+            bottom: (ime_out.cursor_rect.max.y * scale).ceil() as i32,
+        };
+        let cand = CANDIDATEFORM {
+            dwIndex: 0,
+            dwStyle: CFS_EXCLUDE,
+            ptCurrentPos: POINT {
+                x: cursor_x,
+                y: cursor_y,
+            },
+            rcArea: exclude,
+        };
+        // SAFETY: himc is valid and comp/cand stay pinned on the stack for both synchronous IMM calls, then himc is released.
+        unsafe {
+            let _ = ImmSetCompositionWindow(himc, &comp);
+            let _ = ImmSetCandidateWindow(himc, &cand);
+            let _ = ImmReleaseContext(self.hwnd, himc);
+        }
+    }
+
+    pub(super) fn apply_cursor_icon(&self, icon: CursorIcon) {
+        if self.messages.cursor_icon.get() == icon {
+            return;
+        }
+        self.messages.cursor_icon.set(icon);
+        if !self.messages.drag.is_locked() {
+            apply_win32_cursor(icon);
+        }
+    }
+
     pub(super) fn show(&self) {
         // SAFETY: The live owner supplies its HWND without borrowing mutable callback state.
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_SHOW);
         }
     }
+
     pub(super) fn pump(&self) {
         let mut msg = MSG::default();
         // SAFETY: The message storage lives through each dispatch and no queue borrow spans reentry.
@@ -142,6 +278,7 @@ impl NativeWindow {
             }
         }
     }
+
     pub(super) fn title(&self, text: String) {
         let wide = HSTRING::from(text);
         // SAFETY: The title is NUL terminated and remains alive until the synchronous call returns.
@@ -335,6 +472,7 @@ impl NativeWindow {
         }
     }
 }
+
 impl Drop for NativeWindow {
     fn drop(&mut self) {
         self.messages.closing.set(true);

@@ -1,5 +1,6 @@
 mod builder;
 mod estate;
+pub(crate) mod ids;
 mod lighting;
 pub(crate) mod obsb;
 pub mod sgb;
@@ -30,6 +31,7 @@ use crate::assets::env::{WeatherCatalog, ZoneEnvironment, load_zone_environment}
 use crate::db::{EstateData, load_estate};
 
 pub(crate) use estate::resolve_estate_territory;
+pub(crate) use estate::resolve_shell_territory;
 
 #[derive(Clone, Debug, Default)]
 pub struct TableCustomOptions {

@@ -1,4 +1,5 @@
 use crate::db::EstateRow;
+use crate::scene::ids::{HouseSize, HousingDistrict, ZoneScope};
 
 fn renovation_row_to_territory(row_id: u16) -> Option<u16> {
     match row_id {
@@ -27,6 +28,27 @@ fn renovation_row_to_territory(row_id: u16) -> Option<u16> {
     }
 }
 
+pub(crate) fn apartment_territory(district_territory: u16) -> u16 {
+    match district_territory {
+        339 => 608,
+        341 => 610,
+        641 => 655,
+        979 => 999,
+        _ => 609,
+    }
+}
+
+pub(crate) fn fc_room_territory(district_territory: u16) -> u16 {
+    match district_territory {
+        339 => 384,
+        340 => 385,
+        341 => 386,
+        641 => 652,
+        979 => 983,
+        _ => 385,
+    }
+}
+
 pub(crate) fn resolve_estate_territory(
     override_id: Option<u16>,
     estate: Option<&EstateRow>,
@@ -36,13 +58,7 @@ pub(crate) fn resolve_estate_territory(
     }
     let Some(estate) = estate else { return 1251 };
     if estate.is_apartment {
-        return match estate.territory_type_id {
-            339 => 608,
-            341 => 610,
-            641 => 655,
-            979 => 999,
-            _ => 609,
-        };
+        return apartment_territory(estate.territory_type_id);
     }
     if let Some(id) = renovation_row_to_territory(estate.interior.renovation_row_id) {
         return id;
@@ -58,4 +74,44 @@ pub(crate) fn resolve_estate_territory(
     let row = first_row + estate.plot_size.clamp(0, 2) as u16;
     renovation_row_to_territory(row)
         .expect("district fallback rows and sizes cover renovations 1 through 18")
+}
+
+pub(crate) fn resolve_shell_territory(
+    override_id: Option<u16>,
+    scope: ZoneScope,
+    size: HouseSize,
+    district: HousingDistrict,
+    renovation_row_id: u16,
+) -> u16 {
+    if let Some(id) = override_id {
+        return id;
+    }
+    let ward = district.ward_territory_id();
+    if scope == ZoneScope::Exterior {
+        return ward;
+    }
+    match size {
+        HouseSize::Apartment => apartment_territory(ward),
+        HouseSize::FcRoom => fc_room_territory(ward),
+        HouseSize::Small | HouseSize::Medium | HouseSize::Large => {
+            if let Some(id) = renovation_row_to_territory(renovation_row_id) {
+                return id;
+            }
+            let first_row = match district {
+                HousingDistrict::Mist => 1,
+                HousingDistrict::LavenderBeds => 4,
+                HousingDistrict::Goblet => 7,
+                HousingDistrict::Shirogane => 10,
+                HousingDistrict::Empyreum => 13,
+            };
+            let size_offset = match size {
+                HouseSize::Small => 0,
+                HouseSize::Medium => 1,
+                HouseSize::Large => 2,
+                HouseSize::Apartment | HouseSize::FcRoom => 0,
+            };
+            renovation_row_to_territory(first_row + size_offset)
+                .expect("district default rows cover renovations 1 through 15")
+        }
+    }
 }

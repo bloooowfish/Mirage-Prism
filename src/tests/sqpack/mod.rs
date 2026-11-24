@@ -1,4 +1,5 @@
 mod apricot;
+mod catalog;
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 mod client;
 mod environment;

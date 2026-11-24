@@ -25,118 +25,12 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 
 use super::EnvSlicePlan;
+use crate::assets::GameAssets;
 use crate::assets::shcd::ShcdProgram;
-use crate::assets::{GameAssets, read_u16, read_u32};
+use crate::assets::tex::RawTex;
 use crate::renderer::d3d_helpers::{
     create_black_cube_array_srv, create_dynamic_cb, update_dynamic_buffer,
 };
-
-/// Zero-copy FFXIV `.tex` header + payload view (replaces `physis::tex::Texture`'s byte-by-byte
-/// `until_eof` copy while preserving identical header/mip/slice semantics).
-pub(super) struct RawTex<'a> {
-    pub attribute: TextureAttribute,
-    pub format_raw: u32,
-    pub width: u16,
-    pub height: u16,
-    pub depth: u16,
-    pub mip_levels: u8,
-    array_size: u8,
-    offset_to_surface: [u32; 13],
-    pub data: &'a [u8],
-}
-
-pub(super) struct RawTexSlice {
-    pub start: usize,
-    pub end: usize,
-    pub width: u16,
-    pub height: u16,
-}
-
-impl<'a> RawTex<'a> {
-    const HEADER_SIZE: usize = 80;
-
-    pub(super) fn parse(bytes: &'a [u8]) -> Result<Self> {
-        if bytes.len() < Self::HEADER_SIZE {
-            bail!("TEX file too small ({} bytes)", bytes.len());
-        }
-        let attribute = TextureAttribute::from_bits_retain(read_u32(bytes, 0)?);
-        let format_raw = read_u32(bytes, 4)?;
-        let width = read_u16(bytes, 8)?;
-        let height = read_u16(bytes, 10)?;
-        let depth = read_u16(bytes, 12)?;
-        let mip_levels = bytes[14] & 0x7F;
-        let array_size = bytes[15];
-        let mut offset_to_surface = [0u32; 13];
-        for (i, slot) in offset_to_surface.iter_mut().enumerate() {
-            *slot = read_u32(bytes, 28 + i * 4)?;
-        }
-        Ok(Self {
-            attribute,
-            format_raw,
-            width,
-            height,
-            depth,
-            mip_levels,
-            array_size,
-            offset_to_surface,
-            data: &bytes[Self::HEADER_SIZE..],
-        })
-    }
-
-    pub(super) fn format(&self) -> Option<TextureFormat> {
-        Some(match self.format_raw {
-            0x1130 => TextureFormat::L8_UNORM,
-            0x1131 => TextureFormat::A8_UNORM,
-            0x1132 => TextureFormat::R8_UNORM,
-            0x1440 => TextureFormat::B4G4R4A4_UNORM,
-            0x1450 => TextureFormat::B8G8R8A8_UNORM,
-            0x1451 => TextureFormat::B8G8R8X8_UNORM,
-            0x2460 => TextureFormat::R16G16B16A16_FLOAT,
-            0x3420 => TextureFormat::BC1_UNORM,
-            0x3430 => TextureFormat::BC2_UNORM,
-            0x3431 => TextureFormat::BC3_UNORM,
-            0x6120 => TextureFormat::BC4_UNORM,
-            0x6230 => TextureFormat::BC5_UNORM,
-            0x6330 => TextureFormat::BC6H_SF16,
-            0x6432 => TextureFormat::BC7_UNORM,
-            _ => return None,
-        })
-    }
-
-    pub(super) fn layers(&self) -> u8 {
-        if self
-            .attribute
-            .contains(TextureAttribute::TEXTURE_TYPE2_D_ARRAY)
-        {
-            return self.array_size;
-        }
-        if self.attribute.contains(TextureAttribute::TEXTURE_TYPE_CUBE) {
-            return 6;
-        }
-        1
-    }
-
-    pub(super) fn slice0(&self, level: u8) -> Option<RawTexSlice> {
-        if level >= self.mip_levels || self.layers() == 0 {
-            return None;
-        }
-        let offset = |lvl: u8| -> Option<usize> {
-            (*self.offset_to_surface.get(usize::from(lvl))? as usize).checked_sub(Self::HEADER_SIZE)
-        };
-        let start = offset(level)?;
-        let end = match offset(level + 1) {
-            Some(end) if level + 1 < self.mip_levels && end > start => end,
-            _ => self.data.len(),
-        };
-        let shift = u32::from(level).min(u16::BITS - 1);
-        Some(RawTexSlice {
-            start,
-            end: end.min(self.data.len()),
-            width: (self.width >> shift).max(1),
-            height: (self.height >> shift).max(1),
-        })
-    }
-}
 
 pub(super) enum Decoded2dTex {
     Created {

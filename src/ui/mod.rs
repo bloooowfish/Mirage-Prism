@@ -1,12 +1,18 @@
 mod d3d_backend;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "wired into catalog icon atlas in M3")
+)]
+pub(crate) mod icon_atlas;
 mod panels;
 
 use std::sync::Arc;
 
 use anyhow::Result;
 use egui::{
-    Context as EguiContext, Event, FontData, FontDefinitions, FontFamily, Modifiers,
-    MouseWheelUnit, PointerButton, Pos2, RawInput, Rect, Vec2,
+    Context as EguiContext, CursorIcon, Event, FontData, FontDefinitions, FontFamily, ImeEvent,
+    Modifiers, MouseWheelUnit, OutputCommand, PointerButton, Pos2, RawInput, Rect, Vec2,
+    ViewportId,
 };
 use glam::Vec3;
 use windows::Win32::Graphics::Direct3D11::{
@@ -75,6 +81,7 @@ pub struct UiRenderContext<'a> {
     pub rtv: &'a ID3D11RenderTargetView,
     pub width: u32,
     pub height: u32,
+    pub dpi_scale: f32,
     pub dt_sec: f32,
     pub fps: f32,
     pub frame_ms: f32,
@@ -85,6 +92,13 @@ pub struct UiRenderContext<'a> {
     pub is_borderless: bool,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct UiPlatformSync {
+    pub ime: Option<egui::output::IMEOutput>,
+    pub copy_text: Option<String>,
+    pub cursor_icon: CursorIcon,
+}
+
 #[derive(Default)]
 pub struct UiActions {
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
@@ -92,6 +106,7 @@ pub struct UiActions {
     pub screenshot: bool,
     pub apply_preset: Option<CameraPreset>,
     pub window_cmd: Option<WindowCommand>,
+    pub platform: UiPlatformSync,
 }
 
 pub struct UiOverlay {
@@ -100,6 +115,7 @@ pub struct UiOverlay {
     pending_events: Vec<Event>,
     modifiers: Modifiers,
     last_pointer_pos: Pos2,
+    pixels_per_point: f32,
     d3d: UiD3dBackend,
 }
 
@@ -135,8 +151,13 @@ impl UiOverlay {
             pending_events: Vec::new(),
             modifiers: Modifiers::default(),
             last_pointer_pos: Pos2::ZERO,
+            pixels_per_point: 1.0,
             d3d,
         })
+    }
+
+    pub fn set_pixels_per_point(&mut self, ppp: f32) {
+        self.pixels_per_point = ppp.clamp(0.5, 4.0);
     }
 
     pub fn wants_pointer(&self) -> bool {
@@ -147,14 +168,19 @@ impl UiOverlay {
         self.visible && self.ctx.wants_keyboard_input()
     }
 
+    fn physical_to_logical(&self, x: f32, y: f32) -> Pos2 {
+        let ppp = self.pixels_per_point.max(0.5);
+        Pos2::new(x / ppp, y / ppp)
+    }
+
     pub fn on_mouse_move(&mut self, x: f32, y: f32) {
-        self.last_pointer_pos = Pos2::new(x, y);
+        self.last_pointer_pos = self.physical_to_logical(x, y);
         self.pending_events
             .push(Event::PointerMoved(self.last_pointer_pos));
     }
 
     pub fn on_mouse_button(&mut self, x: f32, y: f32, button: PointerButton, pressed: bool) {
-        self.last_pointer_pos = Pos2::new(x, y);
+        self.last_pointer_pos = self.physical_to_logical(x, y);
         self.pending_events.push(Event::PointerButton {
             pos: self.last_pointer_pos,
             button,
@@ -181,16 +207,32 @@ impl UiOverlay {
         };
     }
 
-    pub fn on_key(&mut self, vk: u16, pressed: bool) {
+    pub fn on_key(&mut self, vk: u16, pressed: bool, repeat: bool) {
         if let Some(key) = vk_to_egui_key(vk) {
             self.pending_events.push(Event::Key {
                 key,
                 physical_key: None,
                 pressed,
-                repeat: false,
+                repeat,
                 modifiers: self.modifiers,
             });
         }
+    }
+
+    pub fn on_copy(&mut self) {
+        self.pending_events.push(Event::Copy);
+    }
+
+    pub fn on_cut(&mut self) {
+        self.pending_events.push(Event::Cut);
+    }
+
+    pub fn on_paste(&mut self, text: String) {
+        self.pending_events.push(Event::Paste(text));
+    }
+
+    pub fn on_ime(&mut self, ime: ImeEvent) {
+        self.pending_events.push(Event::Ime(ime));
     }
 
     pub fn on_char(&mut self, ch: char) {
@@ -210,16 +252,24 @@ impl UiOverlay {
     ) -> Result<UiActions> {
         let mut actions = UiActions::default();
 
-        let raw_input = RawInput {
+        let ppp = frame.dpi_scale.clamp(0.5, 4.0);
+        self.pixels_per_point = ppp;
+        let logical_w = frame.width.max(1) as f32 / ppp;
+        let logical_h = frame.height.max(1) as f32 / ppp;
+
+        let mut raw_input = RawInput {
             screen_rect: Some(Rect::from_min_size(
                 Pos2::ZERO,
-                Vec2::new(frame.width.max(1) as f32, frame.height.max(1) as f32),
+                Vec2::new(logical_w, logical_h),
             )),
             predicted_dt: frame.dt_sec.clamp(0.001, 0.25),
             modifiers: self.modifiers,
             events: std::mem::take(&mut self.pending_events),
             ..Default::default()
         };
+        if let Some(viewport) = raw_input.viewports.get_mut(&ViewportId::ROOT) {
+            viewport.native_pixels_per_point = Some(ppp);
+        }
 
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
         let locks = SyncUiLocks {
@@ -241,7 +291,7 @@ impl UiOverlay {
             egui::Window::new("Mirage Prism")
                 .default_pos(Pos2::new(12.0, 12.0))
                 .default_width(305.0)
-                .max_height((frame.height as f32 - 24.0).max(200.0))
+                .max_height((logical_h - 24.0).max(200.0))
                 .vscroll(true)
                 .resizable(true)
                 .collapsible(true)
@@ -289,6 +339,8 @@ impl UiOverlay {
                 });
         });
 
+        actions.platform = self.extract_platform_sync(&full_output.platform_output);
+
         for (id, delta) in &full_output.textures_delta.set {
             self.d3d
                 .apply_texture_delta(frame.device, frame.ctx, *id, delta)?;
@@ -303,6 +355,7 @@ impl UiOverlay {
                 frame.rtv,
                 frame.width,
                 frame.height,
+                full_output.pixels_per_point,
                 &primitives,
             )?;
         }
@@ -312,5 +365,25 @@ impl UiOverlay {
         }
 
         Ok(actions)
+    }
+
+    fn extract_platform_sync(&self, platform: &egui::PlatformOutput) -> UiPlatformSync {
+        let mut copy_text = None;
+        for cmd in &platform.commands {
+            if let OutputCommand::CopyText(text) = cmd
+                && !text.is_empty()
+            {
+                copy_text = Some(text.clone());
+            }
+        }
+        UiPlatformSync {
+            ime: if self.visible { platform.ime } else { None },
+            copy_text,
+            cursor_icon: if self.visible {
+                platform.cursor_icon
+            } else {
+                CursorIcon::Default
+            },
+        }
     }
 }

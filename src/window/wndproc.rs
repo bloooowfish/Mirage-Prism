@@ -1,10 +1,15 @@
 use super::drag::{Button, DragState, End};
 use super::input::{key_down, lparam_mouse_pos};
-use egui::PointerButton;
+use super::native::apply_win32_cursor;
+use egui::{CursorIcon, PointerButton};
 use std::cell::{Cell, RefCell};
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 use std::path::PathBuf;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::UI::Input::Ime::{
+    GCS_COMPSTR, GCS_RESULTSTR, HIMC, IME_COMPOSITION_STRING, ISC_SHOWUICOMPOSITIONWINDOW,
+    ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext,
+};
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_F10;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_MENU, VK_RETURN, VK_SHIFT};
@@ -16,12 +21,20 @@ use windows::Win32::UI::Input::{
 use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+pub(super) enum ImeInput {
+    Enabled,
+    Preedit(String),
+    Commit(String),
+    Disabled,
+}
+
 pub(super) enum InputEvent {
     Move(f32, f32),
     Rotate(i32, i32),
     Button(f32, f32, PointerButton, bool),
     Wheel(f32),
     Char(char),
+    Ime(ImeInput),
     Key {
         vk: u16,
         down: bool,
@@ -34,7 +47,55 @@ pub(super) enum InputEvent {
     DropFile(PathBuf),
 }
 
-#[derive(Default)]
+struct ImmContext {
+    hwnd: HWND,
+    himc: HIMC,
+}
+
+impl ImmContext {
+    fn acquire(hwnd: HWND) -> Option<Self> {
+        // SAFETY: hwnd is a live window owned by this thread; the returned HIMC is released on Drop.
+        let himc = unsafe { ImmGetContext(hwnd) };
+        (!himc.is_invalid()).then_some(Self { hwnd, himc })
+    }
+
+    fn composition_string(&self, index: IME_COMPOSITION_STRING) -> Option<String> {
+        // SAFETY: self.himc is a live input context; passing None/0 queries required byte length.
+        let bytes = unsafe { ImmGetCompositionStringW(self.himc, index, None, 0) };
+        if bytes < 0 {
+            return None;
+        }
+        if bytes == 0 {
+            return Some(String::new());
+        }
+        let unit_count = (bytes as usize) / size_of::<u16>();
+        let mut buf = vec![0u16; unit_count];
+        // SAFETY: buf provides at least `bytes` writable bytes for UTF-16 composition units.
+        let copied = unsafe {
+            ImmGetCompositionStringW(
+                self.himc,
+                index,
+                Some(buf.as_mut_ptr().cast()),
+                (unit_count * size_of::<u16>()) as u32,
+            )
+        };
+        if copied < 0 {
+            return None;
+        }
+        let copied_units = ((copied as usize) / size_of::<u16>()).min(buf.len());
+        Some(String::from_utf16_lossy(&buf[..copied_units]))
+    }
+}
+
+impl Drop for ImmContext {
+    fn drop(&mut self) {
+        // SAFETY: Balances the successful ImmGetContext call for this window on the UI thread.
+        unsafe {
+            let _ = ImmReleaseContext(self.hwnd, self.himc);
+        }
+    }
+}
+
 pub(super) struct Messages {
     events: RefCell<Vec<InputEvent>>,
     pub(super) drag: DragState,
@@ -43,16 +104,39 @@ pub(super) struct Messages {
     pub(super) active: Cell<bool>,
     pub(super) resize: Cell<Option<(u32, u32)>>,
     pub(super) wants_pointer: Cell<bool>,
-    #[cfg(any(debug_assertions, feature = "debug-compare"))]
     pub(super) wants_keyboard: Cell<bool>,
+    pub(super) dpi_scale: Cell<f32>,
+    pub(super) cursor_icon: Cell<CursorIcon>,
+    pending_high_surrogate: Cell<Option<u16>>,
 }
+
+impl Default for Messages {
+    fn default() -> Self {
+        Self {
+            events: RefCell::new(Vec::new()),
+            drag: DragState::default(),
+            closing: Cell::new(false),
+            destroyed: Cell::new(false),
+            active: Cell::new(false),
+            resize: Cell::new(None),
+            wants_pointer: Cell::new(false),
+            wants_keyboard: Cell::new(false),
+            dpi_scale: Cell::new(1.0),
+            cursor_icon: Cell::new(CursorIcon::Default),
+            pending_high_surrogate: Cell::new(None),
+        }
+    }
+}
+
 impl Messages {
     fn push(&self, e: InputEvent) {
         self.events.borrow_mut().push(e);
     }
+
     pub(super) fn take(&self) -> Vec<InputEvent> {
         self.events.take()
     }
+
     fn pointer_button(&self, hwnd: HWND, msg: u32, pos: LPARAM) {
         let (pointer, button, down) = match msg {
             WM_LBUTTONDOWN => (PointerButton::Primary, Some(Button::Left), true),
@@ -72,6 +156,7 @@ impl Messages {
             }
         }
     }
+
     fn key(&self, vk: WPARAM, flags: LPARAM, down: bool) {
         self.push(InputEvent::Key {
             vk: vk.0 as u16,
@@ -83,6 +168,203 @@ impl Messages {
                 key_down(VK_MENU.0),
             ],
         });
+    }
+
+    fn handle_char(&self, unit: u16) {
+        if (0xD800..=0xDBFF).contains(&unit) {
+            self.pending_high_surrogate.set(Some(unit));
+            return;
+        }
+        if (0xDC00..=0xDFFF).contains(&unit) {
+            if let Some(high) = self.pending_high_surrogate.take() {
+                let cp =
+                    0x10000 + (((u32::from(high) - 0xD800) << 10) | (u32::from(unit) - 0xDC00));
+                if let Some(ch) = char::from_u32(cp) {
+                    self.push(InputEvent::Char(ch));
+                }
+            }
+            return;
+        }
+        self.pending_high_surrogate.set(None);
+        if let Some(ch) = char::from_u32(u32::from(unit)) {
+            self.push(InputEvent::Char(ch));
+        }
+    }
+
+    fn handle_ime_message(&self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        match msg {
+            WM_IME_SETCONTEXT => {
+                let masked = LPARAM(lp.0 & !(ISC_SHOWUICOMPOSITIONWINDOW as usize as isize));
+                // SAFETY: Forward masked WM_IME_SETCONTEXT so OS hides its detached composition box while keeping candidate UI.
+                Some(unsafe { DefWindowProcW(hwnd, msg, wp, masked) })
+            }
+            WM_IME_STARTCOMPOSITION => {
+                self.pending_high_surrogate.set(None);
+                self.push(InputEvent::Ime(ImeInput::Enabled));
+                Some(LRESULT(0))
+            }
+            WM_IME_COMPOSITION => {
+                let flags = lp.0 as u32;
+                if flags == 0 {
+                    self.push(InputEvent::Ime(ImeInput::Preedit(String::new())));
+                } else if let Some(imm) = ImmContext::acquire(hwnd) {
+                    if (flags & GCS_RESULTSTR.0) != 0
+                        && let Some(text) = imm.composition_string(GCS_RESULTSTR)
+                        && !text.is_empty()
+                    {
+                        self.push(InputEvent::Ime(ImeInput::Commit(text)));
+                    }
+                    if (flags & GCS_COMPSTR.0) != 0
+                        && let Some(text) = imm.composition_string(GCS_COMPSTR)
+                    {
+                        self.push(InputEvent::Ime(ImeInput::Preedit(text)));
+                    }
+                }
+                Some(LRESULT(0))
+            }
+            WM_IME_ENDCOMPOSITION => {
+                self.push(InputEvent::Ime(ImeInput::Preedit(String::new())));
+                self.push(InputEvent::Ime(ImeInput::Disabled));
+                Some(LRESULT(0))
+            }
+            WM_IME_CHAR => Some(LRESULT(0)),
+            _ => None,
+        }
+    }
+
+    fn handle_dpi_changed(&self, hwnd: HWND, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        let new_dpi = (wp.0 & 0xFFFF) as u32;
+        if new_dpi > 0 {
+            self.dpi_scale.set((new_dpi as f32 / 96.0).clamp(0.5, 4.0));
+        }
+        let rect_ptr = lp.0 as *const RECT;
+        if !rect_ptr.is_null() {
+            // SAFETY: WM_DPICHANGED supplies a valid pointer to the suggested window RECT for this callback.
+            let rect = unsafe { *rect_ptr };
+            // SAFETY: hwnd belongs to this thread; apply Windows' suggested per-monitor DPI bounds.
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    rect.left,
+                    rect.top,
+                    rect.right - rect.left,
+                    rect.bottom - rect.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+        LRESULT(0)
+    }
+
+    fn dispatch(&self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        if let Some(res) = self.handle_ime_message(hwnd, msg, wp, lp) {
+            return Some(res);
+        }
+        match msg {
+            WM_NCDESTROY => {
+                self.destroyed.set(true);
+                self.closing.set(true);
+                // SAFETY: Clear the non-owning callback pointer while the native window still exists.
+                unsafe {
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                }
+                None
+            }
+            WM_CLOSE | WM_DESTROY => {
+                self.closing.set(true);
+                self.drag.end(hwnd, End::Closed);
+                Some(LRESULT(0))
+            }
+            WM_ACTIVATE => {
+                let active = (wp.0 & 0xffff) as u32 != WA_INACTIVE;
+                self.active.set(active);
+                if !active {
+                    self.pending_high_surrogate.set(None);
+                    self.drag.end(hwnd, End::LostFocus);
+                    self.push(InputEvent::ResetSprint);
+                }
+                Some(LRESULT(0))
+            }
+            WM_KILLFOCUS => {
+                self.pending_high_surrogate.set(None);
+                self.drag.end(hwnd, End::LostFocus);
+                self.push(InputEvent::ResetSprint);
+                Some(LRESULT(0))
+            }
+            WM_CAPTURECHANGED => {
+                self.drag.end(hwnd, End::LostCapture);
+                Some(LRESULT(0))
+            }
+            WM_DPICHANGED => Some(self.handle_dpi_changed(hwnd, wp, lp)),
+            WM_SIZE => {
+                let (w, h) = ((lp.0 & 0xffff) as u32, ((lp.0 >> 16) & 0xffff) as u32);
+                if w > 0 && h > 0 {
+                    self.resize.set(Some((w, h)));
+                }
+                Some(LRESULT(0))
+            }
+            WM_SETCURSOR if (lp.0 & 0xffff) as u32 == HTCLIENT && !self.drag.is_locked() => {
+                apply_win32_cursor(self.cursor_icon.get());
+                Some(LRESULT(1))
+            }
+            WM_INPUT => {
+                if self.drag.is_locked()
+                    && let Some((x, y)) = mouse_delta(lp)
+                {
+                    self.push(InputEvent::Rotate(x, y));
+                }
+                None
+            }
+            WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN
+            | WM_MBUTTONUP => {
+                self.pointer_button(hwnd, msg, lp);
+                Some(LRESULT(0))
+            }
+            WM_MOUSEMOVE => {
+                if self.drag.is_locked() {
+                    self.drag.recenter(hwnd);
+                } else {
+                    let (x, y) = lparam_mouse_pos(lp);
+                    self.push(InputEvent::Move(x, y));
+                }
+                Some(LRESULT(0))
+            }
+            WM_MOUSEWHEEL => {
+                self.push(InputEvent::Wheel(
+                    ((wp.0 >> 16) & 0xffff) as i16 as f32 / 120.0,
+                ));
+                Some(LRESULT(0))
+            }
+            WM_CHAR => {
+                self.handle_char(wp.0 as u16);
+                Some(LRESULT(0))
+            }
+            WM_KEYDOWN | WM_KEYUP => {
+                self.key(wp, lp, msg == WM_KEYDOWN);
+                Some(LRESULT(0))
+            }
+            WM_SYSKEYDOWN if wp.0 as u16 == VK_RETURN.0 && (lp.0 & (1 << 29)) != 0 => {
+                if (lp.0 & (1 << 30)) == 0 {
+                    self.push(InputEvent::ToggleFullscreen);
+                }
+                Some(LRESULT(0))
+            }
+            WM_SYSCHAR if wp.0 as u16 == VK_RETURN.0 && (lp.0 & (1 << 29)) != 0 => Some(LRESULT(0)),
+            #[cfg(any(debug_assertions, feature = "debug-compare"))]
+            WM_SYSKEYDOWN if wp.0 as u16 == VK_F10.0 && !self.wants_keyboard.get() => {
+                self.key(wp, lp, true);
+                Some(LRESULT(0))
+            }
+            #[cfg(any(debug_assertions, feature = "debug-compare"))]
+            WM_DROPFILES => {
+                if let Some(p) = take_dropped_path(wp) {
+                    self.push(InputEvent::DropFile(p));
+                }
+                Some(LRESULT(0))
+            }
+            _ => None,
+        }
     }
 }
 
@@ -107,6 +389,7 @@ fn mouse_delta(lp: LPARAM) -> Option<(i32, i32)> {
     (mouse.usFlags.0 & MOUSE_MOVE_ABSOLUTE.0 == 0 && (mouse.lLastX != 0 || mouse.lLastY != 0))
         .then_some((mouse.lLastX, mouse.lLastY))
 }
+
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 fn take_dropped_path(wp: WPARAM) -> Option<PathBuf> {
     let drop_handle = HDROP(wp.0 as *mut _);
@@ -130,106 +413,10 @@ pub(super) unsafe extern "system" fn wnd_proc(
     // SAFETY: NativeWindow installs only its boxed Messages and removes the pointer before drop.
     // All callbacks and destruction run on the creator thread. Reentry shares only &Messages.
     let messages = unsafe { (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Messages).as_ref() };
-    if let Some(m) = messages {
-        match msg {
-            WM_NCDESTROY => {
-                m.destroyed.set(true);
-                m.closing.set(true);
-                // SAFETY: Clear the non-owning callback pointer while the native window still exists.
-                unsafe {
-                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-                }
-            }
-            WM_CLOSE | WM_DESTROY => {
-                m.closing.set(true);
-                m.drag.end(hwnd, End::Closed);
-                return LRESULT(0);
-            }
-            WM_ACTIVATE => {
-                let active = (wp.0 & 0xffff) as u32 != WA_INACTIVE;
-                m.active.set(active);
-                if !active {
-                    m.drag.end(hwnd, End::LostFocus);
-                    m.push(InputEvent::ResetSprint);
-                }
-                return LRESULT(0);
-            }
-            WM_KILLFOCUS => {
-                m.drag.end(hwnd, End::LostFocus);
-                m.push(InputEvent::ResetSprint);
-                return LRESULT(0);
-            }
-            WM_CAPTURECHANGED => {
-                m.drag.end(hwnd, End::LostCapture);
-                return LRESULT(0);
-            }
-            WM_SIZE => {
-                let (w, h) = ((lp.0 & 0xffff) as u32, ((lp.0 >> 16) & 0xffff) as u32);
-                if w > 0 && h > 0 {
-                    m.resize.set(Some((w, h)));
-                }
-                return LRESULT(0);
-            }
-            WM_INPUT => {
-                if m.drag.active()
-                    && let Some((x, y)) = mouse_delta(lp)
-                {
-                    m.push(InputEvent::Rotate(x, y));
-                }
-            }
-            WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN
-            | WM_MBUTTONUP => {
-                m.pointer_button(hwnd, msg, lp);
-                return LRESULT(0);
-            }
-            WM_MOUSEMOVE => {
-                if m.drag.active() {
-                    m.drag.recenter(hwnd);
-                } else {
-                    let (x, y) = lparam_mouse_pos(lp);
-                    m.push(InputEvent::Move(x, y));
-                }
-                return LRESULT(0);
-            }
-            WM_MOUSEWHEEL => {
-                m.push(InputEvent::Wheel(
-                    ((wp.0 >> 16) & 0xffff) as i16 as f32 / 120.0,
-                ));
-                return LRESULT(0);
-            }
-            WM_CHAR => {
-                if let Some(ch) = char::from_u32(wp.0 as u32) {
-                    m.push(InputEvent::Char(ch));
-                }
-                return LRESULT(0);
-            }
-            WM_KEYDOWN | WM_KEYUP => {
-                m.key(wp, lp, msg == WM_KEYDOWN);
-                return LRESULT(0);
-            }
-            WM_SYSKEYDOWN if wp.0 as u16 == VK_RETURN.0 && (lp.0 & (1 << 29)) != 0 => {
-                if (lp.0 & (1 << 30)) == 0 {
-                    m.push(InputEvent::ToggleFullscreen);
-                }
-                return LRESULT(0);
-            }
-            WM_SYSCHAR if wp.0 as u16 == VK_RETURN.0 && (lp.0 & (1 << 29)) != 0 => {
-                return LRESULT(0);
-            }
-            #[cfg(any(debug_assertions, feature = "debug-compare"))]
-            WM_SYSKEYDOWN if wp.0 as u16 == VK_F10.0 && !m.wants_keyboard.get() => {
-                m.key(wp, lp, true);
-                return LRESULT(0);
-            }
-            #[cfg(any(debug_assertions, feature = "debug-compare"))]
-            WM_DROPFILES => {
-                if let Some(p) = take_dropped_path(wp) {
-                    m.push(InputEvent::DropFile(p));
-                }
-                return LRESULT(0);
-            }
-            _ => {}
-        }
+    if let Some(m) = messages
+        && let Some(result) = m.dispatch(hwnd, msg, wp, lp)
+    {
+        return result;
     }
     // SAFETY: Forward the original message without retaining any native payload or mutable borrow.
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }

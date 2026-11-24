@@ -1,5 +1,16 @@
 mod actions;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "pure input arbitration FSM wired into edit viewport in M3"
+    )
+)]
+pub(crate) mod arbitration;
+pub(crate) mod clipboard;
 mod drag;
+#[expect(dead_code, reason = "wired into preset UI dialogs in M3")]
+pub(crate) mod file_dialog;
 mod frame;
 mod input;
 pub(crate) mod layout;
@@ -21,6 +32,7 @@ pub(crate) use input::SprintState;
 use native::NativeWindow;
 use std::path::PathBuf;
 use std::time::Instant;
+
 struct WindowState {
     quit: bool,
     window_active: bool,
@@ -62,7 +74,8 @@ pub fn run_interactive(
     let mut renderer = Renderer::new(Some(hwnd), width, height, assets, scene)
         .context("Failed creating windowed D3D11 Renderer")?;
     let ui_device = renderer.present_ui_targets().0.clone();
-    let ui = UiOverlay::new(&ui_device)?;
+    let mut ui = UiOverlay::new(&ui_device)?;
+    ui.set_pixels_per_point(window.dpi_scale());
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     let debug_compare = DebugCompareState::new(&ui_device, debug_init)?;
 
@@ -91,8 +104,9 @@ pub fn run_interactive(
     let mut display_ms = 16.67;
     loop {
         window.pump();
+        state.ui.set_pixels_per_point(window.dpi_scale());
         for event in window.messages.take() {
-            actions::apply(&mut state, event);
+            actions::apply(&mut state, window.hwnd, event);
         }
         if let Some(cmd) = state.pending_window_cmd.take() {
             window.apply_command(cmd);

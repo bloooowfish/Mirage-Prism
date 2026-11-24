@@ -1,0 +1,222 @@
+pub mod builder;
+pub mod search;
+pub mod types;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread::JoinHandle;
+
+use anyhow::Result;
+
+use crate::assets::FastSqPack;
+use crate::assets::exd_fast::ExhLang;
+use crate::catalog::search::{CatalogQuery, search_furniture, slice_vase_range};
+use crate::catalog::types::{
+    AquariumFishCatalogEntry, AquariumTrimEntry, DistrictDefaultPreset, FixtureEntry,
+    FixtureSlotKind, FurnitureEntry, MaterialChoiceEntry, RenovationEntry, StainEntry,
+};
+use crate::scene::ids::ZoneScope;
+
+/// Selects the default display language for a game installation:
+/// Korean (`Ko`) automatically wins when a Korean client is connected; otherwise Global-first
+/// English (`En`), then Japanese (`Ja`), then the first available installed language.
+pub fn select_default_language(available: &[ExhLang]) -> ExhLang {
+    for preferred in [ExhLang::Ko, ExhLang::En, ExhLang::Ja] {
+        if available.contains(&preferred) {
+            return preferred;
+        }
+    }
+    available.first().copied().unwrap_or(ExhLang::En)
+}
+
+/// Selects a secondary search-alias language (`En` or `Ja`) distinct from `primary`.
+pub fn select_alias_language(primary: ExhLang, available: &[ExhLang]) -> Option<ExhLang> {
+    let candidates: &[ExhLang] = if primary == ExhLang::En {
+        &[ExhLang::Ja]
+    } else {
+        &[ExhLang::En, ExhLang::Ja]
+    };
+    candidates
+        .iter()
+        .copied()
+        .find(|&lang| lang != primary && available.contains(&lang))
+}
+
+/// Hydrated, immutable FFXIV 7.58 housing catalog across indoor furniture, yard objects,
+/// architectural fixtures, housing dyes, aquariums, vase/painting materials, renovations, and presets.
+#[derive(Debug)]
+pub struct HousingCatalog {
+    pub active_lang: ExhLang,
+    pub alias_lang: Option<ExhLang>,
+    pub available_langs: Vec<ExhLang>,
+    pub furniture: Vec<FurnitureEntry>,
+    pub fixtures: Vec<FixtureEntry>,
+    pub stains: Vec<StainEntry>,
+    pub aquarium_fish: Vec<AquariumFishCatalogEntry>,
+    pub aquarium_waters: Vec<(u8, String)>,
+    pub aquarium_trims: Vec<AquariumTrimEntry>,
+    pub material_choices: Vec<MaterialChoiceEntry>,
+    pub renovations: Vec<RenovationEntry>,
+    pub presets: Vec<DistrictDefaultPreset>,
+    furniture_index: HashMap<(ZoneScope, u16), usize>,
+    stain_index: [Option<u16>; 256],
+    vase_ranges: HashMap<u8, (u16, u16)>,
+}
+
+impl HousingCatalog {
+    pub fn build_from_sqpack(
+        fast: &Arc<FastSqPack>,
+        requested_lang: Option<ExhLang>,
+    ) -> Result<Self> {
+        builder::build_catalog_from_sqpack(fast, requested_lang)
+    }
+
+    pub const fn language_code(&self) -> &'static str {
+        self.active_lang.code()
+    }
+
+    pub const fn language_label(&self) -> &'static str {
+        self.active_lang.display_label()
+    }
+
+    pub fn furniture_by_catalog(
+        &self,
+        scope: ZoneScope,
+        catalog_id: u16,
+    ) -> Option<&FurnitureEntry> {
+        let &idx = self.furniture_index.get(&(scope, catalog_id))?;
+        self.furniture.get(idx)
+    }
+
+    pub fn stain_by_id(&self, id: u8) -> Option<&StainEntry> {
+        let idx = usize::from(self.stain_index[usize::from(id)]?);
+        self.stains.get(idx)
+    }
+
+    pub fn trim_id_for_item(&self, item_id: u32) -> Option<u8> {
+        self.aquarium_trims
+            .iter()
+            .find(|trim| trim.item_id == item_id)
+            .map(|trim| trim.trim_id)
+    }
+
+    pub fn material_choices_for_vase(&self, vase_kind: u8) -> &[MaterialChoiceEntry] {
+        let Some(&(start, end)) = self.vase_ranges.get(&vase_kind) else {
+            return &[];
+        };
+        slice_vase_range(&self.material_choices, start, end)
+    }
+
+    pub fn default_preset(&self, place_name: u16, size: u8) -> Option<&DistrictDefaultPreset> {
+        self.presets
+            .iter()
+            .find(|p| p.place_name_id == place_name && p.housing_size == size)
+    }
+
+    pub fn fixtures_by_kind(&self, kind: FixtureSlotKind) -> impl Iterator<Item = &FixtureEntry> {
+        self.fixtures.iter().filter(move |f| f.kind == kind)
+    }
+
+    pub fn search(&self, query: &CatalogQuery) -> Vec<usize> {
+        search_furniture(&self.furniture, query)
+    }
+}
+
+/// Non-blocking status of background `HousingCatalog` hydration.
+#[derive(Debug)]
+pub enum CatalogLoadState {
+    Idle,
+    Loading { requested_lang: Option<ExhLang> },
+    Ready(Arc<HousingCatalog>),
+    Failed(String),
+}
+
+/// Asynchronous background loader for `HousingCatalog`, keeping startup and View mode zero-cost.
+pub struct CatalogLoader {
+    state: CatalogLoadState,
+    rx: Option<Receiver<Result<Arc<HousingCatalog>, String>>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Default for CatalogLoader {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CatalogLoader {
+    pub fn new() -> Self {
+        Self {
+            state: CatalogLoadState::Idle,
+            rx: None,
+            worker: None,
+        }
+    }
+
+    pub fn spawn(fast: Arc<FastSqPack>, requested_lang: Option<ExhLang>) -> Self {
+        let mut loader = Self::new();
+        loader.reload(fast, requested_lang);
+        loader
+    }
+
+    /// Starts or restarts background hydration (e.g. when switching display language at runtime).
+    pub fn reload(&mut self, fast: Arc<FastSqPack>, requested_lang: Option<ExhLang>) {
+        let (tx, rx) = mpsc::channel();
+        let handle = std::thread::Builder::new()
+            .name("catalog-loader".to_owned())
+            .spawn(move || {
+                let res = HousingCatalog::build_from_sqpack(&fast, requested_lang)
+                    .map(Arc::new)
+                    .map_err(|err| format!("{err:#}"));
+                let _ = tx.send(res);
+            });
+        match handle {
+            Ok(join) => {
+                self.rx = Some(rx);
+                self.worker = Some(join);
+                self.state = CatalogLoadState::Loading { requested_lang };
+            }
+            Err(err) => {
+                self.rx = None;
+                self.worker = None;
+                self.state = CatalogLoadState::Failed(format!(
+                    "Failed to spawn catalog loader thread: {err}"
+                ));
+            }
+        }
+    }
+
+    pub fn poll(&mut self) -> &CatalogLoadState {
+        let Some(rx) = &self.rx else {
+            return &self.state;
+        };
+        match rx.try_recv() {
+            Ok(Ok(catalog)) => {
+                self.state = CatalogLoadState::Ready(catalog);
+                self.rx = None;
+                if let Some(handle) = self.worker.take() {
+                    let _ = handle.join();
+                }
+            }
+            Ok(Err(err)) => {
+                self.state = CatalogLoadState::Failed(err);
+                self.rx = None;
+                if let Some(handle) = self.worker.take() {
+                    let _ = handle.join();
+                }
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.state = CatalogLoadState::Failed(
+                    "Catalog loader worker terminated unexpectedly".to_owned(),
+                );
+                self.rx = None;
+                if let Some(handle) = self.worker.take() {
+                    let _ = handle.join();
+                }
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+        &self.state
+    }
+}

@@ -1,0 +1,562 @@
+pub mod clipboard;
+pub mod command;
+pub mod delta;
+pub mod document;
+pub mod history;
+pub mod interchange;
+pub mod repo;
+pub mod scene_adapter;
+pub mod selection;
+pub mod transforms;
+
+use anyhow::{Result, bail};
+
+use crate::db::{FurnitureObjectData, StoredHouseExterior, StoredHouseInterior};
+use crate::editor::clipboard::{
+    ClipboardPayload, build_clipboard_payload, instantiate_from_payload,
+};
+use crate::editor::command::{EditOp, MergeKey, ObjectFlagsPatch};
+use crate::editor::delta::SceneDelta;
+use crate::editor::document::{
+    AtmosphereSettings, EstateShellConfig, ObjectGroup, PlacedObject, PresetDocument, Transform3D,
+};
+use crate::editor::history::UndoHistory;
+use crate::editor::selection::{SelectionMode, SelectionState};
+use crate::editor::transforms::{
+    AlignMode, Axis, CoordSpace, RotationPivot, SnapSettings, align_objects, distribute_objects,
+    mirror_objects, rotate_objects, translate_objects,
+};
+use crate::scene::ids::{GroupId, ObjectId, ZoneScope};
+
+pub const HARD_SAFETY_MAX_OBJECTS: usize = 4096;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BudgetPolicy {
+    #[default]
+    SoftWarn,
+    EnforceLimit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BudgetStatus {
+    pub used: usize,
+    pub limit: usize,
+    pub hidden_count: usize,
+    pub near_limit: bool,
+    pub over_limit: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct EditorSession {
+    pub document: PresetDocument,
+    pub selection: SelectionState,
+    pub history: UndoHistory,
+    pub budget_policy: BudgetPolicy,
+    pub snap: SnapSettings,
+}
+
+impl EditorSession {
+    pub fn new(document: PresetDocument) -> Self {
+        Self {
+            document,
+            selection: SelectionState::default(),
+            history: UndoHistory::default(),
+            budget_policy: BudgetPolicy::SoftWarn,
+            snap: SnapSettings::default(),
+        }
+    }
+
+    pub fn active_scope(&self) -> ZoneScope {
+        self.document.shell.active_scope
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.history.is_dirty()
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.history.mark_saved();
+    }
+
+    pub fn budget_status(&self, scope: ZoneScope) -> BudgetStatus {
+        let objects = self.document.scope_objects(scope);
+        let used = objects.len();
+        let hidden_count = objects.iter().filter(|o| o.hidden).count();
+        let limit = match scope {
+            ZoneScope::Interior => self.document.shell.size.interior_slot_cap(),
+            ZoneScope::Exterior => self.document.shell.size.exterior_slot_cap(),
+        };
+        let near_limit = limit > 0 && used.saturating_mul(10) >= limit.saturating_mul(9);
+        let over_limit = used > limit;
+        BudgetStatus {
+            used,
+            limit,
+            hidden_count,
+            near_limit,
+            over_limit,
+        }
+    }
+
+    pub fn select(&mut self, ids: &[ObjectId], mode: SelectionMode, drill_down: bool) {
+        let expanded = SelectionState::expand_with_groups(
+            &self.document,
+            self.active_scope(),
+            ids,
+            drill_down,
+        );
+        self.selection.apply(&expanded, mode);
+        self.selection.prune(&self.document, self.active_scope());
+    }
+
+    pub fn spawn_object(
+        &mut self,
+        catalog_id: u16,
+        item_id: u32,
+        transform: Transform3D,
+        now_ms: u64,
+    ) -> Result<(ObjectId, Vec<SceneDelta>)> {
+        let scope = self.active_scope();
+        self.check_spawn_budget(scope, 1)?;
+        let id = self.document.allocate_object_id();
+        let obj = PlacedObject {
+            id,
+            catalog_id,
+            item_id,
+            transform: transform.sanitized(),
+            ..PlacedObject::default()
+        };
+        let deltas = self.history.execute(
+            &mut self.document,
+            &self.selection,
+            "Place furniture",
+            None,
+            now_ms,
+            vec![EditOp::SpawnObjects {
+                scope,
+                objects: vec![obj],
+            }],
+        )?;
+        self.selection.apply(&[id], SelectionMode::Replace);
+        self.history.set_last_selection_after(&self.selection);
+        Ok((id, deltas))
+    }
+
+    pub fn delete_selected(&mut self, now_ms: u64) -> Result<(usize, usize, Vec<SceneDelta>)> {
+        let scope = self.active_scope();
+        let (editable, skipped_locked) = self.selection.partition_editable(&self.document, scope);
+        if editable.is_empty() {
+            return Ok((0, skipped_locked, Vec::new()));
+        }
+        let count = editable.len();
+        let deltas = self.history.execute(
+            &mut self.document,
+            &self.selection,
+            "Delete furniture",
+            None,
+            now_ms,
+            vec![EditOp::RemoveObjects {
+                scope,
+                ids: editable,
+            }],
+        )?;
+        self.selection.prune(&self.document, scope);
+        self.history.set_last_selection_after(&self.selection);
+        Ok((count, skipped_locked, deltas))
+    }
+
+    pub fn duplicate_selected(&mut self, offset: [f32; 3], now_ms: u64) -> Result<Vec<SceneDelta>> {
+        let scope = self.active_scope();
+        let Some(payload) =
+            build_clipboard_payload(&self.document, scope, self.selection.ordered_ids())
+        else {
+            return Ok(Vec::new());
+        };
+        self.paste_payload(&payload, offset, now_ms)
+    }
+
+    pub fn paste_payload(
+        &mut self,
+        payload: &ClipboardPayload,
+        offset: [f32; 3],
+        now_ms: u64,
+    ) -> Result<Vec<SceneDelta>> {
+        let scope = self.active_scope();
+        self.check_spawn_budget(scope, payload.objects.len())?;
+        let (objects, groups) = instantiate_from_payload(&mut self.document, payload, offset);
+        let new_ids: Vec<ObjectId> = objects.iter().map(|o| o.id).collect();
+        let mut ops: Vec<EditOp> = groups
+            .into_iter()
+            .map(|group| EditOp::UpsertGroup { scope, group })
+            .collect();
+        ops.push(EditOp::SpawnObjects { scope, objects });
+        let deltas = self.history.execute(
+            &mut self.document,
+            &self.selection,
+            "Paste furniture",
+            None,
+            now_ms,
+            ops,
+        )?;
+        self.selection.apply(&new_ids, SelectionMode::Replace);
+        self.history.set_last_selection_after(&self.selection);
+        Ok(deltas)
+    }
+
+    pub fn translate_selected(
+        &mut self,
+        delta_world: [f32; 3],
+        space: CoordSpace,
+        merge: bool,
+        now_ms: u64,
+    ) -> Result<Vec<SceneDelta>> {
+        let scope = self.active_scope();
+        let (editable, _) = self.selection.partition_editable(&self.document, scope);
+        let entries = translate_objects(
+            &self.document,
+            scope,
+            &editable,
+            delta_world,
+            space,
+            self.selection.primary(),
+            self.snap,
+        );
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let merge_key = merge.then_some(MergeKey::Nudge(editable));
+        self.history.execute(
+            &mut self.document,
+            &self.selection,
+            "Move furniture",
+            merge_key,
+            now_ms,
+            vec![EditOp::SetTransforms {
+                scope,
+                entries,
+                teleport: false,
+            }],
+        )
+    }
+
+    pub fn rotate_selected(
+        &mut self,
+        delta_rad: f32,
+        pivot: RotationPivot,
+        now_ms: u64,
+    ) -> Result<Vec<SceneDelta>> {
+        let scope = self.active_scope();
+        let (editable, _) = self.selection.partition_editable(&self.document, scope);
+        let entries = rotate_objects(
+            &self.document,
+            scope,
+            &editable,
+            delta_rad,
+            pivot,
+            self.selection.primary(),
+            self.snap,
+        );
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.history.execute(
+            &mut self.document,
+            &self.selection,
+            "Rotate furniture",
+            None,
+            now_ms,
+            vec![EditOp::SetTransforms {
+                scope,
+                entries,
+                teleport: false,
+            }],
+        )
+    }
+
+    pub fn align_selected(
+        &mut self,
+        axis: Axis,
+        mode: AlignMode,
+        now_ms: u64,
+    ) -> Result<Vec<SceneDelta>> {
+        let scope = self.active_scope();
+        let (editable, _) = self.selection.partition_editable(&self.document, scope);
+        let entries = align_objects(
+            &self.document,
+            scope,
+            &editable,
+            axis,
+            mode,
+            self.selection.primary(),
+        );
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.history.execute(
+            &mut self.document,
+            &self.selection,
+            "Align furniture",
+            None,
+            now_ms,
+            vec![EditOp::SetTransforms {
+                scope,
+                entries,
+                teleport: true,
+            }],
+        )
+    }
+
+    pub fn distribute_selected(&mut self, axis: Axis, now_ms: u64) -> Result<Vec<SceneDelta>> {
+        let scope = self.active_scope();
+        let (editable, _) = self.selection.partition_editable(&self.document, scope);
+        let entries = distribute_objects(&self.document, scope, &editable, axis);
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.history.execute(
+            &mut self.document,
+            &self.selection,
+            "Distribute furniture",
+            None,
+            now_ms,
+            vec![EditOp::SetTransforms {
+                scope,
+                entries,
+                teleport: true,
+            }],
+        )
+    }
+
+    pub fn mirror_selected(
+        &mut self,
+        axis: Axis,
+        mirror_rotation: bool,
+        now_ms: u64,
+    ) -> Result<Vec<SceneDelta>> {
+        let scope = self.active_scope();
+        let (editable, _) = self.selection.partition_editable(&self.document, scope);
+        let entries = mirror_objects(&self.document, scope, &editable, axis, mirror_rotation);
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.history.execute(
+            &mut self.document,
+            &self.selection,
+            "Mirror furniture",
+            None,
+            now_ms,
+            vec![EditOp::SetTransforms {
+                scope,
+                entries,
+                teleport: true,
+            }],
+        )
+    }
+
+    pub fn dye_selected(&mut self, stain: u8, now_ms: u64) -> Result<Vec<SceneDelta>> {
+        let scope = self.active_scope();
+        let (editable, _) = self.selection.partition_editable(&self.document, scope);
+        if editable.is_empty() {
+            return Ok(Vec::new());
+        }
+        let entries = editable.into_iter().map(|id| (id, stain)).collect();
+        self.history.execute(
+            &mut self.document,
+            &self.selection,
+            "Dye furniture",
+            None,
+            now_ms,
+            vec![EditOp::SetStains { scope, entries }],
+        )
+    }
+
+    pub fn group_selected(&mut self, name: String, now_ms: u64) -> Result<Option<GroupId>> {
+        let scope = self.active_scope();
+        let ids = self.selection.ordered_ids().to_vec();
+        if ids.is_empty() {
+            return Ok(None);
+        }
+        let gid = self.document.allocate_group_id();
+        let group = ObjectGroup {
+            id: gid,
+            name,
+            ..ObjectGroup::default()
+        };
+        let patches = ids
+            .into_iter()
+            .map(|id| ObjectFlagsPatch {
+                id,
+                locked: None,
+                hidden: None,
+                label: None,
+                group_id: Some(Some(gid)),
+            })
+            .collect();
+        let _ = self.history.execute(
+            &mut self.document,
+            &self.selection,
+            "Group furniture",
+            None,
+            now_ms,
+            vec![
+                EditOp::UpsertGroup { scope, group },
+                EditOp::SetEditorFlags {
+                    scope,
+                    entries: patches,
+                },
+            ],
+        )?;
+        Ok(Some(gid))
+    }
+
+    pub fn ungroup_selected(&mut self, now_ms: u64) -> Result<()> {
+        let scope = self.active_scope();
+        let ids = self.selection.ordered_ids().to_vec();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let patches = ids
+            .into_iter()
+            .map(|id| ObjectFlagsPatch {
+                id,
+                locked: None,
+                hidden: None,
+                label: None,
+                group_id: Some(None),
+            })
+            .collect();
+        let _ = self.history.execute(
+            &mut self.document,
+            &self.selection,
+            "Ungroup furniture",
+            None,
+            now_ms,
+            vec![EditOp::SetEditorFlags {
+                scope,
+                entries: patches,
+            }],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_custom_data(
+        &mut self,
+        id: ObjectId,
+        material_item_key: u16,
+        sgb_state: u8,
+        object_data: FurnitureObjectData,
+        now_ms: u64,
+    ) -> Result<Vec<SceneDelta>> {
+        let scope = self.active_scope();
+        self.history.execute(
+            &mut self.document,
+            &self.selection,
+            "Update item state",
+            None,
+            now_ms,
+            vec![EditOp::SetCustomData {
+                scope,
+                id,
+                material_item_key,
+                sgb_state,
+                object_data,
+            }],
+        )
+    }
+
+    pub fn set_interior_fixtures(
+        &mut self,
+        fixtures: StoredHouseInterior,
+        now_ms: u64,
+    ) -> Result<Vec<SceneDelta>> {
+        self.history.execute(
+            &mut self.document,
+            &self.selection,
+            "Change interior fixtures",
+            None,
+            now_ms,
+            vec![EditOp::SetInteriorFixtures {
+                fixtures: Box::new(fixtures),
+            }],
+        )
+    }
+
+    pub fn set_exterior_fixtures(
+        &mut self,
+        fixtures: StoredHouseExterior,
+        now_ms: u64,
+    ) -> Result<Vec<SceneDelta>> {
+        self.history.execute(
+            &mut self.document,
+            &self.selection,
+            "Change exterior fixtures",
+            None,
+            now_ms,
+            vec![EditOp::SetExteriorFixtures {
+                fixtures: Box::new(fixtures),
+            }],
+        )
+    }
+
+    pub fn set_shell_config(
+        &mut self,
+        shell: EstateShellConfig,
+        adjusted_fixtures: Option<StoredHouseInterior>,
+        now_ms: u64,
+    ) -> Result<Vec<SceneDelta>> {
+        self.history.execute(
+            &mut self.document,
+            &self.selection,
+            "Change house layout",
+            None,
+            now_ms,
+            vec![EditOp::SetShellConfig {
+                shell,
+                adjusted_fixtures: adjusted_fixtures.map(Box::new),
+            }],
+        )
+    }
+
+    pub fn set_atmosphere(
+        &mut self,
+        atmosphere: AtmosphereSettings,
+        merge: bool,
+        now_ms: u64,
+    ) -> Result<Vec<SceneDelta>> {
+        self.history.execute(
+            &mut self.document,
+            &self.selection,
+            "Adjust atmosphere",
+            merge.then_some(MergeKey::Atmosphere),
+            now_ms,
+            vec![EditOp::SetAtmosphere { atmosphere }],
+        )
+    }
+
+    pub fn undo(&mut self) -> Result<Vec<SceneDelta>> {
+        let deltas = self.history.undo(&mut self.document, &mut self.selection)?;
+        self.selection.prune(&self.document, self.active_scope());
+        Ok(deltas)
+    }
+
+    pub fn redo(&mut self) -> Result<Vec<SceneDelta>> {
+        let deltas = self.history.redo(&mut self.document, &mut self.selection)?;
+        self.selection.prune(&self.document, self.active_scope());
+        Ok(deltas)
+    }
+
+    fn check_spawn_budget(&self, scope: ZoneScope, adding: usize) -> Result<()> {
+        let status = self.budget_status(scope);
+        let next = status.used.saturating_add(adding);
+        if next > HARD_SAFETY_MAX_OBJECTS {
+            bail!("Object count ({next}) exceeds hard safety limit ({HARD_SAFETY_MAX_OBJECTS})");
+        }
+        if self.budget_policy == BudgetPolicy::EnforceLimit && next > status.limit {
+            bail!(
+                "Object count ({next}) exceeds {} slot cap ({})",
+                self.document.shell.size.dir_name(),
+                status.limit
+            );
+        }
+        Ok(())
+    }
+}

@@ -1,9 +1,10 @@
-use super::{Camera, NativeWindow, WindowState};
+use super::{Camera, NativeWindow, WindowState, clipboard};
 use crate::renderer::Renderer;
 use crate::ui::UiRenderContext;
 use anyhow::Result;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
 pub(super) fn update_input(
     state: &mut WindowState,
     window: &NativeWindow,
@@ -31,6 +32,7 @@ pub(super) fn update_input(
         state.sprint.reset();
     }
 }
+
 pub(super) fn save_requested(state: &mut WindowState, renderer: &Renderer, screenshot_dir: &Path) {
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     if state.pair_capture_requested {
@@ -70,6 +72,7 @@ pub(super) fn save_requested(state: &mut WindowState, renderer: &Renderer, scree
         }
     }
 }
+
 pub(super) fn overlay(
     state: &mut WindowState,
     renderer: &Renderer,
@@ -84,6 +87,7 @@ pub(super) fn overlay(
         state.debug_compare.render_overlay(dev, ctx, rtv, rw, rh)?;
     }
 
+    let dpi_scale = window.dpi_scale();
     let ui_actions = {
         let draw_calls = renderer.last_draw_calls();
         let stats = renderer.stats;
@@ -94,6 +98,7 @@ pub(super) fn overlay(
             rtv,
             width: rw,
             height: rh,
+            dpi_scale,
             dt_sec: dt,
             fps: display_fps,
             frame_ms: display_ms,
@@ -112,6 +117,12 @@ pub(super) fn overlay(
             &mut state.debug_compare,
         )?
     };
+    if let Some(text) = ui_actions.platform.copy_text {
+        let _ = clipboard::copy_text(window.hwnd, &text);
+    }
+    window.sync_ime(ui_actions.platform.ime, dpi_scale);
+    window.apply_cursor_icon(ui_actions.platform.cursor_icon);
+
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     if !window.messages.closing.get()
         && let Some(request) = ui_actions.comparison
@@ -161,7 +172,6 @@ pub(super) fn overlay(
         window.apply_command(cmd);
     }
     window.messages.wants_pointer.set(state.ui.wants_pointer());
-    #[cfg(any(debug_assertions, feature = "debug-compare"))]
     window
         .messages
         .wants_keyboard
@@ -184,6 +194,7 @@ pub(super) fn overlay(
 
     Ok(())
 }
+
 pub(super) fn pace(state: &WindowState, frame_start: Instant) {
     let target_fps = if !state.window_active && state.limit_inactive_fps {
         Some(15u32)

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::mem::size_of;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use bytemuck::{Pod, Zeroable};
 use egui::{ImageData, Key, TextureId};
 use windows::Win32::Foundation::RECT;
@@ -253,9 +253,87 @@ impl UiD3dBackend {
             return Ok(());
         }
 
+        self.insert_rgba_texture(device, id, w as u32, h as u32, &rgba)
+    }
+
+    #[expect(dead_code, reason = "wired into catalog icon atlas in M3")]
+    pub(super) fn create_user_atlas(
+        &mut self,
+        device: &ID3D11Device,
+        user_id: u64,
+        width: u32,
+        height: u32,
+    ) -> Result<()> {
+        if width == 0 || height == 0 {
+            bail!("User atlas dimensions must be non-zero");
+        }
+        let byte_len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|px| px.checked_mul(4))
+            .ok_or_else(|| anyhow!("User atlas byte size overflow"))?;
+        let zeroed = vec![0u8; byte_len];
+        self.insert_rgba_texture(device, TextureId::User(user_id), width, height, &zeroed)
+    }
+
+    #[expect(dead_code, reason = "wired into catalog icon atlas in M3")]
+    pub(super) fn update_user_atlas_cell(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        user_id: u64,
+        dst_px: [u32; 2],
+        size: [u32; 2],
+        premul_rgba: &[u8],
+    ) -> Result<()> {
+        let [w, h] = size;
+        if w == 0 || h == 0 {
+            return Ok(());
+        }
+        let expected = (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|px| px.checked_mul(4))
+            .ok_or_else(|| anyhow!("Atlas cell byte size overflow"))?;
+        if premul_rgba.len() < expected {
+            bail!(
+                "Premultiplied RGBA buffer too small: got {}, need {expected}",
+                premul_rgba.len()
+            );
+        }
+        let Some((tex, _)) = self.textures.get(&TextureId::User(user_id)) else {
+            bail!("User atlas TextureId::User({user_id}) has not been created");
+        };
+        let box_region = D3D11_BOX {
+            left: dst_px[0],
+            top: dst_px[1],
+            front: 0,
+            right: dst_px[0].saturating_add(w),
+            bottom: dst_px[1].saturating_add(h),
+            back: 1,
+        };
+        // SAFETY: premul_rgba has been validated to hold at least w*h*4 bytes for UpdateSubresource.
+        unsafe {
+            ctx.UpdateSubresource(
+                tex,
+                0,
+                Some(&box_region),
+                premul_rgba.as_ptr().cast(),
+                w * 4,
+                0,
+            );
+        }
+        Ok(())
+    }
+
+    fn insert_rgba_texture(
+        &mut self,
+        device: &ID3D11Device,
+        id: TextureId,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<()> {
         let desc = D3D11_TEXTURE2D_DESC {
-            Width: w as u32,
-            Height: h as u32,
+            Width: width,
+            Height: height,
             MipLevels: 1,
             ArraySize: 1,
             Format: DXGI_FORMAT_R8G8B8A8_UNORM,
@@ -270,17 +348,18 @@ impl UiD3dBackend {
         };
         let init = D3D11_SUBRESOURCE_DATA {
             pSysMem: rgba.as_ptr().cast(),
-            SysMemPitch: (w * 4) as u32,
+            SysMemPitch: width * 4,
             SysMemSlicePitch: 0,
         };
         let mut tex: Option<ID3D11Texture2D> = None;
         let mut srv: Option<ID3D11ShaderResourceView> = None;
-        // SAFETY: rgba contains each initial row of the w-by-h texture and stays alive through creation.
+        // SAFETY: rgba contains each initial row of the width-by-height texture and stays alive through creation.
         unsafe {
             device.CreateTexture2D(&desc, Some(&init), Some(&mut tex))?;
-            let t = tex.unwrap();
+            let t = tex.ok_or_else(|| anyhow!("Failed creating egui texture"))?;
             device.CreateShaderResourceView(&t, None, Some(&mut srv))?;
-            self.textures.insert(id, (t, srv.unwrap()));
+            let view = srv.ok_or_else(|| anyhow!("Failed creating egui texture SRV"))?;
+            self.textures.insert(id, (t, view));
         }
         Ok(())
     }
@@ -328,24 +407,13 @@ impl UiD3dBackend {
         Ok(true)
     }
 
-    pub(super) fn draw_primitives(
+    fn upload_frame_buffers(
         &mut self,
         ctx: &ID3D11DeviceContext,
-        rtv: &ID3D11RenderTargetView,
-        width: u32,
-        height: u32,
+        cb_val: UiScreenCb,
         primitives: &[egui::ClippedPrimitive],
     ) -> Result<()> {
-        if !self.prepare_mesh_buffers(ctx, primitives)? {
-            return Ok(());
-        }
-
-        let cb_val = UiScreenCb {
-            screen_size: [width.max(1) as f32, height.max(1) as f32],
-            pad: [0.0; 2],
-        };
-
-        // SAFETY: The mapped buffers cover the pre-counted vertices, indices and screen constants; all CPU copies precede the corresponding Unmap.
+        // SAFETY: Mapped dynamic buffers cover the pre-counted vertices, indices, and screen constants; every Map is paired with Unmap.
         unsafe {
             let mut mapped_cb = D3D11_MAPPED_SUBRESOURCE::default();
             ctx.Map(
@@ -410,17 +478,43 @@ impl UiD3dBackend {
             }
             ctx.Unmap(&self.vb, 0);
             ctx.Unmap(&self.ib, 0);
+        }
+        Ok(())
+    }
 
-            let vp = D3D11_VIEWPORT {
-                TopLeftX: 0.0,
-                TopLeftY: 0.0,
-                Width: width as f32,
-                Height: height as f32,
-                MinDepth: 0.0,
-                MaxDepth: 1.0,
-            };
-            let stride = size_of::<UiVertex>() as u32;
-            let offset = 0u32;
+    pub(super) fn draw_primitives(
+        &mut self,
+        ctx: &ID3D11DeviceContext,
+        rtv: &ID3D11RenderTargetView,
+        width: u32,
+        height: u32,
+        pixels_per_point: f32,
+        primitives: &[egui::ClippedPrimitive],
+    ) -> Result<()> {
+        if !self.prepare_mesh_buffers(ctx, primitives)? {
+            return Ok(());
+        }
+
+        let ppp = pixels_per_point.max(0.5);
+        let cb_val = UiScreenCb {
+            screen_size: [width.max(1) as f32 / ppp, height.max(1) as f32 / ppp],
+            pad: [0.0; 2],
+        };
+        self.upload_frame_buffers(ctx, cb_val, primitives)?;
+
+        let vp = D3D11_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: width as f32,
+            Height: height as f32,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        let stride = size_of::<UiVertex>() as u32;
+        let offset = 0u32;
+
+        // SAFETY: All pipeline states, vertex/index/constant buffers, and SRVs stay live throughout the draw calls.
+        unsafe {
             ctx.RSSetViewports(Some(&[vp]));
             ctx.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
             ctx.OMSetBlendState(&self.bs_premul_alpha, Some(&[0.0; 4]), 0xFFFF_FFFF);
@@ -447,10 +541,11 @@ impl UiD3dBackend {
                 let egui::epaint::Primitive::Mesh(mesh) = &clipped.primitive else {
                     continue;
                 };
-                let left = (clipped.clip_rect.min.x.floor() as i32).clamp(0, width as i32);
-                let top = (clipped.clip_rect.min.y.floor() as i32).clamp(0, height as i32);
-                let right = (clipped.clip_rect.max.x.ceil() as i32).clamp(0, width as i32);
-                let bottom = (clipped.clip_rect.max.y.ceil() as i32).clamp(0, height as i32);
+                let left = ((clipped.clip_rect.min.x * ppp).floor() as i32).clamp(0, width as i32);
+                let top = ((clipped.clip_rect.min.y * ppp).floor() as i32).clamp(0, height as i32);
+                let right = ((clipped.clip_rect.max.x * ppp).ceil() as i32).clamp(0, width as i32);
+                let bottom =
+                    ((clipped.clip_rect.max.y * ppp).ceil() as i32).clamp(0, height as i32);
                 if right > left
                     && bottom > top
                     && let Some((_, srv)) = self.textures.get(&mesh.texture_id)
@@ -516,18 +611,21 @@ fn create_dyn_buffer(
 }
 
 pub(super) fn vk_to_egui_key(vk: u16) -> Option<Key> {
-    match vk as i32 {
+    match vk {
         0x08 => Some(Key::Backspace),
         0x09 => Some(Key::Tab),
         0x0D => Some(Key::Enter),
         0x1B => Some(Key::Escape),
         0x20 => Some(Key::Space),
+        0x21 => Some(Key::PageUp),
+        0x22 => Some(Key::PageDown),
         0x23 => Some(Key::End),
         0x24 => Some(Key::Home),
         0x25 => Some(Key::ArrowLeft),
         0x26 => Some(Key::ArrowUp),
         0x27 => Some(Key::ArrowRight),
         0x28 => Some(Key::ArrowDown),
+        0x2D => Some(Key::Insert),
         0x2E => Some(Key::Delete),
         0x30 | 0x60 => Some(Key::Num0),
         0x31 | 0x61 => Some(Key::Num1),
@@ -540,9 +638,55 @@ pub(super) fn vk_to_egui_key(vk: u16) -> Option<Key> {
         0x38 | 0x68 => Some(Key::Num8),
         0x39 | 0x69 => Some(Key::Num9),
         0x41 => Some(Key::A),
+        0x42 => Some(Key::B),
         0x43 => Some(Key::C),
+        0x44 => Some(Key::D),
+        0x45 => Some(Key::E),
+        0x46 => Some(Key::F),
+        0x47 => Some(Key::G),
+        0x48 => Some(Key::H),
+        0x49 => Some(Key::I),
+        0x4A => Some(Key::J),
+        0x4B => Some(Key::K),
+        0x4C => Some(Key::L),
+        0x4D => Some(Key::M),
+        0x4E => Some(Key::N),
+        0x4F => Some(Key::O),
+        0x50 => Some(Key::P),
+        0x51 => Some(Key::Q),
+        0x52 => Some(Key::R),
+        0x53 => Some(Key::S),
+        0x54 => Some(Key::T),
+        0x55 => Some(Key::U),
         0x56 => Some(Key::V),
+        0x57 => Some(Key::W),
         0x58 => Some(Key::X),
+        0x59 => Some(Key::Y),
+        0x5A => Some(Key::Z),
+        0x70 => Some(Key::F1),
+        0x71 => Some(Key::F2),
+        0x72 => Some(Key::F3),
+        0x73 => Some(Key::F4),
+        0x74 => Some(Key::F5),
+        0x75 => Some(Key::F6),
+        0x76 => Some(Key::F7),
+        0x77 => Some(Key::F8),
+        0x78 => Some(Key::F9),
+        0x79 => Some(Key::F10),
+        0x7A => Some(Key::F11),
+        0x7B => Some(Key::F12),
+        0x6B => Some(Key::Plus),
+        0x6D | 0xBD => Some(Key::Minus),
+        0x6E | 0xBE => Some(Key::Period),
+        0x6F | 0xBF => Some(Key::Slash),
+        0xBA => Some(Key::Semicolon),
+        0xBB => Some(Key::Equals),
+        0xBC => Some(Key::Comma),
+        0xC0 => Some(Key::Backtick),
+        0xDB => Some(Key::OpenBracket),
+        0xDC => Some(Key::Backslash),
+        0xDD => Some(Key::CloseBracket),
+        0xDE => Some(Key::Quote),
         _ => None,
     }
 }

@@ -14,6 +14,8 @@ use physis::{Language, Platform};
 
 pub mod avfx;
 pub mod env;
+pub mod exd_fast;
+pub mod icon_loader;
 pub mod light_clip;
 pub mod mdl;
 pub mod mtrl;
@@ -21,6 +23,7 @@ pub mod shcd;
 pub mod shpk;
 pub mod skeleton;
 pub mod spm;
+pub mod tex;
 
 pub fn read_u8(data: &[u8], off: usize) -> Result<u8> {
     data.get(off).copied().context("unexpected EOF (u8)")

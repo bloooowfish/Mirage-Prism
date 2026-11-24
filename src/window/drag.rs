@@ -1,3 +1,4 @@
+use super::arbitration::CaptureMode;
 use super::input::client_screen_rect_and_center;
 use std::cell::Cell;
 use windows::Win32::Foundation::{HWND, POINT};
@@ -8,7 +9,13 @@ use windows::Win32::UI::WindowsAndMessaging::{ClipCursor, GetCursorPos, SetCurso
 pub(super) enum Button {
     Left,
     Right,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "wired into MMB pan ClientVisible capture in M3")
+    )]
+    Middle,
 }
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum End {
     Up(Button),
@@ -20,6 +27,7 @@ pub(super) enum End {
 #[derive(Clone, Copy)]
 struct Gesture {
     button: Button,
+    mode: CaptureMode,
     anchor: Option<POINT>,
     clipped: bool,
     hidden_steps: usize,
@@ -35,19 +43,35 @@ impl DragState {
     pub(super) fn active(&self) -> bool {
         self.current.get().is_some()
     }
-    fn start(&self, button: Button, anchor: Option<POINT>) -> bool {
-        if self.active() {
+
+    pub(super) fn mode(&self) -> CaptureMode {
+        self.current.get().map_or(CaptureMode::None, |g| g.mode)
+    }
+
+    pub(super) fn is_locked(&self) -> bool {
+        self.mode() == CaptureMode::LockedLook
+    }
+
+    fn start_with_mode(&self, button: Button, mode: CaptureMode, anchor: Option<POINT>) -> bool {
+        if mode == CaptureMode::None || self.active() {
             return false;
         }
         self.generation.set(self.generation.get().wrapping_add(1));
         self.current.set(Some(Gesture {
             button,
+            mode,
             anchor,
             clipped: false,
             hidden_steps: 0,
         }));
         true
     }
+
+    #[cfg(test)]
+    fn start(&self, button: Button, anchor: Option<POINT>) -> bool {
+        self.start_with_mode(button, CaptureMode::LockedLook, anchor)
+    }
+
     fn finish(&self, reason: End) -> Option<Gesture> {
         let gesture = self.current.get()?;
         if let End::Up(button) = reason
@@ -57,11 +81,23 @@ impl DragState {
         }
         self.current.take()
     }
+
     pub(super) fn begin(&self, hwnd: HWND, button: Button) {
-        let mut anchor = POINT::default();
-        // SAFETY: anchor is writable and read only after GetCursorPos succeeds.
-        let anchor = unsafe { GetCursorPos(&mut anchor).ok().map(|()| anchor) };
-        if !self.start(button, anchor) {
+        self.begin_with_mode(hwnd, button, CaptureMode::LockedLook);
+    }
+
+    pub(super) fn begin_with_mode(&self, hwnd: HWND, button: Button, mode: CaptureMode) {
+        if mode == CaptureMode::None {
+            return;
+        }
+        let anchor = if mode == CaptureMode::LockedLook {
+            let mut pt = POINT::default();
+            // SAFETY: pt is writable and read only after GetCursorPos succeeds.
+            unsafe { GetCursorPos(&mut pt).ok().map(|()| pt) }
+        } else {
+            None
+        };
+        if !self.start_with_mode(button, mode, anchor) {
             return;
         }
         let generation = self.generation.get();
@@ -75,6 +111,9 @@ impl DragState {
         // SAFETY: GetCapture borrows the calling thread's current capture for comparison.
         if unsafe { GetCapture() } != hwnd {
             self.finish(End::LostCapture);
+            return;
+        }
+        if mode == CaptureMode::ClientVisible {
             return;
         }
         let Some((rect, (cx, cy))) = client_screen_rect_and_center(hwnd) else {
@@ -98,6 +137,7 @@ impl DragState {
             let _ = SetCursorPos(cx, cy);
         }
     }
+
     pub(super) fn end(&self, hwnd: HWND, reason: End) {
         let Some(gesture) = self.finish(reason) else {
             return;
@@ -114,14 +154,19 @@ impl DragState {
             for _ in 0..gesture.hidden_steps {
                 ShowCursor(true);
             }
-            if matches!(reason, End::Up(_))
+            if gesture.mode == CaptureMode::LockedLook
+                && matches!(reason, End::Up(_))
                 && let Some(pt) = gesture.anchor
             {
                 let _ = SetCursorPos(pt.x, pt.y);
             }
         }
     }
+
     pub(super) fn recenter(&self, hwnd: HWND) {
+        if !self.is_locked() {
+            return;
+        }
         let mut pos = POINT::default();
         if let Some((_, (cx, cy))) = client_screen_rect_and_center(hwnd) {
             // SAFETY: pos is a live writable POINT and the destination uses screen coordinates.
@@ -137,6 +182,7 @@ impl DragState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     impl crate::tests::logic::regressions::WindowDrag {
         pub(crate) fn button_up_then_capture_callback_restores_once() {
             let state = DragState::default();
@@ -145,6 +191,7 @@ mod tests {
             assert!(state.finish(End::Up(Button::Left)).is_some());
             assert!(state.finish(End::LostCapture).is_none());
         }
+
         pub(crate) fn focus_and_external_capture_loss_are_idempotent_in_either_order() {
             for (first, second) in [
                 (End::LostFocus, End::LostCapture),
@@ -158,5 +205,28 @@ mod tests {
                 assert!(state.start(Button::Left, None));
             }
         }
+    }
+
+    #[test]
+    fn drag_state_capture_modes_distinguish_client_visible_and_locked_look() {
+        let state = DragState::default();
+        assert_eq!(state.mode(), CaptureMode::None);
+        assert!(!state.is_locked());
+        assert!(!state.start_with_mode(Button::Left, CaptureMode::None, None));
+        assert!(!state.active());
+
+        assert!(state.start_with_mode(Button::Middle, CaptureMode::ClientVisible, None));
+        assert!(state.active());
+        assert_eq!(state.mode(), CaptureMode::ClientVisible);
+        assert!(!state.is_locked());
+        assert!(state.finish(End::Up(Button::Left)).is_none());
+        assert!(state.finish(End::Up(Button::Middle)).is_some());
+        assert_eq!(state.mode(), CaptureMode::None);
+
+        assert!(state.start_with_mode(Button::Right, CaptureMode::LockedLook, None));
+        assert!(state.is_locked());
+        assert_eq!(state.mode(), CaptureMode::LockedLook);
+        assert!(state.finish(End::LostFocus).is_some());
+        assert_eq!(state.mode(), CaptureMode::None);
     }
 }

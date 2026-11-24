@@ -1,8 +1,21 @@
 mod assets;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "housing catalog wired to editor UI in M3")
+)]
+mod catalog;
 mod cli;
 mod db;
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 mod debug_compare;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "pure editor domain kernel wired to UI and renderer in M2/M3"
+    )
+)]
+mod editor;
 mod renderer;
 mod scene;
 #[cfg(test)]
