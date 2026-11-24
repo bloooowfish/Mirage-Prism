@@ -412,8 +412,8 @@ fn draw_zone_pill(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let scope = data.session.active_scope();
-    ui.add_enabled(false, egui::Button::new("실외(P2)").small())
-        .on_disabled_hover_text("실외 마당 편집은 Phase 2에서 활성화됩니다");
+    ui.add_enabled(false, egui::Button::new("실외 (준비 중)").small())
+        .on_disabled_hover_text("실외 마당 편집은 추후 업데이트 예정입니다.");
     if ui
         .selectable_label(scope == ZoneScope::Interior, "실내")
         .on_hover_text("실내 편집 구역")

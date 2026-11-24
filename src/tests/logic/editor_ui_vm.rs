@@ -213,7 +213,7 @@ fn floors_gating_and_dye_metadata_helpers() {
     assert_eq!(shade_group_label(2), "백 · 회 · 흑");
     assert_eq!(shade_group_label(10), "특수 · 메탈릭");
     assert_eq!(stain_display_name(0, None), "염색 없음");
-    assert_eq!(stain_display_name(42, None), "Stain #42");
+    assert_eq!(stain_display_name(42, None), "염료 #42");
     assert_ne!(stain_color32(0, None), stain_color32(1, None));
 }
 

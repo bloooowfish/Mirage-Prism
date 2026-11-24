@@ -165,7 +165,7 @@ fn draw_single_identity_card(
                 ui.label(RichText::new(title).strong());
                 let sub = match entry.filter(|e| !e.alias_name.is_empty()) {
                     Some(e) => format!("{} · #{}", e.alias_name, obj.catalog_id),
-                    None => format!("Catalog #{} · Item #{}", obj.catalog_id, obj.item_id),
+                    None => format!("가구 #{} · 아이템 #{}", obj.catalog_id, obj.item_id),
                 };
                 ui.label(RichText::new(sub).small().color(GLASS_MUTED));
             });
@@ -313,7 +313,7 @@ fn draw_single_transform_card(
                         ui.end_row();
                     }
 
-                    ui.label("Yaw");
+                    ui.label("회전");
                     let resp = ui.add(
                         egui::DragValue::new(&mut yaw_deg)
                             .speed(0.5)
@@ -450,7 +450,7 @@ fn draw_single_stain_card(
 ) {
     card_frame(false).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("염색 (Stain)").strong());
+        ui.label(RichText::new("염색").strong());
         let dyeable = entry.is_none_or(|e| e.dye_count > 0) || obj.stain != 0;
         if !dyeable {
             ui.colored_label(GLASS_MUTED, "염색을 지원하지 않는 가구입니다.");
@@ -512,14 +512,14 @@ fn draw_single_special_card(
         ui.add_space(4.0);
     }
 
-    egui::CollapsingHeader::new(RichText::new("고급 SGB 상태").small().color(GLASS_MUTED))
+    egui::CollapsingHeader::new(RichText::new("고급 상태 값").small().color(GLASS_MUTED))
         .id_salt("mp_insp_adv_sgb")
         .default_open(false)
         .show(ui, |ui| {
             ui.add_enabled_ui(!is_locked, |ui| {
                 let mut sgb_state = obj.sgb_state;
                 ui.horizontal(|ui| {
-                    ui.small("sgb_state:");
+                    ui.small("상태 번호:");
                     if ui
                         .add(egui::DragValue::new(&mut sgb_state).range(0..=15))
                         .changed()
@@ -541,7 +541,7 @@ fn draw_interactive_switch_editor(
     obj: &PlacedObject,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    ui.label(RichText::new("상호작용 스위치 (SGB)").strong());
+    ui.label(RichText::new("상호작용 스위치").strong());
     ui.add_space(4.0);
     let is_alt = obj.sgb_state > 0;
     let label = if is_alt {
@@ -1031,12 +1031,12 @@ fn draw_multi_relative_transform_card(
             ui.selectable_value(
                 &mut state.inspector.batch_pivot,
                 RotationPivot::SelectionCenter,
-                "중심(Centroid)",
+                "선택 중심",
             );
             ui.selectable_value(
                 &mut state.inspector.batch_pivot,
                 RotationPivot::IndividualOrigins,
-                "개별(Individual)",
+                "각 가구 기준",
             );
         });
         ui.add_space(4.0);
@@ -1075,7 +1075,7 @@ fn draw_multi_relative_transform_card(
                         changed |= resp.changed();
                         ui.end_row();
                     }
-                    ui.label("ΔYaw");
+                    ui.label("Δ회전");
                     let resp = ui.add(
                         egui::DragValue::new(&mut delta_yaw)
                             .speed(0.5)
@@ -1275,13 +1275,13 @@ fn draw_multi_align_distribute_mirror_card(
         ui.horizontal(|ui| {
             ui.small("대칭:");
             ui.add_enabled_ui(editable_count >= 1, |ui| {
-                if ui.small_button("Mirror X").clicked() {
+                if ui.small_button("좌우 반전 (X)").clicked() {
                     commands.push(EditorUiCommand::MirrorSelected {
                         axis: Axis::X,
                         mirror_rotation: state.inspector.batch_mirror_rotation,
                     });
                 }
-                if ui.small_button("Mirror Z").clicked() {
+                if ui.small_button("앞뒤 반전 (Z)").clicked() {
                     commands.push(EditorUiCommand::MirrorSelected {
                         axis: Axis::Z,
                         mirror_rotation: state.inspector.batch_mirror_rotation,
@@ -1302,7 +1302,7 @@ fn draw_multi_batch_dye_card(
 ) {
     card_frame(false).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("일괄 염색 (Batch Dye)").strong());
+        ui.label(RichText::new("일괄 염색").strong());
         ui.add_enabled_ui(can_edit, |ui| {
             let dye_env = DyePickerEnv {
                 catalog: data.catalog,

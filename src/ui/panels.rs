@@ -32,7 +32,7 @@ pub(super) fn draw_render_drawer(ui: &mut egui::Ui, args: &mut RenderDrawerArgs<
         .show(ui, |ui| {
             draw_lighting_time_weather(ui, args.options, args.frame.weather_catalog, args.locks);
         });
-    egui::CollapsingHeader::new("시네마틱 · DoF · 색각 LUT")
+    egui::CollapsingHeader::new("카메라 효과 · 색각 보정")
         .default_open(false)
         .show(ui, |ui| draw_cinematic_and_lut(ui, args.options));
     egui::CollapsingHeader::new("카메라 프리셋")
@@ -101,7 +101,7 @@ fn draw_lighting_time_weather(
     ui.add_enabled_ui(!locks.light_level, |ui| {
         let mut ui_bright = 5u8.saturating_sub(options.light_level.min(5)) as i32;
         if ui
-            .add(egui::Slider::new(&mut ui_bright, 0..=5).text("실내 밝기"))
+            .add(egui::Slider::new(&mut ui_bright, 0..=5).text("실내 밝기 (5~0)"))
             .changed()
         {
             options.light_level = (5 - ui_bright.clamp(0, 5)) as u8;
@@ -153,7 +153,7 @@ fn draw_lighting_time_weather(
             .step_by(0.05)
             .text("색수차"),
     );
-    ui.checkbox(&mut options.enable_auto_exposure, "자동 노출 [U]");
+    ui.checkbox(&mut options.enable_auto_exposure, "자동 노출");
 }
 
 fn draw_weather_selector(
@@ -183,7 +183,7 @@ fn draw_weather_selector(
 }
 
 fn draw_cinematic_and_lut(ui: &mut egui::Ui, options: &mut RenderOptions) {
-    ui.checkbox(&mut options.enable_dof, "피사계 심도 (DoF)");
+    ui.checkbox(&mut options.enable_dof, "피사계 심도 (배경 흐림)");
     ui.add_enabled(
         options.enable_dof,
         egui::Slider::new(&mut options.dof_focus_dist, 0.3..=50.0)
@@ -203,9 +203,9 @@ fn draw_cinematic_and_lut(ui: &mut egui::Ui, options: &mut RenderOptions) {
             .step_by(0.05)
             .text("블러 강도"),
     );
-    ui.checkbox(&mut options.enable_godrays, "빛번짐 (Godrays)");
+    ui.checkbox(&mut options.enable_godrays, "화면 빛번짐 효과");
     ui.horizontal_wrapped(|ui| {
-        ui.label("색각 LUT:");
+        ui.label("색각 보정:");
         ui.selectable_value(&mut options.output_lut_mode, OutputLutMode::Off, "Off");
         ui.selectable_value(
             &mut options.output_lut_mode,
@@ -227,7 +227,7 @@ fn draw_cinematic_and_lut(ui: &mut egui::Ui, options: &mut RenderOptions) {
         ui.add(
             egui::Slider::new(&mut options.output_lut_strength, 0.0..=1.0)
                 .step_by(0.05)
-                .text("LUT 강도"),
+                .text("보정 강도"),
         );
     }
 }

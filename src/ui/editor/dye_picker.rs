@@ -87,7 +87,7 @@ pub fn stain_display_name(stain_id: u8, catalog: Option<&HousingCatalog>) -> Str
     catalog
         .and_then(|c| c.stain_by_id(stain_id))
         .map(|s| s.name.clone())
-        .unwrap_or_else(|| format!("Stain #{stain_id}"))
+        .unwrap_or_else(|| format!("염료 #{stain_id}"))
 }
 
 fn is_fav_menu_for(menu: &Option<DyeFavMenuState>, id_salt: &str) -> bool {

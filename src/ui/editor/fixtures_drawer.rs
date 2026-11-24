@@ -24,10 +24,7 @@ pub fn draw_fixtures_drawer(
     ui.separator();
 
     if data.session.active_scope() == ZoneScope::Exterior {
-        ui.colored_label(
-            GLASS_MUTED,
-            "실외 외장재(지붕/외벽/울타리/일체형)는 Phase 2에서 활성화됩니다.",
-        );
+        ui.colored_label(GLASS_MUTED, "실외 외장재 편집은 추후 업데이트 예정입니다.");
         return;
     }
 

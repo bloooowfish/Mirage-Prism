@@ -34,15 +34,15 @@ const FPS_PRESETS: [(u32, &str); 5] = [
 ];
 
 const DEBUG_VIEW_LABELS: [(u32, &str); 9] = [
-    (1, "1: Lit (Native Post)"),
-    (2, "2: Albedo"),
-    (3, "3: World Normal"),
-    (4, "4: Specular/Rough"),
-    (5, "5: Light Diffuse"),
-    (6, "6: Depth"),
-    (7, "7: Wireframe"),
-    (8, "8: XeGTAO High+TAA"),
-    (9, "9: Dir Shadow Mask"),
+    (1, "기본 렌더링"),
+    (2, "알베도(색상)"),
+    (3, "노멀"),
+    (4, "반사/거칠기"),
+    (5, "조명"),
+    (6, "깊이"),
+    (7, "와이어프레임"),
+    (8, "주변광 차폐"),
+    (9, "그림자 마스크"),
 ];
 
 const KEYBIND_SUMMARY: [(&str, &str); 9] = [
@@ -209,20 +209,20 @@ fn draw_graphics_tab(ui: &mut egui::Ui, args: &mut OptionsModalArgs<'_>) {
         .num_columns(2)
         .spacing([18.0, 4.0])
         .show(ui, |ui| {
-            ui.checkbox(&mut options.show_furniture, "가구 (F)");
-            ui.checkbox(&mut options.enable_point_lights, "로컬 광원 (P)");
+            ui.checkbox(&mut options.show_furniture, "가구");
+            ui.checkbox(&mut options.enable_point_lights, "로컬 광원");
             ui.end_row();
-            ui.checkbox(&mut options.enable_omni_shadows, "로컬 그림자 (O)");
-            ui.checkbox(&mut options.enable_shadows, "방향성 그림자 (H)");
+            ui.checkbox(&mut options.enable_omni_shadows, "로컬 그림자");
+            ui.checkbox(&mut options.enable_shadows, "방향성 그림자");
             ui.end_row();
-            ui.checkbox(&mut options.enable_gtao, "XeGTAO+TAA (G)");
-            ui.checkbox(&mut options.enable_taa, "TAA (V)");
+            ui.checkbox(&mut options.enable_gtao, "주변광 차폐 (AO)");
+            ui.checkbox(&mut options.enable_taa, "TAA");
             ui.end_row();
-            ui.checkbox(&mut options.enable_fxaa, "FXAA (X)");
-            ui.checkbox(&mut options.enable_bloom, "Bloom (B)");
+            ui.checkbox(&mut options.enable_fxaa, "FXAA");
+            ui.checkbox(&mut options.enable_bloom, "Bloom");
             ui.end_row();
             ui.add_enabled_ui(!args.locks.housing_ssao, |ui| {
-                ui.checkbox(&mut options.enable_housing_ssao, "가구 SSAO");
+                ui.checkbox(&mut options.enable_housing_ssao, "가구 음영 (SSAO)");
             });
             ui.checkbox(&mut options.enable_vignette, "비네팅");
             ui.end_row();
@@ -230,33 +230,24 @@ fn draw_graphics_tab(ui: &mut egui::Ui, args: &mut OptionsModalArgs<'_>) {
     ui.add_space(4.0);
 
     ui.horizontal_wrapped(|ui| {
-        ui.label("XeGTAO 품질:");
+        ui.label("주변광 차폐 품질:");
         ui.add_enabled_ui(options.enable_gtao, |ui| {
             ui.selectable_value(&mut options.gtao_quality, GtaoQuality::High, "High");
             ui.selectable_value(&mut options.gtao_quality, GtaoQuality::Medium, "Medium");
         });
         ui.separator();
-        ui.label("SSR 품질:");
+        ui.label("반사 품질 (SSR):");
         ui.selectable_value(&mut options.ssr_quality, SsrQuality::Off, "Off");
         ui.selectable_value(&mut options.ssr_quality, SsrQuality::Low, "Low");
         ui.selectable_value(&mut options.ssr_quality, SsrQuality::High, "High");
     });
     ui.separator();
 
-    ui.label(RichText::new("VFX · 빛줄기 · 애니메이션").strong());
+    ui.label(RichText::new("이펙트 · 빛줄기 · 애니메이션").strong());
     ui.horizontal_wrapped(|ui| {
-        ui.checkbox(&mut options.enable_vfx, "가구 VFX (.avfx) [J]");
-        let mut use_native = !options.legacy_vfx_hlsl;
-        if ui
-            .checkbox(&mut use_native, "네이티브 Apricot VFX")
-            .changed()
-        {
-            options.legacy_vfx_hlsl = !use_native;
-        }
-    });
-    ui.horizontal_wrapped(|ui| {
-        ui.checkbox(&mut options.enable_lightshafts, "창문 빛줄기 [K]");
-        ui.checkbox(&mut options.enable_sgb_anim, "SGB 애니메이션");
+        ui.checkbox(&mut options.enable_vfx, "가구 이펙트 (VFX)");
+        ui.checkbox(&mut options.enable_lightshafts, "창문 빛줄기");
+        ui.checkbox(&mut options.enable_sgb_anim, "가구 애니메이션");
     });
     ui.add_enabled(
         options.enable_sgb_anim,
@@ -266,24 +257,30 @@ fn draw_graphics_tab(ui: &mut egui::Ui, args: &mut OptionsModalArgs<'_>) {
     );
     ui.add_enabled(
         options.enable_vfx,
-        egui::Checkbox::new(
-            &mut options.enable_light_flicker,
-            "촛불/화염 플리커 (비리테일)",
-        ),
+        egui::Checkbox::new(&mut options.enable_light_flicker, "촛불 · 화염 일렁임 효과"),
     );
     ui.separator();
 
-    let current_label = DEBUG_VIEW_LABELS
-        .iter()
-        .find(|&&(id, _)| id == options.debug_mode)
-        .map_or("1: Lit (Native Post)", |&(_, s)| s);
-    egui::ComboBox::from_label("디버그 뷰")
-        .width(220.0)
-        .selected_text(current_label)
-        .show_ui(ui, |ui| {
-            for &(id, name) in &DEBUG_VIEW_LABELS {
-                ui.selectable_value(&mut options.debug_mode, id, name);
+    egui::CollapsingHeader::new("고급 표시 옵션")
+        .id_salt("mp_opt_advanced_graphics")
+        .default_open(false)
+        .show(ui, |ui| {
+            let mut use_native = !options.legacy_vfx_hlsl;
+            if ui.checkbox(&mut use_native, "고급 파티클 렌더링").changed() {
+                options.legacy_vfx_hlsl = !use_native;
             }
+            let current_label = DEBUG_VIEW_LABELS
+                .iter()
+                .find(|&&(id, _)| id == options.debug_mode)
+                .map_or("기본 렌더링", |&(_, s)| s);
+            egui::ComboBox::from_label("렌더 확인 뷰")
+                .width(220.0)
+                .selected_text(current_label)
+                .show_ui(ui, |ui| {
+                    for &(id, name) in &DEBUG_VIEW_LABELS {
+                        ui.selectable_value(&mut options.debug_mode, id, name);
+                    }
+                });
         });
 }
 
@@ -303,7 +300,7 @@ fn draw_interface_tab(
         &mut args.actions.editor_commands,
     );
     ui.label(
-        RichText::new(format!("모니터 기본 DPI: {:.0}%", data.dpi_scale * 100.0))
+        RichText::new(format!("시스템 화면 배율: {:.0}%", data.dpi_scale * 100.0))
             .small()
             .color(GLASS_MUTED),
     );
