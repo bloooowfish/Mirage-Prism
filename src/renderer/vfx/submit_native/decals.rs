@@ -72,6 +72,8 @@ impl VfxRenderer {
             &self.native_apricot,
             vp_mat,
             proj,
+            width,
+            height,
             1.0,
             0.0,
             cam_near,

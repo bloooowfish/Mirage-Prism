@@ -61,8 +61,22 @@ impl Renderer {
         if !options.enable_vfx || !self.vfx.has_bucket(bucket) {
             return Ok(());
         }
+        let hiz_opt = if use_hiz {
+            Some(&self.scene_gpu.hiz)
+        } else {
+            None
+        };
         unbind_ps_srvs(&self.gpu.ctx);
-        if !options.legacy_vfx_hlsl && self.vfx.bucket_needs_hdr_copy(bucket) {
+        if !options.legacy_vfx_hlsl
+            && self.vfx.bucket_has_visible_hdr_copy(
+                bucket,
+                camera.pos,
+                frustum,
+                hiz_opt,
+                options.show_furniture,
+                level_scale,
+            )
+        {
             // SAFETY: The matching full-resolution HDR copy is distinct from the HDR color target;
             // output and PS input bindings are removed before copying.
             unsafe {
@@ -89,11 +103,6 @@ impl Renderer {
                     .OMSetRenderTargets(Some(&[Some(target_rtv)]), dsv);
             }
         }
-        let hiz_opt = if use_hiz {
-            Some(&self.scene_gpu.hiz)
-        } else {
-            None
-        };
         let env_level = 0.1 + 0.9 * level_scale;
         let ambient_lin =
             if self.scene_gpu.env.is_indoor_housing && eval_env.extra_ambient_intensity > 1e-4 {
@@ -118,11 +127,11 @@ impl Renderer {
         };
         let dir_toward_surface = -eval_env.sun_dir;
         let hdr_scale = self.post.current_hdr_scale();
-        let dof_lut_override = options.enable_dof.then_some((
-            self.post.dof_coc_lut_srv(),
-            camera.near,
-            1.0 / DOF_COC_LUT_RANGE,
-        ));
+        let dof_lut_override = options
+            .enable_dof
+            .then(|| self.post.dof_coc_lut_srv())
+            .flatten()
+            .map(|srv| (srv, camera.near, 1.0 / DOF_COC_LUT_RANGE));
         self.scratch.last_draw_calls += self.vfx.render(
             &self.gpu.device,
             &self.gpu.ctx,
@@ -208,7 +217,7 @@ impl Renderer {
                 bucket,
                 target_rtv,
                 bind_depth,
-                bind_dof_mask: true,
+                bind_dof_mask: frame.options.enable_dof,
                 tm_blend: 0.0,
                 unbind_after: true,
                 set_viewport: true,

@@ -15,11 +15,7 @@ use glam::{Vec3, Vec4};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
 
 impl VfxRenderer {
-    pub(super) fn submit_models(
-        &mut self,
-        pass: &VfxFrame,
-        model_evals: Vec<NativeModelDraw>,
-    ) -> Result<usize> {
+    pub(super) fn submit_models(&mut self, pass: &VfxFrame) -> Result<usize> {
         let VfxFrame {
             device,
             ctx,
@@ -41,21 +37,21 @@ impl VfxRenderer {
             ..
         } = *pass;
         let mut draws = 0;
-        if !model_evals.is_empty() {
+        if !self.model_evals_scratch.is_empty() {
             let ambient_sqrt = to_sqrt_rgb3(ambient_lin);
             let dir_col_sqrt_base = to_sqrt_rgb3(dir_col_lin);
             // SAFETY: The bound layout and buffers belong to this device; the slices remain valid during the calls.
             unsafe {
                 ctx.IASetInputLayout(&self.native_apricot.model_layout);
             }
-            for NativeModelDraw {
-                md_idx,
-                frame,
-                world_mat,
-                color_sqrt,
-                dist_power,
-            } in model_evals
-            {
+            for i in 0..self.model_evals_scratch.len() {
+                let NativeModelDraw {
+                    md_idx,
+                    frame,
+                    world_mat,
+                    color_sqrt,
+                    dist_power,
+                } = self.model_evals_scratch[i];
                 let md = &self.model_draws[md_idx];
                 self.bind_model_geometry(pass, md);
                 update_apricot_common_instance_cbs(

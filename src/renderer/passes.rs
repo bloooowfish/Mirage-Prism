@@ -363,6 +363,7 @@ impl Renderer {
         &mut self,
         camera: &Camera,
         options: RenderOptions,
+        has_water: bool,
     ) -> Result<ID3D11ShaderResourceView> {
         self.profile_begin(ProfilePass::Gtao);
         let gtao_active = options.enable_gtao && options.gtao_quality != GtaoQuality::Off;
@@ -373,6 +374,8 @@ impl Renderer {
                 &self.scratch.cb_camera,
                 &self.gpu.targets.depth_copy_tex,
                 &self.gpu.targets.depth_copy_srv,
+                &self.gpu.targets.depth_prev_srv,
+                has_water,
                 &self.gpu.targets.gbuf_srv[0],
                 &self.gpu.targets.gbuf_srv[3],
                 &self.states.point_clamp,
@@ -446,7 +449,11 @@ impl Renderer {
         Ok(active_occlusion_srv)
     }
 
-    pub(super) fn render_bank1_pass(&mut self, frame: &FrameInputs<'_>) -> Result<()> {
+    pub(super) fn render_bank1_pass(
+        &mut self,
+        frame: &FrameInputs<'_>,
+        has_water: bool,
+    ) -> Result<()> {
         let FrameInputs {
             camera,
             frustum,
@@ -463,15 +470,7 @@ impl Renderer {
             ..
         } = *frame;
 
-        if !(options.debug_mode == 1 || options.debug_mode == 7)
-            || !self.has_visible_forward_batches(
-                frustum,
-                camera.pos,
-                use_hiz,
-                options.show_furniture,
-                "water",
-            )
-        {
+        if !(options.debug_mode == 1 || options.debug_mode == 7) || !has_water {
             return Ok(());
         }
 
@@ -604,6 +603,7 @@ impl Renderer {
         &mut self,
         frame: &FrameInputs<'_>,
         active_occlusion_srv: &ID3D11ShaderResourceView,
+        has_water: bool,
     ) -> Result<()> {
         let FrameInputs {
             camera,
@@ -727,10 +727,12 @@ impl Renderer {
                 .OMSetDepthStencilState(&self.states.ds_composite_bg, 0x00);
             self.gpu.ctx.Draw(3, 0);
             // Pass 2 (`0x140294766`): Chara/Model (0x20), Ref=0x20 EQUAL, clear upper nibble
-            self.gpu
-                .ctx
-                .OMSetDepthStencilState(&self.states.ds_composite_chara, 0x20);
-            self.gpu.ctx.Draw(3, 0);
+            if self.scene_gpu.has_chara_stencil {
+                self.gpu
+                    .ctx
+                    .OMSetDepthStencilState(&self.states.ds_composite_chara, 0x20);
+                self.gpu.ctx.Draw(3, 0);
+            }
         }
         self.profile_end(ProfilePass::Composite);
 
@@ -749,13 +751,6 @@ impl Renderer {
 
         // 7a / Pass 9. HALF-RES HI-Z + GENERAL SSR + WATER SSR
         self.profile_begin(ProfilePass::Ssr);
-        let has_water = self.has_visible_forward_batches(
-            frustum,
-            camera.pos,
-            use_hiz,
-            options.show_furniture,
-            "water",
-        );
         let ssr_active = options.ssr_quality != SsrQuality::Off && options.debug_mode == 1;
         if ssr_active {
             unbind_ps_srvs(&self.gpu.ctx);
@@ -1009,11 +1004,7 @@ impl Renderer {
             }
         }
 
-        if options.enable_dof
-            || (options.enable_vfx
-                && (self.vfx.has_bucket(ApricotRenderBucket::Pass10PostFog)
-                    || self.vfx.has_bucket(ApricotRenderBucket::Pass11MainVfx)))
-        {
+        if options.enable_dof {
             // SAFETY: The VFX pipeline retains the frame-sized DoF mask and the clear provides all four
             // color components.
             unsafe {
@@ -1023,7 +1014,11 @@ impl Renderer {
             }
         }
 
-        self.dispatch_vfx_bucket(frame, ApricotRenderBucket::Pass10PostFog, true)?;
+        self.dispatch_vfx_bucket(
+            frame,
+            ApricotRenderBucket::Pass10PostFog,
+            options.enable_dof,
+        )?;
         self.profile_end(ProfilePass::VfxForward);
 
         // 7c. FORWARD TRANSPARENT PASS
@@ -1120,7 +1115,11 @@ impl Renderer {
 
         // 7e. View 30 Pass 11 .AVFX FURNITURE PARTICLE BILLBOARDS / RIBBONS / MODELS
         self.profile_begin(ProfilePass::VfxForward);
-        self.dispatch_vfx_bucket(frame, ApricotRenderBucket::Pass11MainVfx, true)?;
+        self.dispatch_vfx_bucket(
+            frame,
+            ApricotRenderBucket::Pass11MainVfx,
+            options.enable_dof,
+        )?;
         self.profile_end(ProfilePass::VfxForward);
         Ok(())
     }

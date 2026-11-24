@@ -5,7 +5,7 @@ use crate::renderer::vfx::native_apricot::{ApricotNeededKinds, NativeApricotShad
 use crate::renderer::vfx::shader::VfxVertex;
 use crate::renderer::vfx::shapes::is_shape_emitter;
 use crate::renderer::vfx::sim::VfxClock;
-use crate::renderer::vfx::{VfxGpuMesh, VfxRenderer};
+use crate::renderer::vfx::{VfxGpuMesh, VfxRenderer, bucket_bit};
 use crate::scene::VfxInstance;
 use anyhow::{Result, anyhow};
 use bytemuck::cast_slice;
@@ -91,6 +91,34 @@ impl VfxRenderer {
         // Transient raw SqPack and prefetched MTRL buffers are no longer needed once VFX init ends.
         gpu.clear_prefetch_cache();
         assets.clear_raw_cache();
+        let mut bucket_mask = 0u16;
+        let mut bucket_hdr_copy_mask = 0u16;
+        for md in &model_draws {
+            let bit = bucket_bit(md.render_bucket);
+            bucket_mask |= bit;
+            if md.desc.tc1.use_screen_copy {
+                bucket_hdr_copy_mask |= bit;
+            }
+        }
+        for em in &quad_emitters {
+            let bit = bucket_bit(em.render_bucket);
+            bucket_mask |= bit;
+            if em.desc.tc1.use_screen_copy {
+                bucket_hdr_copy_mask |= bit;
+            }
+        }
+        let mut has_gbuffer_decals_flag = false;
+        for dd in &decal_draws {
+            if dd.gbuffer_decal {
+                has_gbuffer_decals_flag = true;
+            } else {
+                let bit = bucket_bit(dd.render_bucket);
+                bucket_mask |= bit;
+                if dd.desc.tc1.use_screen_copy {
+                    bucket_hdr_copy_mask |= bit;
+                }
+            }
+        }
         let emitter_count = model_draws.len() + quad_emitters.len() + decal_draws.len();
         Ok(Self {
             vs,
@@ -117,10 +145,14 @@ impl VfxRenderer {
             model_draws,
             quad_emitters,
             decal_draws,
+            bucket_mask,
+            bucket_hdr_copy_mask,
+            has_gbuffer_decals_flag,
             scratch_verts: Vec::with_capacity(512),
             draw_data_scratch: Vec::with_capacity(512),
             model_cmd_scratch: Vec::with_capacity(256),
             quad_cmd_scratch: Vec::with_capacity(256),
+            model_evals_scratch: Vec::with_capacity(64),
             powder_verts_scratch: Vec::with_capacity(512),
             shape_verts_scratch: Vec::with_capacity(512),
             powder_ranges_scratch: Vec::with_capacity(128),

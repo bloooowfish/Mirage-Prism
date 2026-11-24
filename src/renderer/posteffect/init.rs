@@ -1,5 +1,4 @@
 use super::PostEffectPipeline;
-use super::cinematic::CinematicPasses;
 use super::resources::{
     LumTarget, OUTPUT_LUT_PATHS, PostTargets, create_1x1_r32f_staging, create_1x1_rgba32f_srv,
     create_1x1x1_r8_3d_srv, create_blend, create_blend_separate, create_disabled_ds, create_dyn_cb,
@@ -34,13 +33,15 @@ impl PostEffectPipeline {
         let shaders = PostShaders::create(device, assets)?;
         let luminance = LuminanceResources::create(device)?;
         let color = ColorResources::create(device, assets)?;
-        let cinematic = CinematicPasses::new(device, assets, width, height)?;
+        let fast_sqpack = assets.fast_sqpack();
 
         let buffers = PostConstantBuffers::create(device)?;
         let states = PostStates::create(device)?;
         let targets = PostTargets::new(device, width, height)?;
 
         Ok(Self {
+            device: device.clone(),
+            fast_sqpack,
             post_vs: shaders.post_vs,
             bloom_vs: shaders.bloom_vs,
             gauss5x5_vs: shaders.gauss5x5_vs,
@@ -94,7 +95,7 @@ impl PostEffectPipeline {
             dummy_vol_shadow_srv: color.dummy_vol_shadow_srv,
             dummy_depth_normal_z_srv: color.dummy_depth_normal_z_srv,
             tone_adjust_luts: color.tone_adjust_luts,
-            cinematic,
+            cinematic: None,
             cb_common_tex: buffers.cb_common_tex,
             cb_lum_step: buffers.cb_lum_step,
             cb_lum_mul: buffers.cb_lum_mul,

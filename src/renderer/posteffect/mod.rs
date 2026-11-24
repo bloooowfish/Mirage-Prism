@@ -7,6 +7,8 @@ pub(crate) mod metering;
 mod resources;
 mod shaders;
 
+use std::sync::Arc;
+
 use anyhow::Result;
 use bytemuck::cast_slice;
 use glam::{Mat4, Vec3};
@@ -44,6 +46,7 @@ pub use self::resources::{
 #[cfg(test)]
 pub(crate) use self::resources::{POST_HDR_FORMAT, POST_LDR_FORMAT};
 
+use crate::assets::FastSqPack;
 use crate::assets::env::EvaluatedEnv;
 use crate::renderer::camera::write_mat4_rows;
 use crate::renderer::types::OutputLutMode;
@@ -62,6 +65,8 @@ pub enum PostOutputSlot {
 /// `ToneMapping` -> `ColorFilter_DarkBlend` -> `TAA` + `FXAALuma` + `FXAA` + optional `Vignetting` ->
 /// View 31 `ToneAdjust`; plus Pass 10 `Fog_GU`.
 pub struct PostEffectPipeline {
+    device: ID3D11Device,
+    fast_sqpack: Arc<FastSqPack>,
     post_vs: ID3D11VertexShader,
     bloom_vs: ID3D11VertexShader,
     gauss5x5_vs: ID3D11VertexShader,
@@ -116,7 +121,7 @@ pub struct PostEffectPipeline {
     dummy_vol_shadow_srv: ID3D11ShaderResourceView,
     dummy_depth_normal_z_srv: ID3D11ShaderResourceView,
     tone_adjust_luts: [ID3D11ShaderResourceView; 4],
-    cinematic: CinematicPasses,
+    cinematic: Option<CinematicPasses>,
 
     cb_common_tex: ID3D11Buffer,
     cb_lum_step: ID3D11Buffer,
@@ -162,12 +167,26 @@ pub struct PostEffectPipeline {
 }
 
 impl PostEffectPipeline {
+    fn ensure_cinematic(&mut self) -> Result<()> {
+        if self.cinematic.is_none() {
+            self.cinematic = Some(CinematicPasses::new(
+                &self.device,
+                &self.fast_sqpack,
+                self.targets.width,
+                self.targets.height,
+            )?);
+        }
+        Ok(())
+    }
+
     pub fn resize(&mut self, device: &ID3D11Device, width: u32, height: u32) -> Result<()> {
         if self.targets.width == width && self.targets.height == height {
             return Ok(());
         }
         self.targets = PostTargets::new(device, width, height)?;
-        self.cinematic.resize(device, width, height)?;
+        if let Some(cinematic) = &mut self.cinematic {
+            cinematic.resize(device, width, height)?;
+        }
         self.glare_curr = 0;
         self.glare_history_valid = false;
         self.depth_prev_valid = false;
@@ -180,7 +199,9 @@ impl PostEffectPipeline {
         self.glare_history_valid = false;
         self.depth_prev_valid = false;
         self.taa_history_valid = false;
-        self.cinematic.reset_history();
+        if let Some(cinematic) = &mut self.cinematic {
+            cinematic.reset_history();
+        }
     }
 
     pub fn mark_depth_prev_valid(&mut self) {
@@ -230,12 +251,12 @@ impl PostEffectPipeline {
         self.frame_hdr_scale
     }
 
-    pub fn dof_coc_lut_srv(&self) -> &ID3D11ShaderResourceView {
-        self.cinematic.dof_coc_lut_srv()
+    pub fn dof_coc_lut_srv(&self) -> Option<&ID3D11ShaderResourceView> {
+        self.cinematic.as_ref().map(|c| c.dof_coc_lut_srv())
     }
 
     pub fn update_dof_coc_lut(
-        &self,
+        &mut self,
         ctx: &ID3D11DeviceContext,
         rs_cull_none: &ID3D11RasterizerState,
         cam_near: f32,
@@ -243,6 +264,7 @@ impl PostEffectPipeline {
         focus_dist: f32,
         aperture_fstop: f32,
     ) -> Result<()> {
+        self.ensure_cinematic()?;
         // SAFETY: The depth/stencil state belongs to the context device and remains borrowed through binding.
         unsafe {
             ctx.OMSetDepthStencilState(&self.ds_disabled, 0);
@@ -250,7 +272,7 @@ impl PostEffectPipeline {
             ctx.IASetInputLayout(None);
             ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         }
-        self.cinematic.update_dof_coc_lut(
+        self.cinematic.as_ref().unwrap().update_dof_coc_lut(
             ctx,
             &self.post_vs,
             &self.bs_opaque,
@@ -370,7 +392,8 @@ impl PostEffectPipeline {
         )?;
 
         if enable_dof {
-            self.cinematic.run_dof(
+            self.ensure_cinematic()?;
+            self.cinematic.as_mut().unwrap().run_dof(
                 ctx,
                 &self.post_vs,
                 &self.cb_common_tex,
@@ -394,15 +417,16 @@ impl PostEffectPipeline {
                 enable_taa,
             )?;
             self.reset_fullscreen_state(ctx, rs_cull_none, w, h);
-        } else {
-            self.cinematic.reset_history();
+        } else if let Some(cinematic) = &mut self.cinematic {
+            cinematic.reset_history();
         }
 
         if enable_bloom || enable_godrays {
             self.run_view_depth(ctx, depth_copy_srv, point_clamp, cam_near, cam_far)?;
             self.run_bloom(ctx, hdr_rtv, linear_clamp, point_clamp, enable_bloom)?;
             if enable_godrays {
-                self.cinematic.run_godrays(
+                self.ensure_cinematic()?;
+                self.cinematic.as_mut().unwrap().run_godrays(
                     ctx,
                     &self.post_vs,
                     &self.cb_common_tex,
@@ -482,6 +506,7 @@ impl PostEffectPipeline {
             chromatic_aberration,
         )?;
         if enable_motion_blur && motion_blur_strength > 0.001 {
+            self.ensure_cinematic()?;
             let (src_srv, dst_rtv, next_slot) = match slot {
                 PostOutputSlot::PostA => (
                     &self.targets.post_a_srv,
@@ -499,7 +524,7 @@ impl PostEffectPipeline {
                     PostOutputSlot::PostA,
                 ),
             };
-            self.cinematic.run_motion_blur(
+            self.cinematic.as_mut().unwrap().run_motion_blur(
                 ctx,
                 &self.post_vs,
                 depth_copy_srv,
@@ -546,9 +571,8 @@ impl PostEffectPipeline {
         };
         let ta_param: [[f32; 4]; 2] = [[0.0, 0.0, lut_blend, gamma_power], [0.0; 4]];
         write_cb(ctx, &self.cb_tone_adjust, cast_slice(&ta_param))?;
-        // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
+        // SAFETY: The fullscreen opaque triangle overwrites every pixel of `present_rtv`.
         unsafe {
-            ctx.ClearRenderTargetView(present_rtv, &[0.0, 0.0, 0.0, 1.0]);
             ctx.OMSetRenderTargets(Some(&[Some(present_rtv.clone())]), None);
             ctx.OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
             ctx.VSSetShader(&self.post_vs, None);
@@ -1546,58 +1570,67 @@ impl PostEffectPipeline {
             current_color_srv
         };
 
-        // Pick a non-aliasing RGBA16F slot for FXAALuma, then present FXAA into RTM+880 (`post_ldr`).
-        let luma_in_a = use_cf && !enable_taa;
-        let (luma_slot, luma_dst_rtv, fxaa_input_srv) = if luma_in_a {
-            (
-                PostOutputSlot::PostA,
-                &self.targets.post_a_rtv,
-                &self.targets.post_a_srv,
-            )
+        // FXAALuma packs perceptual luma into alpha for FXAA, and copies TAA output out of the
+        // temporal history buffer into PostA/PostB when TAA is active without FXAA.
+        let mut out_slot = if !enable_fxaa && !enable_taa {
+            if use_cf {
+                PostOutputSlot::PostB
+            } else {
+                PostOutputSlot::PostA
+            }
         } else {
-            (
-                PostOutputSlot::PostB,
-                &self.targets.post_b_rtv,
-                &self.targets.post_b_srv,
-            )
-        };
-        unsafe {
-            ctx.OMSetRenderTargets(Some(&[Some(luma_dst_rtv.clone())]), None);
-            ctx.VSSetShader(&self.post_vs, None);
-            ctx.PSSetShader(&self.ps_fxaa_luma, None);
-            ctx.PSSetShaderResources(0, Some(&[Some(resolved_color_srv.clone())]));
-            ctx.PSSetSamplers(0, Some(&[Some(point_clamp.clone())]));
-            ctx.Draw(3, 0);
-            ctx.PSSetShaderResources(0, Some(&empty_srvs));
-        }
-
-        let mut out_slot = if enable_fxaa {
-            let res_cb: [[f32; 4]; 2] =
-                [[1.0 / w, 1.0 / h, 1.0 - 0.5 / w, 1.0 - 0.5 / h], [0.0; 4]];
-            let fxaa_param: [f32; 4] = [1.0 / w, 1.0 / h, 0.5, 0.15];
-            write_cb(ctx, &self.cb_fxaa_res, cast_slice(&res_cb))?;
-            write_cb(ctx, &self.cb_fxaa_param, cast_slice(&fxaa_param))?;
-            // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
+            let luma_in_a = use_cf && !enable_taa;
+            let (luma_slot, luma_dst_rtv, fxaa_input_srv) = if luma_in_a {
+                (
+                    PostOutputSlot::PostA,
+                    &self.targets.post_a_rtv,
+                    &self.targets.post_a_srv,
+                )
+            } else {
+                (
+                    PostOutputSlot::PostB,
+                    &self.targets.post_b_rtv,
+                    &self.targets.post_b_srv,
+                )
+            };
             unsafe {
-                ctx.OMSetRenderTargets(Some(&[Some(self.targets.post_ldr_rtv.clone())]), None);
-                ctx.OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+                ctx.OMSetRenderTargets(Some(&[Some(luma_dst_rtv.clone())]), None);
                 ctx.VSSetShader(&self.post_vs, None);
-                ctx.PSSetShader(&self.ps_fxaa, None);
-                ctx.PSSetConstantBuffers(
-                    0,
-                    Some(&[
-                        Some(self.cb_fxaa_res.clone()),
-                        Some(self.cb_fxaa_param.clone()),
-                    ]),
-                );
-                ctx.PSSetShaderResources(0, Some(&[Some(fxaa_input_srv.clone())]));
-                ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
+                ctx.PSSetShader(&self.ps_fxaa_luma, None);
+                ctx.PSSetShaderResources(0, Some(&[Some(resolved_color_srv.clone())]));
+                ctx.PSSetSamplers(0, Some(&[Some(point_clamp.clone())]));
                 ctx.Draw(3, 0);
                 ctx.PSSetShaderResources(0, Some(&empty_srvs));
             }
-            PostOutputSlot::PostLdr
-        } else {
-            luma_slot
+
+            if enable_fxaa {
+                let res_cb: [[f32; 4]; 2] =
+                    [[1.0 / w, 1.0 / h, 1.0 - 0.5 / w, 1.0 - 0.5 / h], [0.0; 4]];
+                let fxaa_param: [f32; 4] = [1.0 / w, 1.0 / h, 0.5, 0.15];
+                write_cb(ctx, &self.cb_fxaa_res, cast_slice(&res_cb))?;
+                write_cb(ctx, &self.cb_fxaa_param, cast_slice(&fxaa_param))?;
+                // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
+                unsafe {
+                    ctx.OMSetRenderTargets(Some(&[Some(self.targets.post_ldr_rtv.clone())]), None);
+                    ctx.OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+                    ctx.VSSetShader(&self.post_vs, None);
+                    ctx.PSSetShader(&self.ps_fxaa, None);
+                    ctx.PSSetConstantBuffers(
+                        0,
+                        Some(&[
+                            Some(self.cb_fxaa_res.clone()),
+                            Some(self.cb_fxaa_param.clone()),
+                        ]),
+                    );
+                    ctx.PSSetShaderResources(0, Some(&[Some(fxaa_input_srv.clone())]));
+                    ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
+                    ctx.Draw(3, 0);
+                    ctx.PSSetShaderResources(0, Some(&empty_srvs));
+                }
+                PostOutputSlot::PostLdr
+            } else {
+                luma_slot
+            }
         };
 
         if enable_vignette {
@@ -1618,38 +1651,50 @@ impl PostEffectPipeline {
         }
 
         if chromatic_aberration > 0.001 {
-            let ca_slot = if out_slot == PostOutputSlot::PostA {
-                PostOutputSlot::PostB
-            } else {
-                PostOutputSlot::PostA
-            };
-            let ca_in_srv = self.slot_srv(out_slot).clone();
-            let ca_dst_rtv = self.slot_rtv(ca_slot).clone();
-            let (ca0, ca1) = pack_chromatic_aberration_params(chromatic_aberration);
-            write_cb(ctx, &self.cb_ca_param, &ca0)?;
-            write_cb(ctx, &self.cb_ca_colors, &ca1)?;
-            // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
-            unsafe {
-                ctx.OMSetRenderTargets(Some(&[Some(ca_dst_rtv)]), None);
-                ctx.OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
-                ctx.VSSetShader(&self.post_vs, None);
-                ctx.PSSetShader(&self.ps_chromatic_aberration, None);
-                ctx.PSSetConstantBuffers(
-                    0,
-                    Some(&[
-                        Some(self.cb_ca_param.clone()),
-                        Some(self.cb_ca_colors.clone()),
-                    ]),
-                );
-                ctx.PSSetShaderResources(0, Some(&[Some(ca_in_srv)]));
-                ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
-                ctx.Draw(3, 0);
-                ctx.PSSetShaderResources(0, Some(&empty_srvs));
-                ctx.OMSetRenderTargets(None, None);
-            }
-            out_slot = ca_slot;
+            out_slot =
+                self.run_chromatic_aberration(ctx, linear_clamp, out_slot, chromatic_aberration)?;
         }
 
         Ok(out_slot)
+    }
+
+    fn run_chromatic_aberration(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        linear_clamp: &ID3D11SamplerState,
+        in_slot: PostOutputSlot,
+        strength: f32,
+    ) -> Result<PostOutputSlot> {
+        let empty_srvs: [Option<ID3D11ShaderResourceView>; 5] = Default::default();
+        let ca_slot = if in_slot == PostOutputSlot::PostA {
+            PostOutputSlot::PostB
+        } else {
+            PostOutputSlot::PostA
+        };
+        let ca_in_srv = self.slot_srv(in_slot).clone();
+        let ca_dst_rtv = self.slot_rtv(ca_slot).clone();
+        let (ca0, ca1) = pack_chromatic_aberration_params(strength);
+        write_cb(ctx, &self.cb_ca_param, &ca0)?;
+        write_cb(ctx, &self.cb_ca_colors, &ca1)?;
+        // SAFETY: The fullscreen pass borrows live same-device views and shader handles; the slot arrays outlive each binding call.
+        unsafe {
+            ctx.OMSetRenderTargets(Some(&[Some(ca_dst_rtv)]), None);
+            ctx.OMSetBlendState(&self.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            ctx.VSSetShader(&self.post_vs, None);
+            ctx.PSSetShader(&self.ps_chromatic_aberration, None);
+            ctx.PSSetConstantBuffers(
+                0,
+                Some(&[
+                    Some(self.cb_ca_param.clone()),
+                    Some(self.cb_ca_colors.clone()),
+                ]),
+            );
+            ctx.PSSetShaderResources(0, Some(&[Some(ca_in_srv)]));
+            ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
+            ctx.Draw(3, 0);
+            ctx.PSSetShaderResources(0, Some(&empty_srvs));
+            ctx.OMSetRenderTargets(None, None);
+        }
+        Ok(ca_slot)
     }
 }

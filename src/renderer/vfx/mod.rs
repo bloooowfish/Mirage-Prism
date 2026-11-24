@@ -19,6 +19,7 @@ pub(crate) use shapes::windmill_quadrants;
 
 use crate::assets::avfx::{ApricotRenderBucket, AvfxParticleDesc, ParsedAvfx};
 use crate::renderer::culling::{Frustum, HiZOcclusion};
+use crate::renderer::vfx::eval::NativeModelDraw;
 use crate::renderer::vfx::material::eval_uv_point;
 use crate::renderer::vfx::motion::to_int4_scaled;
 use crate::renderer::vfx::native_apricot::{
@@ -200,10 +201,14 @@ pub struct VfxRenderer {
     model_draws: Vec<VfxModelDraw>,
     quad_emitters: Vec<VfxQuadEmitter>,
     decal_draws: Vec<VfxDecalDraw>,
+    bucket_mask: u16,
+    bucket_hdr_copy_mask: u16,
+    has_gbuffer_decals_flag: bool,
     scratch_verts: Vec<VfxVertex>,
     draw_data_scratch: Vec<VfxDrawData>,
     model_cmd_scratch: Vec<ModelDrawCmd>,
     quad_cmd_scratch: Vec<QuadDrawCmd>,
+    model_evals_scratch: Vec<NativeModelDraw>,
     powder_verts_scratch: Vec<ApricotPowderVertex>,
     shape_verts_scratch: Vec<ApricotShapeVertex>,
     powder_ranges_scratch: Vec<NativeQuadRange>,
@@ -365,29 +370,98 @@ impl VfxRenderer {
     }
 
     pub fn has_bucket(&self, bucket: ApricotRenderBucket) -> bool {
-        self.model_draws.iter().any(|m| m.render_bucket == bucket)
-            || self.quad_emitters.iter().any(|q| q.render_bucket == bucket)
-            || self
-                .decal_draws
-                .iter()
-                .any(|d| !d.gbuffer_decal && d.render_bucket == bucket)
+        (self.bucket_mask & bucket_bit(bucket)) != 0
     }
 
     pub fn has_gbuffer_decals(&self) -> bool {
-        self.decal_draws.iter().any(|d| d.gbuffer_decal)
+        self.has_gbuffer_decals_flag
     }
 
     pub fn bucket_needs_hdr_copy(&self, bucket: ApricotRenderBucket) -> bool {
-        self.model_draws
-            .iter()
-            .any(|m| m.render_bucket == bucket && m.desc.tc1.use_screen_copy)
-            || self
-                .quad_emitters
-                .iter()
-                .any(|q| q.render_bucket == bucket && q.desc.tc1.use_screen_copy)
-            || self.decal_draws.iter().any(|d| {
-                !d.gbuffer_decal && d.render_bucket == bucket && d.desc.tc1.use_screen_copy
-            })
+        (self.bucket_hdr_copy_mask & bucket_bit(bucket)) != 0
+    }
+
+    pub fn bucket_has_visible_hdr_copy(
+        &self,
+        bucket: ApricotRenderBucket,
+        camera_pos: Vec3,
+        frustum: &Frustum,
+        hiz: Option<&HiZOcclusion>,
+        show_furniture: bool,
+        level_scale: f32,
+    ) -> bool {
+        if !self.bucket_needs_hdr_copy(bucket) {
+            return false;
+        }
+        let bf = Some(bucket);
+        if self.model_draws.iter().any(|m| {
+            m.visible
+                && m.desc.tc1.use_screen_copy
+                && is_vfx_visible(
+                    m.world_origin,
+                    m.bound_radius,
+                    m.from_furniture,
+                    m.is_chandelier,
+                    m.render_bucket,
+                    bf,
+                    show_furniture,
+                    level_scale,
+                    camera_pos,
+                    frustum,
+                    if m.parent_anim_idx.is_some() {
+                        None
+                    } else {
+                        hiz
+                    },
+                )
+        }) {
+            return true;
+        }
+        if self.quad_emitters.iter().any(|q| {
+            q.visible
+                && q.desc.tc1.use_screen_copy
+                && is_vfx_visible(
+                    q.world_pos,
+                    q.bound_radius,
+                    q.from_furniture,
+                    q.is_chandelier,
+                    q.render_bucket,
+                    bf,
+                    show_furniture,
+                    level_scale,
+                    camera_pos,
+                    frustum,
+                    if q.parent_anim_idx.is_some() {
+                        None
+                    } else {
+                        hiz
+                    },
+                )
+        }) {
+            return true;
+        }
+        self.decal_draws.iter().any(|d| {
+            !d.gbuffer_decal
+                && d.visible
+                && d.desc.tc1.use_screen_copy
+                && is_vfx_visible(
+                    d.world_origin,
+                    d.bound_radius,
+                    d.from_furniture,
+                    d.is_chandelier,
+                    d.render_bucket,
+                    bf,
+                    show_furniture,
+                    level_scale,
+                    camera_pos,
+                    frustum,
+                    if d.parent_anim_idx.is_some() {
+                        None
+                    } else {
+                        hiz
+                    },
+                )
+        })
     }
 
     #[expect(
@@ -481,6 +555,10 @@ impl VfxRenderer {
         }
     }
 }
+pub(super) const fn bucket_bit(bucket: ApricotRenderBucket) -> u16 {
+    1u16 << (bucket as u8)
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "remediation: carry typed frame inputs through the existing VFX draw path"

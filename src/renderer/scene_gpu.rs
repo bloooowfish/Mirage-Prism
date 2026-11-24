@@ -68,6 +68,7 @@ pub(super) struct SceneGpuData {
     pub(super) light_gobo_srvs: Vec<Option<ID3D11ShaderResourceView>>,
     pub(super) env: ZoneEnvironment,
     pub(super) has_cubemap: bool,
+    pub(super) has_chara_stencil: bool,
     pub(super) reflection_mapping: gpu_cache::EnvSlicePlan,
     pub(super) bounds_min: Vec3,
     pub(super) bounds_max: Vec3,

@@ -1,6 +1,6 @@
 use crate::assets::avfx::ApricotRenderBucket;
 use crate::renderer::culling::{Frustum, HiZOcclusion};
-use crate::renderer::vfx::eval::{ModelEmitter, ModelFrame, NativeModelDraw, append_model_draws};
+use crate::renderer::vfx::eval::{ModelEmitter, ModelFrame, append_model_draws};
 use crate::renderer::vfx::shader::{MAX_QUAD_VERTS, MAX_VFX_DRAWS, upload_slice};
 use crate::renderer::vfx::submit_native::bindings::upload_apricot_per_frame_cbs;
 use crate::renderer::vfx::{VfxRenderer, is_vfx_visible};
@@ -80,11 +80,12 @@ impl VfxRenderer {
             ctx, ds_read_only, ..
         } = *pass;
         self.model_cmd_scratch.clear();
+        self.model_evals_scratch.clear();
         self.powder_verts_scratch.clear();
         self.shape_verts_scratch.clear();
         self.powder_ranges_scratch.clear();
         self.shape_ranges_scratch.clear();
-        let model_evals = self.plan_models(pass);
+        self.plan_models(pass);
         self.plan_quads(pass);
         self.collect_decals(
             DecalView {
@@ -97,7 +98,7 @@ impl VfxRenderer {
             },
             DecalPass::Hdr(pass.bucket_filter),
         );
-        if model_evals.is_empty()
+        if self.model_evals_scratch.is_empty()
             && self.powder_ranges_scratch.is_empty()
             && self.shape_ranges_scratch.is_empty()
             && self.decal_cmd_scratch.is_empty()
@@ -111,7 +112,7 @@ impl VfxRenderer {
             ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             ctx.OMSetDepthStencilState(ds_read_only, 0);
         }
-        let mut draws = self.submit_models(pass, model_evals)?;
+        let mut draws = self.submit_models(pass)?;
         draws += self.submit_powder(pass)?;
         draws += self.submit_shapes(pass)?;
         draws += self.submit_decals(pass)?;
@@ -123,7 +124,7 @@ impl VfxRenderer {
         }
         Ok(draws)
     }
-    pub(super) fn plan_models(&self, pass: &VfxFrame) -> Vec<NativeModelDraw> {
+    pub(super) fn plan_models(&mut self, pass: &VfxFrame) {
         let VfxFrame {
             camera_pos,
             frustum,
@@ -142,9 +143,8 @@ impl VfxRenderer {
             cam_right,
             cam_up: cam_true_up,
         };
-        let mut model_evals = Vec::with_capacity(self.model_draws.len().min(64));
         for (md_idx, md) in self.model_draws.iter().enumerate() {
-            if model_evals.len() >= MAX_VFX_DRAWS {
+            if self.model_evals_scratch.len() >= MAX_VFX_DRAWS {
                 break;
             }
             if !md.visible {
@@ -171,7 +171,7 @@ impl VfxRenderer {
                 continue;
             }
             append_model_draws(
-                &mut model_evals,
+                &mut self.model_evals_scratch,
                 MAX_VFX_DRAWS,
                 &model_frame,
                 &ModelEmitter {
@@ -186,7 +186,6 @@ impl VfxRenderer {
                 },
             );
         }
-        model_evals
     }
     pub(super) fn upload_native_frame(&self, pass: &VfxFrame) -> Result<()> {
         let VfxFrame {
@@ -195,6 +194,8 @@ impl VfxRenderer {
             proj,
             cam_near,
             cam_far,
+            width,
+            height,
             hdr_scale,
             tm_blend,
             dof_lut_override,
@@ -205,6 +206,8 @@ impl VfxRenderer {
             &self.native_apricot,
             vp_mat,
             proj,
+            width,
+            height,
             hdr_scale,
             tm_blend,
             cam_near,

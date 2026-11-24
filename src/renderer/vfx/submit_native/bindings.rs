@@ -31,6 +31,8 @@ pub(super) fn upload_apricot_per_frame_cbs(
     native: &NativeApricotShaders,
     vp_mat: Mat4,
     proj: Mat4,
+    width: f32,
+    height: f32,
     hdr_scale: f32,
     tm_blend: f32,
     cam_near: f32,
@@ -52,6 +54,19 @@ pub(super) fn upload_apricot_per_frame_cbs(
         ctx,
         &native.cb_ps_tonemap,
         &pack_apricot_tonemap_param(tm_blend, 1.0, hdr_scale),
+    )?;
+    // Non-decal draws share a frame-invariant document CB; decals overwrite it per draw.
+    update_cb(
+        ctx,
+        &native.cb_ps_document,
+        &pack_apricot_document_params(
+            width,
+            height,
+            0.25,
+            [1.0, 1.0, 1.0, 1.0],
+            [0.0, 0.0, 0.0, 0.0],
+            [cam_near, cam_far, 0.0, 1.0],
+        ),
     )?;
     let (lut_start_z, inv_range) =
         dof_lut_range.unwrap_or((cam_near, 1.0 / (cam_far - cam_near).max(1.0)));
@@ -121,23 +136,20 @@ pub(super) fn update_apricot_common_instance_cbs(
             blend_state_type,
         ),
     )?;
-    let modulate_rgba = if decal_centered {
-        color_sqrt
-    } else {
-        [1.0, 1.0, 1.0, 1.0]
-    };
-    update_cb(
-        ctx,
-        &native.cb_ps_document,
-        &pack_apricot_document_params(
-            width,
-            height,
-            0.25,
-            modulate_rgba,
-            [0.0, 0.0, 0.0, 0.0],
-            [cam_near, cam_far, 0.0, 1.0],
-        ),
-    )?;
+    if decal_centered {
+        update_cb(
+            ctx,
+            &native.cb_ps_document,
+            &pack_apricot_document_params(
+                width,
+                height,
+                0.25,
+                color_sqrt,
+                [0.0, 0.0, 0.0, 0.0],
+                [cam_near, cam_far, 0.0, 1.0],
+            ),
+        )?;
+    }
     let palette_offset = if desc.tp.enabled {
         desc.tp.offset.eval(frame, 0.0)
     } else {
@@ -286,77 +298,135 @@ pub(super) fn bind_apricot_shader_and_resources(
     point_clamp: &ID3D11SamplerState,
     linear_clamp: &ID3D11SamplerState,
 ) {
-    // SAFETY: The shader package supplies the binding slots and all referenced COM resources live through binding.
+    let mut vs_cbs: [Option<ID3D11Buffer>; 14] = Default::default();
+    let (mut vs_cb_min, mut vs_cb_max) = (14usize, 0usize);
+    for &(slot, cb_slot) in &vs.cbs {
+        let idx = slot as usize;
+        let buf = native.cb_for_slot(cb_slot).clone();
+        if idx < vs_cbs.len() {
+            vs_cbs[idx] = Some(buf);
+            vs_cb_min = vs_cb_min.min(idx);
+            vs_cb_max = vs_cb_max.max(idx);
+        } else {
+            // SAFETY: Out-of-range fallback slot is valid for this context and borrows a live buffer.
+            unsafe {
+                ctx.VSSetConstantBuffers(slot, Some(&[Some(buf)]));
+            }
+        }
+    }
+
+    let mut ps_cbs: [Option<ID3D11Buffer>; 14] = Default::default();
+    let (mut ps_cb_min, mut ps_cb_max) = (14usize, 0usize);
+    for &(slot, cb_slot) in &ps.cbs {
+        let idx = slot as usize;
+        let buf = native.cb_for_slot(cb_slot).clone();
+        if idx < ps_cbs.len() {
+            ps_cbs[idx] = Some(buf);
+            ps_cb_min = ps_cb_min.min(idx);
+            ps_cb_max = ps_cb_max.max(idx);
+        } else {
+            // SAFETY: Out-of-range fallback slot is valid for this context and borrows a live buffer.
+            unsafe {
+                ctx.PSSetConstantBuffers(slot, Some(&[Some(buf)]));
+            }
+        }
+    }
+
+    let mut ps_srvs: [Option<ID3D11ShaderResourceView>; 16] = Default::default();
+    let (mut ps_srv_min, mut ps_srv_max) = (16usize, 0usize);
+    for &(slot, tex_slot) in &ps.texs {
+        let srv = match tex_slot {
+            ApricotTexSlot::Color1 => {
+                if desc.tc1.use_screen_copy {
+                    hdr_copy_srv
+                } else {
+                    tc1_srv
+                }
+            }
+            ApricotTexSlot::Color2 => extra.tc2.as_ref().unwrap_or(white_srv),
+            ApricotTexSlot::Color3 => extra.tc3.as_ref().unwrap_or(white_srv),
+            ApricotTexSlot::Color4 => extra.tc4.as_ref().unwrap_or(white_srv),
+            ApricotTexSlot::Distortion => extra.td.as_ref().unwrap_or(flat_dist_srv),
+            ApricotTexSlot::Normal => extra.tn.as_ref().unwrap_or(flat_normal_srv),
+            ApricotTexSlot::Reflection => extra.tr.as_ref().unwrap_or(reflection_cube_srv),
+            ApricotTexSlot::Palette => extra.tp.as_ref().unwrap_or(white_srv),
+            ApricotTexSlot::Depth => depth_copy_srv,
+            ApricotTexSlot::ToneMap => adapted_lum_srv,
+            ApricotTexSlot::DofLut => dof_lut_override.unwrap_or(&native.dof_lut_srv),
+            ApricotTexSlot::WhiteFallback => white_srv,
+        };
+        let idx = slot as usize;
+        if idx < ps_srvs.len() {
+            ps_srvs[idx] = Some(srv.clone());
+            ps_srv_min = ps_srv_min.min(idx);
+            ps_srv_max = ps_srv_max.max(idx);
+        } else {
+            // SAFETY: Out-of-range fallback slot is valid for this context and borrows a live SRV.
+            unsafe {
+                ctx.PSSetShaderResources(slot, Some(&[Some(srv.clone())]));
+            }
+        }
+    }
+
+    let mut ps_sams: [Option<ID3D11SamplerState>; 16] = Default::default();
+    let (mut ps_sam_min, mut ps_sam_max) = (16usize, 0usize);
+    for &(slot, sam_slot) in &ps.sams {
+        let samp = match sam_slot {
+            ApricotTexSlot::Color1 => {
+                &samplers[usize::from(desc.tc1.wrap_u.min(2))][usize::from(desc.tc1.wrap_v.min(2))]
+            }
+            ApricotTexSlot::Color2 => {
+                &samplers[usize::from(desc.tc2.wrap_u.min(2))][usize::from(desc.tc2.wrap_v.min(2))]
+            }
+            ApricotTexSlot::Color3 => {
+                &samplers[usize::from(desc.tc3.wrap_u.min(2))][usize::from(desc.tc3.wrap_v.min(2))]
+            }
+            ApricotTexSlot::Color4 => {
+                &samplers[usize::from(desc.tc4.wrap_u.min(2))][usize::from(desc.tc4.wrap_v.min(2))]
+            }
+            ApricotTexSlot::Distortion => {
+                &samplers[usize::from(desc.td.wrap_u.min(2))][usize::from(desc.td.wrap_v.min(2))]
+            }
+            ApricotTexSlot::Normal => {
+                &samplers[usize::from(desc.tn.wrap_u.min(2))][usize::from(desc.tn.wrap_v.min(2))]
+            }
+            ApricotTexSlot::Palette => {
+                let b = usize::from(desc.tp.border_type.min(2));
+                &samplers[b][b]
+            }
+            ApricotTexSlot::Depth | ApricotTexSlot::ToneMap => point_clamp,
+            ApricotTexSlot::DofLut | ApricotTexSlot::Reflection | ApricotTexSlot::WhiteFallback => {
+                linear_clamp
+            }
+        };
+        let idx = slot as usize;
+        if idx < ps_sams.len() {
+            ps_sams[idx] = Some(samp.clone());
+            ps_sam_min = ps_sam_min.min(idx);
+            ps_sam_max = ps_sam_max.max(idx);
+        } else {
+            // SAFETY: Out-of-range fallback slot is valid for this context and borrows a live sampler.
+            unsafe {
+                ctx.PSSetSamplers(slot, Some(&[Some(samp.clone())]));
+            }
+        }
+    }
+
+    // SAFETY: Each batched binding slice spans a valid slot range and all COM handles live through the calls.
     unsafe {
         ctx.VSSetShader(&vs.shader, None);
         ctx.PSSetShader(&ps.shader, None);
-        for &(slot, cb_slot) in &vs.cbs {
-            let buf = native.cb_for_slot(cb_slot);
-            ctx.VSSetConstantBuffers(slot, Some(&[Some(buf.clone())]));
+        if vs_cb_min <= vs_cb_max {
+            ctx.VSSetConstantBuffers(vs_cb_min as u32, Some(&vs_cbs[vs_cb_min..=vs_cb_max]));
         }
-        for &(slot, cb_slot) in &ps.cbs {
-            let buf = native.cb_for_slot(cb_slot);
-            ctx.PSSetConstantBuffers(slot, Some(&[Some(buf.clone())]));
+        if ps_cb_min <= ps_cb_max {
+            ctx.PSSetConstantBuffers(ps_cb_min as u32, Some(&ps_cbs[ps_cb_min..=ps_cb_max]));
         }
-        for &(slot, tex_slot) in &ps.texs {
-            let srv = match tex_slot {
-                ApricotTexSlot::Color1 => {
-                    if desc.tc1.use_screen_copy {
-                        hdr_copy_srv
-                    } else {
-                        tc1_srv
-                    }
-                }
-                ApricotTexSlot::Color2 => extra.tc2.as_ref().unwrap_or(white_srv),
-                ApricotTexSlot::Color3 => extra.tc3.as_ref().unwrap_or(white_srv),
-                ApricotTexSlot::Color4 => extra.tc4.as_ref().unwrap_or(white_srv),
-                ApricotTexSlot::Distortion => extra.td.as_ref().unwrap_or(flat_dist_srv),
-                ApricotTexSlot::Normal => extra.tn.as_ref().unwrap_or(flat_normal_srv),
-                ApricotTexSlot::Reflection => extra.tr.as_ref().unwrap_or(reflection_cube_srv),
-                ApricotTexSlot::Palette => extra.tp.as_ref().unwrap_or(white_srv),
-                ApricotTexSlot::Depth => depth_copy_srv,
-                ApricotTexSlot::ToneMap => adapted_lum_srv,
-                ApricotTexSlot::DofLut => dof_lut_override.unwrap_or(&native.dof_lut_srv),
-                ApricotTexSlot::WhiteFallback => white_srv,
-            };
-            ctx.PSSetShaderResources(slot, Some(&[Some(srv.clone())]));
+        if ps_srv_min <= ps_srv_max {
+            ctx.PSSetShaderResources(ps_srv_min as u32, Some(&ps_srvs[ps_srv_min..=ps_srv_max]));
         }
-        for &(slot, sam_slot) in &ps.sams {
-            let samp = match sam_slot {
-                ApricotTexSlot::Color1 => {
-                    &samplers[usize::from(desc.tc1.wrap_u.min(2))]
-                        [usize::from(desc.tc1.wrap_v.min(2))]
-                }
-                ApricotTexSlot::Color2 => {
-                    &samplers[usize::from(desc.tc2.wrap_u.min(2))]
-                        [usize::from(desc.tc2.wrap_v.min(2))]
-                }
-                ApricotTexSlot::Color3 => {
-                    &samplers[usize::from(desc.tc3.wrap_u.min(2))]
-                        [usize::from(desc.tc3.wrap_v.min(2))]
-                }
-                ApricotTexSlot::Color4 => {
-                    &samplers[usize::from(desc.tc4.wrap_u.min(2))]
-                        [usize::from(desc.tc4.wrap_v.min(2))]
-                }
-                ApricotTexSlot::Distortion => {
-                    &samplers[usize::from(desc.td.wrap_u.min(2))]
-                        [usize::from(desc.td.wrap_v.min(2))]
-                }
-                ApricotTexSlot::Normal => {
-                    &samplers[usize::from(desc.tn.wrap_u.min(2))]
-                        [usize::from(desc.tn.wrap_v.min(2))]
-                }
-                ApricotTexSlot::Palette => {
-                    let b = usize::from(desc.tp.border_type.min(2));
-                    &samplers[b][b]
-                }
-                ApricotTexSlot::Depth | ApricotTexSlot::ToneMap => point_clamp,
-                ApricotTexSlot::DofLut
-                | ApricotTexSlot::Reflection
-                | ApricotTexSlot::WhiteFallback => linear_clamp,
-            };
-            ctx.PSSetSamplers(slot, Some(&[Some(samp.clone())]));
+        if ps_sam_min <= ps_sam_max {
+            ctx.PSSetSamplers(ps_sam_min as u32, Some(&ps_sams[ps_sam_min..=ps_sam_max]));
         }
     }
 }

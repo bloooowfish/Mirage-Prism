@@ -20,9 +20,9 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::core::s;
 
 use super::resources::{
-    create_blend, create_dyn_cb, create_rt, load_shcd_ps, load_shcd_vs, write_cb,
+    create_blend, create_dyn_cb, create_rt, load_shcd_ps_fast, load_shcd_vs_fast, write_cb,
 };
-use crate::assets::GameAssets;
+use crate::assets::FastSqPack;
 use crate::assets::env::EvaluatedEnv;
 use crate::renderer::camera::write_mat4_rows;
 use crate::renderer::gpu_cache::create_immutable_buffer;
@@ -205,14 +205,23 @@ pub(super) struct CinematicPasses {
 impl CinematicPasses {
     pub(super) fn new(
         device: &ID3D11Device,
-        assets: &mut GameAssets,
+        fast: &FastSqPack,
         width: u32,
         height: u32,
     ) -> Result<Self> {
-        let (vs_sampling4, bc4) =
-            load_shcd_vs(device, assets, "shader/sm5/posteffect/VSSampling4.shcd")?;
-        let (vs_sampling16, bc16) =
-            load_shcd_vs(device, assets, "shader/sm5/posteffect/VSSampling16.shcd")?;
+        let mut pool = fast.new_reader_pool();
+        let (vs_sampling4, bc4) = load_shcd_vs_fast(
+            device,
+            fast,
+            &mut pool,
+            "shader/sm5/posteffect/VSSampling4.shcd",
+        )?;
+        let (vs_sampling16, bc16) = load_shcd_vs_fast(
+            device,
+            fast,
+            &mut pool,
+            "shader/sm5/posteffect/VSSampling16.shcd",
+        )?;
 
         let elem = [D3D11_INPUT_ELEMENT_DESC {
             SemanticName: s!("POSITION"),
@@ -243,26 +252,28 @@ impl CinematicPasses {
             0,
         )?;
 
-        let ps_downscale_2x2 = load_shcd_ps(
+        let ps_downscale_2x2 = load_shcd_ps_fast(
             device,
-            assets,
+            fast,
+            &mut pool,
             "shader/sm5/posteffect/DownScale2x2_Linear.shcd",
         )?;
-        let ps_dof_coc_lut = load_shcd_ps(device, assets, DOF_SHCD_PATHS[0])?;
-        let ps_dof_weight = load_shcd_ps(device, assets, DOF_SHCD_PATHS[1])?;
-        let ps_dof_downscale = load_shcd_ps(device, assets, DOF_SHCD_PATHS[3])?;
-        let ps_dof_downscale_near_far = load_shcd_ps(device, assets, DOF_SHCD_PATHS[5])?;
-        let ps_dof_disc_blur = load_shcd_ps(device, assets, DOF_SHCD_PATHS[6])?;
-        let ps_dof_blur_upscale = load_shcd_ps(device, assets, DOF_SHCD_PATHS[8])?;
-        let ps_dof_merge_near_far = load_shcd_ps(device, assets, DOF_SHCD_PATHS[10])?;
+        let ps_dof_coc_lut = load_shcd_ps_fast(device, fast, &mut pool, DOF_SHCD_PATHS[0])?;
+        let ps_dof_weight = load_shcd_ps_fast(device, fast, &mut pool, DOF_SHCD_PATHS[1])?;
+        let ps_dof_downscale = load_shcd_ps_fast(device, fast, &mut pool, DOF_SHCD_PATHS[3])?;
+        let ps_dof_downscale_near_far =
+            load_shcd_ps_fast(device, fast, &mut pool, DOF_SHCD_PATHS[5])?;
+        let ps_dof_disc_blur = load_shcd_ps_fast(device, fast, &mut pool, DOF_SHCD_PATHS[6])?;
+        let ps_dof_blur_upscale = load_shcd_ps_fast(device, fast, &mut pool, DOF_SHCD_PATHS[8])?;
+        let ps_dof_merge_near_far = load_shcd_ps_fast(device, fast, &mut pool, DOF_SHCD_PATHS[10])?;
 
-        let ps_cam_vel = load_shcd_ps(device, assets, CINEMATIC_SHCD_PATHS[0])?;
-        let ps_cam_speed = load_shcd_ps(device, assets, CINEMATIC_SHCD_PATHS[1])?;
-        let ps_cam_mb = load_shcd_ps(device, assets, CINEMATIC_SHCD_PATHS[2])?;
-        let ps_cam_mb_merge = load_shcd_ps(device, assets, CINEMATIC_SHCD_PATHS[3])?;
-        let ps_radial_blur = load_shcd_ps(device, assets, CINEMATIC_SHCD_PATHS[4])?;
-        let ps_godrays_merge = load_shcd_ps(device, assets, CINEMATIC_SHCD_PATHS[5])?;
-        let ps_halo = load_shcd_ps(device, assets, CINEMATIC_SHCD_PATHS[6])?;
+        let ps_cam_vel = load_shcd_ps_fast(device, fast, &mut pool, CINEMATIC_SHCD_PATHS[0])?;
+        let ps_cam_speed = load_shcd_ps_fast(device, fast, &mut pool, CINEMATIC_SHCD_PATHS[1])?;
+        let ps_cam_mb = load_shcd_ps_fast(device, fast, &mut pool, CINEMATIC_SHCD_PATHS[2])?;
+        let ps_cam_mb_merge = load_shcd_ps_fast(device, fast, &mut pool, CINEMATIC_SHCD_PATHS[3])?;
+        let ps_radial_blur = load_shcd_ps_fast(device, fast, &mut pool, CINEMATIC_SHCD_PATHS[4])?;
+        let ps_godrays_merge = load_shcd_ps_fast(device, fast, &mut pool, CINEMATIC_SHCD_PATHS[5])?;
+        let ps_halo = load_shcd_ps_fast(device, fast, &mut pool, CINEMATIC_SHCD_PATHS[6])?;
 
         let (_, dof_coc_lut_rtv, dof_coc_lut_srv) =
             create_rt(device, 256, 1, DXGI_FORMAT_R16G16B16A16_FLOAT)?;

@@ -319,6 +319,7 @@ impl Renderer {
                 light_gobo_srvs,
                 env: scene.env.clone(),
                 has_cubemap,
+                has_chara_stencil: false,
                 bounds_min: scene.bounds_min,
                 bounds_max: scene.bounds_max,
                 territory_id: scene.territory_id,
@@ -526,7 +527,15 @@ impl Renderer {
 
     fn render_passes(&mut self, frame: &FrameInputs<'_>) -> Result<()> {
         self.render_gbuffer_pass(frame)?;
-        let active_occlusion_srv = self.render_viewpos_and_gtao(frame.camera, frame.options)?;
+        let has_water = self.has_visible_forward_batches(
+            frame.frustum,
+            frame.camera.pos,
+            frame.use_hiz,
+            frame.options.show_furniture,
+            "water",
+        );
+        let active_occlusion_srv =
+            self.render_viewpos_and_gtao(frame.camera, frame.options, has_water)?;
         self.profile_begin(ProfilePass::DirShadowLight);
         self.render_directional_shadow_and_lighting(frame, &active_occlusion_srv)?;
         self.profile_end(ProfilePass::DirShadowLight);
@@ -534,9 +543,9 @@ impl Renderer {
         self.render_local_lights(frame, &active_occlusion_srv)?;
         self.profile_end(ProfilePass::LocalLights);
         self.profile_begin(ProfilePass::Bank1Water);
-        self.render_bank1_pass(frame)?;
+        self.render_bank1_pass(frame, has_water)?;
         self.profile_end(ProfilePass::Bank1Water);
-        self.render_composite_and_forward(frame, &active_occlusion_srv)?;
+        self.render_composite_and_forward(frame, &active_occlusion_srv, has_water)?;
         self.render_post_or_debug(frame, &active_occlusion_srv)?;
         Ok(())
     }

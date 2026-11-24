@@ -6,8 +6,9 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BUFFER_DESC, D3D11_CPU_ACCESS_WRITE, D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE,
     D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
     D3D11_UAV_DIMENSION_TEXTURE2D, D3D11_UNORDERED_ACCESS_VIEW_DESC, D3D11_USAGE_DEFAULT,
-    D3D11_USAGE_DYNAMIC, ID3D11Buffer, ID3D11ComputeShader, ID3D11Device, ID3D11DeviceContext,
-    ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11UnorderedAccessView,
+    D3D11_USAGE_DYNAMIC, D3D11_USAGE_IMMUTABLE, ID3D11Buffer, ID3D11ComputeShader, ID3D11Device,
+    ID3D11DeviceContext, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D,
+    ID3D11UnorderedAccessView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16_FLOAT,
@@ -69,6 +70,9 @@ pub struct GtaoPass {
     cb_taa: ID3D11Buffer,
     cb_screen: ID3D11Buffer,
     cb_vel_param: ID3D11Buffer,
+    screen_cb_dirty: bool,
+    last_taa_params: Option<[[f32; 4]; 2]>,
+    prev_depth_is_local: bool,
     curr_idx: usize,
     history_valid: bool,
     targets: GtaoTargets,
@@ -112,7 +116,25 @@ impl GtaoPass {
         let cb_const = create_dyn_cb(device, 96)?;
         let cb_taa = create_dyn_cb(device, 32)?;
         let cb_screen = create_dyn_cb(device, 48)?;
-        let cb_vel_param = create_dyn_cb(device, 16)?;
+        let vel_init = [1.0f32, 1.0, 0.0, 0.0];
+        let vel_desc = D3D11_BUFFER_DESC {
+            ByteWidth: 16,
+            Usage: D3D11_USAGE_IMMUTABLE,
+            BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+            StructureByteStride: 0,
+        };
+        let vel_sub = D3D11_SUBRESOURCE_DATA {
+            pSysMem: vel_init.as_ptr().cast(),
+            ..Default::default()
+        };
+        let mut cb_vel_param = None;
+        // SAFETY: The immutable CB descriptor and 16-byte stack payload stay live through buffer creation.
+        unsafe {
+            device.CreateBuffer(&vel_desc, Some(&vel_sub), Some(&mut cb_vel_param))?;
+        }
+        let cb_vel_param = cb_vel_param.ok_or_else(|| anyhow!("CreateBuffer cb_vel_param"))?;
 
         let targets = GtaoTargets::new(device, width, height)?;
         Ok(Self {
@@ -129,6 +151,9 @@ impl GtaoPass {
             cb_taa,
             cb_screen,
             cb_vel_param,
+            screen_cb_dirty: true,
+            last_taa_params: None,
+            prev_depth_is_local: false,
             curr_idx: 0,
             history_valid: false,
             targets,
@@ -140,6 +165,8 @@ impl GtaoPass {
             return Ok(());
         }
         self.targets = GtaoTargets::new(device, width, height)?;
+        self.screen_cb_dirty = true;
+        self.prev_depth_is_local = false;
         self.curr_idx = 0;
         self.history_valid = false;
         Ok(())
@@ -147,6 +174,7 @@ impl GtaoPass {
 
     pub fn reset_history(&mut self) {
         self.history_valid = false;
+        self.prev_depth_is_local = false;
     }
 
     pub fn ao_srv(&self) -> &ID3D11ShaderResourceView {
@@ -158,28 +186,26 @@ impl GtaoPass {
     }
 
     pub fn dispatch_velocity(
-        &self,
+        &mut self,
         ctx: &ID3D11DeviceContext,
         cb_camera: &ID3D11Buffer,
         depth_copy_srv: &ID3D11ShaderResourceView,
         gbuf3_vel_srv: &ID3D11ShaderResourceView,
     ) -> Result<()> {
-        let w = self.targets.width as f32;
-        let h = self.targets.height as f32;
-        let screen = ScreenParam {
-            backbuffer_size: [w, h],
-            inv_backbuffer_size: [1.0 / w, 1.0 / h],
-            viewport_size: [w, h],
-            inv_viewport_size: [1.0 / w, 1.0 / h],
-            dyn_res_scale: [1.0, 1.0],
-            dyn_res_change_scale: [1.0, 1.0],
-        };
-        write_dyn_cb(ctx, &self.cb_screen, bytemuck::bytes_of(&screen))?;
-        write_dyn_cb(
-            ctx,
-            &self.cb_vel_param,
-            cast_slice(&[1.0f32, 1.0, 0.0, 0.0]),
-        )?;
+        if self.screen_cb_dirty {
+            let w = self.targets.width as f32;
+            let h = self.targets.height as f32;
+            let screen = ScreenParam {
+                backbuffer_size: [w, h],
+                inv_backbuffer_size: [1.0 / w, 1.0 / h],
+                viewport_size: [w, h],
+                inv_viewport_size: [1.0 / w, 1.0 / h],
+                dyn_res_scale: [1.0, 1.0],
+                dyn_res_change_scale: [1.0, 1.0],
+            };
+            write_dyn_cb(ctx, &self.cb_screen, bytemuck::bytes_of(&screen))?;
+            self.screen_cb_dirty = false;
+        }
 
         let empty_srvs: [Option<ID3D11ShaderResourceView>; 5] = Default::default();
         let empty_uavs: [Option<ID3D11UnorderedAccessView>; 8] = Default::default();
@@ -213,7 +239,7 @@ impl GtaoPass {
     }
 
     fn upload_frame_constants(
-        &self,
+        &mut self,
         ctx: &ID3D11DeviceContext,
         camera: &Camera,
         frame_index: u32,
@@ -231,7 +257,11 @@ impl GtaoPass {
         write_dyn_cb(ctx, &self.cb_const, cast_slice(&c_data))?;
 
         let taa_params: [[f32; 4]; 2] = [[0.0, 0.0, 0.0, 0.0], [0.92, 1.0, 1.25, 2.5]];
-        write_dyn_cb(ctx, &self.cb_taa, cast_slice(&taa_params))
+        if self.last_taa_params != Some(taa_params) {
+            write_dyn_cb(ctx, &self.cb_taa, cast_slice(&taa_params))?;
+            self.last_taa_params = Some(taa_params);
+        }
+        Ok(())
     }
 
     #[expect(
@@ -245,6 +275,8 @@ impl GtaoPass {
         cb_camera: &ID3D11Buffer,
         depth_copy_tex: &ID3D11Texture2D,
         depth_copy_srv: &ID3D11ShaderResourceView,
+        depth_prev_srv: &ID3D11ShaderResourceView,
+        has_water: bool,
         normal_srv: &ID3D11ShaderResourceView,
         gbuf3_vel_srv: &ID3D11ShaderResourceView,
         point_clamp: &ID3D11SamplerState,
@@ -324,52 +356,16 @@ impl GtaoPass {
             ctx.CSSetUnorderedAccessViews(0, 8, Some(empty_uavs.as_ptr()), None);
             ctx.CSSetShaderResources(0, Some(&empty_srvs));
 
-            // 3. Denoise Pass 1: ao_a -> ao_b (u5)
-            ctx.CSSetShader(&self.cs_denoise, None);
-            ctx.CSSetConstantBuffers(0, Some(&[Some(self.cb_const.clone())]));
-            ctx.CSSetShaderResources(
-                0,
-                Some(&[
-                    Some(self.targets.ao_a_srv.clone()),
-                    Some(self.targets.edges_srv.clone()),
-                ]),
-            );
-            ctx.CSSetSamplers(0, Some(&[Some(point_clamp.clone())]));
-            let denoise1_uavs = [Some(self.targets.ao_b_uav.clone())];
-            ctx.CSSetUnorderedAccessViews(5, 1, Some(denoise1_uavs.as_ptr()), None);
-            ctx.Dispatch(
-                self.targets.width.div_ceil(16),
-                self.targets.height.div_ceil(8),
-                1,
-            );
-
-            ctx.CSSetUnorderedAccessViews(0, 8, Some(empty_uavs.as_ptr()), None);
-            ctx.CSSetShaderResources(0, Some(&empty_srvs));
-
-            // 4. Denoise Last Pass: ao_b -> ao_a (u5)
-            ctx.CSSetShader(&self.cs_denoise_last, None);
-            ctx.CSSetConstantBuffers(0, Some(&[Some(self.cb_const.clone())]));
-            ctx.CSSetShaderResources(
-                0,
-                Some(&[
-                    Some(self.targets.ao_b_srv.clone()),
-                    Some(self.targets.edges_srv.clone()),
-                ]),
-            );
-            ctx.CSSetSamplers(0, Some(&[Some(point_clamp.clone())]));
-            let denoise2_uavs = [Some(self.targets.ao_a_uav.clone())];
-            ctx.CSSetUnorderedAccessViews(5, 1, Some(denoise2_uavs.as_ptr()), None);
-            ctx.Dispatch(
-                self.targets.width.div_ceil(16),
-                self.targets.height.div_ceil(8),
-                1,
-            );
-
-            ctx.CSSetUnorderedAccessViews(0, 8, Some(empty_uavs.as_ptr()), None);
-            ctx.CSSetShaderResources(0, Some(&empty_srvs));
+            // 3 & 4. Two-pass edge-aware bilateral denoise: ao_a -> ao_b -> ao_a
+            self.dispatch_denoise_passes(ctx, point_clamp);
 
             // 5. Temporal accumulation (native GtaoTAA.shcd -> u7) or cold-start RGBA8 pack
             if enable_taa && self.history_valid {
+                let prev_depth_bind = if self.prev_depth_is_local {
+                    &self.targets.prev_depth_srv
+                } else {
+                    depth_prev_srv
+                };
                 ctx.CSSetShader(&self.cs_taa, None);
                 ctx.CSSetConstantBuffers(
                     0,
@@ -382,7 +378,7 @@ impl GtaoPass {
                         Some(self.targets.ao_a_srv.clone()),
                         Some(self.targets.occ_srv[prev_idx].clone()),
                         Some(depth_copy_srv.clone()),
-                        Some(self.targets.prev_depth_srv.clone()),
+                        Some(prev_depth_bind.clone()),
                     ]),
                 );
                 ctx.CSSetSamplers(
@@ -416,10 +412,56 @@ impl GtaoPass {
             ctx.CSSetUnorderedAccessViews(0, 8, Some(empty_uavs.as_ptr()), None);
             ctx.CSSetShaderResources(0, Some(&empty_srvs));
 
-            ctx.CopyResource(&self.targets.prev_depth_tex, depth_copy_tex);
+            // Only snapshot pre-water depth locally when water will overwrite `depth_copy_tex` later;
+            // dry frames share the frame-end `depth_prev_tex` copy bit-for-bit.
+            if has_water {
+                ctx.CopyResource(&self.targets.prev_depth_tex, depth_copy_tex);
+            }
         }
+        self.prev_depth_is_local = has_water;
         self.history_valid = true;
         Ok(())
+    }
+
+    fn dispatch_denoise_passes(&self, ctx: &ID3D11DeviceContext, point_clamp: &ID3D11SamplerState) {
+        let empty_srvs: [Option<ID3D11ShaderResourceView>; 5] = Default::default();
+        let empty_uavs: [Option<ID3D11UnorderedAccessView>; 8] = Default::default();
+        let gx = self.targets.width.div_ceil(16);
+        let gy = self.targets.height.div_ceil(8);
+        // SAFETY: All compute views and samplers belong to this device and stay live through dispatch.
+        unsafe {
+            ctx.CSSetShader(&self.cs_denoise, None);
+            ctx.CSSetConstantBuffers(0, Some(&[Some(self.cb_const.clone())]));
+            ctx.CSSetShaderResources(
+                0,
+                Some(&[
+                    Some(self.targets.ao_a_srv.clone()),
+                    Some(self.targets.edges_srv.clone()),
+                ]),
+            );
+            ctx.CSSetSamplers(0, Some(&[Some(point_clamp.clone())]));
+            let denoise1_uavs = [Some(self.targets.ao_b_uav.clone())];
+            ctx.CSSetUnorderedAccessViews(5, 1, Some(denoise1_uavs.as_ptr()), None);
+            ctx.Dispatch(gx, gy, 1);
+            ctx.CSSetUnorderedAccessViews(0, 8, Some(empty_uavs.as_ptr()), None);
+            ctx.CSSetShaderResources(0, Some(&empty_srvs));
+
+            ctx.CSSetShader(&self.cs_denoise_last, None);
+            ctx.CSSetConstantBuffers(0, Some(&[Some(self.cb_const.clone())]));
+            ctx.CSSetShaderResources(
+                0,
+                Some(&[
+                    Some(self.targets.ao_b_srv.clone()),
+                    Some(self.targets.edges_srv.clone()),
+                ]),
+            );
+            ctx.CSSetSamplers(0, Some(&[Some(point_clamp.clone())]));
+            let denoise2_uavs = [Some(self.targets.ao_a_uav.clone())];
+            ctx.CSSetUnorderedAccessViews(5, 1, Some(denoise2_uavs.as_ptr()), None);
+            ctx.Dispatch(gx, gy, 1);
+            ctx.CSSetUnorderedAccessViews(0, 8, Some(empty_uavs.as_ptr()), None);
+            ctx.CSSetShaderResources(0, Some(&empty_srvs));
+        }
     }
 }
 

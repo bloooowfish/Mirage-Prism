@@ -19,9 +19,9 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_SAMPLE_DESC,
 };
 
-use crate::assets::GameAssets;
 use crate::assets::env::{ColorFilterKey, FogKey};
 use crate::assets::shcd::ShcdProgram;
+use crate::assets::{FastSqPack, GameAssets, SqPackReaderPool};
 use crate::renderer::camera::write_mat4_rows;
 use crate::renderer::shaders::compile_hlsl;
 
@@ -647,13 +647,14 @@ pub(super) fn create_1x1_r32f_staging(device: &ID3D11Device) -> Result<ID3D11Tex
     tex.ok_or_else(|| anyhow!("CreateTexture2D (1x1 staging) null"))
 }
 
-pub(super) fn load_shcd_vs(
+pub(super) fn load_shcd_vs_fast(
     device: &ID3D11Device,
-    assets: &mut GameAssets,
+    fast: &FastSqPack,
+    pool: &mut SqPackReaderPool,
     path: &str,
 ) -> Result<(ID3D11VertexShader, Vec<u8>)> {
-    let bytes = assets
-        .read_bytes(path)
+    let bytes = fast
+        .read_with_pool(path, pool)
         .with_context(|| format!("Reading ShCd VS {path}"))?;
     let prog = ShcdProgram::parse(path, &bytes)?;
     let mut vs = None;
@@ -665,6 +666,26 @@ pub(super) fn load_shcd_vs(
     }
     let vs = vs.ok_or_else(|| anyhow!("CreateVertexShader returned null for {path}"))?;
     Ok((vs, prog.bytecode))
+}
+
+pub(super) fn load_shcd_ps_fast(
+    device: &ID3D11Device,
+    fast: &FastSqPack,
+    pool: &mut SqPackReaderPool,
+    path: &str,
+) -> Result<ID3D11PixelShader> {
+    let bytes = fast
+        .read_with_pool(path, pool)
+        .with_context(|| format!("Reading ShCd PS {path}"))?;
+    let prog = ShcdProgram::parse(path, &bytes)?;
+    let mut ps = None;
+    // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
+    unsafe {
+        device
+            .CreatePixelShader(&prog.bytecode, None, Some(&mut ps))
+            .with_context(|| format!("CreatePixelShader failed for {path}"))?;
+    }
+    ps.ok_or_else(|| anyhow!("CreatePixelShader returned null for {path}"))
 }
 
 /// Retail 7.58 post-tonemap targets (`0x1402D5150`, `0x14035C260`):
