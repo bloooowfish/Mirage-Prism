@@ -44,14 +44,39 @@ pub struct RawMesh {
 
 #[derive(Clone, Debug)]
 pub struct RawMdl {
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Scene metadata uses RawMdl::parse_meta_only; tests inspect full RawMdl metadata."
+        )
+    )]
     pub bg_change_material_index: u8,
     #[expect(
         dead_code,
         reason = "Preserve the MDL crest material slot alongside the BG material slot."
     )]
     pub bg_crest_change_material_index: u8,
+    #[expect(
+        dead_code,
+        reason = "Scene metadata uses RawMdl::parse_meta_only while RawMdl retains full header fields."
+    )]
     pub flags1: u8,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Scene metadata uses RawMdl::parse_meta_only; tests inspect full RawMdl clip distance."
+        )
+    )]
     pub model_clip_distance: f32,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Scene metadata uses RawMdl::parse_meta_only; tests inspect full RawMdl material names."
+        )
+    )]
     pub material_names: Vec<String>,
     #[cfg_attr(
         not(test),
@@ -72,11 +97,285 @@ pub struct RawMdl {
     pub meshes: Vec<RawMesh>,
     pub lod0_vb: Vec<u8>,
     pub lod0_ib: Vec<u8>,
+    #[expect(
+        dead_code,
+        reason = "Scene bounds use RawMdl::parse_meta_only while RawMdl retains computed bounds."
+    )]
+    pub bounds_min: Vec3,
+    #[expect(
+        dead_code,
+        reason = "Scene bounds use RawMdl::parse_meta_only while RawMdl retains computed bounds."
+    )]
+    pub bounds_max: Vec3,
+}
+
+pub struct RawMdlMeta {
+    pub bg_change_material_index: u8,
+    pub flags1: u8,
+    pub model_clip_distance: f32,
+    pub material_names: Vec<String>,
+    pub mesh_material_indices: Vec<u16>,
     pub bounds_min: Vec3,
     pub bounds_max: Vec3,
 }
 
+type ExtraLodRanges = (usize, usize, usize, usize, usize, usize, usize, usize);
+
+fn classify_lod0_mesh(
+    mi: usize,
+    lod0_main: (usize, usize),
+    lod0_water: (usize, usize),
+    extra: Option<ExtraLodRanges>,
+) -> Option<MeshCategory> {
+    if (lod0_main.0..lod0_main.0 + lod0_main.1).contains(&mi) {
+        return Some(MeshCategory::Main);
+    }
+    if (lod0_water.0..lod0_water.0 + lod0_water.1).contains(&mi) {
+        return Some(MeshCategory::Water);
+    }
+    if let Some((lsi, lsc, gi, gc, mci, mcc, cci, ccc)) = extra {
+        if (lsi..lsi + lsc).contains(&mi) {
+            return Some(MeshCategory::LightShaft);
+        }
+        if (gi..gi + gc).contains(&mi) {
+            return Some(MeshCategory::Glass);
+        }
+        if (mci..mci + mcc).contains(&mi) {
+            return Some(MeshCategory::MaterialChange);
+        }
+        if (cci..cci + ccc).contains(&mi) {
+            return Some(MeshCategory::CrestChange);
+        }
+    }
+    None
+}
+
+fn accumulate_mesh_bounds(
+    lod0_vb: &[u8],
+    pos_el: RawVertexElement,
+    vertex_count: u16,
+    vb_offsets: [u32; 3],
+    vb_strides: [u8; 3],
+    bounds_min: &mut Vec3,
+    bounds_max: &mut Vec3,
+) -> Result<()> {
+    let st = pos_el.stream as usize;
+    let base = vb_offsets[st] as usize + pos_el.offset as usize;
+    let stride = vb_strides[st] as usize;
+    for vi in 0..usize::from(vertex_count) {
+        let voff = base + vi * stride;
+        let p = match pos_el.vertex_type {
+            14 => {
+                // Half4
+                if let Some(bytes) = lod0_vb.get(voff..voff + 6) {
+                    let x = f16::from_le_bytes([bytes[0], bytes[1]]).to_f32();
+                    let y = f16::from_le_bytes([bytes[2], bytes[3]]).to_f32();
+                    let z = f16::from_le_bytes([bytes[4], bytes[5]]).to_f32();
+                    Vec3::new(x, y, z)
+                } else {
+                    Vec3::ZERO
+                }
+            }
+            2 | 3 => {
+                // Single3 / Single4
+                if let Some(bytes) = lod0_vb.get(voff..voff + 12) {
+                    let x = f32::from_le_bytes(bytes[0..4].try_into()?);
+                    let y = f32::from_le_bytes(bytes[4..8].try_into()?);
+                    let z = f32::from_le_bytes(bytes[8..12].try_into()?);
+                    Vec3::new(x, y, z)
+                } else {
+                    Vec3::ZERO
+                }
+            }
+            _ => Vec3::ZERO,
+        };
+        if p.is_finite() {
+            *bounds_min = bounds_min.min(p);
+            *bounds_max = bounds_max.max(p);
+        }
+    }
+    Ok(())
+}
+
+fn read_extra_lods(data: &[u8], pos: &mut usize, flags2: u8) -> Result<Option<ExtraLodRanges>> {
+    if (flags2 & 0x10) == 0 {
+        return Ok(None);
+    }
+    let ex_pos = *pos;
+    *pos += 3 * 40;
+    Ok(Some((
+        read_u16(data, ex_pos)? as usize,
+        read_u16(data, ex_pos + 2)? as usize,
+        read_u16(data, ex_pos + 4)? as usize,
+        read_u16(data, ex_pos + 6)? as usize,
+        read_u16(data, ex_pos + 8)? as usize,
+        read_u16(data, ex_pos + 10)? as usize,
+        read_u16(data, ex_pos + 12)? as usize,
+        read_u16(data, ex_pos + 14)? as usize,
+    )))
+}
+
+fn parse_pos_decls(
+    data: &[u8],
+    pos: &mut usize,
+    vertex_decl_count: usize,
+) -> Result<Vec<Option<RawVertexElement>>> {
+    let mut pos_decls = Vec::with_capacity(vertex_decl_count);
+    for _ in 0..vertex_decl_count {
+        let mut found = None;
+        for j in 0..17 {
+            let eoff = *pos + j * 8;
+            let stream = read_u8(data, eoff)?;
+            if stream == 0xFF {
+                break;
+            }
+            if found.is_none() && read_u8(data, eoff + 3)? == 0 {
+                found = Some(RawVertexElement {
+                    stream,
+                    offset: read_u8(data, eoff + 1)?,
+                    vertex_type: read_u8(data, eoff + 2)?,
+                    vertex_usage: 0,
+                    usage_index: read_u8(data, eoff + 4)?,
+                });
+            }
+        }
+        pos_decls.push(found);
+        *pos += 17 * 8;
+    }
+    Ok(pos_decls)
+}
+
 impl RawMdl {
+    /// Lightweight zero-copy metadata + bounds parse for scene construction (avoids copying
+    /// LOD0 VB/IB buffers and skips bone/submesh/full-vertex-decl allocations).
+    pub fn parse_meta_only(data: &[u8]) -> Result<RawMdlMeta> {
+        if data.len() < 0x44 {
+            bail!("MDL file too small");
+        }
+        let vertex_decl_count = read_u16(data, 0x0C)? as usize;
+        let lod0_vb_off = read_u32(data, 0x10)? as usize;
+        let lod0_vb_size = read_u32(data, 0x28)? as usize;
+
+        let mut pos = 0x44usize;
+        let pos_decls = parse_pos_decls(data, &mut pos, vertex_decl_count)?;
+
+        let string_size = read_u32(data, pos + 4)? as usize;
+        pos += 8;
+        let strings = data
+            .get(pos..pos + string_size)
+            .context("MDL strings out of bounds")?;
+        pos += string_size;
+
+        let hdr = pos;
+        if hdr + 56 > data.len() {
+            bail!("MDL ModelHeader out of bounds");
+        }
+        let mesh_count = read_u16(data, hdr + 4)? as usize;
+        let attribute_count = read_u16(data, hdr + 6)? as usize;
+        let submesh_count = read_u16(data, hdr + 8)? as usize;
+        let material_count = read_u16(data, hdr + 10)? as usize;
+        let element_id_count = read_u16(data, hdr + 24)? as usize;
+        let terrain_shadow_mesh_count = read_u8(data, hdr + 26)? as usize;
+        let flags1 = read_u8(data, hdr + 23)?;
+        let flags2 = read_u8(data, hdr + 27)?;
+        let raw_clip_dist_sq = read_f32(data, hdr + 28)?;
+        let model_clip_distance = if raw_clip_dist_sq.is_finite() && raw_clip_dist_sq > 0.0 {
+            raw_clip_dist_sq.sqrt()
+        } else {
+            0.0
+        };
+        let terrain_shadow_submesh_count = read_u16(data, hdr + 38)? as usize;
+        let bg_change_material_index = read_u8(data, hdr + 41)?;
+        pos += 56 + element_id_count * 32;
+
+        if pos + 3 * 60 > data.len() {
+            bail!("MDL MeshLod table out of bounds");
+        }
+        let lod0_main = (
+            read_u16(data, pos)? as usize,
+            read_u16(data, pos + 2)? as usize,
+        );
+        let lod0_water = (
+            read_u16(data, pos + 12)? as usize,
+            read_u16(data, pos + 14)? as usize,
+        );
+        pos += 3 * 60;
+        let extra = read_extra_lods(data, &mut pos, flags2)?;
+
+        let meshes_pos = pos;
+        if meshes_pos + mesh_count * 36 > data.len() {
+            bail!("MDL Meshes table out of bounds");
+        }
+        pos += mesh_count * 36
+            + attribute_count * 4
+            + terrain_shadow_mesh_count * 20
+            + submesh_count * 16
+            + terrain_shadow_submesh_count * 12;
+
+        let mut material_names = Vec::with_capacity(material_count);
+        for m in 0..material_count {
+            let off = read_u32(data, pos + m * 4)? as usize;
+            material_names.push(read_cstr(strings, off).trim().to_string());
+        }
+
+        let lod0_vb = data
+            .get(lod0_vb_off..lod0_vb_off + lod0_vb_size)
+            .context("MDL LOD0 VB out of bounds")?;
+
+        let mut bounds_min = Vec3::splat(f32::INFINITY);
+        let mut bounds_max = Vec3::splat(f32::NEG_INFINITY);
+        let mut mesh_material_indices = Vec::new();
+        for mi in 0..mesh_count {
+            if classify_lod0_mesh(mi, lod0_main, lod0_water, extra).is_none() {
+                continue;
+            }
+            let mpos = meshes_pos + mi * 36;
+            let vertex_count = read_u16(data, mpos)?;
+            let index_count = read_u32(data, mpos + 4)?;
+            if index_count == 0 || vertex_count == 0 {
+                continue;
+            }
+            mesh_material_indices.push(read_u16(data, mpos + 8)?);
+            let vb_offsets = [
+                read_u32(data, mpos + 20)?,
+                read_u32(data, mpos + 24)?,
+                read_u32(data, mpos + 28)?,
+            ];
+            let vb_strides = [
+                read_u8(data, mpos + 32)?,
+                read_u8(data, mpos + 33)?,
+                read_u8(data, mpos + 34)?,
+            ];
+            let pos_el = *pos_decls
+                .get(mi)
+                .context("Missing vertex declaration for mesh")?;
+            if let Some(el) = pos_el {
+                accumulate_mesh_bounds(
+                    lod0_vb,
+                    el,
+                    vertex_count,
+                    vb_offsets,
+                    vb_strides,
+                    &mut bounds_min,
+                    &mut bounds_max,
+                )?;
+            }
+        }
+        if !bounds_min.is_finite() {
+            bounds_min = Vec3::splat(-0.5);
+            bounds_max = Vec3::splat(0.5);
+        }
+        Ok(RawMdlMeta {
+            bg_change_material_index,
+            flags1,
+            model_clip_distance,
+            material_names,
+            mesh_material_indices,
+            bounds_min,
+            bounds_max,
+        })
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "remediation: the MDL decoder walks dependent sections in binary order"
@@ -309,42 +608,16 @@ impl RawMdl {
                 .context("Missing vertex declaration for mesh")?;
 
             // Accumulate local bounds from Position element
-            if let Some(pos_el) = elements.iter().find(|e| e.vertex_usage == 0) {
-                let st = pos_el.stream as usize;
-                let base = vertex_buffer_offsets[st] as usize + pos_el.offset as usize;
-                let stride = vertex_buffer_strides[st] as usize;
-                for vi in 0..vertex_count as usize {
-                    let voff = base + vi * stride;
-                    let p = match pos_el.vertex_type {
-                        14 => {
-                            // Half4
-                            if let Some(bytes) = lod0_vb.get(voff..voff + 6) {
-                                let x = f16::from_le_bytes([bytes[0], bytes[1]]).to_f32();
-                                let y = f16::from_le_bytes([bytes[2], bytes[3]]).to_f32();
-                                let z = f16::from_le_bytes([bytes[4], bytes[5]]).to_f32();
-                                Vec3::new(x, y, z)
-                            } else {
-                                Vec3::ZERO
-                            }
-                        }
-                        2 | 3 => {
-                            // Single3 / Single4
-                            if let Some(bytes) = lod0_vb.get(voff..voff + 12) {
-                                let x = f32::from_le_bytes(bytes[0..4].try_into()?);
-                                let y = f32::from_le_bytes(bytes[4..8].try_into()?);
-                                let z = f32::from_le_bytes(bytes[8..12].try_into()?);
-                                Vec3::new(x, y, z)
-                            } else {
-                                Vec3::ZERO
-                            }
-                        }
-                        _ => Vec3::ZERO,
-                    };
-                    if p.is_finite() {
-                        bounds_min = bounds_min.min(p);
-                        bounds_max = bounds_max.max(p);
-                    }
-                }
+            if let Some(&pos_el) = elements.iter().find(|e| e.vertex_usage == 0) {
+                accumulate_mesh_bounds(
+                    &lod0_vb,
+                    pos_el,
+                    vertex_count,
+                    vertex_buffer_offsets,
+                    vertex_buffer_strides,
+                    &mut bounds_min,
+                    &mut bounds_max,
+                )?;
             }
 
             meshes.push(RawMesh {

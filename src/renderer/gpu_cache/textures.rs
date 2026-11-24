@@ -1,9 +1,7 @@
 use std::ffi::c_void;
 
 use anyhow::{Context, Result, anyhow, bail};
-use physis::Platform;
-use physis::ReadableFile;
-use physis::tex::{Texture, TextureAttribute, TextureFormat};
+use physis::tex::{TextureAttribute, TextureFormat};
 use windows::Win32::Graphics::Direct3D::{
     D3D11_SRV_DIMENSION_TEXTURE2D, D3D11_SRV_DIMENSION_TEXTURECUBE,
     D3D11_SRV_DIMENSION_TEXTURECUBEARRAY,
@@ -20,28 +18,241 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11UnorderedAccessView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC2_UNORM,
-    DXGI_FORMAT_BC3_UNORM, DXGI_FORMAT_BC6H_SF16, DXGI_FORMAT_BC7_UNORM, DXGI_FORMAT_R8_UNORM,
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8X8_UNORM, DXGI_FORMAT_BC1_UNORM,
+    DXGI_FORMAT_BC2_UNORM, DXGI_FORMAT_BC3_UNORM, DXGI_FORMAT_BC4_UNORM, DXGI_FORMAT_BC5_UNORM,
+    DXGI_FORMAT_BC6H_SF16, DXGI_FORMAT_BC7_UNORM, DXGI_FORMAT_R8_UNORM,
     DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_SAMPLE_DESC,
 };
 
 use super::EnvSlicePlan;
-use crate::assets::GameAssets;
 use crate::assets::shcd::ShcdProgram;
+use crate::assets::{GameAssets, read_u16, read_u32};
 use crate::renderer::d3d_helpers::{
     create_black_cube_array_srv, create_dynamic_cb, update_dynamic_buffer,
 };
 
-pub fn load_cubemap_array_srv(
+/// Zero-copy FFXIV `.tex` header + payload view (replaces `physis::tex::Texture`'s byte-by-byte
+/// `until_eof` copy while preserving identical header/mip/slice semantics).
+pub(super) struct RawTex<'a> {
+    pub attribute: TextureAttribute,
+    pub format_raw: u32,
+    pub width: u16,
+    pub height: u16,
+    pub depth: u16,
+    pub mip_levels: u8,
+    array_size: u8,
+    offset_to_surface: [u32; 13],
+    pub data: &'a [u8],
+}
+
+pub(super) struct RawTexSlice {
+    pub start: usize,
+    pub end: usize,
+    pub width: u16,
+    pub height: u16,
+}
+
+impl<'a> RawTex<'a> {
+    const HEADER_SIZE: usize = 80;
+
+    pub(super) fn parse(bytes: &'a [u8]) -> Result<Self> {
+        if bytes.len() < Self::HEADER_SIZE {
+            bail!("TEX file too small ({} bytes)", bytes.len());
+        }
+        let attribute = TextureAttribute::from_bits_retain(read_u32(bytes, 0)?);
+        let format_raw = read_u32(bytes, 4)?;
+        let width = read_u16(bytes, 8)?;
+        let height = read_u16(bytes, 10)?;
+        let depth = read_u16(bytes, 12)?;
+        let mip_levels = bytes[14] & 0x7F;
+        let array_size = bytes[15];
+        let mut offset_to_surface = [0u32; 13];
+        for (i, slot) in offset_to_surface.iter_mut().enumerate() {
+            *slot = read_u32(bytes, 28 + i * 4)?;
+        }
+        Ok(Self {
+            attribute,
+            format_raw,
+            width,
+            height,
+            depth,
+            mip_levels,
+            array_size,
+            offset_to_surface,
+            data: &bytes[Self::HEADER_SIZE..],
+        })
+    }
+
+    pub(super) fn format(&self) -> Option<TextureFormat> {
+        Some(match self.format_raw {
+            0x1130 => TextureFormat::L8_UNORM,
+            0x1131 => TextureFormat::A8_UNORM,
+            0x1132 => TextureFormat::R8_UNORM,
+            0x1440 => TextureFormat::B4G4R4A4_UNORM,
+            0x1450 => TextureFormat::B8G8R8A8_UNORM,
+            0x1451 => TextureFormat::B8G8R8X8_UNORM,
+            0x2460 => TextureFormat::R16G16B16A16_FLOAT,
+            0x3420 => TextureFormat::BC1_UNORM,
+            0x3430 => TextureFormat::BC2_UNORM,
+            0x3431 => TextureFormat::BC3_UNORM,
+            0x6120 => TextureFormat::BC4_UNORM,
+            0x6230 => TextureFormat::BC5_UNORM,
+            0x6330 => TextureFormat::BC6H_SF16,
+            0x6432 => TextureFormat::BC7_UNORM,
+            _ => return None,
+        })
+    }
+
+    pub(super) fn layers(&self) -> u8 {
+        if self
+            .attribute
+            .contains(TextureAttribute::TEXTURE_TYPE2_D_ARRAY)
+        {
+            return self.array_size;
+        }
+        if self.attribute.contains(TextureAttribute::TEXTURE_TYPE_CUBE) {
+            return 6;
+        }
+        1
+    }
+
+    pub(super) fn slice0(&self, level: u8) -> Option<RawTexSlice> {
+        if level >= self.mip_levels || self.layers() == 0 {
+            return None;
+        }
+        let offset = |lvl: u8| -> Option<usize> {
+            (*self.offset_to_surface.get(usize::from(lvl))? as usize).checked_sub(Self::HEADER_SIZE)
+        };
+        let start = offset(level)?;
+        let end = match offset(level + 1) {
+            Some(end) if level + 1 < self.mip_levels && end > start => end,
+            _ => self.data.len(),
+        };
+        let shift = u32::from(level).min(u16::BITS - 1);
+        Some(RawTexSlice {
+            start,
+            end: end.min(self.data.len()),
+            width: (self.width >> shift).max(1),
+            height: (self.height >> shift).max(1),
+        })
+    }
+}
+
+pub(super) enum Decoded2dTex {
+    Created {
+        srv: ID3D11ShaderResourceView,
+        gpu_bytes: usize,
+    },
+    UnsupportedFormat(u32),
+    EmptyMip0,
+}
+
+pub(super) fn create_2d_tex_from_bytes(
     device: &ID3D11Device,
-    assets: &mut GameAssets,
     tex_path: &str,
+    bytes: &[u8],
+) -> Result<Decoded2dTex> {
+    let tex = RawTex::parse(bytes).with_context(|| format!("Parsing TEX {tex_path}"))?;
+    let Some(fmt) = tex.format() else {
+        return Ok(Decoded2dTex::UnsupportedFormat(tex.format_raw));
+    };
+    let is_a8 = fmt == TextureFormat::A8_UNORM;
+    let (dxgi_fmt, bc_block_bytes, pixel_bytes) = match fmt {
+        TextureFormat::BC1_UNORM => (DXGI_FORMAT_BC1_UNORM, Some(8u32), 0u32),
+        TextureFormat::BC2_UNORM => (DXGI_FORMAT_BC2_UNORM, Some(16), 0),
+        TextureFormat::BC3_UNORM => (DXGI_FORMAT_BC3_UNORM, Some(16), 0),
+        TextureFormat::BC4_UNORM => (DXGI_FORMAT_BC4_UNORM, Some(8), 0),
+        TextureFormat::BC5_UNORM => (DXGI_FORMAT_BC5_UNORM, Some(16), 0),
+        TextureFormat::BC7_UNORM => (DXGI_FORMAT_BC7_UNORM, Some(16), 0),
+        TextureFormat::B8G8R8A8_UNORM | TextureFormat::A8_UNORM => {
+            (DXGI_FORMAT_B8G8R8A8_UNORM, None, 4)
+        }
+        TextureFormat::B8G8R8X8_UNORM => (DXGI_FORMAT_B8G8R8X8_UNORM, None, 4),
+        TextureFormat::R8_UNORM | TextureFormat::L8_UNORM => (DXGI_FORMAT_R8_UNORM, None, 1),
+        TextureFormat::R16G16B16A16_FLOAT => (DXGI_FORMAT_R16G16B16A16_FLOAT, None, 8),
+        _ => return Ok(Decoded2dTex::UnsupportedFormat(tex.format_raw)),
+    };
+
+    let mut expanded_mips: Vec<Vec<u8>> = Vec::with_capacity(if is_a8 {
+        usize::from(tex.mip_levels)
+    } else {
+        0
+    });
+    let mut subresources = Vec::with_capacity(usize::from(tex.mip_levels));
+    let mut tex_gpu_bytes = 0usize;
+    for mip in 0..tex.mip_levels {
+        let Some(slice) = tex.slice0(mip) else {
+            break;
+        };
+        let w = u32::from(slice.width).max(1);
+        let h = u32::from(slice.height).max(1);
+        if is_a8 {
+            let src_len = (w * h) as usize;
+            let Some(src) = tex.data.get(slice.start..slice.start + src_len) else {
+                break;
+            };
+            let mut bgra = Vec::with_capacity(src_len * 4);
+            for &a in src {
+                bgra.extend_from_slice(&[a, a, a, a]);
+            }
+            tex_gpu_bytes += bgra.len();
+            let ptr = bgra.as_ptr().cast::<c_void>();
+            expanded_mips.push(bgra);
+            subresources.push(D3D11_SUBRESOURCE_DATA {
+                pSysMem: ptr,
+                SysMemPitch: w * 4,
+                SysMemSlicePitch: 0,
+            });
+            continue;
+        }
+        let (row_pitch, expected_len) = if let Some(blk) = bc_block_bytes {
+            let rp = w.div_ceil(4) * blk;
+            let rows = h.div_ceil(4);
+            (rp, (rp * rows) as usize)
+        } else {
+            let rp = w * pixel_bytes;
+            (rp, (rp * h) as usize)
+        };
+        if tex
+            .data
+            .get(slice.start..slice.start + expected_len)
+            .is_none()
+        {
+            break;
+        }
+        tex_gpu_bytes += expected_len;
+        subresources.push(D3D11_SUBRESOURCE_DATA {
+            // SAFETY: The range check above covers the entire mip starting at slice.start in this texture allocation.
+            pSysMem: unsafe { tex.data.as_ptr().add(slice.start).cast::<c_void>() },
+            SysMemPitch: row_pitch,
+            SysMemSlicePitch: 0,
+        });
+    }
+
+    if subresources.is_empty() {
+        return Ok(Decoded2dTex::EmptyMip0);
+    }
+
+    let srv = create_2d_srv(
+        device,
+        dxgi_fmt,
+        u32::from(tex.width).max(1),
+        u32::from(tex.height).max(1),
+        &subresources,
+    )
+    .with_context(|| format!("Uploading TEX {tex_path} ({fmt:?})"))?;
+    Ok(Decoded2dTex::Created {
+        srv,
+        gpu_bytes: tex_gpu_bytes,
+    })
+}
+
+fn create_cubemap_views_from_bytes(
+    device: &ID3D11Device,
+    tex_path: &str,
+    bytes: &[u8],
 ) -> Result<(ID3D11ShaderResourceView, ID3D11ShaderResourceView)> {
-    let bytes = assets
-        .read_bytes(tex_path)
-        .with_context(|| format!("Reading cubemap TEX {tex_path}"))?;
-    let tex = Texture::from_existing(Platform::Win32, &bytes)
-        .map_err(|e| anyhow!("Parsing cubemap TEX {tex_path}: {e:?}"))?;
+    let tex = RawTex::parse(bytes).with_context(|| format!("Parsing cubemap TEX {tex_path}"))?;
     if tex.layers() != 6 {
         bail!(
             "Expected 6-layer cubemap in {tex_path}, got {}",
@@ -49,15 +260,18 @@ pub fn load_cubemap_array_srv(
         );
     }
 
-    let (dxgi_fmt, bc_block_bytes, pixel_bytes) = match tex.format {
-        TextureFormat::BC7_UNORM => (DXGI_FORMAT_BC7_UNORM, Some(16u32), 0u32),
-        TextureFormat::BC1_UNORM => (DXGI_FORMAT_BC1_UNORM, Some(8), 0),
-        TextureFormat::BC2_UNORM => (DXGI_FORMAT_BC2_UNORM, Some(16), 0),
-        TextureFormat::BC3_UNORM => (DXGI_FORMAT_BC3_UNORM, Some(16), 0),
-        TextureFormat::BC6H_SF16 => (DXGI_FORMAT_BC6H_SF16, Some(16), 0),
-        TextureFormat::B8G8R8A8_UNORM => (DXGI_FORMAT_B8G8R8A8_UNORM, None, 4),
-        TextureFormat::R16G16B16A16_FLOAT => (DXGI_FORMAT_R16G16B16A16_FLOAT, None, 8),
-        other => bail!("Unsupported cubemap TEX format {other:?} in {tex_path}"),
+    let (dxgi_fmt, bc_block_bytes, pixel_bytes) = match tex.format() {
+        Some(TextureFormat::BC7_UNORM) => (DXGI_FORMAT_BC7_UNORM, Some(16u32), 0u32),
+        Some(TextureFormat::BC1_UNORM) => (DXGI_FORMAT_BC1_UNORM, Some(8), 0),
+        Some(TextureFormat::BC2_UNORM) => (DXGI_FORMAT_BC2_UNORM, Some(16), 0),
+        Some(TextureFormat::BC3_UNORM) => (DXGI_FORMAT_BC3_UNORM, Some(16), 0),
+        Some(TextureFormat::BC6H_SF16) => (DXGI_FORMAT_BC6H_SF16, Some(16), 0),
+        Some(TextureFormat::B8G8R8A8_UNORM) => (DXGI_FORMAT_B8G8R8A8_UNORM, None, 4),
+        Some(TextureFormat::R16G16B16A16_FLOAT) => (DXGI_FORMAT_R16G16B16A16_FLOAT, None, 8),
+        _ => bail!(
+            "Unsupported cubemap TEX format 0x{:X} in {tex_path}",
+            tex.format_raw
+        ),
     };
 
     struct MipMeta {
@@ -68,7 +282,7 @@ pub fn load_cubemap_array_srv(
 
     let mut mips = Vec::with_capacity(usize::from(tex.mip_levels));
     for mip in 0..tex.mip_levels {
-        let Some(slice) = tex.slice(mip, 0) else {
+        let Some(slice) = tex.slice0(mip) else {
             break;
         };
         let w = u32::from(slice.width).max(1);
@@ -164,6 +378,17 @@ pub fn load_cubemap_array_srv(
     ))
 }
 
+pub fn load_cubemap_array_srv(
+    device: &ID3D11Device,
+    assets: &mut GameAssets,
+    tex_path: &str,
+) -> Result<(ID3D11ShaderResourceView, ID3D11ShaderResourceView)> {
+    let bytes = assets
+        .read_uncached(tex_path)
+        .with_context(|| format!("Reading cubemap TEX {tex_path}"))?;
+    create_cubemap_views_from_bytes(device, tex_path, &bytes)
+}
+
 /// Builds a multi-probe `TextureCubeArray` + primary `TextureCube` via retail `CopyEnvLocation.shcd`.
 pub fn load_multi_cubemap_array_srv(
     device: &ID3D11Device,
@@ -176,16 +401,54 @@ pub fn load_multi_cubemap_array_srv(
     ID3D11ShaderResourceView,
     EnvSlicePlan,
 )> {
-    let loaded: Vec<_> = paths
-        .iter()
-        .map(|path| match load_cubemap_array_srv(device, assets, path) {
-            Ok(views) => Some(views),
-            Err(err) => {
-                eprintln!("[renderer] warning: skipping cubemap {path}: {err:#}");
-                None
-            }
-        })
-        .collect();
+    let loaded: Vec<Option<CubeViews>> = if paths.len() <= 1 {
+        paths
+            .iter()
+            .map(|path| match load_cubemap_array_srv(device, assets, path) {
+                Ok(views) => Some(views),
+                Err(err) => {
+                    eprintln!("[renderer] warning: skipping cubemap {path}: {err:#}");
+                    None
+                }
+            })
+            .collect()
+    } else {
+        let fast = assets.fast_sqpack();
+        let results: Vec<Result<CubeViews>> = std::thread::scope(|s| {
+            let handles: Vec<_> = paths
+                .iter()
+                .map(|path| {
+                    let fast_ref = &fast;
+                    s.spawn(move || -> Result<CubeViews> {
+                        let mut pool = fast_ref.new_reader_pool();
+                        let norm = crate::assets::normalize_path(path);
+                        let bytes = fast_ref
+                            .read_with_pool(&norm, &mut pool)
+                            .with_context(|| format!("Reading cubemap TEX {path}"))?;
+                        create_cubemap_views_from_bytes(device, path, &bytes)
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err(anyhow!("cubemap worker panicked")))
+                })
+                .collect()
+        });
+        paths
+            .iter()
+            .zip(results)
+            .map(|(path, res)| match res {
+                Ok(views) => Some(views),
+                Err(err) => {
+                    eprintln!("[renderer] warning: skipping cubemap {path}: {err:#}");
+                    None
+                }
+            })
+            .collect()
+    };
     assemble_cube_views(device, ctx, assets, linear_clamp, loaded)
 }
 
@@ -368,15 +631,13 @@ pub const BLUE_NOISE_PATHS: [&str; 16] = [
 
 /// RenderManager registers these shared detail arrays for BG shaders at 0x1402787d9.
 /// TEX groups layers by mip, while D3D11 groups mips by layer.
-fn load_detail_array(
+fn create_detail_array_from_bytes(
     device: &ID3D11Device,
-    assets: &mut GameAssets,
     path: &str,
+    bytes: &[u8],
 ) -> Result<ID3D11ShaderResourceView> {
-    let bytes = assets.read_bytes(path)?;
-    let tex = Texture::from_existing(Platform::Win32, &bytes)
-        .map_err(|err| anyhow!("Parsing detail texture {path}: {err:?}"))?;
-    if tex.format != TextureFormat::BC1_UNORM
+    let tex = RawTex::parse(bytes).with_context(|| format!("Parsing detail texture {path}"))?;
+    if tex.format() != Some(TextureFormat::BC1_UNORM)
         || !tex
             .attribute
             .contains(TextureAttribute::TEXTURE_TYPE2_D_ARRAY)
@@ -391,7 +652,7 @@ fn load_detail_array(
     let mut init = vec![D3D11_SUBRESOURCE_DATA::default(); mip_count * layer_count];
     for mip in 0..tex.mip_levels {
         let slice = tex
-            .slice(mip, 0)
+            .slice0(mip)
             .with_context(|| format!("Missing mip {mip} in {path}"))?;
         let row_pitch = u32::from(slice.width).div_ceil(4) * 8;
         let layer_size = (row_pitch * u32::from(slice.height).div_ceil(4)) as usize;
@@ -438,6 +699,16 @@ fn load_detail_array(
 }
 
 #[cfg(test)]
+fn load_detail_array(
+    device: &ID3D11Device,
+    assets: &mut GameAssets,
+    path: &str,
+) -> Result<ID3D11ShaderResourceView> {
+    let bytes = assets.read_uncached(path)?;
+    create_detail_array_from_bytes(device, path, &bytes)
+}
+
+#[cfg(test)]
 #[path = "detail_arrays_tests.rs"]
 mod detail_arrays_tests;
 
@@ -469,6 +740,59 @@ impl SystemTextures {
         assets: &mut GameAssets,
         gpu: &mut super::GpuCache,
     ) -> Result<Self> {
+        // Prefetch all 2D system + blue-noise textures in parallel, while concurrently building
+        // the 4 special-dimension system textures (2 detail arrays, 1 3D caustics, 1 B4G4R4A4 cube).
+        let fast = assets.fast_sqpack();
+        let (detail_normal, detail_color, caustics_3d, omni_shadow_index_cube) =
+            std::thread::scope(|s| -> Result<_> {
+                let f = &fast;
+                let t_dn = s.spawn(move || -> Result<ID3D11ShaderResourceView> {
+                    let mut pool = f.new_reader_pool();
+                    let bytes = f.read_with_pool(DETAIL_NORMAL_PATH, &mut pool)?;
+                    create_detail_array_from_bytes(device, DETAIL_NORMAL_PATH, &bytes)
+                });
+                let t_dc = s.spawn(move || -> Result<ID3D11ShaderResourceView> {
+                    let mut pool = f.new_reader_pool();
+                    let bytes = f.read_with_pool(DETAIL_COLOR_PATH, &mut pool)?;
+                    create_detail_array_from_bytes(device, DETAIL_COLOR_PATH, &bytes)
+                });
+                let t_c3d = s.spawn(move || -> Result<ID3D11ShaderResourceView> {
+                    let mut pool = f.new_reader_pool();
+                    let bytes = f
+                        .read_with_pool(SYSTEM_TEXTURE_PATHS[0], &mut pool)
+                        .with_context(|| {
+                            format!("Reading 3D texture {}", SYSTEM_TEXTURE_PATHS[0])
+                        })?;
+                    create_3d_tex_from_bytes(device, SYSTEM_TEXTURE_PATHS[0], &bytes)
+                });
+                let t_omni = s.spawn(move || -> Result<ID3D11ShaderResourceView> {
+                    let mut pool = f.new_reader_pool();
+                    let bytes = f
+                        .read_with_pool(SYSTEM_TEXTURE_PATHS[5], &mut pool)
+                        .with_context(|| {
+                            format!("Reading cubemap texture {}", SYSTEM_TEXTURE_PATHS[5])
+                        })?;
+                    create_b4g4r4a4_cubemap_from_bytes(device, SYSTEM_TEXTURE_PATHS[5], &bytes)
+                });
+
+                let mut tex_2d_paths = Vec::with_capacity(22);
+                tex_2d_paths.extend(BLUE_NOISE_PATHS.iter().map(|&p| p.to_string()));
+                for idx in [1usize, 2, 3, 4, 6, 7] {
+                    tex_2d_paths.push(SYSTEM_TEXTURE_PATHS[idx].to_string());
+                }
+                gpu.prefetch_textures(device, assets, &tex_2d_paths)?;
+
+                let join = |h: std::thread::ScopedJoinHandle<
+                    '_,
+                    Result<ID3D11ShaderResourceView>,
+                >|
+                 -> Result<ID3D11ShaderResourceView> {
+                    h.join()
+                        .map_err(|_| anyhow!("system texture worker panicked"))?
+                };
+                Ok((join(t_dn)?, join(t_dc)?, join(t_c3d)?, join(t_omni)?))
+            })?;
+
         let mut bn_vec = Vec::with_capacity(16);
         for path in BLUE_NOISE_PATHS {
             bn_vec.push(gpu.get_or_load_texture(device, assets, path)?);
@@ -478,18 +802,14 @@ impl SystemTextures {
             .map_err(|_| anyhow!("Failed collecting 16 blue noise SRVs"))?;
         let blue_noise_64 = blue_noise_seq[0].clone();
         Ok(Self {
-            detail_normal: load_detail_array(device, assets, DETAIL_NORMAL_PATH)?,
-            detail_color: load_detail_array(device, assets, DETAIL_COLOR_PATH)?,
-            caustics_3d: load_3d_tex_srv(device, assets, SYSTEM_TEXTURE_PATHS[0])?,
+            detail_normal,
+            detail_color,
+            caustics_3d,
             caustics02: gpu.get_or_load_texture(device, assets, SYSTEM_TEXTURE_PATHS[1])?,
             fresnel: gpu.get_or_load_texture(device, assets, SYSTEM_TEXTURE_PATHS[2])?,
             distortion: gpu.get_or_load_texture(device, assets, SYSTEM_TEXTURE_PATHS[3])?,
             noise: gpu.get_or_load_texture(device, assets, SYSTEM_TEXTURE_PATHS[4])?,
-            omni_shadow_index_cube: load_b4g4r4a4_cubemap_srv(
-                device,
-                assets,
-                SYSTEM_TEXTURE_PATHS[5],
-            )?,
+            omni_shadow_index_cube,
             sss_kernel: gpu.get_or_load_texture(device, assets, SYSTEM_TEXTURE_PATHS[6])?,
             dither: gpu.get_or_load_texture(device, assets, SYSTEM_TEXTURE_PATHS[7])?,
             blue_noise_64,
@@ -502,26 +822,25 @@ impl SystemTextures {
     }
 }
 
-pub fn load_3d_tex_srv(
+fn create_3d_tex_from_bytes(
     device: &ID3D11Device,
-    assets: &mut GameAssets,
     path: &str,
+    bytes: &[u8],
 ) -> Result<ID3D11ShaderResourceView> {
-    let bytes = assets
-        .read_bytes(path)
-        .with_context(|| format!("Reading 3D texture {path}"))?;
-    let tex = Texture::from_existing(Platform::Win32, &bytes)
-        .map_err(|e| anyhow!("Failed to parse 3D texture {path}: {e:?}"))?;
+    let tex = RawTex::parse(bytes).with_context(|| format!("Failed to parse 3D texture {path}"))?;
     let w = tex.width as u32;
     let h = tex.height as u32;
     let d = tex.depth.max(1) as u32;
     let slice0 = tex
-        .slice(0, 0)
+        .slice0(0)
         .ok_or_else(|| anyhow!("Missing mip 0 in 3D texture {path}"))?;
-    let (dxgi, bpp) = match tex.format {
-        TextureFormat::L8_UNORM | TextureFormat::A8_UNORM => (DXGI_FORMAT_R8_UNORM, 1usize),
-        TextureFormat::B8G8R8A8_UNORM => (DXGI_FORMAT_B8G8R8A8_UNORM, 4usize),
-        other => bail!("Unsupported 3D texture format {other:?} in {path}"),
+    let (dxgi, bpp) = match tex.format() {
+        Some(TextureFormat::L8_UNORM | TextureFormat::A8_UNORM) => (DXGI_FORMAT_R8_UNORM, 1usize),
+        Some(TextureFormat::B8G8R8A8_UNORM) => (DXGI_FORMAT_B8G8R8A8_UNORM, 4usize),
+        _ => bail!(
+            "Unsupported 3D texture format 0x{:X} in {path}",
+            tex.format_raw
+        ),
     };
     let row_pitch = w as usize * bpp;
     let slice_pitch = row_pitch * h as usize;
@@ -561,23 +880,22 @@ pub fn load_3d_tex_srv(
     srv.ok_or_else(|| anyhow!("CreateShaderResourceView failed for {path}"))
 }
 
-pub fn load_b4g4r4a4_cubemap_srv(
+fn create_b4g4r4a4_cubemap_from_bytes(
     device: &ID3D11Device,
-    assets: &mut GameAssets,
     path: &str,
+    bytes: &[u8],
 ) -> Result<ID3D11ShaderResourceView> {
-    let bytes = assets
-        .read_bytes(path)
-        .with_context(|| format!("Reading cubemap texture {path}"))?;
-    let tex = Texture::from_existing(Platform::Win32, &bytes)
-        .map_err(|e| anyhow!("Failed to parse cubemap {path}: {e:?}"))?;
-    if tex.format != TextureFormat::B4G4R4A4_UNORM {
-        bail!("Expected B4G4R4A4_UNORM in {path}, got {:?}", tex.format);
+    let tex = RawTex::parse(bytes).with_context(|| format!("Failed to parse cubemap {path}"))?;
+    if tex.format() != Some(TextureFormat::B4G4R4A4_UNORM) {
+        bail!(
+            "Expected B4G4R4A4_UNORM in {path}, got 0x{:X}",
+            tex.format_raw
+        );
     }
     let w = tex.width as usize;
     let h = tex.height as usize;
     let slice0 = tex
-        .slice(0, 0)
+        .slice0(0)
         .ok_or_else(|| anyhow!("Missing mip 0 in cubemap {path}"))?;
     let face_src_bytes = w * h * 2;
     if slice0.start + face_src_bytes * 6 > tex.data.len() {

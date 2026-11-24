@@ -24,7 +24,7 @@ use physis::layer::{Layer, LayerEntryData};
 use physis::lgb::Lgb;
 use physis::sgb::Sgb;
 use physis::{Platform, ReadableFile};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 struct CachedSgb {
     sgb: Sgb,
@@ -43,6 +43,7 @@ pub(super) struct SceneBuilder<'a> {
     vfx_instances: Vec<VfxInstance>,
     behavior_cache: crate::scene::obsb::BehaviorCache,
     mdl_meta_cache: HashMap<String, MdlQuickMeta>,
+    mdl_mesh_materials: HashMap<String, Vec<u16>>,
     sgb_cache: HashMap<(String, u8, bool), CachedSgb>,
     bounds_min: Vec3,
     bounds_max: Vec3,
@@ -59,6 +60,7 @@ impl<'a> SceneBuilder<'a> {
             vfx_instances: Vec::new(),
             behavior_cache: Default::default(),
             mdl_meta_cache: HashMap::new(),
+            mdl_mesh_materials: HashMap::new(),
             sgb_cache: HashMap::new(),
             bounds_min: Vec3::splat(f32::INFINITY),
             bounds_max: Vec3::splat(f32::NEG_INFINITY),
@@ -81,6 +83,43 @@ impl<'a> SceneBuilder<'a> {
             (Vec3::splat(-10.0), Vec3::splat(10.0))
         };
         let weather_catalog = WeatherCatalog::from_env_and_names(&env, &self.assets.weather_names);
+        let mut unique_mdls = BTreeSet::new();
+        let mut batch_flags: BTreeMap<(String, String, usize), (bool, bool)> = BTreeMap::new();
+        for item in &self.draw_items {
+            unique_mdls.insert(item.mdl_path.clone());
+            let Some(mesh_mats) = self.mdl_mesh_materials.get(&item.mdl_path) else {
+                continue;
+            };
+            let meta = self.mdl_meta_cache.get(&item.mdl_path);
+            let item_dither = item.clip_distance >= 1.0;
+            let item_movable = !item.anim_chain.is_empty();
+            for (mi, &mat_idx) in mesh_mats.iter().enumerate() {
+                let slot = usize::from(mat_idx);
+                let resolved = item
+                    .material_overrides
+                    .get(&slot)
+                    .or_else(|| meta.and_then(|m| m.material_paths.get(slot)));
+                let Some(mtrl_path) = resolved else {
+                    continue;
+                };
+                if mtrl_path.is_empty() {
+                    continue;
+                }
+                let entry = batch_flags
+                    .entry((mtrl_path.clone(), item.mdl_path.clone(), mi))
+                    .or_insert((false, false));
+                entry.0 |= item_dither;
+                entry.1 |= item_movable;
+            }
+        }
+        let mut unique_mtrl_variants = BTreeSet::new();
+        for ((mtrl_path, _, _), (dither, movable)) in batch_flags {
+            unique_mtrl_variants.insert((mtrl_path, dither, movable));
+        }
+        self.assets.set_scene_prefetch_manifest(
+            unique_mdls.into_iter().collect(),
+            unique_mtrl_variants.into_iter().collect(),
+        );
         Scene {
             draw_items: self.draw_items,
             point_lights: self.point_lights,
@@ -376,10 +415,11 @@ impl<'a> SceneBuilder<'a> {
                 bounds_max: m.bounds_max,
             }));
         }
-        let Some(bytes) = self.assets.try_read_bytes(mdl_path) else {
+        let Some(bytes) = self.assets.try_read_uncached(mdl_path) else {
             return Ok(None);
         };
-        let raw = RawMdl::parse(&bytes).with_context(|| format!("Parsing MDL {mdl_path}"))?;
+        let raw =
+            RawMdl::parse_meta_only(&bytes).with_context(|| format!("Parsing MDL {mdl_path}"))?;
         let mut resolved_mats = Vec::with_capacity(raw.material_names.len());
         for name in &raw.material_names {
             resolved_mats.push(resolve_mdl_material_path(self.assets, mdl_path, name));
@@ -393,6 +433,8 @@ impl<'a> SceneBuilder<'a> {
             bounds_min: raw.bounds_min,
             bounds_max: raw.bounds_max,
         };
+        self.mdl_mesh_materials
+            .insert(mdl_path.to_string(), raw.mesh_material_indices);
         self.mdl_meta_cache.insert(
             mdl_path.to_string(),
             MdlQuickMeta {
@@ -469,12 +511,12 @@ pub fn resolve_mdl_material_path(
     if let Some((mdl_dir, _)) = norm_mdl.rsplit_once('/') {
         if let Some((parent_dir, _leaf_dir)) = mdl_dir.rsplit_once('/') {
             let candidate = format!("{parent_dir}/material{suffix}");
-            if assets.try_read_bytes(&candidate).is_some() {
+            if assets.exists(&candidate) {
                 return candidate;
             }
         }
         let sibling = format!("{mdl_dir}/material{suffix}");
-        if assets.try_read_bytes(&sibling).is_some() {
+        if assets.exists(&sibling) {
             return sibling;
         }
         return format!(

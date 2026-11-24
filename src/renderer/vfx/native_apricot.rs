@@ -9,6 +9,7 @@ pub use params::{
 
 use std::collections::HashMap;
 use std::mem::size_of;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
 use bytemuck::{Pod, Zeroable, cast_slice};
@@ -30,10 +31,11 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::core::s;
 
 use super::shader::MAX_QUAD_VERTS;
-use crate::assets::GameAssets;
 use crate::assets::shpk::{NodePass, ShpkPackage};
+use crate::assets::{FastSqPack, GameAssets};
 use crate::renderer::d3d_helpers::{create_dynamic_cb, create_rt_target, dxbc_ps_output_count};
 use crate::renderer::gpu_cache::create_immutable_buffer;
+use crate::renderer::shaders::compile_hlsl;
 
 pub const APRICOT_SHPK_PATHS: [&str; 4] = [
     "shader/sm5/shpk/apricot_powder.shpk",
@@ -727,15 +729,16 @@ pub struct LoadedApricotPackage {
 }
 
 impl LoadedApricotPackage {
-    pub fn load(
+    fn load_from_fast(
         device: &ID3D11Device,
-        assets: &mut GameAssets,
+        fast: &FastSqPack,
         path: &'static str,
     ) -> Result<Self> {
-        let bytes = assets
-            .read_bytes(path)
+        let mut pool = fast.new_reader_pool();
+        let bytes = fast
+            .read_with_pool(path, &mut pool)
             .with_context(|| format!("missing retail Apricot shader package: {path}"))?;
-        let pkg = ShpkPackage::parse(path, &bytes)?;
+        let pkg = ShpkPackage::parse_shared(path, Arc::from(bytes))?;
         let pass = pkg
             .select_pass_by_id(&[], &[], APRICOT_PASS_0)
             .ok_or_else(|| anyhow!("{path} missing PASS_0 (0x{APRICOT_PASS_0:08X})"))?;
@@ -924,9 +927,340 @@ impl LoadedApricotPackage {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ApricotNeededKinds {
+    pub powder: bool,
+    pub shape: bool,
+    pub model: bool,
+    pub light_model: bool,
+    pub decal: bool,
+    pub gbuffer_decal: bool,
+}
+
+impl ApricotNeededKinds {
+    fn as_flags(self) -> [bool; 6] {
+        [
+            self.powder,
+            self.shape,
+            self.model,
+            self.light_model,
+            self.decal,
+            self.gbuffer_decal,
+        ]
+    }
+}
+
+const ALL_APRICOT_PATHS: [&str; 6] = [
+    APRICOT_SHPK_PATHS[0],
+    APRICOT_SHPK_PATHS[1],
+    APRICOT_SHPK_PATHS[2],
+    APRICOT_SHPK_PATHS[3],
+    APRICOT_DECAL_SHPK_PATHS[0],
+    APRICOT_DECAL_SHPK_PATHS[1],
+];
+
+fn kind_slot_index(kind: ApricotShpkKind) -> usize {
+    match kind {
+        ApricotShpkKind::Powder => 0,
+        ApricotShpkKind::Shape => 1,
+        ApricotShpkKind::Model => 2,
+        ApricotShpkKind::LightModel => 3,
+        ApricotShpkKind::Decal => 4,
+        ApricotShpkKind::GBufferDecal => 5,
+    }
+}
+
+const MODEL_STUB_VS_HLSL: &str = r#"
+struct In {
+    float4 p : POSITION;
+    float4 n : NORMAL;
+    float4 t : TANGENT;
+    float4 c : COLOR;
+    float4 u0 : TEXCOORD0;
+    float4 u1 : TEXCOORD1;
+};
+float4 VSMain(In i) : SV_Position { return i.p + i.n * 0.0 + i.t * 0.0 + i.c * 0.0 + i.u0 * 0.0 + i.u1 * 0.0; }
+"#;
+
+const POWDER_STUB_VS_HLSL: &str = r#"
+struct In {
+    float3 p : POSITION;
+    float3 u0 : TEXCOORD0;
+    float3 u1 : TEXCOORD1;
+    float2 u2 : TEXCOORD2;
+    int4 u3 : TEXCOORD3;
+};
+float4 VSMain(In i) : SV_Position { return float4(i.p + i.u0 * 0.0 + i.u1 * 0.0, 1.0) + float4(i.u2, 0.0, 0.0) * 0.0 + (float4)i.u3 * 0.0; }
+"#;
+
+const SHAPE_STUB_VS_HLSL: &str = r#"
+struct In {
+    float4 p : POSITION;
+    int4 u0 : TEXCOORD0;
+    int4 u1 : TEXCOORD1;
+    int4 u2 : TEXCOORD2;
+    float4 u3 : TEXCOORD3;
+};
+float4 VSMain(In i) : SV_Position { return i.p + (float4)i.u0 * 0.0 + (float4)i.u1 * 0.0 + (float4)i.u2 * 0.0 + i.u3 * 0.0; }
+"#;
+
+const DECAL_STUB_VS_HLSL: &str = r#"
+float4 VSMain(float4 p : POSITION) : SV_Position { return p; }
+"#;
+
+fn build_model_layout(
+    device: &ID3D11Device,
+    model_pkg: Option<&LoadedApricotPackage>,
+) -> Result<ID3D11InputLayout> {
+    let stub_bc;
+    let vs_bc: &[u8] = if let Some(pkg) = model_pkg {
+        pkg.pkg
+            .vertex_shaders
+            .bytecode(1)
+            .or_else(|| pkg.pkg.vertex_shaders.bytecode(0))
+            .ok_or_else(|| anyhow!("apricot_model missing vertex shader bytecode"))?
+    } else {
+        stub_bc = compile_hlsl(MODEL_STUB_VS_HLSL, "VSMain", "vs_5_0")?;
+        &stub_bc
+    };
+    create_input_layout(
+        device,
+        vs_bc,
+        &[
+            D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: s!("POSITION"),
+                SemanticIndex: 0,
+                Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+                InputSlot: 0,
+                AlignedByteOffset: 0,
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+            D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: s!("NORMAL"),
+                SemanticIndex: 0,
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                InputSlot: 0,
+                AlignedByteOffset: 8,
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+            D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: s!("TANGENT"),
+                SemanticIndex: 0,
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                InputSlot: 0,
+                AlignedByteOffset: 12,
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+            D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: s!("COLOR"),
+                SemanticIndex: 0,
+                Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                InputSlot: 0,
+                AlignedByteOffset: 16,
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+            D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: s!("TEXCOORD"),
+                SemanticIndex: 0,
+                Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+                InputSlot: 0,
+                AlignedByteOffset: 20,
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+            D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: s!("TEXCOORD"),
+                SemanticIndex: 1,
+                Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+                InputSlot: 0,
+                AlignedByteOffset: 28,
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+        ],
+    )
+}
+
+fn build_powder_layout(
+    device: &ID3D11Device,
+    powder_pkg: Option<&LoadedApricotPackage>,
+) -> Result<ID3D11InputLayout> {
+    let stub_bc;
+    let vs_bc: &[u8] = if let Some(pkg) = powder_pkg {
+        let pass = pkg
+            .pkg
+            .select_pass_weighted(
+                &[(APRICOT_KEY_COLOR1_EN, APRICOT_VAL_COLOR1_ON)],
+                &[APRICOT_KEY_COLOR1_EN],
+                APRICOT_PASS_0,
+            )
+            .ok_or_else(|| anyhow!("apricot_powder missing Color1 pass"))?;
+        pkg.pkg
+            .vertex_shaders
+            .bytecode(pass.vs_index as usize)
+            .ok_or_else(|| anyhow!("apricot_powder missing Color1 VS bytecode"))?
+    } else {
+        stub_bc = compile_hlsl(POWDER_STUB_VS_HLSL, "VSMain", "vs_5_0")?;
+        &stub_bc
+    };
+    create_input_layout(
+        device,
+        vs_bc,
+        &[
+            D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: s!("POSITION"),
+                SemanticIndex: 0,
+                Format: DXGI_FORMAT_R32G32B32_FLOAT,
+                InputSlot: 0,
+                AlignedByteOffset: 0,
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+            D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: s!("TEXCOORD"),
+                SemanticIndex: 0,
+                Format: DXGI_FORMAT_R32G32B32_FLOAT,
+                InputSlot: 0,
+                AlignedByteOffset: 12,
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+            D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: s!("TEXCOORD"),
+                SemanticIndex: 1,
+                Format: DXGI_FORMAT_R32G32B32_FLOAT,
+                InputSlot: 0,
+                AlignedByteOffset: 24,
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+            D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: s!("TEXCOORD"),
+                SemanticIndex: 2,
+                Format: DXGI_FORMAT_R32G32_FLOAT,
+                InputSlot: 0,
+                AlignedByteOffset: 36,
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+            D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: s!("TEXCOORD"),
+                SemanticIndex: 3,
+                Format: DXGI_FORMAT_R32G32B32A32_SINT,
+                InputSlot: 0,
+                AlignedByteOffset: 44,
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+        ],
+    )
+}
+
+fn build_shape_layout(
+    device: &ID3D11Device,
+    shape_pkg: Option<&LoadedApricotPackage>,
+) -> Result<ID3D11InputLayout> {
+    let stub_bc;
+    let vs_bc: &[u8] = if let Some(pkg) = shape_pkg {
+        pkg.pkg
+            .vertex_shaders
+            .bytecode(4)
+            .or_else(|| pkg.pkg.vertex_shaders.bytecode(0))
+            .ok_or_else(|| anyhow!("apricot_shape missing vertex shader bytecode"))?
+    } else {
+        stub_bc = compile_hlsl(SHAPE_STUB_VS_HLSL, "VSMain", "vs_5_0")?;
+        &stub_bc
+    };
+    create_input_layout(
+        device,
+        vs_bc,
+        &[
+            D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: s!("POSITION"),
+                SemanticIndex: 0,
+                Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+                InputSlot: 0,
+                AlignedByteOffset: 0,
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+            D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: s!("TEXCOORD"),
+                SemanticIndex: 0,
+                Format: DXGI_FORMAT_R32G32B32A32_SINT,
+                InputSlot: 0,
+                AlignedByteOffset: 16,
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+            D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: s!("TEXCOORD"),
+                SemanticIndex: 1,
+                Format: DXGI_FORMAT_R32G32B32A32_SINT,
+                InputSlot: 0,
+                AlignedByteOffset: 32,
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+            D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: s!("TEXCOORD"),
+                SemanticIndex: 2,
+                Format: DXGI_FORMAT_R32G32B32A32_SINT,
+                InputSlot: 0,
+                AlignedByteOffset: 48,
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+            D3D11_INPUT_ELEMENT_DESC {
+                SemanticName: s!("TEXCOORD"),
+                SemanticIndex: 3,
+                Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+                InputSlot: 0,
+                AlignedByteOffset: 64,
+                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+                InstanceDataStepRate: 0,
+            },
+        ],
+    )
+}
+
+fn build_decal_layout(
+    device: &ID3D11Device,
+    decal_pkg: Option<&LoadedApricotPackage>,
+) -> Result<ID3D11InputLayout> {
+    let stub_bc;
+    let vs_bc: &[u8] = if let Some(pkg) = decal_pkg {
+        pkg.pkg
+            .vertex_shaders
+            .bytecode(0)
+            .ok_or_else(|| anyhow!("apricot_decal missing vertex shader bytecode"))?
+    } else {
+        stub_bc = compile_hlsl(DECAL_STUB_VS_HLSL, "VSMain", "vs_5_0")?;
+        &stub_bc
+    };
+    create_input_layout(
+        device,
+        vs_bc,
+        &[D3D11_INPUT_ELEMENT_DESC {
+            SemanticName: s!("POSITION"),
+            SemanticIndex: 0,
+            Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+            InputSlot: 0,
+            AlignedByteOffset: 0,
+            InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+            InstanceDataStepRate: 0,
+        }],
+    )
+}
+
 pub struct NativeApricotShaders {
-    pub packages: Vec<LoadedApricotPackage>,
-    pub decal_packages: Vec<LoadedApricotPackage>,
+    device: ID3D11Device,
+    fast: Arc<FastSqPack>,
+    slots: [Option<LoadedApricotPackage>; 6],
     pub dof_mask_rtv: ID3D11RenderTargetView,
     pub dof_mask_srv: ID3D11ShaderResourceView,
     pub dof_lut_srv: ID3D11ShaderResourceView,
@@ -956,23 +1290,39 @@ pub struct NativeApricotShaders {
 }
 
 impl NativeApricotShaders {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "remediation: Apricot initialization allocates the native pass resources and layouts"
-    )]
     pub fn load(
         device: &ID3D11Device,
-        assets: &mut GameAssets,
+        assets: &GameAssets,
         width: u32,
         height: u32,
+        needed: ApricotNeededKinds,
     ) -> Result<Self> {
-        let mut packages = Vec::with_capacity(APRICOT_SHPK_PATHS.len());
-        for &path in &APRICOT_SHPK_PATHS {
-            packages.push(LoadedApricotPackage::load(device, assets, path)?);
-        }
-        let mut decal_packages = Vec::with_capacity(APRICOT_DECAL_SHPK_PATHS.len());
-        for &path in &APRICOT_DECAL_SHPK_PATHS {
-            decal_packages.push(LoadedApricotPackage::load(device, assets, path)?);
+        let fast = assets.fast_sqpack();
+        let flags = needed.as_flags();
+        let loaded_results: [Option<Result<LoadedApricotPackage>>; 6] = std::thread::scope(|s| {
+            let handles: [Option<_>; 6] = std::array::from_fn(|idx| {
+                if flags[idx] {
+                    let fast_ref = &fast;
+                    let path = ALL_APRICOT_PATHS[idx];
+                    Some(s.spawn(move || {
+                        LoadedApricotPackage::load_from_fast(device, fast_ref, path)
+                    }))
+                } else {
+                    None
+                }
+            });
+            handles.map(|opt| {
+                opt.map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err(anyhow!("Apricot shader loader panicked")))
+                })
+            })
+        });
+        let mut slots: [Option<LoadedApricotPackage>; 6] = [None, None, None, None, None, None];
+        for (slot, res) in slots.iter_mut().zip(loaded_results) {
+            if let Some(pkg) = res {
+                *slot = Some(pkg?);
+            }
         }
 
         let (_, dof_mask_rtv, dof_mask_srv) = create_rt_target(
@@ -983,207 +1333,10 @@ impl NativeApricotShaders {
         )?;
         let dof_lut_srv = create_identity_dof_lut(device)?;
 
-        let model_vs_bc = &packages[2]
-            .pkg
-            .vertex_shaders
-            .get(1)
-            .unwrap_or(&packages[2].pkg.vertex_shaders[0])
-            .bytecode;
-        let model_layout = create_input_layout(
-            device,
-            model_vs_bc,
-            &[
-                D3D11_INPUT_ELEMENT_DESC {
-                    SemanticName: s!("POSITION"),
-                    SemanticIndex: 0,
-                    Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
-                    InputSlot: 0,
-                    AlignedByteOffset: 0,
-                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-                    InstanceDataStepRate: 0,
-                },
-                D3D11_INPUT_ELEMENT_DESC {
-                    SemanticName: s!("NORMAL"),
-                    SemanticIndex: 0,
-                    Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-                    InputSlot: 0,
-                    AlignedByteOffset: 8,
-                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-                    InstanceDataStepRate: 0,
-                },
-                D3D11_INPUT_ELEMENT_DESC {
-                    SemanticName: s!("TANGENT"),
-                    SemanticIndex: 0,
-                    Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-                    InputSlot: 0,
-                    AlignedByteOffset: 12,
-                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-                    InstanceDataStepRate: 0,
-                },
-                D3D11_INPUT_ELEMENT_DESC {
-                    SemanticName: s!("COLOR"),
-                    SemanticIndex: 0,
-                    Format: DXGI_FORMAT_R8G8B8A8_UNORM,
-                    InputSlot: 0,
-                    AlignedByteOffset: 16,
-                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-                    InstanceDataStepRate: 0,
-                },
-                D3D11_INPUT_ELEMENT_DESC {
-                    SemanticName: s!("TEXCOORD"),
-                    SemanticIndex: 0,
-                    Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
-                    InputSlot: 0,
-                    AlignedByteOffset: 20,
-                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-                    InstanceDataStepRate: 0,
-                },
-                D3D11_INPUT_ELEMENT_DESC {
-                    SemanticName: s!("TEXCOORD"),
-                    SemanticIndex: 1,
-                    Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
-                    InputSlot: 0,
-                    AlignedByteOffset: 28,
-                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-                    InstanceDataStepRate: 0,
-                },
-            ],
-        )?;
-
-        let powder_c1_pass = packages[0]
-            .pkg
-            .select_pass_weighted(
-                &[(APRICOT_KEY_COLOR1_EN, APRICOT_VAL_COLOR1_ON)],
-                &[APRICOT_KEY_COLOR1_EN],
-                APRICOT_PASS_0,
-            )
-            .ok_or_else(|| anyhow!("apricot_powder missing Color1 pass"))?;
-        let powder_vs_bc =
-            &packages[0].pkg.vertex_shaders[powder_c1_pass.vs_index as usize].bytecode;
-        let powder_layout = create_input_layout(
-            device,
-            powder_vs_bc,
-            &[
-                D3D11_INPUT_ELEMENT_DESC {
-                    SemanticName: s!("POSITION"),
-                    SemanticIndex: 0,
-                    Format: DXGI_FORMAT_R32G32B32_FLOAT,
-                    InputSlot: 0,
-                    AlignedByteOffset: 0,
-                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-                    InstanceDataStepRate: 0,
-                },
-                D3D11_INPUT_ELEMENT_DESC {
-                    SemanticName: s!("TEXCOORD"),
-                    SemanticIndex: 0,
-                    Format: DXGI_FORMAT_R32G32B32_FLOAT,
-                    InputSlot: 0,
-                    AlignedByteOffset: 12,
-                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-                    InstanceDataStepRate: 0,
-                },
-                D3D11_INPUT_ELEMENT_DESC {
-                    SemanticName: s!("TEXCOORD"),
-                    SemanticIndex: 1,
-                    Format: DXGI_FORMAT_R32G32B32_FLOAT,
-                    InputSlot: 0,
-                    AlignedByteOffset: 24,
-                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-                    InstanceDataStepRate: 0,
-                },
-                D3D11_INPUT_ELEMENT_DESC {
-                    SemanticName: s!("TEXCOORD"),
-                    SemanticIndex: 2,
-                    Format: DXGI_FORMAT_R32G32_FLOAT,
-                    InputSlot: 0,
-                    AlignedByteOffset: 36,
-                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-                    InstanceDataStepRate: 0,
-                },
-                D3D11_INPUT_ELEMENT_DESC {
-                    SemanticName: s!("TEXCOORD"),
-                    SemanticIndex: 3,
-                    Format: DXGI_FORMAT_R32G32B32A32_SINT,
-                    InputSlot: 0,
-                    AlignedByteOffset: 44,
-                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-                    InstanceDataStepRate: 0,
-                },
-            ],
-        )?;
-
-        let shape_vs_bc = &packages[1]
-            .pkg
-            .vertex_shaders
-            .get(4)
-            .unwrap_or(&packages[1].pkg.vertex_shaders[0])
-            .bytecode;
-        let shape_layout = create_input_layout(
-            device,
-            shape_vs_bc,
-            &[
-                D3D11_INPUT_ELEMENT_DESC {
-                    SemanticName: s!("POSITION"),
-                    SemanticIndex: 0,
-                    Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
-                    InputSlot: 0,
-                    AlignedByteOffset: 0,
-                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-                    InstanceDataStepRate: 0,
-                },
-                D3D11_INPUT_ELEMENT_DESC {
-                    SemanticName: s!("TEXCOORD"),
-                    SemanticIndex: 0,
-                    Format: DXGI_FORMAT_R32G32B32A32_SINT,
-                    InputSlot: 0,
-                    AlignedByteOffset: 16,
-                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-                    InstanceDataStepRate: 0,
-                },
-                D3D11_INPUT_ELEMENT_DESC {
-                    SemanticName: s!("TEXCOORD"),
-                    SemanticIndex: 1,
-                    Format: DXGI_FORMAT_R32G32B32A32_SINT,
-                    InputSlot: 0,
-                    AlignedByteOffset: 32,
-                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-                    InstanceDataStepRate: 0,
-                },
-                D3D11_INPUT_ELEMENT_DESC {
-                    SemanticName: s!("TEXCOORD"),
-                    SemanticIndex: 2,
-                    Format: DXGI_FORMAT_R32G32B32A32_SINT,
-                    InputSlot: 0,
-                    AlignedByteOffset: 48,
-                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-                    InstanceDataStepRate: 0,
-                },
-                D3D11_INPUT_ELEMENT_DESC {
-                    SemanticName: s!("TEXCOORD"),
-                    SemanticIndex: 3,
-                    Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
-                    InputSlot: 0,
-                    AlignedByteOffset: 64,
-                    InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-                    InstanceDataStepRate: 0,
-                },
-            ],
-        )?;
-
-        let decal_vs_bc = &decal_packages[0].pkg.vertex_shaders[0].bytecode;
-        let decal_layout = create_input_layout(
-            device,
-            decal_vs_bc,
-            &[D3D11_INPUT_ELEMENT_DESC {
-                SemanticName: s!("POSITION"),
-                SemanticIndex: 0,
-                Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
-                InputSlot: 0,
-                AlignedByteOffset: 0,
-                InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
-                InstanceDataStepRate: 0,
-            }],
-        )?;
+        let model_layout = build_model_layout(device, slots[2].as_ref())?;
+        let powder_layout = build_powder_layout(device, slots[0].as_ref())?;
+        let shape_layout = build_shape_layout(device, slots[1].as_ref())?;
+        let decal_layout = build_decal_layout(device, slots[4].as_ref())?;
 
         let powder_vb =
             create_dynamic_vb(device, MAX_QUAD_VERTS * size_of::<ApricotPowderVertex>())?;
@@ -1231,8 +1384,9 @@ impl NativeApricotShaders {
         )?;
 
         Ok(Self {
-            packages,
-            decal_packages,
+            device: device.clone(),
+            fast,
+            slots,
             dof_mask_rtv,
             dof_mask_srv,
             dof_lut_srv,
@@ -1263,25 +1417,23 @@ impl NativeApricotShaders {
     }
 
     pub fn package(&self, kind: ApricotShpkKind) -> &LoadedApricotPackage {
-        match kind {
-            ApricotShpkKind::Powder => &self.packages[0],
-            ApricotShpkKind::Shape => &self.packages[1],
-            ApricotShpkKind::Model => &self.packages[2],
-            ApricotShpkKind::LightModel => &self.packages[3],
-            ApricotShpkKind::Decal => &self.decal_packages[0],
-            ApricotShpkKind::GBufferDecal => &self.decal_packages[1],
-        }
+        self.slots[kind_slot_index(kind)]
+            .as_ref()
+            .expect("Apricot package accessed before package_mut initialization")
     }
 
     pub fn package_mut(&mut self, kind: ApricotShpkKind) -> &mut LoadedApricotPackage {
-        match kind {
-            ApricotShpkKind::Powder => &mut self.packages[0],
-            ApricotShpkKind::Shape => &mut self.packages[1],
-            ApricotShpkKind::Model => &mut self.packages[2],
-            ApricotShpkKind::LightModel => &mut self.packages[3],
-            ApricotShpkKind::Decal => &mut self.decal_packages[0],
-            ApricotShpkKind::GBufferDecal => &mut self.decal_packages[1],
+        let idx = kind_slot_index(kind);
+        if self.slots[idx].is_none() {
+            let loaded = LoadedApricotPackage::load_from_fast(
+                &self.device,
+                &self.fast,
+                ALL_APRICOT_PATHS[idx],
+            )
+            .expect("Lazy Apricot package load failed");
+            self.slots[idx] = Some(loaded);
         }
+        self.slots[idx].as_mut().unwrap()
     }
 
     pub fn cb_for_slot(&self, slot: ApricotCbSlot) -> &ID3D11Buffer {

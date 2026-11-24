@@ -28,8 +28,14 @@ pub(super) struct Programs {
 }
 impl Programs {
     pub(super) fn create(device: &ID3D11Device) -> Result<Self> {
-        let vs_bc = compile_hlsl(VFX_HLSL, "VSMain", "vs_5_0")?;
-        let ps_bc = compile_hlsl(VFX_HLSL, "PSMain", "ps_5_0")?;
+        let (vs_bc, ps_bc) = std::thread::scope(|s| -> Result<_> {
+            let t_vs = s.spawn(|| compile_hlsl(VFX_HLSL, "VSMain", "vs_5_0"));
+            let ps_bc = compile_hlsl(VFX_HLSL, "PSMain", "ps_5_0")?;
+            let vs_bc = t_vs
+                .join()
+                .map_err(|_| anyhow!("VFX HLSL compile worker panicked"))??;
+            Ok((vs_bc, ps_bc))
+        })?;
 
         let mut vs = None;
         let mut ps = None;

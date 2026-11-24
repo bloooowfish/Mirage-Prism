@@ -1,7 +1,13 @@
 use std::collections::HashMap;
 use std::ffi::CString;
+use std::fmt::Write as _;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Context, Result, anyhow, bail};
+use sha2::{Digest, Sha256};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D11::{
@@ -76,11 +82,20 @@ pub struct ShaderCache {
 
 impl ShaderCache {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
-        let shadow_vs_bc = compile_hlsl(SHADOW_DEPTH_VS_HLSL, "VSMain", "vs_5_0")?;
-        let shadow_cutout_vs_bc = compile_hlsl(SHADOW_CUTOUT_HLSL, "VSMain", "vs_5_0")?;
-        let shadow_cutout_ps_bc = compile_hlsl(SHADOW_CUTOUT_HLSL, "PSMain", "ps_5_0")?;
-        let pr_vs_bc = compile_hlsl(PRESENT_HLSL, "VSMain", "vs_5_0")?;
-        let pr_ps_bc = compile_hlsl(PRESENT_HLSL, "PSMain", "ps_5_0")?;
+        let (shadow_vs_bc, shadow_cutout_vs_bc, shadow_cutout_ps_bc, pr_vs_bc, pr_ps_bc) =
+            std::thread::scope(|s| -> Result<_> {
+                let t0 = s.spawn(|| compile_hlsl(SHADOW_DEPTH_VS_HLSL, "VSMain", "vs_5_0"));
+                let t1 = s.spawn(|| compile_hlsl(SHADOW_CUTOUT_HLSL, "VSMain", "vs_5_0"));
+                let t2 = s.spawn(|| compile_hlsl(SHADOW_CUTOUT_HLSL, "PSMain", "ps_5_0"));
+                let t3 = s.spawn(|| compile_hlsl(PRESENT_HLSL, "VSMain", "vs_5_0"));
+                let pr_ps = compile_hlsl(PRESENT_HLSL, "PSMain", "ps_5_0")?;
+                let join =
+                    |h: std::thread::ScopedJoinHandle<'_, Result<Vec<u8>>>| -> Result<Vec<u8>> {
+                        h.join()
+                            .map_err(|_| anyhow!("HLSL compile worker panicked"))?
+                    };
+                Ok((join(t0)?, join(t1)?, join(t2)?, join(t3)?, pr_ps))
+            })?;
 
         let mut shadow_depth_vs = None;
         let mut shadow_cutout_vs = None;
@@ -328,12 +343,43 @@ impl ShaderCache {
         };
         if !self.shpks.contains_key(&full_path) {
             let bytes = assets
-                .read_bytes(&full_path)
+                .read_shared(&full_path)
                 .with_context(|| format!("Reading ShPk {full_path}"))?;
-            let pkg = ShpkPackage::parse(&full_path, &bytes)?;
+            let pkg = ShpkPackage::parse_shared(&full_path, bytes)?;
             self.shpks.insert(full_path.clone(), pkg);
         }
         Ok(self.shpks.get(&full_path).unwrap())
+    }
+
+    pub fn has_shpk(&self, shpk_path: &str) -> bool {
+        self.get_shpk(shpk_path).is_some()
+    }
+
+    pub fn insert_shpk(&mut self, shpk_path: String, pkg: ShpkPackage) {
+        let full_path = if shpk_path.starts_with("shader/") {
+            shpk_path
+        } else {
+            format!("shader/sm5/shpk/{shpk_path}")
+        };
+        self.shpks.entry(full_path).or_insert(pkg);
+    }
+
+    pub fn has_vs(&self, shpk_path: &str, vs_index: u32) -> bool {
+        self.vs_cache
+            .contains_key(&(shpk_path.to_string(), vs_index))
+    }
+
+    pub fn has_ps(&self, shpk_path: &str, ps_index: u32) -> bool {
+        self.ps_cache
+            .contains_key(&(shpk_path.to_string(), ps_index))
+    }
+
+    pub fn insert_vs(&mut self, shpk_path: String, vs_index: u32, vs: ID3D11VertexShader) {
+        self.vs_cache.entry((shpk_path, vs_index)).or_insert(vs);
+    }
+
+    pub fn insert_ps(&mut self, shpk_path: String, ps_index: u32, ps: ID3D11PixelShader) {
+        self.ps_cache.entry((shpk_path, ps_index)).or_insert(ps);
     }
 
     pub fn get_shpk(&self, shpk_path: &str) -> Option<&ShpkPackage> {
@@ -366,14 +412,14 @@ impl ShaderCache {
         let pkg = self
             .get_shpk(shpk_path)
             .ok_or_else(|| anyhow!("ShPk not loaded: {shpk_path}"))?;
-        let stage = pkg
+        let bytecode = pkg
             .vertex_shaders
-            .get(vs_index as usize)
+            .bytecode(vs_index as usize)
             .ok_or_else(|| anyhow!("VS index {vs_index} out of bounds in {shpk_path}"))?;
         let mut vs = None;
         // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
         unsafe {
-            device.CreateVertexShader(&stage.bytecode, None, Some(&mut vs))?;
+            device.CreateVertexShader(bytecode, None, Some(&mut vs))?;
         }
         let vs = vs.ok_or_else(|| anyhow!("CreateVertexShader returned null"))?;
         self.vs_cache.insert(key, vs.clone());
@@ -393,14 +439,14 @@ impl ShaderCache {
         let pkg = self
             .get_shpk(shpk_path)
             .ok_or_else(|| anyhow!("ShPk not loaded: {shpk_path}"))?;
-        let stage = pkg
+        let bytecode = pkg
             .pixel_shaders
-            .get(ps_index as usize)
+            .bytecode(ps_index as usize)
             .ok_or_else(|| anyhow!("PS index {ps_index} out of bounds in {shpk_path}"))?;
         let mut ps = None;
         // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
         unsafe {
-            device.CreatePixelShader(&stage.bytecode, None, Some(&mut ps))?;
+            device.CreatePixelShader(bytecode, None, Some(&mut ps))?;
         }
         let ps = ps.ok_or_else(|| anyhow!("CreatePixelShader returned null"))?;
         self.ps_cache.insert(key, ps.clone());
@@ -428,10 +474,9 @@ impl ShaderCache {
             .ok_or_else(|| anyhow!("ShPk not loaded: {shpk_path}"))?;
         let vs_bytecode = pkg
             .vertex_shaders
-            .get(vs_index as usize)
+            .bytecode(vs_index as usize)
             .ok_or_else(|| anyhow!("VS index {vs_index} out of bounds in {shpk_path}"))?
-            .bytecode
-            .clone();
+            .to_vec();
 
         let isgn_key = (shpk_path.to_string(), vs_index);
         if !self.isgn_cache.contains_key(&isgn_key) {
@@ -607,7 +652,88 @@ pub fn parse_dxbc_isgn(dxbc: &[u8]) -> Result<Vec<DxbcInputElement>> {
     Ok(Vec::new())
 }
 
+const HLSL_CACHE_VERSION: &[u8] = b"mirage-prism-hlsl-dxbc-v1-opt3\0";
+
+static HLSL_MEM_CACHE: OnceLock<Mutex<HashMap<[u8; 32], Vec<u8>>>> = OnceLock::new();
+static HLSL_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn hlsl_cache_key(source: &str, entry: &str, target: &str) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(HLSL_CACHE_VERSION);
+    hasher.update(target.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(entry.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(source.as_bytes());
+    hasher.finalize().into()
+}
+
+fn hlsl_cache_file(key: &[u8; 32]) -> PathBuf {
+    let mut hex = String::with_capacity(64);
+    for b in key {
+        let _ = write!(hex, "{b:02x}");
+    }
+    std::env::temp_dir()
+        .join("mirage-prism-shader-cache")
+        .join(format!("{hex}.dxbc"))
+}
+
+fn is_valid_dxbc_blob(bytes: &[u8]) -> bool {
+    if bytes.len() < 32 || &bytes[0..4] != b"DXBC" {
+        return false;
+    }
+    let Ok(len_bytes) = <[u8; 4]>::try_from(&bytes[24..28]) else {
+        return false;
+    };
+    u32::from_le_bytes(len_bytes) as usize == bytes.len()
+}
+
+fn try_read_cached_dxbc(key: &[u8; 32]) -> Option<Vec<u8>> {
+    let mem = HLSL_MEM_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = mem.lock()
+        && let Some(hit) = guard.get(key)
+    {
+        return Some(hit.clone());
+    }
+    let path = hlsl_cache_file(key);
+    let bytes = fs::read(&path).ok()?;
+    if !is_valid_dxbc_blob(&bytes) {
+        return None;
+    }
+    if let Ok(mut guard) = mem.lock() {
+        guard.insert(*key, bytes.clone());
+    }
+    Some(bytes)
+}
+
+fn store_cached_dxbc(key: [u8; 32], bytes: &[u8]) {
+    let mem = HLSL_MEM_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(mut guard) = mem.lock() {
+        guard.insert(key, bytes.to_vec());
+    }
+    let path = hlsl_cache_file(&key);
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let seq = HLSL_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!("tmp-{}-{seq}.dxbc", std::process::id()));
+    if fs::write(&tmp, bytes).is_ok() {
+        if fs::rename(&tmp, &path).is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+    } else {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
 pub fn compile_hlsl(source: &str, entry: &str, target: &str) -> Result<Vec<u8>> {
+    let cache_key = hlsl_cache_key(source, entry, target);
+    if let Some(cached) = try_read_cached_dxbc(&cache_key) {
+        return Ok(cached);
+    }
     let entry_c = CString::new(entry)?;
     let target_c = CString::new(target)?;
     let mut code: Option<ID3DBlob> = None;
@@ -648,6 +774,9 @@ pub fn compile_hlsl(source: &str, entry: &str, target: &str) -> Result<Vec<u8>> 
         std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())
             .to_vec()
     };
+    if is_valid_dxbc_blob(&bytes) {
+        store_cached_dxbc(cache_key, &bytes);
+    }
     Ok(bytes)
 }
 

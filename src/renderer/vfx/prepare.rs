@@ -1,8 +1,9 @@
 use crate::assets::GameAssets;
 use crate::assets::avfx::AvfxModel;
 use crate::renderer::gpu_cache::{GpuCache, create_1x1_bgra_srv, create_immutable_buffer};
-use crate::renderer::vfx::native_apricot::NativeApricotShaders;
+use crate::renderer::vfx::native_apricot::{ApricotNeededKinds, NativeApricotShaders};
 use crate::renderer::vfx::shader::VfxVertex;
+use crate::renderer::vfx::shapes::is_shape_emitter;
 use crate::renderer::vfx::sim::VfxClock;
 use crate::renderer::vfx::{VfxGpuMesh, VfxRenderer};
 use crate::scene::VfxInstance;
@@ -30,26 +31,66 @@ impl VfxRenderer {
         width: u32,
         height: u32,
     ) -> Result<Self> {
-        let Programs { vs, ps, layout } = Programs::create(device)?;
+        let white_srv = create_1x1_bgra_srv(device, [255, 255, 255, 255])?;
+        let (programs, buffers, flat_dist_srv, flat_normal_srv, samplers, blend_states, emitters) =
+            std::thread::scope(|s| -> Result<_> {
+                let t_prog = s.spawn(|| Programs::create(device));
+                let t_buf = s.spawn(|| Buffers::create(device));
+                let t_misc = s.spawn(|| -> Result<_> {
+                    Ok((
+                        create_1x1_bgra_srv(device, [128, 128, 128, 255])?,
+                        create_1x1_bgra_srv(device, [255, 128, 128, 255])?,
+                        build_vfx_samplers(device)?,
+                        BlendStates::create(device)?,
+                    ))
+                });
+                let emitters = SceneEmitters::prepare(device, assets, gpu, instances, &white_srv)?;
+                let programs = t_prog
+                    .join()
+                    .map_err(|_| anyhow!("VFX program worker panicked"))??;
+                let buffers = t_buf
+                    .join()
+                    .map_err(|_| anyhow!("VFX buffer worker panicked"))??;
+                let (flat_dist_srv, flat_normal_srv, samplers, blend_states) = t_misc
+                    .join()
+                    .map_err(|_| anyhow!("VFX state worker panicked"))??;
+                Ok((
+                    programs,
+                    buffers,
+                    flat_dist_srv,
+                    flat_normal_srv,
+                    samplers,
+                    blend_states,
+                    emitters,
+                ))
+            })?;
+        let Programs { vs, ps, layout } = programs;
         let Buffers {
             dynamic_vb,
             draw_id_vb,
             cb_frame,
             draw_buf,
             draw_srv,
-        } = Buffers::create(device)?;
-        let white_srv = create_1x1_bgra_srv(device, [255, 255, 255, 255])?;
-        let flat_dist_srv = create_1x1_bgra_srv(device, [128, 128, 128, 255])?;
-        let flat_normal_srv = create_1x1_bgra_srv(device, [255, 128, 128, 255])?;
-        let samplers = build_vfx_samplers(device)?;
-        let blend_states = BlendStates::create(device)?;
-        let native_apricot = NativeApricotShaders::load(device, assets, width, height)?;
+        } = buffers;
         let SceneEmitters {
             parent_anims,
             model_draws,
             quad_emitters,
             decal_draws,
-        } = SceneEmitters::prepare(device, assets, gpu, instances, &white_srv)?;
+        } = emitters;
+        let needed_apricot = ApricotNeededKinds {
+            powder: quad_emitters.iter().any(|em| !is_shape_emitter(em)),
+            shape: quad_emitters.iter().any(is_shape_emitter),
+            model: model_draws.iter().any(|md| !md.is_light_model),
+            light_model: model_draws.iter().any(|md| md.is_light_model),
+            decal: decal_draws.iter().any(|dd| !dd.gbuffer_decal),
+            gbuffer_decal: decal_draws.iter().any(|dd| dd.gbuffer_decal),
+        };
+        let native_apricot =
+            NativeApricotShaders::load(device, assets, width, height, needed_apricot)?;
+        // Transient raw SqPack and prefetched MTRL buffers are no longer needed once VFX init ends.
+        gpu.clear_prefetch_cache();
+        assets.clear_raw_cache();
         let emitter_count = model_draws.len() + quad_emitters.len() + decal_draws.len();
         Ok(Self {
             vs,

@@ -2,35 +2,28 @@ mod env_slices;
 mod textures;
 pub(crate) use env_slices::EnvSlicePlan;
 
-use std::collections::HashMap;
-use std::ffi::c_void;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
-use physis::Platform;
-use physis::ReadableFile;
-use physis::tex::{Texture, TextureFormat};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_INDEX_BUFFER, D3D11_BIND_VERTEX_BUFFER,
-    D3D11_SUBRESOURCE_DATA, ID3D11Buffer, ID3D11Device, ID3D11PixelShader, ID3D11SamplerState,
-    ID3D11ShaderResourceView, ID3D11VertexShader,
-};
-use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8X8_UNORM, DXGI_FORMAT_BC1_UNORM,
-    DXGI_FORMAT_BC2_UNORM, DXGI_FORMAT_BC3_UNORM, DXGI_FORMAT_BC4_UNORM, DXGI_FORMAT_BC5_UNORM,
-    DXGI_FORMAT_BC7_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
+    D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_INDEX_BUFFER, D3D11_BIND_VERTEX_BUFFER, ID3D11Buffer,
+    ID3D11Device, ID3D11PixelShader, ID3D11SamplerState, ID3D11ShaderResourceView,
+    ID3D11VertexShader,
 };
 
-use crate::assets::GameAssets;
 use crate::assets::mdl::{RawMdl, RawMesh};
 use crate::assets::mtrl::MtrlFile;
 use crate::assets::shpk::{
     NodePass, PASS_G_OPAQUE, PASS_G_SEMITRANSPARENCY, PASS_LIGHTING_SEMITRANSPARENCY, PASS_WATER,
-    StageResource, WATER_KEY_GET_RLR, WATER_VAL_RLR_ON, build_bg_scene_overrides,
+    ShpkPackage, StageResource, WATER_KEY_GET_RLR, WATER_VAL_RLR_ON, build_bg_scene_overrides,
 };
+use crate::assets::{GameAssets, SqPackLocation, normalize_path};
 use crate::renderer::shaders::ShaderCache;
 
 #[cfg(test)]
 pub use textures::{BLUE_NOISE_PATHS, SYSTEM_TEXTURE_PATHS};
+use textures::{Decoded2dTex, create_2d_tex_from_bytes};
 pub use textures::{
     SystemTextures, create_1x1_bgra_srv, create_2d_srv, create_aniso_sampler,
     create_immutable_buffer, load_cubemap_array_srv, load_multi_cubemap_array_srv,
@@ -211,6 +204,7 @@ pub struct GpuCache {
     pub default_wrap_sampler: ID3D11SamplerState,
     pub total_tex_bytes: usize,
     pub skipped_materials: Vec<String>,
+    prefetched_mtrls: HashMap<String, MtrlFile>,
 }
 
 type BuiltPassBinding = (
@@ -218,6 +212,341 @@ type BuiltPassBinding = (
     Option<ID3D11ShaderResourceView>,
     Option<ID3D11SamplerState>,
 );
+
+struct SelectedMaterialPasses {
+    primary: NodePass,
+    g_semi: Option<NodePass>,
+    l_semi: Option<NodePass>,
+    rlr: Option<NodePass>,
+}
+
+fn prefetch_worker_count(item_count: usize) -> usize {
+    let hw = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8);
+    hw.min(item_count.max(1))
+}
+
+fn shpk_full_path(shpk_name: &str) -> String {
+    if shpk_name.starts_with("shader/") {
+        shpk_name.to_string()
+    } else {
+        format!("shader/sm5/shpk/{shpk_name}")
+    }
+}
+
+fn select_material_passes(
+    pkg: &ShpkPackage,
+    mtrl: &MtrlFile,
+    shpk_path: &str,
+    enable_dither: bool,
+    movable: bool,
+) -> Option<SelectedMaterialPasses> {
+    let is_water = shpk_path.ends_with("water.shpk");
+    let is_lightshaft = shpk_path.ends_with("lightshaft.shpk");
+    let is_decal = shpk_path.ends_with("bgdecal.shpk");
+    let subview_main = [
+        crate::assets::xiv_crc("Default"),
+        crate::assets::xiv_crc("SUB_VIEW_MAIN"),
+    ];
+    let primary = if is_water {
+        pkg.select_pass_by_id(&[], &mtrl.shader_keys, PASS_WATER)
+            .or_else(|| pkg.select_main_pass(&mtrl.shader_keys))
+    } else if !is_lightshaft && !is_decal && (mtrl.has_additional_data || enable_dither || movable)
+    {
+        let mut attempts: Vec<(bool, bool, bool)> = Vec::with_capacity(6);
+        if mtrl.has_additional_data {
+            attempts.push((true, enable_dither, movable));
+        }
+        attempts.push((false, enable_dither, movable));
+        if enable_dither && movable {
+            attempts.push((false, false, movable));
+            attempts.push((false, enable_dither, false));
+        }
+        if mtrl.has_additional_data && (enable_dither || movable) {
+            attempts.push((true, false, false));
+        }
+        if enable_dither || movable {
+            attempts.push((false, false, false));
+        }
+
+        let mut chosen = None;
+        for (par, dit, mov) in attempts {
+            let ov = build_bg_scene_overrides(mtrl.data_flags, par, dit, mov);
+            if pkg
+                .select_node_with_scene_keys(&ov, &mtrl.shader_keys, subview_main)
+                .is_some()
+            {
+                chosen = pkg.select_main_pass_with_scene_keys(&ov, &mtrl.shader_keys);
+                if chosen.is_some() {
+                    break;
+                }
+            }
+        }
+        chosen.or_else(|| pkg.select_main_pass(&mtrl.shader_keys))
+    } else {
+        pkg.select_main_pass(&mtrl.shader_keys)
+    }?;
+    let (g_semi, l_semi, rlr) = if is_water {
+        (
+            pkg.select_pass_by_id(&[], &mtrl.shader_keys, PASS_G_SEMITRANSPARENCY),
+            pkg.select_pass_by_id(&[], &mtrl.shader_keys, PASS_LIGHTING_SEMITRANSPARENCY),
+            pkg.select_pass_by_id(
+                &[(WATER_KEY_GET_RLR, WATER_VAL_RLR_ON)],
+                &mtrl.shader_keys,
+                PASS_WATER,
+            ),
+        )
+    } else {
+        (None, None, None)
+    };
+    Some(SelectedMaterialPasses {
+        primary,
+        g_semi,
+        l_semi,
+        rlr,
+    })
+}
+
+#[derive(Default)]
+struct MaterialPrefetchTargets {
+    vs: BTreeSet<(String, u32)>,
+    ps: BTreeSet<(String, u32)>,
+    texs: BTreeSet<String>,
+}
+
+fn collect_pass_resources(
+    pkg: &ShpkPackage,
+    mtrl: &MtrlFile,
+    shpk_path: &str,
+    pass: NodePass,
+    shaders: &ShaderCache,
+    existing_textures: &HashMap<String, ID3D11ShaderResourceView>,
+    targets: &mut MaterialPrefetchTargets,
+) -> bool {
+    if pkg.vertex_shaders.get(pass.vs_index as usize).is_none() {
+        return false;
+    }
+    let Some(ps_stage) = pkg.pixel_shaders.get(pass.ps_index as usize) else {
+        return false;
+    };
+    if !shaders.has_vs(shpk_path, pass.vs_index) {
+        targets.vs.insert((shpk_path.to_string(), pass.vs_index));
+    }
+    if !shaders.has_ps(shpk_path, pass.ps_index) {
+        targets.ps.insert((shpk_path.to_string(), pass.ps_index));
+    }
+    let mut slot_filled = [false; 16];
+    for decl in &ps_stage.samplers {
+        let slot = usize::from(decl.slot);
+        if slot >= 16 {
+            continue;
+        }
+        if let Some(ms) = mtrl.samplers.iter().find(|s| s.id == decl.id)
+            && !slot_filled[slot]
+            && let Some(tex_path) = mtrl.texture_paths.get(usize::from(ms.texture_index))
+            && !tex_path.is_empty()
+        {
+            slot_filled[slot] = true;
+            if !existing_textures.contains_key(tex_path) {
+                targets.texs.insert(tex_path.clone());
+            }
+        }
+    }
+    for decl in &ps_stage.textures {
+        let slot = usize::from(decl.slot);
+        if slot >= 16 {
+            continue;
+        }
+        if let Some(ms) = mtrl.samplers.iter().find(|s| s.id == decl.id)
+            && let Some(tex_path) = mtrl.texture_paths.get(usize::from(ms.texture_index))
+            && !tex_path.is_empty()
+            && !existing_textures.contains_key(tex_path)
+        {
+            targets.texs.insert(tex_path.clone());
+        }
+    }
+    true
+}
+
+fn prefetch_mtrl_files(
+    fast: &Arc<crate::assets::FastSqPack>,
+    unique_mtrls: Vec<String>,
+) -> Result<Vec<(String, MtrlFile)>> {
+    if unique_mtrls.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut jobs: Vec<(usize, String, Option<SqPackLocation>)> = unique_mtrls
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let loc = fast.locate(&normalize_path(&p));
+            (i, p, loc)
+        })
+        .collect();
+    jobs.sort_by(|a, b| {
+        let ka = a.2.as_ref().map(|l| (l.dat_path.as_path(), l.offset));
+        let kb = b.2.as_ref().map(|l| (l.dat_path.as_path(), l.offset));
+        ka.cmp(&kb).then_with(|| a.0.cmp(&b.0))
+    });
+    let workers = prefetch_worker_count(jobs.len());
+    let chunk_size = jobs.len().div_ceil(workers);
+    let mut parsed_mtrls: Vec<(usize, String, Result<MtrlFile>)> = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(workers);
+        for chunk in jobs.chunks(chunk_size) {
+            handles.push(s.spawn(move || {
+                let mut pool = fast.new_reader_pool();
+                let mut out = Vec::with_capacity(chunk.len());
+                for (orig_idx, path, loc) in chunk {
+                    let res = match loc {
+                        Some(loc) => fast
+                            .read_location(loc, &mut pool)
+                            .with_context(|| format!("Reading MTRL {path}"))
+                            .and_then(|bytes| {
+                                MtrlFile::parse(&bytes)
+                                    .with_context(|| format!("Parsing MTRL {path}"))
+                            }),
+                        None => Err(anyhow!("Reading MTRL {path}: not found")),
+                    };
+                    out.push((*orig_idx, path.clone(), res));
+                }
+                out
+            }));
+        }
+        let mut all = Vec::with_capacity(jobs.len());
+        for h in handles {
+            all.extend(h.join().expect("MTRL prefetch worker panicked"));
+        }
+        all
+    });
+    parsed_mtrls.sort_by_key(|(idx, _, _)| *idx);
+    let mut out = Vec::with_capacity(parsed_mtrls.len());
+    for (_, path, res) in parsed_mtrls {
+        out.push((path, res?));
+    }
+    Ok(out)
+}
+
+fn prefetch_shpk_files(
+    fast: &Arc<crate::assets::FastSqPack>,
+    unique_shpks: Vec<String>,
+) -> Result<Vec<(String, ShpkPackage)>> {
+    if unique_shpks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let workers = prefetch_worker_count(unique_shpks.len());
+    let chunk_size = unique_shpks.len().div_ceil(workers);
+    let mut loaded: Vec<(usize, String, Result<ShpkPackage>)> = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(workers);
+        for (ci, chunk) in unique_shpks.chunks(chunk_size).enumerate() {
+            let base_idx = ci * chunk_size;
+            handles.push(s.spawn(move || {
+                let mut pool = fast.new_reader_pool();
+                let mut out = Vec::with_capacity(chunk.len());
+                for (off, path) in chunk.iter().enumerate() {
+                    let res = fast
+                        .read_with_pool(&normalize_path(path), &mut pool)
+                        .with_context(|| format!("Reading ShPk {path}"))
+                        .and_then(|bytes| ShpkPackage::parse_shared(path, Arc::from(bytes)));
+                    out.push((base_idx + off, path.clone(), res));
+                }
+                out
+            }));
+        }
+        let mut all = Vec::with_capacity(unique_shpks.len());
+        for h in handles {
+            all.extend(h.join().expect("ShPk prefetch worker panicked"));
+        }
+        all
+    });
+    loaded.sort_by_key(|(idx, _, _)| *idx);
+    let mut out = Vec::with_capacity(loaded.len());
+    for (_, path, res) in loaded {
+        out.push((path, res?));
+    }
+    Ok(out)
+}
+
+fn create_vs_batch(
+    device: &ID3D11Device,
+    shaders: &ShaderCache,
+    jobs: Vec<(String, u32)>,
+) -> Result<Vec<(String, u32, ID3D11VertexShader)>> {
+    let mut out = Vec::with_capacity(jobs.len());
+    for (shpk_path, vs_idx) in jobs {
+        let pkg = shaders
+            .get_shpk(&shpk_path)
+            .ok_or_else(|| anyhow!("ShPk not loaded: {shpk_path}"))?;
+        let bc = pkg
+            .vertex_shaders
+            .bytecode(vs_idx as usize)
+            .ok_or_else(|| anyhow!("VS index {vs_idx} out of bounds in {shpk_path}"))?;
+        let mut vs = None;
+        // SAFETY: ID3D11Device::CreateVertexShader is free-threaded; bytecode slice stays live during creation.
+        unsafe {
+            device.CreateVertexShader(bc, None, Some(&mut vs))?;
+        }
+        out.push((
+            shpk_path,
+            vs_idx,
+            vs.ok_or_else(|| anyhow!("CreateVertexShader returned null"))?,
+        ));
+    }
+    Ok(out)
+}
+
+fn create_ps_batch(
+    device: &ID3D11Device,
+    shaders: &ShaderCache,
+    jobs: Vec<(String, u32)>,
+) -> Result<Vec<(String, u32, ID3D11PixelShader)>> {
+    let mut out = Vec::with_capacity(jobs.len());
+    for (shpk_path, ps_idx) in jobs {
+        let pkg = shaders
+            .get_shpk(&shpk_path)
+            .ok_or_else(|| anyhow!("ShPk not loaded: {shpk_path}"))?;
+        let bc = pkg
+            .pixel_shaders
+            .bytecode(ps_idx as usize)
+            .ok_or_else(|| anyhow!("PS index {ps_idx} out of bounds in {shpk_path}"))?;
+        let mut ps = None;
+        // SAFETY: ID3D11Device::CreatePixelShader is free-threaded; bytecode slice stays live during creation.
+        unsafe {
+            device.CreatePixelShader(bc, None, Some(&mut ps))?;
+        }
+        out.push((
+            shpk_path,
+            ps_idx,
+            ps.ok_or_else(|| anyhow!("CreatePixelShader returned null"))?,
+        ));
+    }
+    Ok(out)
+}
+
+fn create_gpu_model_from_bytes(
+    device: &ID3D11Device,
+    mdl_path: &str,
+    bytes: &[u8],
+) -> Result<GpuModel> {
+    let raw = RawMdl::parse(bytes).with_context(|| format!("Parsing MDL {mdl_path}"))?;
+    let vb_bytes = if raw.lod0_vb.is_empty() {
+        &[0u8; 16][..]
+    } else {
+        &raw.lod0_vb
+    };
+    let ib_bytes = if raw.lod0_ib.is_empty() {
+        &[0u8; 16][..]
+    } else {
+        &raw.lod0_ib
+    };
+    let vb = create_immutable_buffer(device, vb_bytes, D3D11_BIND_VERTEX_BUFFER.0 as u32, 0, 0)?;
+    let ib = create_immutable_buffer(device, ib_bytes, D3D11_BIND_INDEX_BUFFER.0 as u32, 0, 0)?;
+    Ok(GpuModel {
+        vb,
+        ib,
+        meshes: raw.meshes,
+    })
+}
 
 fn extract_water_refraction_color(cb_bytes: &[u8]) -> [f32; 3] {
     // Verified `water.shpk PS[2]`: refraction/tint RGB resides at byte offset 128..140 (`cb0[8].xyz`).
@@ -271,7 +600,269 @@ impl GpuCache {
             default_wrap_sampler,
             total_tex_bytes: 0,
             skipped_materials: Vec::new(),
+            prefetched_mtrls: HashMap::new(),
         })
+    }
+
+    pub fn clear_prefetch_cache(&mut self) {
+        self.prefetched_mtrls.clear();
+        self.prefetched_mtrls.shrink_to_fit();
+    }
+
+    fn prefetch_scene_models(
+        &mut self,
+        device: &ID3D11Device,
+        assets: &mut GameAssets,
+    ) -> Result<()> {
+        let manifest = assets.take_scene_mdl_manifest();
+        if manifest.is_empty() {
+            return Ok(());
+        }
+        let fast = assets.fast_sqpack();
+        let mut jobs: Vec<(usize, String, Option<SqPackLocation>)> = manifest
+            .into_iter()
+            .filter(|p| !self.models.contains_key(p))
+            .enumerate()
+            .map(|(orig_idx, path)| {
+                let loc = fast.locate(&normalize_path(&path));
+                (orig_idx, path, loc)
+            })
+            .collect();
+        if jobs.is_empty() {
+            return Ok(());
+        }
+        jobs.sort_by(|a, b| {
+            let ka = a.2.as_ref().map(|l| (l.dat_path.as_path(), l.offset));
+            let kb = b.2.as_ref().map(|l| (l.dat_path.as_path(), l.offset));
+            ka.cmp(&kb).then_with(|| a.0.cmp(&b.0))
+        });
+
+        let workers = prefetch_worker_count(jobs.len());
+        let chunk_size = jobs.len().div_ceil(workers);
+        let mut results: Vec<(usize, String, Result<GpuModel>)> = std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(workers);
+            for chunk in jobs.chunks(chunk_size) {
+                let fast_ref = &fast;
+                handles.push(s.spawn(move || {
+                    let mut pool = fast_ref.new_reader_pool();
+                    let mut out = Vec::with_capacity(chunk.len());
+                    for (orig_idx, path, loc) in chunk {
+                        let res = match loc {
+                            Some(loc) => fast_ref
+                                .read_location(loc, &mut pool)
+                                .with_context(|| format!("Reading MDL {path}"))
+                                .and_then(|bytes| {
+                                    create_gpu_model_from_bytes(device, path, &bytes)
+                                }),
+                            None => Err(anyhow!("Reading MDL {path}: not found in SqPack")),
+                        };
+                        out.push((*orig_idx, path.clone(), res));
+                    }
+                    out
+                }));
+            }
+            let mut all = Vec::with_capacity(jobs.len());
+            for h in handles {
+                all.extend(h.join().expect("MDL prefetch worker panicked"));
+            }
+            all
+        });
+        results.sort_by_key(|(idx, _, _)| *idx);
+        for (_, path, res) in results {
+            self.models.insert(path, res?);
+        }
+        Ok(())
+    }
+
+    pub fn prefetch_textures(
+        &mut self,
+        device: &ID3D11Device,
+        assets: &GameAssets,
+        paths: &[String],
+    ) -> Result<()> {
+        let mut unique: Vec<String> = Vec::new();
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        for p in paths {
+            if !p.is_empty() && !self.textures.contains_key(p) && seen.insert(p.as_str()) {
+                unique.push(p.clone());
+            }
+        }
+        if unique.is_empty() {
+            return Ok(());
+        }
+        let fast = assets.fast_sqpack();
+        let mut jobs: Vec<(usize, String, Option<SqPackLocation>)> = unique
+            .into_iter()
+            .enumerate()
+            .map(|(orig_idx, path)| {
+                let loc = fast.locate(&normalize_path(&path));
+                (orig_idx, path, loc)
+            })
+            .collect();
+        jobs.sort_by(|a, b| {
+            let ka = a.2.as_ref().map(|l| (l.dat_path.as_path(), l.offset));
+            let kb = b.2.as_ref().map(|l| (l.dat_path.as_path(), l.offset));
+            ka.cmp(&kb).then_with(|| a.0.cmp(&b.0))
+        });
+
+        let workers = prefetch_worker_count(jobs.len());
+        let chunk_size = jobs.len().div_ceil(workers);
+        let mut results: Vec<(usize, String, Result<Option<Decoded2dTex>>)> =
+            std::thread::scope(|s| {
+                let mut handles = Vec::with_capacity(workers);
+                for chunk in jobs.chunks(chunk_size) {
+                    let fast_ref = &fast;
+                    handles.push(s.spawn(move || {
+                        let mut pool = fast_ref.new_reader_pool();
+                        let mut out = Vec::with_capacity(chunk.len());
+                        for (orig_idx, path, loc) in chunk {
+                            let res = match loc {
+                                Some(loc) => match fast_ref.read_location(loc, &mut pool) {
+                                    Ok(bytes) => {
+                                        create_2d_tex_from_bytes(device, path, &bytes).map(Some)
+                                    }
+                                    Err(_) => Ok(None),
+                                },
+                                None => Ok(None),
+                            };
+                            out.push((*orig_idx, path.clone(), res));
+                        }
+                        out
+                    }));
+                }
+                let mut all = Vec::with_capacity(jobs.len());
+                for h in handles {
+                    all.extend(h.join().expect("TEX prefetch worker panicked"));
+                }
+                all
+            });
+        results.sort_by_key(|(idx, _, _)| *idx);
+        for (_, tex_path, res) in results {
+            match res? {
+                Some(Decoded2dTex::Created { srv, gpu_bytes }) => {
+                    self.total_tex_bytes += gpu_bytes;
+                    self.textures.insert(tex_path, srv);
+                }
+                Some(Decoded2dTex::UnsupportedFormat(raw_fmt)) => {
+                    eprintln!(
+                        "[gpu_cache] warning: unsupported TEX format 0x{raw_fmt:X} for {tex_path}"
+                    );
+                    self.textures.insert(tex_path, self.white_srv.clone());
+                }
+                Some(Decoded2dTex::EmptyMip0) => {
+                    eprintln!("[gpu_cache] warning: empty/truncated mip0 for {tex_path}");
+                    self.textures.insert(tex_path, self.white_srv.clone());
+                }
+                None => {
+                    eprintln!("[gpu_cache] warning: missing texture {tex_path}, using fallback");
+                    self.textures.insert(tex_path, self.white_srv.clone());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn prefetch_scene_materials(
+        &mut self,
+        device: &ID3D11Device,
+        assets: &mut GameAssets,
+        shaders: &mut ShaderCache,
+    ) -> Result<()> {
+        let manifest = assets.take_scene_mtrl_manifest();
+        if manifest.is_empty() {
+            return Ok(());
+        }
+        let fast = assets.fast_sqpack();
+
+        let unique_mtrls: Vec<String> = manifest
+            .iter()
+            .map(|(p, _, _)| p.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter(|p| !self.prefetched_mtrls.contains_key(p))
+            .collect();
+        for (path, mtrl) in prefetch_mtrl_files(&fast, unique_mtrls)? {
+            self.prefetched_mtrls.insert(path, mtrl);
+        }
+
+        let unique_shpks: Vec<String> = self
+            .prefetched_mtrls
+            .values()
+            .map(|m| shpk_full_path(&m.shpk_name))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter(|p| !shaders.has_shpk(p))
+            .collect();
+        for (path, pkg) in prefetch_shpk_files(&fast, unique_shpks)? {
+            shaders.insert_shpk(path, pkg);
+        }
+
+        let mut targets = MaterialPrefetchTargets::default();
+        for (mtrl_path, enable_dither, movable) in &manifest {
+            let Some(mtrl) = self.prefetched_mtrls.get(mtrl_path) else {
+                continue;
+            };
+            let shpk_path = shpk_full_path(&mtrl.shpk_name);
+            let Some(pkg) = shaders.get_shpk(&shpk_path) else {
+                continue;
+            };
+            let Some(selected) =
+                select_material_passes(pkg, mtrl, &shpk_path, *enable_dither, *movable)
+            else {
+                continue;
+            };
+            if !collect_pass_resources(
+                pkg,
+                mtrl,
+                &shpk_path,
+                selected.primary,
+                shaders,
+                &self.textures,
+                &mut targets,
+            ) {
+                continue;
+            }
+            for extra in [selected.g_semi, selected.l_semi, selected.rlr]
+                .into_iter()
+                .flatten()
+            {
+                let _ = collect_pass_resources(
+                    pkg,
+                    mtrl,
+                    &shpk_path,
+                    extra,
+                    shaders,
+                    &self.textures,
+                    &mut targets,
+                );
+            }
+        }
+
+        let vs_jobs: Vec<(String, u32)> = targets.vs.into_iter().collect();
+        let ps_jobs: Vec<(String, u32)> = targets.ps.into_iter().collect();
+        let tex_paths: Vec<String> = targets.texs.into_iter().collect();
+
+        let (created_vs, created_ps) = std::thread::scope(|s| -> Result<_> {
+            let shaders_ref = &*shaders;
+            let vs_handle = s.spawn(move || create_vs_batch(device, shaders_ref, vs_jobs));
+            let ps_handle = s.spawn(move || create_ps_batch(device, shaders_ref, ps_jobs));
+            self.prefetch_textures(device, assets, &tex_paths)?;
+            let vs_res = vs_handle
+                .join()
+                .map_err(|_| anyhow!("VS creation worker panicked"))??;
+            let ps_res = ps_handle
+                .join()
+                .map_err(|_| anyhow!("PS creation worker panicked"))??;
+            Ok((vs_res, ps_res))
+        })?;
+
+        for (shpk_path, vs_idx, vs) in created_vs {
+            shaders.insert_vs(shpk_path, vs_idx, vs);
+        }
+        for (shpk_path, ps_idx, ps) in created_ps {
+            shaders.insert_ps(shpk_path, ps_idx, ps);
+        }
+        Ok(())
     }
 
     pub fn get_or_load_model(
@@ -280,33 +871,13 @@ impl GpuCache {
         assets: &mut GameAssets,
         mdl_path: &str,
     ) -> Result<&GpuModel> {
+        self.prefetch_scene_models(device, assets)?;
         if !self.models.contains_key(mdl_path) {
             let bytes = assets
-                .read_bytes(mdl_path)
+                .read_uncached(mdl_path)
                 .with_context(|| format!("Reading MDL {mdl_path}"))?;
-            let raw = RawMdl::parse(&bytes).with_context(|| format!("Parsing MDL {mdl_path}"))?;
-            let vb_bytes = if raw.lod0_vb.is_empty() {
-                &[0u8; 16][..]
-            } else {
-                &raw.lod0_vb
-            };
-            let ib_bytes = if raw.lod0_ib.is_empty() {
-                &[0u8; 16][..]
-            } else {
-                &raw.lod0_ib
-            };
-            let vb =
-                create_immutable_buffer(device, vb_bytes, D3D11_BIND_VERTEX_BUFFER.0 as u32, 0, 0)?;
-            let ib =
-                create_immutable_buffer(device, ib_bytes, D3D11_BIND_INDEX_BUFFER.0 as u32, 0, 0)?;
-            self.models.insert(
-                mdl_path.to_string(),
-                GpuModel {
-                    vb,
-                    ib,
-                    meshes: raw.meshes,
-                },
-            );
+            let model = create_gpu_model_from_bytes(device, mdl_path, &bytes)?;
+            self.models.insert(mdl_path.to_string(), model);
         }
         Ok(self.models.get(mdl_path).unwrap())
     }
@@ -334,6 +905,7 @@ impl GpuCache {
         enable_dither: bool,
         movable: bool,
     ) -> Result<Option<&GpuMaterial>> {
+        self.prefetch_scene_materials(device, assets, shaders)?;
         let key = (mtrl_path.to_string(), enable_dither, movable);
         if !self.materials.contains_key(&key) {
             let loaded =
@@ -519,10 +1091,6 @@ impl GpuCache {
         Ok(Some((binding, cutout_srv, cutout_sampler)))
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "remediation: split material creation and per-pass binding preparation"
-    )]
     fn build_material(
         &mut self,
         device: &ID3D11Device,
@@ -532,87 +1100,39 @@ impl GpuCache {
         enable_dither: bool,
         movable: bool,
     ) -> Result<Option<GpuMaterial>> {
-        let bytes = assets
-            .read_bytes(mtrl_path)
-            .with_context(|| format!("Reading MTRL {mtrl_path}"))?;
-        let mtrl = MtrlFile::parse(&bytes).with_context(|| format!("Parsing MTRL {mtrl_path}"))?;
-
-        let shpk_path = if mtrl.shpk_name.starts_with("shader/") {
-            mtrl.shpk_name.clone()
+        let mtrl = if let Some(cached) = self.prefetched_mtrls.get(mtrl_path) {
+            cached.clone()
         } else {
-            format!("shader/sm5/shpk/{}", mtrl.shpk_name)
+            let bytes = assets
+                .read_bytes(mtrl_path)
+                .with_context(|| format!("Reading MTRL {mtrl_path}"))?;
+            MtrlFile::parse(&bytes).with_context(|| format!("Parsing MTRL {mtrl_path}"))?
         };
+
+        let shpk_path = shpk_full_path(&mtrl.shpk_name);
         shaders.load_shpk(assets, &shpk_path)?;
 
         let is_water = shpk_path.ends_with("water.shpk");
         let is_lightshaft = shpk_path.ends_with("lightshaft.shpk");
         let is_decal = shpk_path.ends_with("bgdecal.shpk");
-        let (pass, material_cb_bytes, g_semi_pass, l_semi_pass, rlr_pass) = {
+        let (selected, material_cb_bytes) = {
             let pkg = shaders
                 .get_shpk(&shpk_path)
                 .ok_or_else(|| anyhow!("Missing loaded shpk {shpk_path}"))?;
-            let subview_main = [
-                crate::assets::xiv_crc("Default"),
-                crate::assets::xiv_crc("SUB_VIEW_MAIN"),
-            ];
-            let primary = if is_water {
-                pkg.select_pass_by_id(&[], &mtrl.shader_keys, PASS_WATER)
-                    .or_else(|| pkg.select_main_pass(&mtrl.shader_keys))
-            } else if !is_lightshaft
-                && !is_decal
-                && (mtrl.has_additional_data || enable_dither || movable)
-            {
-                let mut attempts: Vec<(bool, bool, bool)> = Vec::with_capacity(6);
-                if mtrl.has_additional_data {
-                    attempts.push((true, enable_dither, movable));
-                }
-                attempts.push((false, enable_dither, movable));
-                if enable_dither && movable {
-                    attempts.push((false, false, movable));
-                    attempts.push((false, enable_dither, false));
-                }
-                if mtrl.has_additional_data && (enable_dither || movable) {
-                    attempts.push((true, false, false));
-                }
-                if enable_dither || movable {
-                    attempts.push((false, false, false));
-                }
-
-                let mut chosen = None;
-                for (par, dit, mov) in attempts {
-                    let ov = build_bg_scene_overrides(mtrl.data_flags, par, dit, mov);
-                    if pkg
-                        .select_node_with_scene_keys(&ov, &mtrl.shader_keys, subview_main)
-                        .is_some()
-                    {
-                        chosen = pkg.select_main_pass_with_scene_keys(&ov, &mtrl.shader_keys);
-                        if chosen.is_some() {
-                            break;
-                        }
-                    }
-                }
-                chosen.or_else(|| pkg.select_main_pass(&mtrl.shader_keys))
-            } else {
-                pkg.select_main_pass(&mtrl.shader_keys)
-            };
-            let Some(pass) = primary else {
+            let Some(selected) =
+                select_material_passes(pkg, &mtrl, &shpk_path, enable_dither, movable)
+            else {
                 return Ok(None);
             };
             let cb_bytes = pkg.build_material_cb(&mtrl.constants, &mtrl.shader_values);
-            if is_water {
-                let g_semi = pkg.select_pass_by_id(&[], &mtrl.shader_keys, PASS_G_SEMITRANSPARENCY);
-                let l_semi =
-                    pkg.select_pass_by_id(&[], &mtrl.shader_keys, PASS_LIGHTING_SEMITRANSPARENCY);
-                let rlr = pkg.select_pass_by_id(
-                    &[(WATER_KEY_GET_RLR, WATER_VAL_RLR_ON)],
-                    &mtrl.shader_keys,
-                    PASS_WATER,
-                );
-                (pass, cb_bytes, g_semi, l_semi, rlr)
-            } else {
-                (pass, cb_bytes, None, None, None)
-            }
+            (selected, cb_bytes)
         };
+        let SelectedMaterialPasses {
+            primary: pass,
+            g_semi: g_semi_pass,
+            l_semi: l_semi_pass,
+            rlr: rlr_pass,
+        } = selected;
 
         let Some((main_bind, cutout_srv, cutout_sampler)) =
             self.build_pass_binding(device, assets, shaders, &mtrl, &shpk_path, pass, true)?
@@ -734,114 +1254,32 @@ impl GpuCache {
             return Ok(srv.clone());
         }
 
-        let Some(bytes) = assets.try_read_bytes(tex_path) else {
+        let Some(bytes) = assets.try_read_uncached(tex_path) else {
             eprintln!("[gpu_cache] warning: missing texture {tex_path}, using fallback");
             self.textures
                 .insert(tex_path.to_string(), self.white_srv.clone());
             return Ok(self.white_srv.clone());
         };
-        let tex = Texture::from_existing(Platform::Win32, &bytes)
-            .map_err(|e| anyhow!("Parsing TEX {tex_path}: {e:?}"))?;
-
-        let is_a8 = tex.format == TextureFormat::A8_UNORM;
-        let (dxgi_fmt, bc_block_bytes, pixel_bytes) = match tex.format {
-            TextureFormat::BC1_UNORM => (DXGI_FORMAT_BC1_UNORM, Some(8u32), 0u32),
-            TextureFormat::BC2_UNORM => (DXGI_FORMAT_BC2_UNORM, Some(16), 0),
-            TextureFormat::BC3_UNORM => (DXGI_FORMAT_BC3_UNORM, Some(16), 0),
-            TextureFormat::BC4_UNORM => (DXGI_FORMAT_BC4_UNORM, Some(8), 0),
-            TextureFormat::BC5_UNORM => (DXGI_FORMAT_BC5_UNORM, Some(16), 0),
-            TextureFormat::BC7_UNORM => (DXGI_FORMAT_BC7_UNORM, Some(16), 0),
-            TextureFormat::B8G8R8A8_UNORM | TextureFormat::A8_UNORM => {
-                (DXGI_FORMAT_B8G8R8A8_UNORM, None, 4)
+        match create_2d_tex_from_bytes(device, tex_path, &bytes)? {
+            Decoded2dTex::Created { srv, gpu_bytes } => {
+                self.total_tex_bytes += gpu_bytes;
+                self.textures.insert(tex_path.to_string(), srv.clone());
+                Ok(srv)
             }
-            TextureFormat::B8G8R8X8_UNORM => (DXGI_FORMAT_B8G8R8X8_UNORM, None, 4),
-            TextureFormat::R8_UNORM | TextureFormat::L8_UNORM => (DXGI_FORMAT_R8_UNORM, None, 1),
-            TextureFormat::R16G16B16A16_FLOAT => (DXGI_FORMAT_R16G16B16A16_FLOAT, None, 8),
-            other => {
+            Decoded2dTex::UnsupportedFormat(raw_fmt) => {
                 eprintln!(
-                    "[gpu_cache] warning: unsupported TEX format {:?} for {tex_path}",
-                    other
+                    "[gpu_cache] warning: unsupported TEX format 0x{raw_fmt:X} for {tex_path}"
                 );
                 self.textures
                     .insert(tex_path.to_string(), self.white_srv.clone());
-                return Ok(self.white_srv.clone());
+                Ok(self.white_srv.clone())
             }
-        };
-
-        let mut expanded_mips: Vec<Vec<u8>> = Vec::with_capacity(if is_a8 {
-            usize::from(tex.mip_levels)
-        } else {
-            0
-        });
-        let mut subresources = Vec::new();
-        let mut tex_gpu_bytes = 0usize;
-        for mip in 0..tex.mip_levels {
-            let Some(slice) = tex.slice(mip, 0) else {
-                break;
-            };
-            let w = u32::from(slice.width).max(1);
-            let h = u32::from(slice.height).max(1);
-            if is_a8 {
-                let src_len = (w * h) as usize;
-                let Some(src) = tex.data.get(slice.start..slice.start + src_len) else {
-                    break;
-                };
-                let mut bgra = Vec::with_capacity(src_len * 4);
-                for &a in src {
-                    bgra.extend_from_slice(&[a, a, a, a]);
-                }
-                tex_gpu_bytes += bgra.len();
-                let ptr = bgra.as_ptr().cast::<c_void>();
-                expanded_mips.push(bgra);
-                subresources.push(D3D11_SUBRESOURCE_DATA {
-                    pSysMem: ptr,
-                    SysMemPitch: w * 4,
-                    SysMemSlicePitch: 0,
-                });
-                continue;
+            Decoded2dTex::EmptyMip0 => {
+                eprintln!("[gpu_cache] warning: empty/truncated mip0 for {tex_path}");
+                self.textures
+                    .insert(tex_path.to_string(), self.white_srv.clone());
+                Ok(self.white_srv.clone())
             }
-            let (row_pitch, expected_len) = if let Some(blk) = bc_block_bytes {
-                let rp = w.div_ceil(4) * blk;
-                let rows = h.div_ceil(4);
-                (rp, (rp * rows) as usize)
-            } else {
-                let rp = w * pixel_bytes;
-                (rp, (rp * h) as usize)
-            };
-            if tex
-                .data
-                .get(slice.start..slice.start + expected_len)
-                .is_none()
-            {
-                break;
-            }
-            tex_gpu_bytes += expected_len;
-            subresources.push(D3D11_SUBRESOURCE_DATA {
-                // SAFETY: The range check above covers the entire mip starting at slice.start in this texture allocation.
-                pSysMem: unsafe { tex.data.as_ptr().add(slice.start).cast::<c_void>() },
-                SysMemPitch: row_pitch,
-                SysMemSlicePitch: 0,
-            });
         }
-
-        if subresources.is_empty() {
-            eprintln!("[gpu_cache] warning: empty/truncated mip0 for {tex_path}");
-            self.textures
-                .insert(tex_path.to_string(), self.white_srv.clone());
-            return Ok(self.white_srv.clone());
-        }
-
-        let srv = create_2d_srv(
-            device,
-            dxgi_fmt,
-            u32::from(tex.width).max(1),
-            u32::from(tex.height).max(1),
-            &subresources,
-        )
-        .with_context(|| format!("Uploading TEX {tex_path} ({:?})", tex.format))?;
-
-        self.total_tex_bytes += tex_gpu_bytes;
-        self.textures.insert(tex_path.to_string(), srv.clone());
-        Ok(srv)
     }
 }

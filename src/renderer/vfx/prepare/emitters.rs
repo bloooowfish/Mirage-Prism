@@ -1,5 +1,5 @@
-use crate::assets::GameAssets;
 use crate::assets::avfx::{AvfxParticleDesc, AvfxParticleKind, parse_avfx};
+use crate::assets::{GameAssets, SqPackLocation, normalize_path};
 use crate::renderer::gpu_cache::{GpuCache, load_cubemap_array_srv};
 use crate::renderer::vfx::material::blend_sort_rank;
 use crate::renderer::vfx::prepare::upload_avfx_model;
@@ -10,7 +10,7 @@ use crate::renderer::vfx::{
 use crate::scene::VfxInstance;
 use anyhow::Result;
 use glam::{EulerRot, Mat4, Vec3, Vec4};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11ShaderResourceView};
 
 #[derive(Default)]
@@ -110,6 +110,107 @@ impl AssetInputs<'_> {
         Ok(Some((tc1_srv, extra)))
     }
 }
+fn particle_needs_textures(desc: &AvfxParticleDesc) -> bool {
+    let has_geom = matches!(
+        desc.kind,
+        AvfxParticleKind::Polyline
+            | AvfxParticleKind::Line
+            | AvfxParticleKind::Laser
+            | AvfxParticleKind::Disc
+            | AvfxParticleKind::DecalRing { .. }
+    );
+    let has_any_extra = desc.tc2.enabled
+        || desc.tc3.enabled
+        || desc.tc4.enabled
+        || desc.tn.enabled
+        || desc.tr.enabled
+        || desc.tp.enabled
+        || matches!(
+            desc.kind,
+            AvfxParticleKind::Model { is_light_model, .. }
+                if desc.fresnel.fresnel_type != 0 || is_light_model
+        );
+    !desc.texture_path.is_empty() || desc.tc1.use_screen_copy || has_any_extra || has_geom
+}
+
+fn prefetch_avfx_assets(
+    device: &ID3D11Device,
+    assets: &GameAssets,
+    instances: &[VfxInstance],
+) -> Result<HashMap<String, CachedAvfxGpu>> {
+    let mut unique_paths: Vec<String> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    for inst in instances {
+        if seen.insert(inst.asset_path.as_str()) {
+            unique_paths.push(inst.asset_path.clone());
+        }
+    }
+    if unique_paths.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let fast = assets.fast_sqpack();
+    let mut jobs: Vec<(usize, String, Option<SqPackLocation>)> = unique_paths
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let loc = fast.locate(&normalize_path(&p));
+            (i, p, loc)
+        })
+        .collect();
+    jobs.sort_by(|a, b| {
+        let ka = a.2.as_ref().map(|l| (l.dat_path.as_path(), l.offset));
+        let kb = b.2.as_ref().map(|l| (l.dat_path.as_path(), l.offset));
+        ka.cmp(&kb).then_with(|| a.0.cmp(&b.0))
+    });
+
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8)
+        .min(jobs.len());
+    let chunk_size = jobs.len().div_ceil(workers);
+    let mut results: Vec<(usize, String, Result<CachedAvfxGpu>)> = std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(workers);
+        for chunk in jobs.chunks(chunk_size) {
+            let fast_ref = &fast;
+            handles.push(s.spawn(move || {
+                let mut pool = fast_ref.new_reader_pool();
+                let mut out = Vec::with_capacity(chunk.len());
+                for (orig_idx, path, loc) in chunk {
+                    let bytes = loc
+                        .as_ref()
+                        .and_then(|l| fast_ref.read_location(l, &mut pool).ok());
+                    let parsed = bytes.as_deref().map(parse_avfx).unwrap_or_default();
+                    let upload_res = (|| -> Result<CachedAvfxGpu> {
+                        let mut meshes = Vec::with_capacity(parsed.models.len());
+                        for mdl in &parsed.models {
+                            meshes.push(upload_avfx_model(device, mdl)?);
+                        }
+                        Ok(CachedAvfxGpu { parsed, meshes })
+                    })();
+                    out.push((*orig_idx, path.clone(), upload_res));
+                }
+                out
+            }));
+        }
+        let mut all = Vec::with_capacity(jobs.len());
+        for h in handles {
+            all.extend(h.join().expect("AVFX prefetch worker panicked"));
+        }
+        all
+    });
+    results.sort_by_key(|(idx, _, _)| *idx);
+
+    let mut avfx_cache = HashMap::with_capacity(results.len());
+    for (_, path, res) in results {
+        let cached = res?;
+        for warning in &cached.parsed.link_warnings {
+            eprintln!("[avfx] {path}: {warning}");
+        }
+        avfx_cache.insert(path, cached);
+    }
+    Ok(avfx_cache)
+}
+
 impl SceneEmitters {
     pub(super) fn prepare(
         device: &ID3D11Device,
@@ -118,6 +219,38 @@ impl SceneEmitters {
         instances: &[VfxInstance],
         white_srv: &ID3D11ShaderResourceView,
     ) -> Result<Self> {
+        let avfx_cache = prefetch_avfx_assets(device, assets, instances)?;
+
+        // Prefetch all unique 2D VFX textures in parallel before instantiating emitters
+        let mut vfx_texs: BTreeSet<String> = BTreeSet::new();
+        for cached in avfx_cache.values() {
+            for desc in cached.parsed.prepared_particles() {
+                if !particle_needs_textures(desc) {
+                    continue;
+                }
+                if !desc.texture_path.is_empty() {
+                    vfx_texs.insert(desc.texture_path.clone());
+                }
+                for opt in [
+                    desc.tc2_texture_path.as_deref(),
+                    desc.tc3_texture_path.as_deref(),
+                    desc.tc4_texture_path.as_deref(),
+                    desc.td_texture_path.as_deref(),
+                    desc.tn_texture_path.as_deref(),
+                    desc.tp_texture_path.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if !opt.is_empty() {
+                        vfx_texs.insert(opt.to_string());
+                    }
+                }
+            }
+        }
+        let vfx_tex_list: Vec<String> = vfx_texs.into_iter().collect();
+        gpu.prefetch_textures(device, assets, &vfx_tex_list)?;
+
         let mut scene = Self::default();
         let mut io = AssetInputs {
             device,
@@ -125,20 +258,8 @@ impl SceneEmitters {
             gpu,
             white_srv,
         };
-        let mut avfx_cache: HashMap<String, CachedAvfxGpu> = HashMap::new();
+        let mut tr_cube_cache = ReflectionCache::new();
         for (inst_idx, inst) in instances.iter().enumerate() {
-            if !avfx_cache.contains_key(&inst.asset_path) {
-                let bytes = io.assets.try_read_bytes(&inst.asset_path);
-                let parsed = bytes.as_deref().map(parse_avfx).unwrap_or_default();
-                for warning in &parsed.link_warnings {
-                    eprintln!("[avfx] {}: {warning}", inst.asset_path);
-                }
-                let mut meshes = Vec::with_capacity(parsed.models.len());
-                for mdl in &parsed.models {
-                    meshes.push(upload_avfx_model(device, mdl)?);
-                }
-                avfx_cache.insert(inst.asset_path.clone(), CachedAvfxGpu { parsed, meshes });
-            }
             let cached = &avfx_cache[&inst.asset_path];
             let p = &cached.parsed;
             let root_mat = Mat4::from_translation(Vec3::from(p.revised_pos))
@@ -180,7 +301,6 @@ impl SceneEmitters {
                 parent_anim_idx,
                 cached,
             };
-            let mut tr_cube_cache = ReflectionCache::new();
             for (ei, desc) in cached.parsed.prepared_particles().enumerate() {
                 scene.append_emitter(&mut io, &info, ei, desc, &mut tr_cube_cache)?;
             }
