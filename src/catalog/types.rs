@@ -85,6 +85,38 @@ pub enum SpecialBehavior {
     },
 }
 
+/// High-level functional role taxonomy for indoor/outdoor catalog filtering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CatalogRole {
+    Structure,      // 1 << 0: 건축·구조
+    WindowsDrapes,  // 1 << 1: 창문·채광
+    Lighting,       // 1 << 2: 조명·광원
+    SeatingBeds,    // 1 << 3: 좌석·침구
+    TablesStorage,  // 1 << 4: 테이블·수납
+    NatureGreenery, // 1 << 5: 식물·자연
+    WallFabric,     // 1 << 6: 벽장식·패브릭
+    FoodProps,      // 1 << 7: 음식·소품
+    FunctionalNpc,  // 1 << 8: 기능·NPC
+}
+
+impl CatalogRole {
+    pub const ALL: [Self; 9] = [
+        Self::Structure,
+        Self::WindowsDrapes,
+        Self::Lighting,
+        Self::SeatingBeds,
+        Self::TablesStorage,
+        Self::NatureGreenery,
+        Self::WallFabric,
+        Self::FoodProps,
+        Self::FunctionalNpc,
+    ];
+
+    pub const fn bit(self) -> u16 {
+        1u16 << (self as u8)
+    }
+}
+
 /// Bitmask constants for pure-CPU architectural sub-tags inferred from localized item names.
 pub struct FurnitureSubTags;
 
@@ -108,6 +140,9 @@ pub struct FurnitureEntry {
     pub model_key: u16,
     pub category: PlacementCategory,
     pub sub_tags: u16,
+    pub role_mask: u16,
+    pub has_sgb_light: bool,
+    pub has_lightshaft: bool,
     pub special: SpecialBehavior,
     pub dye_count: u8,
     pub destroy_on_removal: bool,
@@ -123,6 +158,14 @@ pub struct FurnitureEntry {
 }
 
 impl FurnitureEntry {
+    pub const fn has_lighting_asset(&self) -> bool {
+        self.has_sgb_light || self.has_lightshaft
+    }
+
+    pub const fn is_interactive(&self) -> bool {
+        !matches!(self.special, SpecialBehavior::None)
+    }
+
     pub fn sgb_path(&self) -> String {
         match self.domain {
             ZoneScope::Interior => format!(

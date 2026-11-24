@@ -19,35 +19,30 @@ pub fn draw_presets_drawer(
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    ui.horizontal(|ui| {
-        ui.strong("프리셋 관리");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .small_button("JSON")
-                .on_hover_text("JSON 프리셋 가져오기")
-                .clicked()
-            {
-                request_or_prompt_unsaved(state, data, PendingUnsavedAction::ImportJson, commands);
-            }
-            if ui
-                .small_button("world.db")
-                .on_hover_text("world.db에서 하우징 불러오기")
-                .clicked()
-            {
-                request_or_prompt_unsaved(
-                    state,
-                    data,
-                    PendingUnsavedAction::ImportWorldDb,
-                    commands,
-                );
-            }
-            if ui
-                .button(RichText::new("+ 새 프리셋").color(GLASS_ACCENT))
-                .clicked()
-            {
-                request_or_prompt_unsaved(state, data, PendingUnsavedAction::NewPreset, commands);
-            }
-        });
+    ui.strong("프리셋 관리");
+    ui.add_space(3.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+        if ui
+            .small_button(RichText::new("+ 새 프리셋").color(GLASS_ACCENT))
+            .clicked()
+        {
+            request_or_prompt_unsaved(state, data, PendingUnsavedAction::NewPreset, commands);
+        }
+        if ui
+            .small_button("world.db")
+            .on_hover_text("world.db에서 하우징 불러오기")
+            .clicked()
+        {
+            request_or_prompt_unsaved(state, data, PendingUnsavedAction::ImportWorldDb, commands);
+        }
+        if ui
+            .small_button("JSON")
+            .on_hover_text("JSON 프리셋 가져오기")
+            .clicked()
+        {
+            request_or_prompt_unsaved(state, data, PendingUnsavedAction::ImportJson, commands);
+        }
     });
 
     if let Some(rec) = state.recovery_prompt.clone() {
@@ -92,7 +87,9 @@ pub fn draw_presets_drawer(
     let list_max_h = (ui.available_height() - trash_reserve).max(120.0);
 
     if summaries.is_empty() {
-        ui.allocate_ui(Vec2::new(ui.available_width(), list_max_h), |ui| {
+        let avail_w = ui.available_width();
+        ui.allocate_ui(Vec2::new(avail_w, list_max_h), |ui| {
+            ui.set_max_width(avail_w);
             ui.add_space(12.0);
             ui.colored_label(GLASS_MUTED, "저장된 프리셋이 없습니다.");
             ui.small("상단 '+ 새 프리셋' 또는 'world.db' 버튼으로 시작하세요.");
@@ -116,14 +113,16 @@ pub fn draw_presets_drawer(
 
 fn draw_preset_filters(ui: &mut egui::Ui, state: &mut EditorUiState) {
     ui.horizontal(|ui| {
-        let w = (ui.available_width() - 88.0).max(90.0);
+        let avail = ui.available_width();
+        let sort_w = (avail * 0.32).clamp(64.0, 96.0);
+        let search_w = (avail - sort_w - 10.0).max(56.0);
         ui.add(
             egui::TextEdit::singleline(&mut state.presets.search)
-                .desired_width(w)
+                .desired_width(search_w)
                 .hint_text("프리셋 검색..."),
         );
         egui::ComboBox::from_id_salt("mp_preset_sort")
-            .width(80.0)
+            .width(sort_w)
             .selected_text(preset_sort_label(state.presets.sort))
             .show_ui(ui, |ui| {
                 for sort in [
@@ -188,49 +187,47 @@ fn draw_preset_card(
             draw_preset_title_row(ui, state, data, summary, is_active, is_dirty, commands);
         }
 
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!(
-                    "{} · {} · {}개",
-                    house_size_short(summary.size),
-                    district_label(summary.district),
-                    summary.interior_count
-                ))
-                .small()
-                .color(GLASS_MUTED),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if is_confirming_delete {
-                    if ui.small_button("취소").clicked() {
-                        state.presets.confirm_delete_id = None;
-                    }
-                    if ui
-                        .small_button(RichText::new("삭제 확인").color(GLASS_DANGER))
-                        .clicked()
-                    {
-                        commands.push(EditorUiCommand::SoftDeletePreset(summary.id.clone()));
-                        state.presets.confirm_delete_id = None;
-                        state.presets.trash_needs_refresh = true;
-                    }
-                } else {
-                    if ui.small_button("삭제").clicked() {
-                        state.presets.confirm_delete_id = Some(summary.id.clone());
-                    }
-                    if ui.small_button("내보내기").clicked() {
-                        commands.push(EditorUiCommand::ExportJsonFile {
-                            preset_id: Some(summary.id.clone()),
-                        });
-                    }
-                    if ui.small_button("복제").clicked() {
-                        commands.push(EditorUiCommand::DuplicatePreset(summary.id.clone()));
-                    }
-                    if ui.small_button("이름").clicked() {
-                        state.presets.renaming_id = Some(summary.id.clone());
-                        state.presets.rename_buffer = summary.name.clone();
-                    }
+        ui.label(
+            RichText::new(format!(
+                "{} · {} · {}개",
+                house_size_short(summary.size),
+                district_label(summary.district),
+                summary.interior_count
+            ))
+            .small()
+            .color(GLASS_MUTED),
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+            if is_confirming_delete {
+                if ui
+                    .small_button(RichText::new("삭제 확인").color(GLASS_DANGER))
+                    .clicked()
+                {
+                    commands.push(EditorUiCommand::SoftDeletePreset(summary.id.clone()));
+                    state.presets.confirm_delete_id = None;
+                    state.presets.trash_needs_refresh = true;
                 }
-            });
+                if ui.small_button("취소").clicked() {
+                    state.presets.confirm_delete_id = None;
+                }
+            } else {
+                if ui.small_button("이름").clicked() {
+                    state.presets.renaming_id = Some(summary.id.clone());
+                    state.presets.rename_buffer = summary.name.clone();
+                }
+                if ui.small_button("복제").clicked() {
+                    commands.push(EditorUiCommand::DuplicatePreset(summary.id.clone()));
+                }
+                if ui.small_button("내보내기").clicked() {
+                    commands.push(EditorUiCommand::ExportJsonFile {
+                        preset_id: Some(summary.id.clone()),
+                    });
+                }
+                if ui.small_button("삭제").clicked() {
+                    state.presets.confirm_delete_id = Some(summary.id.clone());
+                }
+            }
         });
     });
 }
@@ -464,6 +461,9 @@ pub fn draw_modals(
     }
     if state.unsaved_prompt.is_some() {
         draw_unsaved_modal(ctx, state, data, commands);
+    }
+    if state.quit_confirm_open {
+        draw_quit_confirm_modal(ctx, state, commands);
     }
 }
 
@@ -813,6 +813,7 @@ fn draw_unsaved_modal(
 
     egui::Window::new("저장하지 않은 변경 사항")
         .id(egui::Id::new("mp_modal_unsaved"))
+        .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
@@ -852,6 +853,39 @@ fn draw_unsaved_modal(
                     }
                     if ui.button("취소").clicked() {
                         state.unsaved_prompt = None;
+                    }
+                });
+            });
+        });
+}
+
+fn draw_quit_confirm_modal(
+    ctx: &egui::Context,
+    state: &mut EditorUiState,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    egui::Window::new("Mirage Prism 종료")
+        .id(egui::Id::new("mp_modal_quit_confirm"))
+        .order(egui::Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .collapsible(false)
+        .resizable(false)
+        .frame(modal_frame())
+        .show(ctx, |ui| {
+            ui.set_min_width(300.0);
+            ui.label("프로그램을 종료하시겠습니까?");
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .button(RichText::new("종료").strong().color(GLASS_DANGER))
+                        .clicked()
+                    {
+                        commands.push(EditorUiCommand::ConfirmQuitApp);
+                        state.quit_confirm_open = false;
+                    }
+                    if ui.button("취소").clicked() {
+                        state.quit_confirm_open = false;
                     }
                 });
             });

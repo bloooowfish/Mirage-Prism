@@ -6,8 +6,10 @@ use egui::{Color32, FontFamily, Pos2, RawInput, Rect, TextStyle, TextureId, Vec2
 
 use crate::assets::env::WeatherCatalog;
 use crate::catalog::CatalogLoadState;
-use crate::catalog::search::fold_text;
-use crate::catalog::types::{FurnitureEntry, PlacementCategory, SpecialBehavior, StainEntry};
+use crate::catalog::search::{CatalogQuery, CatalogSort, fold_text, search_furniture};
+use crate::catalog::types::{
+    CatalogRole, FurnitureEntry, PlacementCategory, SpecialBehavior, StainEntry,
+};
 use crate::db::EstateSummaryRow;
 use crate::editor::EditorSession;
 use crate::editor::document::{ObjectGroup, PlacedObject, PresetDocument, PresetId, Transform3D};
@@ -15,10 +17,12 @@ use crate::editor::repo::PresetRepository;
 use crate::editor::selection::SelectionMode;
 use crate::editor::transforms::{CoordSpace, SnapSettings};
 use crate::renderer::RenderOptions;
+use crate::renderer::camera::Camera;
 use crate::scene::ids::{GroupId, HouseSize, HousingDistrict, ObjectId, ZoneScope};
+use crate::ui::UiActions;
 use crate::ui::editor::catalog_drawer::{
-    CATALOG_GRID_SPACING, CATALOG_LIST_SPACING_Y, catalog_grid_tile_height,
-    catalog_list_row_height, draw_grid_tile, draw_list_row,
+    CATALOG_GRID_SPACING, CATALOG_LIST_SPACING_Y, CatalogTileFlags, catalog_grid_tile_height,
+    catalog_list_row_height, catalog_role_label, catalog_sort_label, draw_grid_tile, draw_list_row,
 };
 use crate::ui::editor::dye_picker::{
     DyePickerEnv, DyeSearchSlot, collect_favorite_entries_with, draw_stain_swatch_popover,
@@ -26,21 +30,25 @@ use crate::ui::editor::dye_picker::{
 };
 use crate::ui::editor::fixtures_drawer::floors_for_size;
 use crate::ui::editor::icons::{IconKind, paint_icon};
+use crate::ui::editor::options_modal::{OptionsDisplayInfo, OptionsModalArgs, draw_options_modal};
 use crate::ui::editor::outliner_drawer::{
     OUTLINER_ROW_SPACING_Y, OutlinerRow, build_outliner_rows, draw_group_row, draw_object_row,
     outliner_row_height, sort_object_indices_with,
 };
 use crate::ui::editor::ui_prefs::{
-    MAX_FAVORITE_STAINS, UiPreferences, load_ui_prefs, prefs_path, save_ui_prefs,
+    MAX_FAVORITE_FURNITURE, MAX_FAVORITE_STAINS, UiPreferences, load_ui_prefs, prefs_path,
+    save_ui_prefs,
 };
 use crate::ui::editor::{
-    CatalogViewMode, DEFAULT_FONT_SIZE_PX, DebugTabDrawer, DyeFavMenuState, EditorUiCommand,
-    EditorUiContext, EditorUiState, EnvUiLocks, FixtureFloorTab, LeftDrawerTab, MAX_FONT_SIZE_PX,
-    MIN_FONT_SIZE_PX, OutlinerDrawerState, OutlinerFilter, OutlinerSort, PendingUnsavedAction,
-    RecoveryPromptState, apply_font_size_to_context, apply_font_size_to_style, clamp_font_size,
-    draw_editor_workspace, small_font_size, top_bar_height,
+    CatalogFavMenuState, CatalogViewMode, DEFAULT_FONT_SIZE_PX, DebugTabDrawer, DyeFavMenuState,
+    EditorUiCommand, EditorUiContext, EditorUiState, EnvUiLocks, FixtureFloorTab, LeftDrawerTab,
+    MAX_FONT_SIZE_PX, MIN_FONT_SIZE_PX, OptionsTab, OutlinerDrawerState, OutlinerFilter,
+    OutlinerSort, PendingUnsavedAction, RecoveryPromptState, apply_font_size_to_context,
+    apply_font_size_to_style, clamp_font_size, draw_editor_workspace, small_font_size,
+    top_bar_height,
 };
 use crate::ui::icon_atlas::{ICON_ATLAS_USER_ID, IconAtlasCache};
+use crate::ui::panels::SyncUiLocks;
 use crate::window::arbitration::{EditTool, GhostState, WorkspaceMode};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -103,6 +111,7 @@ fn modal_lifecycle_and_dismiss_cascade() {
     assert!(!state.has_open_modal());
     assert!(!state.dismiss_top_modal());
 
+    state.options_modal_open = true;
     state.open_world_db_browser(
         "world.db".to_owned(),
         vec![EstateSummaryRow {
@@ -123,13 +132,18 @@ fn modal_lifecycle_and_dismiss_cascade() {
     );
     state.open_new_preset_modal(HouseSize::Medium, HousingDistrict::Mist);
     state.open_save_as_modal("My House");
+    state.quit_confirm_open = true;
     state.prompt_unsaved(PendingUnsavedAction::CloseApp);
     assert!(state.has_open_modal());
     assert_eq!(state.save_as_modal.name, "My House (사본)");
 
-    // Cascade order: unsaved -> save_as -> new_preset -> world_db
+    // Cascade order: unsaved -> quit_confirm -> save_as -> new_preset -> world_db -> options
     assert!(state.dismiss_top_modal());
     assert!(state.unsaved_prompt.is_none());
+    assert!(state.has_open_modal());
+
+    assert!(state.dismiss_top_modal());
+    assert!(!state.quit_confirm_open);
     assert!(state.has_open_modal());
 
     assert!(state.dismiss_top_modal());
@@ -142,8 +156,27 @@ fn modal_lifecycle_and_dismiss_cascade() {
 
     assert!(state.dismiss_top_modal());
     assert!(!state.world_db_browser.open);
+    assert!(state.has_open_modal());
+
+    assert!(state.dismiss_top_modal());
+    assert!(!state.options_modal_open);
     assert!(!state.has_open_modal());
     assert!(!state.dismiss_top_modal());
+
+    // Context menu dismissal clears both dye and catalog favorite menus
+    state.dye_fav_menu = Some(DyeFavMenuState {
+        popup_salt: "s".to_owned(),
+        stain_id: 5,
+        pos: Pos2::ZERO,
+    });
+    state.catalog_fav_menu = Some(CatalogFavMenuState {
+        catalog_id: 10,
+        pos: Pos2::ZERO,
+    });
+    assert!(state.dismiss_context_menus());
+    assert!(state.dye_fav_menu.is_none());
+    assert!(state.catalog_fav_menu.is_none());
+    assert!(!state.dismiss_context_menus());
 }
 
 #[test]
@@ -452,20 +485,26 @@ fn ui_prefs_round_trip_and_corrupt_handling() {
         font_size_px: 17.0,
         ui_scale_override: Some(1.25),
         favorite_stains: vec![42, 7, 101],
+        favorite_furniture: vec![1200, 42, 888],
     };
     save_ui_prefs(&tmp.0, &prefs);
     assert!(prefs_path(&tmp.0).exists());
     assert_eq!(load_ui_prefs(&tmp.0), Some(prefs));
 
-    // Out-of-bounds values, zeros, duplicates, and >64 favorites are sanitized cleanly
+    // Out-of-bounds values, zeros, duplicates, and >limit favorites are sanitized cleanly
     let mut noisy_favs = vec![0, 15, 3, 15, 0, 9];
     for id in 10..=100u8 {
         noisy_favs.push(id);
+    }
+    let mut noisy_furn = vec![0, 500, 12, 500, 0, 77];
+    for id in 100..=500u16 {
+        noisy_furn.push(id);
     }
     let extreme = UiPreferences {
         font_size_px: 99.0,
         ui_scale_override: Some(8.0),
         favorite_stains: noisy_favs,
+        favorite_furniture: noisy_furn,
     };
     save_ui_prefs(&tmp.0, &extreme);
     let loaded = load_ui_prefs(&tmp.0).expect("load sanitized");
@@ -474,8 +513,11 @@ fn ui_prefs_round_trip_and_corrupt_handling() {
     assert_eq!(loaded.favorite_stains.len(), MAX_FAVORITE_STAINS);
     assert_eq!(&loaded.favorite_stains[..4], &[15, 3, 9, 10]);
     assert!(!loaded.favorite_stains.contains(&0));
+    assert_eq!(loaded.favorite_furniture.len(), MAX_FAVORITE_FURNITURE);
+    assert_eq!(&loaded.favorite_furniture[..4], &[500, 12, 77, 100]);
+    assert!(!loaded.favorite_furniture.contains(&0));
 
-    // Legacy JSON without `favorite_stains` deserializes backwards-compatibly
+    // Legacy JSON without `favorite_stains` / `favorite_furniture` deserializes backwards-compatibly
     fs::write(
         prefs_path(&tmp.0),
         r#"{"font_size_px": 15.0, "ui_scale_override": 1.15}"#,
@@ -487,10 +529,11 @@ fn ui_prefs_round_trip_and_corrupt_handling() {
             font_size_px: 15.0,
             ui_scale_override: Some(1.15),
             favorite_stains: Vec::new(),
+            favorite_furniture: Vec::new(),
         })
     );
 
-    // Toggling favorites persists while preserving font_size_px & ui_scale_override
+    // Toggling favorites persists while preserving font_size_px, ui_scale_override, and sibling favs
     let mut state = EditorUiState::new();
     state.set_font_size_px(16.0);
     state.ui_scale_override = Some(1.25);
@@ -498,21 +541,28 @@ fn ui_prefs_round_trip_and_corrupt_handling() {
     assert!(state.favorite_stains.is_empty());
     state.toggle_favorite_stain(12, &tmp.0);
     state.toggle_favorite_stain(5, &tmp.0);
+    state.toggle_favorite_furniture(0, &tmp.0);
+    assert!(state.favorite_furniture.is_empty());
+    state.toggle_favorite_furniture(420, &tmp.0);
+    state.toggle_favorite_furniture(88, &tmp.0);
     assert_eq!(state.favorite_stains, vec![12, 5]);
+    assert_eq!(state.favorite_furniture, vec![420, 88]);
     assert_eq!(
         load_ui_prefs(&tmp.0),
         Some(UiPreferences {
             font_size_px: 16.0,
             ui_scale_override: Some(1.25),
             favorite_stains: vec![12, 5],
+            favorite_furniture: vec![420, 88],
         })
     );
     state.toggle_favorite_stain(12, &tmp.0);
+    state.toggle_favorite_furniture(420, &tmp.0);
     assert_eq!(state.favorite_stains, vec![5]);
-    assert_eq!(
-        load_ui_prefs(&tmp.0).expect("reload").favorite_stains,
-        vec![5]
-    );
+    assert_eq!(state.favorite_furniture, vec![88]);
+    let reloaded = load_ui_prefs(&tmp.0).expect("reload");
+    assert_eq!(reloaded.favorite_stains, vec![5]);
+    assert_eq!(reloaded.favorite_furniture, vec![88]);
 
     // Corrupt JSON is ignored silently
     fs::write(prefs_path(&tmp.0), "{not valid json").expect("write corrupt");
@@ -527,6 +577,9 @@ fn mock_furniture_entry(catalog_id: u16, name: &str) -> FurnitureEntry {
         model_key: catalog_id,
         category: PlacementCategory::Floor,
         sub_tags: 0,
+        role_mask: CatalogRole::Structure.bit(),
+        has_sgb_light: false,
+        has_lightshaft: false,
         special: SpecialBehavior::None,
         dye_count: 1,
         destroy_on_removal: false,
@@ -615,7 +668,14 @@ fn virtualized_row_heights_match_show_rows_stride() {
                         .scope(|ui| {
                             ui.spacing_mut().item_spacing.y = CATALOG_LIST_SPACING_Y;
                             for _ in 0..rows {
-                                let _ = draw_list_row(ui, &mut data, &entry, false, list_h, px);
+                                let _ = draw_list_row(
+                                    ui,
+                                    &mut data,
+                                    &entry,
+                                    CatalogTileFlags::default(),
+                                    list_h,
+                                    px,
+                                );
                             }
                         })
                         .response
@@ -634,7 +694,7 @@ fn virtualized_row_heights_match_show_rows_stride() {
                                             &mut data,
                                             &entry,
                                             Vec2::new(tile_w, tile_h),
-                                            false,
+                                            CatalogTileFlags::default(),
                                             px,
                                         );
                                     },
@@ -712,6 +772,7 @@ fn all_vector_icons_paint_cleanly() {
         IconKind::HudHide,
         IconKind::Star,
         IconKind::StarOutline,
+        IconKind::Gear,
     ];
     let out = ctx.run(
         RawInput {
@@ -783,13 +844,13 @@ fn outliner_sort_orders_and_filter_invariants() {
     }
     assert_eq!(
         OutlinerSort::ALL.map(OutlinerSort::label),
-        ["배치순", "이름순", "카테고리순", "높은순", "낮은순"]
+        ["배치순", "종류순", "카테고리순", "높은순", "낮은순"]
     );
 
     let g_z = mock_group(1, "Zulu Group");
     let g_a = mock_group(2, "alpha group");
     let groups = [g_z.clone(), g_a.clone()];
-    let objects = [
+    let mut objects = [
         mock_placed(10, "Beta", 1.0, Some(g_z.id), false, false),
         mock_placed(11, "alpha", 3.5, Some(g_z.id), false, true),
         mock_placed(12, "Alpha", 3.5, Some(g_z.id), false, false),
@@ -797,6 +858,13 @@ fn outliner_sort_orders_and_filter_invariants() {
         mock_placed(21, "bravo", 2.0, None, false, false),
         mock_placed(22, "aardvark", -0.5, None, false, true),
     ];
+    // Assign intentionally non-monotonic catalog_ids so Kind groups identical items language-neutrally
+    objects[0].catalog_id = 300;
+    objects[1].catalog_id = 100;
+    objects[2].catalog_id = 300;
+    objects[3].catalog_id = 500;
+    objects[4].catalog_id = 200;
+    objects[5].catalog_id = 200;
 
     let row_obj_ids = |rows: &[OutlinerRow]| -> Vec<u64> {
         rows.iter()
@@ -821,11 +889,11 @@ fn outliner_sort_orders_and_filter_invariants() {
     assert_eq!(row_group_ids(&rows), vec![1, 2]);
     assert_eq!(row_obj_ids(&rows), vec![10, 11, 12, 20, 21, 22]);
 
-    // NameAsc sorts groups alphabetically (folded) + group members + ungrouped, tie-broken by id
-    outliner.sort = OutlinerSort::NameAsc;
+    // Kind keeps deterministic group order and groups identical catalog_ids regardless of localized labels
+    outliner.sort = OutlinerSort::Kind;
     let rows = build_outliner_rows(&outliner, &objects, &groups, ZoneScope::Interior, None);
-    assert_eq!(row_group_ids(&rows), vec![2, 1]);
-    assert_eq!(row_obj_ids(&rows), vec![11, 12, 10, 22, 21, 20]);
+    assert_eq!(row_group_ids(&rows), vec![1, 2]);
+    assert_eq!(row_obj_ids(&rows), vec![11, 10, 12, 21, 22, 20]);
 
     // HeightDesc keeps group order and sorts members + ungrouped descending by Y, tie-broken by id
     outliner.sort = OutlinerSort::HeightDesc;
@@ -849,23 +917,30 @@ fn outliner_sort_orders_and_filter_invariants() {
     let rows = build_outliner_rows(&outliner, &objects, &groups, ZoneScope::Interior, None);
     assert_eq!(row_obj_ids(&rows), vec![11, 22]);
 
-    // Category sort orders Floor(0) < Table(1) < Tabletop(2) < WallMounted(3) < Rug(4) < Outdoor(5) < Unknown(6)
-    let cat_objs = [
-        mock_placed(1, "Unknown Item", 0.0, None, false, false),
-        mock_placed(2, "Outdoor Item", 0.0, None, false, false),
+    // Category sort orders Floor(0) < Table(1) < Tabletop(2) < WallMounted(3) < Rug(4) < Outdoor(5) < Unknown(6),
+    // tie-broken by (sort_key, catalog_id, obj.id) with zero localized-name dependency.
+    let mut cat_objs = [
+        mock_placed(1, "AAA Unknown", 0.0, None, false, false),
+        mock_placed(2, "ZZZ Outdoor", 0.0, None, false, false),
         mock_placed(3, "Rug Item", 0.0, None, false, false),
         mock_placed(4, "Wall Item", 0.0, None, false, false),
-        mock_placed(5, "Tabletop B", 0.0, None, false, false),
-        mock_placed(6, "Tabletop A", 0.0, None, false, false),
+        mock_placed(5, "ZZZ Tabletop FirstBySortKey", 0.0, None, false, false),
+        mock_placed(6, "AAA Tabletop SecondBySortKey", 0.0, None, false, false),
         mock_placed(7, "Table Item", 0.0, None, false, false),
         mock_placed(8, "Floor Item", 0.0, None, false, false),
     ];
+    cat_objs[4].catalog_id = 50;
+    cat_objs[5].catalog_id = 60;
     let mut idxs: Vec<usize> = (0..cat_objs.len()).collect();
     sort_object_indices_with(
         &mut idxs,
         &cat_objs,
         OutlinerSort::Category,
-        |o| o.label.clone(),
+        |o| match o.id.0.get() {
+            5 => 10,
+            6 => 20,
+            _ => o.catalog_id,
+        },
         |o| match o.id.0.get() {
             2 => Some(PlacementCategory::OutdoorFurnishing),
             3 => Some(PlacementCategory::Rug),
@@ -877,7 +952,7 @@ fn outliner_sort_orders_and_filter_invariants() {
         },
     );
     let sorted_ids: Vec<u64> = idxs.iter().map(|&i| cat_objs[i].id.0.get()).collect();
-    assert_eq!(sorted_ids, vec![8, 7, 6, 5, 4, 3, 2, 1]);
+    assert_eq!(sorted_ids, vec![8, 7, 5, 6, 4, 3, 2, 1]);
 }
 
 fn mock_stain(id: u8, name: &str, alias: &str, applicable: bool) -> StainEntry {
@@ -1003,4 +1078,211 @@ fn dye_favorites_collection_and_right_click_clear_smoke() {
     );
     assert_eq!(picked, Some(0));
     assert!(ui_state.dye_fav_menu.is_none());
+}
+
+#[test]
+fn catalog_roles_sort_labels_and_options_modal_headless_smoke() {
+    assert_eq!(
+        CatalogRole::ALL.map(catalog_role_label),
+        [
+            "건축·구조",
+            "창문·채광",
+            "조명·광원",
+            "좌석·침구",
+            "테이블·수납",
+            "식물·자연",
+            "벽장식·패브릭",
+            "음식·소품",
+            "기능·NPC",
+        ]
+    );
+    assert_eq!(
+        [
+            CatalogSort::PatchNewest,
+            CatalogSort::GameDefault,
+            CatalogSort::PatchOldest,
+        ]
+        .map(catalog_sort_label),
+        ["최신 패치순", "게임순", "오래된순"]
+    );
+    assert_eq!(
+        OptionsTab::ALL.map(OptionsTab::label),
+        ["화면 · 창", "그래픽 · 품질", "인터페이스", "카메라 · 조작"]
+    );
+
+    let mut lamp = mock_furniture_entry(500, "램프");
+    lamp.role_mask = CatalogRole::Lighting.bit();
+    lamp.has_sgb_light = true;
+    lamp.special = SpecialBehavior::InteractiveSwitch;
+
+    let mut wall = mock_furniture_entry(100, "칸막이");
+    wall.role_mask = CatalogRole::Structure.bit();
+
+    let entries = [wall, lamp];
+    let q = CatalogQuery {
+        domain: Some(ZoneScope::Interior),
+        role: Some(CatalogRole::Lighting),
+        has_light_only: true,
+        interactive_only: true,
+        sort: CatalogSort::PatchNewest,
+        ..CatalogQuery::default()
+    };
+    let hits = search_furniture(&entries, &q);
+    assert_eq!(hits, vec![1]);
+
+    // Headless render of Options modal across all 4 tabs + Quit confirmation modal
+    let (_tmp, repo, session) = setup_test_session("opts_modal");
+    let egui_ctx = egui::Context::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let weather_catalog = WeatherCatalog::default();
+    let mut options = RenderOptions::default();
+    let mut camera = Camera::default();
+    let mut limit_inactive_fps = true;
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+    ui_state.options_modal_open = true;
+    ui_state.quit_confirm_open = true;
+    ui_state.set_font_size_px(18.0);
+    ui_state.inspector_pinned = true;
+
+    for (i, tab) in OptionsTab::ALL.into_iter().enumerate() {
+        ui_state.options_tab = tab;
+        ui_state.select_tab(match i % 5 {
+            0 => LeftDrawerTab::Presets,
+            1 => LeftDrawerTab::Catalog,
+            2 => LeftDrawerTab::Outliner,
+            3 => LeftDrawerTab::Fixtures,
+            _ => LeftDrawerTab::RenderCam,
+        });
+        let _ = egui_ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                let options_snapshot = options;
+                let mut data = EditorUiContext {
+                    session: &session,
+                    repo: &repo,
+                    catalog: None,
+                    catalog_state: &catalog_state,
+                    icon_atlas: &mut atlas,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: i as u64 + 1,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Select,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings::default(),
+                    active_ghost: None,
+                    options: &options_snapshot,
+                    weather_catalog: &weather_catalog,
+                    env_locks: EnvUiLocks::default(),
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    dpi_scale: 1.25,
+                    status_toast: None,
+                };
+                let out = draw_editor_workspace(ctx, &mut ui_state, &mut data, |_| {}, None);
+                assert!(out.viewport_rect.width() > 200.0);
+                let mut actions = UiActions {
+                    editor_commands: out.commands,
+                    viewport_rect: out.viewport_rect,
+                    ..UiActions::default()
+                };
+                let mut opt_args = OptionsModalArgs {
+                    display: OptionsDisplayInfo {
+                        width: 1280,
+                        height: 720,
+                        is_borderless: false,
+                    },
+                    camera: &mut camera,
+                    options: &mut options,
+                    limit_inactive_fps: &mut limit_inactive_fps,
+                    locks: SyncUiLocks::default(),
+                    actions: &mut actions,
+                };
+                draw_options_modal(ctx, &mut ui_state, &data, &mut opt_args);
+            },
+        );
+    }
+}
+
+#[test]
+fn side_panel_bounds_never_detach_from_resize_edge() {
+    let (_tmp, repo, session) = setup_test_session("sidepanel_clip");
+    let egui_ctx = egui::Context::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1024.0, 720.0));
+    let weather_catalog = WeatherCatalog::default();
+    let options = RenderOptions::default();
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+    ui_state.set_font_size_px(18.0);
+    ui_state.inspector_pinned = true;
+
+    let tabs = [
+        LeftDrawerTab::Presets,
+        LeftDrawerTab::Catalog,
+        LeftDrawerTab::Outliner,
+        LeftDrawerTab::Fixtures,
+        LeftDrawerTab::RenderCam,
+    ];
+    let mut recorded_left_edges = Vec::new();
+    for (idx, tab) in tabs.into_iter().enumerate() {
+        ui_state.select_tab(tab);
+        let _ = egui_ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                let mut data = EditorUiContext {
+                    session: &session,
+                    repo: &repo,
+                    catalog: None,
+                    catalog_state: &catalog_state,
+                    icon_atlas: &mut atlas,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: idx as u64 + 1,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Select,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings::default(),
+                    active_ghost: None,
+                    options: &options,
+                    weather_catalog: &weather_catalog,
+                    env_locks: EnvUiLocks::default(),
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    dpi_scale: 1.25,
+                    status_toast: None,
+                };
+                let out = draw_editor_workspace(
+                    ctx,
+                    &mut ui_state,
+                    &mut data,
+                    |ui| {
+                        // Deliberately inject a very wide non-wrapping label to verify strict panel containment
+                        ui.add(
+                            egui::Label::new(
+                                "WIDE_UNWRAPPED_TEST_CONTENT_1234567890_ABCDEFGHIJKLMN",
+                            )
+                            .extend(),
+                        );
+                    },
+                    None,
+                );
+                recorded_left_edges.push(out.viewport_rect.left());
+            },
+        );
+    }
+    // Every tab must preserve the exact same left drawer edge (never pushed right by overflowing children)
+    let first = recorded_left_edges[0];
+    for edge in recorded_left_edges {
+        assert!(
+            (edge - first).abs() < 0.5,
+            "left drawer edge drifted across tabs: {edge} vs {first}"
+        );
+    }
 }

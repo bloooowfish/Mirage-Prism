@@ -242,6 +242,9 @@ impl EditorRuntime {
             ArbitrationEffect::RestoreHud => {
                 ctx.ui.visible = true;
             }
+            ArbitrationEffect::PromptExit => {
+                self.prompt_exit_app();
+            }
         }
     }
 

@@ -4,12 +4,13 @@ use crate::assets::tex::{
     DecodedRgba8, RawTex, decode_tex_mip0_premul_rgba8, downscale_box_premul,
 };
 use crate::catalog::search::{
-    CatalogQuery, SpecialFilter, contains_hangul_jamo, extract_hangul_chosung, fold_text,
-    infer_furniture_sub_tags, infer_furniture_sub_tags_for_langs, search_furniture,
+    CatalogQuery, CatalogSort, SpecialFilter, contains_hangul_jamo, extract_hangul_chosung,
+    fold_text, infer_furniture_sub_tags, infer_furniture_sub_tags_for_langs, search_furniture,
     slice_vase_range, sort_stains,
 };
+use crate::catalog::taxonomy::{RoleClassifyInput, classify_furniture_roles};
 use crate::catalog::types::{
-    DistrictDefaultPreset, FurnitureEntry, FurnitureSubTags, MaterialChoiceEntry,
+    CatalogRole, DistrictDefaultPreset, FurnitureEntry, FurnitureSubTags, MaterialChoiceEntry,
     PlacementCategory, SpecialBehavior, StainEntry,
 };
 use crate::catalog::{
@@ -29,13 +30,29 @@ struct FurnitureSpec<'a> {
 }
 
 fn make_furniture(spec: FurnitureSpec<'_>) -> FurnitureEntry {
+    let domain = spec.category.scope();
+    let role_mask = classify_furniture_roles(&RoleClassifyInput {
+        domain,
+        catalog_id: spec.catalog_id,
+        category: spec.category,
+        special: spec.special,
+        has_sgb_light: false,
+        has_lightshaft: false,
+        name: spec.name,
+        name_lang: ExhLang::None,
+        alias_name: spec.alias,
+        alias_lang: (!spec.alias.is_empty()).then_some(ExhLang::None),
+    });
     FurnitureEntry {
-        domain: spec.category.scope(),
+        domain,
         catalog_id: spec.catalog_id,
         item_id: spec.item_id,
         model_key: spec.catalog_id,
         category: spec.category,
         sub_tags: infer_furniture_sub_tags(spec.name, spec.alias, spec.special),
+        role_mask,
+        has_sgb_light: false,
+        has_lightshaft: false,
         special: spec.special,
         dye_count: spec.dye_count,
         destroy_on_removal: matches!(spec.special, SpecialBehavior::Food),
@@ -414,7 +431,7 @@ fn facet_filters_and_bilingual_sub_tagger() {
         hide_npc_permits: true,
         ..CatalogQuery::default()
     };
-    assert_eq!(search_furniture(&entries, &q_dye), vec![0, 2, 3, 4]);
+    assert_eq!(search_furniture(&entries, &q_dye), vec![4, 3, 2, 0]);
 
     let q_wall_window = CatalogQuery {
         category: Some(PlacementCategory::WallMounted),
@@ -900,4 +917,245 @@ fn sub_tagger_matches_genuine_furniture_across_five_languages() {
             "wrong sub-tags for {name:?} ({lang:?}): got {got:#x}, expected {expected:#x}"
         );
     }
+}
+
+fn synthetic_sgb_with_objects(
+    include_light: bool,
+    bgpart_path: Option<&str>,
+    nested_sgb_path: Option<&str>,
+) -> Vec<u8> {
+    let mut buf = vec![0u8; 512];
+    buf[0..4].copy_from_slice(b"SGB1");
+    buf[8..12].copy_from_slice(&1u32.to_le_bytes());
+
+    let scn = 12usize;
+    buf[scn..scn + 4].copy_from_slice(b"SCN1");
+    let scn_base = scn + 8;
+    let lg_arr = 48usize;
+    buf[scn_base..scn_base + 4].copy_from_slice(&((lg_arr - scn_base) as i32).to_le_bytes());
+    buf[scn_base + 4..scn_base + 8].copy_from_slice(&1i32.to_le_bytes());
+
+    let layer_arr = 64usize;
+    buf[lg_arr + 8..lg_arr + 12].copy_from_slice(&((layer_arr - lg_arr) as i32).to_le_bytes());
+    buf[lg_arr + 12..lg_arr + 16].copy_from_slice(&1i32.to_le_bytes());
+
+    let layer_off = 80usize;
+    buf[layer_arr..layer_arr + 4].copy_from_slice(&((layer_off - layer_arr) as i32).to_le_bytes());
+
+    let obj_base = 112usize;
+    let mut obj_offsets = Vec::new();
+    let mut cursor = 144usize;
+    let mut str_cursor = 360usize;
+
+    let mut write_obj = |buf: &mut [u8], asset_type: i32, path: Option<&str>| {
+        let obj = cursor;
+        obj_offsets.push(obj);
+        buf[obj..obj + 4].copy_from_slice(&asset_type.to_le_bytes());
+        if let Some(p) = path {
+            let rel = (str_cursor - obj) as i32;
+            buf[obj + 0x30..obj + 0x34].copy_from_slice(&rel.to_le_bytes());
+            buf[str_cursor..str_cursor + p.len()].copy_from_slice(p.as_bytes());
+            buf[str_cursor + p.len()] = 0;
+            str_cursor += p.len() + 1;
+        }
+        cursor += 0x40;
+    };
+
+    if include_light {
+        write_obj(&mut buf, 3, None);
+    }
+    if let Some(p) = bgpart_path {
+        write_obj(&mut buf, 1, Some(p));
+    }
+    if let Some(p) = nested_sgb_path {
+        write_obj(&mut buf, 6, Some(p));
+    }
+
+    buf[layer_off + 8..layer_off + 12]
+        .copy_from_slice(&((obj_base - layer_off) as i32).to_le_bytes());
+    buf[layer_off + 12..layer_off + 16].copy_from_slice(&(obj_offsets.len() as i32).to_le_bytes());
+    for (idx, obj) in obj_offsets.iter().enumerate() {
+        let rel = (*obj - obj_base) as i32;
+        buf[obj_base + idx * 4..obj_base + idx * 4 + 4].copy_from_slice(&rel.to_le_bytes());
+    }
+    let scn_len = (buf.len() - scn) as i32;
+    buf[scn + 4..scn + 8].copy_from_slice(&scn_len.to_le_bytes());
+    buf
+}
+
+#[test]
+fn role_taxonomy_sort_facets_and_sgb_scanner_contract() {
+    use crate::catalog::taxonomy::{INDOOR_758_ROLES, lookup_indoor_758_role};
+
+    assert_eq!(INDOOR_758_ROLES.len(), 1_733);
+    for pair in INDOOR_758_ROLES.windows(2) {
+        assert!(
+            pair[0].0 < pair[1].0,
+            "INDOOR_758_ROLES must stay strictly sorted: {:?} >= {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
+    for &(cid, mask) in INDOOR_758_ROLES {
+        assert_ne!(mask, 0, "catalog_id {cid} has zero role_mask");
+    }
+
+    let moonlit = lookup_indoor_758_role(1383).expect("Imitation Moonlit Window");
+    assert_ne!(moonlit & CatalogRole::WindowsDrapes.bit(), 0);
+    assert_ne!(moonlit & CatalogRole::Lighting.bit(), 0);
+    assert_eq!(moonlit & CatalogRole::SeatingBeds.bit(), 0);
+
+    // Future-patch fallback (> 7.58) always produces non-zero mask + mandatory deterministic ORs
+    let future_window = classify_furniture_roles(&RoleClassifyInput {
+        domain: ZoneScope::Interior,
+        catalog_id: 50_001,
+        category: PlacementCategory::WallMounted,
+        special: SpecialBehavior::None,
+        has_sgb_light: false,
+        has_lightshaft: true,
+        name: "Future Crystal Pane",
+        name_lang: ExhLang::En,
+        alias_name: "",
+        alias_lang: None,
+    });
+    assert_ne!(future_window & CatalogRole::WindowsDrapes.bit(), 0);
+    assert_ne!(future_window & CatalogRole::Lighting.bit(), 0);
+
+    let future_plain = classify_furniture_roles(&RoleClassifyInput {
+        domain: ZoneScope::Interior,
+        catalog_id: 50_002,
+        category: PlacementCategory::Tabletop,
+        special: SpecialBehavior::None,
+        has_sgb_light: false,
+        has_lightshaft: false,
+        name: "Unknown Future Gizmo",
+        name_lang: ExhLang::En,
+        alias_name: "",
+        alias_lang: None,
+    });
+    assert_eq!(future_plain, CatalogRole::FoodProps.bit());
+
+    // Role, light, interactive, and sort filters
+    let mut entries = vec![
+        make_furniture(FurnitureSpec {
+            catalog_id: 50_010,
+            item_id: 90_010,
+            name: "Alpha Wall Lamp",
+            alias: "",
+            category: PlacementCategory::WallMounted,
+            special: SpecialBehavior::InteractiveSwitch,
+            dye_count: 1,
+            sort_key: 30,
+        }),
+        make_furniture(FurnitureSpec {
+            catalog_id: 50_020,
+            item_id: 90_020,
+            name: "Beta Sunlit Window",
+            alias: "",
+            category: PlacementCategory::WallMounted,
+            special: SpecialBehavior::None,
+            dye_count: 0,
+            sort_key: 10,
+        }),
+        make_furniture(FurnitureSpec {
+            catalog_id: 50_015,
+            item_id: 90_015,
+            name: "Gamma Dining Table",
+            alias: "",
+            category: PlacementCategory::Table,
+            special: SpecialBehavior::None,
+            dye_count: 1,
+            sort_key: 20,
+        }),
+    ];
+    entries[0].has_sgb_light = true;
+    entries[0].role_mask |= CatalogRole::Lighting.bit();
+    entries[1].has_lightshaft = true;
+    entries[1].role_mask |= CatalogRole::WindowsDrapes.bit() | CatalogRole::Lighting.bit();
+
+    assert!(entries[0].has_lighting_asset() && entries[0].is_interactive());
+    assert!(entries[1].has_lighting_asset() && !entries[1].is_interactive());
+    assert!(!entries[2].has_lighting_asset() && !entries[2].is_interactive());
+
+    assert_eq!(
+        search_furniture(&entries, &CatalogQuery::default()),
+        vec![1, 2, 0]
+    );
+    assert_eq!(
+        search_furniture(
+            &entries,
+            &CatalogQuery {
+                sort: CatalogSort::GameDefault,
+                ..CatalogQuery::default()
+            }
+        ),
+        vec![1, 2, 0]
+    );
+    assert_eq!(
+        search_furniture(
+            &entries,
+            &CatalogQuery {
+                sort: CatalogSort::PatchOldest,
+                ..CatalogQuery::default()
+            }
+        ),
+        vec![0, 2, 1]
+    );
+    assert_eq!(
+        search_furniture(
+            &entries,
+            &CatalogQuery {
+                has_light_only: true,
+                ..CatalogQuery::default()
+            }
+        ),
+        vec![1, 0]
+    );
+    assert_eq!(
+        search_furniture(
+            &entries,
+            &CatalogQuery {
+                interactive_only: true,
+                ..CatalogQuery::default()
+            }
+        ),
+        vec![0]
+    );
+    assert_eq!(
+        search_furniture(
+            &entries,
+            &CatalogQuery {
+                role: Some(CatalogRole::TablesStorage),
+                ..CatalogQuery::default()
+            }
+        ),
+        vec![2]
+    );
+}
+
+#[test]
+fn sgb_scanner_detects_light_lightshaft_and_nested_sgb() {
+    use crate::catalog::sgb_scan::scan_sgb_bytes;
+
+    let sgb_both = synthetic_sgb_with_objects(
+        true,
+        Some("bgcommon/hou/common/lightshaft/bgparts/com_lightshaft_00.mdl"),
+        None,
+    );
+    let mut nested = Vec::new();
+    let f_both = scan_sgb_bytes(&sgb_both, &mut nested);
+    assert!(f_both.has_sgb_light && f_both.has_lightshaft);
+
+    let sgb_nested = synthetic_sgb_with_objects(
+        false,
+        Some("bgcommon/hou/indoor/general/0001/bgparts/fun_b0_m0001.mdl"),
+        Some("bgcommon/hou/indoor/common/asset/nested_light.sgb"),
+    );
+    nested.clear();
+    let f_nested = scan_sgb_bytes(&sgb_nested, &mut nested);
+    assert!(!f_nested.has_sgb_light && !f_nested.has_lightshaft);
+    assert_eq!(
+        nested,
+        vec!["bgcommon/hou/indoor/common/asset/nested_light.sgb"]
+    );
 }

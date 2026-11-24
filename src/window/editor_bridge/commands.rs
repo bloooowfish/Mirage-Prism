@@ -58,6 +58,8 @@ impl EditorRuntime {
             | EditorUiCommand::SetShowLightHelpers(_)
             | EditorUiCommand::SetShowSnapGrid(_)
             | EditorUiCommand::SetUiScale(_)
+            | EditorUiCommand::RequestExitApp
+            | EditorUiCommand::ConfirmQuitApp
             | EditorUiCommand::Undo
             | EditorUiCommand::Redo
             | EditorUiCommand::SetLightLevel(_)
@@ -157,6 +159,11 @@ impl EditorRuntime {
             EditorUiCommand::SetShowLightHelpers(v) => self.show_light_helpers = v,
             EditorUiCommand::SetShowSnapGrid(v) => self.show_snap_grid = v,
             EditorUiCommand::SetUiScale(scale) => env.ui.set_ui_scale_override(scale),
+            EditorUiCommand::RequestExitApp => self.prompt_exit_app(),
+            EditorUiCommand::ConfirmQuitApp => {
+                self.ui_state.quit_confirm_open = false;
+                *env.quit = true;
+            }
             EditorUiCommand::Undo => {
                 if let Ok(deltas) = self.session.undo() {
                     self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
@@ -229,6 +236,9 @@ impl EditorRuntime {
             }
             EditorUiCommand::CancelPlacementGhost => {
                 self.ghost_hover = None;
+                if self.active_ghost().is_none() {
+                    return;
+                }
                 let mut vp = ViewportEnv {
                     hwnd: env.hwnd,
                     drag: env.drag,

@@ -1,5 +1,7 @@
 pub mod builder;
 pub mod search;
+pub mod sgb_scan;
+pub mod taxonomy;
 pub mod types;
 
 use std::collections::HashMap;

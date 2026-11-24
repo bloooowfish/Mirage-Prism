@@ -49,7 +49,8 @@ fn assert_effects_valid(effects: &[ArbitrationEffect]) {
             | ArbitrationEffect::CancelGizmoTx(_)
             | ArbitrationEffect::CancelGhost
             | ArbitrationEffect::ClearSelection
-            | ArbitrationEffect::RestoreHud => {}
+            | ArbitrationEffect::RestoreHud
+            | ArbitrationEffect::PromptExit => {}
             ArbitrationEffect::BeginGizmoTx {
                 handle,
                 start_px: [x, y],
@@ -859,7 +860,7 @@ fn wasd_blocked_during_gizmo_drag_and_alt_lmb_orbits() {
 fn escape_cascade_in_edit_mode_and_restores_hud_in_view_mode() {
     let mut arb = InputArbitrator::new(WorkspaceMode::Edit);
 
-    // Esc cascade in Edit mode: Ghost -> CancelGhost; Selection -> ClearSelection; Empty -> NEVER quits.
+    // Esc cascade in Edit mode: Ghost -> CancelGhost; Selection -> ClearSelection; Idle empty -> PromptExit.
     arb.handle(ArbitrationEvent::ArmGhost(sample_ghost()));
     assert_eq!(
         arb.handle(ArbitrationEvent::Escape {
@@ -875,12 +876,12 @@ fn escape_cascade_in_edit_mode_and_restores_hud_in_view_mode() {
         }),
         vec![ArbitrationEffect::ClearSelection]
     );
-    assert!(
+    assert_eq!(
         arb.handle(ArbitrationEvent::Escape {
             ui_wants_keyboard: false,
             has_selection: false,
-        })
-        .is_empty()
+        }),
+        vec![ArbitrationEffect::PromptExit]
     );
     // Esc while typing in UI is ignored.
     assert!(

@@ -33,6 +33,7 @@ pub enum IconKind {
     HudHide,
     Star,
     StarOutline,
+    Gear,
 }
 
 struct IconCanvas {
@@ -106,6 +107,7 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Co
         IconKind::HudHide => paint_hud_hide(painter, &c, color),
         IconKind::Star => paint_star(painter, &c, color, true),
         IconKind::StarOutline => paint_star(painter, &c, color, false),
+        IconKind::Gear => paint_gear(painter, &c, color),
     }
 }
 
@@ -347,6 +349,24 @@ fn paint_star(painter: &egui::Painter, c: &IconCanvas, color: Color32, filled: b
             stroke: c.stroke.into(),
         }));
     }
+}
+
+fn paint_gear(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    let center = c.pt(0.50, 0.50);
+    let r_mid = c.side * 0.25;
+    let ring_w = (c.side * 0.145).clamp(1.4, 2.8);
+    let tooth_w = (c.side * 0.165).clamp(1.6, 3.2);
+    let tooth_stroke = Stroke::new(tooth_w, color);
+    let r_in = c.side * 0.29;
+    let r_out = c.side * 0.44;
+    for i in 0..8 {
+        let ang = (i as f32) * (TAU / 8.0);
+        let (sin_a, cos_a) = ang.sin_cos();
+        let p0 = Pos2::new(center.x + cos_a * r_in, center.y + sin_a * r_in);
+        let p1 = Pos2::new(center.x + cos_a * r_out, center.y + sin_a * r_out);
+        painter.line_segment([p0, p1], tooth_stroke);
+    }
+    painter.circle_stroke(center, r_mid, Stroke::new(ring_w, color));
 }
 
 pub fn icon_button(

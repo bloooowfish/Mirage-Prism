@@ -220,6 +220,7 @@ pub enum ArbitrationEffect {
     AdjustFlySpeed(f32),
     AdjustGhostElevation(f32),
     RestoreHud,
+    PromptExit,
 }
 
 #[derive(Clone, Debug)]
@@ -818,6 +819,8 @@ impl InputArbitrator {
                 if has_selection {
                     self.reset_click_cycle();
                     out.push(ArbitrationEffect::ClearSelection);
+                } else {
+                    out.push(ArbitrationEffect::PromptExit);
                 }
             }
             InteractionState::UiPointerActive => {}

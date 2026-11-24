@@ -237,17 +237,8 @@ pub(crate) fn build_outliner_rows(
         }
     }
 
-    let mut group_order: Vec<usize> = (0..groups.len()).collect();
-    if outliner.sort == OutlinerSort::NameAsc {
-        group_order.sort_by_cached_key(|&g_idx| {
-            let group = &groups[g_idx];
-            (fold_text(&group.name), group.id.0.get())
-        });
-    }
-
     let mut rows = Vec::with_capacity(groups.len() + objects.len());
-    for g_idx in group_order {
-        let group = &groups[g_idx];
+    for (g_idx, group) in groups.iter().enumerate() {
         let mut matched = by_group.remove(&group.id).unwrap_or_default();
         sort_object_indices(&mut matched, objects, scope, catalog, outliner.sort);
         let group_matches = query.is_empty() || fold_text(&group.name).contains(&query);
@@ -306,7 +297,11 @@ fn sort_object_indices(
         indices,
         objects,
         sort,
-        |obj| resolve_object_name(obj, scope, catalog),
+        |obj| {
+            catalog
+                .and_then(|c| c.furniture_by_catalog(scope, obj.catalog_id))
+                .map_or(u16::MAX, |e| e.sort_key)
+        },
         |obj| {
             catalog
                 .and_then(|c| c.furniture_by_catalog(scope, obj.catalog_id))
@@ -319,15 +314,15 @@ pub(crate) fn sort_object_indices_with(
     indices: &mut [usize],
     objects: &[PlacedObject],
     sort: OutlinerSort,
-    name_of: impl Fn(&PlacedObject) -> String,
+    sort_key_of: impl Fn(&PlacedObject) -> u16,
     category_of: impl Fn(&PlacedObject) -> Option<PlacementCategory>,
 ) {
     match sort {
         OutlinerSort::PlacementOrder => {}
-        OutlinerSort::NameAsc => {
+        OutlinerSort::Kind => {
             indices.sort_by_cached_key(|&idx| {
                 let obj = &objects[idx];
-                (fold_text(&name_of(obj)), obj.id.0.get())
+                (sort_key_of(obj), obj.catalog_id, obj.id.0.get())
             });
         }
         OutlinerSort::Category => {
@@ -335,7 +330,8 @@ pub(crate) fn sort_object_indices_with(
                 let obj = &objects[idx];
                 (
                     placement_category_rank(category_of(obj)),
-                    fold_text(&name_of(obj)),
+                    sort_key_of(obj),
+                    obj.catalog_id,
                     obj.id.0.get(),
                 )
             });

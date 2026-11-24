@@ -403,8 +403,14 @@ impl NativeWindow {
     }
 
     pub(super) fn toggle_borderless_fullscreen(&mut self) {
-        if self.is_borderless() {
-            self.restore_windowed_from_saved();
+        self.set_borderless_fullscreen(!self.is_borderless());
+    }
+
+    pub(super) fn set_borderless_fullscreen(&mut self, enable: bool) {
+        if !enable {
+            if self.is_borderless() {
+                self.restore_windowed_from_saved();
+            }
             return;
         }
         if let Some((monitor_rect, _)) = self.current_monitor_rects() {
@@ -423,19 +429,7 @@ impl NativeWindow {
         }
     }
 
-    pub(super) fn fit_windowed_aspect(&mut self, target_aspect: f32) {
-        let Some((_, work_area)) = self.current_monitor_rects() else {
-            return;
-        };
-        let mut chrome = RECT::default();
-        // SAFETY: chrome is writable local storage passed to AdjustWindowRect to measure WS_OVERLAPPEDWINDOW borders.
-        if unsafe { AdjustWindowRect(&mut chrome, WS_OVERLAPPEDWINDOW, false) }.is_err() {
-            return;
-        }
-        let frame_w = chrome.right - chrome.left;
-        let frame_h = chrome.bottom - chrome.top;
-        let rect = fit_windowed_client_rect(work_area, frame_w, frame_h, target_aspect);
-
+    fn apply_windowed_rect(&mut self, rect: ScreenRect) {
         self.saved_windowed_rect = None;
         self.saved_was_maximized = false;
         // SAFETY: hwnd is valid on this thread; switch to decorated WS_OVERLAPPEDWINDOW and position inside current monitor work area.
@@ -461,10 +455,58 @@ impl NativeWindow {
         self.display_mode = WindowDisplayMode::Windowed;
     }
 
+    pub(super) fn set_windowed_resolution(&mut self, width: u32, height: u32) {
+        let Some((_, work_area)) = self.current_monitor_rects() else {
+            return;
+        };
+        let mut chrome = RECT::default();
+        // SAFETY: chrome is writable local storage passed to AdjustWindowRect to measure WS_OVERLAPPEDWINDOW borders.
+        if unsafe { AdjustWindowRect(&mut chrome, WS_OVERLAPPEDWINDOW, false) }.is_err() {
+            return;
+        }
+        let frame_w = (chrome.right - chrome.left).max(0);
+        let frame_h = (chrome.bottom - chrome.top).max(0);
+        let work_w = work_area.width().max(64);
+        let work_h = work_area.height().max(64);
+        let req_w = width.clamp(320, 16_384) as i32;
+        let req_h = height.clamp(240, 16_384) as i32;
+        let outer_w = (req_w + frame_w).clamp(320.min(work_w), work_w);
+        let outer_h = (req_h + frame_h).clamp(240.min(work_h), work_h);
+        let left = work_area.left + (work_w - outer_w) / 2;
+        let top = work_area.top + (work_h - outer_h) / 2;
+        self.apply_windowed_rect(ScreenRect {
+            left,
+            top,
+            right: left + outer_w,
+            bottom: top + outer_h,
+        });
+    }
+
+    pub(super) fn fit_windowed_aspect(&mut self, target_aspect: f32) {
+        let Some((_, work_area)) = self.current_monitor_rects() else {
+            return;
+        };
+        let mut chrome = RECT::default();
+        // SAFETY: chrome is writable local storage passed to AdjustWindowRect to measure WS_OVERLAPPEDWINDOW borders.
+        if unsafe { AdjustWindowRect(&mut chrome, WS_OVERLAPPEDWINDOW, false) }.is_err() {
+            return;
+        }
+        let frame_w = chrome.right - chrome.left;
+        let frame_h = chrome.bottom - chrome.top;
+        let rect = fit_windowed_client_rect(work_area, frame_w, frame_h, target_aspect);
+        self.apply_windowed_rect(rect);
+    }
+
     pub(super) fn apply_command(&mut self, cmd: crate::ui::WindowCommand) {
         match cmd {
             crate::ui::WindowCommand::ToggleBorderlessFullscreen => {
                 self.toggle_borderless_fullscreen();
+            }
+            crate::ui::WindowCommand::SetBorderlessFullscreen(enable) => {
+                self.set_borderless_fullscreen(enable);
+            }
+            crate::ui::WindowCommand::SetWindowedResolution(width, height) => {
+                self.set_windowed_resolution(width, height);
             }
             crate::ui::WindowCommand::FitWindowedAspect(aspect) => {
                 self.fit_windowed_aspect(aspect);

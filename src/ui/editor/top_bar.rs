@@ -9,7 +9,7 @@ use super::icons::{
 };
 use super::{
     EditorUiCommand, EditorUiContext, EditorUiState, GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER,
-    GLASS_MUTED, GLASS_SOFT_ORANGE, GLASS_TEXT, LeftDrawerTab, PendingUnsavedAction,
+    GLASS_DANGER, GLASS_MUTED, GLASS_SOFT_ORANGE, GLASS_TEXT, LeftDrawerTab, PendingUnsavedAction,
     ShoppingListFormat, draw_font_size_controls, draw_ui_scale_controls, house_size_label,
 };
 
@@ -37,6 +37,7 @@ pub fn draw_top_bar(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             draw_view_mode_button(ui, state.font_size_px, commands);
+            draw_options_button(ui, state);
             draw_display_settings_popover(ui, state, data, commands);
             draw_quick_env_popover(ui, data, commands);
             ui.separator();
@@ -165,6 +166,18 @@ fn draw_preset_menu_contents(
         commands.push(EditorUiCommand::ExportShoppingList {
             format: ShoppingListFormat::Markdown,
         });
+    }
+    ui.separator();
+    if ui.button("설정...").clicked() {
+        ui.memory_mut(|m| m.close_popup());
+        state.options_modal_open = true;
+    }
+    if ui
+        .button(RichText::new("종료").color(GLASS_DANGER))
+        .clicked()
+    {
+        ui.memory_mut(|m| m.close_popup());
+        commands.push(EditorUiCommand::RequestExitApp);
     }
 }
 
@@ -591,6 +604,25 @@ fn draw_quick_env_contents(
     let mut snap_grid = data.show_snap_grid;
     if ui.checkbox(&mut snap_grid, "스냅 그리드 표시").changed() {
         commands.push(EditorUiCommand::SetShowSnapGrid(snap_grid));
+    }
+}
+
+fn draw_options_button(ui: &mut egui::Ui, state: &mut EditorUiState) {
+    if icon_text_button(
+        ui,
+        state.options_modal_open,
+        IconKind::Gear,
+        "설정",
+        if state.options_modal_open {
+            GLASS_ACCENT
+        } else {
+            GLASS_TEXT
+        },
+        "화면 · 그래픽 · 인터페이스 · 카메라 설정",
+    )
+    .clicked()
+    {
+        state.options_modal_open = !state.options_modal_open;
     }
 }
 

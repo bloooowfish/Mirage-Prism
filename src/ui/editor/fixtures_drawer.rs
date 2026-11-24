@@ -80,13 +80,14 @@ fn draw_shell_and_renovation_section(
 
         let mut next_size = shell.size;
         let mut next_district = shell.district;
+        let combo_w = (ui.available_width() - 56.0).clamp(100.0, 176.0);
         egui::Grid::new("mp_shell_grid")
             .num_columns(2)
             .spacing([8.0, 6.0])
             .show(ui, |ui| {
                 ui.label("크기");
                 egui::ComboBox::from_id_salt("mp_fix_size")
-                    .width(176.0)
+                    .width(combo_w)
                     .selected_text(house_size_label(next_size))
                     .show_ui(ui, |ui| {
                         for size in HouseSize::ALL {
@@ -97,7 +98,7 @@ fn draw_shell_and_renovation_section(
 
                 ui.label("구역");
                 egui::ComboBox::from_id_salt("mp_fix_dist")
-                    .width(176.0)
+                    .width(combo_w)
                     .selected_text(district_label(next_district))
                     .show_ui(ui, |ui| {
                         for dist in ALL_DISTRICTS {
@@ -126,10 +127,11 @@ fn draw_shell_and_renovation_section(
         let mut reno_id = shell.renovation_row_id;
         let selected_label = renovation_label(reno_id, catalog);
         let mut reno_changed = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("리노베이션");
+            let reno_w = (ui.available_width() - 8.0).clamp(110.0, 172.0);
             egui::ComboBox::from_id_salt("mp_fix_renovation")
-                .width(172.0)
+                .width(reno_w)
                 .selected_text(selected_label)
                 .show_ui(ui, |ui| {
                     if ui

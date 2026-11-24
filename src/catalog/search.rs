@@ -1,7 +1,7 @@
 use crate::assets::exd_fast::ExhLang;
 use crate::catalog::types::{
-    FurnitureEntry, FurnitureSubTags, MaterialChoiceEntry, PlacementCategory, SpecialBehavior,
-    StainEntry,
+    CatalogRole, FurnitureEntry, FurnitureSubTags, MaterialChoiceEntry, PlacementCategory,
+    SpecialBehavior, StainEntry,
 };
 use crate::scene::ids::ZoneScope;
 
@@ -1013,16 +1013,29 @@ impl SpecialFilter {
     }
 }
 
+/// Sort order for catalog browse results and search relevance tie-breaking.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CatalogSort {
+    #[default]
+    PatchNewest, // catalog_id DESC
+    GameDefault, // (sort_key, catalog_id) ASC
+    PatchOldest, // catalog_id ASC
+}
+
 /// Multi-facet pure-CPU search query over `FurnitureEntry` slices.
 #[derive(Clone, Debug, Default)]
 pub struct CatalogQuery {
     pub text: String,
     pub domain: Option<ZoneScope>,
     pub category: Option<PlacementCategory>,
+    pub role: Option<CatalogRole>,
     pub sub_tags_mask: u16,
     pub special: Option<SpecialFilter>,
     pub dyeable_only: bool,
+    pub has_light_only: bool,
+    pub interactive_only: bool,
     pub hide_npc_permits: bool,
+    pub sort: CatalogSort,
 }
 
 fn passes_facets(entry: &FurnitureEntry, query: &CatalogQuery) -> bool {
@@ -1036,10 +1049,21 @@ fn passes_facets(entry: &FurnitureEntry, query: &CatalogQuery) -> bool {
     {
         return false;
     }
+    if let Some(role) = query.role
+        && (entry.role_mask & role.bit()) == 0
+    {
+        return false;
+    }
     if query.sub_tags_mask != 0 && (entry.sub_tags & query.sub_tags_mask) != query.sub_tags_mask {
         return false;
     }
     if query.dyeable_only && entry.dye_count == 0 {
+        return false;
+    }
+    if query.has_light_only && !entry.has_lighting_asset() {
+        return false;
+    }
+    if query.interactive_only && !entry.is_interactive() {
         return false;
     }
     if query.hide_npc_permits && matches!(entry.special, SpecialBehavior::NpcPermit { .. }) {
@@ -1120,17 +1144,43 @@ fn score_token(entry: &FurnitureEntry, token: &str) -> Option<u8> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct SortTieKey {
+    primary: u16,
+    secondary: u16,
+    item_id: u32,
+}
+
+const fn sort_tie_key(entry: &FurnitureEntry, sort: CatalogSort) -> SortTieKey {
+    match sort {
+        CatalogSort::PatchNewest => SortTieKey {
+            primary: u16::MAX - entry.catalog_id,
+            secondary: entry.sort_key,
+            item_id: entry.item_id,
+        },
+        CatalogSort::GameDefault => SortTieKey {
+            primary: entry.sort_key,
+            secondary: entry.catalog_id,
+            item_id: entry.item_id,
+        },
+        CatalogSort::PatchOldest => SortTieKey {
+            primary: entry.catalog_id,
+            secondary: entry.sort_key,
+            item_id: entry.item_id,
+        },
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct SearchRank {
     max_token_rank: u8,
     not_full_prefix: bool,
     sum_token_rank: u16,
-    sort_key: u16,
-    catalog_id: u16,
+    tie: SortTieKey,
 }
 
 /// Multi-token AND search with deterministic ranking:
 /// exact ID > exact name > exact prefix > word boundary > substring > chosung > alias,
-/// tie-broken by `sort_key` then `catalog_id`.
+/// tie-broken by `query.sort`.
 pub fn search_furniture(entries: &[FurnitureEntry], query: &CatalogQuery) -> Vec<usize> {
     let folded_query = fold_text(&query.text);
     let tokens: Vec<&str> = folded_query.split_whitespace().collect();
@@ -1141,7 +1191,7 @@ pub fn search_furniture(entries: &[FurnitureEntry], query: &CatalogQuery) -> Vec
             .enumerate()
             .filter_map(|(idx, entry)| passes_facets(entry, query).then_some(idx))
             .collect();
-        indices.sort_by_key(|&idx| (entries[idx].sort_key, entries[idx].catalog_id));
+        indices.sort_by_key(|&idx| sort_tie_key(&entries[idx], query.sort));
         return indices;
     }
 
@@ -1168,8 +1218,7 @@ pub fn search_furniture(entries: &[FurnitureEntry], query: &CatalogQuery) -> Vec
             max_token_rank,
             not_full_prefix: !entry.name_folded.starts_with(&folded_query),
             sum_token_rank,
-            sort_key: entry.sort_key,
-            catalog_id: entry.catalog_id,
+            tie: sort_tie_key(entry, query.sort),
         };
         scored.push((rank, idx));
     }

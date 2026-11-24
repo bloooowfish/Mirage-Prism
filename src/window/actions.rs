@@ -309,6 +309,9 @@ fn handle_edit_mode_hotkey(
     mods: KeyMods,
 ) {
     if vk == VK_ESCAPE {
+        if state.editor.ui_state.dismiss_context_menus() {
+            return;
+        }
         if state.editor.ui_state.has_open_modal() {
             state.editor.ui_state.dismiss_top_modal();
             return;

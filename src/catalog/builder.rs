@@ -10,6 +10,8 @@ use crate::assets::{FastSqPack, SqPackReaderPool};
 use crate::catalog::search::{
     extract_hangul_chosung, fold_text, infer_furniture_sub_tags_for_langs, sort_stains,
 };
+use crate::catalog::sgb_scan::{SgbLightFlags, scan_furniture_sgbs_parallel};
+use crate::catalog::taxonomy::{RoleClassifyInput, classify_furniture_roles};
 use crate::catalog::types::{
     AquariumFishCatalogEntry, AquariumTrimEntry, DistrictDefaultPreset, FixtureEntry,
     FixtureSlotKind, FurnitureEntry, MaterialChoiceEntry, PlacementCategory, RenovationEntry,
@@ -158,7 +160,19 @@ pub(crate) fn build_catalog_from_sqpack(
         alias_lang,
     };
 
-    let furniture = build_furniture_entries(&raw.furniture, &raw.yard_objects, &lookup);
+    let sgb_targets: Vec<(ZoneScope, u16)> = raw
+        .furniture
+        .iter()
+        .map(|row| (ZoneScope::Interior, row.model_key))
+        .chain(
+            raw.yard_objects
+                .iter()
+                .map(|row| (ZoneScope::Exterior, row.model_key)),
+        )
+        .collect();
+    let sgb_flags = scan_furniture_sgbs_parallel(fast, &sgb_targets);
+
+    let furniture = build_furniture_entries(&raw.furniture, &raw.yard_objects, &lookup, &sgb_flags);
     let mut furniture_index = HashMap::with_capacity(furniture.len());
     for (idx, entry) in furniture.iter().enumerate() {
         furniture_index.insert((entry.domain, entry.catalog_id), idx);
@@ -650,97 +664,119 @@ fn classify_yard_special(raw: &RawYardRow) -> SpecialBehavior {
     }
 }
 
+struct RawFurnitureSpec {
+    domain: ZoneScope,
+    catalog_id: u16,
+    item_id: u32,
+    model_key: u16,
+    category: PlacementCategory,
+    special: SpecialBehavior,
+    destroy_on_removal: bool,
+    allow_storeroom: bool,
+}
+
+fn build_single_furniture_entry(
+    spec: RawFurnitureSpec,
+    lookup: &ItemLookup<'_>,
+    sgb_flags: &HashMap<(ZoneScope, u16), SgbLightFlags>,
+) -> Option<FurnitureEntry> {
+    let item = lookup.primary.get(&spec.item_id)?;
+    let name = item.name.trim().to_owned();
+    if name.is_empty() {
+        return None;
+    }
+    let alias_name = lookup.alias_name(spec.item_id);
+    let flags = sgb_flags
+        .get(&(spec.domain, spec.model_key))
+        .copied()
+        .unwrap_or_default();
+    let sub_tags = infer_furniture_sub_tags_for_langs(
+        &name,
+        lookup.active_lang,
+        &alias_name,
+        lookup.alias_lang,
+        spec.special,
+    );
+    let role_mask = classify_furniture_roles(&RoleClassifyInput {
+        domain: spec.domain,
+        catalog_id: spec.catalog_id,
+        category: spec.category,
+        special: spec.special,
+        has_sgb_light: flags.has_sgb_light,
+        has_lightshaft: flags.has_lightshaft,
+        name: &name,
+        name_lang: lookup.active_lang,
+        alias_name: &alias_name,
+        alias_lang: lookup.alias_lang,
+    });
+    let name_folded = fold_text(&name);
+    let alias_folded = fold_text(&alias_name);
+    let chosung = extract_hangul_chosung(&name);
+    Some(FurnitureEntry {
+        domain: spec.domain,
+        catalog_id: spec.catalog_id,
+        item_id: spec.item_id,
+        model_key: spec.model_key,
+        category: spec.category,
+        sub_tags,
+        role_mask,
+        has_sgb_light: flags.has_sgb_light,
+        has_lightshaft: flags.has_lightshaft,
+        special: spec.special,
+        dye_count: item.dye_count,
+        destroy_on_removal: spec.destroy_on_removal,
+        allow_storeroom: spec.allow_storeroom,
+        icon_id: item.icon_id,
+        sort_key: item.subcategory_sort,
+        name,
+        description: item.description.trim().to_owned(),
+        alias_name,
+        name_folded,
+        alias_folded,
+        chosung,
+    })
+}
+
 fn build_furniture_entries(
     indoor: &[RawFurnitureRow],
     yard: &[RawYardRow],
     lookup: &ItemLookup<'_>,
+    sgb_flags: &HashMap<(ZoneScope, u16), SgbLightFlags>,
 ) -> Vec<FurnitureEntry> {
     let mut entries = Vec::with_capacity(indoor.len() + yard.len());
 
     for raw in indoor {
-        let Some(item) = lookup.primary.get(&raw.item_id) else {
-            continue;
-        };
-        let name = item.name.trim().to_owned();
-        if name.is_empty() {
-            continue;
-        }
-        let alias_name = lookup.alias_name(raw.item_id);
-        let special = classify_indoor_special(raw);
-        let sub_tags = infer_furniture_sub_tags_for_langs(
-            &name,
-            lookup.active_lang,
-            &alias_name,
-            lookup.alias_lang,
-            special,
-        );
-        let name_folded = fold_text(&name);
-        let alias_folded = fold_text(&alias_name);
-        let chosung = extract_hangul_chosung(&name);
-        entries.push(FurnitureEntry {
+        let spec = RawFurnitureSpec {
             domain: ZoneScope::Interior,
             catalog_id: raw.catalog_id,
             item_id: raw.item_id,
             model_key: raw.model_key,
             category: PlacementCategory::from_housing_item_category(raw.category)
                 .unwrap_or(PlacementCategory::Floor),
-            sub_tags,
-            special,
-            dye_count: item.dye_count,
+            special: classify_indoor_special(raw),
             destroy_on_removal: raw.destroy_on_removal,
             allow_storeroom: raw.allow_storeroom,
-            icon_id: item.icon_id,
-            sort_key: item.subcategory_sort,
-            name,
-            description: item.description.trim().to_owned(),
-            alias_name,
-            name_folded,
-            alias_folded,
-            chosung,
-        });
+        };
+        if let Some(entry) = build_single_furniture_entry(spec, lookup, sgb_flags) {
+            entries.push(entry);
+        }
     }
 
     for raw in yard {
-        let Some(item) = lookup.primary.get(&raw.item_id) else {
-            continue;
-        };
-        let name = item.name.trim().to_owned();
-        if name.is_empty() {
-            continue;
-        }
-        let alias_name = lookup.alias_name(raw.item_id);
-        let special = classify_yard_special(raw);
-        let sub_tags = infer_furniture_sub_tags_for_langs(
-            &name,
-            lookup.active_lang,
-            &alias_name,
-            lookup.alias_lang,
-            special,
-        );
-        let name_folded = fold_text(&name);
-        let alias_folded = fold_text(&alias_name);
-        let chosung = extract_hangul_chosung(&name);
-        entries.push(FurnitureEntry {
+        let spec = RawFurnitureSpec {
             domain: ZoneScope::Exterior,
             catalog_id: raw.catalog_id,
             item_id: raw.item_id,
             model_key: raw.model_key,
             category: PlacementCategory::from_housing_item_category(raw.category)
                 .unwrap_or(PlacementCategory::OutdoorFurnishing),
-            sub_tags,
-            special,
-            dye_count: item.dye_count,
+            special: classify_yard_special(raw),
             destroy_on_removal: raw.destroy_on_removal,
             allow_storeroom: raw.allow_storeroom,
-            icon_id: item.icon_id,
-            sort_key: item.subcategory_sort,
-            name,
-            description: item.description.trim().to_owned(),
-            alias_name,
-            name_folded,
-            alias_folded,
-            chosung,
-        });
+        };
+        if let Some(entry) = build_single_furniture_entry(spec, lookup, sgb_flags) {
+            entries.push(entry);
+        }
     }
 
     entries.sort_by_key(|e| (domain_order(e.domain), e.sort_key, e.catalog_id));

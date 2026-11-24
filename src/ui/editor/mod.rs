@@ -3,6 +3,7 @@ pub mod dye_picker;
 pub mod fixtures_drawer;
 pub mod icons;
 pub mod inspector_panel;
+pub mod options_modal;
 pub mod outliner_drawer;
 pub mod presets_drawer;
 pub mod top_bar;
@@ -17,8 +18,8 @@ use egui::{
 
 use crate::assets::env::WeatherCatalog;
 use crate::assets::exd_fast::ExhLang;
-use crate::catalog::search::SpecialFilter;
-use crate::catalog::types::PlacementCategory;
+use crate::catalog::search::{CatalogSort, SpecialFilter};
+use crate::catalog::types::{CatalogRole, PlacementCategory};
 use crate::catalog::{CatalogLoadState, HousingCatalog};
 use crate::db::{EstateSummaryRow, FurnitureObjectData, StoredHouseInterior};
 use crate::editor::EditorSession;
@@ -139,7 +140,7 @@ pub enum OutlinerFilter {
 pub enum OutlinerSort {
     #[default]
     PlacementOrder,
-    NameAsc,
+    Kind,
     Category,
     HeightDesc,
     HeightAsc,
@@ -148,7 +149,7 @@ pub enum OutlinerSort {
 impl OutlinerSort {
     pub const ALL: [Self; 5] = [
         Self::PlacementOrder,
-        Self::NameAsc,
+        Self::Kind,
         Self::Category,
         Self::HeightDesc,
         Self::HeightAsc,
@@ -157,10 +158,37 @@ impl OutlinerSort {
     pub const fn label(self) -> &'static str {
         match self {
             Self::PlacementOrder => "배치순",
-            Self::NameAsc => "이름순",
+            Self::Kind => "종류순",
             Self::Category => "카테고리순",
             Self::HeightDesc => "높은순",
             Self::HeightAsc => "낮은순",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OptionsTab {
+    #[default]
+    Display,
+    Graphics,
+    Interface,
+    CameraControls,
+}
+
+impl OptionsTab {
+    pub const ALL: [Self; 4] = [
+        Self::Display,
+        Self::Graphics,
+        Self::Interface,
+        Self::CameraControls,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Display => "화면 · 창",
+            Self::Graphics => "그래픽 · 품질",
+            Self::Interface => "인터페이스",
+            Self::CameraControls => "카메라 · 조작",
         }
     }
 }
@@ -169,6 +197,12 @@ impl OutlinerSort {
 pub struct DyeFavMenuState {
     pub popup_salt: String,
     pub stain_id: u8,
+    pub pos: Pos2,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CatalogFavMenuState {
+    pub catalog_id: u16,
     pub pos: Pos2,
 }
 
@@ -268,19 +302,28 @@ pub(crate) struct CatalogFilterKey {
     pub catalog_len: usize,
     pub scope: ZoneScope,
     pub text: String,
+    pub role: Option<CatalogRole>,
     pub category: Option<PlacementCategory>,
-    pub sub_tags_mask: u16,
     pub special: Option<SpecialFilter>,
+    pub sort: CatalogSort,
+    pub has_light_only: bool,
+    pub interactive_only: bool,
     pub dyeable_only: bool,
+    pub favorites_only: bool,
+    pub favorite_filter_ids: Vec<u16>,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct CatalogDrawerState {
     pub search: String,
+    pub role: Option<CatalogRole>,
     pub category: Option<PlacementCategory>,
-    pub sub_tags_mask: u16,
     pub special: Option<SpecialFilter>,
+    pub sort: CatalogSort,
+    pub has_light_only: bool,
+    pub interactive_only: bool,
     pub dyeable_only: bool,
+    pub favorites_only: bool,
     pub view_mode: CatalogViewMode,
     pub(crate) cached_key: Option<CatalogFilterKey>,
     pub(crate) cached_indices: Vec<usize>,
@@ -356,7 +399,12 @@ pub struct EditorUiState {
     pub(crate) prefs_loaded: bool,
     pub ui_scale_override: Option<f32>,
     pub favorite_stains: Vec<u8>,
+    pub favorite_furniture: Vec<u16>,
     pub dye_fav_menu: Option<DyeFavMenuState>,
+    pub catalog_fav_menu: Option<CatalogFavMenuState>,
+    pub options_modal_open: bool,
+    pub options_tab: OptionsTab,
+    pub quit_confirm_open: bool,
     pub presets: PresetsDrawerState,
     pub catalog: CatalogDrawerState,
     pub outliner: OutlinerDrawerState,
@@ -386,7 +434,12 @@ impl EditorUiState {
             prefs_loaded: false,
             ui_scale_override: None,
             favorite_stains: Vec::new(),
+            favorite_furniture: Vec::new(),
             dye_fav_menu: None,
+            catalog_fav_menu: None,
+            options_modal_open: false,
+            options_tab: OptionsTab::Display,
+            quit_confirm_open: false,
             presets: PresetsDrawerState {
                 trash_needs_refresh: true,
                 ..PresetsDrawerState::default()
@@ -412,6 +465,9 @@ impl EditorUiState {
             font_size_px: clamp_font_size(self.font_size_px),
             ui_scale_override: self.ui_scale_override,
             favorite_stains: ui_prefs::sanitize_favorite_stains(self.favorite_stains.clone()),
+            favorite_furniture: ui_prefs::sanitize_favorite_furniture(
+                self.favorite_furniture.clone(),
+            ),
         }
     }
 
@@ -427,6 +483,30 @@ impl EditorUiState {
                 ui_prefs::sanitize_favorite_stains(std::mem::take(&mut self.favorite_stains));
         }
         ui_prefs::save_ui_prefs(presets_root, &self.to_ui_prefs());
+    }
+
+    pub fn toggle_favorite_furniture(&mut self, catalog_id: u16, presets_root: &Path) {
+        if catalog_id == 0 {
+            return;
+        }
+        if let Some(pos) = self
+            .favorite_furniture
+            .iter()
+            .position(|&id| id == catalog_id)
+        {
+            self.favorite_furniture.remove(pos);
+        } else {
+            self.favorite_furniture.push(catalog_id);
+            self.favorite_furniture =
+                ui_prefs::sanitize_favorite_furniture(std::mem::take(&mut self.favorite_furniture));
+        }
+        ui_prefs::save_ui_prefs(presets_root, &self.to_ui_prefs());
+    }
+
+    pub fn dismiss_context_menus(&mut self) -> bool {
+        let dye = self.dye_fav_menu.take().is_some();
+        let cat = self.catalog_fav_menu.take().is_some();
+        dye || cat
     }
 
     pub fn select_tab(&mut self, tab: LeftDrawerTab) {
@@ -497,6 +577,8 @@ impl EditorUiState {
 
     pub fn has_open_modal(&self) -> bool {
         self.unsaved_prompt.is_some()
+            || self.quit_confirm_open
+            || self.options_modal_open
             || self.new_preset_modal.open
             || self.save_as_modal.open
             || self.world_db_browser.open
@@ -504,6 +586,10 @@ impl EditorUiState {
 
     pub fn dismiss_top_modal(&mut self) -> bool {
         if self.unsaved_prompt.take().is_some() {
+            return true;
+        }
+        if self.quit_confirm_open {
+            self.quit_confirm_open = false;
             return true;
         }
         if self.save_as_modal.open {
@@ -516,6 +602,10 @@ impl EditorUiState {
         }
         if self.world_db_browser.open {
             self.world_db_browser.open = false;
+            return true;
+        }
+        if self.options_modal_open {
+            self.options_modal_open = false;
             return true;
         }
         false
@@ -563,6 +653,8 @@ pub enum EditorUiCommand {
     SetShowLightHelpers(bool),
     SetShowSnapGrid(bool),
     SetUiScale(Option<f32>),
+    RequestExitApp,
+    ConfirmQuitApp,
 
     // History
     Undo,
@@ -783,16 +875,20 @@ pub fn draw_editor_workspace(
             .width_range((260.0 + font_extra * 0.6)..=(440.0 + font_extra * 1.5))
             .frame(panel_frame())
             .show(ctx, |ui| {
-                draw_left_drawer_contents(
-                    ui,
-                    active,
-                    state,
-                    data,
-                    &mut commands,
-                    draw_render_tab,
-                    draw_debug_tab,
-                );
+                draw_constrained_panel(ui, |ui| {
+                    draw_left_drawer_contents(
+                        ui,
+                        active,
+                        state,
+                        data,
+                        &mut commands,
+                        draw_render_tab,
+                        draw_debug_tab,
+                    );
+                });
             });
+    } else {
+        state.catalog_fav_menu = None;
     }
 
     if !data.session.selection.is_empty() || state.inspector_pinned {
@@ -801,7 +897,9 @@ pub fn draw_editor_workspace(
             .width_range((260.0 + font_extra * 0.6)..=(360.0 + font_extra * 1.5))
             .frame(panel_frame())
             .show(ctx, |ui| {
-                inspector_panel::draw_inspector_panel(ui, state, data, &mut commands);
+                draw_constrained_panel(ui, |ui| {
+                    inspector_panel::draw_inspector_panel(ui, state, data, &mut commands);
+                });
             });
     }
 
@@ -813,6 +911,21 @@ pub fn draw_editor_workspace(
         commands,
         viewport_rect,
     }
+}
+
+fn draw_constrained_panel(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+    let avail = ui.available_size();
+    let (_, exact_rect) = ui.allocate_space(avail);
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(exact_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    child.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+    child.set_max_width(exact_rect.width());
+    child.set_clip_rect(child.clip_rect().intersect(exact_rect));
+    add_contents(&mut child);
 }
 
 fn draw_left_rail(ui: &mut egui::Ui, state: &mut EditorUiState, has_debug: bool) {
@@ -831,7 +944,7 @@ fn draw_left_rail(ui: &mut egui::Ui, state: &mut EditorUiState, has_debug: bool)
                 "배치 목록 아웃라이너 (Ctrl+3)",
             ),
             (LeftDrawerTab::Fixtures, "F", "내장재 · 리노베이션 (Ctrl+4)"),
-            (LeftDrawerTab::RenderCam, "R", "렌더 · 카메라 설정 (Ctrl+5)"),
+            (LeftDrawerTab::RenderCam, "R", "씬 환경 · 포토 (Ctrl+5)"),
         ];
         for (tab, glyph, tip) in items {
             draw_rail_button(ui, state, tab, glyph, tip, false);
@@ -906,13 +1019,16 @@ fn draw_left_drawer_contents(
     draw_render_tab: impl FnOnce(&mut egui::Ui),
     draw_debug_tab: Option<DebugTabDrawer<'_>>,
 ) {
+    if active != LeftDrawerTab::Catalog {
+        state.catalog_fav_menu = None;
+    }
     match active {
         LeftDrawerTab::Presets => presets_drawer::draw_presets_drawer(ui, state, data, commands),
         LeftDrawerTab::Catalog => catalog_drawer::draw_catalog_drawer(ui, state, data, commands),
         LeftDrawerTab::Outliner => outliner_drawer::draw_outliner_drawer(ui, state, data, commands),
         LeftDrawerTab::Fixtures => fixtures_drawer::draw_fixtures_drawer(ui, state, data, commands),
         LeftDrawerTab::RenderCam => {
-            draw_render_drawer_header(ui, state, data.dpi_scale, data.repo.root(), commands);
+            draw_render_drawer_header(ui);
             egui::ScrollArea::vertical()
                 .id_salt("mp_render_tab_scroll")
                 .show(ui, draw_render_tab);
@@ -929,21 +1045,8 @@ fn draw_left_drawer_contents(
     }
 }
 
-fn draw_render_drawer_header(
-    ui: &mut egui::Ui,
-    state: &mut EditorUiState,
-    dpi_scale: f32,
-    repo_root: &Path,
-    commands: &mut Vec<EditorUiCommand>,
-) {
-    ui.horizontal(|ui| {
-        ui.strong("렌더 · 카메라");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.small(format!("DPI {:.0}%", dpi_scale * 100.0));
-        });
-    });
-    draw_font_size_controls(ui, state, repo_root, false);
-    draw_ui_scale_controls(ui, state, repo_root, commands);
+fn draw_render_drawer_header(ui: &mut egui::Ui) {
+    ui.strong("씬 환경 · 포토");
     ui.separator();
 }
 

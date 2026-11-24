@@ -5,8 +5,8 @@ use crate::assets::exd_fast::{ExhLang, detect_available_languages};
 use crate::assets::icon_loader::decode_icon_rgba8;
 use crate::assets::tex::downscale_box_premul;
 use crate::assets::{FastSqPack, GameAssets};
-use crate::catalog::search::CatalogQuery;
-use crate::catalog::types::{FixtureSlotKind, FurnitureSubTags, SpecialBehavior};
+use crate::catalog::search::{CatalogQuery, CatalogSort};
+use crate::catalog::types::{CatalogRole, FixtureSlotKind, FurnitureSubTags, SpecialBehavior};
 use crate::catalog::{
     CatalogLoadState, CatalogLoader, HousingCatalog, select_alias_language, select_default_language,
 };
@@ -504,4 +504,159 @@ fn sqpack_758_sub_tag_audit_has_no_cross_language_false_positives() {
     assert!(count_tag(FurnitureSubTags::FAUX_WINDOW) >= 25);
     assert!(count_tag(FurnitureSubTags::STAGE) >= 15);
     assert!(count_tag(FurnitureSubTags::SEATING) >= 150);
+}
+
+#[test]
+fn sqpack_758_role_taxonomy_sgb_lights_patch_sort_and_lang_parity() {
+    let dir = game_dir();
+    if !dir.exists() {
+        return;
+    }
+
+    let assets = GameAssets::open(dir).expect("open GameAssets");
+    let fast = assets.fast_sqpack();
+
+    let t0 = Instant::now();
+    let en_cat = HousingCatalog::build_from_sqpack(&fast, Some(ExhLang::En))
+        .expect("build EN HousingCatalog");
+    let build_ms = t0.elapsed().as_millis();
+    let ja_cat = HousingCatalog::build_from_sqpack(&fast, Some(ExhLang::Ja))
+        .expect("build JA HousingCatalog");
+
+    let indoor: Vec<_> = en_cat
+        .furniture
+        .iter()
+        .filter(|e| e.domain == ZoneScope::Interior)
+        .collect();
+    assert_eq!(indoor.len(), 1_733);
+    assert!(
+        en_cat.furniture.iter().all(|e| e.role_mask != 0),
+        "every catalog item must have non-zero role_mask"
+    );
+
+    // Every one of the 9 CatalogRole categories must have clean non-empty indoor coverage
+    for role in CatalogRole::ALL {
+        let count = indoor
+            .iter()
+            .filter(|e| (e.role_mask & role.bit()) != 0)
+            .count();
+        assert!(
+            count >= 30,
+            "role {role:?} unexpectedly sparse ({count} indoor items)"
+        );
+    }
+
+    // SGB Light & LightShaft scanner checks on live 7.58 imitation windows
+    let sgb_light_cnt = indoor.iter().filter(|e| e.has_sgb_light).count();
+    let shaft_cnt = indoor.iter().filter(|e| e.has_lightshaft).count();
+    assert!(
+        sgb_light_cnt >= 140,
+        "expected >=140 indoor SGB lights, got {sgb_light_cnt}"
+    );
+    assert!(
+        shaft_cnt >= 10,
+        "expected >=10 indoor lightshafts, got {shaft_cnt}"
+    );
+
+    for (cid, require_shaft, label) in [
+        (1383u16, false, "Imitation Moonlit Window"),
+        (561u16, true, "Imitation Square / Oblong Window"),
+        (1194u16, true, "Imitation Wooden Skylight"),
+    ] {
+        let entry = en_cat
+            .furniture_by_catalog(ZoneScope::Interior, cid)
+            .unwrap_or_else(|| panic!("missing {label} (cat {cid})"));
+        assert!(
+            entry.has_lighting_asset(),
+            "{label} ({cid}) must detect real SGB light/lightshaft"
+        );
+        if require_shaft {
+            assert!(
+                entry.has_lightshaft,
+                "{label} ({cid}) must detect com_lightshaft"
+            );
+        }
+        assert_ne!(entry.role_mask & CatalogRole::WindowsDrapes.bit(), 0);
+        assert_ne!(entry.role_mask & CatalogRole::Lighting.bit(), 0);
+        assert_eq!(entry.role_mask & CatalogRole::SeatingBeds.bit(), 0);
+    }
+
+    let oliphant = en_cat
+        .furniture_by_catalog(ZoneScope::Interior, 284)
+        .expect("Potted Oliphant's Ear (cat 284)");
+    assert_ne!(oliphant.role_mask & CatalogRole::NatureGreenery.bit(), 0);
+
+    // PatchNewest puts newest catalog_id first (strictly descending across indoor items)
+    let newest_ids: Vec<u16> = en_cat
+        .search(&CatalogQuery {
+            domain: Some(ZoneScope::Interior),
+            sort: CatalogSort::PatchNewest,
+            ..CatalogQuery::default()
+        })
+        .into_iter()
+        .map(|idx| en_cat.furniture[idx].catalog_id)
+        .collect();
+    assert_eq!(newest_ids.len(), 1_733);
+    assert!(newest_ids.windows(2).all(|w| w[0] > w[1]));
+
+    let oldest_ids: Vec<u16> = en_cat
+        .search(&CatalogQuery {
+            domain: Some(ZoneScope::Interior),
+            sort: CatalogSort::PatchOldest,
+            ..CatalogQuery::default()
+        })
+        .into_iter()
+        .map(|idx| en_cat.furniture[idx].catalog_id)
+        .collect();
+    assert_eq!(oldest_ids.len(), 1_733);
+    assert!(oldest_ids.windows(2).all(|w| w[0] < w[1]));
+
+    // 100% role_mask & SGB flag parity between EN and JA builds
+    assert_eq!(en_cat.furniture.len(), ja_cat.furniture.len());
+    for en_item in &en_cat.furniture {
+        let ja_item = ja_cat
+            .furniture_by_catalog(en_item.domain, en_item.catalog_id)
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing {:?}:{} in JA catalog",
+                    en_item.domain, en_item.catalog_id
+                )
+            });
+        assert_eq!(
+            en_item.role_mask, ja_item.role_mask,
+            "role_mask mismatch EN vs JA for {:?}:{} ({:?} / {:?})",
+            en_item.domain, en_item.catalog_id, en_item.name, ja_item.name
+        );
+        assert_eq!(en_item.has_sgb_light, ja_item.has_sgb_light);
+        assert_eq!(en_item.has_lightshaft, ja_item.has_lightshaft);
+    }
+
+    let sgb_targets: Vec<(ZoneScope, u16)> = indoor
+        .iter()
+        .map(|e| (ZoneScope::Interior, e.model_key))
+        .collect();
+    let t_scan = Instant::now();
+    let scanned = crate::catalog::sgb_scan::scan_furniture_sgbs_parallel(&fast, &sgb_targets);
+    let scan_ms = t_scan.elapsed().as_millis();
+    assert!(
+        scanned.len() >= 1_500 && scanned.len() <= sgb_targets.len(),
+        "unexpected unique indoor model_key count: {}",
+        scanned.len()
+    );
+
+    let role_summary: Vec<String> = CatalogRole::ALL
+        .iter()
+        .map(|&role| {
+            let cnt = indoor
+                .iter()
+                .filter(|e| (e.role_mask & role.bit()) != 0)
+                .count();
+            format!("{role:?}={cnt}")
+        })
+        .collect();
+    eprintln!(
+        "[sqpack_758_taxonomy] build={build_ms}ms sgb_scan_indoor={scan_ms}ms indoor={} sgb_light={sgb_light_cnt} lightshaft={shaft_cnt} roles=[{}]",
+        indoor.len(),
+        role_summary.join(", ")
+    );
 }

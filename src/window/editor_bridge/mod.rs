@@ -430,6 +430,14 @@ impl EditorRuntime {
         }
     }
 
+    pub(in crate::window) fn prompt_exit_app(&mut self) {
+        if self.session.is_dirty() {
+            self.ui_state.prompt_unsaved(PendingUnsavedAction::CloseApp);
+        } else {
+            self.ui_state.quit_confirm_open = true;
+        }
+    }
+
     pub(super) fn request_close_or_quit(
         &mut self,
         ui: &mut UiOverlay,

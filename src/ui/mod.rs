@@ -1,7 +1,7 @@
 mod d3d_backend;
 pub(crate) mod editor;
 pub(crate) mod icon_atlas;
-mod panels;
+pub(crate) mod panels;
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -69,9 +69,11 @@ pub const CAMERA_PRESETS: [CameraPreset; 5] = [
     },
 ];
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WindowCommand {
     ToggleBorderlessFullscreen,
+    SetBorderlessFullscreen(bool),
+    SetWindowedResolution(u32, u32),
     FitWindowedAspect(f32),
 }
 
@@ -298,6 +300,54 @@ impl UiOverlay {
         }
     }
 
+    fn load_prefs_once(
+        &mut self,
+        editor_state: &mut EditorUiState,
+        presets_root: &std::path::Path,
+    ) {
+        if editor_state.prefs_loaded {
+            return;
+        }
+        editor_state.prefs_loaded = true;
+        if let Some(prefs) = editor::ui_prefs::load_ui_prefs(presets_root) {
+            editor_state.set_font_size_px(prefs.font_size_px);
+            editor_state.ui_scale_override = prefs.ui_scale_override;
+            editor_state.favorite_stains = prefs.favorite_stains;
+            editor_state.favorite_furniture = prefs.favorite_furniture;
+            self.set_ui_scale_override(prefs.ui_scale_override);
+        }
+    }
+
+    fn upload_and_draw_frame(
+        &mut self,
+        frame: &UiRenderContext<'_>,
+        full_output: egui::FullOutput,
+    ) -> Result<()> {
+        for (id, delta) in &full_output.textures_delta.set {
+            self.d3d
+                .apply_texture_delta(frame.device, frame.ctx, *id, delta)?;
+        }
+
+        let primitives = self
+            .ctx
+            .tessellate(full_output.shapes, full_output.pixels_per_point);
+        if !primitives.is_empty() && self.visible {
+            self.d3d.draw_primitives(
+                frame.ctx,
+                frame.rtv,
+                frame.width,
+                frame.height,
+                full_output.pixels_per_point,
+                &primitives,
+            )?;
+        }
+
+        for id in &full_output.textures_delta.free {
+            self.d3d.free_texture(id);
+        }
+        Ok(())
+    }
+
     pub fn render(&mut self, inputs: UiRenderInputs<'_, '_>) -> Result<UiActions> {
         let UiRenderInputs {
             frame,
@@ -310,15 +360,7 @@ impl UiOverlay {
             debug_compare,
         } = inputs;
 
-        if !editor_state.prefs_loaded {
-            editor_state.prefs_loaded = true;
-            if let Some(prefs) = editor::ui_prefs::load_ui_prefs(editor_ctx.repo.root()) {
-                editor_state.set_font_size_px(prefs.font_size_px);
-                editor_state.ui_scale_override = prefs.ui_scale_override;
-                editor_state.favorite_stains = prefs.favorite_stains;
-                self.set_ui_scale_override(prefs.ui_scale_override);
-            }
-        }
+        self.load_prefs_once(editor_state, editor_ctx.repo.root());
 
         let ppp = self.effective_pixels_per_point(frame.dpi_scale);
         self.pixels_per_point = ppp;
@@ -376,6 +418,7 @@ impl UiOverlay {
 
         let full_output = self.ctx.run(raw_input, |ui_ctx| {
             editor::apply_font_size_to_context(ui_ctx, editor_state.font_size_px);
+            let mut open_options_modal = false;
             let draw_render_tab = |ui: &mut egui::Ui| {
                 let mut guard = shared_cam_opts.borrow_mut();
                 let (cam, opts) = &mut *guard;
@@ -383,9 +426,9 @@ impl UiOverlay {
                     frame,
                     camera: cam,
                     options: opts,
-                    limit_inactive_fps,
                     locks,
                     actions: &mut actions,
+                    open_options_modal: &mut open_options_modal,
                 };
                 draw_render_drawer(ui, &mut drawer_args);
             };
@@ -408,6 +451,31 @@ impl UiOverlay {
             );
             actions.editor_commands = out.commands;
             actions.viewport_rect = out.viewport_rect;
+            if open_options_modal {
+                editor_state.options_modal_open = true;
+            }
+            if editor_state.options_modal_open {
+                let mut guard = shared_cam_opts.borrow_mut();
+                let (cam, opts) = &mut *guard;
+                let mut opt_args = editor::options_modal::OptionsModalArgs {
+                    display: editor::options_modal::OptionsDisplayInfo {
+                        width: frame.width,
+                        height: frame.height,
+                        is_borderless: frame.is_borderless,
+                    },
+                    camera: cam,
+                    options: opts,
+                    limit_inactive_fps,
+                    locks,
+                    actions: &mut actions,
+                };
+                editor::options_modal::draw_options_modal(
+                    ui_ctx,
+                    editor_state,
+                    editor_ctx,
+                    &mut opt_args,
+                );
+            }
         });
 
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
@@ -415,30 +483,7 @@ impl UiOverlay {
             actions.comparison = comparison;
         }
         actions.platform = self.extract_platform_sync(&full_output.platform_output);
-
-        for (id, delta) in &full_output.textures_delta.set {
-            self.d3d
-                .apply_texture_delta(frame.device, frame.ctx, *id, delta)?;
-        }
-
-        let primitives = self
-            .ctx
-            .tessellate(full_output.shapes, full_output.pixels_per_point);
-        if !primitives.is_empty() && self.visible {
-            self.d3d.draw_primitives(
-                frame.ctx,
-                frame.rtv,
-                frame.width,
-                frame.height,
-                full_output.pixels_per_point,
-                &primitives,
-            )?;
-        }
-
-        for id in &full_output.textures_delta.free {
-            self.d3d.free_texture(id);
-        }
-
+        self.upload_and_draw_frame(frame, full_output)?;
         Ok(actions)
     }
 

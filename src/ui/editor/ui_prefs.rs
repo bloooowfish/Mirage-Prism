@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -9,6 +10,7 @@ use super::{DEFAULT_FONT_SIZE_PX, clamp_font_size};
 
 pub const UI_SETTINGS_FILE: &str = "ui_settings.json";
 pub const MAX_FAVORITE_STAINS: usize = 64;
+pub const MAX_FAVORITE_FURNITURE: usize = 256;
 const MIN_UI_SCALE: f32 = 0.5;
 const MAX_UI_SCALE: f32 = 2.5;
 static PREFS_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -20,6 +22,8 @@ pub struct UiPreferences {
     pub ui_scale_override: Option<f32>,
     #[serde(default)]
     pub favorite_stains: Vec<u8>,
+    #[serde(default)]
+    pub favorite_furniture: Vec<u16>,
 }
 
 impl Default for UiPreferences {
@@ -28,6 +32,7 @@ impl Default for UiPreferences {
             font_size_px: DEFAULT_FONT_SIZE_PX,
             ui_scale_override: None,
             favorite_stains: Vec::new(),
+            favorite_furniture: Vec::new(),
         }
     }
 }
@@ -48,6 +53,21 @@ pub fn sanitize_favorite_stains(stains: Vec<u8>) -> Vec<u8> {
     out
 }
 
+pub fn sanitize_favorite_furniture(items: Vec<u16>) -> Vec<u16> {
+    let mut seen = HashSet::with_capacity(items.len().min(MAX_FAVORITE_FURNITURE));
+    let mut out = Vec::with_capacity(items.len().min(MAX_FAVORITE_FURNITURE));
+    for id in items {
+        if id == 0 || !seen.insert(id) {
+            continue;
+        }
+        out.push(id);
+        if out.len() >= MAX_FAVORITE_FURNITURE {
+            break;
+        }
+    }
+    out
+}
+
 impl UiPreferences {
     pub fn sanitized(self) -> Self {
         let font_size_px = clamp_font_size(self.font_size_px);
@@ -56,10 +76,12 @@ impl UiPreferences {
             .filter(|s| s.is_finite())
             .map(|s| s.clamp(MIN_UI_SCALE, MAX_UI_SCALE));
         let favorite_stains = sanitize_favorite_stains(self.favorite_stains);
+        let favorite_furniture = sanitize_favorite_furniture(self.favorite_furniture);
         Self {
             font_size_px,
             ui_scale_override,
             favorite_stains,
+            favorite_furniture,
         }
     }
 }
