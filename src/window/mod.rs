@@ -18,7 +18,6 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 
 use crate::assets::GameAssets;
-use crate::assets::env::WeatherCatalog;
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 use crate::debug_compare::{DebugCompareInit, DebugCompareState};
 use crate::editor::document::PresetDocument;
@@ -68,7 +67,6 @@ struct WindowState {
     settings: AppSettings,
     settings_dirty_since: Option<Instant>,
     settings_save_now: bool,
-    weather_catalog: WeatherCatalog,
     screenshot_requested: bool,
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     pair_capture_requested: bool,
@@ -167,7 +165,6 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
     let (init_w, init_h) = window.client_size();
     let mut renderer = Renderer::new_interactive(Some(hwnd), init_w, init_h, &mut assets, &scene)
         .context("Failed creating windowed D3D11 Renderer")?;
-    let weather_catalog = scene.weather_catalog.clone();
     // Reclaim CPU scene memory immediately after GPU upload completes.
     drop(scene);
 
@@ -213,7 +210,6 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         settings,
         settings_dirty_since: None,
         settings_save_now: false,
-        weather_catalog,
         screenshot_requested: false,
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
         pair_capture_requested: false,

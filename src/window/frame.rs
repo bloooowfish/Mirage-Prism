@@ -5,10 +5,10 @@ use anyhow::Result;
 use egui::TextureId;
 
 use super::arbitration::{KeyMods, WorkspaceMode};
-use super::{Camera, NativeWindow, WindowState, clipboard};
+use super::{NativeWindow, WindowState, clipboard};
 use crate::assets::GameAssets;
 use crate::renderer::Renderer;
-use crate::ui::editor::{EditorUiContext, EnvUiLocks};
+use crate::ui::editor::EditorUiContext;
 use crate::ui::icon_atlas::ICON_ATLAS_USER_ID;
 use crate::ui::{UiRenderContext, UiRenderInputs};
 
@@ -173,9 +173,6 @@ pub(super) fn overlay(
     if ui_actions.screenshot {
         state.screenshot_requested = true;
     }
-    if let Some(preset) = ui_actions.apply_preset {
-        apply_camera_preset(state, preset);
-    }
 
     if !ui_actions.editor_commands.is_empty() {
         state.editor.dispatch_ui_commands(
@@ -218,7 +215,6 @@ fn render_ui_pass(
     let stats = renderer.stats;
     let (dev, ctx, rtv, rw, rh) = renderer.present_ui_targets();
     state.editor.last_viewport_size = [rw, rh];
-    let options_snapshot = state.options;
     let toast_data = state
         .editor
         .active_toast()
@@ -248,7 +244,7 @@ fn render_ui_pass(
         frame_ms: timing.display_ms,
         stats: &stats,
         draw_calls,
-        weather_catalog: &state.weather_catalog,
+        weather_catalog: renderer.weather_catalog(),
         sprint_active: state.sprint.active,
         is_borderless: window.is_borderless(),
     };
@@ -271,9 +267,6 @@ fn render_ui_pass(
         coord_space,
         snap,
         active_ghost,
-        options: &options_snapshot,
-        weather_catalog: &state.weather_catalog,
-        env_locks: EnvUiLocks::default(),
         show_light_helpers,
         show_snap_grid,
         validation: Some(&state.editor.cached_validation),
@@ -370,19 +363,6 @@ fn handle_debug_compare_request(
                 state.debug_compare.set_pair_output_dir(&dir);
             }
         }
-    }
-}
-
-fn apply_camera_preset(state: &mut WindowState, preset: crate::ui::CameraPreset) {
-    #[cfg(any(debug_assertions, feature = "debug-compare"))]
-    state.debug_compare.set_sync_enabled(false);
-    let speed = state.camera.move_speed;
-    let fov_rad = state.camera.fov_y_rad;
-    state.camera = Camera::look_at(preset.pos, preset.look);
-    state.camera.move_speed = speed;
-    state.camera.fov_y_rad = fov_rad;
-    if let Some(ll) = preset.light_level {
-        state.options.light_level = ll;
     }
 }
 

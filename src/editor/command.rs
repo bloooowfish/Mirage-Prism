@@ -12,8 +12,8 @@ use crate::editor::document::{
 };
 use crate::editor::selection::SelectionSnapshot;
 use crate::scene::ids::{
-    ExteriorEntrance, ExteriorSurroundings, GroupId, HouseSize, HousingDistrict, ObjectId,
-    ZoneScope,
+    ExteriorEntrance, ExteriorFixtureKind, ExteriorSurroundings, FixtureSlot, GroupId, HouseSize,
+    HousingDistrict, ObjectId, ZoneScope,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -490,15 +490,27 @@ fn apply_exterior_fixtures(
     ext.fixtures = fixtures;
     let mut deltas = Vec::new();
     if doc.shell.active_scope == ZoneScope::Exterior {
-        for (slot, stain) in diff.changed_stains {
-            deltas.push(SceneDelta::SetFixtureStain { slot, stain });
-        }
-        for (slot, fixture_id, stain) in diff.changed_styles {
-            deltas.push(SceneDelta::SetFixtureStyle {
+        let needs_rebuild = diff.changed_styles.iter().any(|(slot, _, _)| {
+            matches!(
                 slot,
-                fixture_id,
-                stain,
+                FixtureSlot::Exterior(ExteriorFixtureKind::Wall | ExteriorFixtureKind::Roof)
+            )
+        });
+        if needs_rebuild {
+            deltas.push(SceneDelta::RebuildShell {
+                reason: ShellRebuildReason::ExteriorFixturesChanged,
             });
+        } else {
+            for (slot, stain) in diff.changed_stains {
+                deltas.push(SceneDelta::SetFixtureStain { slot, stain });
+            }
+            for (slot, fixture_id, stain) in diff.changed_styles {
+                deltas.push(SceneDelta::SetFixtureStyle {
+                    slot,
+                    fixture_id,
+                    stain,
+                });
+            }
         }
     }
     Ok((

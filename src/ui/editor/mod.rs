@@ -22,7 +22,6 @@ use egui::{
     Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, Stroke, TextStyle, TextureId, Vec2,
 };
 
-use crate::assets::env::WeatherCatalog;
 use crate::assets::exd_fast::ExhLang;
 use crate::catalog::search::{CatalogSort, SpecialFilter};
 use crate::catalog::types::{CatalogRole, PlacementCategory};
@@ -36,7 +35,6 @@ use crate::editor::selection::SelectionMode;
 use crate::editor::transforms::{AlignMode, Axis, CoordSpace, RotationPivot, SnapSettings};
 use crate::editor::validation::ValidationReport;
 use crate::i18n::{UiLanguage, detect_system_ui_language};
-use crate::renderer::RenderOptions;
 use crate::scene::ids::{
     ExteriorEntrance, ExteriorFixtureKind, ExteriorSurroundings, GroupId, HouseSize,
     HousingDistrict, ObjectId, WardPlotMeta, ZoneScope,
@@ -279,13 +277,6 @@ pub struct RecoveryPromptState {
     pub preset_name: String,
     pub autosaved_at_unix: u64,
     pub object_count: usize,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct EnvUiLocks {
-    pub light_level: bool,
-    pub eorzea_time: bool,
-    pub weather: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -798,9 +789,6 @@ pub struct EditorUiContext<'a> {
     pub coord_space: CoordSpace,
     pub snap: SnapSettings,
     pub active_ghost: Option<GhostState>,
-    pub options: &'a RenderOptions,
-    pub weather_catalog: &'a WeatherCatalog,
-    pub env_locks: EnvUiLocks,
     pub show_light_helpers: bool,
     pub show_snap_grid: bool,
     pub validation: Option<&'a ValidationReport>,
@@ -833,11 +821,6 @@ pub enum EditorUiCommand {
     // History
     Undo,
     Redo,
-
-    // Quick Env
-    SetLightLevel(u8),
-    SetEorzeaHour(f32),
-    SetWeatherId(u16),
 
     // Preset Document & CRUD
     CreateBlankPreset {

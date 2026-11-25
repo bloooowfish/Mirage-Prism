@@ -490,6 +490,7 @@ pub(super) fn rebuild_shell(
     renderer.scene_gpu.animated_batches = animated_batches;
     renderer.scene_gpu.animated_lights = animated_lights;
     renderer.scene_gpu.env = scene.env;
+    renderer.scene_gpu.weather_catalog = scene.weather_catalog;
     renderer.scene_gpu.bounds_min = scene.bounds_min;
     renderer.scene_gpu.bounds_max = scene.bounds_max;
     renderer.scene_gpu.shell_collision = scene.shell_collision;

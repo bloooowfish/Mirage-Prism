@@ -592,6 +592,12 @@ impl EditorRuntime {
                 options.weather_id = wid;
             }
         }
+        let catalog = renderer.weather_catalog();
+        if !catalog.supports(options.weather_id)
+            && let Some(first) = catalog.zone_weathers.first()
+        {
+            options.weather_id = first.id;
+        }
     }
 
     pub(super) fn set_workspace_mode(&mut self, next: WorkspaceMode, ctx: &mut ViewportEnv<'_>) {

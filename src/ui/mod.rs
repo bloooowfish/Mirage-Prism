@@ -12,62 +12,19 @@ use egui::{
     ImeEvent, Modifiers, MouseWheelUnit, OutputCommand, PointerButton, Pos2, RawInput, Rect,
     Stroke, Vec2, ViewportId,
 };
-use glam::Vec3;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView,
 };
 
 use self::d3d_backend::{UiD3dBackend, vk_to_egui_key};
 use self::editor::{
-    DebugTabDrawer, EditorUiCommand, EditorUiContext, EditorUiState, EnvUiLocks,
-    draw_editor_workspace,
+    DebugTabDrawer, EditorUiCommand, EditorUiContext, EditorUiState, draw_editor_workspace,
 };
 use self::panels::{RenderDrawerArgs, SyncUiLocks, draw_render_drawer};
 use crate::assets::env::WeatherCatalog;
 use crate::renderer::camera::Camera;
 use crate::renderer::{RenderOptions, RenderStats};
 use crate::window::arbitration::WorkspaceMode;
-
-#[derive(Clone, Copy, Debug)]
-pub struct CameraPreset {
-    pub label: &'static str,
-    pub pos: Vec3,
-    pub look: Vec3,
-    pub light_level: Option<u8>,
-}
-
-pub const CAMERA_PRESETS: [CameraPreset; 5] = [
-    CameraPreset {
-        label: "1F 홀",
-        pos: Vec3::new(0.0, 3.2, 13.5),
-        look: Vec3::new(0.0, 2.5, -4.0),
-        light_level: None,
-    },
-    CameraPreset {
-        label: "1F 오픈",
-        pos: Vec3::new(-3.5, 2.8, 1.0),
-        look: Vec3::new(-12.5, 1.5, -5.5),
-        light_level: None,
-    },
-    CameraPreset {
-        label: "2F 라운지",
-        pos: Vec3::new(0.0, 10.0, 10.5),
-        look: Vec3::new(0.0, 8.5, -5.0),
-        light_level: None,
-    },
-    CameraPreset {
-        label: "클로즈업",
-        pos: Vec3::new(6.0, 2.4, 5.5),
-        look: Vec3::new(0.0, 1.4, -2.5),
-        light_level: None,
-    },
-    CameraPreset {
-        label: "2F 소등",
-        pos: Vec3::new(0.0, 10.0, 10.5),
-        look: Vec3::new(0.0, 8.5, -5.0),
-        light_level: Some(5),
-    },
-];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WindowCommand {
@@ -116,7 +73,6 @@ pub struct UiActions {
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     pub comparison: Option<crate::debug_compare::CompareRequest>,
     pub screenshot: bool,
-    pub apply_preset: Option<CameraPreset>,
     pub window_cmd: Option<WindowCommand>,
     pub platform: UiPlatformSync,
     pub editor_commands: Vec<EditorUiCommand>,
@@ -129,7 +85,6 @@ impl Default for UiActions {
             #[cfg(any(debug_assertions, feature = "debug-compare"))]
             comparison: None,
             screenshot: false,
-            apply_preset: None,
             window_cmd: None,
             platform: UiPlatformSync::default(),
             editor_commands: Vec::new(),
@@ -381,12 +336,6 @@ impl UiOverlay {
         #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
         let locks = SyncUiLocks::default();
 
-        editor_ctx.env_locks = EnvUiLocks {
-            light_level: locks.light_level,
-            eorzea_time: locks.eorzea_time,
-            weather: locks.weather,
-        };
-
         let shared_cam_opts = RefCell::new((camera, options));
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
         let mut comparison = None;
@@ -395,6 +344,7 @@ impl UiOverlay {
             editor::apply_font_size_to_context(ui_ctx, editor_state.font_size_px);
             let mut open_options_modal = false;
             let ui_lang = editor_state.ui_lang;
+            let active_scope = editor_ctx.session.active_scope();
             let draw_render_tab = |ui: &mut egui::Ui| {
                 let mut guard = shared_cam_opts.borrow_mut();
                 let (cam, opts) = &mut *guard;
@@ -402,6 +352,7 @@ impl UiOverlay {
                     frame: panels::RenderDrawerFrame::from_ui_context(frame),
                     camera: cam,
                     options: opts,
+                    active_scope,
                     locks,
                     ui_lang,
                     actions: &mut actions,

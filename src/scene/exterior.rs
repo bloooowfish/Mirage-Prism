@@ -427,6 +427,163 @@ fn compute_draw_slice_bounds(
     (bmin.is_finite() && bmax.is_finite()).then_some((bmin, bmax))
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct ExteriorMarkerMounts {
+    signboard_world: Option<Mat4>,
+    roof_decor_world: Option<Mat4>,
+}
+
+fn read_f32(bytes: &[u8], off: usize) -> Option<f32> {
+    let slice: [u8; 4] = bytes.get(off..off + 4)?.try_into().ok()?;
+    Some(f32::from_le_bytes(slice))
+}
+
+fn checked_rel(base: usize, rel: i32) -> Option<usize> {
+    base.checked_add_signed(rel as isize)
+}
+
+fn scan_layer_option_marker(bytes: &[u8], io_base: usize, io_cnt: usize) -> Option<Mat4> {
+    for oi in 0..io_cnt {
+        let o_rel = read_i32(bytes, io_base.checked_add(oi * 4)?).ok()?;
+        let Some(ob) = checked_rel(io_base, o_rel) else {
+            continue;
+        };
+        if read_u32(bytes, ob).ok()? != 68 {
+            continue;
+        }
+        let tx = read_f32(bytes, ob + 12)?;
+        let ty = read_f32(bytes, ob + 16)?;
+        let tz = read_f32(bytes, ob + 20)?;
+        let rx = read_f32(bytes, ob + 24)?;
+        let ry = read_f32(bytes, ob + 28)?;
+        let rz = read_f32(bytes, ob + 32)?;
+        let sx = read_f32(bytes, ob + 36)?;
+        let sy = read_f32(bytes, ob + 40)?;
+        let sz = read_f32(bytes, ob + 44)?;
+        let rot = Quat::from_euler(EulerRot::XYZ, rx, ry, rz);
+        return Some(Mat4::from_scale_rotation_translation(
+            Vec3::new(sx, sy, sz),
+            rot,
+            Vec3::new(tx, ty, tz),
+        ));
+    }
+    None
+}
+
+/// Extracts the local transform of the first retail `PositionMarker` (`asset_type == 68`)
+/// embedded in a wall or roof `.sgb` asset, used to position `Signboard` (`opt_sg`) and
+/// `RoofDecor` (`opt_rf`) fixtures relative to the active exterior structure.
+pub(crate) fn extract_sgb_option_marker_transform(bytes: &[u8]) -> Option<Mat4> {
+    let scn = find_scn1_chunk(bytes)?;
+    let body = scn + 8;
+    let lg_rel = read_i32(bytes, body).ok()?;
+    let lg_cnt = usize::try_from(read_u32(bytes, body + 4).ok()?)
+        .ok()?
+        .min(64);
+    let lg_base = checked_rel(body, lg_rel)?;
+
+    for gi in 0..lg_cnt {
+        let gb = lg_base.checked_add(gi * 24)?;
+        let lo_rel = read_i32(bytes, gb + 8).ok()?;
+        let l_cnt = usize::try_from(read_u32(bytes, gb + 12).ok()?)
+            .ok()?
+            .min(256);
+        let Some(lo_base) = checked_rel(gb, lo_rel) else {
+            continue;
+        };
+        for li in 0..l_cnt {
+            let l_rel = read_i32(bytes, lo_base.checked_add(li * 4)?).ok()?;
+            let Some(lb) = checked_rel(lo_base, l_rel) else {
+                continue;
+            };
+            let io_rel = read_i32(bytes, lb + 8).ok()?;
+            let io_cnt = usize::try_from(read_u32(bytes, lb + 12).ok()?)
+                .ok()?
+                .min(4096);
+            let Some(io_base) = checked_rel(lb, io_rel) else {
+                continue;
+            };
+            if let Some(marker) = scan_layer_option_marker(bytes, io_base, io_cnt) {
+                return Some(marker);
+            }
+        }
+    }
+    None
+}
+
+fn resolve_parent_fixture_markers(
+    assets: &mut GameAssets,
+    parsed: &Sgb,
+    part_table: &HouseSgbPartTable,
+    exterior: &StoredHouseExterior,
+) -> ExteriorMarkerMounts {
+    let mut markers = ExteriorMarkerMounts::default();
+    for section in &parsed.sections {
+        for lg in &section.layer_groups {
+            for layer in &lg.layers {
+                for obj in &layer.objects {
+                    if part_table.suppressed_ids.contains(&obj.instance_id) {
+                        continue;
+                    }
+                    let Some(&kind) = part_table.active_parts.get(&obj.instance_id) else {
+                        continue;
+                    };
+                    if !matches!(kind, ExteriorFixtureKind::Wall | ExteriorFixtureKind::Roof) {
+                        continue;
+                    }
+                    let LayerEntryData::SharedGroup(sg) = &obj.data else {
+                        continue;
+                    };
+                    let raw_sgb = normalize_path(&sg.asset_path.value);
+                    if raw_sgb.is_empty() || raw_sgb.contains("_blank.sgb") {
+                        continue;
+                    }
+                    let fixture_id = exterior.part_id(kind);
+                    let target_sgb = if fixture_id > 0 {
+                        assets
+                            .exterior_part_sgb(fixture_id, kind, &raw_sgb)
+                            .unwrap_or(raw_sgb)
+                    } else {
+                        raw_sgb
+                    };
+                    let Ok(bytes) = assets.read_bytes(&target_sgb) else {
+                        continue;
+                    };
+                    let Some(marker_local) = extract_sgb_option_marker_transform(&bytes) else {
+                        continue;
+                    };
+                    let tf = &obj.transform;
+                    let rot = Quat::from_euler(
+                        EulerRot::XYZ,
+                        tf.rotation[0],
+                        tf.rotation[1],
+                        tf.rotation[2],
+                    );
+                    let parent_world = Mat4::from_scale_rotation_translation(
+                        Vec3::from(tf.scale),
+                        rot,
+                        Vec3::from(tf.translation),
+                    );
+                    let world = parent_world * marker_local;
+                    match kind {
+                        ExteriorFixtureKind::Wall => markers.signboard_world = Some(world),
+                        ExteriorFixtureKind::Roof => markers.roof_decor_world = Some(world),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    markers
+}
+
+struct ExteriorPlotContext<'a> {
+    part_table: &'a HouseSgbPartTable,
+    member_overrides: &'a HashMap<u32, HashMap<u32, bool>>,
+    exterior: &'a StoredHouseExterior,
+    markers: ExteriorMarkerMounts,
+}
+
 fn load_plot_house_sgb(
     builder: &mut SceneBuilder<'_>,
     plot_sgb_path: &str,
@@ -442,19 +599,19 @@ fn load_plot_house_sgb(
     let part_table = parse_house_sgb_part_table(&bytes, target_size)
         .ok_or_else(|| anyhow!("Plot SGB {plot_sgb_path} missing housing part table"))?;
     let member_overrides = extract_shared_group_overrides(&bytes);
+    let markers = resolve_parent_fixture_markers(builder.assets, &parsed, &part_table, exterior);
+    let plot_ctx = ExteriorPlotContext {
+        part_table: &part_table,
+        member_overrides: &member_overrides,
+        exterior,
+        markers,
+    };
 
     let mut custom = ItemCustomContext::default();
     for section in &parsed.sections {
         for lg in &section.layer_groups {
             for layer in &lg.layers {
-                process_plot_layer(
-                    builder,
-                    layer,
-                    &part_table,
-                    &member_overrides,
-                    exterior,
-                    &mut custom,
-                )?;
+                process_plot_layer(builder, layer, &plot_ctx, &mut custom)?;
             }
         }
     }
@@ -464,14 +621,16 @@ fn load_plot_house_sgb(
 fn process_plot_layer(
     builder: &mut SceneBuilder<'_>,
     layer: &Layer,
-    part_table: &HouseSgbPartTable,
-    member_overrides: &HashMap<u32, HashMap<u32, bool>>,
-    exterior: &StoredHouseExterior,
+    plot_ctx: &ExteriorPlotContext<'_>,
     custom: &mut ItemCustomContext,
 ) -> Result<()> {
     let layer_name = layer.header.name.value.as_str();
     for obj in &layer.objects {
-        if part_table.suppressed_ids.contains(&obj.instance_id) {
+        if plot_ctx
+            .part_table
+            .suppressed_ids
+            .contains(&obj.instance_id)
+        {
             continue;
         }
         if let LayerEntryData::SharedGroup(sg) = &obj.data {
@@ -479,7 +638,7 @@ fn process_plot_layer(
             if raw_sgb.is_empty() || raw_sgb.contains("_blank.sgb") {
                 continue;
             }
-            if let Some(&ext_kind) = part_table.active_parts.get(&obj.instance_id) {
+            if let Some(&ext_kind) = plot_ctx.part_table.active_parts.get(&obj.instance_id) {
                 instantiate_exterior_part(
                     builder,
                     PlotPartSpec {
@@ -487,9 +646,10 @@ fn process_plot_layer(
                         layer_name,
                         ext_kind,
                         raw_sgb,
-                        overrides: member_overrides.get(&obj.instance_id).cloned(),
+                        overrides: plot_ctx.member_overrides.get(&obj.instance_id).cloned(),
                     },
-                    exterior,
+                    plot_ctx.exterior,
+                    plot_ctx.markers,
                     custom,
                 );
                 continue;
@@ -512,6 +672,7 @@ fn instantiate_exterior_part(
     builder: &mut SceneBuilder<'_>,
     spec: PlotPartSpec<'_>,
     exterior: &StoredHouseExterior,
+    markers: ExteriorMarkerMounts,
     custom: &mut ItemCustomContext,
 ) {
     let tf = &spec.obj.transform;
@@ -521,11 +682,16 @@ fn instantiate_exterior_part(
         tf.rotation[1],
         tf.rotation[2],
     );
-    let world = Mat4::from_scale_rotation_translation(
+    let base_world = Mat4::from_scale_rotation_translation(
         Vec3::from(tf.scale),
         rot,
         Vec3::from(tf.translation),
     );
+    let world = match spec.ext_kind {
+        ExteriorFixtureKind::Signboard => markers.signboard_world.unwrap_or(base_world),
+        ExteriorFixtureKind::RoofDecor => markers.roof_decor_world.unwrap_or(base_world),
+        _ => base_world,
+    };
     let slot = FixtureSlot::Exterior(spec.ext_kind);
     builder.fixture_mounts.push(FixtureMount {
         slot,

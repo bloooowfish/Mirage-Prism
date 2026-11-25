@@ -832,96 +832,35 @@ fn draw_atmosphere_quick_helpers(
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    egui::CollapsingHeader::new(lang.pick(
-        "뷰포트 헬퍼 · 빠른 환경",
-        "Viewport Helpers & Quick Env",
-        "ビューポート補助・クイック環境",
-    ))
-    .id_salt("mp_atmo_quick_helpers_hdr")
-    .default_open(true)
-    .show(ui, |ui| {
-        let mut light_helpers = data.show_light_helpers;
-        if ui
-            .checkbox(
-                &mut light_helpers,
-                lang.pick("광원 헬퍼 표시", "Show Light Helpers", "光源ヘルパーを表示"),
-            )
-            .changed()
-        {
-            commands.push(EditorUiCommand::SetShowLightHelpers(light_helpers));
-        }
-        let mut snap_grid = data.show_snap_grid;
-        if ui
-            .checkbox(
-                &mut snap_grid,
-                lang.pick(
-                    "스냅 그리드 표시",
-                    "Show Snap Grid",
-                    "スナップグリッドを表示",
-                ),
-            )
-            .changed()
-        {
-            commands.push(EditorUiCommand::SetShowSnapGrid(snap_grid));
-        }
-        ui.add_space(4.0);
-        ui.add_enabled_ui(!data.env_locks.eorzea_time, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for (lbl, hr) in [
-                    ("07:00", 7.0),
-                    ("12:00", 12.0),
-                    ("17:30", 17.5),
-                    ("00:00", 0.0),
-                ] {
-                    if ui.small_button(lbl).clicked() {
-                        commands.push(EditorUiCommand::SetEorzeaHour(hr));
-                    }
-                }
-            });
+    egui::CollapsingHeader::new(lang.pick("뷰포트 헬퍼", "Viewport Helpers", "ビューポート補助"))
+        .id_salt("mp_atmo_quick_helpers_hdr")
+        .default_open(true)
+        .show(ui, |ui| {
+            let mut light_helpers = data.show_light_helpers;
+            if ui
+                .checkbox(
+                    &mut light_helpers,
+                    lang.pick("광원 헬퍼 표시", "Show Light Helpers", "光源ヘルパーを表示"),
+                )
+                .changed()
+            {
+                commands.push(EditorUiCommand::SetShowLightHelpers(light_helpers));
+            }
+            let mut snap_grid = data.show_snap_grid;
+            if ui
+                .checkbox(
+                    &mut snap_grid,
+                    lang.pick(
+                        "스냅 그리드 표시",
+                        "Show Snap Grid",
+                        "スナップグリッドを表示",
+                    ),
+                )
+                .changed()
+            {
+                commands.push(EditorUiCommand::SetShowSnapGrid(snap_grid));
+            }
         });
-        ui.add_enabled_ui(!data.env_locks.light_level, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let is_dark = data.options.light_level >= 5;
-                if ui
-                    .selectable_label(!is_dark, lang.pick("최대 밝기", "Full Bright", "最大照度"))
-                    .clicked()
-                {
-                    commands.push(EditorUiCommand::SetLightLevel(0));
-                }
-                if ui
-                    .selectable_label(is_dark, lang.pick("소등", "Lights Off", "消灯"))
-                    .clicked()
-                {
-                    commands.push(EditorUiCommand::SetLightLevel(5));
-                }
-            });
-        });
-        let weather_cat = data.weather_catalog;
-        if weather_cat.zone_weathers.len() > 1 {
-            ui.add_enabled_ui(!data.env_locks.weather, |ui| {
-                let mut wid = data.options.weather_id;
-                let mut changed = false;
-                let combo_w = ui.available_width().max(80.0);
-                egui::ComboBox::from_id_salt("mp_atmo_quick_weather")
-                    .width(combo_w)
-                    .truncate()
-                    .selected_text(weather_cat.label(wid))
-                    .show_ui(ui, |ui| {
-                        for w in &weather_cat.zone_weathers {
-                            if ui
-                                .selectable_value(&mut wid, w.id, weather_cat.label(w.id))
-                                .changed()
-                            {
-                                changed = true;
-                            }
-                        }
-                    });
-                if changed {
-                    commands.push(EditorUiCommand::SetWeatherId(wid));
-                }
-            });
-        }
-    });
 }
 
 fn draw_floating_panel_header(

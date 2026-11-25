@@ -54,7 +54,7 @@ use crate::ui::editor::validation_text::{
 };
 use crate::ui::editor::{
     BottomDockTab, CatalogFavMenuState, DEFAULT_FONT_SIZE_PX, DEFAULT_UI_SCALE_OVERRIDE,
-    DebugTabDrawer, DyeFavMenuState, EditorUiCommand, EditorUiContext, EditorUiState, EnvUiLocks,
+    DebugTabDrawer, DyeFavMenuState, EditorUiCommand, EditorUiContext, EditorUiState,
     FixtureFloorTab, LeftDrawerTab, MAX_FONT_SIZE_PX, MIN_FONT_SIZE_PX, OptionsTab,
     OutlinerDrawerState, OutlinerFilter, OutlinerSort, PendingUnsavedAction, RecoveryPromptState,
     RightDockTab, UI_SCALE_PRESETS, apply_font_size_to_context, apply_font_size_to_style,
@@ -354,8 +354,6 @@ fn headless_view_mode_is_zero_hud() {
     let (_tmp, repo, session) = setup_test_session("view");
     let egui_ctx = egui::Context::default();
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0));
-    let weather_catalog = WeatherCatalog::default();
-    let options = RenderOptions::default();
     let catalog_state = CatalogLoadState::Idle;
     let mut atlas = IconAtlasCache::new();
     let mut ui_state = EditorUiState::new();
@@ -383,9 +381,6 @@ fn headless_view_mode_is_zero_hud() {
                 coord_space: CoordSpace::World,
                 snap: SnapSettings::default(),
                 active_ghost: None,
-                options: &options,
-                weather_catalog: &weather_catalog,
-                env_locks: EnvUiLocks::default(),
                 show_light_helpers: false,
                 show_snap_grid: true,
                 validation: None,
@@ -424,8 +419,6 @@ fn headless_edit_mode_renders_all_tabs_and_inspector() {
 
     let egui_ctx = egui::Context::default();
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0));
-    let weather_catalog = WeatherCatalog::default();
-    let options = RenderOptions::default();
     let catalog_state = CatalogLoadState::Idle;
     let mut atlas = IconAtlasCache::new();
     let mut ui_state = EditorUiState::new();
@@ -483,9 +476,6 @@ fn headless_edit_mode_renders_all_tabs_and_inspector() {
                         elev_y: 0.0,
                         surface_snap: true,
                     }),
-                    options: &options,
-                    weather_catalog: &weather_catalog,
-                    env_locks: EnvUiLocks::default(),
                     show_light_helpers: true,
                     show_snap_grid: true,
                     validation: None,
@@ -703,8 +693,6 @@ fn virtualized_row_heights_match_show_rows_stride() {
     };
     let entry = mock_furniture_entry(1, "라노시아 소파");
 
-    let weather_catalog = WeatherCatalog::default();
-    let options = RenderOptions::default();
     let catalog_state = CatalogLoadState::Idle;
     let mut atlas = IconAtlasCache::new();
     let mut ui_state = EditorUiState::new();
@@ -744,9 +732,6 @@ fn virtualized_row_heights_match_show_rows_stride() {
                     coord_space: CoordSpace::World,
                     snap: SnapSettings::default(),
                     active_ghost: None,
-                    options: &options,
-                    weather_catalog: &weather_catalog,
-                    env_locks: EnvUiLocks::default(),
                     show_light_helpers: false,
                     show_snap_grid: false,
                     validation: None,
@@ -1277,7 +1262,6 @@ fn catalog_roles_sort_labels_and_options_modal_headless_smoke() {
     let (_tmp, repo, session) = setup_test_session("opts_modal");
     let egui_ctx = egui::Context::default();
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
-    let weather_catalog = WeatherCatalog::default();
     let mut options = RenderOptions::default();
     let mut camera = Camera::default();
     let mut limit_inactive_fps = true;
@@ -1305,7 +1289,6 @@ fn catalog_roles_sort_labels_and_options_modal_headless_smoke() {
                 ..Default::default()
             },
             |ctx| {
-                let options_snapshot = options;
                 let mut data = EditorUiContext {
                     session: &session,
                     repo: &repo,
@@ -1321,9 +1304,6 @@ fn catalog_roles_sort_labels_and_options_modal_headless_smoke() {
                     coord_space: CoordSpace::World,
                     snap: SnapSettings::default(),
                     active_ghost: None,
-                    options: &options_snapshot,
-                    weather_catalog: &weather_catalog,
-                    env_locks: EnvUiLocks::default(),
                     show_light_helpers: false,
                     show_snap_grid: false,
                     validation: None,
@@ -1365,8 +1345,6 @@ fn side_panel_bounds_never_detach_from_resize_edge() {
     let (_tmp, repo, session) = setup_test_session("sidepanel_clip");
     let egui_ctx = egui::Context::default();
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
-    let weather_catalog = WeatherCatalog::default();
-    let options = RenderOptions::default();
     let catalog_state = CatalogLoadState::Idle;
     let mut atlas = IconAtlasCache::new();
     let mut ui_state = EditorUiState::new();
@@ -1404,9 +1382,6 @@ fn side_panel_bounds_never_detach_from_resize_edge() {
                     coord_space: CoordSpace::World,
                     snap: SnapSettings::default(),
                     active_ghost: None,
-                    options: &options,
-                    weather_catalog: &weather_catalog,
-                    env_locks: EnvUiLocks::default(),
                     show_light_helpers: false,
                     show_snap_grid: false,
                     validation: None,
@@ -1615,8 +1590,6 @@ fn run_dock_layout_measured(
     atlas: &mut IconAtlasCache,
     frame: u64,
 ) -> (Rect, FloatingHudRects) {
-    let weather_catalog = WeatherCatalog::default();
-    let options = RenderOptions::default();
     let catalog_state = CatalogLoadState::Idle;
     let mut vp = Rect::NOTHING;
     let mut hud = FloatingHudRects::default();
@@ -1646,9 +1619,6 @@ fn run_dock_layout_measured(
                         free_float: false,
                     },
                     active_ghost: None,
-                    options: &options,
-                    weather_catalog: &weather_catalog,
-                    env_locks: EnvUiLocks::default(),
                     show_light_helpers: false,
                     show_snap_grid: false,
                     validation: None,
@@ -1822,8 +1792,6 @@ fn headless_dock_layout_states_and_split_inspector_smoke() {
 fn catalog_tile_click_arms_placement_and_auto_closes_overlay() {
     let (_tmp, repo, session) = setup_test_session("catalog_autoclose");
     let entries = [mock_furniture_entry(42, "라노시아 소파")];
-    let weather_catalog = WeatherCatalog::default();
-    let options = RenderOptions::default();
     let catalog_state = CatalogLoadState::Idle;
     let mut atlas = IconAtlasCache::new();
     let mut ui_state = EditorUiState::new();
@@ -1856,9 +1824,6 @@ fn catalog_tile_click_arms_placement_and_auto_closes_overlay() {
                 coord_space: CoordSpace::World,
                 snap: SnapSettings::default(),
                 active_ghost: None,
-                options: &options,
-                weather_catalog: &weather_catalog,
-                env_locks: EnvUiLocks::default(),
                 show_light_helpers: false,
                 show_snap_grid: false,
                 validation: None,
@@ -1923,9 +1888,6 @@ fn catalog_tile_click_arms_placement_and_auto_closes_overlay() {
                 coord_space: CoordSpace::World,
                 snap: SnapSettings::default(),
                 active_ghost: None,
-                options: &options,
-                weather_catalog: &weather_catalog,
-                env_locks: EnvUiLocks::default(),
                 show_light_helpers: false,
                 show_snap_grid: false,
                 validation: None,
@@ -2109,8 +2071,6 @@ fn run_hud_with_debug_frames(
     repo: &PresetRepository,
     atlas: &mut IconAtlasCache,
 ) -> FloatingHudRects {
-    let weather_catalog = WeatherCatalog::default();
-    let options = RenderOptions::default();
     let catalog_state = CatalogLoadState::Idle;
     let mut hud = FloatingHudRects::default();
     for frame in 1..=2u64 {
@@ -2139,9 +2099,6 @@ fn run_hud_with_debug_frames(
                         free_float: false,
                     },
                     active_ghost: None,
-                    options: &options,
-                    weather_catalog: &weather_catalog,
-                    env_locks: EnvUiLocks::default(),
                     show_light_helpers: false,
                     show_snap_grid: false,
                     validation: None,
@@ -2270,8 +2227,6 @@ fn outliner_footer_height_invariant_and_catalog_density() {
         .spawn_object(2, 1002, Transform3D::default(), 101)
         .expect("spawn 2");
 
-    let weather_catalog = WeatherCatalog::default();
-    let options = RenderOptions::default();
     let catalog_state = CatalogLoadState::Idle;
     let mut atlas = IconAtlasCache::new();
     let card_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(266.0, 326.0));
@@ -2321,9 +2276,6 @@ fn outliner_footer_height_invariant_and_catalog_density() {
                         coord_space: CoordSpace::World,
                         snap: SnapSettings::default(),
                         active_ghost: None,
-                        options: &options,
-                        weather_catalog: &weather_catalog,
-                        env_locks: EnvUiLocks::default(),
                         show_light_helpers: false,
                         show_snap_grid: false,
                         validation: None,
@@ -2416,8 +2368,6 @@ fn utility_bar_spatial_grouping_outliner_and_atmosphere_adjacent() {
     let (_tmp, repo, session) = setup_test_session("util_bar_order");
     let mut atlas = IconAtlasCache::new();
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0));
-    let weather_catalog = WeatherCatalog::default();
-    let options = RenderOptions::default();
     let catalog_state = CatalogLoadState::Idle;
 
     for has_debug in [false, true] {
@@ -2445,9 +2395,6 @@ fn utility_bar_spatial_grouping_outliner_and_atmosphere_adjacent() {
                     coord_space: CoordSpace::World,
                     snap: SnapSettings::default(),
                     active_ghost: None,
-                    options: &options,
-                    weather_catalog: &weather_catalog,
-                    env_locks: EnvUiLocks::default(),
                     show_light_helpers: false,
                     show_snap_grid: false,
                     validation: None,
@@ -2499,8 +2446,6 @@ fn utility_bar_spatial_grouping_outliner_and_atmosphere_adjacent() {
 #[test]
 fn fixtures_responsive_zero_clip_across_breakpoints_fonts_and_languages() {
     let (_tmp, repo, session) = setup_test_session("fixtures_zero_clip");
-    let weather_catalog = WeatherCatalog::default();
-    let options = RenderOptions::default();
     let catalog_state = CatalogLoadState::Idle;
     let mut atlas = IconAtlasCache::new();
     let fonts = build_ui_font_definitions();
@@ -2539,9 +2484,6 @@ fn fixtures_responsive_zero_clip_across_breakpoints_fonts_and_languages() {
                             coord_space: CoordSpace::World,
                             snap: SnapSettings::default(),
                             active_ghost: None,
-                            options: &options,
-                            weather_catalog: &weather_catalog,
-                            env_locks: EnvUiLocks::default(),
                             show_light_helpers: false,
                             show_snap_grid: false,
                             validation: None,
@@ -2598,15 +2540,16 @@ fn atmosphere_panel_zero_clip_across_fonts_and_languages() {
                     egui::CentralPanel::default().show(egui_ctx, |ui| {
                         let mut args = RenderDrawerArgs {
                             frame: RenderDrawerFrame {
+                                weather_catalog: &weather_catalog,
                                 fps: 60.0,
                                 frame_ms: 16.6,
                                 draw_calls: 120,
                                 triangles: 420_000,
-                                weather_catalog: &weather_catalog,
                                 sprint_active: true,
                             },
                             camera: &camera,
                             options: &mut options,
+                            active_scope: ZoneScope::Interior,
                             locks: SyncUiLocks::default(),
                             ui_lang: lang,
                             actions: &mut actions,
@@ -2674,7 +2617,6 @@ fn run_hud_matrix_case(
                     ..Default::default()
                 },
                 |ctx| {
-                    let options_snapshot = options;
                     let mut data = EditorUiContext {
                         session,
                         repo,
@@ -2694,9 +2636,6 @@ fn run_hud_matrix_case(
                             free_float: false,
                         },
                         active_ghost: None,
-                        options: &options_snapshot,
-                        weather_catalog: &weather_catalog,
-                        env_locks: EnvUiLocks::default(),
                         show_light_helpers: false,
                         show_snap_grid: false,
                         validation: None,
@@ -2720,15 +2659,16 @@ fn run_hud_matrix_case(
                         |ui| {
                             let mut rargs = RenderDrawerArgs {
                                 frame: RenderDrawerFrame {
+                                    weather_catalog: &weather_catalog,
                                     fps: 60.0,
                                     frame_ms: 16.6,
                                     draw_calls: 80,
                                     triangles: 250_000,
-                                    weather_catalog: &weather_catalog,
                                     sprint_active: false,
                                 },
                                 camera: &camera,
                                 options: &mut options,
+                                active_scope: session.active_scope(),
                                 locks: SyncUiLocks::default(),
                                 ui_lang,
                                 actions: &mut actions,
@@ -2760,7 +2700,6 @@ fn run_options_modal_matrix_case(
     atlas: &mut IconAtlasCache,
 ) {
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(case.res_w, case.res_h));
-    let weather_catalog = WeatherCatalog::default();
     let mut options = RenderOptions::default();
     let mut camera = Camera::default();
     let mut limit_inactive_fps = true;
@@ -2776,7 +2715,6 @@ fn run_options_modal_matrix_case(
                 ..Default::default()
             },
             |ctx| {
-                let options_snapshot = options;
                 let data = EditorUiContext {
                     session,
                     repo,
@@ -2792,9 +2730,6 @@ fn run_options_modal_matrix_case(
                     coord_space: CoordSpace::World,
                     snap: SnapSettings::default(),
                     active_ghost: None,
-                    options: &options_snapshot,
-                    weather_catalog: &weather_catalog,
-                    env_locks: EnvUiLocks::default(),
                     show_light_helpers: false,
                     show_snap_grid: false,
                     validation: None,
@@ -2912,8 +2847,6 @@ fn collect_rendered_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String,
 #[test]
 fn fixtures_overlay_auto_height_zero_vertical_and_horizontal_clip() {
     let (_tmp, repo, session) = setup_test_session("fixtures_auto_height");
-    let weather_catalog = WeatherCatalog::default();
-    let options = RenderOptions::default();
     let catalog_state = CatalogLoadState::Idle;
     let mut atlas = IconAtlasCache::new();
     let fonts = build_ui_font_definitions();
@@ -2955,9 +2888,6 @@ fn fixtures_overlay_auto_height_zero_vertical_and_horizontal_clip() {
                                 coord_space: CoordSpace::World,
                                 snap: SnapSettings::default(),
                                 active_ghost: None,
-                                options: &options,
-                                weather_catalog: &weather_catalog,
-                                env_locks: EnvUiLocks::default(),
                                 show_light_helpers: false,
                                 show_snap_grid: false,
                                 validation: None,
@@ -3068,8 +2998,6 @@ fn designs_drawer_crud_ui_zero_clip() {
     session.select(&[id1, id2], SelectionMode::Replace, true);
 
     let sample_designs = sample_design_summaries();
-    let weather_catalog = WeatherCatalog::default();
-    let options = RenderOptions::default();
     let catalog_state = CatalogLoadState::Idle;
     let mut atlas = IconAtlasCache::new();
     let fonts = build_ui_font_definitions();
@@ -3118,9 +3046,6 @@ fn designs_drawer_crud_ui_zero_clip() {
                             coord_space: CoordSpace::World,
                             snap: SnapSettings::default(),
                             active_ghost: None,
-                            options: &options,
-                            weather_catalog: &weather_catalog,
-                            env_locks: EnvUiLocks::default(),
                             show_light_helpers: false,
                             show_snap_grid: false,
                             validation: None,
@@ -3151,8 +3076,6 @@ fn run_gizmo_bar_and_ghost_snap_toggle_for_lang(
     atlas: &mut IconAtlasCache,
     fonts: &egui::FontDefinitions,
 ) {
-    let weather_catalog = WeatherCatalog::default();
-    let options = RenderOptions::default();
     let catalog_state = CatalogLoadState::Idle;
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0));
     let snap = SnapSettings {
@@ -3194,9 +3117,6 @@ fn run_gizmo_bar_and_ghost_snap_toggle_for_lang(
                     coord_space: CoordSpace::World,
                     snap,
                     active_ghost,
-                    options: &options,
-                    weather_catalog: &weather_catalog,
-                    env_locks: EnvUiLocks::default(),
                     show_light_helpers: false,
                     show_snap_grid: false,
                     validation: None,
@@ -3274,9 +3194,6 @@ fn run_gizmo_bar_and_ghost_snap_toggle_for_lang(
                 coord_space: CoordSpace::World,
                 snap,
                 active_ghost,
-                options: &options,
-                weather_catalog: &weather_catalog,
-                env_locks: EnvUiLocks::default(),
                 show_light_helpers: false,
                 show_snap_grid: false,
                 validation: None,
@@ -3513,8 +3430,6 @@ fn check_validation_hud_case(
     atlas: &mut IconAtlasCache,
 ) {
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(case.res_w, case.res_h));
-    let weather_catalog = WeatherCatalog::default();
-    let options = RenderOptions::default();
     let catalog_state = CatalogLoadState::Idle;
 
     let mut hud = FloatingHudRects::default();
@@ -3543,9 +3458,6 @@ fn check_validation_hud_case(
                     coord_space: CoordSpace::World,
                     snap: SnapSettings::default(),
                     active_ghost: None,
-                    options: &options,
-                    weather_catalog: &weather_catalog,
-                    env_locks: EnvUiLocks::default(),
                     show_light_helpers: false,
                     show_snap_grid: false,
                     validation: Some(report),
@@ -3601,7 +3513,6 @@ fn check_validation_options_case(
     atlas: &mut IconAtlasCache,
 ) {
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(case.res_w, case.res_h));
-    let weather_catalog = WeatherCatalog::default();
     let mut options = RenderOptions::default();
     let mut camera = Camera::default();
     let mut limit_inactive_fps = true;
@@ -3610,7 +3521,6 @@ fn check_validation_options_case(
 
     ui_state.options_modal_open = true;
     ui_state.options_tab = OptionsTab::Interface;
-    let options_snapshot = options;
     let opt_out = ctx.run(
         RawInput {
             screen_rect: Some(screen),
@@ -3634,9 +3544,6 @@ fn check_validation_options_case(
                 coord_space: CoordSpace::World,
                 snap: SnapSettings::default(),
                 active_ghost: None,
-                options: &options_snapshot,
-                weather_catalog: &weather_catalog,
-                env_locks: EnvUiLocks::default(),
                 show_light_helpers: false,
                 show_snap_grid: false,
                 validation: Some(report),
@@ -3767,8 +3674,6 @@ fn exterior_fixtures_and_zone_pill_headless_zero_clip_smoke() {
     session.document.shell.size = HouseSize::Large;
     session.document.shell.active_scope = ZoneScope::Exterior;
 
-    let weather_catalog = WeatherCatalog::default();
-    let options = RenderOptions::default();
     let catalog_state = CatalogLoadState::Idle;
     let mut atlas = IconAtlasCache::new();
     let fonts = build_ui_font_definitions();
@@ -3808,9 +3713,6 @@ fn exterior_fixtures_and_zone_pill_headless_zero_clip_smoke() {
                                 coord_space: CoordSpace::World,
                                 snap: SnapSettings::default(),
                                 active_ghost: None,
-                                options: &options,
-                                weather_catalog: &weather_catalog,
-                                env_locks: EnvUiLocks::default(),
                                 show_light_helpers: false,
                                 show_snap_grid: false,
                                 validation: None,
@@ -3932,8 +3834,6 @@ fn united_exterior_locks_individual_slots_and_unequips_cleanly() {
     let ctx = egui::Context::default();
     ctx.set_fonts(build_ui_font_definitions());
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 800.0));
-    let weather_catalog = WeatherCatalog::default();
-    let options = RenderOptions::default();
     let catalog_state = CatalogLoadState::Idle;
     let mut atlas = IconAtlasCache::new();
     let mut ui_state = EditorUiState::new();
@@ -3966,9 +3866,6 @@ fn united_exterior_locks_individual_slots_and_unequips_cleanly() {
                             coord_space: CoordSpace::World,
                             snap: SnapSettings::default(),
                             active_ghost: None,
-                            options: &options,
-                            weather_catalog: &weather_catalog,
-                            env_locks: EnvUiLocks::default(),
                             show_light_helpers: false,
                             show_snap_grid: false,
                             validation: None,
@@ -4042,8 +3939,6 @@ fn house_size_change_opens_confirm_modal_and_confirm_emits_reset() {
     let ctx = egui::Context::default();
     ctx.set_fonts(build_ui_font_definitions());
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 800.0));
-    let weather_catalog = WeatherCatalog::default();
-    let options = RenderOptions::default();
     let catalog_state = CatalogLoadState::Idle;
     let mut atlas = IconAtlasCache::new();
     let mut ui_state = EditorUiState::new();
@@ -4075,9 +3970,6 @@ fn house_size_change_opens_confirm_modal_and_confirm_emits_reset() {
                         coord_space: CoordSpace::World,
                         snap: SnapSettings::default(),
                         active_ghost: None,
-                        options: &options,
-                        weather_catalog: &weather_catalog,
-                        env_locks: EnvUiLocks::default(),
                         show_light_helpers: false,
                         show_snap_grid: false,
                         validation: None,
@@ -4185,8 +4077,6 @@ fn exterior_surroundings_ward_picker_defaults_to_matching_size_plot() {
     let ctx = egui::Context::default();
     ctx.set_fonts(build_ui_font_definitions());
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 800.0));
-    let weather_catalog = WeatherCatalog::default();
-    let options = RenderOptions::default();
     let catalog_state = CatalogLoadState::Idle;
     let mut atlas = IconAtlasCache::new();
     let mut ui_state = EditorUiState::new();
@@ -4236,9 +4126,6 @@ fn exterior_surroundings_ward_picker_defaults_to_matching_size_plot() {
                             coord_space: CoordSpace::World,
                             snap: SnapSettings::default(),
                             active_ghost: None,
-                            options: &options,
-                            weather_catalog: &weather_catalog,
-                            env_locks: EnvUiLocks::default(),
                             show_light_helpers: false,
                             show_snap_grid: false,
                             validation: None,
@@ -4351,8 +4238,6 @@ fn renovations_filtered_by_house_size_in_fixtures_and_new_preset_modal() {
     let ctx = egui::Context::default();
     ctx.set_fonts(build_ui_font_definitions());
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 800.0));
-    let weather_catalog = WeatherCatalog::default();
-    let options = RenderOptions::default();
     let catalog_state = CatalogLoadState::Idle;
     let mut atlas = IconAtlasCache::new();
     let mut ui_state = EditorUiState::new();
@@ -4386,9 +4271,6 @@ fn renovations_filtered_by_house_size_in_fixtures_and_new_preset_modal() {
                     coord_space: CoordSpace::World,
                     snap: SnapSettings::default(),
                     active_ghost: None,
-                    options: &options,
-                    weather_catalog: &weather_catalog,
-                    env_locks: EnvUiLocks::default(),
                     show_light_helpers: false,
                     show_snap_grid: false,
                     validation: None,
@@ -4437,5 +4319,147 @@ fn renovations_filtered_by_house_size_in_fixtures_and_new_preset_modal() {
         !ptexts1
             .iter()
             .any(|(t, _, _)| t.contains("Mist Minimalist S") || t.contains("Mist Minimalist M"))
+    );
+}
+
+#[test]
+fn atmosphere_panel_scopes_indoor_controls_and_omits_duplicates() {
+    let (_tmp, repo, mut session) = setup_test_session("atmo_scope");
+    session.document.shell.size = HouseSize::Large;
+    let fonts = build_ui_font_definitions();
+    let mut atlas = IconAtlasCache::default();
+    let egui_ctx = egui::Context::default();
+    egui_ctx.set_fonts(fonts);
+    let mut ui_state = EditorUiState::new();
+    ui_state.ui_lang = UiLanguage::Ko;
+    ui_state.right_tab = RightDockTab::Atmosphere;
+    ui_state.right_dock_open = true;
+    ui_state.bottom_dock_open = false;
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let weather_catalog = WeatherCatalog::default();
+    let mut options = RenderOptions::default();
+    let camera = Camera::default();
+    let catalog_state = CatalogLoadState::Idle;
+
+    let mut run_scope = |scope: ZoneScope| {
+        session.document.shell.active_scope = scope;
+        let mut texts = Vec::new();
+        for pass in 0..2u64 {
+            let out = egui_ctx.run(
+                RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    let mut data = EditorUiContext {
+                        session: &session,
+                        repo: &repo,
+                        designs: &[],
+                        armed_design_info: None,
+                        catalog: None,
+                        catalog_state: &catalog_state,
+                        icon_atlas: &mut atlas,
+                        icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                        frame_index: pass + 1,
+                        mode: WorkspaceMode::Edit,
+                        tool: EditTool::Move,
+                        coord_space: CoordSpace::World,
+                        snap: SnapSettings::default(),
+                        active_ghost: None,
+                        show_light_helpers: false,
+                        show_snap_grid: false,
+                        validation: None,
+                        show_validation_highlights: true,
+                        strict_vanilla_validation: false,
+                        dpi_scale: 1.0,
+                        status_toast: None,
+                        gizmo_overlay: None,
+                    };
+                    crate::ui::apply_editor_visuals(ctx);
+                    apply_font_size_to_context(ctx, ui_state.font_size_px);
+                    let mut cmds = Vec::new();
+                    let mut actions = UiActions::default();
+                    let mut open_opts = false;
+                    let ui_lang = ui_state.ui_lang;
+                    let active_scope = session.active_scope();
+                    let _ = draw_floating_hud_measured(
+                        ctx,
+                        &mut ui_state,
+                        &mut data,
+                        &mut cmds,
+                        |ui| {
+                            let mut rargs = RenderDrawerArgs {
+                                frame: RenderDrawerFrame {
+                                    weather_catalog: &weather_catalog,
+                                    fps: 60.0,
+                                    frame_ms: 16.6,
+                                    draw_calls: 50,
+                                    triangles: 100_000,
+                                    sprint_active: false,
+                                },
+                                camera: &camera,
+                                options: &mut options,
+                                active_scope,
+                                locks: SyncUiLocks::default(),
+                                ui_lang,
+                                actions: &mut actions,
+                                open_options_modal: &mut open_opts,
+                            };
+                            draw_render_drawer(ui, &mut rargs);
+                        },
+                        None,
+                    );
+                },
+            );
+            texts = collect_rendered_texts(&out.shapes);
+        }
+        texts
+    };
+
+    let indoor_texts = run_scope(ZoneScope::Interior);
+    assert!(
+        indoor_texts.iter().any(|(t, _, _)| t == "실내 밝기"),
+        "Interior mode must show 실내 밝기"
+    );
+    assert!(
+        indoor_texts.iter().any(|(t, _, _)| t == "최대 밝기")
+            && indoor_texts.iter().any(|(t, _, _)| t == "소등"),
+        "Interior mode must show 최대 밝기 and 소등 next to brightness slider"
+    );
+    assert!(
+        !indoor_texts
+            .iter()
+            .any(|(t, _, _)| t.contains("카메라 프리셋")),
+        "Camera presets must be removed"
+    );
+    assert_eq!(
+        indoor_texts.iter().filter(|(t, _, _)| t == "07:00").count(),
+        1,
+        "Time preset 07:00 must not be duplicated in viewport helpers"
+    );
+
+    let outdoor_texts = run_scope(ZoneScope::Exterior);
+    assert!(
+        !outdoor_texts.iter().any(|(t, _, _)| t == "실내 밝기"),
+        "Exterior mode must hide 실내 밝기"
+    );
+    assert!(
+        !outdoor_texts
+            .iter()
+            .any(|(t, _, _)| t == "최대 밝기" || t == "소등"),
+        "Exterior mode must hide 최대 밝기 and 소등"
+    );
+    assert!(
+        outdoor_texts.iter().any(|(t, _, _)| t.contains("날씨")),
+        "Exterior mode must show weather selector/label"
+    );
+    assert_eq!(
+        outdoor_texts
+            .iter()
+            .filter(|(t, _, _)| t == "07:00")
+            .count(),
+        1,
+        "Time preset 07:00 must appear once outdoors"
     );
 }

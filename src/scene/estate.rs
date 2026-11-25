@@ -83,12 +83,14 @@ pub(crate) fn resolve_shell_territory(
     district: HousingDistrict,
     renovation_row_id: u16,
 ) -> u16 {
-    if let Some(id) = override_id {
-        return id;
-    }
     let ward = district.ward_territory_id();
     if scope == ZoneScope::Exterior {
-        return ward;
+        return override_id
+            .filter(|&id| HousingDistrict::from_ward_territory(id).is_some())
+            .unwrap_or(ward);
+    }
+    if let Some(id) = override_id {
+        return id;
     }
     match size {
         HouseSize::Apartment => apartment_territory(ward),

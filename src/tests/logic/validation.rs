@@ -758,3 +758,124 @@ fn exterior_bounds_and_yard_special_caps_match_retail() {
         ValidationSeverity::Error
     );
 }
+
+fn make_tri(v0: Vec3, v1: Vec3, v2: Vec3, material: u64) -> PcbTriangle {
+    PcbTriangle {
+        v0,
+        v1,
+        v2,
+        normal: (v1 - v0).cross(v2 - v0).normalize_or_zero(),
+        material,
+    }
+}
+
+fn make_yard_shell() -> ShellCollisionData {
+    // Yard floor at y = 0 spanning [-15, 15] x [-15, 15] and an obstacle wall at z = -5.0.
+    let tris = vec![
+        make_tri(
+            Vec3::new(-15.0, 0.0, -15.0),
+            Vec3::new(15.0, 0.0, -15.0),
+            Vec3::new(15.0, 0.0, 15.0),
+            PCB_MAT_FLOOR,
+        ),
+        make_tri(
+            Vec3::new(-15.0, 0.0, -15.0),
+            Vec3::new(15.0, 0.0, 15.0),
+            Vec3::new(-15.0, 0.0, 15.0),
+            PCB_MAT_FLOOR,
+        ),
+        make_tri(
+            Vec3::new(-15.0, 0.0, -5.0),
+            Vec3::new(15.0, 0.0, -5.0),
+            Vec3::new(15.0, 4.0, -5.0),
+            PCB_MAT_OBSTACLE,
+        ),
+        make_tri(
+            Vec3::new(-15.0, 0.0, -5.0),
+            Vec3::new(15.0, 4.0, -5.0),
+            Vec3::new(-15.0, 4.0, -5.0),
+            PCB_MAT_OBSTACLE,
+        ),
+    ];
+    ShellCollisionData::from_world_triangles(
+        tris,
+        Vec3::new(-15.0, 0.0, -15.0),
+        Vec3::new(15.0, 4.0, 15.0),
+    )
+}
+
+#[test]
+fn exterior_surface_float_and_strict_vanilla_rules() {
+    let yard_shell = make_yard_shell();
+    let catalog = HousingCatalog::from_furniture_and_pile_limits(
+        vec![make_entry(
+            10,
+            PlacementCategory::OutdoorFurnishing,
+            SpecialBehavior::None,
+            0,
+        )],
+        Vec::new(),
+    );
+
+    let grounded = make_placed(1, 10, [0.0, 0.0, 0.0], 0.0);
+    let low_float = make_placed(2, 10, [0.0, 0.15, 0.0], 0.0);
+    let high_float = make_placed(3, 10, [0.0, 1.50, 0.0], 0.0);
+    let obstacle_clip = make_placed(4, 10, [0.0, 0.0, -4.95], 0.0);
+    let out_of_bounds = make_placed(5, 10, [16.5, 0.0, 0.0], 0.0);
+    let objs = [
+        grounded,
+        low_float,
+        high_float,
+        obstacle_clip,
+        out_of_bounds,
+    ];
+
+    let rep = validate_objects(
+        &objs,
+        ZoneScope::Exterior,
+        HouseSize::Large,
+        Some(&catalog),
+        Some(&yard_shell),
+        ValidationOptions::default(),
+    );
+    assert_eq!(rep.severity_for(objs[0].id), ValidationSeverity::Ok);
+    assert_eq!(rep.severity_for(objs[1].id), ValidationSeverity::Warning);
+    assert!(
+        rep.issues_for(objs[1].id)
+            .iter()
+            .any(|i| matches!(i.kind, ValidationIssueKind::LowFloatSnapRisk { .. }))
+    );
+    assert_eq!(rep.severity_for(objs[2].id), ValidationSeverity::Ok);
+    assert_eq!(rep.severity_for(objs[3].id), ValidationSeverity::Ok);
+    assert_eq!(rep.severity_for(objs[4].id), ValidationSeverity::Error);
+
+    let strict = validate_objects(
+        &objs,
+        ZoneScope::Exterior,
+        HouseSize::Large,
+        Some(&catalog),
+        Some(&yard_shell),
+        ValidationOptions {
+            strict_vanilla: true,
+        },
+    );
+    assert_eq!(strict.severity_for(objs[0].id), ValidationSeverity::Ok);
+    assert!(
+        strict
+            .issues_for(objs[1].id)
+            .iter()
+            .any(|i| i.kind == ValidationIssueKind::VanillaSurfaceMissing)
+    );
+    assert!(
+        strict
+            .issues_for(objs[2].id)
+            .iter()
+            .any(|i| i.kind == ValidationIssueKind::VanillaSurfaceMissing)
+    );
+    assert!(
+        strict
+            .issues_for(objs[3].id)
+            .iter()
+            .any(|i| i.kind == ValidationIssueKind::VanillaWallClearanceBlocked)
+    );
+}

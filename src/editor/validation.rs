@@ -592,6 +592,22 @@ fn resolve_scope_bounds(
             (bmin - tol, bmax + tol)
         }
         ZoneScope::Exterior => {
+            if let Some(sc) = shell_collision
+                && sc.has_placeable_bounds
+            {
+                return (
+                    Vec3::new(
+                        sc.placeable_bounds_min.x - INDOOR_BOUNDS_TOL_XZ,
+                        -EXTERIOR_MAX_ABS_Y,
+                        sc.placeable_bounds_min.z - INDOOR_BOUNDS_TOL_XZ,
+                    ),
+                    Vec3::new(
+                        sc.placeable_bounds_max.x + INDOOR_BOUNDS_TOL_XZ,
+                        EXTERIOR_MAX_ABS_Y,
+                        sc.placeable_bounds_max.z + INDOOR_BOUNDS_TOL_XZ,
+                    ),
+                );
+            }
             let (half_x, half_z) = match size {
                 HouseSize::Small => (12.0, 12.0),
                 HouseSize::Medium => (16.0, 16.0),
@@ -861,14 +877,11 @@ fn check_attachment_clusters(report: &mut ValidationReport, attach_items: &[&Pla
 fn check_surface_and_vanilla(
     target: &mut ObjectValidation,
     obj: &PlacedObject,
-    scope: ZoneScope,
+    _scope: ZoneScope,
     category: PlacementCategory,
     shell_collision: &ShellCollisionData,
     options: ValidationOptions,
 ) {
-    if scope != ZoneScope::Interior {
-        return;
-    }
     let pos = Vec3::from_array(obj.transform.pos);
     let ray_origin = Vec3::new(pos.x, pos.y + RAYCAST_DOWN_OFFSET_Y, pos.z);
     let down_hit = shell_collision.raycast_down(
@@ -878,7 +891,10 @@ fn check_surface_and_vanilla(
     );
 
     match category {
-        PlacementCategory::Floor | PlacementCategory::Table | PlacementCategory::Rug => {
+        PlacementCategory::Floor
+        | PlacementCategory::Table
+        | PlacementCategory::Rug
+        | PlacementCategory::OutdoorFurnishing => {
             let floor_hit = down_hit
                 .filter(|h| (h.material & PCB_MAT_FLOOR) != 0)
                 .or_else(|| {
@@ -927,7 +943,7 @@ fn check_surface_and_vanilla(
                 }
             }
         }
-        PlacementCategory::WallMounted | PlacementCategory::OutdoorFurnishing => {}
+        PlacementCategory::WallMounted => {}
     }
 
     if options.strict_vanilla {
@@ -946,7 +962,10 @@ fn check_strict_vanilla_rules(
     let cardinals = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z];
 
     match category {
-        PlacementCategory::Floor | PlacementCategory::Table | PlacementCategory::Rug => {
+        PlacementCategory::Floor
+        | PlacementCategory::Table
+        | PlacementCategory::Rug
+        | PlacementCategory::OutdoorFurnishing => {
             let has_floor = down_hit.is_some_and(|h| {
                 (h.material & PCB_MAT_FLOOR) != 0
                     && (pos.y - h.point.y).abs() <= VANILLA_SURFACE_TOL
@@ -1020,6 +1039,5 @@ fn check_strict_vanilla_rules(
                 );
             }
         }
-        PlacementCategory::OutdoorFurnishing => {}
     }
 }

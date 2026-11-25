@@ -45,6 +45,7 @@ pub struct InteriorFixtureDiff {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShellRebuildReason {
     RenovationChanged,
+    ExteriorFixturesChanged,
     HouseSizeChanged,
     DistrictChanged,
     ActiveScopeChanged,

@@ -1271,3 +1271,77 @@ fn assert_ward_scene_case(
         );
     }
 }
+
+#[test]
+fn sqpack_exterior_wall_roof_type68_locators_place_signboard_and_roof_decor() {
+    use crate::db::{StoredHouseExterior, StoredHouseInterior};
+    use crate::editor::scene_adapter::SceneInput;
+    use crate::scene::exterior::extract_sgb_option_marker_transform;
+    use crate::scene::ids::{
+        ExteriorEntrance, ExteriorFixtureKind, ExteriorSurroundings, FixtureSlot, HouseSize,
+        HousingDistrict, ZoneScope,
+    };
+    use glam::Vec3;
+
+    if !game_dir().exists() {
+        return;
+    }
+    let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
+
+    // 1) Verify direct binary extraction of PositionMarker (type == 68) on Sukiya-zukuri walls,
+    //    Shirogane walls, and Mist roof.
+    let sukiya_wal = assets
+        .read_bytes("bgcommon/hou/dyna/com/l_wal/0014/asset/com_l_wal0014.sgb")
+        .expect("read com_l_wal0014.sgb");
+    let sukiya_marker =
+        extract_sgb_option_marker_transform(&sukiya_wal).expect("com_l_wal0014 type 68 marker");
+    let sukiya_t = sukiya_marker.w_axis.truncate();
+    assert!(
+        sukiya_t.distance(Vec3::new(0.0, 6.0, 11.0)) < 0.01,
+        "unexpected com_l_wal0014 type 68 marker {sukiya_t:?}"
+    );
+
+    let shiro_wal = assets
+        .read_bytes("bg/ffxiv/est_e1/hou/dyna/l_wal/0002/asset/e1h0_l_wal0002.sgb")
+        .expect("read e1h0_l_wal0002.sgb");
+    let shiro_marker =
+        extract_sgb_option_marker_transform(&shiro_wal).expect("e1h0_l_wal0002 type 68 marker");
+    assert!(
+        shiro_marker
+            .w_axis
+            .truncate()
+            .distance(Vec3::new(0.0, 6.5, 19.49))
+            < 0.02
+    );
+
+    // 2) Sukiya-zukuri Large United Exterior (walls=3677 -> com_l_wal0014, signboard=2082)
+    //    places Signboard at wall_world(0,0,-8) * (0,6,11) = (0,6,3), not the default (0,7,11.5).
+    let input = SceneInput {
+        territory_id: HousingDistrict::Mist.ward_territory_id(),
+        scope: ZoneScope::Exterior,
+        size: HouseSize::Large,
+        is_single_room: false,
+        light_level: 0,
+        enable_ssao: true,
+        interior: StoredHouseInterior::default(),
+        exterior: StoredHouseExterior {
+            walls_id: 3677,
+            above_door_banner_id: 2082,
+            ..StoredHouseExterior::default()
+        },
+        exterior_entrance: ExteriorEntrance::FrontCenter,
+        exterior_surroundings: ExteriorSurroundings::FlatStudio,
+        objects: Vec::new(),
+    };
+    let scene = Scene::build_from_input(&mut assets, &input).expect("build Sukiya scene");
+    let signboard_mount = scene
+        .fixture_mounts
+        .iter()
+        .find(|m| m.slot == FixtureSlot::Exterior(ExteriorFixtureKind::Signboard))
+        .expect("Signboard mount present");
+    let sb_pos = signboard_mount.world.w_axis.truncate();
+    assert!(
+        sb_pos.distance(Vec3::new(0.0, 6.0, 3.0)) < 0.05,
+        "Sukiya-zukuri Signboard should sit on wall gate at (0, 6, 3), got {sb_pos:?}"
+    );
+}

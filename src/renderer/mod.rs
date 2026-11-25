@@ -373,6 +373,7 @@ impl Renderer {
                 light_alive,
                 light_gobo_srvs,
                 env: scene.env.clone(),
+                weather_catalog: scene.weather_catalog.clone(),
                 has_cubemap,
                 has_chara_stencil: false,
                 bounds_min: scene.bounds_min,
@@ -419,6 +420,10 @@ impl Renderer {
 
     pub fn shell_collision(&self) -> &crate::scene::collision::ShellCollisionData {
         &self.scene_gpu.shell_collision
+    }
+
+    pub fn weather_catalog(&self) -> &crate::assets::env::WeatherCatalog {
+        &self.scene_gpu.weather_catalog
     }
 
     pub fn set_synthetic_elapsed(&mut self, sec: Option<f32>) {

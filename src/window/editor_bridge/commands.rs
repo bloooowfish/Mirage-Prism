@@ -5,6 +5,7 @@ use windows::Win32::Foundation::HWND;
 
 use super::{EditorRuntime, ViewportEnv};
 use crate::assets::GameAssets;
+use crate::assets::pcb::{PCB_MAT_FLOOR, PCB_MAT_TABLETOP};
 use crate::db::list_estates;
 use crate::editor::command::{EditOp, MergeKey, ObjectFlagsPatch};
 use crate::editor::delta::SceneDelta;
@@ -76,9 +77,6 @@ impl EditorRuntime {
             | EditorUiCommand::ConfirmQuitApp
             | EditorUiCommand::Undo
             | EditorUiCommand::Redo
-            | EditorUiCommand::SetLightLevel(_)
-            | EditorUiCommand::SetEorzeaHour(_)
-            | EditorUiCommand::SetWeatherId(_)
             | EditorUiCommand::SetCatalogLanguage(_)
             | EditorUiCommand::RetryCatalogLoad
             | EditorUiCommand::ArmPlacementGhost { .. }
@@ -208,30 +206,6 @@ impl EditorRuntime {
             }
             EditorUiCommand::Redo => {
                 if let Ok(deltas) = self.session.redo() {
-                    self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
-                }
-            }
-            EditorUiCommand::SetLightLevel(ll) => {
-                let mut atmo = self.session.document.atmosphere;
-                atmo.light_level = ll.min(5);
-                env.options.light_level = atmo.light_level;
-                if let Ok(deltas) = self.session.set_atmosphere(atmo, true, now_ms) {
-                    self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
-                }
-            }
-            EditorUiCommand::SetEorzeaHour(hr) => {
-                let mut atmo = self.session.document.atmosphere;
-                atmo.eorzea_hour = hr.rem_euclid(24.0);
-                env.options.eorzea_hour = atmo.eorzea_hour;
-                if let Ok(deltas) = self.session.set_atmosphere(atmo, true, now_ms) {
-                    self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
-                }
-            }
-            EditorUiCommand::SetWeatherId(wid) => {
-                let mut atmo = self.session.document.atmosphere;
-                atmo.weather_id = Some(wid);
-                env.options.weather_id = wid;
-                if let Ok(deltas) = self.session.set_atmosphere(atmo, true, now_ms) {
                     self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
                 }
             }
@@ -1487,32 +1461,56 @@ impl EditorRuntime {
             else {
                 continue;
             };
-            let (origin, bottom_y) =
-                if let Some((bmin, bmax)) = env.renderer.owner_world_aabb(SceneOwner::Placed(id)) {
-                    let cx = 0.5 * (bmin.x + bmax.x);
-                    let cz = 0.5 * (bmin.z + bmax.z);
-                    (Vec3::new(cx, bmax.y + 0.05, cz), bmin.y)
-                } else {
-                    (
-                        Vec3::new(
-                            obj.transform.pos[0],
-                            obj.transform.pos[1] + 0.2,
-                            obj.transform.pos[2],
-                        ),
-                        obj.transform.pos[1],
-                    )
+            let [px, py, pz] = obj.transform.pos;
+            let mut target_y = if scope == ZoneScope::Exterior {
+                env.renderer
+                    .shell_collision()
+                    .raycast_down(Vec3::new(px, py.max(0.0) + 0.5, pz), 32.0, PCB_MAT_FLOOR)
+                    .map(|h| h.point.y)
+                    .or_else(|| {
+                        let ray = PickRay {
+                            origin: Vec3::new(px, py + 0.2, pz),
+                            dir: -Vec3::Y,
+                        };
+                        env.renderer
+                            .surface_raycast(env.assets, &ray, &exclude)
+                            .map(|h| h.world_pos.y)
+                    })
+                    .unwrap_or(0.0)
+            } else {
+                let primary_ray = PickRay {
+                    origin: Vec3::new(px, py + 0.05, pz),
+                    dir: -Vec3::Y,
                 };
-            let ray = PickRay {
-                origin,
-                dir: -Vec3::Y,
+                env.renderer
+                    .surface_raycast(env.assets, &primary_ray, &exclude)
+                    .map(|h| h.world_pos.y)
+                    .or_else(|| {
+                        let fallback_ray = PickRay {
+                            origin: Vec3::new(px, py.max(0.0) + 4.0, pz),
+                            dir: -Vec3::Y,
+                        };
+                        env.renderer
+                            .surface_raycast(env.assets, &fallback_ray, &exclude)
+                            .map(|h| h.world_pos.y)
+                    })
+                    .or_else(|| {
+                        env.renderer
+                            .shell_collision()
+                            .raycast_down(
+                                Vec3::new(px, py.max(0.0) + 4.0, pz),
+                                32.0,
+                                PCB_MAT_FLOOR | PCB_MAT_TABLETOP,
+                            )
+                            .map(|h| h.point.y)
+                    })
+                    .unwrap_or(0.0)
             };
-            let target_y = env
-                .renderer
-                .surface_raycast(env.assets, &ray, &exclude)
-                .map(|h| h.world_pos.y)
-                .unwrap_or(0.0);
+            if target_y.abs() < 1e-4 {
+                target_y = 0.0;
+            }
             let mut next = obj.transform;
-            next.pos[1] += target_y - bottom_y;
+            next.pos[1] = target_y;
             entries.push((id, next));
         }
         if !entries.is_empty()
