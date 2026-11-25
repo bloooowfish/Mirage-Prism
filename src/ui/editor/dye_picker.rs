@@ -591,8 +591,7 @@ fn draw_dye_palette_contents(
         suppress_instant_tip,
         lang,
     };
-    egui::ScrollArea::vertical()
-        .id_salt("mp_dye_palette_scroll")
+    theme::VScroll::new("mp_dye_palette_scroll")
         .max_height(300.0)
         .show(ui, |ui| {
             outcome.merge(draw_palette_scroll_body(ui, cat, &groups, &grid_ctx));

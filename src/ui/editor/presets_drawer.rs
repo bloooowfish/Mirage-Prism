@@ -78,31 +78,20 @@ pub fn draw_presets_drawer(
     if summaries.is_empty() {
         draw_presets_empty_state(ui, state, list_max_h, lang);
     } else {
-        ui.scope(|ui| {
-            ui.spacing_mut().scroll = theme::solid_scroll_style();
-            let scroll_rect =
-                Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), list_max_h));
-            let hover_gate = theme::ScrollHoverGate::begin(
-                ui,
-                ui.make_persistent_id("mp_presets_list_scroll"),
-                scroll_rect,
-            );
-            let output = egui::ScrollArea::vertical()
-                .id_salt("mp_presets_list_scroll")
-                .max_height(list_max_h)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    if wide {
-                        draw_preset_cards_grid(ui, state, data, &summaries, commands);
-                    } else {
-                        for summary in &summaries {
-                            draw_preset_card(ui, state, data, summary, commands);
-                            ui.add_space(theme::sp::S);
-                        }
+        theme::VScroll::new("mp_presets_list_scroll")
+            .max_height(list_max_h)
+            .auto_shrink([false, false])
+            .hover_gate(true)
+            .show(ui, |ui| {
+                if wide {
+                    draw_preset_cards_grid(ui, state, data, &summaries, commands);
+                } else {
+                    for summary in &summaries {
+                        draw_preset_card(ui, state, data, summary, commands);
+                        ui.add_space(theme::sp::S);
                     }
-                });
-            hover_gate.finish(ui, output.state.offset, output.state.velocity());
-        });
+                }
+            });
     }
 
     let y_before = ui.cursor().top();
@@ -1176,8 +1165,7 @@ fn draw_trash_body(
     ui.add_space(theme::sp::S);
     let row_h = theme::row_h(ui);
     let entries: Vec<TrashEntry> = state.presets.trash_cache.clone();
-    egui::ScrollArea::vertical()
-        .id_salt("mp_trash_scroll")
+    theme::VScroll::new("mp_trash_scroll")
         .max_height(120.0)
         .show(ui, |ui| {
             for entry in entries {
@@ -1685,8 +1673,7 @@ fn draw_estate_table(
     let custom_name = state.world_db_browser.custom_name.trim().to_owned();
     let name_override = (!custom_name.is_empty()).then_some(custom_name);
 
-    egui::ScrollArea::vertical()
-        .id_salt("mp_world_db_rows")
+    theme::VScroll::new("mp_world_db_rows")
         .max_height(280.0)
         .auto_shrink([false, false])
         .show(ui, |ui| {

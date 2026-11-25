@@ -898,7 +898,8 @@ pub(crate) fn draw_catalog_grid_entries(
     let panel_px = super::panel_font_size_px(state.font_size_px);
     let spacing = CATALOG_GRID_SPACING;
     let font_size = clamp_font_size(panel_px);
-    let (cols, tile_w) = catalog_grid_columns(ui.available_width(), font_size);
+    let content_avail_w = (ui.available_width() - theme::SCROLL_BAR_TOTAL_W).max(120.0);
+    let (cols, tile_w) = catalog_grid_columns(content_avail_w, font_size);
     let tile_h = catalog_grid_tile_height(tile_w, font_size);
     let tile_size = Vec2::new(tile_w, tile_h);
     let total = state.catalog.cached_indices.len();
@@ -909,8 +910,7 @@ pub(crate) fn draw_catalog_grid_entries(
 
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = spacing;
-        egui::ScrollArea::vertical()
-            .id_salt("mp_catalog_grid_scroll")
+        theme::VScroll::new("mp_catalog_grid_scroll")
             .auto_shrink([false, false])
             .show_rows(ui, tile_h, row_count, |ui, row_range| {
                 for row in row_range {

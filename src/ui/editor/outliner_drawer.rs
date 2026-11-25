@@ -288,8 +288,7 @@ fn draw_outliner_empty_state(
     let mut clear_clicked = false;
     let rect = ui
         .allocate_ui(Vec2::new(avail_w, list_h), |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("mp_outliner_empty_scroll")
+            theme::VScroll::new("mp_outliner_empty_scroll")
                 .max_height(list_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -329,18 +328,10 @@ fn draw_outliner_row_list(
 
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = OUTLINER_ROW_SPACING_Y;
-        ui.spacing_mut().scroll = theme::solid_scroll_style();
-        let scroll_rect =
-            Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), list_h));
-        let hover_gate = theme::ScrollHoverGate::begin(
-            ui,
-            ui.make_persistent_id("mp_outliner_scroll"),
-            scroll_rect,
-        );
-        let output = egui::ScrollArea::vertical()
-            .id_salt("mp_outliner_scroll")
+        theme::VScroll::new("mp_outliner_scroll")
             .max_height(list_h)
             .auto_shrink([false, false])
+            .hover_gate(true)
             .show_rows(ui, row_h, rows.len(), |ui, range| {
                 for row in &rows[range] {
                     match row {
@@ -372,7 +363,6 @@ fn draw_outliner_row_list(
                     }
                 }
             });
-        hover_gate.finish(ui, output.state.offset, output.state.velocity());
     })
     .response
     .rect

@@ -1197,8 +1197,7 @@ fn show_united_popup_contents(
     );
 
     let mut picked: Option<UnitedPickerAction> = None;
-    egui::ScrollArea::vertical()
-        .id_salt((popup_id, "scroll"))
+    theme::VScroll::new((popup_id, "scroll"))
         .max_height(240.0)
         .auto_shrink([false, false])
         .show_rows(ui, row_h, filtered.len(), |ui, range| {

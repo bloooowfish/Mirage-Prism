@@ -282,12 +282,11 @@ fn draw_modal_body(
     content_ui.set_clip_rect(content_rect);
     let scroll_w = content_inner.width().max(180.0);
 
-    egui::ScrollArea::vertical()
-        .id_salt(("mp_options_body_scroll", tab_salt(state.options_tab)))
+    theme::VScroll::new(("mp_options_body_scroll", tab_salt(state.options_tab)))
         .max_height(content_inner.height().max(80.0))
         .auto_shrink([false, false])
         .show(&mut content_ui, |ui| {
-            let inner_w = (ui.available_width().min(scroll_w) - 8.0).max(140.0);
+            let inner_w = ui.available_width().min(scroll_w).max(140.0);
             ui.set_width(inner_w);
             ui.set_max_width(inner_w);
             match state.options_tab {

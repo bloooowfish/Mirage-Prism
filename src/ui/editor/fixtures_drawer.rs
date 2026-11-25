@@ -37,8 +37,7 @@ pub fn draw_fixtures_drawer(
     data: &mut EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    egui::ScrollArea::vertical()
-        .id_salt("mp_fixtures_scroll")
+    theme::VScroll::new("mp_fixtures_scroll")
         .auto_shrink([false, true])
         .show(ui, |ui| {
             draw_fixtures_contents(ui, state, data, commands);
@@ -957,8 +956,7 @@ fn draw_fixture_picker_popup_contents(
     let mut changed = false;
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = theme::sp::XS + 1.0;
-        egui::ScrollArea::vertical()
-            .id_salt((id_salt, "scroll"))
+        theme::VScroll::new((id_salt, "scroll"))
             .max_height(260.0)
             .auto_shrink([false, false])
             .show_rows(ui, row_h, filtered.len(), |ui, range| {

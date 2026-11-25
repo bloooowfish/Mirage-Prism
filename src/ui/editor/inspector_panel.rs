@@ -570,8 +570,7 @@ pub fn draw_inspector_panel_bounded(
 
     let used_h = (ui.cursor().top() - start_y).max(0.0);
     let scroll_max_h = (max_content_h - used_h).max(80.0);
-    egui::ScrollArea::vertical()
-        .id_salt("mp_inspector_scroll")
+    theme::VScroll::new("mp_inspector_scroll")
         .max_height(scroll_max_h)
         .auto_shrink([false, true])
         .show(ui, |ui| {
@@ -1274,8 +1273,7 @@ fn draw_material_slot_editor(
             // with a none tile) so it reads as a selectable option, not a header.
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = sp::XS + 1.0;
-                egui::ScrollArea::vertical()
-                    .id_salt("mp_insp_material_scroll")
+                theme::VScroll::new("mp_insp_material_scroll")
                     .max_height(240.0)
                     .auto_shrink([false, false])
                     .show_rows(ui, row_h, filtered.len() + 1, |ui, range| {
@@ -1600,8 +1598,7 @@ fn draw_aquarium_fish_slot(
 
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = sp::XS + 1.0;
-                egui::ScrollArea::vertical()
-                    .id_salt(("mp_aq_fish_scroll", slot))
+                theme::VScroll::new(("mp_aq_fish_scroll", slot))
                     .max_height(220.0)
                     .auto_shrink([false, false])
                     .show_rows(ui, row_h, list.len() + 1, |ui, range| {

@@ -47,8 +47,7 @@ pub fn draw_designs_drawer(
         .collect();
 
     if data.designs.is_empty() {
-        egui::ScrollArea::vertical()
-            .id_salt("mp_designs_scroll")
+        theme::VScroll::new("mp_designs_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 draw_designs_empty_state(ui, lang);
@@ -57,8 +56,7 @@ pub fn draw_designs_drawer(
     }
 
     if filtered.is_empty() {
-        egui::ScrollArea::vertical()
-            .id_salt("mp_designs_scroll")
+        theme::VScroll::new("mp_designs_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let clear_lbl = lang.pick("검색 초기화", "Clear Search", "検索をクリア");
@@ -93,7 +91,7 @@ pub fn draw_designs_drawer(
 
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = CARD_GRID_GAP;
-        let avail_w = (ui.available_width() - theme::sp::L).max(180.0);
+        let avail_w = (ui.available_width() - theme::SCROLL_BAR_TOTAL_W).max(180.0);
         let panel_px = super::panel_font_size_px(state.font_size_px);
         let min_card_w = (196.0 + (panel_px - 12.0).max(0.0) * 8.0).clamp(196.0, 244.0);
         let cols = ((avail_w + CARD_GRID_GAP) / (min_card_w + CARD_GRID_GAP))
@@ -110,8 +108,7 @@ pub fn draw_designs_drawer(
             title_row_h,
         };
 
-        egui::ScrollArea::vertical()
-            .id_salt("mp_designs_scroll")
+        theme::VScroll::new("mp_designs_scroll")
             .auto_shrink([false, false])
             .show_rows(ui, card_h, row_count, |ui, row_range| {
                 for row_idx in row_range {

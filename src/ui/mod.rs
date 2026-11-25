@@ -558,5 +558,8 @@ pub(crate) fn apply_editor_visuals(ctx: &EguiContext) {
     visuals.selection.stroke = Stroke::new(1.0, theme::GLASS_ACCENT_TEXT);
 
     ctx.set_visuals(visuals);
+    ctx.style_mut(|style| {
+        style.spacing.scroll = theme::solid_scroll_style();
+    });
     ctx.data_mut(|d| d.insert_temp(egui::Id::new("mp_visuals_applied"), true));
 }

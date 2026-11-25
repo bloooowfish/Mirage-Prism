@@ -796,8 +796,7 @@ fn draw_right_auxiliary_panel(
             let scroll_max_h = (max_inner_h - used_h).max(80.0);
             match active_right_tab {
                 RightDockTab::Atmosphere => {
-                    egui::ScrollArea::vertical()
-                        .id_salt("mp_render_tab_scroll")
+                    theme::VScroll::new("mp_render_tab_scroll")
                         .max_height(scroll_max_h)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
@@ -808,8 +807,7 @@ fn draw_right_auxiliary_panel(
                 }
                 RightDockTab::DebugCompare => {
                     if let Some(draw_dbg) = drawers.draw_debug {
-                        egui::ScrollArea::vertical()
-                            .id_salt("mp_ab_tab_scroll")
+                        theme::VScroll::new("mp_ab_tab_scroll")
                             .max_height(scroll_max_h)
                             .auto_shrink([false, true])
                             .show(ui, draw_dbg);
@@ -927,12 +925,11 @@ fn draw_fixtures_bottom_overlay(
                 draw_bottom_overlay_header(&mut child, state, data.session.active_scope());
                 let header_h = (child.cursor().top() - start_y).max(0.0);
                 let scroll_max_h = (max_inner_h - header_h).max(120.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("mp_fixtures_scroll")
+                theme::VScroll::new("mp_fixtures_scroll")
                     .max_height(scroll_max_h)
                     .auto_shrink([false, true])
                     .show(&mut child, |ui| {
-                        ui.set_width(inner_w);
+                        ui.set_width(ui.available_width());
                         fixtures_drawer::draw_fixtures_contents(ui, state, data, commands);
                     });
                 let used_h = child.min_rect().height().clamp(1.0, max_inner_h);

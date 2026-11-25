@@ -5918,17 +5918,10 @@ fn scroll_hover_gate_suppresses_hover_during_scroll_and_partial_clip() {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(egui_ctx, |ui| {
-                        ui.spacing_mut().scroll = theme::solid_scroll_style();
-                        let scroll_rect = ui.max_rect();
-                        let gate = theme::ScrollHoverGate::begin(
-                            ui,
-                            ui.make_persistent_id("mp_test_scroll_hover"),
-                            scroll_rect,
-                        );
-                        let output = egui::ScrollArea::vertical()
-                            .id_salt("mp_test_scroll_hover")
+                        theme::VScroll::new("mp_test_scroll_hover")
                             .max_height(list_rect.height())
                             .auto_shrink([false, false])
+                            .hover_gate(true)
                             .show(ui, |ui| {
                                 let clip = ui.clip_rect();
                                 let sliver = Rect::from_min_size(
@@ -5949,7 +5942,6 @@ fn scroll_hover_gate_suppresses_hover_during_scroll_and_partial_clip() {
                                     }
                                 }
                             });
-                        gate.finish(ui, output.state.offset, output.state.velocity());
                     });
             },
         );
@@ -6015,4 +6007,33 @@ fn scroll_hover_gate_suppresses_hover_during_scroll_and_partial_clip() {
         !sliver_gated,
         "half-clipped sliver row at top edge must not trigger hover"
     );
+}
+
+#[test]
+fn vscroll_handle_stays_clamped_inside_track_at_extremes() {
+    use crate::ui::editor::theme;
+
+    let track = Rect::from_min_max(Pos2::new(100.0, 11.0), Pos2::new(106.0, 309.0));
+    let inner_h = 300.0;
+    let content_h = 13_090.0; // 595 items
+    let max_offset = content_h - inner_h;
+
+    let top_handle = theme::compute_vscroll_handle_rect(track, inner_h, content_h, 0.0);
+    assert_eq!(top_handle.top(), track.top());
+    assert!(top_handle.bottom() <= track.bottom());
+    assert!(top_handle.height() >= theme::SCROLL_HANDLE_MIN_H - 0.01);
+
+    let mid_handle =
+        theme::compute_vscroll_handle_rect(track, inner_h, content_h, max_offset * 0.5);
+    assert!(mid_handle.top() > track.top());
+    assert!(mid_handle.bottom() < track.bottom());
+
+    let bot_handle = theme::compute_vscroll_handle_rect(track, inner_h, content_h, max_offset);
+    assert!((bot_handle.bottom() - track.bottom()).abs() <= 0.01);
+    assert!(bot_handle.top() >= track.top());
+    assert!(bot_handle.height() >= theme::SCROLL_HANDLE_MIN_H - 0.01);
+
+    let ctx = egui::Context::default();
+    crate::ui::apply_editor_visuals(&ctx);
+    assert!(!ctx.style().spacing.scroll.floating);
 }
