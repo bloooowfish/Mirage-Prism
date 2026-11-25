@@ -11,12 +11,15 @@ use crate::ui::panels::SyncUiLocks;
 use crate::ui::{UiActions, WindowCommand};
 
 use super::icons::{IconKind, paint_icon};
+use super::theme::{
+    self, ButtonTone, GLASS_ACCENT, GLASS_BORDER, GLASS_BTN_STROKE, GLASS_CARD_SELECTED,
+    GLASS_DISABLED, GLASS_HAIRLINE, GLASS_HUD_BG, GLASS_INPUT_BG, GLASS_MUTED, GLASS_OVERLAY_BG,
+    GLASS_ROW_HOVER, GLASS_SECTION_BG, GLASS_TEXT, GLASS_TEXT_DIM, radius, sp,
+};
 use super::{
     DEFAULT_FONT_SIZE_PX, EditorUiCommand, EditorUiContext, EditorUiState, FONT_SIZE_PRESETS,
-    GLASS_ACCENT, GLASS_BORDER, GLASS_BTN_ACTIVE, GLASS_BTN_BG, GLASS_BTN_HOVER, GLASS_BTN_STROKE,
-    GLASS_CARD_SELECTED, GLASS_DANGER, GLASS_INPUT_BG, GLASS_INPUT_STROKE, GLASS_MUTED,
-    GLASS_SECTION_BG, GLASS_TEXT, MAX_FONT_SIZE_PX, MIN_FONT_SIZE_PX, OptionsTab, UI_SCALE_PRESETS,
-    apply_font_size_to_context, clamp_font_size,
+    MAX_FONT_SIZE_PX, MIN_FONT_SIZE_PX, OptionsTab, UI_SCALE_PRESETS, apply_font_size_to_context,
+    clamp_font_size,
 };
 
 const RESOLUTION_PRESETS: [(u32, u32, &str); 6] = [
@@ -65,55 +68,6 @@ pub struct OptionsModalArgs<'a> {
     pub actions: &'a mut UiActions,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PillTone {
-    Standard,
-    Primary,
-    Danger,
-}
-
-struct PillSpec<'a> {
-    text: &'a str,
-    icon: Option<(IconKind, Color32)>,
-    selected: bool,
-    tone: PillTone,
-    enabled: bool,
-    tooltip: &'a str,
-}
-
-impl<'a> PillSpec<'a> {
-    fn standard(text: &'a str, selected: bool) -> Self {
-        Self {
-            text,
-            icon: None,
-            selected,
-            tone: PillTone::Standard,
-            enabled: true,
-            tooltip: "",
-        }
-    }
-
-    fn with_icon(mut self, kind: IconKind, color: Color32) -> Self {
-        self.icon = Some((kind, color));
-        self
-    }
-
-    fn with_tone(mut self, tone: PillTone) -> Self {
-        self.tone = tone;
-        self
-    }
-
-    fn with_enabled(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
-        self
-    }
-
-    fn with_tooltip(mut self, tooltip: &'a str) -> Self {
-        self.tooltip = tooltip;
-        self
-    }
-}
-
 struct SliderSpec<'a> {
     label: &'a str,
     value_text: String,
@@ -138,7 +92,10 @@ pub fn draw_options_modal(
     let max_w = (screen.width() - 36.0).max(320.0);
     let modal_w = max_w.clamp(460.0_f32.min(max_w), 640.0).round();
     let max_h = (screen.height() - 44.0).max(280.0);
-    let modal_h = max_h.clamp(340.0_f32.min(max_h), 500.0).round();
+    let modal_h = (screen.height() * 0.6)
+        .clamp(340.0, 620.0)
+        .min(max_h)
+        .round();
     let modal_pos = Pos2::new(
         (screen.center().x - modal_w * 0.5).round(),
         (screen.center().y - modal_h * 0.5).round(),
@@ -159,8 +116,17 @@ pub fn draw_options_modal(
     let lang = state.ui_lang;
     egui::Modal::new(modal_id)
         .area(area)
-        .backdrop_color(Color32::from_rgba_unmultiplied(4, 6, 10, 132))
-        .frame(studio_modal_frame())
+        .backdrop_color(Color32::from_black_alpha(132))
+        .frame(
+            theme::modal_frame()
+                .inner_margin(Margin::ZERO)
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 8],
+                    blur: 24,
+                    spread: 0,
+                    color: Color32::from_black_alpha(120),
+                }),
+        )
         .show(ctx, |ui| {
             super::apply_panel_compact_style(ui.style_mut(), state.font_size_px);
             let total_size = Vec2::new(modal_w, modal_h);
@@ -170,7 +136,7 @@ pub fn draw_options_modal(
             let (outer_rect, _) = ui.allocate_exact_size(total_size, Sense::hover());
             let font_px = text_font(ui, TextStyle::Body).size;
             let header_h = (font_px * 1.9 + 14.0).round().clamp(38.0, 48.0);
-            let footer_h = (font_px + 22.0).round().clamp(38.0, 48.0);
+            let footer_h = (font_px + 22.0).round().clamp(36.0, 48.0);
 
             let header_rect = Rect::from_min_max(
                 outer_rect.min,
@@ -191,55 +157,42 @@ pub fn draw_options_modal(
         });
 }
 
-fn studio_modal_frame() -> Frame {
-    Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(14, 18, 27, 246))
-        .stroke(Stroke::new(
-            1.0,
-            Color32::from_rgba_unmultiplied(112, 168, 232, 74),
-        ))
-        .corner_radius(CornerRadius::same(11))
-        .inner_margin(Margin::same(0))
-        .shadow(egui::epaint::Shadow {
-            offset: [0, 8],
-            blur: 24,
-            spread: 0,
-            color: Color32::from_black_alpha(120),
-        })
-}
-
 fn draw_modal_header(ui: &mut egui::Ui, rect: Rect, state: &mut EditorUiState, lang: UiLanguage) {
     let painter = ui.painter();
     painter.rect_filled(
         rect,
         CornerRadius {
-            nw: 11,
-            ne: 11,
+            nw: radius::SHELL,
+            ne: radius::SHELL,
             sw: 0,
             se: 0,
         },
-        Color32::from_rgba_unmultiplied(20, 26, 39, 215),
+        GLASS_OVERLAY_BG,
     );
     painter.line_segment(
         [
             Pos2::new(rect.left(), rect.bottom()),
             Pos2::new(rect.right(), rect.bottom()),
         ],
-        Stroke::new(1.0, GLASS_BORDER),
+        Stroke::new(1.0, GLASS_HAIRLINE),
     );
 
     let font_px = text_font(ui, TextStyle::Body).size;
-    let close_side = (font_px + 12.0).round().clamp(26.0, 34.0);
+    let close_side = theme::control_h(ui);
     let close_rect = Rect::from_center_size(
-        Pos2::new(rect.right() - 12.0 - close_side * 0.5, rect.center().y),
+        Pos2::new(rect.right() - sp::XL - close_side * 0.5, rect.center().y),
         Vec2::splat(close_side),
     );
-    let close_resp = draw_header_close_button(
-        ui,
-        close_rect,
+    let mut close_ui = ui.new_child(UiBuilder::new().max_rect(close_rect));
+    if theme::icon_btn(
+        &mut close_ui,
+        IconKind::Close,
+        ButtonTone::Ghost,
+        true,
         lang.pick("닫기 (Esc)", "Close (Esc)", "閉じる (Esc)"),
-    );
-    if close_resp.clicked() {
+    )
+    .clicked()
+    {
         state.options_modal_open = false;
     }
 
@@ -251,13 +204,13 @@ fn draw_modal_header(ui: &mut egui::Ui, rect: Rect, state: &mut EditorUiState, l
     );
     painter.rect_filled(
         badge_rect,
-        CornerRadius::same(6),
-        Color32::from_rgba_unmultiplied(92, 178, 255, 24),
+        CornerRadius::same(radius::CARD),
+        GLASS_ACCENT.gamma_multiply(0.10),
     );
     painter.rect_stroke(
         badge_rect,
-        CornerRadius::same(6),
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(92, 178, 255, 68)),
+        CornerRadius::same(radius::CARD),
+        Stroke::new(1.0, GLASS_ACCENT.gamma_multiply(0.27)),
         egui::StrokeKind::Inside,
     );
     let icon_rect = Rect::from_center_size(
@@ -280,7 +233,7 @@ fn draw_modal_header(ui: &mut egui::Ui, rect: Rect, state: &mut EditorUiState, l
         .with_clip_rect(text_clip)
         .galley(title_pos, title_galley.clone(), GLASS_TEXT);
 
-    let sub_left = text_left + title_galley.size().x + 8.0;
+    let sub_left = text_left + title_galley.size().x + sp::L;
     if sub_left + 32.0 < text_right {
         let sub_font = FontId::proportional((font_px * 0.92).max(10.5));
         let sub_text = format!("·  {}", state.options_tab.label_for(lang));
@@ -290,35 +243,6 @@ fn draw_modal_header(ui: &mut egui::Ui, rect: Rect, state: &mut EditorUiState, l
             .with_clip_rect(text_clip)
             .galley(sub_pos, sub_galley, GLASS_MUTED);
     }
-}
-
-fn draw_header_close_button(ui: &mut egui::Ui, rect: Rect, tooltip: &str) -> Response {
-    let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
-    let (btn_rect, resp) = child.allocate_exact_size(rect.size(), Sense::click());
-    let painter = child.painter();
-    if resp.hovered() || resp.is_pointer_button_down_on() {
-        let fill = if resp.is_pointer_button_down_on() {
-            GLASS_BTN_ACTIVE
-        } else {
-            GLASS_BTN_HOVER
-        };
-        painter.rect_filled(btn_rect, CornerRadius::same(6), fill);
-        painter.rect_stroke(
-            btn_rect,
-            CornerRadius::same(6),
-            Stroke::new(1.0, GLASS_BTN_STROKE),
-            egui::StrokeKind::Inside,
-        );
-    }
-    let icon_side = (rect.width() * 0.48).clamp(11.0, 16.0);
-    let icon_rect = Rect::from_center_size(btn_rect.center(), Vec2::splat(icon_side));
-    let fg = if resp.hovered() {
-        Color32::WHITE
-    } else {
-        GLASS_MUTED
-    };
-    paint_icon(painter, icon_rect, IconKind::Close, fg);
-    resp.on_hover_text(tooltip)
 }
 
 fn draw_modal_body(
@@ -342,19 +266,19 @@ fn draw_modal_body(
     painter.rect_filled(
         sidebar_rect,
         CornerRadius::ZERO,
-        Color32::from_rgba_unmultiplied(9, 12, 19, 130),
+        GLASS_INPUT_BG.gamma_multiply(0.58),
     );
     painter.line_segment(
         [
             Pos2::new(divider_x, body_rect.top()),
             Pos2::new(divider_x, body_rect.bottom()),
         ],
-        Stroke::new(1.0, GLASS_BORDER),
+        Stroke::new(1.0, GLASS_HAIRLINE),
     );
 
     draw_sidebar_nav(ui, sidebar_rect, state, lang);
 
-    let content_inner = content_rect.shrink2(Vec2::new(14.0, 12.0));
+    let content_inner = content_rect.shrink2(Vec2::new(10.0, 8.0));
     let mut content_ui = ui.new_child(
         UiBuilder::new()
             .max_rect(content_inner)
@@ -404,14 +328,14 @@ fn draw_sidebar_nav(
     state: &mut EditorUiState,
     lang: UiLanguage,
 ) {
-    let inner = sidebar_rect.shrink2(Vec2::new(8.0, 10.0));
+    let inner = sidebar_rect.shrink2(Vec2::new(sp::L, sp::L));
     let mut sb_ui = ui.new_child(
         UiBuilder::new()
             .max_rect(inner)
             .layout(Layout::top_down(Align::LEFT)),
     );
     sb_ui.set_clip_rect(sidebar_rect);
-    sb_ui.spacing_mut().item_spacing.y = 4.0;
+    sb_ui.spacing_mut().item_spacing.y = sp::S;
     for tab in OptionsTab::ALL {
         let selected = state.options_tab == tab;
         if draw_sidebar_tab_button(&mut sb_ui, tab, selected, lang).clicked() {
@@ -430,39 +354,36 @@ fn draw_sidebar_tab_button(
     let font_h = font.size;
     let icon_side = (font_h * 0.92).clamp(13.0, 18.0);
     let full_w = ui.available_width().max(96.0);
-    let text_left_off = 14.0 + icon_side + 8.0;
-    let text_wrap_w = (full_w - text_left_off - 8.0).max(40.0);
+    let text_left_off = 14.0 + icon_side + sp::L;
+    let text_wrap_w = (full_w - text_left_off - sp::L).max(40.0);
 
     let label_text = tab.label_for(lang);
     let galley = ui
         .painter()
         .layout(label_text.to_owned(), font, GLASS_TEXT, text_wrap_w);
-    let btn_h = (galley.size().y + 12.0).round().max(30.0);
+    let btn_h = (galley.size().y + sp::XL).round().max(30.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(full_w, btn_h), Sense::click());
 
     let painter = ui.painter();
+    let cr = CornerRadius::same(radius::CARD);
     if selected {
-        painter.rect_filled(rect, CornerRadius::same(7), GLASS_CARD_SELECTED);
+        painter.rect_filled(rect, cr, GLASS_CARD_SELECTED);
         painter.rect_stroke(
             rect,
-            CornerRadius::same(7),
+            cr,
             Stroke::new(1.0, GLASS_ACCENT.gamma_multiply(0.55)),
             egui::StrokeKind::Inside,
         );
         let bar = Rect::from_min_max(
-            Pos2::new(rect.left() + 3.0, rect.top() + 7.0),
-            Pos2::new(rect.left() + 6.0, rect.bottom() - 7.0),
+            Pos2::new(rect.left() + 3.0, rect.top() + sp::M),
+            Pos2::new(rect.left() + 6.0, rect.bottom() - sp::M),
         );
-        painter.rect_filled(bar, CornerRadius::same(2), GLASS_ACCENT);
+        painter.rect_filled(bar, CornerRadius::same(radius::CTRL), GLASS_ACCENT);
     } else if resp.hovered() {
-        painter.rect_filled(
-            rect,
-            CornerRadius::same(7),
-            GLASS_BTN_HOVER.gamma_multiply(0.55),
-        );
+        painter.rect_filled(rect, cr, GLASS_ROW_HOVER);
         painter.rect_stroke(
             rect,
-            CornerRadius::same(7),
+            cr,
             Stroke::new(1.0, GLASS_BORDER),
             egui::StrokeKind::Inside,
         );
@@ -484,14 +405,14 @@ fn draw_sidebar_tab_button(
     } else if resp.hovered() {
         GLASS_TEXT
     } else {
-        GLASS_TEXT.gamma_multiply(0.86)
+        GLASS_TEXT_DIM
     };
     let text_pos = Pos2::new(
         rect.left() + text_left_off,
         rect.center().y - galley.size().y * 0.5,
     );
     painter
-        .with_clip_rect(rect.shrink2(Vec2::new(4.0, 2.0)))
+        .with_clip_rect(rect.shrink2(Vec2::new(sp::S, sp::XS)))
         .galley(text_pos, galley, text_color);
     resp
 }
@@ -527,17 +448,17 @@ fn draw_modal_footer(
         CornerRadius {
             nw: 0,
             ne: 0,
-            sw: 11,
-            se: 11,
+            sw: radius::SHELL,
+            se: radius::SHELL,
         },
-        Color32::from_rgba_unmultiplied(10, 13, 20, 195),
+        GLASS_HUD_BG,
     );
     painter.line_segment(
         [
             Pos2::new(rect.left(), rect.top()),
             Pos2::new(rect.right(), rect.top()),
         ],
-        Stroke::new(1.0, GLASS_BORDER),
+        Stroke::new(1.0, GLASS_HAIRLINE),
     );
 
     let reset_text = lang.pick("기본값 복원", "Reset Defaults", "デフォルトに戻す");
@@ -549,7 +470,7 @@ fn draw_modal_footer(
     let exit_text = lang.pick("앱 종료", "Exit App", "アプリ終了");
     let close_text = lang.pick("닫기", "Close", "閉じる");
 
-    let inner = rect.shrink2(Vec2::new(14.0, 0.0));
+    let inner = rect.shrink2(Vec2::new(sp::XL, 0.0));
     let mut footer_ui = ui.new_child(
         UiBuilder::new()
             .max_rect(inner)
@@ -557,18 +478,15 @@ fn draw_modal_footer(
     );
     footer_ui.set_clip_rect(rect);
 
-    let btn_h = (text_font(&footer_ui, TextStyle::Button).size + 10.0)
-        .round()
-        .clamp(24.0, 32.0);
-    let reset_w = measure_pill_width(&footer_ui, reset_text, true);
-    let exit_w = measure_pill_width(&footer_ui, exit_text, false);
-    let close_w = measure_pill_width(&footer_ui, close_text, false).max(68.0);
+    let reset_w = measure_toned_btn_width(&footer_ui, reset_text);
+    let exit_w = measure_toned_btn_width(&footer_ui, exit_text);
+    let close_w = measure_toned_btn_width(&footer_ui, close_text);
     let small_font = text_font(&footer_ui, TextStyle::Small);
     let autosave_galley =
         footer_ui
             .painter()
             .layout_no_wrap(autosave_text.to_owned(), small_font, GLASS_MUTED);
-    let autosave_w = 14.0 + 4.0 + autosave_galley.size().x;
+    let autosave_w = 14.0 + sp::S + autosave_galley.size().x;
     let show_autosave = inner.width() >= reset_w + exit_w + close_w + autosave_w + 40.0;
 
     if show_autosave {
@@ -580,7 +498,7 @@ fn draw_modal_footer(
             GLASS_MUTED,
         );
         footer_ui.label(RichText::new(autosave_text).small().color(GLASS_MUTED));
-        footer_ui.add_space(10.0);
+        footer_ui.add_space(sp::L);
     }
 
     let reset_tip = lang.pick(
@@ -588,13 +506,14 @@ fn draw_modal_footer(
         "Restore all settings to defaults (keeps favorites)",
         "お気に入り以外の全設定を初期値に戻します",
     );
-    if draw_pill_button(
+    if theme::toned_button(
         &mut footer_ui,
-        Vec2::new(reset_w, btn_h),
-        PillSpec::standard(reset_text, false)
-            .with_icon(IconKind::Undo, GLASS_MUTED)
-            .with_tooltip(reset_tip),
+        reset_text,
+        ButtonTone::Secondary,
+        false,
+        true,
     )
+    .on_hover_text(reset_tip)
     .clicked()
     {
         actions
@@ -603,23 +522,11 @@ fn draw_modal_footer(
     }
 
     footer_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        if draw_pill_button(
-            ui,
-            Vec2::new(close_w, btn_h),
-            PillSpec::standard(close_text, false).with_tone(PillTone::Primary),
-        )
-        .clicked()
-        {
+        if theme::toned_button(ui, close_text, ButtonTone::Primary, false, true).clicked() {
             state.options_modal_open = false;
         }
-        ui.add_space(6.0);
-        if draw_pill_button(
-            ui,
-            Vec2::new(exit_w, btn_h),
-            PillSpec::standard(exit_text, false).with_tone(PillTone::Danger),
-        )
-        .clicked()
-        {
+        ui.add_space(sp::M);
+        if theme::toned_button(ui, exit_text, ButtonTone::Danger, false, true).clicked() {
             actions
                 .editor_commands
                 .push(EditorUiCommand::RequestExitApp);
@@ -642,29 +549,21 @@ fn draw_display_status_banner(ui: &mut egui::Ui, display: OptionsDisplayInfo, la
     let res_text = format!("{} × {}", display.width, display.height);
     let caption = lang.pick("현재 해상도", "Current Resolution", "現在の解像度");
 
-    Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(24, 34, 52, 165))
-        .stroke(Stroke::new(
-            1.0,
-            Color32::from_rgba_unmultiplied(92, 178, 255, 48),
-        ))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(12, 9))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
-                ui.label(RichText::new(caption).small().color(GLASS_MUTED));
-                ui.label(
-                    RichText::new(res_text)
-                        .strong()
-                        .monospace()
-                        .color(GLASS_TEXT),
-                );
-                draw_status_badge(ui, mode_text, display.is_borderless);
-            });
+    theme::banner_frame(GLASS_ACCENT.gamma_multiply(0.22)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(sp::L, sp::S);
+            ui.label(RichText::new(caption).small().color(GLASS_MUTED));
+            ui.label(
+                RichText::new(res_text)
+                    .strong()
+                    .monospace()
+                    .color(GLASS_TEXT),
+            );
+            draw_status_badge(ui, mode_text, display.is_borderless);
         });
-    ui.add_space(8.0);
+    });
+    ui.add_space(sp::M);
 }
 
 fn draw_status_badge(ui: &mut egui::Ui, text: &str, accent: bool) {
@@ -672,7 +571,10 @@ fn draw_status_badge(ui: &mut egui::Ui, text: &str, accent: bool) {
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_owned(), font, GLASS_TEXT);
-    let size = Vec2::new(galley.size().x + 14.0, (galley.size().y + 6.0).max(20.0));
+    let size = Vec2::new(
+        galley.size().x + sp::XL,
+        (galley.size().y + sp::M).max(theme::control_h(ui)),
+    );
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let (bg, border, fg) = if accent {
         (
@@ -681,16 +583,12 @@ fn draw_status_badge(ui: &mut egui::Ui, text: &str, accent: bool) {
             Color32::WHITE,
         )
     } else {
-        (GLASS_BTN_BG, GLASS_BTN_STROKE, GLASS_TEXT)
+        (GLASS_INPUT_BG, GLASS_BTN_STROKE, GLASS_TEXT_DIM)
     };
+    let cr = CornerRadius::same(radius::CTRL);
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(5), bg);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(5),
-        Stroke::new(1.0, border),
-        egui::StrokeKind::Inside,
-    );
+    painter.rect_filled(rect, cr, bg);
+    painter.rect_stroke(rect, cr, Stroke::new(1.0, border), egui::StrokeKind::Inside);
     painter.galley(
         Pos2::new(
             rect.center().x - galley.size().x * 0.5,
@@ -707,7 +605,7 @@ fn draw_display_mode_card(
     actions: &mut UiActions,
     lang: UiLanguage,
 ) {
-    section_card(
+    draw_options_section(
         ui,
         lang.pick(
             "화면 모드 · 해상도",
@@ -718,16 +616,15 @@ fn draw_display_mode_card(
         |ui| {
             let mut borderless = display.is_borderless;
             let modes = [
-                (false, windowed_label(lang)),
-                (true, borderless_label(lang)),
+                (false, windowed_label(lang), ""),
+                (true, borderless_label(lang), ""),
             ];
-            if draw_segmented_control(ui, &mut borderless, &modes, true)
-                && borderless != display.is_borderless
+            if theme::segmented(ui, &mut borderless, &modes) && borderless != display.is_borderless
             {
                 actions.window_cmd = Some(WindowCommand::SetBorderlessFullscreen(borderless));
             }
 
-            ui.add_space(8.0);
+            ui.add_space(sp::L);
             ui.label(
                 RichText::new(lang.pick(
                     "해상도 프리셋 (창 모드)",
@@ -737,10 +634,10 @@ fn draw_display_mode_card(
                 .small()
                 .color(GLASS_MUTED),
             );
-            ui.add_space(4.0);
+            ui.add_space(sp::S);
             draw_resolution_preset_grid(ui, display, actions);
 
-            ui.add_space(8.0);
+            ui.add_space(sp::L);
             ui.label(
                 RichText::new(lang.pick(
                     "창 비율 맞춤",
@@ -750,22 +647,11 @@ fn draw_display_mode_card(
                 .small()
                 .color(GLASS_MUTED),
             );
-            ui.add_space(4.0);
-            let avail_w = ui.available_width().max(120.0);
-            let gap = 6.0;
-            let btn_h = (text_font(ui, TextStyle::Button).size + 10.0)
-                .round()
-                .max(26.0);
-            let col_w = ((avail_w - gap * 2.0) / 3.0).floor().max(52.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
+            ui.add_space(sp::S);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(sp::M);
                 for (label, aspect) in ASPECT_PRESETS {
-                    if draw_pill_button(
-                        ui,
-                        Vec2::new(col_w, btn_h),
-                        PillSpec::standard(label, false),
-                    )
-                    .clicked()
+                    if theme::toned_button(ui, label, ButtonTone::Secondary, false, true).clicked()
                     {
                         actions.window_cmd = Some(WindowCommand::FitWindowedAspect(aspect));
                     }
@@ -780,39 +666,15 @@ fn draw_resolution_preset_grid(
     display: OptionsDisplayInfo,
     actions: &mut UiActions,
 ) {
-    let avail_w = ui.available_width().max(140.0);
-    let gap = 6.0;
-    let btn_h = (text_font(ui, TextStyle::Button).size + 8.0)
-        .round()
-        .max(22.0);
-    let widest = measure_pill_width(ui, "3840×2160", false);
-    let cols = if widest * 3.0 + gap * 2.0 <= avail_w {
-        3usize
-    } else {
-        2usize
-    };
-    let col_w = ((avail_w - gap * (cols - 1) as f32) / cols as f32)
-        .floor()
-        .max(64.0);
-
-    for row in RESOLUTION_PRESETS.chunks(cols) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for &(w, h, label) in row {
-                let active = !display.is_borderless && display.width == w && display.height == h;
-                if draw_pill_button(
-                    ui,
-                    Vec2::new(col_w, btn_h),
-                    PillSpec::standard(label, active),
-                )
-                .clicked()
-                {
-                    actions.window_cmd = Some(WindowCommand::SetWindowedResolution(w, h));
-                }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(sp::M, sp::S);
+        for &(w, h, label) in &RESOLUTION_PRESETS {
+            let active = !display.is_borderless && display.width == w && display.height == h;
+            if theme::toned_button(ui, label, ButtonTone::Secondary, active, true).clicked() {
+                actions.window_cmd = Some(WindowCommand::SetWindowedResolution(w, h));
             }
-        });
-        ui.add_space(4.0);
-    }
+        }
+    });
 }
 
 fn draw_framerate_card(ui: &mut egui::Ui, args: &mut OptionsModalArgs<'_>, lang: UiLanguage) {
@@ -822,7 +684,7 @@ fn draw_framerate_card(ui: &mut egui::Ui, args: &mut OptionsModalArgs<'_>, lang:
     } else {
         format!("{} FPS", args.options.max_fps)
     };
-    section_card(
+    draw_options_section(
         ui,
         lang.pick(
             "프레임 레이트 (FPS)",
@@ -832,17 +694,17 @@ fn draw_framerate_card(ui: &mut egui::Ui, args: &mut OptionsModalArgs<'_>, lang:
         Some(&current_badge),
         |ui| {
             let presets = [
-                (30u32, "30"),
-                (60, "60"),
-                (120, "120"),
-                (144, "144"),
-                (0, unlimited),
+                (30u32, "30", ""),
+                (60, "60", ""),
+                (120, "120", ""),
+                (144, "144", ""),
+                (0, unlimited, ""),
             ];
-            draw_segmented_control(ui, &mut args.options.max_fps, &presets, true);
-            ui.add_space(8.0);
+            theme::segmented(ui, &mut args.options.max_fps, &presets);
+            ui.add_space(sp::L);
 
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
+                ui.spacing_mut().item_spacing = Vec2::new(sp::L, sp::S);
                 ui.label(
                     RichText::new(lang.pick(
                         "사용자 지정 FPS (0 = 무제한)",
@@ -853,7 +715,7 @@ fn draw_framerate_card(ui: &mut egui::Ui, args: &mut OptionsModalArgs<'_>, lang:
                     .color(GLASS_MUTED),
                 );
                 ui.scope(|ui| {
-                    apply_recessed_input_visuals(ui);
+                    theme::apply_recessed_input_visuals(ui);
                     ui.add(
                         egui::DragValue::new(&mut args.options.max_fps)
                             .range(0..=1000)
@@ -866,7 +728,7 @@ fn draw_framerate_card(ui: &mut egui::Ui, args: &mut OptionsModalArgs<'_>, lang:
                     ));
                 });
             });
-            ui.add_space(4.0);
+            ui.add_space(sp::S);
             ui.checkbox(
                 args.limit_inactive_fps,
                 lang.pick(
@@ -892,7 +754,7 @@ fn draw_render_passes_card(
     locks: SyncUiLocks,
     lang: UiLanguage,
 ) {
-    section_card(
+    draw_options_section(
         ui,
         lang.pick("렌더 패스", "Render Passes", "レンダーパス"),
         None,
@@ -977,7 +839,7 @@ fn draw_render_passes_card(
 }
 
 fn draw_quality_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLanguage) {
-    section_card(ui, lang.pick("품질", "Quality", "品質"), None, |ui| {
+    draw_options_section(ui, lang.pick("품질", "Quality", "品質"), None, |ui| {
         ui.label(
             RichText::new(lang.pick(
                 "주변광 차폐 품질",
@@ -987,16 +849,16 @@ fn draw_quality_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLan
             .small()
             .color(GLASS_MUTED),
         );
-        ui.add_space(4.0);
-        let gtao_items = [(GtaoQuality::High, "High"), (GtaoQuality::Medium, "Medium")];
-        draw_segmented_control(
-            ui,
-            &mut options.gtao_quality,
-            &gtao_items,
-            options.enable_gtao,
-        );
+        ui.add_space(sp::S);
+        let gtao_items = [
+            (GtaoQuality::High, "High", ""),
+            (GtaoQuality::Medium, "Medium", ""),
+        ];
+        ui.add_enabled_ui(options.enable_gtao, |ui| {
+            theme::segmented(ui, &mut options.gtao_quality, &gtao_items);
+        });
 
-        ui.add_space(8.0);
+        ui.add_space(sp::L);
         ui.label(
             RichText::new(lang.pick(
                 "반사 품질 (SSR)",
@@ -1006,18 +868,18 @@ fn draw_quality_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLan
             .small()
             .color(GLASS_MUTED),
         );
-        ui.add_space(4.0);
+        ui.add_space(sp::S);
         let ssr_items = [
-            (SsrQuality::Off, "Off"),
-            (SsrQuality::Low, "Low"),
-            (SsrQuality::High, "High"),
+            (SsrQuality::Off, "Off", ""),
+            (SsrQuality::Low, "Low", ""),
+            (SsrQuality::High, "High", ""),
         ];
-        draw_segmented_control(ui, &mut options.ssr_quality, &ssr_items, true);
+        theme::segmented(ui, &mut options.ssr_quality, &ssr_items);
     });
 }
 
 fn draw_effects_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLanguage) {
-    section_card(
+    draw_options_section(
         ui,
         lang.pick(
             "이펙트 · 애니메이션",
@@ -1088,66 +950,57 @@ fn draw_effects_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLan
 }
 
 fn draw_advanced_graphics_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLanguage) {
-    Frame::new()
-        .fill(GLASS_SECTION_BG)
-        .stroke(Stroke::new(
-            1.0,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 16),
-        ))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(12, 9))
+    theme::section_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        egui::CollapsingHeader::new(
+            RichText::new(lang.pick(
+                "고급 표시 옵션",
+                "Advanced Display Options",
+                "高度な表示オプション",
+            ))
+            .small()
+            .strong()
+            .color(GLASS_MUTED),
+        )
+        .id_salt("mp_opt_advanced_graphics")
+        .default_open(false)
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            egui::CollapsingHeader::new(
-                RichText::new(lang.pick(
-                    "고급 표시 옵션",
-                    "Advanced Display Options",
-                    "高度な表示オプション",
-                ))
-                .strong()
-                .color(GLASS_TEXT),
-            )
-            .id_salt("mp_opt_advanced_graphics")
-            .default_open(false)
-            .show(ui, |ui| {
-                ui.add_space(4.0);
-                let mut use_native = !options.legacy_vfx_hlsl;
-                if ui
-                    .checkbox(
-                        &mut use_native,
-                        lang.pick(
-                            "고급 파티클 렌더링",
-                            "Native Particle Rendering",
-                            "高度なパーティクル描画",
-                        ),
-                    )
-                    .changed()
-                {
-                    options.legacy_vfx_hlsl = !use_native;
-                }
-                ui.add_space(6.0);
-                draw_labeled_combo_row(
-                    ui,
-                    lang.pick("렌더 확인 뷰", "Render Debug View", "レンダー確認ビュー"),
-                    |ui, combo_w| {
-                        let current = debug_view_label(options.debug_mode, lang);
-                        egui::ComboBox::from_id_salt("mp_opt_debug_view")
-                            .width(combo_w)
-                            .selected_text(current)
-                            .show_ui(ui, |ui| {
-                                for id in DEBUG_VIEW_IDS {
-                                    ui.selectable_value(
-                                        &mut options.debug_mode,
-                                        id,
-                                        debug_view_label(id, lang),
-                                    );
-                                }
-                            });
-                    },
-                );
+            ui.add_space(sp::S);
+            let mut use_native = !options.legacy_vfx_hlsl;
+            if ui
+                .checkbox(
+                    &mut use_native,
+                    lang.pick(
+                        "고급 파티클 렌더링",
+                        "Native Particle Rendering",
+                        "高度なパーティクル描画",
+                    ),
+                )
+                .changed()
+            {
+                options.legacy_vfx_hlsl = !use_native;
+            }
+            ui.add_space(sp::M);
+            let label = lang.pick("렌더 확인 뷰", "Render Debug View", "レンダー確認ビュー");
+            let label_w = measure_max_label_w(ui, &[label]);
+            theme::labeled_row(ui, label, label_w, |ui, combo_w| {
+                let current = debug_view_label(options.debug_mode, lang);
+                egui::ComboBox::from_id_salt("mp_opt_debug_view")
+                    .width(combo_w.min(230.0))
+                    .selected_text(current)
+                    .show_ui(ui, |ui| {
+                        for id in DEBUG_VIEW_IDS {
+                            ui.selectable_value(
+                                &mut options.debug_mode,
+                                id,
+                                debug_view_label(id, lang),
+                            );
+                        }
+                    });
             });
         });
-    ui.add_space(8.0);
+    });
+    ui.add_space(sp::M);
 }
 
 const fn debug_view_label(id: u32, lang: UiLanguage) -> &'static str {
@@ -1182,7 +1035,7 @@ fn draw_placement_validation_card(
     actions: &mut UiActions,
     lang: UiLanguage,
 ) {
-    section_card(
+    draw_options_section(
         ui,
         lang.pick("배치 검증", "Placement Rules", "配置ルール検証"),
         None,
@@ -1206,7 +1059,7 @@ fn draw_placement_validation_card(
                     ));
             }
 
-            ui.add_space(6.0);
+            ui.add_space(sp::M);
             let mut strict_vanilla = data.strict_vanilla_validation;
             if ui
                 .checkbox(
@@ -1224,7 +1077,7 @@ fn draw_placement_validation_card(
                     .push(EditorUiCommand::SetStrictVanillaValidation(strict_vanilla));
             }
 
-            ui.add_space(6.0);
+            ui.add_space(sp::M);
             let mut auto_attach = data.auto_attach_wall_mounted;
             if ui
                 .checkbox(
@@ -1242,27 +1095,22 @@ fn draw_placement_validation_card(
                     .push(EditorUiCommand::SetAutoAttachWallMounted(auto_attach));
             }
 
-            ui.add_space(6.0);
-            Frame::new()
-                .fill(GLASS_INPUT_BG)
-                .stroke(Stroke::new(1.0, GLASS_INPUT_STROKE))
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(Margin::symmetric(9, 7))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(lang.pick(
-                                "기본 모드에서는 부양 및 벽뚫기 배치를 유효한 배치로 허용합니다. 바닐라 엄격 규칙을 켜면 일반 배치 면이 없거나 벽 간섭이 있는 가구도 경고로 표시합니다.",
-                                "By default, floating and wall-clipping placements are treated as valid. Enable strict vanilla rules to also warn when items lack a standard placement surface or clip into walls.",
-                                "通常モードでは浮かせ・壁抜け配置を有効として扱います。バニラ厳格ルールを有効にすると、通常の配置面がない家具や壁干渉のある家具も警告表示されます。",
-                            ))
-                            .small()
-                            .color(GLASS_MUTED),
-                        )
-                        .wrap(),
-                    );
-                });
+            ui.add_space(sp::M);
+            theme::inset_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(lang.pick(
+                            "기본 모드에서는 부양 및 벽뚫기 배치를 유효한 배치로 허용합니다. 바닐라 엄격 규칙을 켜면 일반 배치 면이 없거나 벽 간섭이 있는 가구도 경고로 표시합니다.",
+                            "By default, floating and wall-clipping placements are treated as valid. Enable strict vanilla rules to also warn when items lack a standard placement surface or clip into walls.",
+                            "通常モードでは浮かせ・壁抜け配置を有効として扱います。バニラ厳格ルールを有効にすると、通常の配置面がない家具や壁干渉のある家具も警告表示されます。",
+                        ))
+                        .small()
+                        .color(GLASS_MUTED),
+                    )
+                    .wrap(),
+                );
+            });
         },
     );
 }
@@ -1274,25 +1122,59 @@ fn draw_language_card(
     actions: &mut UiActions,
     lang: UiLanguage,
 ) {
-    section_card(ui, lang.pick("언어", "Language", "言語"), None, |ui| {
-        draw_labeled_combo_row(
-            ui,
-            lang.pick(
-                "인터페이스 언어",
-                "Interface Language",
-                "インターフェース言語",
-            ),
-            |ui, combo_w| {
-                let mut selected_ui = state.ui_lang;
+    draw_options_section(ui, lang.pick("언어", "Language", "言語"), None, |ui| {
+        let ui_lang_label = lang.pick(
+            "인터페이스 언어",
+            "Interface Language",
+            "インターフェース言語",
+        );
+        let game_lang_label =
+            lang.pick("게임 데이터 언어", "Game Data Language", "ゲームデータ言語");
+        let label_w = measure_max_label_w(ui, &[ui_lang_label, game_lang_label]);
+
+        theme::labeled_row(ui, ui_lang_label, label_w, |ui, combo_w| {
+            let mut selected_ui = state.ui_lang;
+            let mut changed = false;
+            egui::ComboBox::from_id_salt("mp_opt_ui_lang")
+                .width(combo_w.min(230.0))
+                .selected_text(selected_ui.display_label())
+                .show_ui(ui, |ui| {
+                    for candidate in UiLanguage::ALL {
+                        if ui
+                            .selectable_value(
+                                &mut selected_ui,
+                                candidate,
+                                candidate.display_label(),
+                            )
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                    }
+                });
+            if changed && selected_ui != state.ui_lang {
+                state.ui_lang = selected_ui;
+                actions
+                    .editor_commands
+                    .push(EditorUiCommand::SetUiLanguage(selected_ui));
+            }
+        });
+
+        ui.add_space(sp::L);
+        theme::labeled_row(ui, game_lang_label, label_w, |ui, combo_w| {
+            if let Some(catalog) = data.catalog
+                && !catalog.available_langs.is_empty()
+            {
+                let mut selected_game = catalog.active_lang;
                 let mut changed = false;
-                egui::ComboBox::from_id_salt("mp_opt_ui_lang")
-                    .width(combo_w)
-                    .selected_text(selected_ui.display_label())
+                egui::ComboBox::from_id_salt("mp_opt_catalog_lang")
+                    .width(combo_w.min(230.0))
+                    .selected_text(selected_game.display_label())
                     .show_ui(ui, |ui| {
-                        for candidate in UiLanguage::ALL {
+                        for &candidate in &catalog.available_langs {
                             if ui
                                 .selectable_value(
-                                    &mut selected_ui,
+                                    &mut selected_game,
                                     candidate,
                                     candidate.display_label(),
                                 )
@@ -1302,85 +1184,41 @@ fn draw_language_card(
                             }
                         }
                     });
-                if changed && selected_ui != state.ui_lang {
-                    state.ui_lang = selected_ui;
+                if changed && selected_game != catalog.active_lang {
                     actions
                         .editor_commands
-                        .push(EditorUiCommand::SetUiLanguage(selected_ui));
+                        .push(EditorUiCommand::SetCatalogLanguage(selected_game));
                 }
-            },
-        );
-
-        ui.add_space(8.0);
-        draw_labeled_combo_row(
-            ui,
-            lang.pick("게임 데이터 언어", "Game Data Language", "ゲームデータ言語"),
-            |ui, combo_w| {
-                if let Some(catalog) = data.catalog
-                    && !catalog.available_langs.is_empty()
-                {
-                    let mut selected_game = catalog.active_lang;
-                    let mut changed = false;
-                    egui::ComboBox::from_id_salt("mp_opt_catalog_lang")
-                        .width(combo_w)
-                        .selected_text(selected_game.display_label())
-                        .show_ui(ui, |ui| {
-                            for &candidate in &catalog.available_langs {
-                                if ui
-                                    .selectable_value(
-                                        &mut selected_game,
-                                        candidate,
-                                        candidate.display_label(),
-                                    )
-                                    .changed()
-                                {
-                                    changed = true;
-                                }
-                            }
-                        });
-                    if changed && selected_game != catalog.active_lang {
-                        actions
-                            .editor_commands
-                            .push(EditorUiCommand::SetCatalogLanguage(selected_game));
-                    }
-                } else {
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(lang.pick(
-                                "클라이언트 언어 목록을 불러오는 중...",
-                                "Loading client languages...",
-                                "クライアント言語を読み込み中...",
-                            ))
-                            .small()
-                            .color(GLASS_MUTED),
-                        )
-                        .wrap(),
-                    );
-                }
-            },
-        );
-
-        ui.add_space(8.0);
-        Frame::new()
-            .fill(GLASS_INPUT_BG)
-            .stroke(Stroke::new(1.0, GLASS_INPUT_STROKE))
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(Margin::symmetric(9, 7))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(lang.pick(
-                            "인터페이스 언어와 FFXIV 가구·염료 데이터 언어는 독립적으로 동작합니다. 첫 실행 시 OS 언어를 자동 감지하며, 게임 클라이언트에 해당 언어가 없으면 영어로 표시됩니다.",
-                            "Interface language and FFXIV item/dye language are independent. First launch detects your OS language; game data falls back to English if unavailable in your client.",
-                            "インターフェース言語とFFXIV家具・染料データ言語は独立して設定されます。初回起動時はOS言語を自動検出し、クライアントに該当言語がない場合は英語で表示されます。",
-                        ))
-                        .small()
-                        .color(GLASS_MUTED),
-                    )
-                    .wrap(),
+            } else {
+                let loading_msg = lang.pick(
+                    "클라이언트 언어 목록을 불러오는 중...",
+                    "Loading client languages...",
+                    "クライアント言語を読み込み中...",
                 );
-            });
+                ui.add(
+                    egui::Label::new(RichText::new(loading_msg).small().color(GLASS_MUTED))
+                        .truncate(),
+                )
+                .on_hover_text(loading_msg);
+            }
+        });
+
+        ui.add_space(sp::L);
+        theme::inset_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(
+                egui::Label::new(
+                    RichText::new(lang.pick(
+                        "인터페이스 언어와 FFXIV 가구·염료 데이터 언어는 독립적으로 동작합니다. 첫 실행 시 OS 언어를 자동 감지하며, 게임 클라이언트에 해당 언어가 없으면 영어로 표시됩니다.",
+                        "Interface language and FFXIV item/dye language are independent. First launch detects your OS language; game data falls back to English if unavailable in your client.",
+                        "インターフェース言語とFFXIV家具・染料データ言語は独立して設定されます。初回起動時はOS言語を自動検出し、クライアントに該当言語がない場合は英語で表示されます。",
+                    ))
+                    .small()
+                    .color(GLASS_MUTED),
+                )
+                .wrap(),
+            );
+        });
     });
 }
 
@@ -1394,7 +1232,7 @@ fn draw_scale_and_font_card(
     let effective_ppp = sanitize_scale(args.display.effective_ppp);
     let dpi_scale = sanitize_scale(data.dpi_scale);
 
-    section_card(
+    draw_options_section(
         ui,
         lang.pick("글꼴 · 화면 배율", "Font & UI Scale", "フォント・UI倍率"),
         None,
@@ -1415,22 +1253,14 @@ fn draw_scale_and_font_card(
                 },
             );
 
-            ui.add_space(6.0);
-            let btn_h = (text_font(ui, TextStyle::Button).size + 9.0)
-                .round()
-                .max(25.0);
+            ui.add_space(sp::M);
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                ui.spacing_mut().item_spacing = Vec2::new(sp::M, sp::S);
                 for preset in FONT_SIZE_PRESETS {
                     let label = format!("{preset:.0}px");
                     let selected = (next_px - preset).abs() < 0.25;
-                    let w = measure_pill_width(ui, &label, false).max(50.0);
-                    if draw_pill_button(
-                        ui,
-                        Vec2::new(w, btn_h),
-                        PillSpec::standard(&label, selected),
-                    )
-                    .clicked()
+                    if theme::toned_button(ui, &label, ButtonTone::Secondary, selected, true)
+                        .clicked()
                     {
                         next_px = preset;
                         font_changed = true;
@@ -1442,17 +1272,17 @@ fn draw_scale_and_font_card(
                 apply_font_size_to_context(ui.ctx(), state.font_size_px);
             }
 
-            ui.add_space(10.0);
+            theme::hairline(ui);
             draw_row_header(
                 ui,
                 lang.pick("UI 배율", "UI Scale", "UI倍率"),
                 &format!("{:.0}%", effective_ppp * 100.0),
                 true,
             );
-            ui.add_space(4.0);
+            ui.add_space(sp::S);
             let auto_lbl = lang.pick("자동", "Auto", "自動");
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                ui.spacing_mut().item_spacing = Vec2::new(sp::M, sp::S);
                 for (val, preset_label) in UI_SCALE_PRESETS {
                     let selected = match (state.ui_scale_override, val) {
                         (None, None) => true,
@@ -1464,11 +1294,12 @@ fn draw_scale_and_font_card(
                     } else {
                         preset_label.to_owned()
                     };
-                    let w = measure_pill_width(ui, &dynamic_label, false).max(56.0);
-                    if draw_pill_button(
+                    if theme::toned_button(
                         ui,
-                        Vec2::new(w, btn_h),
-                        PillSpec::standard(&dynamic_label, selected),
+                        &dynamic_label,
+                        ButtonTone::Secondary,
+                        selected,
+                        true,
                     )
                     .clicked()
                     {
@@ -1480,7 +1311,7 @@ fn draw_scale_and_font_card(
                 }
             });
 
-            ui.add_space(6.0);
+            ui.add_space(sp::M);
             let info_text = match lang {
                 UiLanguage::Ko => format!(
                     "{}×{} · OS {:.0}% · 적용 배율 {:.0}%",
@@ -1525,7 +1356,7 @@ fn draw_camera_settings_card(
     args: &mut OptionsModalArgs<'_>,
     lang: UiLanguage,
 ) {
-    section_card(
+    draw_options_section(
         ui,
         lang.pick("카메라", "Camera", "カメラ"),
         None,
@@ -1545,7 +1376,7 @@ fn draw_camera_settings_card(
                 },
             );
 
-            ui.add_space(10.0);
+            ui.add_space(sp::L);
             ui.label(
                 RichText::new(lang.pick(
                     "마우스 휠 동작",
@@ -1555,12 +1386,13 @@ fn draw_camera_settings_card(
                 .small()
                 .color(GLASS_MUTED),
             );
-            ui.add_space(4.0);
+            ui.add_space(sp::S);
             let mut next_wheel = *args.wheel_mode;
             let wheel_choices = [
                 (
                     WheelMode::FlySpeed,
                     lang.pick("이동 속도 조절", "Adjust Move Speed", "移動速度を調整"),
+                    "",
                 ),
                 (
                     WheelMode::Dolly,
@@ -1569,9 +1401,10 @@ fn draw_camera_settings_card(
                         "Move Camera Forward/Back",
                         "カメラ前後移動",
                     ),
+                    "",
                 ),
             ];
-            if draw_segmented_control(ui, &mut next_wheel, &wheel_choices, true)
+            if theme::segmented(ui, &mut next_wheel, &wheel_choices)
                 && next_wheel != *args.wheel_mode
             {
                 *args.wheel_mode = next_wheel;
@@ -1580,21 +1413,21 @@ fn draw_camera_settings_card(
                     .editor_commands
                     .push(EditorUiCommand::SetWheelMode(next_wheel));
             }
-            ui.add_space(4.0);
+            ui.add_space(sp::S);
             ui.add(
-            egui::Label::new(
-                RichText::new(lang.pick(
-                    "Alt + 휠은 항상 카메라 앞뒤 이동(배치 고스트 중에는 높이 조절)으로 동작합니다.",
-                    "Alt + Wheel always dollies the camera (or adjusts height during ghost placement).",
-                    "Alt + ホイールは常にカメラ前後移動（仮配置中は高さ調整）として動作します。",
-                ))
-                .small()
-                .color(GLASS_MUTED),
-            )
-            .wrap(),
-        );
+                egui::Label::new(
+                    RichText::new(lang.pick(
+                        "Alt + 휠은 항상 카메라 앞뒤 이동(배치 고스트 중에는 높이 조절)으로 동작합니다.",
+                        "Alt + Wheel always dollies the camera (or adjusts height during ghost placement).",
+                        "Alt + ホイールは常にカメラ前後移動（仮配置中は高さ調整）として動作します。",
+                    ))
+                    .small()
+                    .color(GLASS_MUTED),
+                )
+                .wrap(),
+            );
 
-            ui.add_space(10.0);
+            theme::hairline(ui);
             draw_camera_fov_controls(ui, args.camera, !args.locks.camera, lang);
         },
     );
@@ -1642,38 +1475,33 @@ fn draw_camera_fov_controls(
         camera.set_hfov_deg(hfov_deg);
     }
 
-    ui.add_space(6.0);
-    let btn_h = (text_font(ui, TextStyle::Button).size + 9.0)
-        .round()
-        .max(25.0);
+    ui.add_space(sp::M);
     let retail_tip = lang.pick(
         "FFXIV 기본값 (0.78 rad, 16:9 수평 72.3°)",
         "FFXIV default (0.78 rad, 72.3° horizontal 16:9)",
         "FFXIV初期値 (0.78 rad, 16:9水平 72.3°)",
     );
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-        let ffxiv_w = measure_pill_width(ui, "FFXIV", false).max(54.0);
-        if draw_pill_button(
+        ui.spacing_mut().item_spacing = Vec2::new(sp::M, sp::S);
+        let ffxiv_resp = theme::toned_button(
             ui,
-            Vec2::new(ffxiv_w, btn_h),
-            PillSpec::standard("FFXIV", retail_default_fov)
-                .with_enabled(fov_enabled)
-                .with_tooltip(retail_tip),
-        )
-        .clicked()
-        {
+            "FFXIV",
+            ButtonTone::Secondary,
+            retail_default_fov,
+            fov_enabled,
+        );
+        let ffxiv_resp = if fov_enabled {
+            ffxiv_resp.on_hover_text(retail_tip)
+        } else {
+            ffxiv_resp.on_disabled_hover_text(retail_tip)
+        };
+        if ffxiv_resp.clicked() {
             camera.reset_retail_fov();
         }
         for (val, label) in FOV_PRESETS {
             let selected = !retail_default_fov && (camera.hfov_deg() - val).abs() < 0.25;
-            let w = measure_pill_width(ui, label, false).max(46.0);
-            if draw_pill_button(
-                ui,
-                Vec2::new(w, btn_h),
-                PillSpec::standard(label, selected).with_enabled(fov_enabled),
-            )
-            .clicked()
+            if theme::toned_button(ui, label, ButtonTone::Secondary, selected, fov_enabled)
+                .clicked()
             {
                 camera.set_hfov_deg(val);
             }
@@ -1787,27 +1615,27 @@ fn keybind_rows(
 fn draw_keybind_reference_card(ui: &mut egui::Ui, wheel_mode: WheelMode, lang: UiLanguage) {
     let rows = keybind_rows(wheel_mode, lang);
 
-    section_card(
+    draw_options_section(
         ui,
         lang.pick("조작 단축키", "Shortcuts", "操作ショートカット"),
         None,
         |ui| {
             for (idx, (keys, desc)) in rows.into_iter().enumerate() {
                 let row_fill = if idx % 2 == 1 {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 7)
+                    GLASS_SECTION_BG.gamma_multiply(0.7)
                 } else {
                     Color32::TRANSPARENT
                 };
                 Frame::new()
                     .fill(row_fill)
-                    .corner_radius(CornerRadius::same(5))
-                    .inner_margin(Margin::symmetric(6, 5))
+                    .corner_radius(CornerRadius::same(radius::CTRL))
+                    .inner_margin(Margin::symmetric(sp::M as i8, sp::S as i8))
                     .show(ui, |ui| {
                         let row_w = ui.available_width().max(150.0);
                         ui.set_width(row_w);
                         if row_w < 320.0 {
                             draw_keycap_group(ui, keys);
-                            ui.add_space(2.0);
+                            ui.add_space(sp::XS);
                             ui.add(egui::Label::new(RichText::new(desc).color(GLASS_TEXT)).wrap());
                         } else {
                             let gap = 10.0;
@@ -1844,7 +1672,7 @@ fn draw_keybind_reference_card(ui: &mut egui::Ui, wheel_mode: WheelMode, lang: U
 
 fn draw_keycap_group(ui: &mut egui::Ui, keys: &[&str]) {
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+        ui.spacing_mut().item_spacing = Vec2::splat(sp::S);
         for &key in keys {
             draw_keycap_badge(ui, key);
         }
@@ -1857,15 +1685,16 @@ fn draw_keycap_badge(ui: &mut egui::Ui, text: &str) {
         .painter()
         .layout_no_wrap(text.to_owned(), font, GLASS_ACCENT);
     let size = Vec2::new(
-        (galley.size().x + 12.0).ceil(),
-        (galley.size().y + 5.0).round().max(20.0),
+        (galley.size().x + sp::XL).ceil(),
+        (galley.size().y + 5.0).round().max(theme::control_h(ui)),
     );
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let cr = CornerRadius::same(radius::CTRL);
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(4), GLASS_INPUT_BG);
+    painter.rect_filled(rect, cr, GLASS_INPUT_BG);
     painter.rect_stroke(
         rect,
-        CornerRadius::same(4),
+        cr,
         Stroke::new(1.0, GLASS_BTN_STROKE),
         egui::StrokeKind::Inside,
     );
@@ -1879,41 +1708,38 @@ fn draw_keycap_badge(ui: &mut egui::Ui, text: &str) {
     );
 }
 
-fn section_card(
+fn draw_options_section(
     ui: &mut egui::Ui,
     title: &str,
     badge: Option<&str>,
     add_contents: impl FnOnce(&mut egui::Ui),
 ) {
-    Frame::new()
-        .fill(GLASS_SECTION_BG)
-        .stroke(Stroke::new(
-            1.0,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 16),
-        ))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 8))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
+    theme::section_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        theme::section_header(ui, None, title, |ui| {
             if let Some(badge_text) = badge {
-                draw_row_header(ui, title, badge_text, true);
-            } else {
-                ui.label(RichText::new(title).strong().color(GLASS_TEXT));
+                ui.label(
+                    RichText::new(badge_text)
+                        .small()
+                        .monospace()
+                        .color(GLASS_ACCENT),
+                );
             }
-            ui.add_space(5.0);
-            add_contents(ui);
         });
-    ui.add_space(6.0);
+        ui.add_space(sp::S);
+        add_contents(ui);
+    });
+    ui.add_space(sp::M);
 }
 
 fn draw_row_header(ui: &mut egui::Ui, label: &str, value_text: &str, enabled: bool) {
     let avail_w = ui.available_width().max(80.0);
-    let label_color = if enabled {
-        GLASS_TEXT
+    let label_color = if enabled { GLASS_TEXT } else { GLASS_DISABLED };
+    let val_color = if enabled {
+        GLASS_ACCENT
     } else {
-        GLASS_MUTED.gamma_multiply(0.65)
+        GLASS_DISABLED
     };
-    let val_color = if enabled { GLASS_ACCENT } else { GLASS_MUTED };
 
     let body_font = text_font(ui, TextStyle::Body);
     let mono_font = text_font(ui, TextStyle::Monospace);
@@ -1924,7 +1750,7 @@ fn draw_row_header(ui: &mut egui::Ui, label: &str, value_text: &str, enabled: bo
         .painter()
         .layout_no_wrap(value_text.to_owned(), mono_font, val_color);
 
-    if label_galley.size().x + val_galley.size().x + 12.0 <= avail_w {
+    if label_galley.size().x + val_galley.size().x + sp::XL <= avail_w {
         let row_h = label_galley.size().y.max(val_galley.size().y).ceil();
         let (rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, row_h), Sense::hover());
         let painter = ui.painter();
@@ -1986,7 +1812,7 @@ fn draw_two_col_row(
     right: impl FnOnce(&mut egui::Ui),
 ) {
     let avail_w = ui.available_width().max(120.0);
-    let gap = 12.0;
+    let gap = sp::XL;
     if avail_w < 300.0 {
         left(ui);
         right(ui);
@@ -2004,349 +1830,32 @@ fn draw_two_col_row(
             right(ui);
         });
     });
-    ui.add_space(2.0);
+    ui.add_space(sp::XS);
 }
 
-fn draw_labeled_combo_row(
-    ui: &mut egui::Ui,
-    label: &str,
-    add_combo: impl FnOnce(&mut egui::Ui, f32),
-) {
-    let avail_w = ui.available_width().max(140.0);
+fn measure_max_label_w(ui: &egui::Ui, labels: &[&str]) -> f32 {
     let font = text_font(ui, TextStyle::Body);
-    let label_w = ui
+    let max_w = labels
+        .iter()
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap((*label).to_owned(), font.clone(), GLASS_TEXT)
+                .size()
+                .x
+        })
+        .fold(0.0f32, f32::max);
+    let cap = (ui.available_width() * 0.48).max(100.0);
+    (max_w + sp::S).ceil().min(cap)
+}
+
+fn measure_toned_btn_width(ui: &egui::Ui, label: &str) -> f32 {
+    let font = text_font(ui, TextStyle::Button);
+    let text_w = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font, GLASS_TEXT)
         .size()
         .x;
-    let gap = 10.0;
-    let min_combo_w = 156.0f32;
-    if label_w + min_combo_w + gap + 6.0 <= avail_w {
-        let combo_w = (avail_w - label_w - gap - 6.0)
-            .clamp(min_combo_w, 230.0)
-            .floor();
-        let left_w = (avail_w - combo_w - gap).max(label_w).floor();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            ui.allocate_ui_with_layout(
-                Vec2::new(left_w, 0.0),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.label(RichText::new(label).color(GLASS_TEXT));
-                },
-            );
-            ui.allocate_ui_with_layout(
-                Vec2::new(combo_w, 0.0),
-                Layout::top_down(Align::LEFT),
-                |ui| {
-                    ui.set_max_width(combo_w);
-                    add_combo(ui, combo_w);
-                },
-            );
-        });
-    } else {
-        ui.label(RichText::new(label).color(GLASS_TEXT));
-        ui.add_space(3.0);
-        let combo_w = avail_w.clamp(120.0, 260.0);
-        add_combo(ui, combo_w);
-    }
-}
-
-fn draw_segmented_control<T: Copy + PartialEq>(
-    ui: &mut egui::Ui,
-    value: &mut T,
-    items: &[(T, &str)],
-    enabled: bool,
-) -> bool {
-    if items.is_empty() {
-        return false;
-    }
-    let avail_w = ui.available_width().max(100.0);
-    let inner_w = (avail_w - 6.0).max(80.0);
-    let gap = 4.0;
-    let btn_h = (text_font(ui, TextStyle::Button).size + 8.0)
-        .round()
-        .max(22.0);
-    let min_widths: Vec<f32> = items
-        .iter()
-        .map(|&(_, label)| measure_pill_width(ui, label, false))
-        .collect();
-    let max_item_w = min_widths.iter().copied().fold(0.0f32, f32::max);
-    let seg_w = ((inner_w - gap * (items.len() - 1) as f32) / items.len() as f32).floor();
-    let fits_single_row = seg_w >= max_item_w;
-
-    let mut changed = false;
-    Frame::new()
-        .fill(GLASS_INPUT_BG)
-        .stroke(Stroke::new(1.0, GLASS_INPUT_STROKE))
-        .corner_radius(CornerRadius::same(7))
-        .inner_margin(Margin::same(3))
-        .show(ui, |ui| {
-            ui.set_width(inner_w);
-            if fits_single_row {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    for &(item_val, label) in items {
-                        let selected = *value == item_val;
-                        if draw_segment_cell(ui, Vec2::new(seg_w, btn_h), label, selected, enabled)
-                            .clicked()
-                            && !selected
-                        {
-                            *value = item_val;
-                            changed = true;
-                        }
-                    }
-                });
-            } else {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
-                    for (&(item_val, label), &w) in items.iter().zip(min_widths.iter()) {
-                        let selected = *value == item_val;
-                        let cell_w = w.min(inner_w);
-                        if draw_segment_cell(ui, Vec2::new(cell_w, btn_h), label, selected, enabled)
-                            .clicked()
-                            && !selected
-                        {
-                            *value = item_val;
-                            changed = true;
-                        }
-                    }
-                });
-            }
-        });
-    changed
-}
-
-fn draw_segment_cell(
-    ui: &mut egui::Ui,
-    size: Vec2,
-    text: &str,
-    selected: bool,
-    enabled: bool,
-) -> Response {
-    let active = enabled && ui.is_enabled();
-    let sense = if active {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
-    let (bg, border, fg) = if !active {
-        let fill = if selected {
-            GLASS_CARD_SELECTED.gamma_multiply(0.45)
-        } else {
-            Color32::TRANSPARENT
-        };
-        (fill, Color32::TRANSPARENT, GLASS_MUTED.gamma_multiply(0.55))
-    } else if selected {
-        (GLASS_CARD_SELECTED, GLASS_ACCENT, Color32::WHITE)
-    } else if resp.is_pointer_button_down_on() {
-        (GLASS_BTN_ACTIVE, GLASS_BTN_STROKE, Color32::WHITE)
-    } else if resp.hovered() {
-        (
-            GLASS_BTN_HOVER.gamma_multiply(0.75),
-            GLASS_BORDER,
-            Color32::WHITE,
-        )
-    } else {
-        (Color32::TRANSPARENT, Color32::TRANSPARENT, GLASS_TEXT)
-    };
-
-    let painter = ui.painter();
-    if bg != Color32::TRANSPARENT {
-        painter.rect_filled(rect, CornerRadius::same(5), bg);
-    }
-    if border != Color32::TRANSPARENT {
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(5),
-            Stroke::new(1.0, border),
-            egui::StrokeKind::Inside,
-        );
-    }
-    let font = text_font(ui, TextStyle::Button);
-    let galley = painter.layout_no_wrap(text.to_owned(), font, fg);
-    let pos = Pos2::new(
-        rect.center().x - galley.size().x * 0.5,
-        rect.center().y - galley.size().y * 0.5,
-    );
-    painter
-        .with_clip_rect(rect.shrink2(Vec2::new(3.0, 1.0)))
-        .galley(pos, galley, fg);
-    resp
-}
-
-fn measure_pill_width(ui: &egui::Ui, text: &str, has_icon: bool) -> f32 {
-    let font = text_font(ui, TextStyle::Button);
-    let text_w = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font.clone(), GLASS_TEXT)
-        .size()
-        .x;
-    let icon_w = if has_icon {
-        (font.size * 0.88).clamp(11.0, 16.0) + 6.0
-    } else {
-        0.0
-    };
-    (text_w + icon_w + 18.0).ceil()
-}
-
-fn draw_pill_button(ui: &mut egui::Ui, size: Vec2, spec: PillSpec<'_>) -> Response {
-    let enabled = spec.enabled && ui.is_enabled();
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
-    let (bg, border, fg) = pill_colors(
-        spec.tone,
-        spec.selected,
-        enabled,
-        resp.hovered(),
-        resp.is_pointer_button_down_on(),
-    );
-
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(6), bg);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(6),
-        Stroke::new(1.0, border),
-        egui::StrokeKind::Inside,
-    );
-
-    let font = text_font(ui, TextStyle::Button);
-    let galley = painter.layout_no_wrap(spec.text.to_owned(), font.clone(), fg);
-    let inner = rect.shrink2(Vec2::new(6.0, 1.0));
-    if let Some((kind, icon_col)) = spec.icon {
-        let icon_side = (font.size * 0.88).clamp(11.0, 16.0);
-        let gap = 5.0;
-        let content_w = icon_side + gap + galley.size().x;
-        let start_x = if content_w <= inner.width() {
-            inner.center().x - content_w * 0.5
-        } else {
-            inner.left()
-        };
-        let icon_rect = Rect::from_center_size(
-            Pos2::new(start_x + icon_side * 0.5, rect.center().y),
-            Vec2::splat(icon_side),
-        );
-        let fg_icon = if enabled {
-            if resp.hovered() { fg } else { icon_col }
-        } else {
-            icon_col.gamma_multiply(0.4)
-        };
-        paint_icon(painter, icon_rect, kind, fg_icon);
-        painter.with_clip_rect(inner).galley(
-            Pos2::new(
-                start_x + icon_side + gap,
-                rect.center().y - galley.size().y * 0.5,
-            ),
-            galley,
-            fg,
-        );
-    } else {
-        let text_x = if galley.size().x <= inner.width() {
-            inner.center().x - galley.size().x * 0.5
-        } else {
-            inner.left()
-        };
-        painter.with_clip_rect(inner).galley(
-            Pos2::new(text_x, rect.center().y - galley.size().y * 0.5),
-            galley,
-            fg,
-        );
-    }
-
-    if spec.tooltip.is_empty() {
-        resp
-    } else if enabled {
-        resp.on_hover_text(spec.tooltip)
-    } else {
-        resp.on_disabled_hover_text(spec.tooltip)
-    }
-}
-
-fn pill_colors(
-    tone: PillTone,
-    selected: bool,
-    enabled: bool,
-    hovered: bool,
-    pressed: bool,
-) -> (Color32, Color32, Color32) {
-    if !enabled {
-        return (
-            Color32::from_rgba_unmultiplied(26, 31, 43, 145),
-            GLASS_BORDER,
-            GLASS_MUTED.gamma_multiply(0.55),
-        );
-    }
-    if selected {
-        let bg = if hovered {
-            Color32::from_rgba_unmultiplied(48, 86, 134, 240)
-        } else {
-            GLASS_CARD_SELECTED
-        };
-        return (bg, GLASS_ACCENT, Color32::WHITE);
-    }
-    match tone {
-        PillTone::Primary => {
-            let bg = if pressed {
-                Color32::from_rgba_unmultiplied(36, 102, 178, 248)
-            } else if hovered {
-                Color32::from_rgba_unmultiplied(56, 136, 222, 245)
-            } else {
-                Color32::from_rgba_unmultiplied(44, 118, 198, 238)
-            };
-            (bg, GLASS_ACCENT, Color32::WHITE)
-        }
-        PillTone::Danger => {
-            let bg = if pressed {
-                Color32::from_rgba_unmultiplied(124, 44, 54, 246)
-            } else if hovered {
-                Color32::from_rgba_unmultiplied(104, 38, 46, 238)
-            } else {
-                Color32::from_rgba_unmultiplied(78, 30, 36, 215)
-            };
-            let border = if hovered {
-                GLASS_DANGER
-            } else {
-                Color32::from_rgba_unmultiplied(235, 92, 92, 110)
-            };
-            (bg, border, GLASS_DANGER)
-        }
-        PillTone::Standard => {
-            let bg = if pressed {
-                GLASS_BTN_ACTIVE
-            } else if hovered {
-                GLASS_BTN_HOVER
-            } else {
-                GLASS_BTN_BG
-            };
-            let border = if hovered {
-                GLASS_ACCENT.gamma_multiply(0.85)
-            } else {
-                GLASS_BTN_STROKE
-            };
-            (bg, border, GLASS_TEXT)
-        }
-    }
-}
-
-fn apply_recessed_input_visuals(ui: &mut egui::Ui) {
-    let vis = ui.visuals_mut();
-    vis.extreme_bg_color = GLASS_INPUT_BG;
-    vis.widgets.inactive.bg_fill = GLASS_INPUT_BG;
-    vis.widgets.inactive.weak_bg_fill = GLASS_INPUT_BG;
-    vis.widgets.inactive.bg_stroke = Stroke::new(1.0, GLASS_INPUT_STROKE);
-    vis.widgets.inactive.fg_stroke = Stroke::new(1.0, GLASS_TEXT);
-    vis.widgets.hovered.bg_fill = Color32::from_rgba_unmultiplied(14, 18, 28, 240);
-    vis.widgets.hovered.weak_bg_fill = Color32::from_rgba_unmultiplied(14, 18, 28, 240);
-    vis.widgets.hovered.bg_stroke = Stroke::new(1.0, GLASS_ACCENT);
-    vis.widgets.active.bg_fill = Color32::from_rgba_unmultiplied(14, 18, 28, 245);
-    vis.widgets.active.weak_bg_fill = Color32::from_rgba_unmultiplied(14, 18, 28, 245);
-    vis.widgets.active.bg_stroke = Stroke::new(1.2, GLASS_ACCENT);
+    (text_w + sp::L * 2.0).ceil().max(theme::control_h(ui))
 }
 
 fn text_font(ui: &egui::Ui, style: TextStyle) -> FontId {

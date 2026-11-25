@@ -858,16 +858,17 @@ fn draw_clickable_preset_title(
         ));
     }
 
-    let tip = if is_active {
-        name.to_owned()
-    } else {
-        format!(
-            "{name} — {}",
-            lang.pick("클릭하여 열기", "Click to open", "クリックで開く")
-        )
-    };
     let clicked = resp.clicked();
-    let _ = resp.on_hover_text(tip);
+    let _ = resp.on_hover_ui(|ui| {
+        if is_active {
+            ui.label(name);
+        } else {
+            ui.label(format!(
+                "{name} — {}",
+                lang.pick("클릭하여 열기", "Click to open", "クリックで開く")
+            ));
+        }
+    });
     clicked
 }
 

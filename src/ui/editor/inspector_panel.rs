@@ -1268,8 +1268,13 @@ fn draw_material_slot_editor(
             let filtered: Vec<&MaterialChoiceEntry> = choices
                 .iter()
                 .filter(|m| {
-                    let id_str = m.vase_flower_row_id.to_string();
-                    matches_folded_query(&m.name_folded, &m.alias_folded, &m.chosung, &id_str, &q)
+                    matches_item_id_query(
+                        &m.name_folded,
+                        &m.alias_folded,
+                        &m.chosung,
+                        u32::from(m.vase_flower_row_id),
+                        &q,
+                    )
                 })
                 .collect();
 
@@ -1589,8 +1594,13 @@ fn draw_aquarium_fish_slot(
                 .filter(|f| f.size <= tier.max(1))
                 .filter(|f| water_kind == 0 || f.water_kind == water_kind)
                 .filter(|f| {
-                    let id_str = f.item_id.to_string();
-                    matches_folded_query(&f.name_folded, &f.alias_folded, &f.chosung, &id_str, &q)
+                    matches_item_id_query(
+                        &f.name_folded,
+                        &f.alias_folded,
+                        &f.chosung,
+                        f.item_id,
+                        &q,
+                    )
                 })
                 .collect();
 
@@ -2202,4 +2212,32 @@ fn draw_multi_batch_dye_card(
             }
         });
     });
+}
+
+fn format_u32_ascii(mut n: u32, buf: &mut [u8; 10]) -> &str {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buf[i..]).unwrap_or("")
+}
+
+fn matches_item_id_query(
+    name_folded: &str,
+    alias_folded: &str,
+    chosung: &str,
+    id: u32,
+    q: &str,
+) -> bool {
+    if q.is_empty() {
+        return true;
+    }
+    let mut buf = [0u8; 10];
+    let id_str = format_u32_ascii(id, &mut buf);
+    matches_folded_query(name_folded, alias_folded, chosung, id_str, q)
 }

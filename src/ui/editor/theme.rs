@@ -22,20 +22,15 @@ pub mod radius {
 
 // Surfaces
 pub(crate) const GLASS_HUD_BG: Color32 = rgba_glass(12, 15, 22, 190);
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) const GLASS_PANEL_BG: Color32 = GLASS_HUD_BG;
 pub(crate) const GLASS_OVERLAY_BG: Color32 = rgba_glass(11, 14, 21, 212);
 pub(crate) const GLASS_SECTION_BG: Color32 = rgba_glass(255, 255, 255, 10);
 pub(crate) const GLASS_INPUT_BG: Color32 = rgba_glass(8, 10, 16, 225);
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub(crate) const GLASS_INPUT_HOVER_BG: Color32 = rgba_glass(12, 16, 26, 240);
 pub(crate) const GLASS_INPUT_STROKE: Color32 = rgba_glass(255, 255, 255, 28);
 pub(crate) const GLASS_BORDER: Color32 = rgba_glass(255, 255, 255, 20);
 pub(crate) const GLASS_HAIRLINE: Color32 = rgba_glass(255, 255, 255, 16);
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub(crate) const GLASS_ROW_HOVER: Color32 = rgba_glass(255, 255, 255, 14);
 
 // Buttons & selection
@@ -49,12 +44,8 @@ pub(crate) const GLASS_PLACEHOLDER: Color32 = rgba_glass(30, 36, 48, 145);
 
 // Text 3-tier + Disabled
 pub(crate) const GLASS_TEXT: Color32 = Color32::from_rgb(232, 237, 246);
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub(crate) const GLASS_TEXT_DIM: Color32 = Color32::from_rgb(194, 202, 216);
 pub(crate) const GLASS_MUTED: Color32 = Color32::from_rgb(154, 164, 184);
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub(crate) const GLASS_DISABLED: Color32 = Color32::from_rgb(107, 115, 133);
 
 // Status & Axis
@@ -62,47 +53,27 @@ pub(crate) const GLASS_ACCENT: Color32 = Color32::from_rgb(92, 178, 255);
 pub(crate) const GLASS_AMBER: Color32 = Color32::from_rgb(245, 185, 76);
 pub(crate) const GLASS_DANGER: Color32 = Color32::from_rgb(235, 92, 92);
 pub(crate) const GLASS_OK: Color32 = Color32::from_rgb(108, 212, 138);
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub(crate) const GLASS_WARN_TEXT: Color32 = Color32::from_rgb(240, 150, 110);
 pub(crate) const GLASS_DANGER_BG: Color32 = rgba_glass(58, 22, 26, 228);
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub(crate) const GLASS_DANGER_HOVER_BG: Color32 = rgba_glass(104, 38, 46, 238);
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub(crate) const GLASS_DANGER_ACTIVE_BG: Color32 = rgba_glass(124, 44, 54, 246);
 pub(crate) const GLASS_DANGER_TEXT: Color32 = Color32::from_rgb(255, 198, 198);
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub(crate) const AXIS_X: Color32 = Color32::from_rgb(240, 108, 108);
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub(crate) const AXIS_Y: Color32 = Color32::from_rgb(108, 216, 138);
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub(crate) const AXIS_Z: Color32 = Color32::from_rgb(104, 176, 248);
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub fn control_h(ui: &egui::Ui) -> f32 {
     ui.spacing().interact_size.y.clamp(18.0, 24.0)
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub fn row_h(ui: &egui::Ui) -> f32 {
     (control_h(ui) + 2.0).round()
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub fn icon_btn_side(ui: &egui::Ui) -> f32 {
     control_h(ui)
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Thumb {
     Row,
@@ -110,8 +81,6 @@ pub enum Thumb {
     Tile,
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub const fn thumb(kind: Thumb) -> f32 {
     match kind {
         Thumb::Row => 16.0,
@@ -128,8 +97,6 @@ pub fn shell_frame() -> Frame {
         .inner_margin(Margin::same(sp::L as i8))
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub fn overlay_frame() -> Frame {
     Frame::new()
         .fill(GLASS_OVERLAY_BG)
@@ -154,8 +121,6 @@ pub fn selected_section_frame() -> Frame {
         .inner_margin(Margin::symmetric(sp::M as i8, sp::S as i8))
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub fn inset_frame() -> Frame {
     Frame::new()
         .fill(GLASS_INPUT_BG)
@@ -180,8 +145,6 @@ pub fn modal_frame() -> Frame {
         .inner_margin(Margin::same(sp::XL as i8))
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonTone {
     Primary,
@@ -190,8 +153,6 @@ pub enum ButtonTone {
     Danger,
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 fn paint_focus_ring(painter: &egui::Painter, rect: Rect, cr: CornerRadius, resp: &Response) {
     if resp.has_focus() {
         painter.rect_stroke(
@@ -203,8 +164,6 @@ fn paint_focus_ring(painter: &egui::Painter, rect: Rect, cr: CornerRadius, resp:
     }
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 fn attach_tip(resp: Response, enabled: bool, tip: &str) -> Response {
     if tip.is_empty() {
         resp
@@ -215,8 +174,6 @@ fn attach_tip(resp: Response, enabled: bool, tip: &str) -> Response {
     }
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 fn button_font(ui: &egui::Ui) -> FontId {
     ui.style()
         .text_styles
@@ -225,8 +182,6 @@ fn button_font(ui: &egui::Ui) -> FontId {
         .unwrap_or_else(|| FontId::proportional(super::DEFAULT_FONT_SIZE_PX))
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 fn toned_button_colors(
     tone: ButtonTone,
     selected: bool,
@@ -317,8 +272,6 @@ fn toned_button_colors(
     }
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub fn toned_button(
     ui: &mut egui::Ui,
     label: &str,
@@ -371,8 +324,6 @@ pub fn toned_button(
     resp
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 fn icon_btn_colors(
     tone: ButtonTone,
     enabled: bool,
@@ -418,8 +369,6 @@ fn icon_btn_colors(
     }
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub fn icon_btn(
     ui: &mut egui::Ui,
     kind: IconKind,
@@ -457,8 +406,6 @@ pub fn icon_btn(
     attach_tip(resp, actual_enabled, tip)
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub fn section_header(
     ui: &mut egui::Ui,
     icon: Option<IconKind>,
@@ -481,8 +428,6 @@ pub fn section_header(
     );
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub fn hairline(ui: &mut egui::Ui) {
     ui.add_space(sp::S);
     let avail_w = ui.available_width().max(1.0);
@@ -497,8 +442,6 @@ pub fn hairline(ui: &mut egui::Ui) {
     ui.add_space(sp::S);
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub fn paint_left_accent_bar(painter: &egui::Painter, rect: Rect, color: Color32) {
     let bar = Rect::from_min_max(
         rect.min,
@@ -507,8 +450,6 @@ pub fn paint_left_accent_bar(painter: &egui::Painter, rect: Rect, color: Color32
     painter.rect_filled(bar, CornerRadius::ZERO, color);
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 fn segment_corner_radius(idx: usize, len: usize) -> CornerRadius {
     let r = radius::CTRL;
     CornerRadius {
@@ -519,8 +460,6 @@ fn segment_corner_radius(idx: usize, len: usize) -> CornerRadius {
     }
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub fn segmented<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     current: &mut T,
@@ -576,8 +515,6 @@ pub fn segmented<T: Copy + PartialEq>(
     changed
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub fn swatch_chip(
     ui: &mut egui::Ui,
     color: Color32,
@@ -626,8 +563,6 @@ pub fn swatch_chip(
     resp
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub fn labeled_row(
     ui: &mut egui::Ui,
     label: &str,
@@ -656,8 +591,6 @@ pub fn labeled_row(
     });
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub fn empty_state(
     ui: &mut egui::Ui,
     icon: IconKind,
@@ -680,14 +613,11 @@ pub fn empty_state(
     action_clicked
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn hover_row_visible(ui: &egui::Ui, row_rect: Rect, selected: bool) -> bool {
     selected || ui.rect_contains_pointer(row_rect)
 }
 
-// Used in P2-P4 UI polish phases.
-#[allow(dead_code)]
 pub fn apply_recessed_input_visuals(ui: &mut egui::Ui) {
     let vis = ui.visuals_mut();
     let cr = CornerRadius::same(radius::CTRL);
