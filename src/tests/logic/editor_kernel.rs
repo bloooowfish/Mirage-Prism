@@ -1870,7 +1870,7 @@ fn reset_for_house_size_wipes_both_scopes_adapts_single_room_and_undo_restores()
     assert!(ext.groups.is_empty());
     assert_eq!(ext.fixtures, StoredHouseExterior::default());
     assert_eq!(ext.entrance, ExteriorEntrance::FrontCenter);
-    assert_eq!(ext.surroundings, ExteriorSurroundings::FlatStudio);
+    assert_eq!(ext.surroundings, ExteriorSurroundings::MeadowStudio);
     assert!(session.selection.is_empty());
 
     // Undo restores BOTH interior and exterior completely.
@@ -2005,7 +2005,7 @@ fn set_exterior_surroundings_emits_rebuild_clamps_plot_and_roundtrips_undo_redo(
     session.undo().unwrap();
     assert_eq!(
         session.document.exterior.as_ref().unwrap().surroundings,
-        ExteriorSurroundings::FlatStudio
+        ExteriorSurroundings::MeadowStudio
     );
     let d_redo = session.redo().unwrap();
     assert_eq!(

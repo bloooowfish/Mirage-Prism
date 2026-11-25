@@ -528,29 +528,34 @@ fn create_ps_batch(
     Ok(out)
 }
 
+fn create_gpu_model_from_raw(
+    device: &ID3D11Device,
+    lod0_vb: &[u8],
+    lod0_ib: &[u8],
+    meshes: Vec<RawMesh>,
+) -> Result<GpuModel> {
+    let vb_bytes = if lod0_vb.is_empty() {
+        &[0u8; 16][..]
+    } else {
+        lod0_vb
+    };
+    let ib_bytes = if lod0_ib.is_empty() {
+        &[0u8; 16][..]
+    } else {
+        lod0_ib
+    };
+    let vb = create_immutable_buffer(device, vb_bytes, D3D11_BIND_VERTEX_BUFFER.0 as u32, 0, 0)?;
+    let ib = create_immutable_buffer(device, ib_bytes, D3D11_BIND_INDEX_BUFFER.0 as u32, 0, 0)?;
+    Ok(GpuModel { vb, ib, meshes })
+}
+
 fn create_gpu_model_from_bytes(
     device: &ID3D11Device,
     mdl_path: &str,
     bytes: &[u8],
 ) -> Result<GpuModel> {
     let raw = RawMdl::parse(bytes).with_context(|| format!("Parsing MDL {mdl_path}"))?;
-    let vb_bytes = if raw.lod0_vb.is_empty() {
-        &[0u8; 16][..]
-    } else {
-        &raw.lod0_vb
-    };
-    let ib_bytes = if raw.lod0_ib.is_empty() {
-        &[0u8; 16][..]
-    } else {
-        &raw.lod0_ib
-    };
-    let vb = create_immutable_buffer(device, vb_bytes, D3D11_BIND_VERTEX_BUFFER.0 as u32, 0, 0)?;
-    let ib = create_immutable_buffer(device, ib_bytes, D3D11_BIND_INDEX_BUFFER.0 as u32, 0, 0)?;
-    Ok(GpuModel {
-        vb,
-        ib,
-        meshes: raw.meshes,
-    })
+    create_gpu_model_from_raw(device, &raw.lod0_vb, &raw.lod0_ib, raw.meshes)
 }
 
 fn extract_water_refraction_color(cb_bytes: &[u8]) -> [f32; 3] {
@@ -932,6 +937,21 @@ impl GpuCache {
         for (shpk_path, ps_idx, ps) in created_ps {
             shaders.insert_ps(shpk_path, ps_idx, ps);
         }
+        Ok(())
+    }
+
+    pub fn insert_procedural_model(
+        &mut self,
+        device: &ID3D11Device,
+        mdl_path: &str,
+        raw: &RawMdl,
+    ) -> Result<()> {
+        let generation = self.bump_gen();
+        let model =
+            create_gpu_model_from_raw(device, &raw.lod0_vb, &raw.lod0_ib, raw.meshes.clone())?;
+        self.models.insert(mdl_path.to_string(), model);
+        self.model_last_used
+            .insert(mdl_path.to_string(), generation);
         Ok(())
     }
 

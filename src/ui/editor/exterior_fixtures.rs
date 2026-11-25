@@ -42,7 +42,7 @@ fn effective_exterior_district(
 ) -> HousingDistrict {
     match surroundings {
         ExteriorSurroundings::Ward { district, .. } => district,
-        ExteriorSurroundings::FlatStudio => shell.district,
+        ExteriorSurroundings::MeadowStudio | ExteriorSurroundings::FlatStudio => shell.district,
     }
 }
 
@@ -82,7 +82,7 @@ pub(super) fn draw_exterior_fixtures_contents(
         .document
         .exterior
         .as_ref()
-        .map_or(ExteriorSurroundings::FlatStudio, |e| e.surroundings);
+        .map_or(ExteriorSurroundings::MeadowStudio, |e| e.surroundings);
     let mut fixtures_changed = false;
 
     let active_united = data
@@ -483,20 +483,34 @@ fn draw_surroundings_section(
             .small()
             .color(GLASS_MUTED),
     );
+    let is_meadow = matches!(bag.surroundings, ExteriorSurroundings::MeadowStudio);
+    let is_flat = matches!(bag.surroundings, ExteriorSurroundings::FlatStudio);
     let is_ward = matches!(bag.surroundings, ExteriorSurroundings::Ward { .. });
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
         if ui
             .selectable_label(
-                !is_ward,
+                is_meadow,
                 lang.pick(
-                    "평지 스튜디오 (기본)",
-                    "Flat Studio (Default)",
-                    "フラットスタジオ (標準)",
+                    "초원 스튜디오 (기본)",
+                    "Meadow Studio (Default)",
+                    "草原スタジオ (標準)",
                 ),
             )
             .clicked()
-            && is_ward
+            && !is_meadow
+        {
+            bag.commands.push(EditorUiCommand::SetExteriorSurroundings(
+                ExteriorSurroundings::MeadowStudio,
+            ));
+        }
+        if ui
+            .selectable_label(
+                is_flat,
+                lang.pick("평지 스튜디오", "Flat Studio", "フラットスタジオ"),
+            )
+            .clicked()
+            && !is_flat
         {
             bag.commands.push(EditorUiCommand::SetExteriorSurroundings(
                 ExteriorSurroundings::FlatStudio,

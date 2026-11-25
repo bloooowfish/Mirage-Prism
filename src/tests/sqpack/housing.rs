@@ -1345,3 +1345,79 @@ fn sqpack_exterior_wall_roof_type68_locators_place_signboard_and_roof_decor() {
         "Sukiya-zukuri Signboard should sit on wall gate at (0, 6, 3), got {sb_pos:?}"
     );
 }
+
+#[test]
+fn sqpack_meadow_studio_builds_terrain_and_forest_cleanly() {
+    use crate::assets::pcb::PCB_MAT_FLOOR;
+    use crate::db::{StoredHouseExterior, StoredHouseInterior};
+    use crate::editor::scene_adapter::SceneInput;
+    use crate::scene::ids::{
+        ExteriorEntrance, ExteriorSurroundings, HouseSize, HousingDistrict, ZoneScope,
+    };
+    use crate::scene::meadow::MEADOW_TERRAIN_MDL_PATH;
+
+    if !game_dir().exists() {
+        return;
+    }
+    let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
+    for size in [HouseSize::Small, HouseSize::Medium, HouseSize::Large] {
+        let input = SceneInput {
+            territory_id: HousingDistrict::LavenderBeds.ward_territory_id(),
+            scope: ZoneScope::Exterior,
+            size,
+            is_single_room: false,
+            light_level: 0,
+            enable_ssao: true,
+            interior: StoredHouseInterior::default(),
+            exterior: StoredHouseExterior::default(),
+            exterior_entrance: ExteriorEntrance::FrontCenter,
+            exterior_surroundings: ExteriorSurroundings::MeadowStudio,
+            objects: Vec::new(),
+        };
+        let scene = Scene::build_from_input(&mut assets, &input)
+            .unwrap_or_else(|e| panic!("meadow studio {size:?}: {e:#}"));
+        assert!(!scene.env.is_indoor_housing);
+        let raw_terrain = scene
+            .procedural_models
+            .get(MEADOW_TERRAIN_MDL_PATH)
+            .expect("procedural meadow_terrain mesh present");
+        assert!(!raw_terrain.lod0_vb.is_empty() && !raw_terrain.lod0_ib.is_empty());
+        assert!(
+            scene
+                .draw_items
+                .iter()
+                .any(|d| d.mdl_path == MEADOW_TERRAIN_MDL_PATH),
+            "expected meadow terrain draw item for {size:?}"
+        );
+        let tree_count = scene
+            .draw_items
+            .iter()
+            .filter(|d| d.mdl_path.contains("f1h1_p1_tree"))
+            .count();
+        assert!(
+            tree_count >= 100,
+            "expected dense SqPack forest trees around {size:?} clearing, got {tree_count}"
+        );
+        assert!(
+            !scene
+                .draw_items
+                .iter()
+                .any(|d| d.mdl_path.contains("_blank")),
+            "vacant plot _blank mesh must not leak into MeadowStudio"
+        );
+        assert!(
+            (scene.bounds_max - scene.bounds_min).length() < 90.0,
+            "scene bounds should stay scoped to the plot for {size:?}: {:?}..{:?}",
+            scene.bounds_min,
+            scene.bounds_max
+        );
+        assert!(
+            scene
+                .shell_collision
+                .triangles
+                .iter()
+                .any(|t| (t.material & PCB_MAT_FLOOR) != 0),
+            "expected yard floor PCB collision for {size:?}"
+        );
+    }
+}

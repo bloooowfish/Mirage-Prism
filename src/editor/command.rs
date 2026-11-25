@@ -544,6 +544,7 @@ fn apply_exterior_surroundings(
     surroundings: ExteriorSurroundings,
 ) -> Result<(EditOp, Vec<SceneDelta>)> {
     let clamped = match surroundings {
+        ExteriorSurroundings::MeadowStudio => ExteriorSurroundings::MeadowStudio,
         ExteriorSurroundings::FlatStudio => ExteriorSurroundings::FlatStudio,
         ExteriorSurroundings::Ward {
             district,

@@ -384,6 +384,9 @@ pub(super) fn build_prepared_batches(
     let mut grouped: BTreeMap<BatchKey, Vec<BatchInstance>> = BTreeMap::new();
     let mut grouped_default_stains: HashMap<BatchKey, Vec<[f32; 3]>> = HashMap::new();
     let collect_meta = meta_out.is_some();
+    for (path, raw) in &scene.procedural_models {
+        gpu.insert_procedural_model(device, path, raw)?;
+    }
     for item in &scene.draw_items {
         let model = gpu.get_or_load_model(device, assets, &item.mdl_path)?;
         let mesh_metas: Vec<(usize, u16)> = model

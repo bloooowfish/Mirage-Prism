@@ -4,6 +4,7 @@ mod estate;
 pub(crate) mod exterior;
 pub mod ids;
 mod lighting;
+pub(crate) mod meadow;
 pub(crate) mod obsb;
 pub mod sgb;
 pub mod ward_terrain;
@@ -33,6 +34,7 @@ use self::sgb_timeline::{
 use crate::assets::GameAssets;
 use crate::assets::env::{WeatherCatalog, ZoneEnvironment, load_zone_environment};
 use crate::assets::light_clip::LightClipTable;
+use crate::assets::mdl::RawMdl;
 use crate::db::{EstateData, load_estate};
 use crate::editor::delta::ObjectBuildSpec;
 use crate::editor::scene_adapter::SceneInput;
@@ -392,6 +394,7 @@ pub struct Scene {
     pub invisible_bg_parts: usize,
     pub summary: String,
     pub mdl_meta_cache: HashMap<String, MdlQuickMeta>,
+    pub procedural_models: HashMap<String, RawMdl>,
 }
 
 #[derive(Clone, Debug)]

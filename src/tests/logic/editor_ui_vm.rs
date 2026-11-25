@@ -4354,6 +4354,26 @@ fn exterior_surroundings_ward_picker_defaults_to_matching_size_plot() {
 
     let (shapes, _) = run_ext(Vec::new(), &mut ui_state, &session);
     let texts = collect_rendered_texts(&shapes);
+    assert!(
+        texts.iter().any(|(t, _, _)| t == "Meadow Studio (Default)"),
+        "Meadow Studio pill must render"
+    );
+    let flat_btn_rect = texts
+        .iter()
+        .find(|(t, _, _)| t == "Flat Studio")
+        .map(|(_, r, _)| *r)
+        .expect("Flat Studio button rendered");
+    let (_, flat_cmds) = run_ext(
+        click_events_at(flat_btn_rect.center()),
+        &mut ui_state,
+        &session,
+    );
+    assert_eq!(
+        flat_cmds,
+        vec![EditorUiCommand::SetExteriorSurroundings(
+            ExteriorSurroundings::FlatStudio
+        )]
+    );
     let ward_btn_rect = texts
         .iter()
         .find(|(t, _, _)| t == "Residential Ward")
@@ -5050,6 +5070,28 @@ fn shell_or_fixture_click_opens_fixtures_tab_without_hijacking_deselect() {
             Vec3::new(80.0, 2.0, -40.0),
             ZoneScope::Exterior,
             ward,
+            bounds,
+        ),
+        None
+    );
+
+    // MeadowStudio: in-bounds plot Shell opens Fixtures, distant tree/hills Shell does not.
+    assert_eq!(
+        classify_shell_click_hit(
+            SceneOwner::Shell,
+            Vec3::new(5.0, 0.0, 5.0),
+            ZoneScope::Exterior,
+            ExteriorSurroundings::MeadowStudio,
+            bounds,
+        ),
+        Some(SceneOwner::Shell)
+    );
+    assert_eq!(
+        classify_shell_click_hit(
+            SceneOwner::Shell,
+            Vec3::new(90.0, 8.0, -70.0),
+            ZoneScope::Exterior,
+            ExteriorSurroundings::MeadowStudio,
             bounds,
         ),
         None

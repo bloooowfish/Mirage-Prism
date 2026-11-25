@@ -341,7 +341,7 @@ impl EditorRuntime {
                 .document
                 .exterior
                 .as_ref()
-                .map_or(ExteriorSurroundings::FlatStudio, |e| e.surroundings);
+                .map_or(ExteriorSurroundings::MeadowStudio, |e| e.surroundings);
             let scene_bounds = ctx.renderer.scene_bounds();
             let shell_hits = ctx.renderer.pick_ray(ctx.assets, &ray, true);
             self.last_click_shell_hit = shell_hits.first().and_then(|h| {

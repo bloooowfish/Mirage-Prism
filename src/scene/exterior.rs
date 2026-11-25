@@ -234,6 +234,7 @@ pub(super) fn build_exterior_studio_scene(
     input: &SceneInput,
 ) -> Result<Scene> {
     match input.exterior_surroundings {
+        ExteriorSurroundings::MeadowStudio => build_meadow_studio_scene(assets, input),
         ExteriorSurroundings::FlatStudio => build_flat_studio_scene(assets, input),
         ExteriorSurroundings::Ward {
             district,
@@ -276,6 +277,53 @@ fn build_flat_studio_scene(assets: &mut GameAssets, input: &SceneInput) -> Resul
         env,
         summary,
     ))
+}
+
+fn build_meadow_studio_scene(assets: &mut GameAssets, input: &SceneInput) -> Result<Scene> {
+    let target_size = ExteriorEntrance::plot_size_index(input.size)
+        .ok_or_else(|| anyhow!("HouseSize {:?} has no plot size index", input.size))?;
+    let plot_sgb_path =
+        resolve_exterior_house_sgb(assets, input.size, input.exterior_entrance, None)?;
+
+    let (bg_name, _, lgb_bytes, lgb) = load_territory_lgb_bytes(assets, input.territory_id)?;
+    let mut env = load_zone_environment(assets, &bg_name, &lgb, &lgb_bytes);
+    env.is_indoor_housing = false;
+    // Ignore distant finite ward EnvSpace boxes that do not cover the MeadowStudio origin.
+    env.env_spaces
+        .retain(|sp| !sp.is_finite_volume() || sp.containment_weight(Vec3::ZERO) > 0.0);
+
+    let mut builder = SceneBuilder::new(assets);
+    builder.load_light_clips(env.light_clip_path.as_deref(), false);
+
+    load_plot_house_sgb(&mut builder, &plot_sgb_path, target_size, &input.exterior)?;
+    builder.load_input_objects(ZoneScope::Exterior, &input.objects)?;
+    let plot_draw_count = builder.draw_items.len();
+
+    crate::scene::meadow::load_meadow_surroundings(&mut builder, input.size)?;
+
+    let summary = format!(
+        "exterior meadow ({:?} {:?}) | plot={}, total={} draws, objects={}, lights={}",
+        input.size,
+        input.exterior_entrance,
+        plot_draw_count,
+        builder.draw_items.len(),
+        input.objects.len(),
+        builder.point_lights.len(),
+    );
+    let mut scene = builder.finish(
+        input.territory_id,
+        input.light_level.min(5),
+        input.enable_ssao,
+        env,
+        summary,
+    );
+    if let Some((bmin, bmax)) =
+        compute_draw_slice_bounds(&scene.draw_items[..plot_draw_count], &scene.mdl_meta_cache)
+    {
+        scene.bounds_min = bmin;
+        scene.bounds_max = bmax;
+    }
+    Ok(scene)
 }
 
 fn build_ward_exterior_scene(

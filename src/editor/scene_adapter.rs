@@ -73,7 +73,7 @@ impl SceneInput {
         let exterior_surroundings = doc
             .exterior
             .as_ref()
-            .map_or(ExteriorSurroundings::FlatStudio, |e| e.surroundings);
+            .map_or(ExteriorSurroundings::MeadowStudio, |e| e.surroundings);
         Self {
             territory_id,
             scope: doc.shell.active_scope,
@@ -150,7 +150,7 @@ pub fn preset_from_full_estate(
         Some(ExteriorSection {
             fixtures: data.exterior.clone().unwrap_or_default(),
             entrance: ExteriorEntrance::FrontCenter,
-            surroundings: ExteriorSurroundings::FlatStudio,
+            surroundings: ExteriorSurroundings::MeadowStudio,
             plot_index: None,
             furniture: convert(&data.outdoor_furniture, &mut next_id),
             groups: Vec::new(),

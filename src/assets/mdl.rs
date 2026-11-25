@@ -97,15 +97,7 @@ pub struct RawMdl {
     pub meshes: Vec<RawMesh>,
     pub lod0_vb: Vec<u8>,
     pub lod0_ib: Vec<u8>,
-    #[expect(
-        dead_code,
-        reason = "Scene bounds use RawMdl::parse_meta_only while RawMdl retains computed bounds."
-    )]
     pub bounds_min: Vec3,
-    #[expect(
-        dead_code,
-        reason = "Scene bounds use RawMdl::parse_meta_only while RawMdl retains computed bounds."
-    )]
     pub bounds_max: Vec3,
 }
 

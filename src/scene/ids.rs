@@ -345,8 +345,10 @@ impl ExteriorEntrance {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ExteriorSurroundings {
-    /// Default neutral flat studio platform with outdoor sky and atmospheric lighting.
+    /// Procedural rolling grassy hills and SqPack forest trees surrounding the estate clearing.
     #[default]
+    MeadowStudio,
+    /// Neutral flat studio platform with outdoor sky and atmospheric lighting (no surroundings).
     FlatStudio,
     /// Full residential ward terrain and neighborhood props, with all neighboring house plots empty.
     Ward {

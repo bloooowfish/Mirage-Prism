@@ -104,6 +104,7 @@ pub(super) struct SceneBuilder<'a> {
     behavior_cache: crate::scene::obsb::BehaviorCache,
     mdl_meta_cache: MetaCacheRef<'a>,
     mdl_mesh_materials: HashMap<String, Vec<u16>>,
+    procedural_models: HashMap<String, RawMdl>,
     sgb_cache: HashMap<(String, u8, bool), CachedSgb>,
     bounds_min: Vec3,
     bounds_max: Vec3,
@@ -124,6 +125,7 @@ impl<'a> SceneBuilder<'a> {
             behavior_cache: Default::default(),
             mdl_meta_cache: MetaCacheRef::Owned(HashMap::new()),
             mdl_mesh_materials: HashMap::new(),
+            procedural_models: HashMap::new(),
             sgb_cache: HashMap::new(),
             bounds_min: Vec3::splat(f32::INFINITY),
             bounds_max: Vec3::splat(f32::NEG_INFINITY),
@@ -148,6 +150,7 @@ impl<'a> SceneBuilder<'a> {
             behavior_cache: Default::default(),
             mdl_meta_cache: MetaCacheRef::Borrowed(mdl_meta_cache),
             mdl_mesh_materials: HashMap::new(),
+            procedural_models: HashMap::new(),
             sgb_cache: HashMap::new(),
             bounds_min: Vec3::splat(f32::INFINITY),
             bounds_max: Vec3::splat(f32::NEG_INFINITY),
@@ -190,7 +193,9 @@ impl<'a> SceneBuilder<'a> {
         let mut unique_mdls = BTreeSet::new();
         let mut batch_flags: BTreeMap<(String, String, usize), [bool; 3]> = BTreeMap::new();
         for item in &self.draw_items {
-            unique_mdls.insert(item.mdl_path.clone());
+            if !self.procedural_models.contains_key(&item.mdl_path) {
+                unique_mdls.insert(item.mdl_path.clone());
+            }
             let Some(mesh_mats) = self.mdl_mesh_materials.get(&item.mdl_path) else {
                 continue;
             };
@@ -254,7 +259,97 @@ impl<'a> SceneBuilder<'a> {
             invisible_bg_parts: self.invisible_bg_parts,
             summary,
             mdl_meta_cache: self.mdl_meta_cache.into_owned(),
+            procedural_models: self.procedural_models,
         }
+    }
+
+    pub(in crate::scene) fn add_procedural_mesh(
+        &mut self,
+        mdl_path: String,
+        raw_mdl: RawMdl,
+        mtrl_path: String,
+        owner: SceneOwner,
+        cast_dir_shadow: bool,
+        tag: &str,
+    ) {
+        let meta = MdlQuickMeta {
+            bg_change_material_index: 0,
+            mdl_flags1: 0,
+            model_clip_distance: 0.0,
+            material_count: 1,
+            material_paths: vec![mtrl_path],
+            bounds_min: raw_mdl.bounds_min,
+            bounds_max: raw_mdl.bounds_max,
+        };
+        self.mdl_meta_cache.as_mut().insert(mdl_path.clone(), meta);
+        self.mdl_mesh_materials.insert(mdl_path.clone(), vec![0]);
+        self.procedural_models.insert(mdl_path.clone(), raw_mdl);
+        self.draw_items.push(DrawItem {
+            mdl_path,
+            material_overrides: HashMap::new(),
+            world: Mat4::IDENTITY,
+            root_world: Mat4::IDENTITY,
+            stain_linear: [1.0; 3],
+            default_stain_linear: [1.0; 3],
+            is_furniture: false,
+            receives_room_brightness: false,
+            owner,
+            owner_furniture_id: None,
+            is_chandelier: false,
+            cast_dir_shadow,
+            cast_omni_shadow: false,
+            clip_distance: 0.0,
+            emissive_enabled: true,
+            object_behavior: None,
+            shaft_light: None,
+            emissive_override: [0.0; 4],
+            base_visible: true,
+            visible: true,
+            editor_hidden: false,
+            anim_seed: 0,
+            anim_chain: Vec::new(),
+            tag: tag.to_owned(),
+        });
+    }
+
+    pub(in crate::scene) fn add_static_mdl_prop(
+        &mut self,
+        mdl_path: &str,
+        world: Mat4,
+        cast_dir_shadow: bool,
+        tag: &str,
+    ) -> Result<()> {
+        let mdl_path = normalize_path(mdl_path);
+        if self.ensure_mdl_meta(&mdl_path)?.is_none() {
+            return Ok(());
+        }
+        self.draw_items.push(DrawItem {
+            mdl_path,
+            material_overrides: HashMap::new(),
+            world,
+            root_world: world,
+            stain_linear: [1.0; 3],
+            default_stain_linear: [1.0; 3],
+            is_furniture: false,
+            receives_room_brightness: false,
+            owner: SceneOwner::Shell,
+            owner_furniture_id: None,
+            is_chandelier: false,
+            cast_dir_shadow,
+            cast_omni_shadow: false,
+            clip_distance: 0.0,
+            emissive_enabled: true,
+            object_behavior: None,
+            shaft_light: None,
+            emissive_override: [0.0; 4],
+            base_visible: true,
+            visible: true,
+            editor_hidden: false,
+            anim_seed: 0,
+            anim_chain: Vec::new(),
+            tag: tag.to_owned(),
+        });
+        Ok(())
     }
 
     pub(super) fn record_owner_world(&mut self, owner: SceneOwner, world: Mat4) {
