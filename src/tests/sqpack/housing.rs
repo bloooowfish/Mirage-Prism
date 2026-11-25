@@ -1060,12 +1060,10 @@ fn sqpack_ward_discover_plots_returns_sixty_plots_for_all_districts() {
 
 #[test]
 fn sqpack_ward_surroundings_scene_builds_with_empty_neighbor_plots() {
-    use crate::assets::pcb::PCB_MAT_FLOOR;
     use crate::db::{StoredHouseExterior, StoredHouseInterior};
     use crate::editor::scene_adapter::SceneInput;
     use crate::scene::ids::{
-        ExteriorEntrance, ExteriorFixtureKind, ExteriorSurroundings, FixtureSlot, HouseSize,
-        HousingDistrict, SceneOwner, ZoneScope,
+        ExteriorEntrance, ExteriorSurroundings, HouseSize, HousingDistrict, ZoneScope,
     };
     use glam::Vec3;
 
@@ -1083,114 +1081,7 @@ fn sqpack_ward_surroundings_scene_builds_with_empty_neighbor_plots() {
         (HousingDistrict::Empyreum, 60u8, HouseSize::Large),
     ];
     for (district, plot_number, size) in cases {
-        let input = SceneInput {
-            territory_id: district.ward_territory_id(),
-            scope: ZoneScope::Exterior,
-            size,
-            is_single_room: false,
-            light_level: 0,
-            enable_ssao: true,
-            interior: StoredHouseInterior::default(),
-            exterior: StoredHouseExterior::default(),
-            exterior_entrance: ExteriorEntrance::FrontCenter,
-            exterior_surroundings: ExteriorSurroundings::Ward {
-                district,
-                plot_number,
-            },
-            objects: Vec::new(),
-        };
-        let scene = Scene::build_from_input(&mut assets, &input)
-            .unwrap_or_else(|e| panic!("ward scene {district:?} #{plot_number}: {e:#}"));
-
-        assert!(!scene.env.is_indoor_housing);
-        assert_eq!(scene.territory_id, district.ward_territory_id());
-
-        let terrain_draws = scene
-            .draw_items
-            .iter()
-            .filter(|d| d.mdl_path.contains("/bgplate/"))
-            .count();
-        assert!(
-            terrain_draws >= 10,
-            "expected terrain plates for {district:?} #{plot_number}, got {terrain_draws}"
-        );
-
-        let prop_draws = scene
-            .draw_items
-            .iter()
-            .filter(|d| d.owner == SceneOwner::Shell && !d.mdl_path.contains("/bgplate/"))
-            .count();
-        assert!(
-            prop_draws >= 200,
-            "expected ward neighborhood props for {district:?} #{plot_number}, got {prop_draws}"
-        );
-
-        // Zero neighboring house shells: no vacant _blank meshes and all exterior fixture mounts
-        // sit near the user's plot at (0, 0, 0).
-        assert!(
-            !scene
-                .draw_items
-                .iter()
-                .any(|d| d.mdl_path.contains("_blank")),
-            "vacant plot _blank mesh must not leak into ward scene"
-        );
-        assert!(
-            scene
-                .fixture_mounts
-                .iter()
-                .any(|m| m.slot == FixtureSlot::Exterior(ExteriorFixtureKind::Roof)),
-            "expected user Roof mount"
-        );
-        assert!(
-            scene
-                .fixture_mounts
-                .iter()
-                .any(|m| m.slot == FixtureSlot::Exterior(ExteriorFixtureKind::Fence)),
-            "expected user Fence mounts"
-        );
-        for mount in &scene.fixture_mounts {
-            let p = mount.world.w_axis.truncate();
-            assert!(
-                p.length() < 40.0,
-                "fixture mount {:?} far from origin ({p:?}) in {district:?} #{plot_number}",
-                mount.slot
-            );
-        }
-
-        // Scene bounds stay focused on the user's plot near origin so sun shadows and camera framing work.
-        let center = 0.5 * (scene.bounds_min + scene.bounds_max);
-        assert!(
-            center.length() < 30.0,
-            "plot bounds center should stay near origin, got {center:?}"
-        );
-
-        // User plot yard PCB collision is intact and not expanded by distant ward geometry.
-        assert!(
-            scene
-                .shell_collision
-                .triangles
-                .iter()
-                .any(|t| (t.material & PCB_MAT_FLOOR) != 0),
-            "expected yard floor PCB collision for {district:?} #{plot_number}"
-        );
-        assert!(
-            (scene.shell_collision.placeable_bounds_max
-                - scene.shell_collision.placeable_bounds_min)
-                .length()
-                < 120.0,
-            "shell_collision should remain scoped to the user plot, got {:?}..{:?}",
-            scene.shell_collision.placeable_bounds_min,
-            scene.shell_collision.placeable_bounds_max
-        );
-
-        // Mist plots have a local outdoor EnvSpace shifted right onto origin.
-        if district == HousingDistrict::Mist {
-            assert!(
-                scene.env.env_spaces.iter().any(|sp| sp.is_finite_volume()
-                    && sp.center.distance(Vec3::new(0.0, 13.0, 0.0)) < 15.0),
-                "expected shifted Mist plot EnvSpace near origin for plot #{plot_number}"
-            );
-        }
+        assert_ward_scene_case(&mut assets, district, plot_number, size);
     }
 
     // Verify FlatStudio ignores distant finite ward EnvSpaces that do not cover origin.
@@ -1216,4 +1107,167 @@ fn sqpack_ward_surroundings_scene_builds_with_empty_neighbor_plots() {
             .all(|sp| !sp.is_finite_volume() || sp.containment_weight(Vec3::ZERO) > 0.0),
         "FlatStudio must not retain distant finite ward EnvSpaces"
     );
+}
+
+fn assert_ward_scene_case(
+    assets: &mut GameAssets,
+    district: crate::scene::ids::HousingDistrict,
+    plot_number: u8,
+    size: crate::scene::ids::HouseSize,
+) {
+    use crate::assets::pcb::PCB_MAT_FLOOR;
+    use crate::db::{StoredHouseExterior, StoredHouseInterior};
+    use crate::editor::scene_adapter::SceneInput;
+    use crate::scene::ids::{
+        ExteriorEntrance, ExteriorFixtureKind, ExteriorSurroundings, FixtureSlot, HousingDistrict,
+        SceneOwner, ZoneScope,
+    };
+    use glam::Vec3;
+
+    let input = SceneInput {
+        territory_id: district.ward_territory_id(),
+        scope: ZoneScope::Exterior,
+        size,
+        is_single_room: false,
+        light_level: 0,
+        enable_ssao: true,
+        interior: StoredHouseInterior::default(),
+        exterior: StoredHouseExterior::default(),
+        exterior_entrance: ExteriorEntrance::FrontCenter,
+        exterior_surroundings: ExteriorSurroundings::Ward {
+            district,
+            plot_number,
+        },
+        objects: Vec::new(),
+    };
+    let scene = Scene::build_from_input(assets, &input)
+        .unwrap_or_else(|e| panic!("ward scene {district:?} #{plot_number}: {e:#}"));
+
+    assert!(!scene.env.is_indoor_housing);
+    assert_eq!(scene.territory_id, district.ward_territory_id());
+
+    let terrain_draws = scene
+        .draw_items
+        .iter()
+        .filter(|d| d.mdl_path.contains("/bgplate/"))
+        .count();
+    assert!(
+        terrain_draws >= 10,
+        "expected terrain plates for {district:?} #{plot_number}, got {terrain_draws}"
+    );
+
+    let prop_draws = scene
+        .draw_items
+        .iter()
+        .filter(|d| d.owner == SceneOwner::Shell && !d.mdl_path.contains("/bgplate/"))
+        .count();
+    assert!(
+        prop_draws >= 200,
+        "expected ward neighborhood props for {district:?} #{plot_number}, got {prop_draws}"
+    );
+
+    let ground_pad_draws = scene
+        .draw_items
+        .iter()
+        .filter(|d| {
+            d.owner == SceneOwner::Shell
+                && d.mdl_path.contains("/hou/")
+                && (d.mdl_path.contains("toti")
+                    || d.mdl_path.contains("_grd")
+                    || d.mdl_path.contains("_prp0"))
+        })
+        .count();
+    assert!(
+        ground_pad_draws >= 20,
+        "expected empty neighbor plot ground pads (*_toti / *_grd* / *_prp0*) for {district:?} #{plot_number}, got {ground_pad_draws}"
+    );
+    let neighbor_house_draws: Vec<&str> = scene
+        .draw_items
+        .iter()
+        .filter(|d| {
+            d.owner == SceneOwner::Shell
+                && d.mdl_path.contains("/hou/dyna/")
+                && (d.mdl_path.contains("_rof")
+                    || d.mdl_path.contains("_wal")
+                    || d.mdl_path.contains("_fnc")
+                    || d.mdl_path.contains("_dor")
+                    || d.mdl_path.contains("_wid"))
+        })
+        .map(|d| d.mdl_path.as_str())
+        .collect();
+    assert!(
+        neighbor_house_draws.is_empty(),
+        "zero neighbor /hou/dyna/ house meshes must appear with SceneOwner::Shell in {district:?} #{plot_number}: {:?}",
+        neighbor_house_draws
+    );
+
+    // Zero neighboring house shells: no vacant _blank meshes and all exterior fixture mounts
+    // sit near the user's plot at (0, 0, 0).
+    assert!(
+        !scene
+            .draw_items
+            .iter()
+            .any(|d| d.mdl_path.contains("_blank")),
+        "vacant plot _blank mesh must not leak into ward scene"
+    );
+    assert!(
+        scene
+            .fixture_mounts
+            .iter()
+            .any(|m| m.slot == FixtureSlot::Exterior(ExteriorFixtureKind::Roof)),
+        "expected user Roof mount"
+    );
+    assert!(
+        scene
+            .fixture_mounts
+            .iter()
+            .any(|m| m.slot == FixtureSlot::Exterior(ExteriorFixtureKind::Fence)),
+        "expected user Fence mounts"
+    );
+    for mount in &scene.fixture_mounts {
+        let p = mount.world.w_axis.truncate();
+        assert!(
+            p.length() < 40.0,
+            "fixture mount {:?} far from origin ({p:?}) in {district:?} #{plot_number}",
+            mount.slot
+        );
+    }
+
+    // Scene bounds stay focused on the user's plot near origin so sun shadows and camera framing work.
+    let center = 0.5 * (scene.bounds_min + scene.bounds_max);
+    assert!(
+        center.length() < 30.0,
+        "plot bounds center should stay near origin, got {center:?}"
+    );
+
+    // User plot yard PCB collision is intact and not expanded by distant ward geometry.
+    assert!(
+        scene
+            .shell_collision
+            .triangles
+            .iter()
+            .any(|t| (t.material & PCB_MAT_FLOOR) != 0),
+        "expected yard floor PCB collision for {district:?} #{plot_number}"
+    );
+    assert!(
+        (scene.shell_collision.placeable_bounds_max - scene.shell_collision.placeable_bounds_min)
+            .length()
+            < 120.0,
+        "shell_collision should remain scoped to the user plot, got {:?}..{:?}",
+        scene.shell_collision.placeable_bounds_min,
+        scene.shell_collision.placeable_bounds_max
+    );
+
+    // Mist plots have a local outdoor EnvSpace shifted right onto origin.
+    if district == HousingDistrict::Mist {
+        assert!(
+            scene
+                .env
+                .env_spaces
+                .iter()
+                .any(|sp| sp.is_finite_volume()
+                    && sp.center.distance(Vec3::new(0.0, 13.0, 0.0)) < 15.0),
+            "expected shifted Mist plot EnvSpace near origin for plot #{plot_number}"
+        );
+    }
 }

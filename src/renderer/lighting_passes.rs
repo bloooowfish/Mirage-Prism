@@ -334,6 +334,7 @@ impl Renderer {
                 self.scene_gpu.bounds_min,
                 self.scene_gpu.bounds_max,
                 self.scene_gpu.territory_id,
+                self.scene_gpu.env.is_indoor_housing,
             );
             let cache_hit = self.scene_gpu.cached_dir_shadow.as_ref().is_some_and(|c| {
                 c.show_furniture == options.show_furniture

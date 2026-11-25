@@ -1,5 +1,6 @@
 use super::apply_envb_for_weather;
 use super::lighting_keys::patch_global_lighting_from_envb_bytes;
+use super::sample::sample_sky_sh_from_slice;
 use super::weather::{
     collect_envb_weather_owners, collect_zone_weather_candidates, extract_weather_preset_from_envb,
     pick_amb_slot,
@@ -140,6 +141,42 @@ pub fn load_zone_environment(
     env
 }
 
+fn load_skylight_database(assets: &mut GameAssets) -> Option<HashMap<u16, Vec<[[f32; 4]; 3]>>> {
+    let bytes = assets.try_read_bytes("bgcommon/nature/sky/ambient/skylight.amb")?;
+    let parsed = match Amb::from_existing(Platform::Win32, &bytes) {
+        Ok(a) => a,
+        Err(err) => {
+            eprintln!("[env] warning: failed parsing skylight.amb: {err:?}");
+            return None;
+        }
+    };
+    let AmbSubType::SkylightSkySetDatabase(db) = parsed.data else {
+        return None;
+    };
+    let mut out = HashMap::with_capacity(db.sky_sets.len());
+    for desc in &db.sky_sets {
+        let first = desc.first_sample_index as usize;
+        let count = desc.sample_count as usize;
+        let Some(slice) = db.samples.get(first..first + count) else {
+            continue;
+        };
+        let mut samples = Vec::with_capacity(slice.len());
+        for s in slice {
+            if let (Some(r), Some(g), Some(b)) = (
+                sh_to_dot_vec(&s.ambient_light.red),
+                sh_to_dot_vec(&s.ambient_light.green),
+                sh_to_dot_vec(&s.ambient_light.blue),
+            ) {
+                samples.push([r, g, b]);
+            }
+        }
+        if !samples.is_empty() {
+            out.insert(desc.sky_set_id, samples);
+        }
+    }
+    Some(out)
+}
+
 fn populate_global_weather_presets(
     assets: &mut GameAssets,
     amb_cache: &mut HashMap<String, Option<ParsedAmbAll>>,
@@ -165,9 +202,19 @@ fn populate_global_weather_presets(
         .map(|(envb, _)| collect_envb_weather_owners(envb))
         .unwrap_or_default();
     let candidates = collect_zone_weather_candidates(&env.lvb_weather_ids, &envb_owners);
+    let skylights = if !env.is_indoor_housing {
+        load_skylight_database(assets)
+    } else {
+        None
+    };
 
     if candidates.is_empty() {
-        apply_fallback_global_env(global_amb.as_ref(), global_envb.as_ref(), env);
+        apply_fallback_global_env(
+            global_amb.as_ref(),
+            global_envb.as_ref(),
+            skylights.as_ref(),
+            env,
+        );
         return candidates;
     }
 
@@ -191,6 +238,16 @@ fn populate_global_weather_presets(
                 preset.ambient_sh_b = slot_data.ambient_sh_b;
             }
         }
+        if let Some(db) = &skylights
+            && preset.sky_set_id > 0
+            && let Some(samples) = db.get(&preset.sky_set_id)
+        {
+            preset.sky_sh_samples = samples.clone();
+            let noon = sample_sky_sh_from_slice(samples, 12.0);
+            preset.sky_sh_r = noon.0;
+            preset.sky_sh_g = noon.1;
+            preset.sky_sh_b = noon.2;
+        }
         presets.push(preset);
     }
 
@@ -208,6 +265,7 @@ fn populate_global_weather_presets(
 fn apply_fallback_global_env(
     global_amb: Option<&ParsedAmbAll>,
     global_envb: Option<&(Envb, Vec<u8>)>,
+    skylights: Option<&HashMap<u16, Vec<[[f32; 4]; 3]>>>,
     env: &mut ZoneEnvironment,
 ) {
     if let Some(amb) = global_amb {
@@ -223,6 +281,27 @@ fn apply_fallback_global_env(
     if let Some((envb, bytes)) = global_envb {
         apply_envb_for_weather(envb, target_w, env);
         patch_global_lighting_from_envb_bytes(bytes, target_w, env);
+        if let Some(db) = skylights {
+            let sky_id = envb
+                .envs
+                .iter()
+                .flat_map(|e| &e.sections)
+                .find(|s| {
+                    target_w.is_none_or(|w| s.owner_id == u32::from(w)) && s.section_parameter != 0
+                })
+                .and_then(|s| u16::try_from(s.section_parameter).ok())
+                .unwrap_or(0);
+            if sky_id > 0
+                && let Some(samples) = db.get(&sky_id)
+            {
+                env.sky_set_id = sky_id;
+                env.sky_sh_samples = samples.clone();
+                let noon = sample_sky_sh_from_slice(samples, 12.0);
+                env.sky_sh_r = noon.0;
+                env.sky_sh_g = noon.1;
+                env.sky_sh_b = noon.2;
+            }
+        }
     }
 }
 

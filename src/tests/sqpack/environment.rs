@@ -415,3 +415,59 @@ fn retail_envspace_masks_independent_of_global_mask() {
         );
     }
 }
+
+#[test]
+fn outdoor_wards_load_skylight_amb_sh_while_indoors_stays_zero() {
+    use physis::lgb::Lgb;
+    use physis::{Platform, ReadableFile};
+
+    let dir = game_dir();
+    if !dir.exists() {
+        println!("Skipping: game dir missing");
+        return;
+    }
+    let mut assets = GameAssets::open(dir).expect("open SqPack");
+
+    for territory_id in [339u16, 340, 641, 979] {
+        let bg_name = assets
+            .territory_bg
+            .get(&territory_id)
+            .expect("ward territory bg")
+            .clone();
+        let lgb_path = format!(
+            "bg/{}/bg.lgb",
+            bg_name.rsplit_once('/').map(|(d, _)| d).unwrap_or(&bg_name)
+        );
+        let lgb_bytes = assets.read_bytes(&lgb_path).expect("ward bg.lgb");
+        let lgb = Lgb::from_existing(Platform::Win32, &lgb_bytes).expect("parse ward bg.lgb");
+        let env =
+            crate::assets::env::load_zone_environment(&mut assets, &bg_name, &lgb, &lgb_bytes);
+        assert!(!env.is_indoor_housing);
+        assert!(
+            env.sky_set_id > 0,
+            "expected non-zero sky_set_id for ward {territory_id}"
+        );
+        let noon = env.evaluate(12.0);
+        let midnight = env.evaluate(0.0);
+        assert!(
+            noon.sky_sh_b[3] > 0.3,
+            "expected vivid blue zenith sky_sh_b[3] > 0.3 at noon for {territory_id}, got {}",
+            noon.sky_sh_b[3]
+        );
+        assert!(
+            midnight.sky_sh_b[3] < 0.1,
+            "expected near-zero sky_sh_b[3] at midnight for {territory_id}, got {}",
+            midnight.sky_sh_b[3]
+        );
+    }
+
+    let bg_ind = assets.territory_bg.get(&1251).unwrap().clone();
+    let lgb_ind_bytes = assets
+        .read_bytes("bg/ffxiv/hou_xx/ind/h1i3/level/bg.lgb")
+        .unwrap();
+    let lgb_ind = Lgb::from_existing(Platform::Win32, &lgb_ind_bytes).unwrap();
+    let ind_env =
+        crate::assets::env::load_zone_environment(&mut assets, &bg_ind, &lgb_ind, &lgb_ind_bytes);
+    assert!(ind_env.is_indoor_housing);
+    assert_eq!(ind_env.evaluate(12.0).sky_sh_b, [0.0; 4]);
+}

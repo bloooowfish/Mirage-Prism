@@ -1375,9 +1375,23 @@ impl EditorRuntime {
             EditorUiCommand::SetExteriorEntrance { entrance } => {
                 self.session.set_exterior_entrance(entrance, now_ms).ok()
             }
-            EditorUiCommand::SetExteriorSurroundings(surroundings) => {
-                if let ExteriorSurroundings::Ward { district, .. } = surroundings {
-                    self.ensure_ward_plots_cached(district, env.assets);
+            EditorUiCommand::SetExteriorSurroundings(mut surroundings) => {
+                if let ExteriorSurroundings::Ward {
+                    district,
+                    plot_number,
+                } = &mut surroundings
+                {
+                    self.ensure_ward_plots_cached(*district, env.assets);
+                    let shell_size = self.session.document.shell.size;
+                    if let Some(plots) = self.ui_state.ward_plots_cache.get(district)
+                        && !plots.is_empty()
+                        && !plots
+                            .iter()
+                            .any(|p| p.plot_number == *plot_number && p.size == shell_size)
+                        && let Some(first_match) = plots.iter().find(|p| p.size == shell_size)
+                    {
+                        *plot_number = first_match.plot_number;
+                    }
                 }
                 self.session
                     .set_exterior_surroundings(surroundings, now_ms)

@@ -1,6 +1,7 @@
 use egui::{Align2, Color32, RichText, Vec2};
 
 use crate::catalog::search::fold_text;
+use crate::catalog::types::renovation_row_size;
 use crate::db::EstateSummaryRow;
 use crate::editor::document::PresetId;
 use crate::editor::repo::{PresetQuery, PresetSort, PresetSummary, TrashEntry};
@@ -800,6 +801,20 @@ fn draw_new_preset_modal(
                             );
                         }
                     });
+                let modal_size = state.new_preset_modal.size;
+                let reno_id = state.new_preset_modal.renovation_row_id;
+                if reno_id != 0 {
+                    let valid = data
+                        .catalog
+                        .and_then(|c| c.renovations.iter().find(|r| r.row_id == reno_id))
+                        .map_or_else(
+                            || renovation_row_size(reno_id) == Some(modal_size),
+                            |r| r.matches_size(modal_size),
+                        );
+                    if !valid {
+                        state.new_preset_modal.renovation_row_id = 0;
+                    }
+                }
                 ui.end_row();
 
                 ui.label(lang.pick("거주 구역", "District", "ハウジングエリア"));
@@ -833,6 +848,7 @@ fn draw_new_preset_modal(
                     draw_renovation_combo(
                         ui,
                         "mp_new_reno",
+                        state.new_preset_modal.size,
                         &mut state.new_preset_modal.renovation_row_id,
                         data.catalog,
                         lang,
@@ -874,6 +890,7 @@ fn draw_new_preset_modal(
 fn draw_renovation_combo(
     ui: &mut egui::Ui,
     id_salt: &str,
+    size: HouseSize,
     row_id: &mut u16,
     catalog: Option<&crate::catalog::HousingCatalog>,
     lang: UiLanguage,
@@ -899,11 +916,11 @@ fn draw_renovation_combo(
         .show_ui(ui, |ui| {
             ui.selectable_value(row_id, 0, default_lbl);
             if let Some(cat) = catalog {
-                for r in &cat.renovations {
+                for r in cat.renovations_for_size(size) {
                     ui.selectable_value(row_id, r.row_id, format!("#{}: {}", r.row_id, r.name));
                 }
             } else {
-                for id in 1..=21u16 {
+                for id in (1..=21u16).filter(|&id| renovation_row_size(id) == Some(size)) {
                     ui.selectable_value(row_id, id, format!("{fallback_prefix} #{id}"));
                 }
             }

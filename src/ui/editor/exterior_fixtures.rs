@@ -65,6 +65,11 @@ pub(super) fn draw_exterior_fixtures_contents(
         .map_or(ExteriorSurroundings::FlatStudio, |e| e.surroundings);
     let mut fixtures_changed = false;
 
+    let active_united = data
+        .catalog
+        .and_then(|c| c.active_united_exterior(&fixtures, shell.size))
+        .map(|entry| (entry.name.clone(), entry.icon_id));
+
     let avail_w = ui.available_width();
     ui.spacing_mut().item_spacing.y = 3.0;
     let mut bag = ExteriorEditBag {
@@ -76,7 +81,17 @@ pub(super) fn draw_exterior_fixtures_contents(
         commands,
     };
 
-    if avail_w >= THREE_COL_FIXTURES_THRESHOLD {
+    if let Some((united_name, united_icon)) = active_united {
+        draw_united_active_layout(
+            ui,
+            avail_w,
+            &mut bag,
+            &united_name,
+            united_icon,
+            state,
+            data,
+        );
+    } else if avail_w >= THREE_COL_FIXTURES_THRESHOLD {
         draw_exterior_three_col(ui, avail_w, &mut bag, state, data);
     } else if avail_w >= TWO_COL_FIXTURES_THRESHOLD {
         draw_exterior_two_col(ui, avail_w, &mut bag, state, data);
@@ -89,6 +104,155 @@ pub(super) fn draw_exterior_fixtures_contents(
             fixtures: Box::new(fixtures),
         });
     }
+}
+
+fn draw_united_active_layout(
+    ui: &mut egui::Ui,
+    avail_w: f32,
+    bag: &mut ExteriorEditBag<'_>,
+    united_name: &str,
+    united_icon: u32,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+) {
+    if avail_w >= TWO_COL_FIXTURES_THRESHOLD {
+        let col_w = ((avail_w - EXTERIOR_COL_GAP) / 2.0).floor().max(80.0);
+        let col2_w = (avail_w - EXTERIOR_COL_GAP - col_w).max(80.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = EXTERIOR_COL_GAP;
+            draw_column_slot(ui, col_w, |ui| {
+                fixture_card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    draw_plot_and_surroundings_contents(ui, bag, state);
+                });
+            });
+            draw_column_slot(ui, col2_w, |ui| {
+                draw_united_active_card(ui, bag, united_name, united_icon, state, data);
+            });
+        });
+    } else {
+        fixture_card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            draw_plot_and_surroundings_contents(ui, bag, state);
+        });
+        ui.add_space(4.0);
+        draw_united_active_card(ui, bag, united_name, united_icon, state, data);
+    }
+}
+
+fn draw_united_active_card(
+    ui: &mut egui::Ui,
+    bag: &mut ExteriorEditBag<'_>,
+    united_name: &str,
+    united_icon: u32,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+) {
+    let lang = state.ui_lang;
+    let size = bag.shell.size;
+    fixture_card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(lang.pick(
+                    "일체형 외벽 프리셋",
+                    "United Exterior Wall",
+                    "一体型外装",
+                ))
+                .strong(),
+            );
+            draw_united_lock_badge(ui, lang);
+        });
+        ui.add_space(4.0);
+
+        card_frame(true).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                draw_icon_tile(
+                    ui,
+                    data.icon_atlas,
+                    data.icon_atlas_texture_id,
+                    data.frame_index,
+                    united_icon,
+                    Vec2::splat(24.0),
+                );
+                ui.add(
+                    egui::Label::new(RichText::new(united_name).strong().color(GLASS_ACCENT))
+                        .truncate(),
+                );
+            });
+            ui.add_space(3.0);
+            ui.label(
+                RichText::new(lang.pick(
+                    "일체형 외벽 염색 (전체 적용)",
+                    "United Exterior Dye (All Parts)",
+                    "一体型外装の染色 (全体適用)",
+                ))
+                .small()
+                .color(GLASS_MUTED),
+            );
+            let current_stain = bag.fixtures.walls_stain;
+            let dye_env = DyePickerEnv {
+                catalog: data.catalog,
+            };
+            if let Some(next_stain) = draw_stain_swatch_popover(
+                ui,
+                "mp_ext_united_stain",
+                current_stain,
+                DyeSearchSlot::FixtureExterior(ExteriorFixtureKind::Wall),
+                state,
+                &dye_env,
+            ) {
+                let any_diff = ExteriorFixtureKind::ALL
+                    .iter()
+                    .any(|&kind| bag.fixtures.part_stain(kind) != next_stain);
+                if any_diff {
+                    for kind in ExteriorFixtureKind::ALL {
+                        bag.fixtures.set_part_stain(kind, next_stain);
+                    }
+                    *bag.changed = true;
+                }
+            }
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .small_button(lang.pick(
+                        "해제 / 개별 외장 사용",
+                        "Unequip United Exterior",
+                        "解除 / 個別外装を使用",
+                    ))
+                    .clicked()
+                {
+                    *bag.fixtures = StoredHouseExterior::default();
+                    *bag.changed = true;
+                }
+            });
+        });
+
+        ui.add_space(4.0);
+        if let Some(part_ids) = draw_united_exterior_picker(ui, size, state, data) {
+            bag.fixtures.apply_united_parts(part_ids);
+            *bag.changed = true;
+        }
+        ui.add_space(4.0);
+        if ui
+            .small_button(lang.pick(
+                "기본 외장 초기화",
+                "Reset All Exterior Parts",
+                "外装を初期設定にリセット",
+            ))
+            .clicked()
+        {
+            *bag.fixtures = StoredHouseExterior::default();
+            *bag.changed = true;
+        }
+        ui.add_space(3.0);
+        ui.label(
+            RichText::new(united_lock_tooltip(lang))
+                .small()
+                .color(GLASS_MUTED),
+        );
+    });
 }
 
 fn draw_exterior_three_col(
@@ -159,42 +323,80 @@ fn draw_plot_and_united_card(
     let size = bag.shell.size;
     fixture_card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
+        draw_plot_and_surroundings_contents(ui, bag, state);
+
+        ui.add_space(4.0);
+        ui.separator();
+        ui.add_space(2.0);
         ui.label(
-            RichText::new(lang.pick(
-                "부지 · 입구 · 일체형 외벽",
-                "Plot, Entrance & United Exterior",
-                "土地・入り口・一体型外装",
-            ))
-            .strong(),
+            RichText::new(lang.pick("일체형 외벽 프리셋", "United Exterior Wall", "一体型外装"))
+                .small()
+                .color(GLASS_MUTED),
         );
-        ui.add_space(3.0);
-
-        let size_lbl = lang.pick("크기", "Size", "サイズ");
-        let gate_lbl = lang.pick("입구 위치", "Entrance", "入り口位置");
-        let avail_w = ui.available_width();
-        let measured_lbl_w = measure_max_label_width(ui, &[size_lbl, gate_lbl]) + 4.0;
-        let stacked = avail_w < measured_lbl_w + 8.0 + 120.0;
-        let label_w = measured_lbl_w.min(avail_w * 0.44);
-
-        let mut next_size = size;
-        draw_labeled_combo_row(ui, size_lbl, label_w, stacked, |ui, combo_w| {
-            egui::ComboBox::from_id_salt("mp_ext_size")
-                .width(combo_w)
-                .truncate()
-                .selected_text(house_size_label(lang, next_size))
-                .show_ui(ui, |ui| {
-                    for s in [HouseSize::Small, HouseSize::Medium, HouseSize::Large] {
-                        ui.selectable_value(&mut next_size, s, house_size_label(lang, s));
-                    }
-                });
-        });
-        if next_size != size {
-            state.pending_size_change = Some((next_size, bag.shell.district));
+        if let Some(part_ids) = draw_united_exterior_picker(ui, size, state, data) {
+            bag.fixtures.apply_united_parts(part_ids);
+            *bag.changed = true;
         }
+        ui.add_space(4.0);
+        if ui
+            .small_button(lang.pick(
+                "기본 외장 초기화",
+                "Reset All Exterior Parts",
+                "外装を初期設定にリセット",
+            ))
+            .clicked()
+        {
+            *bag.fixtures = StoredHouseExterior::default();
+            *bag.changed = true;
+        }
+    });
+}
 
-        ui.add_space(3.0);
-        let variants = ExteriorEntrance::variants_for_size(size);
-        let mut next_entrance = bag.entrance;
+fn draw_plot_and_surroundings_contents(
+    ui: &mut egui::Ui,
+    bag: &mut ExteriorEditBag<'_>,
+    state: &mut EditorUiState,
+) {
+    let lang = state.ui_lang;
+    let size = bag.shell.size;
+    ui.label(
+        RichText::new(lang.pick(
+            "부지 · 입구 · 주변 환경",
+            "Plot, Entrance & Surroundings",
+            "土地・入り口・周辺環境",
+        ))
+        .strong(),
+    );
+    ui.add_space(3.0);
+
+    let size_lbl = lang.pick("크기", "Size", "サイズ");
+    let gate_lbl = lang.pick("입구 위치", "Entrance", "入り口位置");
+    let avail_w = ui.available_width();
+    let measured_lbl_w = measure_max_label_width(ui, &[size_lbl, gate_lbl]) + 4.0;
+    let stacked = avail_w < measured_lbl_w + 8.0 + 120.0;
+    let label_w = measured_lbl_w.min(avail_w * 0.44);
+
+    let mut next_size = size;
+    draw_labeled_combo_row(ui, size_lbl, label_w, stacked, |ui, combo_w| {
+        egui::ComboBox::from_id_salt("mp_ext_size")
+            .width(combo_w)
+            .truncate()
+            .selected_text(house_size_label(lang, next_size))
+            .show_ui(ui, |ui| {
+                for s in [HouseSize::Small, HouseSize::Medium, HouseSize::Large] {
+                    ui.selectable_value(&mut next_size, s, house_size_label(lang, s));
+                }
+            });
+    });
+    if next_size != size {
+        state.pending_size_change = Some((next_size, bag.shell.district));
+    }
+
+    let is_ward = matches!(bag.surroundings, ExteriorSurroundings::Ward { .. });
+    ui.add_space(3.0);
+    let variants = ExteriorEntrance::variants_for_size(size);
+    let mut next_entrance = bag.entrance;
+    ui.add_enabled_ui(!is_ward, |ui| {
         draw_labeled_combo_row(ui, gate_lbl, label_w, stacked, |ui, combo_w| {
             egui::ComboBox::from_id_salt("mp_ext_entrance")
                 .width(combo_w)
@@ -210,27 +412,34 @@ fn draw_plot_and_united_card(
                     }
                 });
         });
-        if next_entrance != bag.entrance {
-            bag.commands.push(EditorUiCommand::SetExteriorEntrance {
-                entrance: next_entrance,
-            });
-        }
+    });
+    if !is_ward && next_entrance != bag.entrance {
+        bag.commands.push(EditorUiCommand::SetExteriorEntrance {
+            entrance: next_entrance,
+        });
+    }
 
+    if is_ward {
+        ui.label(
+            RichText::new(lang.pick(
+                "실제 주거 구역 모드에서는 선택 번지의 고유 입구가 적용됩니다.",
+                "In Residential Ward mode, the chosen plot's native entrance is used.",
+                "ハウジングエリアでは選択した番地固有の入り口が適用されます。",
+            ))
+            .small()
+            .color(GLASS_MUTED),
+        );
+    } else {
         let ward_hint = exterior_entrance_ward_hint(lang, size, bag.entrance);
         if !ward_hint.is_empty() {
             ui.label(RichText::new(ward_hint).small().color(GLASS_MUTED));
         }
+    }
 
-        ui.add_space(4.0);
-        ui.separator();
-        ui.add_space(2.0);
-        draw_surroundings_section(ui, bag, state);
-
-        ui.add_space(4.0);
-        ui.separator();
-        ui.add_space(2.0);
-        draw_united_exterior_section(ui, bag, state, data);
-    });
+    ui.add_space(4.0);
+    ui.separator();
+    ui.add_space(2.0);
+    draw_surroundings_section(ui, bag, state);
 }
 
 fn default_ward_plot_for_size(
@@ -366,30 +575,48 @@ fn draw_ward_plot_controls(
 
     ui.add_space(3.0);
     let cached_plots = state.ward_plots_cache.get(&district);
+    let size_matching_plots: Vec<WardPlotMeta> = cached_plots
+        .map(|plots| {
+            plots
+                .iter()
+                .copied()
+                .filter(|p| p.size == bag.shell.size)
+                .collect()
+        })
+        .unwrap_or_default();
+    let display_plot = if !size_matching_plots.is_empty()
+        && !size_matching_plots
+            .iter()
+            .any(|p| p.plot_number == plot_number)
+    {
+        size_matching_plots[0].plot_number
+    } else {
+        plot_number
+    };
     let current_meta = cached_plots
-        .and_then(|plots| plots.iter().find(|p| p.plot_number == plot_number))
+        .and_then(|plots| plots.iter().find(|p| p.plot_number == display_plot))
         .copied();
-    let selected_plot_text = ward_plot_option_label(lang, plot_number, current_meta);
-    let mut next_plot = plot_number;
+    let selected_plot_text = ward_plot_option_label(lang, display_plot, current_meta);
+    let mut next_plot = display_plot;
     draw_labeled_combo_row(ui, plot_lbl, label_w, stacked, |ui, combo_w| {
         egui::ComboBox::from_id_salt("mp_ext_ward_plot")
             .width(combo_w)
             .truncate()
             .selected_text(selected_plot_text)
             .show_ui(ui, |ui| {
-                for num in 1..=60u8 {
-                    let meta = cached_plots
-                        .and_then(|plots| plots.iter().find(|p| p.plot_number == num))
-                        .copied();
-                    let text = ward_plot_option_label(lang, num, meta);
-                    let rich = match meta {
-                        Some(m) if m.size == bag.shell.size => {
-                            RichText::new(text).color(GLASS_ACCENT)
-                        }
-                        Some(_) => RichText::new(text).color(GLASS_MUTED),
-                        None => RichText::new(text),
-                    };
-                    ui.selectable_value(&mut next_plot, num, rich);
+                if !size_matching_plots.is_empty() {
+                    for meta in &size_matching_plots {
+                        let text = ward_plot_option_label(lang, meta.plot_number, Some(*meta));
+                        ui.selectable_value(&mut next_plot, meta.plot_number, text);
+                    }
+                } else {
+                    for num in 1..=60u8 {
+                        let meta = cached_plots
+                            .and_then(|plots| plots.iter().find(|p| p.plot_number == num))
+                            .copied();
+                        let text = ward_plot_option_label(lang, num, meta);
+                        ui.selectable_value(&mut next_plot, num, text);
+                    }
                 }
             });
     });
@@ -400,109 +627,6 @@ fn draw_ward_plot_controls(
                 plot_number: next_plot,
             },
         ));
-    }
-}
-
-fn draw_united_exterior_section(
-    ui: &mut egui::Ui,
-    bag: &mut ExteriorEditBag<'_>,
-    state: &mut EditorUiState,
-    data: &mut EditorUiContext<'_>,
-) {
-    let lang = state.ui_lang;
-    let size = bag.shell.size;
-    ui.label(
-        RichText::new(lang.pick("일체형 외벽 프리셋", "United Exterior Wall", "一体型外装"))
-            .small()
-            .color(GLASS_MUTED),
-    );
-
-    let active_united = data
-        .catalog
-        .and_then(|cat| cat.active_united_exterior(bag.fixtures, size))
-        .map(|entry| (entry.name.clone(), entry.icon_id));
-
-    if let Some((united_name, united_icon)) = active_united {
-        card_frame(true).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                draw_icon_tile(
-                    ui,
-                    data.icon_atlas,
-                    data.icon_atlas_texture_id,
-                    data.frame_index,
-                    united_icon,
-                    Vec2::splat(24.0),
-                );
-                ui.add(
-                    egui::Label::new(RichText::new(&united_name).strong().color(GLASS_ACCENT))
-                        .truncate(),
-                );
-            });
-            ui.add_space(3.0);
-            ui.label(
-                RichText::new(lang.pick(
-                    "일체형 외벽 염색 (전체 적용)",
-                    "United Exterior Dye (All Parts)",
-                    "一体型外装の染色 (全体適用)",
-                ))
-                .small()
-                .color(GLASS_MUTED),
-            );
-            let current_stain = bag.fixtures.walls_stain;
-            let dye_env = DyePickerEnv {
-                catalog: data.catalog,
-            };
-            if let Some(next_stain) = draw_stain_swatch_popover(
-                ui,
-                "mp_ext_united_stain",
-                current_stain,
-                DyeSearchSlot::FixtureExterior(ExteriorFixtureKind::Wall),
-                state,
-                &dye_env,
-            ) {
-                let any_diff = ExteriorFixtureKind::ALL
-                    .iter()
-                    .any(|&kind| bag.fixtures.part_stain(kind) != next_stain);
-                if any_diff {
-                    for kind in ExteriorFixtureKind::ALL {
-                        bag.fixtures.set_part_stain(kind, next_stain);
-                    }
-                    *bag.changed = true;
-                }
-            }
-            ui.add_space(3.0);
-            if ui
-                .small_button(lang.pick(
-                    "해제 / 개별 외장 사용",
-                    "Unequip United Exterior",
-                    "解除 / 個別外装を使用",
-                ))
-                .clicked()
-            {
-                *bag.fixtures = StoredHouseExterior::default();
-                *bag.changed = true;
-            }
-        });
-        ui.add_space(4.0);
-    }
-
-    if let Some(part_ids) = draw_united_exterior_picker(ui, size, state, data) {
-        bag.fixtures.apply_united_parts(part_ids);
-        *bag.changed = true;
-    }
-
-    ui.add_space(4.0);
-    if ui
-        .small_button(lang.pick(
-            "기본 외장 초기화",
-            "Reset All Exterior Parts",
-            "外装を初期設定にリセット",
-        ))
-        .clicked()
-    {
-        *bag.fixtures = StoredHouseExterior::default();
-        *bag.changed = true;
     }
 }
 
@@ -541,21 +665,11 @@ fn draw_main_structure_card(
 ) {
     let lang = state.ui_lang;
     let plot_size = ExteriorEntrance::plot_size_index(size);
-    let united_locked = data
-        .catalog
-        .and_then(|c| c.active_united_exterior(fixtures, size))
-        .is_some();
     fixture_card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(lang.pick("건물 본체 외장", "Main Structure", "建物本体の外装"))
-                    .strong(),
-            );
-            if united_locked {
-                draw_united_lock_badge(ui, lang);
-            }
-        });
+        ui.label(
+            RichText::new(lang.pick("건물 본체 외장", "Main Structure", "建物本体の外装")).strong(),
+        );
         ui.add_space(3.0);
 
         let parts = [
@@ -589,43 +703,27 @@ fn draw_main_structure_card(
             },
         ];
 
-        let group_resp = ui
-            .add_enabled_ui(!united_locked, |ui| {
-                for spec in parts {
-                    draw_exterior_part_row(ui, spec, fixtures, changed, state, data, united_locked);
-                    ui.add_space(3.0);
-                }
-            })
-            .response;
-        if united_locked {
-            group_resp.on_disabled_hover_text(united_lock_tooltip(lang));
+        for spec in parts {
+            draw_exterior_part_row(ui, spec, fixtures, changed, state, data);
+            ui.add_space(3.0);
         }
     });
 }
 
 fn draw_decor_and_fence_card(
     ui: &mut egui::Ui,
-    size: HouseSize,
+    _size: HouseSize,
     fixtures: &mut StoredHouseExterior,
     changed: &mut bool,
     state: &mut EditorUiState,
     data: &mut EditorUiContext<'_>,
 ) {
     let lang = state.ui_lang;
-    let united_locked = data
-        .catalog
-        .and_then(|c| c.active_united_exterior(fixtures, size))
-        .is_some();
     fixture_card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(lang.pick("장식 · 담장 외장", "Decor & Fence", "装飾・塀")).strong(),
-            );
-            if united_locked {
-                draw_united_lock_badge(ui, lang);
-            }
-        });
+        ui.label(
+            RichText::new(lang.pick("장식 · 담장 외장", "Decor & Fence", "装飾・塀")).strong(),
+        );
         ui.add_space(3.0);
 
         let parts = [
@@ -659,16 +757,9 @@ fn draw_decor_and_fence_card(
             },
         ];
 
-        let group_resp = ui
-            .add_enabled_ui(!united_locked, |ui| {
-                for spec in parts {
-                    draw_exterior_part_row(ui, spec, fixtures, changed, state, data, united_locked);
-                    ui.add_space(3.0);
-                }
-            })
-            .response;
-        if united_locked {
-            group_resp.on_disabled_hover_text(united_lock_tooltip(lang));
+        for spec in parts {
+            draw_exterior_part_row(ui, spec, fixtures, changed, state, data);
+            ui.add_space(3.0);
         }
     });
 }
@@ -688,7 +779,6 @@ fn draw_exterior_part_row(
     changed: &mut bool,
     state: &mut EditorUiState,
     data: &mut EditorUiContext<'_>,
-    locked: bool,
 ) {
     let lang = state.ui_lang;
     ui.label(RichText::new(spec.label).small().color(GLASS_MUTED));
@@ -704,8 +794,7 @@ fn draw_exterior_part_row(
         &mut part_id,
         &mut state.fixtures.picker_search,
         data,
-    ) && !locked
-    {
+    ) {
         fixtures.set_part_id(spec.ext_kind, part_id);
         *changed = true;
     }
@@ -722,8 +811,7 @@ fn draw_exterior_part_row(
         DyeSearchSlot::FixtureExterior(spec.ext_kind),
         state,
         &dye_env,
-    ) && !locked
-        && next_stain != current_stain
+    ) && next_stain != current_stain
     {
         fixtures.set_part_stain(spec.ext_kind, next_stain);
         *changed = true;

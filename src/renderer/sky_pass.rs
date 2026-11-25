@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Direct3D11::{
 
 use super::d3d_helpers::{create_dynamic_cb, update_dynamic_buffer};
 use super::shaders::compile_hlsl;
-use crate::assets::env::{EvaluatedEnv, ZoneEnvironment};
+use crate::assets::env::EvaluatedEnv;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -31,7 +31,6 @@ pub(super) struct SkyDrawParams<'a> {
     pub(super) ds_disabled: &'a ID3D11DepthStencilState,
     pub(super) bs_opaque: &'a ID3D11BlendState,
     pub(super) rs_cull_none: &'a ID3D11RasterizerState,
-    pub(super) zone_env: &'a ZoneEnvironment,
     pub(super) eval_env: &'a EvaluatedEnv,
     pub(super) view: Mat4,
     pub(super) proj: Mat4,
@@ -67,13 +66,7 @@ impl SkyPass {
     }
 
     pub(super) fn draw(&self, params: &SkyDrawParams<'_>) -> Result<()> {
-        let cb_data = pack_sky_cb(
-            params.zone_env,
-            params.eval_env,
-            params.view,
-            params.proj,
-            params.hdr_scale,
-        );
+        let cb_data = pack_sky_cb(params.eval_env, params.view, params.proj, params.hdr_scale);
         update_dynamic_buffer(params.ctx, &self.cb, bytemuck::bytes_of(&cb_data))?;
 
         let ctx = params.ctx;
@@ -116,7 +109,6 @@ fn sanitize_rgb(rgb: [f32; 3], fallback: [f32; 3]) -> [f32; 3] {
 }
 
 pub(super) fn pack_sky_cb(
-    zone_env: &ZoneEnvironment,
     eval_env: &EvaluatedEnv,
     view: Mat4,
     proj: Mat4,
@@ -142,9 +134,9 @@ pub(super) fn pack_sky_cb(
     // Blend authentic zone sky SH L0 tint when present.
     let sky_l0 = sanitize_rgb(
         [
-            zone_env.sky_sh_r[3],
-            zone_env.sky_sh_g[3],
-            zone_env.sky_sh_b[3],
+            eval_env.sky_sh_r[3],
+            eval_env.sky_sh_g[3],
+            eval_env.sky_sh_b[3],
         ],
         [0.0; 3],
     );
@@ -320,6 +312,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<SkyPassCb>(), 144);
         assert_eq!(std::mem::size_of::<SkyPassCb>() % 16, 0);
 
+        use crate::assets::env::ZoneEnvironment;
         let env = ZoneEnvironment {
             is_indoor_housing: false,
             ..ZoneEnvironment::default()
@@ -330,8 +323,8 @@ mod tests {
         let view = cam.view_matrix();
         let proj = cam.projection_matrix(16.0 / 9.0);
 
-        let cb_noon = pack_sky_cb(&env, &noon, view, proj, 1.0);
-        let cb_night = pack_sky_cb(&env, &midnight, view, proj, 1.0);
+        let cb_noon = pack_sky_cb(&noon, view, proj, 1.0);
+        let cb_night = pack_sky_cb(&midnight, view, proj, 1.0);
 
         assert!(cb_noon.zenith_color[2] > cb_night.zenith_color[2] * 5.0);
         assert!(cb_noon.horizon_color[0] > cb_night.horizon_color[0] * 5.0);

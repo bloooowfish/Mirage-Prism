@@ -5,6 +5,28 @@ use super::{
 };
 use glam::Vec3;
 
+pub(super) fn sample_sky_sh_from_slice(
+    samples: &[[[f32; 4]; 3]],
+    hour: f32,
+) -> ([f32; 4], [f32; 4], [f32; 4]) {
+    let n = samples.len();
+    if n == 0 {
+        return ([0.0; 4], [0.0; 4], [0.0; 4]);
+    }
+    if n == 1 {
+        return (samples[0][0], samples[0][1], samples[0][2]);
+    }
+    let pos = (hour.rem_euclid(24.0) / 24.0) * (n as f32);
+    let i0 = (pos.floor() as usize) % n;
+    let i1 = (i0 + 1) % n;
+    let t = pos.fract();
+    (
+        lerp4(samples[i0][0], samples[i1][0], t),
+        lerp4(samples[i0][1], samples[i1][1], t),
+        lerp4(samples[i0][2], samples[i1][2], t),
+    )
+}
+
 impl ZoneEnvironment {
     pub(super) fn lighting(&self, time_sec: f32) -> GlobalLightingKey {
         if !self.lighting_keys.is_empty() {
@@ -87,6 +109,14 @@ impl ZoneEnvironment {
             (kf.rgb[0], kf.rgb[1], kf.rgb[2])
         } else {
             (self.ambient_sh_r, self.ambient_sh_g, self.ambient_sh_b)
+        }
+    }
+
+    pub fn sample_sky_sh(&self, hour: f32) -> ([f32; 4], [f32; 4], [f32; 4]) {
+        if !self.sky_sh_samples.is_empty() {
+            sample_sky_sh_from_slice(&self.sky_sh_samples, hour)
+        } else {
+            (self.sky_sh_r, self.sky_sh_g, self.sky_sh_b)
         }
     }
 

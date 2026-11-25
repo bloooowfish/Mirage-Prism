@@ -77,7 +77,6 @@ impl Renderer {
                 ds_disabled: &self.states.ds_disabled,
                 bs_opaque: &self.states.bs_opaque,
                 rs_cull_none: &self.states.raster.cull_none,
-                zone_env: &self.scene_gpu.env,
                 eval_env: frame.eval_env,
                 view: frame.view,
                 proj: frame.proj,

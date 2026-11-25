@@ -1,5 +1,5 @@
 use crate::db::StoredHouseInterior;
-use crate::scene::ids::ZoneScope;
+use crate::scene::ids::{HouseSize, ZoneScope};
 
 /// Authoritative FFXIV placement class derived from `HousingItemCategory` (`12..=17`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -304,10 +304,30 @@ pub struct MaterialChoiceEntry {
 pub struct RenovationEntry {
     pub row_id: u16,
     pub territory_id: u16,
+    pub house_size: Option<HouseSize>,
     /// `752x336` BC3 preview banner icon ID (`82101..=82121`).
     pub icon_id: u32,
     pub name: String,
     pub description: String,
+}
+
+impl RenovationEntry {
+    /// Returns `true` if this renovation theme applies to `size`.
+    pub fn matches_size(&self, size: HouseSize) -> bool {
+        self.house_size.is_none_or(|s| s == size)
+    }
+}
+
+/// Derives the house size for a `HousingRenovation` row ID (`1 => S`, `2 => M`, `3 => L`, ...).
+pub const fn renovation_row_size(row_id: u16) -> Option<HouseSize> {
+    if row_id == 0 {
+        return None;
+    }
+    match (row_id - 1) % 3 {
+        0 => Some(HouseSize::Small),
+        1 => Some(HouseSize::Medium),
+        _ => Some(HouseSize::Large),
+    }
 }
 
 /// District and size default fixture set from `HousingPreset` (`262144..=262200`).

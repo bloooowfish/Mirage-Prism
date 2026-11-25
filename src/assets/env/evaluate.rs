@@ -180,6 +180,11 @@ impl ZoneEnvironment {
         let tm = self.tonemap(time_sec);
 
         let (amb_sh_r, amb_sh_g, amb_sh_b) = self.ambient(time_sec);
+        let (sky_sh_r, sky_sh_g, sky_sh_b) = if self.is_indoor_housing {
+            ([0.0; 4], [0.0; 4], [0.0; 4])
+        } else {
+            self.sample_sky_sh(hour)
+        };
 
         let cf = self.color_filter(time_sec);
 
@@ -225,6 +230,9 @@ impl ZoneEnvironment {
             amb_sh_r,
             amb_sh_g,
             amb_sh_b,
+            sky_sh_r,
+            sky_sh_g,
+            sky_sh_b,
             color_filter: cf,
             color_filter_strength: cf.strength,
             color_filter_saturation: cf.saturation,

@@ -15,10 +15,10 @@ use crate::catalog::taxonomy::{RoleClassifyInput, classify_furniture_roles};
 use crate::catalog::types::{
     AquariumFishCatalogEntry, AquariumTrimEntry, DistrictDefaultPreset, FixtureEntry,
     FixtureSlotKind, FurnitureEntry, HousingPileLimitRow, MaterialChoiceEntry, PlacementCategory,
-    RenovationEntry, SpecialBehavior, StainEntry,
+    RenovationEntry, SpecialBehavior, StainEntry, renovation_row_size,
 };
 use crate::catalog::{HousingCatalog, select_alias_language, select_default_language};
-use crate::scene::ids::ZoneScope;
+use crate::scene::ids::{HouseSize, ZoneScope};
 
 const CUSTOM_TALK_INTERACTIVE_SWITCH: u32 = 721_037;
 
@@ -527,11 +527,34 @@ fn read_picture_sheet(fast: &FastSqPack, pool: &mut SqPackReaderPool) -> Result<
     Ok(images)
 }
 
+fn renovation_size_from_bg(bg: &str) -> Option<HouseSize> {
+    let trimmed = bg.trim_end_matches('/');
+    let level_seg = trimmed.rsplit('/').next()?;
+    if level_seg.ends_with("i1") {
+        Some(HouseSize::Small)
+    } else if level_seg.ends_with("i2") {
+        Some(HouseSize::Medium)
+    } else if level_seg.ends_with("i3") {
+        Some(HouseSize::Large)
+    } else {
+        None
+    }
+}
+
 fn read_renovation_sheet(
     fast: &FastSqPack,
     pool: &mut SqPackReaderPool,
     active_lang: ExhLang,
 ) -> Result<Vec<RenovationEntry>> {
+    let mut territory_sizes: HashMap<u16, HouseSize> = HashMap::new();
+    let _ = read_sheet_rows(fast, pool, "TerritoryType", ExhLang::None, |row_id, r| {
+        if let Ok(tid) = u16::try_from(row_id)
+            && let Some(sz) = renovation_size_from_bg(&r.string(1))
+        {
+            territory_sizes.insert(tid, sz);
+        }
+    });
+
     let mut rows = Vec::with_capacity(24);
     read_sheet_rows(fast, pool, "HousingRenovation", active_lang, |row_id, r| {
         let Ok(id) = u16::try_from(row_id) else {
@@ -544,9 +567,14 @@ fn read_renovation_sheet(
         }
         let icon_id = u32::try_from(r.i32(1)).unwrap_or(0);
         let description = r.string(3).trim().to_owned();
+        let house_size = territory_sizes
+            .get(&territory_id)
+            .copied()
+            .or_else(|| renovation_row_size(id));
         rows.push(RenovationEntry {
             row_id: id,
             territory_id,
+            house_size,
             icon_id,
             name,
             description,

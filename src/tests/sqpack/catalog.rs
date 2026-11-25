@@ -220,7 +220,11 @@ fn assert_aquarium_vase_renovation_and_presets(catalog: &HousingCatalog) {
         );
     }
     assert_eq!(catalog.trim_id_for_item(0), None);
+    assert_renovations(catalog);
+    assert_vases_and_presets(catalog);
+}
 
+fn assert_renovations(catalog: &HousingCatalog) {
     assert_eq!(
         catalog.renovations.len(),
         21,
@@ -230,9 +234,23 @@ fn assert_aquarium_vase_renovation_and_presets(catalog: &HousingCatalog) {
     assert_eq!(catalog.renovations[20].row_id, 21);
     for reno in &catalog.renovations {
         assert!(reno.territory_id > 0 && reno.icon_id >= 82_101 && !reno.name.is_empty());
+        assert!(reno.house_size.is_some());
         let _ = &reno.description;
     }
+    for sz in [
+        crate::HouseSize::Small,
+        crate::HouseSize::Medium,
+        crate::HouseSize::Large,
+    ] {
+        assert_eq!(
+            catalog.renovations_for_size(sz).count(),
+            7,
+            "7.58 renovations_for_size({sz:?})"
+        );
+    }
+}
 
+fn assert_vases_and_presets(catalog: &HousingCatalog) {
     let flowers = catalog.material_choices_for_vase(1);
     let paintings = catalog.material_choices_for_vase(2);
     let wallpapers = catalog.material_choices_for_vase(3);

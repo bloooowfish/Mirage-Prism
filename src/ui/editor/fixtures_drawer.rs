@@ -2,7 +2,7 @@ use egui::{Color32, CornerRadius, Frame, Margin, PopupCloseBehavior, RichText, S
 
 use crate::catalog::HousingCatalog;
 use crate::catalog::search::fold_text;
-use crate::catalog::types::{FixtureEntry, FixtureSlotKind};
+use crate::catalog::types::{FixtureEntry, FixtureSlotKind, renovation_row_size};
 use crate::db::StoredHouseInterior;
 use crate::editor::document::EstateShellConfig;
 use crate::i18n::UiLanguage;
@@ -334,7 +334,7 @@ fn draw_shell_and_renovation_section(
                         reno_changed = true;
                     }
                     if let Some(cat) = catalog {
-                        for r in &cat.renovations {
+                        for r in cat.renovations_for_size(shell.size) {
                             if ui
                                 .selectable_value(
                                     &mut reno_id,
@@ -347,7 +347,9 @@ fn draw_shell_and_renovation_section(
                             }
                         }
                     } else {
-                        for id in 1..=21u16 {
+                        for id in
+                            (1..=21u16).filter(|&id| renovation_row_size(id) == Some(shell.size))
+                        {
                             if ui
                                 .selectable_value(
                                     &mut reno_id,

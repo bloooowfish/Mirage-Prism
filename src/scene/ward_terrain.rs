@@ -33,6 +33,7 @@ pub(super) struct DiscoveredWardPlot {
 pub(super) struct WardSurroundingsStats {
     pub terrain_plates_loaded: usize,
     pub skipped_house_instances: usize,
+    pub empty_neighbor_plots_loaded: usize,
 }
 
 /// Discovers the housing plots (`1..=60`) and their sizes in the given residential ward.
@@ -242,12 +243,19 @@ pub(super) fn load_ward_surroundings(
     let mut custom = ItemCustomContext::default();
 
     let terrain_plates_loaded = load_terrain_plates(builder, bg_name, &frame, &mut custom)?;
-    let skipped_house_instances =
-        load_ward_lgb_props(builder, lgb, lgb_bytes, &frame, &mut custom)?;
+    let (skipped_house_instances, empty_neighbor_plots_loaded) = load_ward_lgb_props(
+        builder,
+        target_plot.plot_number,
+        lgb,
+        lgb_bytes,
+        &frame,
+        &mut custom,
+    )?;
 
     Ok(WardSurroundingsStats {
         terrain_plates_loaded,
         skipped_house_instances,
+        empty_neighbor_plots_loaded,
     })
 }
 
@@ -301,13 +309,15 @@ fn load_terrain_plates(
 
 fn load_ward_lgb_props(
     builder: &mut SceneBuilder<'_>,
+    target_plot_number: u8,
     lgb: &Lgb,
     lgb_bytes: &[u8],
     frame: &WardFrame,
     custom: &mut ItemCustomContext,
-) -> Result<usize> {
+) -> Result<(usize, usize)> {
     let sg_overrides = extract_shared_group_overrides(lgb_bytes);
     let mut skipped_houses = 0usize;
+    let mut empty_neighbor_plots_loaded = 0usize;
 
     for chunk in &lgb.chunks {
         for layer in &chunk.layers {
@@ -321,11 +331,33 @@ fn load_ward_lgb_props(
                     if raw_sgb.is_empty() {
                         continue;
                     }
+                    let pos = obj.transform.translation;
                     if is_ward_house_sgb_path(&raw_sgb) {
                         skipped_houses += 1;
+                        if let Some((plot_num, _)) = parse_house_sgb_meta(&raw_sgb)
+                            && plot_num != target_plot_number
+                            && frame.includes_xz(pos[0], pos[2])
+                        {
+                            let plot_world_local =
+                                frame.plot_inv * transform_to_mat4(&obj.transform);
+                            match crate::scene::exterior::load_empty_plot_ground(
+                                builder,
+                                &raw_sgb,
+                                plot_world_local,
+                                layer_name,
+                                custom,
+                            ) {
+                                Ok(draws) if draws > 0 => empty_neighbor_plots_loaded += 1,
+                                Ok(_) => {}
+                                Err(err) => {
+                                    eprintln!(
+                                        "[ward] warning: empty plot ground {raw_sgb}: {err:#}"
+                                    );
+                                }
+                            }
+                        }
                         continue;
                     }
-                    let pos = obj.transform.translation;
                     if !frame.includes_xz(pos[0], pos[2]) {
                         continue;
                     }
@@ -351,7 +383,7 @@ fn load_ward_lgb_props(
             }
         }
     }
-    Ok(skipped_houses)
+    Ok((skipped_houses, empty_neighbor_plots_loaded))
 }
 
 fn load_ward_non_sg_instance(

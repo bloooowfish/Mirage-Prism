@@ -164,6 +164,13 @@ impl HousingCatalog {
         self.fixtures.iter().filter(move |f| f.kind == kind)
     }
 
+    /// Iterates `HousingRenovation` themes matching `size`.
+    pub fn renovations_for_size(&self, size: HouseSize) -> impl Iterator<Item = &RenovationEntry> {
+        self.renovations
+            .iter()
+            .filter(move |r| r.matches_size(size))
+    }
+
     pub fn active_united_exterior(
         &self,
         fixtures: &StoredHouseExterior,

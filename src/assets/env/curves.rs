@@ -59,6 +59,9 @@ pub(super) fn blend_evaluated_env(dst: &mut EvaluatedEnv, src: &EvaluatedEnv, t:
     dst.fog.fog_density = lerp(dst.fog.fog_density, src.fog.fog_density, t);
     dst.fog_enabled = dst.fog_enabled || (src.fog_enabled && t > 0.01);
     dst.wind_strength = lerp(dst.wind_strength, src.wind_strength, t);
+    dst.sky_sh_r = lerp4(dst.sky_sh_r, src.sky_sh_r, t);
+    dst.sky_sh_g = lerp4(dst.sky_sh_g, src.sky_sh_g, t);
+    dst.sky_sh_b = lerp4(dst.sky_sh_b, src.sky_sh_b, t);
     dst.glare_inputs = std::array::from_fn(|i| lerp(dst.glare_inputs[i], src.glare_inputs[i], t));
     dst.wetness_0 = lerp(dst.wetness_0, src.wetness_0, t);
     dst.wetness_1 = lerp(dst.wetness_1, src.wetness_1, t);

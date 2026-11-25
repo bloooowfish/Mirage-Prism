@@ -121,6 +121,9 @@ pub(super) fn extract_weather_preset_from_envb(
     for envs in &envb.envs {
         for sec in &envs.sections {
             if sec.owner_id == owner_id {
+                if preset.sky_set_id == 0 {
+                    preset.sky_set_id = u16::try_from(sec.section_parameter).unwrap_or(0);
+                }
                 for tl in &sec.timelines {
                     collect_timeline_element(&tl.data, &mut preset);
                 }
@@ -167,6 +170,11 @@ impl ZoneEnvironment {
     pub(super) fn apply_weather_preset(&mut self, preset: &ZoneWeatherPreset) {
         self.active_weather_slot = preset.slot;
         self.active_weather_id = preset.weather_id;
+        self.sky_set_id = preset.sky_set_id;
+        self.sky_sh_samples.clone_from(&preset.sky_sh_samples);
+        self.sky_sh_r = preset.sky_sh_r;
+        self.sky_sh_g = preset.sky_sh_g;
+        self.sky_sh_b = preset.sky_sh_b;
         if preset.has_amb {
             self.sky_vis_sh_l0 = preset.sky_vis_sh_l0;
             self.amb_keyframes = preset.amb_keyframes.clone();

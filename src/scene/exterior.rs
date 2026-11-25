@@ -4,8 +4,9 @@ use anyhow::{Context, Result, anyhow};
 use glam::{EulerRot, Mat4, Quat, Vec3, Vec4};
 use physis::Platform;
 use physis::ReadableFile;
-use physis::layer::{InstanceObject, Layer, LayerEntryData};
+use physis::layer::{InstanceObject, Layer, LayerEntryData, ModelCollisionType, Transformation};
 use physis::sgb::Sgb;
+use physis::string_heap::HeapString;
 
 use crate::assets::env::{ZoneEnvironment, load_zone_environment};
 use crate::assets::{GameAssets, normalize_path, read_i32, read_u32};
@@ -71,6 +72,161 @@ pub(crate) fn parse_house_sgb_part_table(
         }
     }
     Some(table)
+}
+
+/// Parses `SCN1` `f[11]` in a `*_house.sgb` and collects every housing-structure and fence
+/// `instance_id` across all house sizes so neighboring plots render only their empty flat plot ground.
+pub(crate) fn parse_house_sgb_all_building_ids(bytes: &[u8]) -> HashSet<u32> {
+    let mut ids = HashSet::new();
+    let Some(scn) = find_scn1_chunk(bytes) else {
+        return ids;
+    };
+    let Ok(f11) = read_i32(bytes, scn + 8 + 44) else {
+        return ids;
+    };
+    if f11 <= 0 {
+        return ids;
+    }
+    let Some(base11) = (scn + 8).checked_add(f11 as usize) else {
+        return ids;
+    };
+    let (Ok(tbl_rel), Ok(tbl_cnt_raw)) =
+        (read_i32(bytes, base11 + 32), read_u32(bytes, base11 + 36))
+    else {
+        return ids;
+    };
+    let Ok(tbl_cnt) = usize::try_from(tbl_cnt_raw) else {
+        return ids;
+    };
+    if tbl_rel <= 0 || tbl_cnt == 0 || tbl_cnt > 16 {
+        return ids;
+    }
+    let Some(tbl_off) = base11.checked_add(tbl_rel as usize) else {
+        return ids;
+    };
+    for i in 0..tbl_cnt {
+        let Some(row_base) = tbl_off.checked_add(i * 40) else {
+            break;
+        };
+        let (Ok(eoff_raw), Ok(ecnt_raw)) = (
+            read_u32(bytes, row_base + 32),
+            read_u32(bytes, row_base + 36),
+        ) else {
+            break;
+        };
+        let (Ok(eoff), Ok(ecnt)) = (usize::try_from(eoff_raw), usize::try_from(ecnt_raw)) else {
+            break;
+        };
+        let Some(entries_base) = row_base.checked_add(eoff) else {
+            break;
+        };
+        for j in 0..ecnt {
+            let Some(item_off) = entries_base.checked_add(j * 16) else {
+                break;
+            };
+            if let Ok(inst_id) = read_u32(bytes, item_off) {
+                ids.insert(inst_id);
+            }
+        }
+    }
+    ids
+}
+
+/// Loads only the empty flat plot ground pad (`*_toti*.mdl` and non-building pad geometry)
+/// from an unoccupied neighbor's `*_house.sgb`, omitting all houses, fences, and `_blank.sgb` VFX.
+pub(in crate::scene) fn load_empty_plot_ground(
+    builder: &mut SceneBuilder<'_>,
+    plot_sgb_path: &str,
+    plot_world_local: Mat4,
+    layer_name: &str,
+    custom: &mut ItemCustomContext,
+) -> Result<usize> {
+    let bytes = builder
+        .assets
+        .read_bytes(plot_sgb_path)
+        .with_context(|| format!("Failed reading empty plot SGB {plot_sgb_path}"))?;
+    let parsed = Sgb::from_existing(Platform::Win32, &bytes)
+        .map_err(|e| anyhow!("Failed parsing empty plot SGB {plot_sgb_path}: {e:?}"))?;
+    let suppressed = parse_house_sgb_all_building_ids(&bytes);
+    let member_overrides = extract_shared_group_overrides(&bytes);
+
+    let draws_before = builder.draw_items.len();
+    for section in &parsed.sections {
+        for lg in &section.layer_groups {
+            for layer in &lg.layers {
+                let eff_layer = if layer.header.name.value.is_empty() {
+                    layer_name
+                } else {
+                    layer.header.name.value.as_str()
+                };
+                for obj in &layer.objects {
+                    if suppressed.contains(&obj.instance_id) {
+                        continue;
+                    }
+                    let obj_rot = Quat::from_euler(
+                        EulerRot::XYZ,
+                        obj.transform.rotation[0],
+                        obj.transform.rotation[1],
+                        obj.transform.rotation[2],
+                    );
+                    let obj_local = Mat4::from_scale_rotation_translation(
+                        Vec3::from(obj.transform.scale),
+                        obj_rot,
+                        Vec3::from(obj.transform.translation),
+                    );
+                    let combined = plot_world_local * obj_local;
+                    match &obj.data {
+                        LayerEntryData::BgPart(bg) => {
+                            if !bg.visible || bg.asset_path.value.is_empty() {
+                                continue;
+                            }
+                            let (scale, rot, translation) =
+                                combined.to_scale_rotation_translation();
+                            let (rx, ry, rz) = rot.normalize().to_euler(EulerRot::XYZ);
+                            let mut stripped = bg.clone();
+                            stripped.collision_type = ModelCollisionType::None;
+                            stripped.collision_asset_path = HeapString::default();
+                            let transformed = InstanceObject {
+                                instance_id: obj.instance_id,
+                                name: obj.name.clone(),
+                                transform: Transformation {
+                                    translation: translation.to_array(),
+                                    rotation: [rx, ry, rz],
+                                    scale: scale.to_array(),
+                                },
+                                data: LayerEntryData::BgPart(stripped),
+                            };
+                            builder.process_plot_shell_instance(&transformed, eff_layer, custom)?;
+                        }
+                        LayerEntryData::SharedGroup(sg) => {
+                            let raw_sgb = normalize_path(&sg.asset_path.value);
+                            if raw_sgb.is_empty() || raw_sgb.contains("_blank.sgb") {
+                                continue;
+                            }
+                            let inherited = InheritanceContext::exterior_part(
+                                combined,
+                                0,
+                                SceneOwner::Shell,
+                                eff_layer,
+                            );
+                            if let Err(err) = builder.instantiate_sgb(
+                                &raw_sgb,
+                                custom,
+                                inherited,
+                                member_overrides.get(&obj.instance_id),
+                            ) {
+                                eprintln!(
+                                    "[ward] warning: empty plot shared group {raw_sgb}: {err:#}"
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    Ok(builder.draw_items.len().saturating_sub(draws_before))
 }
 
 pub(super) fn build_exterior_studio_scene(
@@ -164,12 +320,13 @@ fn build_ward_exterior_scene(
     )?;
 
     let summary = format!(
-        "exterior ward ({district:?} plot #{} {:?}) | total={} draws (plot={}, plates={}, skipped_houses={}), objects={}, lights={}",
+        "exterior ward ({district:?} plot #{} {:?}) | total={} draws (plot={}, plates={}, empty_plots={}, skipped_houses={}), objects={}, lights={}",
         target_plot.plot_number,
         input.size,
         builder.draw_items.len(),
         plot_draw_count,
         stats.terrain_plates_loaded,
+        stats.empty_neighbor_plots_loaded,
         stats.skipped_house_instances,
         input.objects.len(),
         builder.point_lights.len(),

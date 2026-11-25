@@ -760,7 +760,7 @@ fn max_sh_norm_3(a: [f32; 4], b: [f32; 4], c: [f32; 4]) -> f32 {
 }
 
 fn build_ambient_sky_header(
-    zone_env: &ZoneEnvironment,
+    _zone_env: &ZoneEnvironment,
     eval_env: &EvaluatedEnv,
     view: Mat4,
     level_scale: f32,
@@ -776,19 +776,19 @@ fn build_ambient_sky_header(
     ];
     let mut sky_r = sh_to_view_vec(
         view,
-        zone_env.sky_sh_r,
+        eval_env.sky_sh_r,
         amb_scale_sq * env_level,
         extra_sq[0],
     );
     let mut sky_g = sh_to_view_vec(
         view,
-        zone_env.sky_sh_g,
+        eval_env.sky_sh_g,
         amb_scale_sq * env_level,
         extra_sq[1],
     );
     let mut sky_b = sh_to_view_vec(
         view,
-        zone_env.sky_sh_b,
+        eval_env.sky_sh_b,
         amb_scale_sq * env_level,
         extra_sq[2],
     );
