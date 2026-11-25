@@ -1421,3 +1421,165 @@ fn sqpack_meadow_studio_builds_terrain_and_forest_cleanly() {
         );
     }
 }
+
+#[test]
+fn sqpack_envb_rain_and_snow_timelines_and_studio_weather_availability() {
+    use crate::db::{StoredHouseExterior, StoredHouseInterior};
+    use crate::editor::scene_adapter::SceneInput;
+    use crate::scene::ids::{
+        ExteriorEntrance, ExteriorSurroundings, HouseSize, HousingDistrict, ZoneScope,
+    };
+
+    if !game_dir().exists() {
+        return;
+    }
+    let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
+    let input = SceneInput {
+        territory_id: HousingDistrict::LavenderBeds.ward_territory_id(),
+        scope: ZoneScope::Exterior,
+        size: HouseSize::Large,
+        is_single_room: false,
+        light_level: 0,
+        enable_ssao: true,
+        interior: StoredHouseInterior::default(),
+        exterior: StoredHouseExterior::default(),
+        exterior_entrance: ExteriorEntrance::FrontCenter,
+        exterior_surroundings: ExteriorSurroundings::MeadowStudio,
+        objects: Vec::new(),
+    };
+    let mut scene = Scene::build_from_input(&mut assets, &input).expect("build MeadowStudio");
+    assert!(
+        scene.weather_catalog.supports(7),
+        "MeadowStudio must expose Rain (7)"
+    );
+    assert!(
+        scene.weather_catalog.supports(15),
+        "MeadowStudio must expose Snow (15)"
+    );
+
+    assert!(scene.env.select_weather(7));
+    println!(
+        "Lavender Beds Rain(7) rain_keys={} snow_keys={} first={:?}",
+        scene.env.rain_keys.len(),
+        scene.env.snow_keys.len(),
+        scene.env.rain_keys.first()
+    );
+    let rain_eval = scene.env.evaluate(12.0);
+    assert!(
+        rain_eval.rain_density > 0.2,
+        "Rain weather must evaluate non-zero rain_density, got {}",
+        rain_eval.rain_density
+    );
+    assert!(rain_eval.snow_density < 1e-4);
+
+    assert!(scene.env.select_weather(15));
+    println!(
+        "Empyreum Snow(15) rain_keys={} snow_keys={} first={:?}",
+        scene.env.rain_keys.len(),
+        scene.env.snow_keys.len(),
+        scene.env.snow_keys.first()
+    );
+    let snow_eval = scene.env.evaluate(12.0);
+    assert!(
+        snow_eval.snow_density > 0.2,
+        "Snow weather must evaluate non-zero snow_density, got {}",
+        snow_eval.snow_density
+    );
+    assert!(snow_eval.rain_density < 1e-4);
+}
+
+#[test]
+fn sqpack_makeplace_json_roundtrip_with_real_catalog() {
+    use crate::catalog::HousingCatalog;
+    use crate::catalog::types::FixtureSlotKind;
+    use crate::editor::document::{PlacedObject, PresetDocument, PresetId, Transform3D};
+    use crate::editor::interchange::{decode_preset_json, encode_preset_json};
+    use crate::scene::ids::{HouseSize, HousingDistrict, ZoneScope};
+
+    if !game_dir().exists() {
+        return;
+    }
+    let assets = GameAssets::open(game_dir()).expect("open SqPack for catalog");
+    let catalog =
+        HousingCatalog::build_from_sqpack(&assets.fast_sqpack(), None).expect("build catalog");
+
+    let indoor_entry = catalog
+        .furniture
+        .iter()
+        .find(|f| f.domain == ZoneScope::Interior && f.item_id > 0 && f.dye_count > 0)
+        .expect("dyeable indoor item");
+    let stain_entry = catalog
+        .stains
+        .iter()
+        .find(|s| s.id > 0 && s.is_housing_applicable)
+        .expect("housing stain");
+    let mat_choice = catalog
+        .material_choices
+        .iter()
+        .find(|m| m.item_id > 0)
+        .expect("material choice");
+    let roof_fix = catalog
+        .fixtures_by_kind(FixtureSlotKind::Roof)
+        .find(|f| f.item_id > 0)
+        .expect("roof fixture");
+
+    let mut doc = PresetDocument::new_blank(
+        PresetId::new("sqpack-mp-rt").unwrap(),
+        "SqPack MP Roundtrip".to_owned(),
+        HouseSize::Large,
+        HousingDistrict::Shirogane,
+        1_700_500_000,
+    );
+    let obj_id = doc.allocate_object_id();
+    doc.interior.furniture.push(PlacedObject {
+        id: obj_id,
+        catalog_id: indoor_entry.catalog_id,
+        item_id: indoor_entry.item_id,
+        transform: Transform3D {
+            pos: [2.5, 1.25, -4.0],
+            rotation_rad: -0.9,
+        },
+        stain: stain_entry.id,
+        material_item_key: mat_choice.vase_flower_row_id,
+        ..PlacedObject::default()
+    });
+    let ext = doc.exterior.get_or_insert_with(Default::default);
+    ext.fixtures.roof_id = roof_fix.fixture_id;
+
+    let encoded = encode_preset_json(&doc, Some(&catalog)).expect("encode MP JSON");
+    let mut stripped: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+    stripped["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("miragePrism");
+    stripped["interiorFurniture"][0]["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("miragePrism");
+
+    let reimported = decode_preset_json(
+        &stripped.to_string(),
+        Some("SqPack MP Stripped"),
+        Some(&catalog),
+    )
+    .expect("reimport stripped MP JSON");
+
+    assert_eq!(reimported.shell.size, HouseSize::Large);
+    assert_eq!(reimported.shell.district, HousingDistrict::Shirogane);
+    assert_eq!(reimported.interior.furniture.len(), 1);
+    let recovered = &reimported.interior.furniture[0];
+    assert_eq!(recovered.catalog_id, indoor_entry.catalog_id);
+    assert_eq!(recovered.item_id, indoor_entry.item_id);
+    assert_eq!(recovered.stain, stain_entry.id);
+    assert_eq!(recovered.material_item_key, mat_choice.vase_flower_row_id);
+    assert!(
+        (recovered.transform.pos[0] - 2.5).abs() < 1e-4
+            && (recovered.transform.pos[1] - 1.25).abs() < 1e-4
+            && (recovered.transform.pos[2] - (-4.0)).abs() < 1e-4
+    );
+    assert!((recovered.transform.rotation_rad - (-0.9)).abs() < 1e-3);
+    assert_eq!(
+        reimported.exterior.as_ref().unwrap().fixtures.roof_id,
+        roof_fix.fixture_id
+    );
+}

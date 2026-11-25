@@ -3,7 +3,8 @@ use super::lighting_keys::{
 };
 use super::{
     AmbSlotData, ColorFilterKey, DAY_SECONDS, FakeSpecularKey, FogKey, GlobalLightingKey,
-    LightShaftKey, ToneMapKey, WetnessKey, WindKey, ZoneEnvironment, ZoneWeatherPreset,
+    LightShaftKey, PrecipitationKey, ToneMapKey, WetnessKey, WindKey, ZoneEnvironment,
+    ZoneWeatherPreset,
 };
 use physis::envb::Envb;
 use physis::envs::EnvTimelineElement;
@@ -45,6 +46,8 @@ pub fn apply_envb_for_weather(
     env.glare.extend(collected.glare);
     env.wetness_keys.extend(collected.wetness_keys);
     env.lightshaft_keys.extend(collected.lightshaft_keys);
+    env.rain_keys.extend(collected.rain_keys);
+    env.snow_keys.extend(collected.snow_keys);
     sort_env_keys(env);
     env.refresh_noon_summary();
 }
@@ -191,6 +194,8 @@ impl ZoneEnvironment {
         self.glare.clone_from(&preset.glare);
         self.wetness_keys = preset.wetness_keys.clone();
         self.lightshaft_keys = preset.lightshaft_keys.clone();
+        self.rain_keys = preset.rain_keys.clone();
+        self.snow_keys = preset.snow_keys.clone();
         self.refresh_noon_summary();
 
         for sp in &mut self.env_spaces {
@@ -259,6 +264,8 @@ fn collect_timeline_element(data: &EnvTimelineElement, out: &mut ZoneWeatherPres
             out.glare.collect_surface(list);
         }
         EnvTimelineElement::Starfield(list) => out.glare.collect_sky(list),
+        EnvTimelineElement::Rain(list) => collect_precipitation(list, &mut out.rain_keys),
+        EnvTimelineElement::Snow(list) => collect_precipitation(list, &mut out.snow_keys),
         EnvTimelineElement::LightShaft(list) => {
             collect_light_shaft(list, &mut out.lightshaft_keys);
         }
@@ -292,6 +299,12 @@ fn sort_preset_keys(preset: &mut ZoneWeatherPreset) {
     preset
         .lightshaft_keys
         .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    preset
+        .rain_keys
+        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    preset
+        .snow_keys
+        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
 }
 
 fn sort_env_keys(env: &mut ZoneEnvironment) {
@@ -311,6 +324,10 @@ fn sort_env_keys(env: &mut ZoneEnvironment) {
     env.wetness_keys
         .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
     env.lightshaft_keys
+        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    env.rain_keys
+        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+    env.snow_keys
         .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
 }
 
@@ -601,6 +618,26 @@ fn collect_wetness(list: &[physis::envs::Wetness], out: &mut Vec<WetnessKey>) {
             time_sec: wt.time.rem_euclid(DAY_SECONDS),
             world_wetness_0: w0,
             world_wetness_1: w1,
+        });
+    }
+}
+
+fn collect_precipitation(list: &[physis::envs::WeatherParticles], out: &mut Vec<PrecipitationKey>) {
+    let sane = |v: f32, lo: f32, hi: f32| {
+        if v.is_finite() { v.clamp(lo, hi) } else { lo }
+    };
+    for p in list {
+        out.push(PrecipitationKey {
+            time_sec: if p.time.is_finite() {
+                p.time.rem_euclid(DAY_SECONDS)
+            } else {
+                0.0
+            },
+            density: sane(p.density, 0.0, 50.0),
+            oscillation_spread: sane(p.oscillation_spread, 0.0, 10.0),
+            oscillation_frequency: sane(p.oscillation_frequency, 0.0, 10.0),
+            color_rgb: color_linear(&p.color),
+            color_intensity: sane(p.color.intensity, 0.0, 4.0),
         });
     }
 }

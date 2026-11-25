@@ -37,7 +37,7 @@ use crate::assets::GameAssets;
 use crate::cli::{CliArgs, default_camera, parse_args};
 use crate::db::load_estate_full;
 use crate::editor::document::{PresetDocument, PresetId};
-use crate::editor::interchange::{NativeMprismCodec, PresetCodec};
+use crate::editor::interchange::decode_preset_json;
 use crate::editor::repo::{PresetRepository, current_unix_seconds, resolve_presets_root};
 use crate::editor::scene_adapter::{SceneInput, preset_from_full_estate};
 use crate::renderer::{GtaoQuality, RenderOptions, Renderer};
@@ -79,7 +79,16 @@ fn load_preset_from_spec(spec: &str, repo: &PresetRepository) -> Result<PresetDo
     if as_path.is_file() {
         let raw = std::fs::read_to_string(as_path)
             .with_context(|| format!("Reading preset file {}", as_path.display()))?;
-        return NativeMprismCodec.decode(&raw);
+        let fallback_name = as_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|n| {
+                n.strip_suffix(".mprism.json")
+                    .or_else(|| n.strip_suffix(".json"))
+                    .unwrap_or(n)
+            })
+            .filter(|s| !s.is_empty());
+        return decode_preset_json(&raw, fallback_name, None);
     }
     let id = PresetId::new(spec)
         .with_context(|| format!("Invalid preset ID or missing file '{spec}'"))?;

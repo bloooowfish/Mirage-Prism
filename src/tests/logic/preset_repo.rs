@@ -110,7 +110,7 @@ fn repo_crud_size_subdirs_size_migration_save_as_duplicate_and_metadata() {
     );
     assert_eq!(
         repo.get_summary(&small_id).unwrap().relative_path,
-        format!("large/{}.mprism.json", small_id.as_str())
+        format!("large/{}.json", small_id.as_str())
     );
 
     // save_as & duplicate create distinct IDs and files.
@@ -471,7 +471,7 @@ fn repo_query_filtering_sorting_and_json_export_import_round_trip() {
     assert_eq!(count_desc[0].interior_count, 3);
 
     // Export & import JSON round-trip (allocates fresh ID on collision, sets ImportedFile source).
-    let export_path = tmp.path().join("exported.mprism.json");
+    let export_path = tmp.path().join("exported.json");
     repo.export_json_file(&p1, &export_path).unwrap();
     assert!(export_path.is_file());
 

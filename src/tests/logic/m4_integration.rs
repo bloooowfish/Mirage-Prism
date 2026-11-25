@@ -420,7 +420,7 @@ fn m4_lifecycle_crash_recovery_size_migration_trash_and_export_preserve_exterior
     let mut doc = build_rich_dual_scope_document(id.clone(), 1_700_100_000);
     let expected_exterior = doc.exterior.clone().expect("exterior must be populated");
 
-    // 1. Portable save into `<root>/large/<id>.mprism.json` and clean reload.
+    // 1. Portable save into `<root>/large/<id>.json` and clean reload.
     let large_path = repo.save(&mut doc, 1_700_100_010).unwrap();
     assert_eq!(large_path, repo.preset_path_for(&id, HouseSize::Large));
     assert!(large_path.is_file());

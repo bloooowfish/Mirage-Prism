@@ -87,6 +87,37 @@ impl Renderer {
         Ok(())
     }
 
+    fn render_precipitation_pass(&mut self, frame: &FrameInputs<'_>) -> Result<usize> {
+        let is_indoor = frame.options.is_indoor || self.scene_gpu.env.is_indoor_housing;
+        if is_indoor || (frame.eval_env.rain_density <= 1e-3 && frame.eval_env.snow_density <= 1e-3)
+        {
+            return Ok(0);
+        }
+        if self.precipitation.is_none() {
+            self.precipitation = Some(super::precipitation::PrecipitationPass::new(
+                &self.gpu.device,
+            )?);
+        }
+        if let Some(precip) = self.precipitation.as_ref() {
+            let params = super::precipitation::PrecipitationDrawParams {
+                ctx: &self.gpu.ctx,
+                hdr_rtv: &self.gpu.targets.hdr_rtv,
+                depth_dsv: &self.gpu.targets.depth_dsv,
+                ds_depth_read_only: &self.states.ds_depth_read_only,
+                bs_alpha_hdr: &self.states.bs_alpha_hdr,
+                rs_cull_none: &self.states.raster.cull_none,
+                camera: frame.camera,
+                eval_env: frame.eval_env,
+                vp_mat: frame.vp_mat,
+                elapsed_sec: frame.elapsed_sec,
+                hdr_scale: frame.hdr_scale,
+                is_indoor,
+            };
+            return precip.draw(&params);
+        }
+        Ok(0)
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "remediation: split the legacy D3D11 pass and binding ownership"
@@ -1149,6 +1180,9 @@ impl Renderer {
             options.enable_dof,
         )?;
         self.profile_end(ProfilePass::VfxForward);
+
+        // 7f. Outdoor weather precipitation (rain / snow) -> HDR
+        self.scratch.last_draw_calls += self.render_precipitation_pass(frame)?;
         Ok(())
     }
 

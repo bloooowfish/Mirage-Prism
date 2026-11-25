@@ -131,6 +131,18 @@ pub(super) fn pack_sky_cb(
     horizon = lerp3(horizon, [0.84, 0.44, 0.22], twilight * 0.45);
     let mut ground = lerp3([0.012, 0.016, 0.024], [0.25, 0.30, 0.35], day.powf(0.60));
 
+    let precip_overcast = eval_env
+        .rain_density
+        .max(eval_env.snow_density)
+        .clamp(0.0, 1.0);
+    if precip_overcast > 1e-3 {
+        let overcast_zenith = lerp3([0.014, 0.018, 0.026], [0.24, 0.29, 0.35], day.powf(0.55));
+        let overcast_horizon = lerp3([0.024, 0.028, 0.036], [0.42, 0.47, 0.54], day.powf(0.55));
+        let cloud_blend = (precip_overcast * 0.72).clamp(0.0, 0.72);
+        zenith = lerp3(zenith, overcast_zenith, cloud_blend);
+        horizon = lerp3(horizon, overcast_horizon, cloud_blend * 0.85);
+    }
+
     // Blend authentic zone sky SH L0 tint when present.
     let sky_l0 = sanitize_rgb(
         [
@@ -190,11 +202,12 @@ pub(super) fn pack_sky_cb(
     } else {
         [0.55, 0.68, 0.92]
     };
-    let sun_strength = if eval_env.is_day {
+    let base_sun_strength = if eval_env.is_day {
         0.55 + 0.45 * day
     } else {
         0.22
     };
+    let sun_strength = base_sun_strength * (1.0 - precip_overcast * 0.75);
     let horizon_warmth = if eval_env.is_day {
         0.16 + 0.48 * twilight
     } else {

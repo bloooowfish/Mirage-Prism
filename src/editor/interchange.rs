@@ -3,7 +3,9 @@ use std::fmt::Write as _;
 
 use anyhow::Result;
 
+use crate::catalog::HousingCatalog;
 use crate::editor::document::PresetDocument;
+use crate::editor::makeplace::{decode_preset_json as decode_mp_or_legacy, encode_makeplace_json};
 use crate::scene::ids::ZoneScope;
 
 pub trait PresetCodec {
@@ -11,20 +13,31 @@ pub trait PresetCodec {
     fn decode(&self, raw: &str) -> Result<PresetDocument>;
 }
 
+pub fn encode_preset_json(
+    doc: &PresetDocument,
+    catalog: Option<&HousingCatalog>,
+) -> Result<String> {
+    encode_makeplace_json(doc, catalog)
+}
+
+pub fn decode_preset_json(
+    raw: &str,
+    fallback_name: Option<&str>,
+    catalog: Option<&HousingCatalog>,
+) -> Result<PresetDocument> {
+    decode_mp_or_legacy(raw, fallback_name, catalog)
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NativeMprismCodec;
 
 impl PresetCodec for NativeMprismCodec {
     fn encode(&self, doc: &PresetDocument) -> Result<String> {
-        let mut copy = doc.clone();
-        copy.validate_and_sanitize()?;
-        Ok(serde_json::to_string_pretty(&copy)?)
+        encode_makeplace_json(doc, None)
     }
 
     fn decode(&self, raw: &str) -> Result<PresetDocument> {
-        let mut doc: PresetDocument = serde_json::from_str(raw)?;
-        doc.validate_and_sanitize()?;
-        Ok(doc)
+        decode_mp_or_legacy(raw, None, None)
     }
 }
 

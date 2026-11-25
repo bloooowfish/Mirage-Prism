@@ -198,6 +198,17 @@ impl ZoneEnvironment {
 
         let (lightshaft_color, _lightshaft_scale, lightshaft_present) = self.lightshaft(time_sec);
 
+        let (rain_density, rain_color, snow_density, snow_color, snow_sway_spread, snow_sway_freq) =
+            if self.is_indoor_housing {
+                (0.0, [0.78, 0.84, 0.92], 0.0, [0.95, 0.97, 1.0], 0.0, 0.0)
+            } else {
+                evaluate_precipitation(
+                    self.active_weather_id,
+                    self.rain(time_sec),
+                    self.snow(time_sec),
+                )
+            };
+
         EvaluatedEnv {
             sun_dir,
             celestial_light_ray,
@@ -252,6 +263,12 @@ impl ZoneEnvironment {
             #[cfg(test)]
             lightshaft_scale: _lightshaft_scale,
             lightshaft_present,
+            rain_density,
+            rain_color,
+            snow_density,
+            snow_color,
+            snow_sway_spread,
+            snow_sway_freq,
         }
     }
 
@@ -327,4 +344,60 @@ impl ZoneEnvironment {
         }
         out
     }
+}
+
+fn normalize_rain_density(raw: f32) -> f32 {
+    if raw <= 1e-4 {
+        0.0
+    } else if raw > 2.0 {
+        (raw / 10.0).clamp(0.45, 1.0)
+    } else {
+        (raw * 1.15).clamp(0.45, 1.0)
+    }
+}
+
+fn normalize_snow_density(raw: f32) -> f32 {
+    if raw <= 1e-4 {
+        0.0
+    } else if raw > 2.0 {
+        (raw / 10.0).clamp(0.45, 1.0)
+    } else {
+        (raw * 3.0).clamp(0.45, 1.0)
+    }
+}
+
+fn evaluate_precipitation(
+    active_weather_id: u16,
+    rain: super::PrecipitationKey,
+    snow: super::PrecipitationKey,
+) -> (f32, [f32; 3], f32, [f32; 3], f32, f32) {
+    const DEFAULT_RAIN: [f32; 3] = [0.78, 0.85, 0.94];
+    const DEFAULT_SNOW: [f32; 3] = [0.95, 0.97, 1.0];
+
+    let rain_density = if rain.density > 1e-4 {
+        normalize_rain_density(rain.density)
+    } else {
+        match active_weather_id {
+            7 => 0.65,
+            8 | 10 => 1.0,
+            _ => 0.0,
+        }
+    };
+    let snow_density = if snow.density > 1e-4 {
+        normalize_snow_density(snow.density)
+    } else {
+        match active_weather_id {
+            15 => 0.65,
+            16 => 1.0,
+            _ => 0.0,
+        }
+    };
+    (
+        rain_density,
+        DEFAULT_RAIN,
+        snow_density,
+        DEFAULT_SNOW,
+        snow.oscillation_spread,
+        snow.oscillation_frequency,
+    )
 }

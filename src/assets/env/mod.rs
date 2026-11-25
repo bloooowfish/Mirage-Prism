@@ -168,6 +168,16 @@ pub struct LightShaftKey {
     pub param: f32,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PrecipitationKey {
+    pub time_sec: f32,
+    pub density: f32,
+    pub oscillation_spread: f32,
+    pub oscillation_frequency: f32,
+    pub color_rgb: [f32; 3],
+    pub color_intensity: f32,
+}
+
 #[derive(Clone, Debug)]
 pub struct EvaluatedEnv {
     pub sun_dir: Vec3,
@@ -227,6 +237,12 @@ pub struct EvaluatedEnv {
     #[cfg(test)]
     pub lightshaft_scale: f32,
     pub lightshaft_present: bool,
+    pub rain_density: f32,
+    pub rain_color: [f32; 3],
+    pub snow_density: f32,
+    pub snow_color: [f32; 3],
+    pub snow_sway_spread: f32,
+    pub snow_sway_freq: f32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -270,6 +286,8 @@ pub struct ZoneWeatherPreset {
     pub(crate) glare: GlareTimeline,
     pub wetness_keys: Vec<WetnessKey>,
     pub lightshaft_keys: Vec<LightShaftKey>,
+    pub rain_keys: Vec<PrecipitationKey>,
+    pub snow_keys: Vec<PrecipitationKey>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -438,6 +456,8 @@ pub struct ZoneEnvironment {
     pub(crate) glare: GlareTimeline,
     pub wetness_keys: Vec<WetnessKey>,
     pub lightshaft_keys: Vec<LightShaftKey>,
+    pub rain_keys: Vec<PrecipitationKey>,
+    pub snow_keys: Vec<PrecipitationKey>,
     pub weather_presets: Vec<ZoneWeatherPreset>,
 }
 
@@ -496,6 +516,8 @@ impl Default for ZoneEnvironment {
             glare: GlareTimeline::default(),
             wetness_keys: Vec::new(),
             lightshaft_keys: Vec::new(),
+            rain_keys: Vec::new(),
+            snow_keys: Vec::new(),
             weather_presets: Vec::new(),
         };
         let noon = env.evaluate(12.0);

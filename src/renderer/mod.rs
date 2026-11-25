@@ -26,6 +26,7 @@ pub mod omni_shadow;
 mod params;
 mod passes;
 pub mod posteffect;
+mod precipitation;
 mod profiler;
 pub mod shaders;
 mod sky_pass;
@@ -159,6 +160,7 @@ pub struct Renderer {
     water_caustics: WaterCausticsPipeline,
     shaders: ShaderCache,
     sky: Option<sky_pass::SkyPass>,
+    precipitation: Option<precipitation::PrecipitationPass>,
     native: NativePasses,
     gtao: GtaoPass,
     omni_shadows: OmniShadowBank,
@@ -398,6 +400,7 @@ impl Renderer {
             water_caustics,
             shaders,
             sky: None,
+            precipitation: None,
             native,
             gtao,
             omni_shadows,

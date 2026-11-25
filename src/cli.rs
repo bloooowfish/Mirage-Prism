@@ -98,7 +98,7 @@ OPTIONS:
                          (default: {DEFAULT_GAME_DIR})
   --db <path>            SQLite world.db path (default: {DEFAULT_DB_PATH})
   --presets-dir <path>   Override portable presets directory (default: <exe_dir>/presets)
-  --preset <id_or_path>  Open a preset by ID or .mprism.json file path on startup
+  --preset <id_or_path>  Open a preset by ID or MakePlace/Mirage JSON path on startup
   --estate <id>          land_ident from housing_estates (default: 34000003)
   --territory <id>       Override TerritoryType ID (e.g. 1251)
   --table-only           Render single furniture item only (no house shell)

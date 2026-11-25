@@ -541,12 +541,16 @@ impl EditorRuntime {
             EditorUiCommand::SavePreset => self.save_active_preset(),
             EditorUiCommand::SavePresetAs { new_name } => {
                 let lang = self.ui_state.ui_lang;
+                let mut cloned = self.session.document.clone();
+                cloned.meta.id = self.repo.allocate_unique_id(&new_name);
+                cloned.meta.name = new_name;
+                cloned.meta.created_at_unix = now_unix;
                 match self
                     .repo
-                    .save_as(&self.session.document, new_name, now_unix)
+                    .save_with_catalog(&mut cloned, self.catalog.as_deref(), now_unix)
                 {
-                    Ok(saved) => {
-                        self.session.document.meta = saved.meta;
+                    Ok(_) => {
+                        self.session.document.meta = cloned.meta;
                         self.session.mark_saved();
                         let name = self.session.document.meta.name.clone();
                         let interior = self.session.budget_status(ZoneScope::Interior);
@@ -683,7 +687,9 @@ impl EditorRuntime {
                 if renovation_row_id > 0 {
                     doc.shell.renovation_row_id = renovation_row_id;
                     doc.interior.fixtures.renovation_row_id = renovation_row_id;
-                    let _ = self.repo.save(&mut doc, now_unix);
+                    let _ =
+                        self.repo
+                            .save_with_catalog(&mut doc, self.catalog.as_deref(), now_unix);
                 }
                 self.switch_active_preset(doc, true, env.renderer, env.assets, env.options);
             }
@@ -761,14 +767,21 @@ impl EditorRuntime {
 
     fn import_json_now(&mut self, now_unix: u64, env: &mut CommandDispatchEnv<'_>) {
         let filters = [FileFilter {
-            label: "Mirage Prism Preset (*.mprism.json)",
-            pattern: "*.mprism.json;*.json",
+            label: "Housing Layout JSON (*.json)",
+            pattern: "*.json;*.mprism.json",
         }];
-        let Some(path) = open_file_dialog(Some(env.hwnd), "프리셋 JSON 가져오기", &filters, None)
-        else {
+        let Some(path) = open_file_dialog(
+            Some(env.hwnd),
+            "프리셋 / MakePlace JSON 가져오기",
+            &filters,
+            None,
+        ) else {
             return;
         };
-        match self.repo.import_json_file(&path, now_unix) {
+        match self
+            .repo
+            .import_json_file_with_catalog(&path, self.catalog.as_deref(), now_unix)
+        {
             Ok(doc) => self.switch_active_preset(doc, true, env.renderer, env.assets, env.options),
             Err(err) => self.show_toast(format!("JSON 가져오기 실패: {err}")),
         }
@@ -785,22 +798,25 @@ impl EditorRuntime {
             },
             _ => self.session.document.clone(),
         };
-        let default_name = format!("{}.mprism.json", doc.meta.id.as_str());
+        let default_name = format!("{}.json", doc.meta.id.as_str());
         let filters = [FileFilter {
-            label: "Mirage Prism Preset (*.mprism.json)",
-            pattern: "*.mprism.json",
+            label: "MakePlace / Mirage Prism JSON (*.json)",
+            pattern: "*.json",
         }];
         let Some(dst) = save_file_dialog(
             Some(hwnd),
-            "프리셋 JSON 내보내기",
+            "프리셋 / MakePlace JSON 내보내기",
             &filters,
-            Some("mprism.json"),
+            Some("json"),
             Some(&default_name),
             None,
         ) else {
             return;
         };
-        match self.repo.export_json_file(&doc, &dst) {
+        match self
+            .repo
+            .export_json_file_with_catalog(&doc, self.catalog.as_deref(), &dst)
+        {
             Ok(()) => self.show_toast(format!("내보내기 완료: {}", dst.display())),
             Err(err) => self.show_toast(format!("내보내기 실패: {err}")),
         }

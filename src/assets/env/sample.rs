@@ -1,7 +1,7 @@
 use super::curves::{lerp, lerp3, lerp4, sample_cyclic};
 use super::{
     AmbKeyframe, ColorFilterKey, FakeSpecularKey, FogKey, GlobalLightingKey, LightShaftKey,
-    ToneMapKey, WetnessKey, WindKey, ZoneEnvironment,
+    PrecipitationKey, ToneMapKey, WetnessKey, WindKey, ZoneEnvironment,
 };
 use glam::Vec3;
 
@@ -230,6 +230,14 @@ impl ZoneEnvironment {
         }
     }
 
+    pub(super) fn rain(&self, time_sec: f32) -> PrecipitationKey {
+        sample_precipitation(&self.rain_keys, time_sec)
+    }
+
+    pub(super) fn snow(&self, time_sec: f32) -> PrecipitationKey {
+        sample_precipitation(&self.snow_keys, time_sec)
+    }
+
     pub(super) fn lightshaft(&self, time_sec: f32) -> ([f32; 3], f32, bool) {
         if !self.lightshaft_keys.is_empty() {
             let ls = sample_cyclic(&self.lightshaft_keys, time_sec, |a, b, t| LightShaftKey {
@@ -283,4 +291,18 @@ impl ZoneEnvironment {
             fake_specular_count,
         )
     }
+}
+
+fn sample_precipitation(keys: &[PrecipitationKey], time_sec: f32) -> PrecipitationKey {
+    if keys.is_empty() {
+        return PrecipitationKey::default();
+    }
+    sample_cyclic(keys, time_sec, |a, b, t| PrecipitationKey {
+        time_sec: 0.0,
+        density: lerp(a.density, b.density, t),
+        oscillation_spread: lerp(a.oscillation_spread, b.oscillation_spread, t),
+        oscillation_frequency: lerp(a.oscillation_frequency, b.oscillation_frequency, t),
+        color_rgb: lerp3(a.color_rgb, b.color_rgb, t),
+        color_intensity: lerp(a.color_intensity, b.color_intensity, t),
+    })
 }

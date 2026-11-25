@@ -750,7 +750,11 @@ impl EditorRuntime {
     pub(super) fn save_active_preset(&mut self) {
         let now_unix = current_unix_seconds();
         let lang = self.ui_state.ui_lang;
-        match self.repo.save(&mut self.session.document, now_unix) {
+        match self.repo.save_with_catalog(
+            &mut self.session.document,
+            self.catalog.as_deref(),
+            now_unix,
+        ) {
             Ok(_) => {
                 self.session.mark_saved();
                 self.autosave.reset(self.session.history.current_revision());

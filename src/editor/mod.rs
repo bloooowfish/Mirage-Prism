@@ -6,6 +6,7 @@ pub mod document;
 pub mod gizmo;
 pub mod history;
 pub mod interchange;
+pub mod makeplace;
 pub mod picking;
 pub mod repo;
 pub mod scene_adapter;

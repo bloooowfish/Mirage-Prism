@@ -255,6 +255,7 @@ fn build_flat_studio_scene(assets: &mut GameAssets, input: &SceneInput) -> Resul
     // Ignore distant finite ward EnvSpace boxes that do not cover the FlatStudio origin.
     env.env_spaces
         .retain(|sp| !sp.is_finite_volume() || sp.containment_weight(Vec3::ZERO) > 0.0);
+    ensure_studio_precipitation_weathers(assets, &mut env);
 
     let mut builder = SceneBuilder::new(assets);
     builder.load_light_clips(env.light_clip_path.as_deref(), false);
@@ -291,6 +292,7 @@ fn build_meadow_studio_scene(assets: &mut GameAssets, input: &SceneInput) -> Res
     // Ignore distant finite ward EnvSpace boxes that do not cover the MeadowStudio origin.
     env.env_spaces
         .retain(|sp| !sp.is_finite_volume() || sp.containment_weight(Vec3::ZERO) > 0.0);
+    ensure_studio_precipitation_weathers(assets, &mut env);
 
     let mut builder = SceneBuilder::new(assets);
     builder.load_light_clips(env.light_clip_path.as_deref(), false);
@@ -773,5 +775,35 @@ fn instantiate_exterior_part(
         builder.instantiate_sgb(&target_sgb, custom, inherited, spec.overrides.as_ref())
     {
         eprintln!("[scene] warning: exterior part {target_sgb}: {err:#}");
+    }
+}
+
+/// Ensures studio surroundings offer Rain (`7`) and Snow (`15`) in the Weather selector
+/// even when a housing ward's own LVB omits Snow (all 4 ARR/SB districts) or Rain.
+fn ensure_studio_precipitation_weathers(assets: &mut GameAssets, env: &mut ZoneEnvironment) {
+    let donor_weathers = [
+        (7u16, HousingDistrict::LavenderBeds),
+        (15u16, HousingDistrict::Empyreum),
+    ];
+    for (weather_id, donor_district) in donor_weathers {
+        if env
+            .weather_presets
+            .iter()
+            .any(|p| p.weather_id == weather_id)
+        {
+            continue;
+        }
+        let donor_tid = donor_district.ward_territory_id();
+        let Ok((bg_name, _, lgb_bytes, lgb)) = load_territory_lgb_bytes(assets, donor_tid) else {
+            continue;
+        };
+        let donor_env = load_zone_environment(assets, &bg_name, &lgb, &lgb_bytes);
+        if let Some(preset) = donor_env
+            .weather_presets
+            .into_iter()
+            .find(|p| p.weather_id == weather_id)
+        {
+            env.weather_presets.push(preset);
+        }
     }
 }

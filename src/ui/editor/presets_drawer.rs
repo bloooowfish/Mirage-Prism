@@ -73,9 +73,9 @@ pub fn draw_presets_drawer(
                 ),
             );
             ui.small(lang.pick(
-                "상단 '+ 새 프리셋' 또는 'world.db' 버튼으로 시작하세요.",
-                "Use '+ New' or 'world.db' above to get started.",
-                "上部の「+ 新規」または「world.db」ボタンから始めてください。",
+                "상단 '+ 새 프리셋' 또는 'JSON' 버튼으로 시작하세요.",
+                "Use '+ New' or 'JSON' above to get started.",
+                "上部の「+ 新規」または「JSON」ボタンから始めてください。",
             ));
         });
     } else {
@@ -127,26 +127,26 @@ fn draw_preset_action_buttons_inline(
         request_or_prompt_unsaved(state, data, PendingUnsavedAction::NewPreset, commands);
     }
     if ui
-        .small_button("world.db")
-        .on_hover_text(lang.pick(
-            "world.db에서 하우징 불러오기",
-            "Import housing layout from world.db",
-            "world.db からハウジングを読み込む",
-        ))
-        .clicked()
-    {
-        request_or_prompt_unsaved(state, data, PendingUnsavedAction::ImportWorldDb, commands);
-    }
-    if ui
         .small_button("JSON")
         .on_hover_text(lang.pick(
-            "JSON 프리셋 가져오기",
-            "Import JSON preset file",
-            "JSON プリセットをインポート",
+            "MakePlace / ReMakePlace / 프리셋 JSON 가져오기",
+            "Import MakePlace / ReMakePlace / Preset JSON file",
+            "MakePlace / ReMakePlace / プリセット JSON をインポート",
         ))
         .clicked()
     {
         request_or_prompt_unsaved(state, data, PendingUnsavedAction::ImportJson, commands);
+    }
+    if ui
+        .small_button("world.db")
+        .on_hover_text(lang.pick(
+            "사설 서버 world.db(SQLite)에서 하우징 읽기 전용 가져오기",
+            "Read-only import from Kawari/Foundation world.db (SQLite)",
+            "私設サーバー world.db (SQLite) から読取専用インポート",
+        ))
+        .clicked()
+    {
+        request_or_prompt_unsaved(state, data, PendingUnsavedAction::ImportWorldDb, commands);
     }
 }
 

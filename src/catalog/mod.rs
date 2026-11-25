@@ -135,9 +135,106 @@ impl HousingCatalog {
         self.furniture.get(idx)
     }
 
+    pub fn furniture_by_item_id(&self, scope: ZoneScope, item_id: u32) -> Option<&FurnitureEntry> {
+        if item_id == 0 {
+            return None;
+        }
+        self.furniture
+            .iter()
+            .find(|e| e.domain == scope && e.item_id == item_id)
+    }
+
+    pub fn furniture_by_name(&self, scope: ZoneScope, name: &str) -> Option<&FurnitureEntry> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let lower = trimmed.to_lowercase();
+        self.furniture.iter().find(|e| {
+            e.domain == scope
+                && (e.name.trim().eq_ignore_ascii_case(trimmed)
+                    || e.alias_name.trim().eq_ignore_ascii_case(trimmed)
+                    || e.name_folded == lower
+                    || e.alias_folded == lower)
+        })
+    }
+
     pub fn stain_by_id(&self, id: u8) -> Option<&StainEntry> {
         let idx = usize::from(self.stain_index[usize::from(id)]?);
         self.stains.get(idx)
+    }
+
+    pub fn closest_stain_for_rgb(&self, rgb: [u8; 3]) -> Option<u8> {
+        let mut best: Option<(u8, i32)> = None;
+        for s in &self.stains {
+            if s.id == 0 || !s.is_housing_applicable {
+                continue;
+            }
+            let dr = i32::from(s.srgb[0]) - i32::from(rgb[0]);
+            let dg = i32::from(s.srgb[1]) - i32::from(rgb[1]);
+            let db = i32::from(s.srgb[2]) - i32::from(rgb[2]);
+            let dist_sq = dr * dr + dg * dg + db * db;
+            if best.is_none_or(|(_, b_dist)| dist_sq < b_dist) {
+                best = Some((s.id, dist_sq));
+            }
+        }
+        best.map(|(id, _)| id)
+    }
+
+    pub fn material_by_key(&self, vase_flower_row_id: u16) -> Option<&MaterialChoiceEntry> {
+        if vase_flower_row_id == 0 {
+            return None;
+        }
+        self.material_choices
+            .iter()
+            .find(|m| m.vase_flower_row_id == vase_flower_row_id)
+    }
+
+    pub fn material_by_item_id(&self, item_id: u32) -> Option<&MaterialChoiceEntry> {
+        if item_id == 0 {
+            return None;
+        }
+        self.material_choices.iter().find(|m| m.item_id == item_id)
+    }
+
+    pub fn fixture_by_id(&self, kind: FixtureSlotKind, fixture_id: u32) -> Option<&FixtureEntry> {
+        if fixture_id == 0 {
+            return None;
+        }
+        self.fixtures
+            .iter()
+            .find(|f| f.kind == kind && f.fixture_id == fixture_id)
+    }
+
+    pub fn fixture_by_item_id(&self, kind: FixtureSlotKind, item_id: u32) -> Option<&FixtureEntry> {
+        if item_id == 0 {
+            return None;
+        }
+        self.fixtures
+            .iter()
+            .find(|f| f.kind == kind && f.item_id == item_id)
+    }
+
+    pub fn fixture_by_name(&self, kind: FixtureSlotKind, name: &str) -> Option<&FixtureEntry> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        self.fixtures.iter().find(|f| {
+            f.kind == kind
+                && (f.name.trim().eq_ignore_ascii_case(trimmed)
+                    || f.alias_name.trim().eq_ignore_ascii_case(trimmed))
+        })
+    }
+
+    pub fn preferred_english_name<'a>(&self, name: &'a str, alias: &'a str) -> &'a str {
+        if self.active_lang == ExhLang::En {
+            name
+        } else if self.alias_lang == Some(ExhLang::En) && !alias.trim().is_empty() {
+            alias
+        } else {
+            name
+        }
     }
 
     #[cfg(test)]

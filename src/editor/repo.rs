@@ -8,17 +8,20 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::catalog::HousingCatalog;
 use crate::db::load_estate_full;
 use crate::editor::document::{PresetDocument, PresetId, PresetMetadata, PresetSource};
+use crate::editor::interchange::{decode_preset_json, encode_preset_json};
 use crate::editor::scene_adapter::preset_from_full_estate;
 use crate::scene::ids::{HouseSize, HousingDistrict, ZoneScope};
 
 const INDEX_FILE: &str = "index.json";
 const AUTOSAVE_DIR: &str = "autosave";
 const TRASH_DIR: &str = "trash";
-const PRESET_EXT: &str = ".mprism.json";
+const PRESET_EXT: &str = ".json";
+const LEGACY_PRESET_EXT: &str = ".mprism.json";
 const RECOVERY_EXT: &str = ".recovery.json";
-const INDEX_VERSION: u32 = 1;
+const INDEX_VERSION: u32 = 2;
 static ATOMIC_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub fn resolve_presets_root(
@@ -160,6 +163,12 @@ impl PresetRepository {
             .join(format!("{}{PRESET_EXT}", id.as_str()))
     }
 
+    pub fn legacy_preset_path_for(&self, id: &PresetId, size: HouseSize) -> PathBuf {
+        self.root
+            .join(size.dir_name())
+            .join(format!("{}{LEGACY_PRESET_EXT}", id.as_str()))
+    }
+
     pub fn refresh_index(&mut self) -> Result<()> {
         let cached = read_cached_index(&self.root.join(INDEX_FILE));
         let mut cached_by_rel: HashMap<String, PresetSummary> = cached
@@ -252,6 +261,15 @@ impl PresetRepository {
     }
 
     pub fn save(&mut self, doc: &mut PresetDocument, now_unix: u64) -> Result<PathBuf> {
+        self.save_with_catalog(doc, None, now_unix)
+    }
+
+    pub fn save_with_catalog(
+        &mut self,
+        doc: &mut PresetDocument,
+        catalog: Option<&HousingCatalog>,
+        now_unix: u64,
+    ) -> Result<PathBuf> {
         doc.validate_and_sanitize()?;
         if doc.meta.created_at_unix == 0 {
             doc.meta.created_at_unix = now_unix;
@@ -263,13 +281,17 @@ impl PresetRepository {
             .entries
             .get(&doc.meta.id)
             .map(|s| self.root.join(&s.relative_path));
-        let json = serde_json::to_vec_pretty(doc)?;
-        write_atomic(&target, &json)?;
+        let json = encode_preset_json(doc, catalog)?;
+        write_atomic(&target, json.as_bytes())?;
         if let Some(prev) = old_path
             && prev != target
             && prev.exists()
         {
             let _ = fs::remove_file(prev);
+        }
+        let legacy_same_size = self.legacy_preset_path_for(&doc.meta.id, doc.shell.size);
+        if legacy_same_size != target && legacy_same_size.exists() {
+            let _ = fs::remove_file(legacy_same_size);
         }
 
         let _ = self.discard_recovery(&doc.meta.id);
@@ -375,7 +397,7 @@ impl PresetRepository {
                 let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
                     continue;
                 };
-                if !fname.ends_with(PRESET_EXT) {
+                if !is_preset_filename(fname) {
                     continue;
                 }
                 if let Ok(doc) = read_and_validate_preset(&path) {
@@ -476,23 +498,43 @@ impl PresetRepository {
     }
 
     pub fn import_json_file(&mut self, src_path: &Path, now_unix: u64) -> Result<PresetDocument> {
+        self.import_json_file_with_catalog(src_path, None, now_unix)
+    }
+
+    pub fn import_json_file_with_catalog(
+        &mut self,
+        src_path: &Path,
+        catalog: Option<&HousingCatalog>,
+        now_unix: u64,
+    ) -> Result<PresetDocument> {
         let raw = fs::read_to_string(src_path)
             .with_context(|| format!("Reading preset JSON {}", src_path.display()))?;
-        let mut doc: PresetDocument = serde_json::from_str(&raw)?;
-        doc.validate_and_sanitize()?;
+        let fallback_name = src_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(strip_preset_ext)
+            .filter(|s| !s.is_empty());
+        let mut doc = decode_preset_json(&raw, fallback_name, catalog)?;
         if self.entries.contains_key(&doc.meta.id) {
             doc.meta.id = self.allocate_unique_id(&doc.meta.name);
         }
         doc.meta.source = Some(PresetSource::ImportedFile);
-        self.save(&mut doc, now_unix)?;
+        self.save_with_catalog(&mut doc, catalog, now_unix)?;
         Ok(doc)
     }
 
     pub fn export_json_file(&self, doc: &PresetDocument, dst_path: &Path) -> Result<()> {
-        let mut copy = doc.clone();
-        copy.validate_and_sanitize()?;
-        let bytes = serde_json::to_vec_pretty(&copy)?;
-        write_atomic(dst_path, &bytes)
+        self.export_json_file_with_catalog(doc, None, dst_path)
+    }
+
+    pub fn export_json_file_with_catalog(
+        &self,
+        doc: &PresetDocument,
+        catalog: Option<&HousingCatalog>,
+        dst_path: &Path,
+    ) -> Result<()> {
+        let json = encode_preset_json(doc, catalog)?;
+        write_atomic(dst_path, json.as_bytes())
     }
 
     pub fn allocate_unique_id(&self, name: &str) -> PresetId {
@@ -511,9 +553,9 @@ impl PresetRepository {
     }
 
     fn any_file_exists(&self, id: &PresetId) -> bool {
-        HouseSize::ALL
-            .iter()
-            .any(|s| self.preset_path_for(id, *s).exists())
+        HouseSize::ALL.iter().any(|s| {
+            self.preset_path_for(id, *s).exists() || self.legacy_preset_path_for(id, *s).exists()
+        })
     }
 
     fn autosave_path(&self, id: &PresetId) -> PathBuf {
@@ -533,6 +575,10 @@ impl PresetRepository {
             let path = self.preset_path_for(id, size);
             if path.exists() {
                 return Ok(path);
+            }
+            let legacy = self.legacy_preset_path_for(id, size);
+            if legacy.exists() {
+                return Ok(legacy);
             }
         }
         Err(anyhow!("Preset '{}' not found", id.as_str()))
@@ -593,6 +639,19 @@ fn read_cached_index(path: &Path) -> Vec<PresetSummary> {
     idx.entries
 }
 
+fn is_preset_filename(name: &str) -> bool {
+    name.ends_with(PRESET_EXT)
+        && name != INDEX_FILE
+        && !name.ends_with(RECOVERY_EXT)
+        && !name.contains(".tmp.")
+}
+
+fn strip_preset_ext(name: &str) -> &str {
+    name.strip_suffix(LEGACY_PRESET_EXT)
+        .or_else(|| name.strip_suffix(PRESET_EXT))
+        .unwrap_or(name)
+}
+
 fn scan_preset_files(root: &Path) -> Result<Vec<(String, PathBuf, u64, u64)>> {
     let mut dirs = vec![root.to_path_buf()];
     for size in HouseSize::ALL {
@@ -611,7 +670,7 @@ fn scan_preset_files(root: &Path) -> Result<Vec<(String, PathBuf, u64, u64)>> {
             let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
-            if !name.ends_with(PRESET_EXT) || name.contains(".tmp.") {
+            if !is_preset_filename(name) {
                 continue;
             }
             let (len, mtime) = file_len_mtime(&path);
@@ -622,11 +681,15 @@ fn scan_preset_files(root: &Path) -> Result<Vec<(String, PathBuf, u64, u64)>> {
 }
 
 fn read_and_validate_preset(path: &Path) -> Result<PresetDocument> {
-    let raw = fs::read(path).with_context(|| format!("Reading preset {}", path.display()))?;
-    let mut doc: PresetDocument = serde_json::from_slice(&raw)
-        .with_context(|| format!("Parsing preset {}", path.display()))?;
-    doc.validate_and_sanitize()?;
-    Ok(doc)
+    let raw =
+        fs::read_to_string(path).with_context(|| format!("Reading preset {}", path.display()))?;
+    let fallback_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(strip_preset_ext)
+        .filter(|s| !s.is_empty());
+    decode_preset_json(&raw, fallback_name, None)
+        .with_context(|| format!("Parsing preset {}", path.display()))
 }
 
 fn write_atomic(target: &Path, bytes: &[u8]) -> Result<()> {
@@ -687,7 +750,9 @@ fn rel_string(root: &Path, target: &Path) -> String {
 }
 
 fn parse_trash_timestamp(file_name: &str) -> Option<u64> {
-    let stem = file_name.strip_suffix(PRESET_EXT)?;
+    let stem = file_name
+        .strip_suffix(LEGACY_PRESET_EXT)
+        .or_else(|| file_name.strip_suffix(PRESET_EXT))?;
     let parts: Vec<&str> = stem.rsplit('.').collect();
     for p in parts.iter().take(2) {
         if let Ok(ts) = p.parse::<u64>()

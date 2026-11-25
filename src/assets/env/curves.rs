@@ -1,6 +1,6 @@
 use super::{
     AmbKeyframe, ColorFilterKey, DAY_SECONDS, EvaluatedEnv, FakeSpecularKey, FogKey,
-    GlobalLightingKey, LightShaftKey, ToneMapKey, WetnessKey, WindKey,
+    GlobalLightingKey, LightShaftKey, PrecipitationKey, ToneMapKey, WetnessKey, WindKey,
 };
 
 pub(super) fn blend_evaluated_env(dst: &mut EvaluatedEnv, src: &EvaluatedEnv, t: f32) {
@@ -65,6 +65,12 @@ pub(super) fn blend_evaluated_env(dst: &mut EvaluatedEnv, src: &EvaluatedEnv, t:
     dst.glare_inputs = std::array::from_fn(|i| lerp(dst.glare_inputs[i], src.glare_inputs[i], t));
     dst.wetness_0 = lerp(dst.wetness_0, src.wetness_0, t);
     dst.wetness_1 = lerp(dst.wetness_1, src.wetness_1, t);
+    dst.rain_density = lerp(dst.rain_density, src.rain_density, t);
+    dst.rain_color = lerp3(dst.rain_color, src.rain_color, t);
+    dst.snow_density = lerp(dst.snow_density, src.snow_density, t);
+    dst.snow_color = lerp3(dst.snow_color, src.snow_color, t);
+    dst.snow_sway_spread = lerp(dst.snow_sway_spread, src.snow_sway_spread, t);
+    dst.snow_sway_freq = lerp(dst.snow_sway_freq, src.snow_sway_freq, t);
 }
 
 pub(super) fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -140,6 +146,12 @@ impl TimedKey for WetnessKey {
 }
 
 impl TimedKey for LightShaftKey {
+    fn time_sec(&self) -> f32 {
+        self.time_sec
+    }
+}
+
+impl TimedKey for PrecipitationKey {
     fn time_sec(&self) -> f32 {
         self.time_sec
     }
