@@ -493,6 +493,15 @@ fn configure_fonts(ctx: &EguiContext) {
     ctx.set_fonts(build_ui_font_definitions());
 }
 
+pub(crate) fn ensure_editor_visuals(ctx: &EguiContext) {
+    let applied = ctx
+        .data(|d| d.get_temp::<bool>(egui::Id::new("mp_visuals_applied")))
+        .unwrap_or(false);
+    if !applied {
+        apply_editor_visuals(ctx);
+    }
+}
+
 pub(crate) fn apply_editor_visuals(ctx: &EguiContext) {
     let mut visuals = egui::Visuals::dark();
     visuals.window_fill = editor::GLASS_OVERLAY_BG;
@@ -531,4 +540,5 @@ pub(crate) fn apply_editor_visuals(ctx: &EguiContext) {
     visuals.selection.stroke = Stroke::new(1.0, editor::GLASS_ACCENT);
 
     ctx.set_visuals(visuals);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("mp_visuals_applied"), true));
 }

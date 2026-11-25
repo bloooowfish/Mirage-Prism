@@ -392,7 +392,7 @@ impl AppSettings {
 ///
 /// - When `user_override` is `Some`, it is treated as an explicit absolute UI scale clamped to
 ///   `0.75..=2.5`.
-/// - When `user_override` is `None` (Auto), scales proportionally to viewport height (`h / 960`)
+/// - When `user_override` is `None` (Auto), scales proportionally to viewport height (`h / 1152`)
 ///   clamped to `1.0..=2.0`, bounded by width (`w / 1160`) so narrow viewports stay usable, and
 ///   floored by `os_dpi_scale` so Windows display scaling is respected without stacking.
 pub fn compute_effective_ppp(
@@ -411,7 +411,7 @@ pub fn compute_effective_ppp(
     }
     let w = physical_w.max(640) as f32;
     let h = physical_h.max(480) as f32;
-    let res_auto = (h / 960.0).clamp(1.0, 2.0);
+    let res_auto = (h / 1152.0).clamp(1.0, 2.0);
     let max_for_w = (w / 1160.0).max(1.0);
     res_auto
         .min(max_for_w)

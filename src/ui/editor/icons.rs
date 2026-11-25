@@ -681,7 +681,7 @@ pub fn frameless_icon_button(
         painter.rect_filled(
             rect,
             CornerRadius::same(4),
-            Color32::from_rgba_premultiplied(255, 255, 255, 22),
+            super::rgba_glass(255, 255, 255, 22),
         );
     }
     let icon_side = (size.x.min(size.y) * 0.66).clamp(10.0, 20.0);
@@ -760,11 +760,7 @@ pub fn dropdown_label_button(
     let (bg, border, fg) = if selected {
         (GLASS_CARD_SELECTED, GLASS_ACCENT, GLASS_TEXT)
     } else if resp.hovered() {
-        (
-            Color32::from_rgba_premultiplied(40, 48, 66, 210),
-            GLASS_BORDER,
-            GLASS_TEXT,
-        )
+        (super::rgba_glass(40, 48, 66, 210), GLASS_BORDER, GLASS_TEXT)
     } else {
         (Color32::TRANSPARENT, Color32::TRANSPARENT, GLASS_TEXT)
     };

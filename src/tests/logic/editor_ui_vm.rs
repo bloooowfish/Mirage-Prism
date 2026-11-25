@@ -58,7 +58,8 @@ use crate::ui::editor::{
     FixtureFloorTab, LeftDrawerTab, MAX_FONT_SIZE_PX, MIN_FONT_SIZE_PX, OptionsTab,
     OutlinerDrawerState, OutlinerFilter, OutlinerSort, PendingUnsavedAction, RecoveryPromptState,
     RightDockTab, UI_SCALE_PRESETS, apply_font_size_to_context, apply_font_size_to_style,
-    clamp_font_size, draw_editor_workspace, small_font_size, top_bar_height,
+    apply_panel_compact_style, clamp_font_size, draw_editor_workspace, small_font_size,
+    top_bar_height,
 };
 use crate::ui::icon_atlas::{ICON_ATLAS_USER_ID, IconAtlasCache};
 use crate::ui::panels::{RenderDrawerArgs, RenderDrawerFrame, SyncUiLocks, draw_render_drawer};
@@ -567,6 +568,10 @@ fn font_size_clamping_and_dynamic_text_styles() {
         assert!(bar_h >= prev_bar_h);
         prev_bar_h = bar_h;
     }
+
+    let mut compact_style = egui::Style::default();
+    apply_panel_compact_style(&mut compact_style, DEFAULT_FONT_SIZE_PX);
+    assert!(compact_style.text_styles[&TextStyle::Small].size >= 11.0);
 }
 
 #[test]
@@ -2041,7 +2046,9 @@ fn default_ui_scale_is_auto_and_presets_updated() {
         [
             (None, "자동"),
             (Some(1.0), "100%"),
+            (Some(1.125), "112.5%"),
             (Some(1.25), "125%"),
+            (Some(1.33), "133%"),
             (Some(1.5), "150%"),
             (Some(1.75), "175%"),
             (Some(2.0), "200%"),

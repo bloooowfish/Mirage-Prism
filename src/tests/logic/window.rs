@@ -144,19 +144,20 @@ fn windowed_client_aspect_fit_accounts_for_chrome_and_stays_within_work_area() {
 fn compute_effective_ppp_resolution_aware_auto_and_override() {
     let cases = [
         (1280, 720, 1.0, None, 1.0),
-        (1920, 1080, 1.0, None, 1.125),
-        (2560, 1440, 1.0, None, 1.5),
-        (2560, 1440, 1.25, None, 1.5),
+        (1920, 1080, 1.0, None, 1.0),
+        (2560, 1440, 1.0, None, 1.25),
+        (2560, 1440, 1.25, None, 1.25),
+        (2560, 1440, 1.5, None, 1.5),
         (2560, 1440, 1.75, None, 1.75),
-        (3440, 1440, 1.0, None, 1.5),
-        (3840, 2160, 1.0, None, 2.0),
-        (3840, 2160, 1.5, None, 2.0),
+        (3440, 1440, 1.0, None, 1.25),
+        (3840, 2160, 1.0, None, 1.875),
+        (3840, 2160, 1.5, None, 1.875),
         (1080, 1920, 1.0, None, 1.0),
         (2560, 1440, 1.5, Some(1.25), 1.25),
         (2560, 1440, 1.0, Some(0.25), 0.75),
         (2560, 1440, 1.0, Some(4.0), 2.5),
-        (2560, 1440, f32::NAN, None, 1.5),
-        (2560, 1440, 1.0, Some(f32::NAN), 1.5),
+        (2560, 1440, f32::NAN, None, 1.25),
+        (2560, 1440, 1.0, Some(f32::NAN), 1.25),
     ];
     for (w, h, os_dpi, override_scale, expected) in cases {
         let got = compute_effective_ppp(w, h, os_dpi, override_scale);

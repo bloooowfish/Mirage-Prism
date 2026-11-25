@@ -52,10 +52,14 @@ pub fn draw_presets_drawer(
     let summaries: Vec<PresetSummary> = data.repo.list(&query).into_iter().cloned().collect();
 
     let panel_px = super::panel_font_size_px(state.font_size_px);
-    let trash_reserve = if state.presets.trash_open {
-        (104.0 + panel_px).round()
-    } else {
-        (20.0 + panel_px).round()
+    let trash_cache_id = egui::Id::new("mp_presets_trash_measured_h");
+    let cached_trash_h = ui.data(|d| d.get_temp::<(bool, f32)>(trash_cache_id));
+    let trash_reserve = match cached_trash_h {
+        Some((was_open, h)) if was_open == state.presets.trash_open && h.is_finite() => {
+            h.clamp(20.0, 260.0)
+        }
+        _ if state.presets.trash_open => (160.0 + panel_px).round(),
+        _ => (22.0 + panel_px).round(),
     };
     let list_max_h = (ui.available_height() - trash_reserve).max(68.0);
 
@@ -95,8 +99,14 @@ pub fn draw_presets_drawer(
             });
     }
 
+    let y_before = ui.cursor().top();
     ui.separator();
     draw_trash_section(ui, state, data, commands);
+    let measured_h = (ui.cursor().top() - y_before).max(0.0);
+    ui.data_mut(|d| d.insert_temp(trash_cache_id, (state.presets.trash_open, measured_h)));
+    if (measured_h - trash_reserve).abs() > 1.0 {
+        ui.ctx().request_repaint();
+    }
 }
 
 fn draw_preset_action_buttons(

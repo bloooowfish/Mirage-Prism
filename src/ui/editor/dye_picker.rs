@@ -224,8 +224,7 @@ fn handle_stain_popover(
         PopupCloseBehavior::CloseOnClickOutside
     };
 
-    let body_sz = active_body_font_size(ui);
-    let swatch_size = (body_sz * 1.48).round().clamp(18.0, 24.0);
+    let swatch_size = dye_swatch_size(ui);
     let popup_w = (SWATCH_COLS as f32 * (swatch_size + 4.0) + 26.0).max(216.0);
     let mut picked = None;
     let mut just_opened_fav_menu = false;
@@ -364,7 +363,7 @@ fn draw_dye_fav_context_menu(
 
 fn fav_menu_frame() -> Frame {
     Frame::new()
-        .fill(Color32::from_rgba_premultiplied(16, 20, 29, 248))
+        .fill(super::rgba_glass(16, 20, 29, 248))
         .stroke(Stroke::new(1.0, GLASS_ACCENT.gamma_multiply(0.55)))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(8))
@@ -376,6 +375,10 @@ fn active_body_font_size(ui: &egui::Ui) -> f32 {
         .get(&TextStyle::Body)
         .map(|f| f.size)
         .unwrap_or(14.0)
+}
+
+fn dye_swatch_size(ui: &egui::Ui) -> f32 {
+    (active_body_font_size(ui) * 1.5).round().clamp(18.0, 24.0)
 }
 
 fn draw_stain_trigger_button(
@@ -392,9 +395,9 @@ fn draw_stain_trigger_button(
     let painter = ui.painter();
 
     let bg = if resp.hovered() {
-        Color32::from_rgba_premultiplied(40, 48, 64, 230)
+        super::rgba_glass(40, 48, 64, 230)
     } else {
-        Color32::from_rgba_premultiplied(28, 34, 46, 220)
+        super::rgba_glass(28, 34, 46, 220)
     };
     painter.rect_filled(rect, CornerRadius::same(5), bg);
     painter.rect_stroke(
@@ -453,9 +456,9 @@ fn draw_stain_square_button(
     let painter = ui.painter();
 
     let bg = if resp.hovered() {
-        Color32::from_rgba_premultiplied(40, 48, 64, 230)
+        super::rgba_glass(40, 48, 64, 230)
     } else {
-        Color32::from_rgba_premultiplied(28, 34, 46, 220)
+        super::rgba_glass(28, 34, 46, 220)
     };
     let border = if resp.hovered() {
         GLASS_ACCENT.gamma_multiply(0.65)
@@ -685,7 +688,7 @@ fn draw_swatch_grid(
     grid: &SwatchGridCtx<'_>,
 ) -> PaletteOutcome {
     let mut outcome = PaletteOutcome::default();
-    let swatch_size = (active_body_font_size(ui) * 1.55).round().clamp(20.0, 28.0);
+    let swatch_size = dye_swatch_size(ui);
     for chunk in entries.chunks(SWATCH_COLS) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(4.0);
@@ -777,7 +780,7 @@ fn paint_swatch_box(
     let stroke = if highlighted {
         Stroke::new(1.8, GLASS_ACCENT)
     } else {
-        Stroke::new(1.0, Color32::from_rgba_premultiplied(255, 255, 255, 55))
+        Stroke::new(1.0, super::rgba_glass(255, 255, 255, 55))
     };
     painter.rect_stroke(
         rect,
@@ -801,23 +804,19 @@ fn paint_entry_swatch(
         let sheen_b = Pos2::new(rect.center().x + 2.0, rect.top() + 3.0);
         painter.line_segment(
             [sheen_a, sheen_b],
-            Stroke::new(2.0, Color32::from_rgba_premultiplied(255, 255, 255, 140)),
+            Stroke::new(2.0, super::rgba_glass(255, 255, 255, 140)),
         );
     }
     if show_fav_pip {
         let pip_r = (rect.width() * 0.13).clamp(2.2, 3.4);
         let pip_center = Pos2::new(rect.right() - pip_r - 2.0, rect.top() + pip_r + 2.0);
-        painter.circle_filled(
-            pip_center,
-            pip_r + 1.0,
-            Color32::from_rgba_premultiplied(12, 14, 20, 210),
-        );
+        painter.circle_filled(pip_center, pip_r + 1.0, super::rgba_glass(12, 14, 20, 210));
         painter.circle_filled(pip_center, pip_r, GLASS_AMBER);
     }
     let stroke = if highlighted {
         Stroke::new(2.0, GLASS_ACCENT)
     } else {
-        Stroke::new(1.0, Color32::from_rgba_premultiplied(255, 255, 255, 50))
+        Stroke::new(1.0, super::rgba_glass(255, 255, 255, 50))
     };
     painter.rect_stroke(
         rect,

@@ -51,7 +51,7 @@ pub(crate) const fn rgba_glass(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     Color32::from_rgba_premultiplied(premul_u8(r, a), premul_u8(g, a), premul_u8(b, a), a)
 }
 
-pub(crate) const GLASS_HUD_BG: Color32 = rgba_glass(12, 15, 22, 168);
+pub(crate) const GLASS_HUD_BG: Color32 = rgba_glass(12, 15, 22, 190);
 pub(crate) const GLASS_OVERLAY_BG: Color32 = rgba_glass(11, 14, 21, 212);
 pub(crate) const GLASS_SECTION_BG: Color32 = rgba_glass(22, 27, 38, 130);
 pub(crate) const GLASS_INPUT_BG: Color32 = rgba_glass(8, 10, 16, 225);
@@ -80,10 +80,12 @@ pub const MAX_FONT_SIZE_PX: f32 = 20.0;
 pub const PANEL_FONT_SCALE: f32 = 0.86;
 pub const FONT_SIZE_PRESETS: [f32; 4] = [12.0, 14.0, 16.0, 18.0];
 pub const DEFAULT_UI_SCALE_OVERRIDE: Option<f32> = None;
-pub const UI_SCALE_PRESETS: [(Option<f32>, &str); 6] = [
+pub const UI_SCALE_PRESETS: [(Option<f32>, &str); 8] = [
     (None, "자동"),
     (Some(1.0), "100%"),
+    (Some(1.125), "112.5%"),
     (Some(1.25), "125%"),
+    (Some(1.33), "133%"),
     (Some(1.5), "150%"),
     (Some(1.75), "175%"),
     (Some(2.0), "200%"),
@@ -147,7 +149,7 @@ pub fn apply_panel_compact_style(style: &mut egui::Style, font_size_px: f32) {
         .insert(TextStyle::Monospace, FontId::monospace((px - 1.0).max(9.5)));
     style.text_styles.insert(
         TextStyle::Small,
-        FontId::proportional((px * 0.86).round().max(9.5)),
+        FontId::proportional((px * 0.86).round().max(11.0)),
     );
     style.text_styles.insert(
         TextStyle::Heading,
@@ -164,7 +166,13 @@ pub fn apply_panel_compact_style(style: &mut egui::Style, font_size_px: f32) {
 }
 
 pub fn apply_font_size_to_context(ctx: &egui::Context, font_size_px: f32) {
-    ctx.style_mut(|style| apply_font_size_to_style(style, font_size_px));
+    let clamped = clamp_font_size(font_size_px);
+    let prev = ctx.data(|d| d.get_temp::<f32>(egui::Id::new("mp_applied_font_px")));
+    if prev.is_some_and(|p| (p - clamped).abs() <= 1e-4) {
+        return;
+    }
+    ctx.style_mut(|style| apply_font_size_to_style(style, clamped));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("mp_applied_font_px"), clamped));
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -1061,7 +1069,7 @@ pub fn draw_editor_workspace(
         };
     }
 
-    crate::ui::apply_editor_visuals(ctx);
+    crate::ui::ensure_editor_visuals(ctx);
     state.font_size_px = clamp_font_size(state.font_size_px);
     apply_font_size_to_context(ctx, state.font_size_px);
 

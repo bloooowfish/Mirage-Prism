@@ -29,6 +29,16 @@ pub fn outliner_row_height(font_size_px: f32) -> f32 {
     (px * 1.55 + 4.0).round().max(22.0)
 }
 
+fn active_outliner_font_size(ui: &egui::Ui, fallback_font_size_px: f32) -> f32 {
+    ui.style()
+        .text_styles
+        .get(&egui::TextStyle::Body)
+        .map_or_else(
+            || super::panel_font_size_px(fallback_font_size_px),
+            |f| clamp_font_size(f.size),
+        )
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OutlinerRow {
     Group {
@@ -84,7 +94,7 @@ fn draw_outliner_drawer_impl(
     let groups = data.session.document.scope_groups(scope);
     let selected_count = data.session.selection.len();
     let hidden_count = objects.iter().filter(|o| o.hidden).count();
-    let font_size = super::panel_font_size_px(state.font_size_px);
+    let font_size = active_outliner_font_size(ui, state.font_size_px);
     let row_ctrl_h = (font_size + 7.0).round().clamp(19.0, 26.0);
 
     let lang = state.ui_lang;
@@ -1021,14 +1031,7 @@ pub(crate) fn draw_object_row(
     let lang = state.ui_lang;
     let name = resolve_object_name(obj, scope, data.catalog, lang);
 
-    let font_size = ui
-        .style()
-        .text_styles
-        .get(&egui::TextStyle::Body)
-        .map_or_else(
-            || super::panel_font_size_px(state.font_size_px),
-            |f| clamp_font_size(f.size),
-        );
+    let font_size = active_outliner_font_size(ui, state.font_size_px);
     let row_h = outliner_row_height(font_size);
     let icon_side = (row_h - 6.0).clamp(16.0, 24.0);
     let btn_side = (row_h - 5.0).clamp(17.0, 24.0);
