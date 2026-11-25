@@ -166,7 +166,7 @@ impl EditorRuntime {
                 op,
                 cycle_index,
                 ..
-            } => self.apply_pick_click(hit, op, cycle_index),
+            } => self.apply_pick_click(hit, op, cycle_index, ctx),
             ArbitrationEffect::UpdateMarquee { start_px, cur_px } => {
                 self.active_marquee = Some((start_px, cur_px));
             }
@@ -192,7 +192,14 @@ impl EditorRuntime {
                 self.armed_design = None;
             }
             ArbitrationEffect::ClearSelection => {
+                let prev = self.session.selection.ordered_ids().to_vec();
                 self.session.selection.clear();
+                self.auto_attach_deselected_wall_items(
+                    &prev,
+                    ctx.renderer,
+                    ctx.assets,
+                    ctx.options,
+                );
             }
             ArbitrationEffect::CameraRotate { dx, dy } => {
                 if !ctx.camera_locked {
@@ -352,7 +359,14 @@ impl EditorRuntime {
         self.hovered_owner = hits.first().map(|h| h.owner);
     }
 
-    fn apply_pick_click(&mut self, hit: Option<ObjectId>, op: PickSelectOp, cycle_index: usize) {
+    fn apply_pick_click(
+        &mut self,
+        hit: Option<ObjectId>,
+        op: PickSelectOp,
+        cycle_index: usize,
+        ctx: &mut ViewportEnv<'_>,
+    ) {
+        let prev = self.session.selection.ordered_ids().to_vec();
         match op {
             PickSelectOp::Clear => self.session.selection.clear(),
             PickSelectOp::Replace => {
@@ -381,6 +395,7 @@ impl EditorRuntime {
                 }
             }
         }
+        self.auto_attach_deselected_wall_items(&prev, ctx.renderer, ctx.assets, ctx.options);
         self.switch_to_scene_tab_on_selection();
     }
 
@@ -392,6 +407,7 @@ impl EditorRuntime {
         ctx: &mut ViewportEnv<'_>,
     ) {
         self.active_marquee = None;
+        let prev = self.session.selection.ordered_ids().to_vec();
         let (vp, _, size) = self.viewport_matrices(ctx.camera);
         let ids = ctx.renderer.marquee_select(vp, start_px, end_px, size);
         let mode = if mods.ctrl {
@@ -402,6 +418,7 @@ impl EditorRuntime {
             SelectionMode::Replace
         };
         self.session.select(&ids, mode, false);
+        self.auto_attach_deselected_wall_items(&prev, ctx.renderer, ctx.assets, ctx.options);
         self.switch_to_scene_tab_on_selection();
     }
 

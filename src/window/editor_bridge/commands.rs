@@ -69,6 +69,7 @@ impl EditorRuntime {
             | EditorUiCommand::SetShowSnapGrid(_)
             | EditorUiCommand::SetShowValidationHighlights(_)
             | EditorUiCommand::SetStrictVanillaValidation(_)
+            | EditorUiCommand::SetAutoAttachWallMounted(_)
             | EditorUiCommand::SetUiScale(_)
             | EditorUiCommand::SetUiLanguage(_)
             | EditorUiCommand::SetWheelMode(_)
@@ -137,7 +138,6 @@ impl EditorRuntime {
         cmd: EditorUiCommand,
         env: &mut CommandDispatchEnv<'_>,
     ) {
-        let now_ms = self.now_ms();
         match cmd {
             EditorUiCommand::SetWorkspaceMode(mode) => {
                 let mut vp = ViewportEnv {
@@ -163,7 +163,7 @@ impl EditorRuntime {
                     let _ = self.arbitrator.handle(ArbitrationEvent::ArmGhost(g));
                 }
             }
-            EditorUiCommand::SetActiveScope(scope) => self.switch_active_scope(scope, now_ms, env),
+            EditorUiCommand::SetActiveScope(scope) => self.switch_active_scope(scope, env),
             EditorUiCommand::SetShowLightHelpers(v) => self.show_light_helpers = v,
             EditorUiCommand::SetShowSnapGrid(v) => self.show_snap_grid = v,
             EditorUiCommand::SetShowValidationHighlights(v) => {
@@ -174,6 +174,11 @@ impl EditorRuntime {
             EditorUiCommand::SetStrictVanillaValidation(v) => {
                 self.strict_vanilla_validation = v;
                 env.settings.interface.strict_vanilla_validation = v;
+                *env.settings_save_now = true;
+            }
+            EditorUiCommand::SetAutoAttachWallMounted(v) => {
+                self.auto_attach_wall_mounted = v;
+                env.settings.interface.auto_attach_wall_mounted = v;
                 *env.settings_save_now = true;
             }
             EditorUiCommand::SetUiScale(scale) => {
@@ -200,13 +205,27 @@ impl EditorRuntime {
                 *env.quit = true;
             }
             EditorUiCommand::Undo => {
+                let prev_scope = self.session.active_scope();
+                let prev_size = self.session.document.shell.size;
                 if let Ok(deltas) = self.session.undo() {
                     self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+                    let next_scope = self.session.active_scope();
+                    let next_size = self.session.document.shell.size;
+                    if next_scope != prev_scope || next_size != prev_size {
+                        reposition_camera_for_scope(env.camera, next_scope, next_size);
+                    }
                 }
             }
             EditorUiCommand::Redo => {
+                let prev_scope = self.session.active_scope();
+                let prev_size = self.session.document.shell.size;
                 if let Ok(deltas) = self.session.redo() {
                     self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+                    let next_scope = self.session.active_scope();
+                    let next_size = self.session.document.shell.size;
+                    if next_scope != prev_scope || next_size != prev_size {
+                        reposition_camera_for_scope(env.camera, next_scope, next_size);
+                    }
                 }
             }
             EditorUiCommand::SetCatalogLanguage(lang) => {
@@ -882,10 +901,26 @@ impl EditorRuntime {
                 mode,
                 drill_down,
             } => {
+                let prev = self.session.selection.ordered_ids().to_vec();
                 self.session.select(&ids, mode, drill_down);
+                self.auto_attach_deselected_wall_items(
+                    &prev,
+                    env.renderer,
+                    env.assets,
+                    env.options,
+                );
                 self.switch_to_scene_tab_on_selection();
             }
-            EditorUiCommand::ClearSelection => self.session.selection.clear(),
+            EditorUiCommand::ClearSelection => {
+                let prev = self.session.selection.ordered_ids().to_vec();
+                self.session.selection.clear();
+                self.auto_attach_deselected_wall_items(
+                    &prev,
+                    env.renderer,
+                    env.assets,
+                    env.options,
+                );
+            }
             EditorUiCommand::FocusSelected => {
                 let ids = self.session.selection.ordered_ids().to_vec();
                 self.frame_objects(&ids, env.renderer, env.camera);
@@ -1401,12 +1436,7 @@ impl EditorRuntime {
         }
     }
 
-    fn switch_active_scope(
-        &mut self,
-        scope: ZoneScope,
-        now_ms: u64,
-        env: &mut CommandDispatchEnv<'_>,
-    ) {
+    fn switch_active_scope(&mut self, scope: ZoneScope, env: &mut CommandDispatchEnv<'_>) {
         let size = self.session.document.shell.size;
         if scope == ZoneScope::Exterior && size.is_single_room() {
             self.show_warning_toast(self.ui_state.ui_lang.pick(
@@ -1420,12 +1450,9 @@ impl EditorRuntime {
             return;
         }
         self.cancel_placement_ghost(env);
-        self.session.selection.clear();
         self.cached_validation_key = None;
-        let mut shell = self.session.document.shell.clone();
-        shell.active_scope = scope;
         if scope == ZoneScope::Exterior {
-            self.ensure_ward_plots_cached(shell.district, env.assets);
+            self.ensure_ward_plots_cached(self.session.document.shell.district, env.assets);
             if let Some(ExteriorSurroundings::Ward { district, .. }) = self
                 .session
                 .document
@@ -1436,7 +1463,7 @@ impl EditorRuntime {
                 self.ensure_ward_plots_cached(district, env.assets);
             }
         }
-        if let Ok(deltas) = self.session.set_shell_config(shell, None, now_ms) {
+        if let Ok(deltas) = self.session.switch_active_scope(scope) {
             self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
             self.refresh_designs();
             reposition_camera_for_scope(env.camera, scope, size);

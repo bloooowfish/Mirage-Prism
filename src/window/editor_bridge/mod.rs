@@ -22,19 +22,25 @@ use super::arbitration::{
 use super::clipboard;
 use super::drag::{DragState, End};
 use crate::assets::icon_loader::decode_icon_rgba8;
+use crate::assets::pcb::PCB_MAT_WALL;
 use crate::assets::tex::downscale_box_premul;
 use crate::assets::{GameAssets, SqPackReaderPool};
+use crate::catalog::types::PlacementCategory;
 use crate::catalog::{CatalogLoadState, CatalogLoader, HousingCatalog};
 use crate::editor::clipboard::{build_clipboard_payload, decode_clipboard_json};
+use crate::editor::command::EditOp;
 use crate::editor::delta::SceneDelta;
 use crate::editor::designs::{
     CustomDesign, DesignRepository, DesignSummary, instantiate_design_item_transform,
 };
 use crate::editor::document::{PlacedObject, PresetDocument, Transform3D};
 use crate::editor::gizmo::GizmoBasis;
+use crate::editor::picking::PickRay;
 use crate::editor::repo::{PresetRepository, current_unix_seconds};
 use crate::editor::scene_adapter::SceneInput;
-use crate::editor::transforms::{CoordSpace, selection_centroid};
+use crate::editor::transforms::{
+    CoordSpace, WALL_AUTO_ATTACH_MAX_DIST, compute_nearby_wall_snap, selection_centroid,
+};
 use crate::editor::validation::{
     ValidationIssueKind, ValidationOptions, ValidationReport, ValidationSeverity, validate_preset,
     validate_single_candidate,
@@ -149,6 +155,7 @@ pub(super) struct EditorRuntime {
     pub show_snap_grid: bool,
     pub show_validation_highlights: bool,
     pub strict_vanilla_validation: bool,
+    pub auto_attach_wall_mounted: bool,
     pub(in crate::window) cached_validation: ValidationReport,
     cached_validation_key: Option<(u64, ZoneScope, bool, bool, usize)>,
     pub frame_index: u64,
@@ -225,6 +232,7 @@ impl EditorRuntime {
             show_snap_grid: false,
             show_validation_highlights: settings.interface.show_validation_highlights,
             strict_vanilla_validation: settings.interface.strict_vanilla_validation,
+            auto_attach_wall_mounted: settings.interface.auto_attach_wall_mounted,
             cached_validation: ValidationReport::default(),
             cached_validation_key: None,
             frame_index: 0,
@@ -647,6 +655,91 @@ impl EditorRuntime {
         {
             self.ui_state.right_tab = RightDockTab::Scene;
             self.ui_state.right_dock_open = true;
+        }
+    }
+
+    pub(super) fn auto_attach_deselected_wall_items(
+        &mut self,
+        prev_selected: &[ObjectId],
+        renderer: &mut Renderer,
+        assets: &mut GameAssets,
+        options: &mut RenderOptions,
+    ) {
+        if !self.auto_attach_wall_mounted
+            || self.session.active_scope() != ZoneScope::Interior
+            || prev_selected.is_empty()
+        {
+            return;
+        }
+        let Some(catalog) = self.catalog.as_ref() else {
+            return;
+        };
+        let mut entries = Vec::new();
+        for &id in prev_selected {
+            if self.session.selection.contains(id) {
+                continue;
+            }
+            let Some(obj) = self
+                .session
+                .document
+                .scope_objects(ZoneScope::Interior)
+                .iter()
+                .find(|o| o.id == id && !o.locked)
+            else {
+                continue;
+            };
+            let is_wall = catalog
+                .furniture_by_catalog(ZoneScope::Interior, obj.catalog_id)
+                .is_some_and(|e| e.category == PlacementCategory::WallMounted);
+            if !is_wall {
+                continue;
+            }
+            let exclude = [SceneOwner::Placed(id)];
+            let pos = Vec3::from_array(obj.transform.pos);
+            let snapped = compute_nearby_wall_snap(
+                pos,
+                obj.transform.rotation_rad,
+                WALL_AUTO_ATTACH_MAX_DIST,
+                |origin, dir| {
+                    let shell_hit = renderer
+                        .shell_collision()
+                        .raycast(origin, dir, WALL_AUTO_ATTACH_MAX_DIST, PCB_MAT_WALL)
+                        .map(|h| (h.point, h.normal, h.distance));
+                    let mesh_hit = renderer
+                        .surface_raycast(assets, &PickRay { origin, dir }, &exclude)
+                        .filter(|h| {
+                            h.t <= WALL_AUTO_ATTACH_MAX_DIST && h.world_normal.y.abs() < 0.25
+                        })
+                        .map(|h| (h.world_pos, h.world_normal, h.t));
+                    match (shell_hit, mesh_hit) {
+                        (Some(a), Some(b)) => Some(if a.2 <= b.2 { a } else { b }),
+                        (Some(a), None) => Some(a),
+                        (None, Some(b)) => Some(b),
+                        (None, None) => None,
+                    }
+                },
+            );
+            if let Some(next_tf) = snapped {
+                entries.push((id, next_tf));
+            }
+        }
+        if entries.is_empty() {
+            return;
+        }
+        let now_ms = self.now_ms();
+        if let Ok(deltas) = self.session.history.execute(
+            &mut self.session.document,
+            &self.session.selection,
+            "Auto-attach to wall",
+            None,
+            now_ms,
+            vec![EditOp::SetTransforms {
+                scope: ZoneScope::Interior,
+                entries,
+                teleport: false,
+            }],
+        ) {
+            self.apply_deltas_and_sync(renderer, assets, options, &deltas);
         }
     }
 

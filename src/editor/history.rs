@@ -6,12 +6,14 @@ use crate::editor::command::{EditOp, EditTransaction, MergeKey, apply_op};
 use crate::editor::delta::SceneDelta;
 use crate::editor::document::PresetDocument;
 use crate::editor::selection::{SelectionSnapshot, SelectionState};
+use crate::scene::ids::ZoneScope;
 
 pub const MAX_UNDO_DEPTH: usize = 200;
 const MERGE_WINDOW_MS: u64 = 500;
 
 #[derive(Clone, Debug)]
 struct ActiveGesture {
+    scope: ZoneScope,
     label: String,
     rev_before: u64,
     selection_before: SelectionSnapshot,
@@ -20,70 +22,142 @@ struct ActiveGesture {
 }
 
 #[derive(Clone, Debug)]
-pub struct UndoHistory {
+struct ScopeUndoStack {
     undo_stack: VecDeque<EditTransaction>,
     redo_stack: Vec<EditTransaction>,
     current_rev: u64,
-    next_rev: u64,
     saved_rev: Option<u64>,
+}
+
+impl Default for ScopeUndoStack {
+    fn default() -> Self {
+        Self {
+            undo_stack: VecDeque::new(),
+            redo_stack: Vec::new(),
+            current_rev: 0,
+            saved_rev: Some(0),
+        }
+    }
+}
+
+impl ScopeUndoStack {
+    fn reset_saved(&mut self) {
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.current_rev = 0;
+        self.saved_rev = Some(0);
+    }
+
+    fn is_dirty(&self) -> bool {
+        self.saved_rev != Some(self.current_rev)
+    }
+
+    fn mark_saved(&mut self) {
+        self.saved_rev = Some(self.current_rev);
+    }
+
+    fn push_tx(&mut self, tx: EditTransaction) {
+        self.current_rev = tx.rev_after;
+        if self.undo_stack.len() >= MAX_UNDO_DEPTH
+            && let Some(popped) = self.undo_stack.pop_front()
+            && self.saved_rev == Some(popped.rev_before)
+        {
+            self.saved_rev = None;
+        }
+        self.undo_stack.push_back(tx);
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct UndoHistory {
+    interior: ScopeUndoStack,
+    exterior: ScopeUndoStack,
+    active_scope: ZoneScope,
+    global_rev: u64,
+    next_rev: u64,
     gesture: Option<ActiveGesture>,
 }
 
 impl Default for UndoHistory {
     fn default() -> Self {
         Self {
-            undo_stack: VecDeque::new(),
-            redo_stack: Vec::new(),
-            current_rev: 0,
+            interior: ScopeUndoStack::default(),
+            exterior: ScopeUndoStack::default(),
+            active_scope: ZoneScope::Interior,
+            global_rev: 0,
             next_rev: 1,
-            saved_rev: Some(0),
             gesture: None,
         }
     }
 }
 
 impl UndoHistory {
+    fn stack(&self, scope: ZoneScope) -> &ScopeUndoStack {
+        match scope {
+            ZoneScope::Interior => &self.interior,
+            ZoneScope::Exterior => &self.exterior,
+        }
+    }
+
+    fn stack_mut(&mut self, scope: ZoneScope) -> &mut ScopeUndoStack {
+        match scope {
+            ZoneScope::Interior => &mut self.interior,
+            ZoneScope::Exterior => &mut self.exterior,
+        }
+    }
+
+    pub fn set_active_scope(&mut self, scope: ZoneScope) {
+        self.active_scope = scope;
+    }
+
     pub fn reset_saved(&mut self) {
-        self.undo_stack.clear();
-        self.redo_stack.clear();
+        self.interior.reset_saved();
+        self.exterior.reset_saved();
         self.gesture = None;
-        self.current_rev = 0;
+        self.global_rev = 0;
         self.next_rev = 1;
-        self.saved_rev = Some(0);
     }
 
     pub fn set_last_selection_after(&mut self, selection: &SelectionState) {
-        if let Some(back) = self.undo_stack.back_mut() {
+        let scope = self.active_scope;
+        if let Some(back) = self.stack_mut(scope).undo_stack.back_mut() {
             back.selection_after = selection.snapshot();
         }
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.saved_rev != Some(self.current_rev) || self.gesture_has_edits()
+        self.interior.is_dirty() || self.exterior.is_dirty() || self.gesture_has_edits()
     }
 
     pub fn mark_saved(&mut self) {
-        self.saved_rev = Some(self.current_rev);
+        self.interior.mark_saved();
+        self.exterior.mark_saved();
     }
 
     pub fn current_revision(&self) -> u64 {
-        self.current_rev
+        self.global_rev
     }
 
     pub fn can_undo(&self) -> bool {
-        self.gesture.is_none() && !self.undo_stack.is_empty()
+        self.gesture.is_none() && !self.stack(self.active_scope).undo_stack.is_empty()
     }
 
     pub fn can_redo(&self) -> bool {
-        self.gesture.is_none() && !self.redo_stack.is_empty()
+        self.gesture.is_none() && !self.stack(self.active_scope).redo_stack.is_empty()
     }
 
     pub fn undo_label(&self) -> Option<&str> {
-        self.undo_stack.back().map(|t| t.label.as_str())
+        self.stack(self.active_scope)
+            .undo_stack
+            .back()
+            .map(|t| t.label.as_str())
     }
 
     pub fn redo_label(&self) -> Option<&str> {
-        self.redo_stack.last().map(|t| t.label.as_str())
+        self.stack(self.active_scope)
+            .redo_stack
+            .last()
+            .map(|t| t.label.as_str())
     }
 
     pub fn gesture_active(&self) -> bool {
@@ -116,36 +190,33 @@ impl UndoHistory {
         if forward.is_empty() {
             return Ok(deltas);
         }
-        self.redo_stack.clear();
 
-        if let Some(key) = &merge_key
-            && let Some(back) = self.undo_stack.back_mut()
-            && back.merge_key.as_ref() == Some(key)
-            && now_ms.saturating_sub(back.timestamp_ms) <= MERGE_WINDOW_MS
-            && self.saved_rev != Some(back.rev_after)
-        {
-            back.timestamp_ms = now_ms;
-            back.forward.extend(forward);
-            let mut merged_inv = inverse;
-            merged_inv.extend(std::mem::take(&mut back.inverse));
-            back.inverse = merged_inv;
-            back.selection_after = sel_snap;
-            return Ok(deltas);
-        }
+        let target_scope = doc.shell.active_scope;
+        self.active_scope = target_scope;
+        self.global_rev = self.global_rev.wrapping_add(1);
+        self.stack_mut(target_scope).redo_stack.clear();
 
-        let rev_before = self.current_rev;
-        let rev_after = self.next_rev;
-        self.next_rev = self.next_rev.wrapping_add(1);
-        self.current_rev = rev_after;
-        if self.undo_stack.len() >= MAX_UNDO_DEPTH {
-            let popped = self.undo_stack.pop_front();
-            if let Some(p) = popped
-                && self.saved_rev == Some(p.rev_before)
+        if let Some(key) = &merge_key {
+            let stack = self.stack_mut(target_scope);
+            if let Some(back) = stack.undo_stack.back_mut()
+                && back.merge_key.as_ref() == Some(key)
+                && now_ms.saturating_sub(back.timestamp_ms) <= MERGE_WINDOW_MS
+                && stack.saved_rev != Some(back.rev_after)
             {
-                self.saved_rev = None;
+                back.timestamp_ms = now_ms;
+                back.forward.extend(forward);
+                let mut merged_inv = inverse;
+                merged_inv.extend(std::mem::take(&mut back.inverse));
+                back.inverse = merged_inv;
+                back.selection_after = sel_snap;
+                return Ok(deltas);
             }
         }
-        self.undo_stack.push_back(EditTransaction {
+
+        let rev_before = self.stack(target_scope).current_rev;
+        let rev_after = self.next_rev;
+        self.next_rev = self.next_rev.wrapping_add(1);
+        self.stack_mut(target_scope).push_tx(EditTransaction {
             label: label.into(),
             merge_key,
             timestamp_ms: now_ms,
@@ -167,9 +238,12 @@ impl UndoHistory {
         if self.gesture.is_some() {
             bail!("Interactive gesture already active");
         }
+        let scope = self.active_scope;
+        let rev_before = self.stack(scope).current_rev;
         self.gesture = Some(ActiveGesture {
+            scope,
             label: label.into(),
-            rev_before: self.current_rev,
+            rev_before,
             selection_before: selection.snapshot(),
             inverse_steps: Vec::new(),
             forward_steps: Vec::new(),
@@ -201,19 +275,12 @@ impl UndoHistory {
         if gesture.forward_steps.is_empty() {
             return Ok(false);
         }
-        self.redo_stack.clear();
+        self.global_rev = self.global_rev.wrapping_add(1);
         let rev_after = self.next_rev;
         self.next_rev = self.next_rev.wrapping_add(1);
-        self.current_rev = rev_after;
-        if self.undo_stack.len() >= MAX_UNDO_DEPTH {
-            let popped = self.undo_stack.pop_front();
-            if let Some(p) = popped
-                && self.saved_rev == Some(p.rev_before)
-            {
-                self.saved_rev = None;
-            }
-        }
-        self.undo_stack.push_back(EditTransaction {
+        let stack = self.stack_mut(gesture.scope);
+        stack.redo_stack.clear();
+        stack.push_tx(EditTransaction {
             label: gesture.label,
             merge_key: None,
             timestamp_ms: now_ms,
@@ -251,13 +318,17 @@ impl UndoHistory {
         if self.gesture.is_some() {
             bail!("Cannot undo while interactive gesture is active");
         }
-        let Some(tx) = self.undo_stack.pop_back() else {
+        let stack_scope = doc.shell.active_scope;
+        self.active_scope = stack_scope;
+        let Some(tx) = self.stack_mut(stack_scope).undo_stack.pop_back() else {
             return Ok(Vec::new());
         };
         let (_, _, deltas) = apply_op_list(doc, tx.inverse.clone())?;
-        self.current_rev = tx.rev_before;
+        self.global_rev = self.global_rev.wrapping_add(1);
+        self.stack_mut(stack_scope).current_rev = tx.rev_before;
         selection.restore(&tx.selection_before);
-        self.redo_stack.push(tx);
+        self.stack_mut(stack_scope).redo_stack.push(tx);
+        self.active_scope = doc.shell.active_scope;
         Ok(deltas)
     }
 
@@ -269,13 +340,17 @@ impl UndoHistory {
         if self.gesture.is_some() {
             bail!("Cannot redo while interactive gesture is active");
         }
-        let Some(tx) = self.redo_stack.pop() else {
+        let stack_scope = doc.shell.active_scope;
+        self.active_scope = stack_scope;
+        let Some(tx) = self.stack_mut(stack_scope).redo_stack.pop() else {
             return Ok(Vec::new());
         };
         let (_, _, deltas) = apply_op_list(doc, tx.forward.clone())?;
-        self.current_rev = tx.rev_after;
+        self.global_rev = self.global_rev.wrapping_add(1);
+        self.stack_mut(stack_scope).current_rev = tx.rev_after;
         selection.restore(&tx.selection_after);
-        self.undo_stack.push_back(tx);
+        self.stack_mut(stack_scope).undo_stack.push_back(tx);
+        self.active_scope = doc.shell.active_scope;
         Ok(deltas)
     }
 }

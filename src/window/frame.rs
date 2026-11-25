@@ -228,6 +228,7 @@ fn render_ui_pass(
     let show_snap_grid = state.editor.show_snap_grid;
     let show_validation_highlights = state.editor.show_validation_highlights;
     let strict_vanilla_validation = state.editor.strict_vanilla_validation;
+    let auto_attach_wall_mounted = state.editor.auto_attach_wall_mounted;
     let frame_index = state.editor.frame_index;
     let catalog_ref = state.editor.catalog.clone();
     let gizmo_overlay = state.editor.build_gizmo_overlay_state(&state.camera);
@@ -272,6 +273,7 @@ fn render_ui_pass(
         validation: Some(&state.editor.cached_validation),
         show_validation_highlights,
         strict_vanilla_validation,
+        auto_attach_wall_mounted,
         dpi_scale,
         status_toast: toast_data.as_ref().map(|(message, is_warning)| {
             crate::ui::editor::StatusToast {

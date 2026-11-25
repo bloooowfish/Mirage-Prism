@@ -2033,3 +2033,132 @@ fn set_exterior_surroundings_emits_rebuild_clamps_plot_and_roundtrips_undo_redo(
         ExteriorSurroundings::FlatStudio
     );
 }
+
+#[test]
+fn compute_nearby_wall_snap_aligns_pos_and_yaw_within_threshold() {
+    use crate::editor::transforms::{WALL_AUTO_ATTACH_MAX_DIST, compute_nearby_wall_snap};
+    use glam::Vec3;
+
+    // Wall plane at z = -5.0 facing +Z (normal = (0, 0, +1)). Item is at z = -4.75 (0.25m away),
+    // yaw rotated slightly away from wall normal.
+    let wall_probe = |origin: Vec3, dir: Vec3| -> Option<(Vec3, Vec3, f32)> {
+        if dir.z < -0.5 && origin.z > -5.0 {
+            let t = (-5.0 - origin.z) / dir.z;
+            if t >= 0.0 {
+                let hit = origin + dir * t;
+                return Some((hit, Vec3::Z, t));
+            }
+        }
+        None
+    };
+
+    let snapped = compute_nearby_wall_snap(
+        Vec3::new(1.2, 2.0, -4.75),
+        0.5,
+        WALL_AUTO_ATTACH_MAX_DIST,
+        wall_probe,
+    )
+    .expect("wall within 0.45m must snap");
+    assert!((snapped.pos[0] - 1.2).abs() < 1e-4);
+    assert!((snapped.pos[1] - 2.0).abs() < 1e-4);
+    assert!((snapped.pos[2] - (-4.995)).abs() < 1e-4);
+    assert!(snapped.rotation_rad.abs() < 1e-3);
+
+    // Wall farther than 0.45m must not snap.
+    assert!(
+        compute_nearby_wall_snap(
+            Vec3::new(0.0, 2.0, -4.3),
+            0.0,
+            WALL_AUTO_ATTACH_MAX_DIST,
+            wall_probe,
+        )
+        .is_none()
+    );
+
+    // Non-vertical surface (e.g. floor) must be ignored.
+    let floor_only = |origin: Vec3, _dir: Vec3| Some((origin, Vec3::Y, 0.1));
+    assert!(
+        compute_nearby_wall_snap(
+            Vec3::new(0.0, 2.0, -4.75),
+            0.0,
+            WALL_AUTO_ATTACH_MAX_DIST,
+            floor_only,
+        )
+        .is_none()
+    );
+
+    // Item already flush & facing wall returns None (no-op undo entry avoided).
+    assert!(
+        compute_nearby_wall_snap(
+            Vec3::new(1.2, 2.0, -4.995),
+            0.0,
+            WALL_AUTO_ATTACH_MAX_DIST,
+            wall_probe,
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn independent_indoor_outdoor_undo_stacks_and_non_undoable_scope_switch() {
+    let mut session = blank_session(HouseSize::Large);
+    assert!(!session.is_dirty());
+    assert!(!session.history.can_undo());
+
+    // Switching scope with no edits does not mark dirty or create undo entry.
+    let d_ext = session.switch_active_scope(ZoneScope::Exterior).unwrap();
+    assert_eq!(
+        d_ext,
+        vec![SceneDelta::RebuildShell {
+            reason: ShellRebuildReason::ActiveScopeChanged,
+        }]
+    );
+    assert!(!session.is_dirty());
+    assert!(!session.history.can_undo());
+
+    // Switch back to Interior, spawn one indoor item.
+    session.switch_active_scope(ZoneScope::Interior).unwrap();
+    let (in_id, _) = session
+        .spawn_object(100, 1000, Transform3D::default(), 10)
+        .unwrap();
+    assert!(session.history.can_undo());
+    assert!(session.is_dirty());
+
+    // Switch to Exterior: outdoor stack is empty so Ctrl+Z in Exterior cannot switch back to Interior.
+    session.switch_active_scope(ZoneScope::Exterior).unwrap();
+    assert_eq!(session.active_scope(), ZoneScope::Exterior);
+    assert!(!session.history.can_undo());
+    let noop_undo = session.undo().unwrap();
+    assert!(noop_undo.is_empty());
+    assert_eq!(session.active_scope(), ZoneScope::Exterior);
+    assert_eq!(session.document.interior.furniture.len(), 1);
+
+    // Spawn an outdoor item, undo in Exterior removes only the outdoor item.
+    let (out_id, _) = session
+        .spawn_object(200, 2000, Transform3D::default(), 20)
+        .unwrap();
+    assert!(session.history.can_undo());
+    assert_eq!(session.document.scope_objects(ZoneScope::Exterior).len(), 1);
+    assert_eq!(
+        session.document.scope_objects(ZoneScope::Exterior)[0].id,
+        out_id
+    );
+    session.undo().unwrap();
+    assert_eq!(session.active_scope(), ZoneScope::Exterior);
+    assert!(
+        session
+            .document
+            .scope_objects(ZoneScope::Exterior)
+            .is_empty()
+    );
+    assert!(!session.history.can_undo());
+
+    // Switching back to Interior still retains the indoor undo history.
+    session.switch_active_scope(ZoneScope::Interior).unwrap();
+    assert_eq!(session.active_scope(), ZoneScope::Interior);
+    assert!(session.history.can_undo());
+    assert_eq!(session.document.interior.furniture[0].id, in_id);
+    session.undo().unwrap();
+    assert!(session.document.interior.furniture.is_empty());
+    assert!(!session.is_dirty());
+}

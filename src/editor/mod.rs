@@ -20,7 +20,7 @@ use crate::editor::clipboard::{
     ClipboardPayload, build_clipboard_payload, instantiate_from_payload,
 };
 use crate::editor::command::{EditOp, MergeKey, ObjectFlagsPatch};
-use crate::editor::delta::SceneDelta;
+use crate::editor::delta::{SceneDelta, ShellRebuildReason};
 use crate::editor::designs::{CustomDesign, instantiate_design_item_transform};
 use crate::editor::document::{
     AtmosphereSettings, EstateShellConfig, ObjectGroup, PlacedObject, PresetDocument, Transform3D,
@@ -62,13 +62,36 @@ pub struct EditorSession {
 
 impl EditorSession {
     pub fn new(document: PresetDocument) -> Self {
+        let mut history = UndoHistory::default();
+        history.set_active_scope(document.shell.active_scope);
         Self {
             document,
             selection: SelectionState::default(),
-            history: UndoHistory::default(),
+            history,
             budget_policy: BudgetPolicy::SoftWarn,
             snap: SnapSettings::default(),
         }
+    }
+
+    /// Switches `active_scope` without pushing an undo transaction or dirtying the document,
+    /// preserving independent indoor and outdoor undo/redo stacks.
+    pub fn switch_active_scope(&mut self, scope: ZoneScope) -> Result<Vec<SceneDelta>> {
+        if self.history.gesture_active() {
+            bail!("Cannot switch scope while an interactive gesture is active");
+        }
+        if scope == ZoneScope::Exterior && self.document.shell.size.is_single_room() {
+            bail!("Single-room housing has no exterior yard");
+        }
+        if self.document.shell.active_scope == scope {
+            self.history.set_active_scope(scope);
+            return Ok(Vec::new());
+        }
+        self.document.shell.active_scope = scope;
+        self.history.set_active_scope(scope);
+        self.selection.clear();
+        Ok(vec![SceneDelta::RebuildShell {
+            reason: ShellRebuildReason::ActiveScopeChanged,
+        }])
     }
 
     pub fn active_scope(&self) -> ZoneScope {

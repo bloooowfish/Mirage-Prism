@@ -245,6 +245,7 @@ fn app_settings_defaults_and_json_roundtrip() {
             favorite_furniture: vec![101, 202],
             show_validation_highlights: false,
             strict_vanilla_validation: true,
+            auto_attach_wall_mounted: false,
         },
         camera: CameraSettings {
             move_speed: 12.5,
@@ -295,6 +296,7 @@ fn app_settings_sanitizes_out_of_bounds_nan_and_duplicate_values() {
             favorite_furniture: vec![0, 77, 77, 88],
             show_validation_highlights: false,
             strict_vanilla_validation: true,
+            auto_attach_wall_mounted: true,
         },
         camera: CameraSettings {
             move_speed: f32::NAN,

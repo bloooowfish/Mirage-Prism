@@ -306,3 +306,72 @@ pub fn mirror_objects(
         })
         .collect()
 }
+
+pub const WALL_AUTO_ATTACH_MAX_DIST: f32 = 0.45;
+
+/// Casts horizontal wall probe rays around `pos` (in both object-local cardinals and world
+/// cardinals) and, when a near-vertical wall (`|normal.y| < 0.25`) is within `max_dist`,
+/// returns the flush wall-aligned transform facing away from the wall.
+pub fn compute_nearby_wall_snap(
+    pos: Vec3,
+    current_yaw: f32,
+    max_dist: f32,
+    mut probe_hit: impl FnMut(Vec3, Vec3) -> Option<(Vec3, Vec3, f32)>,
+) -> Option<Transform3D> {
+    if !pos.is_finite() || !current_yaw.is_finite() || max_dist <= 0.0 {
+        return None;
+    }
+    let (sin_y, cos_y) = current_yaw.sin_cos();
+    let local_fwd = Vec3::new(sin_y, 0.0, cos_y);
+    let local_right = Vec3::new(cos_y, 0.0, -sin_y);
+    let dirs = [
+        -local_fwd,
+        local_fwd,
+        local_right,
+        -local_right,
+        Vec3::X,
+        Vec3::NEG_X,
+        Vec3::Z,
+        Vec3::NEG_Z,
+    ];
+    let origin = Vec3::new(pos.x, pos.y + 0.15, pos.z);
+    let mut best: Option<(f32, Vec3, Vec2)> = None;
+
+    for dir in dirs {
+        let Some((hit_point, normal, dist)) = probe_hit(origin, dir) else {
+            continue;
+        };
+        if !hit_point.is_finite()
+            || !normal.is_finite()
+            || dist > max_dist
+            || normal.y.abs() >= 0.25
+        {
+            continue;
+        }
+        let mut n_xz = Vec2::new(normal.x, normal.z).normalize_or_zero();
+        if n_xz.length_squared() < 1e-6 {
+            continue;
+        }
+        if n_xz.dot(Vec2::new(-dir.x, -dir.z)) < 0.0 {
+            n_xz = -n_xz;
+        }
+        if best.is_none_or(|(best_dist, _, _)| dist < best_dist) {
+            best = Some((dist, hit_point, n_xz));
+        }
+    }
+
+    let (_, hit_point, n_xz) = best?;
+    let snapped_pos = [
+        hit_point.x + n_xz.x * 0.005,
+        pos.y,
+        hit_point.z + n_xz.y * 0.005,
+    ];
+    let snapped_yaw = normalize_yaw(n_xz.x.atan2(n_xz.y));
+    let moved = Vec2::new(snapped_pos[0] - pos.x, snapped_pos[2] - pos.z).length() > 0.004;
+    let dyaw = (snapped_yaw - normalize_yaw(current_yaw) + PI).rem_euclid(2.0 * PI) - PI;
+    let rotated = dyaw.abs() > 0.01;
+    (moved || rotated).then_some(Transform3D {
+        pos: snapped_pos,
+        rotation_rad: snapped_yaw,
+    })
+}

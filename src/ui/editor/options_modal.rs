@@ -1224,6 +1224,24 @@ fn draw_placement_validation_card(
             }
 
             ui.add_space(6.0);
+            let mut auto_attach = data.auto_attach_wall_mounted;
+            if ui
+                .checkbox(
+                    &mut auto_attach,
+                    lang.pick(
+                        "벽걸이 가구 근접 시 벽면 자동 부착 (선택 해제 시)",
+                        "Auto-attach wall-mounted items to nearby walls (on deselect)",
+                        "壁掛家具の近接時に壁面へ自動吸着 (選択解除時)",
+                    ),
+                )
+                .changed()
+            {
+                actions
+                    .editor_commands
+                    .push(EditorUiCommand::SetAutoAttachWallMounted(auto_attach));
+            }
+
+            ui.add_space(6.0);
             Frame::new()
                 .fill(GLASS_INPUT_BG)
                 .stroke(Stroke::new(1.0, GLASS_INPUT_STROKE))
