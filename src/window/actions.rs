@@ -95,6 +95,7 @@ pub(super) fn apply(
         }
         InputEvent::ToggleFullscreen => {
             state.pending_window_cmd = Some(WindowCommand::ToggleBorderlessFullscreen);
+            state.settings_save_now = true;
         }
         InputEvent::Move(x, y) => {
             state.ui.on_mouse_move(x, y);
@@ -121,8 +122,18 @@ pub(super) fn apply(
         } => {
             state.ui.on_modifiers(shift, ctrl, alt);
             let mods = KeyMods { shift, ctrl, alt };
+            let speed_before = state.camera.move_speed;
             let mut env = make_viewport_env(state, window, renderer, assets);
             env.editor.handle_mouse_wheel(delta, mods, &mut env.ctx);
+            let speed_after = state.camera.move_speed;
+            if (speed_after - speed_before).abs() > 1e-4 {
+                let lbl = state
+                    .editor
+                    .ui_state
+                    .ui_lang
+                    .pick("이동 속도", "Move Speed", "移動速度");
+                state.editor.show_toast(format!("{lbl} {speed_after:.1}"));
+            }
         }
         InputEvent::Rotate(x, y) => {
             let mut env = make_viewport_env(state, window, renderer, assets);
@@ -244,6 +255,7 @@ fn handle_global_function_key(state: &mut WindowState, vk: VIRTUAL_KEY, mods: Ke
     match vk {
         VK_F11 => {
             state.pending_window_cmd = Some(WindowCommand::ToggleBorderlessFullscreen);
+            state.settings_save_now = true;
             true
         }
         VK_F12 => {

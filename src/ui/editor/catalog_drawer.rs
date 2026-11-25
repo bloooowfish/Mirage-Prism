@@ -4,6 +4,11 @@ use crate::assets::exd_fast::ExhLang;
 use crate::catalog::search::{CatalogQuery, CatalogSort, SpecialFilter};
 use crate::catalog::types::{CatalogRole, FurnitureEntry, PlacementCategory, SpecialBehavior};
 use crate::catalog::{CatalogLoadState, HousingCatalog};
+use crate::i18n::{
+    UiLanguage, catalog_sort_label as i18n_catalog_sort_label,
+    placement_filter_label as i18n_placement_filter_label, role_label as i18n_role_label,
+    special_filter_label as i18n_special_filter_label,
+};
 use crate::scene::ids::ZoneScope;
 
 use super::icons::{
@@ -31,26 +36,14 @@ pub(crate) struct CatalogTileAction {
     pub right_clicked: Option<Pos2>,
 }
 
+#[cfg(test)]
 pub fn catalog_role_label(role: CatalogRole) -> &'static str {
-    match role {
-        CatalogRole::Structure => "건축·구조",
-        CatalogRole::WindowsDrapes => "창문·채광",
-        CatalogRole::Lighting => "조명·광원",
-        CatalogRole::SeatingBeds => "좌석·침구",
-        CatalogRole::TablesStorage => "테이블·수납",
-        CatalogRole::NatureGreenery => "식물·자연",
-        CatalogRole::WallFabric => "벽장식·패브릭",
-        CatalogRole::FoodProps => "음식·소품",
-        CatalogRole::FunctionalNpc => "기능·NPC",
-    }
+    i18n_role_label(UiLanguage::Ko, role)
 }
 
+#[cfg(test)]
 pub fn catalog_sort_label(sort: CatalogSort) -> &'static str {
-    match sort {
-        CatalogSort::PatchNewest => "최신 패치순",
-        CatalogSort::GameDefault => "게임순",
-        CatalogSort::PatchOldest => "오래된순",
-    }
+    i18n_catalog_sort_label(UiLanguage::Ko, sort)
 }
 
 pub fn catalog_grid_tile_height(tile_w: f32, font_size_px: f32) -> f32 {
@@ -83,9 +76,10 @@ pub fn draw_catalog_drawer(
     data: &mut EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
+    let lang = state.ui_lang;
     let Some(catalog) = data.catalog else {
         state.catalog_fav_menu = None;
-        draw_catalog_loading_state(ui, data.catalog_state, commands);
+        draw_catalog_loading_state(ui, data.catalog_state, lang, commands);
         return;
     };
 
@@ -97,7 +91,7 @@ pub fn draw_catalog_drawer(
     };
     let wide = ui.available_width() >= WIDE_CATALOG_THRESHOLD;
     let inline_attrs =
-        wide && wide_single_bar_fits(ui.available_width(), state.font_size_px, scope);
+        wide && wide_single_bar_fits(ui.available_width(), state.font_size_px, scope, lang);
     let _ = draw_catalog_toolbar_measured(ui, state, scope, lang_choices, commands);
     refresh_catalog_cache(state, catalog, scope);
     if !inline_attrs {
@@ -115,9 +109,17 @@ pub fn draw_catalog_drawer(
         ui.add_space(16.0);
         ui.centered_and_justified(|ui| {
             let empty_msg = if state.catalog.favorites_only {
-                "즐겨찾기한 가구가 없습니다.\n가구 항목을 우클릭해 즐겨찾기에 추가하세요."
+                lang.pick(
+                    "즐겨찾기한 가구가 없습니다.\n가구 항목을 우클릭해 즐겨찾기에 추가하세요.",
+                    "No favorite items yet.\nRight-click any item to add it to favorites.",
+                    "お気に入りの家具がありません。\n家具を右クリックしてお気に入りに追加してください。",
+                )
             } else {
-                "조건에 맞는 가구가 없습니다."
+                lang.pick(
+                    "조건에 맞는 가구가 없습니다.",
+                    "No matching furniture found.",
+                    "条件に一致する家具がありません。",
+                )
             };
             ui.colored_label(GLASS_MUTED, empty_msg);
         });
@@ -131,14 +133,7 @@ pub fn draw_catalog_drawer(
     }
 
     if state.catalog_fav_menu.is_some() {
-        draw_catalog_fav_context_menu(
-            ui,
-            catalog,
-            scope,
-            data.repo.root(),
-            just_opened_fav_menu,
-            state,
-        );
+        draw_catalog_fav_context_menu(ui, catalog, scope, just_opened_fav_menu, state);
     }
 }
 
@@ -170,15 +165,33 @@ fn catalog_toolbar_row_height(ui: &egui::Ui, font_size_px: f32) -> f32 {
         .ceil()
 }
 
-fn wide_single_bar_fits(avail_w: f32, font_size_px: f32, scope: ZoneScope) -> bool {
+fn wide_single_bar_fits(
+    avail_w: f32,
+    font_size_px: f32,
+    scope: ZoneScope,
+    lang: UiLanguage,
+) -> bool {
     let scale = clamp_font_size(font_size_px) / super::DEFAULT_FONT_SIZE_PX;
     let combo_cnt = if scope == ZoneScope::Interior {
         3.0
     } else {
         2.0
     };
-    let needed = (150.0 + combo_cnt * 96.0 + 160.0 + 178.0) * scale.max(1.0);
+    let attr_w = match lang {
+        UiLanguage::En => 192.0,
+        UiLanguage::Ja => 180.0,
+        UiLanguage::Ko => 160.0,
+    };
+    let needed = (150.0 + combo_cnt * 96.0 + attr_w + 178.0) * scale.max(1.0);
     avail_w >= needed
+}
+
+fn format_result_count(lang: UiLanguage, count: usize) -> String {
+    match lang {
+        UiLanguage::Ko => format!("결과 {count}개"),
+        UiLanguage::En => format!("{count} items"),
+        UiLanguage::Ja => format!("{count}件"),
+    }
 }
 
 fn draw_wide_catalog_bar1(
@@ -188,21 +201,27 @@ fn draw_wide_catalog_bar1(
     lang_choices: CatalogLangChoices<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) -> Vec<Rect> {
+    let lang = state.ui_lang;
     let avail_w = ui.available_width();
     let gap = 4.0;
     let row_h = catalog_toolbar_row_height(ui, state.font_size_px);
     let scale = clamp_font_size(state.font_size_px) / super::DEFAULT_FONT_SIZE_PX;
-    let inline_attrs = wide_single_bar_fits(avail_w, state.font_size_px, scope);
+    let inline_attrs = wide_single_bar_fits(avail_w, state.font_size_px, scope, lang);
     let lang_w = if lang_choices.available_langs.is_empty() {
         0.0
     } else {
         (state.font_size_px * 3.2 + 18.0).round().clamp(58.0, 74.0)
     };
-    let count_w = (68.0 * scale).ceil();
+    let count_w = (70.0 * scale).ceil();
     let right_reserve =
         count_w + gap + row_h + gap + if lang_w > 0.0 { lang_w + gap } else { 0.0 } + 8.0;
     let attr_reserve = if inline_attrs {
-        (146.0 * scale).ceil()
+        let base = match lang {
+            UiLanguage::En => 182.0,
+            UiLanguage::Ja => 168.0,
+            UiLanguage::Ko => 146.0,
+        };
+        (base * scale).ceil()
     } else {
         0.0
     };
@@ -212,14 +231,19 @@ fn draw_wide_catalog_bar1(
     } else {
         2.0
     };
-    let combo_w = (left_budget * 0.20).floor().clamp(88.0, 114.0);
-    let combos_total = combo_w * combo_count + gap * combo_count;
     let clear_reserve = if state.catalog.search.is_empty() {
         0.0
     } else {
         row_h + gap
     };
-    let search_w = (left_budget - combos_total - clear_reserve - gap).clamp(124.0, 240.0);
+    let max_combo_for_budget =
+        ((left_budget - 110.0 - clear_reserve) / combo_count - gap).max(60.0);
+    let combo_w = (left_budget * 0.20)
+        .floor()
+        .clamp(76.0, 114.0)
+        .min(max_combo_for_budget);
+    let combos_total = combo_w * combo_count + gap * combo_count;
+    let search_w = (left_budget - combos_total - clear_reserve - gap).clamp(96.0, 240.0);
 
     let mut combo_rects = Vec::with_capacity(3);
     ui.allocate_ui_with_layout(
@@ -236,7 +260,11 @@ fn draw_wide_catalog_bar1(
                     ui.add(
                         egui::TextEdit::singleline(&mut state.catalog.search)
                             .desired_width(search_w)
-                            .hint_text("이름 · 초성(ㅍㅌㅅ) 검색 (Ctrl+F)"),
+                            .hint_text(lang.pick(
+                                "이름 · 초성(ㅍㅌㅅ) 검색 (Ctrl+F)",
+                                "Search furniture... (Ctrl+F)",
+                                "家具を検索... (Ctrl+F)",
+                            )),
                     )
                 })
                 .inner;
@@ -251,7 +279,7 @@ fn draw_wide_catalog_bar1(
                     Vec2::splat(row_h),
                     GLASS_MUTED,
                     true,
-                    "검색어 지우기",
+                    lang.pick("검색어 지우기", "Clear search", "検索をクリア"),
                 )
                 .clicked()
             {
@@ -271,10 +299,16 @@ fn draw_wide_catalog_bar1(
                     Vec2::new(count_w, row_h),
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
-                        ui.label(
-                            RichText::new(format!("결과 {}개", state.catalog.cached_indices.len()))
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format_result_count(
+                                    lang,
+                                    state.catalog.cached_indices.len(),
+                                ))
                                 .small()
                                 .color(GLASS_MUTED),
+                            )
+                            .truncate(),
                         );
                     },
                 );
@@ -293,24 +327,37 @@ fn draw_wide_catalog_bar1(
 }
 
 fn draw_compact_secondary_bar(ui: &mut egui::Ui, state: &mut EditorUiState) {
+    let lang = state.ui_lang;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
         draw_attribute_filter_chips(ui, state);
-        if has_active_filters(&state.catalog) && ui.small_button("필터 초기화").clicked() {
+        if has_active_filters(&state.catalog)
+            && ui
+                .small_button(lang.pick("필터 초기화", "Reset Filters", "フィルタ解除"))
+                .clicked()
+        {
             clear_catalog_filters(&mut state.catalog);
         }
     });
 }
 
 fn draw_narrow_result_bar(ui: &mut egui::Ui, state: &mut EditorUiState) {
+    let lang = state.ui_lang;
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(format!("결과 {}개", state.catalog.cached_indices.len()))
-                .small()
-                .color(GLASS_MUTED),
+            RichText::new(format_result_count(
+                lang,
+                state.catalog.cached_indices.len(),
+            ))
+            .small()
+            .color(GLASS_MUTED),
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if has_active_filters(&state.catalog) && ui.small_button("필터 초기화").clicked() {
+            if has_active_filters(&state.catalog)
+                && ui
+                    .small_button(lang.pick("필터 초기화", "Reset Filters", "フィルタ解除"))
+                    .clicked()
+            {
                 clear_catalog_filters(&mut state.catalog);
             }
         });
@@ -320,29 +367,52 @@ fn draw_narrow_result_bar(ui: &mut egui::Ui, state: &mut EditorUiState) {
 fn draw_catalog_loading_state(
     ui: &mut egui::Ui,
     load_state: &CatalogLoadState,
+    lang: UiLanguage,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    ui.strong("가구 카탈로그");
+    ui.strong(lang.pick("가구 카탈로그", "Furniture Catalog", "家具カタログ"));
     ui.separator();
     ui.add_space(16.0);
     match load_state {
         CatalogLoadState::Idle | CatalogLoadState::Loading { .. } => {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("FFXIV 7.58 가구 카탈로그 불러오는 중...");
+                ui.label(lang.pick(
+                    "FFXIV 7.58 가구 카탈로그 불러오는 중...",
+                    "Loading FFXIV 7.58 furniture catalog...",
+                    "FFXIV 7.58 家具カタログを読み込み中...",
+                ));
             });
-            ui.small("게임 클라이언트에서 가구 목록을 불러오고 있습니다.");
+            ui.small(lang.pick(
+                "게임 클라이언트에서 가구 목록을 불러오고 있습니다.",
+                "Reading housing catalog from game client files.",
+                "ゲームクライアントから家具一覧を読み込んでいます。",
+            ));
         }
         CatalogLoadState::Failed(err) => {
-            ui.colored_label(GLASS_AMBER, "카탈로그 로드 실패");
+            ui.colored_label(
+                GLASS_AMBER,
+                lang.pick(
+                    "카탈로그 로드 실패",
+                    "Catalog load failed",
+                    "カタログの読み込みに失敗しました",
+                ),
+            );
             ui.small(err);
             ui.add_space(6.0);
-            if ui.button("다시 시도").clicked() {
+            if ui
+                .button(lang.pick("다시 시도", "Retry", "再試行"))
+                .clicked()
+            {
                 commands.push(EditorUiCommand::RetryCatalogLoad);
             }
         }
         CatalogLoadState::Ready(_) => {
-            ui.label("카탈로그 준비 중...");
+            ui.label(lang.pick(
+                "카탈로그 준비 중...",
+                "Preparing catalog...",
+                "カタログを準備中...",
+            ));
         }
     }
 }
@@ -353,6 +423,7 @@ fn draw_catalog_header(
     lang_choices: CatalogLangChoices<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
+    let lang = state.ui_lang;
     let row_h = catalog_toolbar_row_height(ui, state.font_size_px);
     let lang_w = 66.0;
     ui.allocate_ui_with_layout(
@@ -360,7 +431,7 @@ fn draw_catalog_header(
         egui::Layout::left_to_right(egui::Align::Min),
         |ui| {
             ui.spacing_mut().interact_size.y = row_h;
-            ui.strong("카탈로그");
+            ui.strong(lang.pick("카탈로그", "Catalog", "カタログ"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 ui.spacing_mut().interact_size.y = row_h;
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -385,6 +456,7 @@ fn draw_catalog_fav_and_lang_controls(
     lang_w: f32,
     commands: &mut Vec<EditorUiCommand>,
 ) {
+    let ui_lang = state.ui_lang;
     let fav_on = state.catalog.favorites_only;
     let fav_col = if fav_on { GLASS_AMBER } else { GLASS_MUTED };
     if selectable_icon_button(
@@ -393,7 +465,11 @@ fn draw_catalog_fav_and_lang_controls(
         IconKind::Star,
         Vec2::splat(toggle_side),
         fav_col,
-        "즐겨찾기한 가구만 보기 (가구 우클릭으로 추가/제거)",
+        ui_lang.pick(
+            "즐겨찾기한 가구만 보기 (가구 우클릭으로 추가/제거)",
+            "Show favorite items only (right-click item to toggle)",
+            "お気に入りのみ表示 (家具を右クリックで切替)",
+        ),
     )
     .clicked()
     {
@@ -415,7 +491,13 @@ fn draw_catalog_fav_and_lang_controls(
                         changed = true;
                     }
                 }
-            });
+            })
+            .response
+            .on_hover_text(ui_lang.pick(
+                "게임 데이터 언어 (아이템 · 내장재 이름)",
+                "Game data language (item & fixture names)",
+                "ゲームデータ言語 (家具・内装名)",
+            ));
         if changed && selected_lang != lang_choices.active_lang {
             commands.push(EditorUiCommand::SetCatalogLanguage(selected_lang));
         }
@@ -423,6 +505,7 @@ fn draw_catalog_fav_and_lang_controls(
 }
 
 fn draw_search_bar(ui: &mut egui::Ui, state: &mut EditorUiState) {
+    let lang = state.ui_lang;
     let clear_side = (state.font_size_px + 6.0).round().clamp(18.0, 26.0);
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -439,7 +522,11 @@ fn draw_search_bar(ui: &mut egui::Ui, state: &mut EditorUiState) {
                 ui.add(
                     egui::TextEdit::singleline(&mut state.catalog.search)
                         .desired_width(w)
-                        .hint_text("이름 · 초성(ㅍㅌㅅ) 검색 (Ctrl+F)"),
+                        .hint_text(lang.pick(
+                            "이름 · 초성(ㅍㅌㅅ) 검색 (Ctrl+F)",
+                            "Search furniture... (Ctrl+F)",
+                            "家具を検索... (Ctrl+F)",
+                        )),
                 )
             })
             .inner;
@@ -454,7 +541,7 @@ fn draw_search_bar(ui: &mut egui::Ui, state: &mut EditorUiState) {
                 Vec2::splat(clear_side),
                 GLASS_MUTED,
                 true,
-                "검색어 지우기",
+                lang.pick("검색어 지우기", "Clear search", "検索をクリア"),
             )
             .clicked()
         {
@@ -486,9 +573,13 @@ fn draw_narrow_role_and_secondary_filters(
 }
 
 fn draw_role_filter_chips(ui: &mut egui::Ui, state: &mut EditorUiState, scope: ZoneScope) {
+    let lang = state.ui_lang;
     if scope == ZoneScope::Interior {
         if ui
-            .selectable_label(state.catalog.role.is_none(), RichText::new("전체").small())
+            .selectable_label(
+                state.catalog.role.is_none(),
+                RichText::new(lang.pick("전체", "All", "すべて")).small(),
+            )
             .clicked()
         {
             state.catalog.role = None;
@@ -496,21 +587,32 @@ fn draw_role_filter_chips(ui: &mut egui::Ui, state: &mut EditorUiState, scope: Z
         for role in CatalogRole::ALL {
             let active = state.catalog.role == Some(role);
             if ui
-                .selectable_label(active, RichText::new(catalog_role_label(role)).small())
+                .selectable_label(active, RichText::new(i18n_role_label(lang, role)).small())
                 .clicked()
             {
                 state.catalog.role = if active { None } else { Some(role) };
             }
         }
     } else {
-        let _ = ui.selectable_label(true, "정원구 (준비 중)");
+        let _ = ui.selectable_label(
+            true,
+            lang.pick("정원구 (준비 중)", "Outdoor (Coming soon)", "庭具 (準備中)"),
+        );
     }
 }
 
 fn draw_attribute_filter_chips(ui: &mut egui::Ui, state: &mut EditorUiState) {
+    let lang = state.ui_lang;
     if ui
-        .selectable_label(state.catalog.has_light_only, RichText::new("광원").small())
-        .on_hover_text("빛을 내거나 빛줄기가 들어오는 가구만 보기")
+        .selectable_label(
+            state.catalog.has_light_only,
+            RichText::new(lang.pick("광원", "Light", "光源")).small(),
+        )
+        .on_hover_text(lang.pick(
+            "빛을 내거나 빛줄기가 들어오는 가구만 보기",
+            "Show light sources and lightshaft items only",
+            "光源・光の差し込む家具のみ表示",
+        ))
         .clicked()
     {
         state.catalog.has_light_only = !state.catalog.has_light_only;
@@ -518,16 +620,27 @@ fn draw_attribute_filter_chips(ui: &mut egui::Ui, state: &mut EditorUiState) {
     if ui
         .selectable_label(
             state.catalog.interactive_only,
-            RichText::new("상호작용").small(),
+            RichText::new(lang.pick("상호작용", "Interactive", "ギミック")).small(),
         )
-        .on_hover_text("스위치 · 수족관 · 재질 슬롯 등 상호작용 가구만 보기")
+        .on_hover_text(lang.pick(
+            "스위치 · 수족관 · 재질 슬롯 등 상호작용 가구만 보기",
+            "Show switches, aquariums, display slots, etc.",
+            "スイッチ・水槽・スロット対応家具のみ表示",
+        ))
         .clicked()
     {
         state.catalog.interactive_only = !state.catalog.interactive_only;
     }
     if ui
-        .selectable_label(state.catalog.dyeable_only, RichText::new("염색").small())
-        .on_hover_text("염색 가능 가구만 보기")
+        .selectable_label(
+            state.catalog.dyeable_only,
+            RichText::new(lang.pick("염색", "Dyeable", "染色")).small(),
+        )
+        .on_hover_text(lang.pick(
+            "염색 가능 가구만 보기",
+            "Show dyeable furniture only",
+            "染色可能な家具のみ表示",
+        ))
         .clicked()
     {
         state.catalog.dyeable_only = !state.catalog.dyeable_only;
@@ -542,9 +655,9 @@ fn draw_narrow_filter_combos_row(
     let avail_w = ui.available_width();
     let gap = 4.0;
     let col_w = if scope == ZoneScope::Interior {
-        ((avail_w - gap * 2.0) / 3.0).floor().max(68.0)
+        ((avail_w - gap * 2.0) / 3.0).floor().max(60.0)
     } else {
-        ((avail_w - gap) / 2.0).floor().max(68.0)
+        ((avail_w - gap) / 2.0).floor().max(60.0)
     };
     let row_h = catalog_toolbar_row_height(ui, state.font_size_px);
 
@@ -567,103 +680,99 @@ fn draw_catalog_filter_combos(
     scope: ZoneScope,
     col_w: f32,
 ) -> Vec<Rect> {
+    let lang = state.ui_lang;
     let mut rects = Vec::with_capacity(3);
     let sort_resp = egui::ComboBox::from_id_salt("mp_catalog_sort")
         .width(col_w)
         .truncate()
-        .selected_text(RichText::new(catalog_sort_label(state.catalog.sort)).small())
+        .selected_text(RichText::new(i18n_catalog_sort_label(lang, state.catalog.sort)).small())
         .show_ui(ui, |ui| {
             for sort in [
                 CatalogSort::PatchNewest,
                 CatalogSort::GameDefault,
                 CatalogSort::PatchOldest,
             ] {
-                ui.selectable_value(&mut state.catalog.sort, sort, catalog_sort_label(sort));
+                ui.selectable_value(
+                    &mut state.catalog.sort,
+                    sort,
+                    i18n_catalog_sort_label(lang, sort),
+                );
             }
         })
         .response
-        .on_hover_text("카탈로그 정렬 순서");
+        .on_hover_text(lang.pick("카탈로그 정렬 순서", "Catalog sort order", "カタログ並び順"));
     rects.push(sort_resp.rect);
 
     if scope == ZoneScope::Interior {
         let place_resp = egui::ComboBox::from_id_salt("mp_catalog_placement")
             .width(col_w)
             .truncate()
-            .selected_text(RichText::new(placement_filter_label(state.catalog.category)).small())
+            .selected_text(
+                RichText::new(i18n_placement_filter_label(lang, state.catalog.category)).small(),
+            )
             .show_ui(ui, |ui| {
                 let choices = [
-                    (None, "배치: 전체"),
-                    (Some(PlacementCategory::Floor), "바닥"),
-                    (Some(PlacementCategory::Table), "탁자"),
-                    (Some(PlacementCategory::Tabletop), "탁상"),
-                    (Some(PlacementCategory::WallMounted), "벽걸이"),
-                    (Some(PlacementCategory::Rug), "러그"),
+                    None,
+                    Some(PlacementCategory::Floor),
+                    Some(PlacementCategory::Table),
+                    Some(PlacementCategory::Tabletop),
+                    Some(PlacementCategory::WallMounted),
+                    Some(PlacementCategory::Rug),
                 ];
-                for (val, lbl) in choices {
-                    ui.selectable_value(&mut state.catalog.category, val, lbl);
+                for val in choices {
+                    ui.selectable_value(
+                        &mut state.catalog.category,
+                        val,
+                        i18n_placement_filter_label(lang, val),
+                    );
                 }
             })
             .response
-            .on_hover_text("배치 위치 필터");
+            .on_hover_text(lang.pick(
+                "배치 위치 필터",
+                "Placement type filter",
+                "配置タイプフィルタ",
+            ));
         rects.push(place_resp.rect);
     }
 
     let special_resp = egui::ComboBox::from_id_salt("mp_catalog_special")
         .width(col_w)
         .truncate()
-        .selected_text(RichText::new(special_filter_label(state.catalog.special)).small())
+        .selected_text(
+            RichText::new(i18n_special_filter_label(lang, state.catalog.special)).small(),
+        )
         .show_ui(ui, |ui| {
             let choices = [
-                (None, "특수: 전체"),
-                (Some(SpecialFilter::AnySpecial), "모든 특수"),
-                (Some(SpecialFilter::InteractiveSwitch), "스위치/조명"),
-                (Some(SpecialFilter::Aquarium), "수족관"),
-                (Some(SpecialFilter::MaterialSlot), "재질 슬롯"),
-                (Some(SpecialFilter::Vase), "화병"),
-                (Some(SpecialFilter::PictureFrame), "액자"),
-                (Some(SpecialFilter::BlankPartition), "빈 칸막이"),
-                (Some(SpecialFilter::AnglersCanvas), "어탁 액자"),
-                (Some(SpecialFilter::Food), "음식"),
-                (Some(SpecialFilter::Orchestrion), "오케스트리온"),
-                (Some(SpecialFilter::NpcPermit), "NPC 고용 증서"),
+                None,
+                Some(SpecialFilter::AnySpecial),
+                Some(SpecialFilter::InteractiveSwitch),
+                Some(SpecialFilter::Aquarium),
+                Some(SpecialFilter::MaterialSlot),
+                Some(SpecialFilter::Vase),
+                Some(SpecialFilter::PictureFrame),
+                Some(SpecialFilter::BlankPartition),
+                Some(SpecialFilter::AnglersCanvas),
+                Some(SpecialFilter::Food),
+                Some(SpecialFilter::Orchestrion),
+                Some(SpecialFilter::NpcPermit),
             ];
-            for (val, lbl) in choices {
-                ui.selectable_value(&mut state.catalog.special, val, lbl);
+            for val in choices {
+                ui.selectable_value(
+                    &mut state.catalog.special,
+                    val,
+                    i18n_special_filter_label(lang, val),
+                );
             }
         })
         .response
-        .on_hover_text("특수 기능 필터");
+        .on_hover_text(lang.pick(
+            "특수 기능 필터",
+            "Special feature filter",
+            "特殊機能フィルタ",
+        ));
     rects.push(special_resp.rect);
     rects
-}
-
-fn placement_filter_label(cat: Option<PlacementCategory>) -> &'static str {
-    match cat {
-        None => "배치: 전체",
-        Some(PlacementCategory::Floor) => "바닥",
-        Some(PlacementCategory::Table) => "탁자",
-        Some(PlacementCategory::Tabletop) => "탁상",
-        Some(PlacementCategory::WallMounted) => "벽걸이",
-        Some(PlacementCategory::Rug) => "러그",
-        Some(PlacementCategory::OutdoorFurnishing) => "정원구",
-    }
-}
-
-fn special_filter_label(filter: Option<SpecialFilter>) -> &'static str {
-    match filter {
-        None => "특수: 전체",
-        Some(SpecialFilter::AnySpecial) => "모든 특수",
-        Some(SpecialFilter::InteractiveSwitch) => "스위치/조명",
-        Some(SpecialFilter::Aquarium) => "수족관",
-        Some(SpecialFilter::MaterialSlot) => "재질 슬롯",
-        Some(SpecialFilter::Vase) => "화병",
-        Some(SpecialFilter::PictureFrame) => "액자",
-        Some(SpecialFilter::BlankPartition) => "빈 칸막이",
-        Some(SpecialFilter::AnglersCanvas) => "어탁 액자",
-        Some(SpecialFilter::Food) => "음식",
-        Some(SpecialFilter::NpcPermit) => "NPC",
-        Some(SpecialFilter::Orchestrion) => "오케스트리온",
-    }
 }
 
 fn has_active_filters(cat: &super::CatalogDrawerState) -> bool {
@@ -767,6 +876,7 @@ pub(crate) fn draw_catalog_grid_entries(
     active_ghost_id: Option<u16>,
     commands: &mut Vec<EditorUiCommand>,
 ) -> Option<(u16, Pos2)> {
+    let lang = state.ui_lang;
     let spacing = CATALOG_GRID_SPACING;
     let font_size = clamp_font_size(state.font_size_px);
     let (cols, tile_w) = catalog_grid_columns(ui.available_width(), font_size);
@@ -797,8 +907,9 @@ pub(crate) fn draw_catalog_grid_entries(
                                     armed: active_ghost_id == Some(entry.catalog_id),
                                     favorite: state.favorite_furniture.contains(&entry.catalog_id),
                                 };
-                                let act =
-                                    draw_grid_tile(ui, data, entry, tile_size, flags, font_size);
+                                let act = draw_grid_tile(
+                                    ui, data, entry, tile_size, flags, font_size, lang,
+                                );
                                 if act.clicked {
                                     commands.push(EditorUiCommand::ArmPlacementGhost {
                                         catalog_id: entry.catalog_id,
@@ -829,6 +940,7 @@ pub(crate) fn draw_grid_tile(
     tile_size: Vec2,
     flags: CatalogTileFlags,
     font_size_px: f32,
+    lang: UiLanguage,
 ) -> CatalogTileAction {
     let (rect, resp) = ui.allocate_exact_size(tile_size, egui::Sense::click());
     let bg = if flags.armed {
@@ -898,7 +1010,7 @@ pub(crate) fn draw_grid_tile(
         .with_clip_rect(text_rect)
         .galley(text_rect.left_top(), galley, GLASS_TEXT);
 
-    let resp = resp.on_hover_text(catalog_entry_tooltip(entry));
+    let resp = resp.on_hover_text(catalog_entry_tooltip(entry, lang));
     let right_clicked = resp.secondary_clicked().then(|| {
         ui.input(|i| i.pointer.interact_pos())
             .unwrap_or_else(|| rect.center())
@@ -913,7 +1025,6 @@ fn draw_catalog_fav_context_menu(
     ui: &mut egui::Ui,
     catalog: &HousingCatalog,
     scope: ZoneScope,
-    presets_root: &std::path::Path,
     just_opened: bool,
     state: &mut EditorUiState,
 ) {
@@ -924,10 +1035,15 @@ fn draw_catalog_fav_context_menu(
     let Some(menu) = state.catalog_fav_menu else {
         return;
     };
+    let lang = state.ui_lang;
     let is_fav = state.favorite_furniture.contains(&menu.catalog_id);
+    let fallback_prefix = lang.pick("가구", "Item", "家具");
     let item_name = catalog
         .furniture_by_catalog(scope, menu.catalog_id)
-        .map_or_else(|| format!("가구 #{}", menu.catalog_id), |e| e.name.clone());
+        .map_or_else(
+            || format!("{fallback_prefix} #{}", menu.catalog_id),
+            |e| e.name.clone(),
+        );
     let menu_w = (clamp_font_size(state.font_size_px) * 13.0)
         .round()
         .clamp(176.0, 260.0);
@@ -945,9 +1061,17 @@ fn draw_catalog_fav_context_menu(
                 });
                 ui.add_space(6.0);
                 let (icon, label, color) = if is_fav {
-                    (IconKind::Close, "즐겨찾기에서 제거", GLASS_MUTED)
+                    (
+                        IconKind::Close,
+                        lang.pick("즐겨찾기에서 제거", "Remove Favorite", "お気に入り解除"),
+                        GLASS_MUTED,
+                    )
                 } else {
-                    (IconKind::Star, "즐겨찾기에 추가", GLASS_AMBER)
+                    (
+                        IconKind::Star,
+                        lang.pick("즐겨찾기에 추가", "Add to Favorites", "お気に入り追加"),
+                        GLASS_AMBER,
+                    )
                 };
                 if icon_text_full_width_button(ui, false, icon, label, color, "").clicked() {
                     toggled = true;
@@ -956,7 +1080,7 @@ fn draw_catalog_fav_context_menu(
         });
 
     if toggled {
-        state.toggle_favorite_furniture(menu.catalog_id, presets_root);
+        state.toggle_favorite_furniture(menu.catalog_id);
         state.catalog_fav_menu = None;
         return;
     }
@@ -994,35 +1118,31 @@ fn paint_icon_in_rect(
     }
 }
 
-fn category_label(cat: PlacementCategory) -> &'static str {
-    match cat {
-        PlacementCategory::Floor => "바닥",
-        PlacementCategory::Table => "탁자",
-        PlacementCategory::Tabletop => "탁상",
-        PlacementCategory::WallMounted => "벽걸이",
-        PlacementCategory::Rug => "러그",
-        PlacementCategory::OutdoorFurnishing => "정원구",
-    }
-}
-
-fn catalog_entry_tooltip(entry: &FurnitureEntry) -> String {
+fn catalog_entry_tooltip(entry: &FurnitureEntry, lang: UiLanguage) -> String {
     let mut lines = vec![entry.name.clone()];
     let dye_str = if entry.dye_count > 0 {
-        "염색 가능"
+        lang.pick("염색 가능", "Dyeable", "染色可")
     } else {
-        "염색 불가"
+        lang.pick("염색 불가", "Undyeable", "染色不可")
     };
     let light_str = if entry.has_lighting_asset() {
-        " · 광원"
+        lang.pick(" · 광원", " · Light", " · 光源")
     } else {
         ""
     };
     lines.push(format!(
         "{} · {}{}",
-        category_label(entry.category),
+        i18n_placement_filter_label(lang, Some(entry.category)),
         dye_str,
         light_str
     ));
-    lines.push("좌클릭: 배치 고스트 시작 · 우클릭: 즐겨찾기".to_owned());
+    lines.push(
+        lang.pick(
+            "좌클릭: 배치 고스트 시작 · 우클릭: 즐겨찾기",
+            "Left-click: Place item · Right-click: Favorite",
+            "左クリック: 配置開始 · 右クリック: お気に入り",
+        )
+        .to_owned(),
+    );
     lines.join("\n")
 }

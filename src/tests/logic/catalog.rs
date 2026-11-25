@@ -15,8 +15,14 @@ use crate::catalog::types::{
 };
 use crate::catalog::{
     CatalogLoadState, CatalogLoader, select_alias_language, select_default_language,
+    select_default_language_for_locale,
 };
-use crate::scene::ids::ZoneScope;
+use crate::i18n::{
+    UiLanguage, catalog_sort_label, district_label, game_lang_from_win32_lang_id, house_size_label,
+    placement_filter_label, resolve_initial_game_language, role_label, shade_group_label,
+    special_filter_label,
+};
+use crate::scene::ids::{HouseSize, HousingDistrict, ZoneScope};
 
 struct FurnitureSpec<'a> {
     catalog_id: u16,
@@ -85,7 +91,10 @@ fn synthetic_tex(format_raw: u32, width: u16, height: u16, payload: &[u8]) -> Ve
 #[test]
 fn language_policy_prioritizes_ko_and_supports_global_four() {
     let global = [ExhLang::Ja, ExhLang::En, ExhLang::De, ExhLang::Fr];
-    assert_eq!(select_default_language(&global), ExhLang::En);
+    assert_eq!(
+        select_default_language_for_locale(Some(ExhLang::Ko), &global),
+        ExhLang::En
+    );
     assert_eq!(
         select_alias_language(ExhLang::En, &global),
         Some(ExhLang::Ja)
@@ -105,10 +114,21 @@ fn language_policy_prioritizes_ko_and_supports_global_four() {
 
     let korean_only = [ExhLang::Ko];
     assert_eq!(select_default_language(&korean_only), ExhLang::Ko);
+    assert_eq!(
+        select_default_language_for_locale(Some(ExhLang::Ko), &korean_only),
+        ExhLang::Ko
+    );
     assert_eq!(select_alias_language(ExhLang::Ko, &korean_only), None);
 
     let korean_and_en = [ExhLang::En, ExhLang::Ko];
-    assert_eq!(select_default_language(&korean_and_en), ExhLang::Ko);
+    assert_eq!(
+        select_default_language_for_locale(Some(ExhLang::Ko), &korean_and_en),
+        ExhLang::Ko
+    );
+    assert_eq!(
+        select_default_language_for_locale(Some(ExhLang::En), &korean_and_en),
+        ExhLang::En
+    );
     assert_eq!(
         select_alias_language(ExhLang::Ko, &korean_and_en),
         Some(ExhLang::En)
@@ -125,6 +145,177 @@ fn language_policy_prioritizes_ko_and_supports_global_four() {
     assert_eq!(ExhLang::Fr.code(), "fr");
     assert!(ExhLang::Ko.display_label().contains("KO"));
     assert!(ExhLang::En.display_label().contains("EN"));
+}
+
+#[test]
+fn ui_and_game_language_win32_lang_id_mapping() {
+    let ui_cases = [
+        (0x0412, UiLanguage::Ko),
+        (0x0411, UiLanguage::Ja),
+        (0x0409, UiLanguage::En),
+        (0x0809, UiLanguage::En),
+        (0x0407, UiLanguage::En),
+        (0x040C, UiLanguage::En),
+        (0x0C0A, UiLanguage::En),
+    ];
+    for (lang_id, expected) in ui_cases {
+        assert_eq!(UiLanguage::from_win32_lang_id(lang_id), expected);
+    }
+
+    assert_eq!(UiLanguage::default(), UiLanguage::En);
+    assert_eq!(
+        UiLanguage::ALL,
+        [UiLanguage::Ko, UiLanguage::En, UiLanguage::Ja]
+    );
+    let meta = [
+        (UiLanguage::Ko, "ko", "한국어", "한"),
+        (UiLanguage::En, "en", "English", "en"),
+        (UiLanguage::Ja, "ja", "日本語", "日"),
+    ];
+    for (lang, code, label, picked) in meta {
+        assert_eq!(lang.code(), code);
+        assert_eq!(lang.display_label(), label);
+        assert_eq!(lang.pick("한", "en", "日"), picked);
+        let json = serde_json::to_string(&lang).expect("serialize UiLanguage");
+        let back: UiLanguage = serde_json::from_str(&json).expect("deserialize UiLanguage");
+        assert_eq!(back, lang);
+    }
+
+    let game_cases = [
+        (0x0412, Some(ExhLang::Ko)),
+        (0x0411, Some(ExhLang::Ja)),
+        (0x0409, Some(ExhLang::En)),
+        (0x0809, Some(ExhLang::En)),
+        (0x0407, Some(ExhLang::De)),
+        (0x040C, Some(ExhLang::Fr)),
+        (0x0C0A, None),
+        (0x0804, None),
+    ];
+    for (lang_id, expected) in game_cases {
+        assert_eq!(game_lang_from_win32_lang_id(lang_id), expected);
+    }
+}
+
+#[test]
+fn resolve_initial_game_language_matrix() {
+    let global = [ExhLang::Ja, ExhLang::En, ExhLang::De, ExhLang::Fr];
+    let kr = [ExhLang::Ko];
+    let cases = [
+        (Some(ExhLang::Ko), global.as_slice(), ExhLang::En),
+        (Some(ExhLang::Ko), kr.as_slice(), ExhLang::Ko),
+        (Some(ExhLang::Ja), global.as_slice(), ExhLang::Ja),
+        (Some(ExhLang::De), global.as_slice(), ExhLang::De),
+        (Some(ExhLang::Fr), global.as_slice(), ExhLang::Fr),
+        (Some(ExhLang::En), global.as_slice(), ExhLang::En),
+        (None, global.as_slice(), ExhLang::En),
+        (Some(ExhLang::En), kr.as_slice(), ExhLang::Ko),
+        (None, [ExhLang::Ja].as_slice(), ExhLang::Ja),
+        (Some(ExhLang::Ko), [].as_slice(), ExhLang::En),
+        (None, [].as_slice(), ExhLang::En),
+    ];
+    for (system_lang, available, expected) in cases {
+        assert_eq!(
+            resolve_initial_game_language(system_lang, available),
+            expected,
+            "system_lang={system_lang:?}, available={available:?}"
+        );
+        assert_eq!(
+            select_default_language_for_locale(system_lang, available),
+            expected,
+            "delegate system_lang={system_lang:?}, available={available:?}"
+        );
+    }
+}
+
+#[test]
+fn i18n_shared_lookup_labels_cover_all_languages_and_variants() {
+    let placements = [
+        None,
+        Some(PlacementCategory::Floor),
+        Some(PlacementCategory::Table),
+        Some(PlacementCategory::Tabletop),
+        Some(PlacementCategory::WallMounted),
+        Some(PlacementCategory::Rug),
+        Some(PlacementCategory::OutdoorFurnishing),
+    ];
+    let specials = [
+        None,
+        Some(SpecialFilter::AnySpecial),
+        Some(SpecialFilter::InteractiveSwitch),
+        Some(SpecialFilter::Aquarium),
+        Some(SpecialFilter::MaterialSlot),
+        Some(SpecialFilter::Vase),
+        Some(SpecialFilter::PictureFrame),
+        Some(SpecialFilter::BlankPartition),
+        Some(SpecialFilter::AnglersCanvas),
+        Some(SpecialFilter::Food),
+        Some(SpecialFilter::NpcPermit),
+        Some(SpecialFilter::Orchestrion),
+    ];
+    let districts = [
+        HousingDistrict::Mist,
+        HousingDistrict::LavenderBeds,
+        HousingDistrict::Goblet,
+        HousingDistrict::Shirogane,
+        HousingDistrict::Empyreum,
+    ];
+    let sorts = [
+        CatalogSort::PatchNewest,
+        CatalogSort::GameDefault,
+        CatalogSort::PatchOldest,
+    ];
+
+    for lang in UiLanguage::ALL {
+        for role in CatalogRole::ALL {
+            assert!(!role_label(lang, role).is_empty());
+        }
+        for sort in sorts {
+            assert!(!catalog_sort_label(lang, sort).is_empty());
+        }
+        for cat in placements {
+            assert!(!placement_filter_label(lang, cat).is_empty());
+        }
+        for filter in specials {
+            assert!(!special_filter_label(lang, filter).is_empty());
+        }
+        for district in districts {
+            assert!(!district_label(lang, district).is_empty());
+        }
+        for size in HouseSize::ALL {
+            assert!(!house_size_label(lang, size).is_empty());
+        }
+        for shade in [2u8, 4, 5, 6, 7, 8, 9, 10, 99] {
+            assert!(!shade_group_label(lang, shade).is_empty());
+        }
+    }
+
+    assert_eq!(
+        district_label(UiLanguage::Ko, HousingDistrict::Mist),
+        "안개빛 마을"
+    );
+    assert_eq!(
+        district_label(UiLanguage::En, HousingDistrict::Mist),
+        "Mist"
+    );
+    assert_eq!(
+        district_label(UiLanguage::Ja, HousingDistrict::Mist),
+        "ミスト・ヴィレッジ"
+    );
+    assert_eq!(
+        house_size_label(UiLanguage::Ko, HouseSize::Large),
+        "대형 (L)"
+    );
+    assert_eq!(
+        house_size_label(UiLanguage::En, HouseSize::Large),
+        "Large (L)"
+    );
+    assert_eq!(
+        house_size_label(UiLanguage::Ja, HouseSize::Large),
+        "Lサイズ"
+    );
+    assert_eq!(shade_group_label(UiLanguage::Ko, 10), "특수 · 메탈릭");
+    assert_eq!(shade_group_label(UiLanguage::En, 10), "Special / Metallic");
+    assert_eq!(shade_group_label(UiLanguage::Ja, 10), "特殊・メタリック");
 }
 
 #[test]

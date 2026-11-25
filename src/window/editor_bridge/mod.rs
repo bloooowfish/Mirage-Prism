@@ -35,6 +35,7 @@ use crate::renderer::camera::Camera;
 use crate::renderer::editor_overlay::{EditorOverlayFrame, GhostPreviewSpec, GhostVisualStatus};
 use crate::renderer::{RenderOptions, Renderer};
 use crate::scene::ids::{ObjectId, SceneOwner};
+use crate::settings::AppSettings;
 use crate::ui::UiOverlay;
 use crate::ui::editor::{EditorUiState, PendingUnsavedAction, RecoveryPromptState};
 use crate::ui::icon_atlas::{ICON_SIZE, IconAtlasCache};
@@ -157,9 +158,17 @@ impl EditorRuntime {
         default_world_db: Option<PathBuf>,
         width: u32,
         height: u32,
+        settings: &AppSettings,
     ) -> Self {
-        let catalog_loader = CatalogLoader::spawn(assets.fast_sqpack(), None);
-        let mut ui_state = EditorUiState::default();
+        let catalog_loader =
+            CatalogLoader::spawn(assets.fast_sqpack(), settings.interface.game_language);
+        let mut ui_state = EditorUiState::new();
+        ui_state.ui_lang = settings.resolved_ui_language();
+        ui_state.set_font_size_px(settings.interface.font_size_px);
+        ui_state.ui_scale_override = settings.interface.ui_scale_override;
+        ui_state.favorite_stains = settings.interface.favorite_stains.clone();
+        ui_state.favorite_furniture = settings.interface.favorite_furniture.clone();
+        ui_state.wheel_mode = settings.camera.wheel_mode;
         if let Some(rec) = repo.check_recovery(&initial_preset.meta.id) {
             ui_state.set_recovery_prompt(Some(RecoveryPromptState {
                 preset_id: rec.id,
@@ -171,6 +180,8 @@ impl EditorRuntime {
         let session = EditorSession::new(initial_preset);
         let mut autosave = AutosaveTracker::default();
         autosave.reset(session.history.current_revision());
+        let mut arbitrator = InputArbitrator::new(WorkspaceMode::Edit);
+        arbitrator.set_wheel_mode(settings.camera.wheel_mode);
 
         Self {
             session,
@@ -178,7 +189,7 @@ impl EditorRuntime {
             catalog_loader,
             catalog: None,
             excel_dropped: false,
-            arbitrator: InputArbitrator::new(WorkspaceMode::Edit),
+            arbitrator,
             ui_state,
             icon_atlas: IconAtlasCache::new(),
             icon_reader_pool: SqPackReaderPool::default(),
@@ -461,16 +472,19 @@ impl EditorRuntime {
 
     pub(super) fn save_active_preset(&mut self) {
         let now_unix = current_unix_seconds();
+        let lang = self.ui_state.ui_lang;
         match self.repo.save(&mut self.session.document, now_unix) {
             Ok(_) => {
                 self.session.mark_saved();
                 self.autosave.reset(self.session.history.current_revision());
                 let name = self.session.document.meta.name.clone();
-                self.show_toast(format!("저장 완료: {name}"));
+                let lbl = lang.pick("저장 완료", "Saved", "保存完了");
+                self.show_toast(format!("{lbl}: {name}"));
             }
             Err(err) => {
                 eprintln!("[mirage-prism] preset save failed: {err:#}");
-                self.show_toast(format!("저장 실패: {err}"));
+                let lbl = lang.pick("저장 실패", "Save failed", "保存失敗");
+                self.show_toast(format!("{lbl}: {err}"));
             }
         }
     }
@@ -518,7 +532,8 @@ impl EditorRuntime {
                 autosaved_at_unix: rec.autosaved_at_unix,
                 object_count: rec.document.interior.furniture.len(),
             }));
-        self.show_toast(format!("열림: {name}"));
+        let opened_lbl = self.ui_state.ui_lang.pick("열림", "Opened", "開きました");
+        self.show_toast(format!("{opened_lbl}: {name}"));
     }
 
     pub(super) fn copy_selected_to_clipboard(&mut self, hwnd: HWND) {
@@ -533,7 +548,13 @@ impl EditorRuntime {
         if let Ok(json) = serde_json::to_string(&payload)
             && clipboard::copy_text(hwnd, &json).is_ok()
         {
-            self.show_toast(format!("{}개 복사됨", payload.objects.len()));
+            let count = payload.objects.len();
+            let msg = match self.ui_state.ui_lang {
+                crate::i18n::UiLanguage::Ko => format!("{count}개 복사됨"),
+                crate::i18n::UiLanguage::En => format!("Copied {count} item(s)"),
+                crate::i18n::UiLanguage::Ja => format!("{count}個コピーしました"),
+            };
+            self.show_toast(msg);
         }
     }
 
@@ -551,15 +572,25 @@ impl EditorRuntime {
             return;
         };
         let now_ms = self.now_ms();
+        let lang = self.ui_state.ui_lang;
         match self
             .session
             .paste_payload(&payload, [0.25, 0.0, 0.25], now_ms)
         {
             Ok(deltas) => {
                 self.apply_deltas_and_sync(renderer, assets, options, &deltas);
-                self.show_toast(format!("{}개 붙여넣기 완료", payload.objects.len()));
+                let count = payload.objects.len();
+                let msg = match lang {
+                    crate::i18n::UiLanguage::Ko => format!("{count}개 붙여넣기 완료"),
+                    crate::i18n::UiLanguage::En => format!("Pasted {count} item(s)"),
+                    crate::i18n::UiLanguage::Ja => format!("{count}個貼り付けました"),
+                };
+                self.show_toast(msg);
             }
-            Err(err) => self.show_toast(format!("붙여넣기 실패: {err}")),
+            Err(err) => {
+                let lbl = lang.pick("붙여넣기 실패", "Paste failed", "貼り付け失敗");
+                self.show_toast(format!("{lbl}: {err}"));
+            }
         }
     }
 

@@ -17,8 +17,9 @@ use crate::editor::repo::current_unix_seconds;
 use crate::renderer::camera::Camera;
 use crate::renderer::{RenderOptions, Renderer};
 use crate::scene::ids::{GroupId, HouseSize, HousingDistrict, SceneOwner, ZoneScope};
-use crate::ui::UiOverlay;
+use crate::settings::{AppSettings, DisplayModeSetting};
 use crate::ui::editor::{EditorUiCommand, PendingUnsavedAction, ShoppingListFormat};
+use crate::ui::{UiOverlay, WindowCommand};
 use crate::window::arbitration::{ArbitrationEvent, GhostState};
 use crate::window::drag::DragState;
 use crate::window::file_dialog::{FileFilter, open_file_dialog, save_file_dialog};
@@ -30,6 +31,10 @@ pub(in crate::window) struct CommandDispatchEnv<'a> {
     pub assets: &'a mut GameAssets,
     pub camera: &'a mut Camera,
     pub options: &'a mut RenderOptions,
+    pub limit_inactive_fps: &'a mut bool,
+    pub settings: &'a mut AppSettings,
+    pub settings_save_now: &'a mut bool,
+    pub pending_window_cmd: &'a mut Option<WindowCommand>,
     pub ui: &'a mut UiOverlay,
     pub quit: &'a mut bool,
 }
@@ -58,6 +63,9 @@ impl EditorRuntime {
             | EditorUiCommand::SetShowLightHelpers(_)
             | EditorUiCommand::SetShowSnapGrid(_)
             | EditorUiCommand::SetUiScale(_)
+            | EditorUiCommand::SetUiLanguage(_)
+            | EditorUiCommand::SetWheelMode(_)
+            | EditorUiCommand::ResetAppSettings
             | EditorUiCommand::RequestExitApp
             | EditorUiCommand::ConfirmQuitApp
             | EditorUiCommand::Undo
@@ -157,7 +165,24 @@ impl EditorRuntime {
             }
             EditorUiCommand::SetShowLightHelpers(v) => self.show_light_helpers = v,
             EditorUiCommand::SetShowSnapGrid(v) => self.show_snap_grid = v,
-            EditorUiCommand::SetUiScale(scale) => env.ui.set_ui_scale_override(scale),
+            EditorUiCommand::SetUiScale(scale) => {
+                self.ui_state.ui_scale_override = scale;
+                env.ui.set_ui_scale_override(scale);
+                env.settings.interface.ui_scale_override = scale;
+                *env.settings_save_now = true;
+            }
+            EditorUiCommand::SetUiLanguage(lang) => {
+                self.ui_state.ui_lang = lang;
+                env.settings.interface.ui_language = Some(lang);
+                *env.settings_save_now = true;
+            }
+            EditorUiCommand::SetWheelMode(mode) => {
+                self.arbitrator.set_wheel_mode(mode);
+                self.ui_state.wheel_mode = mode;
+                env.settings.camera.wheel_mode = mode;
+                *env.settings_save_now = true;
+            }
+            EditorUiCommand::ResetAppSettings => self.reset_app_settings(env),
             EditorUiCommand::RequestExitApp => self.prompt_exit_app(),
             EditorUiCommand::ConfirmQuitApp => {
                 self.ui_state.quit_confirm_open = false;
@@ -200,66 +225,112 @@ impl EditorRuntime {
             EditorUiCommand::SetCatalogLanguage(lang) => {
                 self.catalog_loader
                     .reload(env.assets.fast_sqpack(), Some(lang));
+                env.settings.interface.game_language = Some(lang);
+                *env.settings_save_now = true;
             }
             EditorUiCommand::RetryCatalogLoad => {
-                self.catalog_loader.reload(env.assets.fast_sqpack(), None);
+                self.catalog_loader.reload(
+                    env.assets.fast_sqpack(),
+                    env.settings.interface.game_language,
+                );
             }
             EditorUiCommand::ArmPlacementGhost {
                 catalog_id,
                 item_id,
-            } => {
-                self.ghost_item_id = item_id;
-                self.ghost_elev_y = 0.0;
-                let ghost = GhostState {
-                    catalog_id: u32::from(catalog_id),
-                    yaw_rad: 0.0,
-                    elev_y: 0.0,
-                    surface_snap: !self.session.snap.free_float,
-                };
-                let mut vp = ViewportEnv {
-                    hwnd: env.hwnd,
-                    drag: env.drag,
-                    renderer: env.renderer,
-                    assets: env.assets,
-                    camera: env.camera,
-                    options: env.options,
-                    ui: env.ui,
-                    camera_locked: false,
-                };
-                self.handle_arbitration_event(
-                    ArbitrationEvent::ArmGhost(ghost),
-                    None,
-                    None,
-                    &mut vp,
-                );
-            }
-            EditorUiCommand::CancelPlacementGhost => {
-                self.ghost_hover = None;
-                if self.active_ghost().is_none() {
-                    return;
-                }
-                let mut vp = ViewportEnv {
-                    hwnd: env.hwnd,
-                    drag: env.drag,
-                    renderer: env.renderer,
-                    assets: env.assets,
-                    camera: env.camera,
-                    options: env.options,
-                    ui: env.ui,
-                    camera_locked: false,
-                };
-                self.handle_arbitration_event(
-                    ArbitrationEvent::Escape {
-                        ui_wants_keyboard: false,
-                        has_selection: false,
-                    },
-                    None,
-                    None,
-                    &mut vp,
-                );
-            }
+            } => self.arm_placement_ghost(catalog_id, item_id, env),
+            EditorUiCommand::CancelPlacementGhost => self.cancel_placement_ghost(env),
             _ => {}
         }
+    }
+
+    fn reset_app_settings(&mut self, env: &mut CommandDispatchEnv<'_>) {
+        let fav_stains = env.settings.interface.favorite_stains.clone();
+        let fav_furniture = env.settings.interface.favorite_furniture.clone();
+        let mut defaults = AppSettings::default();
+        defaults.interface.favorite_stains = fav_stains;
+        defaults.interface.favorite_furniture = fav_furniture;
+
+        defaults.graphics.apply_to_render_options(env.options);
+        env.options.max_fps = defaults.display.max_fps;
+        *env.limit_inactive_fps = defaults.display.limit_inactive_fps;
+
+        env.camera.move_speed = defaults.camera.move_speed;
+        env.camera.reset_retail_fov();
+        self.arbitrator.set_wheel_mode(defaults.camera.wheel_mode);
+
+        let resolved_lang = defaults.resolved_ui_language();
+        self.ui_state.ui_lang = resolved_lang;
+        self.ui_state
+            .set_font_size_px(defaults.interface.font_size_px);
+        self.ui_state.ui_scale_override = defaults.interface.ui_scale_override;
+        self.ui_state.wheel_mode = defaults.camera.wheel_mode;
+        env.ui
+            .set_ui_scale_override(defaults.interface.ui_scale_override);
+
+        self.catalog_loader.reload(env.assets.fast_sqpack(), None);
+        *env.pending_window_cmd = Some(WindowCommand::SetBorderlessFullscreen(
+            defaults.display.mode == DisplayModeSetting::BorderlessWindowed,
+        ));
+        *env.settings = defaults;
+        *env.settings_save_now = true;
+        self.show_toast(resolved_lang.pick(
+            "설정이 기본값으로 복원되었습니다.",
+            "Settings restored to defaults.",
+            "設定を初期値に戻しました。",
+        ));
+    }
+
+    fn arm_placement_ghost(
+        &mut self,
+        catalog_id: u16,
+        item_id: u32,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        self.ghost_item_id = item_id;
+        self.ghost_elev_y = 0.0;
+        let ghost = GhostState {
+            catalog_id: u32::from(catalog_id),
+            yaw_rad: 0.0,
+            elev_y: 0.0,
+            surface_snap: !self.session.snap.free_float,
+        };
+        let mut vp = ViewportEnv {
+            hwnd: env.hwnd,
+            drag: env.drag,
+            renderer: env.renderer,
+            assets: env.assets,
+            camera: env.camera,
+            options: env.options,
+            ui: env.ui,
+            camera_locked: false,
+        };
+        self.handle_arbitration_event(ArbitrationEvent::ArmGhost(ghost), None, None, &mut vp);
+    }
+
+    fn cancel_placement_ghost(&mut self, env: &mut CommandDispatchEnv<'_>) {
+        self.ghost_hover = None;
+        if self.active_ghost().is_none() {
+            return;
+        }
+        let mut vp = ViewportEnv {
+            hwnd: env.hwnd,
+            drag: env.drag,
+            renderer: env.renderer,
+            assets: env.assets,
+            camera: env.camera,
+            options: env.options,
+            ui: env.ui,
+            camera_locked: false,
+        };
+        self.handle_arbitration_event(
+            ArbitrationEvent::Escape {
+                ui_wants_keyboard: false,
+                has_selection: false,
+            },
+            None,
+            None,
+            &mut vp,
+        );
     }
 
     fn handle_preset_io_cmd(&mut self, cmd: EditorUiCommand, env: &mut CommandDispatchEnv<'_>) {

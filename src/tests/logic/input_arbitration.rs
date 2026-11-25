@@ -1,6 +1,7 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use crate::scene::ids::ObjectId;
+use crate::settings::WheelMode;
 use crate::window::arbitration::{
     ArbitrationEffect, ArbitrationEvent, CLICK_CYCLE_RADIUS_PX, CaptureMode, DRAG_THRESHOLD_PX,
     EditTool, GhostState, GizmoHandle, InputArbitrator, InteractionState, KeyMods, MouseBtn,
@@ -722,7 +723,7 @@ fn wasd_always_on_across_idle_ghost_and_camera_states() {
     arb.handle(ArbitrationEvent::SetTool(EditTool::Rotate));
     assert_eq!(arb.tool(), EditTool::Rotate);
 
-    // Edit Idle: WASD + Shift sprint always available (no RMB needed); 1/2/3/X/G/V/R/F hotkeys work; wheel dollies.
+    // Edit Idle: WASD + Shift sprint always available (no RMB needed); 1/2/3/X/G/V/R/F hotkeys work; wheel adjusts fly speed by default.
     assert_wasd_allowed_with_standard_gates(&arb);
     assert!(arb.allows_edit_tool_hotkeys(false, KeyMods::default()));
     assert!(!arb.allows_edit_tool_hotkeys(true, KeyMods::default()));
@@ -739,7 +740,7 @@ fn wasd_always_on_across_idle_ghost_and_camera_states() {
             mods: KeyMods::default(),
             ui_wants_pointer: false,
         }),
-        vec![ArbitrationEffect::CameraDolly(2.0)]
+        vec![ArbitrationEffect::AdjustFlySpeed(2.0)]
     );
 
     // Edit PlacementGhost: WASD + Shift sprint stay available while positioning ghost.
@@ -948,4 +949,171 @@ fn escape_cascade_in_edit_mode_and_restores_hud_in_view_mode() {
     assert_eq!(esc_idle_fx, vec![ArbitrationEffect::RestoreHud]);
     assert_eq!(arb.mode(), WorkspaceMode::Edit);
     assert_eq!(arb.state(), InteractionState::Idle);
+}
+
+#[test]
+fn wheel_defaults_to_fly_speed_with_alt_dolly_and_ghost_elevation() {
+    let mut arb = InputArbitrator::new(WorkspaceMode::Edit);
+    let alt_mod = KeyMods {
+        alt: true,
+        ..Default::default()
+    };
+
+    assert_eq!(arb.wheel_mode(), WheelMode::FlySpeed);
+
+    // Default FlySpeed mode: bare wheel adjusts fly speed; Alt+Wheel dollies.
+    assert_eq!(
+        arb.handle(ArbitrationEvent::Wheel {
+            delta: 1.5,
+            mods: KeyMods::default(),
+            ui_wants_pointer: false,
+        }),
+        vec![ArbitrationEffect::AdjustFlySpeed(1.5)]
+    );
+    assert_eq!(
+        arb.handle(ArbitrationEvent::Wheel {
+            delta: -1.0,
+            mods: alt_mod,
+            ui_wants_pointer: false,
+        }),
+        vec![ArbitrationEffect::CameraDolly(-1.0)]
+    );
+
+    // PlacementGhost: Alt+Wheel adjusts elevation, bare wheel follows wheel_mode.
+    arb.handle(ArbitrationEvent::ArmGhost(sample_ghost()));
+    assert_eq!(
+        arb.handle(ArbitrationEvent::Wheel {
+            delta: 2.0,
+            mods: alt_mod,
+            ui_wants_pointer: false,
+        }),
+        vec![ArbitrationEffect::AdjustGhostElevation(2.0)]
+    );
+    assert_eq!(
+        arb.handle(ArbitrationEvent::Wheel {
+            delta: 1.0,
+            mods: KeyMods::default(),
+            ui_wants_pointer: false,
+        }),
+        vec![ArbitrationEffect::AdjustFlySpeed(1.0)]
+    );
+    arb.handle(ArbitrationEvent::Escape {
+        ui_wants_keyboard: false,
+        has_selection: false,
+    });
+
+    // CameraOrbit: wheel always dollies around pivot.
+    arb.handle(mouse_down(
+        MouseBtn::Left,
+        [100.0, 100.0],
+        alt_mod,
+        false,
+        None,
+        None,
+    ));
+    assert_eq!(
+        arb.handle(ArbitrationEvent::Wheel {
+            delta: 1.0,
+            mods: KeyMods::default(),
+            ui_wants_pointer: false,
+        }),
+        vec![ArbitrationEffect::CameraDolly(1.0)]
+    );
+    arb.handle(ArbitrationEvent::MouseUp {
+        btn: MouseBtn::Left,
+        px: [100.0, 100.0],
+        mods: KeyMods::default(),
+    });
+}
+
+#[test]
+fn wheel_mode_dolly_switches_edit_bare_wheel_while_preserving_freelook_and_view() {
+    let mut arb = InputArbitrator::new(WorkspaceMode::Edit);
+    let alt_mod = KeyMods {
+        alt: true,
+        ..Default::default()
+    };
+
+    arb.set_wheel_mode(WheelMode::Dolly);
+    assert_eq!(arb.wheel_mode(), WheelMode::Dolly);
+    assert_eq!(
+        arb.handle(ArbitrationEvent::Wheel {
+            delta: 1.25,
+            mods: KeyMods::default(),
+            ui_wants_pointer: false,
+        }),
+        vec![ArbitrationEffect::CameraDolly(1.25)]
+    );
+    assert_eq!(
+        arb.handle(ArbitrationEvent::Wheel {
+            delta: -0.75,
+            mods: alt_mod,
+            ui_wants_pointer: false,
+        }),
+        vec![ArbitrationEffect::CameraDolly(-0.75)]
+    );
+
+    arb.handle(ArbitrationEvent::ArmGhost(sample_ghost()));
+    assert_eq!(
+        arb.handle(ArbitrationEvent::Wheel {
+            delta: 0.5,
+            mods: alt_mod,
+            ui_wants_pointer: false,
+        }),
+        vec![ArbitrationEffect::AdjustGhostElevation(0.5)]
+    );
+    assert_eq!(
+        arb.handle(ArbitrationEvent::Wheel {
+            delta: 0.5,
+            mods: KeyMods::default(),
+            ui_wants_pointer: false,
+        }),
+        vec![ArbitrationEffect::CameraDolly(0.5)]
+    );
+    arb.handle(ArbitrationEvent::Escape {
+        ui_wants_keyboard: false,
+        has_selection: false,
+    });
+
+    arb.handle(mouse_down(
+        MouseBtn::Right,
+        [100.0, 100.0],
+        KeyMods::default(),
+        false,
+        None,
+        None,
+    ));
+    assert_eq!(
+        arb.handle(ArbitrationEvent::Wheel {
+            delta: 1.0,
+            mods: KeyMods::default(),
+            ui_wants_pointer: false,
+        }),
+        vec![ArbitrationEffect::AdjustFlySpeed(1.0)]
+    );
+    arb.handle(ArbitrationEvent::MouseUp {
+        btn: MouseBtn::Right,
+        px: [100.0, 100.0],
+        mods: KeyMods::default(),
+    });
+
+    arb.handle(ArbitrationEvent::SetMode(WorkspaceMode::View));
+    assert_eq!(
+        arb.handle(ArbitrationEvent::Wheel {
+            delta: -1.0,
+            mods: KeyMods::default(),
+            ui_wants_pointer: false,
+        }),
+        vec![ArbitrationEffect::AdjustFlySpeed(-1.0)]
+    );
+
+    // UI pointer hover always takes priority.
+    assert_eq!(
+        arb.handle(ArbitrationEvent::Wheel {
+            delta: 1.0,
+            mods: alt_mod,
+            ui_wants_pointer: true,
+        }),
+        vec![ArbitrationEffect::ForwardToUi]
+    );
 }

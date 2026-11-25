@@ -19,8 +19,10 @@ mod debug_compare;
     )
 )]
 mod editor;
+mod i18n;
 mod renderer;
 mod scene;
+mod settings;
 #[cfg(test)]
 mod tests;
 mod ui;
@@ -297,6 +299,7 @@ fn run_interactive_launch(
     t_assets: std::time::Duration,
 ) -> Result<()> {
     let repo = open_preset_repository(args)?;
+    let app_settings = settings::load_or_migrate_settings(repo.root());
     let db_ref = resolve_db_path(args);
     let mut initial_preset = load_initial_interactive_preset(args, &repo, db_ref)?;
 
@@ -310,8 +313,15 @@ fn run_interactive_launch(
     let t_scene = t_start.elapsed();
     let _ = print_scene_summary(&scene, t_assets, t_scene);
 
-    let camera = default_camera(args);
-    let mut options = build_render_options(args, &scene);
+    let mut camera = default_camera(args);
+    camera.move_speed = app_settings.camera.move_speed;
+    if args.fov_deg.is_none()
+        && let Some(hfov) = app_settings.camera.hfov_deg
+    {
+        camera.set_hfov_deg(hfov);
+    }
+
+    let mut options = build_interactive_render_options(args, &scene, &app_settings);
     if args.preset.is_some() && args.eorzea_time == 12.0 {
         options.eorzea_hour = initial_preset.atmosphere.eorzea_hour;
     }
@@ -331,6 +341,7 @@ fn run_interactive_launch(
     window::run_interactive(window::InteractiveLaunch {
         width: args.width,
         height: args.height,
+        size_explicit: args.size_explicit,
         assets,
         scene,
         repo,
@@ -338,10 +349,52 @@ fn run_interactive_launch(
         default_world_db: args.db_path.clone(),
         initial_camera: camera,
         initial_options: options,
+        settings: app_settings,
         screenshot_dir: PathBuf::from("captures"),
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
         debug_init,
     })
+}
+
+fn build_interactive_render_options(
+    args: &CliArgs,
+    scene: &Scene,
+    app_settings: &settings::AppSettings,
+) -> RenderOptions {
+    let mut opts = build_render_options(args, scene);
+    app_settings.graphics.apply_to_render_options(&mut opts);
+    opts.show_furniture &= !args.empty_room;
+    opts.enable_point_lights &= !args.no_point_lights;
+    if args.gtao_quality_explicit {
+        opts.gtao_quality = args.gtao_quality;
+        opts.enable_gtao = args.gtao_quality != GtaoQuality::Off;
+    }
+    opts.enable_gtao &= !args.no_gtao;
+    if args.ssr_quality_explicit {
+        opts.ssr_quality = args.ssr_quality;
+    }
+    opts.enable_shadows &= !args.no_shadows;
+    opts.enable_omni_shadows &= !args.no_omni_shadows;
+    opts.enable_housing_ssao &= scene.default_enable_ssao && !args.no_housing_ssao;
+    opts.enable_vfx &= !args.no_vfx;
+    opts.legacy_vfx_hlsl |= args.legacy_vfx_hlsl;
+    opts.enable_lightshafts &= !args.no_lightshafts;
+    if args.no_flicker {
+        opts.enable_light_flicker = false;
+    } else if args.enable_flicker {
+        opts.enable_light_flicker = true;
+    }
+    opts.enable_sgb_anim &= !args.no_sgb_anim;
+    opts.enable_bloom &= !args.no_bloom;
+    opts.enable_taa &= !args.no_taa;
+    opts.enable_fxaa &= !args.no_fxaa;
+    opts.enable_vignette |= args.vignette;
+    opts.max_fps = if args.max_fps_explicit {
+        args.max_fps
+    } else {
+        app_settings.display.max_fps
+    };
+    opts
 }
 
 fn print_scene_summary(

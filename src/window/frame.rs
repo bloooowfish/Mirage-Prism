@@ -142,11 +142,16 @@ pub(super) fn overlay(
     let options_before = state.options;
     let ui_actions = render_ui_pass(state, renderer, window, dpi_scale, timing)?;
     sync_render_drawer_atmosphere(state, options_before);
+    state
+        .editor
+        .arbitrator
+        .set_wheel_mode(state.editor.ui_state.wheel_mode);
 
     if let Some(text) = ui_actions.platform.copy_text {
         let _ = clipboard::copy_text(window.hwnd, &text);
     }
-    let effective_ppp = state.ui.effective_pixels_per_point(dpi_scale);
+    let (cw, ch) = window.client_size();
+    let effective_ppp = state.ui.effective_pixels_per_point(cw, ch, dpi_scale);
     window.sync_ime(ui_actions.platform.ime, effective_ppp);
     window.apply_cursor_icon(ui_actions.platform.cursor_icon);
 
@@ -157,6 +162,7 @@ pub(super) fn overlay(
         && let Some(cmd) = ui_actions.window_cmd
     {
         window.apply_command(cmd);
+        state.settings_save_now = true;
     }
     window
         .messages
@@ -179,10 +185,21 @@ pub(super) fn overlay(
                 assets,
                 camera: &mut state.camera,
                 options: &mut state.options,
+                limit_inactive_fps: &mut state.limit_inactive_fps,
+                settings: &mut state.settings,
+                settings_save_now: &mut state.settings_save_now,
+                pending_window_cmd: &mut state.pending_window_cmd,
                 ui: &mut state.ui,
                 quit: &mut state.quit,
             },
         );
+    }
+
+    if !window.messages.closing.get()
+        && let Some(cmd) = state.pending_window_cmd.take()
+    {
+        window.apply_command(cmd);
+        state.settings_save_now = true;
     }
 
     Ok(())

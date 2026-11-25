@@ -172,18 +172,16 @@ impl UiOverlay {
         })
     }
 
-    pub fn set_pixels_per_point(&mut self, dpi_scale: f32) {
-        let mult = self.ui_scale_override.unwrap_or(1.0);
-        self.pixels_per_point = (dpi_scale * mult).clamp(0.5, 4.0);
+    pub fn set_pixels_per_point(&mut self, width: u32, height: u32, dpi_scale: f32) {
+        self.pixels_per_point = self.effective_pixels_per_point(width, height, dpi_scale);
     }
 
     pub fn set_ui_scale_override(&mut self, scale: Option<f32>) {
-        self.ui_scale_override = scale.map(|s| s.clamp(0.5, 2.5));
+        self.ui_scale_override = scale.filter(|s| s.is_finite()).map(|s| s.clamp(0.75, 2.5));
     }
 
-    pub fn effective_pixels_per_point(&self, dpi_scale: f32) -> f32 {
-        let mult = self.ui_scale_override.unwrap_or(1.0);
-        (dpi_scale * mult).clamp(0.5, 4.0)
+    pub fn effective_pixels_per_point(&self, width: u32, height: u32, dpi_scale: f32) -> f32 {
+        crate::settings::compute_effective_ppp(width, height, dpi_scale, self.ui_scale_override)
     }
 
     pub fn ensure_icon_atlas(&mut self, device: &ID3D11Device) -> Result<()> {
@@ -296,24 +294,6 @@ impl UiOverlay {
         }
     }
 
-    fn load_prefs_once(
-        &mut self,
-        editor_state: &mut EditorUiState,
-        presets_root: &std::path::Path,
-    ) {
-        if editor_state.prefs_loaded {
-            return;
-        }
-        editor_state.prefs_loaded = true;
-        if let Some(prefs) = editor::ui_prefs::load_ui_prefs(presets_root) {
-            editor_state.set_font_size_px(prefs.font_size_px);
-            editor_state.ui_scale_override = prefs.ui_scale_override;
-            editor_state.favorite_stains = prefs.favorite_stains;
-            editor_state.favorite_furniture = prefs.favorite_furniture;
-            self.set_ui_scale_override(prefs.ui_scale_override);
-        }
-    }
-
     fn upload_and_draw_frame(
         &mut self,
         frame: &UiRenderContext<'_>,
@@ -356,10 +336,9 @@ impl UiOverlay {
             debug_compare,
         } = inputs;
 
-        self.load_prefs_once(editor_state, editor_ctx.repo.root());
-
-        let ppp = self.effective_pixels_per_point(frame.dpi_scale);
+        let ppp = self.effective_pixels_per_point(frame.width, frame.height, frame.dpi_scale);
         self.pixels_per_point = ppp;
+        editor_state.effective_ui_scale = ppp;
         let logical_w = frame.width.max(1) as f32 / ppp;
         let logical_h = frame.height.max(1) as f32 / ppp;
         let full_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(logical_w, logical_h));
@@ -415,14 +394,16 @@ impl UiOverlay {
         let full_output = self.ctx.run(raw_input, |ui_ctx| {
             editor::apply_font_size_to_context(ui_ctx, editor_state.font_size_px);
             let mut open_options_modal = false;
+            let ui_lang = editor_state.ui_lang;
             let draw_render_tab = |ui: &mut egui::Ui| {
                 let mut guard = shared_cam_opts.borrow_mut();
                 let (cam, opts) = &mut *guard;
                 let mut drawer_args = RenderDrawerArgs {
-                    frame,
+                    frame: panels::RenderDrawerFrame::from_ui_context(frame),
                     camera: cam,
                     options: opts,
                     locks,
+                    ui_lang,
                     actions: &mut actions,
                     open_options_modal: &mut open_options_modal,
                 };
@@ -453,15 +434,18 @@ impl UiOverlay {
             if editor_state.options_modal_open {
                 let mut guard = shared_cam_opts.borrow_mut();
                 let (cam, opts) = &mut *guard;
+                let mut wheel_mode = editor_state.wheel_mode;
                 let mut opt_args = editor::options_modal::OptionsModalArgs {
                     display: editor::options_modal::OptionsDisplayInfo {
                         width: frame.width,
                         height: frame.height,
                         is_borderless: frame.is_borderless,
+                        effective_ppp: ppp,
                     },
                     camera: cam,
                     options: opts,
                     limit_inactive_fps,
+                    wheel_mode: &mut wheel_mode,
                     locks,
                     actions: &mut actions,
                 };
@@ -471,6 +455,7 @@ impl UiOverlay {
                     editor_ctx,
                     &mut opt_args,
                 );
+                editor_state.wheel_mode = wheel_mode;
             }
         });
 

@@ -1,4 +1,39 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::assets::exd_fast::ExhLang;
+use crate::i18n::UiLanguage;
+use crate::renderer::{GtaoQuality, RenderOptions, SsrQuality};
+use crate::settings::{
+    AppSettings, CameraSettings, DisplayModeSetting, DisplaySettings, GraphicsSettings,
+    InterfaceSettings, SETTINGS_FILE, SETTINGS_SCHEMA_VERSION, WheelMode, compute_effective_ppp,
+    load_or_migrate_settings, resolve_settings_path, save_settings,
+};
+use crate::ui::editor::ui_prefs::{UiPreferences, save_ui_prefs};
 use crate::window::layout::{ScreenRect, fit_centered_aspect_rect, fit_windowed_client_rect};
+
+struct TempTestDir(PathBuf);
+
+impl TempTestDir {
+    fn new(tag: &str) -> Self {
+        static SEQ: AtomicU64 = AtomicU64::new(1);
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "mirage_prism_window_test_{tag}_{}_{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp test dir");
+        Self(dir)
+    }
+}
+
+impl Drop for TempTestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 #[test]
 fn centered_aspect_fit_handles_sub_monitor_resolutions_and_offsets() {
@@ -103,4 +138,215 @@ fn windowed_client_aspect_fit_accounts_for_chrome_and_stays_within_work_area() {
     let client_w = (fallback.width() - frame_w) as f32;
     let client_h = (fallback.height() - frame_h) as f32;
     assert!(((client_w / client_h) - (16.0 / 9.0)).abs() < 0.01);
+}
+
+#[test]
+fn compute_effective_ppp_resolution_aware_auto_and_override() {
+    let cases = [
+        (1280, 720, 1.0, None, 1.0),
+        (1920, 1080, 1.0, None, 1.125),
+        (2560, 1440, 1.0, None, 1.5),
+        (2560, 1440, 1.25, None, 1.5),
+        (2560, 1440, 1.75, None, 1.75),
+        (3440, 1440, 1.0, None, 1.5),
+        (3840, 2160, 1.0, None, 2.0),
+        (3840, 2160, 1.5, None, 2.0),
+        (1080, 1920, 1.0, None, 1.0),
+        (2560, 1440, 1.5, Some(1.25), 1.25),
+        (2560, 1440, 1.0, Some(0.25), 0.75),
+        (2560, 1440, 1.0, Some(4.0), 2.5),
+        (2560, 1440, f32::NAN, None, 1.5),
+        (2560, 1440, 1.0, Some(f32::NAN), 1.5),
+    ];
+    for (w, h, os_dpi, override_scale, expected) in cases {
+        let got = compute_effective_ppp(w, h, os_dpi, override_scale);
+        assert!(
+            (got - expected).abs() < 1e-4,
+            "compute_effective_ppp({w}, {h}, {os_dpi}, {override_scale:?}) = {got}, expected {expected}"
+        );
+    }
+}
+
+#[test]
+fn resolve_settings_path_handles_portable_presets_parent_and_temp_dirs() {
+    let portable = Path::new(r"C:\MiragePrism\presets");
+    assert_eq!(
+        resolve_settings_path(portable),
+        PathBuf::from(r"C:\MiragePrism").join(SETTINGS_FILE)
+    );
+
+    let isolated = Path::new(r"C:\Temp\custom_test_dir");
+    assert_eq!(
+        resolve_settings_path(isolated),
+        isolated.join(SETTINGS_FILE)
+    );
+}
+
+#[test]
+fn app_settings_defaults_and_json_roundtrip() {
+    let tmp = TempTestDir::new("roundtrip");
+    let defaults = AppSettings::default();
+    assert_eq!(defaults.schema_version, SETTINGS_SCHEMA_VERSION);
+    assert_eq!(
+        defaults.display.mode,
+        DisplayModeSetting::BorderlessWindowed
+    );
+    assert_eq!(defaults.display.windowed_width, 1600);
+    assert_eq!(defaults.display.windowed_height, 900);
+    assert_eq!(defaults.display.max_fps, 0);
+    assert!(defaults.display.limit_inactive_fps);
+    assert_eq!(defaults.interface.ui_language, None);
+    assert_eq!(defaults.interface.game_language, None);
+    assert_eq!(defaults.interface.ui_scale_override, None);
+    assert_eq!(defaults.camera.wheel_mode, WheelMode::FlySpeed);
+    assert_eq!(defaults.camera.hfov_deg, None);
+    assert_eq!(
+        defaults.graphics,
+        GraphicsSettings::from_render_options(&RenderOptions::default())
+    );
+
+    let custom = AppSettings {
+        schema_version: 99,
+        display: DisplaySettings {
+            mode: DisplayModeSetting::Windowed,
+            windowed_width: 1920,
+            windowed_height: 1080,
+            max_fps: 144,
+            limit_inactive_fps: false,
+        },
+        graphics: GraphicsSettings {
+            show_furniture: false,
+            enable_point_lights: false,
+            enable_omni_shadows: false,
+            enable_shadows: false,
+            enable_gtao: true,
+            gtao_quality: GtaoQuality::Medium,
+            ssr_quality: SsrQuality::Low,
+            enable_taa: false,
+            enable_fxaa: false,
+            enable_bloom: false,
+            enable_housing_ssao: false,
+            enable_vignette: true,
+            enable_vfx: false,
+            enable_lightshafts: false,
+            enable_sgb_anim: false,
+            sgb_anim_speed: 1.75,
+            enable_light_flicker: true,
+            legacy_vfx_hlsl: true,
+        },
+        interface: InterfaceSettings {
+            ui_language: Some(UiLanguage::Ja),
+            game_language: Some(ExhLang::De),
+            font_size_px: 16.0,
+            ui_scale_override: Some(1.25),
+            favorite_stains: vec![4, 12],
+            favorite_furniture: vec![101, 202],
+        },
+        camera: CameraSettings {
+            move_speed: 12.5,
+            hfov_deg: Some(85.0),
+            wheel_mode: WheelMode::Dolly,
+        },
+    };
+    save_settings(&tmp.0, &custom);
+    let loaded = load_or_migrate_settings(&tmp.0);
+    assert_eq!(loaded.schema_version, SETTINGS_SCHEMA_VERSION);
+    assert_eq!(loaded.display, custom.display);
+    assert_eq!(loaded.graphics, custom.graphics);
+    assert_eq!(loaded.interface, custom.interface);
+    assert_eq!(loaded.camera, custom.camera);
+    assert_eq!(loaded.resolved_ui_language(), UiLanguage::Ja);
+
+    let mut render_opts = RenderOptions::default();
+    loaded.graphics.apply_to_render_options(&mut render_opts);
+    assert_eq!(
+        GraphicsSettings::from_render_options(&render_opts),
+        loaded.graphics
+    );
+}
+
+#[test]
+fn app_settings_sanitizes_out_of_bounds_nan_and_duplicate_values() {
+    let dirty = AppSettings {
+        schema_version: 0,
+        display: DisplaySettings {
+            mode: DisplayModeSetting::Windowed,
+            windowed_width: 100,
+            windowed_height: 99_999,
+            max_fps: 9_999,
+            limit_inactive_fps: true,
+        },
+        graphics: GraphicsSettings {
+            gtao_quality: GtaoQuality::Off,
+            enable_gtao: true,
+            sgb_anim_speed: f32::NAN,
+            ..GraphicsSettings::default()
+        },
+        interface: InterfaceSettings {
+            ui_language: None,
+            game_language: Some(ExhLang::None),
+            font_size_px: 99.0,
+            ui_scale_override: Some(9.0),
+            favorite_stains: vec![0, 5, 5, 9],
+            favorite_furniture: vec![0, 77, 77, 88],
+        },
+        camera: CameraSettings {
+            move_speed: f32::NAN,
+            hfov_deg: Some(200.0),
+            wheel_mode: WheelMode::FlySpeed,
+        },
+    }
+    .sanitized();
+    assert_eq!(dirty.display.windowed_width, 640);
+    assert_eq!(dirty.display.windowed_height, 4320);
+    assert_eq!(dirty.display.max_fps, 1000);
+    assert!(!dirty.graphics.enable_gtao);
+    assert!((dirty.graphics.sgb_anim_speed - 1.0).abs() < 1e-6);
+    assert_eq!(dirty.interface.game_language, None);
+    assert!((dirty.interface.font_size_px - 20.0).abs() < 1e-6);
+    assert_eq!(dirty.interface.ui_scale_override, Some(2.5));
+    assert_eq!(dirty.interface.favorite_stains, vec![5, 9]);
+    assert_eq!(dirty.interface.favorite_furniture, vec![77, 88]);
+    assert!((dirty.camera.move_speed - 6.0).abs() < 1e-6);
+    assert_eq!(dirty.camera.hfov_deg, Some(120.0));
+}
+
+#[test]
+fn app_settings_migrates_legacy_ui_prefs_and_falls_back_on_corrupt_json() {
+    let tmp = TempTestDir::new("migrate");
+    let presets_dir = tmp.0.join("presets");
+    fs::create_dir_all(&presets_dir).expect("create presets dir");
+
+    let legacy = UiPreferences {
+        font_size_px: 16.0,
+        ui_scale_override: Some(1.5),
+        favorite_stains: vec![3, 8, 3, 0],
+        favorite_furniture: vec![50, 60, 50, 0],
+    };
+    save_ui_prefs(&presets_dir, &legacy);
+
+    let settings_file = tmp.0.join(SETTINGS_FILE);
+    assert!(!settings_file.exists());
+
+    let migrated = load_or_migrate_settings(&presets_dir);
+    assert_eq!(
+        migrated.display.mode,
+        DisplayModeSetting::BorderlessWindowed
+    );
+    assert_eq!(migrated.camera.wheel_mode, WheelMode::FlySpeed);
+    assert!((migrated.interface.font_size_px - 16.0).abs() < 1e-6);
+    assert_eq!(migrated.interface.ui_scale_override, None);
+    assert_eq!(migrated.interface.favorite_stains, vec![3, 8]);
+    assert_eq!(migrated.interface.favorite_furniture, vec![50, 60]);
+
+    save_settings(&presets_dir, &migrated);
+    assert!(settings_file.is_file());
+    assert!(!presets_dir.join(SETTINGS_FILE).exists());
+    assert_eq!(load_or_migrate_settings(&presets_dir), migrated);
+
+    fs::write(&settings_file, "{ invalid json").expect("write corrupt settings");
+    assert_eq!(
+        load_or_migrate_settings(&presets_dir),
+        AppSettings::default()
+    );
 }

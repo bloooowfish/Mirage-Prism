@@ -10,11 +10,8 @@ pub mod presets_drawer;
 pub mod top_bar;
 pub mod ui_prefs;
 
-use std::path::Path;
-
 use egui::{
-    Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, RichText, Stroke, TextStyle,
-    TextureId, Vec2,
+    Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, Stroke, TextStyle, TextureId, Vec2,
 };
 
 use crate::assets::env::WeatherCatalog;
@@ -28,8 +25,10 @@ use crate::editor::document::{PlacedObject, PresetId, Transform3D};
 use crate::editor::repo::{PresetRepository, PresetSort, TrashEntry};
 use crate::editor::selection::SelectionMode;
 use crate::editor::transforms::{AlignMode, Axis, CoordSpace, RotationPivot, SnapSettings};
+use crate::i18n::{UiLanguage, detect_system_ui_language};
 use crate::renderer::RenderOptions;
 use crate::scene::ids::{GroupId, HouseSize, HousingDistrict, ObjectId, ZoneScope};
+use crate::settings::WheelMode;
 use crate::ui::icon_atlas::IconAtlasCache;
 use crate::window::arbitration::{EditTool, GhostState, WorkspaceMode};
 
@@ -68,13 +67,14 @@ pub const DEFAULT_FONT_SIZE_PX: f32 = 14.0;
 pub const MIN_FONT_SIZE_PX: f32 = 11.0;
 pub const MAX_FONT_SIZE_PX: f32 = 20.0;
 pub const FONT_SIZE_PRESETS: [f32; 4] = [12.0, 14.0, 16.0, 18.0];
-pub const DEFAULT_UI_SCALE_OVERRIDE: Option<f32> = Some(1.5);
-pub const UI_SCALE_PRESETS: [(Option<f32>, &str); 5] = [
+pub const DEFAULT_UI_SCALE_OVERRIDE: Option<f32> = None;
+pub const UI_SCALE_PRESETS: [(Option<f32>, &str); 6] = [
     (None, "자동"),
     (Some(1.0), "100%"),
     (Some(1.25), "125%"),
     (Some(1.5), "150%"),
     (Some(1.75), "175%"),
+    (Some(2.0), "200%"),
 ];
 
 pub fn clamp_font_size(px: f32) -> f32 {
@@ -174,14 +174,19 @@ impl OutlinerSort {
         Self::HeightAsc,
     ];
 
-    pub const fn label(self) -> &'static str {
+    pub const fn label_for(self, lang: UiLanguage) -> &'static str {
         match self {
-            Self::PlacementOrder => "배치순",
-            Self::Kind => "종류순",
-            Self::Category => "카테고리순",
-            Self::HeightDesc => "높은순",
-            Self::HeightAsc => "낮은순",
+            Self::PlacementOrder => lang.pick("배치순", "Placed", "配置順"),
+            Self::Kind => lang.pick("종류순", "Kind", "種類順"),
+            Self::Category => lang.pick("카테고리순", "Category", "カテゴリ順"),
+            Self::HeightDesc => lang.pick("높은순", "High-Low", "高い順"),
+            Self::HeightAsc => lang.pick("낮은순", "Low-High", "低い順"),
         }
+    }
+
+    #[cfg(test)]
+    pub const fn label(self) -> &'static str {
+        self.label_for(UiLanguage::Ko)
     }
 }
 
@@ -202,13 +207,18 @@ impl OptionsTab {
         Self::CameraControls,
     ];
 
-    pub const fn label(self) -> &'static str {
+    pub const fn label_for(self, lang: UiLanguage) -> &'static str {
         match self {
-            Self::Display => "화면 · 창",
-            Self::Graphics => "그래픽 · 품질",
-            Self::Interface => "인터페이스",
-            Self::CameraControls => "카메라 · 조작",
+            Self::Display => lang.pick("화면 · 창", "Display", "画面・ウィンドウ"),
+            Self::Graphics => lang.pick("그래픽 · 품질", "Graphics", "グラフィック"),
+            Self::Interface => lang.pick("인터페이스", "Interface", "インターフェース"),
+            Self::CameraControls => lang.pick("카메라 · 조작", "Controls", "カメラ・操作"),
         }
+    }
+
+    #[cfg(test)]
+    pub const fn label(self) -> &'static str {
+        self.label_for(UiLanguage::Ko)
     }
 }
 
@@ -405,6 +415,9 @@ impl Default for InspectorPanelState {
 
 #[derive(Clone, Debug)]
 pub struct EditorUiState {
+    pub ui_lang: UiLanguage,
+    pub effective_ui_scale: f32,
+    pub wheel_mode: WheelMode,
     pub bottom_tab: BottomDockTab,
     pub bottom_dock_open: bool,
     pub right_tab: RightDockTab,
@@ -413,7 +426,6 @@ pub struct EditorUiState {
     pub inspector_pinned: bool,
     pub focus_catalog_search: bool,
     pub font_size_px: f32,
-    pub(crate) prefs_loaded: bool,
     pub ui_scale_override: Option<f32>,
     pub favorite_stains: Vec<u8>,
     pub favorite_furniture: Vec<u16>,
@@ -443,6 +455,9 @@ impl Default for EditorUiState {
 impl EditorUiState {
     pub fn new() -> Self {
         Self {
+            ui_lang: detect_system_ui_language(),
+            effective_ui_scale: 1.0,
+            wheel_mode: WheelMode::FlySpeed,
             bottom_tab: BottomDockTab::Catalog,
             bottom_dock_open: false,
             right_tab: RightDockTab::Scene,
@@ -451,7 +466,6 @@ impl EditorUiState {
             inspector_pinned: false,
             focus_catalog_search: false,
             font_size_px: DEFAULT_FONT_SIZE_PX,
-            prefs_loaded: false,
             ui_scale_override: DEFAULT_UI_SCALE_OVERRIDE,
             favorite_stains: Vec::new(),
             favorite_furniture: Vec::new(),
@@ -480,18 +494,7 @@ impl EditorUiState {
         self.font_size_px = clamp_font_size(px);
     }
 
-    pub fn to_ui_prefs(&self) -> ui_prefs::UiPreferences {
-        ui_prefs::UiPreferences {
-            font_size_px: clamp_font_size(self.font_size_px),
-            ui_scale_override: self.ui_scale_override,
-            favorite_stains: ui_prefs::sanitize_favorite_stains(self.favorite_stains.clone()),
-            favorite_furniture: ui_prefs::sanitize_favorite_furniture(
-                self.favorite_furniture.clone(),
-            ),
-        }
-    }
-
-    pub fn toggle_favorite_stain(&mut self, stain_id: u8, presets_root: &Path) {
+    pub fn toggle_favorite_stain(&mut self, stain_id: u8) {
         if stain_id == 0 {
             return;
         }
@@ -502,10 +505,9 @@ impl EditorUiState {
             self.favorite_stains =
                 ui_prefs::sanitize_favorite_stains(std::mem::take(&mut self.favorite_stains));
         }
-        ui_prefs::save_ui_prefs(presets_root, &self.to_ui_prefs());
     }
 
-    pub fn toggle_favorite_furniture(&mut self, catalog_id: u16, presets_root: &Path) {
+    pub fn toggle_favorite_furniture(&mut self, catalog_id: u16) {
         if catalog_id == 0 {
             return;
         }
@@ -520,7 +522,6 @@ impl EditorUiState {
             self.favorite_furniture =
                 ui_prefs::sanitize_favorite_furniture(std::mem::take(&mut self.favorite_furniture));
         }
-        ui_prefs::save_ui_prefs(presets_root, &self.to_ui_prefs());
     }
 
     pub fn dismiss_context_menus(&mut self) -> bool {
@@ -633,7 +634,10 @@ impl EditorUiState {
     pub fn open_new_preset_modal(&mut self, size: HouseSize, district: HousingDistrict) {
         self.new_preset_modal = NewPresetModalState {
             open: true,
-            name: "새 프리셋".to_owned(),
+            name: self
+                .ui_lang
+                .pick("새 프리셋", "New Preset", "新規プリセット")
+                .to_owned(),
             size,
             district,
             renovation_row_id: 0,
@@ -641,9 +645,10 @@ impl EditorUiState {
     }
 
     pub fn open_save_as_modal(&mut self, current_name: &str) {
+        let suffix = self.ui_lang.pick("사본", "Copy", "コピー");
         self.save_as_modal = SaveAsModalState {
             open: true,
-            name: format!("{current_name} (사본)"),
+            name: format!("{current_name} ({suffix})"),
         };
     }
 
@@ -754,6 +759,9 @@ pub enum EditorUiCommand {
     SetShowLightHelpers(bool),
     SetShowSnapGrid(bool),
     SetUiScale(Option<f32>),
+    SetUiLanguage(UiLanguage),
+    SetWheelMode(WheelMode),
+    ResetAppSettings,
     RequestExitApp,
     ConfirmQuitApp,
 
@@ -967,97 +975,6 @@ pub fn draw_editor_workspace(
     }
 }
 
-pub(crate) fn draw_font_size_controls(
-    ui: &mut egui::Ui,
-    state: &mut EditorUiState,
-    repo_root: &Path,
-    show_slider: bool,
-) {
-    let mut next_px = clamp_font_size(state.font_size_px);
-    let mut changed = false;
-
-    ui.horizontal(|ui| {
-        ui.small("글꼴 크기:");
-        if ui
-            .add_enabled(next_px > MIN_FONT_SIZE_PX, egui::Button::new("-").small())
-            .on_hover_text("글꼴 크기 축소")
-            .clicked()
-        {
-            next_px = clamp_font_size((next_px - 1.0).round());
-            changed = true;
-        }
-        if show_slider {
-            if ui
-                .add(
-                    egui::Slider::new(&mut next_px, MIN_FONT_SIZE_PX..=MAX_FONT_SIZE_PX)
-                        .step_by(1.0)
-                        .suffix("px"),
-                )
-                .changed()
-            {
-                changed = true;
-            }
-        } else {
-            ui.label(
-                RichText::new(format!("{:.0}px", next_px))
-                    .strong()
-                    .color(GLASS_TEXT),
-            );
-        }
-        if ui
-            .add_enabled(next_px < MAX_FONT_SIZE_PX, egui::Button::new("+").small())
-            .on_hover_text("글꼴 크기 확대")
-            .clicked()
-        {
-            next_px = clamp_font_size((next_px + 1.0).round());
-            changed = true;
-        }
-    });
-
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        for preset in FONT_SIZE_PRESETS {
-            let selected = (next_px - preset).abs() < 0.25;
-            if ui
-                .selectable_label(selected, format!("{preset:.0}"))
-                .clicked()
-            {
-                next_px = preset;
-                changed = true;
-            }
-        }
-    });
-
-    if changed {
-        state.set_font_size_px(next_px);
-        apply_font_size_to_context(ui.ctx(), state.font_size_px);
-        ui_prefs::save_ui_prefs(repo_root, &state.to_ui_prefs());
-    }
-}
-
-pub(crate) fn draw_ui_scale_controls(
-    ui: &mut egui::Ui,
-    state: &mut EditorUiState,
-    repo_root: &Path,
-    commands: &mut Vec<EditorUiCommand>,
-) {
-    ui.horizontal_wrapped(|ui| {
-        ui.small("UI 배율:");
-        for (val, label) in UI_SCALE_PRESETS {
-            let selected = match (state.ui_scale_override, val) {
-                (None, None) => true,
-                (Some(a), Some(b)) => (a - b).abs() < 0.01,
-                _ => false,
-            };
-            if ui.selectable_label(selected, label).clicked() {
-                state.ui_scale_override = val;
-                commands.push(EditorUiCommand::SetUiScale(val));
-                ui_prefs::save_ui_prefs(repo_root, &state.to_ui_prefs());
-            }
-        }
-    });
-}
-
 fn draw_viewport_overlays(
     ctx: &egui::Context,
     viewport_rect: Rect,
@@ -1070,7 +987,15 @@ fn draw_viewport_overlays(
         draw_recovery_banner(ctx, viewport_rect, hud, &recovery, state, commands);
     }
     if let Some(ghost) = data.active_ghost {
-        draw_ghost_hint_pill(ctx, viewport_rect, hud, ghost, data, commands);
+        draw_ghost_hint_pill(
+            ctx,
+            viewport_rect,
+            hud,
+            ghost,
+            state.ui_lang,
+            data,
+            commands,
+        );
     }
     if let Some(toast) = data.status_toast
         && !toast.is_empty()
@@ -1087,6 +1012,7 @@ fn draw_recovery_banner(
     state: &mut EditorUiState,
     commands: &mut Vec<EditorUiCommand>,
 ) {
+    let lang = state.ui_lang;
     let min_top = viewport_rect.top() + top_bar_height(state.font_size_px).max(46.0) + 10.0;
     let strip_clear = hud
         .utility_strip
@@ -1095,24 +1021,38 @@ fn draw_recovery_banner(
         .top_left_pill
         .map_or(strip_clear, |r| (r.bottom() + 6.0).max(strip_clear));
     let pos = Pos2::new(viewport_rect.center().x, pill_clear);
+    let banner_text = match lang {
+        UiLanguage::Ko => format!(
+            "자동 저장 복구본 발견: '{}' ({}개 가구)",
+            recovery.preset_name, recovery.object_count
+        ),
+        UiLanguage::En => format!(
+            "Autosave recovery found: '{}' ({} items)",
+            recovery.preset_name, recovery.object_count
+        ),
+        UiLanguage::Ja => format!(
+            "自動保存の復旧データ: '{}' ({}個)",
+            recovery.preset_name, recovery.object_count
+        ),
+    };
     egui::Area::new(egui::Id::new("mp_recovery_banner"))
         .pivot(egui::Align2::CENTER_TOP)
         .fixed_pos(pos)
         .show(ctx, |ui| {
             pill_frame(GLASS_AMBER).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.colored_label(
-                        GLASS_AMBER,
-                        format!(
-                            "자동 저장 복구본 발견: '{}' ({}개 가구)",
-                            recovery.preset_name, recovery.object_count
-                        ),
-                    );
-                    if ui.small_button("복구").clicked() {
+                    ui.colored_label(GLASS_AMBER, banner_text);
+                    if ui
+                        .small_button(lang.pick("복구", "Restore", "復元"))
+                        .clicked()
+                    {
                         commands.push(EditorUiCommand::RestoreRecovery(recovery.preset_id.clone()));
                         state.recovery_prompt = None;
                     }
-                    if ui.small_button("무시").clicked() {
+                    if ui
+                        .small_button(lang.pick("무시", "Discard", "破棄"))
+                        .clicked()
+                    {
                         commands.push(EditorUiCommand::DiscardRecovery(recovery.preset_id.clone()));
                         state.recovery_prompt = None;
                     }
@@ -1126,6 +1066,7 @@ fn draw_ghost_hint_pill(
     viewport_rect: Rect,
     hud: &floating_hud::FloatingHudRects,
     ghost: GhostState,
+    lang: UiLanguage,
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
@@ -1134,13 +1075,37 @@ fn draw_ghost_hint_pill(
         .catalog
         .and_then(|c| c.furniture_by_catalog(scope, ghost.catalog_id as u16))
         .map(|e| e.name.as_str())
-        .unwrap_or("가구");
+        .unwrap_or_else(|| lang.pick("가구", "Item", "家具"));
     let snap_label = if ghost.surface_snap {
-        "표면 스냅"
+        lang.pick("표면 스냅", "Surface Snap", "サーフェススナップ")
     } else {
-        "자유 높이"
+        lang.pick("자유 높이", "Free Height", "自由高度")
     };
     let yaw_deg = ghost.yaw_rad.to_degrees();
+    let placing_text = match lang {
+        UiLanguage::Ko => format!("배치 중: {item_name}"),
+        UiLanguage::En => format!("Placing: {item_name}"),
+        UiLanguage::Ja => format!("配置中: {item_name}"),
+    };
+    let metrics_text = match lang {
+        UiLanguage::Ko => format!(
+            "각도 {yaw_deg:.0}° · 높이 {:.2} · {snap_label}",
+            ghost.elev_y
+        ),
+        UiLanguage::En => format!(
+            "Yaw {yaw_deg:.0}° · Height {:.2} · {snap_label}",
+            ghost.elev_y
+        ),
+        UiLanguage::Ja => format!(
+            "角度 {yaw_deg:.0}° · 高さ {:.2} · {snap_label}",
+            ghost.elev_y
+        ),
+    };
+    let controls_hint = lang.pick(
+        "R 회전 · Shift 연속배치 · Alt+휠 높이 · Esc 취소",
+        "R Rotate · Shift Multi-place · Alt+Wheel Height · Esc Cancel",
+        "R 回転 · Shift 連続配置 · Alt+ホイール 高さ · Esc キャンセル",
+    );
     let bottom_y = hud
         .bottom_overlay
         .map_or(viewport_rect.bottom() - 14.0, |r| r.top() - 10.0);
@@ -1151,15 +1116,15 @@ fn draw_ghost_hint_pill(
         .show(ctx, |ui| {
             pill_frame(GLASS_ACCENT).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.colored_label(GLASS_ACCENT, format!("배치 중: {item_name}"));
+                    ui.colored_label(GLASS_ACCENT, placing_text);
                     ui.separator();
-                    ui.small(format!(
-                        "각도 {yaw_deg:.0}° · 높이 {:.2} · {snap_label}",
-                        ghost.elev_y
-                    ));
+                    ui.small(metrics_text);
                     ui.separator();
-                    ui.small("R 회전 · Shift 연속배치 · Alt+휠 높이 · Esc 취소");
-                    if ui.small_button("취소").clicked() {
+                    ui.small(controls_hint);
+                    if ui
+                        .small_button(lang.pick("취소", "Cancel", "キャンセル"))
+                        .clicked()
+                    {
                         commands.push(EditorUiCommand::CancelPlacementGhost);
                     }
                 });
@@ -1271,6 +1236,7 @@ pub(crate) fn resolve_object_name(
     obj: &PlacedObject,
     scope: ZoneScope,
     catalog: Option<&HousingCatalog>,
+    lang: UiLanguage,
 ) -> String {
     if !obj.label.trim().is_empty() {
         return obj.label.clone();
@@ -1280,7 +1246,7 @@ pub(crate) fn resolve_object_name(
     {
         return entry.name.clone();
     }
-    format!("가구 #{}", obj.catalog_id)
+    format!("{} #{}", lang.pick("가구", "Item", "家具"), obj.catalog_id)
 }
 
 pub(crate) fn house_size_short(size: HouseSize) -> &'static str {
@@ -1293,24 +1259,12 @@ pub(crate) fn house_size_short(size: HouseSize) -> &'static str {
     }
 }
 
-pub(crate) fn house_size_label(size: HouseSize) -> &'static str {
-    match size {
-        HouseSize::Small => "소형 (S)",
-        HouseSize::Medium => "중형 (M)",
-        HouseSize::Large => "대형 (L)",
-        HouseSize::Apartment => "아파트 (Apt)",
-        HouseSize::FcRoom => "개인실 (FC)",
-    }
+pub(crate) fn house_size_label(lang: UiLanguage, size: HouseSize) -> &'static str {
+    crate::i18n::house_size_label(lang, size)
 }
 
-pub(crate) fn district_label(district: HousingDistrict) -> &'static str {
-    match district {
-        HousingDistrict::Mist => "안개빛 마을",
-        HousingDistrict::LavenderBeds => "라벤더 안식처",
-        HousingDistrict::Goblet => "하늘잔 마루",
-        HousingDistrict::Shirogane => "시로가네",
-        HousingDistrict::Empyreum => "엠피레움",
-    }
+pub(crate) fn district_label(lang: UiLanguage, district: HousingDistrict) -> &'static str {
+    crate::i18n::district_label(lang, district)
 }
 
 pub(crate) const ALL_DISTRICTS: [HousingDistrict; 5] = [

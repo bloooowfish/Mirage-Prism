@@ -7,6 +7,7 @@ use crate::catalog::search::fold_text;
 use crate::catalog::types::PlacementCategory;
 use crate::editor::document::{ObjectGroup, PlacedObject};
 use crate::editor::selection::SelectionMode;
+use crate::i18n::UiLanguage;
 use crate::scene::ids::{GroupId, ObjectId, ZoneScope};
 
 use super::dye_picker::stain_color32;
@@ -84,8 +85,10 @@ fn draw_outliner_drawer_impl(
     let font_size = clamp_font_size(state.font_size_px);
     let row_ctrl_h = (font_size + 8.0).round().clamp(22.0, 28.0);
 
+    let lang = state.ui_lang;
     let header = draw_outliner_header(
         ui,
+        lang,
         objects.len(),
         selected_count,
         hidden_count,
@@ -103,7 +106,14 @@ fn draw_outliner_drawer_impl(
         let avail_w = ui.available_width();
         ui.allocate_ui(Vec2::new(avail_w, list_h), |ui| {
             ui.centered_and_justified(|ui| {
-                ui.colored_label(GLASS_MUTED, "표시할 배치 가구가 없습니다.");
+                ui.colored_label(
+                    GLASS_MUTED,
+                    lang.pick(
+                        "표시할 배치 가구가 없습니다.",
+                        "No placed items to show.",
+                        "表示する配置家具がありません。",
+                    ),
+                );
             });
         })
         .response
@@ -136,6 +146,7 @@ fn draw_outliner_drawer_impl(
                                     &groups[*group_idx],
                                     member_ids,
                                     font_size,
+                                    lang,
                                     data,
                                     commands,
                                 );
@@ -159,11 +170,17 @@ fn draw_outliner_drawer_impl(
         .rect
     };
 
-    let footer = draw_outliner_footer(ui, data, row_ctrl_h, commands);
+    let footer = draw_outliner_footer(ui, lang, data, row_ctrl_h, commands);
     (header, list, footer)
 }
 
-fn estimate_header_actions_width(ui: &egui::Ui, has_selected: bool, has_hidden: bool) -> f32 {
+fn estimate_header_actions_width(
+    ui: &egui::Ui,
+    clear_lbl: &str,
+    unhide_lbl: &str,
+    has_selected: bool,
+    has_hidden: bool,
+) -> f32 {
     let font_id = ui
         .style()
         .text_styles
@@ -175,7 +192,7 @@ fn estimate_header_actions_width(ui: &egui::Ui, has_selected: bool, has_hidden: 
     if has_selected {
         w += ui
             .painter()
-            .layout_no_wrap("선택해제".to_owned(), font_id.clone(), GLASS_TEXT)
+            .layout_no_wrap(clear_lbl.to_owned(), font_id.clone(), GLASS_TEXT)
             .size()
             .x
             .ceil()
@@ -187,7 +204,7 @@ fn estimate_header_actions_width(ui: &egui::Ui, has_selected: bool, has_hidden: 
         }
         w += ui
             .painter()
-            .layout_no_wrap("모두표시".to_owned(), font_id, GLASS_TEXT)
+            .layout_no_wrap(unhide_lbl.to_owned(), font_id, GLASS_TEXT)
             .size()
             .x
             .ceil()
@@ -201,26 +218,33 @@ fn estimate_header_actions_width(ui: &egui::Ui, has_selected: bool, has_hidden: 
 
 fn draw_outliner_header(
     ui: &mut egui::Ui,
+    lang: UiLanguage,
     total: usize,
     selected: usize,
     hidden: usize,
     row_h: f32,
     commands: &mut Vec<EditorUiCommand>,
 ) -> Rect {
+    let clear_lbl = lang.pick("선택해제", "Clear", "解除");
+    let unhide_lbl = lang.pick("모두표시", "Show", "全表示");
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), row_h),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.spacing_mut().button_padding = Vec2::new(4.0, 1.0);
-            ui.strong("아웃라이너");
-            let summary = if selected > 0 {
-                format!("{total}개 · 선택 {selected}")
-            } else {
-                format!("{total}개")
+            ui.strong(lang.pick("아웃라이너", "Outliner", "アウトライナー"));
+            let summary = match lang {
+                UiLanguage::Ko if selected > 0 => format!("{total}개 · 선택 {selected}"),
+                UiLanguage::Ko => format!("{total}개"),
+                UiLanguage::En if selected > 0 => format!("{total} · {selected} sel"),
+                UiLanguage::En => format!("{total}"),
+                UiLanguage::Ja if selected > 0 => format!("{total}個 · 選択 {selected}"),
+                UiLanguage::Ja => format!("{total}個"),
             };
-            let right_reserve = estimate_header_actions_width(ui, selected > 0, hidden > 0);
-            let summary_w = (ui.available_width() - right_reserve).max(24.0);
+            let right_reserve =
+                estimate_header_actions_width(ui, clear_lbl, unhide_lbl, selected > 0, hidden > 0);
+            let summary_w = (ui.available_width() - right_reserve).max(20.0);
             ui.allocate_ui_with_layout(
                 Vec2::new(summary_w, row_h),
                 egui::Layout::left_to_right(egui::Align::Center),
@@ -236,16 +260,20 @@ fn draw_outliner_header(
                     ui.spacing_mut().item_spacing.x = 3.0;
                     if selected > 0
                         && ui
-                            .add(egui::Button::new(RichText::new("선택해제").small()).small())
-                            .on_hover_text("선택 해제")
+                            .add(egui::Button::new(RichText::new(clear_lbl).small()).small())
+                            .on_hover_text(lang.pick("선택 해제", "Clear selection", "選択解除"))
                             .clicked()
                     {
                         commands.push(EditorUiCommand::ClearSelection);
                     }
                     if hidden > 0
                         && ui
-                            .add(egui::Button::new(RichText::new("모두표시").small()).small())
-                            .on_hover_text("숨겨진 가구 모두 표시")
+                            .add(egui::Button::new(RichText::new(unhide_lbl).small()).small())
+                            .on_hover_text(lang.pick(
+                                "숨겨진 가구 모두 표시",
+                                "Show all hidden items",
+                                "非表示の家具をすべて表示",
+                            ))
                             .clicked()
                     {
                         commands.push(EditorUiCommand::UnhideAll);
@@ -260,6 +288,7 @@ fn draw_outliner_header(
 
 fn draw_outliner_footer(
     ui: &mut egui::Ui,
+    lang: UiLanguage,
     data: &EditorUiContext<'_>,
     row_h: f32,
     commands: &mut Vec<EditorUiCommand>,
@@ -277,10 +306,10 @@ fn draw_outliner_footer(
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                draw_slot_counter(ui, data);
+                draw_slot_counter(ui, lang, data);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    draw_zone_pill(ui, data, commands);
+                    draw_zone_pill(ui, lang, data, commands);
                 });
             },
         );
@@ -290,6 +319,7 @@ fn draw_outliner_footer(
 }
 
 fn draw_outliner_search_and_filter(ui: &mut egui::Ui, state: &mut EditorUiState) {
+    let lang = state.ui_lang;
     let clear_side = (state.font_size_px + 6.0).round().clamp(18.0, 26.0);
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -299,13 +329,17 @@ fn draw_outliner_search_and_filter(ui: &mut egui::Ui, state: &mut EditorUiState)
             } else {
                 clear_side + 6.0
             })
-        .max(100.0);
+        .max(80.0);
         ui.scope(|ui| {
             ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, GLASS_INPUT_STROKE);
             ui.add(
                 egui::TextEdit::singleline(&mut state.outliner.search)
                     .desired_width(w)
-                    .hint_text("배치 가구 · 그룹 검색..."),
+                    .hint_text(lang.pick(
+                        "배치 가구 · 그룹 검색...",
+                        "Search items or groups...",
+                        "配置家具・グループを検索...",
+                    )),
             );
         });
         if !state.outliner.search.is_empty()
@@ -315,7 +349,7 @@ fn draw_outliner_search_and_filter(ui: &mut egui::Ui, state: &mut EditorUiState)
                 Vec2::splat(clear_side),
                 GLASS_MUTED,
                 true,
-                "검색어 지우기",
+                lang.pick("검색어 지우기", "Clear search", "検索をクリア"),
             )
             .clicked()
         {
@@ -330,33 +364,47 @@ fn draw_outliner_search_and_filter(ui: &mut egui::Ui, state: &mut EditorUiState)
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.spacing_mut().interact_size.y = row_h;
+            ui.spacing_mut().item_spacing.x = 3.0;
             let filters = [
-                (OutlinerFilter::All, "전체"),
-                (OutlinerFilter::Hidden, "숨김"),
-                (OutlinerFilter::Locked, "잠금"),
+                (OutlinerFilter::All, lang.pick("전체", "All", "全て")),
+                (OutlinerFilter::Hidden, lang.pick("숨김", "Hid", "非表示")),
+                (OutlinerFilter::Locked, lang.pick("잠금", "Lock", "固定")),
             ];
             for (flt, lbl) in filters {
                 if ui
-                    .selectable_label(state.outliner.filter == flt, lbl)
+                    .selectable_label(state.outliner.filter == flt, RichText::new(lbl).small())
                     .clicked()
                 {
                     state.outliner.filter = flt;
                 }
             }
+            let rem_w = ui.available_width();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().interact_size.y = row_h;
                 let scale = clamp_font_size(state.font_size_px) / DEFAULT_FONT_SIZE_PX;
-                let sort_w = (84.0 * scale).round().clamp(78.0, 124.0);
+                let sort_w = (84.0 * scale)
+                    .round()
+                    .clamp(68.0, 124.0)
+                    .min((rem_w - 4.0).max(56.0));
                 egui::ComboBox::from_id_salt("mp_outliner_sort")
                     .width(sort_w)
-                    .selected_text(state.outliner.sort.label())
+                    .truncate()
+                    .selected_text(RichText::new(state.outliner.sort.label_for(lang)).small())
                     .show_ui(ui, |ui| {
                         for sort in OutlinerSort::ALL {
-                            ui.selectable_value(&mut state.outliner.sort, sort, sort.label());
+                            ui.selectable_value(
+                                &mut state.outliner.sort,
+                                sort,
+                                sort.label_for(lang),
+                            );
                         }
                     })
                     .response
-                    .on_hover_text("아웃라이너 정렬 기준");
+                    .on_hover_text(lang.pick(
+                        "아웃라이너 정렬 기준",
+                        "Outliner sort order",
+                        "アウトライナー並び順",
+                    ));
             });
         },
     );
@@ -556,6 +604,7 @@ pub(crate) fn draw_group_row(
     group: &ObjectGroup,
     member_ids: &[ObjectId],
     font_size_px: f32,
+    lang: UiLanguage,
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
@@ -590,9 +639,9 @@ pub(crate) fn draw_group_row(
                 IconKind::ChevronDown
             };
             let collapse_tip = if group.collapsed {
-                "그룹 펼치기"
+                lang.pick("그룹 펼치기", "Expand group", "グループを展開")
             } else {
-                "그룹 접기"
+                lang.pick("그룹 접기", "Collapse group", "グループを折りたたむ")
             };
             if frameless_icon_button(
                 ui,
@@ -648,7 +697,7 @@ pub(crate) fn draw_group_row(
                     Vec2::splat(btn_side),
                     GLASS_MUTED,
                     true,
-                    "그룹 해제",
+                    lang.pick("그룹 해제", "Ungroup", "グループ解除"),
                 )
                 .clicked()
                 {
@@ -669,7 +718,7 @@ pub(crate) fn draw_group_row(
                     Vec2::splat(btn_side),
                     lock_col,
                     true,
-                    "그룹 잠금 전환",
+                    lang.pick("그룹 잠금 전환", "Toggle group lock", "グループ固定切替"),
                 )
                 .clicked()
                 {
@@ -693,7 +742,11 @@ pub(crate) fn draw_group_row(
                     Vec2::splat(btn_side),
                     eye_col,
                     true,
-                    "그룹 숨김 전환",
+                    lang.pick(
+                        "그룹 숨김 전환",
+                        "Toggle group visibility",
+                        "グループ表示切替",
+                    ),
                 )
                 .clicked()
                 {
@@ -723,7 +776,8 @@ pub(crate) fn draw_object_row(
         .and_then(|c| c.furniture_by_catalog(scope, obj.catalog_id))
         .map(|e| e.icon_id)
         .unwrap_or(0);
-    let name = resolve_object_name(obj, scope, data.catalog);
+    let lang = state.ui_lang;
+    let name = resolve_object_name(obj, scope, data.catalog, lang);
 
     let font_size = clamp_font_size(state.font_size_px);
     let row_h = outliner_row_height(font_size);
@@ -782,7 +836,7 @@ pub(crate) fn draw_object_row(
             );
 
             handle_row_selection_clicks(&resp, ui, obj.id, visible_obj_ids, state, commands);
-            draw_object_row_buttons(ui, obj, btn_side, commands);
+            draw_object_row_buttons(ui, obj, btn_side, lang, commands);
         },
     );
 }
@@ -853,6 +907,7 @@ fn draw_object_row_buttons(
     ui: &mut egui::Ui,
     obj: &PlacedObject,
     btn_side: f32,
+    lang: UiLanguage,
     commands: &mut Vec<EditorUiCommand>,
 ) {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -864,7 +919,7 @@ fn draw_object_row_buttons(
             Vec2::splat(btn_side),
             GLASS_DANGER,
             !obj.locked,
-            "가구 삭제",
+            lang.pick("가구 삭제", "Delete item", "家具を削除"),
         )
         .clicked()
         {
@@ -882,9 +937,9 @@ fn draw_object_row_buttons(
             lock_col,
             true,
             if obj.locked {
-                "잠금 해제"
+                lang.pick("잠금 해제", "Unlock", "固定解除")
             } else {
-                "잠금"
+                lang.pick("잠금", "Lock", "固定")
             },
         )
         .clicked()
@@ -909,7 +964,11 @@ fn draw_object_row_buttons(
             Vec2::splat(btn_side),
             eye_col,
             true,
-            if obj.hidden { "표시" } else { "숨기기" },
+            if obj.hidden {
+                lang.pick("표시", "Show", "表示")
+            } else {
+                lang.pick("숨기기", "Hide", "非表示")
+            },
         )
         .clicked()
         {

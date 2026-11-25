@@ -7,7 +7,8 @@ use anyhow::{Context, Result, anyhow};
 use egui::CursorIcon;
 use windows::Win32::Foundation::{HINSTANCE, HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+    MonitorFromPoint, MonitorFromWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -28,13 +29,95 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 const CLASS: PCWSTR = w!("MiragePrismWindow");
 
+fn ensure_per_monitor_dpi_aware() {
+    // SAFETY: Setting the process DPI awareness context takes a static sentinel handle and is idempotent.
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
+fn monitor_info_rects(monitor: HMONITOR) -> Option<(ScreenRect, ScreenRect)> {
+    if monitor.is_invalid() {
+        return None;
+    }
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: monitor is a valid HMONITOR and MONITORINFO::cbSize is initialized before GetMonitorInfoW.
+    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        return None;
+    }
+    let m = info.rcMonitor;
+    let w = info.rcWork;
+    Some((
+        ScreenRect {
+            left: m.left,
+            top: m.top,
+            right: m.right,
+            bottom: m.bottom,
+        },
+        ScreenRect {
+            left: w.left,
+            top: w.top,
+            right: w.right,
+            bottom: w.bottom,
+        },
+    ))
+}
+
+fn primary_monitor_rects() -> Option<(ScreenRect, ScreenRect)> {
+    ensure_per_monitor_dpi_aware();
+    // SAFETY: MonitorFromPoint takes a value-typed POINT and static flag with no borrowed pointers.
+    let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
+    monitor_info_rects(monitor)
+}
+
+pub(super) fn primary_monitor_rect() -> Option<ScreenRect> {
+    primary_monitor_rects().map(|(monitor, _)| monitor)
+}
+
+fn windowed_chrome_size() -> Option<(i32, i32)> {
+    let mut chrome = RECT::default();
+    // SAFETY: chrome is writable local storage passed to AdjustWindowRect to measure WS_OVERLAPPEDWINDOW borders.
+    if unsafe { AdjustWindowRect(&mut chrome, WS_OVERLAPPEDWINDOW, false) }.is_err() {
+        return None;
+    }
+    Some((
+        (chrome.right - chrome.left).max(0),
+        (chrome.bottom - chrome.top).max(0),
+    ))
+}
+
+fn centered_windowed_outer_rect(
+    work_area: ScreenRect,
+    width: u32,
+    height: u32,
+) -> Option<ScreenRect> {
+    let (frame_w, frame_h) = windowed_chrome_size()?;
+    let work_w = work_area.width().max(64);
+    let work_h = work_area.height().max(64);
+    let req_w = width.clamp(320, 16_384) as i32;
+    let req_h = height.clamp(240, 16_384) as i32;
+    let outer_w = (req_w + frame_w).clamp(320.min(work_w), work_w);
+    let outer_h = (req_h + frame_h).clamp(240.min(work_h), work_h);
+    let left = work_area.left + (work_w - outer_w) / 2;
+    let top = work_area.top + (work_h - outer_h) / 2;
+    Some(ScreenRect {
+        left,
+        top,
+        right: left + outer_w,
+        bottom: top + outer_h,
+    })
+}
+
 struct WindowClass(HINSTANCE);
 
 impl WindowClass {
     fn register() -> Result<Self> {
+        ensure_per_monitor_dpi_aware();
         // SAFETY: The process has a live executable module and the class name and callback are static.
         unsafe {
-            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             let module = GetModuleHandleW(None)?.into();
             let wc = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -121,28 +204,104 @@ pub(super) struct NativeWindow {
     _class: WindowClass,
 }
 
-impl NativeWindow {
-    pub(super) fn create(width: u32, height: u32) -> Result<Self> {
-        let class = WindowClass::register()?;
-        let mut rect = RECT {
+struct InitialWindowPlacement {
+    style: WINDOW_STYLE,
+    x: i32,
+    y: i32,
+    outer_w: i32,
+    outer_h: i32,
+    display_mode: WindowDisplayMode,
+    saved_windowed_rect: Option<RECT>,
+}
+
+fn resolve_initial_placement(
+    width: u32,
+    height: u32,
+    start_borderless: bool,
+    windowed_size: (u32, u32),
+) -> Result<InitialWindowPlacement> {
+    if start_borderless {
+        let fallback = ScreenRect {
             left: 0,
             top: 0,
-            right: width as i32,
-            bottom: height as i32,
+            right: width.max(64) as i32,
+            bottom: height.max(64) as i32,
         };
-        // SAFETY: All string pointers are static, rect is writable, and CreateWindowExW initially
-        // dispatches with zero GWLP_USERDATA. The class guard outlives this window.
+        let (monitor, work_area) = primary_monitor_rects().unwrap_or((fallback, fallback));
+        let saved_windowed_rect =
+            centered_windowed_outer_rect(work_area, windowed_size.0, windowed_size.1).map(|r| {
+                RECT {
+                    left: r.left,
+                    top: r.top,
+                    right: r.right,
+                    bottom: r.bottom,
+                }
+            });
+        return Ok(InitialWindowPlacement {
+            style: WS_POPUP,
+            x: monitor.left,
+            y: monitor.top,
+            outer_w: monitor.width().max(64),
+            outer_h: monitor.height().max(64),
+            display_mode: WindowDisplayMode::BorderlessFullscreen,
+            saved_windowed_rect,
+        });
+    }
+    if let Some((_, work_area)) = primary_monitor_rects()
+        && let Some(outer) = centered_windowed_outer_rect(work_area, width, height)
+    {
+        return Ok(InitialWindowPlacement {
+            style: WS_OVERLAPPEDWINDOW,
+            x: outer.left,
+            y: outer.top,
+            outer_w: outer.width(),
+            outer_h: outer.height(),
+            display_mode: WindowDisplayMode::Windowed,
+            saved_windowed_rect: None,
+        });
+    }
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: width as i32,
+        bottom: height as i32,
+    };
+    // SAFETY: rect is writable stack storage passed to AdjustWindowRect.
+    unsafe {
+        AdjustWindowRect(&mut rect, WS_OVERLAPPEDWINDOW, false)?;
+    }
+    Ok(InitialWindowPlacement {
+        style: WS_OVERLAPPEDWINDOW,
+        x: CW_USEDEFAULT,
+        y: CW_USEDEFAULT,
+        outer_w: rect.right - rect.left,
+        outer_h: rect.bottom - rect.top,
+        display_mode: WindowDisplayMode::Windowed,
+        saved_windowed_rect: None,
+    })
+}
+
+impl NativeWindow {
+    pub(super) fn create_with_mode(
+        width: u32,
+        height: u32,
+        start_borderless: bool,
+        windowed_size: (u32, u32),
+    ) -> Result<Self> {
+        let class = WindowClass::register()?;
+        let placement = resolve_initial_placement(width, height, start_borderless, windowed_size)?;
+        // SAFETY: All string pointers are static, and CreateWindowExW initially dispatches with
+        // zero GWLP_USERDATA. The class guard outlives this window.
         let hwnd = unsafe {
-            AdjustWindowRect(&mut rect, WS_OVERLAPPEDWINDOW, false)?;
             CreateWindowExW(
                 Default::default(),
                 CLASS,
                 w!("Mirage Prism"),
-                WS_OVERLAPPEDWINDOW,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                rect.right - rect.left,
-                rect.bottom - rect.top,
+                placement.style,
+                placement.x,
+                placement.y,
+                placement.outer_w,
+                placement.outer_h,
                 None,
                 None,
                 Some(class.0),
@@ -153,8 +312,8 @@ impl NativeWindow {
             hwnd,
             messages: Box::default(),
             raw_input: false,
-            display_mode: WindowDisplayMode::Windowed,
-            saved_windowed_rect: None,
+            display_mode: placement.display_mode,
+            saved_windowed_rect: placement.saved_windowed_rect,
             saved_was_maximized: false,
             ime_enabled: None,
             _class: class,
@@ -189,6 +348,40 @@ impl NativeWindow {
         window.messages.dpi_scale.set(scale);
         window.messages.active.set(true);
         Ok(window)
+    }
+
+    pub(super) fn client_size(&self) -> (u32, u32) {
+        let mut rect = RECT::default();
+        // SAFETY: hwnd is a valid window owned by the calling thread and rect is writable stack storage.
+        if unsafe { GetClientRect(self.hwnd, &mut rect) }.is_ok() {
+            let w = (rect.right - rect.left).max(1) as u32;
+            let h = (rect.bottom - rect.top).max(1) as u32;
+            return (w, h);
+        }
+        (1280, 720)
+    }
+
+    pub(super) fn windowed_client_size(&self) -> Option<(u32, u32)> {
+        if self.is_borderless() {
+            let r = self.saved_windowed_rect?;
+            let (frame_w, frame_h) = windowed_chrome_size().unwrap_or((0, 0));
+            let w = r.right - r.left - frame_w;
+            let h = r.bottom - r.top - frame_h;
+            return (w >= 64 && h >= 64).then_some((w as u32, h as u32));
+        }
+        // SAFETY: hwnd is a valid window owned by the calling thread; rect is writable stack storage.
+        unsafe {
+            if IsIconic(self.hwnd).as_bool() || IsZoomed(self.hwnd).as_bool() {
+                return None;
+            }
+            let mut rect = RECT::default();
+            if GetClientRect(self.hwnd, &mut rect).is_err() {
+                return None;
+            }
+            let w = rect.right - rect.left;
+            let h = rect.bottom - rect.top;
+            (w >= 64 && h >= 64).then_some((w as u32, h as u32))
+        }
     }
 
     pub(super) fn dpi_scale(&self) -> f32 {
@@ -292,36 +485,9 @@ impl NativeWindow {
     }
 
     fn current_monitor_rects(&self) -> Option<(ScreenRect, ScreenRect)> {
-        // SAFETY: hwnd belongs to the calling thread and MONITORINFO::cbSize is initialized before GetMonitorInfoW.
-        unsafe {
-            let monitor = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
-            if monitor.is_invalid() {
-                return None;
-            }
-            let mut info = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-                return None;
-            }
-            let m = info.rcMonitor;
-            let w = info.rcWork;
-            Some((
-                ScreenRect {
-                    left: m.left,
-                    top: m.top,
-                    right: m.right,
-                    bottom: m.bottom,
-                },
-                ScreenRect {
-                    left: w.left,
-                    top: w.top,
-                    right: w.right,
-                    bottom: w.bottom,
-                },
-            ))
-        }
+        // SAFETY: hwnd belongs to the calling thread.
+        let monitor = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
+        monitor_info_rects(monitor)
     }
 
     fn save_windowed_placement_if_needed(&mut self) {
@@ -459,27 +625,10 @@ impl NativeWindow {
         let Some((_, work_area)) = self.current_monitor_rects() else {
             return;
         };
-        let mut chrome = RECT::default();
-        // SAFETY: chrome is writable local storage passed to AdjustWindowRect to measure WS_OVERLAPPEDWINDOW borders.
-        if unsafe { AdjustWindowRect(&mut chrome, WS_OVERLAPPEDWINDOW, false) }.is_err() {
+        let Some(outer) = centered_windowed_outer_rect(work_area, width, height) else {
             return;
-        }
-        let frame_w = (chrome.right - chrome.left).max(0);
-        let frame_h = (chrome.bottom - chrome.top).max(0);
-        let work_w = work_area.width().max(64);
-        let work_h = work_area.height().max(64);
-        let req_w = width.clamp(320, 16_384) as i32;
-        let req_h = height.clamp(240, 16_384) as i32;
-        let outer_w = (req_w + frame_w).clamp(320.min(work_w), work_w);
-        let outer_h = (req_h + frame_h).clamp(240.min(work_h), work_h);
-        let left = work_area.left + (work_w - outer_w) / 2;
-        let top = work_area.top + (work_h - outer_h) / 2;
-        self.apply_windowed_rect(ScreenRect {
-            left,
-            top,
-            right: left + outer_w,
-            bottom: top + outer_h,
-        });
+        };
+        self.apply_windowed_rect(outer);
     }
 
     pub(super) fn fit_windowed_aspect(&mut self, target_aspect: f32) {

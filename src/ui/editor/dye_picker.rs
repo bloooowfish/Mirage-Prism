@@ -1,5 +1,3 @@
-use std::path::Path;
-
 use egui::{
     Color32, CornerRadius, FontId, Frame, Margin, PopupCloseBehavior, Pos2, Rect, RichText, Stroke,
     TextStyle, Vec2,
@@ -8,6 +6,7 @@ use egui::{
 use crate::catalog::HousingCatalog;
 use crate::catalog::search::fold_text;
 use crate::catalog::types::StainEntry;
+use crate::i18n::{UiLanguage, shade_group_label as i18n_shade_group_label};
 
 use super::icons::{IconKind, frameless_icon_button, icon_text_full_width_button, paint_icon};
 use super::{
@@ -27,7 +26,6 @@ pub enum DyeSearchSlot {
 
 pub struct DyePickerEnv<'a> {
     pub catalog: Option<&'a HousingCatalog>,
-    pub presets_root: &'a Path,
 }
 
 #[derive(Default)]
@@ -51,20 +49,16 @@ struct SwatchGridCtx<'a> {
     current_stain: u8,
     favorite_stains: &'a [u8],
     suppress_instant_tip: bool,
+    lang: UiLanguage,
 }
 
+pub fn shade_group_label_for(lang: UiLanguage, shade: u8) -> &'static str {
+    i18n_shade_group_label(lang, shade)
+}
+
+#[cfg(test)]
 pub fn shade_group_label(shade: u8) -> &'static str {
-    match shade {
-        2 => "백 · 회 · 흑",
-        4 => "빨강",
-        5 => "갈색",
-        6 => "노랑",
-        7 => "초록",
-        8 => "파랑",
-        9 => "보라",
-        10 => "특수 · 메탈릭",
-        _ => "기타",
-    }
+    shade_group_label_for(UiLanguage::Ko, shade)
 }
 
 pub fn stain_color32(stain_id: u8, catalog: Option<&HousingCatalog>) -> Color32 {
@@ -77,17 +71,27 @@ pub fn stain_color32(stain_id: u8, catalog: Option<&HousingCatalog>) -> Color32 
     Color32::from_rgb(180, 180, 180)
 }
 
-pub fn stain_display_name(stain_id: u8, catalog: Option<&HousingCatalog>) -> String {
+pub fn stain_display_name_for(
+    lang: UiLanguage,
+    stain_id: u8,
+    catalog: Option<&HousingCatalog>,
+) -> String {
     if stain_id == 0 {
         return catalog
             .and_then(|c| c.stain_by_id(0))
             .map(|s| s.name.clone())
-            .unwrap_or_else(|| "염색 없음".to_owned());
+            .unwrap_or_else(|| lang.pick("염색 없음", "No Dye", "染色なし").to_owned());
     }
+    let fallback = lang.pick("염료", "Dye", "カララント");
     catalog
         .and_then(|c| c.stain_by_id(stain_id))
         .map(|s| s.name.clone())
-        .unwrap_or_else(|| format!("염료 #{stain_id}"))
+        .unwrap_or_else(|| format!("{fallback} #{stain_id}"))
+}
+
+#[cfg(test)]
+pub fn stain_display_name(stain_id: u8, catalog: Option<&HousingCatalog>) -> String {
+    stain_display_name_for(UiLanguage::Ko, stain_id, catalog)
 }
 
 fn is_fav_menu_for(menu: &Option<DyeFavMenuState>, id_salt: &str) -> bool {
@@ -109,8 +113,9 @@ pub fn draw_stain_swatch_popover(
     state: &mut EditorUiState,
     env: &DyePickerEnv<'_>,
 ) -> Option<u8> {
+    let lang = state.ui_lang;
     let popup_id = ui.make_persistent_id(id_salt);
-    let btn_resp = draw_stain_trigger_button(ui, current_stain, env.catalog);
+    let btn_resp = draw_stain_trigger_button(ui, current_stain, env.catalog, lang);
 
     if btn_resp.secondary_clicked() {
         if ui.memory(|m| m.is_popup_open(popup_id)) {
@@ -163,6 +168,7 @@ pub fn draw_stain_swatch_popover(
             search,
             &state.favorite_stains,
             suppress_instant_tip,
+            lang,
         );
         if let Some(new_stain) = outcome.picked {
             picked = Some(new_stain);
@@ -210,8 +216,9 @@ fn draw_dye_fav_context_menu(
     let Some(menu) = state.dye_fav_menu.clone() else {
         return;
     };
+    let lang = state.ui_lang;
     let is_fav = state.favorite_stains.contains(&menu.stain_id);
-    let stain_name = stain_display_name(menu.stain_id, env.catalog);
+    let stain_name = stain_display_name_for(lang, menu.stain_id, env.catalog);
     let menu_w = (active_body_font_size(ui) * 12.5)
         .round()
         .clamp(168.0, 240.0);
@@ -238,9 +245,17 @@ fn draw_dye_fav_context_menu(
                 });
                 ui.add_space(6.0);
                 let (icon, label, color) = if is_fav {
-                    (IconKind::Close, "즐겨찾기에서 제거", GLASS_MUTED)
+                    (
+                        IconKind::Close,
+                        lang.pick("즐겨찾기에서 제거", "Remove Favorite", "お気に入り解除"),
+                        GLASS_MUTED,
+                    )
                 } else {
-                    (IconKind::Star, "즐겨찾기에 추가", GLASS_AMBER)
+                    (
+                        IconKind::Star,
+                        lang.pick("즐겨찾기에 추가", "Add to Favorites", "お気に入り追加"),
+                        GLASS_AMBER,
+                    )
                 };
                 if icon_text_full_width_button(ui, false, icon, label, color, "").clicked() {
                     toggled = true;
@@ -249,7 +264,7 @@ fn draw_dye_fav_context_menu(
         });
 
     if toggled {
-        state.toggle_favorite_stain(menu.stain_id, env.presets_root);
+        state.toggle_favorite_stain(menu.stain_id);
         state.dye_fav_menu = None;
         return;
     }
@@ -288,11 +303,12 @@ fn draw_stain_trigger_button(
     ui: &mut egui::Ui,
     stain_id: u8,
     catalog: Option<&HousingCatalog>,
+    lang: UiLanguage,
 ) -> egui::Response {
-    let name = stain_display_name(stain_id, catalog);
+    let name = stain_display_name_for(lang, stain_id, catalog);
     let font_sz = active_body_font_size(ui);
     let btn_h = (font_sz + 10.0).round().max(24.0);
-    let desired = Vec2::new(ui.available_width().clamp(110.0, 240.0), btn_h);
+    let desired = Vec2::new(ui.available_width().max(48.0), btn_h);
     let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
     let painter = ui.painter();
 
@@ -342,9 +358,19 @@ fn draw_stain_trigger_button(
         },
     );
     let tip = if stain_id != 0 {
-        format!("{name} (#{stain_id}) — 좌클릭: 염색 선택 · 우클릭: 염색 해제")
+        let hint = lang.pick(
+            "좌클릭: 염색 선택 · 우클릭: 염색 해제",
+            "Left-click: Pick dye · Right-click: Clear dye",
+            "左クリック: 染色選択 · 右クリック: 染色解除",
+        );
+        format!("{name} (#{stain_id}) — {hint}")
     } else {
-        format!("{name} — 좌클릭: 염색 선택")
+        let hint = lang.pick(
+            "좌클릭: 염색 선택",
+            "Left-click: Pick dye",
+            "左クリック: 染色選択",
+        );
+        format!("{name} — {hint}")
     };
     resp.on_hover_text(tip)
 }
@@ -356,6 +382,7 @@ fn draw_dye_palette_contents(
     search: &mut String,
     favorite_stains: &[u8],
     suppress_instant_tip: bool,
+    lang: UiLanguage,
 ) -> PaletteOutcome {
     let mut outcome = PaletteOutcome::default();
     let body_sz = active_body_font_size(ui);
@@ -370,7 +397,11 @@ fn draw_dye_palette_contents(
         .max(120.0);
         ui.add(
             egui::TextEdit::singleline(search)
-                .hint_text("염료 검색 (한글/영문/초성)")
+                .hint_text(lang.pick(
+                    "염료 검색 (한글/영문/초성)",
+                    "Search dyes...",
+                    "カララントを検索...",
+                ))
                 .desired_width(search_w),
         );
         if !search.is_empty()
@@ -380,7 +411,7 @@ fn draw_dye_palette_contents(
                 Vec2::splat(clear_side),
                 GLASS_MUTED,
                 true,
-                "검색어 지우기",
+                lang.pick("검색어 지우기", "Clear search", "検索をクリア"),
             )
             .clicked()
         {
@@ -389,14 +420,14 @@ fn draw_dye_palette_contents(
     });
     ui.add_space(4.0);
 
-    let no_color_name = stain_display_name(0, catalog);
+    let no_color_name = stain_display_name_for(lang, 0, catalog);
     if icon_text_full_width_button(
         ui,
         current_stain == 0,
         IconKind::NoDye,
         &format!("{no_color_name} (0)"),
         GLASS_MUTED,
-        "염색 없음으로 초기화",
+        lang.pick("염색 없음으로 초기화", "Reset to no dye", "染色なしに戻す"),
     )
     .clicked()
     {
@@ -406,7 +437,14 @@ fn draw_dye_palette_contents(
 
     let Some(cat) = catalog else {
         ui.add_space(4.0);
-        ui.colored_label(GLASS_MUTED, "카탈로그 로딩 중...");
+        ui.colored_label(
+            GLASS_MUTED,
+            lang.pick(
+                "카탈로그 로딩 중...",
+                "Loading catalog...",
+                "カタログ読込中...",
+            ),
+        );
         return outcome;
     };
 
@@ -416,6 +454,7 @@ fn draw_dye_palette_contents(
         current_stain,
         favorite_stains,
         suppress_instant_tip,
+        lang,
     };
     egui::ScrollArea::vertical()
         .id_salt("mp_dye_palette_scroll")
@@ -429,7 +468,7 @@ fn draw_dye_palette_contents(
                     });
                 if !fav_entries.is_empty() {
                     any_shown = true;
-                    draw_favorites_header(ui, fav_entries.len());
+                    draw_favorites_header(ui, fav_entries.len(), lang);
                     ui.add_space(2.0);
                     outcome.merge(draw_swatch_grid(ui, &fav_entries, false, &grid_ctx));
                     ui.separator();
@@ -443,7 +482,7 @@ fn draw_dye_palette_contents(
                 }
                 any_shown = true;
                 ui.label(
-                    RichText::new(shade_group_label(shade))
+                    RichText::new(shade_group_label_for(lang, shade))
                         .small()
                         .color(GLASS_MUTED),
                 );
@@ -453,25 +492,37 @@ fn draw_dye_palette_contents(
             let others = collect_other_shade_entries(&cat.stains, &query_folded);
             if !others.is_empty() {
                 any_shown = true;
-                ui.label(RichText::new("기타").small().color(GLASS_MUTED));
+                ui.label(
+                    RichText::new(shade_group_label_for(lang, 255))
+                        .small()
+                        .color(GLASS_MUTED),
+                );
                 ui.add_space(2.0);
                 outcome.merge(draw_swatch_grid(ui, &others, true, &grid_ctx));
             }
             if !any_shown {
-                ui.colored_label(GLASS_MUTED, "일치하는 염료가 없습니다.");
+                ui.colored_label(
+                    GLASS_MUTED,
+                    lang.pick(
+                        "일치하는 염료가 없습니다.",
+                        "No matching dyes found.",
+                        "一致するカララントがありません。",
+                    ),
+                );
             }
         });
     outcome
 }
 
-fn draw_favorites_header(ui: &mut egui::Ui, count: usize) {
+fn draw_favorites_header(ui: &mut egui::Ui, count: usize, lang: UiLanguage) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let icon_side = (active_body_font_size(ui) * 0.78).clamp(10.0, 14.0);
         let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(icon_side), egui::Sense::hover());
         paint_icon(ui.painter(), icon_rect, IconKind::Star, GLASS_AMBER);
+        let fav_lbl = lang.pick("즐겨찾기", "Favorites", "お気に入り");
         ui.label(
-            RichText::new(format!("즐겨찾기 ({count})"))
+            RichText::new(format!("{fav_lbl} ({count})"))
                 .small()
                 .color(GLASS_AMBER),
         );
@@ -549,7 +600,7 @@ fn draw_swatch_grid(
                     show_fav_pip && is_fav,
                 );
                 if resp.hovered() && !grid.suppress_instant_tip {
-                    show_instant_stain_tooltip(ui, stain, is_fav);
+                    show_instant_stain_tooltip(ui, stain, is_fav, grid.lang);
                 }
                 if resp.clicked() {
                     outcome.picked = Some(stain.id);
@@ -567,7 +618,7 @@ fn draw_swatch_grid(
     outcome
 }
 
-fn show_instant_stain_tooltip(ui: &egui::Ui, stain: &StainEntry, is_fav: bool) {
+fn show_instant_stain_tooltip(ui: &egui::Ui, stain: &StainEntry, is_fav: bool, lang: UiLanguage) {
     let tip_id = egui::Id::new("mp_dye_instant_tip");
     egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), tip_id, |ui| {
         ui.horizontal(|ui| {
@@ -593,7 +644,15 @@ fn show_instant_stain_tooltip(ui: &egui::Ui, stain: &StainEntry, is_fav: bool) {
                     ui.allocate_exact_size(Vec2::splat(11.0), egui::Sense::hover());
                 paint_icon(ui.painter(), star_rect, IconKind::StarOutline, GLASS_MUTED);
             }
-            ui.label(RichText::new("우클릭: 즐겨찾기").small().color(GLASS_MUTED));
+            ui.label(
+                RichText::new(lang.pick(
+                    "우클릭: 즐겨찾기",
+                    "Right-click: Favorite",
+                    "右クリック: お気に入り",
+                ))
+                .small()
+                .color(GLASS_MUTED),
+            );
         });
     });
 }

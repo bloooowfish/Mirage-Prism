@@ -1,4 +1,5 @@
 use crate::scene::ids::ObjectId;
+use crate::settings::WheelMode;
 
 /// Pointer movement threshold distinguishing clicks/cancels from drags/marquees.
 pub const DRAG_THRESHOLD_PX: f32 = 4.0;
@@ -228,6 +229,7 @@ pub struct InputArbitrator {
     mode: WorkspaceMode,
     tool: EditTool,
     state: InteractionState,
+    wheel_mode: WheelMode,
     next_tx_id: u64,
     ui_buttons_down: u8,
     ui_resume_ghost: Option<GhostState>,
@@ -248,6 +250,7 @@ impl InputArbitrator {
             mode,
             tool: EditTool::Select,
             state: InteractionState::Idle,
+            wheel_mode: WheelMode::FlySpeed,
             next_tx_id: 1,
             ui_buttons_down: 0,
             ui_resume_ghost: None,
@@ -267,6 +270,14 @@ impl InputArbitrator {
 
     pub const fn state(&self) -> InteractionState {
         self.state
+    }
+
+    pub const fn wheel_mode(&self) -> WheelMode {
+        self.wheel_mode
+    }
+
+    pub fn set_wheel_mode(&mut self, mode: WheelMode) {
+        self.wheel_mode = mode;
     }
 
     /// Camera WASD/QE/Space/C flight is always available (whether HUD is visible or hidden)
@@ -755,17 +766,28 @@ impl InputArbitrator {
             out.push(ArbitrationEffect::ForwardToUi);
             return;
         }
+        if matches!(self.state, InteractionState::PlacementGhost(_)) && mods.alt {
+            out.push(ArbitrationEffect::AdjustGhostElevation(delta));
+            return;
+        }
+        if matches!(self.state, InteractionState::CameraOrbit { .. }) {
+            out.push(ArbitrationEffect::CameraDolly(delta));
+            return;
+        }
         if matches!(self.state, InteractionState::CameraFreeLook { .. })
             || self.mode == WorkspaceMode::View
         {
             out.push(ArbitrationEffect::AdjustFlySpeed(delta));
             return;
         }
-        if matches!(self.state, InteractionState::PlacementGhost(_)) && mods.alt {
-            out.push(ArbitrationEffect::AdjustGhostElevation(delta));
+        if mods.alt {
+            out.push(ArbitrationEffect::CameraDolly(delta));
             return;
         }
-        out.push(ArbitrationEffect::CameraDolly(delta));
+        match self.wheel_mode {
+            WheelMode::FlySpeed => out.push(ArbitrationEffect::AdjustFlySpeed(delta)),
+            WheelMode::Dolly => out.push(ArbitrationEffect::CameraDolly(delta)),
+        }
     }
 
     fn handle_escape(

@@ -4,6 +4,8 @@ use crate::catalog::HousingCatalog;
 use crate::catalog::search::fold_text;
 use crate::catalog::types::{FixtureEntry, FixtureSlotKind};
 use crate::db::StoredHouseInterior;
+use crate::editor::document::EstateShellConfig;
+use crate::i18n::UiLanguage;
 use crate::scene::ids::{HouseSize, ZoneScope};
 
 use super::dye_picker::{DyePickerEnv, DyeSearchSlot, draw_stain_swatch_popover};
@@ -14,7 +16,16 @@ use super::{
     matches_folded_query,
 };
 
-const WIDE_FIXTURES_THRESHOLD: f32 = 760.0;
+pub(crate) const THREE_COL_FIXTURES_THRESHOLD: f32 = 960.0;
+pub(crate) const TWO_COL_FIXTURES_THRESHOLD: f32 = 580.0;
+const FIXTURES_COL_GAP: f32 = 8.0;
+
+struct FixturesEditBag<'a> {
+    shell: &'a EstateShellConfig,
+    fixtures: &'a mut StoredHouseInterior,
+    changed: &'a mut bool,
+    commands: &'a mut Vec<EditorUiCommand>,
+}
 
 pub fn draw_fixtures_drawer(
     ui: &mut egui::Ui,
@@ -22,14 +33,25 @@ pub fn draw_fixtures_drawer(
     data: &mut EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let wide = ui.available_width() >= WIDE_FIXTURES_THRESHOLD;
-    if !wide {
-        ui.strong("내장재 · 리노베이션");
+    let lang = state.ui_lang;
+    if ui.available_width() < TWO_COL_FIXTURES_THRESHOLD {
+        ui.strong(lang.pick(
+            "내장재 · 리노베이션",
+            "Fixtures & Renovation",
+            "内装・リフォーム",
+        ));
         ui.separator();
     }
 
     if data.session.active_scope() == ZoneScope::Exterior {
-        ui.colored_label(GLASS_MUTED, "실외 외장재 편집은 추후 업데이트 예정입니다.");
+        ui.colored_label(
+            GLASS_MUTED,
+            lang.pick(
+                "실외 외장재 편집은 추후 업데이트 예정입니다.",
+                "Exterior fixtures editing is planned for a future update.",
+                "外装の編集は今後のアップデートで対応予定です。",
+            ),
+        );
         return;
     }
 
@@ -41,74 +63,19 @@ pub fn draw_fixtures_drawer(
         .id_salt("mp_fixtures_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if wide {
-                let gap = 8.0;
-                let avail_w = ui.available_width();
-                let col_w = ((avail_w - gap * 2.0) / 3.0).floor().max(220.0);
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(col_w, 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_width(col_w);
-                            ui.set_max_width(col_w);
-                            draw_shell_and_renovation_section(ui, &shell, data.catalog, commands);
-                        },
-                    );
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(col_w, 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_width(col_w);
-                            ui.set_max_width(col_w);
-                            draw_window_door_section(
-                                ui,
-                                shell.size,
-                                &mut fixtures,
-                                &mut fixtures_changed,
-                                state,
-                                data,
-                            );
-                        },
-                    );
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(col_w, 0.0),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_width(col_w);
-                            ui.set_max_width(col_w);
-                            draw_floor_fixtures_section(
-                                ui,
-                                shell.size,
-                                &mut fixtures,
-                                &mut fixtures_changed,
-                                state,
-                                data,
-                            );
-                        },
-                    );
-                });
+            let avail_w = ui.available_width();
+            let mut bag = FixturesEditBag {
+                shell: &shell,
+                fixtures: &mut fixtures,
+                changed: &mut fixtures_changed,
+                commands,
+            };
+            if avail_w >= THREE_COL_FIXTURES_THRESHOLD {
+                draw_fixtures_three_col(ui, avail_w, &mut bag, state, data);
+            } else if avail_w >= TWO_COL_FIXTURES_THRESHOLD {
+                draw_fixtures_two_col(ui, avail_w, &mut bag, state, data);
             } else {
-                draw_shell_and_renovation_section(ui, &shell, data.catalog, commands);
-                ui.add_space(6.0);
-                draw_window_door_section(
-                    ui,
-                    shell.size,
-                    &mut fixtures,
-                    &mut fixtures_changed,
-                    state,
-                    data,
-                );
-                ui.add_space(6.0);
-                draw_floor_fixtures_section(
-                    ui,
-                    shell.size,
-                    &mut fixtures,
-                    &mut fixtures_changed,
-                    state,
-                    data,
-                );
+                draw_fixtures_one_col(ui, &mut bag, state, data);
             }
         });
 
@@ -119,46 +86,196 @@ pub fn draw_fixtures_drawer(
     }
 }
 
+fn draw_fixtures_three_col(
+    ui: &mut egui::Ui,
+    avail_w: f32,
+    bag: &mut FixturesEditBag<'_>,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+) {
+    let col_w = ((avail_w - FIXTURES_COL_GAP * 2.0) / 3.0).floor().max(80.0);
+    let col3_w = (avail_w - FIXTURES_COL_GAP * 2.0 - col_w * 2.0).max(80.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = FIXTURES_COL_GAP;
+        draw_column_slot(ui, col_w, |ui| {
+            draw_shell_and_renovation_section(
+                ui,
+                bag.shell,
+                data.catalog,
+                state.ui_lang,
+                bag.commands,
+            );
+        });
+        draw_column_slot(ui, col_w, |ui| {
+            draw_window_door_section(ui, bag.shell.size, bag.fixtures, bag.changed, state, data);
+        });
+        draw_column_slot(ui, col3_w, |ui| {
+            draw_floor_fixtures_section(ui, bag.shell.size, bag.fixtures, bag.changed, state, data);
+        });
+    });
+}
+
+fn draw_fixtures_two_col(
+    ui: &mut egui::Ui,
+    avail_w: f32,
+    bag: &mut FixturesEditBag<'_>,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+) {
+    let col_w = ((avail_w - FIXTURES_COL_GAP) / 2.0).floor().max(80.0);
+    let col2_w = (avail_w - FIXTURES_COL_GAP - col_w).max(80.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = FIXTURES_COL_GAP;
+        draw_column_slot(ui, col_w, |ui| {
+            draw_shell_and_renovation_section(
+                ui,
+                bag.shell,
+                data.catalog,
+                state.ui_lang,
+                bag.commands,
+            );
+            ui.add_space(6.0);
+            draw_window_door_section(ui, bag.shell.size, bag.fixtures, bag.changed, state, data);
+        });
+        draw_column_slot(ui, col2_w, |ui| {
+            draw_floor_fixtures_section(ui, bag.shell.size, bag.fixtures, bag.changed, state, data);
+        });
+    });
+}
+
+fn draw_fixtures_one_col(
+    ui: &mut egui::Ui,
+    bag: &mut FixturesEditBag<'_>,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+) {
+    draw_shell_and_renovation_section(ui, bag.shell, data.catalog, state.ui_lang, bag.commands);
+    ui.add_space(6.0);
+    draw_window_door_section(ui, bag.shell.size, bag.fixtures, bag.changed, state, data);
+    ui.add_space(6.0);
+    draw_floor_fixtures_section(ui, bag.shell.size, bag.fixtures, bag.changed, state, data);
+}
+
+fn draw_column_slot(ui: &mut egui::Ui, width: f32, add_contents: impl FnOnce(&mut egui::Ui)) {
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, 0.0),
+        egui::Layout::top_down(egui::Align::Min),
+        |ui| {
+            ui.set_width(width);
+            ui.set_max_width(width);
+            add_contents(ui);
+        },
+    );
+}
+
+fn measure_max_label_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
+    let font_id = ui
+        .style()
+        .text_styles
+        .get(&egui::TextStyle::Body)
+        .cloned()
+        .unwrap_or_else(|| egui::FontId::proportional(14.0));
+    labels
+        .iter()
+        .map(|s| {
+            ui.painter()
+                .layout_no_wrap((*s).to_owned(), font_id.clone(), super::GLASS_TEXT)
+                .size()
+                .x
+                .ceil()
+        })
+        .fold(0.0f32, f32::max)
+}
+
+fn draw_labeled_combo_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    label_w: f32,
+    stacked: bool,
+    draw_combo: impl FnOnce(&mut egui::Ui, f32),
+) {
+    let avail_w = ui.available_width();
+    let gap = 8.0;
+    if stacked {
+        ui.label(RichText::new(label).small().color(GLASS_MUTED));
+        draw_combo(ui, avail_w.max(80.0));
+    } else {
+        let combo_w = (avail_w - label_w - gap).max(80.0);
+        let row_h = (ui.text_style_height(&egui::TextStyle::Body) + 8.0)
+            .round()
+            .max(24.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(avail_w, row_h),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(label_w, row_h),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add(egui::Label::new(label).truncate());
+                    },
+                );
+                draw_combo(ui, combo_w);
+            },
+        );
+    }
+}
+
 fn draw_shell_and_renovation_section(
     ui: &mut egui::Ui,
-    shell: &crate::editor::document::EstateShellConfig,
+    shell: &EstateShellConfig,
     catalog: Option<&HousingCatalog>,
+    lang: UiLanguage,
     commands: &mut Vec<EditorUiCommand>,
 ) {
     card_frame(false).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("하우징 구조 · 리노베이션").strong());
+        ui.label(
+            RichText::new(lang.pick(
+                "하우징 구조 · 리노베이션",
+                "House Shell & Renovation",
+                "ハウス構造・リフォーム",
+            ))
+            .strong(),
+        );
         ui.add_space(4.0);
+
+        let size_lbl = lang.pick("크기", "Size", "サイズ");
+        let dist_lbl = lang.pick("구역", "District", "エリア");
+        let reno_lbl = lang.pick("리노베이션", "Renovation", "リフォーム");
+        let avail_w = ui.available_width();
+        let measured_lbl_w = measure_max_label_width(ui, &[size_lbl, dist_lbl, reno_lbl]) + 4.0;
+        let stacked = avail_w < measured_lbl_w + 8.0 + 120.0;
+        let label_w = measured_lbl_w.min(avail_w * 0.42);
 
         let mut next_size = shell.size;
         let mut next_district = shell.district;
-        let combo_w = (ui.available_width() - 56.0).clamp(100.0, 260.0);
-        egui::Grid::new("mp_shell_grid")
-            .num_columns(2)
-            .spacing([8.0, 6.0])
-            .show(ui, |ui| {
-                ui.label("크기");
-                egui::ComboBox::from_id_salt("mp_fix_size")
-                    .width(combo_w)
-                    .selected_text(house_size_label(next_size))
-                    .show_ui(ui, |ui| {
-                        for size in HouseSize::ALL {
-                            ui.selectable_value(&mut next_size, size, house_size_label(size));
-                        }
-                    });
-                ui.end_row();
 
-                ui.label("구역");
-                egui::ComboBox::from_id_salt("mp_fix_dist")
-                    .width(combo_w)
-                    .selected_text(district_label(next_district))
-                    .show_ui(ui, |ui| {
-                        for dist in ALL_DISTRICTS {
-                            ui.selectable_value(&mut next_district, dist, district_label(dist));
-                        }
-                    });
-                ui.end_row();
-            });
+        draw_labeled_combo_row(ui, size_lbl, label_w, stacked, |ui, combo_w| {
+            egui::ComboBox::from_id_salt("mp_fix_size")
+                .width(combo_w)
+                .truncate()
+                .selected_text(house_size_label(lang, next_size))
+                .show_ui(ui, |ui| {
+                    for size in HouseSize::ALL {
+                        ui.selectable_value(&mut next_size, size, house_size_label(lang, size));
+                    }
+                });
+        });
+        ui.add_space(4.0);
+
+        draw_labeled_combo_row(ui, dist_lbl, label_w, stacked, |ui, combo_w| {
+            egui::ComboBox::from_id_salt("mp_fix_dist")
+                .width(combo_w)
+                .truncate()
+                .selected_text(district_label(lang, next_district))
+                .show_ui(ui, |ui| {
+                    for dist in ALL_DISTRICTS {
+                        ui.selectable_value(&mut next_district, dist, district_label(lang, dist));
+                    }
+                });
+        });
 
         if next_size != shell.size || next_district != shell.district {
             commands.push(EditorUiCommand::SetShellSizeDistrict {
@@ -171,23 +288,32 @@ fn draw_shell_and_renovation_section(
         if shell.size.is_single_room() {
             ui.colored_label(
                 GLASS_AMBER,
-                "아파트 / 개인실은 단일 실내 구조를 사용합니다 (리노베이션 미적용).",
+                lang.pick(
+                    "아파트 / 개인실은 단일 실내 구조를 사용합니다 (리노베이션 미적용).",
+                    "Apartments and FC rooms use a single-room interior (no renovation).",
+                    "アパルトメント・個室は単一室構造のためリフォーム非対応です。",
+                ),
             );
             return;
         }
 
         let mut reno_id = shell.renovation_row_id;
-        let selected_label = renovation_label(reno_id, catalog);
+        let selected_label = renovation_label(reno_id, catalog, lang);
+        let default_label = lang.pick(
+            "0: 구역 기본 구조",
+            "0: District Default",
+            "0: エリア標準構造",
+        );
+        let fallback_prefix = lang.pick("리노베이션", "Renovation", "リフォーム");
         let mut reno_changed = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.label("리노베이션");
-            let reno_w = (ui.available_width() - 8.0).clamp(110.0, 240.0);
+        draw_labeled_combo_row(ui, reno_lbl, label_w, stacked, |ui, combo_w| {
             egui::ComboBox::from_id_salt("mp_fix_renovation")
-                .width(reno_w)
+                .width(combo_w)
+                .truncate()
                 .selected_text(selected_label)
                 .show_ui(ui, |ui| {
                     if ui
-                        .selectable_value(&mut reno_id, 0, "0: 구역 기본 구조")
+                        .selectable_value(&mut reno_id, 0, default_label)
                         .changed()
                     {
                         reno_changed = true;
@@ -208,7 +334,11 @@ fn draw_shell_and_renovation_section(
                     } else {
                         for id in 1..=21u16 {
                             if ui
-                                .selectable_value(&mut reno_id, id, format!("리노베이션 #{id}"))
+                                .selectable_value(
+                                    &mut reno_id,
+                                    id,
+                                    format!("{fallback_prefix} #{id}"),
+                                )
                                 .changed()
                             {
                                 reno_changed = true;
@@ -225,14 +355,21 @@ fn draw_shell_and_renovation_section(
     });
 }
 
-fn renovation_label(row_id: u16, catalog: Option<&HousingCatalog>) -> String {
+fn renovation_label(row_id: u16, catalog: Option<&HousingCatalog>, lang: UiLanguage) -> String {
     if row_id == 0 {
-        return "0: 구역 기본 구조".to_owned();
+        return lang
+            .pick(
+                "0: 구역 기본 구조",
+                "0: District Default",
+                "0: エリア標準構造",
+            )
+            .to_owned();
     }
+    let fallback_prefix = lang.pick("리노베이션", "Renovation", "リフォーム");
     catalog
         .and_then(|c| c.renovations.iter().find(|r| r.row_id == row_id))
         .map(|r| format!("{}: {}", r.row_id, r.name))
-        .unwrap_or_else(|| format!("리노베이션 #{row_id}"))
+        .unwrap_or_else(|| format!("{fallback_prefix} #{row_id}"))
 }
 
 fn draw_window_door_section(
@@ -243,22 +380,31 @@ fn draw_window_door_section(
     state: &mut EditorUiState,
     data: &mut EditorUiContext<'_>,
 ) {
+    let lang = state.ui_lang;
     card_frame(false).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new("창문 · 출입문").strong());
+        ui.label(RichText::new(lang.pick("창문 · 출입문", "Windows & Doors", "窓・ドア")).strong());
         if size.is_single_room() {
             ui.colored_label(
                 GLASS_MUTED,
-                "아파트 / 개인실은 창문·출입문 스타일 변경을 지원하지 않습니다.",
+                lang.pick(
+                    "아파트 / 개인실은 창문·출입문 스타일 변경을 지원하지 않습니다.",
+                    "Apartments and FC rooms do not support window or door style changes.",
+                    "アパルトメント・個室は窓・ドアのスタイル変更非対応です。",
+                ),
             );
             return;
         }
         ui.add_space(4.0);
 
         ui.label(
-            RichText::new("창문 스타일 (34종)")
-                .small()
-                .color(GLASS_MUTED),
+            RichText::new(lang.pick(
+                "창문 스타일 (34종)",
+                "Window Style (34)",
+                "窓スタイル (34種)",
+            ))
+            .small()
+            .color(GLASS_MUTED),
         );
         let mut win_id = u32::from(fixtures.window_style);
         if draw_fixture_picker(
@@ -267,6 +413,7 @@ fn draw_window_door_section(
             FixtureSlotKind::InteriorWindow,
             &mut win_id,
             &mut state.fixtures.picker_search,
+            lang,
             data,
         ) {
             fixtures.window_style = win_id as u16;
@@ -274,7 +421,6 @@ fn draw_window_door_section(
         }
         let dye_env = DyePickerEnv {
             catalog: data.catalog,
-            presets_root: data.repo.root(),
         };
         if let Some(stain) = draw_stain_swatch_popover(
             ui,
@@ -291,9 +437,13 @@ fn draw_window_door_section(
 
         ui.add_space(6.0);
         ui.label(
-            RichText::new("출입문 스타일 (34종)")
-                .small()
-                .color(GLASS_MUTED),
+            RichText::new(lang.pick(
+                "출입문 스타일 (34종)",
+                "Door Style (34)",
+                "ドアスタイル (34種)",
+            ))
+            .small()
+            .color(GLASS_MUTED),
         );
         let mut door_id = u32::from(fixtures.door_style);
         if draw_fixture_picker(
@@ -302,6 +452,7 @@ fn draw_window_door_section(
             FixtureSlotKind::InteriorDoor,
             &mut door_id,
             &mut state.fixtures.picker_search,
+            lang,
             data,
         ) {
             fixtures.door_style = door_id as u16;
@@ -330,6 +481,7 @@ fn draw_floor_fixtures_section(
     state: &mut EditorUiState,
     data: &mut EditorUiContext<'_>,
 ) {
+    let lang = state.ui_lang;
     let available_floors = floors_for_size(size);
     if !available_floors.contains(&state.fixtures.floor_tab) {
         state.fixtures.floor_tab = FixtureFloorTab::Ground;
@@ -337,19 +489,26 @@ fn draw_floor_fixtures_section(
 
     card_frame(false).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("층별 벽지 · 바닥 · 조명").strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                for &floor in available_floors.iter().rev() {
-                    let lbl = floor_tab_label(floor);
-                    if ui
-                        .selectable_label(state.fixtures.floor_tab == floor, lbl)
-                        .clicked()
-                    {
-                        state.fixtures.floor_tab = floor;
-                    }
+        ui.label(
+            RichText::new(lang.pick(
+                "층별 벽지 · 바닥 · 조명",
+                "Floor Walls, Flooring & Lighting",
+                "階別の壁紙・床・照明",
+            ))
+            .strong(),
+        );
+        ui.add_space(3.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+            for &floor in available_floors {
+                let lbl = floor_tab_label(floor);
+                if ui
+                    .selectable_label(state.fixtures.floor_tab == floor, lbl)
+                    .clicked()
+                {
+                    state.fixtures.floor_tab = floor;
                 }
-            });
+            }
         });
         ui.add_space(4.0);
 
@@ -371,26 +530,18 @@ fn draw_floor_fixtures_section(
             ),
         };
 
-        ui.label(RichText::new("벽지 (Walls)").small().color(GLASS_MUTED));
+        ui.label(
+            RichText::new(lang.pick("벽지 (Walls)", "Walls", "内壁"))
+                .small()
+                .color(GLASS_MUTED),
+        );
         if draw_fixture_picker(
             ui,
             "mp_fix_wall",
             FixtureSlotKind::InteriorWall,
             wall,
             &mut state.fixtures.picker_search,
-            data,
-        ) {
-            *changed = true;
-        }
-
-        ui.add_space(4.0);
-        ui.label(RichText::new("바닥재 (Floor)").small().color(GLASS_MUTED));
-        if draw_fixture_picker(
-            ui,
-            "mp_fix_floor",
-            FixtureSlotKind::InteriorFloor,
-            floor_id,
-            &mut state.fixtures.picker_search,
+            lang,
             data,
         ) {
             *changed = true;
@@ -398,7 +549,25 @@ fn draw_floor_fixtures_section(
 
         ui.add_space(4.0);
         ui.label(
-            RichText::new("천장 조명 (Chandelier)")
+            RichText::new(lang.pick("바닥재 (Floor)", "Flooring", "床材"))
+                .small()
+                .color(GLASS_MUTED),
+        );
+        if draw_fixture_picker(
+            ui,
+            "mp_fix_floor",
+            FixtureSlotKind::InteriorFloor,
+            floor_id,
+            &mut state.fixtures.picker_search,
+            lang,
+            data,
+        ) {
+            *changed = true;
+        }
+
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(lang.pick("천장 조명 (Chandelier)", "Ceiling Light", "天井照明"))
                 .small()
                 .color(GLASS_MUTED),
         );
@@ -408,6 +577,7 @@ fn draw_floor_fixtures_section(
             FixtureSlotKind::Chandelier,
             chandelier,
             &mut state.fixtures.picker_search,
+            lang,
             data,
         ) {
             *changed = true;
@@ -417,9 +587,13 @@ fn draw_floor_fixtures_section(
             ui.add_space(6.0);
             ui.separator();
             ui.label(
-                RichText::new("중앙 홀 대형 샹들리에 (Large 전용)")
-                    .small()
-                    .color(GLASS_ACCENT),
+                RichText::new(lang.pick(
+                    "중앙 홀 대형 샹들리에 (Large 전용)",
+                    "Grand Hall Chandelier (Large only)",
+                    "大広間シャンデリア (Lサイズ専用)",
+                ))
+                .small()
+                .color(GLASS_ACCENT),
             );
             if draw_fixture_picker(
                 ui,
@@ -427,6 +601,7 @@ fn draw_floor_fixtures_section(
                 FixtureSlotKind::Chandelier,
                 &mut fixtures.grand_chandelier,
                 &mut state.fixtures.picker_search,
+                lang,
                 data,
             ) {
                 *changed = true;
@@ -461,16 +636,18 @@ fn draw_fixture_picker(
     kind: FixtureSlotKind,
     current_id: &mut u32,
     search: &mut String,
+    lang: UiLanguage,
     data: &mut EditorUiContext<'_>,
 ) -> bool {
     let popup_id = ui.make_persistent_id(id_salt);
+    let default_lbl = lang.pick("기본값 (0)", "Default (0)", "初期設定 (0)");
     let current_entry = data.catalog.and_then(|c| {
         c.fixtures_by_kind(kind)
             .find(|f| f.fixture_id == *current_id)
     });
     let current_name = current_entry.map(|f| f.name.clone()).unwrap_or_else(|| {
         if *current_id == 0 {
-            "기본값 (0)".to_owned()
+            default_lbl.to_owned()
         } else {
             format!("Fixture #{}", *current_id)
         }
@@ -486,6 +663,7 @@ fn draw_fixture_picker(
     let btn_h = (font_sz + 10.0).round().max(24.0);
     let row_h = (font_sz + 14.0).round().max(28.0);
     let icon_side = (row_h - 6.0).clamp(20.0, 28.0);
+    let pick_tip = lang.pick("내장재 선택", "Select fixture", "内装を選択");
 
     let mut trigger_clicked = false;
     let trigger_resp = ui
@@ -498,12 +676,8 @@ fn draw_fixture_picker(
                 current_icon,
                 Vec2::splat(btn_h),
             );
-            let resp = dropdown_box_button(
-                ui,
-                &current_name,
-                Vec2::new((ui.available_width() - 4.0).max(120.0), btn_h),
-                "내장재 선택",
-            );
+            let btn_w = ui.available_width().max(48.0);
+            let resp = dropdown_box_button(ui, &current_name, Vec2::new(btn_w, btn_h), pick_tip);
             if resp.clicked() {
                 trigger_clicked = true;
             }
@@ -527,20 +701,24 @@ fn draw_fixture_picker(
             ui.add(
                 egui::TextEdit::singleline(search)
                     .desired_width(240.0)
-                    .hint_text("내장재 검색..."),
+                    .hint_text(lang.pick("내장재 검색...", "Search fixtures...", "内装を検索...")),
             );
             ui.add_space(4.0);
-            if ui
-                .selectable_label(*current_id == 0, "기본값 (0)")
-                .clicked()
-            {
+            if ui.selectable_label(*current_id == 0, default_lbl).clicked() {
                 *current_id = 0;
                 changed = true;
                 ui.memory_mut(|m| m.close_popup());
                 return;
             }
             let Some(cat) = data.catalog else {
-                ui.colored_label(GLASS_MUTED, "카탈로그 로딩 중...");
+                ui.colored_label(
+                    GLASS_MUTED,
+                    lang.pick(
+                        "카탈로그 로딩 중...",
+                        "Loading catalog...",
+                        "カタログ読込中...",
+                    ),
+                );
                 return;
             };
             let q = fold_text(search);

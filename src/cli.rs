@@ -42,6 +42,7 @@ pub struct CliArgs {
     pub sync_ffxiv: bool,
     pub width: u32,
     pub height: u32,
+    pub size_explicit: bool,
     pub frames: u32,
     pub benchmark: Option<u32>,
     pub profile_passes: bool,
@@ -54,7 +55,9 @@ pub struct CliArgs {
     pub no_point_lights: bool,
     pub no_gtao: bool,
     pub gtao_quality: GtaoQuality,
+    pub gtao_quality_explicit: bool,
     pub ssr_quality: SsrQuality,
+    pub ssr_quality_explicit: bool,
     pub no_shadows: bool,
     pub no_omni_shadows: bool,
     pub no_housing_ssao: bool,
@@ -77,6 +80,7 @@ pub struct CliArgs {
     pub output_lut: OutputLutMode,
     pub output_lut_strength: f32,
     pub max_fps: u32,
+    pub max_fps_explicit: bool,
     pub eorzea_time: f32,
     pub weather: Option<u16>,
 }
@@ -230,6 +234,7 @@ pub fn parse_args() -> Result<CliArgs> {
         sync_ffxiv: false,
         width: 1280,
         height: 720,
+        size_explicit: false,
         frames: 8,
         benchmark: None,
         profile_passes: false,
@@ -242,7 +247,9 @@ pub fn parse_args() -> Result<CliArgs> {
         no_point_lights: false,
         no_gtao: false,
         gtao_quality: GtaoQuality::High,
+        gtao_quality_explicit: false,
         ssr_quality: SsrQuality::High,
+        ssr_quality_explicit: false,
         no_shadows: false,
         no_omni_shadows: false,
         no_housing_ssao: false,
@@ -265,6 +272,7 @@ pub fn parse_args() -> Result<CliArgs> {
         output_lut: OutputLutMode::Off,
         output_lut_strength: 1.0,
         max_fps: 60,
+        max_fps_explicit: false,
         eorzea_time: 12.0,
         weather: None,
     };
@@ -342,6 +350,7 @@ pub fn parse_args() -> Result<CliArgs> {
                 let (w, h) = parse_size(&next("--size", &mut it)?)?;
                 args.width = w;
                 args.height = h;
+                args.size_explicit = true;
             }
             "--frames" => args.frames = next("--frames", &mut it)?.parse()?,
             "--benchmark" => args.benchmark = Some(next("--benchmark", &mut it)?.parse()?),
@@ -386,6 +395,7 @@ pub fn parse_args() -> Result<CliArgs> {
                 } else {
                     bail!("Invalid --gtao-quality value: {q} (expected high|medium|off)");
                 }
+                args.gtao_quality_explicit = true;
             }
             "--ssr-quality" => {
                 let q = next("--ssr-quality", &mut it)?;
@@ -398,8 +408,12 @@ pub fn parse_args() -> Result<CliArgs> {
                 } else {
                     bail!("Invalid --ssr-quality value: {q} (expected off|low|high)");
                 }
+                args.ssr_quality_explicit = true;
             }
-            "--max-fps" => args.max_fps = next("--max-fps", &mut it)?.parse()?,
+            "--max-fps" => {
+                args.max_fps = next("--max-fps", &mut it)?.parse()?;
+                args.max_fps_explicit = true;
+            }
             "--no-shadows" => args.no_shadows = true,
             "--no-omni-shadows" => args.no_omni_shadows = true,
             "--no-housing-ssao" => args.no_housing_ssao = true,

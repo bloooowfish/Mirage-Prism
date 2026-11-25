@@ -20,16 +20,22 @@ use crate::catalog::types::{
 };
 use crate::scene::ids::ZoneScope;
 
-/// Selects the default display language for a game installation:
-/// Korean (`Ko`) automatically wins when a Korean client is connected; otherwise Global-first
-/// English (`En`), then Japanese (`Ja`), then the first available installed language.
+/// Selects the initial game-data language by matching the detected OS language against
+/// the languages installed in the connected FFXIV client, falling back to English (`En`)
+/// when the OS language is unavailable in the client.
 pub fn select_default_language(available: &[ExhLang]) -> ExhLang {
-    for preferred in [ExhLang::Ko, ExhLang::En, ExhLang::Ja] {
-        if available.contains(&preferred) {
-            return preferred;
-        }
-    }
-    available.first().copied().unwrap_or(ExhLang::En)
+    crate::i18n::resolve_initial_game_language(
+        crate::i18n::detect_system_game_language(),
+        available,
+    )
+}
+
+/// Deterministic locale-aware game-data language selection for an explicit OS language hint.
+pub fn select_default_language_for_locale(
+    system_lang: Option<ExhLang>,
+    available: &[ExhLang],
+) -> ExhLang {
+    crate::i18n::resolve_initial_game_language(system_lang, available)
 }
 
 /// Selects a secondary search-alias language (`En` or `Ja`) distinct from `primary`.

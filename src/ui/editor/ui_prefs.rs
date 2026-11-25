@@ -1,7 +1,11 @@
 use std::collections::HashSet;
-use std::fs::{self, File};
+use std::fs;
+#[cfg(test)]
+use std::fs::File;
+#[cfg(test)]
 use std::io::Write;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +17,7 @@ pub const MAX_FAVORITE_STAINS: usize = 64;
 pub const MAX_FAVORITE_FURNITURE: usize = 256;
 const MIN_UI_SCALE: f32 = 0.5;
 const MAX_UI_SCALE: f32 = 2.5;
+#[cfg(test)]
 static PREFS_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -97,6 +102,7 @@ pub fn load_ui_prefs(presets_root: &Path) -> Option<UiPreferences> {
     Some(parsed.sanitized())
 }
 
+#[cfg(test)]
 pub fn save_ui_prefs(presets_root: &Path, prefs: &UiPreferences) {
     let sanitized = prefs.clone().sanitized();
     let Ok(json) = serde_json::to_string_pretty(&sanitized) else {
