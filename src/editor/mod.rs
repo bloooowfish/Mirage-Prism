@@ -1,6 +1,7 @@
 pub mod clipboard;
 pub mod command;
 pub mod delta;
+pub mod designs;
 pub mod document;
 pub mod gizmo;
 pub mod history;
@@ -19,6 +20,7 @@ use crate::editor::clipboard::{
 };
 use crate::editor::command::{EditOp, MergeKey, ObjectFlagsPatch};
 use crate::editor::delta::SceneDelta;
+use crate::editor::designs::{CustomDesign, instantiate_design_item_transform};
 use crate::editor::document::{
     AtmosphereSettings, EstateShellConfig, ObjectGroup, PlacedObject, PresetDocument, Transform3D,
 };
@@ -202,6 +204,68 @@ impl EditorSession {
         self.selection.apply(&new_ids, SelectionMode::Replace);
         self.history.set_last_selection_after(&self.selection);
         Ok(deltas)
+    }
+
+    pub fn spawn_design(
+        &mut self,
+        design: &CustomDesign,
+        anchor_pos: [f32; 3],
+        yaw_rad: f32,
+        now_ms: u64,
+    ) -> Result<(Vec<ObjectId>, Option<GroupId>, Vec<SceneDelta>)> {
+        if design.items.is_empty() {
+            bail!("Cannot spawn an empty custom design");
+        }
+        if self.history.gesture_active() {
+            bail!("Cannot spawn custom design while an interactive gesture is active");
+        }
+        let scope = self.active_scope();
+        self.check_spawn_budget(scope, design.items.len())?;
+
+        let created_group_id = (design.items.len() >= 2).then(|| self.document.allocate_group_id());
+        let mut spawned_ids = Vec::with_capacity(design.items.len());
+        let mut objects = Vec::with_capacity(design.items.len());
+        for item in &design.items {
+            let id = self.document.allocate_object_id();
+            spawned_ids.push(id);
+            objects.push(PlacedObject {
+                id,
+                catalog_id: item.catalog_id,
+                item_id: item.item_id,
+                transform: instantiate_design_item_transform(item, anchor_pos, yaw_rad),
+                stain: item.stain,
+                material_item_key: item.material_item_key,
+                sgb_state: item.sgb_state,
+                object_data: item.object_data.clone(),
+                group_id: created_group_id,
+                ..PlacedObject::default()
+            });
+        }
+
+        let mut ops = Vec::with_capacity(2);
+        if let Some(gid) = created_group_id {
+            ops.push(EditOp::UpsertGroup {
+                scope,
+                group: ObjectGroup {
+                    id: gid,
+                    name: design.name.clone(),
+                    ..ObjectGroup::default()
+                },
+            });
+        }
+        ops.push(EditOp::SpawnObjects { scope, objects });
+
+        let deltas = self.history.execute(
+            &mut self.document,
+            &self.selection,
+            "Place custom design",
+            None,
+            now_ms,
+            ops,
+        )?;
+        self.selection.apply(&spawned_ids, SelectionMode::Replace);
+        self.history.set_last_selection_after(&self.selection);
+        Ok((spawned_ids, created_group_id, deltas))
     }
 
     pub fn translate_selected(

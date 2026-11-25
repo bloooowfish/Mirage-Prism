@@ -22,7 +22,7 @@ use crate::renderer::shaders::{ShaderCache, compile_hlsl};
 use crate::scene::ids::{ObjectId, SceneOwner, ZoneScope};
 use crate::scene::{MdlQuickMeta, Scene};
 
-const GHOST_CACHE_LIMIT: usize = 64;
+const GHOST_CACHE_LIMIT: usize = 256;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -97,109 +97,118 @@ impl GhostPass {
         })
     }
 
-    fn resolve_parts(
+    fn ensure_parts_cached(
         &mut self,
         assets: &mut GameAssets,
         light_clips: &LightClipTable,
         mdl_meta_cache: &mut HashMap<String, MdlQuickMeta>,
         scope: ZoneScope,
         catalog_id: u16,
-    ) -> &[GhostModelPart] {
+    ) {
         let key = (scope, catalog_id);
-        if !self.resolved_cache.contains_key(&key) {
-            if self.resolved_cache.len() >= GHOST_CACHE_LIMIT {
-                self.resolved_cache.clear();
-            }
-            let spec = ObjectBuildSpec {
-                id: ObjectId::new(1).expect("ghost synthetic id is non-zero"),
-                scope,
-                catalog_id,
-                world: Mat4::IDENTITY,
-                stain: 0,
-                material_item_key: 0,
-                object_data: FurnitureObjectData::default(),
-                sgb_state: 0,
-                hidden: false,
-            };
-            let parts = Scene::build_single_object(
-                assets,
-                light_clips,
-                mdl_meta_cache,
-                SceneOwner::Shell,
-                &spec,
-            )
-            .map(|built| {
-                built
-                    .draw_items
-                    .into_iter()
-                    .filter(|item| item.base_visible && !item.mdl_path.is_empty())
-                    .map(|item| GhostModelPart {
-                        mdl_path: item.mdl_path,
-                        local_world: item.world,
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-            self.resolved_cache.insert(key, parts);
+        if self.resolved_cache.contains_key(&key) {
+            return;
         }
-        self.resolved_cache
-            .get(&key)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+        if self.resolved_cache.len() >= GHOST_CACHE_LIMIT {
+            self.resolved_cache.clear();
+        }
+        let spec = ObjectBuildSpec {
+            id: ObjectId::new(1).expect("ghost synthetic id is non-zero"),
+            scope,
+            catalog_id,
+            world: Mat4::IDENTITY,
+            stain: 0,
+            material_item_key: 0,
+            object_data: FurnitureObjectData::default(),
+            sgb_state: 0,
+            hidden: false,
+        };
+        let parts = Scene::build_single_object(
+            assets,
+            light_clips,
+            mdl_meta_cache,
+            SceneOwner::Shell,
+            &spec,
+        )
+        .map(|built| {
+            built
+                .draw_items
+                .into_iter()
+                .filter(|item| item.base_visible && !item.mdl_path.is_empty())
+                .map(|item| GhostModelPart {
+                    mdl_path: item.mdl_path,
+                    local_world: item.world,
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+        self.resolved_cache.insert(key, parts);
     }
 
-    pub(crate) fn render_live(
+    pub(crate) fn render_live_batch(
         &mut self,
         io: &mut GhostResolveCtx<'_>,
         vp_jittered: Mat4,
         camera_pos: Vec3,
-        spec: &GhostPreviewSpec,
+        specs: &[GhostPreviewSpec],
     ) -> Result<()> {
-        let parts = self
-            .resolve_parts(
+        if specs.is_empty() {
+            return Ok(());
+        }
+        for spec in specs {
+            self.ensure_parts_cached(
                 io.assets,
                 io.light_clips,
                 io.mdl_meta_cache,
                 spec.scope,
                 spec.catalog_id,
-            )
-            .to_vec();
-        if parts.is_empty() {
-            return Ok(());
+            );
         }
 
-        let color = status_color(spec.status);
-        self.bind_pipeline(io.ctx);
-
-        for part in &parts {
-            let Ok(model) = io
-                .gpu
-                .get_or_load_model(io.device, io.assets, &part.mdl_path)
+        let mut pipeline_bound = false;
+        for spec in specs {
+            let Some(parts) = self
+                .resolved_cache
+                .get(&(spec.scope, spec.catalog_id))
+                .filter(|p| !p.is_empty())
             else {
                 continue;
             };
-            let world = spec.world * part.local_world;
-            for mesh in &model.meshes {
-                if mesh.index_count == 0 || mesh.category == MeshCategory::LightShaft {
-                    continue;
-                }
-                let Ok(layout) = io
-                    .shaders
-                    .get_or_create_shadow_input_layout(io.device, &mesh.elements)
+            if !pipeline_bound {
+                self.bind_pipeline(io.ctx);
+                pipeline_bound = true;
+            }
+            let color = status_color(spec.status);
+            for part in parts {
+                let Ok(model) = io
+                    .gpu
+                    .get_or_load_model(io.device, io.assets, &part.mdl_path)
                 else {
                     continue;
                 };
-                let draw = GhostMeshDraw {
-                    vb: &model.vb,
-                    ib: &model.ib,
-                    layout: &layout,
-                    vb_strides: mesh.vertex_buffer_strides.map(u32::from),
-                    vb_offsets: mesh.vertex_buffer_offsets,
-                    start_index: mesh.start_index,
-                    index_count: mesh.index_count,
-                    world,
-                };
-                self.submit_mesh(io.ctx, vp_jittered, camera_pos, color, &draw)?;
+                let world = spec.world * part.local_world;
+                for mesh in &model.meshes {
+                    if mesh.index_count == 0 || mesh.category == MeshCategory::LightShaft {
+                        continue;
+                    }
+                    let Ok(layout) = io
+                        .shaders
+                        .get_or_create_shadow_input_layout(io.device, &mesh.elements)
+                    else {
+                        continue;
+                    };
+                    let draw = GhostMeshDraw {
+                        vb: &model.vb,
+                        ib: &model.ib,
+                        layout: &layout,
+                        vb_strides: mesh.vertex_buffer_strides.map(u32::from),
+                        vb_offsets: mesh.vertex_buffer_offsets,
+                        start_index: mesh.start_index,
+                        index_count: mesh.index_count,
+                        world,
+                    };
+                    self.submit_mesh(io.ctx, vp_jittered, camera_pos, color, &draw)?;
+                }
             }
         }
         Ok(())

@@ -8,12 +8,14 @@ use crate::assets::GameAssets;
 use crate::db::list_estates;
 use crate::editor::command::{EditOp, MergeKey, ObjectFlagsPatch};
 use crate::editor::delta::SceneDelta;
-use crate::editor::document::PresetId;
+use crate::editor::designs::build_design_from_objects;
+use crate::editor::document::{PlacedObject, PresetId};
 use crate::editor::interchange::{
     build_shopping_list, export_shopping_csv, export_shopping_markdown,
 };
 use crate::editor::picking::PickRay;
 use crate::editor::repo::current_unix_seconds;
+use crate::i18n::UiLanguage;
 use crate::renderer::camera::Camera;
 use crate::renderer::{RenderOptions, Renderer};
 use crate::scene::ids::{GroupId, HouseSize, HousingDistrict, SceneOwner, ZoneScope};
@@ -78,6 +80,13 @@ impl EditorRuntime {
             | EditorUiCommand::ArmPlacementGhost { .. }
             | EditorUiCommand::CancelPlacementGhost => {
                 self.handle_workspace_and_catalog_cmd(cmd, env);
+            }
+            EditorUiCommand::SaveCustomDesign { .. }
+            | EditorUiCommand::OverwriteCustomDesign(_)
+            | EditorUiCommand::RenameCustomDesign { .. }
+            | EditorUiCommand::DeleteCustomDesign(_)
+            | EditorUiCommand::ArmDesignGhost(_) => {
+                self.handle_custom_design_cmd(cmd, env);
             }
             EditorUiCommand::CreateBlankPreset { .. }
             | EditorUiCommand::OpenPreset(_)
@@ -161,6 +170,7 @@ impl EditorRuntime {
                 shell.active_scope = scope;
                 if let Ok(deltas) = self.session.set_shell_config(shell, None, now_ms) {
                     self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+                    self.refresh_designs();
                 }
             }
             EditorUiCommand::SetShowLightHelpers(v) => self.show_light_helpers = v,
@@ -286,6 +296,7 @@ impl EditorRuntime {
         item_id: u32,
         env: &mut CommandDispatchEnv<'_>,
     ) {
+        self.armed_design = None;
         self.ghost_item_id = item_id;
         self.ghost_elev_y = 0.0;
         let ghost = GhostState {
@@ -309,6 +320,7 @@ impl EditorRuntime {
 
     fn cancel_placement_ghost(&mut self, env: &mut CommandDispatchEnv<'_>) {
         self.ghost_hover = None;
+        self.armed_design = None;
         if self.active_ghost().is_none() {
             return;
         }
@@ -331,6 +343,184 @@ impl EditorRuntime {
             None,
             &mut vp,
         );
+    }
+
+    fn selected_objects_in_scope(&self) -> Vec<PlacedObject> {
+        let scope = self.session.active_scope();
+        let objs = self.session.document.scope_objects(scope);
+        self.session
+            .selection
+            .ordered_ids()
+            .iter()
+            .filter_map(|&id| objs.iter().find(|o| o.id == id).cloned())
+            .collect()
+    }
+
+    fn handle_custom_design_cmd(&mut self, cmd: EditorUiCommand, env: &mut CommandDispatchEnv<'_>) {
+        let lang = self.ui_state.ui_lang;
+        let now_unix = current_unix_seconds();
+        let now_ms = now_unix.saturating_mul(1000);
+        match cmd {
+            EditorUiCommand::SaveCustomDesign { name } => self.save_custom_design(name, now_ms),
+            EditorUiCommand::OverwriteCustomDesign(id) => self.overwrite_custom_design(id, now_ms),
+            EditorUiCommand::RenameCustomDesign { id, new_name } => {
+                match self.design_repo.rename(&id, &new_name, now_unix) {
+                    Ok(updated) => {
+                        if let Some(armed) = self.armed_design.as_mut()
+                            && armed.id == id
+                        {
+                            armed.name = updated.name.clone();
+                        }
+                        self.refresh_designs();
+                        let dn = &updated.name;
+                        let msg = match lang {
+                            UiLanguage::Ko => format!("디자인 이름 변경됨: '{dn}'"),
+                            UiLanguage::En => format!("Renamed design: '{dn}'"),
+                            UiLanguage::Ja => format!("デザイン名を変更: 「{dn}」"),
+                        };
+                        self.show_toast(msg);
+                    }
+                    Err(err) => {
+                        let lbl = lang.pick("이름 변경 실패", "Rename failed", "名前変更失敗");
+                        self.show_toast(format!("{lbl}: {err}"));
+                    }
+                }
+            }
+            EditorUiCommand::DeleteCustomDesign(id) => match self.design_repo.delete(&id) {
+                Ok(()) => {
+                    if self.armed_design.as_ref().is_some_and(|d| d.id == id) {
+                        self.cancel_placement_ghost(env);
+                    }
+                    self.refresh_designs();
+                    self.show_toast(lang.pick(
+                        "디자인이 삭제되었습니다.",
+                        "Custom design deleted.",
+                        "デザインを削除しました。",
+                    ));
+                }
+                Err(err) => {
+                    let lbl = lang.pick("삭제 실패", "Delete failed", "削除失敗");
+                    self.show_toast(format!("{lbl}: {err}"));
+                }
+            },
+            EditorUiCommand::ArmDesignGhost(id) => self.arm_design_ghost(id, env),
+            _ => {}
+        }
+    }
+
+    fn save_custom_design(&mut self, name: String, now_ms: u64) {
+        let lang = self.ui_state.ui_lang;
+        let objects = self.selected_objects_in_scope();
+        if objects.is_empty() {
+            self.show_toast(lang.pick(
+                "저장할 가구를 먼저 선택하세요.",
+                "Select furniture to save first.",
+                "保存する家具を先に選択してください。",
+            ));
+            return;
+        }
+        let trimmed = name.trim();
+        let clean_name = if trimmed.is_empty() {
+            lang.pick("조합 가구", "Custom Design", "カスタムデザイン")
+                .to_owned()
+        } else {
+            trimmed.to_owned()
+        };
+        let id = self.design_repo.allocate_unique_id(&clean_name);
+        let scope = self.session.active_scope();
+        match build_design_from_objects(id, clean_name, scope, &objects, now_ms)
+            .and_then(|design| self.design_repo.save(&design).map(|_| design))
+        {
+            Ok(saved) => {
+                self.refresh_designs();
+                let n = saved.items.len();
+                let dn = &saved.name;
+                let msg = match lang {
+                    UiLanguage::Ko => format!("디자인 '{dn}' 저장됨 ({n}개)"),
+                    UiLanguage::En => format!("Saved design '{dn}' ({n} items)"),
+                    UiLanguage::Ja => format!("デザイン「{dn}」を保存 ({n}個)"),
+                };
+                self.show_toast(msg);
+            }
+            Err(err) => {
+                let lbl = lang.pick("디자인 저장 실패", "Design save failed", "デザイン保存失敗");
+                self.show_toast(format!("{lbl}: {err}"));
+            }
+        }
+    }
+
+    fn overwrite_custom_design(&mut self, id: PresetId, now_ms: u64) {
+        let lang = self.ui_state.ui_lang;
+        let objects = self.selected_objects_in_scope();
+        if objects.is_empty() {
+            self.show_toast(lang.pick(
+                "덮어쓸 가구를 먼저 선택하세요.",
+                "Select furniture to overwrite first.",
+                "上書きする家具を先に選択してください。",
+            ));
+            return;
+        }
+        match self.design_repo.overwrite_items(&id, &objects, now_ms) {
+            Ok(updated) => {
+                if self.armed_design.as_ref().is_some_and(|d| d.id == id) {
+                    self.armed_design = Some(updated.clone());
+                }
+                self.refresh_designs();
+                let n = updated.items.len();
+                let dn = &updated.name;
+                let msg = match lang {
+                    UiLanguage::Ko => format!("디자인 '{dn}' 덮어쓰기 완료 ({n}개)"),
+                    UiLanguage::En => format!("Overwrote design '{dn}' ({n} items)"),
+                    UiLanguage::Ja => format!("デザイン「{dn}」を上書き ({n}個)"),
+                };
+                self.show_toast(msg);
+            }
+            Err(err) => {
+                let lbl = lang.pick("덮어쓰기 실패", "Overwrite failed", "上書き失敗");
+                self.show_toast(format!("{lbl}: {err}"));
+            }
+        }
+    }
+
+    fn arm_design_ghost(&mut self, id: PresetId, env: &mut CommandDispatchEnv<'_>) {
+        let lang = self.ui_state.ui_lang;
+        match self.design_repo.load(&id) {
+            Ok(design) => {
+                self.armed_design = Some(design);
+                self.ghost_item_id = 0;
+                self.ghost_elev_y = 0.0;
+                let ghost = GhostState {
+                    catalog_id: 0,
+                    yaw_rad: 0.0,
+                    elev_y: 0.0,
+                    surface_snap: !self.session.snap.free_float,
+                };
+                let mut vp = ViewportEnv {
+                    hwnd: env.hwnd,
+                    drag: env.drag,
+                    renderer: env.renderer,
+                    assets: env.assets,
+                    camera: env.camera,
+                    options: env.options,
+                    ui: env.ui,
+                    camera_locked: false,
+                };
+                self.handle_arbitration_event(
+                    ArbitrationEvent::ArmGhost(ghost),
+                    None,
+                    None,
+                    &mut vp,
+                );
+            }
+            Err(err) => {
+                let lbl = lang.pick(
+                    "디자인 불러오기 실패",
+                    "Design load failed",
+                    "デザイン読込失敗",
+                );
+                self.show_toast(format!("{lbl}: {err}"));
+            }
+        }
     }
 
     fn handle_preset_io_cmd(&mut self, cmd: EditorUiCommand, env: &mut CommandDispatchEnv<'_>) {

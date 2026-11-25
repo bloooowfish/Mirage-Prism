@@ -13,6 +13,7 @@ use crate::editor::gizmo::{
 use crate::editor::picking::PickRay;
 use crate::editor::selection::SelectionMode;
 use crate::editor::transforms::{selection_centroid, snap_position, snap_yaw};
+use crate::i18n::UiLanguage;
 use crate::renderer::camera::Camera;
 use crate::renderer::{RenderOptions, Renderer};
 use crate::scene::ids::{ObjectId, SceneOwner};
@@ -188,6 +189,7 @@ impl EditorRuntime {
             ArbitrationEffect::CancelGhost => {
                 self.ghost_hover = None;
                 self.ghost_hover_dirty = false;
+                self.armed_design = None;
             }
             ArbitrationEffect::ClearSelection => {
                 self.session.selection.clear();
@@ -229,8 +231,7 @@ impl EditorRuntime {
                 }
             }
             ArbitrationEffect::AdjustFlySpeed(delta) => {
-                ctx.camera.move_speed =
-                    (ctx.camera.move_speed * 1.15_f32.powf(delta)).clamp(0.5, 40.0);
+                ctx.camera.move_speed = step_fly_speed_half(ctx.camera.move_speed, delta);
             }
             ArbitrationEffect::AdjustGhostElevation(delta) => {
                 let step = self.session.snap.grid_step.unwrap_or(0.1);
@@ -598,11 +599,45 @@ impl EditorRuntime {
         let Some(hover) = self.ghost_hover.filter(|h| h.valid) else {
             return;
         };
+        let now_ms = self.now_ms();
+        if let Some(design) = self.armed_design.clone() {
+            let lang = self.ui_state.ui_lang;
+            match self.session.spawn_design(
+                &design,
+                hover.world_pos.to_array(),
+                ghost.yaw_rad,
+                now_ms,
+            ) {
+                Ok((_, _, deltas)) => {
+                    self.apply_deltas_and_sync(ctx.renderer, ctx.assets, ctx.options, &deltas);
+                    let name = &design.name;
+                    let n = design.items.len();
+                    let msg = match lang {
+                        UiLanguage::Ko => format!("디자인 '{name}' 배치됨 ({n}개 · 그룹)"),
+                        UiLanguage::En => format!("Placed design '{name}' ({n} items · Group)"),
+                        UiLanguage::Ja => format!("デザイン「{name}」を配置 ({n}個・グループ)"),
+                    };
+                    self.show_toast(msg);
+                }
+                Err(err) => {
+                    let lbl = lang.pick(
+                        "디자인 배치 실패",
+                        "Design place failed",
+                        "デザイン配置失敗",
+                    );
+                    self.show_toast(format!("{lbl}: {err}"));
+                }
+            }
+            if !keep_placing {
+                self.ghost_hover = None;
+                self.armed_design = None;
+            }
+            return;
+        }
         let tf = Transform3D {
             pos: hover.world_pos.to_array(),
             rotation_rad: ghost.yaw_rad,
         };
-        let now_ms = self.now_ms();
         match self
             .session
             .spawn_object(ghost.catalog_id as u16, self.ghost_item_id, tf, now_ms)
@@ -616,6 +651,18 @@ impl EditorRuntime {
             self.ghost_hover = None;
         }
     }
+}
+
+pub(crate) fn step_fly_speed_half(current: f32, delta: f32) -> f32 {
+    let ticks = if delta > 0.0 {
+        delta.ceil().max(1.0)
+    } else if delta < 0.0 {
+        delta.floor().min(-1.0)
+    } else {
+        0.0
+    };
+    let half_steps = (current * 2.0).round() + ticks;
+    (half_steps * 0.5).clamp(0.5, 40.0)
 }
 
 fn axis_dir_for_handle(basis: &GizmoBasis, handle: GizmoHandle) -> Option<Vec3> {

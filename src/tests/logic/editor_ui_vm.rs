@@ -13,6 +13,7 @@ use crate::catalog::types::{
 };
 use crate::db::EstateSummaryRow;
 use crate::editor::EditorSession;
+use crate::editor::designs::DesignSummary;
 use crate::editor::document::{ObjectGroup, PlacedObject, PresetDocument, PresetId, Transform3D};
 use crate::editor::repo::PresetRepository;
 use crate::editor::selection::SelectionMode;
@@ -27,6 +28,7 @@ use crate::ui::editor::catalog_drawer::{
     catalog_grid_tile_height, catalog_role_label, catalog_sort_label, draw_catalog_grid_entries,
     draw_catalog_toolbar_measured, draw_grid_tile,
 };
+use crate::ui::editor::designs_drawer::draw_designs_drawer;
 use crate::ui::editor::dye_picker::{
     DyePickerEnv, DyeSearchSlot, collect_favorite_entries_with, draw_stain_swatch_popover,
     shade_group_label, stain_color32, stain_display_name,
@@ -55,6 +57,7 @@ use crate::ui::icon_atlas::{ICON_ATLAS_USER_ID, IconAtlasCache};
 use crate::ui::panels::{RenderDrawerArgs, RenderDrawerFrame, SyncUiLocks, draw_render_drawer};
 use crate::ui::{UiActions, build_ui_font_definitions};
 use crate::window::arbitration::{EditTool, GhostState, WorkspaceMode};
+use crate::window::step_fly_speed_half;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -361,6 +364,8 @@ fn headless_view_mode_is_zero_hud() {
             let mut data = EditorUiContext {
                 session: &session,
                 repo: &repo,
+                designs: &[],
+                armed_design_info: None,
                 catalog: None,
                 catalog_state: &catalog_state,
                 icon_atlas: &mut atlas,
@@ -446,6 +451,8 @@ fn headless_edit_mode_renders_all_tabs_and_inspector() {
                 let mut data = EditorUiContext {
                     session: &session,
                     repo: &repo,
+                    designs: &[],
+                    armed_design_info: None,
                     catalog: None,
                     catalog_state: &catalog_state,
                     icon_atlas: &mut atlas,
@@ -706,6 +713,8 @@ fn virtualized_row_heights_match_show_rows_stride() {
                 let mut data = EditorUiContext {
                     session: &session,
                     repo: &repo,
+                    designs: &[],
+                    armed_design_info: None,
                     catalog: None,
                     catalog_state: &catalog_state,
                     icon_atlas: &mut atlas,
@@ -826,6 +835,7 @@ fn all_vector_icons_paint_cleanly() {
         IconKind::Outliner,
         IconKind::Fixtures,
         IconKind::Presets,
+        IconKind::Designs,
         IconKind::RoleStructure,
         IconKind::RoleWindowsDrapes,
         IconKind::RoleLighting,
@@ -1232,6 +1242,8 @@ fn catalog_roles_sort_labels_and_options_modal_headless_smoke() {
                 let mut data = EditorUiContext {
                     session: &session,
                     repo: &repo,
+                    designs: &[],
+                    armed_design_info: None,
                     catalog: None,
                     catalog_state: &catalog_state,
                     icon_atlas: &mut atlas,
@@ -1309,6 +1321,8 @@ fn side_panel_bounds_never_detach_from_resize_edge() {
                 let mut data = EditorUiContext {
                     session: &session,
                     repo: &repo,
+                    designs: &[],
+                    armed_design_info: None,
                     catalog: None,
                     catalog_state: &catalog_state,
                     icon_atlas: &mut atlas,
@@ -1423,7 +1437,12 @@ fn catalog_comboboxes_have_zero_vertical_stagger() {
     }
 }
 
-fn assert_floating_hud_disjoint(hud: &FloatingHudRects, screen: Rect, label: &str) {
+fn assert_floating_hud_disjoint(
+    hud: &FloatingHudRects,
+    screen: Rect,
+    bottom_tab: BottomDockTab,
+    label: &str,
+) {
     let clusters: [(&str, Option<Rect>); 7] = [
         ("top_left_pill", hud.top_left_pill),
         ("category_rail", hud.category_rail),
@@ -1494,9 +1513,14 @@ fn assert_floating_hud_disjoint(hud: &FloatingHudRects, screen: Rect, label: &st
         );
     }
     if let Some(overlay) = hud.bottom_overlay {
+        let max_h = if bottom_tab == BottomDockTab::Fixtures {
+            (screen.height() * 0.74).clamp(320.0, (screen.height() - 84.0).max(200.0)) + 1.0
+        } else {
+            376.5
+        };
         assert!(
-            overlay.height() <= 376.5,
-            "{label}: bottom overlay height {} exceeded 376.0",
+            overlay.height() <= max_h,
+            "{label}: bottom overlay height {} exceeded {max_h}",
             overlay.height()
         );
         assert!(
@@ -1505,6 +1529,65 @@ fn assert_floating_hud_disjoint(hud: &FloatingHudRects, screen: Rect, label: &st
             overlay.width()
         );
     }
+}
+
+fn run_dock_layout_measured(
+    egui_ctx: &egui::Context,
+    screen: Rect,
+    state: &mut EditorUiState,
+    sess: &EditorSession,
+    repo: &PresetRepository,
+    atlas: &mut IconAtlasCache,
+    frame: u64,
+) -> (Rect, FloatingHudRects) {
+    let weather_catalog = WeatherCatalog::default();
+    let options = RenderOptions::default();
+    let catalog_state = CatalogLoadState::Idle;
+    let mut vp = Rect::NOTHING;
+    let mut hud = FloatingHudRects::default();
+    for pass in 0..2u64 {
+        let _ = egui_ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                let mut data = EditorUiContext {
+                    session: sess,
+                    repo,
+                    designs: &[],
+                    armed_design_info: None,
+                    catalog: None,
+                    catalog_state: &catalog_state,
+                    icon_atlas: atlas,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: frame * 2 + pass,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Move,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings {
+                        grid_step: Some(0.25),
+                        angle_step_deg: Some(15.0),
+                        free_float: false,
+                    },
+                    active_ghost: None,
+                    options: &options,
+                    weather_catalog: &weather_catalog,
+                    env_locks: EnvUiLocks::default(),
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    dpi_scale: 1.0,
+                    status_toast: None,
+                };
+                crate::ui::apply_editor_visuals(ctx);
+                apply_font_size_to_context(ctx, state.font_size_px);
+                let mut cmds = Vec::new();
+                hud = draw_floating_hud_measured(ctx, state, &mut data, &mut cmds, |_| {}, None);
+                vp = ctx.screen_rect();
+            },
+        );
+    }
+    (vp, hud)
 }
 
 #[test]
@@ -1525,10 +1608,6 @@ fn headless_dock_layout_states_and_split_inspector_smoke() {
     let (id1, _) = session
         .spawn_object(1, 1001, Transform3D::default(), 100)
         .expect("spawn 1");
-
-    let weather_catalog = WeatherCatalog::default();
-    let options = RenderOptions::default();
-    let catalog_state = CatalogLoadState::Idle;
     let mut atlas = IconAtlasCache::new();
 
     for (res_w, res_h) in [(1280.0f32, 720.0f32), (1707.0, 960.0), (1920.0, 1080.0)] {
@@ -1538,75 +1617,32 @@ fn headless_dock_layout_states_and_split_inspector_smoke() {
             let mut ui_state = EditorUiState::new();
             ui_state.set_font_size_px(font_px);
             session.selection.clear();
-
-            let mut run_measured = |state: &mut EditorUiState,
-                                    sess: &EditorSession,
-                                    frame: u64|
-             -> (Rect, FloatingHudRects) {
-                let mut vp = Rect::NOTHING;
-                let mut hud = FloatingHudRects::default();
-                let _ = egui_ctx.run(
-                    RawInput {
-                        screen_rect: Some(screen),
-                        ..Default::default()
-                    },
-                    |ctx| {
-                        let mut data = EditorUiContext {
-                            session: sess,
-                            repo: &repo,
-                            catalog: None,
-                            catalog_state: &catalog_state,
-                            icon_atlas: &mut atlas,
-                            icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
-                            frame_index: frame,
-                            mode: WorkspaceMode::Edit,
-                            tool: EditTool::Move,
-                            coord_space: CoordSpace::World,
-                            snap: SnapSettings {
-                                grid_step: Some(0.25),
-                                angle_step_deg: Some(15.0),
-                                free_float: false,
-                            },
-                            active_ghost: None,
-                            options: &options,
-                            weather_catalog: &weather_catalog,
-                            env_locks: EnvUiLocks::default(),
-                            show_light_helpers: false,
-                            show_snap_grid: false,
-                            dpi_scale: 1.0,
-                            status_toast: None,
-                        };
-                        crate::ui::apply_editor_visuals(ctx);
-                        apply_font_size_to_context(ctx, state.font_size_px);
-                        let mut cmds = Vec::new();
-                        hud = draw_floating_hud_measured(
-                            ctx,
-                            state,
-                            &mut data,
-                            &mut cmds,
-                            |_| {},
-                            None,
-                        );
-                        vp = ctx.screen_rect();
-                    },
-                );
-                (vp, hud)
-            };
-
             let tag = format!("{res_w:.0}x{res_h:.0}@{font_px:.0}px");
 
-            // (a) Default startup: catalog closed, no inspector, compact outliner, 100% viewport
-            let (vp, hud) = run_measured(&mut ui_state, &session, 1);
+            let (vp, hud) = run_dock_layout_measured(
+                &egui_ctx,
+                screen,
+                &mut ui_state,
+                &session,
+                &repo,
+                &mut atlas,
+                1,
+            );
             assert_eq!(vp, screen);
             assert!(hud.bottom_overlay.is_none());
             assert!(hud.inspector_card.is_none());
             assert!(hud.outliner_card.is_some());
             assert!(hud.category_rail.expect("rail").height() <= 400.0);
-            assert_floating_hud_disjoint(&hud, screen, &format!("{tag} startup"));
+            assert_floating_hud_disjoint(
+                &hud,
+                screen,
+                ui_state.bottom_tab,
+                &format!("{tag} startup"),
+            );
 
-            // (b) Bottom overlay open across all 3 tabs with no selection -> panoramic width
             for (idx, btab) in [
                 BottomDockTab::Catalog,
+                BottomDockTab::Designs,
                 BottomDockTab::Fixtures,
                 BottomDockTab::Presets,
             ]
@@ -1614,42 +1650,91 @@ fn headless_dock_layout_states_and_split_inspector_smoke() {
             .enumerate()
             {
                 ui_state.select_bottom_tab(btab);
-                let (vp, hud) = run_measured(&mut ui_state, &session, idx as u64 + 2);
+                let (vp, hud) = run_dock_layout_measured(
+                    &egui_ctx,
+                    screen,
+                    &mut ui_state,
+                    &session,
+                    &repo,
+                    &mut atlas,
+                    idx as u64 + 2,
+                );
                 assert_eq!(vp, screen);
                 assert!(hud.bottom_overlay.is_some());
                 assert!(hud.inspector_card.is_none());
-                assert_floating_hud_disjoint(&hud, screen, &format!("{tag} {btab:?} panoramic"));
+                assert_floating_hud_disjoint(
+                    &hud,
+                    screen,
+                    btab,
+                    &format!("{tag} {btab:?} panoramic"),
+                );
             }
 
-            // (c) Selection active + Catalog open -> compact Outliner + Floating Inspector + clamped overlay
             session.select(&[id1], SelectionMode::Replace, true);
             ui_state.select_bottom_tab(BottomDockTab::Catalog);
             ui_state.select_right_tab(RightDockTab::Scene);
             ui_state.inspector_expanded = false;
-            let (vp, hud) = run_measured(&mut ui_state, &session, 10);
+            let (vp, hud) = run_dock_layout_measured(
+                &egui_ctx,
+                screen,
+                &mut ui_state,
+                &session,
+                &repo,
+                &mut atlas,
+                10,
+            );
             assert_eq!(vp, screen);
             assert!(hud.outliner_card.is_some());
             assert!(hud.inspector_card.is_some());
             assert!(hud.bottom_overlay.is_some());
-            assert_floating_hud_disjoint(&hud, screen, &format!("{tag} split+catalog"));
+            assert_floating_hud_disjoint(
+                &hud,
+                screen,
+                BottomDockTab::Catalog,
+                &format!("{tag} split+catalog"),
+            );
 
-            // (d) Expanded Inspector hides Outliner and spans full right height without overlap
             ui_state.inspector_expanded = true;
-            let (vp, hud) = run_measured(&mut ui_state, &session, 11);
+            let (vp, hud) = run_dock_layout_measured(
+                &egui_ctx,
+                screen,
+                &mut ui_state,
+                &session,
+                &repo,
+                &mut atlas,
+                11,
+            );
             assert_eq!(vp, screen);
             assert!(hud.outliner_card.is_none());
             assert!(hud.inspector_card.is_some());
-            assert_floating_hud_disjoint(&hud, screen, &format!("{tag} expanded"));
+            assert_floating_hud_disjoint(
+                &hud,
+                screen,
+                BottomDockTab::Catalog,
+                &format!("{tag} expanded"),
+            );
 
-            // (e) Atmosphere panel open alongside Catalog overlay
             ui_state.inspector_expanded = false;
             ui_state.select_right_tab(RightDockTab::Atmosphere);
-            let (vp, hud) = run_measured(&mut ui_state, &session, 12);
+            let (vp, hud) = run_dock_layout_measured(
+                &egui_ctx,
+                screen,
+                &mut ui_state,
+                &session,
+                &repo,
+                &mut atlas,
+                12,
+            );
             assert_eq!(vp, screen);
             assert!(hud.right_panel.is_some());
             assert!(hud.outliner_card.is_none());
             assert!(hud.inspector_card.is_none());
-            assert_floating_hud_disjoint(&hud, screen, &format!("{tag} atmosphere"));
+            assert_floating_hud_disjoint(
+                &hud,
+                screen,
+                BottomDockTab::Catalog,
+                &format!("{tag} atmosphere"),
+            );
         }
     }
 }
@@ -1680,6 +1765,8 @@ fn catalog_tile_click_arms_placement_and_auto_closes_overlay() {
             let mut data = EditorUiContext {
                 session: &session,
                 repo: &repo,
+                designs: &[],
+                armed_design_info: None,
                 catalog: None,
                 catalog_state: &catalog_state,
                 icon_atlas: &mut atlas,
@@ -1741,6 +1828,8 @@ fn catalog_tile_click_arms_placement_and_auto_closes_overlay() {
             let mut data = EditorUiContext {
                 session: &session,
                 repo: &repo,
+                designs: &[],
+                armed_design_info: None,
                 catalog: None,
                 catalog_state: &catalog_state,
                 icon_atlas: &mut atlas,
@@ -1947,6 +2036,8 @@ fn run_hud_with_debug_frames(
                 let mut data = EditorUiContext {
                     session,
                     repo,
+                    designs: &[],
+                    armed_design_info: None,
                     catalog: None,
                     catalog_state: &catalog_state,
                     icon_atlas: atlas,
@@ -2008,7 +2099,7 @@ fn auto_height_inspector_fits_content_and_debug_bar_stays_disjoint() {
                 &mut atlas,
             );
             let tag = format!("{res_w:.0}x{res_h:.0}@{font_px:.0}px debug");
-            assert_floating_hud_disjoint(&hud, screen, &tag);
+            assert_floating_hud_disjoint(&hud, screen, ui_state.bottom_tab, &tag);
             let insp = hud.inspector_card.expect("inspector visible");
             let max_remaining = screen.bottom() - insp.top() - 12.0;
             assert!(
@@ -2034,7 +2125,12 @@ fn auto_height_inspector_fits_content_and_debug_bar_stays_disjoint() {
                 &repo,
                 &mut atlas,
             );
-            assert_floating_hud_disjoint(&exp_hud, screen, &format!("{tag} expanded"));
+            assert_floating_hud_disjoint(
+                &exp_hud,
+                screen,
+                ui_state.bottom_tab,
+                &format!("{tag} expanded"),
+            );
             let exp_insp = exp_hud.inspector_card.expect("expanded inspector visible");
             let exp_max = screen.bottom() - exp_insp.top() - 12.0;
             if font_px <= 14.5 {
@@ -2057,7 +2153,12 @@ fn auto_height_inspector_fits_content_and_debug_bar_stays_disjoint() {
                 &repo,
                 &mut atlas,
             );
-            assert_floating_hud_disjoint(&empty_hud, screen, &format!("{tag} pinned-empty"));
+            assert_floating_hud_disjoint(
+                &empty_hud,
+                screen,
+                ui_state.bottom_tab,
+                &format!("{tag} pinned-empty"),
+            );
             let empty_insp = empty_hud.inspector_card.expect("pinned empty inspector");
             assert!(
                 empty_insp.height() < 180.0,
@@ -2117,6 +2218,8 @@ fn outliner_footer_height_invariant_and_catalog_density() {
                     let mut data = EditorUiContext {
                         session: &session,
                         repo: &repo,
+                        designs: &[],
+                        armed_design_info: None,
                         catalog: None,
                         catalog_state: &catalog_state,
                         icon_atlas: &mut atlas,
@@ -2235,6 +2338,8 @@ fn utility_bar_spatial_grouping_outliner_and_atmosphere_adjacent() {
                 let mut data = EditorUiContext {
                     session: &session,
                     repo: &repo,
+                    designs: &[],
+                    armed_design_info: None,
                     catalog: None,
                     catalog_state: &catalog_state,
                     icon_atlas: &mut atlas,
@@ -2323,6 +2428,8 @@ fn fixtures_responsive_zero_clip_across_breakpoints_fonts_and_languages() {
                         let mut data = EditorUiContext {
                             session: &session,
                             repo: &repo,
+                            designs: &[],
+                            armed_design_info: None,
                             catalog: None,
                             catalog_state: &catalog_state,
                             icon_atlas: &mut atlas,
@@ -2446,6 +2553,7 @@ fn run_hud_matrix_case(
 
     let states = [
         (BottomDockTab::Catalog, true, RightDockTab::Scene),
+        (BottomDockTab::Designs, true, RightDockTab::Scene),
         (BottomDockTab::Fixtures, true, RightDockTab::Scene),
         (BottomDockTab::Presets, true, RightDockTab::Scene),
         (BottomDockTab::Fixtures, true, RightDockTab::Atmosphere),
@@ -2456,77 +2564,81 @@ fn run_hud_matrix_case(
         ui_state.right_tab = rtab;
         ui_state.right_dock_open = true;
         let mut hud = FloatingHudRects::default();
-        let _ = egui_ctx.run(
-            RawInput {
-                screen_rect: Some(screen),
-                ..Default::default()
-            },
-            |ctx| {
-                let options_snapshot = options;
-                let mut data = EditorUiContext {
-                    session,
-                    repo,
-                    catalog: None,
-                    catalog_state: &catalog_state,
-                    icon_atlas: atlas,
-                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
-                    frame_index: idx as u64 + 1,
-                    mode: WorkspaceMode::Edit,
-                    tool: EditTool::Move,
-                    coord_space: CoordSpace::World,
-                    snap: SnapSettings {
-                        grid_step: Some(0.25),
-                        angle_step_deg: Some(15.0),
-                        free_float: false,
-                    },
-                    active_ghost: None,
-                    options: &options_snapshot,
-                    weather_catalog: &weather_catalog,
-                    env_locks: EnvUiLocks::default(),
-                    show_light_helpers: false,
-                    show_snap_grid: false,
-                    dpi_scale: 1.0,
-                    status_toast: None,
-                };
-                crate::ui::apply_editor_visuals(ctx);
-                apply_font_size_to_context(ctx, ui_state.font_size_px);
-                let mut cmds = Vec::new();
-                let mut actions = UiActions::default();
-                let mut open_opts = false;
-                let ui_lang = ui_state.ui_lang;
-                hud = draw_floating_hud_measured(
-                    ctx,
-                    &mut ui_state,
-                    &mut data,
-                    &mut cmds,
-                    |ui| {
-                        let mut rargs = RenderDrawerArgs {
-                            frame: RenderDrawerFrame {
-                                fps: 60.0,
-                                frame_ms: 16.6,
-                                draw_calls: 80,
-                                triangles: 250_000,
-                                weather_catalog: &weather_catalog,
-                                sprint_active: false,
-                            },
-                            camera: &camera,
-                            options: &mut options,
-                            locks: SyncUiLocks::default(),
-                            ui_lang,
-                            actions: &mut actions,
-                            open_options_modal: &mut open_opts,
-                        };
-                        draw_render_drawer(ui, &mut rargs);
-                    },
-                    None,
-                );
-            },
-        );
+        for pass in 0..2u64 {
+            let _ = egui_ctx.run(
+                RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| {
+                    let options_snapshot = options;
+                    let mut data = EditorUiContext {
+                        session,
+                        repo,
+                        designs: &[],
+                        armed_design_info: None,
+                        catalog: None,
+                        catalog_state: &catalog_state,
+                        icon_atlas: atlas,
+                        icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                        frame_index: (idx as u64 + 1) * 2 + pass,
+                        mode: WorkspaceMode::Edit,
+                        tool: EditTool::Move,
+                        coord_space: CoordSpace::World,
+                        snap: SnapSettings {
+                            grid_step: Some(0.25),
+                            angle_step_deg: Some(15.0),
+                            free_float: false,
+                        },
+                        active_ghost: None,
+                        options: &options_snapshot,
+                        weather_catalog: &weather_catalog,
+                        env_locks: EnvUiLocks::default(),
+                        show_light_helpers: false,
+                        show_snap_grid: false,
+                        dpi_scale: 1.0,
+                        status_toast: None,
+                    };
+                    crate::ui::apply_editor_visuals(ctx);
+                    apply_font_size_to_context(ctx, ui_state.font_size_px);
+                    let mut cmds = Vec::new();
+                    let mut actions = UiActions::default();
+                    let mut open_opts = false;
+                    let ui_lang = ui_state.ui_lang;
+                    hud = draw_floating_hud_measured(
+                        ctx,
+                        &mut ui_state,
+                        &mut data,
+                        &mut cmds,
+                        |ui| {
+                            let mut rargs = RenderDrawerArgs {
+                                frame: RenderDrawerFrame {
+                                    fps: 60.0,
+                                    frame_ms: 16.6,
+                                    draw_calls: 80,
+                                    triangles: 250_000,
+                                    weather_catalog: &weather_catalog,
+                                    sprint_active: false,
+                                },
+                                camera: &camera,
+                                options: &mut options,
+                                locks: SyncUiLocks::default(),
+                                ui_lang,
+                                actions: &mut actions,
+                                open_options_modal: &mut open_opts,
+                            };
+                            draw_render_drawer(ui, &mut rargs);
+                        },
+                        None,
+                    );
+                },
+            );
+        }
         let tag = format!(
             "matrix {}x{}@{:.0}px {:?} ({btab:?}/{rtab:?})",
             case.res_w, case.res_h, case.font_px, case.lang
         );
-        assert_floating_hud_disjoint(&hud, screen, &tag);
+        assert_floating_hud_disjoint(&hud, screen, btab, &tag);
     }
 
     run_options_modal_matrix_case(case, &egui_ctx, &mut ui_state, session, repo, atlas);
@@ -2561,6 +2673,8 @@ fn run_options_modal_matrix_case(
                 let data = EditorUiContext {
                     session,
                     repo,
+                    designs: &[],
+                    armed_design_info: None,
                     catalog: None,
                     catalog_state: &catalog_state,
                     icon_atlas: atlas,
@@ -2645,5 +2759,423 @@ fn headless_full_hud_and_options_zero_clip_matrix() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn fly_speed_wheel_steps_cleanly_by_half() {
+    assert_eq!(step_fly_speed_half(5.0, 1.0), 5.5);
+    assert_eq!(step_fly_speed_half(5.5, 1.0), 6.0);
+    assert_eq!(step_fly_speed_half(5.3, 1.0), 6.0);
+    assert_eq!(step_fly_speed_half(5.3, -1.0), 5.0);
+    assert_eq!(step_fly_speed_half(5.0, 0.25), 5.5);
+    assert_eq!(step_fly_speed_half(5.0, -0.25), 4.5);
+    assert_eq!(step_fly_speed_half(5.0, 0.0), 5.0);
+    assert_eq!(step_fly_speed_half(0.5, -1.0), 0.5);
+    assert_eq!(step_fly_speed_half(40.0, 1.0), 40.0);
+    assert_eq!(step_fly_speed_half(39.5, 3.0), 40.0);
+}
+
+fn collect_rendered_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect, Rect)> {
+    fn visit(shape: &egui::epaint::Shape, clip: Rect, out: &mut Vec<(String, Rect, Rect)>) {
+        match shape {
+            egui::epaint::Shape::Vec(list) => {
+                for s in list {
+                    visit(s, clip, out);
+                }
+            }
+            egui::epaint::Shape::Text(text) => {
+                let rect = Rect::from_min_size(text.pos, text.galley.size());
+                out.push((text.galley.text().to_owned(), rect, clip));
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in shapes {
+        visit(&clipped.shape, clipped.clip_rect, &mut out);
+    }
+    out
+}
+
+#[test]
+fn fixtures_overlay_auto_height_zero_vertical_and_horizontal_clip() {
+    let (_tmp, repo, session) = setup_test_session("fixtures_auto_height");
+    let weather_catalog = WeatherCatalog::default();
+    let options = RenderOptions::default();
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let fonts = build_ui_font_definitions();
+
+    for (res_w, res_h) in [(1280.0f32, 720.0f32), (1707.0, 960.0), (1920.0, 1080.0)] {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(res_w, res_h));
+        for font_px in [14.0f32, 20.0] {
+            for lang in UiLanguage::ALL {
+                let egui_ctx = egui::Context::default();
+                egui_ctx.set_fonts(fonts.clone());
+                let mut ui_state = EditorUiState::new();
+                ui_state.ui_lang = lang;
+                ui_state.set_font_size_px(font_px);
+                ui_state.select_bottom_tab(BottomDockTab::Fixtures);
+
+                let mut hud = FloatingHudRects::default();
+                let mut last_shapes = Vec::new();
+                for frame in 1..=3u64 {
+                    let out = egui_ctx.run(
+                        RawInput {
+                            screen_rect: Some(screen),
+                            ..Default::default()
+                        },
+                        |ctx| {
+                            crate::ui::apply_editor_visuals(ctx);
+                            apply_font_size_to_context(ctx, font_px);
+                            let mut data = EditorUiContext {
+                                session: &session,
+                                repo: &repo,
+                                designs: &[],
+                                armed_design_info: None,
+                                catalog: None,
+                                catalog_state: &catalog_state,
+                                icon_atlas: &mut atlas,
+                                icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                                frame_index: frame,
+                                mode: WorkspaceMode::Edit,
+                                tool: EditTool::Move,
+                                coord_space: CoordSpace::World,
+                                snap: SnapSettings::default(),
+                                active_ghost: None,
+                                options: &options,
+                                weather_catalog: &weather_catalog,
+                                env_locks: EnvUiLocks::default(),
+                                show_light_helpers: false,
+                                show_snap_grid: false,
+                                dpi_scale: 1.0,
+                                status_toast: None,
+                            };
+                            let mut cmds = Vec::new();
+                            hud = draw_floating_hud_measured(
+                                ctx,
+                                &mut ui_state,
+                                &mut data,
+                                &mut cmds,
+                                |_| {},
+                                None,
+                            );
+                        },
+                    );
+                    last_shapes = out.shapes;
+                }
+
+                let tag = format!("fixtures-auto {res_w:.0}x{res_h:.0}@{font_px:.0}px {lang:?}");
+                assert_floating_hud_disjoint(&hud, screen, BottomDockTab::Fixtures, &tag);
+                let overlay = hud.bottom_overlay.expect("fixtures overlay visible");
+                let no_dye_label = match lang {
+                    UiLanguage::Ko => "염색 없음",
+                    UiLanguage::En => "No Dye",
+                    UiLanguage::Ja => "染色なし",
+                };
+                let texts = collect_rendered_texts(&last_shapes);
+                let mut found_no_dye = 0usize;
+                for (text, rect, clip) in &texts {
+                    if !overlay.intersects(*rect) {
+                        continue;
+                    }
+                    let effective_right = clip.right().min(overlay.right());
+                    assert!(
+                        rect.right() <= effective_right + 2.5,
+                        "{tag}: text {text:?} clipped horizontally ({:.1} > {:.1})",
+                        rect.right(),
+                        effective_right
+                    );
+                    assert!(
+                        rect.bottom() <= overlay.bottom() + 1.0,
+                        "{tag}: text {text:?} clipped vertically at bottom ({:.1} > {:.1}, overlay={overlay:?}, clip={clip:?})",
+                        rect.bottom(),
+                        overlay.bottom()
+                    );
+                    assert!(
+                        rect.top() >= overlay.top() - 1.0,
+                        "{tag}: text {text:?} clipped vertically at top ({:.1} < {:.1})",
+                        rect.top(),
+                        overlay.top()
+                    );
+                    if text.contains(no_dye_label) {
+                        found_no_dye += 1;
+                    }
+                }
+                assert!(
+                    found_no_dye >= 2,
+                    "{tag}: expected both window & door '{no_dye_label}' controls inside overlay, found {found_no_dye}"
+                );
+            }
+        }
+    }
+}
+
+fn sample_design_summaries() -> Vec<DesignSummary> {
+    vec![
+        DesignSummary {
+            id: PresetId::new("cozy-loft").expect("valid"),
+            name: "Cozy Loft Fireplace".to_owned(),
+            scope: ZoneScope::Interior,
+            item_count: 6,
+            preview_catalog_ids: vec![10, 20, 30, 40],
+            updated_at_unix: 1_700_000_010,
+        },
+        DesignSummary {
+            id: PresetId::new("tea-table").expect("valid"),
+            name: "다실 테이블 세트".to_owned(),
+            scope: ZoneScope::Interior,
+            item_count: 3,
+            preview_catalog_ids: vec![10, 20],
+            updated_at_unix: 1_700_000_005,
+        },
+    ]
+}
+
+#[test]
+fn designs_drawer_crud_ui_zero_clip() {
+    let (_tmp, repo, mut session) = setup_test_session("designs_crud_ui");
+    let (id1, _) = session
+        .spawn_object(10, 1010, Transform3D::default(), 100)
+        .expect("spawn 1");
+    let (id2, _) = session
+        .spawn_object(
+            20,
+            1020,
+            Transform3D {
+                pos: [1.0, 0.0, 0.5],
+                rotation_rad: 0.0,
+            },
+            101,
+        )
+        .expect("spawn 2");
+    session.select(&[id1, id2], SelectionMode::Replace, true);
+
+    let sample_designs = sample_design_summaries();
+    let weather_catalog = WeatherCatalog::default();
+    let options = RenderOptions::default();
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let fonts = build_ui_font_definitions();
+
+    let mut prompt_state = EditorUiState::new();
+    prompt_state.open_save_design_prompt();
+    assert!(prompt_state.bottom_dock_open);
+    assert_eq!(prompt_state.bottom_tab, BottomDockTab::Designs);
+    assert!(prompt_state.designs.focus_new_name);
+
+    for lang in UiLanguage::ALL {
+        for font_px in [14.0f32, 20.0] {
+            let container = Rect::from_min_size(Pos2::ZERO, Vec2::new(760.0, 340.0));
+            for populated in [false, true] {
+                let ctx = egui::Context::default();
+                ctx.set_fonts(fonts.clone());
+                let mut ui_state = EditorUiState::new();
+                ui_state.ui_lang = lang;
+                ui_state.set_font_size_px(font_px);
+                if populated {
+                    ui_state.designs.rename_id = Some(sample_designs[0].id.clone());
+                    ui_state.designs.rename_buffer = sample_designs[0].name.clone();
+                    ui_state.designs.confirm_delete_id = Some(sample_designs[1].id.clone());
+                }
+                let designs_slice: &[DesignSummary] = if populated { &sample_designs } else { &[] };
+                let out = ctx.run(
+                    RawInput {
+                        screen_rect: Some(container),
+                        ..Default::default()
+                    },
+                    |egui_ctx| {
+                        crate::ui::apply_editor_visuals(egui_ctx);
+                        apply_font_size_to_context(egui_ctx, font_px);
+                        let mut data = EditorUiContext {
+                            session: &session,
+                            repo: &repo,
+                            designs: designs_slice,
+                            armed_design_info: None,
+                            catalog: None,
+                            catalog_state: &catalog_state,
+                            icon_atlas: &mut atlas,
+                            icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                            frame_index: 1,
+                            mode: WorkspaceMode::Edit,
+                            tool: EditTool::Move,
+                            coord_space: CoordSpace::World,
+                            snap: SnapSettings::default(),
+                            active_ghost: None,
+                            options: &options,
+                            weather_catalog: &weather_catalog,
+                            env_locks: EnvUiLocks::default(),
+                            show_light_helpers: false,
+                            show_snap_grid: false,
+                            dpi_scale: 1.0,
+                            status_toast: None,
+                        };
+                        let mut cmds = Vec::new();
+                        egui::CentralPanel::default().show(egui_ctx, |ui| {
+                            draw_designs_drawer(ui, &mut ui_state, &mut data, &mut cmds);
+                        });
+                    },
+                );
+                let tag = format!("designs pop={populated} px={font_px:.0} lang={lang:?}");
+                check_clipped_shapes_for_overflow(&out.shapes, container, &tag);
+            }
+        }
+    }
+}
+
+#[test]
+fn simplified_gizmo_bar_and_ghost_snap_toggle() {
+    let (_tmp, repo, session) = setup_test_session("gizmo_ghost_bar");
+    let sample_designs = sample_design_summaries();
+    let weather_catalog = WeatherCatalog::default();
+    let options = RenderOptions::default();
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let fonts = build_ui_font_definitions();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 900.0));
+
+    for lang in UiLanguage::ALL {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts.clone());
+        let mut ui_state = EditorUiState::new();
+        ui_state.ui_lang = lang;
+
+        let mut last_shapes = Vec::new();
+        for frame in 1..=2u64 {
+            let out = ctx.run(
+                RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |egui_ctx| {
+                    let mut data = EditorUiContext {
+                        session: &session,
+                        repo: &repo,
+                        designs: &sample_designs,
+                        armed_design_info: Some(("Cozy Loft Fireplace", 6)),
+                        catalog: None,
+                        catalog_state: &catalog_state,
+                        icon_atlas: &mut atlas,
+                        icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                        frame_index: frame,
+                        mode: WorkspaceMode::Edit,
+                        tool: EditTool::Move,
+                        coord_space: CoordSpace::World,
+                        snap: SnapSettings {
+                            grid_step: Some(0.25),
+                            angle_step_deg: Some(15.0),
+                            free_float: false,
+                        },
+                        active_ghost: Some(GhostState {
+                            catalog_id: 0,
+                            yaw_rad: 0.0,
+                            elev_y: 0.0,
+                            surface_snap: true,
+                        }),
+                        options: &options,
+                        weather_catalog: &weather_catalog,
+                        env_locks: EnvUiLocks::default(),
+                        show_light_helpers: false,
+                        show_snap_grid: false,
+                        dpi_scale: 1.0,
+                        status_toast: None,
+                    };
+                    let _ = draw_editor_workspace(egui_ctx, &mut ui_state, &mut data, |_| {}, None);
+                },
+            );
+            last_shapes = out.shapes;
+        }
+        let texts = collect_rendered_texts(&last_shapes);
+        let gizmo_word = lang.pick("기즈모", "Gizmo", "ギズモ");
+        let snap_word = lang.pick("표면스냅", "Surface Snap", "表面スナップ");
+        assert!(
+            texts.iter().any(|(t, _, _)| t == gizmo_word),
+            "{lang:?}: missing '{gizmo_word}' in {:?}",
+            texts.iter().map(|(t, _, _)| t.as_str()).collect::<Vec<_>>()
+        );
+        assert!(
+            !texts
+                .iter()
+                .any(|(t, _, _)| t == "1 선택" || t == "2 이동" || t == "3 회전")
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|(t, _, _)| t.contains("Cozy Loft Fireplace") && t.contains('6'))
+        );
+        let snap_hits: Vec<Rect> = texts
+            .iter()
+            .filter(|(t, _, _)| t == snap_word)
+            .map(|(_, r, _)| *r)
+            .collect();
+        assert_eq!(snap_hits.len(), 1);
+        assert!(snap_hits[0].top() > screen.height() * 0.5);
+        let click_pos = snap_hits[0].center();
+        let mut emitted = Vec::new();
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(click_pos),
+                    egui::Event::PointerButton {
+                        pos: click_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: click_pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |egui_ctx| {
+                let mut data = EditorUiContext {
+                    session: &session,
+                    repo: &repo,
+                    designs: &sample_designs,
+                    armed_design_info: Some(("Cozy Loft Fireplace", 6)),
+                    catalog: None,
+                    catalog_state: &catalog_state,
+                    icon_atlas: &mut atlas,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: 3,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Move,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings {
+                        grid_step: Some(0.25),
+                        angle_step_deg: Some(15.0),
+                        free_float: false,
+                    },
+                    active_ghost: Some(GhostState {
+                        catalog_id: 0,
+                        yaw_rad: 0.0,
+                        elev_y: 0.0,
+                        surface_snap: true,
+                    }),
+                    options: &options,
+                    weather_catalog: &weather_catalog,
+                    env_locks: EnvUiLocks::default(),
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    dpi_scale: 1.0,
+                    status_toast: None,
+                };
+                emitted = draw_editor_workspace(egui_ctx, &mut ui_state, &mut data, |_| {}, None)
+                    .commands;
+            },
+        );
+        assert!(
+            emitted.contains(&EditorUiCommand::SetSnapSettings(SnapSettings {
+                grid_step: Some(0.25),
+                angle_step_deg: Some(15.0),
+                free_float: true,
+            }))
+        );
     }
 }

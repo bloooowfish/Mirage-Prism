@@ -339,36 +339,24 @@ fn draw_tool_and_snap_controls(
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let tools = [
-        (
-            EditTool::Select,
-            lang.pick("1 선택", "1 Select", "1 選択"),
-            lang.pick(
-                "선택 · 마키 (1)",
-                "Select / Marquee (1)",
-                "選択・範囲選択 (1)",
-            ),
-        ),
-        (
-            EditTool::Move,
-            lang.pick("2 이동", "2 Move", "2 移動"),
-            lang.pick("이동 기즈모 (2)", "Move Gizmo (2)", "移動ギズモ (2)"),
-        ),
-        (
-            EditTool::Rotate,
-            lang.pick("3 회전", "3 Rotate", "3 回転"),
-            lang.pick("회전 기즈모 (3)", "Rotate Gizmo (3)", "回転ギズモ (3)"),
-        ),
-    ];
-    for (tool, label, tip) in tools {
-        let active = data.tool == tool;
-        if ui
-            .selectable_label(active, label)
-            .on_hover_text(tip)
-            .clicked()
-        {
-            commands.push(EditorUiCommand::SetTool(tool));
-        }
+    let gizmo_on = data.tool != EditTool::Select;
+    let gizmo_label = lang.pick("기즈모", "Gizmo", "ギズモ");
+    let gizmo_tip = lang.pick(
+        "통합 이동·회전 기즈모 표시/숨기기 (1)",
+        "Toggle unified move/rotate gizmo (1)",
+        "統合移動・回転ギズモの表示切替 (1)",
+    );
+    if ui
+        .selectable_label(gizmo_on, gizmo_label)
+        .on_hover_text(gizmo_tip)
+        .clicked()
+    {
+        let next = if gizmo_on {
+            EditTool::Select
+        } else {
+            EditTool::Move
+        };
+        commands.push(EditorUiCommand::SetTool(next));
     }
 
     draw_pill_divider(ui, ui.text_style_height(&egui::TextStyle::Body));
@@ -394,25 +382,6 @@ fn draw_tool_and_snap_controls(
 
     draw_grid_snap_popover(ui, lang, data.snap, data.show_snap_grid, commands);
     draw_angle_snap_popover(ui, lang, data.snap, commands);
-
-    let float_label = if data.snap.free_float {
-        lang.pick("자유부양", "Free", "浮かせ")
-    } else {
-        lang.pick("표면스냅", "Snap", "スナップ")
-    };
-    if ui
-        .selectable_label(data.snap.free_float, float_label)
-        .on_hover_text(lang.pick(
-            "배치 방식 전환: 자유부양 <-> 표면스냅 (V)",
-            "Toggle placement mode: Free Float <-> Surface Snap (V)",
-            "配置モード切替: 浮かせ <-> サーフェススナップ (V)",
-        ))
-        .clicked()
-    {
-        let mut next = data.snap;
-        next.free_float = !next.free_float;
-        commands.push(EditorUiCommand::SetSnapSettings(next));
-    }
 }
 
 fn draw_grid_snap_popover(

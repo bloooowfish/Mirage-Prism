@@ -13,7 +13,7 @@ const COLOR_AXIS_X: [u8; 4] = [235, 76, 76, 255];
 const COLOR_AXIS_Y: [u8; 4] = [82, 214, 102, 255];
 const COLOR_AXIS_Z: [u8; 4] = [78, 146, 248, 255];
 const COLOR_CENTER: [u8; 4] = [232, 236, 244, 255];
-const COLOR_ROTATE_RING: [u8; 4] = [88, 218, 134, 255];
+const COLOR_ROTATE_RING: [u8; 4] = [72, 214, 152, 255];
 const COLOR_HOVER: [u8; 4] = [255, 244, 168, 255];
 const COLOR_ACTIVE: [u8; 4] = [255, 220, 64, 255];
 
@@ -37,7 +37,7 @@ pub(crate) fn emit_gizmo(batcher: &mut PrimitiveBatcher, input: &GizmoDrawInput<
     }
     match input.tool {
         EditTool::Select => {}
-        EditTool::Move => emit_translate_gizmo(batcher, input),
+        EditTool::Move => emit_unified_gizmo(batcher, input),
         EditTool::Rotate => emit_rotate_gizmo(batcher, input),
     }
 }
@@ -76,7 +76,41 @@ fn axis_tangent_frame(axis: Vec3) -> (Vec3, Vec3) {
     (u, v)
 }
 
-fn emit_translate_gizmo(batcher: &mut PrimitiveBatcher, input: &GizmoDrawInput<'_>) {
+fn emit_unified_gizmo(batcher: &mut PrimitiveBatcher, input: &GizmoDrawInput<'_>) {
+    emit_active_axis_guide(batcher, input);
+    let ring_focused = input.active == Some(GizmoHandle::RotateYaw)
+        || input.hovered == Some(GizmoHandle::RotateYaw);
+    emit_plane_quads(batcher, input);
+    if ring_focused {
+        emit_axes_and_center(batcher, input);
+        emit_yaw_ring(batcher, input, false);
+    } else {
+        emit_yaw_ring(batcher, input, false);
+        emit_axes_and_center(batcher, input);
+    }
+}
+
+fn emit_active_axis_guide(batcher: &mut PrimitiveBatcher, input: &GizmoDrawInput<'_>) {
+    let Some((axis_idx, base_rgb)) = (match input.active {
+        Some(GizmoHandle::AxisX) => Some((0, COLOR_AXIS_X)),
+        Some(GizmoHandle::AxisY) => Some((1, COLOR_AXIS_Y)),
+        Some(GizmoHandle::AxisZ) => Some((2, COLOR_AXIS_Z)),
+        _ => None,
+    }) else {
+        return;
+    };
+    let basis = input.basis;
+    let axis = basis.axes[axis_idx].normalize_or(Vec3::X);
+    let extent = 5.0 * basis.scale;
+    let guide_color = [base_rgb[0], base_rgb[1], base_rgb[2], 150];
+    batcher.push_line(
+        basis.origin - axis * extent,
+        basis.origin + axis * extent,
+        guide_color,
+    );
+}
+
+fn emit_plane_quads(batcher: &mut PrimitiveBatcher, input: &GizmoDrawInput<'_>) {
     let basis = input.basis;
     let s = basis.scale;
     let signs = basis.quadrant_signs(input.camera_pos);
@@ -110,9 +144,9 @@ fn emit_translate_gizmo(batcher: &mut PrimitiveBatcher, input: &GizmoDrawInput<'
         let p3 = basis.origin + u * lo + v * hi;
 
         let fill_alpha = if input.active == Some(handle) || input.hovered == Some(handle) {
-            155
+            145
         } else {
-            88
+            68
         };
         let fill = handle_color(
             [base_rgb[0], base_rgb[1], base_rgb[2], fill_alpha],
@@ -121,7 +155,7 @@ fn emit_translate_gizmo(batcher: &mut PrimitiveBatcher, input: &GizmoDrawInput<'
             input.active,
         );
         let border = handle_color(
-            [base_rgb[0], base_rgb[1], base_rgb[2], 235],
+            [base_rgb[0], base_rgb[1], base_rgb[2], 225],
             handle,
             input.hovered,
             input.active,
@@ -132,6 +166,11 @@ fn emit_translate_gizmo(batcher: &mut PrimitiveBatcher, input: &GizmoDrawInput<'
         batcher.push_line(p2, p3, border);
         batcher.push_line(p3, p0, border);
     }
+}
+
+fn emit_axes_and_center(batcher: &mut PrimitiveBatcher, input: &GizmoDrawInput<'_>) {
+    let basis = input.basis;
+    let s = basis.scale;
 
     // Painter-sort the center sphere and 3 axes back-to-front so closer shafts overlap farther ones cleanly.
     let mut parts: [(f32, u8); 4] = [
@@ -166,7 +205,7 @@ fn emit_translate_gizmo(batcher: &mut PrimitiveBatcher, input: &GizmoDrawInput<'
                 emit_shaded_sphere(
                     batcher,
                     basis.origin,
-                    CENTER_SPHERE_RADIUS * s * 0.85,
+                    CENTER_SPHERE_RADIUS * s * 0.78,
                     center_color,
                 );
             }
@@ -186,8 +225,8 @@ fn emit_axis_arrow(
     let axis = basis.axes[axis_idx].normalize_or(Vec3::X);
     let color = handle_color(base_color, handle, input.hovered, input.active);
     let highlighted = input.hovered == Some(handle) || input.active == Some(handle);
-    let shaft_r = AXIS_SHAFT_RADIUS * s * if highlighted { 0.70 } else { 0.52 };
-    let cone_r = AXIS_CONE_RADIUS * s * if highlighted { 1.05 } else { 0.92 };
+    let shaft_r = AXIS_SHAFT_RADIUS * s * if highlighted { 0.62 } else { 0.44 };
+    let cone_r = AXIS_CONE_RADIUS * s * if highlighted { 1.05 } else { 0.88 };
     let p_start = basis.origin + axis * (AXIS_SHAFT_START * s);
     let p_end = basis.origin + axis * (AXIS_SHAFT_END * s);
     let p_tip = basis.origin + axis * (AXIS_TIP * s);
@@ -269,12 +308,27 @@ fn emit_shaded_sphere(batcher: &mut PrimitiveBatcher, center: Vec3, radius: f32,
 }
 
 fn emit_rotate_gizmo(batcher: &mut PrimitiveBatcher, input: &GizmoDrawInput<'_>) {
+    emit_yaw_ring(batcher, input, true);
+    emit_shaded_sphere(
+        batcher,
+        input.basis.origin,
+        CENTER_SPHERE_RADIUS * input.basis.scale * 0.55,
+        COLOR_CENTER,
+    );
+}
+
+fn emit_yaw_ring(batcher: &mut PrimitiveBatcher, input: &GizmoDrawInput<'_>, standalone: bool) {
     let basis = input.basis;
     let s = basis.scale;
     let major_r = ROTATE_RING_RADIUS * s;
     let highlighted = input.hovered == Some(GizmoHandle::RotateYaw)
         || input.active == Some(GizmoHandle::RotateYaw);
-    let tube_r = (if highlighted { 0.048 } else { 0.036 }) * s;
+    let tube_r = match (standalone, highlighted) {
+        (true, true) => 0.040 * s,
+        (true, false) => 0.028 * s,
+        (false, true) => 0.034 * s,
+        (false, false) => 0.022 * s,
+    };
     let ring_color = handle_color(
         COLOR_ROTATE_RING,
         GizmoHandle::RotateYaw,
@@ -324,26 +378,24 @@ fn emit_rotate_gizmo(batcher: &mut PrimitiveBatcher, input: &GizmoDrawInput<'_>)
         }
     }
 
-    // 45-degree compass ticks on the ring interior for visual snap feedback.
-    let tick_color = [235, 245, 255, if highlighted { 220 } else { 145 }];
+    // Crisp 45-degree compass ticks on the ring interior for visual snap feedback.
+    let tick_base = [228, 244, 248, if highlighted { 220 } else { 130 }];
+    let tick_color = handle_color(
+        tick_base,
+        GizmoHandle::RotateYaw,
+        input.hovered,
+        input.active,
+    );
     for k in 0..8 {
         let ang = TAU * (k as f32) / 8.0;
         let dir = ax * ang.cos() + az * ang.sin();
-        let inner = if k % 2 == 0 { 0.80 } else { 0.88 };
+        let inner = if k % 2 == 0 { 0.85 } else { 0.90 };
         batcher.push_line(
             basis.origin + dir * (major_r * inner),
             basis.origin + dir * (major_r * 0.96),
             tick_color,
         );
     }
-
-    // Center pivot dot
-    emit_shaded_sphere(
-        batcher,
-        basis.origin,
-        CENTER_SPHERE_RADIUS * s * 0.45,
-        COLOR_CENTER,
-    );
 }
 
 fn emit_rotate_angle_wedge(

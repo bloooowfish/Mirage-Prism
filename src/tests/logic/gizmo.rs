@@ -3,11 +3,13 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 use glam::{Quat, Vec3};
 
 use crate::editor::gizmo::{
-    GIZMO_SCALE_FACTOR, GIZMO_SCALE_MAX, GIZMO_SCALE_MIN, GizmoBasis, ROTATE_RING_RADIUS,
+    AXIS_TIP, GIZMO_SCALE_FACTOR, GIZMO_SCALE_MAX, GIZMO_SCALE_MIN, GizmoBasis, ROTATE_RING_RADIUS,
     ROTATE_TUBE_RADIUS, hit_test_gizmo, hit_test_gizmo_oriented, solve_axis_drag, solve_plane_drag,
     solve_yaw_drag,
 };
 use crate::editor::picking::PickRay;
+use crate::renderer::editor_overlay::gizmo::{GizmoDrawInput, emit_gizmo};
+use crate::renderer::editor_overlay::primitives::PrimitiveBatcher;
 use crate::window::arbitration::{EditTool, GizmoHandle};
 
 fn unit_basis(origin: Vec3) -> GizmoBasis {
@@ -115,26 +117,26 @@ fn hit_test_gizmo_select_returns_none_and_move_hits_all_handles() {
         assert_eq!(hit.handle, expected);
     }
 
-    // Quadrant plane quads XY, XZ, YZ.
+    // Quadrant plane quads XY, XZ, YZ (compact [0.19, 0.44] inside the rotation ring).
     let plane_cases = [
         (
             GizmoHandle::PlaneXY,
             PickRay {
-                origin: Vec3::new(0.37, 0.37, 4.0),
+                origin: Vec3::new(0.32, 0.32, 4.0),
                 dir: -Vec3::Z,
             },
         ),
         (
             GizmoHandle::PlaneXZ,
             PickRay {
-                origin: Vec3::new(0.37, 4.0, 0.37),
+                origin: Vec3::new(0.32, 4.0, 0.32),
                 dir: -Vec3::Y,
             },
         ),
         (
             GizmoHandle::PlaneYZ,
             PickRay {
-                origin: Vec3::new(4.0, 0.37, 0.37),
+                origin: Vec3::new(4.0, 0.32, 0.32),
                 dir: -Vec3::X,
             },
         ),
@@ -144,10 +146,35 @@ fn hit_test_gizmo_select_returns_none_and_move_hits_all_handles() {
         assert_eq!(hit.handle, expected);
     }
 
+    // Unified gizmo also hits the horizontal yaw rotation ring directly in EditTool::Move.
+    let diag = ROTATE_RING_RADIUS * FRAC_PI_4.cos();
+    let ring_cases = [
+        PickRay {
+            origin: Vec3::new(diag, 5.0, diag),
+            dir: -Vec3::Y,
+        },
+        PickRay {
+            origin: Vec3::new(-ROTATE_RING_RADIUS, 5.0, 0.0),
+            dir: -Vec3::Y,
+        },
+        PickRay {
+            origin: Vec3::new(0.0, 5.0, -ROTATE_RING_RADIUS),
+            dir: -Vec3::Y,
+        },
+        PickRay {
+            origin: Vec3::new(-diag, 0.0, 5.0),
+            dir: -Vec3::Z,
+        },
+    ];
+    for ray in ring_cases {
+        let hit = hit_test_gizmo(&ray, &basis, EditTool::Move).expect("unified yaw ring hit");
+        assert_eq!(hit.handle, GizmoHandle::RotateYaw);
+    }
+
     // Camera-oriented plane quad flips onto -X side when camera is on -X.
     let cam_neg_x = Vec3::new(-4.0, 4.0, 4.0);
     let neg_x_xy_ray = PickRay {
-        origin: Vec3::new(-0.37, 0.37, 4.0),
+        origin: Vec3::new(-0.32, 0.32, 4.0),
         dir: -Vec3::Z,
     };
     assert!(hit_test_gizmo(&neg_x_xy_ray, &basis, EditTool::Move).is_none());
@@ -184,26 +211,27 @@ fn hit_test_gizmo_select_returns_none_and_move_hits_all_handles() {
 fn hit_test_gizmo_move_priority_and_depth_override() {
     let basis = unit_basis(Vec3::ZERO);
 
-    // Looking straight down +X: arrow tip at x=1.05 is ~0.91 closer than center sphere -> AxisX wins.
+    // Looking straight down +X: arrow tip at x=AXIS_TIP is far closer than center sphere -> AxisX wins.
     let down_x = PickRay {
         origin: Vec3::new(5.0, 0.0, 0.0),
         dir: -Vec3::X,
     };
     let tip_hit = hit_test_gizmo(&down_x, &basis, EditTool::Move).expect("hit +X arrow tip");
     assert_eq!(tip_hit.handle, GizmoHandle::AxisX);
-    assert!((tip_hit.t - (5.0 - 1.05)).abs() < 1e-4);
+    assert!((tip_hit.t - (5.0 - AXIS_TIP)).abs() < 1e-4);
 
-    // Ray grazing the center-to-AxisX junction: both hit within close_eps -> center (PlaneXZ) wins.
+    // Oblique ray grazing both AxisX (slightly closer) and center sphere within close_eps -> center (PlaneXZ) wins.
+    let j_origin = Vec3::new(0.18, 0.0, 0.30);
     let junction = PickRay {
-        origin: Vec3::new(0.135, 0.0, 4.0),
-        dir: -Vec3::Z,
+        origin: j_origin,
+        dir: (Vec3::ZERO - j_origin).normalize(),
     };
     let junction_hit = hit_test_gizmo(&junction, &basis, EditTool::Move).expect("junction hit");
     assert_eq!(junction_hit.handle, GizmoHandle::PlaneXZ);
 
     // Oblique ray intersecting both PlaneXZ (front) and AxisX (slightly behind within close_eps): AxisX wins.
-    let origin = Vec3::new(0.4, 0.05, 0.5);
-    let target = Vec3::new(0.4, 0.0, 0.0);
+    let origin = Vec3::new(0.32, 0.04, 0.45);
+    let target = Vec3::new(0.32, 0.0, 0.0);
     let oblique = PickRay {
         origin,
         dir: (target - origin).normalize(),
@@ -211,6 +239,15 @@ fn hit_test_gizmo_move_priority_and_depth_override() {
     let axis_over_plane =
         hit_test_gizmo(&oblique, &basis, EditTool::Move).expect("axis beats close plane");
     assert_eq!(axis_over_plane.handle, GizmoHandle::AxisX);
+
+    // Overhead ray right where the yaw ring crosses +X shaft: AxisX wins over RotateYaw!
+    let ring_axis_cross = PickRay {
+        origin: Vec3::new(ROTATE_RING_RADIUS, 5.0, 0.0),
+        dir: -Vec3::Y,
+    };
+    let axis_over_ring =
+        hit_test_gizmo(&ring_axis_cross, &basis, EditTool::Move).expect("axis beats ring");
+    assert_eq!(axis_over_ring.handle, GizmoHandle::AxisX);
 }
 
 #[test]
@@ -232,11 +269,11 @@ fn hit_test_gizmo_rotate_yaw_ring_overhead_tolerance_and_edge_on() {
     assert_eq!(top_hit.handle, GizmoHandle::RotateYaw);
     assert!((top_hit.t - (5.0 - tube)).abs() < 1e-3);
 
-    // Inside tube tolerance (r + 0.11) hits; just outside (r + 0.15) misses; center hole misses.
+    // Inside tube tolerance hits; just outside misses; center hole misses.
     assert!(
         hit_test_gizmo(
             &PickRay {
-                origin: basis.origin + Vec3::new(r + 0.11, 5.0, 0.0),
+                origin: basis.origin + Vec3::new(r + tube * 0.85, 5.0, 0.0),
                 dir: -Vec3::Y,
             },
             &basis,
@@ -247,7 +284,7 @@ fn hit_test_gizmo_rotate_yaw_ring_overhead_tolerance_and_edge_on() {
     assert!(
         hit_test_gizmo(
             &PickRay {
-                origin: basis.origin + Vec3::new(r + 0.15, 5.0, 0.0),
+                origin: basis.origin + Vec3::new(r + tube * 1.25, 5.0, 0.0),
                 dir: -Vec3::Y,
             },
             &basis,
@@ -387,4 +424,131 @@ fn solve_yaw_drag_exact_sign_and_full_quadrant_wrap() {
         dir: -Vec3::Z,
     };
     assert!(solve_yaw_drag(&grazing, origin, Vec3::Z).is_none());
+}
+
+#[test]
+fn emit_unified_gizmo_draws_arrows_planes_yaw_ring_and_active_axis_guide() {
+    assert_eq!(EditTool::default(), EditTool::Move);
+    let basis = unit_basis(Vec3::new(1.0, 2.0, 3.0));
+    let cam = Vec3::new(4.0, 5.0, 7.0);
+
+    // EditTool::Select emits no geometry.
+    let mut select_batch = PrimitiveBatcher::default();
+    emit_gizmo(
+        &mut select_batch,
+        &GizmoDrawInput {
+            basis: &basis,
+            tool: EditTool::Select,
+            camera_pos: cam,
+            hovered: None,
+            active: None,
+            rotate_delta_rad: None,
+        },
+    );
+    assert!(select_batch.is_empty());
+
+    // EditTool::Rotate standalone reference counts.
+    let mut rotate_only = PrimitiveBatcher::default();
+    emit_gizmo(
+        &mut rotate_only,
+        &GizmoDrawInput {
+            basis: &basis,
+            tool: EditTool::Rotate,
+            camera_pos: cam,
+            hovered: None,
+            active: None,
+            rotate_delta_rad: None,
+        },
+    );
+    assert!(!rotate_only.triangles.is_empty());
+
+    // EditTool::Move (Unified Gizmo) emits BOTH move arrows/planes AND the yaw rotation ring!
+    let mut unified_idle = PrimitiveBatcher::default();
+    emit_gizmo(
+        &mut unified_idle,
+        &GizmoDrawInput {
+            basis: &basis,
+            tool: EditTool::Move,
+            camera_pos: cam,
+            hovered: None,
+            active: None,
+            rotate_delta_rad: None,
+        },
+    );
+    assert!(
+        unified_idle.triangles.len() > rotate_only.triangles.len() + 300,
+        "unified gizmo must emit arrows + planes + yaw ring together"
+    );
+    // Ring teal-emerald color AND all 3 axis colors are present in idle unified gizmo.
+    assert!(
+        unified_idle
+            .triangles
+            .iter()
+            .any(|v| v.color == [72, 214, 152, 255])
+    );
+    assert!(
+        unified_idle
+            .triangles
+            .iter()
+            .any(|v| v.color == [235, 76, 76, 255])
+    );
+    assert!(
+        unified_idle
+            .triangles
+            .iter()
+            .any(|v| v.color == [82, 214, 102, 255])
+    );
+    assert!(
+        unified_idle
+            .triangles
+            .iter()
+            .any(|v| v.color == [78, 146, 248, 255])
+    );
+    // Idle unified gizmo has 3 plane borders (12 lines) + 8 ring ticks = 20 lines (40 vertices) and no extended guide line.
+    assert_eq!(unified_idle.lines.len(), 40);
+
+    // Active axis drag emits the extended -5s..+5s axis guide line (alpha 150) for X, Y, Z.
+    for (handle, axis, expected_rgb) in [
+        (GizmoHandle::AxisX, Vec3::X, [235, 76, 76]),
+        (GizmoHandle::AxisY, Vec3::Y, [82, 214, 102]),
+        (GizmoHandle::AxisZ, Vec3::Z, [78, 146, 248]),
+    ] {
+        let mut active_batch = PrimitiveBatcher::default();
+        emit_gizmo(
+            &mut active_batch,
+            &GizmoDrawInput {
+                basis: &basis,
+                tool: EditTool::Move,
+                camera_pos: cam,
+                hovered: Some(handle),
+                active: Some(handle),
+                rotate_delta_rad: None,
+            },
+        );
+        assert_eq!(active_batch.lines.len(), unified_idle.lines.len() + 2);
+        let p0 = Vec3::from_array(active_batch.lines[0].pos);
+        let p1 = Vec3::from_array(active_batch.lines[1].pos);
+        assert!((p0 - (basis.origin - axis * 5.0)).length() < 1e-4);
+        assert!((p1 - (basis.origin + axis * 5.0)).length() < 1e-4);
+        assert_eq!(
+            active_batch.lines[0].color,
+            [expected_rgb[0], expected_rgb[1], expected_rgb[2], 150]
+        );
+    }
+
+    // Active RotateYaw drag with non-zero delta emits the golden angle-delta wedge.
+    let mut active_rot = PrimitiveBatcher::default();
+    emit_gizmo(
+        &mut active_rot,
+        &GizmoDrawInput {
+            basis: &basis,
+            tool: EditTool::Move,
+            camera_pos: cam,
+            hovered: Some(GizmoHandle::RotateYaw),
+            active: Some(GizmoHandle::RotateYaw),
+            rotate_delta_rad: Some(0.8),
+        },
+    );
+    assert!(active_rot.triangles.len() > unified_idle.triangles.len());
+    assert!(active_rot.lines.len() > unified_idle.lines.len());
 }

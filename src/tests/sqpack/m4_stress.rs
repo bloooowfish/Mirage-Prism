@@ -249,12 +249,15 @@ fn build_edit_overlay(
         hovered_owner: hovered,
         grid_y: Some(0.0),
         grid_step: 0.25,
-        ghost: ghost_cat.map(|catalog_id| GhostPreviewSpec {
-            catalog_id,
-            scope: ZoneScope::Interior,
-            world: Mat4::from_translation(gizmo_pos + Vec3::new(1.0, 0.0, 0.0)),
-            status: GhostVisualStatus::Valid,
-        }),
+        ghosts: ghost_cat
+            .into_iter()
+            .map(|catalog_id| GhostPreviewSpec {
+                catalog_id,
+                scope: ZoneScope::Interior,
+                world: Mat4::from_translation(gizmo_pos + Vec3::new(1.0, 0.0, 0.0)),
+                status: GhostVisualStatus::Valid,
+            })
+            .collect(),
         show_light_helpers: true,
         marquee_rect_px: Some(([16.0, 16.0], [160.0, 96.0])),
     }

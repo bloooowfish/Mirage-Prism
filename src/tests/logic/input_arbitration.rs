@@ -137,8 +137,13 @@ fn assert_effects_valid(effects: &[ArbitrationEffect]) {
 #[test]
 fn ui_capture_priority_owns_events_until_all_buttons_released() {
     let mut arb = InputArbitrator::default();
+    assert_eq!(EditTool::default(), EditTool::Move);
     assert_eq!(arb.mode(), WorkspaceMode::Edit);
-    assert_eq!(arb.tool(), EditTool::Select);
+    assert_eq!(arb.tool(), EditTool::Move);
+    assert_eq!(
+        InputArbitrator::new(WorkspaceMode::Edit).tool(),
+        EditTool::Move
+    );
     assert_eq!(arb.state(), InteractionState::Idle);
 
     let fx = arb.handle(mouse_down(

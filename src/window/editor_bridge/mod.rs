@@ -12,6 +12,8 @@ use windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext;
 
 pub(super) use self::commands::CommandDispatchEnv;
 pub(super) use self::viewport::ViewportEnv;
+#[cfg(test)]
+pub(crate) use self::viewport::step_fly_speed_half;
 
 use super::arbitration::{
     ArbitrationEvent, EditTool, GhostState, GizmoHandle, InputArbitrator, InteractionState,
@@ -26,6 +28,9 @@ use crate::catalog::{CatalogLoadState, CatalogLoader, HousingCatalog};
 use crate::editor::EditorSession;
 use crate::editor::clipboard::{build_clipboard_payload, decode_clipboard_json};
 use crate::editor::delta::SceneDelta;
+use crate::editor::designs::{
+    CustomDesign, DesignRepository, DesignSummary, instantiate_design_item_transform,
+};
 use crate::editor::document::{PresetDocument, Transform3D};
 use crate::editor::gizmo::GizmoBasis;
 use crate::editor::repo::{PresetRepository, current_unix_seconds};
@@ -120,6 +125,9 @@ impl AutosaveTracker {
 pub(super) struct EditorRuntime {
     pub session: EditorSession,
     pub repo: PresetRepository,
+    pub design_repo: DesignRepository,
+    pub designs: Vec<DesignSummary>,
+    pub armed_design: Option<CustomDesign>,
     pub catalog_loader: CatalogLoader,
     pub catalog: Option<Arc<HousingCatalog>>,
     excel_dropped: bool,
@@ -178,6 +186,8 @@ impl EditorRuntime {
             }));
         }
         let session = EditorSession::new(initial_preset);
+        let design_repo = DesignRepository::open(repo.root());
+        let designs = design_repo.list(Some(session.active_scope()));
         let mut autosave = AutosaveTracker::default();
         autosave.reset(session.history.current_revision());
         let mut arbitrator = InputArbitrator::new(WorkspaceMode::Edit);
@@ -186,6 +196,9 @@ impl EditorRuntime {
         Self {
             session,
             repo,
+            design_repo,
+            designs,
+            armed_design: None,
             catalog_loader,
             catalog: None,
             excel_dropped: false,
@@ -348,8 +361,9 @@ impl EditorRuntime {
             .iter()
             .map(|&id| SceneOwner::Placed(id))
             .collect();
-        let ghost = self.build_ghost_overlay_spec();
-        let show_grid = self.show_snap_grid || self.active_gizmo_drag.is_some() || ghost.is_some();
+        let ghosts = self.build_ghost_overlay_specs();
+        let show_grid =
+            self.show_snap_grid || self.active_gizmo_drag.is_some() || !ghosts.is_empty();
         let grid_y = show_grid.then_some(if let Some(h) = self.ghost_hover {
             h.world_pos.y
         } else if let Some(b) = gizmo_basis {
@@ -371,19 +385,49 @@ impl EditorRuntime {
             hovered_owner: self.hovered_owner,
             grid_y,
             grid_step: self.session.snap.grid_step.unwrap_or(0.25),
-            ghost,
+            ghosts,
             show_light_helpers: self.show_light_helpers,
             marquee_rect_px: self.active_marquee,
         }
     }
 
-    fn build_ghost_overlay_spec(&self) -> Option<GhostPreviewSpec> {
-        let ghost = self.active_ghost()?;
-        let hover = self.ghost_hover?;
+    pub(super) fn refresh_designs(&mut self) {
+        self.designs = self.design_repo.list(Some(self.session.active_scope()));
+    }
+
+    fn build_ghost_overlay_specs(&self) -> Vec<GhostPreviewSpec> {
+        let Some(ghost) = self.active_ghost() else {
+            return Vec::new();
+        };
+        let Some(hover) = self.ghost_hover else {
+            return Vec::new();
+        };
         let scope = self.session.active_scope();
+        let budget = self.session.budget_status(scope);
+        if let Some(design) = &self.armed_design {
+            let over_limit = budget.used.saturating_add(design.items.len()) > budget.limit;
+            let status = if !hover.valid {
+                GhostVisualStatus::Invalid
+            } else if over_limit {
+                GhostVisualStatus::OverLimit
+            } else {
+                GhostVisualStatus::Valid
+            };
+            let anchor = hover.world_pos.to_array();
+            return design
+                .items
+                .iter()
+                .map(|item| GhostPreviewSpec {
+                    catalog_id: item.catalog_id,
+                    scope,
+                    world: instantiate_design_item_transform(item, anchor, ghost.yaw_rad).to_mat4(),
+                    status,
+                })
+                .collect();
+        }
         let status = if !hover.valid {
             GhostVisualStatus::Invalid
-        } else if self.session.budget_status(scope).over_limit {
+        } else if budget.over_limit {
             GhostVisualStatus::OverLimit
         } else {
             GhostVisualStatus::Valid
@@ -393,12 +437,12 @@ impl EditorRuntime {
             rotation_rad: ghost.yaw_rad,
         }
         .to_mat4();
-        Some(GhostPreviewSpec {
+        vec![GhostPreviewSpec {
             catalog_id: ghost.catalog_id as u16,
             scope,
             world,
             status,
-        })
+        }]
     }
 
     pub(super) fn apply_deltas_and_sync(
@@ -438,6 +482,7 @@ impl EditorRuntime {
             self.active_marquee = None;
             self.ghost_hover = None;
             self.ghost_hover_dirty = false;
+            self.armed_design = None;
         }
     }
 
@@ -525,6 +570,8 @@ impl EditorRuntime {
         self.hovered_gizmo_handle = None;
         self.ghost_hover = None;
         self.ghost_hover_dirty = false;
+        self.armed_design = None;
+        self.refresh_designs();
         self.ui_state
             .set_recovery_prompt(recovery.map(|rec| RecoveryPromptState {
                 preset_id: rec.id,

@@ -11,16 +11,16 @@ pub const GIZMO_SCALE_MIN: f32 = 0.15;
 pub const GIZMO_SCALE_MAX: f32 = 25.0;
 
 /// Unscaled gizmo geometry proportions (multiplied by `GizmoBasis::scale`).
-pub const CENTER_SPHERE_RADIUS: f32 = 0.14;
-pub const AXIS_SHAFT_START: f32 = 0.14;
-pub const AXIS_SHAFT_END: f32 = 0.80;
-pub const AXIS_SHAFT_RADIUS: f32 = 0.065;
-pub const AXIS_CONE_RADIUS: f32 = 0.11;
-pub const AXIS_TIP: f32 = 1.05;
-pub const PLANE_QUAD_MIN: f32 = 0.22;
-pub const PLANE_QUAD_MAX: f32 = 0.52;
-pub const ROTATE_RING_RADIUS: f32 = 1.0;
-pub const ROTATE_TUBE_RADIUS: f32 = 0.12;
+pub const CENTER_SPHERE_RADIUS: f32 = 0.095;
+pub const AXIS_SHAFT_START: f32 = 0.11;
+pub const AXIS_SHAFT_END: f32 = 0.84;
+pub const AXIS_SHAFT_RADIUS: f32 = 0.048;
+pub const AXIS_CONE_RADIUS: f32 = 0.092;
+pub const AXIS_TIP: f32 = 1.08;
+pub const PLANE_QUAD_MIN: f32 = 0.19;
+pub const PLANE_QUAD_MAX: f32 = 0.44;
+pub const ROTATE_RING_RADIUS: f32 = 0.78;
+pub const ROTATE_TUBE_RADIUS: f32 = 0.085;
 
 const PRIORITY_CLOSE_FACTOR: f32 = 0.25;
 const PLANE_GRAZING_EPS: f32 = 1e-4;
@@ -98,9 +98,11 @@ pub struct GizmoHit {
 
 /// Analytic raycast against the active gizmo using positive-quadrant plane handles.
 ///
-/// For `EditTool::Move`, center-sphere hits map to `GizmoHandle::PlaneXZ` (horizontal floor drag)
-/// with tie-break priority `center > axis > plane` when hits are within `0.25 * scale`, and
-/// closest `t` otherwise.
+/// For `EditTool::Move` (Unified Gizmo), tests the center sphere (`GizmoHandle::PlaneXZ`),
+/// 3 axis arrows (`AxisX/Y/Z`), 3 plane quads (`PlaneXY/XZ/YZ`), and horizontal yaw rotation
+/// ring (`RotateYaw`) simultaneously with tie-break priority
+/// `center > axis > plane > rotate_ring` when hits are within `0.25 * scale`, and closest `t`
+/// otherwise.
 pub fn hit_test_gizmo(ray: &PickRay, basis: &GizmoBasis, tool: EditTool) -> Option<GizmoHit> {
     hit_test_gizmo_oriented(ray, basis, tool, None)
 }
@@ -125,7 +127,7 @@ pub fn hit_test_gizmo_oriented(
     };
     match tool {
         EditTool::Select => None,
-        EditTool::Move => hit_test_move_gizmo(&unit_ray, basis, camera_pos),
+        EditTool::Move => hit_test_unified_gizmo(&unit_ray, basis, camera_pos),
         EditTool::Rotate => hit_test_rotate_gizmo(&unit_ray, basis),
     }
 }
@@ -208,7 +210,7 @@ pub fn solve_yaw_drag(ray: &PickRay, origin: Vec3, start_vec_xz: Vec3) -> Option
     Some(delta)
 }
 
-fn hit_test_move_gizmo(
+fn hit_test_unified_gizmo(
     ray: &PickRay,
     basis: &GizmoBasis,
     camera_pos: Option<Vec3>,
@@ -283,40 +285,44 @@ fn hit_test_move_gizmo(
         }
     }
 
+    let rotate_hit = hit_test_rotate_gizmo(ray, basis);
     let center_hit = center_t.map(|t| GizmoHit {
         handle: GizmoHandle::PlaneXZ,
         t,
     });
-    select_prioritized_hit(center_hit, best_axis, best_plane, PRIORITY_CLOSE_FACTOR * s)
+    select_prioritized_hit(
+        center_hit,
+        best_axis,
+        best_plane,
+        rotate_hit,
+        PRIORITY_CLOSE_FACTOR * s,
+    )
 }
 
 fn select_prioritized_hit(
     center: Option<GizmoHit>,
     axis: Option<GizmoHit>,
     plane: Option<GizmoHit>,
+    rotate: Option<GizmoHit>,
     close_eps: f32,
 ) -> Option<GizmoHit> {
+    let move_candidates = [center, axis, plane];
     let mut min_t = f32::INFINITY;
-    for candidate in [center, axis, plane].into_iter().flatten() {
+    for candidate in move_candidates.into_iter().flatten() {
         min_t = min_t.min(candidate.t);
     }
-    if !min_t.is_finite() {
-        return None;
+    if min_t.is_finite() {
+        for candidate in move_candidates.into_iter().flatten() {
+            if candidate.t <= min_t + close_eps {
+                return Some(candidate);
+            }
+        }
+        return move_candidates
+            .into_iter()
+            .flatten()
+            .min_by(|a, b| a.t.total_cmp(&b.t));
     }
-    if let Some(hit) = center
-        && hit.t <= min_t + close_eps
-    {
-        return Some(hit);
-    }
-    if let Some(hit) = axis
-        && hit.t <= min_t + close_eps
-    {
-        return Some(hit);
-    }
-    [center, axis, plane]
-        .into_iter()
-        .flatten()
-        .min_by(|a, b| a.t.total_cmp(&b.t))
+    rotate
 }
 
 fn hit_test_rotate_gizmo(ray: &PickRay, basis: &GizmoBasis) -> Option<GizmoHit> {

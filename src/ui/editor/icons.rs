@@ -39,6 +39,7 @@ pub enum IconKind {
     Outliner,
     Fixtures,
     Presets,
+    Designs,
     RoleStructure,
     RoleWindowsDrapes,
     RoleLighting,
@@ -143,6 +144,7 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Co
         IconKind::Outliner => paint_outliner(painter, &c, color),
         IconKind::Fixtures => paint_fixtures(painter, &c),
         IconKind::Presets => paint_presets(painter, &c, color),
+        IconKind::Designs => paint_designs(painter, &c, color),
         IconKind::RoleStructure => paint_role_structure(painter, &c),
         IconKind::RoleWindowsDrapes => paint_role_windows(painter, &c),
         IconKind::RoleLighting => paint_role_lighting(painter, &c, color),
@@ -430,6 +432,27 @@ fn paint_presets(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
         fill: color.gamma_multiply(0.14),
         stroke: c.stroke.into(),
     }));
+}
+
+fn paint_designs(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    // Layered overlapping blocks representing a reusable composite furniture design
+    let back = c.rect(0.16, 0.16, 0.62, 0.62);
+    painter.rect_filled(back, CornerRadius::same(2), color.gamma_multiply(0.14));
+    painter.rect_stroke(
+        back,
+        CornerRadius::same(2),
+        c.stroke,
+        egui::StrokeKind::Middle,
+    );
+    let front = c.rect(0.38, 0.38, 0.84, 0.84);
+    painter.rect_filled(front, CornerRadius::same(2), color.gamma_multiply(0.24));
+    painter.rect_stroke(
+        front,
+        CornerRadius::same(2),
+        c.stroke,
+        egui::StrokeKind::Middle,
+    );
+    painter.circle_filled(c.pt(0.61, 0.61), (c.side * 0.06).max(1.1), color);
 }
 
 fn paint_role_structure(painter: &egui::Painter, c: &IconCanvas) {

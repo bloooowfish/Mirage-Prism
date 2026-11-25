@@ -57,7 +57,7 @@ pub struct EditorOverlayFrame {
     pub hovered_owner: Option<SceneOwner>,
     pub grid_y: Option<f32>,
     pub grid_step: f32,
-    pub ghost: Option<GhostPreviewSpec>,
+    pub ghosts: Vec<GhostPreviewSpec>,
     pub show_light_helpers: bool,
     pub marquee_rect_px: Option<([f32; 2], [f32; 2])>,
 }
@@ -66,7 +66,7 @@ impl Default for EditorOverlayFrame {
     fn default() -> Self {
         Self {
             active: false,
-            tool: EditTool::Select,
+            tool: EditTool::default(),
             gizmo_basis: None,
             hovered_handle: None,
             active_handle: None,
@@ -75,7 +75,7 @@ impl Default for EditorOverlayFrame {
             hovered_owner: None,
             grid_y: None,
             grid_step: 0.25,
-            ghost: None,
+            ghosts: Vec::new(),
             show_light_helpers: false,
             marquee_rect_px: None,
         }
@@ -385,7 +385,7 @@ fn render_overlay_passes(
     };
     render_selected_outline(renderer, &overlay.outline, &grouped_selected, vm)?;
 
-    if let Some(ghost_spec) = &frame.ghost {
+    if !frame.ghosts.is_empty() {
         let ctx = &renderer.gpu.ctx;
         // SAFETY: Targets and pipeline states belong to this device and stay live during ghost rendering.
         unsafe {
@@ -416,9 +416,12 @@ fn render_overlay_passes(
             light_clips,
             mdl_meta_cache,
         };
-        overlay
-            .ghost
-            .render_live(&mut ghost_io, vm.vp_unjittered, camera.pos, ghost_spec)?;
+        overlay.ghost.render_live_batch(
+            &mut ghost_io,
+            vm.vp_unjittered,
+            camera.pos,
+            &frame.ghosts,
+        )?;
     }
 
     overlay.depth_batcher.clear();

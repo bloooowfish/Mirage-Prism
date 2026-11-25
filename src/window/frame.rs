@@ -247,6 +247,12 @@ fn render_ui_pass(
     let mut editor_ctx = EditorUiContext {
         session: &state.editor.session,
         repo: &state.editor.repo,
+        designs: &state.editor.designs,
+        armed_design_info: state
+            .editor
+            .armed_design
+            .as_ref()
+            .map(|d| (d.name.as_str(), d.items.len())),
         catalog: catalog_ref.as_deref(),
         catalog_state: state.editor.catalog_loader.poll(),
         icon_atlas: &mut state.editor.icon_atlas,

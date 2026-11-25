@@ -33,6 +33,8 @@ use crate::ui::editor::clamp_font_size;
 use crate::ui::{UiOverlay, WindowCommand};
 
 use self::editor_bridge::EditorRuntime;
+#[cfg(test)]
+pub(crate) use self::editor_bridge::step_fly_speed_half;
 pub(crate) use input::SprintState;
 use native::NativeWindow;
 

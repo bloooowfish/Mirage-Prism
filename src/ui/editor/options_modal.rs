@@ -1641,11 +1641,11 @@ fn keybind_rows(
         ),
         (wheel_keys, wheel_desc),
         (
-            &["1", "2", "3"],
+            &["1"],
             lang.pick(
-                "선택 / 이동 / 회전 도구",
-                "Select / Move / Rotate tool",
-                "選択 / 移動 / 回転ツール",
+                "통합 이동·회전 기즈모 표시/숨기기",
+                "Toggle unified move/rotate gizmo",
+                "統合移動・回転ギズモの表示切替",
             ),
         ),
         (

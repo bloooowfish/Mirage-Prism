@@ -825,7 +825,7 @@ fn draw_single_header_card(
     obj: &PlacedObject,
     entry: Option<&FurnitureEntry>,
     is_locked: bool,
-    state: &EditorUiState,
+    state: &mut EditorUiState,
     data: &mut EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
@@ -860,6 +860,26 @@ fn draw_single_header_card(
             state.ui_lang,
             commands,
         );
+
+        ui.add_space(4.0);
+        let save_h = (state.font_size_px + 7.0).round().clamp(21.0, 27.0);
+        let lang = state.ui_lang;
+        if draw_raised_button(
+            ui,
+            Vec2::new(ui.available_width(), save_h),
+            RaisedButton::normal(lang.pick("디자인 저장", "Save Design", "デザイン保存"))
+                .with_icon(IconKind::Designs, GLASS_ACCENT)
+                .with_small_text(true)
+                .with_tooltip(lang.pick(
+                    "현재 선택 가구를 조합 가구 디자인으로 저장",
+                    "Save selected furniture as a custom design",
+                    "選択した家具をカスタムデザインとして保存",
+                )),
+        )
+        .clicked()
+        {
+            state.open_save_design_prompt();
+        }
     });
 }
 
@@ -1789,8 +1809,7 @@ fn draw_multi_inspector(
         count,
         locked_count,
         !editable_ids.is_empty(),
-        state.font_size_px,
-        state.ui_lang,
+        state,
         commands,
     );
     ui.add_space(6.0);
@@ -1806,10 +1825,11 @@ fn draw_multi_header_card(
     count: usize,
     locked_count: usize,
     has_editable: bool,
-    font_size_px: f32,
-    lang: UiLanguage,
+    state: &mut EditorUiState,
     commands: &mut Vec<EditorUiCommand>,
 ) {
+    let font_size_px = state.font_size_px;
+    let lang = state.ui_lang;
     section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         let sel_title = match lang {
@@ -1924,6 +1944,25 @@ fn draw_multi_header_card(
                 commands.push(EditorUiCommand::DeleteSelected);
             }
         });
+
+        ui.add_space(4.0);
+        if draw_raised_button(
+            ui,
+            Vec2::new(avail_w, btn_h),
+            RaisedButton::normal(lang.pick("디자인 저장", "Save Design", "デザイン保存"))
+                .with_icon(IconKind::Designs, GLASS_ACCENT)
+                .with_tone(ButtonTone::Selected)
+                .with_small_text(true)
+                .with_tooltip(lang.pick(
+                    "선택한 조합 가구를 커스텀 디자인으로 저장",
+                    "Save selected combination as a custom design",
+                    "選択した家具の組み合わせをカスタムデザインとして保存",
+                )),
+        )
+        .clicked()
+        {
+            state.open_save_design_prompt();
+        }
     });
 }
 

@@ -12,15 +12,15 @@ use super::{
     BottomDockTab, DEFAULT_FONT_SIZE_PX, DebugTabDrawer, EditorUiCommand, EditorUiContext,
     EditorUiState, GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER, GLASS_BTN_HOVER, GLASS_BTN_STROKE,
     GLASS_CARD_SELECTED, GLASS_HUD_BG, GLASS_MUTED, GLASS_OVERLAY_BG, GLASS_TEXT, LeftDrawerTab,
-    RightDockTab, catalog_drawer, clamp_font_size, fixtures_drawer, inspector_panel,
-    outliner_drawer, panel_frame, presets_drawer, top_bar,
+    RightDockTab, catalog_drawer, clamp_font_size, designs_drawer, fixtures_drawer,
+    inspector_panel, outliner_drawer, panel_frame, presets_drawer, top_bar,
 };
 
 const HUD_EDGE_MARGIN: f32 = 10.0;
 const HUD_BOTTOM_MARGIN: f32 = 12.0;
 const HUD_CARD_GAP: f32 = 8.0;
 const OVERLAY_GAP: f32 = 10.0;
-const RAIL_BTN_SIDE: f32 = 29.0;
+const RAIL_BTN_SIDE: f32 = 28.0;
 const STRIP_BTN_SIDE: f32 = 28.0;
 
 #[cfg(test)]
@@ -142,15 +142,22 @@ pub(crate) fn draw_floating_hud_measured(
         .map_or(utility_strip.bottom(), |r| r.bottom());
 
     if state.bottom_dock_open {
-        let overlay_rect = compute_bottom_overlay_rect(
+        let layout = BottomOverlayInputs {
             screen,
+            top_left_pill,
             category_rail,
             utility_strip,
-            right_slots.right_card_left,
+            right_card_left: right_slots.right_card_left,
             actual_right_hud_bottom,
-            state.right_dock_open,
-        );
-        let rendered = draw_bottom_overlay(ctx, overlay_rect, state, data, commands);
+            right_dock_open: state.right_dock_open,
+        };
+        let rendered = if state.bottom_tab == BottomDockTab::Fixtures {
+            let geom = compute_fixtures_overlay_geom(&layout);
+            draw_fixtures_bottom_overlay(ctx, geom, state, data, commands)
+        } else {
+            let overlay_rect = compute_bottom_overlay_rect(&layout);
+            draw_bottom_overlay(ctx, overlay_rect, state, data, commands)
+        };
         rects.bottom_overlay = Some(rendered);
     }
 
@@ -242,36 +249,70 @@ fn compute_right_hud_slots(
     }
 }
 
-fn compute_bottom_overlay_rect(
+#[derive(Clone, Copy)]
+struct BottomOverlayInputs {
     screen: Rect,
+    top_left_pill: Rect,
     category_rail: Rect,
     utility_strip: Rect,
     right_card_left: f32,
     actual_right_hud_bottom: f32,
     right_dock_open: bool,
-) -> Rect {
-    let screen_w = screen.width().max(320.0);
-    let screen_h = screen.height().max(320.0);
+}
+
+#[derive(Clone, Copy)]
+struct AutoHeightBottomGeom {
+    left: f32,
+    bottom: f32,
+    width: f32,
+    max_outer_h: f32,
+}
+
+fn compute_overlay_width(inputs: &BottomOverlayInputs, worst_top: f32) -> (f32, f32) {
+    let screen_w = inputs.screen.width().max(320.0);
+    let overlay_left = inputs.category_rail.right() + OVERLAY_GAP;
+    let focused_max_w = (screen_w * 0.68).clamp(520.0, 880.0);
+
+    let mut overlay_right =
+        (overlay_left + focused_max_w).min(inputs.screen.right() - HUD_EDGE_MARGIN);
+    if inputs.right_dock_open && inputs.actual_right_hud_bottom + HUD_CARD_GAP > worst_top {
+        overlay_right = overlay_right.min(inputs.right_card_left - OVERLAY_GAP);
+    } else if inputs.utility_strip.bottom() + HUD_CARD_GAP > worst_top {
+        overlay_right = overlay_right.min(inputs.utility_strip.left() - OVERLAY_GAP);
+    }
+    let overlay_w = (overlay_right - overlay_left).max(260.0);
+    (overlay_left, overlay_w)
+}
+
+fn compute_bottom_overlay_rect(inputs: &BottomOverlayInputs) -> Rect {
+    let screen_h = inputs.screen.height().max(320.0);
     let overlay_h = (screen_h * 0.40)
         .clamp(236.0, 376.0)
         .min((screen_h - 96.0).max(160.0));
-    let overlay_bottom = screen.bottom() - HUD_BOTTOM_MARGIN;
+    let overlay_bottom = inputs.screen.bottom() - HUD_BOTTOM_MARGIN;
     let overlay_top = overlay_bottom - overlay_h;
-    let overlay_left = category_rail.right() + OVERLAY_GAP;
-    let focused_max_w = (screen_w * 0.68).clamp(520.0, 880.0);
-
-    let mut overlay_right = (overlay_left + focused_max_w).min(screen.right() - HUD_EDGE_MARGIN);
-    if right_dock_open && actual_right_hud_bottom + HUD_CARD_GAP > overlay_top {
-        overlay_right = overlay_right.min(right_card_left - OVERLAY_GAP);
-    } else if utility_strip.bottom() + HUD_CARD_GAP > overlay_top {
-        overlay_right = overlay_right.min(utility_strip.left() - OVERLAY_GAP);
-    }
-
-    let overlay_w = (overlay_right - overlay_left).max(260.0);
+    let (overlay_left, overlay_w) = compute_overlay_width(inputs, overlay_top);
     Rect::from_min_size(
         Pos2::new(overlay_left, overlay_top),
         Vec2::new(overlay_w, overlay_h),
     )
+}
+
+fn compute_fixtures_overlay_geom(inputs: &BottomOverlayInputs) -> AutoHeightBottomGeom {
+    let screen_h = inputs.screen.height().max(320.0);
+    let overlay_bottom = inputs.screen.bottom() - HUD_BOTTOM_MARGIN;
+    let top_clear = inputs.top_left_pill.bottom() + HUD_CARD_GAP;
+    let max_outer_h = (screen_h * 0.74)
+        .clamp(320.0, (screen_h - 84.0).max(200.0))
+        .min((overlay_bottom - top_clear).max(200.0));
+    let worst_top = overlay_bottom - max_outer_h;
+    let (left, width) = compute_overlay_width(inputs, worst_top);
+    AutoHeightBottomGeom {
+        left,
+        bottom: overlay_bottom,
+        width,
+        max_outer_h,
+    }
 }
 
 fn draw_top_left_pill(
@@ -309,11 +350,13 @@ fn draw_category_launcher_rail(
 ) -> Rect {
     let lang = state.ui_lang;
     let catalog_open = state.bottom_dock_open && state.bottom_tab == BottomDockTab::Catalog;
+    let designs_open = state.bottom_dock_open && state.bottom_tab == BottomDockTab::Designs;
     let btn_size = Vec2::splat(RAIL_BTN_SIDE);
     let frame = hud_rail_frame();
     let pad_y = frame.total_margin().sum().y;
-    let item_count = (CatalogRole::ALL.len() + 2) as f32;
-    let rail_h = item_count * RAIL_BTN_SIDE + 7.0 + item_count * 3.0 + pad_y;
+    let spacing_y = 2.0;
+    let item_count = (CatalogRole::ALL.len() + 3) as f32;
+    let rail_h = item_count * RAIL_BTN_SIDE + 7.0 + item_count * spacing_y + pad_y;
     let pos = Pos2::new(
         screen.left() + HUD_EDGE_MARGIN,
         (screen.bottom() - HUD_BOTTOM_MARGIN - rail_h).max(screen.top() + HUD_EDGE_MARGIN),
@@ -325,7 +368,7 @@ fn draw_category_launcher_rail(
         .interactable(true)
         .show(ctx, |ui| {
             frame.show(ui, |ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(0.0, 3.0);
+                ui.spacing_mut().item_spacing = Vec2::new(0.0, spacing_y);
                 let search_active =
                     catalog_open && !state.catalog.favorites_only && state.catalog.role.is_none();
                 if selectable_icon_button(
@@ -358,6 +401,23 @@ fn draw_category_launcher_rail(
                 .clicked()
                 {
                     state.toggle_catalog_favorites();
+                }
+
+                if selectable_icon_button(
+                    ui,
+                    designs_open,
+                    IconKind::Designs,
+                    btn_size,
+                    GLASS_TEXT,
+                    lang.pick(
+                        "조합 가구 디자인",
+                        "Custom Furniture Designs",
+                        "カスタム家具デザイン",
+                    ),
+                )
+                .clicked()
+                {
+                    state.toggle_bottom_tab(BottomDockTab::Designs);
                 }
 
                 draw_rail_divider(ui, RAIL_BTN_SIDE);
@@ -911,6 +971,58 @@ fn draw_floating_panel_header(
     );
 }
 
+fn draw_fixtures_bottom_overlay(
+    ctx: &egui::Context,
+    geom: AutoHeightBottomGeom,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) -> Rect {
+    let frame = overlay_panel_frame();
+    let margin = frame.total_margin().sum();
+    let inner_w = (geom.width - margin.x).max(40.0);
+    let max_inner_h = (geom.max_outer_h - margin.y).max(120.0);
+    let area = egui::Area::new(egui::Id::new("mp_hud_bottom_overlay_fixtures"))
+        .fixed_pos(Pos2::new(geom.left, geom.bottom))
+        .pivot(Align2::LEFT_BOTTOM)
+        .constrain(false)
+        .interactable(true)
+        .show(ctx, |ui| {
+            frame.show(ui, |ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                let start = ui.cursor().min;
+                let max_rect = Rect::from_min_size(start, Vec2::new(inner_w, max_inner_h));
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(max_rect)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                child.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                child.set_width(inner_w);
+                child.set_max_width(inner_w);
+                child.set_max_height(max_inner_h);
+                child.set_clip_rect(child.clip_rect().intersect(max_rect));
+
+                let start_y = child.cursor().top();
+                draw_bottom_overlay_header(&mut child, state);
+                child.add_space(4.0);
+                let header_h = (child.cursor().top() - start_y).max(0.0);
+                let scroll_max_h = (max_inner_h - header_h).max(120.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("mp_fixtures_scroll")
+                    .max_height(scroll_max_h)
+                    .auto_shrink([false, true])
+                    .show(&mut child, |ui| {
+                        ui.set_width(inner_w);
+                        fixtures_drawer::draw_fixtures_contents(ui, state, data, commands);
+                    });
+                let used_h = child.min_rect().height().clamp(1.0, max_inner_h);
+                ui.allocate_space(Vec2::new(inner_w, used_h));
+            });
+        });
+    area.response.rect
+}
+
 fn draw_bottom_overlay(
     ctx: &egui::Context,
     rect: Rect,
@@ -929,6 +1041,9 @@ fn draw_bottom_overlay(
             match state.bottom_tab {
                 BottomDockTab::Catalog => {
                     catalog_drawer::draw_catalog_drawer(ui, state, data, commands);
+                }
+                BottomDockTab::Designs => {
+                    designs_drawer::draw_designs_drawer(ui, state, data, commands);
                 }
                 BottomDockTab::Fixtures => {
                     fixtures_drawer::draw_fixtures_drawer(ui, state, data, commands);
@@ -952,6 +1067,15 @@ fn draw_bottom_overlay_header(ui: &mut egui::Ui, state: &mut EditorUiState) {
                 "가구 카탈로그 (Ctrl+2 / Ctrl+F)",
                 "Furniture Catalog (Ctrl+2 / Ctrl+F)",
                 "家具カタログ (Ctrl+2 / Ctrl+F)",
+            ),
+        ),
+        (
+            BottomDockTab::Designs,
+            lang.pick("디자인", "Designs", "デザイン"),
+            lang.pick(
+                "조합 가구 디자인 저장 및 배치",
+                "Save and place custom furniture designs",
+                "組み合わせ家具デザインの保存・配置",
             ),
         ),
         (
@@ -1204,7 +1328,7 @@ fn hud_rail_frame() -> Frame {
         .fill(GLASS_HUD_BG)
         .stroke(Stroke::new(1.0, GLASS_BORDER))
         .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(6, 6))
+        .inner_margin(Margin::symmetric(6, 5))
 }
 
 fn overlay_panel_frame() -> Frame {

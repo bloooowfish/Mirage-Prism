@@ -23,8 +23,8 @@ pub enum WorkspaceMode {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EditTool {
-    #[default]
     Select,
+    #[default]
     Move,
     Rotate,
 }
@@ -248,7 +248,7 @@ impl InputArbitrator {
     pub fn new(mode: WorkspaceMode) -> Self {
         Self {
             mode,
-            tool: EditTool::Select,
+            tool: EditTool::default(),
             state: InteractionState::Idle,
             wheel_mode: WheelMode::FlySpeed,
             next_tx_id: 1,

@@ -1,4 +1,5 @@
 pub mod catalog_drawer;
+pub mod designs_drawer;
 pub mod dye_picker;
 pub mod fixtures_drawer;
 pub(crate) mod floating_hud;
@@ -21,6 +22,7 @@ use crate::catalog::types::{CatalogRole, PlacementCategory};
 use crate::catalog::{CatalogLoadState, HousingCatalog};
 use crate::db::{EstateSummaryRow, FurnitureObjectData, StoredHouseInterior};
 use crate::editor::EditorSession;
+use crate::editor::designs::DesignSummary;
 use crate::editor::document::{PlacedObject, PresetId, Transform3D};
 use crate::editor::repo::{PresetRepository, PresetSort, TrashEntry};
 use crate::editor::selection::SelectionMode;
@@ -135,6 +137,7 @@ pub enum LeftDrawerTab {
 pub enum BottomDockTab {
     #[default]
     Catalog,
+    Designs,
     Fixtures,
     Presets,
 }
@@ -373,6 +376,16 @@ pub struct FixturesDrawerState {
     pub door_stain_search: String,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct DesignsDrawerState {
+    pub search: String,
+    pub new_name: String,
+    pub rename_id: Option<PresetId>,
+    pub rename_buffer: String,
+    pub confirm_delete_id: Option<PresetId>,
+    pub focus_new_name: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct ActiveSingleDrag {
     pub object_id: ObjectId,
@@ -436,6 +449,7 @@ pub struct EditorUiState {
     pub quit_confirm_open: bool,
     pub presets: PresetsDrawerState,
     pub catalog: CatalogDrawerState,
+    pub designs: DesignsDrawerState,
     pub outliner: OutlinerDrawerState,
     pub fixtures: FixturesDrawerState,
     pub inspector: InspectorPanelState,
@@ -479,6 +493,7 @@ impl EditorUiState {
                 ..PresetsDrawerState::default()
             },
             catalog: CatalogDrawerState::default(),
+            designs: DesignsDrawerState::default(),
             outliner: OutlinerDrawerState::default(),
             fixtures: FixturesDrawerState::default(),
             inspector: InspectorPanelState::default(),
@@ -584,6 +599,14 @@ impl EditorUiState {
         self.bottom_tab = BottomDockTab::Catalog;
         self.bottom_dock_open = true;
         self.focus_catalog_search = true;
+    }
+
+    pub fn open_save_design_prompt(&mut self) {
+        self.bottom_tab = BottomDockTab::Designs;
+        self.bottom_dock_open = true;
+        self.designs.focus_new_name = true;
+        self.designs.rename_id = None;
+        self.designs.confirm_delete_id = None;
     }
 
     pub fn toggle_catalog_favorites(&mut self) {
@@ -729,6 +752,8 @@ impl EditorUiState {
 pub struct EditorUiContext<'a> {
     pub session: &'a EditorSession,
     pub repo: &'a PresetRepository,
+    pub designs: &'a [DesignSummary],
+    pub armed_design_info: Option<(&'a str, usize)>,
     pub catalog: Option<&'a HousingCatalog>,
     pub catalog_state: &'a CatalogLoadState,
     pub icon_atlas: &'a mut IconAtlasCache,
@@ -828,6 +853,18 @@ pub enum EditorUiCommand {
         item_id: u32,
     },
     CancelPlacementGhost,
+
+    // Custom Designs (조합 가구)
+    SaveCustomDesign {
+        name: String,
+    },
+    OverwriteCustomDesign(PresetId),
+    RenameCustomDesign {
+        id: PresetId,
+        new_name: String,
+    },
+    DeleteCustomDesign(PresetId),
+    ArmDesignGhost(PresetId),
 
     // Selection & Outliner
     SelectObjects {
@@ -1071,35 +1108,40 @@ fn draw_ghost_hint_pill(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let scope = data.session.active_scope();
-    let item_name = data
-        .catalog
-        .and_then(|c| c.furniture_by_catalog(scope, ghost.catalog_id as u16))
-        .map(|e| e.name.as_str())
-        .unwrap_or_else(|| lang.pick("가구", "Item", "家具"));
-    let snap_label = if ghost.surface_snap {
-        lang.pick("표면 스냅", "Surface Snap", "サーフェススナップ")
+    let placing_text = if let Some((name, count)) = data.armed_design_info {
+        match lang {
+            UiLanguage::Ko => format!("배치 중: {name} ({count}개 · 그룹)"),
+            UiLanguage::En => format!("Placing: {name} ({count} items · Group)"),
+            UiLanguage::Ja => format!("配置中: {name} ({count}個・グループ)"),
+        }
     } else {
-        lang.pick("자유 높이", "Free Height", "自由高度")
+        let item_name = data
+            .catalog
+            .and_then(|c| c.furniture_by_catalog(scope, ghost.catalog_id as u16))
+            .map(|e| e.name.as_str())
+            .unwrap_or_else(|| lang.pick("가구", "Item", "家具"));
+        match lang {
+            UiLanguage::Ko => format!("배치 중: {item_name}"),
+            UiLanguage::En => format!("Placing: {item_name}"),
+            UiLanguage::Ja => format!("配置中: {item_name}"),
+        }
     };
+    let surface_snap_on = !data.snap.free_float;
+    let snap_btn_label = if surface_snap_on {
+        lang.pick("표면스냅", "Surface Snap", "表面スナップ")
+    } else {
+        lang.pick("자유부양", "Free Float", "自由配置")
+    };
+    let snap_btn_tip = lang.pick(
+        "표면스냅: 바닥·테이블·가구 표면에 자동 부착\n자유부양: Alt+휠로 고정한 높이에 자유 배치 (V)",
+        "Surface Snap: raycast onto floors, tables, and furniture\nFree Float: place at fixed Alt+Wheel elevation plane (V)",
+        "表面スナップ: 床・テーブル・家具表面に自動吸着\n自由配置: Alt+ホイールで固定した高さに配置 (V)",
+    );
     let yaw_deg = ghost.yaw_rad.to_degrees();
-    let placing_text = match lang {
-        UiLanguage::Ko => format!("배치 중: {item_name}"),
-        UiLanguage::En => format!("Placing: {item_name}"),
-        UiLanguage::Ja => format!("配置中: {item_name}"),
-    };
     let metrics_text = match lang {
-        UiLanguage::Ko => format!(
-            "각도 {yaw_deg:.0}° · 높이 {:.2} · {snap_label}",
-            ghost.elev_y
-        ),
-        UiLanguage::En => format!(
-            "Yaw {yaw_deg:.0}° · Height {:.2} · {snap_label}",
-            ghost.elev_y
-        ),
-        UiLanguage::Ja => format!(
-            "角度 {yaw_deg:.0}° · 高さ {:.2} · {snap_label}",
-            ghost.elev_y
-        ),
+        UiLanguage::Ko => format!("각도 {yaw_deg:.0}° · 높이 {:.2}", ghost.elev_y),
+        UiLanguage::En => format!("Yaw {yaw_deg:.0}° · Height {:.2}", ghost.elev_y),
+        UiLanguage::Ja => format!("角度 {yaw_deg:.0}° · 高さ {:.2}", ghost.elev_y),
     };
     let controls_hint = lang.pick(
         "R 회전 · Shift 연속배치 · Alt+휠 높이 · Esc 취소",
@@ -1118,6 +1160,36 @@ fn draw_ghost_hint_pill(
                 ui.horizontal(|ui| {
                     ui.colored_label(GLASS_ACCENT, placing_text);
                     ui.separator();
+                    let snap_btn = egui::Button::new(
+                        egui::RichText::new(snap_btn_label).small().strong().color(
+                            if surface_snap_on {
+                                GLASS_ACCENT
+                            } else {
+                                GLASS_AMBER
+                            },
+                        ),
+                    )
+                    .fill(if surface_snap_on {
+                        GLASS_CARD_SELECTED
+                    } else {
+                        rgba_glass(68, 52, 24, 210)
+                    })
+                    .stroke(Stroke::new(
+                        1.0,
+                        if surface_snap_on {
+                            GLASS_ACCENT
+                        } else {
+                            GLASS_AMBER
+                        },
+                    ))
+                    .corner_radius(CornerRadius::same(4))
+                    .small();
+                    if ui.add(snap_btn).on_hover_text(snap_btn_tip).clicked() {
+                        commands.push(EditorUiCommand::SetSnapSettings(SnapSettings {
+                            free_float: !data.snap.free_float,
+                            ..data.snap
+                        }));
+                    }
                     ui.small(metrics_text);
                     ui.separator();
                     ui.small(controls_hint);

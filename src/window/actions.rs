@@ -493,10 +493,15 @@ fn handle_edit_bare_letter(
 ) {
     match key {
         b'1' => {
+            let next = if state.editor.arbitrator.tool() == EditTool::Select {
+                EditTool::Move
+            } else {
+                EditTool::Select
+            };
             let _ = state
                 .editor
                 .arbitrator
-                .handle(ArbitrationEvent::SetTool(EditTool::Select));
+                .handle(ArbitrationEvent::SetTool(next));
         }
         b'2' => {
             let _ = state
@@ -505,10 +510,15 @@ fn handle_edit_bare_letter(
                 .handle(ArbitrationEvent::SetTool(EditTool::Move));
         }
         b'3' => {
+            let next = if state.editor.arbitrator.tool() == EditTool::Rotate {
+                EditTool::Move
+            } else {
+                EditTool::Rotate
+            };
             let _ = state
                 .editor
                 .arbitrator
-                .handle(ArbitrationEvent::SetTool(EditTool::Rotate));
+                .handle(ArbitrationEvent::SetTool(next));
         }
         b'X' => {
             state.editor.coord_space = match state.editor.coord_space {
