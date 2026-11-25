@@ -77,6 +77,7 @@ pub(crate) const GLASS_PLACEHOLDER: Color32 = rgba_glass(30, 36, 48, 145);
 pub const DEFAULT_FONT_SIZE_PX: f32 = 14.0;
 pub const MIN_FONT_SIZE_PX: f32 = 11.0;
 pub const MAX_FONT_SIZE_PX: f32 = 20.0;
+pub const PANEL_FONT_SCALE: f32 = 0.86;
 pub const FONT_SIZE_PRESETS: [f32; 4] = [12.0, 14.0, 16.0, 18.0];
 pub const DEFAULT_UI_SCALE_OVERRIDE: Option<f32> = None;
 pub const UI_SCALE_PRESETS: [(Option<f32>, &str); 6] = [
@@ -94,6 +95,12 @@ pub fn clamp_font_size(px: f32) -> f32 {
     } else {
         DEFAULT_FONT_SIZE_PX
     }
+}
+
+pub fn panel_font_size_px(font_size_px: f32) -> f32 {
+    (clamp_font_size(font_size_px) * PANEL_FONT_SCALE)
+        .round()
+        .clamp(10.5, MAX_FONT_SIZE_PX)
 }
 
 pub fn small_font_size(font_size_px: f32) -> f32 {
@@ -125,6 +132,35 @@ pub fn apply_font_size_to_style(style: &mut egui::Style, font_size_px: f32) {
     );
     style.spacing.icon_width = px.round().clamp(12.0, 20.0);
     style.spacing.icon_width_inner = (px * 0.55).round().clamp(6.0, 12.0);
+}
+
+pub fn apply_panel_compact_style(style: &mut egui::Style, font_size_px: f32) {
+    let px = panel_font_size_px(font_size_px);
+    style
+        .text_styles
+        .insert(TextStyle::Body, FontId::proportional(px));
+    style
+        .text_styles
+        .insert(TextStyle::Button, FontId::proportional(px));
+    style
+        .text_styles
+        .insert(TextStyle::Monospace, FontId::monospace((px - 1.0).max(9.5)));
+    style.text_styles.insert(
+        TextStyle::Small,
+        FontId::proportional((px * 0.86).round().max(9.5)),
+    );
+    style.text_styles.insert(
+        TextStyle::Heading,
+        FontId::proportional((px * 1.18).round()),
+    );
+    style.spacing.item_spacing = Vec2::new(6.0, 3.0);
+    style.spacing.button_padding = Vec2::new(5.0, 2.0);
+    style.spacing.interact_size = Vec2::new(34.0, (px + 6.0).round().clamp(18.0, 24.0));
+    style.spacing.slider_rail_height = 6.0;
+    style.spacing.icon_width = px.round().clamp(11.0, 17.0);
+    style.spacing.icon_width_inner = (px * 0.54).round().clamp(6.0, 10.0);
+    style.spacing.icon_spacing = 4.0;
+    style.spacing.indent = 12.0;
 }
 
 pub fn apply_font_size_to_context(ctx: &egui::Context, font_size_px: f32) {
@@ -1289,7 +1325,7 @@ pub(crate) fn panel_frame() -> Frame {
         .fill(GLASS_PANEL_BG)
         .stroke(Stroke::new(1.0, GLASS_BORDER))
         .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(8))
+        .inner_margin(Margin::same(6))
 }
 
 pub(crate) fn card_frame(selected: bool) -> Frame {
@@ -1308,7 +1344,7 @@ pub(crate) fn card_frame(selected: bool) -> Frame {
             },
         ))
         .corner_radius(CornerRadius::same(7))
-        .inner_margin(Margin::symmetric(8, 7))
+        .inner_margin(Margin::symmetric(7, 5))
 }
 
 pub(crate) fn pill_frame(border: Color32) -> Frame {
@@ -1324,7 +1360,7 @@ pub(crate) fn modal_frame() -> Frame {
         .fill(Color32::from_rgba_unmultiplied(14, 18, 26, 242))
         .stroke(Stroke::new(1.0, GLASS_ACCENT.gamma_multiply(0.55)))
         .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(14))
+        .inner_margin(Margin::same(11))
 }
 
 pub(crate) fn draw_icon_tile(

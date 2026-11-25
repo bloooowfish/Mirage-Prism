@@ -12,7 +12,7 @@ use super::{
 };
 
 const CARD_GRID_GAP: f32 = 8.0;
-const PREVIEW_ICON_SIDE: f32 = 28.0;
+const PREVIEW_ICON_SIDE: f32 = 24.0;
 
 pub fn draw_designs_drawer(
     ui: &mut egui::Ui,
@@ -58,8 +58,8 @@ pub fn draw_designs_drawer(
                 return;
             }
 
-            let min_card_w =
-                (210.0 + (state.font_size_px - 14.0).max(0.0) * 8.0).clamp(210.0, 260.0);
+            let panel_px = super::panel_font_size_px(state.font_size_px);
+            let min_card_w = (196.0 + (panel_px - 12.0).max(0.0) * 8.0).clamp(196.0, 244.0);
             let cols = ((avail_w + CARD_GRID_GAP) / (min_card_w + CARD_GRID_GAP))
                 .floor()
                 .clamp(1.0, 4.0) as usize;
@@ -108,13 +108,17 @@ fn draw_designs_toolbar(
         "デザイン名を入力...",
     );
     let search_hint = lang.pick("디자인 검색...", "Search designs...", "デザイン検索...");
-    let row_h = (state.font_size_px + 8.0).round().clamp(22.0, 28.0);
+    let row_h = (super::panel_font_size_px(state.font_size_px) + 7.0)
+        .round()
+        .clamp(19.0, 26.0);
     let btn_font = ui
         .style()
         .text_styles
         .get(&egui::TextStyle::Button)
         .cloned()
-        .unwrap_or_else(|| egui::FontId::proportional(state.font_size_px));
+        .unwrap_or_else(|| {
+            egui::FontId::proportional(super::panel_font_size_px(state.font_size_px))
+        });
     let measured_save_w = ui
         .painter()
         .layout_no_wrap(save_lbl.clone(), btn_font, GLASS_TEXT)
@@ -413,7 +417,9 @@ fn draw_design_title_or_rename(
     ui.add_space(3.0);
     let half_w = ((avail_w - 4.0) * 0.5).floor().max(40.0);
     let rem_w = (avail_w - 4.0 - half_w).max(40.0);
-    let btn_h = (state.font_size_px + 6.0).round().clamp(20.0, 26.0);
+    let btn_h = (super::panel_font_size_px(state.font_size_px) + 6.0)
+        .round()
+        .clamp(18.0, 24.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let ok_btn = egui::Button::new(RichText::new(lang.pick("저장", "Save", "保存")).small())
@@ -461,7 +467,9 @@ fn draw_design_card_actions(
     let gap = 4.0;
     let half_w = ((avail_w - gap) * 0.5).floor().max(48.0);
     let rem_w = (avail_w - gap - half_w).max(48.0);
-    let btn_h = (state.font_size_px + 6.0).round().clamp(20.0, 26.0);
+    let btn_h = (super::panel_font_size_px(state.font_size_px) + 6.0)
+        .round()
+        .clamp(18.0, 24.0);
 
     if state.designs.confirm_delete_id.as_ref() == Some(&summary.id) {
         ui.label(

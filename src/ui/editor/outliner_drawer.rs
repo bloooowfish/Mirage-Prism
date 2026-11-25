@@ -26,7 +26,7 @@ pub const OUTLINER_ROW_SPACING_Y: f32 = 3.0;
 
 pub fn outliner_row_height(font_size_px: f32) -> f32 {
     let px = clamp_font_size(font_size_px);
-    (px * 1.65 + 7.0).round().max(26.0)
+    (px * 1.55 + 4.0).round().max(22.0)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,8 +84,8 @@ fn draw_outliner_drawer_impl(
     let groups = data.session.document.scope_groups(scope);
     let selected_count = data.session.selection.len();
     let hidden_count = objects.iter().filter(|o| o.hidden).count();
-    let font_size = clamp_font_size(state.font_size_px);
-    let row_ctrl_h = (font_size + 8.0).round().clamp(22.0, 28.0);
+    let font_size = super::panel_font_size_px(state.font_size_px);
+    let row_ctrl_h = (font_size + 7.0).round().clamp(19.0, 26.0);
 
     let lang = state.ui_lang;
     let header = draw_outliner_header(
@@ -511,7 +511,8 @@ fn draw_outliner_search_and_filter(
     data: &EditorUiContext<'_>,
 ) {
     let lang = state.ui_lang;
-    let clear_side = (state.font_size_px + 6.0).round().clamp(18.0, 26.0);
+    let font_size = super::panel_font_size_px(state.font_size_px);
+    let clear_side = (font_size + 6.0).round().clamp(17.0, 24.0);
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         let w = (ui.available_width()
@@ -548,7 +549,7 @@ fn draw_outliner_search_and_filter(
         }
     });
     ui.add_space(3.0);
-    let row_h = (state.font_size_px + 8.0).round().clamp(22.0, 28.0);
+    let row_h = (font_size + 7.0).round().clamp(19.0, 26.0);
     let avail_w = ui.available_width();
     let (err_objs, warn_objs) = data
         .validation
@@ -1020,10 +1021,17 @@ pub(crate) fn draw_object_row(
     let lang = state.ui_lang;
     let name = resolve_object_name(obj, scope, data.catalog, lang);
 
-    let font_size = clamp_font_size(state.font_size_px);
+    let font_size = ui
+        .style()
+        .text_styles
+        .get(&egui::TextStyle::Body)
+        .map_or_else(
+            || super::panel_font_size_px(state.font_size_px),
+            |f| clamp_font_size(f.size),
+        );
     let row_h = outliner_row_height(font_size);
-    let icon_side = (row_h - 8.0).clamp(18.0, 28.0);
-    let btn_side = (row_h - 6.0).clamp(18.0, 26.0);
+    let icon_side = (row_h - 6.0).clamp(16.0, 24.0);
+    let btn_side = (row_h - 5.0).clamp(17.0, 24.0);
 
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), row_h),

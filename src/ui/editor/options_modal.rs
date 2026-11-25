@@ -136,9 +136,9 @@ pub fn draw_options_modal(
 
     let screen = ctx.screen_rect();
     let max_w = (screen.width() - 36.0).max(320.0);
-    let modal_w = max_w.clamp(480.0_f32.min(max_w), 720.0).round();
+    let modal_w = max_w.clamp(460.0_f32.min(max_w), 640.0).round();
     let max_h = (screen.height() - 44.0).max(280.0);
-    let modal_h = max_h.clamp(360.0_f32.min(max_h), 560.0).round();
+    let modal_h = max_h.clamp(340.0_f32.min(max_h), 500.0).round();
     let modal_pos = Pos2::new(
         (screen.center().x - modal_w * 0.5).round(),
         (screen.center().y - modal_h * 0.5).round(),
@@ -162,14 +162,15 @@ pub fn draw_options_modal(
         .backdrop_color(Color32::from_rgba_unmultiplied(4, 6, 10, 132))
         .frame(studio_modal_frame())
         .show(ctx, |ui| {
+            super::apply_panel_compact_style(ui.style_mut(), state.font_size_px);
             let total_size = Vec2::new(modal_w, modal_h);
             ui.set_min_size(total_size);
             ui.set_max_size(total_size);
 
             let (outer_rect, _) = ui.allocate_exact_size(total_size, Sense::hover());
             let font_px = text_font(ui, TextStyle::Body).size;
-            let header_h = (font_px * 2.1 + 18.0).round().clamp(44.0, 58.0);
-            let footer_h = (font_px + 28.0).round().clamp(44.0, 56.0);
+            let header_h = (font_px * 1.9 + 14.0).round().clamp(38.0, 48.0);
+            let footer_h = (font_px + 22.0).round().clamp(38.0, 48.0);
 
             let header_rect = Rect::from_min_max(
                 outer_rect.min,
@@ -436,7 +437,7 @@ fn draw_sidebar_tab_button(
     let galley = ui
         .painter()
         .layout(label_text.to_owned(), font, GLASS_TEXT, text_wrap_w);
-    let btn_h = (galley.size().y + 16.0).round().max(36.0);
+    let btn_h = (galley.size().y + 12.0).round().max(30.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(full_w, btn_h), Sense::click());
 
     let painter = ui.painter();
@@ -556,9 +557,9 @@ fn draw_modal_footer(
     );
     footer_ui.set_clip_rect(rect);
 
-    let btn_h = (text_font(&footer_ui, TextStyle::Button).size + 12.0)
+    let btn_h = (text_font(&footer_ui, TextStyle::Button).size + 10.0)
         .round()
-        .clamp(28.0, 36.0);
+        .clamp(24.0, 32.0);
     let reset_w = measure_pill_width(&footer_ui, reset_text, true);
     let exit_w = measure_pill_width(&footer_ui, exit_text, false);
     let close_w = measure_pill_width(&footer_ui, close_text, false).max(68.0);
@@ -781,9 +782,9 @@ fn draw_resolution_preset_grid(
 ) {
     let avail_w = ui.available_width().max(140.0);
     let gap = 6.0;
-    let btn_h = (text_font(ui, TextStyle::Button).size + 10.0)
+    let btn_h = (text_font(ui, TextStyle::Button).size + 8.0)
         .round()
-        .max(26.0);
+        .max(22.0);
     let widest = measure_pill_width(ui, "3840×2160", false);
     let cols = if widest * 3.0 + gap * 2.0 <= avail_w {
         3usize
@@ -1891,7 +1892,7 @@ fn section_card(
             Color32::from_rgba_unmultiplied(255, 255, 255, 16),
         ))
         .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(12, 10))
+        .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if let Some(badge_text) = badge {
@@ -1899,10 +1900,10 @@ fn section_card(
             } else {
                 ui.label(RichText::new(title).strong().color(GLASS_TEXT));
             }
-            ui.add_space(6.0);
+            ui.add_space(5.0);
             add_contents(ui);
         });
-    ui.add_space(8.0);
+    ui.add_space(6.0);
 }
 
 fn draw_row_header(ui: &mut egui::Ui, label: &str, value_text: &str, enabled: bool) {
@@ -2063,9 +2064,9 @@ fn draw_segmented_control<T: Copy + PartialEq>(
     let avail_w = ui.available_width().max(100.0);
     let inner_w = (avail_w - 6.0).max(80.0);
     let gap = 4.0;
-    let btn_h = (text_font(ui, TextStyle::Button).size + 10.0)
+    let btn_h = (text_font(ui, TextStyle::Button).size + 8.0)
         .round()
-        .max(26.0);
+        .max(22.0);
     let min_widths: Vec<f32> = items
         .iter()
         .map(|&(_, label)| measure_pill_width(ui, label, false))

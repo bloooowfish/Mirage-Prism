@@ -90,7 +90,7 @@ fn draw_labeled_slider(ui: &mut egui::Ui, label: &str, slider: egui::Slider<'_>)
         .get(&egui::TextStyle::Body)
         .cloned()
         .unwrap_or_else(|| egui::FontId::proportional(14.0));
-    let body_h = body_font.size.max(14.0);
+    let body_h = body_font.size.max(11.0);
     let row_h = (body_h + 2.0).ceil();
 
     let (row_rect, _) =
@@ -123,7 +123,7 @@ fn draw_labeled_slider(ui: &mut egui::Ui, label: &str, slider: egui::Slider<'_>)
         .with_clip_rect(row_rect)
         .galley(label_pos, label_galley, text_color);
 
-    let drag_reserve = (body_h * 4.2 + 20.0).max(66.0);
+    let drag_reserve = (body_h * 4.0 + 16.0).max(56.0);
     let resp = ui
         .scope(|ui| {
             ui.spacing_mut().slider_width = (avail_w - drag_reserve).max(60.0);

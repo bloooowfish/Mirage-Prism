@@ -115,26 +115,25 @@ fn draw_united_active_layout(
     state: &mut EditorUiState,
     data: &mut EditorUiContext<'_>,
 ) {
+    let active_united = Some((united_name, united_icon));
     if avail_w >= TWO_COL_FIXTURES_THRESHOLD {
-        let col_w = ((avail_w - EXTERIOR_COL_GAP) / 2.0).floor().max(80.0);
-        let col2_w = (avail_w - EXTERIOR_COL_GAP - col_w).max(80.0);
+        let col1_w = if avail_w >= THREE_COL_FIXTURES_THRESHOLD {
+            ((avail_w - EXTERIOR_COL_GAP * 2.0) / 3.0).floor().max(80.0)
+        } else {
+            ((avail_w - EXTERIOR_COL_GAP) / 2.0).floor().max(80.0)
+        };
+        let col2_w = (avail_w - EXTERIOR_COL_GAP - col1_w).max(80.0);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = EXTERIOR_COL_GAP;
-            draw_column_slot(ui, col_w, |ui| {
-                fixture_card_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    draw_plot_and_surroundings_contents(ui, bag, state);
-                });
+            draw_column_slot(ui, col1_w, |ui| {
+                draw_plot_and_united_card(ui, bag, active_united, state, data);
             });
             draw_column_slot(ui, col2_w, |ui| {
                 draw_united_active_card(ui, bag, united_name, united_icon, state, data);
             });
         });
     } else {
-        fixture_card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            draw_plot_and_surroundings_contents(ui, bag, state);
-        });
+        draw_plot_and_united_card(ui, bag, active_united, state, data);
         ui.add_space(4.0);
         draw_united_active_card(ui, bag, united_name, united_icon, state, data);
     }
@@ -149,15 +148,14 @@ fn draw_united_active_card(
     data: &mut EditorUiContext<'_>,
 ) {
     let lang = state.ui_lang;
-    let size = bag.shell.size;
     fixture_card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new(lang.pick(
-                    "일체형 외벽 프리셋",
-                    "United Exterior Wall",
-                    "一体型外装",
+                    "적용 중인 일체형 외벽",
+                    "Equipped United Exterior",
+                    "適用中の一体型外装",
                 ))
                 .strong(),
             );
@@ -174,7 +172,7 @@ fn draw_united_active_card(
                     data.icon_atlas_texture_id,
                     data.frame_index,
                     united_icon,
-                    Vec2::splat(24.0),
+                    Vec2::splat(22.0),
                 );
                 ui.add(
                     egui::Label::new(RichText::new(united_name).strong().color(GLASS_ACCENT))
@@ -229,23 +227,6 @@ fn draw_united_active_card(
             });
         });
 
-        ui.add_space(4.0);
-        if let Some(part_ids) = draw_united_exterior_picker(ui, size, state, data) {
-            bag.fixtures.apply_united_parts(part_ids);
-            *bag.changed = true;
-        }
-        ui.add_space(4.0);
-        if ui
-            .small_button(lang.pick(
-                "기본 외장 초기화",
-                "Reset All Exterior Parts",
-                "外装を初期設定にリセット",
-            ))
-            .clicked()
-        {
-            *bag.fixtures = StoredHouseExterior::default();
-            *bag.changed = true;
-        }
         ui.add_space(3.0);
         ui.label(
             RichText::new(united_lock_tooltip(lang))
@@ -267,7 +248,7 @@ fn draw_exterior_three_col(
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = EXTERIOR_COL_GAP;
         draw_column_slot(ui, col_w, |ui| {
-            draw_plot_and_united_card(ui, bag, state, data);
+            draw_plot_and_united_card(ui, bag, None, state, data);
         });
         draw_column_slot(ui, col_w, |ui| {
             draw_main_structure_card(ui, bag.shell.size, bag.fixtures, bag.changed, state, data);
@@ -290,7 +271,7 @@ fn draw_exterior_two_col(
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = EXTERIOR_COL_GAP;
         draw_column_slot(ui, col_w, |ui| {
-            draw_plot_and_united_card(ui, bag, state, data);
+            draw_plot_and_united_card(ui, bag, None, state, data);
             ui.add_space(4.0);
             draw_decor_and_fence_card(ui, bag.shell.size, bag.fixtures, bag.changed, state, data);
         });
@@ -306,7 +287,7 @@ fn draw_exterior_one_col(
     state: &mut EditorUiState,
     data: &mut EditorUiContext<'_>,
 ) {
-    draw_plot_and_united_card(ui, bag, state, data);
+    draw_plot_and_united_card(ui, bag, None, state, data);
     ui.add_space(4.0);
     draw_main_structure_card(ui, bag.shell.size, bag.fixtures, bag.changed, state, data);
     ui.add_space(4.0);
@@ -316,6 +297,7 @@ fn draw_exterior_one_col(
 fn draw_plot_and_united_card(
     ui: &mut egui::Ui,
     bag: &mut ExteriorEditBag<'_>,
+    active_united: Option<(&str, u32)>,
     state: &mut EditorUiState,
     data: &mut EditorUiContext<'_>,
 ) {
@@ -333,8 +315,11 @@ fn draw_plot_and_united_card(
                 .small()
                 .color(GLASS_MUTED),
         );
-        if let Some(part_ids) = draw_united_exterior_picker(ui, size, state, data) {
-            bag.fixtures.apply_united_parts(part_ids);
+        if let Some(action) = draw_united_exterior_picker(ui, size, active_united, state, data) {
+            match action {
+                UnitedPickerAction::Apply(part_ids) => bag.fixtures.apply_united_parts(part_ids),
+                UnitedPickerAction::Unequip => *bag.fixtures = StoredHouseExterior::default(),
+            }
             *bag.changed = true;
         }
         ui.add_space(4.0);
@@ -818,12 +803,18 @@ fn draw_exterior_part_row(
     }
 }
 
+enum UnitedPickerAction {
+    Apply([u32; 8]),
+    Unequip,
+}
+
 fn draw_united_exterior_picker(
     ui: &mut egui::Ui,
     size: HouseSize,
+    active_united: Option<(&str, u32)>,
     state: &mut EditorUiState,
     data: &mut EditorUiContext<'_>,
-) -> Option<[u32; 8]> {
+) -> Option<UnitedPickerAction> {
     let lang = state.ui_lang;
     let popup_id = ui.make_persistent_id("mp_ext_united_picker");
     let plot_size = ExteriorEntrance::plot_size_index(size);
@@ -839,51 +830,82 @@ fn draw_united_exterior_picker(
         .get(&egui::TextStyle::Body)
         .map(|f| f.size)
         .unwrap_or(14.0);
-    let btn_h = (font_sz + 10.0).round().max(24.0);
-    let row_h = (font_sz + 14.0).round().max(28.0);
-    let icon_side = (row_h - 6.0).clamp(20.0, 28.0);
+    let btn_h = (font_sz + 8.0).round().max(20.0);
+    let row_h = (font_sz + 10.0).round().max(22.0);
+    let icon_side = (row_h - 4.0).clamp(18.0, 24.0);
 
-    let btn_w = ui.available_width().max(64.0);
-    let resp = dropdown_box_button(ui, prompt_text, Vec2::new(btn_w, btn_h), prompt_text);
+    let resp = if let Some((active_name, active_icon)) = active_united {
+        ui.horizontal(|ui| {
+            draw_icon_tile(
+                ui,
+                data.icon_atlas,
+                data.icon_atlas_texture_id,
+                data.frame_index,
+                active_icon,
+                Vec2::splat(btn_h),
+            );
+            let btn_w = ui.available_width().max(48.0);
+            dropdown_box_button(ui, active_name, Vec2::new(btn_w, btn_h), prompt_text)
+        })
+        .inner
+    } else {
+        let btn_w = ui.available_width().max(64.0);
+        dropdown_box_button(ui, prompt_text, Vec2::new(btn_w, btn_h), prompt_text)
+    };
     if resp.clicked() {
         state.fixtures.picker_search.clear();
         ui.memory_mut(|m| m.toggle_popup(popup_id));
     }
 
-    let mut applied: Option<[u32; 8]> = None;
+    let mut action: Option<UnitedPickerAction> = None;
+    let popup_spec = UnitedPopupSpec {
+        plot_size,
+        has_active_united: active_united.is_some(),
+        row_h,
+        icon_side,
+    };
     egui::popup_below_widget(
         ui,
         popup_id,
         &resp,
         PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
-            applied = show_united_popup_contents(
+            action = show_united_popup_contents(
                 ui,
-                plot_size,
-                row_h,
-                icon_side,
+                popup_spec,
                 &mut state.fixtures.picker_search,
                 lang,
                 data,
             );
         },
     );
-    applied
+    action
+}
+
+struct UnitedPopupSpec {
+    plot_size: Option<u8>,
+    has_active_united: bool,
+    row_h: f32,
+    icon_side: f32,
 }
 
 fn show_united_popup_contents(
     ui: &mut egui::Ui,
-    plot_size: Option<u8>,
-    row_h: f32,
-    icon_side: f32,
+    spec: UnitedPopupSpec,
     search: &mut String,
     lang: UiLanguage,
     data: &mut EditorUiContext<'_>,
-) -> Option<[u32; 8]> {
-    ui.set_min_width(250.0);
+) -> Option<UnitedPickerAction> {
+    let UnitedPopupSpec {
+        plot_size,
+        has_active_united,
+        row_h,
+        icon_side,
+    } = spec;
+    ui.set_min_width(240.0);
     ui.add(
         egui::TextEdit::singleline(search)
-            .desired_width(240.0)
+            .desired_width(230.0)
             .hint_text(lang.pick(
                 "일체형 외벽 검색...",
                 "Search united exteriors...",
@@ -891,6 +913,20 @@ fn show_united_popup_contents(
             )),
     );
     ui.add_space(4.0);
+    if ui
+        .selectable_label(
+            !has_active_united,
+            lang.pick(
+                "사용 안 함 (개별 외장)",
+                "None (Individual Parts)",
+                "解除 (個別外装)",
+            ),
+        )
+        .clicked()
+    {
+        ui.memory_mut(|m| m.close_popup());
+        return has_active_united.then_some(UnitedPickerAction::Unequip);
+    }
 
     let Some(cat) = data.catalog else {
         ui.colored_label(
@@ -913,10 +949,10 @@ fn show_united_popup_contents(
         })
         .collect();
 
-    let mut picked: Option<[u32; 8]> = None;
+    let mut picked: Option<UnitedPickerAction> = None;
     egui::ScrollArea::vertical()
         .id_salt("mp_ext_united_scroll")
-        .max_height(260.0)
+        .max_height(240.0)
         .auto_shrink([false, false])
         .show_rows(ui, row_h, filtered.len(), |ui, range| {
             for entry in &filtered[range] {
@@ -935,7 +971,7 @@ fn show_united_popup_contents(
                         if ui.selectable_label(false, &entry.name).clicked()
                             && let Some(parts) = entry.united_part_ids
                         {
-                            picked = Some(parts);
+                            picked = Some(UnitedPickerAction::Apply(parts));
                             ui.memory_mut(|m| m.close_popup());
                         }
                     },

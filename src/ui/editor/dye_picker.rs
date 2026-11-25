@@ -149,8 +149,8 @@ pub fn draw_stain_swatch_popover(
     };
 
     let body_sz = active_body_font_size(ui);
-    let swatch_size = (body_sz * 1.55).round().clamp(20.0, 28.0);
-    let popup_w = (SWATCH_COLS as f32 * (swatch_size + 4.0) + 28.0).max(236.0);
+    let swatch_size = (body_sz * 1.48).round().clamp(18.0, 24.0);
+    let popup_w = (SWATCH_COLS as f32 * (swatch_size + 4.0) + 26.0).max(216.0);
     let mut picked = None;
     let mut just_opened_fav_menu = false;
 
@@ -310,7 +310,7 @@ fn draw_stain_trigger_button(
 ) -> egui::Response {
     let name = stain_display_name_for(lang, stain_id, catalog);
     let font_sz = active_body_font_size(ui);
-    let btn_h = (font_sz + 10.0).round().max(24.0);
+    let btn_h = (font_sz + 8.0).round().max(20.0);
     let desired = Vec2::new(ui.available_width().max(48.0), btn_h);
     let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
     let painter = ui.painter();
@@ -328,7 +328,7 @@ fn draw_stain_trigger_button(
         egui::StrokeKind::Inside,
     );
 
-    let swatch_side = (btn_h - 8.0).clamp(14.0, 24.0);
+    let swatch_side = (btn_h - 6.0).clamp(13.0, 20.0);
     let swatch_rect = Rect::from_center_size(
         Pos2::new(rect.left() + 5.0 + swatch_side * 0.5, rect.center().y),
         Vec2::splat(swatch_side),

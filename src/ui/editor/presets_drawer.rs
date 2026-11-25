@@ -51,10 +51,11 @@ pub fn draw_presets_drawer(
     };
     let summaries: Vec<PresetSummary> = data.repo.list(&query).into_iter().cloned().collect();
 
+    let panel_px = super::panel_font_size_px(state.font_size_px);
     let trash_reserve = if state.presets.trash_open {
-        (116.0 + state.font_size_px).round()
+        (104.0 + panel_px).round()
     } else {
-        (22.0 + state.font_size_px).round()
+        (20.0 + panel_px).round()
     };
     let list_max_h = (ui.available_height() - trash_reserve).max(68.0);
 
@@ -157,9 +158,10 @@ fn draw_wide_presets_toolbar(
 ) {
     let lang = state.ui_lang;
     let avail_w = ui.available_width();
-    let row_h = (state.font_size_px + 8.0).round().clamp(22.0, 28.0);
-    let scale = (state.font_size_px / DEFAULT_FONT_SIZE_PX).max(1.0);
-    let single_line = avail_w >= (840.0 * scale);
+    let panel_px = super::panel_font_size_px(state.font_size_px);
+    let row_h = (panel_px + 7.0).round().clamp(19.0, 26.0);
+    let scale = (panel_px / super::panel_font_size_px(DEFAULT_FONT_SIZE_PX)).max(1.0);
+    let single_line = avail_w >= (800.0 * scale);
 
     ui.allocate_ui_with_layout(
         Vec2::new(avail_w, row_h),
@@ -521,7 +523,9 @@ fn draw_inline_rename_row(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.ui_lang;
-    let btn_side = (state.font_size_px + 8.0).round().clamp(20.0, 28.0);
+    let btn_side = (super::panel_font_size_px(state.font_size_px) + 7.0)
+        .round()
+        .clamp(19.0, 26.0);
     ui.horizontal(|ui| {
         let resp = ui.add(
             egui::TextEdit::singleline(&mut state.presets.rename_buffer)
@@ -775,6 +779,7 @@ fn draw_new_preset_modal(
     .resizable(false)
     .frame(modal_frame())
     .show(ctx, |ui| {
+        super::apply_panel_compact_style(ui.style_mut(), state.font_size_px);
         ui.set_min_width(340.0);
         egui::Grid::new("mp_new_preset_grid")
             .num_columns(2)
@@ -940,6 +945,7 @@ fn draw_save_as_modal(
         .resizable(false)
         .frame(modal_frame())
         .show(ctx, |ui| {
+            super::apply_panel_compact_style(ui.style_mut(), state.font_size_px);
             ui.set_min_width(300.0);
             ui.label(lang.pick("새 프리셋 이름:", "New preset name:", "新しいプリセット名:"));
             ui.add(egui::TextEdit::singleline(&mut state.save_as_modal.name).desired_width(280.0));
@@ -985,6 +991,7 @@ fn draw_world_db_browser_modal(
     .default_size(Vec2::new(620.0, 420.0))
     .frame(modal_frame())
     .show(ctx, |ui| {
+        super::apply_panel_compact_style(ui.style_mut(), state.font_size_px);
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(if state.world_db_browser.db_path_label.is_empty() {
@@ -1262,6 +1269,7 @@ fn draw_unsaved_modal(
         .resizable(false)
         .frame(modal_frame())
         .show(ctx, |ui| {
+            super::apply_panel_compact_style(ui.style_mut(), state.font_size_px);
             ui.set_min_width(340.0);
             ui.colored_label(GLASS_AMBER, dirty_msg);
             ui.label(prompt_line);
@@ -1327,6 +1335,7 @@ fn draw_quit_confirm_modal(
     .resizable(false)
     .frame(modal_frame())
     .show(ctx, |ui| {
+        super::apply_panel_compact_style(ui.style_mut(), state.font_size_px);
         ui.set_min_width(300.0);
         ui.label(lang.pick(
             "프로그램을 종료하시겠습니까?",
@@ -1392,6 +1401,7 @@ fn draw_size_change_confirm_modal(
     .resizable(false)
     .frame(modal_frame())
     .show(ctx, |ui| {
+        super::apply_panel_compact_style(ui.style_mut(), state.font_size_px);
         ui.set_min_width(340.0);
         ui.set_max_width(420.0);
         ui.label(RichText::new(transition).strong().color(GLASS_ACCENT));

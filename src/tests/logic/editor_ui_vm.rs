@@ -3909,6 +3909,21 @@ fn united_exterior_locks_individual_slots_and_unequips_cleanly() {
     let (shapes, cmds) = run_frame(Vec::new(), &mut ui_state, &session);
     assert!(cmds.is_empty());
     let texts = collect_rendered_texts(&shapes);
+    let active_united_heading = texts
+        .iter()
+        .find(|(t, _, _)| t.contains("적용 중인 일체형 외벽"))
+        .map(|(_, r, _)| *r)
+        .expect("right card heading rendered");
+    let picker_lbl_rect_active = texts
+        .iter()
+        .find(|(t, _, _)| t.contains("일체형 외벽 프리셋"))
+        .map(|(_, r, _)| *r)
+        .expect("left column united preset label rendered");
+    assert!(
+        picker_lbl_rect_active.left() < 300.0
+            && active_united_heading.left() > picker_lbl_rect_active.right(),
+        "united exterior preset picker ({picker_lbl_rect_active:?}) must stay in column 1 to the left of active card ({active_united_heading:?})"
+    );
     assert!(texts.iter().any(|(t, _, _)| t.contains("카페 외벽 (대형)")));
     assert!(texts.iter().any(|(t, _, _)| t.contains("일체형 외벽 잠금")));
     assert!(
@@ -3936,10 +3951,21 @@ fn united_exterior_locks_individual_slots_and_unequips_cleanly() {
         }]
     );
 
-    // After applying unequip, individual exterior structure & decor cards reappear.
+    // After applying unequip, individual exterior structure & decor cards reappear and column 1 picker does not shift columns.
     session.document.exterior.as_mut().unwrap().fixtures = StoredHouseExterior::default();
     let (restored_shapes, _) = run_frame(Vec::new(), &mut ui_state, &session);
     let restored_texts = collect_rendered_texts(&restored_shapes);
+    let picker_lbl_rect_restored = restored_texts
+        .iter()
+        .find(|(t, _, _)| t.contains("일체형 외벽 프리셋"))
+        .map(|(_, r, _)| *r)
+        .expect("restored left column united preset label rendered");
+    assert!(
+        (picker_lbl_rect_active.left() - picker_lbl_rect_restored.left()).abs() < 4.0,
+        "united exterior picker left position shifted from {} to {}",
+        picker_lbl_rect_active.left(),
+        picker_lbl_rect_restored.left()
+    );
     assert!(
         restored_texts
             .iter()
@@ -4571,4 +4597,112 @@ fn camera_fx_sliders_render_only_when_enabled() {
     assert!(enabled_texts.iter().any(|(t, _, _)| t == "초점 거리"));
     assert!(enabled_texts.iter().any(|(t, _, _)| t == "조리개"));
     assert!(enabled_texts.iter().any(|(t, _, _)| t == "블러 강도"));
+}
+
+#[test]
+fn compact_panel_style_keeps_bars_full_and_panels_compact_zero_clip() {
+    use crate::ui::editor::{DEFAULT_FONT_SIZE_PX, panel_font_size_px};
+
+    assert!(panel_font_size_px(DEFAULT_FONT_SIZE_PX) < DEFAULT_FONT_SIZE_PX);
+
+    let (_tmp, repo, mut session) = setup_test_session("compact_panels");
+    let (obj_id, _) = session
+        .spawn_object(1, 30001, Transform3D::default(), 100)
+        .expect("place sample object");
+    session.select(&[obj_id], SelectionMode::Replace, true);
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, 960.0));
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+
+    for lang in UiLanguage::ALL {
+        for font_px in [14.0f32, 18.0, 20.0] {
+            let mut ui_state = EditorUiState::new();
+            ui_state.ui_lang = lang;
+            ui_state.set_font_size_px(font_px);
+            ui_state.bottom_dock_open = true;
+            ui_state.bottom_tab = BottomDockTab::Catalog;
+            ui_state.right_dock_open = true;
+            ui_state.right_tab = RightDockTab::Scene;
+
+            let mut hud = FloatingHudRects::default();
+            let mut last_shapes = Vec::new();
+            for pass in 0..2u64 {
+                let out = ctx.run(
+                    RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |egui_ctx| {
+                        let mut data = EditorUiContext {
+                            session: &session,
+                            repo: &repo,
+                            designs: &[],
+                            armed_design_info: None,
+                            catalog: None,
+                            catalog_state: &catalog_state,
+                            icon_atlas: &mut atlas,
+                            icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                            frame_index: pass + 1,
+                            mode: WorkspaceMode::Edit,
+                            tool: EditTool::Move,
+                            coord_space: CoordSpace::World,
+                            snap: SnapSettings::default(),
+                            active_ghost: None,
+                            show_light_helpers: false,
+                            show_snap_grid: false,
+                            validation: None,
+                            show_validation_highlights: true,
+                            strict_vanilla_validation: false,
+                            auto_attach_wall_mounted: true,
+                            dpi_scale: 1.0,
+                            status_toast: None,
+                            gizmo_overlay: None,
+                        };
+                        crate::ui::apply_editor_visuals(egui_ctx);
+                        apply_font_size_to_context(egui_ctx, ui_state.font_size_px);
+                        let mut cmds = Vec::new();
+                        hud = draw_floating_hud_measured(
+                            egui_ctx,
+                            &mut ui_state,
+                            &mut data,
+                            &mut cmds,
+                            |_| {},
+                            None,
+                        );
+                    },
+                );
+                last_shapes = out.shapes;
+            }
+
+            assert_floating_hud_disjoint(
+                &hud,
+                screen,
+                BottomDockTab::Catalog,
+                &format!("compact_{lang:?}_{font_px}"),
+            );
+            check_clipped_shapes_for_overflow(
+                &last_shapes,
+                screen,
+                &format!("compact_{lang:?}_{font_px}"),
+            );
+
+            // Top-left bar, top-right utility strip, and bottom-left category rail stay full size.
+            let rail = hud.category_rail.expect("category rail visible");
+            let strip = hud.utility_strip.expect("utility strip visible");
+            let pill = hud.top_left_pill.expect("top left pill visible");
+            assert!(rail.width() >= 38.0 && strip.height() >= 36.0 && pill.height() >= 28.0);
+
+            // Main panels honor compact bounds.
+            let outliner = hud.outliner_card.expect("outliner visible");
+            let overlay = hud.bottom_overlay.expect("bottom overlay visible");
+            assert!(outliner.width() <= 320.5);
+            if (font_px - 14.0).abs() < 0.01 {
+                assert!(outliner.width() <= 250.5, "got {}", outliner.width());
+            }
+            assert!(overlay.width() <= 760.5 && overlay.height() <= 328.5);
+        }
+    }
 }

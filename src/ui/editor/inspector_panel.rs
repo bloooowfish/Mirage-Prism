@@ -46,7 +46,7 @@ fn section_frame() -> Frame {
         .fill(section_bg())
         .stroke(Stroke::new(1.0, section_border()))
         .corner_radius(CornerRadius::same(7))
-        .inner_margin(Margin::symmetric(8, 7))
+        .inner_margin(Margin::symmetric(7, 5))
 }
 
 fn input_bg() -> Color32 {
@@ -531,8 +531,8 @@ fn draw_transform_stepper_table(
 ) -> TransformDragFlags {
     let lang = spec.lang;
     let avail_w = ui.available_width();
-    let row_h = (spec.font_size_px + 8.0).round().clamp(22.0, 28.0);
-    let rot_btn_w = (spec.font_size_px * 2.95).round().clamp(40.0, 48.0);
+    let row_h = (spec.font_size_px + 7.0).round().clamp(19.0, 26.0);
+    let rot_btn_w = (spec.font_size_px * 2.95).round().clamp(36.0, 46.0);
     let step = data.snap.grid_step.unwrap_or(0.1);
     let ang = data.snap.angle_step_deg.unwrap_or(15.0);
     let step_str = format_step(step);
@@ -613,8 +613,8 @@ fn draw_transform_stepper_table(
         });
     }
 
-    ui.add_space(6.0);
-    let floor_h = (row_h + 2.0).clamp(24.0, 30.0);
+    ui.add_space(4.0);
+    let floor_h = (row_h + 2.0).clamp(21.0, 28.0);
     if draw_raised_button(
         ui,
         Vec2::new(avail_w, floor_h),
@@ -655,7 +655,9 @@ pub fn draw_inspector_panel_bounded(
     ui.horizontal(|ui| {
         ui.strong(lang.pick("인스펙터", "Inspector", "インスペクタ"));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let exp_side = (state.font_size_px + 8.0).round().clamp(20.0, 28.0);
+            let exp_side = (super::panel_font_size_px(state.font_size_px) + 7.0)
+                .round()
+                .clamp(19.0, 26.0);
             let (exp_icon, exp_tip) = if state.inspector_expanded {
                 (
                     IconKind::ChevronDown,
@@ -799,7 +801,7 @@ fn draw_single_inspector(
     if let Some(report) = data.validation {
         let issues = report.issues_for(obj.id);
         if !issues.is_empty() {
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             draw_single_validation_card(
                 ui,
                 report.severity_for(obj.id),
@@ -810,11 +812,11 @@ fn draw_single_inspector(
             );
         }
     }
-    ui.add_space(6.0);
+    ui.add_space(4.0);
     draw_single_transform_card(ui, obj, is_locked, state, data, commands);
-    ui.add_space(6.0);
+    ui.add_space(4.0);
     draw_single_stain_card(ui, obj, entry.as_ref(), is_locked, state, data, commands);
-    ui.add_space(6.0);
+    ui.add_space(4.0);
     draw_single_special_card(ui, obj, entry.as_ref(), is_locked, state, data, commands);
 }
 
@@ -909,9 +911,10 @@ fn draw_single_header_card(
     section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let panel_px = super::panel_font_size_px(state.font_size_px);
             let icon_id = entry.map(|e| e.icon_id).unwrap_or(0);
-            let icon_side = (state.font_size_px * 2.45).round().clamp(32.0, 38.0);
+            let icon_side = (panel_px * 2.4).round().clamp(28.0, 36.0);
             draw_icon_tile(
                 ui,
                 data.icon_atlas,
@@ -928,18 +931,12 @@ fn draw_single_header_card(
                 .on_hover_text(title);
         });
 
-        ui.add_space(7.0);
-        draw_single_quick_action_strip(
-            ui,
-            obj,
-            is_locked,
-            state.font_size_px,
-            state.ui_lang,
-            commands,
-        );
+        let panel_px = super::panel_font_size_px(state.font_size_px);
+        ui.add_space(5.0);
+        draw_single_quick_action_strip(ui, obj, is_locked, panel_px, state.ui_lang, commands);
 
         ui.add_space(4.0);
-        let save_h = (state.font_size_px + 7.0).round().clamp(21.0, 27.0);
+        let save_h = (panel_px + 7.0).round().clamp(19.0, 26.0);
         let lang = state.ui_lang;
         if draw_raised_button(
             ui,
@@ -1055,7 +1052,7 @@ fn draw_single_quick_action_strip(
     ];
 
     let avail_w = ui.available_width();
-    let btn_h = (font_size_px + 7.0).round().clamp(21.0, 27.0);
+    let btn_h = (font_size_px + 7.0).round().clamp(19.0, 26.0);
     let total_min = min_ws.iter().sum::<f32>() + ACTION_GAP * 4.0;
     let mut clicked = [false; 5];
 
@@ -1157,12 +1154,13 @@ fn draw_single_transform_card(
             .map(|d| d.working)
             .unwrap_or(obj.transform);
 
+        let panel_px = super::panel_font_size_px(state.font_size_px);
         let table_spec = TransformTableSpec {
             axis_labels: ["X", "Y", "Z"],
             rot_label: lang.pick("회전", "Yaw", "回転"),
-            label_w: (state.font_size_px * 2.35).round().clamp(34.0, 46.0),
+            label_w: (panel_px * 2.35).round().clamp(30.0, 44.0),
             rot_pivot: RotationPivot::IndividualOrigins,
-            font_size_px: state.font_size_px,
+            font_size_px: panel_px,
             lang,
         };
 
@@ -1301,6 +1299,7 @@ fn draw_single_special_card(
     );
 
     if has_specific {
+        let panel_px = super::panel_font_size_px(state.font_size_px);
         section_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.add_enabled_ui(!is_locked, |ui| match special {
@@ -1311,12 +1310,12 @@ fn draw_single_special_card(
                     draw_material_slot_editor(ui, obj, vase_kind, state, data, commands);
                 }
                 SpecialBehavior::InteractiveSwitch => {
-                    draw_interactive_switch_editor(ui, obj, state.font_size_px, lang, commands);
+                    draw_interactive_switch_editor(ui, obj, panel_px, lang, commands);
                 }
                 _ => {}
             });
         });
-        ui.add_space(6.0);
+        ui.add_space(4.0);
     }
 
     section_frame().show(ui, |ui| {
@@ -1330,7 +1329,9 @@ fn draw_single_special_card(
         .default_open(false)
         .show(ui, |ui| {
             ui.add_space(4.0);
-            let row_h = (state.font_size_px + 8.0).round().clamp(22.0, 28.0);
+            let row_h = (super::panel_font_size_px(state.font_size_px) + 7.0)
+                .round()
+                .clamp(19.0, 26.0);
             ui.add_enabled_ui(!is_locked, |ui| {
                 let mut sgb_state = obj.sgb_state;
                 ui.horizontal(|ui| {
@@ -1391,7 +1392,7 @@ fn draw_interactive_switch_editor(
     } else {
         ButtonTone::Normal
     };
-    let btn_h = (font_size_px + 10.0).round().clamp(24.0, 30.0);
+    let btn_h = (font_size_px + 8.0).round().clamp(21.0, 28.0);
     if draw_raised_button(
         ui,
         Vec2::new(ui.available_width(), btn_h),
@@ -1457,9 +1458,10 @@ fn draw_material_slot_editor(
             })
     };
 
-    let btn_h = (state.font_size_px + 10.0).round().max(24.0);
-    let row_h = (state.font_size_px + 12.0).round().max(26.0);
-    let icon_side = (row_h - 6.0).clamp(18.0, 26.0);
+    let panel_px = super::panel_font_size_px(state.font_size_px);
+    let btn_h = (panel_px + 8.0).round().max(20.0);
+    let row_h = (panel_px + 10.0).round().max(22.0);
+    let icon_side = (row_h - 4.0).clamp(18.0, 24.0);
 
     let popup_id = ui.make_persistent_id("mp_insp_material_popup");
     let resp = dropdown_box_button(
@@ -1642,8 +1644,8 @@ fn draw_aquarium_trim_combo(
     };
     let font_sz = text_style_font(ui, TextStyle::Body).size;
     let label_size = Vec2::new(
-        (font_sz * 3.1).round().clamp(40.0, 62.0),
-        (font_sz + 8.0).round().clamp(22.0, 28.0),
+        (font_sz * 3.1).round().clamp(36.0, 58.0),
+        (font_sz + 7.0).round().clamp(19.0, 26.0),
     );
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -1697,8 +1699,8 @@ fn draw_aquarium_water_combo(
     };
     let font_sz = text_style_font(ui, TextStyle::Body).size;
     let label_size = Vec2::new(
-        (font_sz * 3.1).round().clamp(40.0, 62.0),
-        (font_sz + 8.0).round().clamp(22.0, 28.0),
+        (font_sz * 3.1).round().clamp(36.0, 58.0),
+        (font_sz + 7.0).round().clamp(19.0, 26.0),
     );
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -1757,9 +1759,9 @@ fn draw_aquarium_fish_slot(
     };
 
     let font_sz = text_style_font(ui, TextStyle::Body).size;
-    let btn_h = (font_sz + 8.0).round().max(22.0);
-    let row_h = (font_sz + 12.0).round().max(26.0);
-    let icon_side = (row_h - 6.0).clamp(18.0, 26.0);
+    let btn_h = (font_sz + 7.0).round().max(19.0);
+    let row_h = (font_sz + 10.0).round().max(22.0);
+    let icon_side = (row_h - 4.0).clamp(18.0, 24.0);
 
     let popup_id = ui.make_persistent_id(("mp_aq_fish", slot));
     let mut changed = false;
@@ -1889,11 +1891,11 @@ fn draw_multi_inspector(
         state,
         commands,
     );
-    ui.add_space(6.0);
+    ui.add_space(4.0);
     draw_multi_relative_transform_card(ui, &editable_ids, scope, state, data, commands);
-    ui.add_space(6.0);
+    ui.add_space(4.0);
     draw_multi_align_distribute_mirror_card(ui, editable_ids.len(), state, commands);
-    ui.add_space(6.0);
+    ui.add_space(4.0);
     draw_multi_batch_dye_card(ui, !editable_ids.is_empty(), state, data, commands);
 }
 
@@ -1905,7 +1907,7 @@ fn draw_multi_header_card(
     state: &mut EditorUiState,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let font_size_px = state.font_size_px;
+    let font_size_px = super::panel_font_size_px(state.font_size_px);
     let lang = state.ui_lang;
     section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -1923,10 +1925,10 @@ fn draw_multi_header_card(
             };
             ui.label(RichText::new(locked_note).small().color(GLASS_AMBER));
         }
-        ui.add_space(6.0);
+        ui.add_space(5.0);
 
         let avail_w = ui.available_width();
-        let btn_h = (font_size_px + 7.0).round().clamp(21.0, 27.0);
+        let btn_h = (font_size_px + 7.0).round().clamp(19.0, 26.0);
         let half_w = ((avail_w - STEPPER_GAP) * 0.5).floor().max(32.0);
         let half_rem = (avail_w - STEPPER_GAP - half_w).max(32.0);
 
@@ -2050,7 +2052,7 @@ fn draw_multi_pivot_toggle(
     lang: UiLanguage,
 ) {
     let avail_w = ui.available_width();
-    let pivot_h = (font_size_px + 6.0).round().clamp(20.0, 26.0);
+    let pivot_h = (font_size_px + 6.0).round().clamp(18.0, 24.0);
     let half_w = ((avail_w - STEPPER_GAP) * 0.5).floor().max(32.0);
     let half_rem = (avail_w - STEPPER_GAP - half_w).max(32.0);
     let center_sel = *pivot == RotationPivot::SelectionCenter;
@@ -2122,20 +2124,16 @@ fn draw_multi_relative_transform_card(
         );
         ui.add_space(5.0);
 
-        draw_multi_pivot_toggle(
-            ui,
-            &mut state.inspector.batch_pivot,
-            state.font_size_px,
-            lang,
-        );
-        ui.add_space(6.0);
+        let panel_px = super::panel_font_size_px(state.font_size_px);
+        draw_multi_pivot_toggle(ui, &mut state.inspector.batch_pivot, panel_px, lang);
+        ui.add_space(5.0);
 
         let table_spec = TransformTableSpec {
             axis_labels: ["ΔX", "ΔY", "ΔZ"],
             rot_label: lang.pick("Δ회전", "ΔYaw", "Δ回転"),
-            label_w: (state.font_size_px * 2.75).round().clamp(38.0, 52.0),
+            label_w: (panel_px * 2.75).round().clamp(34.0, 48.0),
             rot_pivot: state.inspector.batch_pivot,
-            font_size_px: state.font_size_px,
+            font_size_px: panel_px,
             lang,
         };
 
@@ -2373,8 +2371,9 @@ fn draw_multi_align_distribute_mirror_card(
         ui.add_space(6.0);
 
         let avail_w = ui.available_width();
-        let row_h = (state.font_size_px + 7.0).round().clamp(21.0, 27.0);
-        let label_w = (state.font_size_px * 3.8).round().clamp(52.0, 72.0);
+        let panel_px = super::panel_font_size_px(state.font_size_px);
+        let row_h = (panel_px + 7.0).round().clamp(19.0, 26.0);
+        let label_w = (panel_px * 3.8).round().clamp(46.0, 68.0);
         let rest_w = (avail_w - label_w - STEPPER_GAP).max(80.0);
         let col3_w = ((rest_w - STEPPER_GAP * 2.0) / 3.0).floor().max(24.0);
         let col3_rem = (rest_w - STEPPER_GAP * 2.0 - col3_w * 2.0).max(24.0);

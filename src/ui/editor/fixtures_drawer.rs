@@ -28,7 +28,7 @@ pub(super) fn fixture_card_frame() -> Frame {
             Color32::from_rgba_unmultiplied(255, 255, 255, 16),
         ))
         .corner_radius(CornerRadius::same(7))
-        .inner_margin(Margin::symmetric(8, 5))
+        .inner_margin(Margin::symmetric(7, 4))
 }
 
 struct FixturesEditBag<'a> {
@@ -213,9 +213,9 @@ pub(super) fn draw_labeled_combo_row(
         draw_combo(ui, avail_w.max(80.0));
     } else {
         let combo_w = (avail_w - label_w - gap).max(80.0);
-        let row_h = (ui.text_style_height(&egui::TextStyle::Body) + 8.0)
+        let row_h = (ui.text_style_height(&egui::TextStyle::Body) + 6.0)
             .round()
-            .max(24.0);
+            .max(20.0);
         ui.allocate_ui_with_layout(
             Vec2::new(avail_w, row_h),
             egui::Layout::left_to_right(egui::Align::Center),
@@ -703,9 +703,9 @@ pub(super) fn draw_fixture_picker_filtered(
         .get(&egui::TextStyle::Body)
         .map(|f| f.size)
         .unwrap_or(14.0);
-    let btn_h = (font_sz + 10.0).round().max(24.0);
-    let row_h = (font_sz + 14.0).round().max(28.0);
-    let icon_side = (row_h - 6.0).clamp(20.0, 28.0);
+    let btn_h = (font_sz + 8.0).round().max(20.0);
+    let row_h = (font_sz + 10.0).round().max(22.0);
+    let icon_side = (row_h - 4.0).clamp(18.0, 24.0);
     let pick_tip = lang.pick("부품 선택", "Select fixture", "パーツを選択");
 
     let mut trigger_clicked = false;

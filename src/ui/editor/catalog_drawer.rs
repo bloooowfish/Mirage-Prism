@@ -48,14 +48,14 @@ pub fn catalog_sort_label(sort: CatalogSort) -> &'static str {
 
 pub fn catalog_grid_tile_height(tile_w: f32, font_size_px: f32) -> f32 {
     let small_sz = small_font_size(font_size_px);
-    let icon_side = (tile_w - 14.0).clamp(42.0, 58.0);
+    let icon_side = (tile_w - 14.0).clamp(40.0, 54.0);
     (5.0 + icon_side + 4.0 + (small_sz * 2.45).ceil() + 4.0).round()
 }
 
 pub(crate) fn catalog_grid_columns(avail_w: f32, font_size_px: f32) -> (usize, f32) {
     let spacing = CATALOG_GRID_SPACING;
     let font_size = clamp_font_size(font_size_px);
-    let min_tile_w = (74.0 + font_size * 0.6).round();
+    let min_tile_w = (68.0 + font_size * 0.55).round();
     let effective_w = avail_w.max(min_tile_w * 2.0);
     let cols = ((effective_w + spacing) / (min_tile_w + spacing))
         .floor()
@@ -90,8 +90,8 @@ pub fn draw_catalog_drawer(
         available_langs: &catalog.available_langs,
     };
     let wide = ui.available_width() >= WIDE_CATALOG_THRESHOLD;
-    let inline_attrs =
-        wide && wide_single_bar_fits(ui.available_width(), state.font_size_px, scope, lang);
+    let panel_px = super::panel_font_size_px(state.font_size_px);
+    let inline_attrs = wide && wide_single_bar_fits(ui.available_width(), panel_px, scope, lang);
     let _ = draw_catalog_toolbar_measured(ui, state, scope, lang_choices, commands);
     refresh_catalog_cache(state, catalog, scope);
     if !inline_attrs {
@@ -161,7 +161,7 @@ fn catalog_toolbar_row_height(ui: &egui::Ui, font_size_px: f32) -> f32 {
     let content_h = body_h.max(small_h).max(ui.spacing().icon_width) + pad_y;
     content_h
         .max(ui.spacing().interact_size.y)
-        .max((px + 8.0).round().clamp(22.0, 28.0))
+        .max((px + 7.0).round().clamp(19.0, 26.0))
         .ceil()
 }
 
@@ -202,15 +202,16 @@ fn draw_wide_catalog_bar1(
     commands: &mut Vec<EditorUiCommand>,
 ) -> Vec<Rect> {
     let lang = state.ui_lang;
+    let panel_px = super::panel_font_size_px(state.font_size_px);
     let avail_w = ui.available_width();
     let gap = 4.0;
-    let row_h = catalog_toolbar_row_height(ui, state.font_size_px);
-    let scale = clamp_font_size(state.font_size_px) / super::DEFAULT_FONT_SIZE_PX;
-    let inline_attrs = wide_single_bar_fits(avail_w, state.font_size_px, scope, lang);
+    let row_h = catalog_toolbar_row_height(ui, panel_px);
+    let scale = panel_px / super::DEFAULT_FONT_SIZE_PX;
+    let inline_attrs = wide_single_bar_fits(avail_w, panel_px, scope, lang);
     let lang_w = if lang_choices.available_langs.is_empty() {
         0.0
     } else {
-        (state.font_size_px * 3.2 + 18.0).round().clamp(58.0, 74.0)
+        (panel_px * 3.2 + 16.0).round().clamp(52.0, 68.0)
     };
     let count_w = (70.0 * scale).ceil();
     let right_reserve =
@@ -424,8 +425,9 @@ fn draw_catalog_header(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.ui_lang;
-    let row_h = catalog_toolbar_row_height(ui, state.font_size_px);
-    let lang_w = 66.0;
+    let panel_px = super::panel_font_size_px(state.font_size_px);
+    let row_h = catalog_toolbar_row_height(ui, panel_px);
+    let lang_w = 58.0;
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), row_h),
         egui::Layout::left_to_right(egui::Align::Min),
@@ -506,7 +508,9 @@ fn draw_catalog_fav_and_lang_controls(
 
 fn draw_search_bar(ui: &mut egui::Ui, state: &mut EditorUiState) {
     let lang = state.ui_lang;
-    let clear_side = (state.font_size_px + 6.0).round().clamp(18.0, 26.0);
+    let clear_side = (super::panel_font_size_px(state.font_size_px) + 6.0)
+        .round()
+        .clamp(17.0, 24.0);
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         let w = (ui.available_width()
@@ -652,7 +656,7 @@ fn draw_narrow_filter_combos_row(
     } else {
         ((avail_w - gap) / 2.0).floor().max(60.0)
     };
-    let row_h = catalog_toolbar_row_height(ui, state.font_size_px);
+    let row_h = catalog_toolbar_row_height(ui, super::panel_font_size_px(state.font_size_px));
 
     let mut rects = Vec::with_capacity(3);
     ui.allocate_ui_with_layout(
@@ -875,8 +879,9 @@ pub(crate) fn draw_catalog_grid_entries(
     commands: &mut Vec<EditorUiCommand>,
 ) -> Option<(u16, Pos2)> {
     let lang = state.ui_lang;
+    let panel_px = super::panel_font_size_px(state.font_size_px);
     let spacing = CATALOG_GRID_SPACING;
-    let font_size = clamp_font_size(state.font_size_px);
+    let font_size = clamp_font_size(panel_px);
     let (cols, tile_w) = catalog_grid_columns(ui.available_width(), font_size);
     let tile_h = catalog_grid_tile_height(tile_w, font_size);
     let tile_size = Vec2::new(tile_w, tile_h);
@@ -960,7 +965,7 @@ pub(crate) fn draw_grid_tile(
         );
     }
 
-    let icon_side = (tile_size.x - 14.0).clamp(42.0, 58.0);
+    let icon_side = (tile_size.x - 14.0).clamp(40.0, 54.0);
     let icon_min = Pos2::new(rect.center().x - icon_side * 0.5, rect.top() + 5.0);
     let icon_rect = Rect::from_min_size(icon_min, Vec2::splat(icon_side));
     paint_icon_in_rect(painter, data, entry.icon_id, icon_rect);

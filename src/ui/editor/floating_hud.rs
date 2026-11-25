@@ -175,8 +175,8 @@ fn compute_right_hud_slots(
     let screen_w = screen.width().max(320.0);
     let screen_h = screen.height().max(320.0);
     let font_extra = (clamp_font_size(state.font_size_px) - DEFAULT_FONT_SIZE_PX).max(0.0) * 10.0;
-    let right_w = (276.0 + font_extra * 0.7)
-        .clamp(266.0, 350.0)
+    let right_w = (246.0 + font_extra * 0.65)
+        .clamp(238.0, 320.0)
         .min((screen_w - 140.0).max(200.0));
     let right_edge = screen.right() - HUD_EDGE_MARGIN;
     let right_card_left = (right_edge - right_w).max(screen.left() + 60.0);
@@ -219,8 +219,8 @@ fn compute_right_hud_slots(
     }
 
     if show_inspector {
-        let max_out_h = (screen.bottom() - top_y - 240.0).max(160.0);
-        let out_h = (screen_h * 0.42).clamp(220.0, 326.0).min(max_out_h);
+        let max_out_h = (screen.bottom() - top_y - 220.0).max(150.0);
+        let out_h = (screen_h * 0.40).clamp(200.0, 300.0).min(max_out_h);
         let out_rect =
             Rect::from_min_size(Pos2::new(right_card_left, top_y), Vec2::new(right_w, out_h));
         let insp_top = out_rect.bottom() + HUD_CARD_GAP;
@@ -237,8 +237,8 @@ fn compute_right_hud_slots(
         };
     }
 
-    let out_h = (screen_h * 0.50)
-        .clamp(250.0, 396.0)
+    let out_h = (screen_h * 0.48)
+        .clamp(220.0, 364.0)
         .min((screen.bottom() - top_y - 24.0).max(140.0));
     let out_rect =
         Rect::from_min_size(Pos2::new(right_card_left, top_y), Vec2::new(right_w, out_h));
@@ -272,7 +272,7 @@ struct AutoHeightBottomGeom {
 fn compute_overlay_width(inputs: &BottomOverlayInputs, worst_top: f32) -> (f32, f32) {
     let screen_w = inputs.screen.width().max(320.0);
     let overlay_left = inputs.category_rail.right() + OVERLAY_GAP;
-    let focused_max_w = (screen_w * 0.68).clamp(520.0, 880.0);
+    let focused_max_w = (screen_w * 0.60).clamp(480.0, 760.0);
 
     let mut overlay_right =
         (overlay_left + focused_max_w).min(inputs.screen.right() - HUD_EDGE_MARGIN);
@@ -287,8 +287,8 @@ fn compute_overlay_width(inputs: &BottomOverlayInputs, worst_top: f32) -> (f32, 
 
 fn compute_bottom_overlay_rect(inputs: &BottomOverlayInputs) -> Rect {
     let screen_h = inputs.screen.height().max(320.0);
-    let overlay_h = (screen_h * 0.40)
-        .clamp(236.0, 376.0)
+    let overlay_h = (screen_h * 0.35)
+        .clamp(212.0, 328.0)
         .min((screen_h - 96.0).max(160.0));
     let overlay_bottom = inputs.screen.bottom() - HUD_BOTTOM_MARGIN;
     let overlay_top = overlay_bottom - overlay_h;
@@ -303,8 +303,8 @@ fn compute_fixtures_overlay_geom(inputs: &BottomOverlayInputs) -> AutoHeightBott
     let screen_h = inputs.screen.height().max(320.0);
     let overlay_bottom = inputs.screen.bottom() - HUD_BOTTOM_MARGIN;
     let top_clear = inputs.top_left_pill.bottom() + HUD_CARD_GAP;
-    let max_outer_h = (screen_h * 0.74)
-        .clamp(320.0, (screen_h - 84.0).max(200.0))
+    let max_outer_h = (screen_h * 0.68)
+        .clamp(280.0, (screen_h - 84.0).max(200.0))
         .min((overlay_bottom - top_clear).max(200.0));
     let worst_top = overlay_bottom - max_outer_h;
     let (left, width) = compute_overlay_width(inputs, worst_top);
@@ -705,9 +705,11 @@ fn draw_right_scene_cards(
     commands: &mut Vec<EditorUiCommand>,
     rects: &mut FloatingHudRects,
 ) {
+    let font_size_px = state.font_size_px;
     if let Some(out_rect) = slots.outliner_rect {
         let rendered =
             draw_fixed_glass_card(ctx, "mp_hud_outliner_card", out_rect, panel_frame(), |ui| {
+                super::apply_panel_compact_style(ui.style_mut(), font_size_px);
                 outliner_drawer::draw_outliner_drawer(ui, state, data, commands);
             });
         rects.outliner_card = Some(rendered);
@@ -722,6 +724,7 @@ fn draw_right_scene_cards(
             insp_max.height(),
             panel_frame(),
             |ui, max_inner_h| {
+                super::apply_panel_compact_style(ui.style_mut(), font_size_px);
                 let lang = state.ui_lang;
                 if state.inspector_expanded {
                     let start_y = ui.cursor().top();
@@ -774,6 +777,7 @@ fn draw_right_auxiliary_panel(
 ) -> Option<Rect> {
     let panel_rect = slots.right_panel_rect?;
     let lang = state.ui_lang;
+    let font_size_px = state.font_size_px;
     let title = match active_right_tab {
         RightDockTab::Atmosphere => lang.pick(
             "씬 환경 · 조명",
@@ -791,8 +795,9 @@ fn draw_right_auxiliary_panel(
         panel_rect.height(),
         overlay_panel_frame(),
         |ui, max_inner_h| {
+            super::apply_panel_compact_style(ui.style_mut(), font_size_px);
             let start_y = ui.cursor().top();
-            draw_floating_panel_header(ui, title, state.font_size_px, lang, || {
+            draw_floating_panel_header(ui, title, font_size_px, lang, || {
                 state.right_tab = RightDockTab::Scene;
             });
             ui.add_space(4.0);
@@ -870,7 +875,8 @@ fn draw_floating_panel_header(
     lang: UiLanguage,
     on_close: impl FnOnce(),
 ) {
-    let row_h = (font_size_px + 8.0).round().clamp(22.0, 28.0);
+    let panel_px = super::panel_font_size_px(font_size_px);
+    let row_h = (panel_px + 7.0).round().clamp(19.0, 26.0);
     let mut close_clicked = false;
     let avail_w = ui.available_width();
     let title_w = (avail_w - row_h - 6.0).max(40.0);
@@ -922,6 +928,7 @@ fn draw_fixtures_bottom_overlay(
     let margin = frame.total_margin().sum();
     let inner_w = (geom.width - margin.x).max(40.0);
     let max_inner_h = (geom.max_outer_h - margin.y).max(120.0);
+    let font_size_px = state.font_size_px;
     let area = egui::Area::new(egui::Id::new("mp_hud_bottom_overlay_fixtures"))
         .fixed_pos(Pos2::new(geom.left, geom.bottom))
         .pivot(Align2::LEFT_BOTTOM)
@@ -929,6 +936,7 @@ fn draw_fixtures_bottom_overlay(
         .interactable(true)
         .show(ctx, |ui| {
             frame.show(ui, |ui| {
+                super::apply_panel_compact_style(ui.style_mut(), font_size_px);
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                 let start = ui.cursor().min;
                 let max_rect = Rect::from_min_size(start, Vec2::new(inner_w, max_inner_h));
@@ -937,6 +945,7 @@ fn draw_fixtures_bottom_overlay(
                         .max_rect(max_rect)
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                 );
+                super::apply_panel_compact_style(child.style_mut(), font_size_px);
                 child.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                 child.set_width(inner_w);
                 child.set_max_width(inner_w);
@@ -970,14 +979,16 @@ fn draw_bottom_overlay(
     data: &mut EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) -> Rect {
+    let font_size_px = state.font_size_px;
     draw_fixed_glass_card(
         ctx,
         "mp_hud_bottom_overlay",
         rect,
         overlay_panel_frame(),
         |ui| {
+            super::apply_panel_compact_style(ui.style_mut(), font_size_px);
             draw_bottom_overlay_header(ui, state, data.session.active_scope());
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             match state.bottom_tab {
                 BottomDockTab::Catalog => {
                     catalog_drawer::draw_catalog_drawer(ui, state, data, commands);
@@ -998,7 +1009,8 @@ fn draw_bottom_overlay(
 
 fn draw_bottom_overlay_header(ui: &mut egui::Ui, state: &mut EditorUiState, scope: ZoneScope) {
     let lang = state.ui_lang;
-    let row_h = (state.font_size_px + 8.0).round().clamp(22.0, 28.0);
+    let panel_px = super::panel_font_size_px(state.font_size_px);
+    let row_h = (panel_px + 7.0).round().clamp(19.0, 26.0);
     let fixtures_label = if scope == ZoneScope::Exterior {
         lang.pick("외장재", "Exterior", "外装")
     } else {
@@ -1286,5 +1298,5 @@ fn overlay_panel_frame() -> Frame {
         .fill(GLASS_OVERLAY_BG)
         .stroke(Stroke::new(1.0, GLASS_BORDER))
         .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(10))
+        .inner_margin(Margin::same(8))
 }
