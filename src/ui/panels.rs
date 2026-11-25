@@ -390,7 +390,7 @@ fn draw_cinematic_and_lut(ui: &mut egui::Ui, options: &mut RenderOptions, lang: 
             "被写界深度 (背景ぼかし)",
         ),
     );
-    ui.add_enabled_ui(options.enable_dof, |ui| {
+    if options.enable_dof {
         draw_labeled_slider(
             ui,
             lang.pick("초점 거리", "Focus Distance", "焦点距離"),
@@ -407,12 +407,12 @@ fn draw_cinematic_and_lut(ui: &mut egui::Ui, options: &mut RenderOptions, lang: 
                 .fixed_decimals(1)
                 .prefix("f/"),
         );
-    });
+    }
     ui.checkbox(
         &mut options.enable_motion_blur,
         lang.pick("모션 블러", "Motion Blur", "モーションブラー"),
     );
-    ui.add_enabled_ui(options.enable_motion_blur, |ui| {
+    if options.enable_motion_blur {
         draw_labeled_slider(
             ui,
             lang.pick("블러 강도", "Blur Strength", "ブラー強度"),
@@ -420,7 +420,7 @@ fn draw_cinematic_and_lut(ui: &mut egui::Ui, options: &mut RenderOptions, lang: 
                 .step_by(0.05)
                 .fixed_decimals(2),
         );
-    });
+    }
     ui.checkbox(
         &mut options.enable_godrays,
         lang.pick("화면 빛번짐 효과", "Screen Light Bloom", "画面ライトグレア"),

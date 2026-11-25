@@ -4463,3 +4463,86 @@ fn atmosphere_panel_scopes_indoor_controls_and_omits_duplicates() {
         "Time preset 07:00 must appear once outdoors"
     );
 }
+
+#[test]
+fn camera_fx_sliders_render_only_when_enabled() {
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let container = Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 900.0));
+    let weather_catalog = WeatherCatalog::default();
+    let camera = Camera::default();
+    let mut options = RenderOptions::default();
+
+    let render_fx = |open_hdr: bool, opts: &mut RenderOptions| {
+        let mut texts: Vec<(String, Rect, Rect)> = Vec::new();
+        for pass in 0..2u64 {
+            let events = if open_hdr && pass == 1 {
+                texts
+                    .iter()
+                    .find(|(t, _, _)| t.contains("카메라 효과"))
+                    .map(|(_, r, _)| click_events_at(r.center()))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let out = ctx.run(
+                RawInput {
+                    screen_rect: Some(container),
+                    events,
+                    ..Default::default()
+                },
+                |egui_ctx| {
+                    crate::ui::apply_editor_visuals(egui_ctx);
+                    apply_font_size_to_context(egui_ctx, 14.0);
+                    egui::CentralPanel::default().show(egui_ctx, |ui| {
+                        let mut actions = UiActions::default();
+                        let mut open_options = false;
+                        let mut args = RenderDrawerArgs {
+                            frame: RenderDrawerFrame {
+                                fps: 60.0,
+                                frame_ms: 16.6,
+                                draw_calls: 60,
+                                triangles: 120_000,
+                                weather_catalog: &weather_catalog,
+                                sprint_active: false,
+                            },
+                            camera: &camera,
+                            options: opts,
+                            active_scope: ZoneScope::Interior,
+                            locks: SyncUiLocks::default(),
+                            ui_lang: UiLanguage::Ko,
+                            actions: &mut actions,
+                            open_options_modal: &mut open_options,
+                        };
+                        draw_render_drawer(ui, &mut args);
+                    });
+                },
+            );
+            texts = collect_rendered_texts(&out.shapes);
+        }
+        texts
+    };
+
+    // Expand the Camera FX section with both toggles off: sliders must be absent.
+    let disabled_texts = render_fx(true, &mut options);
+    assert!(
+        disabled_texts
+            .iter()
+            .any(|(t, _, _)| t.contains("피사계 심도")),
+        "Camera FX section must be expanded"
+    );
+    assert!(
+        !disabled_texts
+            .iter()
+            .any(|(t, _, _)| t == "초점 거리" || t == "조리개" || t == "블러 강도"),
+        "Disabled DOF and Motion Blur sliders must not reserve empty layout slots"
+    );
+
+    // Enable both toggles: corresponding sliders appear immediately.
+    options.enable_dof = true;
+    options.enable_motion_blur = true;
+    let enabled_texts = render_fx(false, &mut options);
+    assert!(enabled_texts.iter().any(|(t, _, _)| t == "초점 거리"));
+    assert!(enabled_texts.iter().any(|(t, _, _)| t == "조리개"));
+    assert!(enabled_texts.iter().any(|(t, _, _)| t == "블러 강도"));
+}

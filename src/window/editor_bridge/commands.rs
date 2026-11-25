@@ -881,7 +881,10 @@ impl EditorRuntime {
                 ids,
                 mode,
                 drill_down,
-            } => self.session.select(&ids, mode, drill_down),
+            } => {
+                self.session.select(&ids, mode, drill_down);
+                self.switch_to_scene_tab_on_selection();
+            }
             EditorUiCommand::ClearSelection => self.session.selection.clear(),
             EditorUiCommand::FocusSelected => {
                 let ids = self.session.selection.ordered_ids().to_vec();

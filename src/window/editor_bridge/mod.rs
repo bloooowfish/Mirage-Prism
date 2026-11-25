@@ -48,7 +48,7 @@ use crate::scene::ids::{ObjectId, SceneOwner, ZoneScope};
 use crate::settings::AppSettings;
 use crate::ui::UiOverlay;
 use crate::ui::editor::{
-    EditorUiState, GizmoOverlayState, PendingUnsavedAction, RecoveryPromptState,
+    EditorUiState, GizmoOverlayState, PendingUnsavedAction, RecoveryPromptState, RightDockTab,
 };
 use crate::ui::icon_atlas::{ICON_SIZE, IconAtlasCache};
 
@@ -640,6 +640,14 @@ impl EditorRuntime {
             ui.visible = true;
         }
         self.ui_state.prompt_unsaved(PendingUnsavedAction::CloseApp);
+    }
+
+    pub(super) fn switch_to_scene_tab_on_selection(&mut self) {
+        if !self.session.selection.is_empty() && self.ui_state.right_tab == RightDockTab::Atmosphere
+        {
+            self.ui_state.right_tab = RightDockTab::Scene;
+            self.ui_state.right_dock_open = true;
+        }
     }
 
     pub(super) fn save_active_preset(&mut self) {

@@ -381,6 +381,7 @@ impl EditorRuntime {
                 }
             }
         }
+        self.switch_to_scene_tab_on_selection();
     }
 
     fn commit_marquee(
@@ -401,6 +402,7 @@ impl EditorRuntime {
             SelectionMode::Replace
         };
         self.session.select(&ids, mode, false);
+        self.switch_to_scene_tab_on_selection();
     }
 
     fn begin_gizmo_drag(
