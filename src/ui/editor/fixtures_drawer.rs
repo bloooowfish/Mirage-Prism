@@ -118,13 +118,7 @@ fn draw_fixtures_three_col(
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = FIXTURES_COL_GAP;
         draw_column_slot(ui, col_w, |ui| {
-            draw_shell_and_renovation_section(
-                ui,
-                bag.shell,
-                data.catalog,
-                state.ui_lang,
-                bag.commands,
-            );
+            draw_shell_and_renovation_section(ui, bag.shell, data.catalog, state, bag.commands);
         });
         draw_column_slot(ui, col_w, |ui| {
             draw_window_door_section(ui, bag.shell.size, bag.fixtures, bag.changed, state, data);
@@ -147,13 +141,7 @@ fn draw_fixtures_two_col(
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = FIXTURES_COL_GAP;
         draw_column_slot(ui, col_w, |ui| {
-            draw_shell_and_renovation_section(
-                ui,
-                bag.shell,
-                data.catalog,
-                state.ui_lang,
-                bag.commands,
-            );
+            draw_shell_and_renovation_section(ui, bag.shell, data.catalog, state, bag.commands);
             ui.add_space(4.0);
             draw_window_door_section(ui, bag.shell.size, bag.fixtures, bag.changed, state, data);
         });
@@ -169,7 +157,7 @@ fn draw_fixtures_one_col(
     state: &mut EditorUiState,
     data: &mut EditorUiContext<'_>,
 ) {
-    draw_shell_and_renovation_section(ui, bag.shell, data.catalog, state.ui_lang, bag.commands);
+    draw_shell_and_renovation_section(ui, bag.shell, data.catalog, state, bag.commands);
     ui.add_space(4.0);
     draw_window_door_section(ui, bag.shell.size, bag.fixtures, bag.changed, state, data);
     ui.add_space(4.0);
@@ -250,9 +238,10 @@ fn draw_shell_and_renovation_section(
     ui: &mut egui::Ui,
     shell: &EstateShellConfig,
     catalog: Option<&HousingCatalog>,
-    lang: UiLanguage,
+    state: &mut EditorUiState,
     commands: &mut Vec<EditorUiCommand>,
 ) {
+    let lang = state.ui_lang;
     fixture_card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(
@@ -301,9 +290,11 @@ fn draw_shell_and_renovation_section(
                 });
         });
 
-        if next_size != shell.size || next_district != shell.district {
+        if next_size != shell.size {
+            state.pending_size_change = Some((next_size, shell.district));
+        } else if next_district != shell.district {
             commands.push(EditorUiCommand::SetShellSizeDistrict {
-                size: next_size,
+                size: shell.size,
                 district: next_district,
             });
         }
@@ -422,13 +413,9 @@ fn draw_window_door_section(
         ui.add_space(3.0);
 
         ui.label(
-            RichText::new(lang.pick(
-                "창문 스타일 (34종)",
-                "Window Style (34)",
-                "窓スタイル (34種)",
-            ))
-            .small()
-            .color(GLASS_MUTED),
+            RichText::new(lang.pick("창문 스타일", "Window Style", "窓スタイル"))
+                .small()
+                .color(GLASS_MUTED),
         );
         let mut win_id = u32::from(fixtures.window_style);
         if draw_fixture_picker(
@@ -461,13 +448,9 @@ fn draw_window_door_section(
 
         ui.add_space(3.0);
         ui.label(
-            RichText::new(lang.pick(
-                "출입문 스타일 (34종)",
-                "Door Style (34)",
-                "ドアスタイル (34種)",
-            ))
-            .small()
-            .color(GLASS_MUTED),
+            RichText::new(lang.pick("출입문 스타일", "Door Style", "ドアスタイル"))
+                .small()
+                .color(GLASS_MUTED),
         );
         let mut door_id = u32::from(fixtures.door_style);
         if draw_fixture_picker(

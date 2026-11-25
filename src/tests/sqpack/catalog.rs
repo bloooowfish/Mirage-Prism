@@ -123,8 +123,8 @@ fn assert_fixtures_and_stains(catalog: &HousingCatalog) {
     let doors: Vec<_> = catalog
         .fixtures_by_kind(FixtureSlotKind::InteriorDoor)
         .collect();
-    assert_eq!(windows.len(), 34, "7.58 interior window count");
-    assert_eq!(doors.len(), 34, "7.58 interior door count");
+    assert_eq!(windows.len(), 15, "7.58 standalone interior window count");
+    assert_eq!(doors.len(), 15, "7.58 standalone interior door count");
     for fixture in windows.iter().chain(doors.iter()) {
         assert_eq!(fixture.domain, ZoneScope::Interior);
         assert!(
@@ -147,13 +147,13 @@ fn assert_fixtures_and_stains(catalog: &HousingCatalog) {
         catalog
             .fixtures_by_kind(FixtureSlotKind::ExteriorWindow)
             .count(),
-        34
+        15
     );
     assert_eq!(
         catalog
             .fixtures_by_kind(FixtureSlotKind::ExteriorDoor)
             .count(),
-        34
+        15
     );
     for ext_kind in [
         FixtureSlotKind::Roof,

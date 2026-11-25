@@ -7,11 +7,14 @@ use crate::editor::delta::{
     ObjectBuildSpec, SceneDelta, ShellRebuildReason, diff_exterior_fixtures, diff_interior_fixtures,
 };
 use crate::editor::document::{
-    AtmosphereSettings, CameraBookmark, EstateShellConfig, ObjectGroup, PlacedObject,
-    PresetDocument, Transform3D,
+    AtmosphereSettings, CameraBookmark, EstateShellConfig, ExteriorSection, InteriorSection,
+    ObjectGroup, PlacedObject, PresetDocument, Transform3D,
 };
 use crate::editor::selection::SelectionSnapshot;
-use crate::scene::ids::{ExteriorEntrance, GroupId, ObjectId, ZoneScope};
+use crate::scene::ids::{
+    ExteriorEntrance, ExteriorSurroundings, GroupId, HouseSize, HousingDistrict, ObjectId,
+    ZoneScope,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ObjectFlagsPatch {
@@ -77,9 +80,21 @@ pub enum EditOp {
     SetExteriorEntrance {
         entrance: ExteriorEntrance,
     },
+    SetExteriorSurroundings {
+        surroundings: ExteriorSurroundings,
+    },
     SetShellConfig {
         shell: EstateShellConfig,
         adjusted_fixtures: Option<Box<StoredHouseInterior>>,
+    },
+    ResetForHouseSize {
+        size: HouseSize,
+        district: HousingDistrict,
+    },
+    RestoreFullLayout {
+        shell: Box<EstateShellConfig>,
+        interior: Box<InteriorSection>,
+        exterior: Box<Option<ExteriorSection>>,
     },
     SetAtmosphere {
         atmosphere: AtmosphereSettings,
@@ -133,10 +148,21 @@ pub fn apply_op(doc: &mut PresetDocument, op: EditOp) -> Result<(EditOp, Vec<Sce
         EditOp::SetInteriorFixtures { fixtures } => apply_interior_fixtures(doc, *fixtures),
         EditOp::SetExteriorFixtures { fixtures } => apply_exterior_fixtures(doc, *fixtures),
         EditOp::SetExteriorEntrance { entrance } => apply_exterior_entrance(doc, entrance),
+        EditOp::SetExteriorSurroundings { surroundings } => {
+            apply_exterior_surroundings(doc, surroundings)
+        }
         EditOp::SetShellConfig {
             shell,
             adjusted_fixtures,
         } => apply_shell_config(doc, shell, adjusted_fixtures.map(|b| *b)),
+        EditOp::ResetForHouseSize { size, district } => {
+            apply_reset_for_house_size(doc, size, district)
+        }
+        EditOp::RestoreFullLayout {
+            shell,
+            interior,
+            exterior,
+        } => apply_restore_full_layout(doc, *shell, *interior, *exterior),
         EditOp::SetAtmosphere { atmosphere } => {
             let prev = doc.atmosphere;
             let mut next = atmosphere;
@@ -499,6 +525,97 @@ fn apply_exterior_entrance(
         Vec::new()
     };
     Ok((EditOp::SetExteriorEntrance { entrance: prev }, deltas))
+}
+
+fn apply_exterior_surroundings(
+    doc: &mut PresetDocument,
+    surroundings: ExteriorSurroundings,
+) -> Result<(EditOp, Vec<SceneDelta>)> {
+    let clamped = match surroundings {
+        ExteriorSurroundings::FlatStudio => ExteriorSurroundings::FlatStudio,
+        ExteriorSurroundings::Ward {
+            district,
+            plot_number,
+        } => ExteriorSurroundings::Ward {
+            district,
+            plot_number: plot_number.clamp(1, 60),
+        },
+    };
+    let ext = doc.exterior.get_or_insert_with(Default::default);
+    let prev = ext.surroundings;
+    ext.surroundings = clamped;
+    let deltas = if doc.shell.active_scope == ZoneScope::Exterior && prev != clamped {
+        vec![SceneDelta::RebuildShell {
+            reason: ShellRebuildReason::SurroundingsChanged,
+        }]
+    } else {
+        Vec::new()
+    };
+    Ok((
+        EditOp::SetExteriorSurroundings { surroundings: prev },
+        deltas,
+    ))
+}
+
+fn apply_reset_for_house_size(
+    doc: &mut PresetDocument,
+    size: HouseSize,
+    district: HousingDistrict,
+) -> Result<(EditOp, Vec<SceneDelta>)> {
+    let prev_shell = Box::new(doc.shell.clone());
+    let prev_interior = Box::new(doc.interior.clone());
+    let prev_exterior = Box::new(doc.exterior.clone());
+
+    doc.interior.furniture.clear();
+    doc.interior.groups.clear();
+    doc.interior.fixtures = StoredHouseInterior::default();
+    if size.is_single_room() {
+        doc.exterior = None;
+        doc.shell.active_scope = ZoneScope::Interior;
+    } else {
+        doc.exterior = Some(ExteriorSection::default());
+    }
+    doc.shell.size = size;
+    doc.shell.district = district;
+    doc.shell.renovation_row_id = 0;
+    doc.shell.territory_override = None;
+
+    Ok((
+        EditOp::RestoreFullLayout {
+            shell: prev_shell,
+            interior: prev_interior,
+            exterior: prev_exterior,
+        },
+        vec![SceneDelta::RebuildShell {
+            reason: ShellRebuildReason::HouseSizeChanged,
+        }],
+    ))
+}
+
+fn apply_restore_full_layout(
+    doc: &mut PresetDocument,
+    shell: EstateShellConfig,
+    interior: InteriorSection,
+    exterior: Option<ExteriorSection>,
+) -> Result<(EditOp, Vec<SceneDelta>)> {
+    let prev_shell = Box::new(doc.shell.clone());
+    let prev_interior = Box::new(doc.interior.clone());
+    let prev_exterior = Box::new(doc.exterior.clone());
+
+    doc.shell = shell;
+    doc.interior = interior;
+    doc.exterior = exterior;
+
+    Ok((
+        EditOp::RestoreFullLayout {
+            shell: prev_shell,
+            interior: prev_interior,
+            exterior: prev_exterior,
+        },
+        vec![SceneDelta::RebuildShell {
+            reason: ShellRebuildReason::HouseSizeChanged,
+        }],
+    ))
 }
 
 fn apply_shell_config(

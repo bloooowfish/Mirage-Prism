@@ -579,6 +579,39 @@ impl EditorSession {
         )
     }
 
+    pub fn set_exterior_surroundings(
+        &mut self,
+        surroundings: crate::scene::ids::ExteriorSurroundings,
+        now_ms: u64,
+    ) -> Result<Vec<SceneDelta>> {
+        self.history.execute(
+            &mut self.document,
+            &self.selection,
+            "Change exterior surroundings",
+            None,
+            now_ms,
+            vec![EditOp::SetExteriorSurroundings { surroundings }],
+        )
+    }
+
+    pub fn reset_for_house_size(
+        &mut self,
+        size: crate::scene::ids::HouseSize,
+        district: crate::scene::ids::HousingDistrict,
+        now_ms: u64,
+    ) -> Result<Vec<SceneDelta>> {
+        let deltas = self.history.execute(
+            &mut self.document,
+            &self.selection,
+            "Change house size and reset layout",
+            None,
+            now_ms,
+            vec![EditOp::ResetForHouseSize { size, district }],
+        )?;
+        self.selection.prune(&self.document, self.active_scope());
+        Ok(deltas)
+    }
+
     pub fn set_shell_config(
         &mut self,
         shell: EstateShellConfig,

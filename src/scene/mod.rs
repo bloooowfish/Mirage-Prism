@@ -6,6 +6,7 @@ pub mod ids;
 mod lighting;
 pub(crate) mod obsb;
 pub mod sgb;
+pub mod ward_terrain;
 pub use sgb as sgb_timeline;
 
 use std::collections::HashMap;

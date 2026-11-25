@@ -874,28 +874,9 @@ fn build_fixture_entries(
         }
     }
 
-    let mut united_by_part: HashMap<u32, u32> = HashMap::new();
-    for u in united {
-        if !united_items.contains_key(&u.row_id) {
-            continue;
-        }
-        for &part_id in &u.part_ids {
-            if part_id != 0 {
-                united_by_part.entry(part_id).or_insert(u.row_id);
-            }
-        }
-    }
-
     let mut fixtures = Vec::with_capacity(interior.len() + exterior.len() + united.len() + 68);
     append_interior_fixtures(interior, &interior_items, lookup, &mut fixtures);
-    append_exterior_fixtures(
-        exterior,
-        &exterior_items,
-        &united_items,
-        &united_by_part,
-        lookup,
-        &mut fixtures,
-    );
+    append_exterior_fixtures(exterior, &exterior_items, lookup, &mut fixtures);
     append_united_fixtures(united, &united_items, lookup, &mut fixtures);
 
     fixtures.sort_by_key(|f| {
@@ -941,39 +922,16 @@ fn append_interior_fixtures(
 fn append_exterior_fixtures(
     exterior: &[RawExteriorFixture],
     exterior_items: &HashMap<u32, &RawItemRow>,
-    united_items: &HashMap<u32, &RawItemRow>,
-    united_by_part: &HashMap<u32, u32>,
     lookup: &ItemLookup<'_>,
     out: &mut Vec<FixtureEntry>,
 ) {
     for raw in exterior {
-        let plot_size = (raw.housing_size <= 2).then_some(raw.housing_size);
-
-        let resolved = if let Some(&item) = exterior_items.get(&raw.row_id) {
-            let name = item.name.trim().to_owned();
-            let alias = lookup.alias_name(item.id);
-            Some((item, name, alias))
-        } else if let Some(&united_id) = united_by_part.get(&raw.row_id)
-            && let Some(&u_item) = united_items.get(&united_id)
-        {
-            let suffix = exterior_part_suffix(raw.category, lookup.active_lang);
-            let name = format!("{} — {suffix}", u_item.name.trim());
-            let alias_base = lookup.alias_name(u_item.id);
-            let alias = if alias_base.is_empty() {
-                String::new()
-            } else {
-                let alias_suffix =
-                    exterior_part_suffix(raw.category, lookup.alias_lang.unwrap_or(ExhLang::En));
-                format!("{alias_base} — {alias_suffix}")
-            };
-            Some((u_item, name, alias))
-        } else {
-            None
-        };
-
-        let Some((item, name, alias_name)) = resolved else {
+        let Some(&item) = exterior_items.get(&raw.row_id) else {
             continue;
         };
+        let plot_size = (raw.housing_size <= 2).then_some(raw.housing_size);
+        let name = item.name.trim().to_owned();
+        let alias_name = lookup.alias_name(item.id);
 
         if raw.category == 3 {
             out.push(make_fixture_entry(
@@ -1079,28 +1037,6 @@ fn exterior_kind_from_category(category: u8) -> Option<FixtureSlotKind> {
         7 => Some(FixtureSlotKind::Placard),
         8 => Some(FixtureSlotKind::Fence),
         _ => None,
-    }
-}
-
-fn exterior_part_suffix(category: u8, lang: ExhLang) -> &'static str {
-    match (category, lang) {
-        (3, ExhLang::Ko) => "창문",
-        (3, ExhLang::Ja) => "窓",
-        (3, ExhLang::De) => "Fenster",
-        (3, ExhLang::Fr) => "Fenêtre",
-        (3, _) => "Window",
-        (4, ExhLang::Ko) => "출입문",
-        (4, ExhLang::Ja) => "扉",
-        (4, ExhLang::De) => "Tür",
-        (4, ExhLang::Fr) => "Porte",
-        (4, _) => "Door",
-        (1, _) => "Roof",
-        (2, _) => "Wall",
-        (5, _) => "Roof Decor",
-        (6, _) => "Wall Decor",
-        (7, _) => "Placard",
-        (8, _) => "Fence",
-        _ => "Exterior",
     }
 }
 

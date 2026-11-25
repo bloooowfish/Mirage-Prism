@@ -19,7 +19,8 @@ use crate::catalog::types::{
     FixtureSlotKind, FurnitureEntry, HousingPileLimitRow, MaterialChoiceEntry, RenovationEntry,
     StainEntry,
 };
-use crate::scene::ids::ZoneScope;
+use crate::db::StoredHouseExterior;
+use crate::scene::ids::{ExteriorEntrance, HouseSize, ZoneScope};
 
 /// Selects the initial game-data language by matching the detected OS language against
 /// the languages installed in the connected FFXIV client, falling back to English (`En`)
@@ -161,6 +162,32 @@ impl HousingCatalog {
 
     pub fn fixtures_by_kind(&self, kind: FixtureSlotKind) -> impl Iterator<Item = &FixtureEntry> {
         self.fixtures.iter().filter(move |f| f.kind == kind)
+    }
+
+    pub fn active_united_exterior(
+        &self,
+        fixtures: &StoredHouseExterior,
+        size: HouseSize,
+    ) -> Option<&FixtureEntry> {
+        let plot_size = ExteriorEntrance::plot_size_index(size)?;
+        let parts = [
+            fixtures.roof_id,
+            fixtures.walls_id,
+            fixtures.windows_id,
+            fixtures.door_id,
+            fixtures.roof_fixture_id,
+            fixtures.wall_fixture_id,
+            fixtures.above_door_banner_id,
+            fixtures.fence_id,
+        ];
+        if parts == [0; 8] {
+            return None;
+        }
+        self.fixtures_by_kind(FixtureSlotKind::UnitedExterior)
+            .find(|entry| {
+                entry.plot_size.is_none_or(|ps| ps == plot_size)
+                    && entry.united_part_ids == Some(parts)
+            })
     }
 
     pub fn search(&self, query: &CatalogQuery) -> Vec<usize> {

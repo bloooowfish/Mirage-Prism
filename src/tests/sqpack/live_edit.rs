@@ -367,6 +367,7 @@ fn sqpack_758_live_edit_tier1_tier2_tier3_and_picking() -> Result<()> {
         interior: StoredHouseInterior::default(),
         exterior: StoredHouseExterior::default(),
         exterior_entrance: crate::scene::ids::ExteriorEntrance::FrontCenter,
+        exterior_surroundings: crate::scene::ids::ExteriorSurroundings::FlatStudio,
         objects: vec![SceneInputObject {
             id: id1,
             catalog_id: catalogs.0,

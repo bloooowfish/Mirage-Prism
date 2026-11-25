@@ -748,6 +748,9 @@ pub fn draw_modals(
     if state.unsaved_prompt.is_some() {
         draw_unsaved_modal(ctx, state, data, commands);
     }
+    if state.pending_size_change.is_some() {
+        draw_size_change_confirm_modal(ctx, state, data, commands);
+    }
     if state.quit_confirm_open {
         draw_quit_confirm_modal(ctx, state, commands);
     }
@@ -1332,6 +1335,77 @@ fn draw_quit_confirm_modal(
                     .clicked()
                 {
                     state.quit_confirm_open = false;
+                }
+            });
+        });
+    });
+}
+
+fn draw_size_change_confirm_modal(
+    ctx: &egui::Context,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let Some((next_size, district)) = state.pending_size_change else {
+        return;
+    };
+    let lang = state.ui_lang;
+    let cur_size = data.session.document.shell.size;
+    let transition = format!(
+        "{} -> {}",
+        house_size_label(lang, cur_size),
+        house_size_label(lang, next_size)
+    );
+    let warn_body = lang.pick(
+        "하우징 크기를 변경하면 실내와 실외에 배치된 모든 가구, 그룹, 내·외장재가 초기화됩니다.\n(변경 후 Ctrl+Z 실행 취소로 복구할 수 있습니다.)",
+        "Changing house size will wipe all placed interior and exterior furniture, groups, and fixtures.\n(You can restore everything with Ctrl+Z Undo.)",
+        "ハウスサイズを変更すると、室内・庭に配置された全ての家具・グループ・内装・外装が初期化されます。\n(変更後 Ctrl+Z で元に戻せます。)",
+    );
+
+    egui::Window::new(lang.pick(
+        "하우징 크기 변경 확인",
+        "Confirm House Size Change",
+        "ハウスサイズ変更の確認",
+    ))
+    .id(egui::Id::new("mp_modal_size_change_confirm"))
+    .order(egui::Order::Foreground)
+    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+    .collapsible(false)
+    .resizable(false)
+    .frame(modal_frame())
+    .show(ctx, |ui| {
+        ui.set_min_width(340.0);
+        ui.set_max_width(420.0);
+        ui.label(RichText::new(transition).strong().color(GLASS_ACCENT));
+        ui.add_space(6.0);
+        ui.add(egui::Label::new(RichText::new(warn_body).color(GLASS_AMBER)).wrap());
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .button(
+                        RichText::new(lang.pick(
+                            "크기 변경 및 초기화",
+                            "Change Size & Reset",
+                            "サイズ変更して初期化",
+                        ))
+                        .strong()
+                        .color(GLASS_DANGER),
+                    )
+                    .clicked()
+                {
+                    commands.push(EditorUiCommand::ConfirmHouseSizeReset {
+                        size: next_size,
+                        district,
+                    });
+                    state.pending_size_change = None;
+                }
+                if ui
+                    .button(lang.pick("취소", "Cancel", "キャンセル"))
+                    .clicked()
+                {
+                    state.pending_size_change = None;
                 }
             });
         });

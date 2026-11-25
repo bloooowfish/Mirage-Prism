@@ -49,6 +49,7 @@ pub enum ShellRebuildReason {
     DistrictChanged,
     ActiveScopeChanged,
     EntranceChanged,
+    SurroundingsChanged,
     DocumentLoaded,
 }
 

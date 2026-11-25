@@ -133,6 +133,7 @@ fn preset_document_v1_json_round_trip_and_exterior_omission() {
             fence_stain: 18,
         },
         entrance: crate::scene::ids::ExteriorEntrance::FrontCenter,
+        surroundings: crate::scene::ids::ExteriorSurroundings::FlatStudio,
         plot_index: Some(29),
         furniture: vec![sample_placed_object(yard_oid.0.get(), Some(yard_gid))],
         groups: vec![ObjectGroup {

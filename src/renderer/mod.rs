@@ -28,6 +28,7 @@ mod passes;
 pub mod posteffect;
 mod profiler;
 pub mod shaders;
+mod sky_pass;
 pub mod ssr;
 pub(crate) mod types;
 pub mod vfx;
@@ -157,6 +158,7 @@ pub struct Renderer {
     ssr: SsrPipeline,
     water_caustics: WaterCausticsPipeline,
     shaders: ShaderCache,
+    sky: Option<sky_pass::SkyPass>,
     native: NativePasses,
     gtao: GtaoPass,
     omni_shadows: OmniShadowBank,
@@ -394,6 +396,7 @@ impl Renderer {
             ssr,
             water_caustics,
             shaders,
+            sky: None,
             native,
             gtao,
             omni_shadows,
@@ -689,6 +692,12 @@ impl Renderer {
         self.scratch
             .update_pbr_time(&self.gpu.ctx, elapsed_sec, self.history.prev_elapsed_sec)?;
 
+        let is_indoor_housing = self.scene_gpu.env.is_indoor_housing;
+        let options = RenderOptions {
+            is_indoor: resolve_effective_is_indoor(is_indoor_housing, options.is_indoor),
+            ..options
+        };
+
         let eval_env = self
             .scene_gpu
             .env
@@ -735,12 +744,11 @@ impl Renderer {
 
         let vp = self.gpu.bind_full_viewport();
         self.gpu.bank1_active = false;
-        let level_scale = light_level_scale(options.light_level);
-        let sky_vis = if self.scene_gpu.territory_id == 0 {
-            1.0
-        } else {
-            sky_visibility_scale(options.light_level)
-        };
+        let (level_scale, sky_vis) = resolve_scene_light_scales(
+            is_indoor_housing,
+            self.scene_gpu.territory_id,
+            options.light_level,
+        );
         if options.enable_vfx {
             self.vfx.update_animated_transforms(
                 anim_t,
@@ -778,5 +786,90 @@ impl Renderer {
         self.history
             .complete_frame(&frame, proj_unjittered, jitter_ndc, waving_bytes);
         Ok(())
+    }
+}
+
+pub(crate) fn resolve_effective_is_indoor(
+    is_indoor_housing: bool,
+    options_is_indoor: bool,
+) -> bool {
+    is_indoor_housing && options_is_indoor
+}
+
+pub(crate) fn resolve_scene_light_scales(
+    is_indoor_housing: bool,
+    territory_id: u16,
+    light_level: u8,
+) -> (f32, f32) {
+    if !is_indoor_housing {
+        return (1.0, 1.0);
+    }
+    let level_scale = light_level_scale(light_level);
+    let sky_vis = if territory_id == 0 {
+        1.0
+    } else {
+        sky_visibility_scale(light_level)
+    };
+    (level_scale, sky_vis)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outdoor_scene_forces_full_light_level_and_sky_vis() {
+        for territory_id in [0u16, 339, 340, 641, 979] {
+            for light_level in 0u8..=6 {
+                let (level_scale, sky_vis) =
+                    resolve_scene_light_scales(false, territory_id, light_level);
+                assert_eq!(
+                    level_scale, 1.0,
+                    "outdoor territory {territory_id} light_level {light_level} must not dim"
+                );
+                assert_eq!(
+                    sky_vis, 1.0,
+                    "outdoor territory {territory_id} light_level {light_level} must keep sky_vis=1.0"
+                );
+            }
+        }
+        assert!(!resolve_effective_is_indoor(false, true));
+        assert!(!resolve_effective_is_indoor(false, false));
+    }
+
+    #[test]
+    fn indoor_scene_respects_light_level_and_is_indoor() {
+        let (lvl0, vis0) = resolve_scene_light_scales(true, 1251, 0);
+        let (lvl3, vis3) = resolve_scene_light_scales(true, 1251, 3);
+        let (lvl5, vis5) = resolve_scene_light_scales(true, 1251, 5);
+        assert_eq!(lvl0, 1.0);
+        assert_eq!(vis0, 1.0);
+        assert!((lvl3 - 0.4).abs() < 1e-6);
+        assert!((vis3 - 0.4).abs() < 1e-6);
+        assert_eq!(lvl5, 0.0);
+        assert!((vis5 - 0.01).abs() < 1e-6);
+        assert_eq!(resolve_scene_light_scales(true, 0, 5), (0.0, 1.0));
+        assert!(resolve_effective_is_indoor(true, true));
+        assert!(!resolve_effective_is_indoor(true, false));
+    }
+
+    #[test]
+    fn outdoor_midday_env_has_clear_daylight_sun_and_ambient() {
+        let env = ZoneEnvironment {
+            is_indoor_housing: false,
+            ..ZoneEnvironment::default()
+        };
+        let eval = env.evaluate(12.0);
+        assert!(eval.is_day);
+        assert!(eval.sun_dir.y > 0.5, "midday sun should be high in the sky");
+        assert!(
+            eval.dir_light_color_sq.iter().all(|&c| c > 0.25),
+            "midday sun diffuse should be bright: {:?}",
+            eval.dir_light_color_sq
+        );
+        assert!(
+            eval.amb_sh_r[3] > 0.1 && eval.amb_sh_g[3] > 0.1 && eval.amb_sh_b[3] > 0.1,
+            "ambient SH L0 fill should be positive"
+        );
     }
 }

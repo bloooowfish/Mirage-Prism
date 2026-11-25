@@ -925,6 +925,7 @@ fn sqpack_exterior_studio_scenes_build_all_entrances_cleanly() {
                 interior: StoredHouseInterior::default(),
                 exterior: StoredHouseExterior::default(),
                 exterior_entrance: entrance,
+                exterior_surroundings: crate::scene::ids::ExteriorSurroundings::FlatStudio,
                 objects: Vec::new(),
             };
             let scene = Scene::build_from_input(&mut assets, &input)
@@ -961,4 +962,258 @@ fn sqpack_exterior_studio_scenes_build_all_entrances_cleanly() {
             );
         }
     }
+}
+
+#[test]
+fn sqpack_ward_terrain_tera_parses_all_five_districts() {
+    use crate::assets::tera::{
+        TerrainTera, bgplate_dir_from_territory_bg, terrain_tera_path_from_territory_bg,
+    };
+    use crate::scene::ids::HousingDistrict;
+
+    if !game_dir().exists() {
+        return;
+    }
+    let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
+    let expected = [
+        (HousingDistrict::Mist, 36usize),
+        (HousingDistrict::LavenderBeds, 52usize),
+        (HousingDistrict::Goblet, 237usize),
+        (HousingDistrict::Shirogane, 139usize),
+        (HousingDistrict::Empyreum, 64usize),
+    ];
+    for (district, expected_plates) in expected {
+        let tid = district.ward_territory_id();
+        let bg = assets
+            .territory_bg
+            .get(&tid)
+            .cloned()
+            .unwrap_or_else(|| panic!("missing TerritoryType.Bg for {district:?} ({tid})"));
+        let bp_dir = bgplate_dir_from_territory_bg(&bg);
+        let tera_path = terrain_tera_path_from_territory_bg(&bg);
+        let bytes = assets
+            .read_bytes(&tera_path)
+            .unwrap_or_else(|e| panic!("read {tera_path}: {e:#}"));
+        let tera =
+            TerrainTera::parse(&bytes).unwrap_or_else(|e| panic!("parse {tera_path}: {e:#}"));
+        assert_eq!(
+            tera.plates.len(),
+            expected_plates,
+            "unexpected plate count for {district:?}"
+        );
+        assert_eq!(tera.plate_size, 128, "plate_size for {district:?}");
+        for &plate in tera.plates.iter().take(4) {
+            let mdl_path = TerrainTera::plate_mdl_path(&bp_dir, plate);
+            let mbytes = assets
+                .read_bytes(&mdl_path)
+                .unwrap_or_else(|e| panic!("read {mdl_path}: {e:#}"));
+            let meta = RawMdl::parse_meta_only(&mbytes)
+                .unwrap_or_else(|e| panic!("parse {mdl_path}: {e:#}"));
+            assert!(
+                meta.bounds_min.is_finite() && meta.bounds_max.is_finite(),
+                "invalid bounds on {mdl_path}"
+            );
+        }
+    }
+}
+
+#[test]
+fn sqpack_ward_discover_plots_returns_sixty_plots_for_all_districts() {
+    use crate::scene::ids::{HouseSize, HousingDistrict};
+    use crate::scene::ward_terrain::discover_ward_plots;
+
+    if !game_dir().exists() {
+        return;
+    }
+    let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
+    for district in [
+        HousingDistrict::Mist,
+        HousingDistrict::LavenderBeds,
+        HousingDistrict::Goblet,
+        HousingDistrict::Shirogane,
+        HousingDistrict::Empyreum,
+    ] {
+        let plots = discover_ward_plots(&mut assets, district)
+            .unwrap_or_else(|e| panic!("discover_ward_plots({district:?}): {e:#}"));
+        assert_eq!(plots.len(), 60, "expected 60 plots for {district:?}");
+        for (idx, plot) in plots.iter().enumerate() {
+            assert_eq!(
+                plot.plot_number,
+                (idx + 1) as u8,
+                "plot numbering mismatch in {district:?}"
+            );
+            assert!(
+                matches!(
+                    plot.size,
+                    HouseSize::Small | HouseSize::Medium | HouseSize::Large
+                ),
+                "unexpected size {:?} for {district:?} plot #{}",
+                plot.size,
+                plot.plot_number
+            );
+        }
+        assert!(plots.iter().any(|p| p.size == HouseSize::Small));
+        assert!(plots.iter().any(|p| p.size == HouseSize::Medium));
+        assert!(plots.iter().any(|p| p.size == HouseSize::Large));
+    }
+}
+
+#[test]
+fn sqpack_ward_surroundings_scene_builds_with_empty_neighbor_plots() {
+    use crate::assets::pcb::PCB_MAT_FLOOR;
+    use crate::db::{StoredHouseExterior, StoredHouseInterior};
+    use crate::editor::scene_adapter::SceneInput;
+    use crate::scene::ids::{
+        ExteriorEntrance, ExteriorFixtureKind, ExteriorSurroundings, FixtureSlot, HouseSize,
+        HousingDistrict, SceneOwner, ZoneScope,
+    };
+    use glam::Vec3;
+
+    if !game_dir().exists() {
+        return;
+    }
+    let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
+
+    let cases = [
+        (HousingDistrict::Mist, 1u8, HouseSize::Medium),
+        (HousingDistrict::Mist, 31u8, HouseSize::Medium),
+        (HousingDistrict::LavenderBeds, 3u8, HouseSize::Large),
+        (HousingDistrict::Goblet, 5u8, HouseSize::Large),
+        (HousingDistrict::Shirogane, 7u8, HouseSize::Large),
+        (HousingDistrict::Empyreum, 60u8, HouseSize::Large),
+    ];
+    for (district, plot_number, size) in cases {
+        let input = SceneInput {
+            territory_id: district.ward_territory_id(),
+            scope: ZoneScope::Exterior,
+            size,
+            is_single_room: false,
+            light_level: 0,
+            enable_ssao: true,
+            interior: StoredHouseInterior::default(),
+            exterior: StoredHouseExterior::default(),
+            exterior_entrance: ExteriorEntrance::FrontCenter,
+            exterior_surroundings: ExteriorSurroundings::Ward {
+                district,
+                plot_number,
+            },
+            objects: Vec::new(),
+        };
+        let scene = Scene::build_from_input(&mut assets, &input)
+            .unwrap_or_else(|e| panic!("ward scene {district:?} #{plot_number}: {e:#}"));
+
+        assert!(!scene.env.is_indoor_housing);
+        assert_eq!(scene.territory_id, district.ward_territory_id());
+
+        let terrain_draws = scene
+            .draw_items
+            .iter()
+            .filter(|d| d.mdl_path.contains("/bgplate/"))
+            .count();
+        assert!(
+            terrain_draws >= 10,
+            "expected terrain plates for {district:?} #{plot_number}, got {terrain_draws}"
+        );
+
+        let prop_draws = scene
+            .draw_items
+            .iter()
+            .filter(|d| d.owner == SceneOwner::Shell && !d.mdl_path.contains("/bgplate/"))
+            .count();
+        assert!(
+            prop_draws >= 200,
+            "expected ward neighborhood props for {district:?} #{plot_number}, got {prop_draws}"
+        );
+
+        // Zero neighboring house shells: no vacant _blank meshes and all exterior fixture mounts
+        // sit near the user's plot at (0, 0, 0).
+        assert!(
+            !scene
+                .draw_items
+                .iter()
+                .any(|d| d.mdl_path.contains("_blank")),
+            "vacant plot _blank mesh must not leak into ward scene"
+        );
+        assert!(
+            scene
+                .fixture_mounts
+                .iter()
+                .any(|m| m.slot == FixtureSlot::Exterior(ExteriorFixtureKind::Roof)),
+            "expected user Roof mount"
+        );
+        assert!(
+            scene
+                .fixture_mounts
+                .iter()
+                .any(|m| m.slot == FixtureSlot::Exterior(ExteriorFixtureKind::Fence)),
+            "expected user Fence mounts"
+        );
+        for mount in &scene.fixture_mounts {
+            let p = mount.world.w_axis.truncate();
+            assert!(
+                p.length() < 40.0,
+                "fixture mount {:?} far from origin ({p:?}) in {district:?} #{plot_number}",
+                mount.slot
+            );
+        }
+
+        // Scene bounds stay focused on the user's plot near origin so sun shadows and camera framing work.
+        let center = 0.5 * (scene.bounds_min + scene.bounds_max);
+        assert!(
+            center.length() < 30.0,
+            "plot bounds center should stay near origin, got {center:?}"
+        );
+
+        // User plot yard PCB collision is intact and not expanded by distant ward geometry.
+        assert!(
+            scene
+                .shell_collision
+                .triangles
+                .iter()
+                .any(|t| (t.material & PCB_MAT_FLOOR) != 0),
+            "expected yard floor PCB collision for {district:?} #{plot_number}"
+        );
+        assert!(
+            (scene.shell_collision.placeable_bounds_max
+                - scene.shell_collision.placeable_bounds_min)
+                .length()
+                < 120.0,
+            "shell_collision should remain scoped to the user plot, got {:?}..{:?}",
+            scene.shell_collision.placeable_bounds_min,
+            scene.shell_collision.placeable_bounds_max
+        );
+
+        // Mist plots have a local outdoor EnvSpace shifted right onto origin.
+        if district == HousingDistrict::Mist {
+            assert!(
+                scene.env.env_spaces.iter().any(|sp| sp.is_finite_volume()
+                    && sp.center.distance(Vec3::new(0.0, 13.0, 0.0)) < 15.0),
+                "expected shifted Mist plot EnvSpace near origin for plot #{plot_number}"
+            );
+        }
+    }
+
+    // Verify FlatStudio ignores distant finite ward EnvSpaces that do not cover origin.
+    let flat_input = SceneInput {
+        territory_id: HousingDistrict::Mist.ward_territory_id(),
+        scope: ZoneScope::Exterior,
+        size: HouseSize::Medium,
+        is_single_room: false,
+        light_level: 0,
+        enable_ssao: true,
+        interior: StoredHouseInterior::default(),
+        exterior: StoredHouseExterior::default(),
+        exterior_entrance: ExteriorEntrance::FrontCenter,
+        exterior_surroundings: ExteriorSurroundings::FlatStudio,
+        objects: Vec::new(),
+    };
+    let flat_scene = Scene::build_from_input(&mut assets, &flat_input).expect("build FlatStudio");
+    assert!(
+        flat_scene
+            .env
+            .env_spaces
+            .iter()
+            .all(|sp| !sp.is_finite_volume() || sp.containment_weight(Vec3::ZERO) > 0.0),
+        "FlatStudio must not retain distant finite ward EnvSpaces"
+    );
 }

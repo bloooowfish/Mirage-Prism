@@ -92,6 +92,7 @@ fn populate_rich_exterior(doc: &mut PresetDocument) {
     doc.exterior = Some(ExteriorSection {
         fixtures: sample_exterior_fixtures(),
         entrance: crate::scene::ids::ExteriorEntrance::FrontCenter,
+        surroundings: crate::scene::ids::ExteriorSurroundings::FlatStudio,
         plot_index: Some(15),
         furniture: vec![
             PlacedObject {

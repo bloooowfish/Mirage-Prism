@@ -16,6 +16,8 @@ pub mod validation_text;
 
 pub use self::gizmo_overlay::GizmoOverlayState;
 
+use std::collections::HashMap;
+
 use egui::{
     Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, Stroke, TextStyle, TextureId, Vec2,
 };
@@ -36,7 +38,8 @@ use crate::editor::validation::ValidationReport;
 use crate::i18n::{UiLanguage, detect_system_ui_language};
 use crate::renderer::RenderOptions;
 use crate::scene::ids::{
-    ExteriorEntrance, ExteriorFixtureKind, GroupId, HouseSize, HousingDistrict, ObjectId, ZoneScope,
+    ExteriorEntrance, ExteriorFixtureKind, ExteriorSurroundings, GroupId, HouseSize,
+    HousingDistrict, ObjectId, WardPlotMeta, ZoneScope,
 };
 use crate::settings::WheelMode;
 use crate::ui::icon_atlas::IconAtlasCache;
@@ -475,6 +478,8 @@ pub struct EditorUiState {
     pub world_db_browser: WorldDbBrowserState,
     pub unsaved_prompt: Option<PendingUnsavedAction>,
     pub recovery_prompt: Option<RecoveryPromptState>,
+    pub pending_size_change: Option<(HouseSize, HousingDistrict)>,
+    pub ward_plots_cache: HashMap<HousingDistrict, Vec<WardPlotMeta>>,
 }
 
 impl Default for EditorUiState {
@@ -519,6 +524,8 @@ impl EditorUiState {
             world_db_browser: WorldDbBrowserState::default(),
             unsaved_prompt: None,
             recovery_prompt: None,
+            pending_size_change: None,
+            ward_plots_cache: HashMap::new(),
         }
     }
 
@@ -723,6 +730,7 @@ impl EditorUiState {
 
     pub fn has_open_modal(&self) -> bool {
         self.unsaved_prompt.is_some()
+            || self.pending_size_change.is_some()
             || self.quit_confirm_open
             || self.options_modal_open
             || self.new_preset_modal.open
@@ -732,6 +740,9 @@ impl EditorUiState {
 
     pub fn dismiss_top_modal(&mut self) -> bool {
         if self.unsaved_prompt.take().is_some() {
+            return true;
+        }
+        if self.pending_size_change.take().is_some() {
             return true;
         }
         if self.quit_confirm_open {
@@ -990,6 +1001,10 @@ pub enum EditorUiCommand {
         size: HouseSize,
         district: HousingDistrict,
     },
+    ConfirmHouseSizeReset {
+        size: HouseSize,
+        district: HousingDistrict,
+    },
     SetInteriorFixtures {
         fixtures: Box<StoredHouseInterior>,
     },
@@ -999,6 +1014,7 @@ pub enum EditorUiCommand {
     SetExteriorEntrance {
         entrance: ExteriorEntrance,
     },
+    SetExteriorSurroundings(ExteriorSurroundings),
 }
 
 pub type DebugTabDrawer<'a> = Box<dyn FnOnce(&mut egui::Ui) + 'a>;

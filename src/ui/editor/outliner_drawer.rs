@@ -323,6 +323,71 @@ fn draw_outliner_footer(
     .rect
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ValidationBadgeKind {
+    Valid,
+    Warning(usize),
+    Error(usize),
+}
+
+fn paint_validation_badge_icon(
+    painter: &egui::Painter,
+    center: Pos2,
+    side: f32,
+    kind: ValidationBadgeKind,
+    color: Color32,
+) {
+    let r = (side * 0.28).clamp(3.6, 6.2);
+    let stroke_w = (side * 0.095).clamp(1.5, 2.1);
+    let stroke = Stroke::new(stroke_w, color);
+    match kind {
+        ValidationBadgeKind::Valid => {
+            let pts = vec![
+                center + Vec2::new(-r * 0.92, r * 0.05),
+                center + Vec2::new(-r * 0.20, r * 0.78),
+                center + Vec2::new(r * 0.96, -r * 0.78),
+            ];
+            painter.add(egui::Shape::Path(egui::epaint::PathShape::line(
+                pts, stroke,
+            )));
+        }
+        ValidationBadgeKind::Warning(_) => {
+            let tri = vec![
+                center + Vec2::new(0.0, -r * 0.92),
+                center + Vec2::new(r * 0.96, r * 0.80),
+                center + Vec2::new(-r * 0.96, r * 0.80),
+            ];
+            painter.add(egui::Shape::Path(egui::epaint::PathShape::closed_line(
+                tri,
+                Stroke::new((stroke_w * 0.85).max(1.25), color),
+            )));
+            painter.line_segment(
+                [
+                    center + Vec2::new(0.0, -r * 0.30),
+                    center + Vec2::new(0.0, r * 0.24),
+                ],
+                Stroke::new((stroke_w * 0.85).max(1.25), color),
+            );
+            painter.circle_filled(
+                center + Vec2::new(0.0, r * 0.54),
+                (stroke_w * 0.48).max(0.85),
+                color,
+            );
+        }
+        ValidationBadgeKind::Error(_) => {
+            let d = r * 0.76;
+            painter.line_segment(
+                [center + Vec2::new(-d, -d), center + Vec2::new(d, d)],
+                stroke,
+            );
+            painter.line_segment(
+                [center + Vec2::new(d, -d), center + Vec2::new(-d, d)],
+                stroke,
+            );
+        }
+    }
+}
+
 fn draw_validation_footer_badge(
     ui: &mut egui::Ui,
     lang: UiLanguage,
@@ -331,14 +396,14 @@ fn draw_validation_footer_badge(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let scope = data.session.active_scope();
-    let (label, fg, bg, border) = if report.has_errors() {
+    let (kind, fg, bg, border) = if report.has_errors() {
         let count = if report.error_object_count > 0 {
             report.error_object_count
         } else {
             report.total_errors
         };
         (
-            format!("✕{count}"),
+            ValidationBadgeKind::Error(count),
             GLASS_DANGER,
             rgba_glass(72, 24, 28, 190),
             rgba_glass(235, 92, 92, 130),
@@ -350,14 +415,14 @@ fn draw_validation_footer_badge(
             report.total_warnings
         };
         (
-            format!("△{count}"),
+            ValidationBadgeKind::Warning(count),
             GLASS_AMBER,
             rgba_glass(68, 50, 20, 190),
             rgba_glass(245, 185, 76, 130),
         )
     } else {
         (
-            "✓".to_owned(),
+            ValidationBadgeKind::Valid,
             GLASS_OK,
             rgba_glass(24, 58, 36, 175),
             rgba_glass(108, 212, 138, 110),
@@ -380,17 +445,64 @@ fn draw_validation_footer_badge(
         scope,
         &data.session.document,
     );
-    ui.scope(|ui| {
-        ui.spacing_mut().button_padding = Vec2::new(4.0, 1.0);
-        let btn = egui::Button::new(RichText::new(label).small().strong().color(eff_fg))
-            .fill(eff_bg)
-            .stroke(Stroke::new(1.0, eff_border))
-            .corner_radius(CornerRadius::same(4))
-            .small();
-        if ui.add(btn).on_hover_text(tip).clicked() {
-            commands.push(EditorUiCommand::SetShowValidationHighlights(!active));
+    let side = (ui.text_style_height(&egui::TextStyle::Small) + 6.0)
+        .round()
+        .clamp(18.0, 22.0);
+    let count_galley = match kind {
+        ValidationBadgeKind::Valid => None,
+        ValidationBadgeKind::Warning(count) | ValidationBadgeKind::Error(count) => {
+            let font_id = egui::TextStyle::Small.resolve(ui.style());
+            Some(
+                ui.painter()
+                    .layout_no_wrap(count.to_string(), font_id, eff_fg),
+            )
         }
-    });
+    };
+    let size = match &count_galley {
+        Some(galley) => Vec2::new(side + galley.size().x + 4.0, side),
+        None => Vec2::splat(side),
+    };
+
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let hovered = resp.hovered();
+    let draw_bg = if hovered {
+        eff_bg.gamma_multiply(1.18)
+    } else {
+        eff_bg
+    };
+    let draw_border = if hovered { eff_fg } else { eff_border };
+
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        CornerRadius::same(4),
+        draw_bg,
+        Stroke::new(1.0, draw_border),
+        egui::StrokeKind::Inside,
+    );
+
+    let icon_center = if count_galley.is_some() {
+        Pos2::new(rect.left() + side * 0.5, rect.center().y)
+    } else {
+        rect.center()
+    };
+    paint_validation_badge_icon(painter, icon_center, side, kind, eff_fg);
+
+    if let Some(galley) = count_galley {
+        let text_pos = Pos2::new(
+            rect.left() + side - 1.0,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        painter.galley(text_pos, galley, eff_fg);
+    }
+
+    if resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tip)
+        .clicked()
+    {
+        commands.push(EditorUiCommand::SetShowValidationHighlights(!active));
+    }
 }
 
 fn draw_outliner_search_and_filter(

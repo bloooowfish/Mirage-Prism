@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::{FurnitureObjectData, StoredHouseExterior, StoredHouseInterior};
 use crate::scene::ids::{
-    ExteriorEntrance, GroupId, HouseSize, HousingDistrict, ObjectId, ZoneScope,
+    ExteriorEntrance, ExteriorSurroundings, GroupId, HouseSize, HousingDistrict, ObjectId,
+    ZoneScope,
 };
 
 pub const PRESET_FORMAT_TAG: &str = "mirage-prism-preset";
@@ -207,6 +208,8 @@ pub struct ExteriorSection {
     pub fixtures: StoredHouseExterior,
     #[serde(default)]
     pub entrance: ExteriorEntrance,
+    #[serde(default)]
+    pub surroundings: ExteriorSurroundings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plot_index: Option<u8>,
     pub furniture: Vec<PlacedObject>,
@@ -509,6 +512,9 @@ impl PresetDocument {
         )?;
         if let Some(ext) = &mut self.exterior {
             ext.entrance = ext.entrance.clamp_for_size(self.shell.size);
+            if let ExteriorSurroundings::Ward { plot_number, .. } = &mut ext.surroundings {
+                *plot_number = (*plot_number).clamp(1, 60);
+            }
             sanitize_section(
                 &mut ext.furniture,
                 &mut ext.groups,

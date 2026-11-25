@@ -66,6 +66,28 @@ impl Renderer {
         update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_ambient_single, &single_amb)
     }
 
+    fn render_outdoor_sky_pass(&mut self, frame: &FrameInputs<'_>) -> Result<()> {
+        if self.sky.is_none() {
+            self.sky = Some(super::sky_pass::SkyPass::new(&self.gpu.device)?);
+        }
+        if let Some(sky) = self.sky.as_ref() {
+            let params = super::sky_pass::SkyDrawParams {
+                ctx: &self.gpu.ctx,
+                hdr_rtv: &self.gpu.targets.hdr_rtv,
+                ds_disabled: &self.states.ds_disabled,
+                bs_opaque: &self.states.bs_opaque,
+                rs_cull_none: &self.states.raster.cull_none,
+                zone_env: &self.scene_gpu.env,
+                eval_env: frame.eval_env,
+                view: frame.view,
+                proj: frame.proj,
+                hdr_scale: frame.hdr_scale,
+            };
+            sky.draw(&params)?;
+        }
+        Ok(())
+    }
+
     #[expect(
         clippy::too_many_lines,
         reason = "remediation: split the legacy D3D11 pass and binding ownership"
@@ -653,12 +675,19 @@ impl Renderer {
             self.scene_gpu.reflection_mapping.physical(env_loc_idx),
         )?;
 
-        // SAFETY: The HDR RTV and frame DSV match in size. Both stencil draws use the bound
-        // three-vertex composite geometry and its shader input arrays.
+        // SAFETY: The HDR RTV is retained by the frame targets and cleared with four float components.
         unsafe {
             self.gpu
                 .ctx
                 .ClearRenderTargetView(&self.gpu.targets.hdr_rtv, &[0.18, 0.20, 0.24, 0.0]);
+        }
+        if !self.scene_gpu.env.is_indoor_housing {
+            self.render_outdoor_sky_pass(frame)?;
+        }
+
+        // SAFETY: The HDR RTV and frame DSV match in size. Both stencil draws use the bound
+        // three-vertex composite geometry and its shader input arrays.
+        unsafe {
             self.gpu.ctx.OMSetRenderTargets(
                 Some(&[Some(self.gpu.targets.hdr_rtv.clone())]),
                 Some(&self.gpu.targets.depth_dsv),

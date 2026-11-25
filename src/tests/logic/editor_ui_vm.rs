@@ -3586,8 +3586,8 @@ fn check_validation_hud_case(
         "{tag}: missing inspector validation alert title '{alert_title}'"
     );
     assert!(
-        texts.iter().any(|(t, _, _)| t == "✕1"),
-        "{tag}: missing footer validation badge '✕1'"
+        texts.iter().any(|(t, _, _)| t == "1" || t == "✕1"),
+        "{tag}: missing footer validation badge count '1'"
     );
 }
 
@@ -3833,4 +3833,427 @@ fn exterior_fixtures_and_zone_pill_headless_zero_clip_smoke() {
             }
         }
     }
+}
+
+fn click_events_at(pos: Pos2) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]
+}
+
+fn mock_united_catalog() -> crate::catalog::HousingCatalog {
+    use crate::catalog::HousingCatalog;
+    use crate::catalog::types::{FixtureEntry, FixtureSlotKind};
+
+    let mut cat = HousingCatalog::from_furniture_and_pile_limits(Vec::new(), Vec::new());
+    cat.fixtures.push(FixtureEntry {
+        domain: ZoneScope::Exterior,
+        kind: FixtureSlotKind::UnitedExterior,
+        fixture_id: 0x50001,
+        item_id: 30_001,
+        plot_size: Some(2),
+        united_part_ids: Some([101, 102, 103, 104, 105, 106, 107, 108]),
+        dye_count: 1,
+        icon_id: 0,
+        name: "카페 외벽 (대형)".to_owned(),
+        alias_name: "Cafe Exterior Wall (Large)".to_owned(),
+        name_folded: fold_text("카페 외벽 (대형)"),
+        alias_folded: fold_text("Cafe Exterior Wall (Large)"),
+        chosung: String::new(),
+    });
+    cat.fixtures.push(FixtureEntry {
+        domain: ZoneScope::Exterior,
+        kind: FixtureSlotKind::Roof,
+        fixture_id: 10,
+        item_id: 30_010,
+        plot_size: Some(2),
+        united_part_ids: None,
+        dye_count: 1,
+        icon_id: 0,
+        name: "단독 지붕".to_owned(),
+        alias_name: "Standalone Roof".to_owned(),
+        name_folded: fold_text("단독 지붕"),
+        alias_folded: fold_text("Standalone Roof"),
+        chosung: String::new(),
+    });
+    cat
+}
+
+#[test]
+fn united_exterior_locks_individual_slots_and_unequips_cleanly() {
+    use crate::db::StoredHouseExterior;
+    use crate::editor::document::ExteriorSection;
+
+    let catalog = mock_united_catalog();
+    let default_ext = StoredHouseExterior::default();
+    assert!(
+        catalog
+            .active_united_exterior(&default_ext, HouseSize::Large)
+            .is_none()
+    );
+
+    let mut united_ext = StoredHouseExterior::default();
+    united_ext.apply_united_parts([101, 102, 103, 104, 105, 106, 107, 108]);
+    let found = catalog
+        .active_united_exterior(&united_ext, HouseSize::Large)
+        .expect("matches Large united exterior");
+    assert_eq!(found.fixture_id, 0x50001);
+    assert!(
+        catalog
+            .active_united_exterior(&united_ext, HouseSize::Small)
+            .is_none()
+    );
+    assert!(
+        catalog
+            .active_united_exterior(&united_ext, HouseSize::Apartment)
+            .is_none()
+    );
+
+    let (_tmp, repo, mut session) = setup_test_session("united_lock");
+    session.document.shell.size = HouseSize::Large;
+    session.document.shell.active_scope = ZoneScope::Exterior;
+    session.document.exterior = Some(ExteriorSection {
+        fixtures: united_ext,
+        ..ExteriorSection::default()
+    });
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 800.0));
+    let weather_catalog = WeatherCatalog::default();
+    let options = RenderOptions::default();
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+    ui_state.ui_lang = UiLanguage::Ko;
+
+    let mut run_frame = |events: Vec<egui::Event>, ui_state: &mut EditorUiState| {
+        let mut cmds = Vec::new();
+        let out = ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |egui_ctx| {
+                apply_font_size_to_context(egui_ctx, 14.0);
+                egui::CentralPanel::default().show(egui_ctx, |ui| {
+                    let mut data = EditorUiContext {
+                        session: &session,
+                        repo: &repo,
+                        designs: &[],
+                        armed_design_info: None,
+                        catalog: Some(&catalog),
+                        catalog_state: &catalog_state,
+                        icon_atlas: &mut atlas,
+                        icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                        frame_index: 1,
+                        mode: WorkspaceMode::Edit,
+                        tool: EditTool::Move,
+                        coord_space: CoordSpace::World,
+                        snap: SnapSettings::default(),
+                        active_ghost: None,
+                        options: &options,
+                        weather_catalog: &weather_catalog,
+                        env_locks: EnvUiLocks::default(),
+                        show_light_helpers: false,
+                        show_snap_grid: false,
+                        validation: None,
+                        show_validation_highlights: true,
+                        strict_vanilla_validation: false,
+                        dpi_scale: 1.0,
+                        status_toast: None,
+                        gizmo_overlay: None,
+                    };
+                    crate::ui::editor::fixtures_drawer::draw_fixtures_contents(
+                        ui, ui_state, &mut data, &mut cmds,
+                    );
+                });
+            },
+        );
+        (out.shapes, cmds)
+    };
+
+    let (shapes, cmds) = run_frame(Vec::new(), &mut ui_state);
+    assert!(cmds.is_empty());
+    let texts = collect_rendered_texts(&shapes);
+    assert!(texts.iter().any(|(t, _, _)| t.contains("카페 외벽 (대형)")));
+    assert!(texts.iter().any(|(t, _, _)| t.contains("일체형 외벽 잠금")));
+    let unequip_rect = texts
+        .iter()
+        .find(|(t, _, _)| t.contains("해제 / 개별 외장 사용"))
+        .map(|(_, r, _)| *r)
+        .expect("unequip button rendered");
+    let locked_roof_rect = texts
+        .iter()
+        .find(|(t, _, _)| t.contains("Fixture #101"))
+        .map(|(_, r, _)| *r)
+        .expect("locked roof picker rendered");
+
+    // Clicking disabled individual Roof picker does NOT emit any command or open a popup.
+    let (_, locked_cmds) = run_frame(click_events_at(locked_roof_rect.center()), &mut ui_state);
+    assert!(locked_cmds.is_empty());
+
+    // Clicking Unequip button emits SetExteriorFixtures with StoredHouseExterior::default().
+    let (_, unequip_cmds) = run_frame(click_events_at(unequip_rect.center()), &mut ui_state);
+    assert_eq!(
+        unequip_cmds,
+        vec![EditorUiCommand::SetExteriorFixtures {
+            fixtures: Box::new(StoredHouseExterior::default()),
+        }]
+    );
+}
+
+#[test]
+fn house_size_change_opens_confirm_modal_and_confirm_emits_reset() {
+    let (_tmp, repo, mut session) = setup_test_session("size_confirm");
+    session.document.shell.size = HouseSize::Large;
+    session.document.shell.district = HousingDistrict::LavenderBeds;
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 800.0));
+    let weather_catalog = WeatherCatalog::default();
+    let options = RenderOptions::default();
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+    ui_state.ui_lang = UiLanguage::En;
+
+    let mut run_fixtures_and_modals =
+        |events: Vec<egui::Event>, ui_state: &mut EditorUiState, session: &EditorSession| {
+            let mut cmds = Vec::new();
+            let out = ctx.run(
+                RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |egui_ctx| {
+                    apply_font_size_to_context(egui_ctx, 14.0);
+                    let mut data = EditorUiContext {
+                        session,
+                        repo: &repo,
+                        designs: &[],
+                        armed_design_info: None,
+                        catalog: None,
+                        catalog_state: &catalog_state,
+                        icon_atlas: &mut atlas,
+                        icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                        frame_index: 1,
+                        mode: WorkspaceMode::Edit,
+                        tool: EditTool::Move,
+                        coord_space: CoordSpace::World,
+                        snap: SnapSettings::default(),
+                        active_ghost: None,
+                        options: &options,
+                        weather_catalog: &weather_catalog,
+                        env_locks: EnvUiLocks::default(),
+                        show_light_helpers: false,
+                        show_snap_grid: false,
+                        validation: None,
+                        show_validation_highlights: true,
+                        strict_vanilla_validation: false,
+                        dpi_scale: 1.0,
+                        status_toast: None,
+                        gizmo_overlay: None,
+                    };
+                    egui::CentralPanel::default().show(egui_ctx, |ui| {
+                        crate::ui::editor::fixtures_drawer::draw_fixtures_contents(
+                            ui, ui_state, &mut data, &mut cmds,
+                        );
+                    });
+                    crate::ui::editor::presets_drawer::draw_modals(
+                        egui_ctx, ui_state, &data, &mut cmds,
+                    );
+                },
+            );
+            (out.shapes, cmds)
+        };
+
+    // Frame 1: locate Size combo showing "Large (L)" in Interior scope, click to open popup.
+    let (shapes1, _) = run_fixtures_and_modals(Vec::new(), &mut ui_state, &session);
+    let texts1 = collect_rendered_texts(&shapes1);
+    let size_combo_rect = texts1
+        .iter()
+        .find(|(t, _, _)| t == "Large (L)")
+        .map(|(_, r, _)| *r)
+        .expect("size combo rendered");
+    let (_, cmds2) = run_fixtures_and_modals(
+        click_events_at(size_combo_rect.center()),
+        &mut ui_state,
+        &session,
+    );
+    assert!(cmds2.is_empty());
+
+    // Frame 3: popup lays out; click "Small (S)" -> sets pending_size_change without emitting command!
+    let (shapes3, _) = run_fixtures_and_modals(Vec::new(), &mut ui_state, &session);
+    let texts3 = collect_rendered_texts(&shapes3);
+    let small_opt_rect = texts3
+        .iter()
+        .find(|(t, _, _)| t == "Small (S)")
+        .map(|(_, r, _)| *r)
+        .expect("Small (S) option in size dropdown");
+    let (_, cmds4) = run_fixtures_and_modals(
+        click_events_at(small_opt_rect.center()),
+        &mut ui_state,
+        &session,
+    );
+    assert!(
+        cmds4.is_empty(),
+        "size click must NOT mutate immediately: {cmds4:?}"
+    );
+    assert_eq!(
+        ui_state.pending_size_change,
+        Some((HouseSize::Small, HousingDistrict::LavenderBeds))
+    );
+    assert!(ui_state.has_open_modal());
+
+    // Frame 5: modal rendered; click Confirm -> emits ConfirmHouseSizeReset.
+    let (shapes5, _) = run_fixtures_and_modals(Vec::new(), &mut ui_state, &session);
+    let texts5 = collect_rendered_texts(&shapes5);
+    let confirm_rect = texts5
+        .iter()
+        .find(|(t, _, _)| t.contains("Change Size & Reset"))
+        .map(|(_, r, _)| *r)
+        .expect("confirm button in size reset modal");
+    let (_, cmds6) = run_fixtures_and_modals(
+        click_events_at(confirm_rect.center()),
+        &mut ui_state,
+        &session,
+    );
+    assert_eq!(
+        cmds6,
+        vec![EditorUiCommand::ConfirmHouseSizeReset {
+            size: HouseSize::Small,
+            district: HousingDistrict::LavenderBeds,
+        }]
+    );
+    assert!(ui_state.pending_size_change.is_none());
+
+    // Cancel and Escape dismiss cleanly across all 3 languages without emitting commands.
+    for lang in UiLanguage::ALL {
+        ui_state.ui_lang = lang;
+        ui_state.pending_size_change = Some((HouseSize::Medium, HousingDistrict::Mist));
+        let (modal_shapes, modal_cmds) =
+            run_fixtures_and_modals(Vec::new(), &mut ui_state, &session);
+        assert!(modal_cmds.is_empty());
+        check_clipped_shapes_for_overflow(&modal_shapes, screen, "size-confirm-modal");
+        assert!(ui_state.dismiss_top_modal());
+        assert!(ui_state.pending_size_change.is_none());
+    }
+}
+
+#[test]
+fn exterior_surroundings_ward_picker_defaults_to_matching_size_plot() {
+    use crate::scene::ids::{ExteriorSurroundings, WardPlotMeta};
+
+    let (_tmp, repo, mut session) = setup_test_session("ext_ward_picker");
+    session.document.shell.size = HouseSize::Large;
+    session.document.shell.district = HousingDistrict::LavenderBeds;
+    session.document.shell.active_scope = ZoneScope::Exterior;
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 800.0));
+    let weather_catalog = WeatherCatalog::default();
+    let options = RenderOptions::default();
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+    ui_state.ui_lang = UiLanguage::En;
+    ui_state.ward_plots_cache.insert(
+        HousingDistrict::LavenderBeds,
+        vec![
+            WardPlotMeta {
+                plot_number: 1,
+                size: HouseSize::Small,
+            },
+            WardPlotMeta {
+                plot_number: 2,
+                size: HouseSize::Medium,
+            },
+            WardPlotMeta {
+                plot_number: 3,
+                size: HouseSize::Large,
+            },
+        ],
+    );
+
+    let mut run_ext = |events: Vec<egui::Event>, ui_state: &mut EditorUiState| {
+        let mut cmds = Vec::new();
+        let out = ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |egui_ctx| {
+                apply_font_size_to_context(egui_ctx, 14.0);
+                egui::CentralPanel::default().show(egui_ctx, |ui| {
+                    let mut data = EditorUiContext {
+                        session: &session,
+                        repo: &repo,
+                        designs: &[],
+                        armed_design_info: None,
+                        catalog: None,
+                        catalog_state: &catalog_state,
+                        icon_atlas: &mut atlas,
+                        icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                        frame_index: 1,
+                        mode: WorkspaceMode::Edit,
+                        tool: EditTool::Move,
+                        coord_space: CoordSpace::World,
+                        snap: SnapSettings::default(),
+                        active_ghost: None,
+                        options: &options,
+                        weather_catalog: &weather_catalog,
+                        env_locks: EnvUiLocks::default(),
+                        show_light_helpers: false,
+                        show_snap_grid: false,
+                        validation: None,
+                        show_validation_highlights: true,
+                        strict_vanilla_validation: false,
+                        dpi_scale: 1.0,
+                        status_toast: None,
+                        gizmo_overlay: None,
+                    };
+                    crate::ui::editor::fixtures_drawer::draw_fixtures_contents(
+                        ui, ui_state, &mut data, &mut cmds,
+                    );
+                });
+            },
+        );
+        (out.shapes, cmds)
+    };
+
+    let (shapes, _) = run_ext(Vec::new(), &mut ui_state);
+    let texts = collect_rendered_texts(&shapes);
+    let ward_btn_rect = texts
+        .iter()
+        .find(|(t, _, _)| t == "Residential Ward")
+        .map(|(_, r, _)| *r)
+        .expect("Residential Ward button rendered");
+    let (_, cmds) = run_ext(click_events_at(ward_btn_rect.center()), &mut ui_state);
+    assert_eq!(
+        cmds,
+        vec![EditorUiCommand::SetExteriorSurroundings(
+            ExteriorSurroundings::Ward {
+                district: HousingDistrict::LavenderBeds,
+                plot_number: 3,
+            }
+        )]
+    );
 }

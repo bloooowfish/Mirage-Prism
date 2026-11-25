@@ -18,7 +18,9 @@ use crate::editor::repo::current_unix_seconds;
 use crate::i18n::UiLanguage;
 use crate::renderer::camera::Camera;
 use crate::renderer::{RenderOptions, Renderer};
-use crate::scene::ids::{GroupId, HouseSize, HousingDistrict, SceneOwner, ZoneScope};
+use crate::scene::ids::{
+    ExteriorSurroundings, GroupId, HouseSize, HousingDistrict, SceneOwner, ZoneScope,
+};
 use crate::settings::{AppSettings, DisplayModeSetting};
 use crate::ui::editor::{EditorUiCommand, PendingUnsavedAction, ShoppingListFormat};
 use crate::ui::{UiOverlay, WindowCommand};
@@ -1161,9 +1163,11 @@ impl EditorRuntime {
             | EditorUiCommand::SetObjectCustomData { .. }
             | EditorUiCommand::SetRenovation { .. }
             | EditorUiCommand::SetShellSizeDistrict { .. }
+            | EditorUiCommand::ConfirmHouseSizeReset { .. }
             | EditorUiCommand::SetInteriorFixtures { .. }
             | EditorUiCommand::SetExteriorFixtures { .. }
-            | EditorUiCommand::SetExteriorEntrance { .. } => {
+            | EditorUiCommand::SetExteriorEntrance { .. }
+            | EditorUiCommand::SetExteriorSurroundings(_) => {
                 self.handle_appearance_and_shell_cmd(cmd, env);
             }
             _ => self.handle_immediate_transform_cmd(cmd, env),
@@ -1336,7 +1340,31 @@ impl EditorRuntime {
                 shell.district = district;
                 shell.territory_override = None;
                 self.cached_validation_key = None;
+                if shell.active_scope == ZoneScope::Exterior && !size.is_single_room() {
+                    self.ensure_ward_plots_cached(district, env.assets);
+                }
                 self.session.set_shell_config(shell, None, now_ms).ok()
+            }
+            EditorUiCommand::ConfirmHouseSizeReset { size, district } => {
+                let prev_scope = self.session.active_scope();
+                self.cancel_placement_ghost(env);
+                self.session.selection.clear();
+                self.cached_validation_key = None;
+                let deltas = self
+                    .session
+                    .reset_for_house_size(size, district, now_ms)
+                    .ok();
+                if deltas.is_some() {
+                    let next_scope = self.session.active_scope();
+                    if next_scope != prev_scope {
+                        self.refresh_designs();
+                        reposition_camera_for_scope(env.camera, next_scope, size);
+                    } else if next_scope == ZoneScope::Exterior {
+                        reposition_camera_for_scope(env.camera, next_scope, size);
+                        self.ensure_ward_plots_cached(district, env.assets);
+                    }
+                }
+                deltas
             }
             EditorUiCommand::SetInteriorFixtures { fixtures } => {
                 self.session.set_interior_fixtures(*fixtures, now_ms).ok()
@@ -1347,10 +1375,38 @@ impl EditorRuntime {
             EditorUiCommand::SetExteriorEntrance { entrance } => {
                 self.session.set_exterior_entrance(entrance, now_ms).ok()
             }
+            EditorUiCommand::SetExteriorSurroundings(surroundings) => {
+                if let ExteriorSurroundings::Ward { district, .. } = surroundings {
+                    self.ensure_ward_plots_cached(district, env.assets);
+                }
+                self.session
+                    .set_exterior_surroundings(surroundings, now_ms)
+                    .ok()
+            }
             _ => None,
         };
         if let Some(deltas) = deltas {
             self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+        }
+    }
+
+    fn ensure_ward_plots_cached(&mut self, district: HousingDistrict, assets: &mut GameAssets) {
+        if self
+            .ui_state
+            .ward_plots_cache
+            .get(&district)
+            .is_some_and(|plots| !plots.is_empty())
+        {
+            return;
+        }
+        match crate::scene::ward_terrain::discover_ward_plots(assets, district) {
+            Ok(plots) if !plots.is_empty() => {
+                self.ui_state.ward_plots_cache.insert(district, plots);
+            }
+            Ok(_) => {}
+            Err(err) => {
+                eprintln!("[mirage-prism] discover_ward_plots({district:?}) failed: {err:#}");
+            }
         }
     }
 
@@ -1377,6 +1433,18 @@ impl EditorRuntime {
         self.cached_validation_key = None;
         let mut shell = self.session.document.shell.clone();
         shell.active_scope = scope;
+        if scope == ZoneScope::Exterior {
+            self.ensure_ward_plots_cached(shell.district, env.assets);
+            if let Some(ExteriorSurroundings::Ward { district, .. }) = self
+                .session
+                .document
+                .exterior
+                .as_ref()
+                .map(|e| e.surroundings)
+            {
+                self.ensure_ward_plots_cached(district, env.assets);
+            }
+        }
         if let Ok(deltas) = self.session.set_shell_config(shell, None, now_ms) {
             self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
             self.refresh_designs();

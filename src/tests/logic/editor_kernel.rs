@@ -1785,3 +1785,251 @@ fn exterior_entrance_variants_diff_and_part_path_rules() {
         ExteriorEntrance::FrontCenter
     );
 }
+
+#[test]
+fn reset_for_house_size_wipes_both_scopes_adapts_single_room_and_undo_restores() {
+    use crate::scene::ids::{ExteriorEntrance, ExteriorSurroundings};
+
+    let mut session = blank_session(HouseSize::Large);
+    let (in_id, _) = session
+        .spawn_object(10, 1010, Transform3D::default(), 10)
+        .unwrap();
+    session.select(&[in_id], SelectionMode::Replace, true);
+    session
+        .group_selected("Indoor Group".to_owned(), 15)
+        .unwrap();
+    session
+        .set_interior_fixtures(
+            StoredHouseInterior {
+                renovation_row_id: 5,
+                ground_walls: 123,
+                window_stain: 11,
+                ..StoredHouseInterior::default()
+            },
+            20,
+        )
+        .unwrap();
+    session.document.shell.renovation_row_id = 5;
+
+    session.document.shell.active_scope = ZoneScope::Exterior;
+    let (out_id, _) = session
+        .spawn_object(20, 2020, Transform3D::default(), 30)
+        .unwrap();
+    session.select(&[out_id], SelectionMode::Replace, true);
+    session.group_selected("Yard Group".to_owned(), 35).unwrap();
+    session
+        .set_exterior_fixtures(
+            StoredHouseExterior {
+                roof_id: 77,
+                walls_stain: 24,
+                ..StoredHouseExterior::default()
+            },
+            40,
+        )
+        .unwrap();
+    session
+        .set_exterior_entrance(ExteriorEntrance::LeftSideCenter, 45)
+        .unwrap();
+    session
+        .set_exterior_surroundings(
+            ExteriorSurroundings::Ward {
+                district: HousingDistrict::Shirogane,
+                plot_number: 12,
+            },
+            50,
+        )
+        .unwrap();
+
+    let before_large = session.document.clone();
+
+    // Large -> Small wipes both interior and exterior furniture, groups, and fixtures.
+    let deltas = session
+        .reset_for_house_size(HouseSize::Small, HousingDistrict::Shirogane, 60)
+        .unwrap();
+    assert_eq!(
+        deltas,
+        vec![SceneDelta::RebuildShell {
+            reason: ShellRebuildReason::HouseSizeChanged,
+        }]
+    );
+    assert_eq!(session.document.shell.size, HouseSize::Small);
+    assert_eq!(session.document.shell.district, HousingDistrict::Shirogane);
+    assert_eq!(session.document.shell.renovation_row_id, 0);
+    assert!(session.document.interior.furniture.is_empty());
+    assert!(session.document.interior.groups.is_empty());
+    assert_eq!(
+        session.document.interior.fixtures,
+        StoredHouseInterior::default()
+    );
+    let ext = session
+        .document
+        .exterior
+        .as_ref()
+        .expect("Small keeps exterior");
+    assert!(ext.furniture.is_empty());
+    assert!(ext.groups.is_empty());
+    assert_eq!(ext.fixtures, StoredHouseExterior::default());
+    assert_eq!(ext.entrance, ExteriorEntrance::FrontCenter);
+    assert_eq!(ext.surroundings, ExteriorSurroundings::FlatStudio);
+    assert!(session.selection.is_empty());
+
+    // Undo restores BOTH interior and exterior completely.
+    let undo_deltas = session.undo().unwrap();
+    assert_eq!(
+        undo_deltas,
+        vec![SceneDelta::RebuildShell {
+            reason: ShellRebuildReason::HouseSizeChanged,
+        }]
+    );
+    assert_eq!(session.document, before_large);
+
+    // Redo re-applies the Small wipe.
+    session.redo().unwrap();
+    assert_eq!(session.document.shell.size, HouseSize::Small);
+    assert!(session.document.interior.furniture.is_empty());
+
+    // Small (Exterior) -> Apartment adapts to single-room Interior and clears exterior.
+    session
+        .reset_for_house_size(HouseSize::Apartment, HousingDistrict::LavenderBeds, 70)
+        .unwrap();
+    assert_eq!(session.document.shell.size, HouseSize::Apartment);
+    assert_eq!(session.document.shell.active_scope, ZoneScope::Interior);
+    assert!(session.document.exterior.is_none());
+
+    // Apartment -> FcRoom stays single-room, then FcRoom -> Medium recreates exterior.
+    session
+        .reset_for_house_size(HouseSize::FcRoom, HousingDistrict::Goblet, 80)
+        .unwrap();
+    assert!(session.document.exterior.is_none());
+    session
+        .reset_for_house_size(HouseSize::Medium, HousingDistrict::Empyreum, 90)
+        .unwrap();
+    assert_eq!(session.document.shell.size, HouseSize::Medium);
+    assert!(session.document.exterior.is_some());
+
+    // Undo back from Medium -> FcRoom -> Apartment -> Small -> Large restores original document.
+    session.undo().unwrap();
+    assert_eq!(session.document.shell.size, HouseSize::FcRoom);
+    assert!(session.document.exterior.is_none());
+    session.undo().unwrap();
+    assert_eq!(session.document.shell.size, HouseSize::Apartment);
+    session.undo().unwrap();
+    assert_eq!(session.document.shell.size, HouseSize::Small);
+    assert!(session.document.exterior.is_some());
+    session.undo().unwrap();
+    assert_eq!(session.document, before_large);
+}
+
+#[test]
+fn set_exterior_surroundings_emits_rebuild_clamps_plot_and_roundtrips_undo_redo() {
+    use crate::scene::ids::ExteriorSurroundings;
+
+    let mut session = blank_session(HouseSize::Large);
+    session.document.shell.active_scope = ZoneScope::Exterior;
+
+    let d1 = session
+        .set_exterior_surroundings(
+            ExteriorSurroundings::Ward {
+                district: HousingDistrict::Shirogane,
+                plot_number: 99,
+            },
+            10,
+        )
+        .unwrap();
+    assert_eq!(
+        d1,
+        vec![SceneDelta::RebuildShell {
+            reason: ShellRebuildReason::SurroundingsChanged,
+        }]
+    );
+    assert_eq!(
+        session.document.exterior.as_ref().unwrap().surroundings,
+        ExteriorSurroundings::Ward {
+            district: HousingDistrict::Shirogane,
+            plot_number: 60,
+        }
+    );
+
+    // Identical surroundings emits no rebuild delta.
+    let d_noop = session
+        .set_exterior_surroundings(
+            ExteriorSurroundings::Ward {
+                district: HousingDistrict::Shirogane,
+                plot_number: 60,
+            },
+            20,
+        )
+        .unwrap();
+    assert!(d_noop.is_empty());
+
+    // Plot 0 clamps to 1.
+    let d2 = session
+        .set_exterior_surroundings(
+            ExteriorSurroundings::Ward {
+                district: HousingDistrict::Mist,
+                plot_number: 0,
+            },
+            30,
+        )
+        .unwrap();
+    assert_eq!(
+        d2,
+        vec![SceneDelta::RebuildShell {
+            reason: ShellRebuildReason::SurroundingsChanged,
+        }]
+    );
+    assert_eq!(
+        session.document.exterior.as_ref().unwrap().surroundings,
+        ExteriorSurroundings::Ward {
+            district: HousingDistrict::Mist,
+            plot_number: 1,
+        }
+    );
+
+    // Undo / Redo round-trip.
+    let d_undo = session.undo().unwrap();
+    assert_eq!(
+        d_undo,
+        vec![SceneDelta::RebuildShell {
+            reason: ShellRebuildReason::SurroundingsChanged,
+        }]
+    );
+    assert_eq!(
+        session.document.exterior.as_ref().unwrap().surroundings,
+        ExteriorSurroundings::Ward {
+            district: HousingDistrict::Shirogane,
+            plot_number: 60,
+        }
+    );
+    session.undo().unwrap();
+    session.undo().unwrap();
+    assert_eq!(
+        session.document.exterior.as_ref().unwrap().surroundings,
+        ExteriorSurroundings::FlatStudio
+    );
+    let d_redo = session.redo().unwrap();
+    assert_eq!(
+        d_redo,
+        vec![SceneDelta::RebuildShell {
+            reason: ShellRebuildReason::SurroundingsChanged,
+        }]
+    );
+    assert_eq!(
+        session.document.exterior.as_ref().unwrap().surroundings,
+        ExteriorSurroundings::Ward {
+            district: HousingDistrict::Shirogane,
+            plot_number: 60,
+        }
+    );
+
+    // In Interior scope, updating exterior surroundings mutates state without rebuilding interior shell.
+    session.document.shell.active_scope = ZoneScope::Interior;
+    let d_in = session
+        .set_exterior_surroundings(ExteriorSurroundings::FlatStudio, 40)
+        .unwrap();
+    assert!(d_in.is_empty());
+    assert_eq!(
+        session.document.exterior.as_ref().unwrap().surroundings,
+        ExteriorSurroundings::FlatStudio
+    );
+}

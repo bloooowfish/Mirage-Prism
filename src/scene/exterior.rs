@@ -1,22 +1,26 @@
 use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result, anyhow};
-use glam::{EulerRot, Mat4, Quat, Vec3};
+use glam::{EulerRot, Mat4, Quat, Vec3, Vec4};
 use physis::Platform;
 use physis::ReadableFile;
 use physis::layer::{InstanceObject, Layer, LayerEntryData};
 use physis::sgb::Sgb;
 
-use crate::assets::env::load_zone_environment;
+use crate::assets::env::{ZoneEnvironment, load_zone_environment};
 use crate::assets::{GameAssets, normalize_path, read_i32, read_u32};
 use crate::db::StoredHouseExterior;
 use crate::editor::scene_adapter::SceneInput;
 use crate::scene::builder::{InheritanceContext, ItemCustomContext, SceneBuilder};
 use crate::scene::ids::{
-    ExteriorEntrance, ExteriorFixtureKind, FixtureSlot, SceneOwner, ZoneScope,
+    ExteriorEntrance, ExteriorFixtureKind, ExteriorSurroundings, FixtureSlot, HouseSize,
+    HousingDistrict, SceneOwner, ZoneScope,
 };
 use crate::scene::sgb::{extract_shared_group_overrides, find_scn1_chunk};
-use crate::scene::{FixtureMount, Scene, load_territory_lgb_bytes};
+use crate::scene::ward_terrain::{
+    DiscoveredWardPlot, extract_ward_plots_from_lgb, load_ward_surroundings, resolve_target_plot,
+};
+use crate::scene::{DrawItem, FixtureMount, MdlQuickMeta, Scene, load_territory_lgb_bytes};
 
 #[derive(Debug, Default)]
 pub(crate) struct HouseSgbPartTable {
@@ -73,21 +77,32 @@ pub(super) fn build_exterior_studio_scene(
     assets: &mut GameAssets,
     input: &SceneInput,
 ) -> Result<Scene> {
-    let plot_sgb_path = input
-        .exterior_entrance
-        .representative_plot_sgb(input.size)
-        .ok_or_else(|| anyhow!("HouseSize {:?} has no outdoor plot", input.size))?;
+    match input.exterior_surroundings {
+        ExteriorSurroundings::FlatStudio => build_flat_studio_scene(assets, input),
+        ExteriorSurroundings::Ward {
+            district,
+            plot_number,
+        } => build_ward_exterior_scene(assets, input, district, plot_number),
+    }
+}
+
+fn build_flat_studio_scene(assets: &mut GameAssets, input: &SceneInput) -> Result<Scene> {
     let target_size = ExteriorEntrance::plot_size_index(input.size)
         .ok_or_else(|| anyhow!("HouseSize {:?} has no plot size index", input.size))?;
+    let plot_sgb_path =
+        resolve_exterior_house_sgb(assets, input.size, input.exterior_entrance, None)?;
 
     let (bg_name, _, lgb_bytes, lgb) = load_territory_lgb_bytes(assets, input.territory_id)?;
     let mut env = load_zone_environment(assets, &bg_name, &lgb, &lgb_bytes);
     env.is_indoor_housing = false;
+    // Ignore distant finite ward EnvSpace boxes that do not cover the FlatStudio origin.
+    env.env_spaces
+        .retain(|sp| !sp.is_finite_volume() || sp.containment_weight(Vec3::ZERO) > 0.0);
 
     let mut builder = SceneBuilder::new(assets);
     builder.load_light_clips(env.light_clip_path.as_deref(), false);
 
-    load_plot_house_sgb(&mut builder, plot_sgb_path, target_size, &input.exterior)?;
+    load_plot_house_sgb(&mut builder, &plot_sgb_path, target_size, &input.exterior)?;
     builder.load_input_objects(ZoneScope::Exterior, &input.objects)?;
 
     let summary = format!(
@@ -105,6 +120,154 @@ pub(super) fn build_exterior_studio_scene(
         env,
         summary,
     ))
+}
+
+fn build_ward_exterior_scene(
+    assets: &mut GameAssets,
+    input: &SceneInput,
+    district: HousingDistrict,
+    plot_number: u8,
+) -> Result<Scene> {
+    let target_size = ExteriorEntrance::plot_size_index(input.size)
+        .ok_or_else(|| anyhow!("HouseSize {:?} has no plot size index", input.size))?;
+    let territory_id = district.ward_territory_id();
+    let (bg_name, _, lgb_bytes, lgb) = load_territory_lgb_bytes(assets, territory_id)?;
+    let plots = extract_ward_plots_from_lgb(&lgb);
+    let target_plot = resolve_target_plot(&plots, plot_number)?.clone();
+    let plot_inv = target_plot.world.inverse();
+
+    let mut env = load_zone_environment(assets, &bg_name, &lgb, &lgb_bytes);
+    env.is_indoor_housing = false;
+    transform_env_spaces(&mut env, plot_inv);
+
+    let plot_sgb_path = resolve_exterior_house_sgb(
+        assets,
+        input.size,
+        input.exterior_entrance,
+        Some(&target_plot),
+    )?;
+
+    let mut builder = SceneBuilder::new(assets);
+    builder.load_light_clips(env.light_clip_path.as_deref(), false);
+
+    load_plot_house_sgb(&mut builder, &plot_sgb_path, target_size, &input.exterior)?;
+    builder.load_input_objects(ZoneScope::Exterior, &input.objects)?;
+    let plot_draw_count = builder.draw_items.len();
+
+    let stats = load_ward_surroundings(
+        &mut builder,
+        &plots,
+        &target_plot,
+        &bg_name,
+        &lgb,
+        &lgb_bytes,
+    )?;
+
+    let summary = format!(
+        "exterior ward ({district:?} plot #{} {:?}) | total={} draws (plot={}, plates={}, skipped_houses={}), objects={}, lights={}",
+        target_plot.plot_number,
+        input.size,
+        builder.draw_items.len(),
+        plot_draw_count,
+        stats.terrain_plates_loaded,
+        stats.skipped_house_instances,
+        input.objects.len(),
+        builder.point_lights.len(),
+    );
+    let mut scene = builder.finish(
+        territory_id,
+        input.light_level.min(5),
+        input.enable_ssao,
+        env,
+        summary,
+    );
+    if let Some((bmin, bmax)) =
+        compute_draw_slice_bounds(&scene.draw_items[..plot_draw_count], &scene.mdl_meta_cache)
+    {
+        scene.bounds_min = bmin;
+        scene.bounds_max = bmax;
+    }
+    Ok(scene)
+}
+
+fn resolve_exterior_house_sgb(
+    assets: &GameAssets,
+    size: HouseSize,
+    entrance: ExteriorEntrance,
+    ward_plot: Option<&DiscoveredWardPlot>,
+) -> Result<String> {
+    if let Some(plot) = ward_plot
+        && plot.size == size
+        && assets.exists(&plot.sgb_path)
+    {
+        return Ok(plot.sgb_path.clone());
+    }
+    entrance
+        .representative_plot_sgb(size)
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow!("HouseSize {:?} has no outdoor plot", size))
+}
+
+fn transform_env_spaces(env: &mut ZoneEnvironment, plot_inv: Mat4) {
+    let (_, inv_rot, inv_trans) = plot_inv.to_scale_rotation_translation();
+    for sp in &mut env.env_spaces {
+        if !sp.is_finite_volume() {
+            continue;
+        }
+        sp.center = inv_rot * sp.center + inv_trans;
+        let old_rot = Quat::from_euler(
+            EulerRot::XYZ,
+            sp.rotation[0],
+            sp.rotation[1],
+            sp.rotation[2],
+        );
+        let (rx, ry, rz) = (inv_rot * old_rot).normalize().to_euler(EulerRot::XYZ);
+        sp.rotation = [rx, ry, rz];
+    }
+}
+
+fn compute_draw_slice_bounds(
+    items: &[DrawItem],
+    mdl_meta_cache: &HashMap<String, MdlQuickMeta>,
+) -> Option<(Vec3, Vec3)> {
+    let mut bmin = Vec3::splat(f32::INFINITY);
+    let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+    for item in items {
+        let Some(meta) = mdl_meta_cache.get(&item.mdl_path) else {
+            continue;
+        };
+        if !meta.bounds_min.is_finite() || !meta.bounds_max.is_finite() {
+            continue;
+        }
+        for ix in 0..2 {
+            for iy in 0..2 {
+                for iz in 0..2 {
+                    let c = Vec4::new(
+                        if ix == 0 {
+                            meta.bounds_min.x
+                        } else {
+                            meta.bounds_max.x
+                        },
+                        if iy == 0 {
+                            meta.bounds_min.y
+                        } else {
+                            meta.bounds_max.y
+                        },
+                        if iz == 0 {
+                            meta.bounds_min.z
+                        } else {
+                            meta.bounds_max.z
+                        },
+                        1.0,
+                    );
+                    let w = (item.world * c).truncate();
+                    bmin = bmin.min(w);
+                    bmax = bmax.max(w);
+                }
+            }
+        }
+    }
+    (bmin.is_finite() && bmax.is_finite()).then_some((bmin, bmax))
 }
 
 fn load_plot_house_sgb(

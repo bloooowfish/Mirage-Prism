@@ -26,6 +26,7 @@ pub mod shcd;
 pub mod shpk;
 pub mod skeleton;
 pub mod spm;
+pub mod tera;
 pub mod tex;
 
 pub fn read_u8(data: &[u8], off: usize) -> Result<u8> {

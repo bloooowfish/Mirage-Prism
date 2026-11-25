@@ -4,7 +4,9 @@ use crate::editor::document::{
     PresetDocument, PresetId, PresetMetadata, PresetSource, Transform3D, normalize_yaw,
     sanitize_finite,
 };
-use crate::scene::ids::{ExteriorEntrance, HouseSize, HousingDistrict, ObjectId, ZoneScope};
+use crate::scene::ids::{
+    ExteriorEntrance, ExteriorSurroundings, HouseSize, HousingDistrict, ObjectId, ZoneScope,
+};
 use crate::scene::resolve_shell_territory;
 
 /// Unified scene build input bridged from either a `PresetDocument` or legacy `EstateData`.
@@ -19,6 +21,7 @@ pub struct SceneInput {
     pub interior: StoredHouseInterior,
     pub exterior: StoredHouseExterior,
     pub exterior_entrance: ExteriorEntrance,
+    pub exterior_surroundings: ExteriorSurroundings,
     pub objects: Vec<SceneInputObject>,
 }
 
@@ -67,6 +70,10 @@ impl SceneInput {
             .as_ref()
             .map_or(ExteriorEntrance::FrontCenter, |e| e.entrance)
             .clamp_for_size(doc.shell.size);
+        let exterior_surroundings = doc
+            .exterior
+            .as_ref()
+            .map_or(ExteriorSurroundings::FlatStudio, |e| e.surroundings);
         Self {
             territory_id,
             scope: doc.shell.active_scope,
@@ -77,6 +84,7 @@ impl SceneInput {
             interior: doc.interior.fixtures.clone(),
             exterior,
             exterior_entrance,
+            exterior_surroundings,
             objects,
         }
     }
@@ -142,6 +150,7 @@ pub fn preset_from_full_estate(
         Some(ExteriorSection {
             fixtures: data.exterior.clone().unwrap_or_default(),
             entrance: ExteriorEntrance::FrontCenter,
+            surroundings: ExteriorSurroundings::FlatStudio,
             plot_index: None,
             furniture: convert(&data.outdoor_furniture, &mut next_id),
             groups: Vec::new(),

@@ -330,6 +330,28 @@ impl ExteriorEntrance {
     }
 }
 
+/// Surrounding environment rendered behind the estate in Exterior scope.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ExteriorSurroundings {
+    /// Default neutral flat studio platform with outdoor sky and atmospheric lighting.
+    #[default]
+    FlatStudio,
+    /// Full residential ward terrain and neighborhood props, with all neighboring house plots empty.
+    Ward {
+        district: HousingDistrict,
+        /// 1-based FFXIV housing plot index (1..=60).
+        plot_number: u8,
+    },
+}
+
+/// Discovered housing plot metadata in a residential ward (`bg.lgb`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WardPlotMeta {
+    pub plot_number: u8,
+    pub size: HouseSize,
+}
+
 /// Identifies a hot-swappable interior or exterior architectural fixture slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
