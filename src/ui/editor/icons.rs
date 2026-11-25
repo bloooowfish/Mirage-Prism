@@ -49,6 +49,54 @@ pub enum IconKind {
     RoleWallFabric,
     RoleFoodProps,
     RoleFunctionalNpc,
+    // Used in P2-P4 UI polish phases.
+    #[allow(dead_code)]
+    Trash,
+    // Used in P2-P4 UI polish phases.
+    #[allow(dead_code)]
+    Focus,
+    // Used in P2-P4 UI polish phases.
+    #[allow(dead_code)]
+    Duplicate,
+    // Used in P2-P4 UI polish phases.
+    #[allow(dead_code)]
+    DropToFloor,
+    // Used in P2-P4 UI polish phases.
+    #[allow(dead_code)]
+    RotateLeft,
+    // Used in P2-P4 UI polish phases.
+    #[allow(dead_code)]
+    RotateRight,
+    // Used in P2-P4 UI polish phases.
+    #[allow(dead_code)]
+    MoreHoriz,
+    // Used in P2-P4 UI polish phases.
+    #[allow(dead_code)]
+    Sort,
+    // Used in P2-P4 UI polish phases.
+    #[allow(dead_code)]
+    Export,
+    // Used in P2-P4 UI polish phases.
+    #[allow(dead_code)]
+    Import,
+    // Used in P2-P4 UI polish phases.
+    #[allow(dead_code)]
+    Reset,
+    // Used in P2-P4 UI polish phases.
+    #[allow(dead_code)]
+    Palette,
+    // Used in P2-P4 UI polish phases.
+    #[allow(dead_code)]
+    Sparkle,
+    // Used in P2-P4 UI polish phases.
+    #[allow(dead_code)]
+    Info,
+    // Used in P2-P4 UI polish phases.
+    #[allow(dead_code)]
+    Group,
+    // Used in P2-P4 UI polish phases.
+    #[allow(dead_code)]
+    Warning,
 }
 
 pub const fn role_icon_kind(role: CatalogRole) -> IconKind {
@@ -154,6 +202,22 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Co
         IconKind::RoleWallFabric => paint_role_wall_fabric(painter, &c),
         IconKind::RoleFoodProps => paint_role_food_props(painter, &c, color),
         IconKind::RoleFunctionalNpc => paint_role_functional_npc(painter, &c, color),
+        IconKind::Trash => paint_trash(painter, &c),
+        IconKind::Focus => paint_focus(painter, &c, color),
+        IconKind::Duplicate => paint_duplicate(painter, &c, color),
+        IconKind::DropToFloor => paint_drop_to_floor(painter, &c),
+        IconKind::RotateLeft => paint_rotate(painter, &c, false),
+        IconKind::RotateRight => paint_rotate(painter, &c, true),
+        IconKind::MoreHoriz => paint_more_horiz(painter, &c, color),
+        IconKind::Sort => paint_sort(painter, &c),
+        IconKind::Export => paint_transfer_tray(painter, &c, true),
+        IconKind::Import => paint_transfer_tray(painter, &c, false),
+        IconKind::Reset => paint_reset(painter, &c),
+        IconKind::Palette => paint_palette(painter, &c, color),
+        IconKind::Sparkle => paint_sparkle(painter, &c, color),
+        IconKind::Info => paint_info(painter, &c, color),
+        IconKind::Group => paint_group(painter, &c, color),
+        IconKind::Warning => paint_warning(painter, &c, color),
     }
 }
 
@@ -609,6 +673,210 @@ fn paint_role_functional_npc(painter: &egui::Painter, c: &IconCanvas, color: Col
         fill: color.gamma_multiply(0.16),
         stroke: c.stroke.into(),
     }));
+}
+
+fn paint_trash(painter: &egui::Painter, c: &IconCanvas) {
+    c.path(
+        painter,
+        &[(0.37, 0.23), (0.39, 0.14), (0.61, 0.14), (0.63, 0.23)],
+        false,
+    );
+    painter.line_segment([c.pt(0.16, 0.23), c.pt(0.84, 0.23)], c.stroke);
+    c.path(
+        painter,
+        &[(0.24, 0.23), (0.29, 0.85), (0.71, 0.85), (0.76, 0.23)],
+        false,
+    );
+    painter.line_segment([c.pt(0.41, 0.36), c.pt(0.43, 0.72)], c.stroke);
+    painter.line_segment([c.pt(0.59, 0.36), c.pt(0.57, 0.72)], c.stroke);
+}
+
+fn paint_focus(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    painter.circle_stroke(c.pt(0.50, 0.50), c.side * 0.26, c.stroke);
+    painter.circle_filled(c.pt(0.50, 0.50), (c.side * 0.08).max(1.2), color);
+    painter.line_segment([c.pt(0.50, 0.10), c.pt(0.50, 0.24)], c.stroke);
+    painter.line_segment([c.pt(0.50, 0.76), c.pt(0.50, 0.90)], c.stroke);
+    painter.line_segment([c.pt(0.10, 0.50), c.pt(0.24, 0.50)], c.stroke);
+    painter.line_segment([c.pt(0.76, 0.50), c.pt(0.90, 0.50)], c.stroke);
+}
+
+fn paint_duplicate(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    c.path(
+        painter,
+        &[
+            (0.32, 0.64),
+            (0.16, 0.64),
+            (0.16, 0.16),
+            (0.64, 0.16),
+            (0.64, 0.32),
+        ],
+        false,
+    );
+    let front = c.rect(0.36, 0.36, 0.84, 0.84);
+    painter.rect_filled(front, CornerRadius::same(2), color.gamma_multiply(0.16));
+    painter.rect_stroke(
+        front,
+        CornerRadius::same(2),
+        c.stroke,
+        egui::StrokeKind::Middle,
+    );
+}
+
+fn paint_drop_to_floor(painter: &egui::Painter, c: &IconCanvas) {
+    painter.line_segment([c.pt(0.50, 0.14), c.pt(0.50, 0.64)], c.stroke);
+    c.path(painter, &[(0.28, 0.44), (0.50, 0.66), (0.72, 0.44)], false);
+    painter.line_segment([c.pt(0.16, 0.84), c.pt(0.84, 0.84)], c.stroke);
+}
+
+fn paint_rotate(painter: &egui::Painter, c: &IconCanvas, cw: bool) {
+    let fx = |x: f32| if cw { 1.0 - x } else { x };
+    let center = c.pt(0.50, 0.54);
+    let r = c.side * 0.30;
+    let mut pts = Vec::with_capacity(13);
+    for i in 0..=12 {
+        let t = i as f32 / 12.0;
+        let ang = -FRAC_PI_2 - t * (TAU * 0.68);
+        let (sin_a, cos_a) = ang.sin_cos();
+        let x = 0.50 + (cos_a * r) / c.side;
+        let y = 0.54 + (sin_a * r) / c.side;
+        pts.push((fx(x), y));
+    }
+    c.path(painter, &pts, false);
+    let tip_x = fx(0.50);
+    let tip_y = center.y - r;
+    let tip = Pos2::new(c.origin.x + tip_x * c.side, tip_y);
+    let dir = if cw { -1.0 } else { 1.0 };
+    painter.line_segment(
+        [
+            tip,
+            Pos2::new(tip.x + dir * c.side * 0.16, tip.y - c.side * 0.12),
+        ],
+        c.stroke,
+    );
+    painter.line_segment(
+        [
+            tip,
+            Pos2::new(tip.x + dir * c.side * 0.15, tip.y + c.side * 0.14),
+        ],
+        c.stroke,
+    );
+}
+
+fn paint_more_horiz(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    let r = (c.side * 0.085).max(1.3);
+    for x in [0.22, 0.50, 0.78] {
+        painter.circle_filled(c.pt(x, 0.50), r, color);
+    }
+}
+
+fn paint_sort(painter: &egui::Painter, c: &IconCanvas) {
+    painter.line_segment([c.pt(0.32, 0.78), c.pt(0.32, 0.22)], c.stroke);
+    c.path(painter, &[(0.18, 0.36), (0.32, 0.22), (0.46, 0.36)], false);
+    painter.line_segment([c.pt(0.68, 0.22), c.pt(0.68, 0.78)], c.stroke);
+    c.path(painter, &[(0.54, 0.64), (0.68, 0.78), (0.82, 0.64)], false);
+}
+
+fn paint_transfer_tray(painter: &egui::Painter, c: &IconCanvas, upward: bool) {
+    c.path(
+        painter,
+        &[(0.16, 0.60), (0.16, 0.84), (0.84, 0.84), (0.84, 0.60)],
+        false,
+    );
+    painter.line_segment([c.pt(0.50, 0.16), c.pt(0.50, 0.64)], c.stroke);
+    if upward {
+        c.path(painter, &[(0.32, 0.34), (0.50, 0.16), (0.68, 0.34)], false);
+    } else {
+        c.path(painter, &[(0.32, 0.46), (0.50, 0.64), (0.68, 0.46)], false);
+    }
+}
+
+fn paint_reset(painter: &egui::Painter, c: &IconCanvas) {
+    let mut pts = Vec::with_capacity(14);
+    for i in 0..=13 {
+        let t = i as f32 / 13.0;
+        let ang = -0.35 + t * (TAU * 0.78);
+        let (sin_a, cos_a) = ang.sin_cos();
+        pts.push((0.50 + cos_a * 0.32, 0.50 + sin_a * 0.32));
+    }
+    c.path(painter, &pts, false);
+    c.path(painter, &[(0.64, 0.18), (0.80, 0.32), (0.62, 0.38)], false);
+}
+
+fn paint_palette(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    let outline = vec![
+        c.pt(0.50, 0.14),
+        c.pt(0.78, 0.24),
+        c.pt(0.88, 0.50),
+        c.pt(0.76, 0.68),
+        c.pt(0.60, 0.64),
+        c.pt(0.56, 0.82),
+        c.pt(0.32, 0.84),
+        c.pt(0.14, 0.62),
+        c.pt(0.18, 0.32),
+    ];
+    painter.add(Shape::Path(PathShape {
+        points: outline,
+        closed: true,
+        fill: color.gamma_multiply(0.14),
+        stroke: c.stroke.into(),
+    }));
+    let dot_r = (c.side * 0.065).max(1.1);
+    for (x, y) in [(0.36, 0.38), (0.56, 0.32), (0.68, 0.48)] {
+        painter.circle_filled(c.pt(x, y), dot_r, color);
+    }
+}
+
+fn paint_sparkle(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    let star = vec![
+        c.pt(0.50, 0.12),
+        c.pt(0.58, 0.42),
+        c.pt(0.88, 0.50),
+        c.pt(0.58, 0.58),
+        c.pt(0.50, 0.88),
+        c.pt(0.42, 0.58),
+        c.pt(0.12, 0.50),
+        c.pt(0.42, 0.42),
+    ];
+    painter.add(Shape::Path(PathShape {
+        points: star,
+        closed: true,
+        fill: color.gamma_multiply(0.18),
+        stroke: c.stroke.into(),
+    }));
+}
+
+fn paint_info(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    painter.circle_stroke(c.pt(0.50, 0.50), c.side * 0.36, c.stroke);
+    painter.circle_filled(c.pt(0.50, 0.32), (c.side * 0.065).max(1.2), color);
+    painter.line_segment([c.pt(0.50, 0.47), c.pt(0.50, 0.72)], c.stroke);
+}
+
+fn paint_group(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    let outer = c.rect(0.14, 0.14, 0.86, 0.86);
+    painter.rect_stroke(
+        outer,
+        CornerRadius::same(2),
+        c.stroke,
+        egui::StrokeKind::Middle,
+    );
+    let a = c.rect(0.26, 0.26, 0.48, 0.48);
+    let b = c.rect(0.52, 0.52, 0.74, 0.74);
+    painter.rect_filled(a, CornerRadius::same(1), color.gamma_multiply(0.32));
+    painter.rect_filled(b, CornerRadius::same(1), color.gamma_multiply(0.32));
+    painter.rect_stroke(a, CornerRadius::same(1), c.stroke, egui::StrokeKind::Middle);
+    painter.rect_stroke(b, CornerRadius::same(1), c.stroke, egui::StrokeKind::Middle);
+}
+
+fn paint_warning(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    let tri = vec![c.pt(0.50, 0.16), c.pt(0.86, 0.82), c.pt(0.14, 0.82)];
+    painter.add(Shape::Path(PathShape {
+        points: tri,
+        closed: true,
+        fill: color.gamma_multiply(0.16),
+        stroke: c.stroke.into(),
+    }));
+    painter.line_segment([c.pt(0.50, 0.38), c.pt(0.50, 0.58)], c.stroke);
+    painter.circle_filled(c.pt(0.50, 0.70), (c.side * 0.06).max(1.1), color);
 }
 
 pub fn icon_button(

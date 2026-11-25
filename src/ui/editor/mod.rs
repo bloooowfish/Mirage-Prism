@@ -10,6 +10,7 @@ pub mod inspector_panel;
 pub mod options_modal;
 pub mod outliner_drawer;
 pub mod presets_drawer;
+pub mod theme;
 pub mod top_bar;
 pub mod ui_prefs;
 pub mod validation_text;
@@ -51,28 +52,12 @@ pub(crate) const fn rgba_glass(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     Color32::from_rgba_premultiplied(premul_u8(r, a), premul_u8(g, a), premul_u8(b, a), a)
 }
 
-pub(crate) const GLASS_HUD_BG: Color32 = rgba_glass(12, 15, 22, 190);
-pub(crate) const GLASS_OVERLAY_BG: Color32 = rgba_glass(11, 14, 21, 212);
-pub(crate) const GLASS_SECTION_BG: Color32 = rgba_glass(22, 27, 38, 130);
-pub(crate) const GLASS_INPUT_BG: Color32 = rgba_glass(8, 10, 16, 225);
-pub(crate) const GLASS_INPUT_STROKE: Color32 = rgba_glass(255, 255, 255, 28);
-pub(crate) const GLASS_BTN_BG: Color32 = rgba_glass(42, 50, 68, 220);
-pub(crate) const GLASS_BTN_HOVER: Color32 = rgba_glass(58, 70, 94, 238);
-pub(crate) const GLASS_BTN_ACTIVE: Color32 = rgba_glass(72, 88, 118, 245);
-pub(crate) const GLASS_BTN_STROKE: Color32 = rgba_glass(255, 255, 255, 42);
-
-pub(crate) const GLASS_PANEL_BG: Color32 = GLASS_HUD_BG;
-pub(crate) const GLASS_BAR_BG: Color32 = rgba_glass(12, 15, 22, 206);
-pub(crate) const GLASS_CARD_BG: Color32 = GLASS_SECTION_BG;
-pub(crate) const GLASS_CARD_SELECTED: Color32 = rgba_glass(36, 68, 108, 215);
-pub(crate) const GLASS_BORDER: Color32 = rgba_glass(255, 255, 255, 20);
-pub(crate) const GLASS_ACCENT: Color32 = Color32::from_rgb(92, 178, 255);
-pub(crate) const GLASS_AMBER: Color32 = Color32::from_rgb(245, 185, 76);
-pub(crate) const GLASS_DANGER: Color32 = Color32::from_rgb(235, 92, 92);
-pub(crate) const GLASS_OK: Color32 = Color32::from_rgb(108, 212, 138);
-pub(crate) const GLASS_MUTED: Color32 = Color32::from_rgb(154, 164, 184);
-pub(crate) const GLASS_TEXT: Color32 = Color32::from_rgb(232, 237, 246);
-pub(crate) const GLASS_PLACEHOLDER: Color32 = rgba_glass(30, 36, 48, 145);
+pub(crate) use self::theme::{
+    GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER, GLASS_BTN_ACTIVE, GLASS_BTN_BG, GLASS_BTN_HOVER,
+    GLASS_BTN_STROKE, GLASS_CARD_BG, GLASS_CARD_SELECTED, GLASS_DANGER, GLASS_HUD_BG,
+    GLASS_INPUT_BG, GLASS_INPUT_STROKE, GLASS_MUTED, GLASS_OK, GLASS_OVERLAY_BG, GLASS_PLACEHOLDER,
+    GLASS_SECTION_BG, GLASS_TEXT,
+};
 
 pub const DEFAULT_FONT_SIZE_PX: f32 = 14.0;
 pub const MIN_FONT_SIZE_PX: f32 = 11.0;
@@ -1309,13 +1294,13 @@ fn draw_status_toast(
     let pos = Pos2::new(anchor_x, anchor_y);
     let (frame, text_color) = if toast.is_warning {
         let warn_frame = Frame::new()
-            .fill(Color32::from_rgba_unmultiplied(58, 22, 26, 228))
+            .fill(theme::GLASS_DANGER_BG)
             .stroke(Stroke::new(1.2, GLASS_DANGER))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::symmetric(10, 6));
-        (warn_frame, Color32::from_rgb(255, 198, 198))
+            .corner_radius(CornerRadius::same(theme::radius::CARD))
+            .inner_margin(Margin::symmetric(theme::sp::L as i8, theme::sp::M as i8));
+        (warn_frame, theme::GLASS_DANGER_TEXT)
     } else {
-        (pill_frame(GLASS_BORDER), GLASS_TEXT)
+        (pill_frame(theme::GLASS_HAIRLINE), GLASS_TEXT)
     };
     egui::Area::new(egui::Id::new("mp_status_toast"))
         .pivot(egui::Align2::RIGHT_BOTTOM)
@@ -1329,46 +1314,23 @@ fn draw_status_toast(
 }
 
 pub(crate) fn panel_frame() -> Frame {
-    Frame::new()
-        .fill(GLASS_PANEL_BG)
-        .stroke(Stroke::new(1.0, GLASS_BORDER))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(6))
+    theme::shell_frame()
 }
 
 pub(crate) fn card_frame(selected: bool) -> Frame {
-    Frame::new()
-        .fill(if selected {
-            GLASS_CARD_SELECTED
-        } else {
-            GLASS_CARD_BG
-        })
-        .stroke(Stroke::new(
-            1.0,
-            if selected {
-                GLASS_ACCENT
-            } else {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 16)
-            },
-        ))
-        .corner_radius(CornerRadius::same(7))
-        .inner_margin(Margin::symmetric(7, 5))
+    if selected {
+        theme::selected_section_frame()
+    } else {
+        theme::section_frame()
+    }
 }
 
 pub(crate) fn pill_frame(border: Color32) -> Frame {
-    Frame::new()
-        .fill(GLASS_BAR_BG)
-        .stroke(Stroke::new(1.0, border))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(10, 6))
+    theme::banner_frame(border)
 }
 
 pub(crate) fn modal_frame() -> Frame {
-    Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(14, 18, 26, 242))
-        .stroke(Stroke::new(1.0, GLASS_ACCENT.gamma_multiply(0.55)))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(11))
+    theme::modal_frame()
 }
 
 pub(crate) fn draw_icon_tile(

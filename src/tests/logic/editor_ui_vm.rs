@@ -861,6 +861,22 @@ fn all_vector_icons_paint_cleanly() {
         IconKind::RoleWallFabric,
         IconKind::RoleFoodProps,
         IconKind::RoleFunctionalNpc,
+        IconKind::Trash,
+        IconKind::Focus,
+        IconKind::Duplicate,
+        IconKind::DropToFloor,
+        IconKind::RotateLeft,
+        IconKind::RotateRight,
+        IconKind::MoreHoriz,
+        IconKind::Sort,
+        IconKind::Export,
+        IconKind::Import,
+        IconKind::Reset,
+        IconKind::Palette,
+        IconKind::Sparkle,
+        IconKind::Info,
+        IconKind::Group,
+        IconKind::Warning,
     ];
     for role in CatalogRole::ALL {
         assert!(all_icons.contains(&role_icon_kind(role)));
@@ -5132,4 +5148,258 @@ fn shell_or_fixture_click_opens_fixtures_tab_without_hijacking_deselect() {
         None,
     ));
     assert!(!ui_deselect.bottom_dock_open);
+}
+
+#[test]
+fn theme_tokens_and_sizing_contract() {
+    use crate::ui::editor::theme::{self, Thumb};
+
+    for (actual, expected) in [
+        (theme::sp::XS, 2.0),
+        (theme::sp::S, 4.0),
+        (theme::sp::M, 6.0),
+        (theme::sp::L, 8.0),
+        (theme::sp::XL, 12.0),
+    ] {
+        assert_eq!(actual, expected);
+    }
+    assert_eq!(
+        (
+            theme::radius::CTRL,
+            theme::radius::CARD,
+            theme::radius::SHELL
+        ),
+        (4, 6, 10)
+    );
+
+    for (color, expected_alpha) in [
+        (theme::GLASS_HUD_BG, 190),
+        (theme::GLASS_OVERLAY_BG, 212),
+        (theme::GLASS_SECTION_BG, 10),
+        (theme::GLASS_INPUT_BG, 225),
+        (theme::GLASS_INPUT_HOVER_BG, 240),
+        (theme::GLASS_INPUT_STROKE, 28),
+        (theme::GLASS_BORDER, 20),
+        (theme::GLASS_HAIRLINE, 16),
+        (theme::GLASS_ROW_HOVER, 14),
+        (theme::GLASS_DANGER_BG, 228),
+        (theme::GLASS_DANGER_HOVER_BG, 238),
+        (theme::GLASS_DANGER_ACTIVE_BG, 246),
+    ] {
+        assert_eq!(color.a(), expected_alpha);
+    }
+    assert_eq!(theme::GLASS_PANEL_BG, theme::GLASS_HUD_BG);
+
+    assert_ne!(theme::GLASS_TEXT, theme::GLASS_TEXT_DIM);
+    assert_ne!(theme::GLASS_TEXT_DIM, theme::GLASS_MUTED);
+    assert_ne!(theme::GLASS_MUTED, theme::GLASS_DISABLED);
+    assert_eq!(theme::GLASS_WARN_TEXT, Color32::from_rgb(240, 150, 110));
+    assert_eq!(theme::GLASS_DANGER_TEXT, Color32::from_rgb(255, 198, 198));
+    assert_eq!(
+        (theme::AXIS_X, theme::AXIS_Y, theme::AXIS_Z),
+        (
+            Color32::from_rgb(240, 108, 108),
+            Color32::from_rgb(108, 216, 138),
+            Color32::from_rgb(104, 176, 248),
+        )
+    );
+
+    assert_eq!(
+        (
+            theme::thumb(Thumb::Row),
+            theme::thumb(Thumb::Card),
+            theme::thumb(Thumb::Tile),
+        ),
+        (16.0, 24.0, 44.0)
+    );
+}
+
+#[test]
+fn theme_frames_and_control_height_contract() {
+    use crate::ui::editor::theme;
+
+    let shell = theme::shell_frame();
+    assert_eq!(shell.fill, theme::GLASS_HUD_BG);
+    assert_eq!(
+        shell.corner_radius,
+        egui::CornerRadius::same(theme::radius::SHELL)
+    );
+
+    let overlay = theme::overlay_frame();
+    assert_eq!(overlay.fill, theme::GLASS_OVERLAY_BG);
+    assert_eq!(
+        overlay.corner_radius,
+        egui::CornerRadius::same(theme::radius::SHELL)
+    );
+
+    let section = theme::section_frame();
+    assert_eq!(section.fill, theme::GLASS_SECTION_BG);
+    assert_eq!(section.stroke, egui::Stroke::NONE);
+    assert_eq!(
+        section.corner_radius,
+        egui::CornerRadius::same(theme::radius::CARD)
+    );
+
+    let selected = theme::selected_section_frame();
+    assert_eq!(selected.fill, theme::GLASS_CARD_SELECTED);
+    assert_eq!(selected.stroke.color, theme::GLASS_ACCENT);
+
+    let inset = theme::inset_frame();
+    assert_eq!(inset.fill, theme::GLASS_INPUT_BG);
+    assert_eq!(inset.stroke.color, theme::GLASS_INPUT_STROKE);
+    assert_eq!(
+        inset.corner_radius,
+        egui::CornerRadius::same(theme::radius::CTRL)
+    );
+
+    let banner = theme::banner_frame(theme::GLASS_AMBER);
+    assert_eq!(banner.fill, theme::GLASS_BAR_BG);
+    assert_eq!(banner.stroke.color, theme::GLASS_AMBER);
+
+    let modal = theme::modal_frame();
+    assert_eq!(
+        modal.corner_radius,
+        egui::CornerRadius::same(theme::radius::SHELL)
+    );
+
+    let ctx = egui::Context::default();
+    let _ = ctx.run(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+            ..Default::default()
+        },
+        |egui_ctx| {
+            egui::CentralPanel::default().show(egui_ctx, |ui| {
+                apply_panel_compact_style(ui.style_mut(), DEFAULT_FONT_SIZE_PX);
+                let ch = theme::control_h(ui);
+                assert!((18.0..=24.0).contains(&ch));
+                assert_eq!(theme::row_h(ui), (ch + 2.0).round());
+                assert_eq!(theme::icon_btn_side(ui), ch);
+            });
+        },
+    );
+}
+
+#[test]
+fn theme_shared_widgets_render_and_interact_cleanly() {
+    use crate::ui::editor::theme::{self, ButtonTone};
+
+    let ctx = egui::Context::default();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 420.0));
+    let mut seg_val = 0u8;
+    let run_pass = |seg_val: &mut u8, events: Vec<egui::Event>| {
+        let mut changed = false;
+        let mut seg_target = Pos2::ZERO;
+        let out = ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |egui_ctx| {
+                egui::CentralPanel::default().show(egui_ctx, |ui| {
+                    apply_panel_compact_style(ui.style_mut(), DEFAULT_FONT_SIZE_PX);
+                    theme::shell_frame().show(ui, |ui| {
+                        let seg_resp = ui.scope(|ui| {
+                            theme::segmented(
+                                ui,
+                                seg_val,
+                                &[
+                                    (0u8, "Alpha", "First"),
+                                    (1u8, "Beta", "Second"),
+                                    (2u8, "Gamma", "Third"),
+                                ],
+                            )
+                        });
+                        changed = seg_resp.inner;
+                        seg_target = seg_resp.response.rect.center();
+
+                        theme::section_header(ui, Some(IconKind::Info), "Theme Section", |ui| {
+                            let _ = theme::icon_btn(
+                                ui,
+                                IconKind::Trash,
+                                ButtonTone::Danger,
+                                true,
+                                "Delete",
+                            );
+                        });
+                        theme::hairline(ui);
+                        theme::section_frame().show(ui, |ui| {
+                            let b1 =
+                                theme::toned_button(ui, "Primary", ButtonTone::Primary, true, true);
+                            let b2 = theme::toned_button(
+                                ui,
+                                "Secondary",
+                                ButtonTone::Secondary,
+                                false,
+                                true,
+                            );
+                            let b3 =
+                                theme::toned_button(ui, "Ghost", ButtonTone::Ghost, false, true);
+                            let b4 =
+                                theme::toned_button(ui, "Danger", ButtonTone::Danger, false, false);
+                            theme::paint_left_accent_bar(
+                                ui.painter(),
+                                b1.rect,
+                                theme::GLASS_ACCENT,
+                            );
+                            assert!(theme::hover_row_visible(ui, b2.rect, true));
+                            assert!(!theme::hover_row_visible(ui, b3.rect, false));
+                            assert!(b1.sense.senses_click());
+                            assert!(!b4.sense.senses_click());
+                        });
+
+                        let _ = theme::swatch_chip(
+                            ui,
+                            Color32::from_rgb(180, 90, 60),
+                            false,
+                            true,
+                            18.0,
+                        );
+                        let _ = theme::swatch_chip(ui, Color32::TRANSPARENT, true, false, 18.0);
+
+                        theme::labeled_row(ui, "Offset", 60.0, |ui, width| {
+                            theme::apply_recessed_input_visuals(ui);
+                            let mut text = String::from("0.25");
+                            ui.add(egui::TextEdit::singleline(&mut text).desired_width(width));
+                        });
+
+                        assert!(!theme::empty_state(
+                            ui,
+                            IconKind::Search,
+                            "Nothing here",
+                            Some("Clear")
+                        ));
+                    });
+                });
+            },
+        );
+        (out, changed, seg_target)
+    };
+
+    let (_, changed_init, seg_target) = run_pass(&mut seg_val, Vec::new());
+    assert!(!changed_init);
+
+    // Click second segment ("Beta")
+    let (out, changed, _) = run_pass(
+        &mut seg_val,
+        vec![
+            egui::Event::PointerMoved(seg_target),
+            egui::Event::PointerButton {
+                pos: seg_target,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos: seg_target,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(changed);
+    assert_eq!(seg_val, 1);
+    assert!(!out.shapes.is_empty());
 }
