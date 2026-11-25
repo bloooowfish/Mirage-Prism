@@ -51,12 +51,15 @@ pub(super) fn update_input(
         .allows_camera_wasd(state.ui.wants_keyboard(), mods);
 
     if allow_manual_cam && state.window_active && allows_wasd {
+        let is_exterior =
+            state.editor.session.active_scope() == crate::scene::ids::ZoneScope::Exterior;
         let moved = super::input::update_camera_input(
             window.hwnd,
             &mut state.camera,
             &mut state.sprint,
             dt,
             true,
+            is_exterior,
         );
         if moved && state.editor.active_ghost().is_some() {
             state.editor.mark_ghost_hover_dirty();
@@ -170,9 +173,6 @@ pub(super) fn overlay(
         .messages
         .wants_keyboard
         .set(state.ui.wants_keyboard());
-    if ui_actions.screenshot {
-        state.screenshot_requested = true;
-    }
 
     if !ui_actions.editor_commands.is_empty() {
         state.editor.dispatch_ui_commands(

@@ -72,7 +72,6 @@ pub struct UiPlatformSync {
 pub struct UiActions {
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     pub comparison: Option<crate::debug_compare::CompareRequest>,
-    pub screenshot: bool,
     pub window_cmd: Option<WindowCommand>,
     pub platform: UiPlatformSync,
     pub editor_commands: Vec<EditorUiCommand>,
@@ -84,7 +83,6 @@ impl Default for UiActions {
         Self {
             #[cfg(any(debug_assertions, feature = "debug-compare"))]
             comparison: None,
-            screenshot: false,
             window_cmd: None,
             platform: UiPlatformSync::default(),
             editor_commands: Vec::new(),
@@ -342,7 +340,6 @@ impl UiOverlay {
 
         let full_output = self.ctx.run(raw_input, |ui_ctx| {
             editor::apply_font_size_to_context(ui_ctx, editor_state.font_size_px);
-            let mut open_options_modal = false;
             let ui_lang = editor_state.ui_lang;
             let active_scope = editor_ctx.session.active_scope();
             let draw_render_tab = |ui: &mut egui::Ui| {
@@ -355,8 +352,6 @@ impl UiOverlay {
                     active_scope,
                     locks,
                     ui_lang,
-                    actions: &mut actions,
-                    open_options_modal: &mut open_options_modal,
                 };
                 draw_render_drawer(ui, &mut drawer_args);
             };
@@ -379,9 +374,6 @@ impl UiOverlay {
             );
             actions.editor_commands = out.commands;
             actions.viewport_rect = out.viewport_rect;
-            if open_options_modal {
-                editor_state.options_modal_open = true;
-            }
             if editor_state.options_modal_open {
                 let mut guard = shared_cam_opts.borrow_mut();
                 let (cam, opts) = &mut *guard;

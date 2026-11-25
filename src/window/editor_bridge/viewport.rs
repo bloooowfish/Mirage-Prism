@@ -214,7 +214,12 @@ impl EditorRuntime {
                 if !ctx.camera_locked {
                     let right = ctx.camera.right();
                     let up = right.cross(ctx.camera.forward()).normalize_or_zero();
-                    let scale = (ctx.camera.move_speed * 0.0025).clamp(0.002, 0.05);
+                    let is_exterior = self.session.active_scope() == ZoneScope::Exterior;
+                    let eff_speed = crate::renderer::camera::effective_camera_move_speed(
+                        ctx.camera.move_speed,
+                        is_exterior,
+                    );
+                    let scale = (eff_speed * 0.0025).clamp(0.002, 0.12);
                     ctx.camera.pos += (-right * dx + up * dy) * scale;
                 }
             }
@@ -232,7 +237,12 @@ impl EditorRuntime {
             }
             ArbitrationEffect::CameraDolly(delta) => {
                 if !ctx.camera_locked {
-                    let step = (ctx.camera.move_speed * 0.25).max(0.3);
+                    let is_exterior = self.session.active_scope() == ZoneScope::Exterior;
+                    let eff_speed = crate::renderer::camera::effective_camera_move_speed(
+                        ctx.camera.move_speed,
+                        is_exterior,
+                    );
+                    let step = (eff_speed * 0.25).max(0.3);
                     ctx.camera.pos += ctx.camera.forward() * (delta * step);
                     self.refresh_ghost_hover_after_camera_move(
                         ctx.camera,

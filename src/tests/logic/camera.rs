@@ -1,4 +1,15 @@
 #[test]
+fn effective_camera_move_speed_scales_outdoors_only() {
+    use crate::renderer::camera::{EXTERIOR_CAMERA_SPEED_MULTIPLIER, effective_camera_move_speed};
+
+    assert!((effective_camera_move_speed(6.0, false) - 6.0).abs() < 1e-6);
+    assert!(
+        (effective_camera_move_speed(6.0, true) - 6.0 * EXTERIOR_CAMERA_SPEED_MULTIPLIER).abs()
+            < 1e-6
+    );
+}
+
+#[test]
 fn sprint_toggle_auto_stops_when_movement_ends() {
     use crate::window::SprintState;
 

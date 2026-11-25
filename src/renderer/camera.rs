@@ -7,6 +7,16 @@ pub const RETAIL_DEFAULT_FOV_Y_RAD: f32 = 0.78;
 pub const FOV_REF_ASPECT: f32 = 16.0 / 9.0;
 pub const HFOV_MIN_DEG: f32 = 50.0;
 pub const HFOV_MAX_DEG: f32 = 120.0;
+/// Exterior plots and surrounding terrain span roughly 2–3× the interior scale.
+pub const EXTERIOR_CAMERA_SPEED_MULTIPLIER: f32 = 2.25;
+
+pub fn effective_camera_move_speed(base_speed: f32, is_exterior: bool) -> f32 {
+    if is_exterior {
+        base_speed * EXTERIOR_CAMERA_SPEED_MULTIPLIER
+    } else {
+        base_speed
+    }
+}
 
 pub fn vfov_rad_to_hfov16x9_deg(fov_y_rad: f32) -> f32 {
     2.0 * ((fov_y_rad * 0.5).tan() * FOV_REF_ASPECT)

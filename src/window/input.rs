@@ -44,6 +44,7 @@ pub(super) fn update_camera_input(
     sprint: &mut SprintState,
     dt: f32,
     hold_shift_sprint: bool,
+    is_exterior: bool,
 ) -> bool {
     // SAFETY: GetForegroundWindow returns a borrowed handle used only for identity comparison.
     let focused = unsafe { GetForegroundWindow() == hwnd };
@@ -82,7 +83,9 @@ pub(super) fn update_camera_input(
         sprint.step(is_moving)
     };
     if is_moving {
-        camera.pos += move_vec.normalize() * camera.move_speed * mult * dt;
+        let eff_speed =
+            crate::renderer::camera::effective_camera_move_speed(camera.move_speed, is_exterior);
+        camera.pos += move_vec.normalize() * eff_speed * mult * dt;
         true
     } else {
         false

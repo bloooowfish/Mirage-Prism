@@ -127,12 +127,28 @@ pub(super) fn apply(
             env.editor.handle_mouse_wheel(delta, mods, &mut env.ctx);
             let speed_after = state.camera.move_speed;
             if (speed_after - speed_before).abs() > 1e-4 {
-                let lbl = state
-                    .editor
-                    .ui_state
-                    .ui_lang
-                    .pick("이동 속도", "Move Speed", "移動速度");
-                state.editor.show_toast(format!("{lbl} {speed_after:.1}"));
+                let lang = state.editor.ui_state.ui_lang;
+                let is_exterior =
+                    state.editor.session.active_scope() == crate::scene::ids::ZoneScope::Exterior;
+                let msg = if is_exterior {
+                    let eff =
+                        crate::renderer::camera::effective_camera_move_speed(speed_after, true);
+                    match lang {
+                        crate::i18n::UiLanguage::Ko => {
+                            format!("이동 속도 {speed_after:.1} (실외 {eff:.1})")
+                        }
+                        crate::i18n::UiLanguage::En => {
+                            format!("Move Speed {speed_after:.1} (Exterior {eff:.1})")
+                        }
+                        crate::i18n::UiLanguage::Ja => {
+                            format!("移動速度 {speed_after:.1} (屋外 {eff:.1})")
+                        }
+                    }
+                } else {
+                    let lbl = lang.pick("이동 속도", "Move Speed", "移動速度");
+                    format!("{lbl} {speed_after:.1}")
+                };
+                state.editor.show_toast(msg);
             }
         }
         InputEvent::Rotate(x, y) => {

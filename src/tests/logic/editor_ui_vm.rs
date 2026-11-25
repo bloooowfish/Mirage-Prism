@@ -2537,8 +2537,6 @@ fn atmosphere_panel_zero_clip_across_fonts_and_languages() {
             let ctx = egui::Context::default();
             ctx.set_fonts(fonts.clone());
             let mut options = RenderOptions::default();
-            let mut actions = UiActions::default();
-            let mut open_options = false;
             let mut content_rect = Rect::NOTHING;
 
             let full_out = ctx.run(
@@ -2564,8 +2562,6 @@ fn atmosphere_panel_zero_clip_across_fonts_and_languages() {
                             active_scope: ZoneScope::Interior,
                             locks: SyncUiLocks::default(),
                             ui_lang: lang,
-                            actions: &mut actions,
-                            open_options_modal: &mut open_options,
                         };
                         draw_render_drawer(ui, &mut args);
                         content_rect = ui.min_rect();
@@ -2661,8 +2657,6 @@ fn run_hud_matrix_case(
                     crate::ui::apply_editor_visuals(ctx);
                     apply_font_size_to_context(ctx, ui_state.font_size_px);
                     let mut cmds = Vec::new();
-                    let mut actions = UiActions::default();
-                    let mut open_opts = false;
                     let ui_lang = ui_state.ui_lang;
                     hud = draw_floating_hud_measured(
                         ctx,
@@ -2684,8 +2678,6 @@ fn run_hud_matrix_case(
                                 active_scope: session.active_scope(),
                                 locks: SyncUiLocks::default(),
                                 ui_lang,
-                                actions: &mut actions,
-                                open_options_modal: &mut open_opts,
                             };
                             draw_render_drawer(ui, &mut rargs);
                         },
@@ -4609,8 +4601,6 @@ fn atmosphere_panel_scopes_indoor_controls_and_omits_duplicates() {
                     crate::ui::apply_editor_visuals(ctx);
                     apply_font_size_to_context(ctx, ui_state.font_size_px);
                     let mut cmds = Vec::new();
-                    let mut actions = UiActions::default();
-                    let mut open_opts = false;
                     let ui_lang = ui_state.ui_lang;
                     let active_scope = session.active_scope();
                     let _ = draw_floating_hud_measured(
@@ -4633,8 +4623,6 @@ fn atmosphere_panel_scopes_indoor_controls_and_omits_duplicates() {
                                 active_scope,
                                 locks: SyncUiLocks::default(),
                                 ui_lang,
-                                actions: &mut actions,
-                                open_options_modal: &mut open_opts,
                             };
                             draw_render_drawer(ui, &mut rargs);
                         },
@@ -4725,8 +4713,6 @@ fn camera_fx_sliders_render_only_when_enabled() {
                     crate::ui::apply_editor_visuals(egui_ctx);
                     apply_font_size_to_context(egui_ctx, 14.0);
                     egui::CentralPanel::default().show(egui_ctx, |ui| {
-                        let mut actions = UiActions::default();
-                        let mut open_options = false;
                         let mut args = RenderDrawerArgs {
                             frame: RenderDrawerFrame {
                                 fps: 60.0,
@@ -4741,8 +4727,6 @@ fn camera_fx_sliders_render_only_when_enabled() {
                             active_scope: ZoneScope::Interior,
                             locks: SyncUiLocks::default(),
                             ui_lang: UiLanguage::Ko,
-                            actions: &mut actions,
-                            open_options_modal: &mut open_options,
                         };
                         draw_render_drawer(ui, &mut args);
                     });
@@ -4755,6 +4739,12 @@ fn camera_fx_sliders_render_only_when_enabled() {
 
     // Expand the Camera FX section with both toggles off: sliders must be absent.
     let disabled_texts = render_fx(true, &mut options);
+    assert!(
+        !disabled_texts
+            .iter()
+            .any(|(t, _, _)| t.contains("PNG 캡처") || t.contains("설정 열기")),
+        "Quick action buttons (PNG 캡처, 설정 열기) must be removed from Atmosphere panel"
+    );
     assert!(
         disabled_texts
             .iter()

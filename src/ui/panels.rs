@@ -4,8 +4,8 @@ use crate::renderer::camera::Camera;
 use crate::renderer::{OutputLutMode, RenderOptions};
 use crate::scene::ids::ZoneScope;
 
+use super::UiRenderContext;
 use super::editor::{GLASS_MUTED, GLASS_TEXT};
-use super::{UiActions, UiRenderContext};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct SyncUiLocks {
@@ -47,14 +47,12 @@ pub(crate) struct RenderDrawerArgs<'a> {
     pub active_scope: ZoneScope,
     pub locks: SyncUiLocks,
     pub ui_lang: UiLanguage,
-    pub actions: &'a mut UiActions,
-    pub open_options_modal: &'a mut bool,
 }
 
 pub(crate) fn draw_render_drawer(ui: &mut egui::Ui, args: &mut RenderDrawerArgs<'_>) {
     let lang = args.ui_lang;
     draw_header_stats(ui, args.frame, args.camera, lang);
-    draw_quick_action_bar(ui, lang, args.actions, args.open_options_modal);
+    ui.separator();
     egui::CollapsingHeader::new(lang.pick(
         "조명 · 시간 · 날씨",
         "Lighting, Time & Weather",
@@ -164,30 +162,6 @@ fn draw_header_stats(
         .small()
         .color(GLASS_MUTED),
     );
-}
-
-fn draw_quick_action_bar(
-    ui: &mut egui::Ui,
-    lang: UiLanguage,
-    actions: &mut UiActions,
-    open_options_modal: &mut bool,
-) {
-    ui.add_space(2.0);
-    ui.horizontal_wrapped(|ui| {
-        if ui
-            .small_button(lang.pick("PNG 캡처 (F12)", "Capture PNG (F12)", "PNG撮影 (F12)"))
-            .clicked()
-        {
-            actions.screenshot = true;
-        }
-        if ui
-            .small_button(lang.pick("설정 열기", "Settings", "設定を開く"))
-            .clicked()
-        {
-            *open_options_modal = true;
-        }
-    });
-    ui.separator();
 }
 
 fn draw_lighting_time_weather(
