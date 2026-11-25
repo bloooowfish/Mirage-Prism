@@ -2929,12 +2929,18 @@ fn fixtures_overlay_auto_height_zero_vertical_and_horizontal_clip() {
                 let tag = format!("fixtures-auto {res_w:.0}x{res_h:.0}@{font_px:.0}px {lang:?}");
                 assert_floating_hud_disjoint(&hud, screen, BottomDockTab::Fixtures, &tag);
                 let overlay = hud.bottom_overlay.expect("fixtures overlay visible");
+                let default_fixture_label = match lang {
+                    UiLanguage::Ko => "기본값 (0)",
+                    UiLanguage::En => "Default (0)",
+                    UiLanguage::Ja => "初期設定 (0)",
+                };
                 let no_dye_label = match lang {
                     UiLanguage::Ko => "염색 없음",
                     UiLanguage::En => "No Dye",
                     UiLanguage::Ja => "染色なし",
                 };
                 let texts = collect_rendered_texts(&last_shapes);
+                let mut found_default_combos = 0usize;
                 let mut found_no_dye = 0usize;
                 for (text, rect, clip) in &texts {
                     if !overlay.intersects(*rect) {
@@ -2959,13 +2965,20 @@ fn fixtures_overlay_auto_height_zero_vertical_and_horizontal_clip() {
                         rect.top(),
                         overlay.top()
                     );
-                    if text.contains(no_dye_label) {
+                    if text.contains(default_fixture_label) {
+                        found_default_combos += 1;
+                    }
+                    if text == no_dye_label {
                         found_no_dye += 1;
                     }
                 }
                 assert!(
-                    found_no_dye >= 2,
-                    "{tag}: expected both window & door '{no_dye_label}' controls inside overlay, found {found_no_dye}"
+                    found_default_combos >= 2,
+                    "{tag}: expected window & door '{default_fixture_label}' controls inside overlay, found {found_default_combos}"
+                );
+                assert_eq!(
+                    found_no_dye, 0,
+                    "{tag}: expected inline square dye swatches instead of standalone '{no_dye_label}' rows"
                 );
             }
         }
@@ -3778,9 +3791,48 @@ fn click_events_at(pos: Pos2) -> Vec<egui::Event> {
 
 fn mock_united_catalog() -> crate::catalog::HousingCatalog {
     use crate::catalog::HousingCatalog;
-    use crate::catalog::types::{FixtureEntry, FixtureSlotKind};
+    use crate::catalog::types::{DistrictDefaultPreset, FixtureEntry, FixtureSlotKind};
 
     let mut cat = HousingCatalog::from_furniture_and_pile_limits(Vec::new(), Vec::new());
+    cat.add_test_stain(StainEntry {
+        id: 0,
+        shade: 0,
+        sub_order: 0,
+        item_id: 0,
+        srgb: [72, 78, 92],
+        linear_rgb: [0.06, 0.07, 0.1],
+        is_metallic: false,
+        is_housing_applicable: true,
+        name: "염색 없음".to_owned(),
+        alias_name: "No Color".to_owned(),
+        name_folded: fold_text("염색 없음"),
+        alias_folded: fold_text("No Color"),
+        chosung: String::new(),
+    });
+    cat.add_test_stain(StainEntry {
+        id: 1,
+        shade: 2,
+        sub_order: 1,
+        item_id: 5729,
+        srgb: [235, 235, 235],
+        linear_rgb: [0.83, 0.83, 0.83],
+        is_metallic: false,
+        is_housing_applicable: true,
+        name: "순백색".to_owned(),
+        alias_name: "Pure White".to_owned(),
+        name_folded: fold_text("순백색"),
+        alias_folded: fold_text("Pure White"),
+        chosung: String::new(),
+    });
+    cat.presets.push(DistrictDefaultPreset {
+        preset_id: 262_150,
+        place_name_id: 23,
+        housing_size: 2,
+        exterior_items: [30_201, 30_202, 30_203, 30_204],
+        interior_items: [0; 10],
+        exterior_fixtures: [201, 202, 203, 204],
+        interior_fixtures: [0; 10],
+    });
     cat.fixtures.push(FixtureEntry {
         domain: ZoneScope::Exterior,
         kind: FixtureSlotKind::UnitedExterior,
@@ -3794,6 +3846,67 @@ fn mock_united_catalog() -> crate::catalog::HousingCatalog {
         alias_name: "Cafe Exterior Wall (Large)".to_owned(),
         name_folded: fold_text("카페 외벽 (대형)"),
         alias_folded: fold_text("Cafe Exterior Wall (Large)"),
+        chosung: String::new(),
+    });
+    for (kind, id, item_id, ko, en) in [
+        (
+            FixtureSlotKind::Roof,
+            201,
+            30_201,
+            "라벤더 기본 지붕",
+            "Glade Roof",
+        ),
+        (
+            FixtureSlotKind::ExteriorWall,
+            202,
+            30_202,
+            "라벤더 기본 외벽",
+            "Glade Walls",
+        ),
+        (
+            FixtureSlotKind::ExteriorWindow,
+            203,
+            30_203,
+            "라벤더 기본 창문",
+            "Glade Window",
+        ),
+        (
+            FixtureSlotKind::ExteriorDoor,
+            204,
+            30_204,
+            "라벤더 기본 출입문",
+            "Glade Door",
+        ),
+    ] {
+        cat.fixtures.push(FixtureEntry {
+            domain: ZoneScope::Exterior,
+            kind,
+            fixture_id: id,
+            item_id,
+            plot_size: Some(2),
+            united_part_ids: None,
+            dye_count: 1,
+            icon_id: 0,
+            name: ko.to_owned(),
+            alias_name: en.to_owned(),
+            name_folded: fold_text(ko),
+            alias_folded: fold_text(en),
+            chosung: String::new(),
+        });
+    }
+    cat.fixtures.push(FixtureEntry {
+        domain: ZoneScope::Interior,
+        kind: FixtureSlotKind::InteriorWindow,
+        fixture_id: 301,
+        item_id: 30_301,
+        plot_size: None,
+        united_part_ids: None,
+        dye_count: 1,
+        icon_id: 0,
+        name: "라벤더 실내 창문".to_owned(),
+        alias_name: "Glade Interior Window".to_owned(),
+        name_folded: fold_text("라벤더 실내 창문"),
+        alias_folded: fold_text("Glade Interior Window"),
         chosung: String::new(),
     });
     cat.fixtures.push(FixtureEntry {
@@ -3814,6 +3927,80 @@ fn mock_united_catalog() -> crate::catalog::HousingCatalog {
     cat
 }
 
+struct FixturesHarness<'a> {
+    ctx: egui::Context,
+    screen: Rect,
+    repo: &'a PresetRepository,
+    catalog: &'a crate::catalog::HousingCatalog,
+    catalog_state: CatalogLoadState,
+    atlas: IconAtlasCache,
+}
+
+impl<'a> FixturesHarness<'a> {
+    fn new(repo: &'a PresetRepository, catalog: &'a crate::catalog::HousingCatalog) -> Self {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(build_ui_font_definitions());
+        Self {
+            ctx,
+            screen: Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 800.0)),
+            repo,
+            catalog,
+            catalog_state: CatalogLoadState::Idle,
+            atlas: IconAtlasCache::new(),
+        }
+    }
+
+    fn run(
+        &mut self,
+        session: &EditorSession,
+        events: Vec<egui::Event>,
+        ui_state: &mut EditorUiState,
+    ) -> (Vec<egui::epaint::ClippedShape>, Vec<EditorUiCommand>) {
+        let mut cmds = Vec::new();
+        let out = self.ctx.run(
+            RawInput {
+                screen_rect: Some(self.screen),
+                events,
+                ..Default::default()
+            },
+            |egui_ctx| {
+                apply_font_size_to_context(egui_ctx, 14.0);
+                egui::CentralPanel::default().show(egui_ctx, |ui| {
+                    let mut data = EditorUiContext {
+                        session,
+                        repo: self.repo,
+                        designs: &[],
+                        armed_design_info: None,
+                        catalog: Some(self.catalog),
+                        catalog_state: &self.catalog_state,
+                        icon_atlas: &mut self.atlas,
+                        icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                        frame_index: 1,
+                        mode: WorkspaceMode::Edit,
+                        tool: EditTool::Move,
+                        coord_space: CoordSpace::World,
+                        snap: SnapSettings::default(),
+                        active_ghost: None,
+                        show_light_helpers: false,
+                        show_snap_grid: false,
+                        validation: None,
+                        show_validation_highlights: true,
+                        strict_vanilla_validation: false,
+                        auto_attach_wall_mounted: true,
+                        dpi_scale: 1.0,
+                        status_toast: None,
+                        gizmo_overlay: None,
+                    };
+                    crate::ui::editor::fixtures_drawer::draw_fixtures_contents(
+                        ui, ui_state, &mut data, &mut cmds,
+                    );
+                });
+            },
+        );
+        (out.shapes, cmds)
+    }
+}
+
 #[test]
 fn united_exterior_locks_individual_slots_and_unequips_cleanly() {
     use crate::db::StoredHouseExterior;
@@ -3825,6 +4012,17 @@ fn united_exterior_locks_individual_slots_and_unequips_cleanly() {
         catalog
             .active_united_exterior(&default_ext, HouseSize::Large)
             .is_none()
+    );
+    let expected_default =
+        catalog.default_exterior_for(HousingDistrict::LavenderBeds, HouseSize::Large);
+    assert_eq!(
+        (
+            expected_default.roof_id,
+            expected_default.walls_id,
+            expected_default.windows_id,
+            expected_default.door_id
+        ),
+        (201, 202, 203, 204)
     );
 
     let mut united_ext = StoredHouseExterior::default();
@@ -3846,67 +4044,18 @@ fn united_exterior_locks_individual_slots_and_unequips_cleanly() {
 
     let (_tmp, repo, mut session) = setup_test_session("united_lock");
     session.document.shell.size = HouseSize::Large;
+    session.document.shell.district = HousingDistrict::LavenderBeds;
     session.document.shell.active_scope = ZoneScope::Exterior;
     session.document.exterior = Some(ExteriorSection {
         fixtures: united_ext,
         ..ExteriorSection::default()
     });
 
-    let ctx = egui::Context::default();
-    ctx.set_fonts(build_ui_font_definitions());
-    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 800.0));
-    let catalog_state = CatalogLoadState::Idle;
-    let mut atlas = IconAtlasCache::new();
+    let mut harness = FixturesHarness::new(&repo, &catalog);
     let mut ui_state = EditorUiState::new();
     ui_state.ui_lang = UiLanguage::Ko;
 
-    let mut run_frame =
-        |events: Vec<egui::Event>, ui_state: &mut EditorUiState, session: &EditorSession| {
-            let mut cmds = Vec::new();
-            let out = ctx.run(
-                RawInput {
-                    screen_rect: Some(screen),
-                    events,
-                    ..Default::default()
-                },
-                |egui_ctx| {
-                    apply_font_size_to_context(egui_ctx, 14.0);
-                    egui::CentralPanel::default().show(egui_ctx, |ui| {
-                        let mut data = EditorUiContext {
-                            session,
-                            repo: &repo,
-                            designs: &[],
-                            armed_design_info: None,
-                            catalog: Some(&catalog),
-                            catalog_state: &catalog_state,
-                            icon_atlas: &mut atlas,
-                            icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
-                            frame_index: 1,
-                            mode: WorkspaceMode::Edit,
-                            tool: EditTool::Move,
-                            coord_space: CoordSpace::World,
-                            snap: SnapSettings::default(),
-                            active_ghost: None,
-                            show_light_helpers: false,
-                            show_snap_grid: false,
-                            validation: None,
-                            show_validation_highlights: true,
-                            strict_vanilla_validation: false,
-                            auto_attach_wall_mounted: true,
-                            dpi_scale: 1.0,
-                            status_toast: None,
-                            gizmo_overlay: None,
-                        };
-                        crate::ui::editor::fixtures_drawer::draw_fixtures_contents(
-                            ui, ui_state, &mut data, &mut cmds,
-                        );
-                    });
-                },
-            );
-            (out.shapes, cmds)
-        };
-
-    let (shapes, cmds) = run_frame(Vec::new(), &mut ui_state, &session);
+    let (shapes, cmds) = harness.run(&session, Vec::new(), &mut ui_state);
     assert!(cmds.is_empty());
     let texts = collect_rendered_texts(&shapes);
     let active_united_heading = texts
@@ -3938,22 +4087,20 @@ fn united_exterior_locks_individual_slots_and_unequips_cleanly() {
         .map(|(_, r, _)| *r)
         .expect("unequip button rendered");
 
-    // Clicking Unequip button emits SetExteriorFixtures with StoredHouseExterior::default().
-    let (_, unequip_cmds) = run_frame(
+    let (_, unequip_cmds) = harness.run(
+        &session,
         click_events_at(unequip_rect.center()),
         &mut ui_state,
-        &session,
     );
     assert_eq!(
         unequip_cmds,
         vec![EditorUiCommand::SetExteriorFixtures {
-            fixtures: Box::new(StoredHouseExterior::default()),
+            fixtures: Box::new(expected_default.clone()),
         }]
     );
 
-    // After applying unequip, individual exterior structure & decor cards reappear and column 1 picker does not shift columns.
-    session.document.exterior.as_mut().unwrap().fixtures = StoredHouseExterior::default();
-    let (restored_shapes, _) = run_frame(Vec::new(), &mut ui_state, &session);
+    session.document.exterior.as_mut().unwrap().fixtures = expected_default;
+    let (restored_shapes, _) = harness.run(&session, Vec::new(), &mut ui_state);
     let restored_texts = collect_rendered_texts(&restored_shapes);
     let picker_lbl_rect_restored = restored_texts
         .iter()
@@ -3974,7 +4121,18 @@ fn united_exterior_locks_individual_slots_and_unequips_cleanly() {
     assert!(
         restored_texts
             .iter()
+            .any(|(t, _, _)| t.contains("라벤더 기본 지붕"))
+    );
+    assert!(
+        restored_texts
+            .iter()
             .any(|(t, _, _)| t.contains("장식 · 담장 외장"))
+    );
+    assert!(
+        !restored_texts
+            .iter()
+            .any(|(t, _, _)| t == "No Color" || t == "염색 없음"),
+        "inline square dye swatch replaces full-width second-line dye trigger rows"
     );
 }
 
@@ -4705,4 +4863,234 @@ fn compact_panel_style_keeps_bars_full_and_panels_compact_zero_clip() {
             assert!(overlay.width() <= 760.5 && overlay.height() <= 328.5);
         }
     }
+}
+
+fn right_click_events_at(pos: Pos2) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]
+}
+
+#[test]
+fn inline_dye_square_swatch_opens_palette_and_clears_on_right_click() {
+    use crate::editor::document::ExteriorSection;
+
+    let catalog = mock_united_catalog();
+    let (_tmp, repo, mut session) = setup_test_session("inline_dye_square");
+    session.document.shell.size = HouseSize::Large;
+    session.document.shell.district = HousingDistrict::LavenderBeds;
+    session.document.shell.active_scope = ZoneScope::Exterior;
+    let mut ext_fix = catalog.default_exterior_for(HousingDistrict::LavenderBeds, HouseSize::Large);
+    ext_fix.roof_stain = 1;
+    session.document.exterior = Some(ExteriorSection {
+        fixtures: ext_fix.clone(),
+        ..ExteriorSection::default()
+    });
+
+    let mut harness = FixturesHarness::new(&repo, &catalog);
+    let mut ui_state = EditorUiState::new();
+    ui_state.ui_lang = UiLanguage::Ko;
+
+    for width in [400.0f32, 700.0, 1100.0] {
+        harness.screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 800.0));
+        let (shapes, _) = harness.run(&session, Vec::new(), &mut ui_state);
+        check_clipped_shapes_for_overflow(&shapes, harness.screen, &format!("inline_ext_{width}"));
+        let texts = collect_rendered_texts(&shapes);
+        assert!(
+            !texts
+                .iter()
+                .any(|(t, _, _)| t == "염색 없음" || t == "No Color")
+        );
+    }
+
+    harness.screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 800.0));
+    let (ext_shapes, _) = harness.run(&session, Vec::new(), &mut ui_state);
+    let ext_texts = collect_rendered_texts(&ext_shapes);
+    let roof_btn_rect = ext_texts
+        .iter()
+        .find(|(t, _, _)| t.contains("라벤더 기본 지붕"))
+        .map(|(_, r, _)| *r)
+        .expect("roof dropdown label");
+    let roof_swatch_pos = Pos2::new(roof_btn_rect.left() - 25.0, roof_btn_rect.center().y);
+
+    let _ = harness.run(&session, click_events_at(roof_swatch_pos), &mut ui_state);
+    let (popup_shapes, _) = harness.run(&session, Vec::new(), &mut ui_state);
+    let popup_texts = collect_rendered_texts(&popup_shapes);
+    assert!(
+        popup_texts
+            .iter()
+            .any(|(t, _, _)| t.contains("염색 없음 (0)")),
+        "left-clicking inline dye square must open dye palette popover"
+    );
+
+    let (_, clear_cmds) = harness.run(
+        &session,
+        right_click_events_at(roof_swatch_pos),
+        &mut ui_state,
+    );
+    let mut expected_cleared = ext_fix;
+    expected_cleared.roof_stain = 0;
+    assert_eq!(
+        clear_cmds,
+        vec![EditorUiCommand::SetExteriorFixtures {
+            fixtures: Box::new(expected_cleared),
+        }]
+    );
+
+    // Interior Window/Door rows also use inline square dye swatches (single row, no "염색 없음" row).
+    session.document.shell.active_scope = ZoneScope::Interior;
+    session.document.interior.fixtures.window_style = 301;
+    session.document.interior.fixtures.window_stain = 1;
+    let mut harness_int = FixturesHarness::new(&repo, &catalog);
+    let mut ui_state_int = EditorUiState::new();
+    ui_state_int.ui_lang = UiLanguage::Ko;
+
+    let (int_shapes, _) = harness_int.run(&session, Vec::new(), &mut ui_state_int);
+    check_clipped_shapes_for_overflow(&int_shapes, harness_int.screen, "inline_int_1100");
+    let int_texts = collect_rendered_texts(&int_shapes);
+    assert!(
+        !int_texts
+            .iter()
+            .any(|(t, _, _)| t == "염색 없음" || t == "No Color")
+    );
+    let win_btn_rect = int_texts
+        .iter()
+        .find(|(t, _, _)| t.contains("라벤더 실내 창문"))
+        .map(|(_, r, _)| *r)
+        .expect("interior window dropdown label");
+    let win_swatch_pos = Pos2::new(win_btn_rect.left() - 25.0, win_btn_rect.center().y);
+    let (_, int_clear_cmds) = harness_int.run(
+        &session,
+        right_click_events_at(win_swatch_pos),
+        &mut ui_state_int,
+    );
+    let mut expected_int = session.document.interior.fixtures.clone();
+    expected_int.window_stain = 0;
+    assert_eq!(
+        int_clear_cmds,
+        vec![EditorUiCommand::SetInteriorFixtures {
+            fixtures: Box::new(expected_int),
+        }]
+    );
+}
+
+#[test]
+fn shell_or_fixture_click_opens_fixtures_tab_without_hijacking_deselect() {
+    use glam::Vec3;
+
+    use crate::scene::ids::{ExteriorFixtureKind, ExteriorSurroundings, FixtureSlot, SceneOwner};
+    use crate::window::{apply_shell_click_to_ui_state, classify_shell_click_hit};
+
+    let bounds = (Vec3::new(-15.0, -2.0, -15.0), Vec3::new(15.0, 12.0, 15.0));
+
+    // Interior: Shell and Fixture hits classify positively.
+    assert_eq!(
+        classify_shell_click_hit(
+            SceneOwner::Shell,
+            Vec3::ZERO,
+            ZoneScope::Interior,
+            ExteriorSurroundings::FlatStudio,
+            bounds,
+        ),
+        Some(SceneOwner::Shell)
+    );
+    assert_eq!(
+        classify_shell_click_hit(
+            SceneOwner::Fixture(FixtureSlot::TopWalls),
+            Vec3::new(0.0, 5.0, 0.0),
+            ZoneScope::Interior,
+            ExteriorSurroundings::FlatStudio,
+            bounds,
+        ),
+        Some(SceneOwner::Fixture(FixtureSlot::TopWalls))
+    );
+
+    // Exterior Ward: Fixture hits classify positively, in-bounds plot Shell does, distant terrain Shell does not.
+    let ward = ExteriorSurroundings::Ward {
+        district: HousingDistrict::LavenderBeds,
+        plot_number: 3,
+    };
+    assert_eq!(
+        classify_shell_click_hit(
+            SceneOwner::Fixture(FixtureSlot::Exterior(ExteriorFixtureKind::Roof)),
+            Vec3::new(120.0, 30.0, 120.0),
+            ZoneScope::Exterior,
+            ward,
+            bounds,
+        ),
+        Some(SceneOwner::Fixture(FixtureSlot::Exterior(
+            ExteriorFixtureKind::Roof
+        )))
+    );
+    assert_eq!(
+        classify_shell_click_hit(
+            SceneOwner::Shell,
+            Vec3::new(5.0, 0.0, 5.0),
+            ZoneScope::Exterior,
+            ward,
+            bounds,
+        ),
+        Some(SceneOwner::Shell)
+    );
+    assert_eq!(
+        classify_shell_click_hit(
+            SceneOwner::Shell,
+            Vec3::new(80.0, 2.0, -40.0),
+            ZoneScope::Exterior,
+            ward,
+            bounds,
+        ),
+        None
+    );
+
+    // Empty selection + TopWalls click opens Fixtures drawer on Top floor tab.
+    let mut ui_state = EditorUiState::new();
+    ui_state.bottom_dock_open = false;
+    ui_state.bottom_tab = BottomDockTab::Catalog;
+    assert!(apply_shell_click_to_ui_state(
+        &mut ui_state,
+        ZoneScope::Interior,
+        HouseSize::Large,
+        false,
+        Some(SceneOwner::Fixture(FixtureSlot::TopWalls)),
+    ));
+    assert!(ui_state.bottom_dock_open);
+    assert_eq!(ui_state.bottom_tab, BottomDockTab::Fixtures);
+    assert_eq!(ui_state.fixtures.floor_tab, FixtureFloorTab::Top);
+
+    // Non-empty previous selection (deselecting furniture) does NOT hijack bottom dock.
+    let mut ui_deselect = EditorUiState::new();
+    ui_deselect.bottom_dock_open = false;
+    ui_deselect.bottom_tab = BottomDockTab::Catalog;
+    assert!(!apply_shell_click_to_ui_state(
+        &mut ui_deselect,
+        ZoneScope::Interior,
+        HouseSize::Large,
+        true,
+        Some(SceneOwner::Shell),
+    ));
+    assert!(!ui_deselect.bottom_dock_open);
+    assert_eq!(ui_deselect.bottom_tab, BottomDockTab::Catalog);
+
+    // Clicking empty sky (None) does NOT open Fixtures drawer.
+    assert!(!apply_shell_click_to_ui_state(
+        &mut ui_deselect,
+        ZoneScope::Exterior,
+        HouseSize::Large,
+        false,
+        None,
+    ));
+    assert!(!ui_deselect.bottom_dock_open);
 }

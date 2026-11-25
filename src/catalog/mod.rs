@@ -20,7 +20,7 @@ use crate::catalog::types::{
     StainEntry,
 };
 use crate::db::StoredHouseExterior;
-use crate::scene::ids::{ExteriorEntrance, HouseSize, ZoneScope};
+use crate::scene::ids::{ExteriorEntrance, HouseSize, HousingDistrict, ZoneScope};
 
 /// Selects the initial game-data language by matching the detected OS language against
 /// the languages installed in the connected FFXIV client, falling back to English (`En`)
@@ -140,6 +140,14 @@ impl HousingCatalog {
         self.stains.get(idx)
     }
 
+    #[cfg(test)]
+    pub fn add_test_stain(&mut self, entry: StainEntry) {
+        let idx = self.stains.len() as u16;
+        let id = usize::from(entry.id);
+        self.stains.push(entry);
+        self.stain_index[id] = Some(idx);
+    }
+
     pub fn trim_id_for_item(&self, item_id: u32) -> Option<u8> {
         self.aquarium_trims
             .iter()
@@ -158,6 +166,51 @@ impl HousingCatalog {
         self.presets
             .iter()
             .find(|p| p.place_name_id == place_name && p.housing_size == size)
+    }
+
+    /// Returns a sensible default individual exterior set for `district` and `size`,
+    /// preferring `HousingPreset` rows and falling back to individual default parts.
+    pub fn default_exterior_for(
+        &self,
+        district: HousingDistrict,
+        size: HouseSize,
+    ) -> StoredHouseExterior {
+        let Some(plot_size) = ExteriorEntrance::plot_size_index(size) else {
+            return StoredHouseExterior::default();
+        };
+        let place_ids = district.preset_place_name_ids();
+        if let Some(preset) = self.presets.iter().find(|p| {
+            place_ids.contains(&p.place_name_id)
+                && p.housing_size == plot_size
+                && p.exterior_fixtures[0] > 0
+                && p.exterior_fixtures[1] > 0
+        }) {
+            return preset.to_stored_exterior();
+        }
+        if let Some(preset) = self.presets.iter().find(|p| {
+            p.housing_size == plot_size && p.exterior_fixtures[0] > 0 && p.exterior_fixtures[1] > 0
+        }) {
+            return preset.to_stored_exterior();
+        }
+
+        let first_part = |kind: FixtureSlotKind| -> u32 {
+            self.fixtures_by_kind(kind)
+                .find(|f| f.plot_size.is_none() || f.plot_size == Some(plot_size))
+                .map_or(0, |f| f.fixture_id)
+        };
+        let candidate = StoredHouseExterior {
+            roof_id: first_part(FixtureSlotKind::Roof),
+            walls_id: first_part(FixtureSlotKind::ExteriorWall),
+            windows_id: first_part(FixtureSlotKind::ExteriorWindow),
+            door_id: first_part(FixtureSlotKind::ExteriorDoor),
+            ..StoredHouseExterior::default()
+        };
+        if candidate != StoredHouseExterior::default()
+            && self.active_united_exterior(&candidate, size).is_none()
+        {
+            return candidate;
+        }
+        StoredHouseExterior::default()
     }
 
     pub fn fixtures_by_kind(&self, kind: FixtureSlotKind) -> impl Iterator<Item = &FixtureEntry> {

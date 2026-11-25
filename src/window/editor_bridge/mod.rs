@@ -13,7 +13,9 @@ use windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext;
 pub(super) use self::commands::CommandDispatchEnv;
 pub(super) use self::viewport::ViewportEnv;
 #[cfg(test)]
-pub(crate) use self::viewport::step_fly_speed_half;
+pub(crate) use self::viewport::{
+    apply_shell_click_to_ui_state, classify_shell_click_hit, step_fly_speed_half,
+};
 
 use super::arbitration::{
     ArbitrationEvent, EditTool, GhostState, GizmoHandle, InputArbitrator, InteractionState,
@@ -174,6 +176,7 @@ pub(super) struct EditorRuntime {
     status_toast: Option<(String, bool, Instant)>,
     autosave: AutosaveTracker,
     pub last_click_hits: Vec<ObjectId>,
+    pub last_click_shell_hit: Option<SceneOwner>,
     pub last_viewport_size: [u32; 2],
     pub last_ui_ppp: f32,
     pub active_gesture_ids: Vec<ObjectId>,
@@ -251,6 +254,7 @@ impl EditorRuntime {
             status_toast: None,
             autosave,
             last_click_hits: Vec::new(),
+            last_click_shell_hit: None,
             last_viewport_size: [width.max(1), height.max(1)],
             last_ui_ppp: 1.0,
             active_gesture_ids: Vec::new(),

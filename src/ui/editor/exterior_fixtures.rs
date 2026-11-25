@@ -14,8 +14,8 @@ use crate::scene::ids::{
 
 use super::dye_picker::{DyePickerEnv, DyeSearchSlot, draw_stain_swatch_popover};
 use super::fixtures_drawer::{
-    FixturePickerSpec, THREE_COL_FIXTURES_THRESHOLD, TWO_COL_FIXTURES_THRESHOLD, draw_column_slot,
-    draw_fixture_picker_filtered, draw_labeled_combo_row, fixture_card_frame,
+    FixturePickerSpec, InlineDyeSlot, THREE_COL_FIXTURES_THRESHOLD, TWO_COL_FIXTURES_THRESHOLD,
+    draw_column_slot, draw_fixture_picker_filtered, draw_labeled_combo_row, fixture_card_frame,
     measure_max_label_width,
 };
 use super::icons::{IconKind, dropdown_box_button, paint_icon};
@@ -34,6 +34,26 @@ struct ExteriorEditBag<'a> {
     fixtures: &'a mut StoredHouseExterior,
     changed: &'a mut bool,
     commands: &'a mut Vec<EditorUiCommand>,
+}
+
+fn effective_exterior_district(
+    shell: &EstateShellConfig,
+    surroundings: ExteriorSurroundings,
+) -> HousingDistrict {
+    match surroundings {
+        ExteriorSurroundings::Ward { district, .. } => district,
+        ExteriorSurroundings::FlatStudio => shell.district,
+    }
+}
+
+fn default_exterior_for_bag(
+    bag: &ExteriorEditBag<'_>,
+    catalog: Option<&crate::catalog::HousingCatalog>,
+) -> StoredHouseExterior {
+    let district = effective_exterior_district(bag.shell, bag.surroundings);
+    catalog
+        .map(|c| c.default_exterior_for(district, bag.shell.size))
+        .unwrap_or_default()
 }
 
 pub(super) fn draw_exterior_fixtures_contents(
@@ -221,7 +241,7 @@ fn draw_united_active_card(
                     ))
                     .clicked()
                 {
-                    *bag.fixtures = StoredHouseExterior::default();
+                    *bag.fixtures = default_exterior_for_bag(bag, data.catalog);
                     *bag.changed = true;
                 }
             });
@@ -318,7 +338,9 @@ fn draw_plot_and_united_card(
         if let Some(action) = draw_united_exterior_picker(ui, size, active_united, state, data) {
             match action {
                 UnitedPickerAction::Apply(part_ids) => bag.fixtures.apply_united_parts(part_ids),
-                UnitedPickerAction::Unequip => *bag.fixtures = StoredHouseExterior::default(),
+                UnitedPickerAction::Unequip => {
+                    *bag.fixtures = default_exterior_for_bag(bag, data.catalog);
+                }
             }
             *bag.changed = true;
         }
@@ -331,7 +353,7 @@ fn draw_plot_and_united_card(
             ))
             .clicked()
         {
-            *bag.fixtures = StoredHouseExterior::default();
+            *bag.fixtures = default_exterior_for_bag(bag, data.catalog);
             *bag.changed = true;
         }
     });
@@ -768,6 +790,8 @@ fn draw_exterior_part_row(
     let lang = state.ui_lang;
     ui.label(RichText::new(spec.label).small().color(GLASS_MUTED));
     let mut part_id = fixtures.part_id(spec.ext_kind);
+    let mut part_stain = fixtures.part_stain(spec.ext_kind);
+    let stain_salt = format!("{}_stain", spec.id_salt);
     if draw_fixture_picker_filtered(
         ui,
         FixturePickerSpec {
@@ -777,28 +801,16 @@ fn draw_exterior_part_row(
             lang,
         },
         &mut part_id,
-        &mut state.fixtures.picker_search,
+        Some(InlineDyeSlot {
+            stain_salt: &stain_salt,
+            stain: &mut part_stain,
+            search_slot: DyeSearchSlot::FixtureExterior(spec.ext_kind),
+        }),
+        state,
         data,
     ) {
         fixtures.set_part_id(spec.ext_kind, part_id);
-        *changed = true;
-    }
-
-    let stain_salt = format!("{}_stain", spec.id_salt);
-    let current_stain = fixtures.part_stain(spec.ext_kind);
-    let dye_env = DyePickerEnv {
-        catalog: data.catalog,
-    };
-    if let Some(next_stain) = draw_stain_swatch_popover(
-        ui,
-        &stain_salt,
-        current_stain,
-        DyeSearchSlot::FixtureExterior(spec.ext_kind),
-        state,
-        &dye_env,
-    ) && next_stain != current_stain
-    {
-        fixtures.set_part_stain(spec.ext_kind, next_stain);
+        fixtures.set_part_stain(spec.ext_kind, part_stain);
         *changed = true;
     }
 }

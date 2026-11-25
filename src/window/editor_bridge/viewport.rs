@@ -16,8 +16,12 @@ use crate::editor::transforms::{selection_centroid, snap_position, snap_yaw};
 use crate::i18n::UiLanguage;
 use crate::renderer::camera::Camera;
 use crate::renderer::{RenderOptions, Renderer};
-use crate::scene::ids::{ObjectId, SceneOwner};
+use crate::scene::ids::{
+    ExteriorSurroundings, FixtureSlot, HouseSize, ObjectId, SceneOwner, ZoneScope,
+};
 use crate::ui::UiOverlay;
+use crate::ui::editor::fixtures_drawer::floors_for_size;
+use crate::ui::editor::{BottomDockTab, EditorUiState, FixtureFloorTab};
 use crate::window::arbitration::{
     ArbitrationEffect, ArbitrationEvent, CaptureMode, GhostState, GizmoHandle, InteractionState,
     KeyMods, MouseBtn, PickSelectOp, WorkspaceMode,
@@ -303,6 +307,7 @@ impl EditorRuntime {
         px: [f32; 2],
         ctx: &mut ViewportEnv<'_>,
     ) -> (Option<GizmoHandle>, Option<ObjectId>) {
+        self.last_click_shell_hit = None;
         let (vp, inv_vp, size) = self.viewport_matrices(ctx.camera);
         let hit_scale = self.last_ui_ppp.max(1.0);
         if let Some(basis) = self.compute_gizmo_basis(ctx.camera)
@@ -329,6 +334,20 @@ impl EditorRuntime {
                 _ => None,
             })
             .collect();
+        if self.last_click_hits.is_empty() {
+            let scope = self.session.active_scope();
+            let surroundings = self
+                .session
+                .document
+                .exterior
+                .as_ref()
+                .map_or(ExteriorSurroundings::FlatStudio, |e| e.surroundings);
+            let scene_bounds = ctx.renderer.scene_bounds();
+            let shell_hits = ctx.renderer.pick_ray(ctx.assets, &ray, true);
+            self.last_click_shell_hit = shell_hits.first().and_then(|h| {
+                classify_shell_click_hit(h.owner, h.world_pos, scope, surroundings, scene_bounds)
+            });
+        }
         (None, self.last_click_hits.first().copied())
     }
 
@@ -367,6 +386,7 @@ impl EditorRuntime {
         ctx: &mut ViewportEnv<'_>,
     ) {
         let prev = self.session.selection.ordered_ids().to_vec();
+        let shell_hit = self.last_click_shell_hit.take();
         match op {
             PickSelectOp::Clear => self.session.selection.clear(),
             PickSelectOp::Replace => {
@@ -396,6 +416,15 @@ impl EditorRuntime {
             }
         }
         self.auto_attach_deselected_wall_items(&prev, ctx.renderer, ctx.assets, ctx.options);
+        if op == PickSelectOp::Clear {
+            apply_shell_click_to_ui_state(
+                &mut self.ui_state,
+                self.session.active_scope(),
+                self.session.document.shell.size,
+                !prev.is_empty(),
+                shell_hit,
+            );
+        }
         self.switch_to_scene_tab_on_selection();
     }
 
@@ -857,4 +886,75 @@ fn apply_capture_mode(
             drag.begin_with_mode(hwnd, btn, mode);
         }
     }
+}
+
+pub(crate) fn classify_shell_click_hit(
+    owner: SceneOwner,
+    world_pos: Vec3,
+    scope: ZoneScope,
+    surroundings: ExteriorSurroundings,
+    scene_bounds: (Vec3, Vec3),
+) -> Option<SceneOwner> {
+    match owner {
+        SceneOwner::Fixture(_) => Some(owner),
+        SceneOwner::Shell => {
+            if scope == ZoneScope::Interior
+                || matches!(surroundings, ExteriorSurroundings::FlatStudio)
+            {
+                return Some(SceneOwner::Shell);
+            }
+            let (bmin, bmax) = scene_bounds;
+            if bmin.is_finite() && bmax.is_finite() {
+                let pad = Vec3::splat(1.5);
+                let min = bmin - pad;
+                let max = bmax + pad;
+                if world_pos.cmpge(min).all() && world_pos.cmple(max).all() {
+                    return Some(SceneOwner::Shell);
+                }
+            }
+            None
+        }
+        SceneOwner::Placed(_) => None,
+    }
+}
+
+pub(crate) fn apply_shell_click_to_ui_state(
+    ui_state: &mut EditorUiState,
+    scope: ZoneScope,
+    size: HouseSize,
+    had_prev_selection: bool,
+    shell_hit: Option<SceneOwner>,
+) -> bool {
+    if had_prev_selection {
+        return false;
+    }
+    let Some(owner) = shell_hit else {
+        return false;
+    };
+    ui_state.select_bottom_tab(BottomDockTab::Fixtures);
+    if scope == ZoneScope::Interior
+        && let SceneOwner::Fixture(slot) = owner
+    {
+        let floor_tab = match slot {
+            FixtureSlot::GroundWalls | FixtureSlot::GroundFloor | FixtureSlot::GroundChandelier => {
+                Some(FixtureFloorTab::Ground)
+            }
+            FixtureSlot::TopWalls | FixtureSlot::TopFloor | FixtureSlot::TopChandelier => {
+                Some(FixtureFloorTab::Top)
+            }
+            FixtureSlot::CellarWalls | FixtureSlot::CellarFloor | FixtureSlot::CellarChandelier => {
+                Some(FixtureFloorTab::Cellar)
+            }
+            FixtureSlot::GrandChandelier
+            | FixtureSlot::InteriorWindow
+            | FixtureSlot::InteriorDoor
+            | FixtureSlot::Exterior(_) => None,
+        };
+        if let Some(tab) = floor_tab
+            && floors_for_size(size).contains(&tab)
+        {
+            ui_state.fixtures.floor_tab = tab;
+        }
+    }
+    true
 }

@@ -139,6 +139,17 @@ impl HousingDistrict {
             _ => None,
         }
     }
+
+    /// `HousingPreset` `PlaceName` row IDs associated with this residential district.
+    pub const fn preset_place_name_ids(self) -> &'static [u16] {
+        match self {
+            Self::Mist => &[22],
+            Self::LavenderBeds => &[23],
+            Self::Goblet => &[24],
+            Self::Shirogane => &[2402],
+            Self::Empyreum => &[3712, 25],
+        }
+    }
 }
 
 /// Phase 2 exterior fixture part categories.

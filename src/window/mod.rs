@@ -33,7 +33,9 @@ use crate::ui::{UiOverlay, WindowCommand};
 
 use self::editor_bridge::EditorRuntime;
 #[cfg(test)]
-pub(crate) use self::editor_bridge::{format_save_toast, step_fly_speed_half};
+pub(crate) use self::editor_bridge::{
+    apply_shell_click_to_ui_state, classify_shell_click_hit, format_save_toast, step_fly_speed_half,
+};
 pub(crate) use input::SprintState;
 use native::NativeWindow;
 

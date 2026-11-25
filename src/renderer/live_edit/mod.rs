@@ -178,6 +178,10 @@ impl Renderer {
             .and_then(|rt| rt.pending_atmosphere.take())
     }
 
+    pub fn scene_bounds(&self) -> (Vec3, Vec3) {
+        (self.scene_gpu.bounds_min, self.scene_gpu.bounds_max)
+    }
+
     pub fn owner_world_aabb(&self, owner: SceneOwner) -> Option<(Vec3, Vec3)> {
         self.scene_gpu
             .live_edit

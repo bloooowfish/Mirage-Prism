@@ -8,7 +8,7 @@ use crate::editor::document::EstateShellConfig;
 use crate::i18n::UiLanguage;
 use crate::scene::ids::{HouseSize, ZoneScope};
 
-use super::dye_picker::{DyePickerEnv, DyeSearchSlot, draw_stain_swatch_popover};
+use super::dye_picker::{DyePickerEnv, DyeSearchSlot, draw_stain_swatch_square_popover};
 use super::icons::dropdown_box_button;
 use super::{
     ALL_DISTRICTS, EditorUiCommand, EditorUiContext, EditorUiState, FixtureFloorTab, GLASS_ACCENT,
@@ -425,26 +425,15 @@ fn draw_window_door_section(
             "mp_fix_window",
             FixtureSlotKind::InteriorWindow,
             &mut win_id,
-            &mut state.fixtures.picker_search,
-            lang,
+            Some(InlineDyeSlot {
+                stain_salt: "mp_fix_window_stain",
+                stain: &mut fixtures.window_stain,
+                search_slot: DyeSearchSlot::FixtureWindow,
+            }),
+            state,
             data,
         ) {
             fixtures.window_style = win_id as u16;
-            *changed = true;
-        }
-        let dye_env = DyePickerEnv {
-            catalog: data.catalog,
-        };
-        if let Some(stain) = draw_stain_swatch_popover(
-            ui,
-            "mp_fix_window_stain",
-            fixtures.window_stain,
-            DyeSearchSlot::FixtureWindow,
-            state,
-            &dye_env,
-        ) && stain != fixtures.window_stain
-        {
-            fixtures.window_stain = stain;
             *changed = true;
         }
 
@@ -460,23 +449,15 @@ fn draw_window_door_section(
             "mp_fix_door",
             FixtureSlotKind::InteriorDoor,
             &mut door_id,
-            &mut state.fixtures.picker_search,
-            lang,
+            Some(InlineDyeSlot {
+                stain_salt: "mp_fix_door_stain",
+                stain: &mut fixtures.door_stain,
+                search_slot: DyeSearchSlot::FixtureDoor,
+            }),
+            state,
             data,
         ) {
             fixtures.door_style = door_id as u16;
-            *changed = true;
-        }
-        if let Some(stain) = draw_stain_swatch_popover(
-            ui,
-            "mp_fix_door_stain",
-            fixtures.door_stain,
-            DyeSearchSlot::FixtureDoor,
-            state,
-            &dye_env,
-        ) && stain != fixtures.door_stain
-        {
-            fixtures.door_stain = stain;
             *changed = true;
         }
     });
@@ -549,8 +530,8 @@ fn draw_floor_fixtures_section(
             "mp_fix_wall",
             FixtureSlotKind::InteriorWall,
             wall,
-            &mut state.fixtures.picker_search,
-            lang,
+            None,
+            state,
             data,
         ) {
             *changed = true;
@@ -567,8 +548,8 @@ fn draw_floor_fixtures_section(
             "mp_fix_floor",
             FixtureSlotKind::InteriorFloor,
             floor_id,
-            &mut state.fixtures.picker_search,
-            lang,
+            None,
+            state,
             data,
         ) {
             *changed = true;
@@ -585,8 +566,8 @@ fn draw_floor_fixtures_section(
             "mp_fix_chandelier",
             FixtureSlotKind::Chandelier,
             chandelier,
-            &mut state.fixtures.picker_search,
-            lang,
+            None,
+            state,
             data,
         ) {
             *changed = true;
@@ -609,8 +590,8 @@ fn draw_floor_fixtures_section(
                 "mp_fix_grand_chandelier",
                 FixtureSlotKind::Chandelier,
                 &mut fixtures.grand_chandelier,
-                &mut state.fixtures.picker_search,
-                lang,
+                None,
+                state,
                 data,
             ) {
                 *changed = true;
@@ -646,13 +627,19 @@ pub(super) struct FixturePickerSpec<'a> {
     pub lang: UiLanguage,
 }
 
+pub(super) struct InlineDyeSlot<'a> {
+    pub stain_salt: &'a str,
+    pub stain: &'a mut u8,
+    pub search_slot: DyeSearchSlot,
+}
+
 fn draw_fixture_picker(
     ui: &mut egui::Ui,
     id_salt: &str,
     kind: FixtureSlotKind,
     current_id: &mut u32,
-    search: &mut String,
-    lang: UiLanguage,
+    inline_dye: Option<InlineDyeSlot<'_>>,
+    state: &mut EditorUiState,
     data: &mut EditorUiContext<'_>,
 ) -> bool {
     draw_fixture_picker_filtered(
@@ -661,10 +648,11 @@ fn draw_fixture_picker(
             id_salt,
             kind,
             plot_size_filter: None,
-            lang,
+            lang: state.ui_lang,
         },
         current_id,
-        search,
+        inline_dye,
+        state,
         data,
     )
 }
@@ -673,7 +661,8 @@ pub(super) fn draw_fixture_picker_filtered(
     ui: &mut egui::Ui,
     spec: FixturePickerSpec<'_>,
     current_id: &mut u32,
-    search: &mut String,
+    inline_dye: Option<InlineDyeSlot<'_>>,
+    state: &mut EditorUiState,
     data: &mut EditorUiContext<'_>,
 ) -> bool {
     let FixturePickerSpec {
@@ -708,17 +697,37 @@ pub(super) fn draw_fixture_picker_filtered(
     let icon_side = (row_h - 4.0).clamp(18.0, 24.0);
     let pick_tip = lang.pick("부품 선택", "Select fixture", "パーツを選択");
 
+    let mut dye_changed = false;
     let mut trigger_clicked = false;
     let trigger_resp = ui
         .horizontal(|ui| {
-            draw_icon_tile(
-                ui,
-                data.icon_atlas,
-                data.icon_atlas_texture_id,
-                data.frame_index,
-                current_icon,
-                Vec2::splat(btn_h),
-            );
+            if let Some(dye) = inline_dye {
+                let dye_env = DyePickerEnv {
+                    catalog: data.catalog,
+                };
+                if let Some(next_stain) = draw_stain_swatch_square_popover(
+                    ui,
+                    dye.stain_salt,
+                    *dye.stain,
+                    btn_h,
+                    dye.search_slot,
+                    state,
+                    &dye_env,
+                ) && next_stain != *dye.stain
+                {
+                    *dye.stain = next_stain;
+                    dye_changed = true;
+                }
+            } else {
+                draw_icon_tile(
+                    ui,
+                    data.icon_atlas,
+                    data.icon_atlas_texture_id,
+                    data.frame_index,
+                    current_icon,
+                    Vec2::splat(btn_h),
+                );
+            }
             let btn_w = ui.available_width().max(48.0);
             let resp = dropdown_box_button(ui, &current_name, Vec2::new(btn_w, btn_h), pick_tip);
             if resp.clicked() {
@@ -729,93 +738,136 @@ pub(super) fn draw_fixture_picker_filtered(
         .inner;
 
     if trigger_clicked {
-        search.clear();
+        state.fixtures.picker_search.clear();
         ui.memory_mut(|m| m.toggle_popup(popup_id));
     }
 
     let mut changed = false;
+    let popup_ctx = FixturePopupCtx {
+        id_salt,
+        kind,
+        plot_size_filter,
+        lang,
+        default_lbl,
+        row_h,
+        icon_side,
+    };
     egui::popup_below_widget(
         ui,
         popup_id,
         &trigger_resp,
         PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
-            ui.set_min_width(250.0);
-            ui.add(
-                egui::TextEdit::singleline(search)
-                    .desired_width(240.0)
-                    .hint_text(lang.pick("검색...", "Search...", "検索...")),
+            changed = draw_fixture_picker_popup_contents(
+                ui,
+                popup_ctx,
+                current_id,
+                &mut state.fixtures.picker_search,
+                data,
             );
-            ui.add_space(4.0);
-            if ui.selectable_label(*current_id == 0, default_lbl).clicked() {
-                *current_id = 0;
-                changed = true;
-                ui.memory_mut(|m| m.close_popup());
-                return;
-            }
-            let Some(cat) = data.catalog else {
-                ui.colored_label(
-                    GLASS_MUTED,
-                    lang.pick(
-                        "카탈로그 로딩 중...",
-                        "Loading catalog...",
-                        "カタログ読込中...",
-                    ),
-                );
-                return;
-            };
-            let q = fold_text(search);
-            let filtered: Vec<&FixtureEntry> = cat
-                .fixtures_by_kind(kind)
-                .filter(|f| {
-                    plot_size_filter.is_none()
-                        || f.plot_size.is_none()
-                        || f.plot_size == plot_size_filter
-                })
-                .filter(|f| {
-                    let id_str = f.fixture_id.to_string();
-                    matches_folded_query(&f.name_folded, &f.alias_folded, &f.chosung, &id_str, &q)
-                })
-                .collect();
-
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.y = 3.0;
-                egui::ScrollArea::vertical()
-                    .id_salt((id_salt, "scroll"))
-                    .max_height(260.0)
-                    .auto_shrink([false, false])
-                    .show_rows(ui, row_h, filtered.len(), |ui, range| {
-                        for entry in &filtered[range] {
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(ui.available_width(), row_h),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.spacing_mut().interact_size.y = (row_h - 4.0).max(18.0);
-                                    draw_icon_tile(
-                                        ui,
-                                        data.icon_atlas,
-                                        data.icon_atlas_texture_id,
-                                        data.frame_index,
-                                        entry.icon_id,
-                                        Vec2::splat(icon_side),
-                                    );
-                                    if ui
-                                        .selectable_label(
-                                            *current_id == entry.fixture_id,
-                                            format!("{} (#{})", entry.name, entry.fixture_id),
-                                        )
-                                        .clicked()
-                                    {
-                                        *current_id = entry.fixture_id;
-                                        changed = true;
-                                        ui.memory_mut(|m| m.close_popup());
-                                    }
-                                },
-                            );
-                        }
-                    });
-            });
         },
     );
+    changed || dye_changed
+}
+
+struct FixturePopupCtx<'a> {
+    id_salt: &'a str,
+    kind: FixtureSlotKind,
+    plot_size_filter: Option<u8>,
+    lang: UiLanguage,
+    default_lbl: &'a str,
+    row_h: f32,
+    icon_side: f32,
+}
+
+fn draw_fixture_picker_popup_contents(
+    ui: &mut egui::Ui,
+    ctx: FixturePopupCtx<'_>,
+    current_id: &mut u32,
+    search: &mut String,
+    data: &mut EditorUiContext<'_>,
+) -> bool {
+    let FixturePopupCtx {
+        id_salt,
+        kind,
+        plot_size_filter,
+        lang,
+        default_lbl,
+        row_h,
+        icon_side,
+    } = ctx;
+    ui.set_min_width(250.0);
+    ui.add(
+        egui::TextEdit::singleline(search)
+            .desired_width(240.0)
+            .hint_text(lang.pick("검색...", "Search...", "検索...")),
+    );
+    ui.add_space(4.0);
+    if ui.selectable_label(*current_id == 0, default_lbl).clicked() {
+        *current_id = 0;
+        ui.memory_mut(|m| m.close_popup());
+        return true;
+    }
+    let Some(cat) = data.catalog else {
+        ui.colored_label(
+            GLASS_MUTED,
+            lang.pick(
+                "카탈로그 로딩 중...",
+                "Loading catalog...",
+                "カタログ読込中...",
+            ),
+        );
+        return false;
+    };
+    let q = fold_text(search);
+    let filtered: Vec<&FixtureEntry> = cat
+        .fixtures_by_kind(kind)
+        .filter(|f| {
+            plot_size_filter.is_none() || f.plot_size.is_none() || f.plot_size == plot_size_filter
+        })
+        .filter(|f| {
+            let id_str = f.fixture_id.to_string();
+            matches_folded_query(&f.name_folded, &f.alias_folded, &f.chosung, &id_str, &q)
+        })
+        .collect();
+
+    let mut changed = false;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        egui::ScrollArea::vertical()
+            .id_salt((id_salt, "scroll"))
+            .max_height(260.0)
+            .auto_shrink([false, false])
+            .show_rows(ui, row_h, filtered.len(), |ui, range| {
+                for entry in &filtered[range] {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(ui.available_width(), row_h),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().interact_size.y = (row_h - 4.0).max(18.0);
+                            draw_icon_tile(
+                                ui,
+                                data.icon_atlas,
+                                data.icon_atlas_texture_id,
+                                data.frame_index,
+                                entry.icon_id,
+                                Vec2::splat(icon_side),
+                            );
+                            if ui
+                                .selectable_label(
+                                    *current_id == entry.fixture_id,
+                                    format!("{} (#{})", entry.name, entry.fixture_id),
+                                )
+                                .clicked()
+                            {
+                                *current_id = entry.fixture_id;
+                                changed = true;
+                                ui.memory_mut(|m| m.close_popup());
+                            }
+                        },
+                    );
+                }
+            });
+    });
     changed
 }

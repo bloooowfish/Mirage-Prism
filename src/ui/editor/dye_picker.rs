@@ -106,6 +106,31 @@ fn clear_stale_fav_menu(menu: &mut Option<DyeFavMenuState>, id_salt: &str) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct StainPopoverSpec<'a> {
+    id_salt: &'a str,
+    current_stain: u8,
+    search_slot: DyeSearchSlot,
+}
+
+fn stain_trigger_tooltip(lang: UiLanguage, stain_id: u8, name: &str) -> String {
+    if stain_id != 0 {
+        let hint = lang.pick(
+            "좌클릭: 염색 선택 · 우클릭: 염색 해제",
+            "Left-click: Pick dye · Right-click: Clear dye",
+            "左クリック: 染色選択 · 右クリック: 染色解除",
+        );
+        format!("{name} (#{stain_id}) — {hint}")
+    } else {
+        let hint = lang.pick(
+            "좌클릭: 염색 선택",
+            "Left-click: Pick dye",
+            "左クリック: 染色選択",
+        );
+        format!("{name} — {hint}")
+    }
+}
+
 /// Renders a compact swatch button + popover palette for selecting a housing `Stain` (`0`..=`255`).
 pub fn draw_stain_swatch_popover(
     ui: &mut egui::Ui,
@@ -116,8 +141,59 @@ pub fn draw_stain_swatch_popover(
     env: &DyePickerEnv<'_>,
 ) -> Option<u8> {
     let lang = state.ui_lang;
-    let popup_id = ui.make_persistent_id(id_salt);
     let btn_resp = draw_stain_trigger_button(ui, current_stain, env.catalog, lang);
+    handle_stain_popover(
+        ui,
+        StainPopoverSpec {
+            id_salt,
+            current_stain,
+            search_slot,
+        },
+        &btn_resp,
+        state,
+        env,
+    )
+}
+
+/// Renders an inline square dye swatch button (`side x side`) + popover palette for fixture rows.
+pub fn draw_stain_swatch_square_popover(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    current_stain: u8,
+    side: f32,
+    search_slot: DyeSearchSlot,
+    state: &mut EditorUiState,
+    env: &DyePickerEnv<'_>,
+) -> Option<u8> {
+    let lang = state.ui_lang;
+    let btn_resp = draw_stain_square_button(ui, current_stain, side, env.catalog, lang);
+    handle_stain_popover(
+        ui,
+        StainPopoverSpec {
+            id_salt,
+            current_stain,
+            search_slot,
+        },
+        &btn_resp,
+        state,
+        env,
+    )
+}
+
+fn handle_stain_popover(
+    ui: &mut egui::Ui,
+    spec: StainPopoverSpec<'_>,
+    btn_resp: &egui::Response,
+    state: &mut EditorUiState,
+    env: &DyePickerEnv<'_>,
+) -> Option<u8> {
+    let StainPopoverSpec {
+        id_salt,
+        current_stain,
+        search_slot,
+    } = spec;
+    let lang = state.ui_lang;
+    let popup_id = ui.make_persistent_id(id_salt);
 
     if btn_resp.secondary_clicked() {
         if ui.memory(|m| m.is_popup_open(popup_id)) {
@@ -154,7 +230,7 @@ pub fn draw_stain_swatch_popover(
     let mut picked = None;
     let mut just_opened_fav_menu = false;
 
-    egui::popup_below_widget(ui, popup_id, &btn_resp, close_behavior, |ui| {
+    egui::popup_below_widget(ui, popup_id, btn_resp, close_behavior, |ui| {
         ui.set_min_width(popup_w);
         ui.set_max_width(popup_w + 16.0);
         let suppress_instant_tip = state.dye_fav_menu.is_some();
@@ -197,7 +273,7 @@ pub fn draw_stain_swatch_popover(
             ui,
             id_salt,
             popup_id,
-            &btn_resp,
+            btn_resp,
             just_opened_fav_menu,
             state,
             env,
@@ -360,22 +436,45 @@ fn draw_stain_trigger_button(
             Color32::WHITE
         },
     );
-    let tip = if stain_id != 0 {
-        let hint = lang.pick(
-            "좌클릭: 염색 선택 · 우클릭: 염색 해제",
-            "Left-click: Pick dye · Right-click: Clear dye",
-            "左クリック: 染色選択 · 右クリック: 染色解除",
-        );
-        format!("{name} (#{stain_id}) — {hint}")
-    } else {
-        let hint = lang.pick(
-            "좌클릭: 염색 선택",
-            "Left-click: Pick dye",
-            "左クリック: 染色選択",
-        );
-        format!("{name} — {hint}")
-    };
+    let tip = stain_trigger_tooltip(lang, stain_id, &name);
     resp.on_hover_text(tip)
+}
+
+fn draw_stain_square_button(
+    ui: &mut egui::Ui,
+    stain_id: u8,
+    side: f32,
+    catalog: Option<&HousingCatalog>,
+    lang: UiLanguage,
+) -> egui::Response {
+    let name = stain_display_name_for(lang, stain_id, catalog);
+    let side = side.max(18.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::click());
+    let painter = ui.painter();
+
+    let bg = if resp.hovered() {
+        Color32::from_rgba_premultiplied(40, 48, 64, 230)
+    } else {
+        Color32::from_rgba_premultiplied(28, 34, 46, 220)
+    };
+    let border = if resp.hovered() {
+        GLASS_ACCENT.gamma_multiply(0.65)
+    } else {
+        GLASS_BORDER
+    };
+    painter.rect_filled(rect, CornerRadius::same(5), bg);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(5),
+        Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+
+    let inset = if side >= 20.0 { 3.0 } else { 2.0 };
+    let swatch_rect = rect.shrink(inset);
+    paint_swatch_box(painter, swatch_rect, stain_id, catalog, false);
+
+    resp.on_hover_text(stain_trigger_tooltip(lang, stain_id, &name))
 }
 
 fn draw_dye_palette_contents(

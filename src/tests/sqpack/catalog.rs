@@ -311,6 +311,29 @@ fn assert_vases_and_presets(catalog: &HousingCatalog) {
             .default_preset(sample_preset.place_name_id, sample_preset.housing_size)
             .is_some()
     );
+    for district in [
+        crate::scene::ids::HousingDistrict::Mist,
+        crate::scene::ids::HousingDistrict::LavenderBeds,
+        crate::scene::ids::HousingDistrict::Goblet,
+        crate::scene::ids::HousingDistrict::Shirogane,
+        crate::scene::ids::HousingDistrict::Empyreum,
+    ] {
+        for size in [
+            crate::HouseSize::Small,
+            crate::HouseSize::Medium,
+            crate::HouseSize::Large,
+        ] {
+            let ext = catalog.default_exterior_for(district, size);
+            assert!(
+                ext.roof_id > 0 && ext.walls_id > 0 && ext.windows_id > 0 && ext.door_id > 0,
+                "default_exterior_for({district:?}, {size:?}) missing default parts: {ext:?}"
+            );
+            assert!(
+                catalog.active_united_exterior(&ext, size).is_none(),
+                "default_exterior_for({district:?}, {size:?}) must not resolve to united exterior"
+            );
+        }
+    }
 }
 
 #[test]

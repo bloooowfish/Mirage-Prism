@@ -1,4 +1,4 @@
-use crate::db::StoredHouseInterior;
+use crate::db::{StoredHouseExterior, StoredHouseInterior};
 use crate::scene::ids::{HouseSize, ZoneScope};
 
 /// Authoritative FFXIV placement class derived from `HousingItemCategory` (`12..=17`).
@@ -361,6 +361,17 @@ impl DistrictDefaultPreset {
             cellar_floor: self.interior_fixtures[7],
             cellar_chandelier: self.interior_fixtures[8],
             grand_chandelier: self.interior_fixtures[9],
+        }
+    }
+
+    /// Builds a `StoredHouseExterior` initialized from this preset's resolved exterior fixture IDs.
+    pub fn to_stored_exterior(&self) -> StoredHouseExterior {
+        StoredHouseExterior {
+            roof_id: self.exterior_fixtures[0],
+            walls_id: self.exterior_fixtures[1],
+            windows_id: self.exterior_fixtures[2],
+            door_id: self.exterior_fixtures[3],
+            ..StoredHouseExterior::default()
         }
     }
 }
