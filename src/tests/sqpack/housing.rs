@@ -797,3 +797,98 @@ fn h1i3_resolves_lcb_for_shell_windows_and_floor_chandeliers() {
             .all(|light| light.clip_bounds == LightClipBounds::default())
     );
 }
+
+#[test]
+fn retail_758_pile_limit_sheet_and_shell_pcb_collision() {
+    use crate::assets::pcb::{PCB_MAT_FLOOR, PCB_MAT_TABLETOP, PCB_MAT_WALL};
+    use crate::catalog::HousingCatalog;
+    use crate::scene::ids::ZoneScope;
+    use glam::Vec3;
+
+    if !game_dir().exists() {
+        return;
+    }
+    let mut assets = GameAssets::open(game_dir()).expect("open retail SqPack");
+    let catalog = HousingCatalog::build_from_sqpack(&assets.fast_sqpack(), None)
+        .expect("build HousingCatalog");
+
+    // Retail 7.58 HousingPileLimit has rows 0..=5 with non-zero dimensions on rows 1..=5.
+    assert!(
+        catalog.pile_limits.len() >= 6,
+        "expected >= 6 HousingPileLimit rows, got {}",
+        catalog.pile_limits.len()
+    );
+    for id in 1..=5u8 {
+        let row = catalog
+            .pile_limit(id)
+            .unwrap_or_else(|| panic!("missing HousingPileLimit row {id}"));
+        assert!(row.width_cm > 0 && row.depth_cm > 0 && row.height_cm > 0);
+    }
+    assert!(
+        catalog
+            .furniture
+            .iter()
+            .filter(|e| e.domain == ZoneScope::Interior && e.pile_limit_id > 0)
+            .count()
+            >= 10,
+        "expected retail indoor furniture items with non-zero pile_limit_id"
+    );
+
+    // Build h1i3 interior shell and confirm real PCB floor + wall triangles are collected.
+    let scene = Scene::build_estate(
+        &mut assets,
+        None,
+        0,
+        true,
+        Some(1251),
+        &InteriorOverrides::default(),
+        0,
+    )
+    .expect("build h1i3 shell");
+    assert!(
+        !scene.shell_collision.is_empty(),
+        "expected h1i3 shell_collision triangles"
+    );
+    assert!(scene.shell_collision.has_placeable_bounds);
+    let floor_count = scene
+        .shell_collision
+        .triangles
+        .iter()
+        .filter(|t| (t.material & PCB_MAT_FLOOR) != 0)
+        .count();
+    let wall_count = scene
+        .shell_collision
+        .triangles
+        .iter()
+        .filter(|t| (t.material & PCB_MAT_WALL) != 0)
+        .count();
+    assert!(
+        floor_count > 100,
+        "expected >100 floor tris, got {floor_count}"
+    );
+    assert!(
+        wall_count > 100,
+        "expected >100 wall tris, got {wall_count}"
+    );
+    let hit = scene
+        .shell_collision
+        .raycast_down(Vec3::new(0.0, 2.0, 0.0), 10.0, PCB_MAT_FLOOR)
+        .expect("expected downward floor raycast hit at h1i3 origin");
+    assert!(
+        hit.point.y.abs() < 0.5,
+        "unexpected floor hit y={}",
+        hit.point.y
+    );
+
+    // Verify tabletop (0x80000) material bits also parse from a real table furniture PCB.
+    let table_pcb = assets
+        .load_pcb("bgcommon/hou/indoor/general/0001/collision/fun_b0_m0001.pcb")
+        .expect("parse table 0001 PCB");
+    assert!(
+        table_pcb
+            .triangles
+            .iter()
+            .any(|t| (t.material & PCB_MAT_TABLETOP) != 0),
+        "expected PCB_MAT_TABLETOP triangles in fun_b0_m0001.pcb"
+    );
+}

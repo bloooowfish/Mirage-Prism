@@ -270,6 +270,8 @@ pub struct InterfaceSettings {
     pub ui_scale_override: Option<f32>,
     pub favorite_stains: Vec<u8>,
     pub favorite_furniture: Vec<u16>,
+    pub show_validation_highlights: bool,
+    pub strict_vanilla_validation: bool,
 }
 
 impl Default for InterfaceSettings {
@@ -281,6 +283,8 @@ impl Default for InterfaceSettings {
             ui_scale_override: None,
             favorite_stains: Vec::new(),
             favorite_furniture: Vec::new(),
+            show_validation_highlights: true,
+            strict_vanilla_validation: false,
         }
     }
 }
@@ -297,6 +301,8 @@ impl InterfaceSettings {
                 .map(|s| s.clamp(MIN_UI_SCALE, MAX_UI_SCALE)),
             favorite_stains: sanitize_favorite_stains(self.favorite_stains),
             favorite_furniture: sanitize_favorite_furniture(self.favorite_furniture),
+            show_validation_highlights: self.show_validation_highlights,
+            strict_vanilla_validation: self.strict_vanilla_validation,
         }
     }
 }

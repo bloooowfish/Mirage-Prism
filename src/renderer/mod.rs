@@ -375,6 +375,7 @@ impl Renderer {
                 has_chara_stencil: false,
                 bounds_min: scene.bounds_min,
                 bounds_max: scene.bounds_max,
+                shell_collision: scene.shell_collision.clone(),
                 territory_id: scene.territory_id,
                 reflection_srv,
                 reflection_cube_srv,
@@ -411,6 +412,10 @@ impl Renderer {
 
     pub fn last_draw_calls(&self) -> usize {
         self.scratch.last_draw_calls
+    }
+
+    pub fn shell_collision(&self) -> &crate::scene::collision::ShellCollisionData {
+        &self.scene_gpu.shell_collision
     }
 
     pub fn set_synthetic_elapsed(&mut self, sec: Option<f32>) {

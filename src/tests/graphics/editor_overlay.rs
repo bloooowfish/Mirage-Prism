@@ -24,13 +24,11 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 
 use crate::assets::mdl::RawVertexElement;
-use crate::editor::gizmo::GizmoBasis;
 use crate::renderer::camera::Camera;
 use crate::renderer::editor_overlay::ghost::GhostMeshDraw;
-use crate::renderer::editor_overlay::gizmo::{GizmoDrawInput, emit_gizmo};
 use crate::renderer::editor_overlay::light_helpers::emit_light_helpers;
 use crate::renderer::editor_overlay::outline::{
-    OutlineBatchDraw, OutlineDrawCtx, OutlinePass, emit_hover_brackets,
+    OutlineBatchDraw, OutlineDrawCtx, OutlinePass, emit_colored_brackets, emit_hover_brackets,
 };
 use crate::renderer::editor_overlay::primitives::PrimitiveBatcher;
 use crate::renderer::editor_overlay::{
@@ -39,7 +37,6 @@ use crate::renderer::editor_overlay::{
 use crate::renderer::shaders::ShaderCache;
 use crate::scene::ids::{ObjectId, SceneOwner};
 use crate::scene::{LightFalloffType, SceneLight, SceneLightShape};
-use crate::window::arbitration::{EditTool, GizmoHandle};
 
 struct TestGpuHarness {
     device: ID3D11Device,
@@ -749,6 +746,18 @@ fn verify_ghost_and_light_passes(
         Vec3::new(-0.5, 0.0, -0.5),
         Vec3::new(0.5, 1.0, 0.5),
     );
+    emit_colored_brackets(
+        &mut depth_batch,
+        Vec3::new(-1.5, 0.0, -0.5),
+        Vec3::new(-0.7, 0.9, 0.5),
+        [238, 78, 78, 235],
+    );
+    emit_colored_brackets(
+        &mut depth_batch,
+        Vec3::new(0.7, 0.0, -0.5),
+        Vec3::new(1.5, 0.9, 0.5),
+        [245, 184, 64, 210],
+    );
     emit_light_helpers(
         &lights,
         &[true, true, true, true],
@@ -774,57 +783,7 @@ fn verify_ghost_and_light_passes(
     );
 }
 
-fn verify_gizmo_and_marquee_passes(
-    harness: &TestGpuHarness,
-    overlay: &mut EditorOverlayRenderer,
-    camera: &Camera,
-    vp: Mat4,
-    light_dir: Vec3,
-) {
-    let basis = GizmoBasis::new(
-        Vec3::new(0.0, 0.5, 0.0),
-        Some(0.35),
-        camera.pos,
-        camera.fov_y_rad,
-    );
-    for (tool, hovered, active, delta) in [
-        (
-            EditTool::Move,
-            Some(GizmoHandle::AxisX),
-            Some(GizmoHandle::PlaneXZ),
-            None,
-        ),
-        (
-            EditTool::Rotate,
-            Some(GizmoHandle::RotateYaw),
-            Some(GizmoHandle::RotateYaw),
-            Some(1.15),
-        ),
-    ] {
-        let mut gizmo_batch = PrimitiveBatcher::default();
-        emit_gizmo(
-            &mut gizmo_batch,
-            &GizmoDrawInput {
-                basis: &basis,
-                tool,
-                camera_pos: camera.pos,
-                hovered,
-                active,
-                rotate_delta_rad: delta,
-            },
-        );
-        harness.clear(0.0);
-        harness.bind_present(false);
-        overlay
-            .primitives
-            .draw(&harness.device, &harness.ctx, vp, light_dir, &gizmo_batch)
-            .expect("gizmo draw");
-        assert!(
-            count_lit_pixels(&harness.readback_rgba()) > 150,
-            "expected visible gizmo pixels for {tool:?}"
-        );
-    }
-
+fn verify_marquee_pass(harness: &TestGpuHarness, overlay: &mut EditorOverlayRenderer) {
     let mut marquee_batch = PrimitiveBatcher::default();
     emit_marquee_ndc(
         &mut marquee_batch,
@@ -857,6 +816,8 @@ fn editor_overlay_lazy_contract_and_d3d11_passes() {
     assert!(!default_frame.active);
     assert!((default_frame.grid_step - 0.25).abs() < 1e-6);
     assert!(default_frame.selected_owners.is_empty());
+    assert!(default_frame.error_owners.is_empty());
+    assert!(default_frame.warning_owners.is_empty());
     assert_eq!(GhostVisualStatus::default(), GhostVisualStatus::Valid);
 
     let harness = TestGpuHarness::new(256, 192);
@@ -924,5 +885,5 @@ fn editor_overlay_lazy_contract_and_d3d11_passes() {
         world: cube_world,
     }];
     verify_ghost_and_light_passes(&harness, &mut overlay, &camera, vp, light_dir, &ghost_draw);
-    verify_gizmo_and_marquee_passes(&harness, &mut overlay, &camera, vp, light_dir);
+    verify_marquee_pass(&harness, &mut overlay);
 }

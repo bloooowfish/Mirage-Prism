@@ -10,7 +10,6 @@ use crate::assets::GameAssets;
 use crate::db::{FurnitureObjectData, load_estate_full};
 use crate::editor::delta::{ObjectBuildSpec, SceneDelta, ShellRebuildReason};
 use crate::editor::document::{PresetId, Transform3D};
-use crate::editor::gizmo::GizmoBasis;
 use crate::editor::picking::PickRay;
 use crate::editor::repo::PresetRepository;
 use crate::editor::scene_adapter::{SceneInput, preset_from_full_estate};
@@ -22,7 +21,7 @@ use crate::scene::Scene;
 use crate::scene::ids::{FixtureSlot, HouseSize, ObjectId, SceneOwner, ZoneScope};
 use crate::scene::resolve_shell_territory;
 use crate::tests::fixtures::{db_path, game_dir};
-use crate::window::arbitration::{EditTool, GizmoHandle};
+use crate::window::arbitration::EditTool;
 
 const STRESS_ESTATE_ID: i64 = 34_000_003;
 const STRESS_WIDTH: u32 = 256;
@@ -230,23 +229,19 @@ fn collect_churn_catalog_ids(assets: &GameAssets, input: &SceneInput, scene: &Sc
 }
 
 fn build_edit_overlay(
-    camera: &Camera,
+    _camera: &Camera,
     selected: SceneOwner,
     hovered: Option<SceneOwner>,
     gizmo_pos: Vec3,
-    tool: EditTool,
+    _tool: EditTool,
     ghost_cat: Option<u16>,
 ) -> EditorOverlayFrame {
-    let basis = GizmoBasis::new(gizmo_pos, Some(0.25), camera.pos, camera.fov_y_rad);
     EditorOverlayFrame {
         active: true,
-        tool,
-        gizmo_basis: Some(basis),
-        hovered_handle: Some(GizmoHandle::AxisX),
-        active_handle: (tool == EditTool::Move).then_some(GizmoHandle::PlaneXZ),
-        rotate_delta_rad: (tool == EditTool::Rotate).then_some(0.45),
         selected_owners: vec![selected],
         hovered_owner: hovered,
+        error_owners: Vec::new(),
+        warning_owners: Vec::new(),
         grid_y: Some(0.0),
         grid_step: 0.25,
         ghosts: ghost_cat

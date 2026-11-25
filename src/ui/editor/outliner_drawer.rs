@@ -7,17 +7,19 @@ use crate::catalog::search::fold_text;
 use crate::catalog::types::PlacementCategory;
 use crate::editor::document::{ObjectGroup, PlacedObject};
 use crate::editor::selection::SelectionMode;
+use crate::editor::validation::{ValidationReport, ValidationSeverity};
 use crate::i18n::UiLanguage;
 use crate::scene::ids::{GroupId, ObjectId, ZoneScope};
 
 use super::dye_picker::stain_color32;
 use super::icons::{IconKind, frameless_icon_button};
 use super::top_bar::{draw_slot_counter, draw_zone_pill};
+use super::validation_text::{format_object_issues_tooltip, format_report_summary_tooltip};
 use super::{
     DEFAULT_FONT_SIZE_PX, EditorUiCommand, EditorUiContext, EditorUiState, GLASS_ACCENT,
     GLASS_AMBER, GLASS_BORDER, GLASS_CARD_SELECTED, GLASS_DANGER, GLASS_INPUT_STROKE, GLASS_MUTED,
-    GLASS_TEXT, OutlinerDrawerState, OutlinerFilter, OutlinerSort, clamp_font_size, draw_icon_tile,
-    matches_folded_query, resolve_object_name,
+    GLASS_OK, GLASS_TEXT, OutlinerDrawerState, OutlinerFilter, OutlinerSort, clamp_font_size,
+    draw_icon_tile, matches_folded_query, resolve_object_name, rgba_glass,
 };
 
 pub const OUTLINER_ROW_SPACING_Y: f32 = 3.0;
@@ -95,7 +97,7 @@ fn draw_outliner_drawer_impl(
         row_ctrl_h,
         commands,
     );
-    draw_outliner_search_and_filter(ui, state);
+    draw_outliner_search_and_filter(ui, state, data);
     ui.add_space(4.0);
 
     let footer_h = row_ctrl_h + 10.0;
@@ -307,6 +309,9 @@ fn draw_outliner_footer(
             |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 draw_slot_counter(ui, lang, data);
+                if let Some(report) = data.validation {
+                    draw_validation_footer_badge(ui, lang, report, data, commands);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     draw_zone_pill(ui, lang, data, commands);
@@ -318,7 +323,81 @@ fn draw_outliner_footer(
     .rect
 }
 
-fn draw_outliner_search_and_filter(ui: &mut egui::Ui, state: &mut EditorUiState) {
+fn draw_validation_footer_badge(
+    ui: &mut egui::Ui,
+    lang: UiLanguage,
+    report: &ValidationReport,
+    data: &EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let scope = data.session.active_scope();
+    let (label, fg, bg, border) = if report.has_errors() {
+        let count = if report.error_object_count > 0 {
+            report.error_object_count
+        } else {
+            report.total_errors
+        };
+        (
+            format!("✕{count}"),
+            GLASS_DANGER,
+            rgba_glass(72, 24, 28, 190),
+            rgba_glass(235, 92, 92, 130),
+        )
+    } else if report.warning_object_count > 0 || report.total_warnings > 0 {
+        let count = if report.warning_object_count > 0 {
+            report.warning_object_count
+        } else {
+            report.total_warnings
+        };
+        (
+            format!("△{count}"),
+            GLASS_AMBER,
+            rgba_glass(68, 50, 20, 190),
+            rgba_glass(245, 185, 76, 130),
+        )
+    } else {
+        (
+            "✓".to_owned(),
+            GLASS_OK,
+            rgba_glass(24, 58, 36, 175),
+            rgba_glass(108, 212, 138, 110),
+        )
+    };
+    let active = data.show_validation_highlights;
+    let eff_fg = if active { fg } else { fg.gamma_multiply(0.55) };
+    let eff_bg = if active {
+        bg
+    } else {
+        rgba_glass(24, 28, 38, 140)
+    };
+    let eff_border = if active { border } else { GLASS_BORDER };
+
+    let tip = format_report_summary_tooltip(
+        report,
+        active,
+        lang,
+        data.catalog,
+        scope,
+        &data.session.document,
+    );
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = Vec2::new(4.0, 1.0);
+        let btn = egui::Button::new(RichText::new(label).small().strong().color(eff_fg))
+            .fill(eff_bg)
+            .stroke(Stroke::new(1.0, eff_border))
+            .corner_radius(CornerRadius::same(4))
+            .small();
+        if ui.add(btn).on_hover_text(tip).clicked() {
+            commands.push(EditorUiCommand::SetShowValidationHighlights(!active));
+        }
+    });
+}
+
+fn draw_outliner_search_and_filter(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+) {
     let lang = state.ui_lang;
     let clear_side = (state.font_size_px + 6.0).round().clamp(18.0, 26.0);
     ui.add_space(4.0);
@@ -359,12 +438,17 @@ fn draw_outliner_search_and_filter(ui: &mut egui::Ui, state: &mut EditorUiState)
     ui.add_space(3.0);
     let row_h = (state.font_size_px + 8.0).round().clamp(22.0, 28.0);
     let avail_w = ui.available_width();
+    let (err_objs, warn_objs) = data
+        .validation
+        .map_or((0, 0), |v| (v.error_object_count, v.warning_object_count));
+    let issue_objs = err_objs + warn_objs;
     ui.allocate_ui_with_layout(
         Vec2::new(avail_w, row_h),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.spacing_mut().interact_size.y = row_h;
-            ui.spacing_mut().item_spacing.x = 3.0;
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().button_padding = Vec2::new(3.0, 1.0);
             let filters = [
                 (OutlinerFilter::All, lang.pick("전체", "All", "全て")),
                 (OutlinerFilter::Hidden, lang.pick("숨김", "Hid", "非表示")),
@@ -378,14 +462,47 @@ fn draw_outliner_search_and_filter(ui: &mut egui::Ui, state: &mut EditorUiState)
                     state.outliner.filter = flt;
                 }
             }
+            let issues_base = lang.pick("이슈", "Issues", "問題");
+            let issues_lbl = if issue_objs > 0 && ui.available_width() >= 132.0 {
+                format!("{issues_base} {issue_objs}")
+            } else {
+                issues_base.to_owned()
+            };
+            let mut issues_rt = RichText::new(&issues_lbl).small();
+            if err_objs > 0 {
+                issues_rt = issues_rt.color(GLASS_DANGER);
+            } else if warn_objs > 0 {
+                issues_rt = issues_rt.color(GLASS_AMBER);
+            }
+            let issues_tip = match lang {
+                UiLanguage::Ko => {
+                    format!("배치 규칙 이슈 가구만 표시 (오류 {err_objs} · 주의 {warn_objs})")
+                }
+                UiLanguage::En => {
+                    format!(
+                        "Show only items with placement issues ({err_objs} err · {warn_objs} warn)"
+                    )
+                }
+                UiLanguage::Ja => {
+                    format!(
+                        "配置ルール問題のある家具のみ表示 (エラー {err_objs}・注意 {warn_objs})"
+                    )
+                }
+            };
+            if ui
+                .selectable_label(state.outliner.filter == OutlinerFilter::Issues, issues_rt)
+                .on_hover_text(issues_tip)
+                .clicked()
+            {
+                state.outliner.filter = OutlinerFilter::Issues;
+            }
+
             let rem_w = ui.available_width();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().interact_size.y = row_h;
                 let scale = clamp_font_size(state.font_size_px) / DEFAULT_FONT_SIZE_PX;
-                let sort_w = (84.0 * scale)
-                    .round()
-                    .clamp(68.0, 124.0)
-                    .min((rem_w - 4.0).max(56.0));
+                let max_fit = (rem_w - 4.0).max(40.0);
+                let sort_w = (84.0 * scale).round().clamp(52.0, 124.0).min(max_fit);
                 egui::ComboBox::from_id_salt("mp_outliner_sort")
                     .width(sort_w)
                     .truncate()
@@ -417,7 +534,14 @@ fn build_visible_rows(
     groups: &[ObjectGroup],
     scope: ZoneScope,
 ) -> Vec<OutlinerRow> {
-    build_outliner_rows(&state.outliner, objects, groups, scope, data.catalog)
+    build_outliner_rows(
+        &state.outliner,
+        objects,
+        groups,
+        scope,
+        data.catalog,
+        data.validation,
+    )
 }
 
 pub(crate) fn build_outliner_rows(
@@ -426,13 +550,14 @@ pub(crate) fn build_outliner_rows(
     groups: &[ObjectGroup],
     scope: ZoneScope,
     catalog: Option<&HousingCatalog>,
+    validation: Option<&ValidationReport>,
 ) -> Vec<OutlinerRow> {
     let query = fold_text(&outliner.search);
     let mut by_group: HashMap<GroupId, Vec<usize>> = HashMap::new();
     let mut ungrouped: Vec<usize> = Vec::new();
 
     for (idx, obj) in objects.iter().enumerate() {
-        if !passes_object_filter(obj, outliner.filter, &query, catalog, scope) {
+        if !passes_object_filter(obj, outliner.filter, &query, catalog, scope, validation) {
             continue;
         }
         if let Some(gid) = obj.group_id
@@ -461,7 +586,7 @@ pub(crate) fn build_outliner_rows(
             group_idx: g_idx,
             member_ids: all_members,
         });
-        if !group.collapsed || !query.is_empty() {
+        if !group.collapsed || !query.is_empty() || outliner.filter == OutlinerFilter::Issues {
             for obj_idx in matched {
                 rows.push(OutlinerRow::Object {
                     obj_idx,
@@ -570,11 +695,15 @@ fn passes_object_filter(
     query: &str,
     catalog: Option<&HousingCatalog>,
     scope: ZoneScope,
+    validation: Option<&ValidationReport>,
 ) -> bool {
     let state_ok = match filter {
         OutlinerFilter::All => true,
         OutlinerFilter::Hidden => obj.hidden,
         OutlinerFilter::Locked => obj.locked,
+        OutlinerFilter::Issues => {
+            validation.is_some_and(|v| v.severity_for(obj.id) != ValidationSeverity::Ok)
+        }
     };
     if !state_ok {
         return false;
@@ -815,6 +944,32 @@ pub(crate) fn draw_object_row(
                 Vec2::splat(icon_side),
             );
             draw_stain_dot(ui, obj.stain, data.catalog);
+            let severity = data
+                .validation
+                .map_or(ValidationSeverity::Ok, |v| v.severity_for(obj.id));
+            let issue_tip = (severity != ValidationSeverity::Ok).then(|| {
+                let issues = data.validation.map_or(&[][..], |v| v.issues_for(obj.id));
+                format_object_issues_tooltip(
+                    issues,
+                    lang,
+                    data.catalog,
+                    scope,
+                    &data.session.document,
+                )
+            });
+            if severity != ValidationSeverity::Ok {
+                let dot_col = match severity {
+                    ValidationSeverity::Error => GLASS_DANGER,
+                    ValidationSeverity::Warning => GLASS_AMBER,
+                    ValidationSeverity::Ok => GLASS_OK,
+                };
+                let (dot_rect, dot_resp) =
+                    ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
+                ui.painter().circle_filled(dot_rect.center(), 3.0, dot_col);
+                if let Some(tip) = &issue_tip {
+                    dot_resp.on_hover_text(tip);
+                }
+            }
 
             let right_reserve = btn_side * 3.0 + 18.0;
             let text_w = (ui.available_width() - right_reserve).max(48.0);
@@ -836,6 +991,9 @@ pub(crate) fn draw_object_row(
             );
 
             handle_row_selection_clicks(&resp, ui, obj.id, visible_obj_ids, state, commands);
+            if let Some(tip) = &issue_tip {
+                resp.on_hover_text(tip);
+            }
             draw_object_row_buttons(ui, obj, btn_side, lang, commands);
         },
     );

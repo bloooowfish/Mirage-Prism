@@ -73,6 +73,7 @@ pub(super) struct SceneGpuData {
     pub(super) reflection_mapping: gpu_cache::EnvSlicePlan,
     pub(super) bounds_min: Vec3,
     pub(super) bounds_max: Vec3,
+    pub(super) shell_collision: crate::scene::collision::ShellCollisionData,
     pub(super) territory_id: u16,
     pub(super) reflection_srv: ID3D11ShaderResourceView,
     pub(super) reflection_cube_srv: ID3D11ShaderResourceView,

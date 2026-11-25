@@ -16,7 +16,8 @@ use crate::assets::exd_fast::ExhLang;
 use crate::catalog::search::{CatalogQuery, search_furniture, slice_vase_range};
 use crate::catalog::types::{
     AquariumFishCatalogEntry, AquariumTrimEntry, DistrictDefaultPreset, FixtureEntry,
-    FixtureSlotKind, FurnitureEntry, MaterialChoiceEntry, RenovationEntry, StainEntry,
+    FixtureSlotKind, FurnitureEntry, HousingPileLimitRow, MaterialChoiceEntry, RenovationEntry,
+    StainEntry,
 };
 use crate::scene::ids::ZoneScope;
 
@@ -67,6 +68,7 @@ pub struct HousingCatalog {
     pub material_choices: Vec<MaterialChoiceEntry>,
     pub renovations: Vec<RenovationEntry>,
     pub presets: Vec<DistrictDefaultPreset>,
+    pub pile_limits: Vec<HousingPileLimitRow>,
     furniture_index: HashMap<(ZoneScope, u16), usize>,
     stain_index: [Option<u16>; 256],
     vase_ranges: HashMap<u8, (u16, u16)>,
@@ -78,6 +80,41 @@ impl HousingCatalog {
         requested_lang: Option<ExhLang>,
     ) -> Result<Self> {
         builder::build_catalog_from_sqpack(fast, requested_lang)
+    }
+
+    pub fn from_furniture_and_pile_limits(
+        furniture: Vec<FurnitureEntry>,
+        pile_limits: Vec<HousingPileLimitRow>,
+    ) -> Self {
+        let mut furniture_index = HashMap::with_capacity(furniture.len());
+        for (idx, entry) in furniture.iter().enumerate() {
+            furniture_index.insert((entry.domain, entry.catalog_id), idx);
+        }
+        Self {
+            active_lang: ExhLang::None,
+            alias_lang: None,
+            available_langs: Vec::new(),
+            furniture,
+            fixtures: Vec::new(),
+            stains: Vec::new(),
+            aquarium_fish: Vec::new(),
+            aquarium_waters: Vec::new(),
+            aquarium_trims: Vec::new(),
+            material_choices: Vec::new(),
+            renovations: Vec::new(),
+            presets: Vec::new(),
+            pile_limits,
+            furniture_index,
+            stain_index: [None; 256],
+            vase_ranges: HashMap::new(),
+        }
+    }
+
+    pub fn pile_limit(&self, id: u8) -> Option<&HousingPileLimitRow> {
+        if id == 0 {
+            return None;
+        }
+        self.pile_limits.iter().find(|row| row.id == id)
     }
 
     pub const fn language_code(&self) -> &'static str {

@@ -1,4 +1,5 @@
 mod builder;
+pub mod collision;
 mod estate;
 pub mod ids;
 mod lighting;
@@ -375,6 +376,7 @@ pub struct Scene {
     pub weather_catalog: WeatherCatalog,
     pub bounds_min: Vec3,
     pub bounds_max: Vec3,
+    pub shell_collision: collision::ShellCollisionData,
     pub territory_id: u16,
     pub default_light_level: u8,
     pub default_enable_ssao: bool,

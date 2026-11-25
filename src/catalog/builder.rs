@@ -14,8 +14,8 @@ use crate::catalog::sgb_scan::{SgbLightFlags, scan_furniture_sgbs_parallel};
 use crate::catalog::taxonomy::{RoleClassifyInput, classify_furniture_roles};
 use crate::catalog::types::{
     AquariumFishCatalogEntry, AquariumTrimEntry, DistrictDefaultPreset, FixtureEntry,
-    FixtureSlotKind, FurnitureEntry, MaterialChoiceEntry, PlacementCategory, RenovationEntry,
-    SpecialBehavior, StainEntry,
+    FixtureSlotKind, FurnitureEntry, HousingPileLimitRow, MaterialChoiceEntry, PlacementCategory,
+    RenovationEntry, SpecialBehavior, StainEntry,
 };
 use crate::catalog::{HousingCatalog, select_alias_language, select_default_language};
 use crate::scene::ids::ZoneScope;
@@ -28,7 +28,9 @@ struct RawFurnitureRow {
     category: u8,
     usage_type: u8,
     usage_param: u32,
-    aquarium_tier: u8,
+    /// `HousingFurniture` column 5 (row offset `0x11`): serves as both Aquarium tier (`1..=4`)
+    /// when `usage_type == 13` and `HousingPileLimit` row ID (`0..=5`) in retail 7.58.
+    pile_limit_id: u8,
     custom_talk: u32,
     item_id: u32,
     destroy_on_removal: bool,
@@ -114,6 +116,7 @@ struct RawSheets {
     renovations: Vec<RenovationEntry>,
     stains: Vec<RawStain>,
     alias_stain_names: HashMap<u8, String>,
+    pile_limits: Vec<HousingPileLimitRow>,
 }
 
 struct ItemLookup<'a> {
@@ -205,6 +208,7 @@ pub(crate) fn build_catalog_from_sqpack(
         material_choices,
         renovations: raw.renovations,
         presets,
+        pile_limits: raw.pile_limits,
         furniture_index,
         stain_index,
         vase_ranges: raw.vase_ranges,
@@ -230,6 +234,7 @@ fn read_raw_sheets(
     let picture_images = read_picture_sheet(fast, pool)?;
     let renovations = read_renovation_sheet(fast, pool, active_lang)?;
     let (stains, alias_stain_names) = read_stain_sheets(fast, pool, active_lang, alias_lang)?;
+    let pile_limits = read_pile_limit_sheet(fast, pool)?;
 
     Ok(RawSheets {
         furniture,
@@ -246,6 +251,7 @@ fn read_raw_sheets(
         renovations,
         stains,
         alias_stain_names,
+        pile_limits,
     })
 }
 
@@ -271,7 +277,7 @@ fn read_furniture_sheet(
                 category: r.u8(1),
                 usage_type: r.u8(2),
                 usage_param: r.u32(3),
-                aquarium_tier: r.u8(5),
+                pile_limit_id: r.u8(5),
                 custom_talk: r.u32(6),
                 item_id,
                 destroy_on_removal: r.bool_flag(8),
@@ -587,6 +593,41 @@ fn read_stain_sheets(
     Ok((primary, alias_names))
 }
 
+fn read_pile_limit_sheet(
+    fast: &FastSqPack,
+    pool: &mut SqPackReaderPool,
+) -> Result<Vec<HousingPileLimitRow>> {
+    let mut rows = Vec::with_capacity(8);
+    let Ok(_) = read_sheet_rows(
+        fast,
+        pool,
+        "HousingPileLimit",
+        ExhLang::None,
+        |row_id, r| {
+            let Ok(id) = u8::try_from(row_id) else {
+                return;
+            };
+            rows.push(HousingPileLimitRow {
+                id,
+                width_cm: r.u16(0),
+                depth_cm: r.u16(1),
+                height_cm: r.u16(2),
+                compat: [
+                    r.bool_flag(3),
+                    r.bool_flag(4),
+                    r.bool_flag(5),
+                    r.bool_flag(6),
+                    r.bool_flag(7),
+                ],
+            });
+        },
+    ) else {
+        return Ok(rows);
+    };
+    rows.sort_by_key(|row| row.id);
+    Ok(rows)
+}
+
 fn collect_explicit_item_ids(raw: &RawSheets) -> HashSet<u32> {
     let mut ids = HashSet::with_capacity(6000);
     for f in &raw.furniture {
@@ -634,8 +675,8 @@ fn classify_indoor_special(raw: &RawFurnitureRow) -> SpecialBehavior {
             vase_kind: raw.usage_param as u8,
         },
         13 => SpecialBehavior::Aquarium {
-            tier: if raw.aquarium_tier > 0 {
-                raw.aquarium_tier
+            tier: if raw.pile_limit_id > 0 {
+                raw.pile_limit_id
             } else {
                 raw.usage_param as u8
             },
@@ -671,6 +712,7 @@ struct RawFurnitureSpec {
     model_key: u16,
     category: PlacementCategory,
     special: SpecialBehavior,
+    pile_limit_id: u8,
     destroy_on_removal: bool,
     allow_storeroom: bool,
 }
@@ -723,6 +765,7 @@ fn build_single_furniture_entry(
         has_sgb_light: flags.has_sgb_light,
         has_lightshaft: flags.has_lightshaft,
         special: spec.special,
+        pile_limit_id: spec.pile_limit_id,
         dye_count: item.dye_count,
         destroy_on_removal: spec.destroy_on_removal,
         allow_storeroom: spec.allow_storeroom,
@@ -754,6 +797,7 @@ fn build_furniture_entries(
             category: PlacementCategory::from_housing_item_category(raw.category)
                 .unwrap_or(PlacementCategory::Floor),
             special: classify_indoor_special(raw),
+            pile_limit_id: raw.pile_limit_id,
             destroy_on_removal: raw.destroy_on_removal,
             allow_storeroom: raw.allow_storeroom,
         };
@@ -771,6 +815,7 @@ fn build_furniture_entries(
             category: PlacementCategory::from_housing_item_category(raw.category)
                 .unwrap_or(PlacementCategory::OutdoorFurnishing),
             special: classify_yard_special(raw),
+            pile_limit_id: 0,
             destroy_on_removal: raw.destroy_on_removal,
             allow_storeroom: raw.allow_storeroom,
         };

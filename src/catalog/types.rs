@@ -130,6 +130,17 @@ impl FurnitureSubTags {
     pub const SEATING: u16 = 1 << 5;
 }
 
+/// Retail FFXIV 7.58 `HousingPileLimit` EXD row (sheet 719, IDs `0..=5`).
+/// Dimensions are in centimeters; `compat[id - 1]` is true if overlap with `pile_limit_id == id` is allowed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HousingPileLimitRow {
+    pub id: u8,
+    pub width_cm: u16,
+    pub depth_cm: u16,
+    pub height_cm: u16,
+    pub compat: [bool; 5],
+}
+
 /// Unified indoor (`HousingFurniture`) and outdoor (`HousingYardObject`) catalog item.
 #[derive(Clone, Debug)]
 pub struct FurnitureEntry {
@@ -144,6 +155,8 @@ pub struct FurnitureEntry {
     pub has_sgb_light: bool,
     pub has_lightshaft: bool,
     pub special: SpecialBehavior,
+    /// Row index into `HousingPileLimit` (`0` = no pile limit; `1..=5` = restricted footprint).
+    pub pile_limit_id: u8,
     pub dye_count: u8,
     pub destroy_on_removal: bool,
     pub allow_storeroom: bool,

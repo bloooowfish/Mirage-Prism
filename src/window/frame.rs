@@ -115,12 +115,13 @@ pub(super) fn overlay(
 ) -> Result<()> {
     let mode = state.editor.arbitrator.mode();
     if mode == WorkspaceMode::Edit {
+        state.editor.refresh_validation(renderer);
         if state.editor.take_ghost_hover_dirty() {
             state
                 .editor
                 .refresh_ghost_hover_after_camera_move(&state.camera, renderer, assets);
         }
-        let overlay_frame = state.editor.build_overlay_frame(&state.camera);
+        let overlay_frame = state.editor.build_overlay_frame(&state.camera, renderer);
         renderer.render_editor_overlay(assets, &state.camera, &overlay_frame)?;
     }
 
@@ -152,6 +153,7 @@ pub(super) fn overlay(
     }
     let (cw, ch) = window.client_size();
     let effective_ppp = state.ui.effective_pixels_per_point(cw, ch, dpi_scale);
+    state.editor.last_ui_ppp = effective_ppp;
     window.sync_ime(ui_actions.platform.ime, effective_ppp);
     window.apply_cursor_icon(ui_actions.platform.cursor_icon);
 
@@ -225,8 +227,11 @@ fn render_ui_pass(
     let snap = state.editor.session.snap;
     let show_light_helpers = state.editor.show_light_helpers;
     let show_snap_grid = state.editor.show_snap_grid;
+    let show_validation_highlights = state.editor.show_validation_highlights;
+    let strict_vanilla_validation = state.editor.strict_vanilla_validation;
     let frame_index = state.editor.frame_index;
     let catalog_ref = state.editor.catalog.clone();
+    let gizmo_overlay = state.editor.build_gizmo_overlay_state(&state.camera);
 
     let ui_frame = UiRenderContext {
         device: dev,
@@ -268,8 +273,12 @@ fn render_ui_pass(
         env_locks: EnvUiLocks::default(),
         show_light_helpers,
         show_snap_grid,
+        validation: Some(&state.editor.cached_validation),
+        show_validation_highlights,
+        strict_vanilla_validation,
         dpi_scale,
         status_toast: toast_text.as_deref(),
+        gizmo_overlay,
     };
 
     state.ui.render(UiRenderInputs {

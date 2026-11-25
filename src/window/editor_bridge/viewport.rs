@@ -8,7 +8,7 @@ use crate::editor::command::EditOp;
 use crate::editor::delta::SceneDelta;
 use crate::editor::document::{Transform3D, normalize_yaw};
 use crate::editor::gizmo::{
-    GizmoBasis, hit_test_gizmo_oriented, solve_axis_drag, solve_plane_drag, solve_yaw_drag,
+    GizmoBasis, hit_test_gizmo_2d, solve_axis_drag, solve_plane_drag, solve_yaw_drag,
 };
 use crate::editor::picking::PickRay;
 use crate::editor::selection::SelectionMode;
@@ -249,7 +249,7 @@ impl EditorRuntime {
         }
     }
 
-    fn viewport_matrices(&self, camera: &Camera) -> (Mat4, Mat4, [f32; 2]) {
+    pub(super) fn viewport_matrices(&self, camera: &Camera) -> (Mat4, Mat4, [f32; 2]) {
         let w = self.last_viewport_size[0].max(1) as f32;
         let h = self.last_viewport_size[1].max(1) as f32;
         let aspect = (w / h).max(0.01);
@@ -296,15 +296,24 @@ impl EditorRuntime {
         px: [f32; 2],
         ctx: &mut ViewportEnv<'_>,
     ) -> (Option<GizmoHandle>, Option<ObjectId>) {
-        let Some(ray) = self.screen_ray(ctx.camera, px) else {
+        let (vp, inv_vp, size) = self.viewport_matrices(ctx.camera);
+        let hit_scale = self.last_ui_ppp.max(1.0);
+        if let Some(basis) = self.compute_gizmo_basis(ctx.camera)
+            && let Some(handle) = hit_test_gizmo_2d(
+                px,
+                &basis,
+                vp,
+                size,
+                ctx.camera.pos,
+                self.arbitrator.tool(),
+                hit_scale,
+            )
+        {
+            return (Some(handle), None);
+        }
+        let Some(ray) = PickRay::from_screen_px(inv_vp, px, size) else {
             return (None, None);
         };
-        if let Some(basis) = self.compute_gizmo_basis(ctx.camera)
-            && let Some(gh) =
-                hit_test_gizmo_oriented(&ray, &basis, self.arbitrator.tool(), Some(ctx.camera.pos))
-        {
-            return (Some(gh.handle), None);
-        }
         let hits = ctx.renderer.pick_ray(ctx.assets, &ray, false);
         self.last_click_hits = hits
             .iter()
@@ -317,20 +326,28 @@ impl EditorRuntime {
     }
 
     fn update_idle_hover(&mut self, px: [f32; 2], ctx: &mut ViewportEnv<'_>) {
-        let Some(ray) = self.screen_ray(ctx.camera, px) else {
-            self.hovered_gizmo_handle = None;
-            self.hovered_owner = None;
-            return;
-        };
+        let (vp, inv_vp, size) = self.viewport_matrices(ctx.camera);
+        let hit_scale = self.last_ui_ppp.max(1.0);
         if let Some(basis) = self.compute_gizmo_basis(ctx.camera)
-            && let Some(gh) =
-                hit_test_gizmo_oriented(&ray, &basis, self.arbitrator.tool(), Some(ctx.camera.pos))
+            && let Some(handle) = hit_test_gizmo_2d(
+                px,
+                &basis,
+                vp,
+                size,
+                ctx.camera.pos,
+                self.arbitrator.tool(),
+                hit_scale,
+            )
         {
-            self.hovered_gizmo_handle = Some(gh.handle);
+            self.hovered_gizmo_handle = Some(handle);
             self.hovered_owner = None;
             return;
         }
         self.hovered_gizmo_handle = None;
+        let Some(ray) = PickRay::from_screen_px(inv_vp, px, size) else {
+            self.hovered_owner = None;
+            return;
+        };
         let hits = ctx.renderer.pick_ray(ctx.assets, &ray, false);
         self.hovered_owner = hits.first().map(|h| h.owner);
     }
@@ -460,6 +477,7 @@ impl EditorRuntime {
             anchor_plane_pt,
             anchor_yaw_vec,
             current_yaw_delta: (handle == GizmoHandle::RotateYaw).then_some(0.0),
+            current_pos_delta: (handle != GizmoHandle::RotateYaw).then_some([0.0, 0.0, 0.0]),
         });
     }
 
@@ -485,6 +503,7 @@ impl EditorRuntime {
                 return;
             };
             drag.current_yaw_delta = sol.yaw_delta;
+            drag.current_pos_delta = sol.pos_delta;
             sol.entries
         };
         let scope = self.session.active_scope();
@@ -686,6 +705,20 @@ fn plane_normal_for_handle(basis: &GizmoBasis, handle: GizmoHandle) -> Option<Ve
 struct GizmoDragSolution {
     entries: Vec<(ObjectId, Transform3D)>,
     yaw_delta: Option<f32>,
+    pos_delta: Option<[f32; 3]>,
+}
+
+fn basis_pos_delta(
+    drag: &GizmoDragSession,
+    entries: &[(ObjectId, Transform3D)],
+) -> Option<[f32; 3]> {
+    let ((_, next), (_, init)) = entries.first().zip(drag.initial_transforms.first())?;
+    let d = Vec3::from_array(next.pos) - Vec3::from_array(init.pos);
+    Some([
+        d.dot(drag.basis.axes[0]),
+        d.dot(drag.basis.axes[1]),
+        d.dot(drag.basis.axes[2]),
+    ])
 }
 
 fn solve_gizmo_drag_entries(
@@ -697,7 +730,7 @@ fn solve_gizmo_drag_entries(
     if let Some(axis_dir) = axis_dir_for_handle(&drag.basis, handle) {
         let cur_s = solve_axis_drag(ray, drag.basis.origin, axis_dir)?;
         let delta = axis_dir * (cur_s - drag.anchor_scalar);
-        let entries = drag
+        let entries: Vec<(ObjectId, Transform3D)> = drag
             .initial_transforms
             .iter()
             .map(|&(id, tf)| {
@@ -709,15 +742,17 @@ fn solve_gizmo_drag_entries(
                 (id, next)
             })
             .collect();
+        let pos_delta = basis_pos_delta(drag, &entries);
         return Some(GizmoDragSolution {
             entries,
             yaw_delta: None,
+            pos_delta,
         });
     }
     if let Some(normal) = plane_normal_for_handle(&drag.basis, handle) {
         let cur_pt = solve_plane_drag(ray, drag.basis.origin, normal)?;
         let delta = cur_pt - drag.anchor_plane_pt;
-        let entries = drag
+        let entries: Vec<(ObjectId, Transform3D)> = drag
             .initial_transforms
             .iter()
             .map(|&(id, tf)| {
@@ -729,9 +764,11 @@ fn solve_gizmo_drag_entries(
                 (id, next)
             })
             .collect();
+        let pos_delta = basis_pos_delta(drag, &entries);
         return Some(GizmoDragSolution {
             entries,
             yaw_delta: None,
+            pos_delta,
         });
     }
     let raw_delta = solve_yaw_drag(ray, drag.basis.origin, drag.anchor_yaw_vec)?;
@@ -759,6 +796,7 @@ fn solve_gizmo_drag_entries(
     Some(GizmoDragSolution {
         entries,
         yaw_delta: Some(snapped_delta),
+        pos_delta: None,
     })
 }
 

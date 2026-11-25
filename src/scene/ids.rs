@@ -87,7 +87,7 @@ impl HouseSize {
             Self::Small => 300,
             Self::Medium => 450,
             Self::Large => 600,
-            Self::Apartment | Self::FcRoom => 100,
+            Self::Apartment | Self::FcRoom => 150,
         }
     }
 

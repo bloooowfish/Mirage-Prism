@@ -9,7 +9,7 @@ use crate::scene::lighting::{
 use crate::scene::{DrawItem, VfxInstance, eval_anim_chain};
 use anyhow::Result;
 use glam::Vec4;
-use physis::layer::{InstanceObject, LayerEntryData, ShadowMode};
+use physis::layer::{InstanceObject, LayerEntryData, ModelCollisionType, ShadowMode};
 use std::collections::HashMap;
 
 use physis::layer::{BgPartInstanceObject, LightInstanceObject, VfxInstanceObject};
@@ -62,7 +62,18 @@ impl SceneBuilder<'_> {
             ..
         } = node;
         let raw_path = bg.asset_path.value.as_str();
-        if raw_path.is_empty() || raw_path.contains("env_room") {
+        if raw_path.contains("env_room") {
+            return Ok(());
+        }
+        if raw_path.is_empty() {
+            if !is_furniture
+                && matches!(
+                    ctx.inherited.owner,
+                    SceneOwner::Shell | SceneOwner::Fixture(_)
+                )
+            {
+                self.collect_shell_pcb(bg, static_world);
+            }
             return Ok(());
         }
         let mdl_path = normalize_path(raw_path);
@@ -113,6 +124,9 @@ impl SceneBuilder<'_> {
         } else {
             ctx.inherited.owner
         };
+        if !is_furniture && matches!(item_owner, SceneOwner::Shell | SceneOwner::Fixture(_)) {
+            self.collect_shell_pcb(bg, eval_world);
+        }
 
         let cast_dir_shadow =
             bg.world_light_shadow_mode != ShadowMode::ForceOff && (meta.mdl_flags1 & 0x01) == 0;
@@ -160,6 +174,22 @@ impl SceneBuilder<'_> {
             tag,
         });
         Ok(())
+    }
+
+    fn collect_shell_pcb(&mut self, bg: &BgPartInstanceObject, world: glam::Mat4) {
+        if bg.collision_type != ModelCollisionType::Replace
+            || bg.collision_asset_path.value.is_empty()
+        {
+            return;
+        }
+        if let Some(pcb) = self.assets.load_pcb(&bg.collision_asset_path.value) {
+            self.shell_collision.append_pcb(
+                &pcb,
+                world,
+                bg.collision_attributes.material_id,
+                bg.collision_attributes.material_mask,
+            );
+        }
     }
 
     fn bg_material_overrides(

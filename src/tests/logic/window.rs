@@ -198,6 +198,8 @@ fn app_settings_defaults_and_json_roundtrip() {
     assert_eq!(defaults.interface.ui_language, None);
     assert_eq!(defaults.interface.game_language, None);
     assert_eq!(defaults.interface.ui_scale_override, None);
+    assert!(defaults.interface.show_validation_highlights);
+    assert!(!defaults.interface.strict_vanilla_validation);
     assert_eq!(defaults.camera.wheel_mode, WheelMode::FlySpeed);
     assert_eq!(defaults.camera.hfov_deg, None);
     assert_eq!(
@@ -241,6 +243,8 @@ fn app_settings_defaults_and_json_roundtrip() {
             ui_scale_override: Some(1.25),
             favorite_stains: vec![4, 12],
             favorite_furniture: vec![101, 202],
+            show_validation_highlights: false,
+            strict_vanilla_validation: true,
         },
         camera: CameraSettings {
             move_speed: 12.5,
@@ -289,6 +293,8 @@ fn app_settings_sanitizes_out_of_bounds_nan_and_duplicate_values() {
             ui_scale_override: Some(9.0),
             favorite_stains: vec![0, 5, 5, 9],
             favorite_furniture: vec![0, 77, 77, 88],
+            show_validation_highlights: false,
+            strict_vanilla_validation: true,
         },
         camera: CameraSettings {
             move_speed: f32::NAN,
@@ -307,6 +313,8 @@ fn app_settings_sanitizes_out_of_bounds_nan_and_duplicate_values() {
     assert_eq!(dirty.interface.ui_scale_override, Some(2.5));
     assert_eq!(dirty.interface.favorite_stains, vec![5, 9]);
     assert_eq!(dirty.interface.favorite_furniture, vec![77, 88]);
+    assert!(!dirty.interface.show_validation_highlights);
+    assert!(dirty.interface.strict_vanilla_validation);
     assert!((dirty.camera.move_speed - 6.0).abs() < 1e-6);
     assert_eq!(dirty.camera.hfov_deg, Some(120.0));
 }

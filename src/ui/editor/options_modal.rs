@@ -1172,6 +1172,80 @@ fn draw_interface_tab(
 ) {
     draw_language_card(ui, state, data, args.actions, lang);
     draw_scale_and_font_card(ui, state, data, args, lang);
+    draw_placement_validation_card(ui, data, args.actions, lang);
+}
+
+fn draw_placement_validation_card(
+    ui: &mut egui::Ui,
+    data: &EditorUiContext<'_>,
+    actions: &mut UiActions,
+    lang: UiLanguage,
+) {
+    section_card(
+        ui,
+        lang.pick("배치 검증", "Placement Rules", "配置ルール検証"),
+        None,
+        |ui| {
+            let mut show_highlights = data.show_validation_highlights;
+            if ui
+                .checkbox(
+                    &mut show_highlights,
+                    lang.pick(
+                        "뷰포트 배치 규칙 위반 강조",
+                        "Highlight placement violations in viewport",
+                        "ビューポートで配置ルール違反を強調表示",
+                    ),
+                )
+                .changed()
+            {
+                actions
+                    .editor_commands
+                    .push(EditorUiCommand::SetShowValidationHighlights(
+                        show_highlights,
+                    ));
+            }
+
+            ui.add_space(6.0);
+            let mut strict_vanilla = data.strict_vanilla_validation;
+            if ui
+                .checkbox(
+                    &mut strict_vanilla,
+                    lang.pick(
+                        "바닐라 엄격 배치 규칙 포함 (부양·벽뚫기 제외)",
+                        "Strict vanilla placement rules (no floating/wall-clip)",
+                        "バニラ厳格配置ルールを含める (浮かせ・壁抜け除外)",
+                    ),
+                )
+                .changed()
+            {
+                actions
+                    .editor_commands
+                    .push(EditorUiCommand::SetStrictVanillaValidation(strict_vanilla));
+            }
+
+            ui.add_space(6.0);
+            Frame::new()
+                .fill(GLASS_INPUT_BG)
+                .stroke(Stroke::new(1.0, GLASS_INPUT_STROKE))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(9, 7))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(lang.pick(
+                                "기본 모드에서는 부양 및 벽뚫기 배치를 유효한 배치로 허용합니다. 바닐라 엄격 규칙을 켜면 일반 배치 면이 없거나 벽 간섭이 있는 가구도 경고로 표시합니다.",
+                                "By default, floating and wall-clipping placements are treated as valid. Enable strict vanilla rules to also warn when items lack a standard placement surface or clip into walls.",
+                                "通常モードでは浮かせ・壁抜け配置を有効として扱います。バニラ厳格ルールを有効にすると、通常の配置面がない家具や壁干渉のある家具も警告表示されます。",
+                            ))
+                            .small()
+                            .color(GLASS_MUTED),
+                        )
+                        .wrap(),
+                    );
+                });
+        },
+    );
 }
 
 fn draw_language_card(

@@ -969,9 +969,9 @@ fn align_distribute_mirror_and_snap_transforms() {
 #[test]
 fn budget_policy_soft_warn_vs_enforce_limit() {
     let mut session = blank_session(HouseSize::Apartment);
-    assert_eq!(session.budget_status(ZoneScope::Interior).limit, 100);
+    assert_eq!(session.budget_status(ZoneScope::Interior).limit, 150);
 
-    for i in 0..90u64 {
+    for i in 0..135u64 {
         let id = session.document.allocate_object_id();
         session.document.interior.furniture.push(PlacedObject {
             id,
@@ -979,19 +979,19 @@ fn budget_policy_soft_warn_vs_enforce_limit() {
             ..PlacedObject::default()
         });
     }
-    let st90 = session.budget_status(ZoneScope::Interior);
-    assert_eq!(st90.used, 90);
-    assert!(st90.near_limit);
-    assert!(!st90.over_limit);
+    let st135 = session.budget_status(ZoneScope::Interior);
+    assert_eq!(st135.used, 135);
+    assert!(st135.near_limit);
+    assert!(!st135.over_limit);
 
-    for _ in 90..100 {
+    for _ in 135..150 {
         let id = session.document.allocate_object_id();
         session.document.interior.furniture.push(PlacedObject {
             id,
             ..PlacedObject::default()
         });
     }
-    // EnforceLimit rejects 101st object.
+    // EnforceLimit rejects 151st object.
     session.budget_policy = BudgetPolicy::EnforceLimit;
     assert!(
         session
@@ -999,14 +999,14 @@ fn budget_policy_soft_warn_vs_enforce_limit() {
             .is_err()
     );
 
-    // SoftWarn allows 101st object and flags over_limit.
+    // SoftWarn allows 151st object and flags over_limit.
     session.budget_policy = BudgetPolicy::SoftWarn;
     session
         .spawn_object(1, 1, Transform3D::default(), 11)
         .unwrap();
-    let st101 = session.budget_status(ZoneScope::Interior);
-    assert_eq!(st101.used, 101);
-    assert!(st101.over_limit);
+    let st151 = session.budget_status(ZoneScope::Interior);
+    assert_eq!(st151.used, 151);
+    assert!(st151.over_limit);
 
     // Hard safety cap blocks even under SoftWarn.
     while session.document.interior.furniture.len() < HARD_SAFETY_MAX_OBJECTS {
@@ -1633,9 +1633,9 @@ fn spawn_design_empty_single_item_and_atomic_slot_limit() {
     ));
     assert!(session.document.interior.groups.is_empty());
 
-    // EnforceLimit fails atomically without partial writes at 98/100 for a 3-item design.
+    // EnforceLimit fails atomically without partial writes at 148/150 for a 3-item design.
     session.budget_policy = BudgetPolicy::EnforceLimit;
-    while session.document.interior.furniture.len() < 98 {
+    while session.document.interior.furniture.len() < 148 {
         let id = session.document.allocate_object_id();
         session.document.interior.furniture.push(PlacedObject {
             id,
@@ -1662,7 +1662,7 @@ fn spawn_design_empty_single_item_and_atomic_slot_limit() {
     assert_eq!(session.selection, snap_sel);
     assert_eq!(session.history.current_revision(), snap_rev);
 
-    // Exact-fit 2-item design succeeds at 98/100.
+    // Exact-fit 2-item design succeeds at 148/150.
     let pair = build_design_from_objects(
         PresetId::new("pair").unwrap(),
         "Pair".to_owned(),
@@ -1677,5 +1677,5 @@ fn spawn_design_empty_single_item_and_atomic_slot_limit() {
     let (pair_ids, pair_gid, _) = session.spawn_design(&pair, [0.0; 3], 0.0, 40).unwrap();
     assert_eq!(pair_ids.len(), 2);
     assert!(pair_gid.is_some());
-    assert_eq!(session.document.interior.furniture.len(), 100);
+    assert_eq!(session.document.interior.furniture.len(), 150);
 }

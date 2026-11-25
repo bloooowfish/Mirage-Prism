@@ -180,8 +180,17 @@ fn create_msaa_rasterizer_state(
     rs.ok_or_else(|| anyhow!("CreateRasterizerState (outline MSAA) returned null"))
 }
 
+pub(crate) fn emit_colored_brackets(
+    batcher: &mut PrimitiveBatcher,
+    bmin: Vec3,
+    bmax: Vec3,
+    color: [u8; 4],
+) {
+    batcher.push_wire_aabb_brackets(bmin, bmax, color);
+}
+
 pub(crate) fn emit_hover_brackets(batcher: &mut PrimitiveBatcher, bmin: Vec3, bmax: Vec3) {
-    batcher.push_wire_aabb_brackets(bmin, bmax, HOVER_BRACKET_COLOR);
+    emit_colored_brackets(batcher, bmin, bmax, HOVER_BRACKET_COLOR);
 }
 
 impl OutlinePass {

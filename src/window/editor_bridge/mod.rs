@@ -31,18 +31,24 @@ use crate::editor::delta::SceneDelta;
 use crate::editor::designs::{
     CustomDesign, DesignRepository, DesignSummary, instantiate_design_item_transform,
 };
-use crate::editor::document::{PresetDocument, Transform3D};
+use crate::editor::document::{PlacedObject, PresetDocument, Transform3D};
 use crate::editor::gizmo::GizmoBasis;
 use crate::editor::repo::{PresetRepository, current_unix_seconds};
 use crate::editor::scene_adapter::SceneInput;
 use crate::editor::transforms::{CoordSpace, selection_centroid};
+use crate::editor::validation::{
+    ValidationIssueKind, ValidationOptions, ValidationReport, ValidationSeverity, validate_preset,
+    validate_single_candidate,
+};
 use crate::renderer::camera::Camera;
 use crate::renderer::editor_overlay::{EditorOverlayFrame, GhostPreviewSpec, GhostVisualStatus};
 use crate::renderer::{RenderOptions, Renderer};
-use crate::scene::ids::{ObjectId, SceneOwner};
+use crate::scene::ids::{ObjectId, SceneOwner, ZoneScope};
 use crate::settings::AppSettings;
 use crate::ui::UiOverlay;
-use crate::ui::editor::{EditorUiState, PendingUnsavedAction, RecoveryPromptState};
+use crate::ui::editor::{
+    EditorUiState, GizmoOverlayState, PendingUnsavedAction, RecoveryPromptState,
+};
 use crate::ui::icon_atlas::{ICON_SIZE, IconAtlasCache};
 
 const MAX_ICON_UPLOADS_PER_FRAME: usize = 6;
@@ -61,6 +67,7 @@ pub(super) struct GizmoDragSession {
     pub anchor_plane_pt: Vec3,
     pub anchor_yaw_vec: Vec3,
     pub current_yaw_delta: Option<f32>,
+    pub current_pos_delta: Option<[f32; 3]>,
 }
 
 #[derive(Clone, Copy)]
@@ -138,6 +145,10 @@ pub(super) struct EditorRuntime {
     pub coord_space: CoordSpace,
     pub show_light_helpers: bool,
     pub show_snap_grid: bool,
+    pub show_validation_highlights: bool,
+    pub strict_vanilla_validation: bool,
+    pub(in crate::window) cached_validation: ValidationReport,
+    cached_validation_key: Option<(u64, ZoneScope, bool, bool, usize)>,
     pub frame_index: u64,
     start_instant: Instant,
     pub last_mouse_px: [f32; 2],
@@ -155,6 +166,7 @@ pub(super) struct EditorRuntime {
     autosave: AutosaveTracker,
     pub last_click_hits: Vec<ObjectId>,
     pub last_viewport_size: [u32; 2],
+    pub last_ui_ppp: f32,
     pub active_gesture_ids: Vec<ObjectId>,
 }
 
@@ -209,6 +221,10 @@ impl EditorRuntime {
             coord_space: CoordSpace::World,
             show_light_helpers: false,
             show_snap_grid: false,
+            show_validation_highlights: settings.interface.show_validation_highlights,
+            strict_vanilla_validation: settings.interface.strict_vanilla_validation,
+            cached_validation: ValidationReport::default(),
+            cached_validation_key: None,
             frame_index: 0,
             start_instant: Instant::now(),
             last_mouse_px: [0.0, 0.0],
@@ -226,6 +242,7 @@ impl EditorRuntime {
             autosave,
             last_click_hits: Vec::new(),
             last_viewport_size: [width.max(1), height.max(1)],
+            last_ui_ppp: 1.0,
             active_gesture_ids: Vec::new(),
         }
     }
@@ -349,7 +366,52 @@ impl EditorRuntime {
         ))
     }
 
-    pub(super) fn build_overlay_frame(&self, camera: &Camera) -> EditorOverlayFrame {
+    pub(super) fn build_gizmo_overlay_state(&self, camera: &Camera) -> Option<GizmoOverlayState> {
+        if self.arbitrator.mode() != WorkspaceMode::Edit {
+            return None;
+        }
+        let basis = self.compute_gizmo_basis(camera)?;
+        let (vp, _, _) = self.viewport_matrices(camera);
+        let drag = self.active_gizmo_drag.as_ref();
+        Some(GizmoOverlayState {
+            basis,
+            vp,
+            camera_pos: camera.pos,
+            tool: self.arbitrator.tool(),
+            hovered: self.hovered_gizmo_handle,
+            active: drag.map(|d| d.handle),
+            rotate_delta_rad: drag.and_then(|d| d.current_yaw_delta),
+            pos_delta: drag.and_then(|d| d.current_pos_delta),
+        })
+    }
+
+    pub(in crate::window) fn refresh_validation(&mut self, renderer: &Renderer) {
+        let scope = self.session.active_scope();
+        let rev = self.session.history.current_revision();
+        let has_catalog = self.catalog.is_some();
+        let strict = self.strict_vanilla_validation;
+        let tri_count = renderer.shell_collision().triangles.len();
+        let key = (rev, scope, has_catalog, strict, tri_count);
+        if self.cached_validation_key == Some(key) {
+            return;
+        }
+        self.cached_validation = validate_preset(
+            &self.session.document,
+            scope,
+            self.catalog.as_deref(),
+            Some(renderer.shell_collision()),
+            ValidationOptions {
+                strict_vanilla: strict,
+            },
+        );
+        self.cached_validation_key = Some(key);
+    }
+
+    pub(super) fn build_overlay_frame(
+        &self,
+        camera: &Camera,
+        renderer: &Renderer,
+    ) -> EditorOverlayFrame {
         if self.arbitrator.mode() != WorkspaceMode::Edit {
             return EditorOverlayFrame::default();
         }
@@ -361,7 +423,22 @@ impl EditorRuntime {
             .iter()
             .map(|&id| SceneOwner::Placed(id))
             .collect();
-        let ghosts = self.build_ghost_overlay_specs();
+        let mut error_owners = Vec::new();
+        let mut warning_owners = Vec::new();
+        if self.show_validation_highlights {
+            for (&id, val) in &self.cached_validation.per_object {
+                let owner = SceneOwner::Placed(id);
+                if selected_owners.contains(&owner) {
+                    continue;
+                }
+                match val.worst {
+                    ValidationSeverity::Error => error_owners.push(owner),
+                    ValidationSeverity::Warning => warning_owners.push(owner),
+                    ValidationSeverity::Ok => {}
+                }
+            }
+        }
+        let ghosts = self.build_ghost_overlay_specs(renderer);
         let show_grid =
             self.show_snap_grid || self.active_gizmo_drag.is_some() || !ghosts.is_empty();
         let grid_y = show_grid.then_some(if let Some(h) = self.ghost_hover {
@@ -373,16 +450,10 @@ impl EditorRuntime {
         });
         EditorOverlayFrame {
             active: true,
-            tool: self.arbitrator.tool(),
-            gizmo_basis,
-            hovered_handle: self.hovered_gizmo_handle,
-            active_handle: self.active_gizmo_drag.as_ref().map(|d| d.handle),
-            rotate_delta_rad: self
-                .active_gizmo_drag
-                .as_ref()
-                .and_then(|d| d.current_yaw_delta),
             selected_owners,
             hovered_owner: self.hovered_owner,
+            error_owners,
+            warning_owners,
             grid_y,
             grid_step: self.session.snap.grid_step.unwrap_or(0.25),
             ghosts,
@@ -395,7 +466,7 @@ impl EditorRuntime {
         self.designs = self.design_repo.list(Some(self.session.active_scope()));
     }
 
-    fn build_ghost_overlay_specs(&self) -> Vec<GhostPreviewSpec> {
+    fn build_ghost_overlay_specs(&self, renderer: &Renderer) -> Vec<GhostPreviewSpec> {
         let Some(ghost) = self.active_ghost() else {
             return Vec::new();
         };
@@ -404,43 +475,82 @@ impl EditorRuntime {
         };
         let scope = self.session.active_scope();
         let budget = self.session.budget_status(scope);
+        let existing = self.session.document.scope_objects(scope);
+        let size = self.session.document.shell.size;
+        let shell_col = Some(renderer.shell_collision());
+        let val_opts = ValidationOptions {
+            strict_vanilla: self.strict_vanilla_validation,
+        };
+        let sentinel_id = ObjectId::new(u64::MAX).expect("u64::MAX is non-zero");
+
         if let Some(design) = &self.armed_design {
             let over_limit = budget.used.saturating_add(design.items.len()) > budget.limit;
-            let status = if !hover.valid {
-                GhostVisualStatus::Invalid
-            } else if over_limit {
-                GhostVisualStatus::OverLimit
-            } else {
-                GhostVisualStatus::Valid
-            };
             let anchor = hover.world_pos.to_array();
             return design
                 .items
                 .iter()
-                .map(|item| GhostPreviewSpec {
-                    catalog_id: item.catalog_id,
-                    scope,
-                    world: instantiate_design_item_transform(item, anchor, ghost.yaw_rad).to_mat4(),
-                    status,
+                .map(|item| {
+                    let tf = instantiate_design_item_transform(item, anchor, ghost.yaw_rad);
+                    let status = if !hover.valid {
+                        GhostVisualStatus::Invalid
+                    } else {
+                        let candidate = PlacedObject {
+                            id: sentinel_id,
+                            catalog_id: item.catalog_id,
+                            item_id: item.item_id,
+                            transform: tf,
+                            ..PlacedObject::default()
+                        };
+                        let val = validate_single_candidate(
+                            &candidate,
+                            existing,
+                            scope,
+                            size,
+                            self.catalog.as_deref(),
+                            shell_col,
+                            val_opts,
+                        );
+                        ghost_status_from_validation(&val, over_limit)
+                    };
+                    GhostPreviewSpec {
+                        catalog_id: item.catalog_id,
+                        scope,
+                        world: tf.to_mat4(),
+                        status,
+                    }
                 })
                 .collect();
         }
-        let status = if !hover.valid {
-            GhostVisualStatus::Invalid
-        } else if budget.over_limit {
-            GhostVisualStatus::OverLimit
-        } else {
-            GhostVisualStatus::Valid
-        };
-        let world = Transform3D {
+
+        let tf = Transform3D {
             pos: hover.world_pos.to_array(),
             rotation_rad: ghost.yaw_rad,
-        }
-        .to_mat4();
+        };
+        let status = if !hover.valid {
+            GhostVisualStatus::Invalid
+        } else {
+            let candidate = PlacedObject {
+                id: sentinel_id,
+                catalog_id: ghost.catalog_id as u16,
+                item_id: self.ghost_item_id,
+                transform: tf,
+                ..PlacedObject::default()
+            };
+            let val = validate_single_candidate(
+                &candidate,
+                existing,
+                scope,
+                size,
+                self.catalog.as_deref(),
+                shell_col,
+                val_opts,
+            );
+            ghost_status_from_validation(&val, budget.over_limit)
+        };
         vec![GhostPreviewSpec {
             catalog_id: ghost.catalog_id as u16,
             scope,
-            world,
+            world: tf.to_mat4(),
             status,
         }]
     }
@@ -571,6 +681,7 @@ impl EditorRuntime {
         self.ghost_hover = None;
         self.ghost_hover_dirty = false;
         self.armed_design = None;
+        self.cached_validation_key = None;
         self.refresh_designs();
         self.ui_state
             .set_recovery_prompt(recovery.map(|rec| RecoveryPromptState {
@@ -675,5 +786,33 @@ impl EditorRuntime {
         let half_sin = (camera.fov_y_rad * 0.5).sin().max(0.2);
         let dist = (radius / half_sin * 1.35).clamp(1.2, 40.0);
         camera.pos = center - camera.forward() * dist;
+    }
+}
+
+fn ghost_status_from_validation(
+    val: &crate::editor::validation::ObjectValidation,
+    budget_over_limit: bool,
+) -> GhostVisualStatus {
+    let has_hard_error = val.issues.iter().any(|issue| {
+        issue.severity == ValidationSeverity::Error
+            && !matches!(
+                issue.kind,
+                ValidationIssueKind::TotalSlotLimitExceeded { .. }
+            )
+    });
+    if has_hard_error {
+        return GhostVisualStatus::Invalid;
+    }
+    let over_limit = budget_over_limit
+        || val.issues.iter().any(|issue| {
+            matches!(
+                issue.kind,
+                ValidationIssueKind::TotalSlotLimitExceeded { .. }
+            )
+        });
+    if over_limit {
+        GhostVisualStatus::OverLimit
+    } else {
+        GhostVisualStatus::Valid
     }
 }

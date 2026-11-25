@@ -60,6 +60,7 @@ fn make_furniture(spec: FurnitureSpec<'_>) -> FurnitureEntry {
         has_sgb_light: false,
         has_lightshaft: false,
         special: spec.special,
+        pile_limit_id: 0,
         dye_count: spec.dye_count,
         destroy_on_removal: matches!(spec.special, SpecialBehavior::Food),
         allow_storeroom: !matches!(spec.special, SpecialBehavior::NpcPermit { .. }),

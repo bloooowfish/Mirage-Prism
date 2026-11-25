@@ -9,6 +9,7 @@ use crate::assets::{GameAssets, normalize_path, yard_sgb_path};
 use crate::db::{FurnitureRow, StoredHouseInterior};
 use crate::editor::delta::ObjectBuildSpec;
 use crate::editor::scene_adapter::SceneInputObject;
+use crate::scene::collision::ShellCollisionData;
 use crate::scene::ids::{FixtureSlot, ObjectId, SceneOwner, ZoneScope};
 use crate::scene::lighting::{
     classify_interior_layer, classify_interior_layer_slot, extract_light_post_color_flags,
@@ -106,6 +107,7 @@ pub(super) struct SceneBuilder<'a> {
     sgb_cache: HashMap<(String, u8, bool), CachedSgb>,
     bounds_min: Vec3,
     bounds_max: Vec3,
+    pub(super) shell_collision: ShellCollisionData,
     invisible_bg_parts: usize,
     pub(super) light_clips: LightClipsRef<'a>,
 }
@@ -125,6 +127,7 @@ impl<'a> SceneBuilder<'a> {
             sgb_cache: HashMap::new(),
             bounds_min: Vec3::splat(f32::INFINITY),
             bounds_max: Vec3::splat(f32::NEG_INFINITY),
+            shell_collision: ShellCollisionData::default(),
             invisible_bg_parts: 0,
             light_clips: LightClipsRef::Owned(LightClipTable::default()),
         }
@@ -148,6 +151,7 @@ impl<'a> SceneBuilder<'a> {
             sgb_cache: HashMap::new(),
             bounds_min: Vec3::splat(f32::INFINITY),
             bounds_max: Vec3::splat(f32::NEG_INFINITY),
+            shell_collision: ShellCollisionData::default(),
             invisible_bg_parts: 0,
             light_clips: LightClipsRef::Borrowed(light_clips),
         }
@@ -230,6 +234,8 @@ impl<'a> SceneBuilder<'a> {
             unique_mdls.into_iter().collect(),
             unique_mtrl_variants.into_iter().collect(),
         );
+        let mut shell_collision = self.shell_collision;
+        shell_collision.finalize_bounds(bounds_min, bounds_max);
         Scene {
             draw_items: self.draw_items,
             point_lights: self.point_lights,
@@ -241,6 +247,7 @@ impl<'a> SceneBuilder<'a> {
             weather_catalog,
             bounds_min,
             bounds_max,
+            shell_collision,
             territory_id,
             default_light_level,
             default_enable_ssao,

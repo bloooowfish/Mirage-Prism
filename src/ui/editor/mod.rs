@@ -3,6 +3,7 @@ pub mod designs_drawer;
 pub mod dye_picker;
 pub mod fixtures_drawer;
 pub(crate) mod floating_hud;
+mod gizmo_overlay;
 pub mod icons;
 pub mod inspector_panel;
 pub mod options_modal;
@@ -10,6 +11,9 @@ pub mod outliner_drawer;
 pub mod presets_drawer;
 pub mod top_bar;
 pub mod ui_prefs;
+pub mod validation_text;
+
+pub use self::gizmo_overlay::GizmoOverlayState;
 
 use egui::{
     Color32, CornerRadius, FontId, Frame, Margin, Pos2, Rect, Stroke, TextStyle, TextureId, Vec2,
@@ -27,6 +31,7 @@ use crate::editor::document::{PlacedObject, PresetId, Transform3D};
 use crate::editor::repo::{PresetRepository, PresetSort, TrashEntry};
 use crate::editor::selection::SelectionMode;
 use crate::editor::transforms::{AlignMode, Axis, CoordSpace, RotationPivot, SnapSettings};
+use crate::editor::validation::ValidationReport;
 use crate::i18n::{UiLanguage, detect_system_ui_language};
 use crate::renderer::RenderOptions;
 use crate::scene::ids::{GroupId, HouseSize, HousingDistrict, ObjectId, ZoneScope};
@@ -61,6 +66,7 @@ pub(crate) const GLASS_ACCENT: Color32 = Color32::from_rgb(92, 178, 255);
 pub(crate) const GLASS_AMBER: Color32 = Color32::from_rgb(245, 185, 76);
 pub(crate) const GLASS_SOFT_ORANGE: Color32 = Color32::from_rgb(255, 134, 72);
 pub(crate) const GLASS_DANGER: Color32 = Color32::from_rgb(235, 92, 92);
+pub(crate) const GLASS_OK: Color32 = Color32::from_rgb(108, 212, 138);
 pub(crate) const GLASS_MUTED: Color32 = Color32::from_rgb(154, 164, 184);
 pub(crate) const GLASS_TEXT: Color32 = Color32::from_rgb(232, 237, 246);
 pub(crate) const GLASS_PLACEHOLDER: Color32 = rgba_glass(30, 36, 48, 145);
@@ -156,6 +162,7 @@ pub enum OutlinerFilter {
     All,
     Hidden,
     Locked,
+    Issues,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -769,8 +776,12 @@ pub struct EditorUiContext<'a> {
     pub env_locks: EnvUiLocks,
     pub show_light_helpers: bool,
     pub show_snap_grid: bool,
+    pub validation: Option<&'a ValidationReport>,
+    pub show_validation_highlights: bool,
+    pub strict_vanilla_validation: bool,
     pub dpi_scale: f32,
     pub status_toast: Option<&'a str>,
+    pub gizmo_overlay: Option<GizmoOverlayState>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -783,6 +794,8 @@ pub enum EditorUiCommand {
     SetActiveScope(ZoneScope),
     SetShowLightHelpers(bool),
     SetShowSnapGrid(bool),
+    SetShowValidationHighlights(bool),
+    SetStrictVanillaValidation(bool),
     SetUiScale(Option<f32>),
     SetUiLanguage(UiLanguage),
     SetWheelMode(WheelMode),
@@ -994,6 +1007,9 @@ pub fn draw_editor_workspace(
     apply_font_size_to_context(ctx, state.font_size_px);
 
     let mut commands = Vec::new();
+    if let Some(gizmo) = &data.gizmo_overlay {
+        gizmo_overlay::draw_gizmo_overlay(ctx, viewport_rect, gizmo);
+    }
     let hud = floating_hud::draw_floating_hud_measured(
         ctx,
         state,

@@ -64,6 +64,8 @@ impl EditorRuntime {
             | EditorUiCommand::SetActiveScope(_)
             | EditorUiCommand::SetShowLightHelpers(_)
             | EditorUiCommand::SetShowSnapGrid(_)
+            | EditorUiCommand::SetShowValidationHighlights(_)
+            | EditorUiCommand::SetStrictVanillaValidation(_)
             | EditorUiCommand::SetUiScale(_)
             | EditorUiCommand::SetUiLanguage(_)
             | EditorUiCommand::SetWheelMode(_)
@@ -175,6 +177,16 @@ impl EditorRuntime {
             }
             EditorUiCommand::SetShowLightHelpers(v) => self.show_light_helpers = v,
             EditorUiCommand::SetShowSnapGrid(v) => self.show_snap_grid = v,
+            EditorUiCommand::SetShowValidationHighlights(v) => {
+                self.show_validation_highlights = v;
+                env.settings.interface.show_validation_highlights = v;
+                *env.settings_save_now = true;
+            }
+            EditorUiCommand::SetStrictVanillaValidation(v) => {
+                self.strict_vanilla_validation = v;
+                env.settings.interface.strict_vanilla_validation = v;
+                *env.settings_save_now = true;
+            }
             EditorUiCommand::SetUiScale(scale) => {
                 self.ui_state.ui_scale_override = scale;
                 env.ui.set_ui_scale_override(scale);
@@ -274,6 +286,8 @@ impl EditorRuntime {
             .set_font_size_px(defaults.interface.font_size_px);
         self.ui_state.ui_scale_override = defaults.interface.ui_scale_override;
         self.ui_state.wheel_mode = defaults.camera.wheel_mode;
+        self.show_validation_highlights = defaults.interface.show_validation_highlights;
+        self.strict_vanilla_validation = defaults.interface.strict_vanilla_validation;
         env.ui
             .set_ui_scale_override(defaults.interface.ui_scale_override);
 

@@ -10,6 +10,7 @@ use crate::catalog::types::{
 };
 use crate::editor::document::{PlacedObject, Transform3D, normalize_yaw};
 use crate::editor::transforms::{AlignMode, Axis, CoordSpace, RotationPivot};
+use crate::editor::validation::{ValidationIssue, ValidationSeverity};
 use crate::i18n::UiLanguage;
 use crate::scene::ids::{ObjectId, ZoneScope};
 
@@ -18,6 +19,7 @@ use super::icons::{
     IconKind, dropdown_box_button, frameless_icon_button, paint_icon, paint_inline_icon_label,
     selectable_icon_button,
 };
+use super::validation_text::{format_validation_issue, issue_prefix};
 use super::{
     ActiveMultiDrag, ActiveSingleDrag, EditorUiCommand, EditorUiContext, EditorUiState,
     GLASS_ACCENT, GLASS_AMBER, GLASS_DANGER, GLASS_MUTED, GLASS_TEXT, draw_icon_tile,
@@ -794,12 +796,87 @@ fn draw_single_inspector(
     let is_locked = is_object_effectively_locked(obj, data, scope);
 
     draw_single_header_card(ui, obj, entry.as_ref(), is_locked, state, data, commands);
+    if let Some(report) = data.validation {
+        let issues = report.issues_for(obj.id);
+        if !issues.is_empty() {
+            ui.add_space(6.0);
+            draw_single_validation_card(
+                ui,
+                report.severity_for(obj.id),
+                issues,
+                scope,
+                state.ui_lang,
+                data,
+            );
+        }
+    }
     ui.add_space(6.0);
     draw_single_transform_card(ui, obj, is_locked, state, data, commands);
     ui.add_space(6.0);
     draw_single_stain_card(ui, obj, entry.as_ref(), is_locked, state, data, commands);
     ui.add_space(6.0);
     draw_single_special_card(ui, obj, entry.as_ref(), is_locked, state, data, commands);
+}
+
+fn draw_single_validation_card(
+    ui: &mut egui::Ui,
+    worst: ValidationSeverity,
+    issues: &[ValidationIssue],
+    scope: ZoneScope,
+    lang: UiLanguage,
+    data: &EditorUiContext<'_>,
+) {
+    let (fill, stroke, title, title_col) = match worst {
+        ValidationSeverity::Error => (
+            Color32::from_rgba_unmultiplied(64, 22, 26, 200),
+            Color32::from_rgba_unmultiplied(235, 92, 92, 130),
+            lang.pick(
+                "배치 규칙 위반",
+                "Placement Rule Violation",
+                "配置ルール違反",
+            ),
+            GLASS_DANGER,
+        ),
+        ValidationSeverity::Warning | ValidationSeverity::Ok => (
+            Color32::from_rgba_unmultiplied(62, 46, 18, 200),
+            Color32::from_rgba_unmultiplied(245, 185, 76, 130),
+            lang.pick("배치 주의사항", "Placement Warning", "配置の注意事項"),
+            GLASS_AMBER,
+        ),
+    };
+    Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, stroke))
+        .corner_radius(CornerRadius::same(7))
+        .inner_margin(Margin::symmetric(8, 7))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.add(egui::Label::new(RichText::new(title).small().strong().color(title_col)).wrap());
+            for issue in issues {
+                let prefix = issue_prefix(issue.severity);
+                let col = match issue.severity {
+                    ValidationSeverity::Error => GLASS_DANGER,
+                    ValidationSeverity::Warning => GLASS_AMBER,
+                    ValidationSeverity::Ok => GLASS_TEXT,
+                };
+                let detail = format_validation_issue(
+                    issue,
+                    lang,
+                    data.catalog,
+                    scope,
+                    &data.session.document,
+                );
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("{prefix} {detail}"))
+                            .small()
+                            .color(col),
+                    )
+                    .wrap(),
+                );
+            }
+        });
 }
 
 fn is_object_effectively_locked(

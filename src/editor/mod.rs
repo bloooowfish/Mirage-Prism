@@ -11,6 +11,7 @@ pub mod repo;
 pub mod scene_adapter;
 pub mod selection;
 pub mod transforms;
+pub mod validation;
 
 use anyhow::{Result, bail};
 

@@ -1,6 +1,13 @@
+mod screen_2d;
+
 use std::f32::consts::PI;
 
 use glam::{Quat, Vec3};
+
+pub use self::screen_2d::{
+    ProjectedGizmo2D, ProjectedGizmoAxis2D, ProjectedGizmoPlane2D, hit_test_gizmo_2d,
+    project_gizmo_2d, project_world_to_viewport,
+};
 
 use crate::editor::picking::PickRay;
 use crate::window::arbitration::{EditTool, GizmoHandle};

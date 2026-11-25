@@ -1,15 +1,14 @@
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
-use glam::{Quat, Vec3};
+use glam::{Mat4, Quat, Vec3};
 
 use crate::editor::gizmo::{
     AXIS_TIP, GIZMO_SCALE_FACTOR, GIZMO_SCALE_MAX, GIZMO_SCALE_MIN, GizmoBasis, ROTATE_RING_RADIUS,
-    ROTATE_TUBE_RADIUS, hit_test_gizmo, hit_test_gizmo_oriented, solve_axis_drag, solve_plane_drag,
-    solve_yaw_drag,
+    ROTATE_TUBE_RADIUS, hit_test_gizmo, hit_test_gizmo_2d, hit_test_gizmo_oriented,
+    project_gizmo_2d, project_world_to_viewport, solve_axis_drag, solve_plane_drag, solve_yaw_drag,
 };
 use crate::editor::picking::PickRay;
-use crate::renderer::editor_overlay::gizmo::{GizmoDrawInput, emit_gizmo};
-use crate::renderer::editor_overlay::primitives::PrimitiveBatcher;
+use crate::renderer::camera::Camera;
 use crate::window::arbitration::{EditTool, GizmoHandle};
 
 fn unit_basis(origin: Vec3) -> GizmoBasis {
@@ -426,129 +425,229 @@ fn solve_yaw_drag_exact_sign_and_full_quadrant_wrap() {
     assert!(solve_yaw_drag(&grazing, origin, Vec3::Z).is_none());
 }
 
+fn test_camera_vp(cam_pos: Vec3, target: Vec3, size: [f32; 2]) -> (Camera, Mat4) {
+    let camera = Camera::look_at(cam_pos, target);
+    let aspect = size[0] / size[1];
+    let vp = camera.projection_matrix(aspect) * camera.view_matrix();
+    (camera, vp)
+}
+
 #[test]
-fn emit_unified_gizmo_draws_arrows_planes_yaw_ring_and_active_axis_guide() {
-    assert_eq!(EditTool::default(), EditTool::Move);
-    let basis = unit_basis(Vec3::new(1.0, 2.0, 3.0));
-    let cam = Vec3::new(4.0, 5.0, 7.0);
+fn project_world_to_viewport_maps_screen_axes_and_guards_behind_camera() {
+    let size = [1280.0, 720.0];
+    let (camera, vp) = test_camera_vp(Vec3::new(0.0, 0.0, 5.0), Vec3::ZERO, size);
 
-    // EditTool::Select emits no geometry.
-    let mut select_batch = PrimitiveBatcher::default();
-    emit_gizmo(
-        &mut select_batch,
-        &GizmoDrawInput {
-            basis: &basis,
-            tool: EditTool::Select,
-            camera_pos: cam,
-            hovered: None,
-            active: None,
-            rotate_delta_rad: None,
-        },
-    );
-    assert!(select_batch.is_empty());
+    // Target along forward axis lands at exact viewport center.
+    let center = project_world_to_viewport(vp, size, Vec3::ZERO).expect("center projects");
+    assert!((center[0] - 640.0).abs() < 1e-2);
+    assert!((center[1] - 360.0).abs() < 1e-2);
 
-    // EditTool::Rotate standalone reference counts.
-    let mut rotate_only = PrimitiveBatcher::default();
-    emit_gizmo(
-        &mut rotate_only,
-        &GizmoDrawInput {
-            basis: &basis,
-            tool: EditTool::Rotate,
-            camera_pos: cam,
-            hovered: None,
-            active: None,
-            rotate_delta_rad: None,
-        },
-    );
-    assert!(!rotate_only.triangles.is_empty());
+    // +X is right (larger px_x), +Y is up (smaller px_y in screen coords).
+    let right = project_world_to_viewport(vp, size, Vec3::new(1.0, 0.0, 0.0)).expect("+X right");
+    assert!(right[0] > center[0] + 10.0);
+    assert!((right[1] - center[1]).abs() < 1e-2);
 
-    // EditTool::Move (Unified Gizmo) emits BOTH move arrows/planes AND the yaw rotation ring!
-    let mut unified_idle = PrimitiveBatcher::default();
-    emit_gizmo(
-        &mut unified_idle,
-        &GizmoDrawInput {
-            basis: &basis,
-            tool: EditTool::Move,
-            camera_pos: cam,
-            hovered: None,
-            active: None,
-            rotate_delta_rad: None,
-        },
-    );
-    assert!(
-        unified_idle.triangles.len() > rotate_only.triangles.len() + 300,
-        "unified gizmo must emit arrows + planes + yaw ring together"
-    );
-    // Ring teal-emerald color AND all 3 axis colors are present in idle unified gizmo.
-    assert!(
-        unified_idle
-            .triangles
-            .iter()
-            .any(|v| v.color == [72, 214, 152, 255])
-    );
-    assert!(
-        unified_idle
-            .triangles
-            .iter()
-            .any(|v| v.color == [235, 76, 76, 255])
-    );
-    assert!(
-        unified_idle
-            .triangles
-            .iter()
-            .any(|v| v.color == [82, 214, 102, 255])
-    );
-    assert!(
-        unified_idle
-            .triangles
-            .iter()
-            .any(|v| v.color == [78, 146, 248, 255])
-    );
-    // Idle unified gizmo has 3 plane borders (12 lines) + 8 ring ticks = 20 lines (40 vertices) and no extended guide line.
-    assert_eq!(unified_idle.lines.len(), 40);
+    let up = project_world_to_viewport(vp, size, Vec3::new(0.0, 1.0, 0.0)).expect("+Y up");
+    assert!((up[0] - center[0]).abs() < 1e-2);
+    assert!(up[1] < center[1] - 10.0);
 
-    // Active axis drag emits the extended -5s..+5s axis guide line (alpha 150) for X, Y, Z.
-    for (handle, axis, expected_rgb) in [
-        (GizmoHandle::AxisX, Vec3::X, [235, 76, 76]),
-        (GizmoHandle::AxisY, Vec3::Y, [82, 214, 102]),
-        (GizmoHandle::AxisZ, Vec3::Z, [78, 146, 248]),
-    ] {
-        let mut active_batch = PrimitiveBatcher::default();
-        emit_gizmo(
-            &mut active_batch,
-            &GizmoDrawInput {
-                basis: &basis,
-                tool: EditTool::Move,
-                camera_pos: cam,
-                hovered: Some(handle),
-                active: Some(handle),
-                rotate_delta_rad: None,
-            },
-        );
-        assert_eq!(active_batch.lines.len(), unified_idle.lines.len() + 2);
-        let p0 = Vec3::from_array(active_batch.lines[0].pos);
-        let p1 = Vec3::from_array(active_batch.lines[1].pos);
-        assert!((p0 - (basis.origin - axis * 5.0)).length() < 1e-4);
-        assert!((p1 - (basis.origin + axis * 5.0)).length() < 1e-4);
-        assert_eq!(
-            active_batch.lines[0].color,
-            [expected_rgb[0], expected_rgb[1], expected_rgb[2], 150]
+    // Point behind the camera and invalid inputs return None cleanly.
+    let behind = camera.pos - camera.forward() * 2.0;
+    assert!(project_world_to_viewport(vp, size, behind).is_none());
+    assert!(project_world_to_viewport(vp, [0.0, 720.0], Vec3::ZERO).is_none());
+    assert!(project_world_to_viewport(vp, size, Vec3::splat(f32::NAN)).is_none());
+}
+
+#[test]
+fn project_gizmo_2d_emits_axes_camera_facing_planes_and_yaw_ring() {
+    let size = [1280.0, 720.0];
+    let origin = Vec3::new(1.0, 0.5, -1.0);
+    let cam_pos = origin + Vec3::new(3.5, 2.5, 4.5);
+    let (camera, vp) = test_camera_vp(cam_pos, origin, size);
+    let basis = GizmoBasis::new(origin, None, camera.pos, camera.fov_y_rad);
+
+    let proj = project_gizmo_2d(&basis, vp, size, camera.pos).expect("gizmo projects");
+    assert!((proj.origin_px[0] - 640.0).abs() < 1e-1);
+    assert!((proj.origin_px[1] - 360.0).abs() < 1e-1);
+    assert_eq!(proj.axes.len(), 3);
+    assert_eq!(proj.planes.len(), 3);
+    assert_eq!(proj.yaw_ring.len(), 49);
+    assert_eq!(proj.yaw_ticks.len(), 8);
+    assert!(proj.yaw_ring.iter().all(Option::is_some));
+
+    // All three camera-facing plane quads have substantial non-zero screen area in oblique view.
+    for plane in &proj.planes {
+        assert!(
+            plane.signed_area.abs() > 24.0,
+            "expected visible area for {:?}, got {}",
+            plane.handle,
+            plane.signed_area
         );
     }
 
-    // Active RotateYaw drag with non-zero delta emits the golden angle-delta wedge.
-    let mut active_rot = PrimitiveBatcher::default();
-    emit_gizmo(
-        &mut active_rot,
-        &GizmoDrawInput {
-            basis: &basis,
-            tool: EditTool::Move,
-            camera_pos: cam,
-            hovered: Some(GizmoHandle::RotateYaw),
-            active: Some(GizmoHandle::RotateYaw),
-            rotate_delta_rad: Some(0.8),
-        },
+    // Ring wraps seamlessly (point 0 == point 48).
+    let p0 = proj.yaw_ring[0].expect("ring start");
+    let p48 = proj.yaw_ring[48].expect("ring end");
+    assert!((p0[0] - p48[0]).abs() < 1e-2 && (p0[1] - p48[1]).abs() < 1e-2);
+
+    // Behind-camera gizmo origin returns None.
+    let behind_basis = GizmoBasis::new(
+        camera.pos - camera.forward() * 3.0,
+        None,
+        camera.pos,
+        camera.fov_y_rad,
     );
-    assert!(active_rot.triangles.len() > unified_idle.triangles.len());
-    assert!(active_rot.lines.len() > unified_idle.lines.len());
+    assert!(project_gizmo_2d(&behind_basis, vp, size, camera.pos).is_none());
+}
+
+#[test]
+fn hit_test_gizmo_2d_handles_priorities_plane_area_guard_and_dpi_scale() {
+    assert_eq!(EditTool::default(), EditTool::Move);
+    let size = [1280.0, 720.0];
+    let origin = Vec3::new(0.0, 1.0, 0.0);
+    let cam_pos = origin + Vec3::new(4.0, 3.2, 5.0);
+    let (camera, vp) = test_camera_vp(cam_pos, origin, size);
+    let basis = GizmoBasis::new(origin, None, camera.pos, camera.fov_y_rad);
+    let proj = project_gizmo_2d(&basis, vp, size, camera.pos).expect("gizmo projects");
+
+    // EditTool::Select never hits even directly on the origin.
+    assert!(
+        hit_test_gizmo_2d(
+            proj.origin_px,
+            &basis,
+            vp,
+            size,
+            camera.pos,
+            EditTool::Select,
+            1.0,
+        )
+        .is_none()
+    );
+
+    // Center pivot maps to PlaneXZ and takes priority over axis starts near origin.
+    assert_eq!(
+        hit_test_gizmo_2d(
+            proj.origin_px,
+            &basis,
+            vp,
+            size,
+            camera.pos,
+            EditTool::Move,
+            1.0,
+        ),
+        Some(GizmoHandle::PlaneXZ)
+    );
+
+    // All three axis tips hit their exact AxisX/Y/Z handles in EditTool::Move.
+    for axis in &proj.axes {
+        assert_eq!(
+            hit_test_gizmo_2d(
+                axis.tip_px,
+                &basis,
+                vp,
+                size,
+                camera.pos,
+                EditTool::Move,
+                1.0,
+            ),
+            Some(axis.handle)
+        );
+    }
+
+    // All three camera-facing plane quad centers hit their exact PlaneXY/XZ/YZ handles.
+    for plane in &proj.planes {
+        let cx = plane.corners_px.iter().map(|c| c[0]).sum::<f32>() * 0.25;
+        let cy = plane.corners_px.iter().map(|c| c[1]).sum::<f32>() * 0.25;
+        assert_eq!(
+            hit_test_gizmo_2d([cx, cy], &basis, vp, size, camera.pos, EditTool::Move, 1.0,),
+            Some(plane.handle)
+        );
+    }
+
+    // Yaw ring hits RotateYaw in both EditTool::Move (away from axes) and EditTool::Rotate.
+    let ring_pt = proj.yaw_ring[20].expect("ring sample away from +X/+Z axes");
+    assert_eq!(
+        hit_test_gizmo_2d(ring_pt, &basis, vp, size, camera.pos, EditTool::Move, 1.0),
+        Some(GizmoHandle::RotateYaw)
+    );
+    assert_eq!(
+        hit_test_gizmo_2d(ring_pt, &basis, vp, size, camera.pos, EditTool::Rotate, 1.0),
+        Some(GizmoHandle::RotateYaw)
+    );
+
+    // EditTool::Rotate ignores origin and axis tips (yaw ring only).
+    assert!(
+        hit_test_gizmo_2d(
+            proj.origin_px,
+            &basis,
+            vp,
+            size,
+            camera.pos,
+            EditTool::Rotate,
+            1.0,
+        )
+        .is_none()
+    );
+    assert!(
+        hit_test_gizmo_2d(
+            proj.axes[1].tip_px,
+            &basis,
+            vp,
+            size,
+            camera.pos,
+            EditTool::Rotate,
+            1.0,
+        )
+        .is_none()
+    );
+
+    // DPI hit_scale = 2.0 expands tolerance cleanly (12px off +Y tip misses at 1x, hits at 2x).
+    let y_tip = proj.axes[1].tip_px;
+    let offset_px = [y_tip[0] + 12.0, y_tip[1]];
+    assert!(
+        hit_test_gizmo_2d(offset_px, &basis, vp, size, camera.pos, EditTool::Move, 1.0).is_none()
+    );
+    assert_eq!(
+        hit_test_gizmo_2d(offset_px, &basis, vp, size, camera.pos, EditTool::Move, 2.0),
+        Some(GizmoHandle::AxisY)
+    );
+
+    // Far-away screen corner misses completely.
+    assert!(
+        hit_test_gizmo_2d(
+            [16.0, 16.0],
+            &basis,
+            vp,
+            size,
+            camera.pos,
+            EditTool::Move,
+            1.0,
+        )
+        .is_none()
+    );
+
+    // Edge-on view: XZ plane has ~0 projected area and must be skipped (not picked).
+    let (edge_cam, edge_vp) = test_camera_vp(Vec3::new(0.0, 1.0, 5.0), origin, size);
+    let edge_basis = GizmoBasis::new(origin, None, edge_cam.pos, edge_cam.fov_y_rad);
+    let edge_proj = project_gizmo_2d(&edge_basis, edge_vp, size, edge_cam.pos).expect("edge proj");
+    let xz_plane = edge_proj
+        .planes
+        .iter()
+        .find(|p| p.handle == GizmoHandle::PlaneXZ)
+        .expect("xz plane");
+    assert!(xz_plane.signed_area.abs() < 1.0);
+    let xz_cx = xz_plane.corners_px.iter().map(|c| c[0]).sum::<f32>() * 0.25;
+    let xz_cy = xz_plane.corners_px.iter().map(|c| c[1]).sum::<f32>() * 0.25;
+    assert_ne!(
+        hit_test_gizmo_2d(
+            [xz_cx, xz_cy],
+            &edge_basis,
+            edge_vp,
+            size,
+            edge_cam.pos,
+            EditTool::Move,
+            1.0,
+        ),
+        Some(GizmoHandle::PlaneXZ)
+    );
 }

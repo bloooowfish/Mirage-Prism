@@ -418,8 +418,8 @@ fn house_size_and_district_metadata_match_758_caps() {
         (HouseSize::Small, "small", 300, 40, false),
         (HouseSize::Medium, "medium", 450, 60, false),
         (HouseSize::Large, "large", 600, 80, false),
-        (HouseSize::Apartment, "apartment", 100, 0, true),
-        (HouseSize::FcRoom, "fc_room", 100, 0, true),
+        (HouseSize::Apartment, "apartment", 150, 0, true),
+        (HouseSize::FcRoom, "fc_room", 150, 0, true),
     ];
     for (size, dir, indoor, outdoor, single_room) in expected {
         assert_eq!(size.dir_name(), dir);

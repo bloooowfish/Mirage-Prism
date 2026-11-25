@@ -102,6 +102,8 @@ fn build_live_settings(state: &WindowState, window: &NativeWindow) -> AppSetting
     next.interface.ui_scale_override = state.editor.ui_state.ui_scale_override;
     next.interface.favorite_stains = state.editor.ui_state.favorite_stains.clone();
     next.interface.favorite_furniture = state.editor.ui_state.favorite_furniture.clone();
+    next.interface.show_validation_highlights = state.editor.show_validation_highlights;
+    next.interface.strict_vanilla_validation = state.editor.strict_vanilla_validation;
     next.camera.move_speed = state.camera.move_speed;
     next.camera.hfov_deg = (!state.camera.is_retail_default_fov()).then(|| state.camera.hfov_deg());
     next.camera.wheel_mode = state.editor.arbitrator.wheel_mode();

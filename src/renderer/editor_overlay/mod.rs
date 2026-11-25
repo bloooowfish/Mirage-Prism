@@ -1,5 +1,4 @@
 pub(crate) mod ghost;
-pub(crate) mod gizmo;
 pub(crate) mod grid;
 pub(crate) mod light_helpers;
 pub(crate) mod outline;
@@ -12,22 +11,19 @@ use glam::{Mat4, Vec3};
 use windows::Win32::Graphics::Direct3D11::{D3D11_VIEWPORT, ID3D11Device};
 
 use crate::assets::GameAssets;
-use crate::editor::gizmo::GizmoBasis;
 use crate::renderer::Renderer;
 use crate::renderer::camera::Camera;
 use crate::renderer::d3d_helpers::unbind_ps_srvs;
 use crate::renderer::editor_overlay::ghost::{GhostPass, GhostResolveCtx};
-use crate::renderer::editor_overlay::gizmo::{GizmoDrawInput, emit_gizmo};
 use crate::renderer::editor_overlay::grid::GridPass;
 use crate::renderer::editor_overlay::light_helpers::emit_light_helpers;
 use crate::renderer::editor_overlay::outline::{
-    OutlineBatchDraw, OutlineDrawCtx, OutlinePass, emit_hover_brackets,
+    OutlineBatchDraw, OutlineDrawCtx, OutlinePass, emit_colored_brackets, emit_hover_brackets,
 };
 use crate::renderer::editor_overlay::primitives::{PrimitiveBatcher, PrimitivesPipeline};
 use crate::renderer::live_edit::LiveEditRuntime;
 use crate::renderer::types::PreparedBatch;
 use crate::scene::ids::{SceneOwner, ZoneScope};
-use crate::window::arbitration::{EditTool, GizmoHandle};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GhostVisualStatus {
@@ -45,16 +41,16 @@ pub struct GhostPreviewSpec {
     pub status: GhostVisualStatus,
 }
 
+const VALIDATION_ERROR_BRACKET_COLOR: [u8; 4] = [238, 78, 78, 235];
+const VALIDATION_WARNING_BRACKET_COLOR: [u8; 4] = [245, 184, 64, 210];
+
 #[derive(Clone, Debug)]
 pub struct EditorOverlayFrame {
     pub active: bool,
-    pub tool: EditTool,
-    pub gizmo_basis: Option<GizmoBasis>,
-    pub hovered_handle: Option<GizmoHandle>,
-    pub active_handle: Option<GizmoHandle>,
-    pub rotate_delta_rad: Option<f32>,
     pub selected_owners: Vec<SceneOwner>,
     pub hovered_owner: Option<SceneOwner>,
+    pub error_owners: Vec<SceneOwner>,
+    pub warning_owners: Vec<SceneOwner>,
     pub grid_y: Option<f32>,
     pub grid_step: f32,
     pub ghosts: Vec<GhostPreviewSpec>,
@@ -66,13 +62,10 @@ impl Default for EditorOverlayFrame {
     fn default() -> Self {
         Self {
             active: false,
-            tool: EditTool::default(),
-            gizmo_basis: None,
-            hovered_handle: None,
-            active_handle: None,
-            rotate_delta_rad: None,
             selected_owners: Vec::new(),
             hovered_owner: None,
+            error_owners: Vec::new(),
+            warning_owners: Vec::new(),
             grid_y: None,
             grid_step: 0.25,
             ghosts: Vec::new(),
@@ -215,10 +208,46 @@ fn compute_view_matrices(renderer: &Renderer, camera: &Camera) -> OverlayViewMat
     }
 }
 
+fn emit_validation_brackets(
+    renderer: &Renderer,
+    frame: &EditorOverlayFrame,
+    batcher: &mut PrimitiveBatcher,
+) {
+    if frame.warning_owners.is_empty() && frame.error_owners.is_empty() {
+        return;
+    }
+    let Some(rt) = renderer.scene_gpu.live_edit.as_ref() else {
+        return;
+    };
+    let mut push_group = |owners: &[SceneOwner], color: [u8; 4]| {
+        for &owner in owners {
+            if frame.selected_owners.contains(&owner) {
+                continue;
+            }
+            if rt
+                .index
+                .handles
+                .get(&owner)
+                .is_some_and(|h| h.editor_hidden)
+            {
+                continue;
+            }
+            let Some((bmin, bmax)) = renderer.owner_world_aabb(owner) else {
+                continue;
+            };
+            if (bmax - bmin).length_squared() <= 1e-8 {
+                continue;
+            }
+            emit_colored_brackets(batcher, bmin, bmax, color);
+        }
+    };
+    push_group(&frame.warning_owners, VALIDATION_WARNING_BRACKET_COLOR);
+    push_group(&frame.error_owners, VALIDATION_ERROR_BRACKET_COLOR);
+}
+
 fn render_primitive_layers(
     renderer: &Renderer,
     overlay: &mut EditorOverlayRenderer,
-    camera: &Camera,
     vm: &OverlayViewMatrices,
     frame: &EditorOverlayFrame,
 ) -> Result<()> {
@@ -227,20 +256,6 @@ fn render_primitive_layers(
     let present_rtv = &renderer.gpu.targets.present_rtv;
     let depth_dsv = &renderer.gpu.targets.depth_dsv;
     let states = &renderer.states;
-
-    if let Some(basis) = &frame.gizmo_basis {
-        emit_gizmo(
-            &mut overlay.top_batcher,
-            &GizmoDrawInput {
-                basis,
-                tool: frame.tool,
-                camera_pos: camera.pos,
-                hovered: frame.hovered_handle,
-                active: frame.active_handle,
-                rotate_delta_rad: frame.rotate_delta_rad,
-            },
-        );
-    }
 
     if !overlay.depth_batcher.is_empty() {
         // SAFETY: Render targets and depth-read-only states belong to this device for depth-tested lines/markers.
@@ -426,6 +441,7 @@ fn render_overlay_passes(
 
     overlay.depth_batcher.clear();
     overlay.top_batcher.clear();
+    emit_validation_brackets(renderer, frame, &mut overlay.depth_batcher);
     if let Some(hovered) = frame.hovered_owner
         && !frame.selected_owners.contains(&hovered)
         && let Some(rt) = renderer.scene_gpu.live_edit.as_ref()
@@ -450,7 +466,7 @@ fn render_overlay_passes(
         );
     }
 
-    render_primitive_layers(renderer, overlay, camera, vm, frame)?;
+    render_primitive_layers(renderer, overlay, vm, frame)?;
 
     unbind_ps_srvs(&renderer.gpu.ctx);
     // SAFETY: Restoring present_rtv without DSV and clearing blend/DS leaves a clean state for egui.

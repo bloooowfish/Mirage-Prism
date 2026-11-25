@@ -19,6 +19,7 @@ pub mod icon_loader;
 pub mod light_clip;
 pub mod mdl;
 pub mod mtrl;
+pub mod pcb;
 pub mod shcd;
 pub mod shpk;
 pub mod skeleton;
@@ -713,6 +714,7 @@ fn should_cache_raw(norm: &str) -> bool {
         || ends_with_ignore_ascii_case(b, b".shpk")
         || ends_with_ignore_ascii_case(b, b".shcd")
         || ends_with_ignore_ascii_case(b, b".mdl")
+        || ends_with_ignore_ascii_case(b, b".pcb")
         || ends_with_ignore_ascii_case(b, b".avfx"))
 }
 
@@ -730,6 +732,7 @@ pub struct GameAssets {
     reader_pool: SqPackReaderPool,
     raw_cache: HashMap<String, (Arc<[u8]>, u64)>,
     raw_cache_clock: u64,
+    pcb_cache: HashMap<String, Option<Arc<pcb::PcbMesh>>>,
     scene_mdl_manifest: Vec<String>,
     scene_mtrl_manifest: Vec<SceneMtrlManifestEntry>,
     pub territory_bg: HashMap<u16, String>,
@@ -762,6 +765,7 @@ impl GameAssets {
             reader_pool: SqPackReaderPool::default(),
             raw_cache: HashMap::new(),
             raw_cache_clock: 0,
+            pcb_cache: HashMap::new(),
             scene_mdl_manifest: Vec::new(),
             scene_mtrl_manifest: Vec::new(),
             territory_bg: HashMap::new(),
@@ -867,6 +871,22 @@ impl GameAssets {
     pub fn clear_raw_cache(&mut self) {
         self.raw_cache.clear();
         self.raw_cache.shrink_to_fit();
+    }
+
+    pub fn load_pcb(&mut self, path: &str) -> Option<Arc<pcb::PcbMesh>> {
+        let norm = normalize_path(path);
+        if norm.is_empty() {
+            return None;
+        }
+        if let Some(cached) = self.pcb_cache.get(&norm) {
+            return cached.clone();
+        }
+        let parsed = self
+            .try_read_uncached(&norm)
+            .and_then(|bytes| pcb::PcbMesh::parse(&bytes))
+            .map(Arc::new);
+        self.pcb_cache.insert(norm, parsed.clone());
+        parsed
     }
 
     pub fn set_scene_prefetch_manifest(

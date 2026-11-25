@@ -1,0 +1,673 @@
+use glam::{Mat4, Vec3};
+
+use crate::assets::pcb::{
+    PCB_MAT_FLOOR, PCB_MAT_OBSTACLE, PCB_MAT_TABLETOP, PCB_MAT_WALL, PcbMesh, PcbTriangle,
+    raycast_triangles,
+};
+use crate::catalog::HousingCatalog;
+use crate::catalog::types::{
+    FurnitureEntry, HousingPileLimitRow, PlacementCategory, SpecialBehavior,
+};
+use crate::editor::document::{PlacedObject, PresetDocument, PresetId, Transform3D};
+use crate::editor::validation::{
+    SpecialCapKind, ValidationIssueKind, ValidationOptions, ValidationSeverity,
+    pile_rects_overlap_2d, special_category_cap, validate_objects, validate_preset,
+    validate_single_candidate,
+};
+use crate::scene::collision::ShellCollisionData;
+use crate::scene::ids::{HouseSize, HousingDistrict, ObjectId, ZoneScope};
+
+fn push_pcb_node(
+    buf: &mut Vec<u8>,
+    children: [i32; 2],
+    bounds: [[f32; 3]; 2],
+    raw_verts: &[[f32; 3]],
+    comp_verts: &[[u16; 3]],
+    prims: &[([u8; 3], u64)],
+) {
+    buf.extend_from_slice(&0u64.to_le_bytes());
+    buf.extend_from_slice(&children[0].to_le_bytes());
+    buf.extend_from_slice(&children[1].to_le_bytes());
+    for c in bounds[0] {
+        buf.extend_from_slice(&c.to_le_bytes());
+    }
+    for c in bounds[1] {
+        buf.extend_from_slice(&c.to_le_bytes());
+    }
+    buf.extend_from_slice(&(comp_verts.len() as u16).to_le_bytes());
+    buf.extend_from_slice(&(prims.len() as u16).to_le_bytes());
+    buf.extend_from_slice(&(raw_verts.len() as u16).to_le_bytes());
+    buf.extend_from_slice(&0u16.to_le_bytes());
+
+    for v in raw_verts {
+        for c in v {
+            buf.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    for v in comp_verts {
+        for c in v {
+            buf.extend_from_slice(&c.to_le_bytes());
+        }
+    }
+    for &(idx, mat) in prims {
+        buf.push(idx[0]);
+        buf.push(idx[1]);
+        buf.push(idx[2]);
+        buf.push(0);
+        buf.extend_from_slice(&mat.to_le_bytes());
+    }
+}
+
+fn build_synthetic_pcb(version: i32) -> Vec<u8> {
+    let mut child1 = Vec::new();
+    push_pcb_node(
+        &mut child1,
+        [0, 0],
+        [[0.0, 0.0, 0.0], [4.0, 4.0, 4.0]],
+        &[],
+        &[[0, 0, 0], [65535, 0, 0], [65535, 65535, 0]],
+        &[([0, 1, 2], PCB_MAT_WALL)],
+    );
+
+    let mut root = Vec::new();
+    let root_raw = [[-2.0, 0.0, -2.0], [2.0, 0.0, -2.0], [2.0, 0.0, 2.0]];
+    let root_size = 48 + root_raw.len() * 12 + 12;
+    push_pcb_node(
+        &mut root,
+        [root_size as i32, -16], // negative offset must be safely ignored
+        [[-2.0, 0.0, -2.0], [2.0, 0.0, 2.0]],
+        &root_raw,
+        &[],
+        &[([0, 1, 2], PCB_MAT_FLOOR)],
+    );
+
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&version.to_le_bytes());
+    bytes.extend_from_slice(&1i32.to_le_bytes());
+    bytes.extend_from_slice(&2i32.to_le_bytes());
+    bytes.extend_from_slice(&root);
+    bytes.extend_from_slice(&child1);
+    bytes
+}
+
+fn make_entry(
+    catalog_id: u16,
+    category: PlacementCategory,
+    special: SpecialBehavior,
+    pile_limit_id: u8,
+) -> FurnitureEntry {
+    FurnitureEntry {
+        domain: category.scope(),
+        catalog_id,
+        item_id: 20_000 + u32::from(catalog_id),
+        model_key: catalog_id,
+        category,
+        sub_tags: 0,
+        role_mask: 0,
+        has_sgb_light: false,
+        has_lightshaft: false,
+        special,
+        pile_limit_id,
+        dye_count: 1,
+        destroy_on_removal: false,
+        allow_storeroom: true,
+        icon_id: 0,
+        sort_key: catalog_id,
+        name: format!("Item {catalog_id}"),
+        description: String::new(),
+        alias_name: String::new(),
+        name_folded: format!("item {catalog_id}"),
+        alias_folded: String::new(),
+        chosung: String::new(),
+    }
+}
+
+fn make_placed(id: u64, catalog_id: u16, pos: [f32; 3], yaw: f32) -> PlacedObject {
+    PlacedObject {
+        id: ObjectId::new(id).expect("non-zero test ObjectId"),
+        catalog_id,
+        item_id: 20_000 + u32::from(catalog_id),
+        transform: Transform3D {
+            pos,
+            rotation_rad: yaw,
+        },
+        ..PlacedObject::default()
+    }
+}
+
+fn make_room_shell() -> ShellCollisionData {
+    let tris = vec![
+        // Floor at y = 0 covering [-5, 5] x [-5, 5]
+        PcbTriangle {
+            v0: Vec3::new(-5.0, 0.0, -5.0),
+            v1: Vec3::new(5.0, 0.0, -5.0),
+            v2: Vec3::new(5.0, 0.0, 5.0),
+            normal: Vec3::Y,
+            material: PCB_MAT_FLOOR,
+        },
+        PcbTriangle {
+            v0: Vec3::new(-5.0, 0.0, -5.0),
+            v1: Vec3::new(5.0, 0.0, 5.0),
+            v2: Vec3::new(-5.0, 0.0, 5.0),
+            normal: Vec3::Y,
+            material: PCB_MAT_FLOOR,
+        },
+        // North wall at z = -5, y in [0, 4]
+        PcbTriangle {
+            v0: Vec3::new(-5.0, 0.0, -5.0),
+            v1: Vec3::new(5.0, 0.0, -5.0),
+            v2: Vec3::new(5.0, 4.0, -5.0),
+            normal: Vec3::Z,
+            material: PCB_MAT_WALL | PCB_MAT_OBSTACLE,
+        },
+        PcbTriangle {
+            v0: Vec3::new(-5.0, 0.0, -5.0),
+            v1: Vec3::new(5.0, 4.0, -5.0),
+            v2: Vec3::new(-5.0, 4.0, -5.0),
+            normal: Vec3::Z,
+            material: PCB_MAT_WALL | PCB_MAT_OBSTACLE,
+        },
+        // Built-in shelf tabletop at y = 1.0 covering [1, 3] x [-1, 1]
+        PcbTriangle {
+            v0: Vec3::new(1.0, 1.0, -1.0),
+            v1: Vec3::new(3.0, 1.0, -1.0),
+            v2: Vec3::new(3.0, 1.0, 1.0),
+            normal: Vec3::Y,
+            material: PCB_MAT_TABLETOP,
+        },
+        PcbTriangle {
+            v0: Vec3::new(1.0, 1.0, -1.0),
+            v1: Vec3::new(3.0, 1.0, 1.0),
+            v2: Vec3::new(1.0, 1.0, 1.0),
+            normal: Vec3::Y,
+            material: PCB_MAT_TABLETOP,
+        },
+    ];
+
+    ShellCollisionData::from_world_triangles(
+        tris,
+        Vec3::new(-5.0, 0.0, -5.0),
+        Vec3::new(5.0, 4.0, 5.0),
+    )
+}
+
+#[test]
+fn synthetic_mesh_pcb_parse_raycast_and_guards() {
+    for ver in [0, 1, 4] {
+        let bytes = build_synthetic_pcb(ver);
+        let mesh = PcbMesh::parse(&bytes).expect("supported PCB version should parse");
+        assert_eq!(mesh.triangles.len(), 2);
+        assert_eq!(mesh.triangles[0].material, PCB_MAT_FLOOR);
+        assert_eq!(mesh.triangles[1].material, PCB_MAT_WALL);
+        assert!((mesh.triangles[1].v2 - Vec3::new(4.0, 4.0, 0.0)).length() < 1e-3);
+    }
+
+    assert!(PcbMesh::parse(&build_synthetic_pcb(99)).is_none());
+    assert!(PcbMesh::parse(&[0u8; 8]).is_none());
+
+    // Self-cyclic child offset (0 is null; test positive self-loop via two nodes pointing back)
+    let mut cyclic = build_synthetic_pcb(4);
+    // Patch child1's child1_off to point back (negative) or out of bounds
+    let c1_off = 16 + 48 + 36 + 12;
+    cyclic[c1_off + 8..c1_off + 12].copy_from_slice(&99999i32.to_le_bytes());
+    let mesh = PcbMesh::parse(&cyclic).expect("OOB child offset should not panic");
+    assert_eq!(mesh.triangles.len(), 2);
+
+    // Raycast with material filtering
+    let floor_hit = raycast_triangles(
+        Vec3::new(1.0, 2.0, -0.5),
+        Vec3::NEG_Y,
+        5.0,
+        PCB_MAT_FLOOR,
+        &mesh.triangles,
+    )
+    .expect("should hit floor");
+    assert!((floor_hit.distance - 2.0).abs() < 1e-4);
+    assert_eq!(floor_hit.material, PCB_MAT_FLOOR);
+
+    let miss_wall = raycast_triangles(
+        Vec3::new(1.0, 2.0, -0.5),
+        Vec3::NEG_Y,
+        5.0,
+        PCB_MAT_WALL,
+        &mesh.triangles,
+    );
+    assert!(miss_wall.is_none());
+
+    // ShellCollisionData material override (tri & !mask) | (id & mask) + world transform
+    let mut shell = ShellCollisionData::default();
+    shell.append_pcb(
+        &mesh,
+        Mat4::from_translation(Vec3::new(0.0, 3.0, 0.0)),
+        PCB_MAT_TABLETOP,
+        PCB_MAT_FLOOR | PCB_MAT_TABLETOP,
+    );
+    shell.finalize_bounds(Vec3::ZERO, Vec3::ZERO);
+    let hit = shell
+        .raycast_down(Vec3::new(1.0, 4.0, -0.5), 5.0, PCB_MAT_TABLETOP)
+        .expect("overridden tabletop hit");
+    assert!((hit.point.y - 3.0).abs() < 1e-4);
+}
+
+#[test]
+fn housing_pile_limit_obb_and_vertical_overlap_matrix() {
+    let pile_rows = vec![
+        HousingPileLimitRow {
+            id: 1,
+            width_cm: 200,
+            depth_cm: 100,
+            height_cm: 100,
+            compat: [false; 5],
+        },
+        HousingPileLimitRow {
+            id: 2,
+            width_cm: 300,
+            depth_cm: 60,
+            height_cm: 150,
+            compat: [false; 5],
+        },
+        HousingPileLimitRow {
+            id: 3,
+            width_cm: 200,
+            depth_cm: 100,
+            height_cm: 100,
+            compat: [true, false, false, false, false], // compatible with id=1
+        },
+    ];
+    let catalog = HousingCatalog::from_furniture_and_pile_limits(
+        vec![
+            make_entry(
+                10,
+                PlacementCategory::Floor,
+                SpecialBehavior::Aquarium { tier: 1 },
+                1,
+            ),
+            make_entry(20, PlacementCategory::Floor, SpecialBehavior::None, 2),
+            make_entry(30, PlacementCategory::Floor, SpecialBehavior::None, 3),
+            make_entry(40, PlacementCategory::Floor, SpecialBehavior::None, 0),
+        ],
+        pile_rows,
+    );
+
+    // 1) Cross-shaped 90-degree overlap where no corner lies inside the other rect (edge-edge test)
+    assert!(pile_rects_overlap_2d(
+        [0.0, 0.0],
+        [2.0, 0.2],
+        0.0,
+        [0.0, 0.0],
+        [2.0, 0.2],
+        std::f32::consts::FRAC_PI_2,
+    ));
+    // Separated after 45-degree rotation
+    assert!(!pile_rects_overlap_2d(
+        [0.0, 0.0],
+        [1.0, 0.3],
+        0.0,
+        [1.6, 0.0],
+        [1.0, 0.3],
+        std::f32::consts::FRAC_PI_2,
+    ));
+
+    // 2) Same-Y overlapping pair -> Error on both
+    let overlapping = [
+        make_placed(1, 10, [0.0, 0.0, 0.0], 0.0),
+        make_placed(2, 20, [0.2, 0.5, 0.0], std::f32::consts::FRAC_PI_2),
+    ];
+    let rep = validate_objects(
+        &overlapping,
+        ZoneScope::Interior,
+        HouseSize::Large,
+        Some(&catalog),
+        None,
+        ValidationOptions::default(),
+    );
+    assert_eq!(rep.error_object_count, 2);
+    assert!(rep.issues_for(overlapping[0].id).iter().any(|i| matches!(
+        i.kind,
+        ValidationIssueKind::PileLimitOverlap { other_id, .. } if other_id == overlapping[1].id
+    )));
+
+    // 3) Stacked above height_a (y = 1.05 > 0.0 + 1.00) -> Ok!
+    let stacked = [
+        make_placed(1, 10, [0.0, 0.0, 0.0], 0.0),
+        make_placed(2, 20, [0.0, 1.05, 0.0], 0.0),
+    ];
+    let rep_stacked = validate_objects(
+        &stacked,
+        ZoneScope::Interior,
+        HouseSize::Large,
+        Some(&catalog),
+        None,
+        ValidationOptions::default(),
+    );
+    assert!(!rep_stacked.has_errors());
+
+    // 4) Compatible pile_limit pair (id=1 and id=3 where row3.compat[0] == true) -> Ok!
+    let compat_pair = [
+        make_placed(1, 10, [0.0, 0.0, 0.0], 0.0),
+        make_placed(2, 30, [0.0, 0.0, 0.0], 0.0),
+    ];
+    let rep_compat = validate_objects(
+        &compat_pair,
+        ZoneScope::Interior,
+        HouseSize::Large,
+        Some(&catalog),
+        None,
+        ValidationOptions::default(),
+    );
+    assert!(!rep_compat.has_errors());
+
+    // 5) Normal non-pile items (pile_limit_id == 0) overlapping at exact same coords -> Ok!
+    let normal_pair = [
+        make_placed(1, 40, [0.0, 0.0, 0.0], 0.0),
+        make_placed(2, 40, [0.0, 0.0, 0.0], 0.0),
+    ];
+    let rep_normal = validate_objects(
+        &normal_pair,
+        ZoneScope::Interior,
+        HouseSize::Large,
+        Some(&catalog),
+        None,
+        ValidationOptions::default(),
+    );
+    assert!(!rep_normal.has_errors());
+}
+
+#[test]
+fn slot_caps_and_special_category_caps_match_758() {
+    assert_eq!(HouseSize::Apartment.interior_slot_cap(), 150);
+    assert_eq!(HouseSize::FcRoom.interior_slot_cap(), 150);
+    assert_eq!(HouseSize::Small.interior_slot_cap(), 300);
+    assert_eq!(HouseSize::Medium.interior_slot_cap(), 450);
+    assert_eq!(HouseSize::Large.interior_slot_cap(), 600);
+
+    for (size, aq, mq, fp, npc, gp) in [
+        (HouseSize::Apartment, 4, 4, 2, 2, 0),
+        (HouseSize::FcRoom, 4, 4, 2, 2, 0),
+        (HouseSize::Small, 6, 6, 2, 4, 1),
+        (HouseSize::Medium, 8, 8, 3, 6, 2),
+        (HouseSize::Large, 10, 10, 4, 8, 3),
+    ] {
+        assert_eq!(special_category_cap(size, SpecialCapKind::Aquarium), aq);
+        assert_eq!(special_category_cap(size, SpecialCapKind::Mannequin), mq);
+        assert_eq!(special_category_cap(size, SpecialCapKind::Flowerpot), fp);
+        assert_eq!(special_category_cap(size, SpecialCapKind::NpcPermit), npc);
+        assert_eq!(special_category_cap(size, SpecialCapKind::GardenPatch), gp);
+        assert_eq!(special_category_cap(size, SpecialCapKind::Orchestrion), 1);
+        assert_eq!(special_category_cap(size, SpecialCapKind::MessageBook), 1);
+        assert_eq!(
+            special_category_cap(size, SpecialCapKind::AetherialWheel),
+            1
+        );
+        assert_eq!(special_category_cap(size, SpecialCapKind::TripleTriad), 1);
+        assert_eq!(special_category_cap(size, SpecialCapKind::ChocoboStable), 1);
+    }
+
+    // 151 items in Apartment -> item #151 gets TotalSlotLimitExceeded Error
+    let mut doc = PresetDocument::new_blank(
+        PresetId::new("cap-test").unwrap(),
+        "Cap Test".to_owned(),
+        HouseSize::Apartment,
+        HousingDistrict::Mist,
+        1,
+    );
+    for i in 1..=151u64 {
+        doc.interior
+            .furniture
+            .push(make_placed(i, 1, [0.0, 0.0, 0.0], 0.0));
+    }
+    let rep = validate_preset(
+        &doc,
+        ZoneScope::Interior,
+        None,
+        None,
+        ValidationOptions::default(),
+    );
+    assert_eq!(rep.error_object_count, 1);
+    assert_eq!(
+        rep.severity_for(ObjectId::new(150).unwrap()),
+        ValidationSeverity::Ok
+    );
+    assert_eq!(
+        rep.severity_for(ObjectId::new(151).unwrap()),
+        ValidationSeverity::Error
+    );
+
+    // Special category cap: 5 aquariums in Apartment (limit 4) + 2 orchestrions (limit 1)
+    let catalog = HousingCatalog::from_furniture_and_pile_limits(
+        vec![
+            make_entry(
+                100,
+                PlacementCategory::Floor,
+                SpecialBehavior::Aquarium { tier: 1 },
+                0,
+            ),
+            make_entry(
+                101,
+                PlacementCategory::Floor,
+                SpecialBehavior::Orchestrion,
+                0,
+            ),
+        ],
+        Vec::new(),
+    );
+    let objs = vec![
+        make_placed(1, 100, [-2.0, 0.0, 0.0], 0.0),
+        make_placed(2, 100, [-1.0, 0.0, 0.0], 0.0),
+        make_placed(3, 100, [0.0, 0.0, 0.0], 0.0),
+        make_placed(4, 100, [1.0, 0.0, 0.0], 0.0),
+        make_placed(5, 100, [2.0, 0.0, 0.0], 0.0),
+        make_placed(6, 101, [0.0, 0.0, 2.0], 0.0),
+        make_placed(7, 101, [1.0, 0.0, 2.0], 0.0),
+    ];
+    let cap_rep = validate_objects(
+        &objs,
+        ZoneScope::Interior,
+        HouseSize::Apartment,
+        Some(&catalog),
+        None,
+        ValidationOptions::default(),
+    );
+    assert_eq!(cap_rep.error_object_count, 2);
+    assert_eq!(cap_rep.severity_for(objs[3].id), ValidationSeverity::Ok);
+    assert_eq!(cap_rep.severity_for(objs[4].id), ValidationSeverity::Error);
+    assert_eq!(cap_rep.severity_for(objs[5].id), ValidationSeverity::Ok);
+    assert_eq!(cap_rep.severity_for(objs[6].id), ValidationSeverity::Error);
+}
+
+#[test]
+fn float_warnings_bounds_scope_clusters_and_strict_vanilla() {
+    let shell = make_room_shell();
+    let catalog = HousingCatalog::from_furniture_and_pile_limits(
+        vec![
+            make_entry(1, PlacementCategory::Floor, SpecialBehavior::None, 0),
+            make_entry(2, PlacementCategory::Tabletop, SpecialBehavior::None, 0),
+            make_entry(3, PlacementCategory::WallMounted, SpecialBehavior::None, 0),
+            make_entry(
+                4,
+                PlacementCategory::OutdoorFurnishing,
+                SpecialBehavior::None,
+                0,
+            ),
+        ],
+        Vec::new(),
+    );
+
+    let grounded = make_placed(1, 1, [0.0, 0.0, 0.0], 0.0);
+    let low_float = make_placed(2, 1, [0.0, 0.18, 0.0], 0.0);
+    let high_float = make_placed(3, 1, [0.0, 1.80, 0.0], 0.0);
+    let wall_clip = make_placed(4, 1, [0.0, 0.0, -4.95], 0.0);
+    let tt_on_shelf = make_placed(5, 2, [2.0, 1.0, 0.0], 0.0);
+    let tt_low_floor = make_placed(6, 2, [-2.0, 0.12, 0.0], 0.0);
+    let out_of_bounds = make_placed(7, 1, [20.0, 0.0, 0.0], 0.0);
+    let wrong_scope = make_placed(8, 4, [0.0, 0.0, 0.0], 0.0);
+    let invalid_tf = make_placed(9, 1, [f32::NAN, 0.0, 0.0], 0.0);
+    let unattached_wall = make_placed(10, 3, [0.0, 1.5, 0.0], 0.0);
+
+    let all = vec![
+        grounded.clone(),
+        low_float.clone(),
+        high_float.clone(),
+        wall_clip.clone(),
+        tt_on_shelf.clone(),
+        tt_low_floor.clone(),
+        out_of_bounds.clone(),
+        wrong_scope.clone(),
+        invalid_tf.clone(),
+        unattached_wall.clone(),
+    ];
+
+    // Default A-plan mode: floating and wall-clipping are Ok; low float is Warning; real rejections are Error
+    let rep = validate_objects(
+        &all,
+        ZoneScope::Interior,
+        HouseSize::Small,
+        Some(&catalog),
+        Some(&shell),
+        ValidationOptions::default(),
+    );
+    assert_eq!(rep.severity_for(grounded.id), ValidationSeverity::Ok);
+    assert_eq!(rep.severity_for(high_float.id), ValidationSeverity::Ok);
+    assert_eq!(rep.severity_for(wall_clip.id), ValidationSeverity::Ok);
+    assert_eq!(rep.severity_for(tt_on_shelf.id), ValidationSeverity::Ok);
+    assert_eq!(rep.severity_for(unattached_wall.id), ValidationSeverity::Ok);
+    assert_eq!(rep.severity_for(low_float.id), ValidationSeverity::Warning);
+    assert_eq!(
+        rep.severity_for(tt_low_floor.id),
+        ValidationSeverity::Warning
+    );
+    assert_eq!(
+        rep.severity_for(out_of_bounds.id),
+        ValidationSeverity::Error
+    );
+    assert_eq!(rep.severity_for(wrong_scope.id), ValidationSeverity::Error);
+    assert_eq!(rep.severity_for(invalid_tf.id), ValidationSeverity::Error);
+
+    // Opt-in strict_vanilla catches floating, wall-clipping, and unattached wall items as Error
+    let strict = validate_objects(
+        &all,
+        ZoneScope::Interior,
+        HouseSize::Small,
+        Some(&catalog),
+        Some(&shell),
+        ValidationOptions {
+            strict_vanilla: true,
+        },
+    );
+    assert_eq!(strict.severity_for(grounded.id), ValidationSeverity::Ok);
+    assert_eq!(strict.severity_for(tt_on_shelf.id), ValidationSeverity::Ok);
+    assert!(
+        strict
+            .issues_for(high_float.id)
+            .iter()
+            .any(|i| i.kind == ValidationIssueKind::VanillaSurfaceMissing)
+    );
+    assert!(
+        strict
+            .issues_for(wall_clip.id)
+            .iter()
+            .any(|i| i.kind == ValidationIssueKind::VanillaWallClearanceBlocked)
+    );
+    assert!(
+        strict
+            .issues_for(unattached_wall.id)
+            .iter()
+            .any(|i| i.kind == ValidationIssueKind::VanillaSurfaceMissing)
+    );
+
+    // Exterior |y| > 7.0 -> OutOfBounds Error
+    let ext_high = [make_placed(1, 4, [0.0, 7.5, 0.0], 0.0)];
+    let ext_rep = validate_objects(
+        &ext_high,
+        ZoneScope::Exterior,
+        HouseSize::Large,
+        Some(&catalog),
+        None,
+        ValidationOptions::default(),
+    );
+    assert_eq!(
+        ext_rep.severity_for(ext_high[0].id),
+        ValidationSeverity::Error
+    );
+}
+
+#[test]
+fn parent_attachment_overload_and_single_candidate_validation() {
+    let shell = make_room_shell();
+    let catalog = HousingCatalog::from_furniture_and_pile_limits(
+        vec![
+            make_entry(1, PlacementCategory::Floor, SpecialBehavior::None, 0),
+            make_entry(2, PlacementCategory::Tabletop, SpecialBehavior::None, 0),
+        ],
+        Vec::new(),
+    );
+
+    // ParentAttachmentOverload: 10 tabletop items in tight cluster -> Ok; 11th -> Warning
+    let mut cluster: Vec<PlacedObject> = (1..=10u64)
+        .map(|i| make_placed(i, 2, [2.0, 1.0, 0.0], 0.0))
+        .collect();
+    let rep10 = validate_objects(
+        &cluster,
+        ZoneScope::Interior,
+        HouseSize::Small,
+        Some(&catalog),
+        Some(&shell),
+        ValidationOptions::default(),
+    );
+    assert_eq!(rep10.warning_object_count, 0);
+
+    let candidate_ok = make_placed(99, 1, [0.0, 1.5, 0.0], 0.0);
+    let cand_ok_val = validate_single_candidate(
+        &candidate_ok,
+        &cluster,
+        ZoneScope::Interior,
+        HouseSize::Small,
+        Some(&catalog),
+        Some(&shell),
+        ValidationOptions::default(),
+    );
+    assert!(cand_ok_val.is_ok());
+
+    let candidate_err = make_placed(100, 1, [30.0, 0.0, 0.0], 0.0);
+    let cand_err_val = validate_single_candidate(
+        &candidate_err,
+        &cluster,
+        ZoneScope::Interior,
+        HouseSize::Small,
+        Some(&catalog),
+        Some(&shell),
+        ValidationOptions::default(),
+    );
+    assert!(cand_err_val.has_error());
+
+    let candidate_11 = make_placed(11, 2, [2.05, 1.0, 0.0], 0.0);
+    let cand_val = validate_single_candidate(
+        &candidate_11,
+        &cluster,
+        ZoneScope::Interior,
+        HouseSize::Small,
+        Some(&catalog),
+        Some(&shell),
+        ValidationOptions::default(),
+    );
+    assert!(cand_val.has_warning());
+    assert!(cand_val.issues.iter().any(|i| matches!(
+        i.kind,
+        ValidationIssueKind::ParentAttachmentOverload {
+            count: 11,
+            limit: 10
+        }
+    )));
+
+    cluster.push(candidate_11);
+    let rep11 = validate_objects(
+        &cluster,
+        ZoneScope::Interior,
+        HouseSize::Small,
+        Some(&catalog),
+        Some(&shell),
+        ValidationOptions::default(),
+    );
+    assert_eq!(rep11.warning_object_count, 11);
+}
