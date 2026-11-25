@@ -8,9 +8,8 @@ use crate::window::arbitration::EditTool;
 use super::icons::{IconKind, dropdown_label_button, dropdown_title_button, icon_button};
 use super::{
     EditorUiCommand, EditorUiContext, EditorUiState, GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER,
-    GLASS_BTN_BG, GLASS_BTN_STROKE, GLASS_CARD_SELECTED, GLASS_DANGER, GLASS_MUTED,
-    GLASS_SOFT_ORANGE, GLASS_TEXT, LeftDrawerTab, PendingUnsavedAction, ShoppingListFormat,
-    house_size_label, rgba_glass,
+    GLASS_BTN_BG, GLASS_BTN_STROKE, GLASS_CARD_SELECTED, GLASS_DANGER, GLASS_MUTED, GLASS_TEXT,
+    LeftDrawerTab, PendingUnsavedAction, ShoppingListFormat, house_size_label, rgba_glass,
 };
 
 const GRID_STEPS: [f32; 5] = [0.05, 0.1, 0.25, 0.5, 1.0];
@@ -580,7 +579,7 @@ pub(crate) fn draw_slot_counter(ui: &mut egui::Ui, lang: UiLanguage, data: &Edit
     let scope = data.session.active_scope();
     let status = data.session.budget_status(scope);
     let color = if status.over_limit {
-        GLASS_SOFT_ORANGE
+        GLASS_DANGER
     } else if status.near_limit {
         GLASS_AMBER
     } else {
@@ -588,20 +587,47 @@ pub(crate) fn draw_slot_counter(ui: &mut egui::Ui, lang: UiLanguage, data: &Edit
     };
     let text = format!("{} / {}", status.used, status.limit);
     let size_name = house_size_label(lang, data.session.document.shell.size);
-    let mut tip = match lang {
-        UiLanguage::Ko => format!(
+    let mut tip = match (lang, scope) {
+        (UiLanguage::Ko, ZoneScope::Interior) => format!(
             "FFXIV 7.58 {size_name} 실내 배치 상한: {}개 (현재 {}개)\n시뮬레이터에서는 상한 초과 시에도 배치를 차단하지 않습니다.",
             status.limit, status.used
         ),
-        UiLanguage::En => format!(
+        (UiLanguage::Ko, ZoneScope::Exterior) => format!(
+            "FFXIV 7.58 {size_name} 실외 배치 상한: {}개 (현재 {}개)\n시뮬레이터에서는 상한 초과 시에도 배치를 차단하지 않습니다.",
+            status.limit, status.used
+        ),
+        (UiLanguage::En, ZoneScope::Interior) => format!(
             "FFXIV 7.58 {size_name} interior limit: {} (current {})\nPlacement is not blocked when over limit in simulator.",
             status.limit, status.used
         ),
-        UiLanguage::Ja => format!(
+        (UiLanguage::En, ZoneScope::Exterior) => format!(
+            "FFXIV 7.58 {size_name} exterior limit: {} (current {})\nPlacement is not blocked when over limit in simulator.",
+            status.limit, status.used
+        ),
+        (UiLanguage::Ja, ZoneScope::Interior) => format!(
             "FFXIV 7.58 {size_name} 室内設置上限: {}個 (現在 {}個)\nシミュレーターでは上限超過時も配置を制限しません。",
             status.limit, status.used
         ),
+        (UiLanguage::Ja, ZoneScope::Exterior) => format!(
+            "FFXIV 7.58 {size_name} 庭設置上限: {}個 (現在 {}個)\nシミュレーターでは上限超過時も配置を制限しません。",
+            status.limit, status.used
+        ),
     };
+    if status.over_limit {
+        let over = status.used.saturating_sub(status.limit);
+        let warn_line = match lang {
+            UiLanguage::Ko => format!(
+                "\n경고: 배치 상한을 {over}개 초과했습니다! 인게임 적용 전 상한 이내로 줄여야 합니다."
+            ),
+            UiLanguage::En => format!(
+                "\nWarning: Over placement limit by {over} item(s). Reduce within limit before applying in-game."
+            ),
+            UiLanguage::Ja => format!(
+                "\n警告: 設置上限を{over}個超過しています。ゲーム内適用前に上限以内へ減らす必要があります。"
+            ),
+        };
+        tip.push_str(&warn_line);
+    }
     if status.hidden_count > 0 {
         let hidden_line = match lang {
             UiLanguage::Ko => format!("\n숨김 처리된 가구: {}개", status.hidden_count),

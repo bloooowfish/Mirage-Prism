@@ -492,7 +492,10 @@ fn headless_edit_mode_renders_all_tabs_and_inspector() {
                     show_validation_highlights: true,
                     strict_vanilla_validation: false,
                     dpi_scale: 1.25,
-                    status_toast: Some("Saved"),
+                    status_toast: Some(crate::ui::editor::StatusToast {
+                        message: "Saved · Warning",
+                        is_warning: true,
+                    }),
                     gizmo_overlay: None,
                 };
                 let dbg: Option<DebugTabDrawer<'_>> = if tab == LeftDrawerTab::DebugCompare {

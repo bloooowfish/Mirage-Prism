@@ -219,7 +219,10 @@ fn render_ui_pass(
     let (dev, ctx, rtv, rw, rh) = renderer.present_ui_targets();
     state.editor.last_viewport_size = [rw, rh];
     let options_snapshot = state.options;
-    let toast_text = state.editor.active_toast().map(str::to_owned);
+    let toast_data = state
+        .editor
+        .active_toast()
+        .map(|(msg, is_warning)| (msg.to_owned(), is_warning));
     let active_ghost = state.editor.active_ghost();
     let mode = state.editor.arbitrator.mode();
     let tool = state.editor.arbitrator.tool();
@@ -277,7 +280,12 @@ fn render_ui_pass(
         show_validation_highlights,
         strict_vanilla_validation,
         dpi_scale,
-        status_toast: toast_text.as_deref(),
+        status_toast: toast_data.as_ref().map(|(message, is_warning)| {
+            crate::ui::editor::StatusToast {
+                message: message.as_str(),
+                is_warning: *is_warning,
+            }
+        }),
         gizmo_overlay,
     };
 

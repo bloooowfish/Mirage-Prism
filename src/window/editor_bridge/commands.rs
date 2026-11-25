@@ -556,6 +556,7 @@ impl EditorRuntime {
             }
             EditorUiCommand::SavePreset => self.save_active_preset(),
             EditorUiCommand::SavePresetAs { new_name } => {
+                let lang = self.ui_state.ui_lang;
                 match self
                     .repo
                     .save_as(&self.session.document, new_name, now_unix)
@@ -564,9 +565,20 @@ impl EditorRuntime {
                         self.session.document.meta = saved.meta;
                         self.session.mark_saved();
                         let name = self.session.document.meta.name.clone();
-                        self.show_toast(format!("다른 이름으로 저장 완료: {name}"));
+                        let interior = self.session.budget_status(ZoneScope::Interior);
+                        let exterior = self.session.budget_status(ZoneScope::Exterior);
+                        let (msg, is_warning) =
+                            super::format_save_toast(lang, true, &name, interior, exterior);
+                        if is_warning {
+                            self.show_warning_toast(msg);
+                        } else {
+                            self.show_toast(msg);
+                        }
                     }
-                    Err(err) => self.show_toast(format!("저장 실패: {err}")),
+                    Err(err) => {
+                        let lbl = lang.pick("저장 실패", "Save failed", "保存失敗");
+                        self.show_warning_toast(format!("{lbl}: {err}"));
+                    }
                 }
             }
             EditorUiCommand::DuplicatePreset(id) => {

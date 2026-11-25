@@ -25,7 +25,6 @@ use crate::assets::icon_loader::decode_icon_rgba8;
 use crate::assets::tex::downscale_box_premul;
 use crate::assets::{GameAssets, SqPackReaderPool};
 use crate::catalog::{CatalogLoadState, CatalogLoader, HousingCatalog};
-use crate::editor::EditorSession;
 use crate::editor::clipboard::{build_clipboard_payload, decode_clipboard_json};
 use crate::editor::delta::SceneDelta;
 use crate::editor::designs::{
@@ -40,6 +39,8 @@ use crate::editor::validation::{
     ValidationIssueKind, ValidationOptions, ValidationReport, ValidationSeverity, validate_preset,
     validate_single_candidate,
 };
+use crate::editor::{BudgetStatus, EditorSession};
+use crate::i18n::UiLanguage;
 use crate::renderer::camera::Camera;
 use crate::renderer::editor_overlay::{EditorOverlayFrame, GhostPreviewSpec, GhostVisualStatus};
 use crate::renderer::{RenderOptions, Renderer};
@@ -56,6 +57,7 @@ const ICON_UPLOAD_BUDGET_US: u64 = 1_500;
 const AUTOSAVE_IDLE_SECS: u64 = 30;
 const AUTOSAVE_MAX_SECS: u64 = 60;
 const TOAST_TTL_SECS: u64 = 4;
+const TOAST_WARNING_TTL_SECS: u64 = 7;
 
 pub(super) struct GizmoDragSession {
     pub tx_id: u64,
@@ -162,7 +164,7 @@ pub(super) struct EditorRuntime {
     pub ghost_hover_dirty: bool,
     pub default_world_db: Option<PathBuf>,
     pub active_world_db: Option<PathBuf>,
-    status_toast: Option<(String, Instant)>,
+    status_toast: Option<(String, bool, Instant)>,
     autosave: AutosaveTracker,
     pub last_click_hits: Vec<ObjectId>,
     pub last_viewport_size: [u32; 2],
@@ -252,12 +254,21 @@ impl EditorRuntime {
     }
 
     pub(super) fn show_toast(&mut self, msg: impl Into<String>) {
-        self.status_toast = Some((msg.into(), Instant::now()));
+        self.status_toast = Some((msg.into(), false, Instant::now()));
     }
 
-    pub(super) fn active_toast(&self) -> Option<&str> {
-        let (msg, at) = self.status_toast.as_ref()?;
-        (at.elapsed() < Duration::from_secs(TOAST_TTL_SECS)).then_some(msg.as_str())
+    pub(super) fn show_warning_toast(&mut self, msg: impl Into<String>) {
+        self.status_toast = Some((msg.into(), true, Instant::now()));
+    }
+
+    pub(super) fn active_toast(&self) -> Option<(&str, bool)> {
+        let (msg, is_warning, at) = self.status_toast.as_ref()?;
+        let ttl = if *is_warning {
+            TOAST_WARNING_TTL_SECS
+        } else {
+            TOAST_TTL_SECS
+        };
+        (at.elapsed() < Duration::from_secs(ttl)).then_some((msg.as_str(), *is_warning))
     }
 
     pub(super) fn active_ghost(&self) -> Option<GhostState> {
@@ -633,13 +644,19 @@ impl EditorRuntime {
                 self.session.mark_saved();
                 self.autosave.reset(self.session.history.current_revision());
                 let name = self.session.document.meta.name.clone();
-                let lbl = lang.pick("저장 완료", "Saved", "保存完了");
-                self.show_toast(format!("{lbl}: {name}"));
+                let interior = self.session.budget_status(ZoneScope::Interior);
+                let exterior = self.session.budget_status(ZoneScope::Exterior);
+                let (msg, is_warning) = format_save_toast(lang, false, &name, interior, exterior);
+                if is_warning {
+                    self.show_warning_toast(msg);
+                } else {
+                    self.show_toast(msg);
+                }
             }
             Err(err) => {
                 eprintln!("[mirage-prism] preset save failed: {err:#}");
                 let lbl = lang.pick("저장 실패", "Save failed", "保存失敗");
-                self.show_toast(format!("{lbl}: {err}"));
+                self.show_warning_toast(format!("{lbl}: {err}"));
             }
         }
     }
@@ -814,5 +831,54 @@ fn ghost_status_from_validation(
         GhostVisualStatus::OverLimit
     } else {
         GhostVisualStatus::Valid
+    }
+}
+
+pub(crate) fn format_save_toast(
+    lang: UiLanguage,
+    is_save_as: bool,
+    name: &str,
+    interior: BudgetStatus,
+    exterior: BudgetStatus,
+) -> (String, bool) {
+    let base_lbl = if is_save_as {
+        lang.pick(
+            "다른 이름으로 저장 완료",
+            "Saved as",
+            "名前を付けて保存完了",
+        )
+    } else {
+        lang.pick("저장 완료", "Saved", "保存完了")
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if interior.over_limit {
+        let part = match lang {
+            UiLanguage::Ko => format!("실내 {} / {}", interior.used, interior.limit),
+            UiLanguage::En => format!("Interior {} / {}", interior.used, interior.limit),
+            UiLanguage::Ja => format!("室内 {} / {}", interior.used, interior.limit),
+        };
+        parts.push(part);
+    }
+    if exterior.over_limit {
+        let part = match lang {
+            UiLanguage::Ko => format!("실외 {} / {}", exterior.used, exterior.limit),
+            UiLanguage::En => format!("Exterior {} / {}", exterior.used, exterior.limit),
+            UiLanguage::Ja => format!("庭 {} / {}", exterior.used, exterior.limit),
+        };
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        (format!("{base_lbl}: {name}"), false)
+    } else {
+        let warn_prefix = lang.pick(
+            "주의: 가구 수 제한 초과",
+            "Warning: Slot limit exceeded",
+            "注意: 設置上限超過",
+        );
+        let joined = parts.join(", ");
+        (
+            format!("{base_lbl}: {name} · {warn_prefix} ({joined})"),
+            true,
+        )
     }
 }

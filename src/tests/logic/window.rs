@@ -358,3 +358,52 @@ fn app_settings_migrates_legacy_ui_prefs_and_falls_back_on_corrupt_json() {
         AppSettings::default()
     );
 }
+
+#[test]
+fn format_save_toast_flags_over_limit_across_languages() {
+    use crate::editor::BudgetStatus;
+    use crate::window::format_save_toast;
+
+    let ok_budget = BudgetStatus {
+        used: 300,
+        limit: 300,
+        hidden_count: 0,
+        near_limit: true,
+        over_limit: false,
+    };
+    let over_int = BudgetStatus {
+        used: 305,
+        limit: 300,
+        hidden_count: 0,
+        near_limit: true,
+        over_limit: true,
+    };
+    let over_ext = BudgetStatus {
+        used: 45,
+        limit: 40,
+        hidden_count: 0,
+        near_limit: true,
+        over_limit: true,
+    };
+
+    let (msg_ok, warn_ok) = format_save_toast(UiLanguage::Ko, false, "내 집", ok_budget, ok_budget);
+    assert!(!warn_ok);
+    assert!(msg_ok.contains("저장 완료: 내 집"));
+
+    for (lang, expect_lbl) in [
+        (UiLanguage::Ko, "가구 수 제한 초과"),
+        (UiLanguage::En, "Slot limit exceeded"),
+        (UiLanguage::Ja, "設置上限超過"),
+    ] {
+        let (msg, warn) = format_save_toast(lang, true, "Test", over_int, ok_budget);
+        assert!(warn);
+        assert!(msg.contains(expect_lbl));
+        assert!(msg.contains("305 / 300"));
+    }
+
+    let (msg_both, warn_both) =
+        format_save_toast(UiLanguage::Ko, false, "Both", over_int, over_ext);
+    assert!(warn_both);
+    assert!(msg_both.contains("실내 305 / 300"));
+    assert!(msg_both.contains("실외 45 / 40"));
+}

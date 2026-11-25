@@ -64,7 +64,6 @@ pub(crate) const GLASS_CARD_SELECTED: Color32 = rgba_glass(36, 68, 108, 215);
 pub(crate) const GLASS_BORDER: Color32 = rgba_glass(255, 255, 255, 20);
 pub(crate) const GLASS_ACCENT: Color32 = Color32::from_rgb(92, 178, 255);
 pub(crate) const GLASS_AMBER: Color32 = Color32::from_rgb(245, 185, 76);
-pub(crate) const GLASS_SOFT_ORANGE: Color32 = Color32::from_rgb(255, 134, 72);
 pub(crate) const GLASS_DANGER: Color32 = Color32::from_rgb(235, 92, 92);
 pub(crate) const GLASS_OK: Color32 = Color32::from_rgb(108, 212, 138);
 pub(crate) const GLASS_MUTED: Color32 = Color32::from_rgb(154, 164, 184);
@@ -756,6 +755,12 @@ impl EditorUiState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StatusToast<'a> {
+    pub message: &'a str,
+    pub is_warning: bool,
+}
+
 pub struct EditorUiContext<'a> {
     pub session: &'a EditorSession,
     pub repo: &'a PresetRepository,
@@ -780,7 +785,7 @@ pub struct EditorUiContext<'a> {
     pub show_validation_highlights: bool,
     pub strict_vanilla_validation: bool,
     pub dpi_scale: f32,
-    pub status_toast: Option<&'a str>,
+    pub status_toast: Option<StatusToast<'a>>,
     pub gizmo_overlay: Option<GizmoOverlayState>,
 }
 
@@ -1051,7 +1056,7 @@ fn draw_viewport_overlays(
         );
     }
     if let Some(toast) = data.status_toast
-        && !toast.is_empty()
+        && !toast.message.is_empty()
     {
         draw_status_toast(ctx, viewport_rect, hud, toast);
     }
@@ -1224,7 +1229,7 @@ fn draw_status_toast(
     ctx: &egui::Context,
     viewport_rect: Rect,
     hud: &floating_hud::FloatingHudRects,
-    toast: &str,
+    toast: StatusToast<'_>,
 ) {
     let left_floor = hud
         .category_rail
@@ -1240,13 +1245,23 @@ fn draw_status_toast(
         .map_or(viewport_rect.right() - 14.0, |r| r.left() - 12.0);
     let anchor_x = right_obstacle.max(left_floor + 120.0);
     let pos = Pos2::new(anchor_x, anchor_y);
+    let (frame, text_color) = if toast.is_warning {
+        let warn_frame = Frame::new()
+            .fill(Color32::from_rgba_unmultiplied(58, 22, 26, 228))
+            .stroke(Stroke::new(1.2, GLASS_DANGER))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(10, 6));
+        (warn_frame, Color32::from_rgb(255, 198, 198))
+    } else {
+        (pill_frame(GLASS_BORDER), GLASS_TEXT)
+    };
     egui::Area::new(egui::Id::new("mp_status_toast"))
         .pivot(egui::Align2::RIGHT_BOTTOM)
         .fixed_pos(pos)
         .interactable(false)
         .show(ctx, |ui| {
-            pill_frame(GLASS_BORDER).show(ui, |ui| {
-                ui.colored_label(GLASS_TEXT, toast);
+            frame.show(ui, |ui| {
+                ui.colored_label(text_color, toast.message);
             });
         });
 }
