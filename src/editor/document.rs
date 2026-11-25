@@ -5,7 +5,9 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::db::{FurnitureObjectData, StoredHouseExterior, StoredHouseInterior};
-use crate::scene::ids::{GroupId, HouseSize, HousingDistrict, ObjectId, ZoneScope};
+use crate::scene::ids::{
+    ExteriorEntrance, GroupId, HouseSize, HousingDistrict, ObjectId, ZoneScope,
+};
 
 pub const PRESET_FORMAT_TAG: &str = "mirage-prism-preset";
 pub const PRESET_SCHEMA_VERSION: u32 = 1;
@@ -198,11 +200,13 @@ pub struct InteriorSection {
     pub groups: Vec<ObjectGroup>,
 }
 
-/// Phase 2 exterior reservation (yard objects + exterior fixtures).
+/// Exterior yard section (fixtures, entrance gate layout, yard objects, groups).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExteriorSection {
     pub fixtures: StoredHouseExterior,
+    #[serde(default)]
+    pub entrance: ExteriorEntrance,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plot_index: Option<u8>,
     pub furniture: Vec<PlacedObject>,
@@ -479,6 +483,9 @@ impl PresetDocument {
         self.atmosphere.light_level = self.atmosphere.light_level.min(5);
         self.atmosphere.eorzea_hour =
             sanitize_finite(self.atmosphere.eorzea_hour, 12.0).rem_euclid(24.0);
+        if self.shell.size.is_single_room() && self.shell.active_scope == ZoneScope::Exterior {
+            self.shell.active_scope = ZoneScope::Interior;
+        }
         for cam in &mut self.cameras {
             for c in &mut cam.pos {
                 *c = sanitize_finite(*c, 0.0);
@@ -501,6 +508,7 @@ impl PresetDocument {
             &mut seen_grps,
         )?;
         if let Some(ext) = &mut self.exterior {
+            ext.entrance = ext.entrance.clamp_for_size(self.shell.size);
             sanitize_section(
                 &mut ext.furniture,
                 &mut ext.groups,

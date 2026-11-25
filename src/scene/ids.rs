@@ -155,6 +155,181 @@ pub enum ExteriorFixtureKind {
     Fence,
 }
 
+impl ExteriorFixtureKind {
+    pub const ALL: [Self; 8] = [
+        Self::Roof,
+        Self::Wall,
+        Self::Window,
+        Self::Door,
+        Self::RoofDecor,
+        Self::WallDecor,
+        Self::Signboard,
+        Self::Fence,
+    ];
+
+    pub const fn exd_category(self) -> u8 {
+        match self {
+            Self::Roof => 1,
+            Self::Wall => 2,
+            Self::Window => 3,
+            Self::Door => 4,
+            Self::RoofDecor => 5,
+            Self::WallDecor => 6,
+            Self::Signboard => 7,
+            Self::Fence => 8,
+        }
+    }
+
+    pub const fn from_sgb_part_index(idx: u32) -> Option<Self> {
+        match idx {
+            0 => Some(Self::Roof),
+            1 => Some(Self::Wall),
+            2 => Some(Self::Window),
+            3 => Some(Self::Door),
+            4 => Some(Self::RoofDecor),
+            5 => Some(Self::WallDecor),
+            6 => Some(Self::Signboard),
+            7 => Some(Self::Fence),
+            _ => None,
+        }
+    }
+}
+
+/// Real in-game plot entrance (gate) layouts across S/M/L residential plots.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExteriorEntrance {
+    #[default]
+    FrontCenter,
+    FrontLeft,
+    FrontRight,
+    FrontFarRight,
+    RightSideFront,
+    RightSideCenter,
+    LeftSideCenter,
+    LeftSideFront,
+}
+
+impl ExteriorEntrance {
+    pub const SMALL_VARIANTS: [Self; 5] = [
+        Self::FrontCenter,
+        Self::FrontLeft,
+        Self::FrontRight,
+        Self::RightSideFront,
+        Self::RightSideCenter,
+    ];
+    pub const MEDIUM_VARIANTS: [Self; 4] = [
+        Self::FrontCenter,
+        Self::FrontLeft,
+        Self::FrontRight,
+        Self::FrontFarRight,
+    ];
+    pub const LARGE_VARIANTS: [Self; 5] = [
+        Self::FrontCenter,
+        Self::RightSideFront,
+        Self::RightSideCenter,
+        Self::LeftSideCenter,
+        Self::LeftSideFront,
+    ];
+
+    pub const fn variants_for_size(size: HouseSize) -> &'static [Self] {
+        match size {
+            HouseSize::Small => &Self::SMALL_VARIANTS,
+            HouseSize::Medium => &Self::MEDIUM_VARIANTS,
+            HouseSize::Large => &Self::LARGE_VARIANTS,
+            HouseSize::Apartment | HouseSize::FcRoom => &[],
+        }
+    }
+
+    pub const fn is_valid_for_size(self, size: HouseSize) -> bool {
+        let variants = Self::variants_for_size(size);
+        let mut idx = 0;
+        while idx < variants.len() {
+            if matches!(
+                (variants[idx], self),
+                (Self::FrontCenter, Self::FrontCenter)
+                    | (Self::FrontLeft, Self::FrontLeft)
+                    | (Self::FrontRight, Self::FrontRight)
+                    | (Self::FrontFarRight, Self::FrontFarRight)
+                    | (Self::RightSideFront, Self::RightSideFront)
+                    | (Self::RightSideCenter, Self::RightSideCenter)
+                    | (Self::LeftSideCenter, Self::LeftSideCenter)
+                    | (Self::LeftSideFront, Self::LeftSideFront)
+            ) {
+                return true;
+            }
+            idx += 1;
+        }
+        false
+    }
+
+    pub const fn clamp_for_size(self, size: HouseSize) -> Self {
+        if self.is_valid_for_size(size) {
+            self
+        } else {
+            Self::FrontCenter
+        }
+    }
+
+    pub const fn plot_size_index(size: HouseSize) -> Option<u8> {
+        match size {
+            HouseSize::Small => Some(0),
+            HouseSize::Medium => Some(1),
+            HouseSize::Large => Some(2),
+            HouseSize::Apartment | HouseSize::FcRoom => None,
+        }
+    }
+
+    pub const fn representative_plot_sgb(self, size: HouseSize) -> Option<&'static str> {
+        let clamped = self.clamp_for_size(size);
+        match (size, clamped) {
+            (HouseSize::Small, Self::FrontCenter) => {
+                Some("bg/ffxiv/sea_s1/hou/dyna/house/s1h0_03_s_house.sgb")
+            }
+            (HouseSize::Small, Self::FrontLeft) => {
+                Some("bg/ffxiv/sea_s1/hou/dyna/house/s1h0_16_s_house.sgb")
+            }
+            (HouseSize::Small, Self::FrontRight) => {
+                Some("bg/ffxiv/sea_s1/hou/dyna/house/s1h0_08_s_house.sgb")
+            }
+            (HouseSize::Small, Self::RightSideFront) => {
+                Some("bg/ffxiv/sea_s1/hou/dyna/house/s1h0_09_s_house.sgb")
+            }
+            (HouseSize::Small, Self::RightSideCenter) => {
+                Some("bg/ffxiv/sea_s1/hou/dyna/house/s1h0_18_s_house.sgb")
+            }
+            (HouseSize::Medium, Self::FrontCenter) => {
+                Some("bg/ffxiv/sea_s1/hou/dyna/house/s1h0_01_m_house.sgb")
+            }
+            (HouseSize::Medium, Self::FrontLeft) => {
+                Some("bg/ffxiv/wil_w1/hou/dyna/house/w1h0_04_m_house.sgb")
+            }
+            (HouseSize::Medium, Self::FrontRight) => {
+                Some("bg/ffxiv/sea_s1/hou/dyna/house/s1h0_04_m_house.sgb")
+            }
+            (HouseSize::Medium, Self::FrontFarRight) => {
+                Some("bg/ffxiv/sea_s1/hou/dyna/house/s1h0_14_m_house.sgb")
+            }
+            (HouseSize::Large, Self::FrontCenter) => {
+                Some("bg/ffxiv/sea_s1/hou/dyna/house/s1h0_02_l_house.sgb")
+            }
+            (HouseSize::Large, Self::RightSideFront) => {
+                Some("bg/ffxiv/fst_f1/hou/dyna/house/f1h0_03_l_house.sgb")
+            }
+            (HouseSize::Large, Self::RightSideCenter) => {
+                Some("bg/ffxiv/wil_w1/hou/dyna/house/w1h0_05_l_house.sgb")
+            }
+            (HouseSize::Large, Self::LeftSideCenter) => {
+                Some("bg/ffxiv/fst_f1/hou/dyna/house/f1h0_28_l_house.sgb")
+            }
+            (HouseSize::Large, Self::LeftSideFront) => {
+                Some("bg/ffxiv/wil_w1/hou/dyna/house/w1h0_13_l_house.sgb")
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Identifies a hot-swappable interior or exterior architectural fixture slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

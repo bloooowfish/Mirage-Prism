@@ -163,18 +163,7 @@ impl EditorRuntime {
                     let _ = self.arbitrator.handle(ArbitrationEvent::ArmGhost(g));
                 }
             }
-            EditorUiCommand::SetActiveScope(scope) => {
-                if scope == ZoneScope::Exterior {
-                    self.show_toast("실외(Exterior) 편집은 Phase 2에서 지원 예정입니다.");
-                    return;
-                }
-                let mut shell = self.session.document.shell.clone();
-                shell.active_scope = scope;
-                if let Ok(deltas) = self.session.set_shell_config(shell, None, now_ms) {
-                    self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
-                    self.refresh_designs();
-                }
-            }
+            EditorUiCommand::SetActiveScope(scope) => self.switch_active_scope(scope, now_ms, env),
             EditorUiCommand::SetShowLightHelpers(v) => self.show_light_helpers = v,
             EditorUiCommand::SetShowSnapGrid(v) => self.show_snap_grid = v,
             EditorUiCommand::SetShowValidationHighlights(v) => {
@@ -1172,7 +1161,9 @@ impl EditorRuntime {
             | EditorUiCommand::SetObjectCustomData { .. }
             | EditorUiCommand::SetRenovation { .. }
             | EditorUiCommand::SetShellSizeDistrict { .. }
-            | EditorUiCommand::SetInteriorFixtures { .. } => {
+            | EditorUiCommand::SetInteriorFixtures { .. }
+            | EditorUiCommand::SetExteriorFixtures { .. }
+            | EditorUiCommand::SetExteriorEntrance { .. } => {
                 self.handle_appearance_and_shell_cmd(cmd, env);
             }
             _ => self.handle_immediate_transform_cmd(cmd, env),
@@ -1334,18 +1325,62 @@ impl EditorRuntime {
             }
             EditorUiCommand::SetShellSizeDistrict { size, district } => {
                 let mut shell = self.session.document.shell.clone();
+                let leaving_exterior =
+                    size.is_single_room() && shell.active_scope == ZoneScope::Exterior;
+                if leaving_exterior {
+                    self.cancel_placement_ghost(env);
+                    self.session.selection.clear();
+                    shell.active_scope = ZoneScope::Interior;
+                }
                 shell.size = size;
                 shell.district = district;
                 shell.territory_override = None;
+                self.cached_validation_key = None;
                 self.session.set_shell_config(shell, None, now_ms).ok()
             }
             EditorUiCommand::SetInteriorFixtures { fixtures } => {
                 self.session.set_interior_fixtures(*fixtures, now_ms).ok()
             }
+            EditorUiCommand::SetExteriorFixtures { fixtures } => {
+                self.session.set_exterior_fixtures(*fixtures, now_ms).ok()
+            }
+            EditorUiCommand::SetExteriorEntrance { entrance } => {
+                self.session.set_exterior_entrance(entrance, now_ms).ok()
+            }
             _ => None,
         };
         if let Some(deltas) = deltas {
             self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+        }
+    }
+
+    fn switch_active_scope(
+        &mut self,
+        scope: ZoneScope,
+        now_ms: u64,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        let size = self.session.document.shell.size;
+        if scope == ZoneScope::Exterior && size.is_single_room() {
+            self.show_warning_toast(self.ui_state.ui_lang.pick(
+                "아파트 / 개인실에는 실외 마당이 없습니다.",
+                "Apartments and FC rooms have no outdoor yard.",
+                "アパルトメント・個室には庭がありません。",
+            ));
+            return;
+        }
+        if self.session.document.shell.active_scope == scope {
+            return;
+        }
+        self.cancel_placement_ghost(env);
+        self.session.selection.clear();
+        self.cached_validation_key = None;
+        let mut shell = self.session.document.shell.clone();
+        shell.active_scope = scope;
+        if let Ok(deltas) = self.session.set_shell_config(shell, None, now_ms) {
+            self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+            self.refresh_designs();
+            reposition_camera_for_scope(env.camera, scope, size);
         }
     }
 
@@ -1415,4 +1450,26 @@ impl EditorRuntime {
             self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
         }
     }
+}
+
+fn reposition_camera_for_scope(camera: &mut Camera, scope: ZoneScope, size: HouseSize) {
+    let fov_y_rad = camera.fov_y_rad;
+    let move_speed = camera.move_speed;
+    let mut next = match scope {
+        ZoneScope::Interior => Camera::default(),
+        ZoneScope::Exterior => match size {
+            HouseSize::Small => {
+                Camera::look_at(Vec3::new(0.0, 8.5, 22.0), Vec3::new(0.0, 3.0, -2.0))
+            }
+            HouseSize::Medium => {
+                Camera::look_at(Vec3::new(0.0, 10.5, 28.0), Vec3::new(0.0, 3.5, -2.0))
+            }
+            HouseSize::Large | HouseSize::Apartment | HouseSize::FcRoom => {
+                Camera::look_at(Vec3::new(0.0, 13.5, 38.0), Vec3::new(0.0, 4.0, -2.0))
+            }
+        },
+    };
+    next.fov_y_rad = fov_y_rad;
+    next.move_speed = move_speed;
+    *camera = next;
 }

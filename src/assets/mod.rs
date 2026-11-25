@@ -12,6 +12,8 @@ use physis::resource::{Resource, SqPackResource};
 use physis::sqpack::{IndexType, SqPackData};
 use physis::{Language, Platform};
 
+use crate::scene::ids::ExteriorFixtureKind;
+
 pub mod avfx;
 pub mod env;
 pub mod exd_fast;
@@ -105,18 +107,14 @@ impl ExteriorFixtureEntry {
             });
         }
 
-        // HousingExterior can describe a window or door entirely by its columns.
-        let part = match category {
-            3 => "wid",
-            4 => "dor",
-            _ => return None,
-        };
+        // HousingExterior procedural SGB paths (retail `sub_140E26D50`) when ModelPath is empty.
         let district = match field_u16(columns.get(2))? {
             20 => "com",
             22 => "s1h0",
             23 => "f1h0",
             24 => "w1h0",
             2402 => "e1h0",
+            25 | 3712 => "r1h0",
             _ => return None,
         };
         let size = match field_u8(columns.get(3))? {
@@ -127,10 +125,67 @@ impl ExteriorFixtureEntry {
             _ => return None,
         };
         let model = field_u8(columns.first())?;
-        let path = format!(
-            "bgcommon/hou/dyna/{district}/{part}/{model:04}/asset/{district}_{size}_{part}{model:04}.sgb"
-        );
+        let path = match category {
+            1 => format!(
+                "bgcommon/hou/dyna/{district}/{size}_rof/{model:04}/asset/{district}_{size}_rof{model:04}.sgb"
+            ),
+            2 => format!(
+                "bgcommon/hou/dyna/{district}/{size}_wal/{model:04}/asset/{district}_{size}_wal{model:04}.sgb"
+            ),
+            3 => format!(
+                "bgcommon/hou/dyna/{district}/wid/{model:04}/asset/{district}_{size}_wid{model:04}.sgb"
+            ),
+            4 => format!(
+                "bgcommon/hou/dyna/{district}/dor/{model:04}/asset/{district}_{size}_dor{model:04}.sgb"
+            ),
+            5 => format!("bgcommon/hou/dyna/opt/rf/{model:04}/asset/opt_rf_m{model:04}.sgb"),
+            6 => format!("bgcommon/hou/dyna/opt/wl/{model:04}/asset/opt_wl_m{model:04}.sgb"),
+            7 => format!("bgcommon/hou/dyna/opt/sg/{model:04}/asset/opt_sg_m{model:04}.sgb"),
+            8 => format!(
+                "bgcommon/hou/dyna/{district}/c_fnc/{model:04}/asset/{district}_f_fnc{model:04}a.sgb"
+            ),
+            _ => return None,
+        };
         Some(Self { category, path })
+    }
+}
+
+/// Computes the candidate variant SGB path for an exterior part replacement (`sub_1406F61D0`):
+/// preserves fence piece suffix (`a`/`b`/`c`/`d`) and swaps `_co` -> `_ca` for 2F balcony doors.
+pub fn resolve_exterior_part_sgb_variant(
+    base_path: &str,
+    kind: ExteriorFixtureKind,
+    default_slot_sgb: &str,
+) -> Option<String> {
+    let base = normalize_path(base_path);
+    match kind {
+        ExteriorFixtureKind::Fence => {
+            let slot_stem = normalize_path(default_slot_sgb);
+            let suffix = slot_stem.strip_suffix(".sgb")?.chars().next_back()?;
+            if !matches!(suffix, 'a' | 'b' | 'c' | 'd') {
+                return None;
+            }
+            let base_stem = base.strip_suffix(".sgb")?;
+            let base_suffix = base_stem.chars().next_back()?;
+            if !matches!(base_suffix, 'a' | 'b' | 'c' | 'd') || base_suffix == suffix {
+                return None;
+            }
+            let prefix = &base_stem[..base_stem.len() - 1];
+            Some(format!("{prefix}{suffix}.sgb"))
+        }
+        ExteriorFixtureKind::Door => {
+            if default_slot_sgb.contains("_ca") && base.contains("_co") {
+                Some(base.replace("_co", "_ca"))
+            } else {
+                None
+            }
+        }
+        ExteriorFixtureKind::Roof
+        | ExteriorFixtureKind::Wall
+        | ExteriorFixtureKind::Window
+        | ExteriorFixtureKind::RoofDecor
+        | ExteriorFixtureKind::WallDecor
+        | ExteriorFixtureKind::Signboard => None,
     }
 }
 
@@ -1150,6 +1205,25 @@ impl GameAssets {
         }
         let cand = normalize_path(&entry.path.replace("_co_", "_cb_"));
         self.exists(&cand).then_some(cand)
+    }
+
+    pub fn exterior_part_sgb(
+        &self,
+        fixture_id: u32,
+        kind: ExteriorFixtureKind,
+        default_slot_sgb: &str,
+    ) -> Option<String> {
+        let entry = self.exterior_fixtures.get(&fixture_id)?;
+        if entry.category != kind.exd_category() {
+            return None;
+        }
+        if let Some(variant) =
+            resolve_exterior_part_sgb_variant(&entry.path, kind, default_slot_sgb)
+            && self.exists(&variant)
+        {
+            return Some(variant);
+        }
+        self.exists(&entry.path).then(|| entry.path.clone())
     }
 
     pub fn furniture_sgb_path(&self, catalog_id: u16) -> Option<String> {

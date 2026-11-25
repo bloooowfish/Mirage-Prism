@@ -261,7 +261,7 @@ impl Renderer {
                 fixture_id,
                 stain,
             } => fixtures::apply_set_fixture_style(self, assets, *slot, *fixture_id, *stain)?,
-            SceneDelta::UpdateExteriorFixtures(_) | SceneDelta::RebuildShell { .. } => {}
+            SceneDelta::RebuildShell { .. } => {}
         }
         Ok(())
     }

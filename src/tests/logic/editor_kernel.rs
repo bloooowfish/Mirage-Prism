@@ -1679,3 +1679,109 @@ fn spawn_design_empty_single_item_and_atomic_slot_limit() {
     assert!(pair_gid.is_some());
     assert_eq!(session.document.interior.furniture.len(), 150);
 }
+
+#[test]
+fn exterior_entrance_variants_diff_and_part_path_rules() {
+    use crate::assets::resolve_exterior_part_sgb_variant;
+    use crate::editor::delta::diff_exterior_fixtures;
+    use crate::scene::ids::{ExteriorEntrance, ExteriorFixtureKind};
+    use std::collections::HashSet;
+
+    assert_eq!(
+        ExteriorEntrance::variants_for_size(HouseSize::Small).len(),
+        5
+    );
+    assert_eq!(
+        ExteriorEntrance::variants_for_size(HouseSize::Medium).len(),
+        4
+    );
+    assert_eq!(
+        ExteriorEntrance::variants_for_size(HouseSize::Large).len(),
+        5
+    );
+    assert!(ExteriorEntrance::variants_for_size(HouseSize::Apartment).is_empty());
+    assert!(ExteriorEntrance::variants_for_size(HouseSize::FcRoom).is_empty());
+
+    let mut seen_sgbs = HashSet::new();
+    for size in [HouseSize::Small, HouseSize::Medium, HouseSize::Large] {
+        for &ent in ExteriorEntrance::variants_for_size(size) {
+            let sgb = ent
+                .representative_plot_sgb(size)
+                .expect("valid plot SGB for S/M/L entrance");
+            assert!(seen_sgbs.insert(sgb), "duplicate SGB {sgb}");
+        }
+    }
+    assert_eq!(seen_sgbs.len(), 14);
+    assert_eq!(
+        ExteriorEntrance::LeftSideFront.clamp_for_size(HouseSize::Small),
+        ExteriorEntrance::FrontCenter
+    );
+    assert_eq!(
+        ExteriorEntrance::FrontFarRight.clamp_for_size(HouseSize::Large),
+        ExteriorEntrance::FrontCenter
+    );
+
+    // Fence suffix a/b/c/d preservation + 2F balcony door _ca substitution
+    let fence_a = "bg/ffxiv/sea_s1/hou/dyna/c_fnc/0001/asset/s1h0_f_fnc0001a.sgb";
+    assert_eq!(
+        resolve_exterior_part_sgb_variant(
+            fence_a,
+            ExteriorFixtureKind::Fence,
+            "bgcommon/hou/dyna/com/c_fnc/0004/asset/com_f_fnc0004c.sgb"
+        )
+        .as_deref(),
+        Some("bg/ffxiv/sea_s1/hou/dyna/c_fnc/0001/asset/s1h0_f_fnc0001c.sgb")
+    );
+    assert_eq!(
+        resolve_exterior_part_sgb_variant(fence_a, ExteriorFixtureKind::Fence, fence_a),
+        None
+    );
+    let door_co = "bgcommon/hou/dyna/s1h0/dor/0002/asset/s1h0_co_dor0002.sgb";
+    assert_eq!(
+        resolve_exterior_part_sgb_variant(
+            door_co,
+            ExteriorFixtureKind::Door,
+            "bgcommon/hou/dyna/s1h0/dor/0001/asset/s1h0_ca_dor0001.sgb"
+        )
+        .as_deref(),
+        Some("bgcommon/hou/dyna/s1h0/dor/0002/asset/s1h0_ca_dor0002.sgb")
+    );
+
+    // Exterior fixture diff & SetExteriorEntrance undo/redo
+    let mut ext_old = StoredHouseExterior::default();
+    let mut ext_new = StoredHouseExterior::default();
+    ext_new.apply_united_parts([1, 2, 3, 4, 5, 6, 7, 8]);
+    ext_new.roof_stain = 42;
+    let diff = diff_exterior_fixtures(&ext_old, &ext_new);
+    assert_eq!(diff.changed_styles.len(), 8);
+    assert!(diff.changed_stains.is_empty());
+
+    ext_old.apply_united_parts([1, 2, 3, 4, 5, 6, 7, 8]);
+    let stain_only = diff_exterior_fixtures(&ext_old, &ext_new);
+    assert!(stain_only.changed_styles.is_empty());
+    assert_eq!(
+        stain_only.changed_stains,
+        vec![(FixtureSlot::Exterior(ExteriorFixtureKind::Roof), 42)]
+    );
+
+    let mut session = blank_session(HouseSize::Large);
+    session.document.shell.active_scope = ZoneScope::Exterior;
+    let d1 = session
+        .set_exterior_entrance(ExteriorEntrance::LeftSideCenter, 50)
+        .unwrap();
+    assert!(matches!(
+        d1.as_slice(),
+        [SceneDelta::RebuildShell {
+            reason: ShellRebuildReason::EntranceChanged
+        }]
+    ));
+    assert_eq!(
+        session.document.exterior.as_ref().unwrap().entrance,
+        ExteriorEntrance::LeftSideCenter
+    );
+    let _ = session.undo().unwrap();
+    assert_eq!(
+        session.document.exterior.as_ref().unwrap().entrance,
+        ExteriorEntrance::FrontCenter
+    );
+}

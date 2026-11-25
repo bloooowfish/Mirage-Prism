@@ -4,14 +4,14 @@ use anyhow::{Result, bail};
 
 use crate::db::{FurnitureObjectData, StoredHouseExterior, StoredHouseInterior};
 use crate::editor::delta::{
-    ObjectBuildSpec, SceneDelta, ShellRebuildReason, diff_interior_fixtures,
+    ObjectBuildSpec, SceneDelta, ShellRebuildReason, diff_exterior_fixtures, diff_interior_fixtures,
 };
 use crate::editor::document::{
     AtmosphereSettings, CameraBookmark, EstateShellConfig, ObjectGroup, PlacedObject,
     PresetDocument, Transform3D,
 };
 use crate::editor::selection::SelectionSnapshot;
-use crate::scene::ids::{GroupId, ObjectId, ZoneScope};
+use crate::scene::ids::{ExteriorEntrance, GroupId, ObjectId, ZoneScope};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ObjectFlagsPatch {
@@ -74,6 +74,9 @@ pub enum EditOp {
     SetExteriorFixtures {
         fixtures: Box<StoredHouseExterior>,
     },
+    SetExteriorEntrance {
+        entrance: ExteriorEntrance,
+    },
     SetShellConfig {
         shell: EstateShellConfig,
         adjusted_fixtures: Option<Box<StoredHouseInterior>>,
@@ -128,25 +131,8 @@ pub fn apply_op(doc: &mut PresetDocument, op: EditOp) -> Result<(EditOp, Vec<Sce
         EditOp::UpsertGroup { scope, group } => apply_upsert_group(doc, scope, group),
         EditOp::RemoveGroup { scope, id } => apply_remove_group(doc, scope, id),
         EditOp::SetInteriorFixtures { fixtures } => apply_interior_fixtures(doc, *fixtures),
-        EditOp::SetExteriorFixtures { fixtures } => {
-            let prev = doc
-                .exterior
-                .as_ref()
-                .map(|e| e.fixtures.clone())
-                .unwrap_or_default();
-            doc.exterior.get_or_insert_with(Default::default).fixtures = (*fixtures).clone();
-            let deltas = if doc.shell.active_scope == ZoneScope::Exterior {
-                vec![SceneDelta::UpdateExteriorFixtures(fixtures)]
-            } else {
-                Vec::new()
-            };
-            Ok((
-                EditOp::SetExteriorFixtures {
-                    fixtures: Box::new(prev),
-                },
-                deltas,
-            ))
-        }
+        EditOp::SetExteriorFixtures { fixtures } => apply_exterior_fixtures(doc, *fixtures),
+        EditOp::SetExteriorEntrance { entrance } => apply_exterior_entrance(doc, entrance),
         EditOp::SetShellConfig {
             shell,
             adjusted_fixtures,
@@ -468,16 +454,69 @@ fn apply_interior_fixtures(
     ))
 }
 
+fn apply_exterior_fixtures(
+    doc: &mut PresetDocument,
+    fixtures: StoredHouseExterior,
+) -> Result<(EditOp, Vec<SceneDelta>)> {
+    let ext = doc.exterior.get_or_insert_with(Default::default);
+    let prev = ext.fixtures.clone();
+    let diff = diff_exterior_fixtures(&prev, &fixtures);
+    ext.fixtures = fixtures;
+    let mut deltas = Vec::new();
+    if doc.shell.active_scope == ZoneScope::Exterior {
+        for (slot, stain) in diff.changed_stains {
+            deltas.push(SceneDelta::SetFixtureStain { slot, stain });
+        }
+        for (slot, fixture_id, stain) in diff.changed_styles {
+            deltas.push(SceneDelta::SetFixtureStyle {
+                slot,
+                fixture_id,
+                stain,
+            });
+        }
+    }
+    Ok((
+        EditOp::SetExteriorFixtures {
+            fixtures: Box::new(prev),
+        },
+        deltas,
+    ))
+}
+
+fn apply_exterior_entrance(
+    doc: &mut PresetDocument,
+    entrance: ExteriorEntrance,
+) -> Result<(EditOp, Vec<SceneDelta>)> {
+    let clamped = entrance.clamp_for_size(doc.shell.size);
+    let ext = doc.exterior.get_or_insert_with(Default::default);
+    let prev = ext.entrance;
+    ext.entrance = clamped;
+    let deltas = if doc.shell.active_scope == ZoneScope::Exterior && prev != clamped {
+        vec![SceneDelta::RebuildShell {
+            reason: ShellRebuildReason::EntranceChanged,
+        }]
+    } else {
+        Vec::new()
+    };
+    Ok((EditOp::SetExteriorEntrance { entrance: prev }, deltas))
+}
+
 fn apply_shell_config(
     doc: &mut PresetDocument,
-    shell: EstateShellConfig,
+    mut shell: EstateShellConfig,
     adjusted_fixtures: Option<StoredHouseInterior>,
 ) -> Result<(EditOp, Vec<SceneDelta>)> {
     let prev_shell = doc.shell.clone();
     let prev_fixtures = adjusted_fixtures
         .as_ref()
         .map(|_| Box::new(doc.interior.fixtures.clone()));
+    if shell.size.is_single_room() && shell.active_scope == ZoneScope::Exterior {
+        shell.active_scope = ZoneScope::Interior;
+    }
     doc.shell = shell.clone();
+    if let Some(ext) = &mut doc.exterior {
+        ext.entrance = ext.entrance.clamp_for_size(shell.size);
+    }
     if let Some(next_fix) = adjusted_fixtures {
         doc.interior.fixtures = next_fix;
     }

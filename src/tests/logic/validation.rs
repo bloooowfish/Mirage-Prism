@@ -671,3 +671,90 @@ fn parent_attachment_overload_and_single_candidate_validation() {
     );
     assert_eq!(rep11.warning_object_count, 11);
 }
+
+#[test]
+fn exterior_bounds_and_yard_special_caps_match_retail() {
+    let catalog = HousingCatalog::from_furniture_and_pile_limits(
+        vec![
+            make_entry(
+                10,
+                PlacementCategory::OutdoorFurnishing,
+                SpecialBehavior::GardenPatch,
+                0,
+            ),
+            make_entry(
+                11,
+                PlacementCategory::OutdoorFurnishing,
+                SpecialBehavior::ChocoboStable,
+                0,
+            ),
+        ],
+        Vec::new(),
+    );
+
+    // Large plot is 40m x 48m (|X| <= 20, |Z| <= 24, |Y| <= 7.0)
+    let ok_l = make_placed(1, 10, [19.5, 6.5, 23.5], 0.0);
+    let bad_x_l = make_placed(2, 10, [20.5, 0.0, 0.0], 0.0);
+    let bad_y_l = make_placed(3, 10, [0.0, 7.5, 0.0], 0.0);
+    let bad_s = make_placed(4, 10, [12.5, 0.0, 0.0], 0.0);
+
+    let rep_l = validate_objects(
+        &[ok_l, bad_x_l, bad_y_l],
+        ZoneScope::Exterior,
+        HouseSize::Large,
+        Some(&catalog),
+        None,
+        ValidationOptions::default(),
+    );
+    assert_eq!(
+        rep_l.severity_for(ObjectId::new(1).unwrap()),
+        ValidationSeverity::Ok
+    );
+    assert!(
+        rep_l
+            .issues_for(ObjectId::new(2).unwrap())
+            .iter()
+            .any(|i| { matches!(i.kind, ValidationIssueKind::OutOfBounds { .. }) })
+    );
+    assert!(
+        rep_l
+            .issues_for(ObjectId::new(3).unwrap())
+            .iter()
+            .any(|i| { matches!(i.kind, ValidationIssueKind::OutOfBounds { .. }) })
+    );
+
+    let rep_s = validate_objects(
+        &[bad_s],
+        ZoneScope::Exterior,
+        HouseSize::Small,
+        Some(&catalog),
+        None,
+        ValidationOptions::default(),
+    );
+    assert_eq!(
+        rep_s.severity_for(ObjectId::new(4).unwrap()),
+        ValidationSeverity::Error
+    );
+
+    // ChocoboStable cap is 1 regardless of house size; GardenPatch cap is 1/2/3.
+    let stables = [
+        make_placed(10, 11, [1.0, 0.0, 1.0], 0.0),
+        make_placed(11, 11, [3.0, 0.0, 1.0], 0.0),
+    ];
+    let stable_rep = validate_objects(
+        &stables,
+        ZoneScope::Exterior,
+        HouseSize::Large,
+        Some(&catalog),
+        None,
+        ValidationOptions::default(),
+    );
+    assert_eq!(
+        stable_rep.severity_for(ObjectId::new(10).unwrap()),
+        ValidationSeverity::Ok
+    );
+    assert_eq!(
+        stable_rep.severity_for(ObjectId::new(11).unwrap()),
+        ValidationSeverity::Error
+    );
+}

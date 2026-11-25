@@ -3760,3 +3760,77 @@ fn validation_hud_inspector_outliner_and_options_zero_clip_matrix() {
         }
     }
 }
+
+#[test]
+fn exterior_fixtures_and_zone_pill_headless_zero_clip_smoke() {
+    let (_tmp, repo, mut session) = setup_test_session("ext_ui");
+    session.document.shell.size = HouseSize::Large;
+    session.document.shell.active_scope = ZoneScope::Exterior;
+
+    let weather_catalog = WeatherCatalog::default();
+    let options = RenderOptions::default();
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let fonts = build_ui_font_definitions();
+
+    for lang in UiLanguage::ALL {
+        for font_px in [14.0f32, 20.0] {
+            for width in [400.0f32, 700.0, 1100.0] {
+                let ctx = egui::Context::default();
+                ctx.set_fonts(fonts.clone());
+                let mut ui_state = EditorUiState::new();
+                ui_state.ui_lang = lang;
+                ui_state.set_font_size_px(font_px);
+                ui_state.bottom_dock_open = true;
+                ui_state.bottom_tab = BottomDockTab::Fixtures;
+
+                let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 800.0));
+                let _ = ctx.run(
+                    RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |egui_ctx| {
+                        apply_font_size_to_context(egui_ctx, font_px);
+                        egui::CentralPanel::default().show(egui_ctx, |ui| {
+                            let mut data = EditorUiContext {
+                                session: &session,
+                                repo: &repo,
+                                designs: &[],
+                                armed_design_info: None,
+                                catalog: None,
+                                catalog_state: &catalog_state,
+                                icon_atlas: &mut atlas,
+                                icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                                frame_index: 1,
+                                mode: WorkspaceMode::Edit,
+                                tool: EditTool::Move,
+                                coord_space: CoordSpace::World,
+                                snap: SnapSettings::default(),
+                                active_ghost: None,
+                                options: &options,
+                                weather_catalog: &weather_catalog,
+                                env_locks: EnvUiLocks::default(),
+                                show_light_helpers: false,
+                                show_snap_grid: false,
+                                validation: None,
+                                show_validation_highlights: true,
+                                strict_vanilla_validation: false,
+                                dpi_scale: 1.0,
+                                status_toast: None,
+                                gizmo_overlay: None,
+                            };
+                            let mut cmds = Vec::new();
+                            crate::ui::editor::fixtures_drawer::draw_fixtures_contents(
+                                ui,
+                                &mut ui_state,
+                                &mut data,
+                                &mut cmds,
+                            );
+                        });
+                    },
+                );
+            }
+        }
+    }
+}

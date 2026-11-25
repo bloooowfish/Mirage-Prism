@@ -91,6 +91,7 @@ fn populate_rich_exterior(doc: &mut PresetDocument) {
     let yard_obj3 = doc.allocate_object_id();
     doc.exterior = Some(ExteriorSection {
         fixtures: sample_exterior_fixtures(),
+        entrance: crate::scene::ids::ExteriorEntrance::FrontCenter,
         plot_index: Some(15),
         furniture: vec![
             PlacedObject {
@@ -610,7 +611,12 @@ fn run_exterior_edit_chain(session: &mut EditorSession) {
     let d_fix = session.set_exterior_fixtures(next_ext_fix, 700).unwrap();
     assert!(matches!(
         d_fix.as_slice(),
-        [SceneDelta::UpdateExteriorFixtures(f)] if f.roof_stain == 99
+        [SceneDelta::SetFixtureStain {
+            slot: crate::scene::ids::FixtureSlot::Exterior(
+                crate::scene::ids::ExteriorFixtureKind::Roof
+            ),
+            stain: 99,
+        }]
     ));
 
     let d_dup = session.duplicate_selected([1.0, 0.0, 0.0], 800).unwrap();

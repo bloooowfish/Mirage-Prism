@@ -464,7 +464,7 @@ impl<'a> SceneBuilder<'a> {
                 parent_anim_chain: &[],
                 ctrl_mask: ChildControllerMask::default(),
                 is_furniture: false,
-                receives_room_brightness: true,
+                receives_room_brightness: !matches!(slot, FixtureSlot::Exterior(_)),
                 owner: SceneOwner::Fixture(slot),
                 owner_furniture_id: None,
                 is_chandelier: mount.is_chandelier,
@@ -481,6 +481,35 @@ impl<'a> SceneBuilder<'a> {
             }
         }
         Ok(builder.finish_single())
+    }
+
+    pub(in crate::scene) fn process_plot_shell_instance(
+        &mut self,
+        obj: &physis::layer::InstanceObject,
+        layer_name: &str,
+        custom: &mut ItemCustomContext,
+    ) -> Result<()> {
+        let empty_flags = HashMap::new();
+        let empty_overrides = HashMap::new();
+        let empty_client_paths = ClientPathCollection::default();
+        let ctx = LayerContext {
+            inherited: InheritanceContext {
+                owner: SceneOwner::Shell,
+                receives_room_brightness: false,
+                ..InheritanceContext::root(Mat4::IDENTITY, 0, None, layer_name)
+            },
+            stain_linear: [1.0; 3],
+            default_stain_linear: [1.0; 3],
+            action: &LayerAction::None,
+            fixtures: None,
+            common_behavior: None,
+            post_color_flags: &empty_flags,
+            timelines: None,
+            child_sg_overrides: &empty_overrides,
+            member_overrides: None,
+            client_paths: &empty_client_paths,
+        };
+        self.process_instance(obj, &ctx, custom, None)
     }
 
     fn process_layer(
@@ -760,10 +789,9 @@ fn resolve_fixture_mount_sgb(
                 assets.interior_door_sgb(fixture_id)
             }
         }
-        FixtureSlot::Exterior(_) => assets
-            .exterior_fixtures
-            .get(&fixture_id)
-            .map(|e| e.path.clone()),
+        FixtureSlot::Exterior(kind) => {
+            assets.exterior_part_sgb(fixture_id, kind, &mount.default_sgb)
+        }
         FixtureSlot::GroundWalls
         | FixtureSlot::GroundFloor
         | FixtureSlot::TopWalls

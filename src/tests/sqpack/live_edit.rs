@@ -2,7 +2,7 @@ use anyhow::Result;
 use glam::Vec3;
 
 use crate::assets::GameAssets;
-use crate::db::{FurnitureObjectData, StoredHouseInterior};
+use crate::db::{FurnitureObjectData, StoredHouseExterior, StoredHouseInterior};
 use crate::editor::delta::{ObjectBuildSpec, SceneDelta, ShellRebuildReason};
 use crate::editor::document::{AtmosphereSettings, Transform3D};
 use crate::editor::picking::PickRay;
@@ -11,7 +11,7 @@ use crate::renderer::camera::Camera;
 use crate::renderer::live_edit::pick_cache::PICK_CACHE_MAX_BYTES;
 use crate::renderer::{RenderOptions, Renderer};
 use crate::scene::Scene;
-use crate::scene::ids::{FixtureSlot, ObjectId, SceneOwner, ZoneScope};
+use crate::scene::ids::{FixtureSlot, HouseSize, ObjectId, SceneOwner, ZoneScope};
 use crate::tests::fixtures::game_dir;
 
 fn pick_two_valid_furniture_catalog_ids(assets: &GameAssets) -> (u16, u16) {
@@ -360,10 +360,13 @@ fn sqpack_758_live_edit_tier1_tier2_tier3_and_picking() -> Result<()> {
     let initial_input = SceneInput {
         territory_id: 342,
         scope: ZoneScope::Interior,
+        size: HouseSize::Small,
         is_single_room: false,
         light_level: 0,
         enable_ssao: true,
         interior: StoredHouseInterior::default(),
+        exterior: StoredHouseExterior::default(),
+        exterior_entrance: crate::scene::ids::ExteriorEntrance::FrontCenter,
         objects: vec![SceneInputObject {
             id: id1,
             catalog_id: catalogs.0,

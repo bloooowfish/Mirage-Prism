@@ -1,6 +1,7 @@
 mod builder;
 pub mod collision;
 mod estate;
+pub(crate) mod exterior;
 pub mod ids;
 mod lighting;
 pub(crate) mod obsb;
@@ -19,7 +20,7 @@ use physis::lgb::Lgb;
 #[cfg(test)]
 pub use self::builder::resolve_mdl_material_path;
 use self::builder::{InheritanceContext, ItemCustomContext, SceneBuilder};
-pub use self::ids::{FixtureSlot, ObjectId, SceneOwner};
+pub use self::ids::{FixtureSlot, ObjectId, SceneOwner, ZoneScope};
 pub use self::lighting::InteriorOverrides;
 use self::lighting::load_default_interior_env;
 #[cfg(test)]
@@ -524,6 +525,10 @@ impl Scene {
     }
 
     pub fn build_from_input(assets: &mut GameAssets, input: &SceneInput) -> Result<Self> {
+        if input.scope == ZoneScope::Exterior {
+            return exterior::build_exterior_studio_scene(assets, input);
+        }
+
         let (bg_name, lgb_path, lgb_bytes, lgb) =
             load_territory_lgb_bytes(assets, input.territory_id)?;
 
@@ -618,7 +623,7 @@ impl Scene {
     }
 }
 
-fn load_territory_lgb_bytes(
+pub(super) fn load_territory_lgb_bytes(
     assets: &mut GameAssets,
     territory_id: u16,
 ) -> Result<(String, String, Vec<u8>, Lgb)> {

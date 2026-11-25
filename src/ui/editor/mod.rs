@@ -1,6 +1,7 @@
 pub mod catalog_drawer;
 pub mod designs_drawer;
 pub mod dye_picker;
+pub mod exterior_fixtures;
 pub mod fixtures_drawer;
 pub(crate) mod floating_hud;
 mod gizmo_overlay;
@@ -24,7 +25,7 @@ use crate::assets::exd_fast::ExhLang;
 use crate::catalog::search::{CatalogSort, SpecialFilter};
 use crate::catalog::types::{CatalogRole, PlacementCategory};
 use crate::catalog::{CatalogLoadState, HousingCatalog};
-use crate::db::{EstateSummaryRow, FurnitureObjectData, StoredHouseInterior};
+use crate::db::{EstateSummaryRow, FurnitureObjectData, StoredHouseExterior, StoredHouseInterior};
 use crate::editor::EditorSession;
 use crate::editor::designs::DesignSummary;
 use crate::editor::document::{PlacedObject, PresetId, Transform3D};
@@ -34,7 +35,9 @@ use crate::editor::transforms::{AlignMode, Axis, CoordSpace, RotationPivot, Snap
 use crate::editor::validation::ValidationReport;
 use crate::i18n::{UiLanguage, detect_system_ui_language};
 use crate::renderer::RenderOptions;
-use crate::scene::ids::{GroupId, HouseSize, HousingDistrict, ObjectId, ZoneScope};
+use crate::scene::ids::{
+    ExteriorEntrance, ExteriorFixtureKind, GroupId, HouseSize, HousingDistrict, ObjectId, ZoneScope,
+};
 use crate::settings::WheelMode;
 use crate::ui::icon_atlas::IconAtlasCache;
 use crate::window::arbitration::{EditTool, GhostState, WorkspaceMode};
@@ -380,6 +383,14 @@ pub struct FixturesDrawerState {
     pub picker_search: String,
     pub window_stain_search: String,
     pub door_stain_search: String,
+    pub exterior_stain_searches: [String; 8],
+}
+
+impl FixturesDrawerState {
+    pub fn exterior_stain_search_mut(&mut self, kind: ExteriorFixtureKind) -> &mut String {
+        let idx = usize::from(kind.exd_category().saturating_sub(1)).min(7);
+        &mut self.exterior_stain_searches[idx]
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -982,6 +993,12 @@ pub enum EditorUiCommand {
     SetInteriorFixtures {
         fixtures: Box<StoredHouseInterior>,
     },
+    SetExteriorFixtures {
+        fixtures: Box<StoredHouseExterior>,
+    },
+    SetExteriorEntrance {
+        entrance: ExteriorEntrance,
+    },
 }
 
 pub type DebugTabDrawer<'a> = Box<dyn FnOnce(&mut egui::Ui) + 'a>;
@@ -1368,6 +1385,104 @@ pub(crate) fn house_size_label(lang: UiLanguage, size: HouseSize) -> &'static st
 
 pub(crate) fn district_label(lang: UiLanguage, district: HousingDistrict) -> &'static str {
     crate::i18n::district_label(lang, district)
+}
+
+pub(crate) fn exterior_entrance_label(
+    lang: UiLanguage,
+    entrance: ExteriorEntrance,
+) -> &'static str {
+    match entrance {
+        ExteriorEntrance::FrontCenter => lang.pick("정면 중앙", "Front Center", "正面中央"),
+        ExteriorEntrance::FrontLeft => lang.pick("정면 좌측", "Front Left", "正面左"),
+        ExteriorEntrance::FrontRight => lang.pick("정면 우측", "Front Right", "正面右"),
+        ExteriorEntrance::FrontFarRight => lang.pick("정면 우측 끝", "Front Far Right", "正面右端"),
+        ExteriorEntrance::RightSideFront => {
+            lang.pick("우측면 앞", "Right Side Front", "右側面手前")
+        }
+        ExteriorEntrance::RightSideCenter => {
+            lang.pick("우측면 중앙", "Right Side Center", "右側面中央")
+        }
+        ExteriorEntrance::LeftSideCenter => {
+            lang.pick("좌측면 중앙", "Left Side Center", "左側面中央")
+        }
+        ExteriorEntrance::LeftSideFront => lang.pick("좌측면 앞", "Left Side Front", "左側面手前"),
+    }
+}
+
+pub(crate) fn exterior_entrance_ward_hint(
+    lang: UiLanguage,
+    size: HouseSize,
+    entrance: ExteriorEntrance,
+) -> &'static str {
+    match (size, entrance.clamp_for_size(size)) {
+        (HouseSize::Small, ExteriorEntrance::FrontCenter) => lang.pick(
+            "실제 해당 지역: 모든 주거구",
+            "In-game wards: All 5 districts",
+            "該当エリア: 全ハウジングエリア",
+        ),
+        (HouseSize::Small, ExteriorEntrance::FrontLeft) => lang.pick(
+            "실제 해당 지역: 안개빛 · 하늘잔",
+            "In-game wards: Mist, Goblet",
+            "該当エリア: ミスト・ゴブレット",
+        ),
+        (HouseSize::Small, ExteriorEntrance::FrontRight) => lang.pick(
+            "실제 해당 지역: 안개빛 · 하늘잔",
+            "In-game wards: Mist, Goblet",
+            "該当エリア: ミスト・ゴブレット",
+        ),
+        (HouseSize::Small, ExteriorEntrance::RightSideFront)
+        | (HouseSize::Small, ExteriorEntrance::RightSideCenter) => lang.pick(
+            "실제 해당 지역: 안개빛 마을",
+            "In-game ward: Mist",
+            "該当エリア: ミスト・ヴィレッジ",
+        ),
+        (HouseSize::Medium, ExteriorEntrance::FrontCenter) => lang.pick(
+            "실제 해당 지역: 안개빛 · 라벤더 · 시로가네 · 엠피리엄 · 하늘잔",
+            "In-game wards: All 5 districts",
+            "該当エリア: 全ハウジングエリア",
+        ),
+        (HouseSize::Medium, ExteriorEntrance::FrontLeft) => lang.pick(
+            "실제 해당 지역: 하늘잔 골짜기",
+            "In-game ward: Goblet",
+            "該当エリア: ゴブレットビュート",
+        ),
+        (HouseSize::Medium, ExteriorEntrance::FrontRight) => lang.pick(
+            "실제 해당 지역: 안개빛 · 하늘잔",
+            "In-game wards: Mist, Goblet",
+            "該当エリア: ミスト・ゴブレット",
+        ),
+        (HouseSize::Medium, ExteriorEntrance::FrontFarRight) => lang.pick(
+            "실제 해당 지역: 안개빛 마을",
+            "In-game ward: Mist",
+            "該当エリア: ミスト・ヴィレッジ",
+        ),
+        (HouseSize::Large, ExteriorEntrance::FrontCenter) => lang.pick(
+            "실제 해당 지역: 안개빛 · 시로가네 · 엠피리엄",
+            "In-game wards: Mist, Shirogane, Empyreum",
+            "該当エリア: ミスト・シロガネ・エンピレアム",
+        ),
+        (HouseSize::Large, ExteriorEntrance::RightSideFront) => lang.pick(
+            "실제 해당 지역: 라벤더 · 하늘잔",
+            "In-game wards: Lavender Beds, Goblet",
+            "該当エリア: ラベンダー・ゴブレット",
+        ),
+        (HouseSize::Large, ExteriorEntrance::RightSideCenter) => lang.pick(
+            "실제 해당 지역: 하늘잔 골짜기",
+            "In-game ward: Goblet",
+            "該当エリア: ゴブレットビュート",
+        ),
+        (HouseSize::Large, ExteriorEntrance::LeftSideCenter) => lang.pick(
+            "실제 해당 지역: 라벤더 안식처",
+            "In-game ward: Lavender Beds",
+            "該当エリア: ラベンダーベッド",
+        ),
+        (HouseSize::Large, ExteriorEntrance::LeftSideFront) => lang.pick(
+            "실제 해당 지역: 하늘잔 골짜기",
+            "In-game ward: Goblet",
+            "該当エリア: ゴブレットビュート",
+        ),
+        _ => "",
+    }
 }
 
 pub(crate) const ALL_DISTRICTS: [HousingDistrict; 5] = [

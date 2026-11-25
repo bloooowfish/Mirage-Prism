@@ -266,6 +266,31 @@ impl<'a> InheritanceContext<'a> {
             tag_prefix,
         }
     }
+
+    pub(in crate::scene) fn exterior_part(
+        parent_world: Mat4,
+        stain_id: u8,
+        owner: SceneOwner,
+        tag_prefix: &'a str,
+    ) -> Self {
+        Self {
+            parent_world,
+            stain_id,
+            default_stain_id: 0,
+            depth: 1,
+            layout_key: None,
+            parent_root_world: None,
+            parent_anim_chain: &[],
+            ctrl_mask: ChildControllerMask::default(),
+            is_furniture: false,
+            receives_room_brightness: false,
+            owner,
+            owner_furniture_id: None,
+            is_chandelier: false,
+            editor_hidden: false,
+            tag_prefix,
+        }
+    }
 }
 #[derive(Clone, Copy)]
 pub(super) struct LayerContext<'a> {

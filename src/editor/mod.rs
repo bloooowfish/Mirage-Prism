@@ -564,6 +564,21 @@ impl EditorSession {
         )
     }
 
+    pub fn set_exterior_entrance(
+        &mut self,
+        entrance: crate::scene::ids::ExteriorEntrance,
+        now_ms: u64,
+    ) -> Result<Vec<SceneDelta>> {
+        self.history.execute(
+            &mut self.document,
+            &self.selection,
+            "Change exterior entrance",
+            None,
+            now_ms,
+            vec![EditOp::SetExteriorEntrance { entrance }],
+        )
+    }
+
     pub fn set_shell_config(
         &mut self,
         shell: EstateShellConfig,

@@ -20,7 +20,7 @@ pub(crate) const THREE_COL_FIXTURES_THRESHOLD: f32 = 960.0;
 pub(crate) const TWO_COL_FIXTURES_THRESHOLD: f32 = 580.0;
 const FIXTURES_COL_GAP: f32 = 8.0;
 
-fn fixture_card_frame() -> Frame {
+pub(super) fn fixture_card_frame() -> Frame {
     Frame::new()
         .fill(GLASS_CARD_BG)
         .stroke(Stroke::new(
@@ -59,24 +59,23 @@ pub(crate) fn draw_fixtures_contents(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.ui_lang;
+    let is_exterior = data.session.active_scope() == ZoneScope::Exterior;
     if ui.available_width() < TWO_COL_FIXTURES_THRESHOLD {
-        ui.strong(lang.pick(
-            "내장재 · 리노베이션",
-            "Fixtures & Renovation",
-            "内装・リフォーム",
-        ));
+        let heading = if is_exterior {
+            lang.pick("외장재 · 마당 입구", "Exterior & Entrance", "外装・入り口")
+        } else {
+            lang.pick(
+                "내장재 · 리노베이션",
+                "Fixtures & Renovation",
+                "内装・リフォーム",
+            )
+        };
+        ui.strong(heading);
         ui.separator();
     }
 
-    if data.session.active_scope() == ZoneScope::Exterior {
-        ui.colored_label(
-            GLASS_MUTED,
-            lang.pick(
-                "실외 외장재 편집은 추후 업데이트 예정입니다.",
-                "Exterior fixtures editing is planned for a future update.",
-                "外装の編集は今後のアップデートで対応予定です。",
-            ),
-        );
+    if is_exterior {
+        super::exterior_fixtures::draw_exterior_fixtures_contents(ui, state, data, commands);
         return;
     }
 
@@ -177,7 +176,11 @@ fn draw_fixtures_one_col(
     draw_floor_fixtures_section(ui, bag.shell.size, bag.fixtures, bag.changed, state, data);
 }
 
-fn draw_column_slot(ui: &mut egui::Ui, width: f32, add_contents: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn draw_column_slot(
+    ui: &mut egui::Ui,
+    width: f32,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
     ui.allocate_ui_with_layout(
         Vec2::new(width, 0.0),
         egui::Layout::top_down(egui::Align::Min),
@@ -189,7 +192,7 @@ fn draw_column_slot(ui: &mut egui::Ui, width: f32, add_contents: impl FnOnce(&mu
     );
 }
 
-fn measure_max_label_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
+pub(super) fn measure_max_label_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
     let font_id = ui
         .style()
         .text_styles
@@ -208,7 +211,7 @@ fn measure_max_label_width(ui: &egui::Ui, labels: &[&str]) -> f32 {
         .fold(0.0f32, f32::max)
 }
 
-fn draw_labeled_combo_row(
+pub(super) fn draw_labeled_combo_row(
     ui: &mut egui::Ui,
     label: &str,
     label_w: f32,
@@ -651,6 +654,13 @@ fn floor_tab_label(floor: FixtureFloorTab) -> &'static str {
     }
 }
 
+pub(super) struct FixturePickerSpec<'a> {
+    pub id_salt: &'a str,
+    pub kind: FixtureSlotKind,
+    pub plot_size_filter: Option<u8>,
+    pub lang: UiLanguage,
+}
+
 fn draw_fixture_picker(
     ui: &mut egui::Ui,
     id_salt: &str,
@@ -660,6 +670,33 @@ fn draw_fixture_picker(
     lang: UiLanguage,
     data: &mut EditorUiContext<'_>,
 ) -> bool {
+    draw_fixture_picker_filtered(
+        ui,
+        FixturePickerSpec {
+            id_salt,
+            kind,
+            plot_size_filter: None,
+            lang,
+        },
+        current_id,
+        search,
+        data,
+    )
+}
+
+pub(super) fn draw_fixture_picker_filtered(
+    ui: &mut egui::Ui,
+    spec: FixturePickerSpec<'_>,
+    current_id: &mut u32,
+    search: &mut String,
+    data: &mut EditorUiContext<'_>,
+) -> bool {
+    let FixturePickerSpec {
+        id_salt,
+        kind,
+        plot_size_filter,
+        lang,
+    } = spec;
     let popup_id = ui.make_persistent_id(id_salt);
     let default_lbl = lang.pick("기본값 (0)", "Default (0)", "初期設定 (0)");
     let current_entry = data.catalog.and_then(|c| {
@@ -684,7 +721,7 @@ fn draw_fixture_picker(
     let btn_h = (font_sz + 10.0).round().max(24.0);
     let row_h = (font_sz + 14.0).round().max(28.0);
     let icon_side = (row_h - 6.0).clamp(20.0, 28.0);
-    let pick_tip = lang.pick("내장재 선택", "Select fixture", "内装を選択");
+    let pick_tip = lang.pick("부품 선택", "Select fixture", "パーツを選択");
 
     let mut trigger_clicked = false;
     let trigger_resp = ui
@@ -722,7 +759,7 @@ fn draw_fixture_picker(
             ui.add(
                 egui::TextEdit::singleline(search)
                     .desired_width(240.0)
-                    .hint_text(lang.pick("내장재 검색...", "Search fixtures...", "内装を検索...")),
+                    .hint_text(lang.pick("검색...", "Search...", "検索...")),
             );
             ui.add_space(4.0);
             if ui.selectable_label(*current_id == 0, default_lbl).clicked() {
@@ -745,6 +782,11 @@ fn draw_fixture_picker(
             let q = fold_text(search);
             let filtered: Vec<&FixtureEntry> = cat
                 .fixtures_by_kind(kind)
+                .filter(|f| {
+                    plot_size_filter.is_none()
+                        || f.plot_size.is_none()
+                        || f.plot_size == plot_size_filter
+                })
                 .filter(|f| {
                     let id_str = f.fixture_id.to_string();
                     matches_folded_query(&f.name_folded, &f.alias_folded, &f.chosung, &id_str, &q)

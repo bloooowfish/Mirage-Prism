@@ -347,7 +347,7 @@ fn read_exterior_fixtures_sheet(
         let housing_size = r.u8(3);
         let model_path = r.string(4);
         let is_valid_procedural = model > 0
-            && matches!(place_name, 20 | 22 | 23 | 24 | 2402)
+            && matches!(place_name, 20 | 22 | 23 | 24 | 2402 | 25 | 3712)
             && matches!(housing_size, 0 | 1 | 2 | 254);
         if !model_path.is_empty() || is_valid_procedural {
             rows.push(RawExteriorFixture {
@@ -1025,7 +1025,7 @@ fn append_united_fixtures(
         let name = item.name.trim().to_owned();
         let alias_name = lookup.alias_name(item.id);
         let plot_size = (raw.plot_size <= 2).then_some(raw.plot_size);
-        out.push(make_fixture_entry(
+        let mut entry = make_fixture_entry(
             ZoneScope::Exterior,
             FixtureSlotKind::UnitedExterior,
             raw.row_id,
@@ -1033,7 +1033,9 @@ fn append_united_fixtures(
             plot_size,
             name,
             alias_name,
-        ));
+        );
+        entry.united_part_ids = Some(raw.part_ids);
+        out.push(entry);
     }
 }
 
@@ -1055,6 +1057,7 @@ fn make_fixture_entry(
         fixture_id,
         item_id: item.id,
         plot_size,
+        united_part_ids: None,
         dye_count: item.dye_count,
         icon_id: item.icon_id,
         name,

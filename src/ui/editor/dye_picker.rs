@@ -7,6 +7,7 @@ use crate::catalog::HousingCatalog;
 use crate::catalog::search::fold_text;
 use crate::catalog::types::StainEntry;
 use crate::i18n::{UiLanguage, shade_group_label as i18n_shade_group_label};
+use crate::scene::ids::ExteriorFixtureKind;
 
 use super::icons::{IconKind, frameless_icon_button, icon_text_full_width_button, paint_icon};
 use super::{
@@ -22,6 +23,7 @@ pub enum DyeSearchSlot {
     Inspector,
     FixtureWindow,
     FixtureDoor,
+    FixtureExterior(ExteriorFixtureKind),
 }
 
 pub struct DyePickerEnv<'a> {
@@ -160,6 +162,7 @@ pub fn draw_stain_swatch_popover(
             DyeSearchSlot::Inspector => &mut state.inspector.dye_search,
             DyeSearchSlot::FixtureWindow => &mut state.fixtures.window_stain_search,
             DyeSearchSlot::FixtureDoor => &mut state.fixtures.door_stain_search,
+            DyeSearchSlot::FixtureExterior(kind) => state.fixtures.exterior_stain_search_mut(kind),
         };
         let outcome = draw_dye_palette_contents(
             ui,

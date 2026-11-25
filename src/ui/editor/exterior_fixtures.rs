@@ -1,0 +1,528 @@
+use egui::{PopupCloseBehavior, RichText, Vec2};
+
+use crate::catalog::search::fold_text;
+use crate::catalog::types::{FixtureEntry, FixtureSlotKind};
+use crate::db::StoredHouseExterior;
+use crate::editor::document::EstateShellConfig;
+use crate::i18n::UiLanguage;
+use crate::scene::ids::{ExteriorEntrance, ExteriorFixtureKind, HouseSize};
+
+use super::dye_picker::{DyePickerEnv, DyeSearchSlot, draw_stain_swatch_popover};
+use super::fixtures_drawer::{
+    FixturePickerSpec, THREE_COL_FIXTURES_THRESHOLD, TWO_COL_FIXTURES_THRESHOLD, draw_column_slot,
+    draw_fixture_picker_filtered, draw_labeled_combo_row, fixture_card_frame,
+    measure_max_label_width,
+};
+use super::icons::dropdown_box_button;
+use super::{
+    EditorUiCommand, EditorUiContext, EditorUiState, GLASS_MUTED, draw_icon_tile,
+    exterior_entrance_label, exterior_entrance_ward_hint, house_size_label, matches_folded_query,
+};
+
+const EXTERIOR_COL_GAP: f32 = 8.0;
+
+struct ExteriorEditBag<'a> {
+    shell: &'a EstateShellConfig,
+    entrance: ExteriorEntrance,
+    fixtures: &'a mut StoredHouseExterior,
+    changed: &'a mut bool,
+    commands: &'a mut Vec<EditorUiCommand>,
+}
+
+pub(super) fn draw_exterior_fixtures_contents(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let shell = data.session.document.shell.clone();
+    let mut fixtures = data
+        .session
+        .document
+        .exterior
+        .as_ref()
+        .map(|e| e.fixtures.clone())
+        .unwrap_or_default();
+    let entrance = data
+        .session
+        .document
+        .exterior
+        .as_ref()
+        .map_or(ExteriorEntrance::FrontCenter, |e| e.entrance)
+        .clamp_for_size(shell.size);
+    let mut fixtures_changed = false;
+
+    let avail_w = ui.available_width();
+    ui.spacing_mut().item_spacing.y = 3.0;
+    let mut bag = ExteriorEditBag {
+        shell: &shell,
+        entrance,
+        fixtures: &mut fixtures,
+        changed: &mut fixtures_changed,
+        commands,
+    };
+
+    if avail_w >= THREE_COL_FIXTURES_THRESHOLD {
+        draw_exterior_three_col(ui, avail_w, &mut bag, state, data);
+    } else if avail_w >= TWO_COL_FIXTURES_THRESHOLD {
+        draw_exterior_two_col(ui, avail_w, &mut bag, state, data);
+    } else {
+        draw_exterior_one_col(ui, &mut bag, state, data);
+    }
+
+    if fixtures_changed {
+        commands.push(EditorUiCommand::SetExteriorFixtures {
+            fixtures: Box::new(fixtures),
+        });
+    }
+}
+
+fn draw_exterior_three_col(
+    ui: &mut egui::Ui,
+    avail_w: f32,
+    bag: &mut ExteriorEditBag<'_>,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+) {
+    let col_w = ((avail_w - EXTERIOR_COL_GAP * 2.0) / 3.0).floor().max(80.0);
+    let col3_w = (avail_w - EXTERIOR_COL_GAP * 2.0 - col_w * 2.0).max(80.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = EXTERIOR_COL_GAP;
+        draw_column_slot(ui, col_w, |ui| {
+            draw_plot_and_united_card(ui, bag, state, data);
+        });
+        draw_column_slot(ui, col_w, |ui| {
+            draw_main_structure_card(ui, bag.shell.size, bag.fixtures, bag.changed, state, data);
+        });
+        draw_column_slot(ui, col3_w, |ui| {
+            draw_decor_and_fence_card(ui, bag.shell.size, bag.fixtures, bag.changed, state, data);
+        });
+    });
+}
+
+fn draw_exterior_two_col(
+    ui: &mut egui::Ui,
+    avail_w: f32,
+    bag: &mut ExteriorEditBag<'_>,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+) {
+    let col_w = ((avail_w - EXTERIOR_COL_GAP) / 2.0).floor().max(80.0);
+    let col2_w = (avail_w - EXTERIOR_COL_GAP - col_w).max(80.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = EXTERIOR_COL_GAP;
+        draw_column_slot(ui, col_w, |ui| {
+            draw_plot_and_united_card(ui, bag, state, data);
+            ui.add_space(4.0);
+            draw_decor_and_fence_card(ui, bag.shell.size, bag.fixtures, bag.changed, state, data);
+        });
+        draw_column_slot(ui, col2_w, |ui| {
+            draw_main_structure_card(ui, bag.shell.size, bag.fixtures, bag.changed, state, data);
+        });
+    });
+}
+
+fn draw_exterior_one_col(
+    ui: &mut egui::Ui,
+    bag: &mut ExteriorEditBag<'_>,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+) {
+    draw_plot_and_united_card(ui, bag, state, data);
+    ui.add_space(4.0);
+    draw_main_structure_card(ui, bag.shell.size, bag.fixtures, bag.changed, state, data);
+    ui.add_space(4.0);
+    draw_decor_and_fence_card(ui, bag.shell.size, bag.fixtures, bag.changed, state, data);
+}
+
+fn draw_plot_and_united_card(
+    ui: &mut egui::Ui,
+    bag: &mut ExteriorEditBag<'_>,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+) {
+    let lang = state.ui_lang;
+    let size = bag.shell.size;
+    fixture_card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(
+            RichText::new(lang.pick(
+                "부지 · 입구 · 일체형 외벽",
+                "Plot, Entrance & United Exterior",
+                "土地・入り口・一体型外装",
+            ))
+            .strong(),
+        );
+        ui.add_space(3.0);
+
+        let size_lbl = lang.pick("크기", "Size", "サイズ");
+        let gate_lbl = lang.pick("입구 위치", "Entrance", "入り口位置");
+        let avail_w = ui.available_width();
+        let measured_lbl_w = measure_max_label_width(ui, &[size_lbl, gate_lbl]) + 4.0;
+        let stacked = avail_w < measured_lbl_w + 8.0 + 120.0;
+        let label_w = measured_lbl_w.min(avail_w * 0.44);
+
+        let mut next_size = size;
+        draw_labeled_combo_row(ui, size_lbl, label_w, stacked, |ui, combo_w| {
+            egui::ComboBox::from_id_salt("mp_ext_size")
+                .width(combo_w)
+                .truncate()
+                .selected_text(house_size_label(lang, next_size))
+                .show_ui(ui, |ui| {
+                    for s in [HouseSize::Small, HouseSize::Medium, HouseSize::Large] {
+                        ui.selectable_value(&mut next_size, s, house_size_label(lang, s));
+                    }
+                });
+        });
+        if next_size != size {
+            bag.commands.push(EditorUiCommand::SetShellSizeDistrict {
+                size: next_size,
+                district: bag.shell.district,
+            });
+        }
+
+        ui.add_space(3.0);
+        let variants = ExteriorEntrance::variants_for_size(size);
+        let mut next_entrance = bag.entrance;
+        draw_labeled_combo_row(ui, gate_lbl, label_w, stacked, |ui, combo_w| {
+            egui::ComboBox::from_id_salt("mp_ext_entrance")
+                .width(combo_w)
+                .truncate()
+                .selected_text(exterior_entrance_label(lang, next_entrance))
+                .show_ui(ui, |ui| {
+                    for &ent in variants {
+                        ui.selectable_value(
+                            &mut next_entrance,
+                            ent,
+                            exterior_entrance_label(lang, ent),
+                        );
+                    }
+                });
+        });
+        if next_entrance != bag.entrance {
+            bag.commands.push(EditorUiCommand::SetExteriorEntrance {
+                entrance: next_entrance,
+            });
+        }
+
+        let ward_hint = exterior_entrance_ward_hint(lang, size, bag.entrance);
+        if !ward_hint.is_empty() {
+            ui.label(RichText::new(ward_hint).small().color(GLASS_MUTED));
+        }
+
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(lang.pick("일체형 외벽 프리셋", "United Exterior Wall", "一体型外装"))
+                .small()
+                .color(GLASS_MUTED),
+        );
+        if let Some(part_ids) = draw_united_exterior_picker(ui, size, state, data) {
+            bag.fixtures.apply_united_parts(part_ids);
+            *bag.changed = true;
+        }
+
+        ui.add_space(4.0);
+        if ui
+            .small_button(lang.pick(
+                "기본 외장 초기화",
+                "Reset All Exterior Parts",
+                "外装を初期設定にリセット",
+            ))
+            .clicked()
+        {
+            *bag.fixtures = StoredHouseExterior::default();
+            *bag.changed = true;
+        }
+    });
+}
+
+fn draw_main_structure_card(
+    ui: &mut egui::Ui,
+    size: HouseSize,
+    fixtures: &mut StoredHouseExterior,
+    changed: &mut bool,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+) {
+    let lang = state.ui_lang;
+    let plot_size = ExteriorEntrance::plot_size_index(size);
+    fixture_card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(
+            RichText::new(lang.pick("건물 본체 외장", "Main Structure", "建物本体の外装")).strong(),
+        );
+        ui.add_space(3.0);
+
+        let parts = [
+            ExteriorPartRowSpec {
+                ext_kind: ExteriorFixtureKind::Roof,
+                slot_kind: FixtureSlotKind::Roof,
+                plot_size_filter: plot_size,
+                label: lang.pick("지붕 (Roof)", "Roof", "屋根"),
+                id_salt: "mp_ext_roof",
+            },
+            ExteriorPartRowSpec {
+                ext_kind: ExteriorFixtureKind::Wall,
+                slot_kind: FixtureSlotKind::ExteriorWall,
+                plot_size_filter: plot_size,
+                label: lang.pick("외벽 (Walls)", "Exterior Walls", "外壁"),
+                id_salt: "mp_ext_wall",
+            },
+            ExteriorPartRowSpec {
+                ext_kind: ExteriorFixtureKind::Window,
+                slot_kind: FixtureSlotKind::ExteriorWindow,
+                plot_size_filter: None,
+                label: lang.pick("창문 (Windows)", "Windows", "窓"),
+                id_salt: "mp_ext_window",
+            },
+            ExteriorPartRowSpec {
+                ext_kind: ExteriorFixtureKind::Door,
+                slot_kind: FixtureSlotKind::ExteriorDoor,
+                plot_size_filter: None,
+                label: lang.pick("출입문 (Door)", "Door", "扉"),
+                id_salt: "mp_ext_door",
+            },
+        ];
+
+        for spec in parts {
+            draw_exterior_part_row(ui, spec, fixtures, changed, state, data);
+            ui.add_space(3.0);
+        }
+    });
+}
+
+fn draw_decor_and_fence_card(
+    ui: &mut egui::Ui,
+    size: HouseSize,
+    fixtures: &mut StoredHouseExterior,
+    changed: &mut bool,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+) {
+    let _ = size;
+    let lang = state.ui_lang;
+    fixture_card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(
+            RichText::new(lang.pick("장식 · 담장 외장", "Decor & Fence", "装飾・塀")).strong(),
+        );
+        ui.add_space(3.0);
+
+        let parts = [
+            ExteriorPartRowSpec {
+                ext_kind: ExteriorFixtureKind::RoofDecor,
+                slot_kind: FixtureSlotKind::RoofDeco,
+                plot_size_filter: None,
+                label: lang.pick("지붕 장식 (Roof Decor)", "Roof Decor", "屋根装飾"),
+                id_salt: "mp_ext_roof_deco",
+            },
+            ExteriorPartRowSpec {
+                ext_kind: ExteriorFixtureKind::WallDecor,
+                slot_kind: FixtureSlotKind::WallDeco,
+                plot_size_filter: None,
+                label: lang.pick("외벽 장식 (Wall Decor)", "Wall Decor", "外壁装飾"),
+                id_salt: "mp_ext_wall_deco",
+            },
+            ExteriorPartRowSpec {
+                ext_kind: ExteriorFixtureKind::Signboard,
+                slot_kind: FixtureSlotKind::Placard,
+                plot_size_filter: None,
+                label: lang.pick("명패 / 간판 (Signboard)", "Signboard / Placard", "看板"),
+                id_salt: "mp_ext_signboard",
+            },
+            ExteriorPartRowSpec {
+                ext_kind: ExteriorFixtureKind::Fence,
+                slot_kind: FixtureSlotKind::Fence,
+                plot_size_filter: None,
+                label: lang.pick("담장 (Fence)", "Fence", "塀"),
+                id_salt: "mp_ext_fence",
+            },
+        ];
+
+        for spec in parts {
+            draw_exterior_part_row(ui, spec, fixtures, changed, state, data);
+            ui.add_space(3.0);
+        }
+    });
+}
+
+struct ExteriorPartRowSpec<'a> {
+    ext_kind: ExteriorFixtureKind,
+    slot_kind: FixtureSlotKind,
+    plot_size_filter: Option<u8>,
+    label: &'a str,
+    id_salt: &'a str,
+}
+
+fn draw_exterior_part_row(
+    ui: &mut egui::Ui,
+    spec: ExteriorPartRowSpec<'_>,
+    fixtures: &mut StoredHouseExterior,
+    changed: &mut bool,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+) {
+    let lang = state.ui_lang;
+    ui.label(RichText::new(spec.label).small().color(GLASS_MUTED));
+    let mut part_id = fixtures.part_id(spec.ext_kind);
+    if draw_fixture_picker_filtered(
+        ui,
+        FixturePickerSpec {
+            id_salt: spec.id_salt,
+            kind: spec.slot_kind,
+            plot_size_filter: spec.plot_size_filter,
+            lang,
+        },
+        &mut part_id,
+        &mut state.fixtures.picker_search,
+        data,
+    ) {
+        fixtures.set_part_id(spec.ext_kind, part_id);
+        *changed = true;
+    }
+
+    let stain_salt = format!("{}_stain", spec.id_salt);
+    let current_stain = fixtures.part_stain(spec.ext_kind);
+    let dye_env = DyePickerEnv {
+        catalog: data.catalog,
+    };
+    if let Some(next_stain) = draw_stain_swatch_popover(
+        ui,
+        &stain_salt,
+        current_stain,
+        DyeSearchSlot::FixtureExterior(spec.ext_kind),
+        state,
+        &dye_env,
+    ) && next_stain != current_stain
+    {
+        fixtures.set_part_stain(spec.ext_kind, next_stain);
+        *changed = true;
+    }
+}
+
+fn draw_united_exterior_picker(
+    ui: &mut egui::Ui,
+    size: HouseSize,
+    state: &mut EditorUiState,
+    data: &mut EditorUiContext<'_>,
+) -> Option<[u32; 8]> {
+    let lang = state.ui_lang;
+    let popup_id = ui.make_persistent_id("mp_ext_united_picker");
+    let plot_size = ExteriorEntrance::plot_size_index(size);
+    let prompt_text = lang.pick(
+        "일체형 외벽 선택 적용...",
+        "Apply united exterior set...",
+        "一体型外装を選択適用...",
+    );
+
+    let font_sz = ui
+        .style()
+        .text_styles
+        .get(&egui::TextStyle::Body)
+        .map(|f| f.size)
+        .unwrap_or(14.0);
+    let btn_h = (font_sz + 10.0).round().max(24.0);
+    let row_h = (font_sz + 14.0).round().max(28.0);
+    let icon_side = (row_h - 6.0).clamp(20.0, 28.0);
+
+    let btn_w = ui.available_width().max(64.0);
+    let resp = dropdown_box_button(ui, prompt_text, Vec2::new(btn_w, btn_h), prompt_text);
+    if resp.clicked() {
+        state.fixtures.picker_search.clear();
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+
+    let mut applied: Option<[u32; 8]> = None;
+    egui::popup_below_widget(
+        ui,
+        popup_id,
+        &resp,
+        PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            applied = show_united_popup_contents(
+                ui,
+                plot_size,
+                row_h,
+                icon_side,
+                &mut state.fixtures.picker_search,
+                lang,
+                data,
+            );
+        },
+    );
+    applied
+}
+
+fn show_united_popup_contents(
+    ui: &mut egui::Ui,
+    plot_size: Option<u8>,
+    row_h: f32,
+    icon_side: f32,
+    search: &mut String,
+    lang: UiLanguage,
+    data: &mut EditorUiContext<'_>,
+) -> Option<[u32; 8]> {
+    ui.set_min_width(250.0);
+    ui.add(
+        egui::TextEdit::singleline(search)
+            .desired_width(240.0)
+            .hint_text(lang.pick(
+                "일체형 외벽 검색...",
+                "Search united exteriors...",
+                "一体型外装を検索...",
+            )),
+    );
+    ui.add_space(4.0);
+
+    let Some(cat) = data.catalog else {
+        ui.colored_label(
+            GLASS_MUTED,
+            lang.pick(
+                "카탈로그 로딩 중...",
+                "Loading catalog...",
+                "カタログ読込中...",
+            ),
+        );
+        return None;
+    };
+    let q = fold_text(search);
+    let filtered: Vec<&FixtureEntry> = cat
+        .fixtures_by_kind(FixtureSlotKind::UnitedExterior)
+        .filter(|f| plot_size.is_none() || f.plot_size.is_none() || f.plot_size == plot_size)
+        .filter(|f| {
+            let id_str = f.fixture_id.to_string();
+            matches_folded_query(&f.name_folded, &f.alias_folded, &f.chosung, &id_str, &q)
+        })
+        .collect();
+
+    let mut picked: Option<[u32; 8]> = None;
+    egui::ScrollArea::vertical()
+        .id_salt("mp_ext_united_scroll")
+        .max_height(260.0)
+        .auto_shrink([false, false])
+        .show_rows(ui, row_h, filtered.len(), |ui, range| {
+            for entry in &filtered[range] {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), row_h),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        draw_icon_tile(
+                            ui,
+                            data.icon_atlas,
+                            data.icon_atlas_texture_id,
+                            data.frame_index,
+                            entry.icon_id,
+                            Vec2::splat(icon_side),
+                        );
+                        if ui.selectable_label(false, &entry.name).clicked()
+                            && let Some(parts) = entry.united_part_ids
+                        {
+                            picked = Some(parts);
+                            ui.memory_mut(|m| m.close_popup());
+                        }
+                    },
+                );
+            }
+        });
+    picked
+}

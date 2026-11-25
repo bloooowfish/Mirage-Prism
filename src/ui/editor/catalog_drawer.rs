@@ -572,32 +572,25 @@ fn draw_narrow_role_and_secondary_filters(
     combo_rects
 }
 
-fn draw_role_filter_chips(ui: &mut egui::Ui, state: &mut EditorUiState, scope: ZoneScope) {
+fn draw_role_filter_chips(ui: &mut egui::Ui, state: &mut EditorUiState, _scope: ZoneScope) {
     let lang = state.ui_lang;
-    if scope == ZoneScope::Interior {
+    if ui
+        .selectable_label(
+            state.catalog.role.is_none(),
+            RichText::new(lang.pick("전체", "All", "すべて")).small(),
+        )
+        .clicked()
+    {
+        state.catalog.role = None;
+    }
+    for role in CatalogRole::ALL {
+        let active = state.catalog.role == Some(role);
         if ui
-            .selectable_label(
-                state.catalog.role.is_none(),
-                RichText::new(lang.pick("전체", "All", "すべて")).small(),
-            )
+            .selectable_label(active, RichText::new(i18n_role_label(lang, role)).small())
             .clicked()
         {
-            state.catalog.role = None;
+            state.catalog.role = if active { None } else { Some(role) };
         }
-        for role in CatalogRole::ALL {
-            let active = state.catalog.role == Some(role);
-            if ui
-                .selectable_label(active, RichText::new(i18n_role_label(lang, role)).small())
-                .clicked()
-            {
-                state.catalog.role = if active { None } else { Some(role) };
-            }
-        }
-    } else {
-        let _ = ui.selectable_label(
-            true,
-            lang.pick("정원구 (준비 중)", "Outdoor (Coming soon)", "庭具 (準備中)"),
-        );
     }
 }
 
@@ -807,13 +800,18 @@ pub(crate) fn refresh_catalog_cache(
     } else {
         Vec::new()
     };
+    let effective_category = if scope == ZoneScope::Exterior {
+        None
+    } else {
+        state.catalog.category
+    };
     let key = CatalogFilterKey {
         lang: catalog.active_lang,
         catalog_len: catalog.furniture.len(),
         scope,
         text: state.catalog.search.clone(),
         role: state.catalog.role,
-        category: state.catalog.category,
+        category: effective_category,
         special: state.catalog.special,
         sort: state.catalog.sort,
         has_light_only: state.catalog.has_light_only,
@@ -828,7 +826,7 @@ pub(crate) fn refresh_catalog_cache(
     let query = CatalogQuery {
         text: state.catalog.search.clone(),
         domain: Some(scope),
-        category: state.catalog.category,
+        category: effective_category,
         role: state.catalog.role,
         sub_tags_mask: 0,
         special: state.catalog.special,

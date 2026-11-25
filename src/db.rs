@@ -8,6 +8,7 @@ use libsqlite3_sys as sqlite;
 use serde::{Deserialize, Serialize};
 
 use crate::assets::cstr_to_string;
+use crate::scene::ids::ExteriorFixtureKind;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -59,6 +60,71 @@ pub struct StoredHouseExterior {
     #[serde(alias = "signboard_stain")]
     pub above_door_banner_stain: u8,
     pub fence_stain: u8,
+}
+
+impl StoredHouseExterior {
+    pub const fn part_id(&self, kind: ExteriorFixtureKind) -> u32 {
+        match kind {
+            ExteriorFixtureKind::Roof => self.roof_id,
+            ExteriorFixtureKind::Wall => self.walls_id,
+            ExteriorFixtureKind::Window => self.windows_id,
+            ExteriorFixtureKind::Door => self.door_id,
+            ExteriorFixtureKind::RoofDecor => self.roof_fixture_id,
+            ExteriorFixtureKind::WallDecor => self.wall_fixture_id,
+            ExteriorFixtureKind::Signboard => self.above_door_banner_id,
+            ExteriorFixtureKind::Fence => self.fence_id,
+        }
+    }
+
+    pub const fn part_stain(&self, kind: ExteriorFixtureKind) -> u8 {
+        match kind {
+            ExteriorFixtureKind::Roof => self.roof_stain,
+            ExteriorFixtureKind::Wall => self.walls_stain,
+            ExteriorFixtureKind::Window => self.windows_stain,
+            ExteriorFixtureKind::Door => self.door_stain,
+            ExteriorFixtureKind::RoofDecor => self.roof_fixture_stain,
+            ExteriorFixtureKind::WallDecor => self.wall_fixture_stain,
+            ExteriorFixtureKind::Signboard => self.above_door_banner_stain,
+            ExteriorFixtureKind::Fence => self.fence_stain,
+        }
+    }
+
+    pub fn set_part_id(&mut self, kind: ExteriorFixtureKind, id: u32) {
+        match kind {
+            ExteriorFixtureKind::Roof => self.roof_id = id,
+            ExteriorFixtureKind::Wall => self.walls_id = id,
+            ExteriorFixtureKind::Window => self.windows_id = id,
+            ExteriorFixtureKind::Door => self.door_id = id,
+            ExteriorFixtureKind::RoofDecor => self.roof_fixture_id = id,
+            ExteriorFixtureKind::WallDecor => self.wall_fixture_id = id,
+            ExteriorFixtureKind::Signboard => self.above_door_banner_id = id,
+            ExteriorFixtureKind::Fence => self.fence_id = id,
+        }
+    }
+
+    pub fn set_part_stain(&mut self, kind: ExteriorFixtureKind, stain: u8) {
+        match kind {
+            ExteriorFixtureKind::Roof => self.roof_stain = stain,
+            ExteriorFixtureKind::Wall => self.walls_stain = stain,
+            ExteriorFixtureKind::Window => self.windows_stain = stain,
+            ExteriorFixtureKind::Door => self.door_stain = stain,
+            ExteriorFixtureKind::RoofDecor => self.roof_fixture_stain = stain,
+            ExteriorFixtureKind::WallDecor => self.wall_fixture_stain = stain,
+            ExteriorFixtureKind::Signboard => self.above_door_banner_stain = stain,
+            ExteriorFixtureKind::Fence => self.fence_stain = stain,
+        }
+    }
+
+    pub fn apply_united_parts(&mut self, part_ids: [u32; 8]) {
+        self.roof_id = part_ids[0];
+        self.walls_id = part_ids[1];
+        self.windows_id = part_ids[2];
+        self.door_id = part_ids[3];
+        self.roof_fixture_id = part_ids[4];
+        self.wall_fixture_id = part_ids[5];
+        self.above_door_banner_id = part_ids[6];
+        self.fence_id = part_ids[7];
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

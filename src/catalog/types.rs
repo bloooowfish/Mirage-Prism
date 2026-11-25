@@ -223,6 +223,8 @@ pub struct FixtureEntry {
     pub item_id: u32,
     /// `Some(0/1/2)` for size-specific exterior parts, `None` for universal or interior fixtures.
     pub plot_size: Option<u8>,
+    /// Populated for `FixtureSlotKind::UnitedExterior`: `[roof, walls, windows, door, roof_decor, wall_decor, signboard, fence]`.
+    pub united_part_ids: Option<[u32; 8]>,
     pub dye_count: u8,
     pub icon_id: u32,
     pub name: String,

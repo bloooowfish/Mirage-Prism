@@ -1,10 +1,10 @@
-use crate::db::{FullEstateData, FurnitureRow, StoredHouseInterior};
+use crate::db::{FullEstateData, FurnitureRow, StoredHouseExterior, StoredHouseInterior};
 use crate::editor::document::{
     AtmosphereSettings, EstateShellConfig, ExteriorSection, InteriorSection, PlacedObject,
     PresetDocument, PresetId, PresetMetadata, PresetSource, Transform3D, normalize_yaw,
     sanitize_finite,
 };
-use crate::scene::ids::{HouseSize, HousingDistrict, ObjectId, ZoneScope};
+use crate::scene::ids::{ExteriorEntrance, HouseSize, HousingDistrict, ObjectId, ZoneScope};
 use crate::scene::resolve_shell_territory;
 
 /// Unified scene build input bridged from either a `PresetDocument` or legacy `EstateData`.
@@ -12,10 +12,13 @@ use crate::scene::resolve_shell_territory;
 pub struct SceneInput {
     pub territory_id: u16,
     pub scope: ZoneScope,
+    pub size: HouseSize,
     pub is_single_room: bool,
     pub light_level: u8,
     pub enable_ssao: bool,
     pub interior: StoredHouseInterior,
+    pub exterior: StoredHouseExterior,
+    pub exterior_entrance: ExteriorEntrance,
     pub objects: Vec<SceneInputObject>,
 }
 
@@ -54,13 +57,26 @@ impl SceneInput {
                 hidden: o.hidden,
             })
             .collect();
+        let exterior = doc
+            .exterior
+            .as_ref()
+            .map(|e| e.fixtures.clone())
+            .unwrap_or_default();
+        let exterior_entrance = doc
+            .exterior
+            .as_ref()
+            .map_or(ExteriorEntrance::FrontCenter, |e| e.entrance)
+            .clamp_for_size(doc.shell.size);
         Self {
             territory_id,
             scope: doc.shell.active_scope,
+            size: doc.shell.size,
             is_single_room: doc.shell.size.is_single_room(),
             light_level: doc.atmosphere.light_level.min(5),
             enable_ssao: doc.atmosphere.enable_ssao,
             interior: doc.interior.fixtures.clone(),
+            exterior,
+            exterior_entrance,
             objects,
         }
     }
@@ -125,6 +141,7 @@ pub fn preset_from_full_estate(
     let exterior = if data.exterior.is_some() || !data.outdoor_furniture.is_empty() {
         Some(ExteriorSection {
             fixtures: data.exterior.clone().unwrap_or_default(),
+            entrance: ExteriorEntrance::FrontCenter,
             plot_index: None,
             furniture: convert(&data.outdoor_furniture, &mut next_id),
             groups: Vec::new(),

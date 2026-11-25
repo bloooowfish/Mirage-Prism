@@ -2,7 +2,7 @@ use glam::Mat4;
 
 use crate::db::{FurnitureObjectData, StoredHouseExterior, StoredHouseInterior};
 use crate::editor::document::{AtmosphereSettings, PlacedObject, Transform3D};
-use crate::scene::ids::{FixtureSlot, ObjectId, ZoneScope};
+use crate::scene::ids::{ExteriorFixtureKind, FixtureSlot, ObjectId, ZoneScope};
 
 /// Full build specification for a single placed item spliced in or out of `SceneGpuData`.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,6 +48,7 @@ pub enum ShellRebuildReason {
     HouseSizeChanged,
     DistrictChanged,
     ActiveScopeChanged,
+    EntranceChanged,
     DocumentLoaded,
 }
 
@@ -100,7 +101,6 @@ pub enum SceneDelta {
         fixture_id: u32,
         stain: u8,
     },
-    UpdateExteriorFixtures(Box<StoredHouseExterior>),
     RebuildShell {
         reason: ShellRebuildReason,
     },
@@ -167,6 +167,26 @@ pub fn diff_interior_fixtures(
     for (slot, a, b) in slots {
         if a != b {
             diff.changed_styles.push((slot, b, 0));
+        }
+    }
+    diff
+}
+
+pub fn diff_exterior_fixtures(
+    old: &StoredHouseExterior,
+    new: &StoredHouseExterior,
+) -> InteriorFixtureDiff {
+    let mut diff = InteriorFixtureDiff::default();
+    for kind in ExteriorFixtureKind::ALL {
+        let slot = FixtureSlot::Exterior(kind);
+        let old_id = old.part_id(kind);
+        let new_id = new.part_id(kind);
+        let old_stain = old.part_stain(kind);
+        let new_stain = new.part_stain(kind);
+        if old_id != new_id {
+            diff.changed_styles.push((slot, new_id, new_stain));
+        } else if old_stain != new_stain {
+            diff.changed_stains.push((slot, new_stain));
         }
     }
     diff

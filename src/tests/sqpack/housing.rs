@@ -892,3 +892,73 @@ fn retail_758_pile_limit_sheet_and_shell_pcb_collision() {
         "expected PCB_MAT_TABLETOP triangles in fun_b0_m0001.pcb"
     );
 }
+
+#[test]
+fn sqpack_exterior_studio_scenes_build_all_entrances_cleanly() {
+    use crate::assets::pcb::PCB_MAT_FLOOR;
+    use crate::db::{StoredHouseExterior, StoredHouseInterior};
+    use crate::editor::scene_adapter::SceneInput;
+    use crate::scene::ids::{ExteriorEntrance, ExteriorFixtureKind, HouseSize, ZoneScope};
+
+    let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
+    assert!(
+        assets.exterior_fixtures.len() >= 300,
+        "expected all HousingExterior entries loaded (got {})",
+        assets.exterior_fixtures.len()
+    );
+
+    // Check all 14 real S/M/L entrance variants parse cleanly with active built state + fences
+    for size in [HouseSize::Small, HouseSize::Medium, HouseSize::Large] {
+        let territory_id = match size {
+            HouseSize::Small => 339,
+            HouseSize::Medium => 341,
+            _ => 340,
+        };
+        for &entrance in ExteriorEntrance::variants_for_size(size) {
+            let input = SceneInput {
+                territory_id,
+                scope: ZoneScope::Exterior,
+                size,
+                is_single_room: false,
+                light_level: 0,
+                enable_ssao: true,
+                interior: StoredHouseInterior::default(),
+                exterior: StoredHouseExterior::default(),
+                exterior_entrance: entrance,
+                objects: Vec::new(),
+            };
+            let scene = Scene::build_from_input(&mut assets, &input)
+                .unwrap_or_else(|e| panic!("exterior studio {size:?} {entrance:?}: {e:#}"));
+            assert!(!scene.env.is_indoor_housing);
+            assert!(
+                !scene.draw_items.is_empty(),
+                "expected exterior draw items for {size:?} {entrance:?}"
+            );
+            assert!(
+                !scene.fixture_mounts.is_empty(),
+                "expected exterior FixtureMounts for {size:?} {entrance:?}"
+            );
+            assert!(
+                !scene
+                    .draw_items
+                    .iter()
+                    .any(|d| d.mdl_path.contains("blank")),
+                "vacant plot _blank mesh must not leak into built house scene"
+            );
+            assert!(
+                !scene.shell_collision.is_empty()
+                    && scene
+                        .shell_collision
+                        .triangles
+                        .iter()
+                        .any(|t| (t.material & PCB_MAT_FLOOR) != 0),
+                "expected yard toti floor collision for {size:?} {entrance:?}"
+            );
+            assert!(
+                scene.fixture_mounts.iter().any(|m| m.slot
+                    == crate::scene::ids::FixtureSlot::Exterior(ExteriorFixtureKind::Fence)),
+                "expected fence mounts for {size:?} {entrance:?}"
+            );
+        }
+    }
+}

@@ -492,6 +492,7 @@ pub(super) fn rebuild_shell(
     renderer.scene_gpu.env = scene.env;
     renderer.scene_gpu.bounds_min = scene.bounds_min;
     renderer.scene_gpu.bounds_max = scene.bounds_max;
+    renderer.scene_gpu.shell_collision = scene.shell_collision;
     renderer.scene_gpu.territory_id = scene.territory_id;
     renderer.scene_gpu.cached_dir_shadow = None;
     renderer.scene_gpu.last_sgb_anim_eval = None;

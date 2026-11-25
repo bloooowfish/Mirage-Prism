@@ -564,18 +564,18 @@ fn resolve_scope_bounds(
     size: HouseSize,
     shell_collision: Option<&ShellCollisionData>,
 ) -> (Vec3, Vec3) {
-    if let Some(sc) = shell_collision
-        && sc.has_placeable_bounds
-    {
-        let tol = Vec3::new(
-            INDOOR_BOUNDS_TOL_XZ,
-            INDOOR_BOUNDS_TOL_Y,
-            INDOOR_BOUNDS_TOL_XZ,
-        );
-        return (sc.placeable_bounds_min - tol, sc.placeable_bounds_max + tol);
-    }
     match scope {
         ZoneScope::Interior => {
+            if let Some(sc) = shell_collision
+                && sc.has_placeable_bounds
+            {
+                let tol = Vec3::new(
+                    INDOOR_BOUNDS_TOL_XZ,
+                    INDOOR_BOUNDS_TOL_Y,
+                    INDOOR_BOUNDS_TOL_XZ,
+                );
+                return (sc.placeable_bounds_min - tol, sc.placeable_bounds_max + tol);
+            }
             let (bmin, bmax) = match size {
                 HouseSize::Apartment | HouseSize::FcRoom => {
                     (Vec3::new(-6.5, -1.0, -6.5), Vec3::new(6.5, 6.5, 6.5))
@@ -592,15 +592,15 @@ fn resolve_scope_bounds(
             (bmin - tol, bmax + tol)
         }
         ZoneScope::Exterior => {
-            let half_xz = match size {
-                HouseSize::Small => 12.0,
-                HouseSize::Medium => 16.0,
-                HouseSize::Large => 22.0,
-                HouseSize::Apartment | HouseSize::FcRoom => 0.0,
+            let (half_x, half_z) = match size {
+                HouseSize::Small => (12.0, 12.0),
+                HouseSize::Medium => (16.0, 16.0),
+                HouseSize::Large => (20.0, 24.0),
+                HouseSize::Apartment | HouseSize::FcRoom => (0.0, 0.0),
             };
             (
-                Vec3::new(-half_xz, -EXTERIOR_MAX_ABS_Y, -half_xz),
-                Vec3::new(half_xz, EXTERIOR_MAX_ABS_Y, half_xz),
+                Vec3::new(-half_x, -EXTERIOR_MAX_ABS_Y, -half_z),
+                Vec3::new(half_x, EXTERIOR_MAX_ABS_Y, half_z),
             )
         }
     }

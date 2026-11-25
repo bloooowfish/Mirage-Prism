@@ -2,6 +2,7 @@ use egui::{Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, S
 
 use crate::catalog::types::CatalogRole;
 use crate::i18n::{UiLanguage, role_label};
+use crate::scene::ids::ZoneScope;
 use crate::window::arbitration::WorkspaceMode;
 
 use super::icons::{
@@ -1004,7 +1005,7 @@ fn draw_fixtures_bottom_overlay(
                 child.set_clip_rect(child.clip_rect().intersect(max_rect));
 
                 let start_y = child.cursor().top();
-                draw_bottom_overlay_header(&mut child, state);
+                draw_bottom_overlay_header(&mut child, state, data.session.active_scope());
                 child.add_space(4.0);
                 let header_h = (child.cursor().top() - start_y).max(0.0);
                 let scroll_max_h = (max_inner_h - header_h).max(120.0);
@@ -1036,7 +1037,7 @@ fn draw_bottom_overlay(
         rect,
         overlay_panel_frame(),
         |ui| {
-            draw_bottom_overlay_header(ui, state);
+            draw_bottom_overlay_header(ui, state, data.session.active_scope());
             ui.add_space(6.0);
             match state.bottom_tab {
                 BottomDockTab::Catalog => {
@@ -1056,9 +1057,27 @@ fn draw_bottom_overlay(
     )
 }
 
-fn draw_bottom_overlay_header(ui: &mut egui::Ui, state: &mut EditorUiState) {
+fn draw_bottom_overlay_header(ui: &mut egui::Ui, state: &mut EditorUiState, scope: ZoneScope) {
     let lang = state.ui_lang;
     let row_h = (state.font_size_px + 8.0).round().clamp(22.0, 28.0);
+    let fixtures_label = if scope == ZoneScope::Exterior {
+        lang.pick("외장재", "Exterior", "外装")
+    } else {
+        lang.pick("내장재", "Fixtures", "内装")
+    };
+    let fixtures_tip = if scope == ZoneScope::Exterior {
+        lang.pick(
+            "외장재 · 마당 입구 (Ctrl+4)",
+            "Exterior Fixtures & Entrance (Ctrl+4)",
+            "外装・入り口 (Ctrl+4)",
+        )
+    } else {
+        lang.pick(
+            "내장재 · 리노베이션 (Ctrl+4)",
+            "Fixtures & Renovation (Ctrl+4)",
+            "内装・リフォーム (Ctrl+4)",
+        )
+    };
     let tabs = [
         (
             BottomDockTab::Catalog,
@@ -1078,15 +1097,7 @@ fn draw_bottom_overlay_header(ui: &mut egui::Ui, state: &mut EditorUiState) {
                 "組み合わせ家具デザインの保存・配置",
             ),
         ),
-        (
-            BottomDockTab::Fixtures,
-            lang.pick("내장재", "Fixtures", "内装"),
-            lang.pick(
-                "내장재 · 리노베이션 (Ctrl+4)",
-                "Fixtures & Renovation (Ctrl+4)",
-                "内装・リフォーム (Ctrl+4)",
-            ),
-        ),
+        (BottomDockTab::Fixtures, fixtures_label, fixtures_tip),
         (
             BottomDockTab::Presets,
             lang.pick("프리셋", "Presets", "プリセット"),

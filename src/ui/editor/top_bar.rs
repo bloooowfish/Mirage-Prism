@@ -520,7 +520,9 @@ pub(crate) fn draw_zone_pill(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let scope = data.session.active_scope();
+    let single_room = data.session.document.shell.size.is_single_room();
     let interior_active = scope == ZoneScope::Interior;
+    let exterior_active = scope == ZoneScope::Exterior;
     let outdoor_lbl = lang.pick("실외", "Outdoor", "庭");
     let indoor_lbl = lang.pick("실내", "Indoor", "室内");
     ui.scope(|ui| {
@@ -528,17 +530,56 @@ pub(crate) fn draw_zone_pill(
         ui.spacing_mut().item_spacing.x = 4.0;
 
         // Right-to-left parent layout places `[Outdoor]` flush-right and `[Indoor]` to its left.
-        let outdoor_btn = egui::Button::new(RichText::new(outdoor_lbl).small().color(GLASS_MUTED))
-            .fill(rgba_glass(28, 34, 48, 150))
-            .stroke(Stroke::new(1.0, rgba_glass(255, 255, 255, 34)))
+        let outdoor_text = if single_room {
+            RichText::new(outdoor_lbl).small().color(GLASS_MUTED)
+        } else if exterior_active {
+            RichText::new(outdoor_lbl)
+                .small()
+                .strong()
+                .color(GLASS_ACCENT)
+        } else {
+            RichText::new(outdoor_lbl).small().color(GLASS_TEXT)
+        };
+        let outdoor_btn = egui::Button::new(outdoor_text)
+            .fill(if exterior_active {
+                GLASS_CARD_SELECTED
+            } else {
+                rgba_glass(28, 34, 48, 150)
+            })
+            .stroke(Stroke::new(
+                1.0,
+                if exterior_active {
+                    GLASS_ACCENT
+                } else if single_room {
+                    rgba_glass(255, 255, 255, 34)
+                } else {
+                    GLASS_BORDER
+                },
+            ))
             .corner_radius(CornerRadius::same(4))
-            .small()
-            .sense(egui::Sense::hover());
-        ui.add(outdoor_btn).on_hover_text(lang.pick(
-            "실외 마당 편집은 추후 업데이트 예정입니다.",
-            "Outdoor yard editing is planned for a future update.",
-            "庭の編集は今後のアップデートで対応予定です。",
-        ));
+            .small();
+        let outdoor_tip = if single_room {
+            lang.pick(
+                "아파트 / 부대 개인실에는 실외 마당이 없습니다.",
+                "Apartments and FC rooms do not have an outdoor yard.",
+                "アパルトメント・個室には庭がありません。",
+            )
+        } else {
+            lang.pick(
+                "실외 마당 편집 구역",
+                "Outdoor yard editing zone",
+                "庭編集エリア",
+            )
+        };
+        if ui
+            .add_enabled(!single_room, outdoor_btn)
+            .on_disabled_hover_text(outdoor_tip)
+            .on_hover_text(outdoor_tip)
+            .clicked()
+            && !exterior_active
+        {
+            commands.push(EditorUiCommand::SetActiveScope(ZoneScope::Exterior));
+        }
 
         let interior_text = if interior_active {
             RichText::new(indoor_lbl)
