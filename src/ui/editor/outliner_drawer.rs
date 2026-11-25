@@ -329,7 +329,15 @@ fn draw_outliner_row_list(
 
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = OUTLINER_ROW_SPACING_Y;
-        egui::ScrollArea::vertical()
+        ui.spacing_mut().scroll = theme::solid_scroll_style();
+        let scroll_rect =
+            Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), list_h));
+        let hover_gate = theme::ScrollHoverGate::begin(
+            ui,
+            ui.make_persistent_id("mp_outliner_scroll"),
+            scroll_rect,
+        );
+        let output = egui::ScrollArea::vertical()
             .id_salt("mp_outliner_scroll")
             .max_height(list_h)
             .auto_shrink([false, false])
@@ -364,6 +372,7 @@ fn draw_outliner_row_list(
                     }
                 }
             });
+        hover_gate.finish(ui, output.state.offset, output.state.velocity());
     })
     .response
     .rect
@@ -1241,7 +1250,7 @@ pub(crate) fn draw_group_row(
             ui.spacing_mut().item_spacing.x = theme::sp::S;
             ui.spacing_mut().interact_size.y = btn_side;
             let row_rect = ui.max_rect();
-            let row_hovered = ui.rect_contains_pointer(row_rect);
+            let row_hovered = theme::row_hovered_in_scroll(ui, row_rect);
             if any_selected {
                 ui.painter().rect_filled(
                     row_rect,
@@ -1449,7 +1458,7 @@ pub(crate) fn draw_object_row(
             ui.spacing_mut().item_spacing.x = 5.0;
             ui.spacing_mut().interact_size.y = btn_side;
             let row_rect = ui.max_rect();
-            let row_hovered = ui.rect_contains_pointer(row_rect);
+            let row_hovered = theme::row_hovered_in_scroll(ui, row_rect);
             if selected {
                 ui.painter().rect_filled(
                     row_rect,

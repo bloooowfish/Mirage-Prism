@@ -5897,3 +5897,122 @@ fn preset_menu_keeps_shortcuts_out_of_labels() {
         }
     }
 }
+
+#[test]
+fn scroll_hover_gate_suppresses_hover_during_scroll_and_partial_clip() {
+    use crate::ui::editor::theme;
+    let ctx = egui::Context::default();
+    let list_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(240.0, 140.0));
+    let step = |time: f64, events: Vec<egui::Event>| -> (Option<usize>, bool, bool) {
+        let mut hovered_row = None;
+        let mut sliver_raw_hit = false;
+        let mut sliver_gated_hit = false;
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(list_rect),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            |egui_ctx| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(egui_ctx, |ui| {
+                        ui.spacing_mut().scroll = theme::solid_scroll_style();
+                        let scroll_rect = ui.max_rect();
+                        let gate = theme::ScrollHoverGate::begin(
+                            ui,
+                            ui.make_persistent_id("mp_test_scroll_hover"),
+                            scroll_rect,
+                        );
+                        let output = egui::ScrollArea::vertical()
+                            .id_salt("mp_test_scroll_hover")
+                            .max_height(list_rect.height())
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let clip = ui.clip_rect();
+                                let sliver = Rect::from_min_size(
+                                    Pos2::new(clip.left(), clip.top() - 14.0),
+                                    Vec2::new(ui.available_width(), 22.0),
+                                );
+                                sliver_raw_hit = ui.rect_contains_pointer(sliver);
+                                sliver_gated_hit = theme::row_hovered_in_scroll(ui, sliver);
+                                for idx in 0..20 {
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width(), 22.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    if rect.intersects(ui.clip_rect())
+                                        && theme::row_hovered_in_scroll(ui, rect)
+                                    {
+                                        hovered_row = Some(idx);
+                                    }
+                                }
+                            });
+                        gate.finish(ui, output.state.offset, output.state.velocity());
+                    });
+            },
+        );
+        (hovered_row, sliver_raw_hit, sliver_gated_hit)
+    };
+
+    let cursor_row1 = Pos2::new(60.0, 32.0);
+    let _ = step(1.0, vec![egui::Event::PointerMoved(cursor_row1)]);
+    let (hovered_idle, _, _) = step(1.05, vec![egui::Event::PointerMoved(cursor_row1)]);
+    assert_eq!(
+        hovered_idle,
+        Some(1),
+        "unscrolled visible row under pointer must hover"
+    );
+
+    // Wheel scroll with stationary pointer immediately suppresses hover reveal.
+    let (hovered_wheel, _, _) = step(
+        1.07,
+        vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -30.0),
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert_eq!(
+        hovered_wheel, None,
+        "wheel scrolling must suppress row hover"
+    );
+
+    // Drain egui's exponential smooth-scroll frames at 60 FPS; hover must stay suppressed.
+    for k in 1..=15 {
+        let t = 1.07 + 0.016 * (k as f64);
+        let (h, _, _) = step(t, Vec::new());
+        assert_eq!(
+            h, None,
+            "smooth-scroll settle frame {k} must stay suppressed"
+        );
+    }
+
+    // Even after grace window elapses, stationary pointer does NOT pop hover back in.
+    let (hovered_settled, _, _) = step(1.60, Vec::new());
+    assert_eq!(
+        hovered_settled, None,
+        "stationary pointer after scroll must remain suppressed"
+    );
+
+    // Deliberate pointer movement (>= 3px) re-enables hover on the newly aligned row;
+    // half-clipped sliver stays false even when raw rect_contains_pointer is true.
+    let cursor_moved = Pos2::new(66.0, 34.0);
+    let (hovered_moved, _, _) = step(1.62, vec![egui::Event::PointerMoved(cursor_moved)]);
+    assert!(
+        hovered_moved.is_some(),
+        "deliberate pointer move must restore row hover"
+    );
+
+    let (_, sliver_raw, sliver_gated) =
+        step(1.64, vec![egui::Event::PointerMoved(Pos2::new(66.0, 3.0))]);
+    assert!(
+        sliver_raw,
+        "pointer must actually sit inside top 8px sliver"
+    );
+    assert!(
+        !sliver_gated,
+        "half-clipped sliver row at top edge must not trigger hover"
+    );
+}

@@ -78,20 +78,31 @@ pub fn draw_presets_drawer(
     if summaries.is_empty() {
         draw_presets_empty_state(ui, state, list_max_h, lang);
     } else {
-        egui::ScrollArea::vertical()
-            .id_salt("mp_presets_list_scroll")
-            .max_height(list_max_h)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if wide {
-                    draw_preset_cards_grid(ui, state, data, &summaries, commands);
-                } else {
-                    for summary in &summaries {
-                        draw_preset_card(ui, state, data, summary, commands);
-                        ui.add_space(theme::sp::S);
+        ui.scope(|ui| {
+            ui.spacing_mut().scroll = theme::solid_scroll_style();
+            let scroll_rect =
+                Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), list_max_h));
+            let hover_gate = theme::ScrollHoverGate::begin(
+                ui,
+                ui.make_persistent_id("mp_presets_list_scroll"),
+                scroll_rect,
+            );
+            let output = egui::ScrollArea::vertical()
+                .id_salt("mp_presets_list_scroll")
+                .max_height(list_max_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if wide {
+                        draw_preset_cards_grid(ui, state, data, &summaries, commands);
+                    } else {
+                        for summary in &summaries {
+                            draw_preset_card(ui, state, data, summary, commands);
+                            ui.add_space(theme::sp::S);
+                        }
                     }
-                }
-            });
+                });
+            hover_gate.finish(ui, output.state.offset, output.state.velocity());
+        });
     }
 
     let y_before = ui.cursor().top();
@@ -614,7 +625,7 @@ fn draw_preset_card(
     let more_menu_id = egui::Id::new(("mp_preset_more_menu", &summary.id));
     let prev_hovered = ui
         .data(|d| d.get_temp::<Rect>(rect_id))
-        .is_some_and(|r| ui.rect_contains_pointer(r));
+        .is_some_and(|r| theme::row_hovered_in_scroll(ui, r));
     let more_open = ui.memory(|m| m.is_popup_open(more_menu_id));
     let show_actions = is_active || prev_hovered || more_open;
 
@@ -810,7 +821,7 @@ fn draw_clickable_preset_title(
     lang: UiLanguage,
     ctrl_h: f32,
 ) -> bool {
-    let row_hovered = ui.rect_contains_pointer(ui.max_rect());
+    let row_hovered = theme::row_hovered_in_scroll(ui, ui.max_rect());
     if !is_active && row_hovered {
         let icon_side = (ctrl_h * 0.54).clamp(9.0, 12.0);
         let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(icon_side), Sense::hover());
