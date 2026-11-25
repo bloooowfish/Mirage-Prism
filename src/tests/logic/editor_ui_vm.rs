@@ -42,8 +42,9 @@ use crate::ui::editor::floating_hud::{FloatingHudRects, draw_floating_hud_measur
 use crate::ui::editor::icons::{IconKind, paint_icon, role_icon_kind};
 use crate::ui::editor::options_modal::{OptionsDisplayInfo, OptionsModalArgs, draw_options_modal};
 use crate::ui::editor::outliner_drawer::{
-    OUTLINER_ROW_SPACING_Y, OutlinerLayoutRects, OutlinerRow, build_outliner_rows, draw_group_row,
-    draw_object_row, draw_outliner_drawer_measured, outliner_row_height, sort_object_indices_with,
+    OUTLINER_ROW_SPACING_Y, OutlinerLayoutRects, OutlinerRow, RowActionTarget, build_outliner_rows,
+    compute_row_action_target, draw_group_row, draw_object_row, draw_outliner_drawer_measured,
+    outliner_row_height, sort_object_indices_with,
 };
 use crate::ui::editor::ui_prefs::{
     MAX_FAVORITE_FURNITURE, MAX_FAVORITE_STAINS, UiPreferences, load_ui_prefs, prefs_path,
@@ -713,7 +714,7 @@ fn virtualized_row_heights_match_show_rows_stride() {
         let out_h = outliner_row_height(px);
 
         assert!(tile_h > 70.0 + small_font_size(px) * 2.0);
-        assert!(out_h >= px + 10.0);
+        assert!(out_h >= 20.0 && out_h >= px + 2.0);
 
         let rows = 5usize;
         let mut measured = [0.0f32; 2];
@@ -5402,4 +5403,299 @@ fn theme_shared_widgets_render_and_interact_cleanly() {
     assert!(changed);
     assert_eq!(seg_val, 1);
     assert!(!out.shapes.is_empty());
+}
+
+#[test]
+fn outliner_d4_hover_target_and_row_cache_invariants() {
+    let (_tmp, repo, mut session) = setup_test_session("outliner_d4");
+    let (id1, _) = session
+        .spawn_object(1, 1001, Transform3D::default(), 10)
+        .expect("spawn 1");
+    let (id2, _) = session
+        .spawn_object(2, 1002, Transform3D::default(), 11)
+        .expect("spawn 2");
+    let (id3, _) = session
+        .spawn_object(3, 1003, Transform3D::default(), 12)
+        .expect("spawn 3");
+    let scope = session.active_scope();
+
+    // Lock id1; select [id1, id2]; id3 stays unselected.
+    session.document.interior.furniture[0].locked = true;
+    session.select(&[id1, id2], SelectionMode::Replace, true);
+
+    let objs = &session.document.interior.furniture;
+    // Hovered row in multi-selection -> batch target with Delete enabled (id2 is unlocked)
+    let target_in_sel = compute_row_action_target(&objs[0], false, &session, scope);
+    assert_eq!(
+        target_in_sel,
+        RowActionTarget {
+            batch_count: Some(2),
+            target_ids: vec![id1, id2],
+            can_delete: true,
+        }
+    );
+
+    // Hovered row outside multi-selection -> single target (id3 only)
+    let target_outside = compute_row_action_target(&objs[2], false, &session, scope);
+    assert_eq!(
+        target_outside,
+        RowActionTarget {
+            batch_count: None,
+            target_ids: vec![id3],
+            can_delete: true,
+        }
+    );
+
+    // Single locked item selected -> single target, delete disabled
+    session.select(&[id1], SelectionMode::Replace, true);
+    let target_single_locked = compute_row_action_target(
+        &session.document.interior.furniture[0],
+        false,
+        &session,
+        scope,
+    );
+    assert_eq!(
+        target_single_locked,
+        RowActionTarget {
+            batch_count: None,
+            target_ids: vec![id1],
+            can_delete: false,
+        }
+    );
+
+    // Multi-selection where all items are locked (id1 locked, id2 via group lock) -> can_delete false
+    let gid = session.document.allocate_group_id();
+    session
+        .document
+        .interior
+        .groups
+        .push(mock_group(gid.0.get(), "Locked G"));
+    session.document.interior.groups[0].locked = true;
+    session.document.interior.furniture[1].group_id = Some(gid);
+    session.select(&[id1, id2], SelectionMode::Replace, true);
+    let target_all_locked = compute_row_action_target(
+        &session.document.interior.furniture[1],
+        true,
+        &session,
+        scope,
+    );
+    assert!(!target_all_locked.can_delete);
+    assert_eq!(target_all_locked.batch_count, Some(2));
+
+    // Headless hover over selected row in draw_outliner_drawer_measured caches rows and tracks group collapse
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+    let card_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(266.0, 326.0));
+    let ctx = egui::Context::default();
+    let mut render_once = |sess: &EditorSession, st: &mut EditorUiState| {
+        let mut cmds = Vec::new();
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(card_rect),
+                ..Default::default()
+            },
+            |egui_ctx| {
+                apply_font_size_to_context(egui_ctx, st.font_size_px);
+                let mut data = EditorUiContext {
+                    session: sess,
+                    repo: &repo,
+                    designs: &[],
+                    armed_design_info: None,
+                    catalog: None,
+                    catalog_state: &catalog_state,
+                    icon_atlas: &mut atlas,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: 1,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Select,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings::default(),
+                    active_ghost: None,
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    validation: None,
+                    show_validation_highlights: true,
+                    strict_vanilla_validation: false,
+                    auto_attach_wall_mounted: true,
+                    dpi_scale: 1.0,
+                    status_toast: None,
+                    gizmo_overlay: None,
+                };
+                egui::CentralPanel::default().show(egui_ctx, |ui| {
+                    let _ = draw_outliner_drawer_measured(ui, st, &mut data, &mut cmds);
+                });
+            },
+        );
+        cmds
+    };
+
+    let _ = render_once(&session, &mut ui_state);
+    // Group row + 2 group members (id2 in group) + 2 ungrouped (id1, id3) = 4 rows
+    assert_eq!(ui_state.outliner.cached_rows.len(), 4);
+
+    // Collapsing the group without bumping history revision must invalidate cached_rows
+    session.document.interior.groups[0].collapsed = true;
+    let _ = render_once(&session, &mut ui_state);
+    assert_eq!(ui_state.outliner.cached_rows.len(), 3);
+}
+
+#[test]
+fn outliner_d4_hover_buttons_emit_batch_and_single_commands() {
+    let (_tmp, repo, mut session) = setup_test_session("outliner_d4_clicks");
+    let (id1, _) = session
+        .spawn_object(1, 1001, Transform3D::default(), 10)
+        .expect("spawn 1");
+    let (id2, _) = session
+        .spawn_object(2, 1002, Transform3D::default(), 11)
+        .expect("spawn 2");
+    let (id3, _) = session
+        .spawn_object(3, 1003, Transform3D::default(), 12)
+        .expect("spawn 3");
+    session.select(&[id1, id2], SelectionMode::Replace, true);
+
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+    let card_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(266.0, 260.0));
+    let ctx = egui::Context::default();
+
+    let mut run_rows = |events: Vec<egui::Event>| -> Vec<EditorUiCommand> {
+        let mut cmds = Vec::new();
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(card_rect),
+                events,
+                ..Default::default()
+            },
+            |egui_ctx| {
+                apply_font_size_to_context(egui_ctx, 14.0);
+                let mut data = EditorUiContext {
+                    session: &session,
+                    repo: &repo,
+                    designs: &[],
+                    armed_design_info: None,
+                    catalog: None,
+                    catalog_state: &catalog_state,
+                    icon_atlas: &mut atlas,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: 1,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Select,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings::default(),
+                    active_ghost: None,
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    validation: None,
+                    show_validation_highlights: true,
+                    strict_vanilla_validation: false,
+                    auto_attach_wall_mounted: true,
+                    dpi_scale: 1.0,
+                    status_toast: None,
+                    gizmo_overlay: None,
+                };
+                egui::CentralPanel::default().show(egui_ctx, |ui| {
+                    let objs = &session.document.interior.furniture;
+                    draw_object_row(
+                        ui,
+                        &objs[0],
+                        false,
+                        &[id1, id2, id3],
+                        &mut ui_state,
+                        &mut data,
+                        &mut cmds,
+                    );
+                    draw_object_row(
+                        ui,
+                        &objs[2],
+                        false,
+                        &[id1, id2, id3],
+                        &mut ui_state,
+                        &mut data,
+                        &mut cmds,
+                    );
+                });
+            },
+        );
+        cmds
+    };
+
+    // Frame 1: prime layout, then hover & click the Trash N button on row 0 (selected id1)
+    let _ = run_rows(Vec::new());
+    let row_h = outliner_row_height(14.0);
+    let btn_side = (row_h - 2.0).clamp(16.0, 24.0);
+    // Row 0 starts around top margin (~8px); hover over row 0 center first so hover buttons appear
+    let row0_hover = Pos2::new(120.0, 8.0 + row_h * 0.5);
+    let _ = run_rows(vec![egui::Event::PointerMoved(row0_hover)]);
+    // Click near the rightmost button (Trash N) on row 0
+    let row0_trash = Pos2::new(card_rect.right() - 16.0, 8.0 + row_h * 0.5);
+    let cmds_sel_del = run_rows(vec![
+        egui::Event::PointerMoved(row0_trash),
+        egui::Event::PointerButton {
+            pos: row0_trash,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::PointerButton {
+            pos: row0_trash,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    assert!(
+        cmds_sel_del.contains(&EditorUiCommand::DeleteSelected),
+        "expected DeleteSelected when clicking Trash on multi-selected row, got {cmds_sel_del:?}"
+    );
+
+    // Click Eye button on row 0 (two buttons left of Trash N)
+    let row0_eye = Pos2::new(row0_trash.x - btn_side * 2.5 - 10.0, row0_hover.y);
+    let cmds_sel_hide = run_rows(vec![
+        egui::Event::PointerMoved(row0_eye),
+        egui::Event::PointerButton {
+            pos: row0_eye,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::PointerButton {
+            pos: row0_eye,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    assert!(
+        cmds_sel_hide.contains(&EditorUiCommand::SetObjectsHidden {
+            ids: vec![id1, id2],
+            hidden: true,
+        }),
+        "expected SetObjectsHidden for [id1, id2], got {cmds_sel_hide:?}"
+    );
+
+    // Hover & click Trash on row 1 (unselected id3) -> DeleteObjects(vec![id3])
+    let row1_y = 8.0 + row_h + 3.0 + row_h * 0.5;
+    let _ = run_rows(vec![egui::Event::PointerMoved(Pos2::new(120.0, row1_y))]);
+    let row1_trash = Pos2::new(card_rect.right() - 16.0, row1_y);
+    let cmds_unsel_del = run_rows(vec![
+        egui::Event::PointerMoved(row1_trash),
+        egui::Event::PointerButton {
+            pos: row1_trash,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+        egui::Event::PointerButton {
+            pos: row1_trash,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    assert!(
+        cmds_unsel_del.contains(&EditorUiCommand::DeleteObjects(vec![id3])),
+        "expected DeleteObjects([id3]) when clicking Trash on unselected row, got {cmds_unsel_del:?}"
+    );
 }

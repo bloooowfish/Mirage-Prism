@@ -1,6 +1,6 @@
 use egui::{
     Color32, CornerRadius, FontId, Frame, Margin, PopupCloseBehavior, Pos2, Rect, Response,
-    RichText, Sense, Stroke, TextStyle, Vec2,
+    RichText, Sense, Stroke, StrokeKind, TextStyle, Vec2,
 };
 
 use crate::catalog::HousingCatalog;
@@ -11,148 +11,43 @@ use crate::catalog::types::{
 use crate::editor::document::{PlacedObject, Transform3D, normalize_yaw};
 use crate::editor::transforms::{AlignMode, Axis, CoordSpace, RotationPivot};
 use crate::editor::validation::{ValidationIssue, ValidationSeverity};
-use crate::i18n::UiLanguage;
+use crate::i18n::{UiLanguage, placement_filter_label};
 use crate::scene::ids::{ObjectId, ZoneScope};
 
 use super::dye_picker::{DyePickerEnv, DyeSearchSlot, draw_stain_swatch_popover};
 use super::icons::{
     IconKind, dropdown_box_button, frameless_icon_button, paint_icon, paint_inline_icon_label,
-    selectable_icon_button,
+};
+use super::theme::{
+    self, AXIS_X, AXIS_Y, AXIS_Z, ButtonTone, GLASS_ACCENT, GLASS_AMBER, GLASS_BTN_ACTIVE,
+    GLASS_BTN_BG, GLASS_BTN_HOVER, GLASS_BTN_STROKE, GLASS_DANGER, GLASS_DANGER_ACTIVE_BG,
+    GLASS_DANGER_BG, GLASS_DANGER_TEXT, GLASS_DISABLED, GLASS_MUTED, GLASS_TEXT, GLASS_TEXT_DIM,
+    GLASS_WARN_TEXT, Thumb, radius, sp,
 };
 use super::validation_text::{format_validation_issue, issue_prefix};
 use super::{
     ActiveMultiDrag, ActiveSingleDrag, EditorUiCommand, EditorUiContext, EditorUiState,
-    GLASS_ACCENT, GLASS_AMBER, GLASS_DANGER, GLASS_MUTED, GLASS_TEXT, draw_icon_tile,
-    matches_folded_query,
+    draw_icon_tile, matches_folded_query, rgba_glass,
 };
 
-const AXIS_X_COLOR: Color32 = Color32::from_rgb(240, 108, 108);
-const AXIS_Y_COLOR: Color32 = Color32::from_rgb(108, 216, 138);
-const AXIS_Z_COLOR: Color32 = Color32::from_rgb(104, 176, 248);
-
-const STEPPER_GAP: f32 = 4.0;
-const ACTION_GAP: f32 = 3.0;
-
-fn section_bg() -> Color32 {
-    Color32::from_rgba_unmultiplied(22, 27, 38, 136)
-}
-
-fn section_border() -> Color32 {
-    Color32::from_rgba_unmultiplied(255, 255, 255, 16)
-}
-
-fn section_frame() -> Frame {
-    Frame::new()
-        .fill(section_bg())
-        .stroke(Stroke::new(1.0, section_border()))
-        .corner_radius(CornerRadius::same(7))
-        .inner_margin(Margin::symmetric(7, 5))
-}
-
-fn input_bg() -> Color32 {
-    Color32::from_rgba_unmultiplied(8, 10, 16, 228)
-}
-
-fn input_hover_bg() -> Color32 {
-    Color32::from_rgba_unmultiplied(12, 16, 26, 240)
-}
-
-fn input_border() -> Color32 {
-    Color32::from_rgba_unmultiplied(255, 255, 255, 30)
-}
-
-fn btn_bg() -> Color32 {
-    Color32::from_rgba_unmultiplied(44, 53, 72, 225)
-}
-
-fn btn_hover() -> Color32 {
-    Color32::from_rgba_unmultiplied(62, 75, 102, 240)
-}
-
-fn btn_active() -> Color32 {
-    Color32::from_rgba_unmultiplied(76, 94, 128, 248)
-}
-
-fn btn_border() -> Color32 {
-    Color32::from_rgba_unmultiplied(255, 255, 255, 44)
-}
-
-fn btn_selected_bg() -> Color32 {
-    Color32::from_rgba_unmultiplied(40, 74, 118, 238)
-}
-
-fn btn_selected_hover() -> Color32 {
-    Color32::from_rgba_unmultiplied(50, 90, 142, 246)
-}
-
-fn btn_disabled_bg() -> Color32 {
-    Color32::from_rgba_unmultiplied(26, 31, 43, 150)
-}
-
-fn btn_disabled_border() -> Color32 {
-    Color32::from_rgba_unmultiplied(255, 255, 255, 14)
-}
-
-fn danger_btn_bg() -> Color32 {
-    Color32::from_rgba_unmultiplied(78, 30, 36, 220)
-}
-
-fn danger_btn_hover() -> Color32 {
-    Color32::from_rgba_unmultiplied(104, 38, 46, 238)
-}
-
-fn danger_btn_active() -> Color32 {
-    Color32::from_rgba_unmultiplied(124, 44, 54, 246)
-}
-
-fn danger_btn_border() -> Color32 {
-    Color32::from_rgba_unmultiplied(235, 92, 92, 110)
-}
-
-fn apply_recessed_input_visuals(ui: &mut egui::Ui) {
+fn apply_combo_button_visuals(ui: &mut egui::Ui) {
     let vis = ui.visuals_mut();
-    let bg = input_bg();
-    let hover_bg = input_hover_bg();
-    let border = input_border();
-    vis.extreme_bg_color = bg;
-    vis.widgets.noninteractive.bg_fill = bg;
-    vis.widgets.noninteractive.weak_bg_fill = bg;
-    vis.widgets.noninteractive.bg_stroke = Stroke::new(1.0, border);
-    vis.widgets.noninteractive.corner_radius = CornerRadius::same(4);
-    vis.widgets.inactive.bg_fill = bg;
-    vis.widgets.inactive.weak_bg_fill = bg;
-    vis.widgets.inactive.bg_stroke = Stroke::new(1.0, border);
+    let cr = CornerRadius::same(radius::CTRL);
+    vis.widgets.inactive.bg_fill = GLASS_BTN_BG;
+    vis.widgets.inactive.weak_bg_fill = GLASS_BTN_BG;
+    vis.widgets.inactive.bg_stroke = Stroke::new(1.0, GLASS_BTN_STROKE);
     vis.widgets.inactive.fg_stroke = Stroke::new(1.0, GLASS_TEXT);
-    vis.widgets.inactive.corner_radius = CornerRadius::same(4);
-    vis.widgets.hovered.bg_fill = hover_bg;
-    vis.widgets.hovered.weak_bg_fill = hover_bg;
+    vis.widgets.inactive.corner_radius = cr;
+    vis.widgets.hovered.bg_fill = GLASS_BTN_HOVER;
+    vis.widgets.hovered.weak_bg_fill = GLASS_BTN_HOVER;
     vis.widgets.hovered.bg_stroke = Stroke::new(1.0, GLASS_ACCENT);
     vis.widgets.hovered.fg_stroke = Stroke::new(1.0, GLASS_TEXT);
-    vis.widgets.hovered.corner_radius = CornerRadius::same(4);
-    vis.widgets.active.bg_fill = hover_bg;
-    vis.widgets.active.weak_bg_fill = hover_bg;
-    vis.widgets.active.bg_stroke = Stroke::new(1.2, GLASS_ACCENT);
-    vis.widgets.active.fg_stroke = Stroke::new(1.0, GLASS_TEXT);
-    vis.widgets.active.corner_radius = CornerRadius::same(4);
-}
-
-fn apply_raised_widget_visuals(ui: &mut egui::Ui) {
-    let vis = ui.visuals_mut();
-    vis.widgets.inactive.bg_fill = btn_bg();
-    vis.widgets.inactive.weak_bg_fill = btn_bg();
-    vis.widgets.inactive.bg_stroke = Stroke::new(1.0, btn_border());
-    vis.widgets.inactive.fg_stroke = Stroke::new(1.0, GLASS_TEXT);
-    vis.widgets.inactive.corner_radius = CornerRadius::same(5);
-    vis.widgets.hovered.bg_fill = btn_hover();
-    vis.widgets.hovered.weak_bg_fill = btn_hover();
-    vis.widgets.hovered.bg_stroke = Stroke::new(1.0, GLASS_ACCENT);
-    vis.widgets.hovered.fg_stroke = Stroke::new(1.0, GLASS_TEXT);
-    vis.widgets.hovered.corner_radius = CornerRadius::same(5);
-    vis.widgets.active.bg_fill = btn_active();
-    vis.widgets.active.weak_bg_fill = btn_active();
+    vis.widgets.hovered.corner_radius = cr;
+    vis.widgets.active.bg_fill = GLASS_BTN_ACTIVE;
+    vis.widgets.active.weak_bg_fill = GLASS_BTN_ACTIVE;
     vis.widgets.active.bg_stroke = Stroke::new(1.0, GLASS_ACCENT);
     vis.widgets.active.fg_stroke = Stroke::new(1.0, GLASS_TEXT);
-    vis.widgets.active.corner_radius = CornerRadius::same(5);
+    vis.widgets.active.corner_radius = cr;
 }
 
 fn format_step(val: f32) -> String {
@@ -166,239 +61,33 @@ fn format_step(val: f32) -> String {
     }
 }
 
-#[derive(Clone, Copy)]
-enum ButtonTone {
-    Normal,
-    Selected,
-    Danger,
-}
-
-struct RaisedButton<'a> {
-    text: &'a str,
-    icon: Option<(IconKind, Color32)>,
-    text_color: Color32,
-    tone: ButtonTone,
-    enabled: bool,
-    small_text: bool,
-    tooltip: &'a str,
-}
-
-impl<'a> RaisedButton<'a> {
-    fn normal(text: &'a str) -> Self {
-        Self {
-            text,
-            icon: None,
-            text_color: GLASS_TEXT,
-            tone: ButtonTone::Normal,
-            enabled: true,
-            small_text: false,
-            tooltip: "",
-        }
-    }
-
-    fn with_icon(mut self, kind: IconKind, color: Color32) -> Self {
-        self.icon = Some((kind, color));
-        self
-    }
-
-    fn with_text_color(mut self, color: Color32) -> Self {
-        self.text_color = color;
-        self
-    }
-
-    fn with_tone(mut self, tone: ButtonTone) -> Self {
-        self.tone = tone;
-        self
-    }
-
-    fn with_enabled(mut self, enabled: bool) -> Self {
-        self.enabled = enabled;
-        self
-    }
-
-    fn with_small_text(mut self, small: bool) -> Self {
-        self.small_text = small;
-        self
-    }
-
-    fn with_tooltip(mut self, tooltip: &'a str) -> Self {
-        self.tooltip = tooltip;
-        self
-    }
-}
-
 fn text_style_font(ui: &egui::Ui, style: TextStyle) -> FontId {
     ui.style()
         .text_styles
         .get(&style)
         .cloned()
-        .unwrap_or_else(|| FontId::proportional(14.0))
+        .unwrap_or_else(|| FontId::proportional(super::DEFAULT_FONT_SIZE_PX))
 }
 
-fn measure_raised_button_width(ui: &egui::Ui, text: &str, has_icon: bool, small_text: bool) -> f32 {
-    let style = if small_text {
-        TextStyle::Small
-    } else {
-        TextStyle::Button
-    };
-    let font_id = text_style_font(ui, style);
-    let font_h = font_id.size;
-    let text_w = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font_id, GLASS_TEXT)
-        .size()
-        .x;
-    let icon_w = if has_icon {
-        (font_h * 0.88).clamp(10.0, 15.0) + 2.5
-    } else {
-        0.0
-    };
-    (text_w + icon_w + 7.0).ceil()
-}
-
-fn raised_button_colors(
-    tone: ButtonTone,
-    text_color: Color32,
-    enabled: bool,
-    hovered: bool,
-    pressed: bool,
-) -> (Color32, Color32, Color32) {
-    if !enabled {
-        return (
-            btn_disabled_bg(),
-            btn_disabled_border(),
-            text_color.gamma_multiply(0.42),
-        );
-    }
-    match tone {
-        ButtonTone::Danger => {
-            let bg = if pressed {
-                danger_btn_active()
-            } else if hovered {
-                danger_btn_hover()
-            } else {
-                danger_btn_bg()
-            };
-            let border = if hovered {
-                GLASS_DANGER
-            } else {
-                danger_btn_border()
-            };
-            (bg, border, text_color)
-        }
-        ButtonTone::Selected => {
-            let bg = if hovered {
-                btn_selected_hover()
-            } else {
-                btn_selected_bg()
-            };
-            (bg, GLASS_ACCENT, text_color)
-        }
-        ButtonTone::Normal => {
-            let bg = if pressed {
-                btn_active()
-            } else if hovered {
-                btn_hover()
-            } else {
-                btn_bg()
-            };
-            let border = if hovered { GLASS_ACCENT } else { btn_border() };
-            (bg, border, text_color)
-        }
-    }
-}
-
-fn draw_raised_button(ui: &mut egui::Ui, size: Vec2, spec: RaisedButton<'_>) -> Response {
-    let enabled = spec.enabled && ui.is_enabled();
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
-    let (bg, border, fg) = raised_button_colors(
-        spec.tone,
-        spec.text_color,
-        enabled,
-        resp.hovered(),
-        resp.is_pointer_button_down_on(),
-    );
-
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(5), bg);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(5),
-        Stroke::new(1.0, border),
-        egui::StrokeKind::Inside,
-    );
-
-    let style = if spec.small_text {
-        TextStyle::Small
-    } else {
-        TextStyle::Button
-    };
-    let font_id = text_style_font(ui, style);
-    let font_h = font_id.size;
-    let galley = painter.layout_no_wrap(spec.text.to_owned(), font_id, fg);
-    let inner = rect.shrink2(Vec2::new(2.5, 1.0));
-
-    if let Some((kind, icon_col)) = spec.icon {
-        let icon_side = (font_h * 0.88).clamp(10.0, 15.0);
-        let gap = 2.5;
-        let content_w = icon_side + gap + galley.size().x;
-        let start_x = if content_w <= inner.width() {
-            inner.center().x - content_w * 0.5
-        } else {
-            inner.left()
-        };
-        let icon_rect = Rect::from_center_size(
-            Pos2::new(start_x + icon_side * 0.5, rect.center().y),
-            Vec2::splat(icon_side),
-        );
-        let tinted_icon = if enabled {
-            icon_col
-        } else {
-            icon_col.gamma_multiply(0.42)
-        };
-        paint_icon(painter, icon_rect, kind, tinted_icon);
-
-        let text_left = start_x + icon_side + gap;
-        let text_clip = Rect::from_min_max(
-            Pos2::new(text_left.min(inner.right()), inner.top()),
-            inner.max,
-        );
-        let text_pos = Pos2::new(text_left, rect.center().y - galley.size().y * 0.5);
-        painter
-            .with_clip_rect(text_clip)
-            .galley(text_pos, galley, fg);
-    } else {
-        let start_x = if galley.size().x <= inner.width() {
-            inner.center().x - galley.size().x * 0.5
-        } else {
-            inner.left()
-        };
-        let text_pos = Pos2::new(start_x, rect.center().y - galley.size().y * 0.5);
-        painter.with_clip_rect(inner).galley(text_pos, galley, fg);
-    }
-
-    if spec.tooltip.is_empty() {
+fn attach_tip(resp: Response, enabled: bool, tip: &str) -> Response {
+    if tip.is_empty() {
         resp
     } else if enabled {
-        resp.on_hover_text(spec.tooltip)
+        resp.on_hover_text(tip)
     } else {
-        resp.on_disabled_hover_text(spec.tooltip)
+        resp.on_disabled_hover_text(tip)
     }
 }
 
-fn draw_recessed_drag_value(ui: &mut egui::Ui, size: Vec2, drag: egui::DragValue<'_>) -> Response {
-    ui.scope(|ui| {
-        apply_recessed_input_visuals(ui);
-        ui.spacing_mut().interact_size = size;
-        ui.spacing_mut().button_padding = Vec2::new(5.0, 2.0);
-        ui.add_sized(size, drag)
-    })
-    .inner
+fn paint_focus_ring(painter: &egui::Painter, rect: Rect, cr: CornerRadius, resp: &Response) {
+    if resp.has_focus() {
+        painter.rect_stroke(
+            rect,
+            cr,
+            Stroke::new(1.5, GLASS_ACCENT),
+            StrokeKind::Outside,
+        );
+    }
 }
 
 fn draw_recessed_text_edit(
@@ -408,7 +97,7 @@ fn draw_recessed_text_edit(
     hint: &str,
 ) -> Response {
     ui.scope(|ui| {
-        apply_recessed_input_visuals(ui);
+        theme::apply_recessed_input_visuals(ui);
         ui.add(
             egui::TextEdit::singleline(text)
                 .desired_width(width)
@@ -423,7 +112,7 @@ fn draw_fixed_label(ui: &mut egui::Ui, size: Vec2, text: &str, color: Color32) {
     let fg = if ui.is_enabled() {
         color
     } else {
-        color.gamma_multiply(0.45)
+        GLASS_DISABLED
     };
     let font_id = text_style_font(ui, TextStyle::Body);
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font_id, fg);
@@ -431,86 +120,215 @@ fn draw_fixed_label(ui: &mut egui::Ui, size: Vec2, text: &str, color: Color32) {
     ui.painter().with_clip_rect(rect).galley(pos, galley, fg);
 }
 
-struct TransformRowLayout {
-    avail_w: f32,
-    row_h: f32,
-    label_w: f32,
-    step_btn_w: f32,
-}
-
-struct TransformRowSpec<'a> {
-    label: &'a str,
-    label_color: Color32,
-    minus_text: &'a str,
-    plus_text: &'a str,
-    minus_tip: &'a str,
-    plus_tip: &'a str,
-    small_step_text: bool,
-}
-
-#[derive(Default)]
-struct TransformRowOutcome {
-    drag_started: bool,
-    drag_stopped: bool,
-    drag_changed: bool,
-    step_delta: i8,
-}
-
-fn draw_stepper_drag_row(
+fn draw_axis_prefixed_label(
     ui: &mut egui::Ui,
-    layout: &TransformRowLayout,
-    spec: &TransformRowSpec<'_>,
-    drag: egui::DragValue<'_>,
-) -> TransformRowOutcome {
-    let mut out = TransformRowOutcome::default();
-    let drag_w =
-        (layout.avail_w - layout.label_w - layout.step_btn_w * 2.0 - STEPPER_GAP * 3.0).max(52.0);
-    let step_size = Vec2::new(layout.step_btn_w, layout.row_h);
+    size: Vec2,
+    prefix: &str,
+    axis_char: &str,
+    axis_color: Color32,
+) {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let enabled = ui.is_enabled();
+    let prefix_col = if enabled { GLASS_MUTED } else { GLASS_DISABLED };
+    let axis_col = if enabled { axis_color } else { GLASS_DISABLED };
+    let font_id = text_style_font(ui, TextStyle::Body);
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        prefix,
+        0.0,
+        egui::TextFormat::simple(font_id.clone(), prefix_col),
+    );
+    job.append(axis_char, 0.0, egui::TextFormat::simple(font_id, axis_col));
+    let galley = ui.painter().layout_job(job);
+    let pos = Pos2::new(rect.left() + 1.0, rect.center().y - galley.size().y * 0.5);
+    ui.painter()
+        .with_clip_rect(rect)
+        .galley(pos, galley, prefix_col);
+}
 
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = STEPPER_GAP;
-        draw_fixed_label(
-            ui,
-            Vec2::new(layout.label_w, layout.row_h),
-            spec.label,
-            spec.label_color,
-        );
-        if draw_raised_button(
-            ui,
-            step_size,
-            RaisedButton::normal(spec.minus_text)
-                .with_small_text(spec.small_step_text)
-                .with_tooltip(spec.minus_tip),
+fn draw_step_char_button(ui: &mut egui::Ui, ch: &str, tip: &str) -> Response {
+    let enabled = ui.is_enabled();
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let side = theme::control_h(ui);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), sense);
+    let (bg, border, fg) = if !enabled {
+        (
+            rgba_glass(26, 31, 43, 150),
+            theme::GLASS_HAIRLINE,
+            GLASS_DISABLED,
         )
-        .clicked()
-        {
-            out.step_delta = -1;
-        }
-        let resp = draw_recessed_drag_value(ui, Vec2::new(drag_w, layout.row_h), drag);
-        out.drag_started = resp.drag_started();
-        out.drag_stopped = resp.drag_stopped();
-        out.drag_changed = resp.changed();
-        if draw_raised_button(
-            ui,
-            step_size,
-            RaisedButton::normal(spec.plus_text)
-                .with_small_text(spec.small_step_text)
-                .with_tooltip(spec.plus_tip),
+    } else if resp.is_pointer_button_down_on() {
+        (GLASS_BTN_ACTIVE, GLASS_ACCENT, Color32::WHITE)
+    } else if resp.hovered() {
+        (GLASS_BTN_HOVER, GLASS_ACCENT, Color32::WHITE)
+    } else {
+        (GLASS_BTN_BG, GLASS_BTN_STROKE, GLASS_TEXT)
+    };
+    let cr = CornerRadius::same(radius::CTRL);
+    let painter = ui.painter();
+    painter.rect_filled(rect, cr, bg);
+    painter.rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
+    paint_focus_ring(painter, rect, cr, &resp);
+
+    let font_id = text_style_font(ui, TextStyle::Button);
+    let galley = painter.layout_no_wrap(ch.to_owned(), font_id, fg);
+    let pos = Pos2::new(
+        rect.center().x - galley.size().x * 0.5,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    painter.galley(pos, galley, fg);
+    attach_tip(resp, enabled, tip)
+}
+
+fn draw_axis_letter_cell(ui: &mut egui::Ui, size: Vec2, letter: &str, color: Color32, tip: &str) {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    let fg = if ui.is_enabled() {
+        color
+    } else {
+        GLASS_DISABLED
+    };
+    let font_id = text_style_font(ui, TextStyle::Body);
+    let galley = ui.painter().layout_no_wrap(letter.to_owned(), font_id, fg);
+    let pos = Pos2::new(
+        rect.center().x - galley.size().x * 0.5,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    ui.painter().galley(pos, galley, fg);
+    if !tip.is_empty() {
+        resp.on_hover_text(tip);
+    }
+}
+
+fn draw_rot_label_cell(ui: &mut egui::Ui, size: Vec2, tip: &str) {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    let fg = if ui.is_enabled() {
+        GLASS_MUTED
+    } else {
+        GLASS_DISABLED
+    };
+    let side = (size.x.min(size.y) * 0.80).clamp(10.0, 14.0);
+    let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(side));
+    paint_icon(ui.painter(), icon_rect, IconKind::RotateRight, fg);
+    if !tip.is_empty() {
+        resp.on_hover_text(tip);
+    }
+}
+
+fn draw_trash_count_button(ui: &mut egui::Ui, count: usize, enabled: bool, tip: &str) -> Response {
+    let actual_enabled = enabled && ui.is_enabled();
+    let sense = if actual_enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let h = theme::control_h(ui);
+    let icon_side = (h * 0.62).clamp(10.0, 18.0);
+    let count_text = count.to_string();
+    let font_id = text_style_font(ui, TextStyle::Small);
+    let measure = ui
+        .painter()
+        .layout_no_wrap(count_text.clone(), font_id.clone(), GLASS_MUTED);
+    let gap = sp::XS;
+    let pad_x = sp::S;
+    let w = (pad_x * 2.0 + icon_side + gap + measure.size().x)
+        .ceil()
+        .max(h);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), sense);
+
+    let (bg, border, fg) = if !actual_enabled {
+        (Color32::TRANSPARENT, Color32::TRANSPARENT, GLASS_DISABLED)
+    } else if resp.is_pointer_button_down_on() {
+        (GLASS_DANGER_ACTIVE_BG, GLASS_DANGER, GLASS_DANGER_TEXT)
+    } else if resp.hovered() {
+        (
+            GLASS_DANGER_BG,
+            GLASS_DANGER.gamma_multiply(0.75),
+            GLASS_DANGER,
         )
-        .clicked()
-        {
-            out.step_delta = 1;
-        }
-    });
-    out
+    } else {
+        (Color32::TRANSPARENT, Color32::TRANSPARENT, GLASS_MUTED)
+    };
+
+    let cr = CornerRadius::same(radius::CTRL);
+    let painter = ui.painter();
+    if bg != Color32::TRANSPARENT {
+        painter.rect_filled(rect, cr, bg);
+    }
+    if border != Color32::TRANSPARENT {
+        painter.rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
+    }
+    paint_focus_ring(painter, rect, cr, &resp);
+
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + pad_x + icon_side * 0.5, rect.center().y),
+        Vec2::splat(icon_side),
+    );
+    paint_icon(painter, icon_rect, IconKind::Trash, fg);
+
+    let text_galley = painter.layout_no_wrap(count_text, font_id, fg);
+    let text_pos = Pos2::new(
+        icon_rect.right() + gap,
+        rect.center().y - text_galley.size().y * 0.5,
+    );
+    painter.galley(text_pos, text_galley, fg);
+    attach_tip(resp, actual_enabled, tip)
+}
+
+fn draw_axis_toned_button(
+    ui: &mut egui::Ui,
+    axis_char: &str,
+    axis_color: Color32,
+    tip: &str,
+) -> Response {
+    let enabled = ui.is_enabled();
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let h = theme::control_h(ui);
+    let font_id = text_style_font(ui, TextStyle::Button);
+    let measure = ui
+        .painter()
+        .layout_no_wrap(axis_char.to_owned(), font_id.clone(), axis_color);
+    let w = (measure.size().x + sp::L * 2.0).ceil().max(h);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), sense);
+    let (bg, border, fg) = if !enabled {
+        (
+            rgba_glass(26, 31, 43, 150),
+            theme::GLASS_HAIRLINE,
+            GLASS_DISABLED,
+        )
+    } else if resp.is_pointer_button_down_on() {
+        (GLASS_BTN_ACTIVE, GLASS_ACCENT, axis_color)
+    } else if resp.hovered() {
+        (GLASS_BTN_HOVER, GLASS_ACCENT, axis_color)
+    } else {
+        (GLASS_BTN_BG, GLASS_BTN_STROKE, axis_color)
+    };
+    let cr = CornerRadius::same(radius::CTRL);
+    let painter = ui.painter();
+    painter.rect_filled(rect, cr, bg);
+    painter.rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
+    paint_focus_ring(painter, rect, cr, &resp);
+
+    let galley = painter.layout_no_wrap(axis_char.to_owned(), font_id, fg);
+    let pos = Pos2::new(
+        rect.center().x - galley.size().x * 0.5,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    painter.galley(pos, galley, fg);
+    attach_tip(resp, enabled, tip)
 }
 
 struct TransformTableSpec<'a> {
-    axis_labels: [&'a str; 3],
-    rot_label: &'a str,
-    label_w: f32,
+    grid_id: &'a str,
+    is_relative: bool,
     rot_pivot: RotationPivot,
-    font_size_px: f32,
     lang: UiLanguage,
 }
 
@@ -519,6 +337,14 @@ struct TransformDragFlags {
     started: bool,
     stopped: bool,
     changed: bool,
+}
+
+impl TransformDragFlags {
+    fn record(&mut self, resp: &Response) {
+        self.started |= resp.drag_started();
+        self.stopped |= resp.drag_stopped();
+        self.changed |= resp.changed();
+    }
 }
 
 fn draw_transform_stepper_table(
@@ -531,104 +357,118 @@ fn draw_transform_stepper_table(
 ) -> TransformDragFlags {
     let lang = spec.lang;
     let avail_w = ui.available_width();
-    let row_h = (spec.font_size_px + 7.0).round().clamp(19.0, 26.0);
-    let rot_btn_w = (spec.font_size_px * 2.95).round().clamp(36.0, 46.0);
+    let ctrl_h = theme::control_h(ui);
+    let label_w = 14.0f32;
+    let step_w = ctrl_h;
+    let drag_w = (avail_w - label_w - step_w * 2.0 - sp::S * 3.0).max(52.0);
+
     let step = data.snap.grid_step.unwrap_or(0.1);
     let ang = data.snap.angle_step_deg.unwrap_or(15.0);
     let step_str = format_step(step);
     let ang_str = format_step(ang);
     let move_word = lang.pick("이동", "Move", "移動");
     let rot_word = lang.pick("회전", "Rotate", "回転");
-    let minus_step_tip = format!("-{step_str} {move_word}");
-    let plus_step_tip = format!("+{step_str} {move_word}");
-    let minus_ang_lbl = format!("-{ang_str}°");
-    let plus_ang_lbl = format!("+{ang_str}°");
+    let minus_step_tip = format!("-{step_str} m {move_word}");
+    let plus_step_tip = format!("+{step_str} m {move_word}");
     let minus_ang_tip = format!("-{ang_str}° {rot_word}");
     let plus_ang_tip = format!("+{ang_str}° {rot_word}");
+    let rot_tip = if spec.is_relative {
+        lang.pick("상대 회전 (ΔYaw)", "Relative Yaw (Δ)", "相対回転 (ΔYaw)")
+    } else {
+        lang.pick("회전 (Yaw)", "Rotation (Yaw)", "回転 (Yaw)")
+    };
 
-    ui.spacing_mut().item_spacing.y = 4.0;
     let mut flags = TransformDragFlags::default();
-    let pos_layout = TransformRowLayout {
-        avail_w,
-        row_h,
-        label_w: spec.label_w,
-        step_btn_w: row_h,
+    let axis_labels = ["X", "Y", "Z"];
+    let axis_tips = if spec.is_relative {
+        ["ΔX", "ΔY", "ΔZ"]
+    } else {
+        ["X", "Y", "Z"]
     };
-    let axis_colors = [AXIS_X_COLOR, AXIS_Y_COLOR, AXIS_Z_COLOR];
-    for idx in 0..3 {
-        let row_spec = TransformRowSpec {
-            label: spec.axis_labels[idx],
-            label_color: axis_colors[idx],
-            minus_text: "-",
-            plus_text: "+",
-            minus_tip: &minus_step_tip,
-            plus_tip: &plus_step_tip,
-            small_step_text: false,
-        };
-        let drag = egui::DragValue::new(&mut pos[idx])
-            .speed(0.02)
-            .fixed_decimals(3);
-        let out = draw_stepper_drag_row(ui, &pos_layout, &row_spec, drag);
-        flags.started |= out.drag_started;
-        flags.stopped |= out.drag_stopped;
-        flags.changed |= out.drag_changed;
-        if out.step_delta != 0 {
-            let mut delta = [0.0f32; 3];
-            delta[idx] = step * f32::from(out.step_delta);
-            commands.push(EditorUiCommand::TranslateSelected {
-                delta,
-                space: data.coord_space,
-                merge: true,
-            });
-        }
-    }
+    let axis_colors = [AXIS_X, AXIS_Y, AXIS_Z];
 
-    let rot_layout = TransformRowLayout {
-        avail_w,
-        row_h,
-        label_w: spec.label_w,
-        step_btn_w: rot_btn_w,
-    };
-    let rot_spec = TransformRowSpec {
-        label: spec.rot_label,
-        label_color: GLASS_MUTED,
-        minus_text: &minus_ang_lbl,
-        plus_text: &plus_ang_lbl,
-        minus_tip: &minus_ang_tip,
-        plus_tip: &plus_ang_tip,
-        small_step_text: true,
-    };
-    let rot_drag = egui::DragValue::new(yaw_deg)
-        .speed(0.5)
-        .fixed_decimals(1)
-        .suffix("°");
-    let rot_out = draw_stepper_drag_row(ui, &rot_layout, &rot_spec, rot_drag);
-    flags.started |= rot_out.drag_started;
-    flags.stopped |= rot_out.drag_stopped;
-    flags.changed |= rot_out.drag_changed;
-    if rot_out.step_delta != 0 {
-        commands.push(EditorUiCommand::RotateSelected {
-            delta_rad: (ang * f32::from(rot_out.step_delta)).to_radians(),
-            pivot: spec.rot_pivot,
+    theme::apply_recessed_input_visuals(ui);
+    egui::Grid::new(spec.grid_id)
+        .num_columns(4)
+        .min_col_width(label_w)
+        .spacing([sp::S, sp::XS + 1.0])
+        .show(ui, |ui| {
+            for idx in 0..3 {
+                draw_axis_letter_cell(
+                    ui,
+                    Vec2::new(label_w, ctrl_h),
+                    axis_labels[idx],
+                    axis_colors[idx],
+                    axis_tips[idx],
+                );
+                if draw_step_char_button(ui, "-", &minus_step_tip).clicked() {
+                    let mut delta = [0.0f32; 3];
+                    delta[idx] = -step;
+                    commands.push(EditorUiCommand::TranslateSelected {
+                        delta,
+                        space: data.coord_space,
+                        merge: true,
+                    });
+                }
+                let resp = ui.add_sized(
+                    Vec2::new(drag_w, ctrl_h),
+                    egui::DragValue::new(&mut pos[idx])
+                        .speed(0.02)
+                        .fixed_decimals(3)
+                        .suffix(" m"),
+                );
+                flags.record(&resp);
+                if draw_step_char_button(ui, "+", &plus_step_tip).clicked() {
+                    let mut delta = [0.0f32; 3];
+                    delta[idx] = step;
+                    commands.push(EditorUiCommand::TranslateSelected {
+                        delta,
+                        space: data.coord_space,
+                        merge: true,
+                    });
+                }
+                ui.end_row();
+            }
+
+            draw_rot_label_cell(ui, Vec2::new(label_w, ctrl_h), rot_tip);
+            if theme::icon_btn(
+                ui,
+                IconKind::RotateLeft,
+                ButtonTone::Secondary,
+                true,
+                &minus_ang_tip,
+            )
+            .clicked()
+            {
+                commands.push(EditorUiCommand::RotateSelected {
+                    delta_rad: (-ang).to_radians(),
+                    pivot: spec.rot_pivot,
+                });
+            }
+            let rot_resp = ui.add_sized(
+                Vec2::new(drag_w, ctrl_h),
+                egui::DragValue::new(yaw_deg)
+                    .speed(0.5)
+                    .fixed_decimals(1)
+                    .suffix("°"),
+            );
+            flags.record(&rot_resp);
+            if theme::icon_btn(
+                ui,
+                IconKind::RotateRight,
+                ButtonTone::Secondary,
+                true,
+                &plus_ang_tip,
+            )
+            .clicked()
+            {
+                commands.push(EditorUiCommand::RotateSelected {
+                    delta_rad: ang.to_radians(),
+                    pivot: spec.rot_pivot,
+                });
+            }
+            ui.end_row();
         });
-    }
-
-    ui.add_space(4.0);
-    let floor_h = (row_h + 2.0).clamp(21.0, 28.0);
-    if draw_raised_button(
-        ui,
-        Vec2::new(avail_w, floor_h),
-        RaisedButton::normal(lang.pick("바닥으로 내리기", "Drop to Floor", "床に接地"))
-            .with_tooltip(lang.pick(
-                "선택 가구를 바닥 높이로 내림",
-                "Drop selected item(s) onto the floor",
-                "選択した家具を床の高さに接地",
-            )),
-    )
-    .clicked()
-    {
-        commands.push(EditorUiCommand::DropSelectedToFloor);
-    }
 
     flags
 }
@@ -652,12 +492,12 @@ pub fn draw_inspector_panel_bounded(
 ) {
     let lang = state.ui_lang;
     let start_y = ui.cursor().top();
-    ui.horizontal(|ui| {
-        ui.strong(lang.pick("인스펙터", "Inspector", "インスペクタ"));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let exp_side = (super::panel_font_size_px(state.font_size_px) + 7.0)
-                .round()
-                .clamp(19.0, 26.0);
+    egui::Sides::new().show(
+        ui,
+        |ui| {
+            ui.strong(lang.pick("인스펙터", "Inspector", "インスペクタ"));
+        },
+        |ui| {
             let (exp_icon, exp_tip) = if state.inspector_expanded {
                 (
                     IconKind::ChevronDown,
@@ -677,54 +517,41 @@ pub fn draw_inspector_panel_bounded(
                     ),
                 )
             };
-            if selectable_icon_button(
-                ui,
-                state.inspector_expanded,
-                exp_icon,
-                Vec2::splat(exp_side),
-                GLASS_MUTED,
-                exp_tip,
-            )
-            .clicked()
-            {
+            let exp_tone = if state.inspector_expanded {
+                ButtonTone::Primary
+            } else {
+                ButtonTone::Ghost
+            };
+            if theme::icon_btn(ui, exp_icon, exp_tone, true, exp_tip).clicked() {
                 state.inspector_expanded = !state.inspector_expanded;
             }
-            let (pin_icon, pin_txt, pin_col, pin_tone) = if state.inspector_pinned {
+            let (pin_icon, pin_tone, pin_tip) = if state.inspector_pinned {
                 (
                     IconKind::PinActive,
-                    lang.pick("고정됨", "Pinned", "固定中"),
-                    GLASS_ACCENT,
-                    ButtonTone::Selected,
+                    ButtonTone::Primary,
+                    lang.pick(
+                        "고정됨 · 선택 해제 시에도 인스펙터 패널 유지",
+                        "Pinned · Keep Inspector open when nothing is selected",
+                        "ピン留め中 · 選択解除時もインスペクタを表示",
+                    ),
                 )
             } else {
                 (
                     IconKind::Pin,
-                    lang.pick("고정", "Pin", "固定"),
-                    GLASS_MUTED,
-                    ButtonTone::Normal,
+                    ButtonTone::Ghost,
+                    lang.pick(
+                        "고정 · 선택 해제 시에도 인스펙터 패널 유지",
+                        "Pin · Keep Inspector open when nothing is selected",
+                        "ピン留め · 選択解除時もインスペクタを表示",
+                    ),
                 )
             };
-            let pin_w = measure_raised_button_width(ui, pin_txt, true, true) + 4.0;
-            if draw_raised_button(
-                ui,
-                Vec2::new(pin_w, exp_side),
-                RaisedButton::normal(pin_txt)
-                    .with_icon(pin_icon, pin_col)
-                    .with_tone(pin_tone)
-                    .with_small_text(true)
-                    .with_tooltip(lang.pick(
-                        "선택 해제 시에도 인스펙터 패널 유지",
-                        "Keep Inspector open when nothing is selected",
-                        "選択解除時もインスペクタを表示し続ける",
-                    )),
-            )
-            .clicked()
-            {
+            if theme::icon_btn(ui, pin_icon, pin_tone, true, pin_tip).clicked() {
                 state.inspector_pinned = !state.inspector_pinned;
             }
-        });
-    });
-    ui.separator();
+        },
+    );
+    theme::hairline(ui);
 
     let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if esc_pressed
@@ -734,11 +561,12 @@ pub fn draw_inspector_panel_bounded(
         commands.push(EditorUiCommand::CancelTransformGesture);
     }
 
-    let sel_len = data.session.selection.len();
+    let session = data.session;
+    let sel_len = session.selection.len();
     if sel_len == 0 {
         state.inspector.active_single_drag = None;
         state.inspector.active_multi_drag = None;
-        ui.add_space(6.0);
+        ui.add_space(sp::M);
         ui.colored_label(
             GLASS_MUTED,
             lang.pick(
@@ -764,17 +592,15 @@ pub fn draw_inspector_panel_bounded(
         .show(ui, |ui| {
             if sel_len == 1 {
                 state.inspector.active_multi_drag = None;
-                let id = data.session.selection.ordered_ids()[0];
-                let scope = data.session.active_scope();
-                let obj = data
-                    .session
+                let id = session.selection.ordered_ids()[0];
+                let scope = session.active_scope();
+                if let Some(obj) = session
                     .document
                     .scope_objects(scope)
                     .iter()
                     .find(|o| o.id == id)
-                    .cloned();
-                if let Some(obj) = obj {
-                    draw_single_inspector(ui, &obj, scope, state, data, commands);
+                {
+                    draw_single_inspector(ui, obj, scope, state, data, commands);
                 }
             } else {
                 state.inspector.active_single_drag = None;
@@ -791,17 +617,15 @@ fn draw_single_inspector(
     data: &mut EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let entry = data
-        .catalog
-        .and_then(|c| c.furniture_by_catalog(scope, obj.catalog_id))
-        .cloned();
+    let catalog = data.catalog;
+    let entry = catalog.and_then(|c| c.furniture_by_catalog(scope, obj.catalog_id));
     let is_locked = is_object_effectively_locked(obj, data, scope);
 
-    draw_single_header_card(ui, obj, entry.as_ref(), is_locked, state, data, commands);
+    draw_single_header_card(ui, obj, entry, is_locked, state, data, commands);
     if let Some(report) = data.validation {
         let issues = report.issues_for(obj.id);
         if !issues.is_empty() {
-            ui.add_space(4.0);
+            ui.add_space(sp::S);
             draw_single_validation_card(
                 ui,
                 report.severity_for(obj.id),
@@ -812,12 +636,12 @@ fn draw_single_inspector(
             );
         }
     }
-    ui.add_space(4.0);
+    ui.add_space(sp::S);
     draw_single_transform_card(ui, obj, is_locked, state, data, commands);
-    ui.add_space(4.0);
-    draw_single_stain_card(ui, obj, entry.as_ref(), is_locked, state, data, commands);
-    ui.add_space(4.0);
-    draw_single_special_card(ui, obj, entry.as_ref(), is_locked, state, data, commands);
+    ui.add_space(sp::S);
+    draw_single_stain_card(ui, obj, entry, is_locked, state, data, commands);
+    ui.add_space(sp::S);
+    draw_single_special_card(ui, obj, entry, is_locked, state, data, commands);
 }
 
 fn draw_single_validation_card(
@@ -830,8 +654,8 @@ fn draw_single_validation_card(
 ) {
     let (fill, stroke, title, title_col) = match worst {
         ValidationSeverity::Error => (
-            Color32::from_rgba_unmultiplied(64, 22, 26, 200),
-            Color32::from_rgba_unmultiplied(235, 92, 92, 130),
+            GLASS_DANGER_BG,
+            GLASS_DANGER.gamma_multiply(0.55),
             lang.pick(
                 "배치 규칙 위반",
                 "Placement Rule Violation",
@@ -840,20 +664,20 @@ fn draw_single_validation_card(
             GLASS_DANGER,
         ),
         ValidationSeverity::Warning | ValidationSeverity::Ok => (
-            Color32::from_rgba_unmultiplied(62, 46, 18, 200),
-            Color32::from_rgba_unmultiplied(245, 185, 76, 130),
+            rgba_glass(62, 46, 18, 200),
+            GLASS_AMBER.gamma_multiply(0.55),
             lang.pick("배치 주의사항", "Placement Warning", "配置の注意事項"),
             GLASS_AMBER,
         ),
     };
-    Frame::new()
+    let resp = Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, stroke))
-        .corner_radius(CornerRadius::same(7))
-        .inner_margin(Margin::symmetric(8, 7))
+        .corner_radius(CornerRadius::same(radius::CARD))
+        .inner_margin(Margin::symmetric(sp::L as i8, sp::M as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.spacing_mut().item_spacing.y = sp::XS + 1.0;
             ui.add(egui::Label::new(RichText::new(title).small().strong().color(title_col)).wrap());
             for issue in issues {
                 let prefix = issue_prefix(issue.severity);
@@ -879,6 +703,7 @@ fn draw_single_validation_card(
                 );
             }
         });
+    theme::paint_left_accent_bar(ui.painter(), resp.response.rect, title_col);
 }
 
 fn is_object_effectively_locked(
@@ -908,212 +733,162 @@ fn draw_single_header_card(
     data: &mut EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    section_frame().show(ui, |ui| {
+    let lang = state.ui_lang;
+    theme::section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let panel_px = super::panel_font_size_px(state.font_size_px);
-            let icon_id = entry.map(|e| e.icon_id).unwrap_or(0);
-            let icon_side = (panel_px * 2.4).round().clamp(28.0, 36.0);
+            ui.spacing_mut().item_spacing.x = sp::M;
+            let icon_id = entry.map_or(0, |e| e.icon_id);
             draw_icon_tile(
                 ui,
                 data.icon_atlas,
                 data.icon_atlas_texture_id,
                 data.frame_index,
                 icon_id,
-                Vec2::splat(icon_side),
+                Vec2::splat(theme::thumb(Thumb::Card)),
             );
-            let lang = state.ui_lang;
             let title = entry
                 .map(|e| e.name.as_str())
                 .unwrap_or_else(|| lang.pick("알 수 없는 가구", "Unknown Item", "不明な家具"));
-            ui.add(egui::Label::new(RichText::new(title).strong().color(GLASS_TEXT)).truncate())
+            let caption = if let Some(e) = entry {
+                let cat = placement_filter_label(lang, Some(e.category));
+                format!("#{} · {cat}", obj.catalog_id)
+            } else {
+                format!("#{}", obj.catalog_id)
+            };
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add(
+                    egui::Label::new(RichText::new(title).strong().color(GLASS_TEXT)).truncate(),
+                )
                 .on_hover_text(title);
+                ui.add(
+                    egui::Label::new(RichText::new(caption).small().color(GLASS_MUTED)).truncate(),
+                );
+            });
         });
 
-        let panel_px = super::panel_font_size_px(state.font_size_px);
-        ui.add_space(5.0);
-        draw_single_quick_action_strip(ui, obj, is_locked, panel_px, state.ui_lang, commands);
+        ui.add_space(sp::S);
+        draw_single_quick_action_strip(ui, obj, is_locked, lang, commands);
 
-        ui.add_space(4.0);
-        let save_h = (panel_px + 7.0).round().clamp(19.0, 26.0);
-        let lang = state.ui_lang;
-        if draw_raised_button(
-            ui,
-            Vec2::new(ui.available_width(), save_h),
-            RaisedButton::normal(lang.pick("디자인 저장", "Save Design", "デザイン保存"))
-                .with_icon(IconKind::Designs, GLASS_ACCENT)
-                .with_small_text(true)
-                .with_tooltip(lang.pick(
-                    "현재 선택 가구를 조합 가구 디자인으로 저장",
-                    "Save selected furniture as a custom design",
-                    "選択した家具をカスタムデザインとして保存",
-                )),
-        )
-        .clicked()
+        ui.add_space(sp::S);
+        let save_lbl = lang.pick("디자인 저장", "Save Design", "デザイン保存");
+        let save_tip = lang.pick(
+            "현재 선택 가구를 조합 가구 디자인으로 저장",
+            "Save selected furniture as a custom design",
+            "選択した家具をカスタムデザインとして保存",
+        );
+        if theme::toned_button(ui, save_lbl, ButtonTone::Secondary, false, true)
+            .on_hover_text(save_tip)
+            .clicked()
         {
             state.open_save_design_prompt();
         }
     });
 }
 
-fn build_single_quick_specs(
-    obj: &PlacedObject,
-    is_locked: bool,
-    lang: UiLanguage,
-) -> [RaisedButton<'static>; 5] {
-    let (lock_txt, lock_icon, lock_col, lock_tip, lock_tone) = if obj.locked {
-        (
-            lang.pick("잠김", "Locked", "固定中"),
-            IconKind::Lock,
-            GLASS_AMBER,
-            lang.pick("잠금 해제", "Unlock", "固定解除"),
-            ButtonTone::Selected,
-        )
-    } else {
-        (
-            lang.pick("잠금", "Lock", "固定"),
-            IconKind::Unlock,
-            GLASS_MUTED,
-            lang.pick("잠금", "Lock", "固定"),
-            ButtonTone::Normal,
-        )
-    };
-    let (hide_txt, hide_icon, hide_col, hide_tip, hide_tone) = if obj.hidden {
-        (
-            lang.pick("숨김됨", "Hidden", "非表示"),
-            IconKind::EyeOff,
-            GLASS_MUTED,
-            lang.pick("표시", "Show", "表示"),
-            ButtonTone::Selected,
-        )
-    } else {
-        (
-            lang.pick("숨김", "Hide", "隠す"),
-            IconKind::Eye,
-            GLASS_TEXT,
-            lang.pick("숨기기", "Hide", "非表示"),
-            ButtonTone::Normal,
-        )
-    };
-    [
-        RaisedButton::normal(lang.pick("포커스", "Focus", "焦点"))
-            .with_small_text(true)
-            .with_tooltip(lang.pick(
-                "선택 가구로 카메라 이동 (F)",
-                "Frame selected item (F)",
-                "選択家具にカメラ移動 (F)",
-            )),
-        RaisedButton::normal(lock_txt)
-            .with_icon(lock_icon, lock_col)
-            .with_tone(lock_tone)
-            .with_small_text(true)
-            .with_tooltip(lock_tip),
-        RaisedButton::normal(hide_txt)
-            .with_icon(hide_icon, hide_col)
-            .with_tone(hide_tone)
-            .with_small_text(true)
-            .with_tooltip(hide_tip),
-        RaisedButton::normal(lang.pick("복제", "Dup", "複製"))
-            .with_small_text(true)
-            .with_tooltip(lang.pick(
-                "선택 가구 복제 (Ctrl+D)",
-                "Duplicate selected item (Ctrl+D)",
-                "選択家具を複製 (Ctrl+D)",
-            )),
-        RaisedButton::normal(lang.pick("삭제", "Del", "削除"))
-            .with_text_color(GLASS_DANGER)
-            .with_tone(ButtonTone::Danger)
-            .with_enabled(!is_locked)
-            .with_small_text(true)
-            .with_tooltip(lang.pick(
-                "선택 가구 삭제 (Del)",
-                "Delete selected item (Del)",
-                "選択家具を削除 (Del)",
-            )),
-    ]
-}
-
 fn draw_single_quick_action_strip(
     ui: &mut egui::Ui,
     obj: &PlacedObject,
     is_locked: bool,
-    font_size_px: f32,
     lang: UiLanguage,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let specs = build_single_quick_specs(obj, is_locked, lang);
-    let min_ws: [f32; 5] = [
-        measure_raised_button_width(ui, specs[0].text, false, true),
-        measure_raised_button_width(ui, specs[1].text, true, true),
-        measure_raised_button_width(ui, specs[2].text, true, true),
-        measure_raised_button_width(ui, specs[3].text, false, true),
-        measure_raised_button_width(ui, specs[4].text, false, true),
-    ];
+    let mut delete_clicked = false;
+    egui::Sides::new().show(
+        ui,
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = sp::XS + 1.0;
+                if theme::icon_btn(
+                    ui,
+                    IconKind::Focus,
+                    ButtonTone::Ghost,
+                    true,
+                    lang.pick(
+                        "선택 가구로 카메라 이동 (F)",
+                        "Frame selected item (F)",
+                        "選択家具にフォーカス (F)",
+                    ),
+                )
+                .clicked()
+                {
+                    commands.push(EditorUiCommand::FocusObject(obj.id));
+                }
 
-    let avail_w = ui.available_width();
-    let btn_h = (font_size_px + 7.0).round().clamp(19.0, 26.0);
-    let total_min = min_ws.iter().sum::<f32>() + ACTION_GAP * 4.0;
-    let mut clicked = [false; 5];
-
-    if total_min <= avail_w {
-        let extra = (avail_w - total_min) / 5.0;
-        let mut used = 0.0f32;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = ACTION_GAP;
-            for (idx, spec) in specs.into_iter().enumerate() {
-                let w = if idx < 4 {
-                    let v = (min_ws[idx] + extra).floor();
-                    used += v + ACTION_GAP;
-                    v
+                let (eye_icon, eye_tone, eye_tip) = if obj.hidden {
+                    (
+                        IconKind::EyeOff,
+                        ButtonTone::Secondary,
+                        lang.pick("숨김 해제", "Show", "表示する"),
+                    )
                 } else {
-                    (avail_w - used).max(20.0)
+                    (
+                        IconKind::Eye,
+                        ButtonTone::Ghost,
+                        lang.pick("숨김", "Hide", "非表示"),
+                    )
                 };
-                clicked[idx] = draw_raised_button(ui, Vec2::new(w, btn_h), spec).clicked();
-            }
-        });
-    } else {
-        let [s0, s1, s2, s3, s4] = specs;
-        let top_min = (min_ws[0] + min_ws[1] + min_ws[2]).max(1.0);
-        let top_avail = (avail_w - ACTION_GAP * 2.0).max(60.0);
-        let w0 = (top_avail * (min_ws[0] / top_min)).floor().max(20.0);
-        let w1 = (top_avail * (min_ws[1] / top_min)).floor().max(20.0);
-        let w2 = (top_avail - w0 - w1).max(20.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = ACTION_GAP;
-            clicked[0] = draw_raised_button(ui, Vec2::new(w0, btn_h), s0).clicked();
-            clicked[1] = draw_raised_button(ui, Vec2::new(w1, btn_h), s1).clicked();
-            clicked[2] = draw_raised_button(ui, Vec2::new(w2, btn_h), s2).clicked();
-        });
-        ui.add_space(4.0);
-        let half_w = ((avail_w - ACTION_GAP) * 0.5).floor().max(32.0);
-        let rem_w = (avail_w - ACTION_GAP - half_w).max(32.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = ACTION_GAP;
-            clicked[3] = draw_raised_button(ui, Vec2::new(half_w, btn_h), s3).clicked();
-            clicked[4] = draw_raised_button(ui, Vec2::new(rem_w, btn_h), s4).clicked();
-        });
-    }
+                if theme::icon_btn(ui, eye_icon, eye_tone, true, eye_tip).clicked() {
+                    commands.push(EditorUiCommand::ToggleObjectHidden {
+                        id: obj.id,
+                        hidden: !obj.hidden,
+                    });
+                }
 
-    if clicked[0] {
-        commands.push(EditorUiCommand::FocusObject(obj.id));
-    }
-    if clicked[1] {
-        commands.push(EditorUiCommand::ToggleObjectLocked {
-            id: obj.id,
-            locked: !obj.locked,
-        });
-    }
-    if clicked[2] {
-        commands.push(EditorUiCommand::ToggleObjectHidden {
-            id: obj.id,
-            hidden: !obj.hidden,
-        });
-    }
-    if clicked[3] {
-        commands.push(EditorUiCommand::DuplicateSelected);
-    }
-    if clicked[4] {
+                let (lock_icon, lock_tone, lock_tip) = if obj.locked {
+                    (
+                        IconKind::Lock,
+                        ButtonTone::Secondary,
+                        lang.pick("잠금 해제", "Unlock", "固定解除"),
+                    )
+                } else {
+                    (
+                        IconKind::Unlock,
+                        ButtonTone::Ghost,
+                        lang.pick("잠금", "Lock", "固定"),
+                    )
+                };
+                if theme::icon_btn(ui, lock_icon, lock_tone, true, lock_tip).clicked() {
+                    commands.push(EditorUiCommand::ToggleObjectLocked {
+                        id: obj.id,
+                        locked: !obj.locked,
+                    });
+                }
+
+                if theme::icon_btn(
+                    ui,
+                    IconKind::Duplicate,
+                    ButtonTone::Ghost,
+                    true,
+                    lang.pick(
+                        "선택 가구 복제 (Ctrl+D)",
+                        "Duplicate selected item (Ctrl+D)",
+                        "選択家具を複製 (Ctrl+D)",
+                    ),
+                )
+                .clicked()
+                {
+                    commands.push(EditorUiCommand::DuplicateSelected);
+                }
+            });
+        },
+        |ui| {
+            delete_clicked = theme::icon_btn(
+                ui,
+                IconKind::Trash,
+                ButtonTone::Danger,
+                !is_locked,
+                lang.pick(
+                    "선택 가구 삭제 (Del)",
+                    "Delete selected item (Del)",
+                    "選択家具を削除 (Del)",
+                ),
+            )
+            .clicked();
+        },
+    );
+    if delete_clicked {
         commands.push(EditorUiCommand::DeleteObjects(vec![obj.id]));
     }
 }
@@ -1127,24 +902,38 @@ fn draw_single_transform_card(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.ui_lang;
-    section_frame().show(ui, |ui| {
+    theme::section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(lang.pick("위치 · 회전", "Position & Rotation", "位置・回転"))
-                    .strong()
-                    .color(GLASS_TEXT),
-            );
-            if is_locked {
-                paint_inline_icon_label(
-                    ui,
-                    IconKind::Lock,
-                    lang.pick("잠금됨", "Locked", "固定中"),
-                    GLASS_AMBER,
-                );
-            }
-        });
-        ui.add_space(6.0);
+        theme::section_header(
+            ui,
+            None,
+            lang.pick("위치 · 회전", "Position & Rotation", "位置・回転"),
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = sp::S;
+                    if is_locked {
+                        paint_inline_icon_label(
+                            ui,
+                            IconKind::Lock,
+                            lang.pick("잠금", "Locked", "固定中"),
+                            GLASS_TEXT_DIM,
+                        );
+                    }
+                    if theme::icon_btn(
+                        ui,
+                        IconKind::DropToFloor,
+                        ButtonTone::Ghost,
+                        !is_locked,
+                        lang.pick("바닥으로 내리기", "Drop to Floor", "床に接地"),
+                    )
+                    .clicked()
+                    {
+                        commands.push(EditorUiCommand::DropSelectedToFloor);
+                    }
+                });
+            },
+        );
+        ui.add_space(sp::XS + 1.0);
 
         let mut tf = state
             .inspector
@@ -1154,13 +943,10 @@ fn draw_single_transform_card(
             .map(|d| d.working)
             .unwrap_or(obj.transform);
 
-        let panel_px = super::panel_font_size_px(state.font_size_px);
         let table_spec = TransformTableSpec {
-            axis_labels: ["X", "Y", "Z"],
-            rot_label: lang.pick("회전", "Yaw", "回転"),
-            label_w: (panel_px * 2.35).round().clamp(30.0, 44.0),
+            grid_id: "mp_insp_tf_single",
+            is_relative: false,
             rot_pivot: RotationPivot::IndividualOrigins,
-            font_size_px: panel_px,
             lang,
         };
 
@@ -1241,14 +1027,10 @@ fn draw_single_stain_card(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.ui_lang;
-    section_frame().show(ui, |ui| {
+    theme::section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(
-            RichText::new(lang.pick("염색", "Dye", "染色"))
-                .strong()
-                .color(GLASS_TEXT),
-        );
-        ui.add_space(4.0);
+        theme::section_header(ui, None, lang.pick("염색", "Dye", "染色"), |_| {});
+        ui.add_space(sp::XS + 1.0);
         let dyeable = entry.is_none_or(|e| e.dye_count > 0) || obj.stain != 0;
         if !dyeable {
             ui.colored_label(
@@ -1299,8 +1081,7 @@ fn draw_single_special_card(
     );
 
     if has_specific {
-        let panel_px = super::panel_font_size_px(state.font_size_px);
-        section_frame().show(ui, |ui| {
+        theme::section_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.add_enabled_ui(!is_locked, |ui| match special {
                 SpecialBehavior::Aquarium { tier } => {
@@ -1310,29 +1091,29 @@ fn draw_single_special_card(
                     draw_material_slot_editor(ui, obj, vase_kind, state, data, commands);
                 }
                 SpecialBehavior::InteractiveSwitch => {
-                    draw_interactive_switch_editor(ui, obj, panel_px, lang, commands);
+                    draw_interactive_switch_editor(ui, obj, lang, commands);
                 }
                 _ => {}
             });
         });
-        ui.add_space(4.0);
+        ui.add_space(sp::S);
     }
 
-    section_frame().show(ui, |ui| {
+    theme::section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         egui::CollapsingHeader::new(
             RichText::new(lang.pick("고급 상태 값", "Advanced State", "詳細ステート"))
                 .small()
+                .strong()
                 .color(GLASS_MUTED),
         )
         .id_salt("mp_insp_adv_sgb")
         .default_open(false)
         .show(ui, |ui| {
-            ui.add_space(4.0);
-            let row_h = (super::panel_font_size_px(state.font_size_px) + 7.0)
-                .round()
-                .clamp(19.0, 26.0);
+            ui.add_space(sp::S);
+            let ctrl_h = theme::control_h(ui);
             ui.add_enabled_ui(!is_locked, |ui| {
+                theme::apply_recessed_input_visuals(ui);
                 let mut sgb_state = obj.sgb_state;
                 ui.horizontal(|ui| {
                     ui.colored_label(
@@ -1340,12 +1121,12 @@ fn draw_single_special_card(
                         lang.pick("상태 번호", "State ID", "ステート番号"),
                     );
                     let drag_w = ui.available_width().max(56.0);
-                    if draw_recessed_drag_value(
-                        ui,
-                        Vec2::new(drag_w, row_h),
-                        egui::DragValue::new(&mut sgb_state).range(0..=15),
-                    )
-                    .changed()
+                    if ui
+                        .add_sized(
+                            Vec2::new(drag_w, ctrl_h),
+                            egui::DragValue::new(&mut sgb_state).range(0..=15),
+                        )
+                        .changed()
                     {
                         commands.push(EditorUiCommand::SetObjectCustomData {
                             id: obj.id,
@@ -1363,16 +1144,16 @@ fn draw_single_special_card(
 fn draw_interactive_switch_editor(
     ui: &mut egui::Ui,
     obj: &PlacedObject,
-    font_size_px: f32,
     lang: UiLanguage,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    ui.label(
-        RichText::new(lang.pick("상호작용 스위치", "Interactive Switch", "ギミックスイッチ"))
-            .strong()
-            .color(GLASS_TEXT),
+    theme::section_header(
+        ui,
+        None,
+        lang.pick("상호작용 스위치", "Interactive Switch", "ギミックスイッチ"),
+        |_| {},
     );
-    ui.add_space(6.0);
+    ui.add_space(sp::XS + 1.0);
     let is_alt = obj.sgb_state > 0;
     let label = if is_alt {
         lang.pick(
@@ -1387,24 +1168,14 @@ fn draw_interactive_switch_editor(
             "状態: 標準 (State 0)",
         )
     };
-    let tone = if is_alt {
-        ButtonTone::Selected
-    } else {
-        ButtonTone::Normal
-    };
-    let btn_h = (font_size_px + 8.0).round().clamp(21.0, 28.0);
-    if draw_raised_button(
-        ui,
-        Vec2::new(ui.available_width(), btn_h),
-        RaisedButton::normal(label)
-            .with_tone(tone)
-            .with_tooltip(lang.pick(
-                "클릭하여 상호작용 상태 전환",
-                "Click to toggle interactive state",
-                "クリックでギミック状態を切替",
-            )),
-    )
-    .clicked()
+    let tip = lang.pick(
+        "클릭하여 상호작용 상태 전환",
+        "Click to toggle interactive state",
+        "クリックでギミック状態を切替",
+    );
+    if theme::toned_button(ui, label, ButtonTone::Secondary, is_alt, true)
+        .on_hover_text(tip)
+        .clicked()
     {
         let next_state = if is_alt { 0 } else { 1 };
         commands.push(EditorUiCommand::SetObjectCustomData {
@@ -1436,37 +1207,33 @@ fn draw_material_slot_editor(
         4..=7 => lang.pick("어탁 캔버스 선택", "Angler's Print", "魚拓プリント"),
         _ => lang.pick("커스텀 재질 선택", "Display Slot", "装飾スロット"),
     };
-    ui.label(RichText::new(title).strong().color(GLASS_TEXT));
-    ui.add_space(4.0);
+    theme::section_header(ui, None, title, |_| {});
+    ui.add_space(sp::XS + 1.0);
 
-    let choices: Vec<MaterialChoiceEntry> = data
-        .catalog
-        .map(|c| c.material_choices_for_vase(vase_kind).to_vec())
-        .unwrap_or_default();
+    let catalog = data.catalog;
+    let choices: &[MaterialChoiceEntry] = catalog
+        .map(|c| c.material_choices_for_vase(vase_kind))
+        .unwrap_or(&[]);
 
     let empty_lbl = lang.pick("비어 있음", "Empty", "なし");
-    let current_name = if obj.material_item_key == 0 {
-        empty_lbl.to_owned()
+    let current_name: &str = if obj.material_item_key == 0 {
+        empty_lbl
     } else {
         choices
             .iter()
             .find(|m| m.vase_flower_row_id == obj.material_item_key)
-            .map(|m| m.name.clone())
-            .unwrap_or_else(|| {
-                lang.pick("알 수 없는 재질", "Unknown Material", "不明なアイテム")
-                    .to_owned()
-            })
+            .map(|m| m.name.as_str())
+            .unwrap_or_else(|| lang.pick("알 수 없는 재질", "Unknown Material", "不明なアイテム"))
     };
 
-    let panel_px = super::panel_font_size_px(state.font_size_px);
-    let btn_h = (panel_px + 8.0).round().max(20.0);
-    let row_h = (panel_px + 10.0).round().max(22.0);
-    let icon_side = (row_h - 4.0).clamp(18.0, 24.0);
+    let btn_h = theme::control_h(ui);
+    let row_h = theme::row_h(ui);
+    let icon_side = theme::thumb(Thumb::Row);
 
     let popup_id = ui.make_persistent_id("mp_insp_material_popup");
     let resp = dropdown_box_button(
         ui,
-        &current_name,
+        current_name,
         Vec2::new(ui.available_width(), btn_h),
         title,
     );
@@ -1488,7 +1255,7 @@ fn draw_material_slot_editor(
                 230.0,
                 lang.pick("이름 · 초성 검색...", "Search...", "検索..."),
             );
-            ui.add_space(4.0);
+            ui.add_space(sp::S);
             if ui
                 .selectable_label(obj.material_item_key == 0, empty_lbl)
                 .clicked()
@@ -1507,7 +1274,7 @@ fn draw_material_slot_editor(
                 .collect();
 
             ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.spacing_mut().item_spacing.y = sp::XS + 1.0;
                 egui::ScrollArea::vertical()
                     .id_salt("mp_insp_material_scroll")
                     .max_height(240.0)
@@ -1518,7 +1285,7 @@ fn draw_material_slot_editor(
                                 Vec2::new(ui.available_width(), row_h),
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
-                                    ui.spacing_mut().interact_size.y = (row_h - 4.0).max(18.0);
+                                    ui.spacing_mut().interact_size.y = theme::control_h(ui);
                                     draw_icon_tile(
                                         ui,
                                         data.icon_atlas,
@@ -1571,20 +1338,21 @@ fn draw_aquarium_editor(
         UiLanguage::En => format!("Aquarium Settings (G{tier})"),
         UiLanguage::Ja => format!("アクアリウム設定 (G{tier})"),
     };
-    ui.label(RichText::new(aq_title).strong().color(GLASS_TEXT));
-    ui.add_space(6.0);
+    theme::section_header(ui, None, &aq_title, |_| {});
+    ui.add_space(sp::XS + 1.0);
 
     let mut aq = obj.object_data.aquarium.clone().unwrap_or_default();
     let mut changed = false;
+    let catalog = data.catalog;
 
-    if let Some(cat) = data.catalog {
+    if let Some(cat) = catalog {
         ui.scope(|ui| {
-            apply_raised_widget_visuals(ui);
-            ui.spacing_mut().item_spacing.y = 4.0;
+            apply_combo_button_visuals(ui);
+            ui.spacing_mut().item_spacing.y = sp::S;
             changed |= draw_aquarium_trim_combo(ui, &mut aq.trim_item_id, cat, lang);
             changed |= draw_aquarium_water_combo(ui, &mut aq.water_param, cat, lang);
         });
-        ui.add_space(6.0);
+        ui.add_space(sp::M);
         for slot in 0..4usize {
             changed |= draw_aquarium_fish_slot(
                 ui,
@@ -1629,23 +1397,20 @@ fn draw_aquarium_trim_combo(
     lang: UiLanguage,
 ) -> bool {
     let default_lbl = lang.pick("기본 배경 (없음)", "Default (None)", "標準 (なし)");
-    let selected_name = if *trim_item_id == 0 {
-        default_lbl.to_owned()
+    let selected_name: &str = if *trim_item_id == 0 {
+        default_lbl
     } else {
         catalog
             .aquarium_trims
             .iter()
             .find(|t| t.item_id == *trim_item_id || u32::from(t.trim_id) == *trim_item_id)
-            .map(|t| t.name.clone())
-            .unwrap_or_else(|| {
-                lang.pick("알 수 없는 배경", "Unknown Trim", "不明な装飾")
-                    .to_owned()
-            })
+            .map(|t| t.name.as_str())
+            .unwrap_or_else(|| lang.pick("알 수 없는 배경", "Unknown Trim", "不明な装飾"))
     };
     let font_sz = text_style_font(ui, TextStyle::Body).size;
     let label_size = Vec2::new(
         (font_sz * 3.1).round().clamp(36.0, 58.0),
-        (font_sz + 7.0).round().clamp(19.0, 26.0),
+        theme::control_h(ui),
     );
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -1655,7 +1420,7 @@ fn draw_aquarium_trim_combo(
             lang.pick("배경", "Trim", "背景"),
             GLASS_MUTED,
         );
-        let combo_w = (ui.available_width() - 4.0).max(60.0);
+        let combo_w = (ui.available_width() - sp::S).max(60.0);
         egui::ComboBox::from_id_salt("mp_aq_trim")
             .width(combo_w)
             .truncate()
@@ -1684,23 +1449,20 @@ fn draw_aquarium_water_combo(
     lang: UiLanguage,
 ) -> bool {
     let auto_lbl = lang.pick("자동 (물고기 기준)", "Auto (By Fish)", "自動 (魚種基準)");
-    let selected_name = if *water_param == 0 {
-        auto_lbl.to_owned()
+    let selected_name: &str = if *water_param == 0 {
+        auto_lbl
     } else {
         catalog
             .aquarium_waters
             .iter()
             .find(|(id, _)| u16::from(*id) == *water_param)
-            .map(|(_, name)| name.clone())
-            .unwrap_or_else(|| {
-                lang.pick("알 수 없는 수질", "Unknown Water", "不明な水質")
-                    .to_owned()
-            })
+            .map(|(_, name)| name.as_str())
+            .unwrap_or_else(|| lang.pick("알 수 없는 수질", "Unknown Water", "不明な水質"))
     };
     let font_sz = text_style_font(ui, TextStyle::Body).size;
     let label_size = Vec2::new(
         (font_sz * 3.1).round().clamp(36.0, 58.0),
-        (font_sz + 7.0).round().clamp(19.0, 26.0),
+        theme::control_h(ui),
     );
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -1710,7 +1472,7 @@ fn draw_aquarium_water_combo(
             lang.pick("수질", "Water", "水質"),
             GLASS_MUTED,
         );
-        let combo_w = (ui.available_width() - 4.0).max(60.0);
+        let combo_w = (ui.available_width() - sp::S).max(60.0);
         egui::ComboBox::from_id_salt("mp_aq_water")
             .width(combo_w)
             .truncate()
@@ -1742,13 +1504,14 @@ fn draw_aquarium_fish_slot(
     data: &mut EditorUiContext<'_>,
 ) -> bool {
     let lang = state.ui_lang;
+    let catalog = data.catalog;
     let slot_prefix = lang.pick("슬롯", "Slot", "スロット");
     let empty_lbl = lang.pick("비어 있음", "Empty", "空");
     let unknown_fish = lang.pick("알 수 없는 물고기", "Unknown Fish", "不明な魚");
     let current_name = if *fish_item_id == 0 {
         format!("{slot_prefix} {}: {empty_lbl}", slot + 1)
     } else {
-        data.catalog
+        catalog
             .and_then(|c| {
                 c.aquarium_fish
                     .iter()
@@ -1758,16 +1521,19 @@ fn draw_aquarium_fish_slot(
             .unwrap_or_else(|| format!("{slot_prefix} {}: {unknown_fish}", slot + 1))
     };
 
-    let font_sz = text_style_font(ui, TextStyle::Body).size;
-    let btn_h = (font_sz + 7.0).round().max(19.0);
-    let row_h = (font_sz + 10.0).round().max(22.0);
-    let icon_side = (row_h - 4.0).clamp(18.0, 24.0);
+    let btn_h = theme::control_h(ui);
+    let row_h = theme::row_h(ui);
+    let icon_side = theme::thumb(Thumb::Row);
 
     let popup_id = ui.make_persistent_id(("mp_aq_fish", slot));
     let mut changed = false;
     let btn_resp = ui
         .horizontal(|ui| {
-            let clear_reserve = if *fish_item_id != 0 { btn_h + 6.0 } else { 0.0 };
+            let clear_reserve = if *fish_item_id != 0 {
+                btn_h + sp::M
+            } else {
+                0.0
+            };
             let btn_w = (ui.available_width() - clear_reserve).max(48.0);
             let resp = dropdown_box_button(
                 ui,
@@ -1812,8 +1578,8 @@ fn draw_aquarium_fish_slot(
                 226.0,
                 lang.pick("물고기 검색...", "Search fish...", "魚を検索..."),
             );
-            ui.add_space(4.0);
-            let Some(cat) = data.catalog else {
+            ui.add_space(sp::S);
+            let Some(cat) = catalog else {
                 return;
             };
             let q = fold_text(search);
@@ -1829,7 +1595,7 @@ fn draw_aquarium_fish_slot(
                 .collect();
 
             ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.y = 3.0;
+                ui.spacing_mut().item_spacing.y = sp::XS + 1.0;
                 egui::ScrollArea::vertical()
                     .id_salt(("mp_aq_fish_scroll", slot))
                     .max_height(220.0)
@@ -1840,7 +1606,7 @@ fn draw_aquarium_fish_slot(
                                 Vec2::new(ui.available_width(), row_h),
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
-                                    ui.spacing_mut().interact_size.y = (row_h - 4.0).max(18.0);
+                                    ui.spacing_mut().interact_size.y = theme::control_h(ui);
                                     draw_icon_tile(
                                         ui,
                                         data.icon_atlas,
@@ -1891,11 +1657,11 @@ fn draw_multi_inspector(
         state,
         commands,
     );
-    ui.add_space(4.0);
+    ui.add_space(sp::S);
     draw_multi_relative_transform_card(ui, &editable_ids, scope, state, data, commands);
-    ui.add_space(4.0);
+    ui.add_space(sp::S);
     draw_multi_align_distribute_mirror_card(ui, editable_ids.len(), state, commands);
-    ui.add_space(4.0);
+    ui.add_space(sp::S);
     draw_multi_batch_dye_card(ui, !editable_ids.is_empty(), state, data, commands);
 }
 
@@ -1907,199 +1673,150 @@ fn draw_multi_header_card(
     state: &mut EditorUiState,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let font_size_px = super::panel_font_size_px(state.font_size_px);
     let lang = state.ui_lang;
-    section_frame().show(ui, |ui| {
+    theme::section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         let sel_title = match lang {
             UiLanguage::Ko => format!("{count}개 가구 선택됨"),
             UiLanguage::En => format!("{count} items selected"),
             UiLanguage::Ja => format!("{count}個の家具を選択中"),
         };
-        ui.label(RichText::new(sel_title).strong().color(GLASS_ACCENT));
+        ui.add(egui::Label::new(RichText::new(sel_title).strong().color(GLASS_TEXT)).truncate());
         if locked_count > 0 {
             let locked_note = match lang {
                 UiLanguage::Ko => format!("잠금된 {locked_count}개 항목은 변형에서 제외됩니다."),
                 UiLanguage::En => format!("{locked_count} locked item(s) excluded from edits."),
                 UiLanguage::Ja => format!("固定中の{locked_count}件は編集から除外されます。"),
             };
-            ui.label(RichText::new(locked_note).small().color(GLASS_AMBER));
+            ui.add(
+                egui::Label::new(RichText::new(locked_note).small().color(GLASS_WARN_TEXT)).wrap(),
+            );
         }
-        ui.add_space(5.0);
+        ui.add_space(sp::S);
 
-        let avail_w = ui.available_width();
-        let btn_h = (font_size_px + 7.0).round().clamp(19.0, 26.0);
-        let half_w = ((avail_w - STEPPER_GAP) * 0.5).floor().max(32.0);
-        let half_rem = (avail_w - STEPPER_GAP - half_w).max(32.0);
-
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = STEPPER_GAP;
-            if draw_raised_button(
-                ui,
-                Vec2::new(half_w, btn_h),
-                RaisedButton::normal(lang.pick("그룹화", "Group", "グループ化"))
-                    .with_small_text(true)
-                    .with_tooltip(lang.pick(
-                        "선택 가구 그룹화 (Ctrl+G)",
-                        "Group selected items (Ctrl+G)",
-                        "選択家具をグループ化 (Ctrl+G)",
-                    )),
-            )
-            .clicked()
-            {
-                let grp_prefix = lang.pick("그룹", "Group", "グループ");
-                commands.push(EditorUiCommand::GroupSelected {
-                    name: format!("{grp_prefix} ({count})"),
-                });
-            }
-            if draw_raised_button(
-                ui,
-                Vec2::new(half_rem, btn_h),
-                RaisedButton::normal(lang.pick("그룹 해제", "Ungroup", "解除"))
-                    .with_small_text(true)
-                    .with_tooltip(lang.pick(
-                        "선택 가구의 그룹 해제",
-                        "Ungroup selected items",
-                        "選択家具のグループ解除",
-                    )),
-            )
-            .clicked()
-            {
-                commands.push(EditorUiCommand::UngroupSelected);
-            }
-        });
-
-        ui.add_space(4.0);
-        let third_w = ((avail_w - STEPPER_GAP * 2.0) / 3.0).floor().max(24.0);
-        let third_rem = (avail_w - STEPPER_GAP * 2.0 - third_w * 2.0).max(24.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = STEPPER_GAP;
-            if draw_raised_button(
-                ui,
-                Vec2::new(third_w, btn_h),
-                RaisedButton::normal(lang.pick("포커스", "Focus", "焦点"))
-                    .with_small_text(true)
-                    .with_tooltip(lang.pick(
-                        "선택 가구로 카메라 이동 (F)",
-                        "Frame selection (F)",
-                        "選択家具へカメラ移動 (F)",
-                    )),
-            )
-            .clicked()
-            {
-                commands.push(EditorUiCommand::FocusSelected);
-            }
-            if draw_raised_button(
-                ui,
-                Vec2::new(third_w, btn_h),
-                RaisedButton::normal(lang.pick("복제", "Dup", "複製"))
-                    .with_small_text(true)
-                    .with_tooltip(lang.pick(
-                        "선택 가구 복제 (Ctrl+D)",
-                        "Duplicate selection (Ctrl+D)",
-                        "選択家具を複製 (Ctrl+D)",
-                    )),
-            )
-            .clicked()
-            {
-                commands.push(EditorUiCommand::DuplicateSelected);
-            }
-            if draw_raised_button(
-                ui,
-                Vec2::new(third_rem, btn_h),
-                RaisedButton::normal(lang.pick("삭제", "Del", "削除"))
-                    .with_text_color(GLASS_DANGER)
-                    .with_tone(ButtonTone::Danger)
-                    .with_enabled(has_editable)
-                    .with_small_text(true)
-                    .with_tooltip(lang.pick(
-                        "선택 가구 삭제 (Del)",
-                        "Delete selection (Del)",
-                        "選択家具を削除 (Del)",
-                    )),
-            )
-            .clicked()
-            {
-                commands.push(EditorUiCommand::DeleteSelected);
-            }
-        });
-
-        ui.add_space(4.0);
-        if draw_raised_button(
+        let mut delete_clicked = false;
+        egui::Sides::new().show(
             ui,
-            Vec2::new(avail_w, btn_h),
-            RaisedButton::normal(lang.pick("디자인 저장", "Save Design", "デザイン保存"))
-                .with_icon(IconKind::Designs, GLASS_ACCENT)
-                .with_tone(ButtonTone::Selected)
-                .with_small_text(true)
-                .with_tooltip(lang.pick(
-                    "선택한 조합 가구를 커스텀 디자인으로 저장",
-                    "Save selected combination as a custom design",
-                    "選択した家具の組み合わせをカスタムデザインとして保存",
-                )),
-        )
-        .clicked()
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = sp::XS + 1.0;
+                    if theme::icon_btn(
+                        ui,
+                        IconKind::Group,
+                        ButtonTone::Ghost,
+                        true,
+                        lang.pick(
+                            "선택 가구 그룹화 (Ctrl+G)",
+                            "Group selected items (Ctrl+G)",
+                            "選択家具をグループ化 (Ctrl+G)",
+                        ),
+                    )
+                    .clicked()
+                    {
+                        let grp_prefix = lang.pick("그룹", "Group", "グループ");
+                        commands.push(EditorUiCommand::GroupSelected {
+                            name: format!("{grp_prefix} ({count})"),
+                        });
+                    }
+                    if theme::icon_btn(
+                        ui,
+                        IconKind::Ungroup,
+                        ButtonTone::Ghost,
+                        true,
+                        lang.pick(
+                            "선택 가구 그룹 해제",
+                            "Ungroup selected items",
+                            "選択家具のグループ解除",
+                        ),
+                    )
+                    .clicked()
+                    {
+                        commands.push(EditorUiCommand::UngroupSelected);
+                    }
+                    if theme::icon_btn(
+                        ui,
+                        IconKind::Focus,
+                        ButtonTone::Ghost,
+                        true,
+                        lang.pick(
+                            "선택 가구로 카메라 이동 (F)",
+                            "Frame selection (F)",
+                            "選択家具にフォーカス (F)",
+                        ),
+                    )
+                    .clicked()
+                    {
+                        commands.push(EditorUiCommand::FocusSelected);
+                    }
+                    if theme::icon_btn(
+                        ui,
+                        IconKind::Duplicate,
+                        ButtonTone::Ghost,
+                        true,
+                        lang.pick(
+                            "선택 가구 복제 (Ctrl+D)",
+                            "Duplicate selection (Ctrl+D)",
+                            "選択家具を複製 (Ctrl+D)",
+                        ),
+                    )
+                    .clicked()
+                    {
+                        commands.push(EditorUiCommand::DuplicateSelected);
+                    }
+                });
+            },
+            |ui| {
+                let del_tip = lang.pick(
+                    "선택 가구 삭제 (Del)",
+                    "Delete selection (Del)",
+                    "選択家具を削除 (Del)",
+                );
+                delete_clicked =
+                    draw_trash_count_button(ui, count, has_editable, del_tip).clicked();
+            },
+        );
+        if delete_clicked {
+            commands.push(EditorUiCommand::DeleteSelected);
+        }
+
+        ui.add_space(sp::S);
+        let save_lbl = lang.pick("디자인 저장", "Save Design", "デザイン保存");
+        let save_tip = lang.pick(
+            "선택한 조합 가구를 커스텀 디자인으로 저장",
+            "Save selected combination as a custom design",
+            "選択した家具の組み合わせをカスタムデザインとして保存",
+        );
+        if theme::toned_button(ui, save_lbl, ButtonTone::Secondary, false, true)
+            .on_hover_text(save_tip)
+            .clicked()
         {
             state.open_save_design_prompt();
         }
     });
 }
 
-fn draw_multi_pivot_toggle(
-    ui: &mut egui::Ui,
-    pivot: &mut RotationPivot,
-    font_size_px: f32,
-    lang: UiLanguage,
-) {
-    let avail_w = ui.available_width();
-    let pivot_h = (font_size_px + 6.0).round().clamp(18.0, 24.0);
-    let half_w = ((avail_w - STEPPER_GAP) * 0.5).floor().max(32.0);
-    let half_rem = (avail_w - STEPPER_GAP - half_w).max(32.0);
-    let center_sel = *pivot == RotationPivot::SelectionCenter;
-
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = STEPPER_GAP;
-        if draw_raised_button(
-            ui,
-            Vec2::new(half_w, pivot_h),
-            RaisedButton::normal(lang.pick("선택 중심", "Center Pivot", "選択中心"))
-                .with_tone(if center_sel {
-                    ButtonTone::Selected
-                } else {
-                    ButtonTone::Normal
-                })
-                .with_small_text(true)
-                .with_tooltip(lang.pick(
-                    "선택 중심을 회전 기준점으로 사용",
-                    "Rotate around selection center",
-                    "選択範囲の中心を回転軸に使用",
-                )),
-        )
-        .clicked()
-        {
-            *pivot = RotationPivot::SelectionCenter;
-        }
-        if draw_raised_button(
-            ui,
-            Vec2::new(half_rem, pivot_h),
-            RaisedButton::normal(lang.pick("각 가구 기준", "Individual", "各家具原点"))
-                .with_tone(if !center_sel {
-                    ButtonTone::Selected
-                } else {
-                    ButtonTone::Normal
-                })
-                .with_small_text(true)
-                .with_tooltip(lang.pick(
-                    "각 가구 자체 원점을 회전 기준점으로 사용",
-                    "Rotate each item around its own origin",
-                    "各家具の原点を回転軸に使用",
-                )),
-        )
-        .clicked()
-        {
-            *pivot = RotationPivot::IndividualOrigins;
-        }
-    });
+fn draw_multi_pivot_toggle(ui: &mut egui::Ui, pivot: &mut RotationPivot, lang: UiLanguage) {
+    let items = [
+        (
+            RotationPivot::SelectionCenter,
+            lang.pick("선택 중심", "Center Pivot", "選択中心"),
+            lang.pick(
+                "선택 중심을 회전 기준점으로 사용",
+                "Rotate around selection center",
+                "選択範囲の中心を回転軸に使用",
+            ),
+        ),
+        (
+            RotationPivot::IndividualOrigins,
+            lang.pick("각 가구 기준", "Individual", "各家具原点"),
+            lang.pick(
+                "각 가구 자체 원점을 회전 기준점으로 사용",
+                "Rotate each item around its own origin",
+                "各家具の原点を回転軸に使用",
+            ),
+        ),
+    ];
+    theme::segmented(ui, pivot, &items);
 }
 
 fn draw_multi_relative_transform_card(
@@ -2111,29 +1828,39 @@ fn draw_multi_relative_transform_card(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.ui_lang;
-    section_frame().show(ui, |ui| {
+    theme::section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(
-            RichText::new(lang.pick(
+        theme::section_header(
+            ui,
+            None,
+            lang.pick(
                 "상대 이동 · 회전 (Δ)",
                 "Relative Transform (Δ)",
                 "相対移動・回転 (Δ)",
-            ))
-            .strong()
-            .color(GLASS_TEXT),
+            ),
+            |ui| {
+                if theme::icon_btn(
+                    ui,
+                    IconKind::DropToFloor,
+                    ButtonTone::Ghost,
+                    !editable_ids.is_empty(),
+                    lang.pick("바닥으로 내리기", "Drop to Floor", "床に接地"),
+                )
+                .clicked()
+                {
+                    commands.push(EditorUiCommand::DropSelectedToFloor);
+                }
+            },
         );
-        ui.add_space(5.0);
+        ui.add_space(sp::XS + 1.0);
 
-        let panel_px = super::panel_font_size_px(state.font_size_px);
-        draw_multi_pivot_toggle(ui, &mut state.inspector.batch_pivot, panel_px, lang);
-        ui.add_space(5.0);
+        draw_multi_pivot_toggle(ui, &mut state.inspector.batch_pivot, lang);
+        ui.add_space(sp::M);
 
         let table_spec = TransformTableSpec {
-            axis_labels: ["ΔX", "ΔY", "ΔZ"],
-            rot_label: lang.pick("Δ회전", "ΔYaw", "Δ回転"),
-            label_w: (panel_px * 2.75).round().clamp(34.0, 48.0),
+            grid_id: "mp_insp_tf_multi",
+            is_relative: true,
             rot_pivot: state.inspector.batch_pivot,
-            font_size_px: panel_px,
             lang,
         };
 
@@ -2282,17 +2009,10 @@ fn emit_multi_transform_gesture(
     }
 }
 
-struct BatchGridMetrics {
-    row_h: f32,
-    label_w: f32,
-    rest_w: f32,
-    col3_w: f32,
-    col3_rem: f32,
-}
-
 fn draw_multi_align_rows(
     ui: &mut egui::Ui,
-    metrics: &BatchGridMetrics,
+    label_w: f32,
+    row_h: f32,
     editable_count: usize,
     lang: UiLanguage,
     commands: &mut Vec<EditorUiCommand>,
@@ -2307,40 +2027,30 @@ fn draw_multi_align_rows(
         "中央位置に整列",
     );
     let max_tip = lang.pick("최대 위치로 정렬 (Max)", "Align to max", "最大位置に整列");
+    let align_prefix = lang.pick("정렬 ", "Align ", "整列 ");
     ui.add_enabled_ui(editable_count >= 2, |ui| {
-        for (lbl, color, axis) in [
-            (
-                lang.pick("정렬 X", "Align X", "整列 X"),
-                AXIS_X_COLOR,
-                Axis::X,
-            ),
-            (
-                lang.pick("정렬 Y", "Align Y", "整列 Y"),
-                AXIS_Y_COLOR,
-                Axis::Y,
-            ),
-            (
-                lang.pick("정렬 Z", "Align Z", "整列 Z"),
-                AXIS_Z_COLOR,
-                Axis::Z,
-            ),
+        for (axis_char, color, axis) in [
+            ("X", AXIS_X, Axis::X),
+            ("Y", AXIS_Y, Axis::Y),
+            ("Z", AXIS_Z, Axis::Z),
         ] {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = STEPPER_GAP;
-                draw_fixed_label(ui, Vec2::new(metrics.label_w, metrics.row_h), lbl, color);
-                for (text, tip, mode, w) in [
-                    (min_lbl, min_tip, AlignMode::Min, metrics.col3_w),
-                    (mid_lbl, mid_tip, AlignMode::Center, metrics.col3_w),
-                    (max_lbl, max_tip, AlignMode::Max, metrics.col3_rem),
+                ui.spacing_mut().item_spacing.x = sp::S;
+                draw_axis_prefixed_label(
+                    ui,
+                    Vec2::new(label_w, row_h),
+                    align_prefix,
+                    axis_char,
+                    color,
+                );
+                for (text, tip, mode) in [
+                    (min_lbl, min_tip, AlignMode::Min),
+                    (mid_lbl, mid_tip, AlignMode::Center),
+                    (max_lbl, max_tip, AlignMode::Max),
                 ] {
-                    if draw_raised_button(
-                        ui,
-                        Vec2::new(w, metrics.row_h),
-                        RaisedButton::normal(text)
-                            .with_small_text(true)
-                            .with_tooltip(tip),
-                    )
-                    .clicked()
+                    if theme::toned_button(ui, text, ButtonTone::Secondary, false, true)
+                        .on_hover_text(tip)
+                        .clicked()
                     {
                         commands.push(EditorUiCommand::AlignSelected { axis, mode });
                     }
@@ -2357,130 +2067,105 @@ fn draw_multi_align_distribute_mirror_card(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.ui_lang;
-    section_frame().show(ui, |ui| {
+    theme::section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(
+        egui::CollapsingHeader::new(
             RichText::new(lang.pick(
                 "정렬 · 균등 분배 · 대칭",
                 "Align, Distribute & Mirror",
                 "整列・均等配置・反転",
             ))
+            .small()
             .strong()
-            .color(GLASS_TEXT),
-        );
-        ui.add_space(6.0);
+            .color(GLASS_MUTED),
+        )
+        .id_salt("mp_insp_batch_adm")
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.add_space(sp::S);
+            let panel_px = super::panel_font_size_px(state.font_size_px);
+            let row_h = theme::control_h(ui);
+            let label_w = (panel_px * 3.8).round().clamp(46.0, 68.0);
 
-        let avail_w = ui.available_width();
-        let panel_px = super::panel_font_size_px(state.font_size_px);
-        let row_h = (panel_px + 7.0).round().clamp(19.0, 26.0);
-        let label_w = (panel_px * 3.8).round().clamp(46.0, 68.0);
-        let rest_w = (avail_w - label_w - STEPPER_GAP).max(80.0);
-        let col3_w = ((rest_w - STEPPER_GAP * 2.0) / 3.0).floor().max(24.0);
-        let col3_rem = (rest_w - STEPPER_GAP * 2.0 - col3_w * 2.0).max(24.0);
-        let metrics = BatchGridMetrics {
-            row_h,
-            label_w,
-            rest_w,
-            col3_w,
-            col3_rem,
-        };
+            ui.spacing_mut().item_spacing.y = sp::S;
+            draw_multi_align_rows(ui, label_w, row_h, editable_count, lang, commands);
 
-        ui.spacing_mut().item_spacing.y = 4.0;
-        draw_multi_align_rows(ui, &metrics, editable_count, lang, commands);
-
-        ui.add_space(4.0);
-        ui.add_enabled_ui(editable_count >= 3, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = STEPPER_GAP;
-                draw_fixed_label(
-                    ui,
-                    Vec2::new(metrics.label_w, metrics.row_h),
-                    lang.pick("균등 분배", "Space", "均等配置"),
-                    GLASS_MUTED,
-                );
-                let dist_tip = lang.pick(
-                    "선택 가구를 축 방향으로 균등 배치",
-                    "Distribute evenly along axis",
-                    "選択家具を軸方向に均等配置",
-                );
-                for (lbl, color, axis, w) in [
-                    ("X", AXIS_X_COLOR, Axis::X, metrics.col3_w),
-                    ("Y", AXIS_Y_COLOR, Axis::Y, metrics.col3_w),
-                    ("Z", AXIS_Z_COLOR, Axis::Z, metrics.col3_rem),
-                ] {
-                    if draw_raised_button(
+            ui.add_space(sp::S);
+            ui.add_enabled_ui(editable_count >= 3, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = sp::S;
+                    draw_fixed_label(
                         ui,
-                        Vec2::new(w, metrics.row_h),
-                        RaisedButton::normal(lbl)
-                            .with_text_color(color)
-                            .with_small_text(true)
-                            .with_tooltip(dist_tip),
-                    )
-                    .clicked()
-                    {
-                        commands.push(EditorUiCommand::DistributeSelected { axis });
+                        Vec2::new(label_w, row_h),
+                        lang.pick("균등 분배", "Space", "均等配置"),
+                        GLASS_MUTED,
+                    );
+                    let dist_tip = lang.pick(
+                        "선택 가구를 축 방향으로 균등 배치",
+                        "Distribute evenly along axis",
+                        "選択家具を軸方向に均等配置",
+                    );
+                    for (lbl, color, axis) in [
+                        ("X", AXIS_X, Axis::X),
+                        ("Y", AXIS_Y, Axis::Y),
+                        ("Z", AXIS_Z, Axis::Z),
+                    ] {
+                        if draw_axis_toned_button(ui, lbl, color, dist_tip).clicked() {
+                            commands.push(EditorUiCommand::DistributeSelected { axis });
+                        }
                     }
-                }
+                });
             });
-        });
 
-        ui.add_space(4.0);
-        let col2_w = ((metrics.rest_w - STEPPER_GAP) * 0.5).floor().max(36.0);
-        let col2_rem = (metrics.rest_w - STEPPER_GAP - col2_w).max(36.0);
-        ui.add_enabled_ui(editable_count >= 1, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = STEPPER_GAP;
-                draw_fixed_label(
-                    ui,
-                    Vec2::new(metrics.label_w, metrics.row_h),
-                    lang.pick("대칭", "Mirror", "反転"),
-                    GLASS_MUTED,
-                );
-                for (lbl, tip, axis, w) in [
-                    (
-                        lang.pick("좌우 (X)", "Flip X", "左右 (X)"),
-                        lang.pick(
-                            "X축 기준 좌우 대칭 반전",
-                            "Mirror across X axis",
-                            "X軸基準で左右反転",
-                        ),
-                        Axis::X,
-                        col2_w,
-                    ),
-                    (
-                        lang.pick("앞뒤 (Z)", "Flip Z", "前後 (Z)"),
-                        lang.pick(
-                            "Z축 기준 앞뒤 대칭 반전",
-                            "Mirror across Z axis",
-                            "Z軸基準で前後反転",
-                        ),
-                        Axis::Z,
-                        col2_rem,
-                    ),
-                ] {
-                    if draw_raised_button(
+            ui.add_space(sp::S);
+            ui.add_enabled_ui(editable_count >= 1, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = sp::S;
+                    draw_fixed_label(
                         ui,
-                        Vec2::new(w, metrics.row_h),
-                        RaisedButton::normal(lbl)
-                            .with_small_text(true)
-                            .with_tooltip(tip),
-                    )
-                    .clicked()
-                    {
-                        commands.push(EditorUiCommand::MirrorSelected {
-                            axis,
-                            mirror_rotation: state.inspector.batch_mirror_rotation,
-                        });
+                        Vec2::new(label_w, row_h),
+                        lang.pick("대칭", "Mirror", "反転"),
+                        GLASS_MUTED,
+                    );
+                    for (lbl, tip, axis) in [
+                        (
+                            lang.pick("좌우 (X)", "Flip X", "左右 (X)"),
+                            lang.pick(
+                                "X축 기준 좌우 대칭 반전",
+                                "Mirror across X axis",
+                                "X軸基準で左右反転",
+                            ),
+                            Axis::X,
+                        ),
+                        (
+                            lang.pick("앞뒤 (Z)", "Flip Z", "前後 (Z)"),
+                            lang.pick(
+                                "Z축 기준 앞뒤 대칭 반전",
+                                "Mirror across Z axis",
+                                "Z軸基準で前後反転",
+                            ),
+                            Axis::Z,
+                        ),
+                    ] {
+                        if theme::toned_button(ui, lbl, ButtonTone::Secondary, false, true)
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
+                            commands.push(EditorUiCommand::MirrorSelected {
+                                axis,
+                                mirror_rotation: state.inspector.batch_mirror_rotation,
+                            });
+                        }
                     }
-                }
+                });
             });
-        });
 
-        ui.add_space(2.0);
-        ui.checkbox(
-            &mut state.inspector.batch_mirror_rotation,
-            lang.pick("회전 반전", "Mirror Rotation", "回転も反転"),
-        );
+            ui.add_space(sp::XS);
+            ui.checkbox(
+                &mut state.inspector.batch_mirror_rotation,
+                lang.pick("회전 반전", "Mirror Rotation", "回転も反転"),
+            );
+        });
     });
 }
 
@@ -2492,14 +2177,15 @@ fn draw_multi_batch_dye_card(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.ui_lang;
-    section_frame().show(ui, |ui| {
+    theme::section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(
-            RichText::new(lang.pick("일괄 염색", "Batch Dye", "一括染色"))
-                .strong()
-                .color(GLASS_TEXT),
+        theme::section_header(
+            ui,
+            None,
+            lang.pick("일괄 염색", "Batch Dye", "一括染色"),
+            |_| {},
         );
-        ui.add_space(4.0);
+        ui.add_space(sp::XS + 1.0);
         ui.add_enabled_ui(can_edit, |ui| {
             let dye_env = DyePickerEnv {
                 catalog: data.catalog,

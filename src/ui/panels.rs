@@ -5,7 +5,16 @@ use crate::renderer::{OutputLutMode, RenderOptions};
 use crate::scene::ids::ZoneScope;
 
 use super::UiRenderContext;
-use super::editor::{GLASS_MUTED, GLASS_TEXT};
+use super::editor::theme;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TimePreset {
+    Dawn,
+    Noon,
+    Dusk,
+    Midnight,
+    Custom,
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct SyncUiLocks {
@@ -52,7 +61,7 @@ pub(crate) struct RenderDrawerArgs<'a> {
 pub(crate) fn draw_render_drawer(ui: &mut egui::Ui, args: &mut RenderDrawerArgs<'_>) {
     let lang = args.ui_lang;
     draw_header_stats(ui, args.frame, args.camera, lang);
-    ui.separator();
+    theme::hairline(ui);
     egui::CollapsingHeader::new(lang.pick(
         "조명 · 시간 · 날씨",
         "Lighting, Time & Weather",
@@ -80,6 +89,32 @@ pub(crate) fn draw_render_drawer(ui: &mut egui::Ui, args: &mut RenderDrawerArgs<
     .show(ui, |ui| draw_cinematic_and_lut(ui, args.options, lang));
 }
 
+fn paint_truncated_label(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    text: &str,
+    font_id: egui::FontId,
+    color: egui::Color32,
+) {
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat {
+            font_id,
+            color,
+            ..Default::default()
+        },
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: rect.width().max(20.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let galley = ui.painter().layout_job(job);
+    let pos = egui::Pos2::new(rect.left(), rect.center().y - galley.size().y * 0.5);
+    ui.painter().with_clip_rect(rect).galley(pos, galley, color);
+}
+
 fn draw_labeled_slider(ui: &mut egui::Ui, label: &str, slider: egui::Slider<'_>) -> egui::Response {
     let avail_w = ui.available_width().max(80.0);
     let body_font = ui
@@ -89,46 +124,55 @@ fn draw_labeled_slider(ui: &mut egui::Ui, label: &str, slider: egui::Slider<'_>)
         .cloned()
         .unwrap_or_else(|| egui::FontId::proportional(14.0));
     let body_h = body_font.size.max(11.0);
-    let row_h = (body_h + 2.0).ceil();
-
-    let (row_rect, _) =
-        ui.allocate_exact_size(egui::Vec2::new(avail_w, row_h), egui::Sense::hover());
-    let text_color = if ui.is_enabled() {
-        GLASS_TEXT
+    let label_color = if ui.is_enabled() {
+        theme::GLASS_TEXT_DIM
     } else {
-        GLASS_MUTED
+        theme::GLASS_DISABLED
     };
-    let mut job = egui::text::LayoutJob::single_section(
-        label.to_owned(),
-        egui::TextFormat {
-            font_id: body_font,
-            color: text_color,
-            ..Default::default()
-        },
-    );
-    job.wrap = egui::text::TextWrapping {
-        max_width: row_rect.width().max(20.0),
-        max_rows: 1,
-        break_anywhere: true,
-        overflow_character: Some('…'),
-    };
-    let label_galley = ui.painter().layout_job(job);
-    let label_pos = egui::Pos2::new(
-        row_rect.left(),
-        row_rect.center().y - label_galley.size().y * 0.5,
-    );
-    ui.painter()
-        .with_clip_rect(row_rect)
-        .galley(label_pos, label_galley, text_color);
+    let drag_reserve = (body_h * 3.8 + 18.0).max(58.0);
 
-    let drag_reserve = (body_h * 4.0 + 16.0).max(56.0);
+    if avail_w < 210.0 {
+        let row_h = (body_h + 2.0).ceil();
+        let (row_rect, label_resp) =
+            ui.allocate_exact_size(egui::Vec2::new(avail_w, row_h), egui::Sense::hover());
+        paint_truncated_label(ui, row_rect, label, body_font, label_color);
+        label_resp.on_hover_ui(|ui| {
+            ui.label(label);
+        });
+        let resp = ui
+            .scope(|ui| {
+                ui.spacing_mut().slider_width = (avail_w - drag_reserve).max(60.0);
+                ui.add(slider)
+            })
+            .inner;
+        ui.add_space(theme::sp::XS);
+        return resp;
+    }
+
+    let row_h = theme::control_h(ui).max(body_h + 2.0);
+    let label_w = (avail_w * 0.42).clamp(64.0, 118.0);
+    let ctrl_w = (avail_w - label_w - theme::sp::M).max(60.0);
     let resp = ui
-        .scope(|ui| {
-            ui.spacing_mut().slider_width = (avail_w - drag_reserve).max(60.0);
-            ui.add(slider)
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::sp::M;
+            let (label_rect, label_resp) =
+                ui.allocate_exact_size(egui::Vec2::new(label_w, row_h), egui::Sense::hover());
+            paint_truncated_label(ui, label_rect, label, body_font, label_color);
+            label_resp.on_hover_ui(|ui| {
+                ui.label(label);
+            });
+            ui.allocate_ui_with_layout(
+                egui::Vec2::new(ctrl_w, row_h),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().slider_width = (ctrl_w - drag_reserve).max(40.0);
+                    ui.add(slider)
+                },
+            )
+            .inner
         })
         .inner;
-    ui.add_space(2.0);
+    ui.add_space(theme::sp::XS);
     resp
 }
 
@@ -138,30 +182,86 @@ fn draw_header_stats(
     camera: &Camera,
     lang: UiLanguage,
 ) {
-    ui.label(
-        egui::RichText::new(format!(
-            "{:.1} FPS ({:.1} ms) · Draws {} · {:.2}M tris",
-            frame.fps,
-            frame.frame_ms,
-            frame.draw_calls,
-            frame.triangles as f64 / 1_000_000.0
-        ))
-        .small()
-        .color(GLASS_MUTED),
-    );
-    let sprint_suffix = if frame.sprint_active {
-        lang.pick(" · 스프린트 ON", " · Sprint ON", " · スプリント ON")
+    let sprint_short = if frame.sprint_active {
+        lang.pick(" · 스프린트", " · Sprint", " · スプリント")
     } else {
         ""
     };
-    ui.label(
-        egui::RichText::new(format!(
-            "Cam ({:.2}, {:.2}, {:.2}){sprint_suffix}",
-            camera.pos.x, camera.pos.y, camera.pos.z
-        ))
-        .small()
-        .color(GLASS_MUTED),
+    let summary = format!(
+        "{:.0} FPS · {}d · {:.2}M · ({:.1}, {:.1}, {:.1}){sprint_short}",
+        frame.fps,
+        frame.draw_calls,
+        frame.triangles as f64 / 1_000_000.0,
+        camera.pos.x,
+        camera.pos.y,
+        camera.pos.z,
     );
+    let resp = ui.add(
+        egui::Label::new(
+            egui::RichText::new(summary)
+                .small()
+                .color(theme::GLASS_MUTED),
+        )
+        .truncate(),
+    );
+    resp.on_hover_ui(|ui| {
+        ui.label(
+            egui::RichText::new(format!(
+                "{:.1} FPS ({:.1} ms) · Draws {} · {:.2}M tris",
+                frame.fps,
+                frame.frame_ms,
+                frame.draw_calls,
+                frame.triangles as f64 / 1_000_000.0,
+            ))
+            .small(),
+        );
+        let sprint_suffix = if frame.sprint_active {
+            lang.pick(" · 스프린트 ON", " · Sprint ON", " · スプリント ON")
+        } else {
+            ""
+        };
+        ui.label(
+            egui::RichText::new(format!(
+                "Cam ({:.2}, {:.2}, {:.2}){sprint_suffix}",
+                camera.pos.x, camera.pos.y, camera.pos.z
+            ))
+            .small(),
+        );
+    });
+}
+
+fn draw_live_sync_badge(ui: &mut egui::Ui, lang: UiLanguage) {
+    let text = lang.pick(
+        "실시간 · 앱 → FFXIV 제어 중",
+        "Live · App → FFXIV control",
+        "リアルタイム · アプリ → FFXIV制御中",
+    );
+    let tip = lang.pick(
+        "변경 사항이 즉시 인게임에 반영됩니다.",
+        "Changes apply immediately in-game.",
+        "変更は即座にゲーム内へ反映されます。",
+    );
+    let resp = theme::banner_frame(theme::GLASS_OK.gamma_multiply(0.65))
+        .inner_margin(egui::Margin::symmetric(
+            theme::sp::M as i8,
+            theme::sp::S as i8,
+        ))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::sp::S;
+                let (dot_rect, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(8.0), egui::Sense::hover());
+                ui.painter()
+                    .circle_filled(dot_rect.center(), 3.0, theme::GLASS_OK);
+                ui.add(
+                    egui::Label::new(egui::RichText::new(text).small().color(theme::GLASS_OK))
+                        .truncate(),
+                );
+            });
+        })
+        .response;
+    resp.on_hover_text(tip);
 }
 
 fn draw_lighting_time_weather(
@@ -173,20 +273,22 @@ fn draw_lighting_time_weather(
     lang: UiLanguage,
 ) {
     if locks.write_control_active {
-        ui.colored_label(
-            egui::Color32::LIGHT_GREEN,
-            lang.pick(
-                "[실시간] 앱 -> FFXIV 제어 중 (변경 즉시 인게임 반영)",
-                "[Live] App -> FFXIV control active (changes apply in-game)",
-                "[リアルタイム] アプリ -> FFXIV 制御中 (変更を即時反映)",
-            ),
-        );
+        draw_live_sync_badge(ui, lang);
+        ui.add_space(theme::sp::S);
     } else if locks.eorzea_time || (active_scope == ZoneScope::Interior && locks.light_level) {
-        ui.small(lang.pick(
-            "FFXIV 읽기 동기화 중 - 상단 '앱 -> 게임 제어'로 전환하세요.",
-            "FFXIV read sync active — switch to App -> Game control above.",
-            "FFXIV 読取同期中 — 上部で「アプリ -> ゲーム制御」へ切替してください。",
-        ));
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(lang.pick(
+                    "FFXIV 읽기 동기화 중 - 상단 '앱 -> 게임 제어'로 전환하세요.",
+                    "FFXIV read sync active — switch to App -> Game control above.",
+                    "FFXIV 読取同期中 — 上部で「アプリ -> ゲーム制御」へ切替してください。",
+                ))
+                .small()
+                .color(theme::GLASS_MUTED),
+            )
+            .wrap(),
+        );
+        ui.add_space(theme::sp::S);
     }
 
     if active_scope == ZoneScope::Interior {
@@ -195,10 +297,10 @@ fn draw_lighting_time_weather(
     draw_eorzea_time_controls(ui, options, locks.eorzea_time, lang);
 
     if active_scope == ZoneScope::Exterior || catalog.zone_weathers.len() > 1 {
-        ui.add_space(4.0);
+        ui.add_space(theme::sp::S);
         draw_weather_selector(ui, options, catalog, locks.weather, lang);
     }
-    ui.add_space(4.0);
+    theme::hairline(ui);
 
     draw_labeled_slider(
         ui,
@@ -251,27 +353,35 @@ fn draw_indoor_brightness_controls(
         {
             options.light_level = (5 - ui_bright.clamp(0, 5)) as u8;
         }
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = theme::sp::S;
             let is_full_bright = options.light_level == 0;
             let is_dark = options.light_level >= 5;
-            if ui
-                .selectable_label(
-                    is_full_bright,
-                    lang.pick("최대 밝기", "Full Bright", "最大照度"),
-                )
-                .clicked()
+            if theme::toned_button(
+                ui,
+                lang.pick("최대 밝기", "Full Bright", "最大照度"),
+                theme::ButtonTone::Secondary,
+                is_full_bright,
+                !locked,
+            )
+            .clicked()
             {
                 options.light_level = 0;
             }
-            if ui
-                .selectable_label(is_dark, lang.pick("소등", "Lights Off", "消灯"))
-                .clicked()
+            if theme::toned_button(
+                ui,
+                lang.pick("소등", "Lights Off", "消灯"),
+                theme::ButtonTone::Secondary,
+                is_dark,
+                !locked,
+            )
+            .clicked()
             {
                 options.light_level = 5;
             }
         });
     });
-    ui.add_space(4.0);
+    ui.add_space(theme::sp::S);
 }
 
 fn parse_eorzea_time_input(text: &str) -> Option<f64> {
@@ -282,6 +392,21 @@ fn parse_eorzea_time_input(text: &str) -> Option<f64> {
         return Some((h + m / 60.0).rem_euclid(24.0));
     }
     trimmed.parse::<f64>().ok().map(|v| v.rem_euclid(24.0))
+}
+
+fn eorzea_hour_to_preset(hour: f32) -> TimePreset {
+    let wrapped = hour.rem_euclid(24.0);
+    if (wrapped - 7.0).abs() < 0.05 {
+        TimePreset::Dawn
+    } else if (wrapped - 12.0).abs() < 0.05 {
+        TimePreset::Noon
+    } else if (wrapped - 17.5).abs() < 0.05 {
+        TimePreset::Dusk
+    } else if wrapped < 0.05 || (24.0 - wrapped) < 0.05 {
+        TimePreset::Midnight
+    } else {
+        TimePreset::Custom
+    }
 }
 
 fn draw_eorzea_time_controls(
@@ -302,18 +427,37 @@ fn draw_eorzea_time_controls(
                 })
                 .custom_parser(parse_eorzea_time_input),
         );
-        ui.horizontal_wrapped(|ui| {
-            for (label, hr) in [
-                ("07:00", 7.0),
-                ("12:00", 12.0),
-                ("17:30", 17.5),
-                ("00:00", 0.0),
-            ] {
-                if ui.small_button(label).clicked() {
-                    options.eorzea_hour = hr;
-                }
-            }
-        });
+        let mut preset = eorzea_hour_to_preset(options.eorzea_hour);
+        let items = [
+            (
+                TimePreset::Dawn,
+                "07:00",
+                lang.pick("아침 (07:00)", "Morning (07:00)", "朝 (07:00)"),
+            ),
+            (
+                TimePreset::Noon,
+                "12:00",
+                lang.pick("정오 (12:00)", "Noon (12:00)", "正午 (12:00)"),
+            ),
+            (
+                TimePreset::Dusk,
+                "17:30",
+                lang.pick("노을 (17:30)", "Sunset (17:30)", "夕暮れ (17:30)"),
+            ),
+            (
+                TimePreset::Midnight,
+                "00:00",
+                lang.pick("자정 (00:00)", "Midnight (00:00)", "深夜 (00:00)"),
+            ),
+        ];
+        if theme::segmented(ui, &mut preset, &items) {
+            options.eorzea_hour = match preset {
+                TimePreset::Dawn => 7.0,
+                TimePreset::Noon => 12.0,
+                TimePreset::Dusk => 17.5,
+                TimePreset::Midnight | TimePreset::Custom => 0.0,
+            };
+        }
     });
 }
 
@@ -326,18 +470,20 @@ fn draw_weather_selector(
 ) {
     let weather_lbl = lang.pick("날씨", "Weather", "天候");
     if catalog.zone_weathers.len() > 1 {
-        let combo_w = ui.available_width().max(80.0);
+        let avail_w = ui.available_width().max(80.0);
         ui.add_enabled_ui(!locked, |ui| {
-            ui.label(egui::RichText::new(weather_lbl).small().color(GLASS_MUTED));
-            egui::ComboBox::from_id_salt("mp_render_weather")
-                .width(combo_w)
-                .truncate()
-                .selected_text(catalog.label(options.weather_id))
-                .show_ui(ui, |ui| {
-                    for w in &catalog.zone_weathers {
-                        ui.selectable_value(&mut options.weather_id, w.id, catalog.label(w.id));
-                    }
-                });
+            let label_w = (avail_w * 0.34).clamp(44.0, 84.0);
+            theme::labeled_row(ui, weather_lbl, label_w, |ui, ctrl_w| {
+                egui::ComboBox::from_id_salt("mp_render_weather")
+                    .width(ctrl_w)
+                    .truncate()
+                    .selected_text(catalog.label(options.weather_id))
+                    .show_ui(ui, |ui| {
+                        for w in &catalog.zone_weathers {
+                            ui.selectable_value(&mut options.weather_id, w.id, catalog.label(w.id));
+                        }
+                    });
+            });
         });
     } else {
         let single_suffix = lang.pick(
@@ -346,10 +492,14 @@ fn draw_weather_selector(
             "(単一天候エリア)",
         );
         ui.add(
-            egui::Label::new(format!(
-                "{weather_lbl}: {} {single_suffix}",
-                catalog.label(options.weather_id)
-            ))
+            egui::Label::new(
+                egui::RichText::new(format!(
+                    "{weather_lbl}: {} {single_suffix}",
+                    catalog.label(options.weather_id)
+                ))
+                .small()
+                .color(theme::GLASS_MUTED),
+            )
             .wrap(),
         );
     }
@@ -400,27 +550,38 @@ fn draw_cinematic_and_lut(ui: &mut egui::Ui, options: &mut RenderOptions, lang: 
         lang.pick("화면 빛번짐 효과", "Screen Light Bloom", "画面ライトグレア"),
     );
     ui.horizontal_wrapped(|ui| {
-        ui.label(lang.pick("색각 보정:", "Colorblind:", "色覚補正:"));
-        ui.selectable_value(
-            &mut options.output_lut_mode,
-            OutputLutMode::Off,
-            lang.pick("끄기", "Off", "オフ"),
+        ui.spacing_mut().item_spacing = egui::vec2(theme::sp::S, theme::sp::S);
+        ui.label(
+            egui::RichText::new(lang.pick("색각 보정:", "Colorblind:", "色覚補正:"))
+                .color(theme::GLASS_TEXT_DIM),
         );
-        ui.selectable_value(
-            &mut options.output_lut_mode,
-            OutputLutMode::Deuteranopia,
-            lang.pick("적록(D)", "Deutan", "緑弱(D)"),
-        );
-        ui.selectable_value(
-            &mut options.output_lut_mode,
-            OutputLutMode::Protanopia,
-            lang.pick("적색(P)", "Protan", "赤弱(P)"),
-        );
-        ui.selectable_value(
-            &mut options.output_lut_mode,
-            OutputLutMode::Tritanopia,
-            lang.pick("청황(T)", "Tritan", "青弱(T)"),
-        );
+        for (mode, label) in [
+            (OutputLutMode::Off, lang.pick("끄기", "Off", "オフ")),
+            (
+                OutputLutMode::Deuteranopia,
+                lang.pick("적록(D)", "Deutan", "緑弱(D)"),
+            ),
+            (
+                OutputLutMode::Protanopia,
+                lang.pick("적색(P)", "Protan", "赤弱(P)"),
+            ),
+            (
+                OutputLutMode::Tritanopia,
+                lang.pick("청황(T)", "Tritan", "青弱(T)"),
+            ),
+        ] {
+            if theme::toned_button(
+                ui,
+                label,
+                theme::ButtonTone::Secondary,
+                options.output_lut_mode == mode,
+                true,
+            )
+            .clicked()
+            {
+                options.output_lut_mode = mode;
+            }
+        }
     });
     if options.output_lut_mode != OutputLutMode::Off {
         draw_labeled_slider(

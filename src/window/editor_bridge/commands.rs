@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use glam::Vec3;
@@ -7,10 +8,11 @@ use super::{EditorRuntime, ViewportEnv};
 use crate::assets::GameAssets;
 use crate::assets::pcb::{PCB_MAT_FLOOR, PCB_MAT_TABLETOP};
 use crate::db::list_estates;
+use crate::editor::EditorSession;
 use crate::editor::command::{EditOp, MergeKey, ObjectFlagsPatch};
 use crate::editor::delta::SceneDelta;
 use crate::editor::designs::build_design_from_objects;
-use crate::editor::document::{PlacedObject, PresetId};
+use crate::editor::document::{PlacedObject, PresetDocument, PresetId};
 use crate::editor::interchange::{
     build_shopping_list, export_shopping_csv, export_shopping_markdown,
 };
@@ -20,7 +22,7 @@ use crate::i18n::UiLanguage;
 use crate::renderer::camera::Camera;
 use crate::renderer::{RenderOptions, Renderer};
 use crate::scene::ids::{
-    ExteriorSurroundings, GroupId, HouseSize, HousingDistrict, SceneOwner, ZoneScope,
+    ExteriorSurroundings, GroupId, HouseSize, HousingDistrict, ObjectId, SceneOwner, ZoneScope,
 };
 use crate::settings::{AppSettings, DisplayModeSetting};
 use crate::ui::editor::{EditorUiCommand, PendingUnsavedAction, ShoppingListFormat};
@@ -116,7 +118,9 @@ impl EditorRuntime {
             | EditorUiCommand::FocusSelected
             | EditorUiCommand::FocusObject(_)
             | EditorUiCommand::ToggleObjectHidden { .. }
+            | EditorUiCommand::SetObjectsHidden { .. }
             | EditorUiCommand::ToggleObjectLocked { .. }
+            | EditorUiCommand::SetObjectsLocked { .. }
             | EditorUiCommand::UnhideAll
             | EditorUiCommand::DeleteObjects(_)
             | EditorUiCommand::DeleteSelected
@@ -954,6 +958,14 @@ impl EditorRuntime {
                 };
                 self.apply_object_flag_patches(vec![patch], "Toggle visibility", None, true, env);
             }
+            EditorUiCommand::SetObjectsHidden { ids, hidden } => {
+                let patches =
+                    build_flag_patches(&self.session.document, scope, &ids, Some(hidden), None);
+                if !patches.is_empty() {
+                    let label = if hidden { "Hide items" } else { "Show items" };
+                    self.apply_object_flag_patches(patches, label, None, true, env);
+                }
+            }
             EditorUiCommand::ToggleObjectLocked { id, locked } => {
                 let patch = ObjectFlagsPatch {
                     id,
@@ -963,6 +975,14 @@ impl EditorRuntime {
                     group_id: None,
                 };
                 self.apply_object_flag_patches(vec![patch], "Toggle lock", None, false, env);
+            }
+            EditorUiCommand::SetObjectsLocked { ids, locked } => {
+                let patches =
+                    build_flag_patches(&self.session.document, scope, &ids, None, Some(locked));
+                if !patches.is_empty() {
+                    let label = if locked { "Lock items" } else { "Unlock items" };
+                    self.apply_object_flag_patches(patches, label, None, false, env);
+                }
             }
             EditorUiCommand::UnhideAll => {
                 let patches: Vec<ObjectFlagsPatch> = self
@@ -984,24 +1004,19 @@ impl EditorRuntime {
                 }
             }
             EditorUiCommand::DeleteObjects(ids) => {
-                if let Ok(deltas) = self.session.history.execute(
-                    &mut self.session.document,
-                    &self.session.selection,
-                    "Delete furniture",
-                    None,
-                    now_ms,
-                    vec![EditOp::RemoveObjects { scope, ids }],
-                ) {
-                    self.session.selection.prune(&self.session.document, scope);
+                let (deleted, skipped, deltas) =
+                    delete_unlocked_objects(&mut self.session, &ids, now_ms);
+                if !deltas.is_empty() {
                     self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
                 }
+                self.show_delete_toast(deleted, skipped);
             }
             EditorUiCommand::DeleteSelected => {
-                if let Ok((_, skipped, deltas)) = self.session.delete_selected(now_ms) {
-                    self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
-                    if skipped > 0 {
-                        self.show_toast(format!("잠긴 항목 {skipped}개는 삭제되지 않았습니다."));
+                if let Ok((deleted, skipped, deltas)) = self.session.delete_selected(now_ms) {
+                    if !deltas.is_empty() {
+                        self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
                     }
+                    self.show_delete_toast(deleted, skipped);
                 }
             }
             EditorUiCommand::DuplicateSelected => {
@@ -1576,6 +1591,134 @@ impl EditorRuntime {
             self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
         }
     }
+
+    fn show_delete_toast(&mut self, deleted: usize, skipped: usize) {
+        if let Some((msg, is_warning)) =
+            format_delete_toast(self.ui_state.ui_lang, deleted, skipped)
+        {
+            if is_warning {
+                self.show_warning_toast(msg);
+            } else {
+                self.show_toast(msg);
+            }
+        }
+    }
+}
+
+fn build_flag_patches(
+    doc: &PresetDocument,
+    scope: ZoneScope,
+    ids: &[ObjectId],
+    hidden: Option<bool>,
+    locked: Option<bool>,
+) -> Vec<ObjectFlagsPatch> {
+    let id_set: HashSet<ObjectId> = ids.iter().copied().collect();
+    if id_set.is_empty() {
+        return Vec::new();
+    }
+    doc.scope_objects(scope)
+        .iter()
+        .filter(|obj| {
+            id_set.contains(&obj.id)
+                && (hidden.is_some_and(|h| obj.hidden != h)
+                    || locked.is_some_and(|l| obj.locked != l))
+        })
+        .map(|obj| ObjectFlagsPatch {
+            id: obj.id,
+            locked,
+            hidden,
+            label: None,
+            group_id: None,
+        })
+        .collect()
+}
+
+fn partition_delete_targets(
+    doc: &PresetDocument,
+    scope: ZoneScope,
+    ids: &[ObjectId],
+) -> (Vec<ObjectId>, usize) {
+    let id_set: HashSet<ObjectId> = ids.iter().copied().collect();
+    if id_set.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let locked_groups: HashSet<GroupId> = doc
+        .scope_groups(scope)
+        .iter()
+        .filter(|g| g.locked)
+        .map(|g| g.id)
+        .collect();
+    let mut unlocked = Vec::new();
+    let mut skipped = 0usize;
+    for obj in doc.scope_objects(scope) {
+        if !id_set.contains(&obj.id) {
+            continue;
+        }
+        let group_locked = obj.group_id.is_some_and(|gid| locked_groups.contains(&gid));
+        if obj.locked || group_locked {
+            skipped += 1;
+        } else {
+            unlocked.push(obj.id);
+        }
+    }
+    (unlocked, skipped)
+}
+
+fn delete_unlocked_objects(
+    session: &mut EditorSession,
+    ids: &[ObjectId],
+    now_ms: u64,
+) -> (usize, usize, Vec<SceneDelta>) {
+    let scope = session.active_scope();
+    let (unlocked, skipped) = partition_delete_targets(&session.document, scope, ids);
+    if unlocked.is_empty() {
+        return (0, skipped, Vec::new());
+    }
+    let deleted = unlocked.len();
+    let Ok(deltas) = session.history.execute(
+        &mut session.document,
+        &session.selection,
+        "Delete furniture",
+        None,
+        now_ms,
+        vec![EditOp::RemoveObjects {
+            scope,
+            ids: unlocked,
+        }],
+    ) else {
+        return (0, skipped, Vec::new());
+    };
+    session.selection.prune(&session.document, scope);
+    session.history.set_last_selection_after(&session.selection);
+    (deleted, skipped, deltas)
+}
+
+fn format_delete_toast(lang: UiLanguage, deleted: usize, skipped: usize) -> Option<(String, bool)> {
+    if deleted > 0 {
+        let mut msg = match lang {
+            UiLanguage::Ko => format!("{deleted}개 삭제됨 · Ctrl+Z 되돌리기"),
+            UiLanguage::En => format!("Deleted {deleted} item(s) · Ctrl+Z to undo"),
+            UiLanguage::Ja => format!("{deleted}個削除 · Ctrl+Zで元に戻す"),
+        };
+        if skipped > 0 {
+            let suffix = match lang {
+                UiLanguage::Ko => format!(" (잠긴 {skipped}개 제외)"),
+                UiLanguage::En => format!(" ({skipped} locked skipped)"),
+                UiLanguage::Ja => format!(" (固定{skipped}個除外)"),
+            };
+            msg.push_str(&suffix);
+        }
+        Some((msg, false))
+    } else if skipped > 0 {
+        let msg = match lang {
+            UiLanguage::Ko => format!("잠긴 항목 {skipped}개는 삭제되지 않았습니다."),
+            UiLanguage::En => format!("{skipped} locked item(s) were not deleted."),
+            UiLanguage::Ja => format!("固定中の{skipped}件は削除されませんでした。"),
+        };
+        Some((msg, true))
+    } else {
+        None
+    }
 }
 
 fn reposition_camera_for_scope(camera: &mut Camera, scope: ZoneScope, size: HouseSize) {
@@ -1598,4 +1741,108 @@ fn reposition_camera_for_scope(camera: &mut Camera, scope: ZoneScope, size: Hous
     next.fov_y_rad = fov_y_rad;
     next.move_speed = move_speed;
     *camera = next;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::document::{PresetDocument, Transform3D};
+    use crate::scene::ids::HousingDistrict;
+
+    #[test]
+    fn batch_flag_patches_and_delete_skip_locked_with_localized_toast() {
+        let doc = PresetDocument::new_blank(
+            PresetId::new("cmd_test").expect("valid id"),
+            "Cmd Test".to_owned(),
+            HouseSize::Medium,
+            HousingDistrict::Mist,
+            0,
+        );
+        let mut session = EditorSession::new(doc);
+        let (id1, _) = session
+            .spawn_object(1, 101, Transform3D::default(), 1)
+            .unwrap();
+        let (id2, _) = session
+            .spawn_object(2, 102, Transform3D::default(), 2)
+            .unwrap();
+        let (id3, _) = session
+            .spawn_object(3, 103, Transform3D::default(), 3)
+            .unwrap();
+        let scope = session.active_scope();
+
+        // Batch hide in 1 Undo op
+        let patches =
+            build_flag_patches(&session.document, scope, &[id1, id2, id2], Some(true), None);
+        assert_eq!(patches.len(), 2);
+        session
+            .history
+            .execute(
+                &mut session.document,
+                &session.selection,
+                "Hide items",
+                None,
+                10,
+                vec![EditOp::SetEditorFlags {
+                    scope,
+                    entries: patches,
+                }],
+            )
+            .unwrap();
+        assert!(session.document.interior.furniture[0].hidden);
+        assert!(session.document.interior.furniture[1].hidden);
+        assert!(!session.document.interior.furniture[2].hidden);
+        session
+            .history
+            .undo(&mut session.document, &mut session.selection)
+            .unwrap();
+        assert!(!session.document.interior.furniture[0].hidden);
+        assert!(!session.document.interior.furniture[1].hidden);
+
+        // Lock id2, then delete [id1, id2, id3] -> deletes 2, skips 1, 1 undo restores both
+        let lock_patches = build_flag_patches(&session.document, scope, &[id2], None, Some(true));
+        session
+            .history
+            .execute(
+                &mut session.document,
+                &session.selection,
+                "Lock items",
+                None,
+                15,
+                vec![EditOp::SetEditorFlags {
+                    scope,
+                    entries: lock_patches,
+                }],
+            )
+            .unwrap();
+        let (deleted, skipped, _) = delete_unlocked_objects(&mut session, &[id1, id2, id3], 20);
+        assert_eq!((deleted, skipped), (2, 1));
+        assert_eq!(session.document.interior.furniture.len(), 1);
+        assert_eq!(session.document.interior.furniture[0].id, id2);
+
+        let (msg_ko, warn_ko) = format_delete_toast(UiLanguage::Ko, deleted, skipped).unwrap();
+        assert!(!warn_ko);
+        assert_eq!(msg_ko, "2개 삭제됨 · Ctrl+Z 되돌리기 (잠긴 1개 제외)");
+        let (msg_en, warn_en) = format_delete_toast(UiLanguage::En, deleted, skipped).unwrap();
+        assert!(!warn_en);
+        assert_eq!(
+            msg_en,
+            "Deleted 2 item(s) · Ctrl+Z to undo (1 locked skipped)"
+        );
+        let (msg_ja, warn_ja) = format_delete_toast(UiLanguage::Ja, deleted, skipped).unwrap();
+        assert!(!warn_ja);
+        assert_eq!(msg_ja, "2個削除 · Ctrl+Zで元に戻す (固定1個除外)");
+
+        // Deleting only locked id2 skips 1 and emits warning toast
+        let (d2, s2, _) = delete_unlocked_objects(&mut session, &[id2], 25);
+        assert_eq!((d2, s2), (0, 1));
+        let (w_ko, is_w) = format_delete_toast(UiLanguage::Ko, d2, s2).unwrap();
+        assert!(is_w);
+        assert_eq!(w_ko, "잠긴 항목 1개는 삭제되지 않았습니다.");
+        let (w_en, is_w_en) = format_delete_toast(UiLanguage::En, d2, s2).unwrap();
+        assert!(is_w_en);
+        assert_eq!(w_en, "1 locked item(s) were not deleted.");
+        let (w_ja, is_w_ja) = format_delete_toast(UiLanguage::Ja, d2, s2).unwrap();
+        assert!(is_w_ja);
+        assert_eq!(w_ja, "固定中の1件は削除されませんでした。");
+    }
 }

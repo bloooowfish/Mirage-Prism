@@ -398,6 +398,8 @@ pub struct OutlinerDrawerState {
     pub filter: OutlinerFilter,
     pub sort: OutlinerSort,
     pub last_clicked_id: Option<ObjectId>,
+    pub(crate) cached_key: Option<outliner_drawer::OutlinerCacheKey>,
+    pub(crate) cached_rows: Vec<outliner_drawer::OutlinerRow>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -933,8 +935,16 @@ pub enum EditorUiCommand {
         id: ObjectId,
         hidden: bool,
     },
+    SetObjectsHidden {
+        ids: Vec<ObjectId>,
+        hidden: bool,
+    },
     ToggleObjectLocked {
         id: ObjectId,
+        locked: bool,
+    },
+    SetObjectsLocked {
+        ids: Vec<ObjectId>,
         locked: bool,
     },
     UnhideAll,
