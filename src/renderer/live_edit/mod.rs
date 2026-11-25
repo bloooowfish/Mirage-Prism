@@ -15,7 +15,8 @@ use crate::db::StoredHouseInterior;
 use crate::editor::delta::SceneDelta;
 use crate::editor::document::AtmosphereSettings;
 use crate::editor::picking::{
-    PickHit, PickInstance, PickRay, marquee_select, pick_sorted, ray_aabb, surface_raycast,
+    PickHit, PickInstance, PickRay, ViewportPickResult, marquee_select, pick_viewport_sorted,
+    ray_aabb, surface_raycast,
 };
 use crate::editor::scene_adapter::SceneInput;
 use crate::renderer::Renderer;
@@ -128,6 +129,7 @@ fn collect_ray_pick_candidates(
         let mdl_path = meta.key.mdl_path.as_str();
         let mesh_idx = meta.key.mesh_idx;
 
+        let batch_occludes = !batch.is_transparent && !batch.is_water && !batch.is_decal;
         for inst in &batch.instances {
             if !inst.visible {
                 continue;
@@ -144,6 +146,7 @@ fn collect_ray_pick_candidates(
             else {
                 continue;
             };
+            let is_placed = matches!(inst.owner, SceneOwner::Placed(_));
             candidates.push(PickInstance {
                 owner: inst.owner,
                 world: inst.world,
@@ -151,6 +154,8 @@ fn collect_ray_pick_candidates(
                 world_aabb: (inst.aabb_min, inst.aabb_max),
                 mesh_id,
                 pickable: true,
+                two_sided: is_placed || batch.two_sided,
+                occludes_placed: !is_placed && batch_occludes,
             });
         }
     }
@@ -271,6 +276,7 @@ impl Renderer {
     }
 
     /// Two-phase CPU raycast returning all deduplicated `PickHit`s sorted nearest-first.
+    #[cfg(test)]
     pub fn pick_ray(
         &mut self,
         assets: &mut GameAssets,
@@ -284,7 +290,24 @@ impl Renderer {
         let Some(rt) = self.scene_gpu.live_edit.as_ref() else {
             return Vec::new();
         };
-        pick_sorted(ray, &candidates, rt.pick_cache.meshes())
+        crate::editor::picking::pick_sorted(ray, &candidates, rt.pick_cache.meshes())
+    }
+
+    /// Viewport raycast returning unoccluded `Placed` hits (closest-first) and the closest
+    /// `Shell`/`Fixture` hit, dropping placed items occluded behind opaque shell/fixture surfaces.
+    pub fn pick_viewport_ray(
+        &mut self,
+        assets: &mut GameAssets,
+        ray: &PickRay,
+    ) -> ViewportPickResult {
+        let candidates = collect_ray_pick_candidates(self, assets, ray, true);
+        if candidates.is_empty() {
+            return ViewportPickResult::default();
+        }
+        let Some(rt) = self.scene_gpu.live_edit.as_ref() else {
+            return ViewportPickResult::default();
+        };
+        pick_viewport_sorted(ray, &candidates, rt.pick_cache.meshes())
     }
 
     /// Two-phase CPU raycast returning the closest surface hit + unit normal for placement snapping.
@@ -331,6 +354,8 @@ impl Renderer {
                     world_aabb: handle.world_aabb,
                     mesh_id: 0,
                     pickable: true,
+                    two_sided: true,
+                    occludes_placed: false,
                 })
             })
             .collect();

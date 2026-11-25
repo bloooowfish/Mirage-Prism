@@ -773,6 +773,8 @@ fn verify_600_object_picking_and_marquee(ids: &[ObjectId]) {
             ),
             mesh_id: if idx % 10 == 0 { 2 } else { 1 },
             pickable: true,
+            two_sided: true,
+            occludes_placed: false,
         });
     }
     // Add a second submesh for ids[0] to verify per-owner deduplication.
@@ -784,6 +786,8 @@ fn verify_600_object_picking_and_marquee(ids: &[ObjectId]) {
         world_aabb: instances[0].world_aabb,
         mesh_id: 1,
         pickable: true,
+        two_sided: true,
+        occludes_placed: false,
     });
 
     // Ray straight down col=5 (x = -4.5 * 1.2 = -5.4), piercing all 30 rows!

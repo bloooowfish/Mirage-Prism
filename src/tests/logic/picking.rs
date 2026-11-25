@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use glam::{Mat4, Vec3, Vec4};
 
 use crate::editor::picking::{
-    BVH_TRIANGLE_THRESHOLD, PickHit, PickInstance, PickMesh, PickRay, marquee_select, pick_sorted,
-    ray_aabb, ray_triangle, surface_raycast,
+    BVH_TRIANGLE_THRESHOLD, OCCLUSION_DEPTH_EPS, PickHit, PickInstance, PickMesh, PickRay,
+    marquee_select, pick_sorted, pick_viewport_sorted, ray_aabb, ray_triangle, surface_raycast,
 };
 use crate::renderer::camera::Camera;
 use crate::scene::ids::{FixtureSlot, ObjectId, SceneOwner};
@@ -67,6 +67,8 @@ fn make_instance(
         world_aabb: world_aabb_for(world, mesh.local_aabb),
         mesh_id,
         pickable,
+        two_sided: true,
+        occludes_placed: false,
     }
 }
 
@@ -523,6 +525,8 @@ fn marquee_select_handles_inside_outside_occluded_behind_and_spanning() {
             world_aabb: (Vec3::new(-12.0, 1.4, -1.0), Vec3::new(12.0, 1.6, -0.8)),
             mesh_id: 1,
             pickable: true,
+            two_sided: true,
+            occludes_placed: false,
         },
     ];
 
@@ -534,4 +538,190 @@ fn marquee_select_handles_inside_outside_occluded_behind_and_spanning() {
     // Reversed drag corners (bottom-right to top-left) produce the exact same selection.
     let reversed = marquee_select(vp, rect_max, rect_min, viewport, &instances);
     assert_eq!(reversed, selected);
+}
+
+#[test]
+fn pick_viewport_sorted_occludes_placed_behind_opaque_floor() {
+    let mut meshes = HashMap::new();
+    // CCW when viewed from +Y (normal +Y).
+    let floor_mesh = quad_mesh_y0(5.0, 5.0);
+    meshes.insert(1, floor_mesh.clone());
+
+    let above_id = obj(10);
+    let coplanar_rug_id = obj(11);
+    let buried_id = obj(12);
+    let floor_owner = SceneOwner::Fixture(FixtureSlot::GroundFloor);
+
+    let mut instances = vec![
+        PickInstance {
+            occludes_placed: true,
+            two_sided: false,
+            ..make_instance(floor_owner, Mat4::IDENTITY, 1, &floor_mesh, true)
+        },
+        // Furniture buried strictly below the opaque floor.
+        make_instance(
+            SceneOwner::Placed(buried_id),
+            Mat4::from_translation(Vec3::new(0.0, -2.0, 0.0)),
+            1,
+            &floor_mesh,
+            true,
+        ),
+        // Coplanar rug resting flush on the floor within OCCLUSION_DEPTH_EPS.
+        make_instance(
+            SceneOwner::Placed(coplanar_rug_id),
+            Mat4::from_translation(Vec3::new(0.0, 0.0, 0.0)),
+            1,
+            &floor_mesh,
+            true,
+        ),
+        // Furniture sitting above the floor.
+        make_instance(
+            SceneOwner::Placed(above_id),
+            Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)),
+            1,
+            &floor_mesh,
+            true,
+        ),
+    ];
+
+    let down_ray = PickRay {
+        origin: Vec3::new(0.2, 4.0, 0.3),
+        dir: -Vec3::Y,
+    };
+    let res = pick_viewport_sorted(&down_ray, &instances, &meshes);
+    assert_eq!(res.first_shell_hit.map(|h| h.owner), Some(floor_owner));
+    let ids: Vec<ObjectId> = res
+        .placed_hits
+        .iter()
+        .filter_map(|h| match h.owner {
+            SceneOwner::Placed(id) => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, vec![above_id, coplanar_rug_id]);
+    assert!(
+        res.placed_hits
+            .iter()
+            .all(|h| h.t <= 4.0 + OCCLUSION_DEPTH_EPS),
+        "buried item underneath opaque floor must be occluded"
+    );
+
+    // Only buried_id remains under the floor -> placed_hits empty, floor hit returned.
+    instances.retain(|i| {
+        i.owner != SceneOwner::Placed(above_id) && i.owner != SceneOwner::Placed(coplanar_rug_id)
+    });
+    let floor_only = pick_viewport_sorted(&down_ray, &instances, &meshes);
+    assert!(floor_only.placed_hits.is_empty());
+    assert_eq!(
+        floor_only.first_shell_hit.map(|h| h.owner),
+        Some(floor_owner)
+    );
+}
+
+#[test]
+fn pick_viewport_sorted_respects_wall_culling_mirroring_and_transparency() {
+    let mut meshes = HashMap::new();
+    // CCW when viewed from +Z (normal +Z).
+    let wall_mesh = quad_mesh_z0(5.0, 5.0);
+    meshes.insert(2, wall_mesh.clone());
+
+    let room_item = obj(20);
+    let buried_id = obj(21);
+    let wall_owner = SceneOwner::Fixture(FixtureSlot::GroundWalls);
+
+    // Single-sided back-facing wall in front of furniture inside the room must NOT occlude it,
+    // and transparent glass in front of the floor must NOT occlude furniture or hide the wall.
+    let mixed_instances = vec![
+        PickInstance {
+            occludes_placed: false,
+            two_sided: true,
+            ..make_instance(
+                SceneOwner::Shell,
+                Mat4::from_translation(Vec3::new(0.0, 0.0, 3.0)),
+                2,
+                &wall_mesh,
+                true,
+            )
+        },
+        // Single-sided wall at z = 2.0 facing +Z; camera at z = 5.0 looking -Z hits its FRONT
+        // face -> occludes item at z = 0.0.
+        PickInstance {
+            occludes_placed: true,
+            two_sided: false,
+            ..make_instance(
+                wall_owner,
+                Mat4::from_translation(Vec3::new(0.0, 0.0, 2.0)),
+                2,
+                &wall_mesh,
+                true,
+            )
+        },
+        // Back-facing single-sided wall at z = 4.0 (rotated 180 deg around Y so normal is -Z);
+        // camera at z = 5.0 looking -Z hits its BACK face -> culled!
+        PickInstance {
+            occludes_placed: true,
+            two_sided: false,
+            ..make_instance(
+                SceneOwner::Shell,
+                Mat4::from_translation(Vec3::new(0.0, 0.0, 4.0))
+                    * Mat4::from_rotation_y(std::f32::consts::PI),
+                2,
+                &wall_mesh,
+                true,
+            )
+        },
+        // Furniture between transparent pane (z=3) and front-facing wall (z=2), behind back-facing wall (z=4).
+        make_instance(
+            SceneOwner::Placed(room_item),
+            Mat4::from_translation(Vec3::new(0.0, 0.0, 2.5)),
+            2,
+            &wall_mesh,
+            true,
+        ),
+        // Furniture behind the front-facing opaque wall (z=2).
+        make_instance(
+            SceneOwner::Placed(buried_id),
+            Mat4::from_translation(Vec3::new(0.0, 0.0, 0.0)),
+            2,
+            &wall_mesh,
+            true,
+        ),
+    ];
+    let cam_ray = PickRay {
+        origin: Vec3::new(0.0, 0.0, 5.0),
+        dir: -Vec3::Z,
+    };
+    let room_res = pick_viewport_sorted(&cam_ray, &mixed_instances, &meshes);
+    assert_eq!(room_res.placed_hits.len(), 1);
+    assert_eq!(room_res.placed_hits[0].owner, SceneOwner::Placed(room_item));
+
+    // Mirrored transform (negative determinant) flips front/back culling.
+    let mirrored_wall = vec![
+        PickInstance {
+            occludes_placed: true,
+            two_sided: false,
+            ..make_instance(
+                wall_owner,
+                Mat4::from_translation(Vec3::new(0.0, 0.0, 3.0))
+                    * Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0)),
+                2,
+                &wall_mesh,
+                true,
+            )
+        },
+        make_instance(
+            SceneOwner::Placed(room_item),
+            Mat4::from_translation(Vec3::new(0.0, 0.0, 1.0)),
+            2,
+            &wall_mesh,
+            true,
+        ),
+    ];
+    // Original +Z normal becomes CW (back-facing from +Z) under -1 X mirror -> culled, so room_item is picked!
+    let mirrored_res = pick_viewport_sorted(&cam_ray, &mirrored_wall, &meshes);
+    assert_eq!(mirrored_res.placed_hits.len(), 1);
+    assert_eq!(
+        mirrored_res.placed_hits[0].owner,
+        SceneOwner::Placed(room_item)
+    );
 }

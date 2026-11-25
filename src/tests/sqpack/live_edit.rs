@@ -326,6 +326,57 @@ fn verify_tier3_fixtures_and_rebuild(
         rb_hits.iter().any(|h| h.owner == SceneOwner::Placed(id1)),
         "pick_ray must still hit Placed(id1) after warm RebuildShell; got {rb_hits:?}"
     );
+
+    // Sub-floor occlusion check: move a placed item below the ground floor and cast a downward ray
+    // from inside the room through the floor toward that item. The floor must occlude it.
+    let sub_floor_id = ObjectId::new(99).expect("non-zero ObjectId");
+    let sub_spec = ObjectBuildSpec {
+        id: sub_floor_id,
+        scope: ZoneScope::Interior,
+        catalog_id: initial_input.objects[0].catalog_id,
+        world: Transform3D {
+            pos: [0.0, -2.5, 0.0],
+            rotation_rad: 0.0,
+        }
+        .to_mat4(),
+        stain: 0,
+        material_item_key: 0,
+        object_data: FurnitureObjectData::default(),
+        sgb_state: 0,
+        hidden: false,
+    };
+    renderer.apply_scene_deltas(assets, &[SceneDelta::AddObject(Box::new(sub_spec))], None)?;
+    renderer.render(camera, options)?;
+
+    let down_through_floor = PickRay {
+        origin: Vec3::new(0.0, 2.0, 0.0),
+        dir: -Vec3::Y,
+    };
+    let occluded = renderer.pick_viewport_ray(assets, &down_through_floor);
+    assert!(
+        occluded
+            .placed_hits
+            .iter()
+            .all(|h| h.owner != SceneOwner::Placed(sub_floor_id)),
+        "sub-floor item must be occluded by interior ground floor; got {occluded:?}"
+    );
+    assert!(
+        matches!(
+            occluded.first_shell_hit.map(|h| h.owner),
+            Some(SceneOwner::Fixture(FixtureSlot::GroundFloor) | SceneOwner::Shell)
+        ),
+        "expected floor/shell hit when clicking floor over sub-floor item; got {:?}",
+        occluded.first_shell_hit
+    );
+
+    renderer.apply_scene_deltas(
+        assets,
+        &[SceneDelta::RemoveObject {
+            scope: ZoneScope::Interior,
+            id: sub_floor_id,
+        }],
+        None,
+    )?;
     Ok(())
 }
 

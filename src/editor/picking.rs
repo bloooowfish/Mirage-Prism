@@ -6,10 +6,21 @@ use crate::scene::ids::{ObjectId, SceneOwner};
 
 /// Triangle count strictly above which [`PickMesh`] builds a [`FlatBvh`].
 pub const BVH_TRIANGLE_THRESHOLD: usize = 256;
+/// Depth tolerance (meters) so furniture resting flush on a floor or wall is not occluded by it.
+pub const OCCLUSION_DEPTH_EPS: f32 = 1e-3;
 
 const BVH_LEAF_MAX_TRIS: usize = 8;
 const BVH_MAX_DEPTH: u32 = 48;
 const BVH_STACK_CAP: usize = 64;
+
+/// Triangle winding cull mode matching D3D11 `FrontCounterClockwise = true`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TriangleCull {
+    #[default]
+    None,
+    Back,
+    Front,
+}
 
 /// World- or local-space ray with a unit-length direction vector.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -127,11 +138,12 @@ impl FlatBvh {
             + self.tri_order.len() * std::mem::size_of::<u32>()
     }
 
-    fn ray_intersect(
+    fn ray_intersect_culled(
         &self,
         positions: &[[f32; 3]],
         indices: &[u16],
         ray: &PickRay,
+        cull: TriangleCull,
     ) -> Option<(f32, Vec3)> {
         if self.nodes.is_empty() {
             return None;
@@ -159,7 +171,7 @@ impl FlatBvh {
                 let end = start + node.count as usize;
                 for &ti in &self.tri_order[start..end] {
                     if let Some((v0, v1, v2)) = fetch_triangle(positions, indices, ti as usize)
-                        && let Some((t, n)) = ray_triangle(ray, v0, v1, v2)
+                        && let Some((t, n)) = ray_triangle_culled(ray, v0, v1, v2, cull)
                         && t < best_t
                     {
                         best_t = t;
@@ -318,6 +330,15 @@ impl PickMesh {
 
     /// Returns `(t, local_normal)` for the closest triangle intersection along `local_ray`.
     pub fn ray_intersect(&self, local_ray: &PickRay) -> Option<(f32, Vec3)> {
+        self.ray_intersect_culled(local_ray, TriangleCull::None)
+    }
+
+    /// Returns `(t, local_normal)` for the closest triangle matching `cull` along `local_ray`.
+    pub fn ray_intersect_culled(
+        &self,
+        local_ray: &PickRay,
+        cull: TriangleCull,
+    ) -> Option<(f32, Vec3)> {
         let tri_count = self.indices.len() / 3;
         if tri_count == 0 {
             return None;
@@ -325,7 +346,7 @@ impl PickMesh {
         ray_aabb(local_ray, self.local_aabb.0, self.local_aabb.1)?;
 
         if let Some(bvh) = &self.bvh {
-            return bvh.ray_intersect(&self.positions, &self.indices, local_ray);
+            return bvh.ray_intersect_culled(&self.positions, &self.indices, local_ray, cull);
         }
 
         let mut best_t = f32::INFINITY;
@@ -333,7 +354,7 @@ impl PickMesh {
         let mut found = false;
         for ti in 0..tri_count {
             if let Some((v0, v1, v2)) = fetch_triangle(&self.positions, &self.indices, ti)
-                && let Some((t, n)) = ray_triangle(local_ray, v0, v1, v2)
+                && let Some((t, n)) = ray_triangle_culled(local_ray, v0, v1, v2, cull)
                 && t < best_t
             {
                 best_t = t;
@@ -361,6 +382,8 @@ pub struct PickInstance {
     pub world_aabb: (Vec3, Vec3),
     pub mesh_id: u32,
     pub pickable: bool,
+    pub two_sided: bool,
+    pub occludes_placed: bool,
 }
 
 /// World-space raycast hit result.
@@ -370,6 +393,13 @@ pub struct PickHit {
     pub t: f32,
     pub world_pos: Vec3,
     pub world_normal: Vec3,
+}
+
+/// Viewport raycast result with occluded placed furniture filtered behind opaque architecture.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ViewportPickResult {
+    pub placed_hits: Vec<PickHit>,
+    pub first_shell_hit: Option<PickHit>,
 }
 
 /// Slab ray-AABB intersection. Returns entry `t >= 0.0` (or `0.0` if origin is inside the box).
@@ -422,6 +452,17 @@ pub fn ray_aabb(ray: &PickRay, min: Vec3, max: Vec3) -> Option<f32> {
 /// Hits both front and back faces (reliable for glass and thin sheets) and returns `(t, normal)`
 /// with a unit `normal` oriented toward the ray origin (`normal.dot(ray.dir) <= 0.0`).
 pub fn ray_triangle(ray: &PickRay, v0: Vec3, v1: Vec3, v2: Vec3) -> Option<(f32, Vec3)> {
+    ray_triangle_culled(ray, v0, v1, v2, TriangleCull::None)
+}
+
+/// Möller–Trumbore ray-triangle intersection honoring `cull` (CCW front-face convention).
+pub fn ray_triangle_culled(
+    ray: &PickRay,
+    v0: Vec3,
+    v1: Vec3,
+    v2: Vec3,
+    cull: TriangleCull,
+) -> Option<(f32, Vec3)> {
     const EPS: f32 = 1e-8;
     const BARY_EPS: f32 = 1e-6;
 
@@ -429,7 +470,15 @@ pub fn ray_triangle(ray: &PickRay, v0: Vec3, v1: Vec3, v2: Vec3) -> Option<(f32,
     let e2 = v2 - v0;
     let h = ray.dir.cross(e2);
     let det = e1.dot(h);
-    if det.abs() < EPS || !det.is_finite() {
+    if !det.is_finite() {
+        return None;
+    }
+    let valid_det = match cull {
+        TriangleCull::None => det.abs() >= EPS,
+        TriangleCull::Back => det >= EPS,
+        TriangleCull::Front => det <= -EPS,
+    };
+    if !valid_det {
         return None;
     }
 
@@ -463,10 +512,63 @@ pub fn ray_triangle(ray: &PickRay, v0: Vec3, v1: Vec3, v2: Vec3) -> Option<(f32,
     Some((t, normal))
 }
 
+/// Viewport CPU raycast returning unoccluded `Placed` hits (closest-first) and the closest
+/// `Shell`/`Fixture` hit, dropping placed items strictly behind opaque occluding surfaces.
+pub fn pick_viewport_sorted(
+    ray: &PickRay,
+    instances: &[PickInstance],
+    meshes: &HashMap<u32, PickMesh>,
+) -> ViewportPickResult {
+    let mut per_placed: HashMap<SceneOwner, PickHit> = HashMap::new();
+    let mut first_shell_hit: Option<PickHit> = None;
+    let mut nearest_occluder_t = f32::INFINITY;
+
+    for inst in instances {
+        if !inst.pickable || ray_aabb(ray, inst.world_aabb.0, inst.world_aabb.1).is_none() {
+            continue;
+        }
+        let Some(mesh) = meshes.get(&inst.mesh_id) else {
+            continue;
+        };
+        let Some(hit) = intersect_instance(ray, inst, mesh) else {
+            continue;
+        };
+        if inst.occludes_placed && hit.t < nearest_occluder_t {
+            nearest_occluder_t = hit.t;
+        }
+        match inst.owner {
+            SceneOwner::Placed(_) => {
+                per_placed
+                    .entry(inst.owner)
+                    .and_modify(|prev| {
+                        if hit.t < prev.t {
+                            *prev = hit;
+                        }
+                    })
+                    .or_insert(hit);
+            }
+            SceneOwner::Shell | SceneOwner::Fixture(_) => {
+                if first_shell_hit.is_none_or(|prev| hit.t < prev.t) {
+                    first_shell_hit = Some(hit);
+                }
+            }
+        }
+    }
+
+    let max_t = nearest_occluder_t + OCCLUSION_DEPTH_EPS;
+    let mut placed_hits: Vec<PickHit> = per_placed.into_values().filter(|h| h.t <= max_t).collect();
+    placed_hits.sort_by(|a, b| a.t.total_cmp(&b.t));
+    ViewportPickResult {
+        placed_hits,
+        first_shell_hit,
+    }
+}
+
 /// Two-phase CPU raycast returning all intersected pickable owners sorted ascending by `t`.
 ///
 /// Multiple submeshes belonging to the same [`SceneOwner`] are deduplicated to their closest hit,
 /// while distinct overlapping/occluded/transparent owners are preserved for click-cycling.
+#[cfg(test)]
 pub fn pick_sorted(
     ray: &PickRay,
     instances: &[PickInstance],
@@ -660,7 +762,14 @@ fn intersect_instance(ray: &PickRay, inst: &PickInstance, mesh: &PickMesh) -> Op
         origin: local_origin,
         dir: local_dir_raw / dir_scale,
     };
-    let (t_local, local_normal) = mesh.ray_intersect(&local_ray)?;
+    let cull = if inst.two_sided {
+        TriangleCull::None
+    } else if inst.world.determinant() < 0.0 {
+        TriangleCull::Front
+    } else {
+        TriangleCull::Back
+    };
+    let (t_local, local_normal) = mesh.ray_intersect_culled(&local_ray, cull)?;
     let t_world = t_local / dir_scale;
     if !t_world.is_finite() || t_world < 0.0 {
         return None;

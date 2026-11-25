@@ -336,8 +336,9 @@ impl EditorRuntime {
         let Some(ray) = PickRay::from_screen_px(inv_vp, px, size) else {
             return (None, None);
         };
-        let hits = ctx.renderer.pick_ray(ctx.assets, &ray, false);
-        self.last_click_hits = hits
+        let pick = ctx.renderer.pick_viewport_ray(ctx.assets, &ray);
+        self.last_click_hits = pick
+            .placed_hits
             .iter()
             .filter_map(|h| match h.owner {
                 SceneOwner::Placed(id) => Some(id),
@@ -353,8 +354,7 @@ impl EditorRuntime {
                 .as_ref()
                 .map_or(ExteriorSurroundings::MeadowStudio, |e| e.surroundings);
             let scene_bounds = ctx.renderer.scene_bounds();
-            let shell_hits = ctx.renderer.pick_ray(ctx.assets, &ray, true);
-            self.last_click_shell_hit = shell_hits.first().and_then(|h| {
+            self.last_click_shell_hit = pick.first_shell_hit.and_then(|h| {
                 classify_shell_click_hit(h.owner, h.world_pos, scope, surroundings, scene_bounds)
             });
         }
@@ -384,8 +384,8 @@ impl EditorRuntime {
             self.hovered_owner = None;
             return;
         };
-        let hits = ctx.renderer.pick_ray(ctx.assets, &ray, false);
-        self.hovered_owner = hits.first().map(|h| h.owner);
+        let pick = ctx.renderer.pick_viewport_ray(ctx.assets, &ray);
+        self.hovered_owner = pick.placed_hits.first().map(|h| h.owner);
     }
 
     fn apply_pick_click(
