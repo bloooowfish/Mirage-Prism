@@ -9,9 +9,9 @@ use super::icons::{IconKind, icon_text_full_width_button, role_icon_kind, select
 use super::theme::{self, ButtonTone};
 use super::{
     BottomDockTab, DebugTabDrawer, EditorUiCommand, EditorUiContext, EditorUiState, GLASS_ACCENT,
-    GLASS_AMBER, GLASS_BORDER, GLASS_BTN_HOVER, GLASS_BTN_STROKE, GLASS_CARD_SELECTED, GLASS_MUTED,
-    GLASS_TEXT, LeftDrawerTab, RightDockTab, catalog_drawer, designs_drawer, fixtures_drawer,
-    inspector_panel, outliner_drawer, panel_frame, presets_drawer, top_bar,
+    GLASS_AMBER, GLASS_BORDER, GLASS_MUTED, GLASS_TEXT, LeftDrawerTab, RightDockTab,
+    catalog_drawer, designs_drawer, fixtures_drawer, inspector_panel, outliner_drawer, panel_frame,
+    presets_drawer, top_bar,
 };
 
 const HUD_EDGE_MARGIN: f32 = 10.0;
@@ -339,6 +339,8 @@ fn draw_top_left_pill(
                 top_bar::draw_floating_top_left_bar(ui, state, data, max_inner_w, commands);
             });
         });
+    // Popups opened from the pill anchor below its outer edge (read back next frame).
+    ctx.data_mut(|d| d.insert_temp(top_bar::top_left_pill_rect_id(), resp.response.rect));
     resp.response.rect
 }
 
@@ -659,31 +661,23 @@ fn draw_debug_compare_strip_button(
     lang: UiLanguage,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let pressed = resp.is_pointer_button_down_on();
     let bg = if active {
-        GLASS_CARD_SELECTED
+        if resp.hovered() {
+            theme::GLASS_ACCENT_TINT_HOVER
+        } else {
+            theme::GLASS_ACCENT_TINT
+        }
+    } else if pressed {
+        theme::GLASS_FILL_PRESSED
     } else if resp.hovered() {
-        GLASS_BTN_HOVER.gamma_multiply(0.82)
-    } else {
-        Color32::TRANSPARENT
-    };
-    let border = if active {
-        GLASS_AMBER
-    } else if resp.hovered() {
-        GLASS_BTN_STROKE
+        theme::GLASS_FILL_HOVER
     } else {
         Color32::TRANSPARENT
     };
     let painter = ui.painter();
     if bg != Color32::TRANSPARENT {
-        painter.rect_filled(rect, CornerRadius::same(4), bg);
-    }
-    if border != Color32::TRANSPARENT {
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(4),
-            Stroke::new(1.0, border),
-            egui::StrokeKind::Inside,
-        );
+        painter.rect_filled(rect, CornerRadius::same(theme::radius::CTRL), bg);
     }
     painter.text(
         rect.center(),
@@ -1115,20 +1109,16 @@ fn draw_overlay_tab_button(
     tooltip: &str,
 ) -> egui::Response {
     let fill = if active {
-        GLASS_CARD_SELECTED
+        theme::GLASS_ACCENT_TINT
     } else {
         Color32::TRANSPARENT
     };
     let text_color = if active {
-        GLASS_ACCENT
+        theme::GLASS_ACCENT_TEXT
     } else {
         theme::GLASS_TEXT_DIM
     };
-    let stroke = if active {
-        Stroke::new(1.0, GLASS_ACCENT)
-    } else {
-        Stroke::new(1.0, Color32::TRANSPARENT)
-    };
+    let stroke = Stroke::NONE;
     let text = if active {
         RichText::new(label).strong().color(text_color)
     } else {

@@ -1,7 +1,4 @@
-use egui::{
-    Color32, CornerRadius, PopupCloseBehavior, Pos2, Rect, RichText, Sense, Stroke, StrokeKind,
-    Vec2,
-};
+use egui::{Color32, CornerRadius, PopupCloseBehavior, Pos2, Rect, RichText, Sense, Vec2};
 
 use crate::catalog::search::fold_text;
 use crate::editor::designs::DesignSummary;
@@ -699,55 +696,28 @@ fn draw_popup_action_item(
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), sense);
     let hovered = actual_enabled && resp.hovered();
     let pressed = actual_enabled && resp.is_pointer_button_down_on();
-    let (bg, border, fg) = if !actual_enabled {
-        (
-            Color32::TRANSPARENT,
-            Color32::TRANSPARENT,
-            theme::GLASS_DISABLED,
-        )
+    let (bg, fg) = if !actual_enabled {
+        (Color32::TRANSPARENT, theme::GLASS_DISABLED)
     } else if danger {
         if pressed {
-            (
-                theme::GLASS_DANGER_ACTIVE_BG,
-                theme::GLASS_DANGER,
-                theme::GLASS_DANGER_TEXT,
-            )
+            (theme::GLASS_DANGER_TINT_PRESSED, theme::GLASS_DANGER_TEXT)
         } else if hovered {
-            (
-                theme::GLASS_DANGER_BG,
-                theme::GLASS_DANGER.gamma_multiply(0.75),
-                theme::GLASS_DANGER,
-            )
+            (theme::GLASS_DANGER_TINT_HOVER, theme::GLASS_DANGER)
         } else {
-            (
-                Color32::TRANSPARENT,
-                Color32::TRANSPARENT,
-                theme::GLASS_TEXT_DIM,
-            )
+            (Color32::TRANSPARENT, theme::GLASS_TEXT_DIM)
         }
     } else if pressed {
-        (theme::GLASS_BTN_ACTIVE, theme::GLASS_BORDER, Color32::WHITE)
+        (theme::GLASS_FILL_PRESSED, Color32::WHITE)
     } else if hovered {
-        (
-            theme::GLASS_ROW_HOVER,
-            theme::GLASS_BORDER,
-            theme::GLASS_TEXT,
-        )
+        (theme::GLASS_FILL_HOVER, theme::GLASS_TEXT)
     } else {
-        (
-            Color32::TRANSPARENT,
-            Color32::TRANSPARENT,
-            theme::GLASS_TEXT,
-        )
+        (Color32::TRANSPARENT, theme::GLASS_TEXT)
     };
 
     let cr = CornerRadius::same(theme::radius::CTRL);
     let painter = ui.painter();
     if bg != Color32::TRANSPARENT {
         painter.rect_filled(rect, cr, bg);
-    }
-    if border != Color32::TRANSPARENT {
-        painter.rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
     }
     let icon_side = (h * 0.62).clamp(10.0, 16.0);
     let icon_rect = Rect::from_center_size(

@@ -25,6 +25,7 @@ pub(crate) const GLASS_HUD_BG: Color32 = rgba_glass(12, 15, 22, 190);
 #[cfg(test)]
 pub(crate) const GLASS_PANEL_BG: Color32 = GLASS_HUD_BG;
 pub(crate) const GLASS_OVERLAY_BG: Color32 = rgba_glass(11, 14, 21, 212);
+pub(crate) const GLASS_POPUP_BG: Color32 = rgba_glass(14, 17, 25, 246);
 pub(crate) const GLASS_SECTION_BG: Color32 = rgba_glass(255, 255, 255, 10);
 pub(crate) const GLASS_INPUT_BG: Color32 = rgba_glass(8, 10, 16, 225);
 pub(crate) const GLASS_INPUT_HOVER_BG: Color32 = rgba_glass(12, 16, 26, 240);
@@ -39,8 +40,22 @@ pub(crate) const GLASS_BTN_HOVER: Color32 = rgba_glass(58, 70, 94, 238);
 pub(crate) const GLASS_BTN_ACTIVE: Color32 = rgba_glass(72, 88, 118, 245);
 pub(crate) const GLASS_BTN_STROKE: Color32 = rgba_glass(255, 255, 255, 42);
 pub(crate) const GLASS_BAR_BG: Color32 = rgba_glass(12, 15, 22, 206);
-pub(crate) const GLASS_CARD_SELECTED: Color32 = rgba_glass(36, 68, 108, 215);
 pub(crate) const GLASS_PLACEHOLDER: Color32 = rgba_glass(30, 36, 48, 145);
+
+// Borderless button language: buttons are expressed by fill, never by an outline.
+// Outlines are reserved for inputs (text fields, combo boxes) and the focus ring.
+pub(crate) const GLASS_FILL_SUBTLE: Color32 = rgba_glass(255, 255, 255, 13);
+pub(crate) const GLASS_FILL_HOVER: Color32 = rgba_glass(255, 255, 255, 26);
+pub(crate) const GLASS_FILL_PRESSED: Color32 = rgba_glass(255, 255, 255, 36);
+pub(crate) const GLASS_ACCENT_TINT: Color32 = rgba_glass(92, 178, 255, 46);
+pub(crate) const GLASS_ACCENT_TINT_HOVER: Color32 = rgba_glass(92, 178, 255, 64);
+pub(crate) const GLASS_ACCENT_TEXT: Color32 = Color32::from_rgb(170, 214, 255);
+pub(crate) const GLASS_PRIMARY_BG: Color32 = rgba_glass(44, 104, 172, 235);
+pub(crate) const GLASS_PRIMARY_HOVER: Color32 = rgba_glass(56, 122, 196, 242);
+pub(crate) const GLASS_PRIMARY_PRESSED: Color32 = rgba_glass(66, 136, 214, 248);
+pub(crate) const GLASS_DANGER_TINT: Color32 = rgba_glass(235, 92, 92, 30);
+pub(crate) const GLASS_DANGER_TINT_HOVER: Color32 = rgba_glass(235, 92, 92, 52);
+pub(crate) const GLASS_DANGER_TINT_PRESSED: Color32 = rgba_glass(235, 92, 92, 70);
 
 // Text 3-tier + Disabled
 pub(crate) const GLASS_TEXT: Color32 = Color32::from_rgb(232, 237, 246);
@@ -55,8 +70,6 @@ pub(crate) const GLASS_DANGER: Color32 = Color32::from_rgb(235, 92, 92);
 pub(crate) const GLASS_OK: Color32 = Color32::from_rgb(108, 212, 138);
 pub(crate) const GLASS_WARN_TEXT: Color32 = Color32::from_rgb(240, 150, 110);
 pub(crate) const GLASS_DANGER_BG: Color32 = rgba_glass(58, 22, 26, 228);
-pub(crate) const GLASS_DANGER_HOVER_BG: Color32 = rgba_glass(104, 38, 46, 238);
-pub(crate) const GLASS_DANGER_ACTIVE_BG: Color32 = rgba_glass(124, 44, 54, 246);
 pub(crate) const GLASS_DANGER_TEXT: Color32 = Color32::from_rgb(255, 198, 198);
 pub(crate) const AXIS_X: Color32 = Color32::from_rgb(240, 108, 108);
 pub(crate) const AXIS_Y: Color32 = Color32::from_rgb(108, 216, 138);
@@ -115,8 +128,8 @@ pub fn section_frame() -> Frame {
 
 pub fn selected_section_frame() -> Frame {
     Frame::new()
-        .fill(GLASS_CARD_SELECTED)
-        .stroke(Stroke::new(1.0, GLASS_ACCENT))
+        .fill(GLASS_ACCENT_TINT)
+        .stroke(Stroke::NONE)
         .corner_radius(CornerRadius::same(radius::CARD))
         .inner_margin(Margin::symmetric(sp::M as i8, sp::S as i8))
 }
@@ -189,85 +202,74 @@ fn toned_button_colors(
     hovered: bool,
     pressed: bool,
 ) -> (Color32, Color32, Color32) {
+    // Borderless: the second tuple slot (border) is always transparent; fill carries state.
+    let none = Color32::TRANSPARENT;
     if !enabled {
-        let (bg, border) = if tone == ButtonTone::Ghost {
-            (Color32::TRANSPARENT, Color32::TRANSPARENT)
+        let bg = if tone == ButtonTone::Ghost {
+            none
         } else {
-            (rgba_glass(26, 31, 43, 150), GLASS_HAIRLINE)
+            GLASS_FILL_SUBTLE.gamma_multiply(0.6)
         };
-        return (bg, border, GLASS_DISABLED);
+        return (bg, none, GLASS_DISABLED);
     }
     match tone {
         ButtonTone::Primary => {
             let bg = if pressed {
-                rgba_glass(54, 98, 156, 245)
+                GLASS_PRIMARY_PRESSED
             } else if hovered {
-                rgba_glass(46, 86, 136, 235)
+                GLASS_PRIMARY_HOVER
             } else {
-                GLASS_CARD_SELECTED
+                GLASS_PRIMARY_BG
             };
-            (bg, GLASS_ACCENT, Color32::WHITE)
+            (bg, none, Color32::WHITE)
+        }
+        ButtonTone::Secondary | ButtonTone::Ghost if selected => {
+            let bg = if hovered || pressed {
+                GLASS_ACCENT_TINT_HOVER
+            } else {
+                GLASS_ACCENT_TINT
+            };
+            (bg, none, GLASS_ACCENT_TEXT)
         }
         ButtonTone::Secondary => {
-            let bg = if selected {
-                GLASS_CARD_SELECTED
-            } else if pressed {
-                GLASS_BTN_ACTIVE
+            let bg = if pressed {
+                GLASS_FILL_PRESSED
             } else if hovered {
-                GLASS_BTN_HOVER
+                GLASS_FILL_HOVER
             } else {
-                GLASS_BTN_BG
+                GLASS_FILL_SUBTLE
             };
-            let border = if selected || hovered {
-                GLASS_ACCENT
-            } else {
-                GLASS_BTN_STROKE
-            };
-            let fg = if selected || hovered || pressed {
+            let fg = if hovered || pressed {
                 Color32::WHITE
             } else {
                 GLASS_TEXT
             };
-            (bg, border, fg)
+            (bg, none, fg)
         }
         ButtonTone::Ghost => {
-            let bg = if selected {
-                GLASS_CARD_SELECTED
-            } else if pressed {
-                GLASS_BTN_ACTIVE
+            let bg = if pressed {
+                GLASS_FILL_PRESSED
             } else if hovered {
-                GLASS_ROW_HOVER
+                GLASS_FILL_HOVER
             } else {
-                Color32::TRANSPARENT
+                none
             };
-            let border = if selected {
-                GLASS_ACCENT
-            } else if hovered {
-                GLASS_BORDER
-            } else {
-                Color32::TRANSPARENT
-            };
-            let fg = if selected || hovered || pressed {
+            let fg = if hovered || pressed {
                 GLASS_TEXT
             } else {
                 GLASS_TEXT_DIM
             };
-            (bg, border, fg)
+            (bg, none, fg)
         }
         ButtonTone::Danger => {
             let bg = if pressed {
-                GLASS_DANGER_ACTIVE_BG
+                GLASS_DANGER_TINT_PRESSED
             } else if hovered {
-                GLASS_DANGER_HOVER_BG
+                GLASS_DANGER_TINT_HOVER
             } else {
-                GLASS_DANGER_BG
+                GLASS_DANGER_TINT
             };
-            let border = if hovered || pressed {
-                GLASS_DANGER
-            } else {
-                GLASS_DANGER.gamma_multiply(0.65)
-            };
-            (bg, border, GLASS_DANGER_TEXT)
+            (bg, none, GLASS_DANGER_TEXT)
         }
     }
 }
@@ -330,37 +332,32 @@ fn icon_btn_colors(
     hovered: bool,
     pressed: bool,
 ) -> (Color32, Color32, Color32) {
+    let none = Color32::TRANSPARENT;
     if !enabled {
         return match tone {
-            ButtonTone::Ghost | ButtonTone::Danger => {
-                (Color32::TRANSPARENT, Color32::TRANSPARENT, GLASS_DISABLED)
-            }
+            ButtonTone::Ghost | ButtonTone::Danger => (none, none, GLASS_DISABLED),
             ButtonTone::Primary | ButtonTone::Secondary => {
-                (rgba_glass(26, 31, 43, 150), GLASS_HAIRLINE, GLASS_DISABLED)
+                (GLASS_FILL_SUBTLE.gamma_multiply(0.6), none, GLASS_DISABLED)
             }
         };
     }
     match tone {
         ButtonTone::Danger => {
             if pressed {
-                (GLASS_DANGER_ACTIVE_BG, GLASS_DANGER, GLASS_DANGER_TEXT)
+                (GLASS_DANGER_TINT_PRESSED, none, GLASS_DANGER_TEXT)
             } else if hovered {
-                (
-                    GLASS_DANGER_BG,
-                    GLASS_DANGER.gamma_multiply(0.75),
-                    GLASS_DANGER,
-                )
+                (GLASS_DANGER_TINT_HOVER, none, GLASS_DANGER)
             } else {
-                (Color32::TRANSPARENT, Color32::TRANSPARENT, GLASS_MUTED)
+                (none, none, GLASS_MUTED)
             }
         }
         ButtonTone::Ghost => {
             if pressed {
-                (GLASS_BTN_ACTIVE, GLASS_BORDER, Color32::WHITE)
+                (GLASS_FILL_PRESSED, none, Color32::WHITE)
             } else if hovered {
-                (GLASS_ROW_HOVER, GLASS_BORDER, GLASS_TEXT)
+                (GLASS_FILL_HOVER, none, GLASS_TEXT)
             } else {
-                (Color32::TRANSPARENT, Color32::TRANSPARENT, GLASS_MUTED)
+                (none, none, GLASS_MUTED)
             }
         }
         ButtonTone::Secondary | ButtonTone::Primary => {
@@ -450,16 +447,11 @@ pub fn paint_left_accent_bar(painter: &egui::Painter, rect: Rect, color: Color32
     painter.rect_filled(bar, CornerRadius::ZERO, color);
 }
 
-fn segment_corner_radius(idx: usize, len: usize) -> CornerRadius {
-    let r = radius::CTRL;
-    CornerRadius {
-        nw: if idx == 0 { r } else { 0 },
-        sw: if idx == 0 { r } else { 0 },
-        ne: if idx + 1 == len { r } else { 0 },
-        se: if idx + 1 == len { r } else { 0 },
-    }
-}
+/// Inner inset between the segmented track and its segments.
+const SEGMENT_INSET: f32 = 2.0;
 
+/// Borderless segmented control: one subtle track; the selected segment is an accent-tinted
+/// pill inside it. No per-segment outlines.
 pub fn segmented<T: Copy + PartialEq>(
     ui: &mut egui::Ui,
     current: &mut T,
@@ -471,47 +463,67 @@ pub fn segmented<T: Copy + PartialEq>(
     let mut changed = false;
     let h = control_h(ui);
     let font = button_font(ui);
-    let len = items.len();
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        for (idx, &(val, label, tip)) in items.iter().enumerate() {
-            let selected = *current == val;
-            let measure = ui
+    let seg_h = h - SEGMENT_INSET * 2.0;
+    let widths: Vec<f32> = items
+        .iter()
+        .map(|(_, label, _)| {
+            let w = ui
                 .painter()
-                .layout_no_wrap(label.to_owned(), font.clone(), GLASS_TEXT);
-            let w = (measure.size().x + sp::L * 2.0).ceil().max(h);
-            let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-            let (bg, border, fg) = if selected {
-                (GLASS_CARD_SELECTED, GLASS_ACCENT, Color32::WHITE)
-            } else if resp.is_pointer_button_down_on() {
-                (GLASS_BTN_ACTIVE, GLASS_BTN_STROKE, Color32::WHITE)
-            } else if resp.hovered() {
-                (GLASS_BTN_HOVER, GLASS_BTN_STROKE, GLASS_TEXT)
-            } else {
-                (GLASS_INPUT_BG, GLASS_INPUT_STROKE, GLASS_TEXT_DIM)
-            };
-            let cr = segment_corner_radius(idx, len);
-            let painter = ui.painter();
+                .layout_no_wrap((*label).to_owned(), font.clone(), GLASS_TEXT)
+                .size()
+                .x;
+            (w + sp::L * 2.0).ceil().max(seg_h)
+        })
+        .collect();
+    let track_w = widths.iter().sum::<f32>() + SEGMENT_INSET * 2.0;
+    let (track, _) = ui.allocate_exact_size(Vec2::new(track_w, h), Sense::hover());
+    ui.painter().rect_filled(
+        track,
+        CornerRadius::same(radius::CTRL + 1),
+        GLASS_FILL_SUBTLE,
+    );
+
+    let mut x = track.left() + SEGMENT_INSET;
+    for (idx, (&(val, label, tip), &w)) in items.iter().zip(&widths).enumerate() {
+        let rect = Rect::from_min_size(
+            Pos2::new(x, track.top() + SEGMENT_INSET),
+            Vec2::new(w, seg_h),
+        );
+        x += w;
+        let id = ui.auto_id_with(("mp_segment", idx));
+        let resp = ui.interact(rect, id, Sense::click());
+        let selected = *current == val;
+        let (bg, fg) = if selected {
+            (GLASS_ACCENT_TINT, GLASS_ACCENT_TEXT)
+        } else if resp.is_pointer_button_down_on() {
+            (GLASS_FILL_PRESSED, Color32::WHITE)
+        } else if resp.hovered() {
+            (GLASS_FILL_HOVER, GLASS_TEXT)
+        } else {
+            (Color32::TRANSPARENT, GLASS_TEXT_DIM)
+        };
+        let cr = CornerRadius::same(radius::CTRL - 1);
+        let painter = ui.painter();
+        if bg != Color32::TRANSPARENT {
             painter.rect_filled(rect, cr, bg);
-            painter.rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
-            paint_focus_ring(painter, rect, cr, &resp);
-
-            let galley = painter.layout_no_wrap(label.to_owned(), font.clone(), fg);
-            let pos = Pos2::new(
-                rect.center().x - galley.size().x * 0.5,
-                rect.center().y - galley.size().y * 0.5,
-            );
-            painter
-                .with_clip_rect(rect.shrink2(Vec2::new(sp::XS, 1.0)))
-                .galley(pos, galley, fg);
-
-            let resp = attach_tip(resp, true, tip);
-            if resp.clicked() && !selected {
-                *current = val;
-                changed = true;
-            }
         }
-    });
+        paint_focus_ring(painter, rect, cr, &resp);
+
+        let galley = painter.layout_no_wrap(label.to_owned(), font.clone(), fg);
+        let pos = Pos2::new(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        );
+        painter
+            .with_clip_rect(rect.shrink2(Vec2::new(sp::XS, 0.0)))
+            .galley(pos, galley, fg);
+
+        let resp = attach_tip(resp, true, tip);
+        if resp.clicked() && !selected {
+            *current = val;
+            changed = true;
+        }
+    }
     changed
 }
 
@@ -635,7 +647,7 @@ pub fn apply_recessed_input_visuals(ui: &mut egui::Ui) {
 
     vis.widgets.hovered.bg_fill = GLASS_INPUT_HOVER_BG;
     vis.widgets.hovered.weak_bg_fill = GLASS_INPUT_HOVER_BG;
-    vis.widgets.hovered.bg_stroke = Stroke::new(1.0, GLASS_ACCENT);
+    vis.widgets.hovered.bg_stroke = Stroke::new(1.0, GLASS_BTN_STROKE);
     vis.widgets.hovered.fg_stroke = Stroke::new(1.0, GLASS_TEXT);
     vis.widgets.hovered.corner_radius = cr;
 
@@ -644,4 +656,14 @@ pub fn apply_recessed_input_visuals(ui: &mut egui::Ui) {
     vis.widgets.active.bg_stroke = Stroke::new(1.2, GLASS_ACCENT);
     vis.widgets.active.fg_stroke = Stroke::new(1.0, GLASS_TEXT);
     vis.widgets.active.corner_radius = cr;
+
+    for w in [
+        &mut vis.widgets.noninteractive,
+        &mut vis.widgets.inactive,
+        &mut vis.widgets.hovered,
+        &mut vis.widgets.active,
+        &mut vis.widgets.open,
+    ] {
+        w.expansion = 0.0;
+    }
 }

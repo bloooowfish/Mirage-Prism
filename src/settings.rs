@@ -388,12 +388,28 @@ impl AppSettings {
     }
 }
 
+/// Piecewise-linear Auto scale by viewport height: 1080p = 1.0 (desktop standard), 1440p = 1.5
+/// (QHD overlay text legibility, esp. Hangul), 2160p = 2.0; clamped to `1.0..=2.0`.
+fn auto_scale_for_height(h: f32) -> f32 {
+    const ANCHORS: [(f32, f32); 3] = [(1080.0, 1.0), (1440.0, 1.5), (2160.0, 2.0)];
+    if h <= ANCHORS[0].0 {
+        return ANCHORS[0].1;
+    }
+    for pair in ANCHORS.windows(2) {
+        let ((h0, s0), (h1, s1)) = (pair[0], pair[1]);
+        if h <= h1 {
+            return s0 + (s1 - s0) * (h - h0) / (h1 - h0);
+        }
+    }
+    ANCHORS[ANCHORS.len() - 1].1
+}
 /// Computes the effective egui pixels-per-point scale without double-multiplying OS DPI.
 ///
 /// - When `user_override` is `Some`, it is treated as an explicit absolute UI scale clamped to
 ///   `0.75..=2.5`.
-/// - When `user_override` is `None` (Auto), scales proportionally to viewport height (`h / 1152`)
-///   clamped to `1.0..=2.0`, bounded by width (`w / 1160`) so narrow viewports stay usable, and
+/// - When `user_override` is `None` (Auto), follows viewport height through the anchors
+///   1080p = 100%, 1440p = 150%, 2160p = 200% (see [`auto_scale_for_height`]), bounded by
+///   width (`w / 1160`) so narrow viewports stay usable, and
 ///   floored by `os_dpi_scale` so Windows display scaling is respected without stacking.
 pub fn compute_effective_ppp(
     physical_w: u32,
@@ -411,7 +427,7 @@ pub fn compute_effective_ppp(
     }
     let w = physical_w.max(640) as f32;
     let h = physical_h.max(480) as f32;
-    let res_auto = (h / 1152.0).clamp(1.0, 2.0);
+    let res_auto = auto_scale_for_height(h);
     let max_for_w = (w / 1160.0).max(1.0);
     res_auto
         .min(max_for_w)

@@ -16,18 +16,20 @@ use crate::scene::ids::{ObjectId, ZoneScope};
 
 use super::dye_picker::{DyePickerEnv, DyeSearchSlot, draw_stain_swatch_popover};
 use super::icons::{
-    IconKind, dropdown_box_button, frameless_icon_button, paint_icon, paint_inline_icon_label,
+    IconKind, dropdown_box_button_with_lead, frameless_icon_button, paint_icon,
+    paint_inline_icon_label,
 };
 use super::theme::{
     self, AXIS_X, AXIS_Y, AXIS_Z, ButtonTone, GLASS_ACCENT, GLASS_AMBER, GLASS_BTN_ACTIVE,
-    GLASS_BTN_BG, GLASS_BTN_HOVER, GLASS_BTN_STROKE, GLASS_DANGER, GLASS_DANGER_ACTIVE_BG,
-    GLASS_DANGER_BG, GLASS_DANGER_TEXT, GLASS_DISABLED, GLASS_MUTED, GLASS_TEXT, GLASS_TEXT_DIM,
-    GLASS_WARN_TEXT, Thumb, radius, sp,
+    GLASS_BTN_BG, GLASS_BTN_HOVER, GLASS_BTN_STROKE, GLASS_DANGER, GLASS_DANGER_BG,
+    GLASS_DANGER_TEXT, GLASS_DANGER_TINT_HOVER, GLASS_DANGER_TINT_PRESSED, GLASS_DISABLED,
+    GLASS_FILL_HOVER, GLASS_FILL_PRESSED, GLASS_FILL_SUBTLE, GLASS_MUTED, GLASS_TEXT,
+    GLASS_TEXT_DIM, GLASS_WARN_TEXT, Thumb, radius, sp,
 };
 use super::validation_text::{format_validation_issue, issue_prefix};
 use super::{
     ActiveMultiDrag, ActiveSingleDrag, EditorUiCommand, EditorUiContext, EditorUiState,
-    draw_icon_tile, matches_folded_query, rgba_glass,
+    draw_icon_tile, matches_folded_query, paint_icon_tile, paint_none_tile, rgba_glass,
 };
 
 fn apply_combo_button_visuals(ui: &mut egui::Ui) {
@@ -155,23 +157,18 @@ fn draw_step_char_button(ui: &mut egui::Ui, ch: &str, tip: &str) -> Response {
     };
     let side = theme::control_h(ui);
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), sense);
-    let (bg, border, fg) = if !enabled {
-        (
-            rgba_glass(26, 31, 43, 150),
-            theme::GLASS_HAIRLINE,
-            GLASS_DISABLED,
-        )
+    let (bg, fg) = if !enabled {
+        (GLASS_FILL_SUBTLE.gamma_multiply(0.6), GLASS_DISABLED)
     } else if resp.is_pointer_button_down_on() {
-        (GLASS_BTN_ACTIVE, GLASS_ACCENT, Color32::WHITE)
+        (GLASS_FILL_PRESSED, Color32::WHITE)
     } else if resp.hovered() {
-        (GLASS_BTN_HOVER, GLASS_ACCENT, Color32::WHITE)
+        (GLASS_FILL_HOVER, Color32::WHITE)
     } else {
-        (GLASS_BTN_BG, GLASS_BTN_STROKE, GLASS_TEXT)
+        (GLASS_FILL_SUBTLE, GLASS_TEXT)
     };
     let cr = CornerRadius::same(radius::CTRL);
     let painter = ui.painter();
     painter.rect_filled(rect, cr, bg);
-    painter.rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
     paint_focus_ring(painter, rect, cr, &resp);
 
     let font_id = text_style_font(ui, TextStyle::Button);
@@ -239,27 +236,20 @@ fn draw_trash_count_button(ui: &mut egui::Ui, count: usize, enabled: bool, tip: 
         .max(h);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), sense);
 
-    let (bg, border, fg) = if !actual_enabled {
-        (Color32::TRANSPARENT, Color32::TRANSPARENT, GLASS_DISABLED)
+    let (bg, fg) = if !actual_enabled {
+        (Color32::TRANSPARENT, GLASS_DISABLED)
     } else if resp.is_pointer_button_down_on() {
-        (GLASS_DANGER_ACTIVE_BG, GLASS_DANGER, GLASS_DANGER_TEXT)
+        (GLASS_DANGER_TINT_PRESSED, GLASS_DANGER_TEXT)
     } else if resp.hovered() {
-        (
-            GLASS_DANGER_BG,
-            GLASS_DANGER.gamma_multiply(0.75),
-            GLASS_DANGER,
-        )
+        (GLASS_DANGER_TINT_HOVER, GLASS_DANGER)
     } else {
-        (Color32::TRANSPARENT, Color32::TRANSPARENT, GLASS_MUTED)
+        (Color32::TRANSPARENT, GLASS_MUTED)
     };
 
     let cr = CornerRadius::same(radius::CTRL);
     let painter = ui.painter();
     if bg != Color32::TRANSPARENT {
         painter.rect_filled(rect, cr, bg);
-    }
-    if border != Color32::TRANSPARENT {
-        painter.rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
     }
     paint_focus_ring(painter, rect, cr, &resp);
 
@@ -297,23 +287,18 @@ fn draw_axis_toned_button(
         .layout_no_wrap(axis_char.to_owned(), font_id.clone(), axis_color);
     let w = (measure.size().x + sp::L * 2.0).ceil().max(h);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), sense);
-    let (bg, border, fg) = if !enabled {
-        (
-            rgba_glass(26, 31, 43, 150),
-            theme::GLASS_HAIRLINE,
-            GLASS_DISABLED,
-        )
+    let (bg, fg) = if !enabled {
+        (GLASS_FILL_SUBTLE.gamma_multiply(0.6), GLASS_DISABLED)
     } else if resp.is_pointer_button_down_on() {
-        (GLASS_BTN_ACTIVE, GLASS_ACCENT, axis_color)
+        (GLASS_FILL_PRESSED, axis_color)
     } else if resp.hovered() {
-        (GLASS_BTN_HOVER, GLASS_ACCENT, axis_color)
+        (GLASS_FILL_HOVER, axis_color)
     } else {
-        (GLASS_BTN_BG, GLASS_BTN_STROKE, axis_color)
+        (GLASS_FILL_SUBTLE, axis_color)
     };
     let cr = CornerRadius::same(radius::CTRL);
     let painter = ui.painter();
     painter.rect_filled(rect, cr, bg);
-    painter.rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
     paint_focus_ring(painter, rect, cr, &resp);
 
     let galley = painter.layout_no_wrap(axis_char.to_owned(), font_id, fg);
@@ -1216,12 +1201,17 @@ fn draw_material_slot_editor(
         .unwrap_or(&[]);
 
     let empty_lbl = lang.pick("비어 있음", "Empty", "なし");
+    let current_choice = (obj.material_item_key != 0)
+        .then(|| {
+            choices
+                .iter()
+                .find(|m| m.vase_flower_row_id == obj.material_item_key)
+        })
+        .flatten();
     let current_name: &str = if obj.material_item_key == 0 {
         empty_lbl
     } else {
-        choices
-            .iter()
-            .find(|m| m.vase_flower_row_id == obj.material_item_key)
+        current_choice
             .map(|m| m.name.as_str())
             .unwrap_or_else(|| lang.pick("알 수 없는 재질", "Unknown Material", "不明なアイテム"))
     };
@@ -1231,12 +1221,22 @@ fn draw_material_slot_editor(
     let icon_side = theme::thumb(Thumb::Row);
 
     let popup_id = ui.make_persistent_id("mp_insp_material_popup");
-    let resp = dropdown_box_button(
+    let (resp, lead) = dropdown_box_button_with_lead(
         ui,
         current_name,
         Vec2::new(ui.available_width(), btn_h),
         title,
+        icon_side,
     );
+    if let Some(lead) = lead {
+        paint_choice_lead(
+            ui.painter(),
+            data,
+            lead,
+            current_choice.map(|m| m.icon_id),
+            obj.material_item_key == 0,
+        );
+    }
     if resp.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup_id));
     }
@@ -1256,14 +1256,6 @@ fn draw_material_slot_editor(
                 lang.pick("이름 · 초성 검색...", "Search...", "検索..."),
             );
             ui.add_space(sp::S);
-            if ui
-                .selectable_label(obj.material_item_key == 0, empty_lbl)
-                .clicked()
-            {
-                next_key = Some(0);
-                ui.memory_mut(|m| m.close_popup());
-                return;
-            }
             let q = fold_text(&state.inspector.material_search);
             let filtered: Vec<&MaterialChoiceEntry> = choices
                 .iter()
@@ -1278,39 +1270,27 @@ fn draw_material_slot_editor(
                 })
                 .collect();
 
+            // Row 0 is the "Empty" choice, laid out exactly like the item rows (inside the list,
+            // with a none tile) so it reads as a selectable option, not a header.
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = sp::XS + 1.0;
                 egui::ScrollArea::vertical()
                     .id_salt("mp_insp_material_scroll")
                     .max_height(240.0)
                     .auto_shrink([false, false])
-                    .show_rows(ui, row_h, filtered.len(), |ui, range| {
-                        for choice in &filtered[range] {
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(ui.available_width(), row_h),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.spacing_mut().interact_size.y = theme::control_h(ui);
-                                    draw_icon_tile(
-                                        ui,
-                                        data.icon_atlas,
-                                        data.icon_atlas_texture_id,
-                                        data.frame_index,
-                                        choice.icon_id,
-                                        Vec2::splat(icon_side),
-                                    );
-                                    if ui
-                                        .selectable_label(
-                                            obj.material_item_key == choice.vase_flower_row_id,
-                                            &choice.name,
-                                        )
-                                        .clicked()
-                                    {
-                                        next_key = Some(choice.vase_flower_row_id);
-                                        ui.memory_mut(|m| m.close_popup());
-                                    }
-                                },
-                            );
+                    .show_rows(ui, row_h, filtered.len() + 1, |ui, range| {
+                        for idx in range {
+                            let (key, label, icon) = if idx == 0 {
+                                (0, empty_lbl, None)
+                            } else {
+                                let c = filtered[idx - 1];
+                                (c.vase_flower_row_id, c.name.as_str(), Some(c.icon_id))
+                            };
+                            let selected = obj.material_item_key == key;
+                            if draw_choice_row(ui, data, row_h, icon_side, icon, label, selected) {
+                                next_key = Some(key);
+                                ui.memory_mut(|m| m.close_popup());
+                            }
                         }
                     });
             });
@@ -1513,15 +1493,19 @@ fn draw_aquarium_fish_slot(
     let slot_prefix = lang.pick("슬롯", "Slot", "スロット");
     let empty_lbl = lang.pick("비어 있음", "Empty", "空");
     let unknown_fish = lang.pick("알 수 없는 물고기", "Unknown Fish", "不明な魚");
-    let current_name = if *fish_item_id == 0 {
-        format!("{slot_prefix} {}: {empty_lbl}", slot + 1)
-    } else {
-        catalog
-            .and_then(|c| {
+    let current_fish = (*fish_item_id != 0)
+        .then(|| {
+            catalog.and_then(|c| {
                 c.aquarium_fish
                     .iter()
                     .find(|f| f.item_id == *fish_item_id || f.fish_id == *fish_item_id)
             })
+        })
+        .flatten();
+    let current_name = if *fish_item_id == 0 {
+        format!("{slot_prefix} {}: {empty_lbl}", slot + 1)
+    } else {
+        current_fish
             .map(|f| format!("{slot_prefix} {}: {}", slot + 1, f.name))
             .unwrap_or_else(|| format!("{slot_prefix} {}: {unknown_fish}", slot + 1))
     };
@@ -1540,12 +1524,22 @@ fn draw_aquarium_fish_slot(
                 0.0
             };
             let btn_w = (ui.available_width() - clear_reserve).max(48.0);
-            let resp = dropdown_box_button(
+            let (resp, lead) = dropdown_box_button_with_lead(
                 ui,
                 &current_name,
                 Vec2::new(btn_w, btn_h),
                 lang.pick("물고기 선택", "Select fish", "魚を選択"),
+                icon_side,
             );
+            if let Some(lead) = lead {
+                paint_choice_lead(
+                    ui.painter(),
+                    data,
+                    lead,
+                    current_fish.map(|f| f.icon_id),
+                    *fish_item_id == 0,
+                );
+            }
             if *fish_item_id != 0
                 && frameless_icon_button(
                     ui,
@@ -1610,40 +1604,93 @@ fn draw_aquarium_fish_slot(
                     .id_salt(("mp_aq_fish_scroll", slot))
                     .max_height(220.0)
                     .auto_shrink([false, false])
-                    .show_rows(ui, row_h, list.len(), |ui, range| {
-                        for fish in &list[range] {
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(ui.available_width(), row_h),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    ui.spacing_mut().interact_size.y = theme::control_h(ui);
-                                    draw_icon_tile(
-                                        ui,
-                                        data.icon_atlas,
-                                        data.icon_atlas_texture_id,
-                                        data.frame_index,
-                                        fish.icon_id,
-                                        Vec2::splat(icon_side),
-                                    );
-                                    if ui
-                                        .selectable_label(
-                                            *fish_item_id == fish.item_id,
-                                            format!("{} (S{})", fish.name, fish.size),
-                                        )
-                                        .clicked()
-                                    {
-                                        *fish_item_id = fish.item_id;
-                                        changed = true;
-                                        ui.memory_mut(|m| m.close_popup());
-                                    }
-                                },
-                            );
+                    .show_rows(ui, row_h, list.len() + 1, |ui, range| {
+                        for idx in range {
+                            let (item_id, label, icon) = if idx == 0 {
+                                (0, empty_lbl.to_owned(), None)
+                            } else {
+                                let f = list[idx - 1];
+                                (
+                                    f.item_id,
+                                    format!("{} (S{})", f.name, f.size),
+                                    Some(f.icon_id),
+                                )
+                            };
+                            let selected = *fish_item_id == item_id;
+                            if draw_choice_row(ui, data, row_h, icon_side, icon, &label, selected) {
+                                if *fish_item_id != item_id {
+                                    *fish_item_id = item_id;
+                                    changed = true;
+                                }
+                                ui.memory_mut(|m| m.close_popup());
+                            }
                         }
                     });
             });
         },
     );
     changed
+}
+
+/// Paints the leading icon of a picker field: the chosen item's icon, or the none tile.
+fn paint_choice_lead(
+    painter: &egui::Painter,
+    data: &mut EditorUiContext<'_>,
+    rect: Rect,
+    icon_id: Option<u32>,
+    is_empty: bool,
+) {
+    if is_empty {
+        paint_none_tile(painter, rect);
+    } else {
+        paint_icon_tile(
+            painter,
+            data.icon_atlas,
+            data.icon_atlas_texture_id,
+            data.frame_index,
+            icon_id.unwrap_or(0),
+            rect,
+        );
+    }
+}
+
+/// One picker list row: icon (or none tile when `icon` is `None`) + selectable label.
+/// Returns `true` when clicked.
+fn draw_choice_row(
+    ui: &mut egui::Ui,
+    data: &mut EditorUiContext<'_>,
+    row_h: f32,
+    icon_side: f32,
+    icon: Option<u32>,
+    label: &str,
+    selected: bool,
+) -> bool {
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), row_h),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().interact_size.y = theme::control_h(ui);
+            match icon {
+                Some(icon_id) => {
+                    draw_icon_tile(
+                        ui,
+                        data.icon_atlas,
+                        data.icon_atlas_texture_id,
+                        data.frame_index,
+                        icon_id,
+                        Vec2::splat(icon_side),
+                    );
+                }
+                None => {
+                    let (rect, _) =
+                        ui.allocate_exact_size(Vec2::splat(icon_side), egui::Sense::hover());
+                    paint_none_tile(ui.painter(), rect);
+                }
+            }
+            ui.selectable_label(selected, label).clicked()
+        },
+    )
+    .inner
 }
 
 fn draw_multi_inspector(

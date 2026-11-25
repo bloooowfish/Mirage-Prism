@@ -506,7 +506,9 @@ pub(crate) fn apply_editor_visuals(ctx: &EguiContext) {
     use editor::theme;
 
     let mut visuals = egui::Visuals::dark();
-    visuals.window_fill = theme::GLASS_OVERLAY_BG;
+    // Popups / tooltips sit on top of busy panels; keep them nearly opaque so underlying text
+    // does not bleed through list rows.
+    visuals.window_fill = theme::GLASS_POPUP_BG;
     visuals.panel_fill = theme::GLASS_HUD_BG;
     visuals.faint_bg_color = theme::GLASS_SECTION_BG;
     visuals.extreme_bg_color = theme::GLASS_INPUT_BG;
@@ -519,27 +521,41 @@ pub(crate) fn apply_editor_visuals(ctx: &EguiContext) {
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, theme::GLASS_TEXT);
 
     visuals.widgets.inactive.bg_fill = theme::GLASS_BTN_BG;
-    visuals.widgets.inactive.weak_bg_fill = theme::GLASS_BTN_BG;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, theme::GLASS_BTN_STROKE);
+    // Buttons (weak_bg_fill) are borderless fills; bg_fill stays opaque for checkbox / slider
+    // wells so they remain visible without an outline.
+    visuals.widgets.inactive.weak_bg_fill = theme::GLASS_FILL_SUBTLE;
+    visuals.widgets.inactive.bg_stroke = Stroke::NONE;
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, theme::GLASS_TEXT);
 
     visuals.widgets.hovered.bg_fill = theme::GLASS_BTN_HOVER;
-    visuals.widgets.hovered.weak_bg_fill = theme::GLASS_BTN_HOVER;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, theme::GLASS_ACCENT.gamma_multiply(0.75));
+    visuals.widgets.hovered.weak_bg_fill = theme::GLASS_FILL_HOVER;
+    visuals.widgets.hovered.bg_stroke = Stroke::NONE;
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.2, Color32::WHITE);
 
     visuals.widgets.active.bg_fill = theme::GLASS_BTN_ACTIVE;
-    visuals.widgets.active.weak_bg_fill = theme::GLASS_BTN_ACTIVE;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, theme::GLASS_ACCENT);
+    visuals.widgets.active.weak_bg_fill = theme::GLASS_FILL_PRESSED;
+    visuals.widgets.active.bg_stroke = Stroke::NONE;
     visuals.widgets.active.fg_stroke = Stroke::new(1.5, Color32::WHITE);
 
     visuals.widgets.open.bg_fill = theme::GLASS_BTN_ACTIVE;
-    visuals.widgets.open.weak_bg_fill = theme::GLASS_BTN_ACTIVE;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0, theme::GLASS_ACCENT);
+    visuals.widgets.open.weak_bg_fill = theme::GLASS_FILL_PRESSED;
+    visuals.widgets.open.bg_stroke = Stroke::NONE;
     visuals.widgets.open.fg_stroke = Stroke::new(1.0, Color32::WHITE);
 
-    visuals.selection.bg_fill = theme::GLASS_CARD_SELECTED;
-    visuals.selection.stroke = Stroke::new(1.0, theme::GLASS_ACCENT);
+    // No hover/press growth: an expanded frame gets clipped at card edges (e.g. focused search
+    // fields lose their left edge).
+    for w in [
+        &mut visuals.widgets.noninteractive,
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        w.expansion = 0.0;
+    }
+
+    visuals.selection.bg_fill = theme::GLASS_ACCENT_TINT;
+    visuals.selection.stroke = Stroke::new(1.0, theme::GLASS_ACCENT_TEXT);
 
     ctx.set_visuals(visuals);
     ctx.data_mut(|d| d.insert_temp(egui::Id::new("mp_visuals_applied"), true));

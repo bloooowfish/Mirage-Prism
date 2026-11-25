@@ -12,9 +12,10 @@ use crate::ui::{UiActions, WindowCommand};
 
 use super::icons::{IconKind, paint_icon};
 use super::theme::{
-    self, ButtonTone, GLASS_ACCENT, GLASS_BORDER, GLASS_BTN_STROKE, GLASS_CARD_SELECTED,
-    GLASS_DISABLED, GLASS_HAIRLINE, GLASS_HUD_BG, GLASS_INPUT_BG, GLASS_MUTED, GLASS_OVERLAY_BG,
-    GLASS_ROW_HOVER, GLASS_SECTION_BG, GLASS_TEXT, GLASS_TEXT_DIM, radius, sp,
+    self, ButtonTone, GLASS_ACCENT, GLASS_ACCENT_TEXT, GLASS_ACCENT_TINT, GLASS_ACCENT_TINT_HOVER,
+    GLASS_DISABLED, GLASS_FILL_HOVER, GLASS_FILL_SUBTLE, GLASS_HAIRLINE, GLASS_HUD_BG,
+    GLASS_INPUT_BG, GLASS_MUTED, GLASS_OVERLAY_BG, GLASS_SECTION_BG, GLASS_TEXT, GLASS_TEXT_DIM,
+    radius, sp,
 };
 use super::{
     DEFAULT_FONT_SIZE_PX, EditorUiCommand, EditorUiContext, EditorUiState, FONT_SIZE_PRESETS,
@@ -207,12 +208,6 @@ fn draw_modal_header(ui: &mut egui::Ui, rect: Rect, state: &mut EditorUiState, l
         CornerRadius::same(radius::CARD),
         GLASS_ACCENT.gamma_multiply(0.10),
     );
-    painter.rect_stroke(
-        badge_rect,
-        CornerRadius::same(radius::CARD),
-        Stroke::new(1.0, GLASS_ACCENT.gamma_multiply(0.27)),
-        egui::StrokeKind::Inside,
-    );
     let icon_rect = Rect::from_center_size(
         badge_rect.center(),
         Vec2::splat((badge_side * 0.58).clamp(12.0, 18.0)),
@@ -367,32 +362,25 @@ fn draw_sidebar_tab_button(
     let painter = ui.painter();
     let cr = CornerRadius::same(radius::CARD);
     if selected {
-        painter.rect_filled(rect, cr, GLASS_CARD_SELECTED);
-        painter.rect_stroke(
-            rect,
-            cr,
-            Stroke::new(1.0, GLASS_ACCENT.gamma_multiply(0.55)),
-            egui::StrokeKind::Inside,
-        );
+        let fill = if resp.hovered() {
+            GLASS_ACCENT_TINT_HOVER
+        } else {
+            GLASS_ACCENT_TINT
+        };
+        painter.rect_filled(rect, cr, fill);
         let bar = Rect::from_min_max(
             Pos2::new(rect.left() + 3.0, rect.top() + sp::M),
             Pos2::new(rect.left() + 6.0, rect.bottom() - sp::M),
         );
         painter.rect_filled(bar, CornerRadius::same(radius::CTRL), GLASS_ACCENT);
     } else if resp.hovered() {
-        painter.rect_filled(rect, cr, GLASS_ROW_HOVER);
-        painter.rect_stroke(
-            rect,
-            cr,
-            Stroke::new(1.0, GLASS_BORDER),
-            egui::StrokeKind::Inside,
-        );
+        painter.rect_filled(rect, cr, GLASS_FILL_HOVER);
     }
 
     let icon_center = Pos2::new(rect.left() + 14.0 + icon_side * 0.5, rect.center().y);
     let icon_rect = Rect::from_center_size(icon_center, Vec2::splat(icon_side));
     let icon_color = if selected {
-        GLASS_ACCENT
+        GLASS_ACCENT_TEXT
     } else if resp.hovered() {
         GLASS_TEXT
     } else {
@@ -401,7 +389,7 @@ fn draw_sidebar_tab_button(
     paint_icon(painter, icon_rect, tab_icon(tab), icon_color);
 
     let text_color = if selected {
-        Color32::WHITE
+        GLASS_ACCENT_TEXT
     } else if resp.hovered() {
         GLASS_TEXT
     } else {
@@ -576,19 +564,14 @@ fn draw_status_badge(ui: &mut egui::Ui, text: &str, accent: bool) {
         (galley.size().y + sp::M).max(theme::control_h(ui)),
     );
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let (bg, border, fg) = if accent {
-        (
-            GLASS_CARD_SELECTED,
-            GLASS_ACCENT.gamma_multiply(0.75),
-            Color32::WHITE,
-        )
+    let (bg, fg) = if accent {
+        (GLASS_ACCENT_TINT, GLASS_ACCENT_TEXT)
     } else {
-        (GLASS_INPUT_BG, GLASS_BTN_STROKE, GLASS_TEXT_DIM)
+        (GLASS_FILL_SUBTLE, GLASS_TEXT_DIM)
     };
     let cr = CornerRadius::same(radius::CTRL);
     let painter = ui.painter();
     painter.rect_filled(rect, cr, bg);
-    painter.rect_stroke(rect, cr, Stroke::new(1.0, border), egui::StrokeKind::Inside);
     painter.galley(
         Pos2::new(
             rect.center().x - galley.size().x * 0.5,
@@ -1254,19 +1237,25 @@ fn draw_scale_and_font_card(
             );
 
             ui.add_space(sp::M);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(sp::M, sp::S);
-                for preset in FONT_SIZE_PRESETS {
-                    let label = format!("{preset:.0}px");
-                    let selected = (next_px - preset).abs() < 0.25;
-                    if theme::toned_button(ui, &label, ButtonTone::Secondary, selected, true)
-                        .clicked()
-                    {
-                        next_px = preset;
-                        font_changed = true;
-                    }
-                }
-            });
+            let font_labels: Vec<(f32, String)> = FONT_SIZE_PRESETS
+                .iter()
+                .map(|&p| (p, format!("{p:.0}px")))
+                .collect();
+            let font_items: Vec<(f32, &str, &str)> = font_labels
+                .iter()
+                .map(|(v, l)| (*v, l.as_str(), ""))
+                .collect();
+            // Snap the live value onto a preset so the matching segment highlights; a custom
+            // (slider) value matches nothing.
+            let mut font_pick = FONT_SIZE_PRESETS
+                .iter()
+                .copied()
+                .find(|p| (next_px - p).abs() < 0.25)
+                .unwrap_or(f32::NAN);
+            if theme::segmented(ui, &mut font_pick, &font_items) {
+                next_px = font_pick;
+                font_changed = true;
+            }
             if font_changed {
                 state.set_font_size_px(next_px);
                 apply_font_size_to_context(ui.ctx(), state.font_size_px);
@@ -1281,35 +1270,42 @@ fn draw_scale_and_font_card(
             );
             ui.add_space(sp::S);
             let auto_lbl = lang.pick("자동", "Auto", "自動");
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(sp::M, sp::S);
-                for (val, preset_label) in UI_SCALE_PRESETS {
-                    let selected = match (state.ui_scale_override, val) {
-                        (None, None) => true,
-                        (Some(a), Some(b)) => (a - b).abs() < 0.01,
-                        _ => false,
-                    };
-                    let dynamic_label = if val.is_none() {
-                        format!("{auto_lbl} ({:.0}%)", effective_ppp * 100.0)
-                    } else {
-                        preset_label.to_owned()
-                    };
-                    if theme::toned_button(
-                        ui,
-                        &dynamic_label,
-                        ButtonTone::Secondary,
-                        selected,
-                        true,
+            // "Auto (N%)" must show what Auto *would* resolve to, not the current override.
+            let auto_ppp = crate::settings::compute_effective_ppp(
+                args.display.width,
+                args.display.height,
+                dpi_scale,
+                None,
+            );
+            let auto_label = format!("{auto_lbl} ({:.0}%)", auto_ppp * 100.0);
+            let scale_items: Vec<(Option<f32>, &str, &str)> = UI_SCALE_PRESETS
+                .iter()
+                .map(|&(val, label)| {
+                    (
+                        val,
+                        if val.is_none() {
+                            auto_label.as_str()
+                        } else {
+                            label
+                        },
+                        "",
                     )
-                    .clicked()
-                    {
-                        state.ui_scale_override = val;
-                        args.actions
-                            .editor_commands
-                            .push(EditorUiCommand::SetUiScale(val));
-                    }
-                }
-            });
+                })
+                .collect();
+            let mut scale_pick = match state.ui_scale_override {
+                None => None,
+                Some(cur) => UI_SCALE_PRESETS
+                    .iter()
+                    .filter_map(|(v, _)| *v)
+                    .find(|v| (v - cur).abs() < 0.01)
+                    .map_or(Some(cur), Some),
+            };
+            if theme::segmented(ui, &mut scale_pick, &scale_items) {
+                state.ui_scale_override = scale_pick;
+                args.actions
+                    .editor_commands
+                    .push(EditorUiCommand::SetUiScale(scale_pick));
+            }
 
             ui.add_space(sp::M);
             let info_text = match lang {
@@ -1691,13 +1687,7 @@ fn draw_keycap_badge(ui: &mut egui::Ui, text: &str) {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let cr = CornerRadius::same(radius::CTRL);
     let painter = ui.painter();
-    painter.rect_filled(rect, cr, GLASS_INPUT_BG);
-    painter.rect_stroke(
-        rect,
-        cr,
-        Stroke::new(1.0, GLASS_BTN_STROKE),
-        egui::StrokeKind::Inside,
-    );
+    painter.rect_filled(rect, cr, GLASS_FILL_SUBTLE);
     painter.galley(
         Pos2::new(
             rect.center().x - galley.size().x * 0.5,

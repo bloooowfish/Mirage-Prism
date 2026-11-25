@@ -24,9 +24,9 @@ use super::top_bar::{draw_slot_counter, draw_zone_pill};
 use super::validation_text::{format_object_issues_tooltip, format_report_summary_tooltip};
 use super::{
     EditorUiCommand, EditorUiContext, EditorUiState, GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER,
-    GLASS_CARD_SELECTED, GLASS_DANGER, GLASS_MUTED, GLASS_OK, GLASS_TEXT, OutlinerDrawerState,
-    OutlinerFilter, OutlinerSort, clamp_font_size, draw_icon_tile, matches_folded_query,
-    resolve_object_name, rgba_glass,
+    GLASS_DANGER, GLASS_MUTED, GLASS_OK, GLASS_TEXT, OutlinerDrawerState, OutlinerFilter,
+    OutlinerSort, clamp_font_size, draw_icon_tile, matches_folded_query, resolve_object_name,
+    rgba_glass,
 };
 
 pub const OUTLINER_ROW_SPACING_Y: f32 = 1.0;
@@ -199,10 +199,29 @@ fn draw_outliner_drawer_impl(
 
     refresh_visible_rows_cache(state, data, objects, groups, scope);
     let rows = std::mem::take(&mut state.outliner.cached_rows);
+    // Draw the list inside a fixed slot so any horizontal overflow from rows or the scroll
+    // area cannot widen the parent's max_rect (which would push the footer's right-aligned
+    // zone pill past the card clip).
+    let (list_slot, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), list_h), Sense::hover());
+    let mut list_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(list_slot)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    list_ui.set_clip_rect(ui.clip_rect().intersect(list_slot));
     let list = if rows.is_empty() {
-        draw_outliner_empty_state(ui, state, list_h, lang)
+        draw_outliner_empty_state(&mut list_ui, state, list_h, lang)
     } else {
-        draw_outliner_row_list(ui, &rows, list_h, font_size, state, data, commands)
+        draw_outliner_row_list(
+            &mut list_ui,
+            &rows,
+            list_h,
+            font_size,
+            state,
+            data,
+            commands,
+        )
     };
     state.outliner.cached_rows = rows;
 
@@ -495,15 +514,17 @@ enum ValidationBadgeKind {
     Error(usize),
 }
 
+/// Paints the badge glyph so its visual height is roughly `extent` (normally the digit cap height
+/// of the adjacent count text) centred on `center`.
 fn paint_validation_badge_icon(
     painter: &egui::Painter,
     center: Pos2,
-    side: f32,
+    extent: f32,
     kind: ValidationBadgeKind,
     color: Color32,
 ) {
-    let r = (side * 0.28).clamp(3.6, 6.2);
-    let stroke_w = (side * 0.095).clamp(1.5, 2.1);
+    let r = (extent * 0.62).clamp(3.0, 6.2);
+    let stroke_w = (extent * 0.17).clamp(1.25, 1.8);
     let stroke = Stroke::new(stroke_w, color);
     match kind {
         ValidationBadgeKind::Valid => {
@@ -553,6 +574,23 @@ fn paint_validation_badge_icon(
     }
 }
 
+/// Vertical ink extent `(top, bottom)` of all visible glyphs, relative to the galley origin.
+pub(crate) fn galley_ink_span_y(galley: &egui::Galley) -> Option<(f32, f32)> {
+    let mut top = f32::INFINITY;
+    let mut bottom = f32::NEG_INFINITY;
+    for row in &galley.rows {
+        for glyph in &row.glyphs {
+            if glyph.uv_rect.size.y <= 0.0 {
+                continue;
+            }
+            let t = glyph.pos.y + glyph.uv_rect.offset.y;
+            top = top.min(t);
+            bottom = bottom.max(t + glyph.uv_rect.size.y);
+        }
+    }
+    (top.is_finite() && bottom > top).then_some((top, bottom))
+}
+
 fn draw_validation_footer_badge(
     ui: &mut egui::Ui,
     lang: UiLanguage,
@@ -561,7 +599,7 @@ fn draw_validation_footer_badge(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let scope = data.session.active_scope();
-    let (kind, fg, bg, border) = if report.has_errors() {
+    let (kind, fg, bg) = if report.has_errors() {
         let count = if report.error_object_count > 0 {
             report.error_object_count
         } else {
@@ -570,8 +608,7 @@ fn draw_validation_footer_badge(
         (
             ValidationBadgeKind::Error(count),
             GLASS_DANGER,
-            rgba_glass(72, 24, 28, 190),
-            rgba_glass(235, 92, 92, 130),
+            rgba_glass(72, 24, 28, 120),
         )
     } else if report.warning_object_count > 0 || report.total_warnings > 0 {
         let count = if report.warning_object_count > 0 {
@@ -582,15 +619,13 @@ fn draw_validation_footer_badge(
         (
             ValidationBadgeKind::Warning(count),
             GLASS_AMBER,
-            rgba_glass(68, 50, 20, 190),
-            rgba_glass(245, 185, 76, 130),
+            rgba_glass(68, 50, 20, 120),
         )
     } else {
         (
             ValidationBadgeKind::Valid,
             GLASS_OK,
-            rgba_glass(24, 58, 36, 175),
-            rgba_glass(108, 212, 138, 110),
+            rgba_glass(24, 58, 36, 110),
         )
     };
     let active = data.show_validation_highlights;
@@ -598,56 +633,56 @@ fn draw_validation_footer_badge(
     let eff_bg = if active {
         bg
     } else {
-        rgba_glass(24, 28, 38, 140)
+        rgba_glass(24, 28, 38, 110)
     };
-    let eff_border = if active { border } else { GLASS_BORDER };
 
-    let side = theme::control_h(ui);
+    // Size the badge to the small text row (like the adjacent "595 / 600" label) instead of a
+    // full control height, so it reads as an inline status chip rather than a button.
+    let font_id = TextStyle::Small.resolve(ui.style());
     let count_galley = match kind {
         ValidationBadgeKind::Valid => None,
-        ValidationBadgeKind::Warning(count) | ValidationBadgeKind::Error(count) => {
-            let font_id = TextStyle::Small.resolve(ui.style());
-            Some(
-                ui.painter()
-                    .layout_no_wrap(count.to_string(), font_id, eff_fg),
-            )
-        }
+        ValidationBadgeKind::Warning(count) | ValidationBadgeKind::Error(count) => Some(
+            ui.painter()
+                .layout_no_wrap(count.to_string(), font_id.clone(), eff_fg),
+        ),
     };
-    let size = match &count_galley {
-        Some(galley) => Vec2::new(side + galley.size().x + 4.0, side),
-        None => Vec2::splat(side),
+    let text_row_h = ui.fonts(|f| f.row_height(&font_id));
+    let badge_h = (text_row_h + 4.0).round().min(theme::control_h(ui));
+    let (ink_top, ink_bottom) = count_galley
+        .as_ref()
+        .and_then(|g| galley_ink_span_y(g))
+        .unwrap_or((text_row_h * 0.22, text_row_h * 0.78));
+    let ink_h = (ink_bottom - ink_top).max(5.0);
+    let icon_w = (ink_h * 1.15).ceil();
+    let pad_x = theme::sp::S + 1.0;
+    let gap = 3.0;
+    let width = match &count_galley {
+        Some(galley) => pad_x + icon_w + gap + galley.size().x + pad_x,
+        None => pad_x * 2.0 + icon_w,
     };
 
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width.ceil(), badge_h), Sense::click());
     let hovered = resp.hovered();
     let draw_bg = if hovered {
-        eff_bg.gamma_multiply(1.18)
+        eff_bg.gamma_multiply(1.25)
     } else {
         eff_bg
     };
-    let draw_border = if hovered { eff_fg } else { eff_border };
 
+    // Optical centring: the count text keeps the same line-box centring as the adjacent
+    // "595 / 600" label (so both share a baseline), while the chip background and the icon are
+    // centred on the digits' ink box instead of the line box (which carries descender space).
+    let line_top = rect.center().y - text_row_h * 0.5;
+    let ink_center_y = line_top + (ink_top + ink_bottom) * 0.5;
+    let chip = rect.translate(Vec2::new(0.0, (ink_center_y - rect.center().y).round()));
     let painter = ui.painter();
-    painter.rect(
-        rect,
-        CornerRadius::same(theme::radius::CTRL),
-        draw_bg,
-        Stroke::new(1.0, draw_border),
-        StrokeKind::Inside,
-    );
+    painter.rect_filled(chip, CornerRadius::same(theme::radius::CTRL), draw_bg);
 
-    let icon_center = if count_galley.is_some() {
-        Pos2::new(rect.left() + side * 0.5, rect.center().y)
-    } else {
-        rect.center()
-    };
-    paint_validation_badge_icon(painter, icon_center, side, kind, eff_fg);
+    let icon_center = Pos2::new(rect.left() + pad_x + icon_w * 0.5, ink_center_y);
+    paint_validation_badge_icon(painter, icon_center, ink_h, kind, eff_fg);
 
     if let Some(galley) = count_galley {
-        let text_pos = Pos2::new(
-            rect.left() + side - 1.0,
-            rect.center().y - galley.size().y * 0.5,
-        );
+        let text_pos = Pos2::new(rect.left() + pad_x + icon_w + gap, line_top);
         painter.galley(text_pos, galley, eff_fg);
     }
 
@@ -818,7 +853,7 @@ fn draw_filter_segments(
             let selected = *current == flt;
             let count_galley = (count > 0).then(|| {
                 let col = if selected {
-                    Color32::WHITE
+                    theme::GLASS_ACCENT_TEXT
                 } else {
                     tint.unwrap_or(theme::GLASS_TEXT_DIM)
                 };
@@ -832,29 +867,26 @@ fn draw_filter_segments(
             };
             let w = (pad_x * 2.0 + content_w).ceil().max(h);
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-            let (bg, border, icon_fg) = if selected {
-                (
-                    GLASS_CARD_SELECTED,
-                    GLASS_ACCENT,
-                    tint.unwrap_or(Color32::WHITE),
-                )
+            let (bg, icon_fg) = if selected {
+                let bg = if resp.hovered() {
+                    theme::GLASS_ACCENT_TINT_HOVER
+                } else {
+                    theme::GLASS_ACCENT_TINT
+                };
+                (bg, tint.unwrap_or(theme::GLASS_ACCENT_TEXT))
+            } else if resp.is_pointer_button_down_on() {
+                (theme::GLASS_FILL_PRESSED, tint.unwrap_or(GLASS_TEXT))
             } else if resp.hovered() {
-                (
-                    theme::GLASS_BTN_HOVER,
-                    theme::GLASS_BTN_STROKE,
-                    tint.unwrap_or(GLASS_TEXT),
-                )
+                (theme::GLASS_FILL_HOVER, tint.unwrap_or(GLASS_TEXT))
             } else {
                 (
-                    theme::GLASS_INPUT_BG,
-                    theme::GLASS_INPUT_STROKE,
+                    theme::GLASS_FILL_SUBTLE,
                     tint.unwrap_or(theme::GLASS_TEXT_DIM),
                 )
             };
             let cr = filter_segment_corner(idx, len);
             let painter = ui.painter();
             painter.rect_filled(rect, cr, bg);
-            painter.rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
             if resp.has_focus() {
                 painter.rect_stroke(
                     rect,
@@ -1214,7 +1246,7 @@ pub(crate) fn draw_group_row(
                 ui.painter().rect_filled(
                     row_rect,
                     CornerRadius::same(theme::radius::CTRL),
-                    GLASS_CARD_SELECTED,
+                    theme::GLASS_ACCENT_TINT,
                 );
                 theme::paint_left_accent_bar(ui.painter(), row_rect, GLASS_ACCENT);
             } else if row_hovered {
@@ -1249,13 +1281,15 @@ pub(crate) fn draw_group_row(
             }
 
             let state_count = usize::from(group.hidden) + usize::from(group.locked);
-            let right_reserve = if row_hovered {
-                btn_side * 3.0 + 12.0
-            } else if state_count > 0 {
-                state_count as f32 * (btn_side + 2.0) + 6.0
-            } else {
-                4.0
-            };
+            let trailing_pad = ui.spacing().item_spacing.x + theme::sp::S;
+            let right_reserve = trailing_pad
+                + if row_hovered {
+                    btn_side * 3.0 + theme::sp::XS * 3.0
+                } else if state_count > 0 {
+                    state_count as f32 * (btn_side + theme::sp::XS)
+                } else {
+                    0.0
+                };
             let title_w = (ui.available_width() - right_reserve).max(40.0);
             let title = format!("{} ({})", group.name, member_ids.len());
             let title_col = if group.hidden {
@@ -1420,7 +1454,7 @@ pub(crate) fn draw_object_row(
                 ui.painter().rect_filled(
                     row_rect,
                     CornerRadius::same(theme::radius::CTRL),
-                    GLASS_CARD_SELECTED,
+                    theme::GLASS_ACCENT_TINT,
                 );
                 theme::paint_left_accent_bar(ui.painter(), row_rect, GLASS_ACCENT);
             } else if row_hovered {
@@ -1466,16 +1500,19 @@ pub(crate) fn draw_object_row(
             }
 
             let state_count = usize::from(obj.hidden) + usize::from(obj.locked);
-            let right_reserve = if row_hovered {
-                let trash_w = target
-                    .batch_count
-                    .map_or(btn_side, |n| measure_trash_badge_width(ui, n, btn_side));
-                btn_side * 2.0 + trash_w + 10.0
-            } else if state_count > 0 {
-                state_count as f32 * (btn_side + 2.0) + 6.0
-            } else {
-                4.0
-            };
+            // Trailing cluster = item spacing before it + its own leading `sp::S` pad + widgets.
+            let trailing_pad = ui.spacing().item_spacing.x + theme::sp::S;
+            let right_reserve = trailing_pad
+                + if row_hovered {
+                    let trash_w = target
+                        .batch_count
+                        .map_or(btn_side, |n| measure_trash_badge_width(ui, n, btn_side));
+                    btn_side * 2.0 + trash_w + theme::sp::XS * 3.0
+                } else if state_count > 0 {
+                    state_count as f32 * (btn_side + theme::sp::XS)
+                } else {
+                    0.0
+                };
             let text_w = (ui.available_width() - right_reserve).max(40.0);
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(text_w, btn_side), Sense::click());
             let text_col = if obj.hidden {
@@ -1600,35 +1637,20 @@ fn draw_trash_badge_button(
     let w = (side + measure.size().x + 4.0).ceil();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, side), sense);
 
-    let (bg, border, fg) = if !actual_enabled {
-        (
-            Color32::TRANSPARENT,
-            Color32::TRANSPARENT,
-            theme::GLASS_DISABLED,
-        )
+    let (bg, fg) = if !actual_enabled {
+        (Color32::TRANSPARENT, theme::GLASS_DISABLED)
     } else if resp.is_pointer_button_down_on() {
-        (
-            theme::GLASS_DANGER_ACTIVE_BG,
-            GLASS_DANGER,
-            theme::GLASS_DANGER_TEXT,
-        )
+        (theme::GLASS_DANGER_TINT_PRESSED, theme::GLASS_DANGER_TEXT)
     } else if resp.hovered() {
-        (
-            theme::GLASS_DANGER_BG,
-            GLASS_DANGER.gamma_multiply(0.75),
-            GLASS_DANGER,
-        )
+        (theme::GLASS_DANGER_TINT_HOVER, GLASS_DANGER)
     } else {
-        (Color32::TRANSPARENT, Color32::TRANSPARENT, GLASS_MUTED)
+        (Color32::TRANSPARENT, GLASS_MUTED)
     };
 
     let cr = CornerRadius::same(theme::radius::CTRL);
     let painter = ui.painter();
     if bg != Color32::TRANSPARENT {
         painter.rect_filled(rect, cr, bg);
-    }
-    if border != Color32::TRANSPARENT {
-        painter.rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
     }
     if resp.has_focus() {
         painter.rect_stroke(

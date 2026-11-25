@@ -1,8 +1,6 @@
 use std::collections::HashMap;
 
-use egui::{
-    Color32, CornerRadius, PopupCloseBehavior, Pos2, RichText, Sense, Stroke, StrokeKind, Vec2,
-};
+use egui::{Color32, CornerRadius, PopupCloseBehavior, Pos2, RichText, Sense, Vec2};
 
 use crate::catalog::types::FixtureSlotKind;
 use crate::db::StoredHouseExterior;
@@ -547,26 +545,19 @@ fn draw_compact_segmented_row(
                     .layout_no_wrap(label.to_owned(), font.clone(), super::GLASS_TEXT);
             let w = (measure.size().x + pad_x * 2.0).ceil().max(h);
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-            let (bg, border, fg) = if selected {
-                (theme::GLASS_CARD_SELECTED, GLASS_ACCENT, Color32::WHITE)
+            let (bg, fg) = if selected {
+                let bg = if resp.hovered() {
+                    theme::GLASS_ACCENT_TINT_HOVER
+                } else {
+                    theme::GLASS_ACCENT_TINT
+                };
+                (bg, theme::GLASS_ACCENT_TEXT)
             } else if resp.is_pointer_button_down_on() {
-                (
-                    theme::GLASS_BTN_ACTIVE,
-                    theme::GLASS_BTN_STROKE,
-                    Color32::WHITE,
-                )
+                (theme::GLASS_FILL_PRESSED, Color32::WHITE)
             } else if resp.hovered() {
-                (
-                    theme::GLASS_BTN_HOVER,
-                    theme::GLASS_BTN_STROKE,
-                    super::GLASS_TEXT,
-                )
+                (theme::GLASS_FILL_HOVER, super::GLASS_TEXT)
             } else {
-                (
-                    theme::GLASS_INPUT_BG,
-                    theme::GLASS_INPUT_STROKE,
-                    theme::GLASS_TEXT_DIM,
-                )
+                (theme::GLASS_FILL_SUBTLE, theme::GLASS_TEXT_DIM)
             };
             let cr = CornerRadius {
                 nw: if idx == 0 { r } else { 0 },
@@ -576,7 +567,6 @@ fn draw_compact_segmented_row(
             };
             let painter = ui.painter();
             painter.rect_filled(rect, cr, bg);
-            painter.rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
             let galley = painter.layout_no_wrap(label.to_owned(), font.clone(), fg);
             let pos = Pos2::new(
                 rect.center().x - galley.size().x * 0.5,

@@ -53,9 +53,8 @@ pub(crate) const fn rgba_glass(r: u8, g: u8, b: u8, a: u8) -> Color32 {
 }
 
 pub(crate) use self::theme::{
-    GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER, GLASS_BTN_ACTIVE, GLASS_BTN_BG, GLASS_BTN_HOVER,
-    GLASS_BTN_STROKE, GLASS_CARD_SELECTED, GLASS_DANGER, GLASS_MUTED, GLASS_OK, GLASS_PLACEHOLDER,
-    GLASS_TEXT,
+    GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER, GLASS_BTN_BG, GLASS_BTN_HOVER, GLASS_BTN_STROKE,
+    GLASS_DANGER, GLASS_MUTED, GLASS_OK, GLASS_PLACEHOLDER, GLASS_TEXT,
 };
 
 pub const DEFAULT_FONT_SIZE_PX: f32 = 14.0;
@@ -64,12 +63,10 @@ pub const MAX_FONT_SIZE_PX: f32 = 20.0;
 pub const PANEL_FONT_SCALE: f32 = 0.86;
 pub const FONT_SIZE_PRESETS: [f32; 4] = [12.0, 14.0, 16.0, 18.0];
 pub const DEFAULT_UI_SCALE_OVERRIDE: Option<f32> = None;
-pub const UI_SCALE_PRESETS: [(Option<f32>, &str); 8] = [
+pub const UI_SCALE_PRESETS: [(Option<f32>, &str); 6] = [
     (None, "자동"),
     (Some(1.0), "100%"),
-    (Some(1.125), "112.5%"),
     (Some(1.25), "125%"),
-    (Some(1.33), "133%"),
     (Some(1.5), "150%"),
     (Some(1.75), "175%"),
     (Some(2.0), "200%"),
@@ -1247,19 +1244,12 @@ fn draw_ghost_hint_pill(
                         ),
                     )
                     .fill(if surface_snap_on {
-                        GLASS_CARD_SELECTED
+                        theme::GLASS_ACCENT_TINT
                     } else {
                         rgba_glass(68, 52, 24, 210)
                     })
-                    .stroke(Stroke::new(
-                        1.0,
-                        if surface_snap_on {
-                            GLASS_ACCENT
-                        } else {
-                            GLASS_AMBER
-                        },
-                    ))
-                    .corner_radius(CornerRadius::same(4))
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(theme::radius::CTRL))
                     .small();
                     if ui.add(snap_btn).on_hover_text(snap_btn_tip).clicked() {
                         commands.push(EditorUiCommand::SetSnapSettings(SnapSettings {
@@ -1339,21 +1329,53 @@ pub(crate) fn draw_icon_tile(
     size: Vec2,
 ) -> Rect {
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let painter = ui.painter();
+    paint_icon_tile(ui.painter(), atlas, tex_id, frame_index, icon_id, rect);
+    rect
+}
+
+/// Paint-only variant of [`draw_icon_tile`] for icons inside another widget's rect.
+pub(crate) fn paint_icon_tile(
+    painter: &egui::Painter,
+    atlas: &mut IconAtlasCache,
+    tex_id: TextureId,
+    frame_index: u64,
+    icon_id: u32,
+    rect: Rect,
+) {
     painter.rect_filled(rect, CornerRadius::same(4), GLASS_PLACEHOLDER);
     if icon_id != 0
         && let Some(uv) = atlas.request_uv(icon_id, frame_index)
     {
         painter.image(tex_id, rect, uv, Color32::WHITE);
     } else {
-        let dot_r = (size.x.min(size.y) * 0.14).max(2.0);
+        let dot_r = (rect.width().min(rect.height()) * 0.14).max(2.0);
         painter.circle_filled(
             rect.center(),
             dot_r,
             Color32::from_rgba_unmultiplied(120, 134, 158, 90),
         );
     }
-    rect
+}
+
+/// "Nothing selected" tile: same footprint as an icon tile, with the red diagonal slash the dye
+/// picker uses for "no dye", so an empty choice reads as a real option rather than a header.
+pub(crate) fn paint_none_tile(painter: &egui::Painter, rect: Rect) {
+    let cr = CornerRadius::same(4);
+    painter.rect_filled(rect, cr, GLASS_PLACEHOLDER);
+    painter.rect_stroke(
+        rect,
+        cr,
+        Stroke::new(1.0, theme::GLASS_HAIRLINE),
+        egui::StrokeKind::Inside,
+    );
+    let inset = (rect.width().min(rect.height()) * 0.18).max(2.0);
+    painter.line_segment(
+        [
+            Pos2::new(rect.left() + inset, rect.bottom() - inset),
+            Pos2::new(rect.right() - inset, rect.top() + inset),
+        ],
+        Stroke::new(1.5, GLASS_DANGER.gamma_multiply(0.85)),
+    );
 }
 
 pub(crate) fn resolve_object_name(

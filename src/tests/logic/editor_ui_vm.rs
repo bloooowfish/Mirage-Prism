@@ -2063,9 +2063,7 @@ fn default_ui_scale_is_auto_and_presets_updated() {
         [
             (None, "자동"),
             (Some(1.0), "100%"),
-            (Some(1.125), "112.5%"),
             (Some(1.25), "125%"),
-            (Some(1.33), "133%"),
             (Some(1.5), "150%"),
             (Some(1.75), "175%"),
             (Some(2.0), "200%"),
@@ -5260,8 +5258,14 @@ fn theme_tokens_and_sizing_contract() {
         (theme::GLASS_HAIRLINE, 16),
         (theme::GLASS_ROW_HOVER, 14),
         (theme::GLASS_DANGER_BG, 228),
-        (theme::GLASS_DANGER_HOVER_BG, 238),
-        (theme::GLASS_DANGER_ACTIVE_BG, 246),
+        (theme::GLASS_FILL_SUBTLE, 13),
+        (theme::GLASS_FILL_HOVER, 26),
+        (theme::GLASS_FILL_PRESSED, 36),
+        (theme::GLASS_ACCENT_TINT, 46),
+        (theme::GLASS_ACCENT_TINT_HOVER, 64),
+        (theme::GLASS_DANGER_TINT, 30),
+        (theme::GLASS_DANGER_TINT_HOVER, 52),
+        (theme::GLASS_DANGER_TINT_PRESSED, 70),
     ] {
         assert_eq!(color.a(), expected_alpha);
     }
@@ -5318,8 +5322,8 @@ fn theme_frames_and_control_height_contract() {
     );
 
     let selected = theme::selected_section_frame();
-    assert_eq!(selected.fill, theme::GLASS_CARD_SELECTED);
-    assert_eq!(selected.stroke.color, theme::GLASS_ACCENT);
+    assert_eq!(selected.fill, theme::GLASS_ACCENT_TINT);
+    assert_eq!(selected.stroke, egui::Stroke::NONE);
 
     let inset = theme::inset_frame();
     assert_eq!(inset.fill, theme::GLASS_INPUT_BG);
@@ -5437,6 +5441,16 @@ fn theme_shared_widgets_render_and_interact_cleanly() {
 
                         theme::labeled_row(ui, "Offset", 60.0, |ui, width| {
                             theme::apply_recessed_input_visuals(ui);
+                            assert_eq!(ui.visuals().widgets.hovered.expansion, 0.0);
+                            assert_eq!(ui.visuals().widgets.active.expansion, 0.0);
+                            assert_eq!(
+                                ui.visuals().widgets.hovered.bg_stroke.color,
+                                theme::GLASS_BTN_STROKE
+                            );
+                            assert_eq!(
+                                ui.visuals().widgets.active.bg_stroke.color,
+                                theme::GLASS_ACCENT
+                            );
                             let mut text = String::from("0.25");
                             ui.add(egui::TextEdit::singleline(&mut text).desired_width(width));
                         });
@@ -5774,4 +5788,112 @@ fn outliner_d4_hover_buttons_emit_batch_and_single_commands() {
         cmds_unsel_del.contains(&EditorUiCommand::DeleteObjects(vec![id3])),
         "expected DeleteObjects([id3]) when clicking Trash on unselected row, got {cmds_unsel_del:?}"
     );
+}
+
+#[test]
+fn outliner_rows_and_footer_stay_inside_card_width() {
+    let (_tmp, repo, mut session) = setup_test_session("outliner_width_overflow");
+    for i in 0..40u32 {
+        let _ = session.spawn_object(
+            (i + 1) as u16,
+            1001 + i,
+            Transform3D::default(),
+            100 + u64::from(i),
+        );
+    }
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let report = crate::editor::validation::ValidationReport {
+        error_object_count: 13,
+        total_errors: 13,
+        ..Default::default()
+    };
+    for font_px in [12.0f32, 14.0, 16.0, 18.0] {
+        let inner = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(231.0, 300.0));
+        let ctx = egui::Context::default();
+        let mut ui_state = EditorUiState::new();
+        ui_state.set_font_size_px(font_px);
+        let mut measured = None;
+        let mut list_ui_right = 0.0;
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                ..Default::default()
+            },
+            |egui_ctx| {
+                apply_font_size_to_context(egui_ctx, font_px);
+                let mut data = EditorUiContext {
+                    session: &session,
+                    repo: &repo,
+                    designs: &[],
+                    armed_design_info: None,
+                    catalog: None,
+                    catalog_state: &catalog_state,
+                    icon_atlas: &mut atlas,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: 1,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Select,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings::default(),
+                    active_ghost: None,
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    validation: Some(&report),
+                    show_validation_highlights: true,
+                    strict_vanilla_validation: false,
+                    auto_attach_wall_mounted: true,
+                    dpi_scale: 1.0,
+                    status_toast: None,
+                    gizmo_overlay: None,
+                };
+                let mut cmds = Vec::new();
+                egui::CentralPanel::default().show(egui_ctx, |ui| {
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(inner)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    child.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                    crate::ui::editor::apply_panel_compact_style(child.style_mut(), font_px);
+                    measured = Some(draw_outliner_drawer_measured(
+                        &mut child,
+                        &mut ui_state,
+                        &mut data,
+                        &mut cmds,
+                    ));
+                    list_ui_right = child.min_rect().right();
+                });
+            },
+        );
+        let m = measured.unwrap();
+        for (name, right) in [
+            ("header", m.header.right()),
+            ("list", m.list.right()),
+            ("footer", m.footer.right()),
+            ("card content", list_ui_right),
+        ] {
+            assert!(
+                right <= inner.right() + 0.5,
+                "outliner {name} overflows card at {font_px}px: right={right} > {}",
+                inner.right()
+            );
+        }
+    }
+}
+
+#[test]
+fn preset_menu_keeps_shortcuts_out_of_labels() {
+    use crate::ui::editor::top_bar::preset_menu_entries;
+    for lang in [UiLanguage::Ko, UiLanguage::En, UiLanguage::Ja] {
+        let entries = preset_menu_entries(lang);
+        assert_eq!(entries.iter().filter(|e| e.is_none()).count(), 4);
+        for (_, label, shortcut) in entries.iter().flatten() {
+            assert!(
+                !label.contains("Ctrl"),
+                "{lang:?}: shortcut leaked into label {label:?}"
+            );
+            assert!(shortcut.is_empty() || shortcut.starts_with("Ctrl+"));
+        }
+    }
 }

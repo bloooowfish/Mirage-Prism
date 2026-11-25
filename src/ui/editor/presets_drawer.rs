@@ -285,27 +285,23 @@ fn draw_dropdown_toned_button(
     let w = (theme::sp::L * 2.0 + icon_w + galley.size().x + theme::sp::S + chevron_side).ceil();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
 
-    let (bg, border, fg) = if open {
-        (
-            theme::GLASS_CARD_SELECTED,
-            theme::GLASS_ACCENT,
-            Color32::WHITE,
-        )
+    let (bg, fg) = if open {
+        let bg = if resp.hovered() {
+            theme::GLASS_ACCENT_TINT_HOVER
+        } else {
+            theme::GLASS_ACCENT_TINT
+        };
+        (bg, theme::GLASS_ACCENT_TEXT)
     } else if resp.is_pointer_button_down_on() {
-        (theme::GLASS_BTN_ACTIVE, theme::GLASS_ACCENT, Color32::WHITE)
+        (theme::GLASS_FILL_PRESSED, Color32::WHITE)
     } else if resp.hovered() {
-        (theme::GLASS_BTN_HOVER, theme::GLASS_ACCENT, Color32::WHITE)
+        (theme::GLASS_FILL_HOVER, Color32::WHITE)
     } else {
-        (
-            theme::GLASS_BTN_BG,
-            theme::GLASS_BTN_STROKE,
-            theme::GLASS_TEXT,
-        )
+        (theme::GLASS_FILL_SUBTLE, theme::GLASS_TEXT)
     };
     let cr = CornerRadius::same(theme::radius::CTRL);
     let painter = ui.painter();
     painter.rect_filled(rect, cr, bg);
-    painter.rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
     if resp.has_focus() {
         painter.rect_stroke(
             rect,
@@ -916,28 +912,17 @@ fn draw_popup_menu_row(ui: &mut egui::Ui, icon: IconKind, label: &str) -> egui::
     let h = theme::control_h(ui);
     let w = ui.available_width().max(110.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
-    let (bg, border, fg) = if resp.is_pointer_button_down_on() {
-        (theme::GLASS_BTN_ACTIVE, theme::GLASS_BORDER, Color32::WHITE)
+    let (bg, fg) = if resp.is_pointer_button_down_on() {
+        (theme::GLASS_FILL_PRESSED, Color32::WHITE)
     } else if resp.hovered() {
-        (
-            theme::GLASS_ROW_HOVER,
-            theme::GLASS_BORDER,
-            theme::GLASS_TEXT,
-        )
+        (theme::GLASS_FILL_HOVER, theme::GLASS_TEXT)
     } else {
-        (
-            Color32::TRANSPARENT,
-            Color32::TRANSPARENT,
-            theme::GLASS_TEXT,
-        )
+        (Color32::TRANSPARENT, theme::GLASS_TEXT)
     };
     let cr = CornerRadius::same(theme::radius::CTRL);
     let painter = ui.painter();
     if bg != Color32::TRANSPARENT {
         painter.rect_filled(rect, cr, bg);
-    }
-    if border != Color32::TRANSPARENT {
-        painter.rect_stroke(rect, cr, Stroke::new(1.0, border), StrokeKind::Inside);
     }
     let icon_side = (h * 0.62).clamp(10.0, 16.0);
     let icon_rect = Rect::from_center_size(
@@ -1855,8 +1840,8 @@ fn draw_unsaved_modal(
                         RichText::new(lang.pick("저장 안 함", "Don't Save", "保存しない"))
                             .color(theme::GLASS_WARN_TEXT),
                     )
-                    .fill(theme::GLASS_BTN_BG)
-                    .stroke(Stroke::new(1.0, theme::GLASS_BTN_STROKE))
+                    .fill(theme::GLASS_FILL_SUBTLE)
+                    .stroke(Stroke::NONE)
                     .corner_radius(CornerRadius::same(theme::radius::CTRL))
                     .min_size(Vec2::new(0.0, theme::control_h(ui)));
                     if ui.add(dont_save_btn).clicked() {

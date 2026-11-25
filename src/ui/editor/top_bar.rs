@@ -1,4 +1,6 @@
-use egui::{CornerRadius, PopupCloseBehavior, RichText, Stroke, Vec2};
+use egui::{
+    Color32, CornerRadius, PopupCloseBehavior, Pos2, RichText, Sense, Stroke, TextStyle, Vec2,
+};
 
 use crate::editor::transforms::{CoordSpace, SnapSettings};
 use crate::i18n::UiLanguage;
@@ -6,10 +8,11 @@ use crate::scene::ids::ZoneScope;
 use crate::window::arbitration::EditTool;
 
 use super::icons::{IconKind, dropdown_label_button, dropdown_title_button, icon_button};
+use super::theme;
 use super::{
-    EditorUiCommand, EditorUiContext, EditorUiState, GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER,
-    GLASS_BTN_BG, GLASS_BTN_STROKE, GLASS_CARD_SELECTED, GLASS_DANGER, GLASS_MUTED, GLASS_TEXT,
-    LeftDrawerTab, PendingUnsavedAction, ShoppingListFormat, house_size_label, rgba_glass,
+    EditorUiCommand, EditorUiContext, EditorUiState, GLASS_AMBER, GLASS_BORDER, GLASS_DANGER,
+    GLASS_MUTED, GLASS_TEXT, LeftDrawerTab, PendingUnsavedAction, ShoppingListFormat,
+    house_size_label,
 };
 
 const GRID_STEPS: [f32; 5] = [0.05, 0.1, 0.25, 0.5, 1.0];
@@ -51,6 +54,27 @@ pub fn draw_floating_top_left_bar(
             draw_tool_and_snap_controls(ui, lang, data, commands);
         });
     });
+}
+
+pub(crate) fn top_left_pill_rect_id() -> egui::Id {
+    egui::Id::new("mp_hud_top_left_pill_rect")
+}
+
+/// Gap between the top-left pill's outer edge and popups opened from it.
+const PILL_POPUP_GAP: f32 = 4.0;
+
+/// Returns a copy of `resp` whose bottom edge is moved down to the pill's outer edge (+gap), so
+/// `popup_below_widget` opens the menu below the pill instead of overlapping its frame.
+fn below_pill_anchor(ui: &egui::Ui, resp: &egui::Response) -> egui::Response {
+    let mut anchor = resp.clone();
+    if let Some(pill) = ui
+        .ctx()
+        .data(|d| d.get_temp::<egui::Rect>(top_left_pill_rect_id()))
+        && pill.contains(resp.rect.center())
+    {
+        anchor.rect.max.y = anchor.rect.max.y.max(pill.bottom() + PILL_POPUP_GAP);
+    }
+    anchor
 }
 
 fn draw_pill_divider(ui: &mut egui::Ui, font_size_px: f32) {
@@ -96,37 +120,242 @@ fn draw_preset_menu(
     egui::popup_below_widget(
         ui,
         popup_id,
-        &resp,
+        &below_pill_anchor(ui, &resp),
         PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
             draw_preset_menu_contents(ui, state, data, dirty, commands);
         },
     );
 
-    let save_btn = egui::Button::new(
-        RichText::new(lang.pick("저장", "Save", "保存")).color(if dirty {
-            GLASS_AMBER
+    if save_text_button(ui, lang.pick("저장", "Save", "保存"), dirty)
+        .on_hover_text(if dirty {
+            lang.pick(
+                "저장되지 않은 변경 사항 있음 · 저장 (Ctrl+S)",
+                "Unsaved changes · Save (Ctrl+S)",
+                "未保存の変更あり · 保存 (Ctrl+S)",
+            )
         } else {
-            GLASS_TEXT
-        }),
-    )
-    .fill(GLASS_BTN_BG)
-    .stroke(Stroke::new(
-        1.0,
-        if dirty { GLASS_AMBER } else { GLASS_BTN_STROKE },
-    ))
-    .corner_radius(CornerRadius::same(5));
-    if ui
-        .add(save_btn)
-        .on_hover_text(lang.pick(
-            "현재 프리셋 저장 (Ctrl+S)",
-            "Save current preset (Ctrl+S)",
-            "現在のプリセットを保存 (Ctrl+S)",
-        ))
+            lang.pick(
+                "현재 프리셋 저장 (Ctrl+S)",
+                "Save current preset (Ctrl+S)",
+                "現在のプリセットを保存 (Ctrl+S)",
+            )
+        })
         .clicked()
     {
         commands.push(EditorUiCommand::SavePreset);
     }
+}
+
+/// Borderless text button; unsaved state is a small amber dot before the label instead of an
+/// amber outline.
+fn save_text_button(ui: &mut egui::Ui, label: &str, dirty: bool) -> egui::Response {
+    let font = TextStyle::Button.resolve(ui.style());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), GLASS_TEXT);
+    let dot_d = 6.0;
+    let dot_slot = if dirty { dot_d + 5.0 } else { 0.0 };
+    let pad_x = 7.0;
+    let h = (font.size + 8.0).round().max(22.0);
+    let w = (pad_x * 2.0 + dot_slot + galley.size().x).ceil();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let painter = ui.painter();
+    let bg = if resp.is_pointer_button_down_on() {
+        theme::GLASS_FILL_PRESSED
+    } else if resp.hovered() {
+        theme::GLASS_FILL_HOVER
+    } else {
+        Color32::TRANSPARENT
+    };
+    if bg != Color32::TRANSPARENT {
+        painter.rect_filled(rect, CornerRadius::same(theme::radius::CTRL), bg);
+    }
+    if dirty {
+        let c = Pos2::new(rect.left() + pad_x + dot_d * 0.5, rect.center().y);
+        painter.circle_filled(c, dot_d * 0.5, GLASS_AMBER);
+    }
+    let fg = if resp.hovered() {
+        Color32::WHITE
+    } else {
+        GLASS_TEXT
+    };
+    let pos = Pos2::new(
+        rect.left() + pad_x + dot_slot,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    painter.galley(pos, painter.layout_no_wrap(label.to_owned(), font, fg), fg);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PresetMenuAction {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    Duplicate,
+    ImportWorldDb,
+    ImportJson,
+    ExportJson,
+    ShoppingCsv,
+    ShoppingMarkdown,
+    Settings,
+    Exit,
+}
+
+/// One row of the preset file menu: `(action, label, shortcut)`; `None` is a separator.
+pub(crate) type PresetMenuEntry = Option<(PresetMenuAction, &'static str, &'static str)>;
+
+/// Menu rows with the shortcut split into its own right-aligned column so labels never wrap.
+pub(crate) fn preset_menu_entries(lang: UiLanguage) -> [PresetMenuEntry; 16] {
+    use PresetMenuAction as A;
+    [
+        Some((
+            A::New,
+            lang.pick("새 프리셋...", "New Preset...", "新規プリセット..."),
+            "Ctrl+N",
+        )),
+        Some((
+            A::Open,
+            lang.pick("프리셋 열기...", "Open Preset...", "プリセットを開く..."),
+            "Ctrl+1",
+        )),
+        None,
+        Some((A::Save, lang.pick("저장", "Save", "保存"), "Ctrl+S")),
+        Some((
+            A::SaveAs,
+            lang.pick("다른 이름으로 저장...", "Save As...", "名前を付けて保存..."),
+            "Ctrl+Shift+S",
+        )),
+        Some((
+            A::Duplicate,
+            lang.pick(
+                "현재 프리셋 복제",
+                "Duplicate Preset",
+                "現在のプリセットを複製",
+            ),
+            "",
+        )),
+        None,
+        Some((
+            A::ImportWorldDb,
+            lang.pick(
+                "world.db 불러오기...",
+                "Import from world.db...",
+                "world.db から読込...",
+            ),
+            "",
+        )),
+        Some((
+            A::ImportJson,
+            lang.pick("JSON 가져오기...", "Import JSON...", "JSON インポート..."),
+            "",
+        )),
+        Some((
+            A::ExportJson,
+            lang.pick("JSON 내보내기...", "Export JSON...", "JSON エクスポート..."),
+            "",
+        )),
+        None,
+        Some((
+            A::ShoppingCsv,
+            lang.pick(
+                "쇼핑 리스트 (CSV)...",
+                "Shopping List (CSV)...",
+                "買物リスト (CSV)...",
+            ),
+            "",
+        )),
+        Some((
+            A::ShoppingMarkdown,
+            lang.pick(
+                "쇼핑 리스트 (Markdown)...",
+                "Shopping List (Markdown)...",
+                "買物リスト (Markdown)...",
+            ),
+            "",
+        )),
+        None,
+        Some((
+            A::Settings,
+            lang.pick("설정...", "Settings...", "設定..."),
+            "",
+        )),
+        Some((A::Exit, lang.pick("종료", "Exit", "終了"), "")),
+    ]
+}
+
+const MENU_PAD_X: f32 = 8.0;
+const MENU_SHORTCUT_GAP: f32 = 20.0;
+
+fn preset_menu_width(ui: &egui::Ui, entries: &[PresetMenuEntry]) -> f32 {
+    let font = TextStyle::Body.resolve(ui.style());
+    let measure = |s: &str| {
+        if s.is_empty() {
+            0.0
+        } else {
+            ui.painter()
+                .layout_no_wrap(s.to_owned(), font.clone(), GLASS_TEXT)
+                .size()
+                .x
+        }
+    };
+    let content = entries
+        .iter()
+        .flatten()
+        .map(|(_, label, shortcut)| {
+            let sc = measure(shortcut);
+            measure(label)
+                + if sc > 0.0 {
+                    MENU_SHORTCUT_GAP + sc
+                } else {
+                    0.0
+                }
+        })
+        .fold(0.0f32, f32::max);
+    (content + MENU_PAD_X * 2.0).ceil().max(160.0)
+}
+
+/// Flat menu row: transparent until hovered, label left, muted shortcut right, no wrapping.
+fn menu_item(
+    ui: &mut egui::Ui,
+    label: &str,
+    shortcut: &str,
+    color: Color32,
+    width: f32,
+) -> egui::Response {
+    let font = TextStyle::Body.resolve(ui.style());
+    let label_g = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), color);
+    let h = (label_g.size().y + 7.0).round();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, h), Sense::click());
+    let painter = ui.painter();
+    if resp.hovered() {
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(theme::radius::CTRL),
+            theme::GLASS_FILL_HOVER,
+        );
+    }
+    let text_y = rect.center().y - label_g.size().y * 0.5;
+    painter.galley(Pos2::new(rect.left() + MENU_PAD_X, text_y), label_g, color);
+    if !shortcut.is_empty() {
+        let sc_g = painter.layout_no_wrap(shortcut.to_owned(), font, GLASS_MUTED);
+        let x = rect.right() - MENU_PAD_X - sc_g.size().x;
+        painter.galley(Pos2::new(x, text_y), sc_g, GLASS_MUTED);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn menu_separator(ui: &mut egui::Ui, width: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 7.0), Sense::hover());
+    ui.painter().hline(
+        (rect.left() + 4.0)..=(rect.right() - 4.0),
+        rect.center().y.round() + 0.5,
+        Stroke::new(1.0, GLASS_BORDER),
+    );
 }
 
 fn draw_preset_menu_contents(
@@ -136,142 +365,65 @@ fn draw_preset_menu_contents(
     dirty: bool,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let lang = state.ui_lang;
-    ui.set_min_width(210.0);
-    if ui
-        .button(lang.pick(
-            "새 프리셋...  (Ctrl+N)",
-            "New Preset...  (Ctrl+N)",
-            "新規プリセット...  (Ctrl+N)",
-        ))
-        .clicked()
-    {
+    let entries = preset_menu_entries(state.ui_lang);
+    let width = preset_menu_width(ui, &entries);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    ui.set_width(width);
+    let mut picked = None;
+    for entry in &entries {
+        match entry {
+            None => menu_separator(ui, width),
+            Some((action, label, shortcut)) => {
+                let color = if *action == PresetMenuAction::Exit {
+                    GLASS_DANGER
+                } else {
+                    GLASS_TEXT
+                };
+                if menu_item(ui, label, shortcut, color, width).clicked() {
+                    picked = Some(*action);
+                }
+            }
+        }
+    }
+    if let Some(action) = picked {
         ui.memory_mut(|m| m.close_popup());
-        if dirty {
-            state.prompt_unsaved(PendingUnsavedAction::NewPreset);
-        } else {
+        run_preset_menu_action(action, state, data, dirty, commands);
+    }
+}
+
+fn run_preset_menu_action(
+    action: PresetMenuAction,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    dirty: bool,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    use PresetMenuAction as A;
+    match action {
+        A::New if dirty => state.prompt_unsaved(PendingUnsavedAction::NewPreset),
+        A::New => {
             let shell = &data.session.document.shell;
             state.open_new_preset_modal(shell.size, shell.district);
         }
-    }
-    if ui
-        .button(lang.pick(
-            "프리셋 열기...  (Ctrl+1)",
-            "Open Preset...  (Ctrl+1)",
-            "プリセットを開く...  (Ctrl+1)",
-        ))
-        .clicked()
-    {
-        ui.memory_mut(|m| m.close_popup());
-        state.select_tab(LeftDrawerTab::Presets);
-    }
-    ui.separator();
-    if ui
-        .button(lang.pick("저장  (Ctrl+S)", "Save  (Ctrl+S)", "保存  (Ctrl+S)"))
-        .clicked()
-    {
-        ui.memory_mut(|m| m.close_popup());
-        commands.push(EditorUiCommand::SavePreset);
-    }
-    if ui
-        .button(lang.pick(
-            "다른 이름으로 저장...  (Ctrl+Shift+S)",
-            "Save As...  (Ctrl+Shift+S)",
-            "名前を付けて保存...  (Ctrl+Shift+S)",
-        ))
-        .clicked()
-    {
-        ui.memory_mut(|m| m.close_popup());
-        state.open_save_as_modal(&data.session.document.meta.name);
-    }
-    if ui
-        .button(lang.pick(
-            "현재 프리셋 복제",
-            "Duplicate Preset",
-            "現在のプリセットを複製",
-        ))
-        .clicked()
-    {
-        ui.memory_mut(|m| m.close_popup());
-        commands.push(EditorUiCommand::DuplicatePreset(
+        A::Open => state.select_tab(LeftDrawerTab::Presets),
+        A::Save => commands.push(EditorUiCommand::SavePreset),
+        A::SaveAs => state.open_save_as_modal(&data.session.document.meta.name),
+        A::Duplicate => commands.push(EditorUiCommand::DuplicatePreset(
             data.session.document.meta.id.clone(),
-        ));
-    }
-    ui.separator();
-    if ui
-        .button(lang.pick(
-            "world.db 불러오기...",
-            "Import from world.db...",
-            "world.db から読込...",
-        ))
-        .clicked()
-    {
-        ui.memory_mut(|m| m.close_popup());
-        if dirty {
-            state.prompt_unsaved(PendingUnsavedAction::ImportWorldDb);
-        } else {
-            commands.push(EditorUiCommand::BrowseWorldDbFile);
-        }
-    }
-    if ui
-        .button(lang.pick("JSON 가져오기...", "Import JSON...", "JSON インポート..."))
-        .clicked()
-    {
-        ui.memory_mut(|m| m.close_popup());
-        if dirty {
-            state.prompt_unsaved(PendingUnsavedAction::ImportJson);
-        } else {
-            commands.push(EditorUiCommand::ImportJsonFile);
-        }
-    }
-    if ui
-        .button(lang.pick("JSON 내보내기...", "Export JSON...", "JSON エクスポート..."))
-        .clicked()
-    {
-        ui.memory_mut(|m| m.close_popup());
-        commands.push(EditorUiCommand::ExportJsonFile { preset_id: None });
-    }
-    ui.separator();
-    if ui
-        .button(lang.pick(
-            "쇼핑 리스트 내보내기 (CSV)...",
-            "Export Shopping List (CSV)...",
-            "買物リスト出力 (CSV)...",
-        ))
-        .clicked()
-    {
-        ui.memory_mut(|m| m.close_popup());
-        commands.push(EditorUiCommand::ExportShoppingList {
+        )),
+        A::ImportWorldDb if dirty => state.prompt_unsaved(PendingUnsavedAction::ImportWorldDb),
+        A::ImportWorldDb => commands.push(EditorUiCommand::BrowseWorldDbFile),
+        A::ImportJson if dirty => state.prompt_unsaved(PendingUnsavedAction::ImportJson),
+        A::ImportJson => commands.push(EditorUiCommand::ImportJsonFile),
+        A::ExportJson => commands.push(EditorUiCommand::ExportJsonFile { preset_id: None }),
+        A::ShoppingCsv => commands.push(EditorUiCommand::ExportShoppingList {
             format: ShoppingListFormat::Csv,
-        });
-    }
-    if ui
-        .button(lang.pick(
-            "쇼핑 리스트 내보내기 (Markdown)...",
-            "Export Shopping List (Markdown)...",
-            "買物リスト出力 (Markdown)...",
-        ))
-        .clicked()
-    {
-        ui.memory_mut(|m| m.close_popup());
-        commands.push(EditorUiCommand::ExportShoppingList {
+        }),
+        A::ShoppingMarkdown => commands.push(EditorUiCommand::ExportShoppingList {
             format: ShoppingListFormat::Markdown,
-        });
-    }
-    ui.separator();
-    if ui
-        .button(lang.pick("설정...", "Settings...", "設定..."))
-        .clicked()
-    {
-        ui.memory_mut(|m| m.close_popup());
-        state.options_modal_open = true;
-    }
-    if ui
-        .button(RichText::new(lang.pick("종료", "Exit", "終了")).color(GLASS_DANGER))
-        .clicked()
-    {
-        ui.memory_mut(|m| m.close_popup());
-        commands.push(EditorUiCommand::RequestExitApp);
+        }),
+        A::Settings => state.options_modal_open = true,
+        A::Exit => commands.push(EditorUiCommand::RequestExitApp),
     }
 }
 
@@ -412,7 +564,7 @@ fn draw_grid_snap_popover(
     egui::popup_below_widget(
         ui,
         popup_id,
-        &resp,
+        &below_pill_anchor(ui, &resp),
         PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
             ui.set_min_width(148.0);
@@ -482,7 +634,7 @@ fn draw_angle_snap_popover(
     egui::popup_below_widget(
         ui,
         popup_id,
-        &resp,
+        &below_pill_anchor(ui, &resp),
         PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
             ui.set_min_width(120.0);
@@ -536,27 +688,18 @@ pub(crate) fn draw_zone_pill(
             RichText::new(outdoor_lbl)
                 .small()
                 .strong()
-                .color(GLASS_ACCENT)
+                .color(theme::GLASS_ACCENT_TEXT)
         } else {
             RichText::new(outdoor_lbl).small().color(GLASS_TEXT)
         };
         let outdoor_btn = egui::Button::new(outdoor_text)
             .fill(if exterior_active {
-                GLASS_CARD_SELECTED
+                theme::GLASS_ACCENT_TINT
             } else {
-                rgba_glass(28, 34, 48, 150)
+                theme::GLASS_FILL_SUBTLE
             })
-            .stroke(Stroke::new(
-                1.0,
-                if exterior_active {
-                    GLASS_ACCENT
-                } else if single_room {
-                    rgba_glass(255, 255, 255, 34)
-                } else {
-                    GLASS_BORDER
-                },
-            ))
-            .corner_radius(CornerRadius::same(4))
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(theme::radius::CTRL))
             .small();
         let outdoor_tip = if single_room {
             lang.pick(
@@ -585,25 +728,18 @@ pub(crate) fn draw_zone_pill(
             RichText::new(indoor_lbl)
                 .small()
                 .strong()
-                .color(GLASS_ACCENT)
+                .color(theme::GLASS_ACCENT_TEXT)
         } else {
             RichText::new(indoor_lbl).small().color(GLASS_TEXT)
         };
         let interior_btn = egui::Button::new(interior_text)
             .fill(if interior_active {
-                GLASS_CARD_SELECTED
+                theme::GLASS_ACCENT_TINT
             } else {
-                rgba_glass(28, 34, 48, 150)
+                theme::GLASS_FILL_SUBTLE
             })
-            .stroke(Stroke::new(
-                1.0,
-                if interior_active {
-                    GLASS_ACCENT
-                } else {
-                    GLASS_BORDER
-                },
-            ))
-            .corner_radius(CornerRadius::same(4))
+            .stroke(Stroke::NONE)
+            .corner_radius(CornerRadius::same(theme::radius::CTRL))
             .small();
         if ui
             .add(interior_btn)

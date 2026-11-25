@@ -7,9 +7,10 @@ use egui::{
 
 use crate::catalog::types::CatalogRole;
 
+use super::theme;
 use super::{
-    DEFAULT_FONT_SIZE_PX, GLASS_ACCENT, GLASS_BORDER, GLASS_BTN_ACTIVE, GLASS_BTN_BG,
-    GLASS_BTN_HOVER, GLASS_BTN_STROKE, GLASS_CARD_SELECTED, GLASS_MUTED, GLASS_TEXT,
+    DEFAULT_FONT_SIZE_PX, GLASS_ACCENT, GLASS_BTN_BG, GLASS_BTN_HOVER, GLASS_BTN_STROKE,
+    GLASS_MUTED, GLASS_TEXT,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -894,29 +895,16 @@ pub fn icon_button(
     };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let bg = if !enabled {
-        Color32::from_rgba_unmultiplied(24, 28, 38, 120)
+        theme::GLASS_FILL_SUBTLE.gamma_multiply(0.6)
     } else if resp.is_pointer_button_down_on() {
-        GLASS_BTN_ACTIVE
+        theme::GLASS_FILL_PRESSED
     } else if resp.hovered() {
-        GLASS_BTN_HOVER
+        theme::GLASS_FILL_HOVER
     } else {
-        GLASS_BTN_BG
-    };
-    let border = if enabled && resp.hovered() {
-        GLASS_ACCENT
-    } else if enabled {
-        GLASS_BTN_STROKE
-    } else {
-        GLASS_BORDER
+        theme::GLASS_FILL_SUBTLE
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(5), bg);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(5),
-        Stroke::new(1.0, border),
-        egui::StrokeKind::Inside,
-    );
+    painter.rect_filled(rect, CornerRadius::same(theme::radius::CTRL), bg);
 
     let icon_side = (size.x.min(size.y) * 0.62).clamp(10.0, 22.0);
     let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(icon_side));
@@ -973,31 +961,18 @@ pub fn selectable_icon_button(
     tooltip: &str,
 ) -> Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let bg = if selected {
-        GLASS_CARD_SELECTED
+    let bg = if selected && resp.hovered() {
+        theme::GLASS_ACCENT_TINT_HOVER
+    } else if selected {
+        theme::GLASS_ACCENT_TINT
     } else if resp.hovered() {
-        GLASS_BTN_HOVER.gamma_multiply(0.82)
-    } else {
-        Color32::TRANSPARENT
-    };
-    let border = if selected {
-        GLASS_ACCENT
-    } else if resp.hovered() {
-        GLASS_BTN_STROKE
+        theme::GLASS_FILL_HOVER
     } else {
         Color32::TRANSPARENT
     };
     let painter = ui.painter();
     if bg != Color32::TRANSPARENT {
-        painter.rect_filled(rect, CornerRadius::same(4), bg);
-    }
-    if border != Color32::TRANSPARENT {
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(4),
-            Stroke::new(1.0, border),
-            egui::StrokeKind::Inside,
-        );
+        painter.rect_filled(rect, CornerRadius::same(theme::radius::CTRL), bg);
     }
     let icon_side = (size.x.min(size.y) * 0.64).clamp(10.0, 20.0);
     let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(icon_side));
@@ -1025,24 +1000,15 @@ pub fn dropdown_label_button(
     let btn_w = (pad_x * 2.0 + galley.size().x + gap + chevron_side).ceil();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(btn_w, btn_h), Sense::click());
 
-    let (bg, border, fg) = if selected {
-        (GLASS_CARD_SELECTED, GLASS_ACCENT, GLASS_TEXT)
-    } else if resp.hovered() {
-        (super::rgba_glass(40, 48, 66, 210), GLASS_BORDER, GLASS_TEXT)
-    } else {
-        (Color32::TRANSPARENT, Color32::TRANSPARENT, GLASS_TEXT)
+    let (bg, fg) = match (selected, resp.hovered()) {
+        (true, true) => (theme::GLASS_ACCENT_TINT_HOVER, theme::GLASS_ACCENT_TEXT),
+        (true, false) => (theme::GLASS_ACCENT_TINT, theme::GLASS_ACCENT_TEXT),
+        (false, true) => (theme::GLASS_FILL_HOVER, GLASS_TEXT),
+        (false, false) => (Color32::TRANSPARENT, GLASS_TEXT),
     };
     let painter = ui.painter();
     if bg != Color32::TRANSPARENT {
-        painter.rect_filled(rect, CornerRadius::same(4), bg);
-    }
-    if border != Color32::TRANSPARENT {
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(4),
-            Stroke::new(1.0, border),
-            egui::StrokeKind::Inside,
-        );
+        painter.rect_filled(rect, CornerRadius::same(theme::radius::CTRL), bg);
     }
     let text_pos = Pos2::new(rect.left() + pad_x, rect.center().y - galley.size().y * 0.5);
     painter.galley(text_pos, galley, fg);
@@ -1074,7 +1040,11 @@ pub fn dropdown_title_button(
 
     let painter = ui.painter();
     if resp.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(5), GLASS_BTN_HOVER);
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(theme::radius::CTRL),
+            theme::GLASS_FILL_HOVER,
+        );
     }
     let text_clip = Rect::from_min_max(
         Pos2::new(rect.left() + pad_x, rect.top()),
@@ -1093,6 +1063,18 @@ pub fn dropdown_title_button(
 }
 
 pub fn dropdown_box_button(ui: &mut egui::Ui, text: &str, size: Vec2, tooltip: &str) -> Response {
+    dropdown_box_button_with_lead(ui, text, size, tooltip, 0.0).0
+}
+
+/// Combo-box style field. When `lead_side > 0`, reserves a square slot of that side before the
+/// text and returns its rect so the caller can paint the current value's icon into it.
+pub fn dropdown_box_button_with_lead(
+    ui: &mut egui::Ui,
+    text: &str,
+    size: Vec2,
+    tooltip: &str,
+    lead_side: f32,
+) -> (Response, Option<Rect>) {
     let font_id = button_font(ui);
     let font_h = font_id.size;
     let galley = ui
@@ -1121,10 +1103,18 @@ pub fn dropdown_box_button(ui: &mut egui::Ui, text: &str, size: Vec2, tooltip: &
     let pad_x = 7.0;
     let chevron_side = (font_h * 0.72).clamp(9.0, 15.0);
     let gap = 4.0;
+    let lead_rect = (lead_side > 0.0).then(|| {
+        let side = lead_side.min(rect.height() - 4.0).max(8.0);
+        Rect::from_center_size(
+            Pos2::new(rect.left() + 3.0 + side * 0.5, rect.center().y),
+            Vec2::splat(side),
+        )
+    });
+    let text_left = lead_rect.map_or(rect.left() + pad_x, |r| r.right() + 6.0);
     let text_clip = Rect::from_min_max(
-        Pos2::new(rect.left() + pad_x, rect.top() + 1.0),
+        Pos2::new(text_left, rect.top() + 1.0),
         Pos2::new(
-            (rect.right() - pad_x - chevron_side - gap).max(rect.left() + pad_x),
+            (rect.right() - pad_x - chevron_side - gap).max(text_left),
             rect.bottom() - 1.0,
         ),
     );
@@ -1137,7 +1127,7 @@ pub fn dropdown_box_button(ui: &mut egui::Ui, text: &str, size: Vec2, tooltip: &
     let chevron_rect = Rect::from_center_size(chevron_center, Vec2::splat(chevron_side));
     paint_icon(painter, chevron_rect, IconKind::ChevronDown, GLASS_MUTED);
 
-    attach_tooltip(resp, true, tooltip)
+    (attach_tooltip(resp, true, tooltip), lead_rect)
 }
 
 pub fn icon_text_full_width_button(
@@ -1177,25 +1167,20 @@ fn draw_icon_text_button_impl(
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(btn_w, btn_h), Sense::click());
 
     let bg = if selected {
-        GLASS_CARD_SELECTED
+        if resp.hovered() {
+            theme::GLASS_ACCENT_TINT_HOVER
+        } else {
+            theme::GLASS_ACCENT_TINT
+        }
+    } else if resp.is_pointer_button_down_on() {
+        theme::GLASS_FILL_PRESSED
     } else if resp.hovered() {
-        GLASS_BTN_HOVER
+        theme::GLASS_FILL_HOVER
     } else {
-        GLASS_BTN_BG
-    };
-    let border = if selected || resp.hovered() {
-        GLASS_ACCENT
-    } else {
-        GLASS_BTN_STROKE
+        theme::GLASS_FILL_SUBTLE
     };
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(5), bg);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(5),
-        Stroke::new(1.0, border),
-        egui::StrokeKind::Inside,
-    );
+    painter.rect_filled(rect, CornerRadius::same(theme::radius::CTRL), bg);
 
     let icon_center = Pos2::new(rect.left() + pad_x + icon_side * 0.5, rect.center().y);
     let icon_rect = Rect::from_center_size(icon_center, Vec2::splat(icon_side));

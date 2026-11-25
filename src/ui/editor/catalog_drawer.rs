@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use egui::{Color32, CornerRadius, Pos2, Rect, RichText, Stroke, StrokeKind, Vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, RichText, Vec2};
 
 use crate::assets::exd_fast::ExhLang;
 use crate::catalog::search::{CatalogQuery, CatalogSort, SpecialFilter};
@@ -964,25 +964,20 @@ pub(crate) fn draw_grid_tile(
 ) -> CatalogTileAction {
     let (rect, resp) = ui.allocate_exact_size(tile_size, egui::Sense::click());
     let cr = CornerRadius::same(theme::radius::CARD);
-    let (bg, stroke) = if flags.armed {
-        (
-            theme::GLASS_CARD_SELECTED,
-            Stroke::new(2.0, theme::GLASS_ACCENT),
-        )
+    let bg = if flags.armed {
+        if resp.hovered() {
+            theme::GLASS_ACCENT_TINT_HOVER
+        } else {
+            theme::GLASS_ACCENT_TINT
+        }
     } else if resp.hovered() {
-        (
-            theme::GLASS_ROW_HOVER,
-            Stroke::new(1.0, theme::GLASS_HAIRLINE),
-        )
+        theme::GLASS_FILL_HOVER
     } else {
-        (super::rgba_glass(255, 255, 255, 5), Stroke::NONE)
+        super::rgba_glass(255, 255, 255, 5)
     };
 
     let painter = ui.painter();
     painter.rect_filled(rect, cr, bg);
-    if stroke != Stroke::NONE {
-        painter.rect_stroke(rect, cr, stroke, StrokeKind::Inside);
-    }
 
     let icon_side = theme::thumb(Thumb::Tile);
     let icon_min = Pos2::new(rect.center().x - icon_side * 0.5, rect.top() + 4.0);

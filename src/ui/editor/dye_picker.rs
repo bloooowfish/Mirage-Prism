@@ -434,19 +434,15 @@ fn draw_stain_trigger_button(
     let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
     let painter = ui.painter();
 
-    let bg = if resp.hovered() {
-        theme::GLASS_BTN_HOVER
+    let bg = if resp.is_pointer_button_down_on() {
+        theme::GLASS_FILL_PRESSED
+    } else if resp.hovered() {
+        theme::GLASS_FILL_HOVER
     } else {
-        theme::GLASS_BTN_BG
-    };
-    let border = if resp.hovered() {
-        theme::GLASS_ACCENT
-    } else {
-        theme::GLASS_BTN_STROKE
+        theme::GLASS_FILL_SUBTLE
     };
     let cr = CornerRadius::same(theme::radius::CTRL);
     painter.rect_filled(rect, cr, bg);
-    painter.rect_stroke(rect, cr, Stroke::new(1.0, border), egui::StrokeKind::Inside);
 
     let swatch_side = (btn_h - theme::sp::S).clamp(12.0, 20.0);
     let swatch_rect = Rect::from_center_size(
@@ -898,7 +894,7 @@ fn paint_swatch_box(
     let stroke = if highlighted {
         Stroke::new(1.8, theme::GLASS_ACCENT)
     } else {
-        Stroke::new(1.0, theme::GLASS_BTN_STROKE)
+        Stroke::new(1.0, theme::GLASS_HAIRLINE)
     };
     painter.rect_stroke(rect, cr, stroke, egui::StrokeKind::Inside);
 }
