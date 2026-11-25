@@ -713,7 +713,7 @@ fn virtualized_row_heights_match_show_rows_stride() {
         let tile_h = catalog_grid_tile_height(tile_w, px);
         let out_h = outliner_row_height(px);
 
-        assert!(tile_h > 70.0 + small_font_size(px) * 2.0);
+        assert!(tile_h >= 55.0 + small_font_size(px) && tile_h <= 80.0);
         assert!(out_h >= 20.0 && out_h >= px + 2.0);
 
         let rows = 5usize;
@@ -2357,15 +2357,15 @@ fn outliner_footer_height_invariant_and_catalog_density() {
         }
     }
 
-    // Denser catalog grid for 150% scale: 5px spacing, >=9 cols in 840px at 14px (previously 7).
+    // Denser catalog grid for 150% scale: 5px spacing, >=10 cols in 840px at 14px (44px / 1-line tile).
     assert_eq!(CATALOG_GRID_SPACING, 5.0);
     let (cols_14, tile_w_14) = catalog_grid_columns(840.0, 14.0);
     assert!(
-        cols_14 >= 9,
-        "expected >=9 columns at 840px/14px, got {cols_14}"
+        cols_14 >= 10,
+        "expected >=10 columns at 840px/14px, got {cols_14}"
     );
-    assert!(tile_w_14 >= 68.0);
-    assert!(catalog_grid_tile_height(tile_w_14, 14.0) <= 105.0);
+    assert!(tile_w_14 >= 67.0);
+    assert!(catalog_grid_tile_height(tile_w_14, 14.0) <= 72.0);
 }
 
 fn check_clipped_shapes_for_overflow(
@@ -4371,7 +4371,7 @@ fn exterior_surroundings_ward_picker_defaults_to_matching_size_plot() {
     let (shapes, _) = run_ext(Vec::new(), &mut ui_state, &session);
     let texts = collect_rendered_texts(&shapes);
     assert!(
-        texts.iter().any(|(t, _, _)| t == "Meadow Studio (Default)"),
+        texts.iter().any(|(t, _, _)| t == "Meadow Studio"),
         "Meadow Studio pill must render"
     );
     let flat_btn_rect = texts
@@ -4917,6 +4917,45 @@ fn right_click_events_at(pos: Pos2) -> Vec<egui::Event> {
     ]
 }
 
+fn collect_row_square_rects(
+    shapes: &[egui::epaint::ClippedShape],
+    row_center_y: f32,
+    min_side: f32,
+    max_side: f32,
+) -> Vec<Rect> {
+    fn visit(
+        shape: &egui::epaint::Shape,
+        row_center_y: f32,
+        min_side: f32,
+        max_side: f32,
+        out: &mut Vec<Rect>,
+    ) {
+        match shape {
+            egui::epaint::Shape::Vec(list) => {
+                for s in list {
+                    visit(s, row_center_y, min_side, max_side, out);
+                }
+            }
+            egui::epaint::Shape::Rect(rect_shape) => {
+                let r = rect_shape.rect;
+                if (r.center().y - row_center_y).abs() <= max_side * 0.5
+                    && r.width() >= min_side
+                    && r.width() <= max_side
+                    && (r.width() - r.height()).abs() <= 1.5
+                {
+                    out.push(r);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in shapes {
+        visit(&clipped.shape, row_center_y, min_side, max_side, &mut out);
+    }
+    out
+}
+
 #[test]
 fn inline_dye_square_swatch_opens_palette_and_clears_on_right_click() {
     use crate::editor::document::ExteriorSection;
@@ -4952,12 +4991,30 @@ fn inline_dye_square_swatch_opens_palette_and_clears_on_right_click() {
     harness.screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 800.0));
     let (ext_shapes, _) = harness.run(&session, Vec::new(), &mut ui_state);
     let ext_texts = collect_rendered_texts(&ext_shapes);
+    let roof_label_rect = ext_texts
+        .iter()
+        .find(|(t, _, _)| t == "지붕")
+        .map(|(_, r, _)| *r)
+        .expect("roof slot label");
     let roof_btn_rect = ext_texts
         .iter()
         .find(|(t, _, _)| t.contains("라벤더 기본 지붕"))
         .map(|(_, r, _)| *r)
         .expect("roof dropdown label");
-    let roof_swatch_pos = Pos2::new(roof_btn_rect.left() - 25.0, roof_btn_rect.center().y);
+    let row_squares = collect_row_square_rects(&ext_shapes, roof_btn_rect.center().y, 14.0, 26.0);
+    assert!(
+        row_squares
+            .iter()
+            .any(|r| r.right() <= roof_label_rect.left() + 2.0),
+        "roof slot must still render its left item icon even when an inline dye slot is present: squares={row_squares:?}, label={roof_label_rect:?}"
+    );
+    let roof_swatch_rect = row_squares
+        .iter()
+        .copied()
+        .filter(|r| r.left() >= roof_btn_rect.right())
+        .min_by(|a, b| a.center().x.total_cmp(&b.center().x))
+        .expect("inline dye swatch on right of roof dropdown");
+    let roof_swatch_pos = roof_swatch_rect.center();
 
     let _ = harness.run(&session, click_events_at(roof_swatch_pos), &mut ui_state);
     let (popup_shapes, _) = harness.run(&session, Vec::new(), &mut ui_state);
@@ -4999,12 +5056,31 @@ fn inline_dye_square_swatch_opens_palette_and_clears_on_right_click() {
             .iter()
             .any(|(t, _, _)| t == "염색 없음" || t == "No Color")
     );
+    let win_label_rect = int_texts
+        .iter()
+        .find(|(t, _, _)| t == "창문")
+        .map(|(_, r, _)| *r)
+        .expect("interior window slot label");
     let win_btn_rect = int_texts
         .iter()
         .find(|(t, _, _)| t.contains("라벤더 실내 창문"))
         .map(|(_, r, _)| *r)
         .expect("interior window dropdown label");
-    let win_swatch_pos = Pos2::new(win_btn_rect.left() - 25.0, win_btn_rect.center().y);
+    let int_row_squares =
+        collect_row_square_rects(&int_shapes, win_btn_rect.center().y, 14.0, 26.0);
+    assert!(
+        int_row_squares
+            .iter()
+            .any(|r| r.right() <= win_label_rect.left() + 2.0),
+        "interior window slot must render its left item icon alongside inline dye swatch"
+    );
+    let win_swatch_rect = int_row_squares
+        .iter()
+        .copied()
+        .filter(|r| r.left() >= win_btn_rect.right())
+        .min_by(|a, b| a.center().x.total_cmp(&b.center().x))
+        .expect("inline dye swatch on right of interior window dropdown");
+    let win_swatch_pos = win_swatch_rect.center();
     let (_, int_clear_cmds) = harness_int.run(
         &session,
         right_click_events_at(win_swatch_pos),

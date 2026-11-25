@@ -54,9 +54,8 @@ pub(crate) const fn rgba_glass(r: u8, g: u8, b: u8, a: u8) -> Color32 {
 
 pub(crate) use self::theme::{
     GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER, GLASS_BTN_ACTIVE, GLASS_BTN_BG, GLASS_BTN_HOVER,
-    GLASS_BTN_STROKE, GLASS_CARD_BG, GLASS_CARD_SELECTED, GLASS_DANGER, GLASS_HUD_BG,
-    GLASS_INPUT_BG, GLASS_INPUT_STROKE, GLASS_MUTED, GLASS_OK, GLASS_OVERLAY_BG, GLASS_PLACEHOLDER,
-    GLASS_SECTION_BG, GLASS_TEXT,
+    GLASS_BTN_STROKE, GLASS_CARD_SELECTED, GLASS_DANGER, GLASS_INPUT_BG, GLASS_INPUT_STROKE,
+    GLASS_MUTED, GLASS_OK, GLASS_PLACEHOLDER, GLASS_SECTION_BG, GLASS_TEXT,
 };
 
 pub const DEFAULT_FONT_SIZE_PX: f32 = 14.0;
@@ -1327,20 +1326,8 @@ pub(crate) fn panel_frame() -> Frame {
     theme::shell_frame()
 }
 
-pub(crate) fn card_frame(selected: bool) -> Frame {
-    if selected {
-        theme::selected_section_frame()
-    } else {
-        theme::section_frame()
-    }
-}
-
 pub(crate) fn pill_frame(border: Color32) -> Frame {
     theme::banner_frame(border)
-}
-
-pub(crate) fn modal_frame() -> Frame {
-    theme::modal_frame()
 }
 
 pub(crate) fn draw_icon_tile(

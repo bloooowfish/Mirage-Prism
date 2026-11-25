@@ -44,7 +44,6 @@ pub(crate) const GLASS_BTN_HOVER: Color32 = rgba_glass(58, 70, 94, 238);
 pub(crate) const GLASS_BTN_ACTIVE: Color32 = rgba_glass(72, 88, 118, 245);
 pub(crate) const GLASS_BTN_STROKE: Color32 = rgba_glass(255, 255, 255, 42);
 pub(crate) const GLASS_BAR_BG: Color32 = rgba_glass(12, 15, 22, 206);
-pub(crate) const GLASS_CARD_BG: Color32 = GLASS_SECTION_BG;
 pub(crate) const GLASS_CARD_SELECTED: Color32 = rgba_glass(36, 68, 108, 215);
 pub(crate) const GLASS_PLACEHOLDER: Color32 = rgba_glass(30, 36, 48, 145);
 

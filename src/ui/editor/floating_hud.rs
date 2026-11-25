@@ -5,15 +5,12 @@ use crate::i18n::{UiLanguage, role_label};
 use crate::scene::ids::ZoneScope;
 use crate::window::arbitration::WorkspaceMode;
 
-use super::icons::{
-    IconKind, frameless_icon_button, icon_text_full_width_button, role_icon_kind,
-    selectable_icon_button,
-};
+use super::icons::{IconKind, icon_text_full_width_button, role_icon_kind, selectable_icon_button};
+use super::theme::{self, ButtonTone};
 use super::{
-    BottomDockTab, DEFAULT_FONT_SIZE_PX, DebugTabDrawer, EditorUiCommand, EditorUiContext,
-    EditorUiState, GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER, GLASS_BTN_HOVER, GLASS_BTN_STROKE,
-    GLASS_CARD_SELECTED, GLASS_HUD_BG, GLASS_MUTED, GLASS_OVERLAY_BG, GLASS_TEXT, LeftDrawerTab,
-    RightDockTab, catalog_drawer, clamp_font_size, designs_drawer, fixtures_drawer,
+    BottomDockTab, DebugTabDrawer, EditorUiCommand, EditorUiContext, EditorUiState, GLASS_ACCENT,
+    GLASS_AMBER, GLASS_BORDER, GLASS_BTN_HOVER, GLASS_BTN_STROKE, GLASS_CARD_SELECTED, GLASS_MUTED,
+    GLASS_TEXT, LeftDrawerTab, RightDockTab, catalog_drawer, designs_drawer, fixtures_drawer,
     inspector_panel, outliner_drawer, panel_frame, presets_drawer, top_bar,
 };
 
@@ -174,8 +171,9 @@ fn compute_right_hud_slots(
 ) -> RightHudSlots {
     let screen_w = screen.width().max(320.0);
     let screen_h = screen.height().max(320.0);
-    let font_extra = (clamp_font_size(state.font_size_px) - DEFAULT_FONT_SIZE_PX).max(0.0) * 10.0;
-    let right_w = (246.0 + font_extra * 0.65)
+    let panel_px = super::panel_font_size_px(state.font_size_px);
+    let right_w = (246.0 * panel_px / 12.0)
+        .round()
         .clamp(238.0, 320.0)
         .min((screen_w - 140.0).max(200.0));
     let right_edge = screen.right() - HUD_EDGE_MARGIN;
@@ -287,8 +285,8 @@ fn compute_overlay_width(inputs: &BottomOverlayInputs, worst_top: f32) -> (f32, 
 
 fn compute_bottom_overlay_rect(inputs: &BottomOverlayInputs) -> Rect {
     let screen_h = inputs.screen.height().max(320.0);
-    let overlay_h = (screen_h * 0.35)
-        .clamp(212.0, 328.0)
+    let overlay_h = (screen_h * 0.30)
+        .clamp(200.0, 300.0)
         .min((screen_h - 96.0).max(160.0));
     let overlay_bottom = inputs.screen.bottom() - HUD_BOTTOM_MARGIN;
     let overlay_top = overlay_bottom - overlay_h;
@@ -797,10 +795,9 @@ fn draw_right_auxiliary_panel(
         |ui, max_inner_h| {
             super::apply_panel_compact_style(ui.style_mut(), font_size_px);
             let start_y = ui.cursor().top();
-            draw_floating_panel_header(ui, title, font_size_px, lang, || {
+            draw_floating_panel_header(ui, title, lang, || {
                 state.right_tab = RightDockTab::Scene;
             });
-            ui.add_space(4.0);
             let used_h = (ui.cursor().top() - start_y).max(0.0);
             let scroll_max_h = (max_inner_h - used_h).max(80.0);
             match active_right_tab {
@@ -868,53 +865,33 @@ fn draw_atmosphere_quick_helpers(
         });
 }
 
+fn draw_hud_header_shell(
+    ui: &mut egui::Ui,
+    lang: UiLanguage,
+    add_left: impl FnOnce(&mut egui::Ui),
+) -> bool {
+    let mut close_clicked = false;
+    let close_tip = lang.pick("닫기 (Esc)", "Close (Esc)", "閉じる (Esc)");
+    egui::Sides::new().show(ui, add_left, |ui| {
+        if theme::icon_btn(ui, IconKind::Close, ButtonTone::Ghost, true, close_tip).clicked() {
+            close_clicked = true;
+        }
+    });
+    theme::hairline(ui);
+    close_clicked
+}
+
 fn draw_floating_panel_header(
     ui: &mut egui::Ui,
     title: &str,
-    font_size_px: f32,
     lang: UiLanguage,
     on_close: impl FnOnce(),
 ) {
-    let panel_px = super::panel_font_size_px(font_size_px);
-    let row_h = (panel_px + 7.0).round().clamp(19.0, 26.0);
-    let mut close_clicked = false;
-    let avail_w = ui.available_width();
-    let title_w = (avail_w - row_h - 6.0).max(40.0);
-    ui.allocate_ui_with_layout(
-        Vec2::new(avail_w, row_h),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
-            ui.allocate_ui_with_layout(
-                Vec2::new(title_w, row_h),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
-                },
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if frameless_icon_button(
-                    ui,
-                    IconKind::Close,
-                    Vec2::splat(row_h),
-                    GLASS_MUTED,
-                    true,
-                    lang.pick("닫기 (Esc)", "Close (Esc)", "閉じる (Esc)"),
-                )
-                .clicked()
-                {
-                    close_clicked = true;
-                }
-            });
-        },
-    );
-    if close_clicked {
+    if draw_hud_header_shell(ui, lang, |ui| {
+        ui.add(egui::Label::new(RichText::new(title).strong()).truncate());
+    }) {
         on_close();
     }
-    let sep_rect = ui.allocate_space(Vec2::new(ui.available_width(), 1.0)).1;
-    ui.painter().line_segment(
-        [sep_rect.left_center(), sep_rect.right_center()],
-        Stroke::new(1.0, GLASS_BORDER),
-    );
 }
 
 fn draw_fixtures_bottom_overlay(
@@ -954,7 +931,6 @@ fn draw_fixtures_bottom_overlay(
 
                 let start_y = child.cursor().top();
                 draw_bottom_overlay_header(&mut child, state, data.session.active_scope());
-                child.add_space(4.0);
                 let header_h = (child.cursor().top() - start_y).max(0.0);
                 let scroll_max_h = (max_inner_h - header_h).max(120.0);
                 egui::ScrollArea::vertical()
@@ -988,7 +964,6 @@ fn draw_bottom_overlay(
         |ui| {
             super::apply_panel_compact_style(ui.style_mut(), font_size_px);
             draw_bottom_overlay_header(ui, state, data.session.active_scope());
-            ui.add_space(4.0);
             match state.bottom_tab {
                 BottomDockTab::Catalog => {
                     catalog_drawer::draw_catalog_drawer(ui, state, data, commands);
@@ -1009,8 +984,7 @@ fn draw_bottom_overlay(
 
 fn draw_bottom_overlay_header(ui: &mut egui::Ui, state: &mut EditorUiState, scope: ZoneScope) {
     let lang = state.ui_lang;
-    let panel_px = super::panel_font_size_px(state.font_size_px);
-    let row_h = (panel_px + 7.0).round().clamp(19.0, 26.0);
+    let row_h = theme::control_h(ui);
     let fixtures_label = if scope == ZoneScope::Exterior {
         lang.pick("외장재", "Exterior", "外装")
     } else {
@@ -1059,49 +1033,41 @@ fn draw_bottom_overlay_header(ui: &mut egui::Ui, state: &mut EditorUiState, scop
             ),
         ),
     ];
-    ui.allocate_ui_with_layout(
-        Vec2::new(ui.available_width(), row_h),
-        egui::Layout::left_to_right(egui::Align::Center),
-        |ui| {
+    let mut next_tab = None;
+    let mut clear_fav = false;
+    let mut clear_role = false;
+    if draw_hud_header_shell(ui, lang, |ui| {
+        ui.horizontal(|ui| {
             ui.spacing_mut().interact_size.y = row_h;
-            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.spacing_mut().item_spacing.x = theme::sp::S;
             for (tab, label, tip) in tabs {
                 if draw_overlay_tab_button(ui, state.bottom_tab == tab, label, row_h, tip).clicked()
                 {
-                    state.select_bottom_tab(tab);
+                    next_tab = Some(tab);
                 }
             }
-
             if state.bottom_tab == BottomDockTab::Catalog {
-                draw_active_catalog_filter_badge(ui, state);
+                let (f, r) = draw_active_catalog_filter_badge(ui, state);
+                clear_fav = f;
+                clear_role = r;
             }
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if frameless_icon_button(
-                    ui,
-                    IconKind::Close,
-                    Vec2::splat(row_h),
-                    GLASS_MUTED,
-                    true,
-                    lang.pick("닫기 (Esc)", "Close (Esc)", "閉じる (Esc)"),
-                )
-                .clicked()
-                {
-                    state.bottom_dock_open = false;
-                    state.catalog_fav_menu = None;
-                }
-            });
-        },
-    );
-    ui.add_space(4.0);
-    let sep_rect = ui.allocate_space(Vec2::new(ui.available_width(), 1.0)).1;
-    ui.painter().line_segment(
-        [sep_rect.left_center(), sep_rect.right_center()],
-        Stroke::new(1.0, GLASS_BORDER),
-    );
+        });
+    }) {
+        state.bottom_dock_open = false;
+        state.catalog_fav_menu = None;
+    }
+    if let Some(tab) = next_tab {
+        state.select_bottom_tab(tab);
+    }
+    if clear_fav {
+        state.catalog.favorites_only = false;
+        state.catalog.role = None;
+    } else if clear_role {
+        state.catalog.role = None;
+    }
 }
 
-fn draw_active_catalog_filter_badge(ui: &mut egui::Ui, state: &mut EditorUiState) {
+fn draw_active_catalog_filter_badge(ui: &mut egui::Ui, state: &EditorUiState) -> (bool, bool) {
     let lang = state.ui_lang;
     let all_lbl = lang.pick("전체", "All", "すべて");
     if state.catalog.favorites_only {
@@ -1111,18 +1077,15 @@ fn draw_active_catalog_filter_badge(ui: &mut egui::Ui, state: &mut EditorUiState
                 .strong()
                 .color(GLASS_AMBER),
         );
-        if ui
+        let cleared = ui
             .small_button(all_lbl)
             .on_hover_text(lang.pick(
                 "카테고리 · 즐겨찾기 필터 해제",
                 "Clear category and favorites filter",
                 "カテゴリ・お気に入りフィルタを解除",
             ))
-            .clicked()
-        {
-            state.catalog.favorites_only = false;
-            state.catalog.role = None;
-        }
+            .clicked();
+        (cleared, false)
     } else if let Some(role) = state.catalog.role {
         ui.label(
             RichText::new(role_label(lang, role))
@@ -1130,17 +1093,17 @@ fn draw_active_catalog_filter_badge(ui: &mut egui::Ui, state: &mut EditorUiState
                 .strong()
                 .color(GLASS_ACCENT),
         );
-        if ui
+        let cleared = ui
             .small_button(all_lbl)
             .on_hover_text(lang.pick(
                 "전체 카테고리 보기",
                 "Show all categories",
                 "すべてのカテゴリを表示",
             ))
-            .clicked()
-        {
-            state.catalog.role = None;
-        }
+            .clicked();
+        (false, cleared)
+    } else {
+        (false, false)
     }
 }
 
@@ -1156,7 +1119,11 @@ fn draw_overlay_tab_button(
     } else {
         Color32::TRANSPARENT
     };
-    let text_color = if active { GLASS_ACCENT } else { GLASS_MUTED };
+    let text_color = if active {
+        GLASS_ACCENT
+    } else {
+        theme::GLASS_TEXT_DIM
+    };
     let stroke = if active {
         Stroke::new(1.0, GLASS_ACCENT)
     } else {
@@ -1170,7 +1137,7 @@ fn draw_overlay_tab_button(
     let btn = egui::Button::new(text)
         .fill(fill)
         .stroke(stroke)
-        .corner_radius(CornerRadius::same(6))
+        .corner_radius(CornerRadius::same(theme::radius::CTRL))
         .min_size(Vec2::new(0.0, height));
     ui.add(btn).on_hover_text(tooltip)
 }
@@ -1270,33 +1237,17 @@ fn draw_fixed_glass_card(
 }
 
 fn hud_pill_frame() -> Frame {
-    Frame::new()
-        .fill(GLASS_HUD_BG)
-        .stroke(Stroke::new(1.0, GLASS_BORDER))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(8, 5))
+    theme::shell_frame().inner_margin(Margin::symmetric(theme::sp::L as i8, 5))
 }
 
 fn hud_utility_bar_frame() -> Frame {
-    Frame::new()
-        .fill(GLASS_HUD_BG)
-        .stroke(Stroke::new(1.0, GLASS_BORDER))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(6, 5))
+    theme::shell_frame().inner_margin(Margin::symmetric(theme::sp::M as i8, 5))
 }
 
 fn hud_rail_frame() -> Frame {
-    Frame::new()
-        .fill(GLASS_HUD_BG)
-        .stroke(Stroke::new(1.0, GLASS_BORDER))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(6, 5))
+    theme::shell_frame().inner_margin(Margin::symmetric(theme::sp::M as i8, 5))
 }
 
 fn overlay_panel_frame() -> Frame {
-    Frame::new()
-        .fill(GLASS_OVERLAY_BG)
-        .stroke(Stroke::new(1.0, GLASS_BORDER))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(8))
+    theme::overlay_frame()
 }
