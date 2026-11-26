@@ -75,6 +75,7 @@ pub struct UiPlatformSync {
 pub(crate) struct RenderControlState {
     pub options: RenderOptions,
     pub hfov: Option<f32>,
+    pub raw_hfov_deg: f32,
     pub move_speed: f32,
 }
 
@@ -83,6 +84,7 @@ impl RenderControlState {
         Self {
             options,
             hfov: (!camera.is_retail_default_fov()).then(|| camera.hfov_deg()),
+            raw_hfov_deg: camera.hfov_deg(),
             move_speed: camera.move_speed,
         }
     }

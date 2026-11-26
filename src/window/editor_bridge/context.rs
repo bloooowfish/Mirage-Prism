@@ -12,12 +12,13 @@ impl EditorRuntime {
         &mut self,
         env: &mut CommandDispatchEnv<'_>,
         edit: impl FnOnce(&mut EditorSession) -> Result<Vec<SceneDelta>>,
-    ) {
+    ) -> bool {
         let previous = self.session.document.shell.clone();
         if !self.edit_scene(env.renderer, env.assets, env.options, edit) {
-            return;
+            return false;
         }
         self.finish_context_change(&previous, false, env);
+        true
     }
 
     pub(super) fn finish_context_change(
@@ -38,7 +39,11 @@ impl EditorRuntime {
         {
             env.drag.end(env.hwnd, End::Cancelled);
         }
-        self.session.selection.clear();
+        if replaced {
+            self.session.selection.clear();
+        } else {
+            self.session.selection.prune(&self.session.document, scope);
+        }
         self.active_gizmo_drag = None;
         self.active_gesture_ids.clear();
         self.active_gesture_initial.clear();

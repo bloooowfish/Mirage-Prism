@@ -55,6 +55,7 @@ pub struct InteractiveLaunch {
     pub initial_camera: Camera,
     pub initial_options: RenderOptions,
     pub preview: crate::launch::PreviewOverrides,
+    pub cli_render: crate::launch::LaunchRenderOverrides,
     pub settings: AppSettings,
     pub migration_pending: bool,
     pub screenshot_dir: PathBuf,
@@ -70,6 +71,7 @@ struct WindowState {
     camera: Camera,
     sprint: SprintState,
     options: RenderOptions,
+    cli_render: crate::launch::LaunchRenderOverrides,
     settings: AppSettings,
     settings_writer: SettingsWriter,
     previous_window: (bool, Option<(u32, u32)>),
@@ -116,6 +118,24 @@ fn update_window_settings(state: &mut WindowState, window: &NativeWindow) {
     next.interface.strict_vanilla_validation = state.editor.strict_vanilla_validation;
     next.interface.auto_attach_wall_mounted = state.editor.auto_attach_wall_mounted;
     next.camera.wheel_mode = state.editor.arbitrator.wheel_mode();
+}
+
+fn request_user_window_command(state: &mut WindowState, window: &NativeWindow, cmd: WindowCommand) {
+    state.size_explicit = false;
+    state.previous_window = (!window.is_borderless(), None);
+    state.pending_window_cmd = Some(cmd);
+    state.settings_save_now = true;
+}
+
+fn apply_user_window_command(
+    state: &mut WindowState,
+    window: &mut NativeWindow,
+    cmd: WindowCommand,
+) {
+    state.size_explicit = false;
+    state.previous_window = (!window.is_borderless(), None);
+    window.apply_command(cmd);
+    state.settings_save_now = true;
 }
 
 fn maybe_persist_settings(
@@ -166,6 +186,7 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         initial_camera,
         initial_options,
         preview,
+        cli_render,
         settings,
         migration_pending,
         screenshot_dir,
@@ -221,6 +242,7 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         camera: initial_camera,
         sprint: SprintState::default(),
         options: initial_options,
+        cli_render,
         settings_writer: SettingsWriter::new(&settings, migration_pending),
         settings,
         previous_window: (window.is_borderless(), window.windowed_client_size()),

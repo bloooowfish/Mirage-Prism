@@ -41,7 +41,7 @@ use crate::editor::document::{AtmosphereSettings, PresetDocument, PresetId};
 use crate::editor::makeplace::PresetInput;
 use crate::editor::repo::{PresetRepository, current_unix_seconds, resolve_presets_root};
 use crate::editor::scene_adapter::preset_from_full_estate;
-use crate::launch::PreviewOverrides;
+use crate::launch::{LaunchRenderOverrides, PreviewOverrides};
 use crate::renderer::{GtaoQuality, RenderOptions, Renderer};
 use crate::scene::ids::{HouseSize, HousingDistrict};
 use crate::scene::{InteriorOverrides, Scene, TableCustomOptions};
@@ -370,6 +370,7 @@ fn run_interactive_launch(
         initial_camera: camera,
         initial_options: options,
         preview,
+        cli_render: LaunchRenderOverrides::from_cli(args),
         settings: app_settings,
         migration_pending,
         screenshot_dir: PathBuf::from("captures"),
@@ -399,37 +400,7 @@ fn build_interactive_render_options(
 ) -> RenderOptions {
     let mut opts = build_render_options(args, scene);
     app_settings.graphics.apply_to_render_options(&mut opts);
-    opts.show_furniture &= !args.empty_room;
-    opts.enable_point_lights &= !args.no_point_lights;
-    if args.gtao_quality_explicit {
-        opts.gtao_quality = args.gtao_quality;
-        opts.enable_gtao = args.gtao_quality != GtaoQuality::Off;
-    }
-    opts.enable_gtao &= !args.no_gtao;
-    if args.ssr_quality_explicit {
-        opts.ssr_quality = args.ssr_quality;
-    }
-    opts.enable_shadows &= !args.no_shadows;
-    opts.enable_omni_shadows &= !args.no_omni_shadows;
-    opts.enable_housing_ssao &= scene.default_enable_ssao && !args.no_housing_ssao;
-    opts.enable_vfx &= !args.no_vfx;
-    opts.legacy_vfx_hlsl |= args.legacy_vfx_hlsl;
-    opts.enable_lightshafts &= !args.no_lightshafts;
-    if args.no_flicker {
-        opts.enable_light_flicker = false;
-    } else if args.enable_flicker {
-        opts.enable_light_flicker = true;
-    }
-    opts.enable_sgb_anim &= !args.no_sgb_anim;
-    opts.enable_bloom &= !args.no_bloom;
-    opts.enable_taa &= !args.no_taa;
-    opts.enable_fxaa &= !args.no_fxaa;
-    opts.enable_vignette |= args.vignette;
-    opts.max_fps = if args.max_fps_explicit {
-        args.max_fps
-    } else {
-        app_settings.display.max_fps
-    };
+    LaunchRenderOverrides::from_cli(args).apply_to_options(&mut opts, scene.default_enable_ssao);
     opts
 }
 

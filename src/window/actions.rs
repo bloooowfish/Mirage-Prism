@@ -94,8 +94,11 @@ pub(super) fn apply(
             );
         }
         InputEvent::ToggleFullscreen => {
-            state.pending_window_cmd = Some(WindowCommand::ToggleBorderlessFullscreen);
-            state.settings_save_now = true;
+            super::request_user_window_command(
+                state,
+                window,
+                WindowCommand::ToggleBorderlessFullscreen,
+            );
         }
         InputEvent::Move(x, y) => {
             state.ui.on_mouse_move(x, y);
@@ -256,7 +259,7 @@ fn hotkey(
     if repeat {
         return;
     }
-    if handle_global_function_key(state, vk, mods) {
+    if handle_global_function_key(state, window, vk, mods) {
         return;
     }
     if mods.alt && !mods.ctrl && (u16::from(b'1')..=u16::from(b'9')).contains(&vk.0) {
@@ -270,11 +273,19 @@ fn hotkey(
     }
 }
 
-fn handle_global_function_key(state: &mut WindowState, vk: VIRTUAL_KEY, mods: KeyMods) -> bool {
+fn handle_global_function_key(
+    state: &mut WindowState,
+    window: &NativeWindow,
+    vk: VIRTUAL_KEY,
+    mods: KeyMods,
+) -> bool {
     match vk {
         VK_F11 => {
-            state.pending_window_cmd = Some(WindowCommand::ToggleBorderlessFullscreen);
-            state.settings_save_now = true;
+            super::request_user_window_command(
+                state,
+                window,
+                WindowCommand::ToggleBorderlessFullscreen,
+            );
             true
         }
         VK_F12 => {

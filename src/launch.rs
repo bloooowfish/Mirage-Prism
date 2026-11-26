@@ -2,10 +2,11 @@ use std::borrow::Cow;
 
 use crate::assets::env::WeatherCatalog;
 use crate::cli::CliArgs;
+use crate::db::StoredHouseInterior;
 use crate::editor::delta::SceneDelta;
 use crate::editor::document::{AtmosphereSettings, PresetDocument};
 use crate::editor::scene_adapter::SceneInput;
-use crate::renderer::RenderOptions;
+use crate::renderer::{GtaoQuality, RenderOptions, SsrQuality};
 use crate::scene::{ids::FixtureSlot, resolve_shell_territory};
 use crate::settings::AppSettings;
 
@@ -21,7 +22,8 @@ pub struct PreviewOverrides {
     light_level: Option<u8>,
     eorzea_hour: Option<f32>,
     weather: Option<u16>,
-    disable_housing_ssao: bool,
+    cli_no_housing_ssao: bool,
+    pref_housing_ssao: bool,
 }
 
 impl PreviewOverrides {
@@ -36,8 +38,13 @@ impl PreviewOverrides {
             light_level: args.light_level,
             eorzea_hour: args.eorzea_time,
             weather: args.weather,
-            disable_housing_ssao: args.no_housing_ssao || !enable_housing_ssao,
+            cli_no_housing_ssao: args.no_housing_ssao,
+            pref_housing_ssao: enable_housing_ssao,
         }
+    }
+
+    pub fn allows_housing_ssao(&self) -> bool {
+        self.pref_housing_ssao && !self.cli_no_housing_ssao
     }
 
     pub fn scene_input(&self, doc: &PresetDocument, include_furniture: bool) -> SceneInput {
@@ -59,7 +66,7 @@ impl PreviewOverrides {
             fixtures.door_stain = self.door_stain.unwrap_or(fixtures.door_stain);
         }
         input.light_level = self.light_level.unwrap_or(input.light_level);
-        input.enable_ssao &= !self.disable_housing_ssao;
+        input.enable_ssao &= self.allows_housing_ssao();
         if let Some(state) = self.sgb_state {
             for item in &mut input.objects {
                 item.sgb_state = state;
@@ -91,7 +98,7 @@ impl PreviewOverrides {
                 .eorzea_hour
                 .unwrap_or(authored.eorzea_hour)
                 .rem_euclid(24.0),
-            enable_ssao: authored.enable_ssao && !self.disable_housing_ssao,
+            enable_ssao: authored.enable_ssao && self.allows_housing_ssao(),
             weather_id: Some(weather_id),
         }
     }
@@ -110,7 +117,7 @@ impl PreviewOverrides {
         options.enable_housing_ssao = effective.enable_ssao;
     }
 
-    /// An intentional input edits exactly the changed fields and releases their preview overrides.
+    /// An intentional input edits exactly the changed authored atmosphere fields and releases their preview overrides.
     pub fn user_atmosphere_edit(
         &mut self,
         authored: AtmosphereSettings,
@@ -130,15 +137,45 @@ impl PreviewOverrides {
             self.weather = None;
             next.weather_id = Some(after.weather_id);
         }
-        if before.enable_housing_ssao != after.enable_housing_ssao {
-            self.disable_housing_ssao = !after.enable_housing_ssao;
-            next.enable_ssao = after.enable_housing_ssao;
-        }
         (next != authored).then_some(next)
     }
 
-    pub fn reset_graphics(&mut self) {
-        self.disable_housing_ssao = false;
+    pub fn set_graphics_housing_ssao(&mut self, enabled: bool) {
+        self.cli_no_housing_ssao = false;
+        self.pref_housing_ssao = enabled;
+    }
+
+    pub fn reset_graphics_housing_ssao(&mut self, default_pref: bool) {
+        self.pref_housing_ssao = default_pref;
+    }
+
+    pub fn release_interior_fixture_edits(
+        &mut self,
+        before: &StoredHouseInterior,
+        after: &StoredHouseInterior,
+    ) {
+        if before.window_style != after.window_style {
+            self.window_style = None;
+        }
+        if before.window_stain != after.window_stain {
+            self.window_stain = None;
+        }
+        if before.door_style != after.door_style {
+            self.door_style = None;
+        }
+        if before.door_stain != after.door_stain {
+            self.door_stain = None;
+        }
+    }
+
+    pub fn release_sgb_state_if_changed(&mut self, before_state: u8, after_state: u8) {
+        if before_state != after_state {
+            self.sgb_state = None;
+        }
+    }
+
+    pub fn release_territory(&mut self) {
+        self.territory = None;
     }
 
     pub fn live_deltas<'a>(
@@ -239,5 +276,157 @@ pub fn record_graphics_edit(
     );
     if before.max_fps != after.max_fps {
         settings.display.max_fps = after.max_fps;
+    }
+}
+
+/// Session-only CLI render/display/camera overrides preserved across settings resets until the
+/// user explicitly edits the corresponding control.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LaunchRenderOverrides {
+    pub empty_room: bool,
+    pub no_point_lights: bool,
+    pub gtao_quality: Option<GtaoQuality>,
+    pub no_gtao: bool,
+    pub ssr_quality: Option<SsrQuality>,
+    pub no_shadows: bool,
+    pub no_omni_shadows: bool,
+    pub no_housing_ssao: bool,
+    pub no_vfx: bool,
+    pub legacy_vfx_hlsl: bool,
+    pub no_lightshafts: bool,
+    pub flicker: Option<bool>,
+    pub no_sgb_anim: bool,
+    pub no_bloom: bool,
+    pub no_taa: bool,
+    pub no_fxaa: bool,
+    pub vignette: bool,
+    pub max_fps: Option<u32>,
+    pub fov_deg: Option<f32>,
+}
+
+impl LaunchRenderOverrides {
+    pub fn from_cli(args: &CliArgs) -> Self {
+        let flicker = if args.no_flicker {
+            Some(false)
+        } else if args.enable_flicker {
+            Some(true)
+        } else {
+            None
+        };
+        Self {
+            empty_room: args.empty_room,
+            no_point_lights: args.no_point_lights,
+            gtao_quality: args.gtao_quality_explicit.then_some(args.gtao_quality),
+            no_gtao: args.no_gtao,
+            ssr_quality: args.ssr_quality_explicit.then_some(args.ssr_quality),
+            no_shadows: args.no_shadows,
+            no_omni_shadows: args.no_omni_shadows,
+            no_housing_ssao: args.no_housing_ssao,
+            no_vfx: args.no_vfx,
+            legacy_vfx_hlsl: args.legacy_vfx_hlsl,
+            no_lightshafts: args.no_lightshafts,
+            flicker,
+            no_sgb_anim: args.no_sgb_anim,
+            no_bloom: args.no_bloom,
+            no_taa: args.no_taa,
+            no_fxaa: args.no_fxaa,
+            vignette: args.vignette,
+            max_fps: args.max_fps_explicit.then_some(args.max_fps),
+            fov_deg: args.fov_deg,
+        }
+    }
+
+    pub fn apply_to_options(&self, opts: &mut RenderOptions, default_enable_ssao: bool) {
+        opts.show_furniture &= !self.empty_room;
+        opts.enable_point_lights &= !self.no_point_lights;
+        if let Some(q) = self.gtao_quality {
+            opts.gtao_quality = q;
+            opts.enable_gtao = q != GtaoQuality::Off;
+        }
+        opts.enable_gtao &= !self.no_gtao;
+        if let Some(q) = self.ssr_quality {
+            opts.ssr_quality = q;
+        }
+        opts.enable_shadows &= !self.no_shadows;
+        opts.enable_omni_shadows &= !self.no_omni_shadows;
+        opts.enable_housing_ssao &= default_enable_ssao && !self.no_housing_ssao;
+        opts.enable_vfx &= !self.no_vfx;
+        opts.legacy_vfx_hlsl |= self.legacy_vfx_hlsl;
+        opts.enable_lightshafts &= !self.no_lightshafts;
+        if let Some(flicker) = self.flicker {
+            opts.enable_light_flicker = flicker;
+        }
+        opts.enable_sgb_anim &= !self.no_sgb_anim;
+        opts.enable_bloom &= !self.no_bloom;
+        opts.enable_taa &= !self.no_taa;
+        opts.enable_fxaa &= !self.no_fxaa;
+        opts.enable_vignette |= self.vignette;
+        if let Some(fps) = self.max_fps {
+            opts.max_fps = fps;
+        }
+    }
+
+    pub fn release_edited_options(&mut self, before: RenderOptions, after: RenderOptions) {
+        if before.show_furniture != after.show_furniture {
+            self.empty_room = false;
+        }
+        if before.enable_point_lights != after.enable_point_lights {
+            self.no_point_lights = false;
+        }
+        if before.gtao_quality != after.gtao_quality {
+            self.gtao_quality = None;
+        }
+        if before.enable_gtao != after.enable_gtao {
+            self.no_gtao = false;
+            if self.gtao_quality == Some(GtaoQuality::Off) {
+                self.gtao_quality = None;
+            }
+        }
+        if before.ssr_quality != after.ssr_quality {
+            self.ssr_quality = None;
+        }
+        if before.enable_shadows != after.enable_shadows {
+            self.no_shadows = false;
+        }
+        if before.enable_omni_shadows != after.enable_omni_shadows {
+            self.no_omni_shadows = false;
+        }
+        if before.enable_housing_ssao != after.enable_housing_ssao {
+            self.no_housing_ssao = false;
+        }
+        if before.enable_vfx != after.enable_vfx {
+            self.no_vfx = false;
+        }
+        if before.legacy_vfx_hlsl != after.legacy_vfx_hlsl {
+            self.legacy_vfx_hlsl = false;
+        }
+        if before.enable_lightshafts != after.enable_lightshafts {
+            self.no_lightshafts = false;
+        }
+        if before.enable_light_flicker != after.enable_light_flicker {
+            self.flicker = None;
+        }
+        if before.enable_sgb_anim != after.enable_sgb_anim {
+            self.no_sgb_anim = false;
+        }
+        if before.enable_bloom != after.enable_bloom {
+            self.no_bloom = false;
+        }
+        if before.enable_taa != after.enable_taa {
+            self.no_taa = false;
+        }
+        if before.enable_fxaa != after.enable_fxaa {
+            self.no_fxaa = false;
+        }
+        if before.enable_vignette != after.enable_vignette {
+            self.vignette = false;
+        }
+        if before.max_fps != after.max_fps {
+            self.max_fps = None;
+        }
+    }
+
+    pub fn release_fov(&mut self) {
+        self.fov_deg = None;
     }
 }

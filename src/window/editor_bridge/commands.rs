@@ -39,6 +39,7 @@ pub(in crate::window) struct CommandDispatchEnv<'a> {
     pub assets: &'a mut GameAssets,
     pub camera: &'a mut Camera,
     pub options: &'a mut RenderOptions,
+    pub cli_render: &'a mut crate::launch::LaunchRenderOverrides,
     pub limit_inactive_fps: &'a mut bool,
     pub settings: &'a mut AppSettings,
     pub settings_save_now: &'a mut bool,
@@ -230,8 +231,12 @@ impl EditorRuntime {
                 self.ui_state.quit_confirm_open = false;
                 *env.quit = true;
             }
-            EditorUiCommand::Undo => self.transition_session(env, EditorSession::undo),
-            EditorUiCommand::Redo => self.transition_session(env, EditorSession::redo),
+            EditorUiCommand::Undo => {
+                self.transition_session(env, EditorSession::undo);
+            }
+            EditorUiCommand::Redo => {
+                self.transition_session(env, EditorSession::redo);
+            }
             EditorUiCommand::SetCatalogLanguage(lang) => {
                 self.catalog_loader
                     .reload(env.assets.fast_sqpack(), Some(lang));
@@ -261,13 +266,25 @@ impl EditorRuntime {
         defaults.interface.favorite_stains = fav_stains;
         defaults.interface.favorite_furniture = fav_furniture;
 
-        self.preview.reset_graphics();
+        self.preview
+            .reset_graphics_housing_ssao(defaults.graphics.enable_housing_ssao);
         defaults.graphics.apply_to_render_options(env.options);
         env.options.max_fps = defaults.display.max_fps;
         *env.limit_inactive_fps = defaults.display.limit_inactive_fps;
+        env.cli_render.apply_to_options(env.options, true);
+        self.preview.apply_atmosphere(
+            self.session.document.atmosphere,
+            env.renderer.weather_catalog(),
+            env.renderer.default_weather_id(),
+            env.options,
+        );
 
         env.camera.move_speed = defaults.camera.move_speed;
-        env.camera.reset_retail_fov();
+        if let Some(fov) = env.cli_render.fov_deg {
+            env.camera.set_hfov_deg(fov);
+        } else {
+            env.camera.reset_retail_fov();
+        }
         self.arbitrator.set_wheel_mode(defaults.camera.wheel_mode);
 
         let resolved_lang = defaults.resolved_ui_language();
@@ -1565,21 +1582,40 @@ impl EditorRuntime {
                 sgb_state,
                 object_data,
             } => {
-                self.edit_scene(env.renderer, env.assets, env.options, |session| {
+                let prev_preview = self.preview;
+                let prev_sgb = self
+                    .session
+                    .document
+                    .scope_objects(self.session.active_scope())
+                    .iter()
+                    .find(|obj| obj.id == id)
+                    .map(|obj| obj.sgb_state);
+                if let Some(prev) = prev_sgb {
+                    self.preview.release_sgb_state_if_changed(prev, sgb_state);
+                }
+                if !self.edit_scene(env.renderer, env.assets, env.options, |session| {
                     session.set_custom_data(id, material_item_key, sgb_state, *object_data, now_ms)
-                });
+                }) {
+                    self.preview = prev_preview;
+                }
             }
             EditorUiCommand::SetRenovation { renovation_row_id } => {
-                self.transition_session(env, |session| {
+                let prev_preview = self.preview;
+                self.preview.release_territory();
+                if !self.transition_session(env, |session| {
                     let mut shell = session.document.shell.clone();
                     let mut fixtures = session.document.interior.fixtures.clone();
                     shell.renovation_row_id = renovation_row_id;
                     fixtures.renovation_row_id = renovation_row_id;
                     session.set_shell_config(shell, Some(fixtures), now_ms)
-                });
+                }) {
+                    self.preview = prev_preview;
+                }
             }
             EditorUiCommand::SetShellSizeDistrict { size, district } => {
-                self.transition_session(env, |session| {
+                let prev_preview = self.preview;
+                self.preview.release_territory();
+                if !self.transition_session(env, |session| {
                     let mut shell = session.document.shell.clone();
                     if size.is_single_room() {
                         shell.active_scope = ZoneScope::Interior;
@@ -1588,17 +1624,30 @@ impl EditorRuntime {
                     shell.district = district;
                     shell.territory_override = None;
                     session.set_shell_config(shell, None, now_ms)
-                });
+                }) {
+                    self.preview = prev_preview;
+                }
             }
             EditorUiCommand::ConfirmHouseSizeReset { size, district } => {
-                self.transition_session(env, |session| {
+                let prev_preview = self.preview;
+                self.preview.release_territory();
+                if !self.transition_session(env, |session| {
                     session.reset_for_house_size(size, district, now_ms)
-                });
+                }) {
+                    self.preview = prev_preview;
+                }
             }
             EditorUiCommand::SetInteriorFixtures { fixtures } => {
-                self.edit_scene(env.renderer, env.assets, env.options, |session| {
+                let prev_preview = self.preview;
+                self.preview.release_interior_fixture_edits(
+                    &self.session.document.interior.fixtures,
+                    &fixtures,
+                );
+                if !self.edit_scene(env.renderer, env.assets, env.options, |session| {
                     session.set_interior_fixtures(*fixtures, now_ms)
-                });
+                }) {
+                    self.preview = prev_preview;
+                }
             }
             EditorUiCommand::SetExteriorFixtures { fixtures } => {
                 self.edit_scene(env.renderer, env.assets, env.options, |session| {

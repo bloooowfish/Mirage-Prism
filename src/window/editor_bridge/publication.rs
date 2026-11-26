@@ -55,7 +55,6 @@ impl EditorRuntime {
         if before.light_level == after.light_level
             && before.eorzea_hour == after.eorzea_hour
             && before.weather_id == after.weather_id
-            && before.enable_housing_ssao == after.enable_housing_ssao
         {
             return true;
         }
@@ -74,11 +73,14 @@ impl EditorRuntime {
             }
             proposed = Some(session);
         }
+        let authored = proposed
+            .as_ref()
+            .map_or(self.session.document.atmosphere, |s| s.document.atmosphere);
         let live = crate::editor::document::AtmosphereSettings {
             light_level: after.light_level,
             eorzea_hour: after.eorzea_hour,
             weather_id: Some(after.weather_id),
-            enable_ssao: after.enable_housing_ssao,
+            enable_ssao: authored.enable_ssao && preview.allows_housing_ssao(),
         };
         if let Err(err) =
             renderer.apply_scene_deltas(assets, &[SceneDelta::UpdateAtmosphere(live)], None)
@@ -249,6 +251,10 @@ impl EditorRuntime {
         self.active_gizmo_drag = None;
         self.active_gesture_ids.clear();
         self.active_gesture_initial.clear();
+        self.active_marquee = None;
+        self.ghost_hover = None;
+        self.ghost_hover_dirty = false;
+        self.placement_target = None;
         self.ui_state.inspector.active_single_drag = None;
         self.ui_state.inspector.active_multi_drag = None;
         self.arbitrator

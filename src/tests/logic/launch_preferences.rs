@@ -277,3 +277,145 @@ fn settings_debounce_and_close_skip_clean_values_and_retry_failed_edits() {
         .flush(&prefs, due, true, true, |_| panic!("already saved"))
         .unwrap();
 }
+
+#[test]
+fn stage5_housing_ssao_edit_is_preference_only_and_preserves_undo() {
+    use crate::editor::EditorSession;
+    let mut doc = PresetDocument::default();
+    doc.atmosphere.light_level = 1;
+    doc.atmosphere.enable_ssao = true;
+    let mut session = EditorSession::new(doc);
+
+    let cli = args(&["--no-housing-ssao"]);
+    let mut preview = PreviewOverrides::from_cli(&cli, true);
+    assert!(!preview.allows_housing_ssao());
+
+    let before = RenderOptions {
+        light_level: 1,
+        enable_housing_ssao: false,
+        ..Default::default()
+    };
+    let after = RenderOptions {
+        enable_housing_ssao: true,
+        ..before
+    };
+    assert!(
+        preview
+            .user_atmosphere_edit(session.document.atmosphere, before, after)
+            .is_none(),
+        "global Housing SSAO checkbox must never dirty or author PresetDocument"
+    );
+    preview.set_graphics_housing_ssao(true);
+    assert!(preview.allows_housing_ssao());
+
+    let after_light = RenderOptions {
+        light_level: 4,
+        enable_housing_ssao: true,
+        ..before
+    };
+    let next = preview
+        .user_atmosphere_edit(session.document.atmosphere, after, after_light)
+        .unwrap();
+    session.set_atmosphere(next, false, 10).unwrap();
+    assert_eq!(session.document.atmosphere.light_level, 4);
+    assert!(session.document.atmosphere.enable_ssao);
+
+    preview.set_graphics_housing_ssao(false);
+    session.undo().unwrap();
+    assert_eq!(session.document.atmosphere.light_level, 1);
+    assert!(session.document.atmosphere.enable_ssao);
+    assert!(!session.is_dirty());
+}
+
+#[test]
+fn stage5_launch_render_and_preview_overrides_preserve_unedited_cli_flags() {
+    use crate::launch::LaunchRenderOverrides;
+    use crate::renderer::GtaoQuality;
+    let cli = args(&[
+        "--empty-room",
+        "--no-vfx",
+        "--no-shadows",
+        "--no-housing-ssao",
+        "--gtao-quality",
+        "medium",
+        "--max-fps",
+        "144",
+        "--fov",
+        "105",
+        "--territory",
+        "342",
+        "--window-style",
+        "5",
+        "--window-stain",
+        "9",
+        "--door-style",
+        "6",
+        "--sgb-state",
+        "0",
+    ]);
+    let mut render_cli = LaunchRenderOverrides::from_cli(&cli);
+    let mut opts = RenderOptions::default();
+    render_cli.apply_to_options(&mut opts, true);
+    assert!(
+        !opts.show_furniture
+            && !opts.enable_vfx
+            && !opts.enable_shadows
+            && !opts.enable_housing_ssao
+            && opts.gtao_quality == GtaoQuality::Medium
+            && opts.max_fps == 144
+    );
+
+    let edited = RenderOptions {
+        enable_vfx: true,
+        ..opts
+    };
+    render_cli.release_edited_options(opts, edited);
+    assert!(!render_cli.no_vfx);
+    assert!(render_cli.empty_room && render_cli.no_shadows && render_cli.no_housing_ssao);
+
+    let mut reset_opts = RenderOptions::default();
+    render_cli.apply_to_options(&mut reset_opts, true);
+    assert!(
+        !reset_opts.show_furniture
+            && reset_opts.enable_vfx
+            && !reset_opts.enable_shadows
+            && !reset_opts.enable_housing_ssao
+            && reset_opts.max_fps == 144
+    );
+    assert_eq!(render_cli.fov_deg, Some(105.0));
+    render_cli.release_fov();
+    assert_eq!(render_cli.fov_deg, None);
+
+    let mut preview = PreviewOverrides::from_cli(&cli, true);
+    preview.reset_graphics_housing_ssao(true);
+    assert!(!preview.allows_housing_ssao());
+
+    let mut doc = PresetDocument::default();
+    doc.interior.furniture.push(PlacedObject {
+        id: ObjectId::new(1).unwrap(),
+        sgb_state: 2,
+        ..Default::default()
+    });
+    let before_fix = doc.interior.fixtures.clone();
+    let mut after_fix = before_fix.clone();
+    after_fix.window_style = 12;
+    preview.release_interior_fixture_edits(&before_fix, &after_fix);
+    preview.release_sgb_state_if_changed(2, 1);
+    preview.release_territory();
+
+    let projected = preview.scene_input(&doc, true);
+    assert_eq!(
+        projected.territory_id,
+        crate::scene::resolve_shell_territory(
+            None,
+            doc.shell.active_scope,
+            doc.shell.size,
+            doc.shell.district,
+            doc.shell.renovation_row_id,
+        )
+    );
+    assert_eq!(projected.interior.window_style, before_fix.window_style);
+    assert_eq!(projected.interior.window_stain, 9);
+    assert_eq!(projected.interior.door_style, 6);
+    assert_eq!(projected.objects[0].sgb_state, 2);
+}

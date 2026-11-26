@@ -171,7 +171,8 @@ pub(super) fn overlay(
     let ui_actions = render_ui_pass(state, renderer, window, dpi_scale, timing)?;
     for &(before, after) in &ui_actions.render_edits {
         record_user_render_edit(state, renderer, assets, before.options, after.options, true);
-        if before.hfov != after.hfov {
+        if (before.raw_hfov_deg - after.raw_hfov_deg).abs() > 1e-4 || before.hfov != after.hfov {
+            state.cli_render.release_fov();
             state.settings.camera.hfov_deg = after.hfov;
         }
         if before.move_speed != after.move_speed {
@@ -198,8 +199,7 @@ pub(super) fn overlay(
     if !window.messages.closing.get()
         && let Some(cmd) = ui_actions.window_cmd
     {
-        window.apply_command(cmd);
-        state.settings_save_now = true;
+        super::apply_user_window_command(state, window, cmd);
     }
     window
         .messages
@@ -241,6 +241,7 @@ pub(super) fn dispatch_editor_commands(
             assets,
             camera: &mut state.camera,
             options: &mut state.options,
+            cli_render: &mut state.cli_render,
             limit_inactive_fps: &mut state.limit_inactive_fps,
             settings: &mut state.settings,
             settings_save_now: &mut state.settings_save_now,
@@ -374,18 +375,26 @@ pub(super) fn record_user_render_edit(
     {
         if before.light_level != after.light_level {
             state.options.light_level = before.light_level;
+            accepted.light_level = before.light_level;
         }
         if before.eorzea_hour != after.eorzea_hour {
             state.options.eorzea_hour = before.eorzea_hour;
+            accepted.eorzea_hour = before.eorzea_hour;
         }
         if before.weather_id != after.weather_id {
             state.options.weather_id = before.weather_id;
+            accepted.weather_id = before.weather_id;
         }
-        if before.enable_housing_ssao != after.enable_housing_ssao {
-            state.options.enable_housing_ssao = before.enable_housing_ssao;
-        }
-        accepted.enable_housing_ssao = before.enable_housing_ssao;
     }
+    if before.enable_housing_ssao != accepted.enable_housing_ssao {
+        state
+            .editor
+            .preview
+            .set_graphics_housing_ssao(accepted.enable_housing_ssao);
+        state.options.enable_housing_ssao =
+            state.editor.session.document.atmosphere.enable_ssao && accepted.enable_housing_ssao;
+    }
+    state.cli_render.release_edited_options(before, accepted);
     crate::launch::record_graphics_edit(&mut state.settings, before, accepted);
 }
 

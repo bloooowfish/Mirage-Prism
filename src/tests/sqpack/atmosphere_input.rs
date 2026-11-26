@@ -246,6 +246,7 @@ fn stage2_view_keys_and_slider_author_only_their_field_and_preview_frames_stay_c
         camera: Camera::default(),
         sprint: Default::default(),
         options,
+        cli_render: Default::default(),
         settings_writer: SettingsWriter::new(&settings, false),
         settings,
         previous_window: (false, None),
