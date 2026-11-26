@@ -9,6 +9,7 @@ use physis::layer::{
 };
 use physis::lgb::Lgb;
 use physis::string_heap::HeapString;
+use physis::{Platform, ReadableFile};
 
 use crate::assets::tera::{
     TerrainTera, bgplate_dir_from_territory_bg, terrain_tera_path_from_territory_bg,
@@ -420,4 +421,80 @@ fn load_ward_non_sg_instance(
         }
         _ => Ok(()),
     }
+}
+
+/// Resolves the plot-local rigid transform and half-extents of the retail housing plot
+/// containment box (`MapRange` in `planmap.lgb`, matching `sub_14072D9B0`).
+pub(super) fn load_plot_map_range(
+    assets: &mut GameAssets,
+    territory_id: u16,
+    plot_number: u8,
+    plot_world: Mat4,
+) -> Option<(Mat4, Vec3)> {
+    let bg_name = assets.territory_bg.get(&territory_id)?.clone();
+    let level_dir = bg_name
+        .rsplit_once('/')
+        .map(|(dir, _)| dir)
+        .unwrap_or(bg_name.as_str());
+    let planmap_path = format!("bg/{level_dir}/planmap.lgb");
+    let bytes = assets.read_bytes(&planmap_path).ok()?;
+    let lgb = Lgb::from_existing(Platform::Win32, &bytes).ok()?;
+    let target_block_id = plot_number.saturating_sub(1);
+    let (_, plot_rot, plot_trans) = plot_world.to_scale_rotation_translation();
+    let plot_rigid_inv = Mat4::from_rotation_translation(plot_rot, plot_trans).inverse();
+
+    for chunk in &lgb.chunks {
+        for layer in &chunk.layers {
+            for obj in &layer.objects {
+                if let LayerEntryData::MapRange(mr) = &obj.data
+                    && mr.housing_enabled
+                    && mr.housing_subdivision == 0
+                    && mr.housing_block_id == target_block_id
+                {
+                    let mr_rot = Quat::from_euler(
+                        EulerRot::XYZ,
+                        obj.transform.rotation[0],
+                        obj.transform.rotation[1],
+                        obj.transform.rotation[2],
+                    );
+                    let mr_rigid = Mat4::from_rotation_translation(
+                        mr_rot,
+                        Vec3::from(obj.transform.translation),
+                    );
+                    return Some((
+                        plot_rigid_inv * mr_rigid,
+                        Vec3::from(obj.transform.scale).abs(),
+                    ));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Resolves the `planmap.lgb` housing plot `MapRange` for a studio representative `*_house.sgb`.
+pub(super) fn load_representative_plot_map_range(
+    assets: &mut GameAssets,
+    plot_sgb_path: &str,
+) -> Option<(Mat4, Vec3)> {
+    let (plot_number, _) = parse_house_sgb_meta(plot_sgb_path)?;
+    let file_name = plot_sgb_path.rsplit('/').next()?.to_ascii_lowercase();
+    let district = if file_name.starts_with("s1h0_") {
+        HousingDistrict::Mist
+    } else if file_name.starts_with("f1h0_") {
+        HousingDistrict::LavenderBeds
+    } else if file_name.starts_with("w1h0_") {
+        HousingDistrict::Goblet
+    } else if file_name.starts_with("e1h0_") {
+        HousingDistrict::Shirogane
+    } else if file_name.starts_with("r1h0_") {
+        HousingDistrict::Empyreum
+    } else {
+        return None;
+    };
+    let territory_id = district.ward_territory_id();
+    let (_, _, _, lgb) = load_territory_lgb_bytes(assets, territory_id).ok()?;
+    let plots = extract_ward_plots_from_lgb(&lgb);
+    let plot = plots.into_iter().find(|p| p.plot_number == plot_number)?;
+    load_plot_map_range(assets, territory_id, plot.plot_number, plot.world)
 }

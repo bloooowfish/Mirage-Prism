@@ -13,7 +13,6 @@ use crate::editor::shell_collision::{
     DEFAULT_ITEM_COLLISION_RADIUS, ShellCollisionCheckInput, ShellCollisionStatus,
     check_shell_fixture_collision, resolve_forced_shell_snap,
 };
-use crate::i18n::UiLanguage;
 use crate::renderer::editor_overlay::{GhostPreviewSpec, GhostVisualStatus};
 use crate::renderer::{RenderOptions, Renderer};
 use crate::scene::ids::{ObjectId, ZoneScope};
@@ -83,33 +82,6 @@ impl EditorRuntime {
             }
         }
         ghosts
-    }
-
-    pub(super) fn show_shell_snap_toast(&mut self, count: usize) {
-        if count == 0 {
-            return;
-        }
-        let msg = match self.ui_state.ui_lang {
-            UiLanguage::Ko if count == 1 => {
-                "내외장재 충돌 감지 · 정상 설치 위치로 이동했습니다.".to_owned()
-            }
-            UiLanguage::Ko => {
-                format!("내외장재 충돌 감지 · {count}개 항목을 정상 설치 위치로 이동했습니다.")
-            }
-            UiLanguage::En if count == 1 => {
-                "Shell collision detected · Moved to nearest valid position.".to_owned()
-            }
-            UiLanguage::En => {
-                format!("Shell collision detected · Moved {count} item(s) to valid positions.")
-            }
-            UiLanguage::Ja if count == 1 => {
-                "外装・内装との干渉を検知 · 配置可能な位置へ移動しました。".to_owned()
-            }
-            UiLanguage::Ja => {
-                format!("外装・内装との干渉を検知 · {count}件を配置可能な位置へ移動しました。")
-            }
-        };
-        self.show_warning_toast(msg);
     }
 
     pub(super) fn prewarm_catalog_radius(
@@ -259,7 +231,6 @@ impl EditorRuntime {
             }],
         ) {
             self.apply_deltas_and_sync(renderer, assets, options, &deltas);
-            self.show_shell_snap_toast(snapped_count);
         }
         snapped_count
     }
@@ -283,7 +254,7 @@ impl EditorRuntime {
             .iter()
             .map(|o| (o.id, Vec3::from_array(o.transform.pos)))
             .collect();
-        let (entries, snapped_count) =
+        let (entries, _) =
             self.snap_entries_if_colliding(env.renderer, env.assets, scope, raw_entries, &anchors);
         let now_ms = self.now_ms();
         if let Ok(deltas) = self.session.history.execute(
@@ -299,9 +270,6 @@ impl EditorRuntime {
             }],
         ) {
             self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
-            if snapped_count > 0 {
-                self.show_shell_snap_toast(snapped_count);
-            }
         }
     }
 

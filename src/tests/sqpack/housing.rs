@@ -1736,3 +1736,123 @@ fn sqpack_shell_collision_geometry_interior_and_exterior() {
         ShellCollisionStatus::Ok
     );
 }
+
+#[test]
+fn sqpack_exterior_map_range_and_retail_item_radii() {
+    use crate::catalog::HousingCatalog;
+    use crate::catalog::types::{FixtureSlotKind, PlacementCategory};
+    use crate::db::{StoredHouseExterior, StoredHouseInterior};
+    use crate::editor::scene_adapter::SceneInput;
+    use crate::editor::shell_collision::{
+        ShellCollisionCheckInput, ShellCollisionStatus, check_shell_fixture_collision,
+        resolve_forced_shell_snap,
+    };
+    use crate::scene::ids::{
+        ExteriorEntrance, ExteriorSurroundings, HouseSize, HousingDistrict, ZoneScope,
+    };
+    use glam::Vec3;
+    use std::collections::HashMap;
+
+    if !game_dir().exists() {
+        return;
+    }
+    let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
+    let catalog =
+        HousingCatalog::build_from_sqpack(&assets.fast_sqpack(), None).expect("build catalog");
+
+    let expected_radii = [
+        (17_982u32, 0.50f32),
+        (33_297u32, 0.40f32),
+        (20_772u32, 0.75f32),
+        (6_600u32, 0.2505f32),
+        (33_294u32, 0.5485f32),
+    ];
+    let mut cache: HashMap<String, crate::scene::MdlQuickMeta> = HashMap::new();
+    for (item_id, expected_r) in expected_radii {
+        let cid = catalog
+            .furniture_by_item_id(ZoneScope::Exterior, item_id)
+            .expect("outdoor catalog item")
+            .catalog_id;
+        let r = Scene::resolve_retail_collision_radius(
+            &mut assets,
+            &mut cache,
+            ZoneScope::Exterior,
+            cid,
+        )
+        .expect("retail collision radius");
+        assert!(
+            (r - expected_r).abs() < 0.02,
+            "item {item_id} radius mismatch: expected ~{expected_r}, got {r}"
+        );
+    }
+
+    let expected_extents = [
+        (HouseSize::Small, 12.5f32, 12.5f32),
+        (HouseSize::Medium, 16.5f32, 16.5f32),
+        (HouseSize::Large, 20.5f32, 24.5f32),
+    ];
+    for (size, exp_x, exp_z) in expected_extents {
+        let mut ext = StoredHouseExterior::default();
+        if size == HouseSize::Medium {
+            let pick = |kind: FixtureSlotKind| {
+                catalog
+                    .fixtures_by_kind(kind)
+                    .find(|e| e.plot_size.is_none_or(|ps| ps == 1))
+                    .map_or(0, |e| e.fixture_id)
+            };
+            ext.roof_id = pick(FixtureSlotKind::Roof);
+            ext.walls_id = pick(FixtureSlotKind::ExteriorWall);
+            ext.fence_id = pick(FixtureSlotKind::Fence);
+        }
+        let scene = Scene::build_from_input(
+            &mut assets,
+            &SceneInput {
+                territory_id: HousingDistrict::Mist.ward_territory_id(),
+                scope: ZoneScope::Exterior,
+                size,
+                is_single_room: false,
+                light_level: 0,
+                enable_ssao: true,
+                interior: StoredHouseInterior::default(),
+                exterior: ext,
+                exterior_entrance: ExteriorEntrance::FrontCenter,
+                exterior_surroundings: ExteriorSurroundings::FlatStudio,
+                objects: Vec::new(),
+            },
+        )
+        .expect("build exterior studio scene");
+        let sc = &scene.shell_collision;
+        assert!(
+            !sc.plot_ranges.is_empty(),
+            "missing plot_ranges for {size:?}"
+        );
+        let ext_v = sc.plot_ranges[0].half_extents;
+        assert!(
+            (ext_v.x.min(ext_v.z) - exp_x.min(exp_z)).abs() < 0.5
+                && (ext_v.x.max(ext_v.z) - exp_x.max(exp_z)).abs() < 0.5,
+            "unexpected MapRange half-extents for {size:?}: {ext_v:?}"
+        );
+        if size == HouseSize::Medium {
+            let on_roof = ShellCollisionCheckInput {
+                pos: Vec3::new(0.0, 6.0, -4.0),
+                yaw_rad: 0.0,
+                scope: ZoneScope::Exterior,
+                size,
+                category: PlacementCategory::OutdoorFurnishing,
+                radius: 0.4,
+            };
+            assert!(check_shell_fixture_collision(on_roof, sc).is_colliding());
+            let snapped = resolve_forced_shell_snap(on_roof, sc, Some(Vec3::new(0.0, 0.0, 10.0)));
+            assert_eq!(
+                check_shell_fixture_collision(
+                    ShellCollisionCheckInput {
+                        pos: Vec3::from_array(snapped.pos),
+                        ..on_roof
+                    },
+                    sc
+                ),
+                ShellCollisionStatus::Ok
+            );
+        }
+    }
+}

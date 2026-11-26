@@ -242,28 +242,37 @@ impl Renderer {
         if let Some(&r) = rt.catalog_radius_cache.get(&key) {
             return r;
         }
-        let synth_id = ObjectId::new(1).expect("non-zero synthetic id");
-        let spec = ObjectBuildSpec {
-            id: synth_id,
+        let r = if let Some(retail_r) = Scene::resolve_retail_collision_radius(
+            assets,
+            &mut rt.mdl_meta_cache,
             scope,
             catalog_id,
-            world: Mat4::IDENTITY,
-            stain: 0,
-            material_item_key: 0,
-            object_data: crate::db::FurnitureObjectData::default(),
-            sgb_state: 0,
-            hidden: false,
-            vfx_disabled: false,
+        ) {
+            retail_r
+        } else {
+            let synth_id = ObjectId::new(1).expect("non-zero synthetic id");
+            let spec = ObjectBuildSpec {
+                id: synth_id,
+                scope,
+                catalog_id,
+                world: Mat4::IDENTITY,
+                stain: 0,
+                material_item_key: 0,
+                object_data: crate::db::FurnitureObjectData::default(),
+                sgb_state: 0,
+                hidden: false,
+                vfx_disabled: false,
+            };
+            Scene::build_single_object(
+                assets,
+                &rt.light_clips,
+                &mut rt.mdl_meta_cache,
+                SceneOwner::Placed(synth_id),
+                &spec,
+            )
+            .map(|built| compute_item_collision_radius(built.bounds_min, built.bounds_max))
+            .unwrap_or(DEFAULT_ITEM_COLLISION_RADIUS)
         };
-        let r = Scene::build_single_object(
-            assets,
-            &rt.light_clips,
-            &mut rt.mdl_meta_cache,
-            SceneOwner::Placed(synth_id),
-            &spec,
-        )
-        .map(|built| compute_item_collision_radius(built.bounds_min, built.bounds_max))
-        .unwrap_or(DEFAULT_ITEM_COLLISION_RADIUS);
         if rt.catalog_radius_cache.len() >= 512 {
             rt.catalog_radius_cache.clear();
         }

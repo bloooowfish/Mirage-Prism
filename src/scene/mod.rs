@@ -624,6 +624,74 @@ impl Scene {
     pub fn resolved_material_path(&self, item: &DrawItem, slot: usize) -> Option<String> {
         Self::resolve_draw_item_material_path(&self.mdl_meta_cache, item, slot)
     }
+
+    /// Resolves an item's collision radius matching retail `ffxiv_dx11.exe` `sub_14072F530`:
+    /// prefers `SphereCastRange` (`type 75`), then the first non-empty `BgPart` (`type 1`).
+    pub fn resolve_retail_collision_radius(
+        assets: &mut GameAssets,
+        mdl_meta_cache: &mut HashMap<String, MdlQuickMeta>,
+        scope: ZoneScope,
+        catalog_id: u16,
+    ) -> Option<f32> {
+        use crate::assets::normalize_path;
+        use crate::editor::shell_collision::compute_item_collision_radius;
+        use physis::layer::LayerEntryData;
+        use physis::sgb::Sgb;
+
+        let sgb_path = match scope {
+            ZoneScope::Interior => assets.furniture_sgb_path(catalog_id)?,
+            ZoneScope::Exterior => assets.yard_object_sgb_path(catalog_id)?,
+        };
+        let bytes = assets.read_bytes(&sgb_path).ok()?;
+        let parsed = Sgb::from_existing(Platform::Win32, &bytes).ok()?;
+
+        let mut first_bgpart: Option<(String, physis::layer::Transformation)> = None;
+        for section in &parsed.sections {
+            for lg in &section.layer_groups {
+                for layer in &lg.layers {
+                    for obj in &layer.objects {
+                        match &obj.data {
+                            LayerEntryData::SphereCastRange() => {
+                                let sx = obj.transform.scale[0].abs();
+                                let sz = obj.transform.scale[2].abs();
+                                if sx.is_finite() && sz.is_finite() && (sx > 1e-4 || sz > 1e-4) {
+                                    return Some(compute_item_collision_radius(
+                                        Vec3::new(-sx, 0.0, -sz),
+                                        Vec3::new(sx, 0.0, sz),
+                                    ));
+                                }
+                            }
+                            LayerEntryData::BgPart(bg)
+                                if first_bgpart.is_none() && !bg.asset_path.value.is_empty() =>
+                            {
+                                first_bgpart =
+                                    Some((normalize_path(&bg.asset_path.value), obj.transform));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+
+        let (mdl_path, tf) = first_bgpart?;
+        let (lmin, lmax) = if let Some(meta) = mdl_meta_cache.get(&mdl_path) {
+            (meta.bounds_min, meta.bounds_max)
+        } else {
+            let mdl_bytes = assets.read_bytes(&mdl_path).ok()?;
+            let meta = RawMdl::parse_meta_only(&mdl_bytes).ok()?;
+            (meta.bounds_min, meta.bounds_max)
+        };
+        if !lmin.is_finite() || !lmax.is_finite() {
+            return None;
+        }
+        let half_x = 0.5 * (lmax.x - lmin.x) * tf.scale[0].abs();
+        let half_z = 0.5 * (lmax.z - lmin.z) * tf.scale[2].abs();
+        Some(compute_item_collision_radius(
+            Vec3::new(-half_x, 0.0, -half_z),
+            Vec3::new(half_x, 0.0, half_z),
+        ))
+    }
 }
 
 pub(super) fn load_territory_lgb_bytes(

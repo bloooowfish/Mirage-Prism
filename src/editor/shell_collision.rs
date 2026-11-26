@@ -1,6 +1,6 @@
 use glam::{Vec2, Vec3};
 
-use crate::assets::pcb::{PCB_MAT_FLOOR, PCB_MAT_WALL};
+use crate::assets::pcb::{PCB_MAT_FLOOR, PCB_MAT_OBSTACLE, PCB_MAT_WALL};
 use crate::catalog::types::PlacementCategory;
 use crate::editor::document::Transform3D;
 use crate::scene::collision::ShellCollisionData;
@@ -120,6 +120,12 @@ pub fn resolve_shell_bounds(
             (bmin - tol, bmax + tol)
         }
         ZoneScope::Exterior => {
+            if let Some((rmin, rmax)) = shell.plot_range_bounds() {
+                return (
+                    Vec3::new(rmin.x, -EXTERIOR_MAX_ABS_Y, rmin.z),
+                    Vec3::new(rmax.x, EXTERIOR_MAX_ABS_Y, rmax.z),
+                );
+            }
             if shell.has_placeable_bounds {
                 return (
                     Vec3::new(
@@ -163,17 +169,21 @@ fn check_floor_and_ceiling_support(
     shell: &ShellCollisionData,
 ) -> Option<ShellCollisionReason> {
     let origin = Vec3::new(pos.x, pos.y + DOWN_RAY_OFFSET_Y, pos.z);
-    if let Some((any_hit, is_ceiling)) = shell.raycast_any_down(origin, DOWN_RAY_MAX_DIST)
-        && is_ceiling
-    {
-        let floor_hit = shell.raycast_down(origin, DOWN_RAY_MAX_DIST, PCB_MAT_FLOOR);
-        let floor_above_ceiling = floor_hit.is_some_and(|fh| fh.point.y >= any_hit.point.y - 1e-3);
-        if !floor_above_ceiling {
+    let floor_hit = shell.raycast_down(origin, DOWN_RAY_MAX_DIST, PCB_MAT_FLOOR);
+    if let Some((any_hit, is_ceiling)) = shell.raycast_any_down(origin, DOWN_RAY_MAX_DIST) {
+        let floor_above_hit = floor_hit.is_some_and(|fh| fh.point.y >= any_hit.point.y - 1e-3);
+        if is_ceiling && !floor_above_hit {
             return Some(ShellCollisionReason::CeilingOrVoidOverlap);
+        }
+        if scope == ZoneScope::Exterior
+            && (any_hit.material & PCB_MAT_FLOOR) == 0
+            && (any_hit.material & (PCB_MAT_OBSTACLE | PCB_MAT_WALL)) != 0
+            && !floor_above_hit
+        {
+            return Some(ShellCollisionReason::WallOrObstacleOverlap);
         }
     }
 
-    let floor_hit = shell.raycast_down(origin, DOWN_RAY_MAX_DIST, PCB_MAT_FLOOR);
     let Some(hit) = floor_hit else {
         if scope == ZoneScope::Interior
             || shell
@@ -239,7 +249,7 @@ fn dist_xz(a: Vec3, b: Vec3) -> f32 {
 fn has_blocking_cross_overlap(pos: Vec3, radius: f32, shell: &ShellCollisionData) -> bool {
     let r = clamp_radius(radius);
     let y = pos.y + RETAIL_CROSS_RAY_HEIGHT_Y;
-    for dir in OCT_DIRS {
+    for dir in CARDINALS {
         let origin = Vec3::new(pos.x - dir.x * r, y, pos.z - dir.z * r);
         if let Some(hit) = shell.raycast_blocking(origin, dir, 2.0 * r)
             && dist_xz(pos, hit.hit.point) < r - 1e-3
@@ -275,6 +285,12 @@ pub fn check_shell_fixture_collision(
     }
     let bounds = resolve_shell_bounds(input.scope, input.size, shell);
     if !in_bounds(input.pos, bounds) {
+        return ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds);
+    }
+    if input.scope == ZoneScope::Exterior
+        && !shell.plot_ranges.is_empty()
+        && !shell.contains_in_plot_range(input.pos)
+    {
         return ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds);
     }
     if shell.is_empty() {

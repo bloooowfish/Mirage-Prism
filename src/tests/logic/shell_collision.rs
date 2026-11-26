@@ -102,6 +102,7 @@ fn build_exterior_yard_with_house_box() -> ShellCollisionData {
         Vec3::new(4.0, 6.0, -2.0),
         PCB_MAT_OBSTACLE,
     );
+    out.add_plot_range(Mat4::IDENTITY, Vec3::new(12.0, 20.0, 12.0));
     out.finalize_bounds(Vec3::new(-12.0, 0.0, -12.0), Vec3::new(12.0, 6.0, 12.0));
     out
 }
@@ -290,6 +291,37 @@ fn exterior_house_volume_and_height_bounds_snap_to_yard() {
             &shell
         ),
         ShellCollisionStatus::Ok
+    );
+
+    // On top of the house roof (y = 6.0 over PCB_MAT_OBSTACLE roof box) -> WallOrObstacleOverlap & snaps to yard!
+    let on_roof = ShellCollisionCheckInput {
+        pos: Vec3::new(0.0, 6.0, -6.0),
+        ..yard_ok
+    };
+    assert_eq!(
+        check_shell_fixture_collision(on_roof, &shell),
+        ShellCollisionStatus::Colliding(ShellCollisionReason::WallOrObstacleOverlap)
+    );
+    let snapped_roof = resolve_forced_shell_snap(on_roof, &shell, Some(yard_ok.pos));
+    assert_eq!(
+        check_shell_fixture_collision(
+            ShellCollisionCheckInput {
+                pos: Vec3::from_array(snapped_roof.pos),
+                ..on_roof
+            },
+            &shell
+        ),
+        ShellCollisionStatus::Ok
+    );
+
+    // Outside rotated/offset PlotRangeObb -> OutOfBounds even when floor mesh extends further.
+    let outside_range = ShellCollisionCheckInput {
+        pos: Vec3::new(12.01, 0.0, 6.0),
+        ..yard_ok
+    };
+    assert_eq!(
+        check_shell_fixture_collision(outside_range, &shell),
+        ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds)
     );
 }
 

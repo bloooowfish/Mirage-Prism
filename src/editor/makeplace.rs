@@ -50,6 +50,8 @@ pub struct MpFixture {
     pub name: String,
     pub level: String,
     pub item_id: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub color: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -65,6 +67,8 @@ pub struct MpFurniture {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MpLayout {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light_level: Option<u8>,
     pub player_transform: MpTransform,
     pub house_size: String,
     pub interior_scale: f32,
@@ -79,6 +83,7 @@ pub struct MpLayout {
 impl Default for MpLayout {
     fn default() -> Self {
         Self {
+            light_level: None,
             player_transform: MpTransform::default(),
             house_size: "Large".to_owned(),
             interior_scale: 1.0,
@@ -238,7 +243,8 @@ pub fn decode_preset_json(
     fallback_name: Option<&str>,
     catalog: Option<&HousingCatalog>,
 ) -> Result<PresetDocument> {
-    let root: Value = serde_json::from_str(raw).context("Parsing preset JSON")?;
+    let clean_raw = raw.trim_start_matches('\u{FEFF}');
+    let root: Value = serde_json::from_str(clean_raw).context("Parsing preset JSON")?;
     let Some(obj) = root.as_object() else {
         bail!("Preset JSON root must be an object");
     };
@@ -318,6 +324,7 @@ fn document_to_makeplace(
     };
 
     Ok(MpLayout {
+        light_level: Some(doc.atmosphere.light_level.min(5)),
         player_transform: MpTransform::default(),
         house_size: mp_house_size_label(doc.shell.size).to_owned(),
         interior_scale: 1.0,
@@ -434,6 +441,7 @@ fn push_interior_fixture_entry(
         name,
         level: mp_level.to_owned(),
         item_id,
+        color: String::new(),
     });
 }
 
@@ -545,6 +553,7 @@ fn export_interior_fixtures(
         name: mp_district_label(doc.shell.district).to_owned(),
         level: String::new(),
         item_id: 0,
+        color: String::new(),
     });
     out
 }
@@ -560,6 +569,19 @@ fn exterior_part_to_slot_and_label(kind: ExteriorFixtureKind) -> (FixtureSlotKin
         ExteriorFixtureKind::Signboard => (FixtureSlotKind::Placard, "Placard"),
         ExteriorFixtureKind::Fence => (FixtureSlotKind::Fence, "Fence"),
     }
+}
+
+fn stain_to_mp_hex(stain: u8, catalog: Option<&HousingCatalog>) -> String {
+    if stain == 0 || stain == u8::MAX {
+        return String::new();
+    }
+    catalog
+        .and_then(|cat| cat.stain_by_id(stain))
+        .map(|s| {
+            let [r, g, b] = s.srgb;
+            format!("{r:02X}{g:02X}{b:02X}FF")
+        })
+        .unwrap_or_default()
 }
 
 fn export_exterior_fixtures(
@@ -578,6 +600,10 @@ fn export_exterior_fixtures(
                 .to_owned(),
             level: String::new(),
             item_id: united.item_id,
+            color: stain_to_mp_hex(
+                ext.fixtures.part_stain(ExteriorFixtureKind::Wall),
+                Some(cat),
+            ),
         });
         return out;
     }
@@ -604,9 +630,95 @@ fn export_exterior_fixtures(
             name,
             level: String::new(),
             item_id,
+            color: stain_to_mp_hex(ext.fixtures.part_stain(kind), catalog),
         });
     }
     out
+}
+
+fn parse_mp_entrance_layout(raw: &str, size: HouseSize) -> ExteriorEntrance {
+    let parsed = match raw
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['_', '-', ' '], "")
+        .as_str()
+    {
+        "left" => ExteriorEntrance::FrontLeft,
+        "right" => ExteriorEntrance::FrontRight,
+        "farright" => ExteriorEntrance::FrontFarRight,
+        "rightsidefront" | "rightfront" => ExteriorEntrance::RightSideFront,
+        "rightsidecenter" | "rightcenter" => ExteriorEntrance::RightSideCenter,
+        "leftsidecenter" | "leftcenter" => ExteriorEntrance::LeftSideCenter,
+        "leftsidefront" | "leftfront" => ExteriorEntrance::LeftSideFront,
+        _ => ExteriorEntrance::FrontCenter,
+    };
+    parsed.clamp_for_size(size)
+}
+
+fn external_makeplace_layout_ext(
+    layout: &MpLayout,
+    fallback_name: Option<&str>,
+    catalog: Option<&HousingCatalog>,
+) -> MiragePrismLayoutExt {
+    let size = parse_mp_house_size(&layout.house_size);
+    let name = fallback_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Imported Layout")
+        .to_owned();
+    let id = PresetId::from_name_slug(&name, None);
+    let meta = PresetMetadata {
+        id,
+        name,
+        description: String::new(),
+        tags: Vec::new(),
+        created_at_unix: 0,
+        updated_at_unix: 0,
+        source: Some(PresetSource::ImportedFile),
+    };
+    let (district, renovation_row_id, interior_fixtures) =
+        import_interior_fixtures(&layout.interior_fixture, size, catalog);
+    let ext_fix = import_exterior_fixtures(&layout.exterior_fixture, size, catalog);
+    let entrance = layout
+        .properties
+        .get("entranceLayout")
+        .and_then(Value::as_str)
+        .map_or(ExteriorEntrance::FrontCenter, |raw| {
+            parse_mp_entrance_layout(raw, size)
+        });
+    let atmosphere = AtmosphereSettings {
+        light_level: layout.light_level.unwrap_or(0).min(5),
+        ..AtmosphereSettings::default()
+    };
+    let shell = EstateShellConfig {
+        active_scope: ZoneScope::Interior,
+        size,
+        district,
+        renovation_row_id,
+        territory_override: None,
+    };
+    let exterior = (!layout.exterior_furniture.is_empty()
+        || !layout.exterior_fixture.is_empty()
+        || !size.is_single_room())
+    .then_some(MiragePrismExteriorExt {
+        fixtures: ext_fix,
+        entrance,
+        surroundings: ExteriorSurroundings::MeadowStudio,
+        plot_index: None,
+        groups: Vec::new(),
+    });
+    MiragePrismLayoutExt {
+        schema_version: PRESET_SCHEMA_VERSION,
+        meta,
+        shell,
+        atmosphere,
+        interior_fixtures,
+        interior_groups: Vec::new(),
+        exterior,
+        cameras: Vec::new(),
+        next_object_id: 1,
+        next_group_id: 1,
+    }
 }
 
 fn makeplace_to_document(
@@ -614,75 +726,14 @@ fn makeplace_to_document(
     fallback_name: Option<&str>,
     catalog: Option<&HousingCatalog>,
 ) -> Result<PresetDocument> {
-    let mp_ext = layout
+    let ext = layout
         .properties
         .get(MIRAGE_PRISM_PROP_KEY)
-        .and_then(|v| serde_json::from_value::<MiragePrismLayoutExt>(v.clone()).ok());
+        .and_then(|v| serde_json::from_value::<MiragePrismLayoutExt>(v.clone()).ok())
+        .unwrap_or_else(|| external_makeplace_layout_ext(layout, fallback_name, catalog));
 
-    let (meta, shell, atmosphere, int_fix, int_groups, ext_ext, cameras, next_obj, next_grp) =
-        if let Some(ext) = mp_ext {
-            (
-                ext.meta,
-                ext.shell,
-                ext.atmosphere,
-                ext.interior_fixtures,
-                ext.interior_groups,
-                ext.exterior,
-                ext.cameras,
-                ext.next_object_id.max(1),
-                ext.next_group_id.max(1),
-            )
-        } else {
-            let size = parse_mp_house_size(&layout.house_size);
-            let name = fallback_name
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Imported Layout")
-                .to_owned();
-            let id = PresetId::from_name_slug(&name, None);
-            let meta = PresetMetadata {
-                id,
-                name,
-                description: String::new(),
-                tags: Vec::new(),
-                created_at_unix: 0,
-                updated_at_unix: 0,
-                source: Some(PresetSource::ImportedFile),
-            };
-            let (district, renovation_row_id, int_fix) =
-                import_interior_fixtures(&layout.interior_fixture, size, catalog);
-            let ext_fix = import_exterior_fixtures(&layout.exterior_fixture, size, catalog);
-            let shell = EstateShellConfig {
-                active_scope: ZoneScope::Interior,
-                size,
-                district,
-                renovation_row_id,
-                territory_override: None,
-            };
-            let ext_meta = (!layout.exterior_furniture.is_empty()
-                || !layout.exterior_fixture.is_empty()
-                || !size.is_single_room())
-            .then_some(MiragePrismExteriorExt {
-                fixtures: ext_fix,
-                entrance: ExteriorEntrance::FrontCenter,
-                surroundings: ExteriorSurroundings::MeadowStudio,
-                plot_index: None,
-                groups: Vec::new(),
-            });
-            (
-                meta,
-                shell,
-                AtmosphereSettings::default(),
-                int_fix,
-                Vec::new(),
-                ext_meta,
-                Vec::new(),
-                1,
-                1,
-            )
-        };
-
-    let mut next_id = next_obj;
+    let mut next_id = ext.next_object_id.max(1);
+    let next_grp = ext.next_group_id.max(1);
     let mut interior_furniture = Vec::with_capacity(layout.interior_furniture.len());
     import_furniture_list(
         &layout.interior_furniture,
@@ -703,7 +754,7 @@ fn makeplace_to_document(
         &mut exterior_furniture,
     );
 
-    let exterior = if let Some(ee) = ext_ext {
+    let exterior = if let Some(ee) = ext.exterior {
         Some(ExteriorSection {
             fixtures: ee.fixtures,
             entrance: ee.entrance,
@@ -724,16 +775,16 @@ fn makeplace_to_document(
     Ok(PresetDocument {
         format: PRESET_FORMAT_TAG.to_owned(),
         schema_version: PRESET_SCHEMA_VERSION,
-        meta,
-        shell,
-        atmosphere,
+        meta: ext.meta,
+        shell: ext.shell,
+        atmosphere: ext.atmosphere,
         interior: InteriorSection {
-            fixtures: int_fix,
+            fixtures: ext.interior_fixtures,
             furniture: interior_furniture,
-            groups: int_groups,
+            groups: ext.interior_groups,
         },
         exterior,
-        cameras,
+        cameras: ext.cameras,
         next_object_id: next_id,
         next_group_id: next_grp,
     })
@@ -965,6 +1016,20 @@ fn import_interior_fixtures(
     (district, renovation_row_id, interior)
 }
 
+fn parse_mp_exterior_kind(kind: &str) -> Option<(ExteriorFixtureKind, FixtureSlotKind)> {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "roof" => Some((ExteriorFixtureKind::Roof, FixtureSlotKind::Roof)),
+        "exterior wall" => Some((ExteriorFixtureKind::Wall, FixtureSlotKind::ExteriorWall)),
+        "window" => Some((ExteriorFixtureKind::Window, FixtureSlotKind::ExteriorWindow)),
+        "door" => Some((ExteriorFixtureKind::Door, FixtureSlotKind::ExteriorDoor)),
+        "roof decor" => Some((ExteriorFixtureKind::RoofDecor, FixtureSlotKind::RoofDeco)),
+        "exterior wall decor" => Some((ExteriorFixtureKind::WallDecor, FixtureSlotKind::WallDeco)),
+        "placard" => Some((ExteriorFixtureKind::Signboard, FixtureSlotKind::Placard)),
+        "fence" => Some((ExteriorFixtureKind::Fence, FixtureSlotKind::Fence)),
+        _ => None,
+    }
+}
+
 fn import_exterior_fixtures(
     fixtures: &[MpFixture],
     size: HouseSize,
@@ -990,28 +1055,25 @@ fn import_exterior_fixtures(
             && let Some(parts) = united.united_part_ids
         {
             out.apply_united_parts(parts);
+            if let Some(rgb) = parse_mp_hex_rgb(&fix.color)
+                && let Some(stain) = cat.closest_stain_for_rgb(rgb)
+            {
+                out.set_part_stain(ExteriorFixtureKind::Wall, stain);
+            }
             return out;
         }
     }
 
     for fix in fixtures {
-        let kind_opt = match fix.kind.trim().to_ascii_lowercase().as_str() {
-            "roof" => Some((ExteriorFixtureKind::Roof, FixtureSlotKind::Roof)),
-            "exterior wall" => Some((ExteriorFixtureKind::Wall, FixtureSlotKind::ExteriorWall)),
-            "window" => Some((ExteriorFixtureKind::Window, FixtureSlotKind::ExteriorWindow)),
-            "door" => Some((ExteriorFixtureKind::Door, FixtureSlotKind::ExteriorDoor)),
-            "roof decor" => Some((ExteriorFixtureKind::RoofDecor, FixtureSlotKind::RoofDeco)),
-            "exterior wall decor" => {
-                Some((ExteriorFixtureKind::WallDecor, FixtureSlotKind::WallDeco))
-            }
-            "placard" => Some((ExteriorFixtureKind::Signboard, FixtureSlotKind::Placard)),
-            "fence" => Some((ExteriorFixtureKind::Fence, FixtureSlotKind::Fence)),
-            _ => None,
-        };
-        if let Some((ext_kind, slot_kind)) = kind_opt {
+        if let Some((ext_kind, slot_kind)) = parse_mp_exterior_kind(&fix.kind) {
             let fid = resolve_fixture_id_from_mp(fix, slot_kind, catalog);
             if fid != 0 {
                 out.set_part_id(ext_kind, fid);
+            }
+            if let Some(rgb) = parse_mp_hex_rgb(&fix.color)
+                && let Some(stain) = cat.closest_stain_for_rgb(rgb)
+            {
+                out.set_part_stain(ext_kind, stain);
             }
         }
     }
@@ -1148,5 +1210,36 @@ mod tests {
         assert!((f1.transform.pos[0] - (-1.0)).abs() < 1e-4);
         assert!((f1.transform.pos[1] - 0.5).abs() < 1e-4);
         assert!((f1.transform.pos[2] - 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn decodes_utf16le_utf16be_and_utf8_bom_json_with_remakeplace_metadata() {
+        use crate::editor::interchange::decode_json_text_bytes;
+
+        let sample = "{\n  \"lightLevel\": 2,\n  \"houseSize\": \"Medium\",\n  \"interiorScale\": 100,\n  \"exteriorScale\": 1,\n  \"interiorFixture\": [{\"type\": \"District\", \"name\": \"Mist\", \"level\": \"\", \"itemId\": 0}],\n  \"exteriorFixture\": [{\"type\": \"Door\", \"name\": \"Hingan Door\", \"level\": \"\", \"itemId\": 20701, \"color\": \"\"}],\n  \"interiorFurniture\": [],\n  \"exteriorFurniture\": [{\"name\": \"プライベート・エーテライト\", \"itemId\": 6600, \"transform\": {\"location\": [14.94, 13.65, 0], \"rotation\": [0,0,0,1], \"scale\": [1,1,1]}, \"properties\": {}, \"attachments\": []}],\n  \"properties\": {\"entranceLayout\": \"Left\"}\n}";
+
+        let mut utf16_le = vec![0xFFu8, 0xFEu8];
+        for u in sample.encode_utf16() {
+            utf16_le.extend_from_slice(&u.to_le_bytes());
+        }
+        let mut utf16_be = vec![0xFEu8, 0xFFu8];
+        for u in sample.encode_utf16() {
+            utf16_be.extend_from_slice(&u.to_be_bytes());
+        }
+        let mut utf8_bom = vec![0xEFu8, 0xBBu8, 0xBFu8];
+        utf8_bom.extend_from_slice(sample.as_bytes());
+
+        for raw_bytes in [sample.as_bytes().to_vec(), utf8_bom, utf16_le, utf16_be] {
+            let text = decode_json_text_bytes(&raw_bytes).expect("decode json text bytes");
+            let doc = decode_preset_json(&text, Some("MyMediumSave"), None).expect("decode doc");
+            assert_eq!(doc.shell.size, HouseSize::Medium);
+            assert_eq!(doc.shell.district, HousingDistrict::Mist);
+            assert_eq!(doc.atmosphere.light_level, 2);
+            let ext = doc.exterior.as_ref().expect("exterior");
+            assert_eq!(ext.entrance, ExteriorEntrance::FrontLeft);
+            assert_eq!(ext.furniture.len(), 1);
+            assert!((ext.furniture[0].transform.pos[0] - 14.94).abs() < 1e-3);
+            assert!((ext.furniture[0].transform.pos[2] - 13.65).abs() < 1e-3);
+        }
     }
 }

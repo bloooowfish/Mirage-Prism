@@ -19,7 +19,8 @@ use crate::scene::ids::{
 };
 use crate::scene::sgb::{extract_shared_group_overrides, find_scn1_chunk};
 use crate::scene::ward_terrain::{
-    DiscoveredWardPlot, extract_ward_plots_from_lgb, load_ward_surroundings, resolve_target_plot,
+    DiscoveredWardPlot, extract_ward_plots_from_lgb, load_plot_map_range,
+    load_representative_plot_map_range, load_ward_surroundings, resolve_target_plot,
 };
 use crate::scene::{DrawItem, FixtureMount, MdlQuickMeta, Scene, load_territory_lgb_bytes};
 
@@ -262,6 +263,9 @@ fn build_flat_studio_scene(assets: &mut GameAssets, input: &SceneInput) -> Resul
     builder.load_light_clips(env.light_clip_path.as_deref(), false);
 
     load_plot_house_sgb(&mut builder, &plot_sgb_path, target_size, &input.exterior)?;
+    if let Some((rigid, ext)) = load_representative_plot_map_range(builder.assets, &plot_sgb_path) {
+        builder.shell_collision.add_plot_range(rigid, ext);
+    }
     builder.load_input_objects(ZoneScope::Exterior, &input.objects)?;
 
     let summary = format!(
@@ -299,6 +303,9 @@ fn build_meadow_studio_scene(assets: &mut GameAssets, input: &SceneInput) -> Res
     builder.load_light_clips(env.light_clip_path.as_deref(), false);
 
     load_plot_house_sgb(&mut builder, &plot_sgb_path, target_size, &input.exterior)?;
+    if let Some((rigid, ext)) = load_representative_plot_map_range(builder.assets, &plot_sgb_path) {
+        builder.shell_collision.add_plot_range(rigid, ext);
+    }
     builder.load_input_objects(ZoneScope::Exterior, &input.objects)?;
     let plot_draw_count = builder.draw_items.len();
 
@@ -358,6 +365,14 @@ fn build_ward_exterior_scene(
     builder.load_light_clips(env.light_clip_path.as_deref(), false);
 
     load_plot_house_sgb(&mut builder, &plot_sgb_path, target_size, &input.exterior)?;
+    if let Some((rigid, ext)) = load_plot_map_range(
+        builder.assets,
+        territory_id,
+        target_plot.plot_number,
+        target_plot.world,
+    ) {
+        builder.shell_collision.add_plot_range(rigid, ext);
+    }
     builder.load_input_objects(ZoneScope::Exterior, &input.objects)?;
     let plot_draw_count = builder.draw_items.len();
 

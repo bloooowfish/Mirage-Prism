@@ -1233,13 +1233,6 @@ impl GameAssets {
             .map(FurnitureCatalogEntry::sgb_path)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "used by Phase 2 exterior single-object scene builds"
-        )
-    )]
     pub fn yard_object_sgb_path(&self, catalog_id: u16) -> Option<String> {
         self.yard_objects
             .get(&catalog_id)

@@ -28,6 +28,52 @@ struct CollisionChunk {
     material_union: u64,
 }
 
+/// Oriented housing plot boundary box extracted from retail `planmap.lgb` `MapRange`.
+#[derive(Clone, Copy, Debug)]
+pub struct PlotRangeObb {
+    pub inv_rigid: Mat4,
+    pub half_extents: Vec3,
+    pub local_min: Vec3,
+    pub local_max: Vec3,
+}
+
+impl PlotRangeObb {
+    pub fn from_rigid_and_extents(rigid: Mat4, half_extents: Vec3) -> Option<Self> {
+        let ext = half_extents.abs();
+        if !ext.is_finite() || ext.min_element() < 1e-4 {
+            return None;
+        }
+        let inv_rigid = rigid.inverse();
+        if !inv_rigid.is_finite() {
+            return None;
+        }
+        let mut local_min = Vec3::splat(f32::INFINITY);
+        let mut local_max = Vec3::splat(f32::NEG_INFINITY);
+        for sx in [-ext.x, ext.x] {
+            for sy in [-ext.y, ext.y] {
+                for sz in [-ext.z, ext.z] {
+                    let p = rigid.transform_point3(Vec3::new(sx, sy, sz));
+                    local_min = local_min.min(p);
+                    local_max = local_max.max(p);
+                }
+            }
+        }
+        (local_min.is_finite() && local_max.is_finite()).then_some(Self {
+            inv_rigid,
+            half_extents: ext,
+            local_min,
+            local_max,
+        })
+    }
+
+    pub fn contains_point(&self, pos: Vec3) -> bool {
+        let local = self.inv_rigid.transform_point3(pos);
+        local.x.abs() <= self.half_extents.x + 1e-3
+            && local.y.abs() <= self.half_extents.y + 1e-3
+            && local.z.abs() <= self.half_extents.z + 1e-3
+    }
+}
+
 /// World-space static collision geometry extracted from shell and fixture `.pcb` and analytic assets.
 #[derive(Clone, Debug, Default)]
 pub struct ShellCollisionData {
@@ -35,6 +81,7 @@ pub struct ShellCollisionData {
     pub placeable_bounds_min: Vec3,
     pub placeable_bounds_max: Vec3,
     pub has_placeable_bounds: bool,
+    pub plot_ranges: Vec<PlotRangeObb>,
     chunks: Vec<CollisionChunk>,
 }
 
@@ -403,6 +450,27 @@ impl ShellCollisionData {
         }
     }
 
+    pub fn add_plot_range(&mut self, rigid: Mat4, half_extents: Vec3) {
+        if let Some(obb) = PlotRangeObb::from_rigid_and_extents(rigid, half_extents) {
+            self.plot_ranges.push(obb);
+        }
+    }
+
+    pub fn contains_in_plot_range(&self, pos: Vec3) -> bool {
+        self.plot_ranges.iter().any(|r| r.contains_point(pos))
+    }
+
+    pub fn plot_range_bounds(&self) -> Option<(Vec3, Vec3)> {
+        let mut pmin = Vec3::splat(f32::INFINITY);
+        let mut pmax = Vec3::splat(f32::NEG_INFINITY);
+        for r in &self.plot_ranges {
+            pmin = pmin.min(r.local_min);
+            pmax = pmax.max(r.local_max);
+        }
+        (!self.plot_ranges.is_empty() && pmin.is_finite() && pmax.is_finite())
+            .then_some((pmin, pmax))
+    }
+
     /// Builds `ShellCollisionData` directly from pre-transformed world-space triangles.
     #[cfg(test)]
     pub fn from_world_triangles(
@@ -415,6 +483,7 @@ impl ShellCollisionData {
             placeable_bounds_min: Vec3::ZERO,
             placeable_bounds_max: Vec3::ZERO,
             has_placeable_bounds: false,
+            plot_ranges: Vec::new(),
             chunks: Vec::new(),
         };
         out.record_chunk_from(SceneOwner::Shell, 0);

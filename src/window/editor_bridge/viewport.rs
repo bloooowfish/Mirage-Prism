@@ -696,7 +696,7 @@ impl EditorRuntime {
         let now_ms = self.now_ms();
         if let Some(design) = self.armed_design.clone() {
             let lang = self.ui_state.ui_lang;
-            let (transforms, snapped_count) = self.resolve_design_spawn_transforms(
+            let (transforms, _) = self.resolve_design_spawn_transforms(
                 ctx.renderer,
                 ctx.assets,
                 &design,
@@ -710,18 +710,14 @@ impl EditorRuntime {
             {
                 Ok((_, _, deltas)) => {
                     self.apply_deltas_and_sync(ctx.renderer, ctx.assets, ctx.options, &deltas);
-                    if snapped_count > 0 {
-                        self.show_shell_snap_toast(snapped_count);
-                    } else {
-                        let name = &design.name;
-                        let n = design.items.len();
-                        let msg = match lang {
-                            UiLanguage::Ko => format!("디자인 '{name}' 배치됨 ({n}개 · 그룹)"),
-                            UiLanguage::En => format!("Placed design '{name}' ({n} items · Group)"),
-                            UiLanguage::Ja => format!("デザイン「{name}」を配置 ({n}個・グループ)"),
-                        };
-                        self.show_toast(msg);
-                    }
+                    let name = &design.name;
+                    let n = design.items.len();
+                    let msg = match lang {
+                        UiLanguage::Ko => format!("디자인 '{name}' 배치됨 ({n}개 · 그룹)"),
+                        UiLanguage::En => format!("Placed design '{name}' ({n} items · Group)"),
+                        UiLanguage::Ja => format!("デザイン「{name}」を配置 ({n}個・グループ)"),
+                    };
+                    self.show_toast(msg);
                 }
                 Err(err) => {
                     let lbl = lang.pick(
@@ -743,7 +739,7 @@ impl EditorRuntime {
             pos: hover.world_pos.to_array(),
             rotation_rad: ghost.yaw_rad,
         };
-        let (tf, did_snap) = self.snap_transform_if_colliding(
+        let (tf, _) = self.snap_transform_if_colliding(
             ctx.renderer,
             ctx.assets,
             self.session.active_scope(),
@@ -757,9 +753,6 @@ impl EditorRuntime {
         {
             Ok((_, deltas)) => {
                 self.apply_deltas_and_sync(ctx.renderer, ctx.assets, ctx.options, &deltas);
-                if did_snap {
-                    self.show_shell_snap_toast(1);
-                }
             }
             Err(err) => self.show_toast(format!("배치 실패: {err}")),
         }

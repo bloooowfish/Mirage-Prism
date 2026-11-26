@@ -37,7 +37,7 @@ use crate::assets::GameAssets;
 use crate::cli::{CliArgs, default_camera, parse_args};
 use crate::db::load_estate_full;
 use crate::editor::document::{PresetDocument, PresetId};
-use crate::editor::interchange::decode_preset_json;
+use crate::editor::interchange::{decode_preset_json, read_preset_json_file};
 use crate::editor::repo::{PresetRepository, current_unix_seconds, resolve_presets_root};
 use crate::editor::scene_adapter::{SceneInput, preset_from_full_estate};
 use crate::renderer::{GtaoQuality, RenderOptions, Renderer};
@@ -77,8 +77,7 @@ fn open_preset_repository(args: &CliArgs) -> Result<PresetRepository> {
 fn load_preset_from_spec(spec: &str, repo: &PresetRepository) -> Result<PresetDocument> {
     let as_path = Path::new(spec);
     if as_path.is_file() {
-        let raw = std::fs::read_to_string(as_path)
-            .with_context(|| format!("Reading preset file {}", as_path.display()))?;
+        let raw = read_preset_json_file(as_path)?;
         let fallback_name = as_path
             .file_name()
             .and_then(|s| s.to_str())

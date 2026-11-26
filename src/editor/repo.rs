@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::catalog::HousingCatalog;
 use crate::db::load_estate_full;
 use crate::editor::document::{PresetDocument, PresetId, PresetMetadata, PresetSource};
-use crate::editor::interchange::{decode_preset_json, encode_preset_json};
+use crate::editor::interchange::{decode_preset_json, encode_preset_json, read_preset_json_file};
 use crate::editor::scene_adapter::preset_from_full_estate;
 use crate::scene::ids::{HouseSize, HousingDistrict, ZoneScope};
 
@@ -507,7 +507,7 @@ impl PresetRepository {
         catalog: Option<&HousingCatalog>,
         now_unix: u64,
     ) -> Result<PresetDocument> {
-        let raw = fs::read_to_string(src_path)
+        let raw = read_preset_json_file(src_path)
             .with_context(|| format!("Reading preset JSON {}", src_path.display()))?;
         let fallback_name = src_path
             .file_name()
@@ -681,8 +681,7 @@ fn scan_preset_files(root: &Path) -> Result<Vec<(String, PathBuf, u64, u64)>> {
 }
 
 fn read_and_validate_preset(path: &Path) -> Result<PresetDocument> {
-    let raw =
-        fs::read_to_string(path).with_context(|| format!("Reading preset {}", path.display()))?;
+    let raw = read_preset_json_file(path)?;
     let fallback_name = path
         .file_name()
         .and_then(|s| s.to_str())

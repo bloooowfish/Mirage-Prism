@@ -123,6 +123,17 @@ impl SceneBuilder<'_> {
         };
 
         if !eval_vis && !has_vis_track {
+            if step_base_vis
+                && !is_furniture
+                && ctx.inherited.collect_collision
+                && bg.collision_type != ModelCollisionType::None
+                && matches!(
+                    ctx.inherited.owner,
+                    SceneOwner::Shell | SceneOwner::Fixture(_)
+                )
+            {
+                self.collect_shell_pcb(bg, eval_world, ctx.inherited.owner);
+            }
             self.invisible_bg_parts += 1;
             return Ok(());
         }
@@ -293,26 +304,26 @@ impl SceneBuilder<'_> {
                 self.shell_collision.append_analytic_box(
                     owner,
                     world,
-                    Vec3::splat(-0.5),
-                    Vec3::splat(0.5),
+                    Vec3::splat(-1.0),
+                    Vec3::splat(1.0),
                     mat_id,
                 );
             }
             TriggerBoxShape::Sphere => {
                 self.shell_collision
-                    .append_analytic_sphere(owner, world, 0.5, mat_id);
+                    .append_analytic_sphere(owner, world, 1.0, mat_id);
             }
             TriggerBoxShape::Cylinder => {
                 self.shell_collision
-                    .append_analytic_cylinder(owner, world, 0.5, 0.5, mat_id);
+                    .append_analytic_cylinder(owner, world, 1.0, 1.0, mat_id);
             }
             TriggerBoxShape::Plane => {
                 self.shell_collision
-                    .append_analytic_plane(owner, world, [0.5, 0.5], mat_id, false);
+                    .append_analytic_plane(owner, world, [1.0, 1.0], mat_id, false);
             }
             TriggerBoxShape::PlaneTwoSided => {
                 self.shell_collision
-                    .append_analytic_plane(owner, world, [0.5, 0.5], mat_id, true);
+                    .append_analytic_plane(owner, world, [1.0, 1.0], mat_id, true);
             }
             TriggerBoxShape::Mesh => {
                 if !cb.collision_asset_path.value.is_empty()
