@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::catalog::HousingCatalog;
-use crate::catalog::types::FixtureSlotKind;
+use crate::catalog::types::{FixtureEntry, FixtureSlotKind};
 use crate::db::{FurnitureObjectData, StoredHouseExterior, StoredHouseInterior};
 use crate::editor::document::{
     AtmosphereSettings, CameraBookmark, EstateShellConfig, ExteriorSection, InteriorSection,
@@ -678,7 +678,13 @@ fn external_makeplace_layout_ext(
     };
     let (district, renovation_row_id, interior_fixtures) =
         import_interior_fixtures(&layout.interior_fixture, size, catalog);
-    let ext_fix = import_exterior_fixtures(&layout.exterior_fixture, size, catalog);
+    let ext_fix = import_exterior_fixtures(
+        &layout.exterior_fixture,
+        &layout.interior_fixture,
+        district,
+        size,
+        catalog,
+    );
     let entrance = layout
         .properties
         .get("entranceLayout")
@@ -958,6 +964,36 @@ fn resolve_fixture_id_from_mp(
         .unwrap_or(0)
 }
 
+fn parse_mp_renovation_row(raw: &str, size: HouseSize) -> Option<u16> {
+    let size_offset = match size {
+        HouseSize::Small => 0,
+        HouseSize::Medium => 1,
+        HouseSize::Large => 2,
+        HouseSize::Apartment | HouseSize::FcRoom => return None,
+    };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "minimalist" => Some(16 + size_offset),
+        "dark minimalist" => Some(19 + size_offset),
+        _ => None,
+    }
+}
+
+fn find_united_exterior<'a>(
+    fix: &MpFixture,
+    plot_size: Option<u8>,
+    cat: &'a HousingCatalog,
+) -> Option<&'a FixtureEntry> {
+    let target = fix.name.trim();
+    cat.fixtures_by_kind(FixtureSlotKind::UnitedExterior)
+        .find(|u| {
+            u.plot_size.is_none_or(|ps| Some(ps) == plot_size)
+                && ((fix.item_id != 0 && u.item_id == fix.item_id)
+                    || (!target.is_empty()
+                        && (u.name.trim().eq_ignore_ascii_case(target)
+                            || u.alias_name.trim().eq_ignore_ascii_case(target))))
+        })
+}
+
 fn import_interior_fixtures(
     fixtures: &[MpFixture],
     size: HouseSize,
@@ -966,12 +1002,16 @@ fn import_interior_fixtures(
     let mut district = HousingDistrict::default();
     let mut renovation_row_id = 0u16;
     let mut interior = StoredHouseInterior::default();
+    let plot_size = ExteriorEntrance::plot_size_index(size);
 
     for fix in fixtures {
         let kind_lc = fix.kind.trim().to_ascii_lowercase();
         if kind_lc == "district" {
             if let Some(d) = parse_mp_district(&fix.name) {
                 district = d;
+            } else if let Some(row_id) = parse_mp_renovation_row(&fix.name, size) {
+                renovation_row_id = row_id;
+                interior.renovation_row_id = row_id;
             } else if let Some(cat) = catalog {
                 let target = fix.name.trim();
                 if let Some(ren) = cat
@@ -992,7 +1032,22 @@ fn import_interior_fixtures(
             "door" => FixtureSlotKind::InteriorDoor,
             _ => continue,
         };
-        let fid = resolve_fixture_id_from_mp(fix, slot_kind, catalog);
+        let mut fid = resolve_fixture_id_from_mp(fix, slot_kind, catalog);
+        if fid == 0
+            && let Some(cat) = catalog
+            && matches!(
+                slot_kind,
+                FixtureSlotKind::InteriorWindow | FixtureSlotKind::InteriorDoor
+            )
+            && let Some(parts) =
+                find_united_exterior(fix, plot_size, cat).and_then(|u| u.united_part_ids)
+        {
+            fid = if slot_kind == FixtureSlotKind::InteriorWindow {
+                parts[2]
+            } else {
+                parts[3]
+            };
+        }
         if fid == 0 {
             continue;
         }
@@ -1019,64 +1074,130 @@ fn import_interior_fixtures(
 fn parse_mp_exterior_kind(kind: &str) -> Option<(ExteriorFixtureKind, FixtureSlotKind)> {
     match kind.trim().to_ascii_lowercase().as_str() {
         "roof" => Some((ExteriorFixtureKind::Roof, FixtureSlotKind::Roof)),
-        "exterior wall" => Some((ExteriorFixtureKind::Wall, FixtureSlotKind::ExteriorWall)),
-        "window" => Some((ExteriorFixtureKind::Window, FixtureSlotKind::ExteriorWindow)),
-        "door" => Some((ExteriorFixtureKind::Door, FixtureSlotKind::ExteriorDoor)),
+        "exterior wall" | "walls" | "wall" => {
+            Some((ExteriorFixtureKind::Wall, FixtureSlotKind::ExteriorWall))
+        }
+        "window" | "windows" => {
+            Some((ExteriorFixtureKind::Window, FixtureSlotKind::ExteriorWindow))
+        }
+        "door" | "doors" => Some((ExteriorFixtureKind::Door, FixtureSlotKind::ExteriorDoor)),
         "roof decor" => Some((ExteriorFixtureKind::RoofDecor, FixtureSlotKind::RoofDeco)),
-        "exterior wall decor" => Some((ExteriorFixtureKind::WallDecor, FixtureSlotKind::WallDeco)),
-        "placard" => Some((ExteriorFixtureKind::Signboard, FixtureSlotKind::Placard)),
+        "exterior wall decor" | "wall decor" => {
+            Some((ExteriorFixtureKind::WallDecor, FixtureSlotKind::WallDeco))
+        }
+        "placard" | "signboard" => Some((ExteriorFixtureKind::Signboard, FixtureSlotKind::Placard)),
         "fence" => Some((ExteriorFixtureKind::Fence, FixtureSlotKind::Fence)),
         _ => None,
     }
 }
 
+fn apply_united_exterior_with_color(
+    out: &mut StoredHouseExterior,
+    parts: [u32; 8],
+    color: &str,
+    cat: &HousingCatalog,
+) {
+    out.apply_united_parts(parts);
+    if let Some(rgb) = parse_mp_hex_rgb(color)
+        && let Some(stain) = cat.closest_stain_for_rgb(rgb)
+    {
+        for kind in ExteriorFixtureKind::ALL {
+            out.set_part_stain(kind, stain);
+        }
+    }
+}
+
+fn resolve_exterior_part_id(
+    fix: &MpFixture,
+    slot_kind: FixtureSlotKind,
+    plot_size: Option<u8>,
+    cat: &HousingCatalog,
+) -> u32 {
+    let target = fix.name.trim();
+    if fix.item_id == 0 && target.eq_ignore_ascii_case("empty") {
+        return 0;
+    }
+    if fix.item_id != 0
+        && let Some(entry) = cat.fixture_by_item_id(slot_kind, fix.item_id)
+    {
+        return entry.fixture_id;
+    }
+    if target.is_empty() {
+        return 0;
+    }
+    cat.fixtures_by_kind(slot_kind)
+        .find(|f| {
+            f.plot_size.is_none_or(|ps| Some(ps) == plot_size)
+                && (f.name.trim().eq_ignore_ascii_case(target)
+                    || f.alias_name.trim().eq_ignore_ascii_case(target))
+        })
+        .or_else(|| cat.fixture_by_name(slot_kind, target))
+        .map_or(0, |f| f.fixture_id)
+}
+
 fn import_exterior_fixtures(
     fixtures: &[MpFixture],
+    interior_fixtures: &[MpFixture],
+    district: HousingDistrict,
     size: HouseSize,
     catalog: Option<&HousingCatalog>,
 ) -> StoredHouseExterior {
-    let mut out = StoredHouseExterior::default();
+    if size.is_single_room() {
+        return StoredHouseExterior::default();
+    }
     let Some(cat) = catalog else {
-        return out;
+        return StoredHouseExterior::default();
     };
-    let plot_size = crate::scene::ids::ExteriorEntrance::plot_size_index(size);
+    let plot_size = ExteriorEntrance::plot_size_index(size);
+    let mut out = cat.default_exterior_for(district, size);
 
     for fix in fixtures {
-        if fix.kind.trim().eq_ignore_ascii_case("exterior wall")
-            && let Some(united) = cat
-                .fixtures_by_kind(FixtureSlotKind::UnitedExterior)
-                .find(|u| {
-                    u.plot_size.is_none_or(|ps| Some(ps) == plot_size)
-                        && ((fix.item_id != 0 && u.item_id == fix.item_id)
-                            || (!fix.name.trim().is_empty()
-                                && (u.name.trim().eq_ignore_ascii_case(fix.name.trim())
-                                    || u.alias_name.trim().eq_ignore_ascii_case(fix.name.trim()))))
-                })
-            && let Some(parts) = united.united_part_ids
+        let kind_lc = fix.kind.trim().to_ascii_lowercase();
+        if matches!(
+            kind_lc.as_str(),
+            "exterior wall" | "walls" | "wall" | "roof" | "united exterior"
+        ) && let Some(parts) =
+            find_united_exterior(fix, plot_size, cat).and_then(|u| u.united_part_ids)
         {
-            out.apply_united_parts(parts);
-            if let Some(rgb) = parse_mp_hex_rgb(&fix.color)
-                && let Some(stain) = cat.closest_stain_for_rgb(rgb)
-            {
-                out.set_part_stain(ExteriorFixtureKind::Wall, stain);
-            }
+            apply_united_exterior_with_color(&mut out, parts, &fix.color, cat);
             return out;
         }
     }
 
+    let mut applied_any = false;
     for fix in fixtures {
-        if let Some((ext_kind, slot_kind)) = parse_mp_exterior_kind(&fix.kind) {
-            let fid = resolve_fixture_id_from_mp(fix, slot_kind, catalog);
-            if fid != 0 {
-                out.set_part_id(ext_kind, fid);
-            }
-            if let Some(rgb) = parse_mp_hex_rgb(&fix.color)
-                && let Some(stain) = cat.closest_stain_for_rgb(rgb)
+        if fix.kind.trim().is_empty() {
+            continue;
+        }
+        let Some((ext_kind, slot_kind)) = parse_mp_exterior_kind(&fix.kind) else {
+            continue;
+        };
+        let fid = resolve_exterior_part_id(fix, slot_kind, plot_size, cat);
+        if fid != 0 {
+            out.set_part_id(ext_kind, fid);
+            applied_any = true;
+        }
+        if let Some(rgb) = parse_mp_hex_rgb(&fix.color)
+            && let Some(stain) = cat.closest_stain_for_rgb(rgb)
+        {
+            out.set_part_stain(ext_kind, stain);
+        }
+    }
+
+    if !applied_any {
+        for fix in interior_fixtures {
+            if matches!(
+                fix.kind.trim().to_ascii_lowercase().as_str(),
+                "door" | "window"
+            ) && let Some(parts) =
+                find_united_exterior(fix, plot_size, cat).and_then(|u| u.united_part_ids)
             {
-                out.set_part_stain(ext_kind, stain);
+                apply_united_exterior_with_color(&mut out, parts, &fix.color, cat);
+                return out;
             }
         }
     }
+
     out
 }
 
@@ -1241,5 +1362,31 @@ mod tests {
             assert!((ext.furniture[0].transform.pos[0] - 14.94).abs() < 1e-3);
             assert!((ext.furniture[0].transform.pos[2] - 13.65).abs() < 1e-3);
         }
+    }
+
+    #[test]
+    fn minimalist_and_dark_minimalist_district_map_to_renovation_rows() {
+        for (size, expected_min, expected_dark) in [
+            (HouseSize::Small, 16u16, 19u16),
+            (HouseSize::Medium, 17u16, 20u16),
+            (HouseSize::Large, 18u16, 21u16),
+        ] {
+            let size_label = mp_house_size_label(size);
+            for (district_name, expected_row) in [
+                ("Minimalist", expected_min),
+                ("Dark Minimalist", expected_dark),
+            ] {
+                let raw = format!(
+                    r#"{{"houseSize":"{size_label}","interiorFixture":[{{"type":"District","name":"{district_name}","level":"","itemId":0}}]}}"#
+                );
+                let doc = decode_preset_json(&raw, Some("RenTest"), None).unwrap();
+                assert_eq!(doc.shell.renovation_row_id, expected_row);
+                assert_eq!(doc.interior.fixtures.renovation_row_id, expected_row);
+            }
+        }
+        assert_eq!(
+            parse_mp_renovation_row("Minimalist", HouseSize::Apartment),
+            None
+        );
     }
 }

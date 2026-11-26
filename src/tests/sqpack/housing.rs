@@ -1856,3 +1856,142 @@ fn sqpack_exterior_map_range_and_retail_item_radii() {
         }
     }
 }
+
+#[test]
+fn sqpack_remakeplace_partial_exterior_and_stargazing_deck_diagnostics() {
+    use crate::catalog::HousingCatalog;
+    use crate::editor::interchange::decode_preset_json;
+    use crate::editor::scene_adapter::SceneInput;
+    use crate::scene::ids::{ExteriorFixtureKind, FixtureSlot, HouseSize, SceneOwner, ZoneScope};
+
+    if !game_dir().exists() {
+        return;
+    }
+    let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
+    let catalog =
+        HousingCatalog::build_from_sqpack(&assets.fast_sqpack(), None).expect("build catalog");
+
+    let partial_json = r#"{
+        "houseSize": "Medium",
+        "interiorScale": 100.0,
+        "exteriorScale": 1.0,
+        "interiorFixture": [{ "type": "District", "name": "Mist", "level": "", "itemId": 0 }],
+        "exteriorFixture": [
+            { "type": "Door", "name": "Hingan Door (Mokuzo)", "level": "", "itemId": 20701, "color": "" },
+            { "type": "Window", "name": "Hingan Oblong Window", "level": "", "itemId": 20698, "color": "" }
+        ],
+        "interiorFurniture": [],
+        "exteriorFurniture": [
+            { "name": "Stargazing Deck", "itemId": 41832, "transform": { "location": [-15.68, 12.21, -0.56], "rotation": [0, 0, -0.7071067, 0.7071068], "scale": [1, 1, 1] }, "properties": {}, "attachments": [] }
+        ],
+        "properties": { "entranceLayout": "Center" }
+    }"#;
+    let mut partial_doc =
+        decode_preset_json(partial_json, Some("PartialExt"), Some(&catalog)).expect("decode");
+    let ext = partial_doc.exterior.as_ref().expect("exterior");
+    assert!(ext.fixtures.roof_id > 0, "default Mist roof missing");
+    assert!(ext.fixtures.walls_id > 0, "default Mist walls missing");
+    assert!(ext.fixtures.door_id > 0, "Hingan Door missing");
+    assert!(ext.fixtures.windows_id > 0, "Hingan Window missing");
+
+    partial_doc.shell.active_scope = ZoneScope::Exterior;
+    let scene = Scene::build_from_input(&mut assets, &SceneInput::from_preset(&partial_doc))
+        .expect("build exterior scene");
+    for expected_kind in [
+        ExteriorFixtureKind::Roof,
+        ExteriorFixtureKind::Wall,
+        ExteriorFixtureKind::Fence,
+    ] {
+        let slot = SceneOwner::Fixture(FixtureSlot::Exterior(expected_kind));
+        assert!(scene.draw_items.iter().any(|d| d.owner == slot));
+    }
+
+    let united_json = r#"{
+        "houseSize": "Large",
+        "interiorFixture": [{ "type": "District", "name": "Minimalist", "level": "", "itemId": 0 }],
+        "exteriorFixture": [{ "type": "Exterior Wall", "name": "Large Cafe Walls", "level": "", "itemId": 35814, "color": "AC5F58FF" }],
+        "interiorFurniture": [],
+        "exteriorFurniture": []
+    }"#;
+    let united_doc = decode_preset_json(united_json, Some("United"), Some(&catalog)).unwrap();
+    let united_ext = &united_doc.exterior.as_ref().unwrap().fixtures;
+    assert!(
+        catalog
+            .active_united_exterior(united_ext, HouseSize::Large)
+            .is_some()
+    );
+    assert!(
+        ExteriorFixtureKind::ALL
+            .iter()
+            .all(|&k| united_ext.part_stain(k) == united_ext.walls_stain
+                && united_ext.walls_stain > 0)
+    );
+
+    let empty_ext_united = r#"{
+        "houseSize": "Large",
+        "interiorFixture": [
+            { "type": "Door", "name": "", "level": "Ground Floor", "itemId": 41812 },
+            { "type": "Window", "name": "", "level": "Ground Floor", "itemId": 41812 }
+        ],
+        "exteriorFixture": [],
+        "interiorFurniture": [],
+        "exteriorFurniture": []
+    }"#;
+    let fallback_doc =
+        decode_preset_json(empty_ext_united, Some("FallbackUnited"), Some(&catalog)).unwrap();
+    assert!(
+        catalog
+            .active_united_exterior(
+                &fallback_doc.exterior.as_ref().unwrap().fixtures,
+                HouseSize::Large
+            )
+            .is_some()
+    );
+
+    assert_stargazing_deck_exterior_collision(&mut assets, &catalog, &scene);
+}
+
+fn assert_stargazing_deck_exterior_collision(
+    assets: &mut GameAssets,
+    catalog: &crate::catalog::HousingCatalog,
+    scene: &Scene,
+) {
+    use crate::catalog::types::PlacementCategory;
+    use crate::editor::shell_collision::{
+        ShellCollisionCheckInput, ShellCollisionReason, ShellCollisionStatus,
+        check_shell_fixture_collision,
+    };
+    use crate::scene::ids::{HouseSize, ZoneScope};
+    use glam::Vec3;
+    use std::collections::HashMap;
+
+    let mut cache: HashMap<String, crate::scene::MdlQuickMeta> = HashMap::new();
+    let cid = catalog
+        .furniture_by_item_id(ZoneScope::Exterior, 41832)
+        .unwrap()
+        .catalog_id;
+    let stargazing_r =
+        Scene::resolve_retail_collision_radius(assets, &mut cache, ZoneScope::Exterior, cid)
+            .expect("Stargazing Deck collision radius");
+    assert!((stargazing_r - 2.5).abs() < 1e-3);
+    assert!(
+        scene
+            .shell_collision
+            .contains_in_plot_range(Vec3::new(-15.68, -0.56, 12.21))
+    );
+    let st = check_shell_fixture_collision(
+        ShellCollisionCheckInput {
+            pos: Vec3::new(-15.68, -0.56, 12.21),
+            yaw_rad: 0.0,
+            scope: ZoneScope::Exterior,
+            size: HouseSize::Medium,
+            category: PlacementCategory::OutdoorFurnishing,
+            radius: stargazing_r,
+        },
+        &scene.shell_collision,
+    );
+    assert_eq!(
+        st,
+        ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds)
+    );
+}

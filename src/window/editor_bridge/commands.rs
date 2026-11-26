@@ -666,13 +666,7 @@ impl EditorRuntime {
             }
             EditorUiCommand::RestoreRecovery(id) => {
                 if let Some(rec) = self.repo.check_recovery(&id) {
-                    self.switch_active_preset(
-                        rec.document,
-                        false,
-                        env.renderer,
-                        env.assets,
-                        env.options,
-                    );
+                    self.switch_active_preset(rec.document, false, env);
                     self.ui_state.set_recovery_prompt(None);
                 }
             }
@@ -702,15 +696,15 @@ impl EditorRuntime {
                         self.repo
                             .save_with_catalog(&mut doc, self.catalog.as_deref(), now_unix);
                 }
-                self.switch_active_preset(doc, true, env.renderer, env.assets, env.options);
+                self.switch_active_preset(doc, true, env);
             }
             Err(err) => self.show_toast(format!("프리셋 생성 실패: {err}")),
         }
     }
 
     fn open_preset_now(&mut self, id: &PresetId, env: &mut CommandDispatchEnv<'_>) {
-        match self.repo.load(id) {
-            Ok(doc) => self.switch_active_preset(doc, true, env.renderer, env.assets, env.options),
+        match self.repo.load_with_catalog(id, self.catalog.as_deref()) {
+            Ok(doc) => self.switch_active_preset(doc, true, env),
             Err(err) => self.show_toast(format!("열기 실패: {err}")),
         }
     }
@@ -771,7 +765,7 @@ impl EditorRuntime {
             .repo
             .import_world_db(&db_path, land_ident, name_override, now_unix)
         {
-            Ok(doc) => self.switch_active_preset(doc, true, env.renderer, env.assets, env.options),
+            Ok(doc) => self.switch_active_preset(doc, true, env),
             Err(err) => self.show_toast(format!("Estate 가져오기 실패: {err}")),
         }
     }
@@ -793,7 +787,7 @@ impl EditorRuntime {
             .repo
             .import_json_file_with_catalog(&path, self.catalog.as_deref(), now_unix)
         {
-            Ok(doc) => self.switch_active_preset(doc, true, env.renderer, env.assets, env.options),
+            Ok(doc) => self.switch_active_preset(doc, true, env),
             Err(err) => self.show_toast(format!("JSON 가져오기 실패: {err}")),
         }
     }
@@ -1584,7 +1578,11 @@ impl EditorRuntime {
         }
     }
 
-    fn ensure_ward_plots_cached(&mut self, district: HousingDistrict, assets: &mut GameAssets) {
+    pub(super) fn ensure_ward_plots_cached(
+        &mut self,
+        district: HousingDistrict,
+        assets: &mut GameAssets,
+    ) {
         if self
             .ui_state
             .ward_plots_cache
@@ -1621,6 +1619,10 @@ impl EditorRuntime {
         self.moved_ids_pending_wall_attach.clear();
         self.cached_validation_key = None;
         if scope == ZoneScope::Exterior {
+            super::ensure_default_exterior_fixtures(
+                &mut self.session.document,
+                self.catalog.as_deref(),
+            );
             self.ensure_ward_plots_cached(self.session.document.shell.district, env.assets);
             if let Some(ExteriorSurroundings::Ward { district, .. }) = self
                 .session
@@ -1849,7 +1851,7 @@ fn format_delete_toast(lang: UiLanguage, deleted: usize, skipped: usize) -> Opti
     }
 }
 
-fn reposition_camera_for_scope(camera: &mut Camera, scope: ZoneScope, size: HouseSize) {
+pub(super) fn reposition_camera_for_scope(camera: &mut Camera, scope: ZoneScope, size: HouseSize) {
     let fov_y_rad = camera.fov_y_rad;
     let move_speed = camera.move_speed;
     let mut next = match scope {

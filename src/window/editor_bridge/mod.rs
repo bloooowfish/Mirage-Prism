@@ -37,7 +37,7 @@ use crate::editor::delta::SceneDelta;
 use crate::editor::designs::{
     CustomDesign, DesignRepository, DesignSummary, instantiate_design_item_transform,
 };
-use crate::editor::document::{PlacedObject, PresetDocument, Transform3D};
+use crate::editor::document::{ExteriorSection, PlacedObject, PresetDocument, Transform3D};
 use crate::editor::gizmo::GizmoBasis;
 use crate::editor::picking::PickRay;
 use crate::editor::repo::{PresetRepository, current_unix_seconds};
@@ -54,7 +54,7 @@ use crate::i18n::UiLanguage;
 use crate::renderer::camera::Camera;
 use crate::renderer::editor_overlay::{EditorOverlayFrame, GhostPreviewSpec, GhostVisualStatus};
 use crate::renderer::{RenderOptions, Renderer};
-use crate::scene::ids::{ObjectId, SceneOwner, ZoneScope};
+use crate::scene::ids::{ExteriorSurroundings, ObjectId, SceneOwner, ZoneScope};
 use crate::settings::AppSettings;
 use crate::ui::UiOverlay;
 use crate::ui::editor::{
@@ -804,23 +804,34 @@ impl EditorRuntime {
 
     pub(super) fn switch_active_preset(
         &mut self,
-        doc: PresetDocument,
+        mut doc: PresetDocument,
         mark_clean: bool,
-        renderer: &mut Renderer,
-        assets: &mut GameAssets,
-        options: &mut RenderOptions,
+        env: &mut CommandDispatchEnv<'_>,
     ) {
+        let prev_scope = self.session.active_scope();
+        let prev_size = self.session.document.shell.size;
+        prepare_preset_for_switch(prev_scope, &mut doc, self.catalog.as_deref());
+        if doc.shell.active_scope == ZoneScope::Exterior {
+            self.ensure_ward_plots_cached(doc.shell.district, env.assets);
+            if let Some(ExteriorSurroundings::Ward { district, .. }) =
+                doc.exterior.as_ref().map(|e| e.surroundings)
+            {
+                self.ensure_ward_plots_cached(district, env.assets);
+            }
+        }
+        let next_scope = doc.shell.active_scope;
+        let next_size = doc.shell.size;
         let input = SceneInput::from_preset(&doc);
-        if let Err(err) = renderer.rebuild_shell(assets, &input) {
+        if let Err(err) = env.renderer.rebuild_shell(env.assets, &input) {
             eprintln!("[mirage-prism] preset shell rebuild failed: {err:#}");
             self.show_toast(format!("프리셋 로드 실패: {err}"));
             return;
         }
-        options.light_level = doc.atmosphere.light_level.min(5);
-        options.enable_housing_ssao = doc.atmosphere.enable_ssao;
-        options.eorzea_hour = doc.atmosphere.eorzea_hour.rem_euclid(24.0);
+        env.options.light_level = doc.atmosphere.light_level.min(5);
+        env.options.enable_housing_ssao = doc.atmosphere.enable_ssao;
+        env.options.eorzea_hour = doc.atmosphere.eorzea_hour.rem_euclid(24.0);
         if let Some(wid) = doc.atmosphere.weather_id {
-            options.weather_id = wid;
+            env.options.weather_id = wid;
         }
         let recovery = self.repo.check_recovery(&doc.meta.id);
         let name = doc.meta.name.clone();
@@ -844,6 +855,10 @@ impl EditorRuntime {
         self.cached_validation_key = None;
         self.moved_ids_pending_wall_attach.clear();
         self.refresh_designs();
+        if next_scope != prev_scope || (next_scope == ZoneScope::Exterior && next_size != prev_size)
+        {
+            commands::reposition_camera_for_scope(env.camera, next_scope, next_size);
+        }
         self.ui_state
             .set_recovery_prompt(recovery.map(|rec| RecoveryPromptState {
                 preset_id: rec.id,
@@ -1024,5 +1039,102 @@ pub(crate) fn format_save_toast(
             format!("{base_lbl}: {name} · {warn_prefix} ({joined})"),
             true,
         )
+    }
+}
+
+pub(crate) fn ensure_default_exterior_fixtures(
+    doc: &mut PresetDocument,
+    catalog: Option<&HousingCatalog>,
+) {
+    if doc.shell.size.is_single_room() {
+        return;
+    }
+    if doc.shell.active_scope == ZoneScope::Exterior && doc.exterior.is_none() {
+        doc.exterior = Some(ExteriorSection::default());
+    }
+    let Some(ext) = &mut doc.exterior else {
+        return;
+    };
+    let Some(cat) = catalog else {
+        return;
+    };
+    if cat
+        .active_united_exterior(&ext.fixtures, doc.shell.size)
+        .is_some()
+    {
+        return;
+    }
+    let fix = &mut ext.fixtures;
+    if fix.roof_id != 0 && fix.walls_id != 0 && fix.windows_id != 0 && fix.door_id != 0 {
+        return;
+    }
+    let def = cat.default_exterior_for(doc.shell.district, doc.shell.size);
+    if fix.roof_id == 0 {
+        fix.roof_id = def.roof_id;
+    }
+    if fix.walls_id == 0 {
+        fix.walls_id = def.walls_id;
+    }
+    if fix.windows_id == 0 {
+        fix.windows_id = def.windows_id;
+    }
+    if fix.door_id == 0 {
+        fix.door_id = def.door_id;
+    }
+}
+
+pub(crate) fn prepare_preset_for_switch(
+    prev_scope: ZoneScope,
+    doc: &mut PresetDocument,
+    catalog: Option<&HousingCatalog>,
+) {
+    if prev_scope == ZoneScope::Exterior && !doc.shell.size.is_single_room() {
+        doc.shell.active_scope = ZoneScope::Exterior;
+    }
+    ensure_default_exterior_fixtures(doc, catalog);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor::document::PresetId;
+    use crate::scene::ids::{HouseSize, HousingDistrict};
+
+    #[test]
+    fn prepare_preset_for_switch_preserves_exterior_unless_single_room() {
+        let mut med = PresetDocument::new_blank(
+            PresetId::new("med").unwrap(),
+            "Med".to_owned(),
+            HouseSize::Medium,
+            HousingDistrict::Mist,
+            0,
+        );
+        assert_eq!(med.shell.active_scope, ZoneScope::Interior);
+        assert!(med.exterior.is_none());
+
+        prepare_preset_for_switch(ZoneScope::Exterior, &mut med, None);
+        assert_eq!(med.shell.active_scope, ZoneScope::Exterior);
+        assert!(med.exterior.is_some());
+
+        let mut apt = PresetDocument::new_blank(
+            PresetId::new("apt").unwrap(),
+            "Apt".to_owned(),
+            HouseSize::Apartment,
+            HousingDistrict::Mist,
+            0,
+        );
+        prepare_preset_for_switch(ZoneScope::Exterior, &mut apt, None);
+        assert_eq!(apt.shell.active_scope, ZoneScope::Interior);
+        assert!(apt.exterior.is_none());
+
+        let mut stay_int = PresetDocument::new_blank(
+            PresetId::new("stay-int").unwrap(),
+            "StayInt".to_owned(),
+            HouseSize::Large,
+            HousingDistrict::Mist,
+            0,
+        );
+        prepare_preset_for_switch(ZoneScope::Interior, &mut stay_int, None);
+        assert_eq!(stay_int.shell.active_scope, ZoneScope::Interior);
     }
 }

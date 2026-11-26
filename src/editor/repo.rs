@@ -243,8 +243,16 @@ impl PresetRepository {
     }
 
     pub fn load(&self, id: &PresetId) -> Result<PresetDocument> {
+        self.load_with_catalog(id, None)
+    }
+
+    pub fn load_with_catalog(
+        &self,
+        id: &PresetId,
+        catalog: Option<&HousingCatalog>,
+    ) -> Result<PresetDocument> {
         let path = self.resolve_existing_path(id)?;
-        read_and_validate_preset(&path)
+        read_and_validate_preset_with_catalog(&path, catalog)
     }
 
     pub fn create_blank(
@@ -681,13 +689,20 @@ fn scan_preset_files(root: &Path) -> Result<Vec<(String, PathBuf, u64, u64)>> {
 }
 
 fn read_and_validate_preset(path: &Path) -> Result<PresetDocument> {
+    read_and_validate_preset_with_catalog(path, None)
+}
+
+fn read_and_validate_preset_with_catalog(
+    path: &Path,
+    catalog: Option<&HousingCatalog>,
+) -> Result<PresetDocument> {
     let raw = read_preset_json_file(path)?;
     let fallback_name = path
         .file_name()
         .and_then(|s| s.to_str())
         .map(strip_preset_ext)
         .filter(|s| !s.is_empty());
-    decode_preset_json(&raw, fallback_name, None)
+    decode_preset_json(&raw, fallback_name, catalog)
         .with_context(|| format!("Parsing preset {}", path.display()))
 }
 
