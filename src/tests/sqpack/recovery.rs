@@ -25,15 +25,7 @@ fn stage2_recovery_prompt_counts_the_outdoor_furniture_before_any_edit() -> anyh
         ..Default::default()
     });
     repo.write_autosave(&unsaved, 100)?;
-    let editor = EditorRuntime::new(
-        &assets,
-        repo,
-        saved,
-        None,
-        256,
-        144,
-        &AppSettings::default(),
-    );
+    let editor = EditorRuntime::new(&assets, repo, saved, 256, 144, &AppSettings::default());
     let actual = editor
         .ui_state
         .recovery_prompt
@@ -90,7 +82,7 @@ fn stage2_dirty_recovery_requires_a_decision_and_keeps_the_restored_copy_on_disk
     let mut renderer = Renderer::new_interactive(None, 256, 144, &mut assets, &scene)?;
     let mut ui = UiOverlay::new(renderer.present_ui_targets().0)?;
     let mut settings = AppSettings::default();
-    let mut editor = EditorRuntime::new(&assets, repo, saved, None, 256, 144, &settings);
+    let mut editor = EditorRuntime::new(&assets, repo, saved, 256, 144, &settings);
     assert_eq!(
         editor
             .ui_state

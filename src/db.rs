@@ -185,6 +185,7 @@ pub struct EstateData {
     pub furniture: Vec<FurnitureRow>,
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub struct EstateSummaryRow {
     pub land_ident: i64,
@@ -192,13 +193,6 @@ pub struct EstateSummaryRow {
     pub plot_size: i32,
     pub is_apartment: bool,
     pub is_fc_room: bool,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read by world.db estate tests and future estate details"
-        )
-    )]
     pub renovation_row_id: u16,
     pub estate_name: String,
     pub owner_name: String,
@@ -381,6 +375,7 @@ pub fn load_estate(db_path: &Path, land_ident: i64) -> Result<EstateData> {
     Ok(EstateData { estate, furniture })
 }
 
+#[cfg(test)]
 pub fn list_estates(db_path: &Path) -> Result<Vec<EstateSummaryRow>> {
     let db = open_readonly(db_path)?;
     let cols = estate_table_columns(&db)?;
@@ -409,6 +404,7 @@ pub fn list_estates(db_path: &Path) -> Result<Vec<EstateSummaryRow>> {
     Ok(out)
 }
 
+#[cfg(test)]
 pub fn load_estate_full(db_path: &Path, land_ident: i64) -> Result<FullEstateData> {
     find_estate_full(db_path, land_ident)?
         .with_context(|| format!("Estate land_ident={land_ident} not found in world.db"))
@@ -487,6 +483,7 @@ fn estate_table_columns(db: &SqliteDb) -> Result<HashSet<String>> {
     Ok(cols)
 }
 
+#[cfg(test)]
 fn query_furniture_counts(db: &SqliteDb) -> Result<std::collections::HashMap<i64, (usize, usize)>> {
     let sql = format!(
         "SELECT land_ident, \
@@ -519,6 +516,7 @@ fn optional_col_i32(stmt: &SqliteStmt<'_>, idx: i32) -> Option<i32> {
     }
 }
 
+#[cfg(test)]
 fn read_summary_row(
     stmt: &SqliteStmt<'_>,
     counts: &std::collections::HashMap<i64, (usize, usize)>,

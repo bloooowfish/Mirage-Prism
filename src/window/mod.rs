@@ -51,7 +51,6 @@ pub struct InteractiveLaunch {
     pub scene: Scene,
     pub repo: PresetRepository,
     pub initial_preset: PresetDocument,
-    pub default_world_db: Option<PathBuf>,
     pub initial_camera: Camera,
     pub initial_options: RenderOptions,
     pub preview: crate::launch::PreviewOverrides,
@@ -182,7 +181,6 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         scene,
         repo,
         initial_preset,
-        default_world_db,
         initial_camera,
         initial_options,
         preview,
@@ -209,15 +207,7 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     let debug_compare = DebugCompareState::new(&ui_device, debug_init)?;
 
-    let mut editor = EditorRuntime::new(
-        &assets,
-        repo,
-        initial_preset,
-        default_world_db,
-        init_w,
-        init_h,
-        &settings,
-    );
+    let mut editor = EditorRuntime::new(&assets, repo, initial_preset, init_w, init_h, &settings);
 
     editor.preview = preview;
     let effective_ppp = compute_effective_ppp(

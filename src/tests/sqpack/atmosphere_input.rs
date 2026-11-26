@@ -214,7 +214,7 @@ fn stage2_view_keys_and_slider_author_only_their_field_and_preview_frames_stay_c
     std::fs::create_dir(&root)?;
     let repo = PresetRepository::open(root.clone())?;
     let settings = AppSettings::default();
-    let mut editor = EditorRuntime::new(&assets, repo, doc, None, 480, 320, &settings);
+    let mut editor = EditorRuntime::new(&assets, repo, doc, 480, 320, &settings);
     let flags = [
         "--eorzea-time",
         "17.5",

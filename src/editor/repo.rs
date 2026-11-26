@@ -9,12 +9,14 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::HousingCatalog;
+#[cfg(test)]
 use crate::db::load_estate_full;
 use crate::editor::document::{
     ExteriorSection, PresetDocument, PresetId, PresetMetadata, PresetSource,
 };
 use crate::editor::interchange::encode_preset_json;
 use crate::editor::makeplace::PresetInput;
+#[cfg(test)]
 use crate::editor::scene_adapter::preset_from_full_estate;
 use crate::scene::ids::{HouseSize, HousingDistrict, ZoneScope};
 
@@ -574,6 +576,7 @@ impl PresetRepository {
         Ok(removed)
     }
 
+    #[cfg(test)]
     pub fn import_world_db(
         &mut self,
         db_path: &Path,
@@ -584,6 +587,7 @@ impl PresetRepository {
         self.import_world_db_with_catalog(db_path, land_ident, name_override, None, now_unix)
     }
 
+    #[cfg(test)]
     pub fn import_world_db_with_catalog(
         &mut self,
         db_path: &Path,

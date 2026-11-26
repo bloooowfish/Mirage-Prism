@@ -8,7 +8,6 @@ mod shell_snap;
 mod viewport;
 
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -191,8 +190,6 @@ pub(super) struct EditorRuntime {
     pub ghost_elev_y: f32,
     pub ghost_hover: Option<GhostHoverState>,
     pub ghost_hover_dirty: bool,
-    pub default_world_db: Option<PathBuf>,
-    pub active_world_db: Option<PathBuf>,
     status_toast: Option<(String, bool, Instant)>,
     autosave: AutosaveTracker,
     pub last_click_hits: Vec<ObjectId>,
@@ -209,7 +206,6 @@ impl EditorRuntime {
         assets: &GameAssets,
         repo: PresetRepository,
         initial_preset: PresetDocument,
-        default_world_db: Option<PathBuf>,
         width: u32,
         height: u32,
         settings: &AppSettings,
@@ -267,8 +263,6 @@ impl EditorRuntime {
             ghost_elev_y: 0.0,
             ghost_hover: None,
             ghost_hover_dirty: false,
-            default_world_db,
-            active_world_db: None,
             status_toast: None,
             autosave,
             last_click_hits: Vec::new(),

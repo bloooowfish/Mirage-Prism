@@ -1,6 +1,5 @@
 use crate::editor::designs::PlacementTarget;
 use std::collections::HashSet;
-use std::path::PathBuf;
 
 use glam::Vec3;
 use windows::Win32::Foundation::HWND;
@@ -8,7 +7,6 @@ use windows::Win32::Foundation::HWND;
 use super::{EditorRuntime, ViewportEnv};
 use crate::assets::GameAssets;
 use crate::assets::pcb::{PCB_MAT_FLOOR, PCB_MAT_TABLETOP};
-use crate::db::list_estates;
 use crate::editor::EditorSession;
 use crate::editor::command::{EditOp, MergeKey, ObjectFlagsPatch};
 use crate::editor::delta::SceneDelta;
@@ -123,8 +121,6 @@ impl EditorRuntime {
             | EditorUiCommand::RestoreTrashEntry { .. }
             | EditorUiCommand::PurgeTrashEntry { .. }
             | EditorUiCommand::EmptyTrash
-            | EditorUiCommand::BrowseWorldDbFile
-            | EditorUiCommand::ImportWorldDbEstate { .. }
             | EditorUiCommand::ImportJsonFile
             | EditorUiCommand::ExportJsonFile { .. }
             | EditorUiCommand::ExportShoppingList { .. }
@@ -592,7 +588,6 @@ impl EditorRuntime {
             EditorUiCommand::OpenPreset(_)
                 | EditorUiCommand::ImportJsonFile
                 | EditorUiCommand::CreateBlankPreset { .. }
-                | EditorUiCommand::ImportWorldDbEstate { .. }
                 | EditorUiCommand::RestoreRecovery(_)
         ) {
             self.pending_preset = None;
@@ -663,11 +658,6 @@ impl EditorRuntime {
                 }
                 Err(err) => self.show_toast(format!("휴지통 비우기 실패: {err}")),
             },
-            EditorUiCommand::BrowseWorldDbFile => self.browse_world_db_file(env.hwnd),
-            EditorUiCommand::ImportWorldDbEstate {
-                land_ident,
-                name_override,
-            } => self.import_world_db_estate(land_ident, name_override, now_unix, env),
             EditorUiCommand::ImportJsonFile => {
                 if self.session.is_dirty() {
                     self.ui_state
@@ -810,72 +800,6 @@ impl EditorRuntime {
         }
     }
 
-    fn browse_world_db_file(&mut self, hwnd: HWND) {
-        let initial_dir = self
-            .active_world_db
-            .as_deref()
-            .or(self.default_world_db.as_deref())
-            .and_then(|p| p.parent());
-        let filters = [
-            FileFilter {
-                label: "SQLite World DB (*.db)",
-                pattern: "*.db;*.sqlite;*.sqlite3",
-            },
-            FileFilter {
-                label: "All Files (*.*)",
-                pattern: "*.*",
-            },
-        ];
-        let Some(path) = open_file_dialog(Some(hwnd), "world.db 선택", &filters, initial_dir)
-        else {
-            return;
-        };
-        self.load_world_db_browser(path);
-    }
-
-    fn load_world_db_browser(&mut self, path: PathBuf) {
-        match list_estates(&path) {
-            Ok(estates) => {
-                let label = path.display().to_string();
-                self.active_world_db = Some(path);
-                self.ui_state.open_world_db_browser(label, estates);
-            }
-            Err(err) => {
-                self.ui_state.set_world_db_error(format!("{err:#}"));
-                self.show_toast(format!("world.db 읽기 실패: {err}"));
-            }
-        }
-    }
-
-    fn import_world_db_estate(
-        &mut self,
-        land_ident: i64,
-        name_override: Option<String>,
-        now_unix: u64,
-        env: &mut CommandDispatchEnv<'_>,
-    ) {
-        let Some(db_path) = self
-            .active_world_db
-            .clone()
-            .or_else(|| self.default_world_db.clone())
-        else {
-            self.show_toast("선택된 world.db 파일이 없습니다.");
-            return;
-        };
-        match self.repo.import_world_db_with_catalog(
-            &db_path,
-            land_ident,
-            name_override,
-            self.catalog.as_deref(),
-            now_unix,
-        ) {
-            Ok(doc) => {
-                self.switch_active_preset(doc, true, env);
-            }
-            Err(err) => self.show_toast(format!("Estate 가져오기 실패: {err}")),
-        }
-    }
-
     fn import_json_now(&mut self, now_unix: u64, env: &mut CommandDispatchEnv<'_>) {
         let filters = [FileFilter {
             label: "Housing Layout JSON (*.json)",
@@ -1007,7 +931,6 @@ impl EditorRuntime {
             }
             PendingUnsavedAction::OpenPreset(id) => self.open_preset_now(&id, env),
             PendingUnsavedAction::ImportJson => self.import_json_now(now_unix, env),
-            PendingUnsavedAction::ImportWorldDb => self.browse_world_db_file(env.hwnd),
             PendingUnsavedAction::RestoreRecovery(id) => self.restore_recovery(&id, env),
         }
     }

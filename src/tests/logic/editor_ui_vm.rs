@@ -16,7 +16,6 @@ use crate::catalog::search::{CatalogQuery, CatalogSort, fold_text, search_furnit
 use crate::catalog::types::{
     CatalogRole, FurnitureEntry, PlacementCategory, SpecialBehavior, StainEntry,
 };
-use crate::db::EstateSummaryRow;
 use crate::editor::EditorSession;
 use crate::editor::designs::DesignSummary;
 use crate::editor::document::{ObjectGroup, PlacedObject, PresetDocument, PresetId, Transform3D};
@@ -200,24 +199,6 @@ fn modal_lifecycle_and_dismiss_cascade() {
     assert!(!state.dismiss_top_modal());
 
     state.options_modal_open = true;
-    state.open_world_db_browser(
-        "world.db".to_owned(),
-        vec![EstateSummaryRow {
-            land_ident: 34000003,
-            territory_type_id: 340,
-            plot_size: 2,
-            is_apartment: false,
-            is_fc_room: false,
-            renovation_row_id: 18,
-            estate_name: "Test Mansion".to_owned(),
-            owner_name: "Tester".to_owned(),
-            ward_index: Some(1),
-            plot_index: Some(3),
-            room_number: None,
-            indoor_count: 120,
-            outdoor_count: 10,
-        }],
-    );
     state.ui_lang = UiLanguage::Ko;
     state.open_new_preset_modal(HouseSize::Medium, HousingDistrict::Mist);
     state.open_save_as_modal("My House");
@@ -233,7 +214,7 @@ fn modal_lifecycle_and_dismiss_cascade() {
     state.open_save_as_modal("My House");
     assert_eq!(state.save_as_modal.name, "My House (コピー)");
 
-    // Cascade order: unsaved -> quit_confirm -> save_as -> new_preset -> world_db -> options
+    // Cascade order: unsaved -> quit_confirm -> save_as -> new_preset -> options
     assert!(state.dismiss_top_modal());
     assert!(state.unsaved_prompt.is_none());
     assert!(state.has_open_modal());
@@ -248,10 +229,6 @@ fn modal_lifecycle_and_dismiss_cascade() {
 
     assert!(state.dismiss_top_modal());
     assert!(!state.new_preset_modal.open);
-    assert!(state.has_open_modal());
-
-    assert!(state.dismiss_top_modal());
-    assert!(!state.world_db_browser.open);
     assert!(state.has_open_modal());
 
     assert!(state.dismiss_top_modal());
@@ -329,10 +306,6 @@ fn filter_state_and_command_invariants() {
     state.presets.trash_needs_refresh = false;
     state.invalidate_trash_cache();
     assert!(state.presets.trash_needs_refresh);
-
-    state.set_world_db_error("read failed".to_owned());
-    assert!(state.world_db_browser.open);
-    assert_eq!(state.world_db_browser.error.as_deref(), Some("read failed"));
 
     let cmd_a = EditorUiCommand::ArmPlacementGhost {
         scope: ZoneScope::Interior,
@@ -6065,15 +6038,140 @@ fn preset_menu_keeps_shortcuts_out_of_labels() {
     use crate::ui::editor::top_bar::preset_menu_entries;
     for lang in [UiLanguage::Ko, UiLanguage::En, UiLanguage::Ja] {
         let entries = preset_menu_entries(lang);
+        assert_eq!(entries.len(), 15);
         assert_eq!(entries.iter().filter(|e| e.is_none()).count(), 4);
         for (_, label, shortcut) in entries.iter().flatten() {
             assert!(
                 !label.contains("Ctrl"),
                 "{lang:?}: shortcut leaked into label {label:?}"
             );
+            assert!(
+                !label.to_ascii_lowercase().contains("world.db"),
+                "{lang:?}: unexpected world.db menu option {label:?}"
+            );
             assert!(shortcut.is_empty() || shortcut.starts_with("Ctrl+"));
         }
     }
+}
+
+#[test]
+fn presets_drawer_import_button_emits_json_import_directly() {
+    use crate::ui::editor::presets_drawer::draw_presets_drawer;
+    let (_tmp, repo, session) = setup_test_session("presets-import");
+    let egui_ctx = egui::Context::default();
+    egui_ctx.set_fonts(crate::ui::build_ui_font_definitions());
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, 640.0));
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+    ui_state.ui_lang = UiLanguage::Ko;
+
+    let mut frame_texts = Vec::new();
+    let mut import_pos = None;
+    let out1 = egui_ctx.run(
+        RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ctx| {
+            let mut data = EditorUiContext {
+                session: &session,
+                repo: &repo,
+                designs: &[],
+                placement_hint: None,
+                catalog: None,
+                catalog_state: &catalog_state,
+                icon_atlas: &mut atlas,
+                icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                frame_index: 1,
+                mode: WorkspaceMode::Edit,
+                tool: EditTool::Select,
+                coord_space: CoordSpace::World,
+                snap: SnapSettings::default(),
+                active_ghost: None,
+                show_light_helpers: false,
+                show_snap_grid: true,
+                validation: None,
+                show_validation_highlights: true,
+                strict_vanilla_validation: false,
+                auto_attach_wall_mounted: true,
+                dpi_scale: 1.0,
+                status_toast: None,
+                gizmo_overlay: None,
+            };
+            let mut commands = Vec::new();
+            egui::CentralPanel::default().show(ctx, |ui| {
+                draw_presets_drawer(ui, &mut ui_state, &data, &mut commands);
+            });
+            let _ = &mut data;
+        },
+    );
+    for clipped in &out1.shapes {
+        if let egui::Shape::Text(text) = &clipped.shape {
+            let s = text.galley.text();
+            if s == "가져오기" {
+                import_pos = Some(text.visual_bounding_rect().center());
+            }
+            frame_texts.push(s.to_owned());
+        }
+    }
+    assert!(
+        !frame_texts.iter().any(|t| t.contains("world.db")),
+        "unexpected world.db text in presets drawer: {frame_texts:?}"
+    );
+    let click_pos = import_pos.expect("import button text rendered");
+    let mut commands = Vec::new();
+    let click_events = |pressed| {
+        vec![
+            egui::Event::PointerMoved(click_pos),
+            egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    };
+    for pressed in [true, false] {
+        let _ = egui_ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                events: click_events(pressed),
+                ..Default::default()
+            },
+            |ctx| {
+                let data = EditorUiContext {
+                    session: &session,
+                    repo: &repo,
+                    designs: &[],
+                    placement_hint: None,
+                    catalog: None,
+                    catalog_state: &catalog_state,
+                    icon_atlas: &mut atlas,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: 2,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Select,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings::default(),
+                    active_ghost: None,
+                    show_light_helpers: false,
+                    show_snap_grid: true,
+                    validation: None,
+                    show_validation_highlights: true,
+                    strict_vanilla_validation: false,
+                    auto_attach_wall_mounted: true,
+                    dpi_scale: 1.0,
+                    status_toast: None,
+                    gizmo_overlay: None,
+                };
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    draw_presets_drawer(ui, &mut ui_state, &data, &mut commands);
+                });
+            },
+        );
+    }
+    assert_eq!(commands, vec![EditorUiCommand::ImportJsonFile]);
 }
 
 #[test]

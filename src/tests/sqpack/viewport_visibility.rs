@@ -191,8 +191,7 @@ fn sqpack_758_viewport_visibility_matches_mouse_input_and_editor_overlays() -> R
     ));
     std::fs::create_dir(&root)?;
     let repo = PresetRepository::open(root.clone())?;
-    let mut editor =
-        EditorRuntime::new(&assets, repo, doc, None, 256, 144, &AppSettings::default());
+    let mut editor = EditorRuntime::new(&assets, repo, doc, 256, 144, &AppSettings::default());
     verify_viewport(
         &mut editor,
         &mut ViewportEnv {
@@ -242,7 +241,7 @@ fn stage2_sqpack_context_switch_publishes_ghost_and_hit_reset_only_on_success() 
             .as_nanos()
     ));
     let repo = PresetRepository::open(root.clone())?;
-    let mut editor = EditorRuntime::new(&assets, repo, doc, None, 176, 96, &settings);
+    let mut editor = EditorRuntime::new(&assets, repo, doc, 176, 96, &settings);
     let other = editor.repo.create_blank(
         "Other".into(),
         HouseSize::Small,

@@ -195,7 +195,6 @@ pub(crate) enum PresetMenuAction {
     Save,
     SaveAs,
     Duplicate,
-    ImportWorldDb,
     ImportJson,
     ExportJson,
     ShoppingCsv,
@@ -208,7 +207,7 @@ pub(crate) enum PresetMenuAction {
 pub(crate) type PresetMenuEntry = Option<(PresetMenuAction, &'static str, &'static str)>;
 
 /// Menu rows with the shortcut split into its own right-aligned column so labels never wrap.
-pub(crate) fn preset_menu_entries(lang: UiLanguage) -> [PresetMenuEntry; 16] {
+pub(crate) fn preset_menu_entries(lang: UiLanguage) -> [PresetMenuEntry; 15] {
     use PresetMenuAction as A;
     [
         Some((
@@ -238,15 +237,6 @@ pub(crate) fn preset_menu_entries(lang: UiLanguage) -> [PresetMenuEntry; 16] {
             "",
         )),
         None,
-        Some((
-            A::ImportWorldDb,
-            lang.pick(
-                "world.db 불러오기...",
-                "Import from world.db...",
-                "world.db から読込...",
-            ),
-            "",
-        )),
         Some((
             A::ImportJson,
             lang.pick("JSON 가져오기...", "Import JSON...", "JSON インポート..."),
@@ -411,8 +401,6 @@ fn run_preset_menu_action(
         A::Duplicate => commands.push(EditorUiCommand::DuplicatePreset(
             data.session.document.meta.id.clone(),
         )),
-        A::ImportWorldDb if dirty => state.prompt_unsaved(PendingUnsavedAction::ImportWorldDb),
-        A::ImportWorldDb => commands.push(EditorUiCommand::BrowseWorldDbFile),
         A::ImportJson if dirty => state.prompt_unsaved(PendingUnsavedAction::ImportJson),
         A::ImportJson => commands.push(EditorUiCommand::ImportJsonFile),
         A::ExportJson => commands.push(EditorUiCommand::ExportJsonFile { preset_id: None }),

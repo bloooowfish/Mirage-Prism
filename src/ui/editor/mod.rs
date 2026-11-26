@@ -27,7 +27,7 @@ use crate::assets::exd_fast::ExhLang;
 use crate::catalog::search::{CatalogSort, SpecialFilter};
 use crate::catalog::types::{CatalogRole, PlacementCategory};
 use crate::catalog::{CatalogLoadState, HousingCatalog};
-use crate::db::{EstateSummaryRow, FurnitureObjectData, StoredHouseExterior, StoredHouseInterior};
+use crate::db::{FurnitureObjectData, StoredHouseExterior, StoredHouseInterior};
 use crate::editor::EditorSession;
 use crate::editor::designs::DesignSummary;
 use crate::editor::document::{PlacedObject, PresetId, Transform3D};
@@ -295,7 +295,6 @@ pub enum PendingUnsavedAction {
     NewPreset,
     OpenPreset(PresetId),
     ImportJson,
-    ImportWorldDb,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -331,17 +330,6 @@ impl Default for NewPresetModalState {
 pub struct SaveAsModalState {
     pub open: bool,
     pub name: String,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct WorldDbBrowserState {
-    pub open: bool,
-    pub db_path_label: String,
-    pub estates: Vec<EstateSummaryRow>,
-    pub search: String,
-    pub selected_land_ident: Option<i64>,
-    pub custom_name: String,
-    pub error: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -495,7 +483,6 @@ pub struct EditorUiState {
     pub inspector: InspectorPanelState,
     pub new_preset_modal: NewPresetModalState,
     pub save_as_modal: SaveAsModalState,
-    pub world_db_browser: WorldDbBrowserState,
     pub unsaved_prompt: Option<PendingUnsavedAction>,
     pub recovery_prompt: Option<RecoveryPromptState>,
     pub pending_size_change: Option<(HouseSize, HousingDistrict)>,
@@ -552,7 +539,6 @@ impl EditorUiState {
             inspector: InspectorPanelState::default(),
             new_preset_modal: NewPresetModalState::default(),
             save_as_modal: SaveAsModalState::default(),
-            world_db_browser: WorldDbBrowserState::default(),
             unsaved_prompt: None,
             recovery_prompt: None,
             pending_size_change: None,
@@ -718,23 +704,6 @@ impl EditorUiState {
         };
     }
 
-    pub fn open_world_db_browser(&mut self, db_path_label: String, estates: Vec<EstateSummaryRow>) {
-        self.world_db_browser = WorldDbBrowserState {
-            open: true,
-            db_path_label,
-            estates,
-            search: String::new(),
-            selected_land_ident: None,
-            custom_name: String::new(),
-            error: None,
-        };
-    }
-
-    pub fn set_world_db_error(&mut self, msg: String) {
-        self.world_db_browser.open = true;
-        self.world_db_browser.error = Some(msg);
-    }
-
     pub fn prompt_unsaved(&mut self, action: PendingUnsavedAction) {
         self.unsaved_prompt = Some(action);
     }
@@ -754,7 +723,6 @@ impl EditorUiState {
             || self.options_modal_open
             || self.new_preset_modal.open
             || self.save_as_modal.open
-            || self.world_db_browser.open
     }
 
     pub fn dismiss_top_modal(&mut self) -> bool {
@@ -774,10 +742,6 @@ impl EditorUiState {
         }
         if self.new_preset_modal.open {
             self.new_preset_modal.open = false;
-            return true;
-        }
-        if self.world_db_browser.open {
-            self.world_db_browser.open = false;
             return true;
         }
         if self.options_modal_open {
@@ -892,11 +856,6 @@ pub enum EditorUiCommand {
         file_name: String,
     },
     EmptyTrash,
-    BrowseWorldDbFile,
-    ImportWorldDbEstate {
-        land_ident: i64,
-        name_override: Option<String>,
-    },
     ImportJsonFile,
     ExportJsonFile {
         preset_id: Option<PresetId>,

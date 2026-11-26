@@ -366,7 +366,6 @@ fn run_interactive_launch(
         scene,
         repo,
         initial_preset,
-        default_world_db: args.db_path.clone(),
         initial_camera: camera,
         initial_options: options,
         preview,

@@ -146,15 +146,8 @@ fn stage2_sqpack_failed_placement_preserves_new_ghost_and_restores_both_drag_too
             .as_nanos()
     ));
     let repo = PresetRepository::open(root.clone())?;
-    let mut editor = EditorRuntime::new(
-        &assets,
-        repo,
-        doc.clone(),
-        None,
-        160,
-        96,
-        &AppSettings::default(),
-    );
+    let mut editor =
+        EditorRuntime::new(&assets, repo, doc.clone(), 160, 96, &AppSettings::default());
     editor.session.select(&ids, SelectionMode::Replace, true);
     let selection = editor.session.selection.snapshot();
     let mut ctx = ViewportEnv {

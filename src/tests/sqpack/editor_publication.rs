@@ -67,7 +67,7 @@ impl EditFixture {
         ));
         let directory = FixtureDirectory(root.clone());
         let repo = PresetRepository::open(root)?;
-        let mut editor = EditorRuntime::new(&assets, repo, doc, None, 160, 96, &settings);
+        let mut editor = EditorRuntime::new(&assets, repo, doc, 160, 96, &settings);
         let ids = editor
             .session
             .document

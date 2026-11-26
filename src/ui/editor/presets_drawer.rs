@@ -3,13 +3,11 @@ use egui::{
     StrokeKind, Vec2,
 };
 
-use crate::catalog::search::fold_text;
 use crate::catalog::types::renovation_row_size;
-use crate::db::EstateSummaryRow;
 use crate::editor::document::PresetId;
 use crate::editor::repo::{PresetQuery, PresetSort, PresetSummary, TrashEntry};
 use crate::i18n::UiLanguage;
-use crate::scene::ids::{HouseSize, HousingDistrict};
+use crate::scene::ids::HouseSize;
 
 use super::icons::{IconKind, paint_icon};
 use super::theme::{self, ButtonTone};
@@ -176,95 +174,18 @@ fn draw_preset_action_buttons_inline(
         request_or_prompt_unsaved(state, data, PendingUnsavedAction::NewPreset, commands);
     }
 
-    draw_import_dropdown_button(ui, state, data, commands);
-}
-
-fn draw_import_dropdown_button(
-    ui: &mut egui::Ui,
-    state: &mut EditorUiState,
-    data: &EditorUiContext<'_>,
-    commands: &mut Vec<EditorUiCommand>,
-) {
-    let lang = state.ui_lang;
-    let popup_id = egui::Id::new("mp_presets_import_popup");
-    let is_open = ui.memory(|m| m.is_popup_open(popup_id));
-    let label = lang.pick("가져오기", "Import", "インポート");
-    let resp = draw_dropdown_toned_button(
-        ui,
-        Some(IconKind::Import),
-        label,
-        is_open,
-        lang.pick(
-            "JSON 또는 world.db에서 프리셋 가져오기",
-            "Import preset from JSON or world.db",
-            "JSON または world.db からインポート",
-        ),
-    );
-    if resp.clicked() {
-        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    if draw_import_json_button(ui, lang).clicked() {
+        request_or_prompt_unsaved(state, data, PendingUnsavedAction::ImportJson, commands);
     }
-
-    egui::popup_below_widget(
-        ui,
-        popup_id,
-        &resp,
-        PopupCloseBehavior::CloseOnClickOutside,
-        |ui| {
-            ui.set_min_width(184.0);
-            ui.spacing_mut().item_spacing.y = theme::sp::XS;
-            let json_resp = draw_popup_menu_row(
-                ui,
-                IconKind::Import,
-                lang.pick(
-                    "MakePlace / Preset JSON",
-                    "MakePlace / Preset JSON",
-                    "MakePlace / Preset JSON",
-                ),
-            )
-            .on_hover_text(lang.pick(
-                "MakePlace / ReMakePlace / 프리셋 JSON 가져오기",
-                "Import MakePlace / ReMakePlace / Preset JSON file",
-                "MakePlace / ReMakePlace / プリセット JSON をインポート",
-            ));
-            if json_resp.clicked() {
-                ui.memory_mut(|m| m.close_popup());
-                request_or_prompt_unsaved(state, data, PendingUnsavedAction::ImportJson, commands);
-            }
-
-            let db_resp = draw_popup_menu_row(
-                ui,
-                IconKind::Import,
-                lang.pick(
-                    "world.db (SQLite)",
-                    "world.db (SQLite)",
-                    "world.db (SQLite)",
-                ),
-            )
-            .on_hover_text(lang.pick(
-                "사설 서버 world.db(SQLite)에서 하우징 읽기 전용 가져오기",
-                "Read-only import from Kawari/Foundation world.db (SQLite)",
-                "私設サーバー world.db (SQLite) から読取専用インポート",
-            ));
-            if db_resp.clicked() {
-                ui.memory_mut(|m| m.close_popup());
-                request_or_prompt_unsaved(
-                    state,
-                    data,
-                    PendingUnsavedAction::ImportWorldDb,
-                    commands,
-                );
-            }
-        },
-    );
 }
 
-fn draw_dropdown_toned_button(
-    ui: &mut egui::Ui,
-    icon: Option<IconKind>,
-    label: &str,
-    open: bool,
-    tip: &str,
-) -> egui::Response {
+fn draw_import_json_button(ui: &mut egui::Ui, lang: UiLanguage) -> egui::Response {
+    let label = lang.pick("가져오기", "Import", "インポート");
+    let tip = lang.pick(
+        "MakePlace / ReMakePlace / 프리셋 JSON 가져오기",
+        "Import MakePlace / ReMakePlace / Preset JSON file",
+        "MakePlace / ReMakePlace / プリセット JSON をインポート",
+    );
     let h = theme::control_h(ui);
     let font = ui
         .style()
@@ -276,23 +197,11 @@ fn draw_dropdown_toned_button(
         .painter()
         .layout_no_wrap(label.to_owned(), font, theme::GLASS_TEXT);
     let icon_side = (h * 0.60).clamp(10.0, 15.0);
-    let chevron_side = (h * 0.52).clamp(9.0, 13.0);
-    let icon_w = if icon.is_some() {
-        icon_side + theme::sp::S
-    } else {
-        0.0
-    };
-    let w = (theme::sp::L * 2.0 + icon_w + galley.size().x + theme::sp::S + chevron_side).ceil();
+    let icon_w = icon_side + theme::sp::S;
+    let w = (theme::sp::L * 2.0 + icon_w + galley.size().x).ceil();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
 
-    let (bg, fg) = if open {
-        let bg = if resp.hovered() {
-            theme::GLASS_ACCENT_TINT_HOVER
-        } else {
-            theme::GLASS_ACCENT_TINT
-        };
-        (bg, theme::GLASS_ACCENT_TEXT)
-    } else if resp.is_pointer_button_down_on() {
+    let (bg, fg) = if resp.is_pointer_button_down_on() {
         (theme::GLASS_FILL_PRESSED, Color32::WHITE)
     } else if resp.hovered() {
         (theme::GLASS_FILL_HOVER, Color32::WHITE)
@@ -312,32 +221,18 @@ fn draw_dropdown_toned_button(
     }
 
     let mut cursor_x = rect.left() + theme::sp::L;
-    if let Some(kind) = icon {
-        let icon_rect = Rect::from_center_size(
-            Pos2::new(cursor_x + icon_side * 0.5, rect.center().y),
-            Vec2::splat(icon_side),
-        );
-        paint_icon(painter, icon_rect, kind, fg);
-        cursor_x += icon_side + theme::sp::S;
-    }
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(cursor_x + icon_side * 0.5, rect.center().y),
+        Vec2::splat(icon_side),
+    );
+    paint_icon(painter, icon_rect, IconKind::Import, fg);
+    cursor_x += icon_w;
     painter.galley(
         Pos2::new(cursor_x, rect.center().y - galley.size().y * 0.5),
         galley,
         fg,
     );
-    let chevron_rect = Rect::from_center_size(
-        Pos2::new(
-            rect.right() - theme::sp::L - chevron_side * 0.5,
-            rect.center().y,
-        ),
-        Vec2::splat(chevron_side),
-    );
-    paint_icon(painter, chevron_rect, IconKind::ChevronDown, fg);
-    if tip.is_empty() {
-        resp
-    } else {
-        resp.on_hover_text(tip)
-    }
+    resp.on_hover_text(tip)
 }
 
 fn draw_wide_presets_toolbar(
@@ -1248,9 +1143,6 @@ fn request_or_prompt_unsaved(
         PendingUnsavedAction::ImportJson => {
             commands.push(EditorUiCommand::ImportJsonFile);
         }
-        PendingUnsavedAction::ImportWorldDb => {
-            commands.push(EditorUiCommand::BrowseWorldDbFile);
-        }
         PendingUnsavedAction::CloseApp => {
             commands.push(EditorUiCommand::ResolveUnsaved {
                 action: PendingUnsavedAction::CloseApp,
@@ -1271,9 +1163,6 @@ pub fn draw_modals(
     }
     if state.save_as_modal.open {
         draw_save_as_modal(ctx, state, commands);
-    }
-    if state.world_db_browser.open {
-        draw_world_db_browser_modal(ctx, state, commands);
     }
     if state.unsaved_prompt.is_some() {
         draw_unsaved_modal(ctx, state, data, commands);
@@ -1519,263 +1408,6 @@ fn draw_save_as_modal(
         });
 }
 
-fn draw_world_db_browser_modal(
-    ctx: &egui::Context,
-    state: &mut EditorUiState,
-    commands: &mut Vec<EditorUiCommand>,
-) {
-    let lang = state.ui_lang;
-    egui::Window::new(lang.pick(
-        "world.db 하우징 불러오기 (읽기 전용)",
-        "Import from world.db (Read-only)",
-        "world.db ハウジング読込 (読取専用)",
-    ))
-    .id(egui::Id::new("mp_modal_world_db"))
-    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-    .collapsible(false)
-    .resizable(true)
-    .default_size(Vec2::new(620.0, 420.0))
-    .frame(theme::modal_frame())
-    .show(ctx, |ui| {
-        super::apply_panel_compact_style(ui.style_mut(), state.font_size_px);
-        theme::apply_recessed_input_visuals(ui);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(if state.world_db_browser.db_path_label.is_empty() {
-                    lang.pick("파일을 선택하세요", "Select a file", "ファイルを選択")
-                } else {
-                    &state.world_db_browser.db_path_label
-                })
-                .small()
-                .color(theme::GLASS_MUTED),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if theme::toned_button(
-                    ui,
-                    lang.pick(
-                        "다른 world.db 열기...",
-                        "Open another world.db...",
-                        "別の world.db を開く...",
-                    ),
-                    ButtonTone::Secondary,
-                    false,
-                    true,
-                )
-                .clicked()
-                {
-                    commands.push(EditorUiCommand::BrowseWorldDbFile);
-                }
-            });
-        });
-
-        if let Some(err) = &state.world_db_browser.error {
-            ui.colored_label(theme::GLASS_DANGER, err);
-        }
-
-        ui.horizontal_wrapped(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut state.world_db_browser.search)
-                    .desired_width(220.0)
-                    .hint_text(lang.pick(
-                        "이름 · 소유자 · Land ID 검색...",
-                        "Search name, owner, Land ID...",
-                        "名前・所有者・Land ID 検索...",
-                    )),
-            );
-            ui.label(lang.pick(
-                "프리셋 이름(선택):",
-                "Preset name (opt):",
-                "プリセット名(任意):",
-            ));
-            ui.add(
-                egui::TextEdit::singleline(&mut state.world_db_browser.custom_name)
-                    .desired_width(170.0)
-                    .hint_text(lang.pick(
-                        "비워두면 자동 이름",
-                        "Blank for auto name",
-                        "空欄で自動命名",
-                    )),
-            );
-        });
-        theme::hairline(ui);
-
-        let q = fold_text(&state.world_db_browser.search);
-        let rows: Vec<EstateSummaryRow> = state
-            .world_db_browser
-            .estates
-            .iter()
-            .filter(|r| matches_estate_query(r, &q))
-            .cloned()
-            .collect();
-
-        if rows.is_empty() {
-            ui.scope(|ui| {
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                theme::empty_state(
-                    ui,
-                    IconKind::Search,
-                    lang.pick(
-                        "표시할 하우징 데이터가 없습니다.",
-                        "No housing estates to display.",
-                        "表示するハウジングデータがありません。",
-                    ),
-                    None,
-                );
-            });
-        } else {
-            draw_estate_table(ui, state, &rows, commands);
-        }
-
-        theme::hairline(ui);
-        ui.horizontal(|ui| {
-            let footer_text = match lang {
-                UiLanguage::Ko => format!("총 {}개 하우징 (world.db는 읽기 전용)", rows.len()),
-                UiLanguage::En => format!("{} estates (world.db is read-only)", rows.len()),
-                UiLanguage::Ja => format!("全 {}件 (world.db は読取専用)", rows.len()),
-            };
-            ui.label(RichText::new(footer_text).small().color(theme::GLASS_MUTED));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if theme::toned_button(
-                    ui,
-                    lang.pick("닫기", "Close", "閉じる"),
-                    ButtonTone::Secondary,
-                    false,
-                    true,
-                )
-                .clicked()
-                {
-                    state.world_db_browser.open = false;
-                }
-            });
-        });
-    });
-}
-
-fn matches_estate_query(row: &EstateSummaryRow, q: &str) -> bool {
-    if q.is_empty() {
-        return true;
-    }
-    let land = row.land_ident.to_string();
-    let name = fold_text(&row.estate_name);
-    let owner = fold_text(&row.owner_name);
-    q.split_whitespace()
-        .all(|t| land.contains(t) || name.contains(t) || owner.contains(t))
-}
-
-fn draw_estate_table(
-    ui: &mut egui::Ui,
-    state: &mut EditorUiState,
-    rows: &[EstateSummaryRow],
-    commands: &mut Vec<EditorUiCommand>,
-) {
-    let lang = state.ui_lang;
-    let custom_name = state.world_db_browser.custom_name.trim().to_owned();
-    let name_override = (!custom_name.is_empty()).then_some(custom_name);
-
-    theme::VScroll::new("mp_world_db_rows")
-        .max_height(280.0)
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            for row in rows {
-                let selected = state.world_db_browser.selected_land_ident == Some(row.land_ident);
-                let frame = if selected {
-                    theme::selected_section_frame()
-                } else {
-                    theme::section_frame()
-                };
-                frame.show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let size_badge = estate_size_badge(row);
-                        let title = if row.estate_name.trim().is_empty() {
-                            format!("Estate #{}", row.land_ident)
-                        } else {
-                            row.estate_name.clone()
-                        };
-                        let loc = format_estate_location(lang, row);
-                        if ui
-                            .selectable_label(selected, format!("[{size_badge}] {title}"))
-                            .clicked()
-                        {
-                            state.world_db_browser.selected_land_ident = Some(row.land_ident);
-                        }
-                        let counts = match lang {
-                            UiLanguage::Ko => {
-                                format!(
-                                    "{loc} · 실내 {} / 실외 {}",
-                                    row.indoor_count, row.outdoor_count
-                                )
-                            }
-                            UiLanguage::En => {
-                                format!(
-                                    "{loc} · In {} / Out {}",
-                                    row.indoor_count, row.outdoor_count
-                                )
-                            }
-                            UiLanguage::Ja => {
-                                format!(
-                                    "{loc} · 室内 {} / 庭 {}",
-                                    row.indoor_count, row.outdoor_count
-                                )
-                            }
-                        };
-                        ui.small(RichText::new(counts).color(theme::GLASS_MUTED));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if theme::toned_button(
-                                ui,
-                                lang.pick("불러오기", "Import", "読込"),
-                                ButtonTone::Primary,
-                                false,
-                                true,
-                            )
-                            .clicked()
-                            {
-                                commands.push(EditorUiCommand::ImportWorldDbEstate {
-                                    land_ident: row.land_ident,
-                                    name_override: name_override.clone(),
-                                });
-                                state.world_db_browser.open = false;
-                            }
-                        });
-                    });
-                });
-                ui.add_space(theme::sp::XS);
-            }
-        });
-}
-
-fn estate_size_badge(row: &EstateSummaryRow) -> &'static str {
-    if row.is_apartment {
-        "Apt"
-    } else if row.is_fc_room {
-        "FC"
-    } else {
-        match row.plot_size {
-            0 => "S",
-            1 => "M",
-            _ => "L",
-        }
-    }
-}
-
-fn format_estate_location(lang: UiLanguage, row: &EstateSummaryRow) -> String {
-    let dist = HousingDistrict::from_ward_territory(row.territory_type_id)
-        .map(|d| district_label(lang, d))
-        .unwrap_or_else(|| lang.pick("구역", "District", "エリア"));
-    match (row.ward_index, row.plot_index, row.room_number) {
-        (Some(w), Some(p), Some(r)) if r > 0 => match lang {
-            UiLanguage::Ko => format!("{dist} {w}구 {p}번지 {r}호"),
-            UiLanguage::En => format!("{dist} W{w} P{p} #{r}"),
-            UiLanguage::Ja => format!("{dist} {w}区 {p}番地 {r}号室"),
-        },
-        (Some(w), Some(p), _) => match lang {
-            UiLanguage::Ko => format!("{dist} {w}구 {p}번지"),
-            UiLanguage::En => format!("{dist} W{w} P{p}"),
-            UiLanguage::Ja => format!("{dist} {w}区 {p}番地"),
-        },
-        _ => format!("{dist} (ID {})", row.land_ident),
-    }
-}
-
 fn draw_unsaved_modal(
     ctx: &egui::Context,
     state: &mut EditorUiState,
@@ -1873,7 +1505,6 @@ fn unsaved_prompt_line(lang: UiLanguage, pending: &PendingUnsavedAction) -> Stri
                 PendingUnsavedAction::NewPreset => "새 프리셋을 만들기 전에",
                 PendingUnsavedAction::OpenPreset(_) => "다른 프리셋을 열기 전에",
                 PendingUnsavedAction::ImportJson => "JSON을 가져오기 전에",
-                PendingUnsavedAction::ImportWorldDb => "world.db를 불러오기 전에",
             };
             format!("{action_desc} 변경 사항을 저장하시겠습니까?")
         }
@@ -1884,7 +1515,6 @@ fn unsaved_prompt_line(lang: UiLanguage, pending: &PendingUnsavedAction) -> Stri
                 PendingUnsavedAction::NewPreset => "creating a new preset",
                 PendingUnsavedAction::OpenPreset(_) => "opening another preset",
                 PendingUnsavedAction::ImportJson => "importing JSON",
-                PendingUnsavedAction::ImportWorldDb => "importing from world.db",
             };
             format!("Save changes before {action_desc}?")
         }
@@ -1895,7 +1525,6 @@ fn unsaved_prompt_line(lang: UiLanguage, pending: &PendingUnsavedAction) -> Stri
                 PendingUnsavedAction::NewPreset => "新規プリセット作成前に",
                 PendingUnsavedAction::OpenPreset(_) => "別のプリセットを開く前に",
                 PendingUnsavedAction::ImportJson => "JSON インポート前に",
-                PendingUnsavedAction::ImportWorldDb => "world.db 読込前に",
             };
             format!("{action_desc}変更を保存しますか？")
         }
