@@ -79,13 +79,13 @@ pub fn decode_clipboard_json(raw: &str) -> Result<ClipboardPayload> {
 }
 
 pub fn instantiate_from_payload(
-    doc: &mut PresetDocument,
+    ids: &mut crate::editor::document::ReservedIds,
     payload: &ClipboardPayload,
     offset: [f32; 3],
 ) -> (Vec<PlacedObject>, Vec<ObjectGroup>) {
     let mut group_remap: HashMap<GroupId, GroupId> = HashMap::with_capacity(payload.groups.len());
     for g in &payload.groups {
-        group_remap.insert(g.id, doc.allocate_group_id());
+        group_remap.insert(g.id, ids.allocate_group_id());
     }
     let new_groups: Vec<ObjectGroup> = payload
         .groups
@@ -103,7 +103,7 @@ pub fn instantiate_from_payload(
         .iter()
         .map(|o| {
             let mut copy = o.clone();
-            copy.id = doc.allocate_object_id();
+            copy.id = ids.allocate_object_id();
             copy.locked = false;
             copy.hidden = false;
             copy.group_id = o.group_id.and_then(|g| group_remap.get(&g).copied());

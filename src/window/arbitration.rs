@@ -55,7 +55,6 @@ impl MouseBtn {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GhostState {
-    pub catalog_id: u32,
     pub yaw_rad: f32,
     pub elev_y: f32,
     pub surface_snap: bool,
@@ -224,6 +223,12 @@ pub enum ArbitrationEffect {
     PromptExit,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct GhostPress {
+    px: [f32; 2],
+    keep_placing: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct InputArbitrator {
     mode: WorkspaceMode,
@@ -233,6 +238,7 @@ pub struct InputArbitrator {
     next_tx_id: u64,
     ui_buttons_down: u8,
     ui_resume_ghost: Option<GhostState>,
+    ghost_press: Option<GhostPress>,
     camera_button: Option<MouseBtn>,
     last_click_px: Option<[f32; 2]>,
     click_cycle_index: usize,
@@ -254,6 +260,7 @@ impl InputArbitrator {
             next_tx_id: 1,
             ui_buttons_down: 0,
             ui_resume_ghost: None,
+            ghost_press: None,
             camera_button: None,
             last_click_px: None,
             click_cycle_index: 0,
@@ -274,6 +281,17 @@ impl InputArbitrator {
 
     pub const fn wheel_mode(&self) -> WheelMode {
         self.wheel_mode
+    }
+
+    /// Preserve the UI pointer owner until its release, while dropping every old scene target.
+    pub fn scene_changed(&mut self) {
+        self.ghost_press = None;
+        self.ui_resume_ghost = None;
+        self.camera_button = None;
+        self.reset_click_cycle();
+        if self.state != InteractionState::UiPointerActive {
+            self.state = InteractionState::Idle;
+        }
     }
 
     pub fn set_wheel_mode(&mut self, mode: WheelMode) {
@@ -425,6 +443,9 @@ impl InputArbitrator {
         down: MouseDownInput,
         out: &mut Vec<ArbitrationEffect>,
     ) {
+        if self.ghost_press.is_some() {
+            return;
+        }
         if down.ui_wants_pointer {
             self.ui_buttons_down = down.btn.bit();
             self.ui_resume_ghost = Some(ghost);
@@ -434,16 +455,11 @@ impl InputArbitrator {
         }
         match down.btn {
             MouseBtn::Left => {
-                let keep_placing = down.mods.shift;
                 self.reset_click_cycle();
-                out.push(ArbitrationEffect::PlaceGhost {
+                self.ghost_press = Some(GhostPress {
                     px: down.px,
-                    ghost,
-                    keep_placing,
+                    keep_placing: down.mods.shift,
                 });
-                if !keep_placing {
-                    self.state = InteractionState::Idle;
-                }
             }
             MouseBtn::Right => {
                 self.camera_button = Some(MouseBtn::Right);
@@ -619,6 +635,20 @@ impl InputArbitrator {
                     };
                 }
             }
+            InteractionState::PlacementGhost(ghost) if btn == MouseBtn::Left => {
+                if let Some(press) = self.ghost_press.take()
+                    && distance_px(press.px, px) <= DRAG_THRESHOLD_PX
+                {
+                    out.push(ArbitrationEffect::PlaceGhost {
+                        px: press.px,
+                        ghost,
+                        keep_placing: press.keep_placing,
+                    });
+                    if !press.keep_placing {
+                        self.state = InteractionState::Idle;
+                    }
+                }
+            }
             InteractionState::PendingClick { mods, hit, .. } if btn == MouseBtn::Left => {
                 self.state = InteractionState::Idle;
                 out.push(ArbitrationEffect::SetCapture(CaptureMode::None));
@@ -762,7 +792,7 @@ impl InputArbitrator {
         ui_wants_pointer: bool,
         out: &mut Vec<ArbitrationEffect>,
     ) {
-        if matches!(self.state, InteractionState::UiPointerActive) || ui_wants_pointer {
+        if self.ui_owns_pointer(ui_wants_pointer) {
             out.push(ArbitrationEffect::ForwardToUi);
             return;
         }
@@ -799,6 +829,7 @@ impl InputArbitrator {
         if ui_wants_keyboard {
             return;
         }
+        self.ghost_press = None;
         if self.mode == WorkspaceMode::View {
             if self.has_viewport_capture() {
                 self.camera_button = None;
@@ -861,6 +892,7 @@ impl InputArbitrator {
     }
 
     fn handle_focus_or_capture_lost(&mut self, out: &mut Vec<ArbitrationEffect>) {
+        self.ghost_press = None;
         self.camera_button = None;
         self.ui_buttons_down = 0;
         match self.state {
@@ -912,6 +944,7 @@ impl InputArbitrator {
     }
 
     fn abort_active_drag(&mut self, out: &mut Vec<ArbitrationEffect>) {
+        self.ghost_press = None;
         self.camera_button = None;
         match self.state {
             InteractionState::GizmoDrag { tx_id, .. } => {
@@ -931,16 +964,21 @@ impl InputArbitrator {
         }
     }
 
+    pub(in crate::window) fn ui_owns_pointer(&self, hit_ui: bool) -> bool {
+        self.state == InteractionState::UiPointerActive || (hit_ui && !self.has_viewport_capture())
+    }
+
     const fn has_viewport_capture(&self) -> bool {
-        matches!(
-            self.state,
-            InteractionState::PendingClick { .. }
-                | InteractionState::MarqueeSelect { .. }
-                | InteractionState::GizmoDrag { .. }
-                | InteractionState::CameraFreeLook { .. }
-                | InteractionState::CameraPan { .. }
-                | InteractionState::CameraOrbit { .. }
-        )
+        self.ghost_press.is_some()
+            || matches!(
+                self.state,
+                InteractionState::PendingClick { .. }
+                    | InteractionState::MarqueeSelect { .. }
+                    | InteractionState::GizmoDrag { .. }
+                    | InteractionState::CameraFreeLook { .. }
+                    | InteractionState::CameraPan { .. }
+                    | InteractionState::CameraOrbit { .. }
+            )
     }
 }
 

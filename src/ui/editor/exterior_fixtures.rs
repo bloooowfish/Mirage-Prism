@@ -771,7 +771,7 @@ fn draw_ward_plot_controls(
         .and_then(|plots| plots.iter().find(|p| p.plot_number == display_plot))
         .copied();
     let selected_plot_text = ward_plot_option_label(lang, display_plot, current_meta);
-    let mut next_plot = display_plot;
+    let mut chosen_plot = None;
     draw_labeled_combo_row(ui, plot_lbl, label_w, stacked, |ui, combo_w| {
         egui::ComboBox::from_id_salt("mp_ext_ward_plot")
             .width(combo_w)
@@ -781,7 +781,12 @@ fn draw_ward_plot_controls(
                 if !size_matching_plots.is_empty() {
                     for meta in &size_matching_plots {
                         let text = ward_plot_option_label(lang, meta.plot_number, Some(*meta));
-                        ui.selectable_value(&mut next_plot, meta.plot_number, text);
+                        if ui
+                            .selectable_label(meta.plot_number == display_plot, text)
+                            .clicked()
+                        {
+                            chosen_plot = Some(meta.plot_number);
+                        }
                     }
                 } else {
                     for num in 1..=60u8 {
@@ -789,12 +794,14 @@ fn draw_ward_plot_controls(
                             .and_then(|plots| plots.iter().find(|p| p.plot_number == num))
                             .copied();
                         let text = ward_plot_option_label(lang, num, meta);
-                        ui.selectable_value(&mut next_plot, num, text);
+                        if ui.selectable_label(num == display_plot, text).clicked() {
+                            chosen_plot = Some(num);
+                        }
                     }
                 }
             });
     });
-    if next_plot != plot_number {
+    if let Some(next_plot) = chosen_plot.filter(|&number| number != plot_number) {
         bag.commands.push(EditorUiCommand::SetExteriorSurroundings(
             ExteriorSurroundings::Ward {
                 district,

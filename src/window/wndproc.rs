@@ -1,18 +1,21 @@
 use super::drag::{DragState, End};
-use super::input::{key_down, lparam_mouse_pos};
+use super::input::lparam_mouse_pos;
 use super::native::apply_win32_cursor;
 use egui::{CursorIcon, PointerButton};
 use std::cell::{Cell, RefCell};
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 use std::path::PathBuf;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::Ime::{
     GCS_COMPSTR, GCS_RESULTSTR, HIMC, IME_COMPOSITION_STRING, ISC_SHOWUICOMPOSITIONWINDOW,
     ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext,
 };
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_F10;
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_MENU, VK_RETURN, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetCapture, GetKeyState, VK_CONTROL, VK_MENU, VK_RETURN, VK_SHIFT,
+};
 use windows::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTHEADER, RID_INPUT,
     RIM_TYPEMOUSE,
@@ -39,6 +42,7 @@ pub(super) enum InputEvent {
         modifiers: [bool; 3],
     },
     Wheel {
+        px: [f32; 2],
         delta: f32,
         modifiers: [bool; 3],
     },
@@ -50,7 +54,7 @@ pub(super) enum InputEvent {
         repeat: bool,
         modifiers: [bool; 3],
     },
-    ResetSprint,
+    FocusGained([bool; 3]),
     FocusLost,
     CaptureLost,
     CloseRequested,
@@ -60,11 +64,14 @@ pub(super) enum InputEvent {
 }
 
 fn current_modifiers() -> [bool; 3] {
-    [
-        key_down(VK_SHIFT.0),
-        key_down(VK_CONTROL.0),
-        key_down(VK_MENU.0),
-    ]
+    // SAFETY: GetKeyState samples keyboard state for the message being dispatched on this UI thread.
+    [VK_SHIFT, VK_CONTROL, VK_MENU].map(|key| unsafe { GetKeyState(i32::from(key.0)) < 0 })
+}
+
+fn mouse_modifiers(keys: WPARAM) -> [bool; 3] {
+    // MK_SHIFT and MK_CONTROL are captured by Windows with each mouse message.
+    let [_, _, alt] = current_modifiers();
+    [keys.0 & 0x0004 != 0, keys.0 & 0x0008 != 0, alt]
 }
 
 struct ImmContext {
@@ -127,6 +134,7 @@ pub(super) struct Messages {
     pub(super) dpi_scale: Cell<f32>,
     pub(super) cursor_icon: Cell<CursorIcon>,
     pending_high_surrogate: Cell<Option<u16>>,
+    focused: Cell<bool>,
 }
 
 impl Default for Messages {
@@ -142,6 +150,7 @@ impl Default for Messages {
             dpi_scale: Cell::new(1.0),
             cursor_icon: Cell::new(CursorIcon::Default),
             pending_high_surrogate: Cell::new(None),
+            focused: Cell::new(true),
         }
     }
 }
@@ -155,7 +164,19 @@ impl Messages {
         self.events.take()
     }
 
-    fn pointer_button(&self, msg: u32, pos: LPARAM) {
+    pub(super) fn finish_pointer_dispatch(&self, hwnd: HWND) {
+        self.drag.finish_pointer_dispatch(hwnd);
+    }
+
+    fn lose_focus(&self, hwnd: HWND) {
+        self.pending_high_surrogate.set(None);
+        self.drag.end(hwnd, End::LostFocus);
+        if self.focused.replace(false) {
+            self.push(InputEvent::FocusLost);
+        }
+    }
+
+    fn pointer_button(&self, hwnd: HWND, msg: u32, keys: WPARAM, pos: LPARAM) {
         let (button, down) = match msg {
             WM_LBUTTONDOWN => (PointerButton::Primary, true),
             WM_LBUTTONUP => (PointerButton::Primary, false),
@@ -164,14 +185,18 @@ impl Messages {
             WM_MBUTTONDOWN => (PointerButton::Middle, true),
             _ => (PointerButton::Middle, false),
         };
+        let acquired = self.drag.pointer_button(hwnd, button, down);
         let (x, y) = lparam_mouse_pos(pos);
         self.push(InputEvent::Button {
             x,
             y,
             button,
             down,
-            modifiers: current_modifiers(),
+            modifiers: mouse_modifiers(keys),
         });
+        if down && !acquired {
+            self.push(InputEvent::CaptureLost);
+        }
     }
 
     fn key(&self, vk: WPARAM, flags: LPARAM, down: bool) {
@@ -285,7 +310,9 @@ impl Messages {
                 None
             }
             WM_CLOSE => {
-                self.drag.end(hwnd, End::Closed);
+                if self.drag.interrupt(hwnd, End::Closed) {
+                    self.push(InputEvent::CaptureLost);
+                }
                 self.push(InputEvent::CloseRequested);
                 Some(LRESULT(0))
             }
@@ -298,23 +325,32 @@ impl Messages {
                 let active = (wp.0 & 0xffff) as u32 != WA_INACTIVE;
                 self.active.set(active);
                 if !active {
-                    self.pending_high_surrogate.set(None);
-                    self.drag.end(hwnd, End::LostFocus);
-                    self.push(InputEvent::ResetSprint);
-                    self.push(InputEvent::FocusLost);
+                    self.lose_focus(hwnd);
                 }
+                // DefWindowProc assigns keyboard focus on activation.
+                None
+            }
+            WM_SETFOCUS => {
+                self.focused.set(true);
+                self.push(InputEvent::FocusGained(current_modifiers()));
                 Some(LRESULT(0))
             }
             WM_KILLFOCUS => {
-                self.pending_high_surrogate.set(None);
-                self.drag.end(hwnd, End::LostFocus);
-                self.push(InputEvent::ResetSprint);
-                self.push(InputEvent::FocusLost);
+                self.lose_focus(hwnd);
                 Some(LRESULT(0))
             }
+            WM_CANCELMODE => {
+                if self.drag.interrupt(hwnd, End::LostFocus) {
+                    self.push(InputEvent::CaptureLost);
+                }
+                // DefWindowProc also releases capture for menus and scrollbars. Do not
+                // let a late notification release another HWND's newly acquired capture.
+                // SAFETY: GetCapture borrows the capture owner on the current UI thread.
+                let owner = unsafe { GetCapture() };
+                (!owner.is_invalid() && owner != hwnd).then_some(LRESULT(0))
+            }
             WM_CAPTURECHANGED => {
-                if self.drag.active() {
-                    self.drag.end(hwnd, End::LostCapture);
+                if self.drag.capture_changed(hwnd) {
                     self.push(InputEvent::CaptureLost);
                 }
                 Some(LRESULT(0))
@@ -344,7 +380,7 @@ impl Messages {
             }
             WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN
             | WM_MBUTTONUP => {
-                self.pointer_button(msg, lp);
+                self.pointer_button(hwnd, msg, wp, lp);
                 Some(LRESULT(0))
             }
             WM_MOUSEMOVE => {
@@ -357,9 +393,19 @@ impl Messages {
                 Some(LRESULT(0))
             }
             WM_MOUSEWHEEL => {
+                let (x, y) = lparam_mouse_pos(lp);
+                let mut point = POINT {
+                    x: x as i32,
+                    y: y as i32,
+                };
+                // SAFETY: WM_MOUSEWHEEL carries screen coordinates; convert them into this HWND's client pixels.
+                if !unsafe { ScreenToClient(hwnd, &mut point) }.as_bool() {
+                    return None;
+                }
                 self.push(InputEvent::Wheel {
+                    px: [point.x as f32, point.y as f32],
                     delta: ((wp.0 >> 16) & 0xffff) as i16 as f32 / 120.0,
-                    modifiers: current_modifiers(),
+                    modifiers: mouse_modifiers(wp),
                 });
                 Some(LRESULT(0))
             }
@@ -376,6 +422,10 @@ impl Messages {
                     self.push(InputEvent::ToggleFullscreen);
                 }
                 Some(LRESULT(0))
+            }
+            WM_SYSKEYUP | WM_SYSKEYDOWN if wp.0 as u16 == VK_MENU.0 => {
+                self.key(wp, lp, msg == WM_SYSKEYDOWN);
+                None
             }
             WM_SYSCHAR if wp.0 as u16 == VK_RETURN.0 && (lp.0 & (1 << 29)) != 0 => Some(LRESULT(0)),
             WM_SYSKEYDOWN if is_alt_digit_hotkey(wp, lp) && !self.wants_keyboard.get() => {

@@ -51,6 +51,10 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
+[dev-dependencies.windows]
+version = "0.62"
+features = ["Win32_System_StationsAndDesktops", "Win32_Security"]
+
 [lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
 unfulfilled_lint_expectations = "warn"

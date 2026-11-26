@@ -126,6 +126,230 @@ fn compute_item_collision_radius_matches_retail_min_half_extent() {
 }
 
 #[test]
+fn stage2_forced_snap_exhaustion_returns_no_transform() {
+    let mut shell = ShellCollisionData::default();
+    // No point is both inside this plot and within the exterior's allowed vertical range.
+    shell.add_plot_range(Mat4::from_translation(Vec3::Y * 100.0), Vec3::ONE);
+    let input = ShellCollisionCheckInput {
+        pos: Vec3::ZERO,
+        yaw_rad: 0.75,
+        scope: ZoneScope::Exterior,
+        size: HouseSize::Small,
+        category: PlacementCategory::OutdoorFurnishing,
+        radius: 0.25,
+    };
+    let result: Option<crate::editor::document::Transform3D> =
+        resolve_forced_shell_snap(input, &shell, Some(Vec3::ZERO));
+    assert!(
+        result.is_none(),
+        "returned an invalid placement: {result:?}"
+    );
+}
+
+#[test]
+fn stage2_design_requires_every_member_to_have_a_valid_snap() {
+    use crate::editor::shell_collision::plan_design_shell_snap;
+    // The floor accepts small items, but enclosing walls block a radius of 2.5 everywhere.
+    let mut shell = ShellCollisionData::default();
+    shell.append_world_triangles(
+        SceneOwner::Shell,
+        &quad(
+            Vec3::new(-1.0, 0.0, -1.0),
+            Vec3::new(-1.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, -1.0),
+            PCB_MAT_FLOOR,
+        ),
+    );
+    for x in [-1.0, 1.0] {
+        shell.append_world_triangles(
+            SceneOwner::Shell,
+            &quad(
+                Vec3::new(x, 0.0, -1.0),
+                Vec3::new(x, 0.0, 1.0),
+                Vec3::new(x, 2.0, 1.0),
+                Vec3::new(x, 2.0, -1.0),
+                PCB_MAT_OBSTACLE,
+            ),
+        );
+    }
+    shell.finalize_bounds(Vec3::splat(-1.0), Vec3::ONE);
+    let small = ShellCollisionCheckInput {
+        pos: Vec3::ZERO,
+        yaw_rad: 0.6,
+        scope: ZoneScope::Interior,
+        size: HouseSize::Small,
+        category: PlacementCategory::Floor,
+        radius: 0.1,
+    };
+    let oversized = ShellCollisionCheckInput {
+        radius: 2.5,
+        ..small
+    };
+    assert_eq!(
+        check_shell_fixture_collision(small, &shell),
+        ShellCollisionStatus::Ok
+    );
+    assert!(check_shell_fixture_collision(oversized, &shell).is_colliding());
+    assert!(plan_design_shell_snap(&[small, small], &shell, Vec3::ZERO).is_some());
+    assert!(plan_design_shell_snap(&[small, oversized], &shell, Vec3::ZERO).is_none());
+    assert!(plan_design_shell_snap(&[oversized, small], &shell, Vec3::ZERO).is_none());
+}
+
+#[test]
+fn stage2_flat_floor_without_wall_clearance_only_returns_verified_positions() {
+    let tris = quad(
+        Vec3::new(-2.0, 0.0, -2.0),
+        Vec3::new(-2.0, 0.0, 2.0),
+        Vec3::new(2.0, 0.0, 2.0),
+        Vec3::new(2.0, 0.0, -2.0),
+        PCB_MAT_FLOOR,
+    );
+    let shell = ShellCollisionData::from_world_triangles(
+        tris.into(),
+        Vec3::new(-2.0, 0.0, -2.0),
+        Vec3::new(2.0, 0.0, 2.0),
+    );
+    let input = ShellCollisionCheckInput {
+        pos: Vec3::new(15.0, 2.0, 0.0),
+        yaw_rad: 0.0,
+        scope: ZoneScope::Interior,
+        size: HouseSize::Small,
+        category: PlacementCategory::WallMounted,
+        radius: 0.25,
+    };
+    let result: Option<crate::editor::document::Transform3D> =
+        resolve_forced_shell_snap(input, &shell, Some(Vec3::ZERO));
+    if let Some(tf) = result {
+        assert_eq!(
+            check_shell_fixture_collision(
+                ShellCollisionCheckInput {
+                    pos: tf.pos.into(),
+                    yaw_rad: tf.rotation_rad,
+                    ..input
+                },
+                &shell
+            ),
+            ShellCollisionStatus::Ok
+        );
+    }
+}
+
+#[test]
+fn stage2_last_placeable_fixture_removal_restores_original_fallback_bounds() {
+    use crate::scene::ids::FixtureSlot;
+    let mut shell = ShellCollisionData::default();
+    let fixture = SceneOwner::Fixture(FixtureSlot::InteriorDoor);
+    shell.append_world_triangles(
+        SceneOwner::Shell,
+        &[tri(Vec3::ZERO, Vec3::Y, Vec3::Z, PCB_MAT_OBSTACLE)],
+    );
+    shell.append_world_triangles(fixture, &[tri(Vec3::ZERO, Vec3::X, Vec3::Z, PCB_MAT_FLOOR)]);
+    let fallback_min = Vec3::new(-5.0, -4.0, -8.0);
+    let fallback_max = Vec3::new(5.0, 4.0, 8.0);
+    shell.finalize_bounds(fallback_min, fallback_max);
+    assert_eq!(shell.placeable_bounds_max, Vec3::new(1.0, 0.0, 1.0));
+    shell.replace_owner(fixture, &ShellCollisionData::default());
+    assert!(shell.has_placeable_bounds);
+    assert_eq!(shell.placeable_bounds_min, fallback_min);
+    assert_eq!(shell.placeable_bounds_max, fallback_max);
+}
+
+#[test]
+fn stage2_rejected_drag_restores_floating_and_colliding_members_selection_and_pending_attach() {
+    use crate::editor::EditorSession;
+    use crate::editor::command::EditOp;
+    use crate::editor::delta::SceneDelta;
+    use crate::editor::document::{PlacedObject, Transform3D};
+    use crate::editor::selection::SelectionMode;
+    use crate::scene::ids::ObjectId;
+    use std::collections::HashSet;
+
+    let mut session = EditorSession::default();
+    let scope = session.active_scope();
+    let first = session.document.allocate_object_id();
+    let second = session.document.allocate_object_id();
+    let unrelated = ObjectId::new(99).unwrap();
+    let initial = [
+        (
+            first,
+            Transform3D {
+                pos: [0.0, 4.0, 0.0],
+                rotation_rad: -0.75,
+            },
+        ),
+        (
+            second,
+            Transform3D {
+                pos: [40.0, -3.0, 40.0],
+                rotation_rad: 1.25,
+            },
+        ),
+    ];
+    for &(id, transform) in &initial {
+        session
+            .document
+            .scope_objects_mut(scope)
+            .push(PlacedObject {
+                id,
+                transform,
+                ..Default::default()
+            });
+    }
+    session.select(&[second, first], SelectionMode::Replace, true);
+    let original_document = session.document.clone();
+    let original_selection = session.selection.snapshot();
+    let revision = session.history.current_revision();
+    session
+        .history
+        .begin_gesture("Transform", &session.selection)
+        .unwrap();
+    session
+        .history
+        .preview_gesture(
+            &mut session.document,
+            vec![EditOp::SetTransforms {
+                scope,
+                entries: vec![
+                    (first, Transform3D::default()),
+                    (second, Transform3D::default()),
+                ],
+                teleport: false,
+            }],
+        )
+        .unwrap();
+    session.selection.clear();
+    let mut pending = HashSet::from([first, second, unrelated]);
+    let deltas = session
+        .finish_placement_gesture(&initial, &mut pending, None, 80)
+        .unwrap();
+    assert_eq!(session.document, original_document);
+    assert_eq!(session.selection.snapshot(), original_selection);
+    assert_eq!(session.history.current_revision(), revision);
+    assert!(!session.history.can_undo() && !session.history.gesture_active());
+    assert_eq!(pending, HashSet::from([unrelated]));
+    assert_eq!(
+        deltas
+            .iter()
+            .filter(|d| matches!(d, SceneDelta::EndDrag { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(
+        deltas.last(),
+        Some(&SceneDelta::EndDrag {
+            scope,
+            ids: vec![first, second]
+        })
+    );
+    for &(id, expected) in &initial {
+        assert!(deltas.iter().any(|d| matches!(d,
+            SceneDelta::SetTransform { id: actual, transform, .. } if *actual == id && *transform == expected
+        )));
+    }
+}
+
+#[test]
 fn interior_collision_detection_and_forced_snap_guarantee_valid() {
     let shell = build_interior_room_with_void_and_cutout();
     let base = ShellCollisionCheckInput {
@@ -160,7 +384,8 @@ fn interior_collision_detection_and_forced_snap_guarantee_valid() {
         check_shell_fixture_collision(wall_clip, &shell),
         ShellCollisionStatus::Colliding(ShellCollisionReason::WallOrObstacleOverlap)
     );
-    let snapped_wall = resolve_forced_shell_snap(wall_clip, &shell, Some(base.pos));
+    let snapped_wall = resolve_forced_shell_snap(wall_clip, &shell, Some(base.pos))
+        .expect("test placement has a valid correction");
     assert!(snapped_wall.pos[2] >= -4.55);
     assert_eq!(
         check_shell_fixture_collision(
@@ -179,7 +404,8 @@ fn interior_collision_detection_and_forced_snap_guarantee_valid() {
         ..base
     };
     assert!(check_shell_fixture_collision(corner_clip, &shell).is_colliding());
-    let snapped_corner = resolve_forced_shell_snap(corner_clip, &shell, Some(base.pos));
+    let snapped_corner = resolve_forced_shell_snap(corner_clip, &shell, Some(base.pos))
+        .expect("test placement has a valid correction");
     assert_eq!(
         check_shell_fixture_collision(
             ShellCollisionCheckInput {
@@ -200,7 +426,8 @@ fn interior_collision_detection_and_forced_snap_guarantee_valid() {
         check_shell_fixture_collision(void_clip, &shell),
         ShellCollisionStatus::Colliding(ShellCollisionReason::CeilingOrVoidOverlap)
     );
-    let snapped_void = resolve_forced_shell_snap(void_clip, &shell, None);
+    let snapped_void = resolve_forced_shell_snap(void_clip, &shell, None)
+        .expect("test placement has a valid correction");
     assert!(snapped_void.pos[1].abs() < 0.05);
     assert_eq!(
         check_shell_fixture_collision(
@@ -222,7 +449,8 @@ fn interior_collision_detection_and_forced_snap_guarantee_valid() {
         check_shell_fixture_collision(oob, &shell),
         ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds)
     );
-    let snapped_oob = resolve_forced_shell_snap(oob, &shell, Some(base.pos));
+    let snapped_oob = resolve_forced_shell_snap(oob, &shell, Some(base.pos))
+        .expect("test placement has a valid correction");
     assert_eq!(
         check_shell_fixture_collision(
             ShellCollisionCheckInput {
@@ -260,7 +488,8 @@ fn exterior_house_volume_and_height_bounds_snap_to_yard() {
         check_shell_fixture_collision(inside_house, &shell),
         ShellCollisionStatus::Colliding(ShellCollisionReason::InsideSolidVolume)
     );
-    let snapped_house = resolve_forced_shell_snap(inside_house, &shell, Some(yard_ok.pos));
+    let snapped_house = resolve_forced_shell_snap(inside_house, &shell, Some(yard_ok.pos))
+        .expect("test placement has a valid correction");
     assert_eq!(
         check_shell_fixture_collision(
             ShellCollisionCheckInput {
@@ -281,7 +510,8 @@ fn exterior_house_volume_and_height_bounds_snap_to_yard() {
         check_shell_fixture_collision(too_high, &shell),
         ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds)
     );
-    let snapped_high = resolve_forced_shell_snap(too_high, &shell, None);
+    let snapped_high = resolve_forced_shell_snap(too_high, &shell, None)
+        .expect("test placement has a valid correction");
     assert_eq!(
         check_shell_fixture_collision(
             ShellCollisionCheckInput {
@@ -302,7 +532,8 @@ fn exterior_house_volume_and_height_bounds_snap_to_yard() {
         check_shell_fixture_collision(on_roof, &shell),
         ShellCollisionStatus::Colliding(ShellCollisionReason::WallOrObstacleOverlap)
     );
-    let snapped_roof = resolve_forced_shell_snap(on_roof, &shell, Some(yard_ok.pos));
+    let snapped_roof = resolve_forced_shell_snap(on_roof, &shell, Some(yard_ok.pos))
+        .expect("test placement has a valid correction");
     assert_eq!(
         check_shell_fixture_collision(
             ShellCollisionCheckInput {
@@ -360,7 +591,8 @@ fn wall_mounted_allows_midroom_partitions_and_snaps_when_behind_wall() {
         ..midroom
     };
     assert!(check_shell_fixture_collision(behind_wall, &shell).is_colliding());
-    let snapped = resolve_forced_shell_snap(behind_wall, &shell, Some(midroom.pos));
+    let snapped = resolve_forced_shell_snap(behind_wall, &shell, Some(midroom.pos))
+        .expect("test placement has a valid correction");
     assert!((snapped.pos[2] - (-4.98)).abs() < 0.05);
     assert_eq!(
         check_shell_fixture_collision(

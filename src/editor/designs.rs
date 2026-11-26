@@ -64,7 +64,41 @@ pub struct DesignSummary {
     pub updated_at_unix: u64,
 }
 
+/// The editor owns exactly one placement target. The pointer arbitrator owns only gesture geometry.
+#[derive(Clone, Debug)]
+pub enum PlacementTarget {
+    Furniture {
+        scope: ZoneScope,
+        catalog_id: u16,
+        item_id: u32,
+    },
+    Design(Box<CustomDesign>),
+}
+
+impl PlacementTarget {
+    pub fn design_mut(&mut self) -> Option<&mut CustomDesign> {
+        match self {
+            Self::Design(design) => Some(design),
+            Self::Furniture { .. } => None,
+        }
+    }
+
+    pub fn is_design(&self, id: &PresetId) -> bool {
+        matches!(self,Self::Design(d) if &d.id == id)
+    }
+}
+
 impl CustomDesign {
+    pub fn require_scope(&self, scope: ZoneScope) -> Result<()> {
+        anyhow::ensure!(
+            self.scope == scope,
+            "Design '{}' belongs to {:?}, current scope is {scope:?}",
+            self.id.as_str(),
+            self.scope
+        );
+        Ok(())
+    }
+
     pub fn summary(&self) -> DesignSummary {
         let mut preview_catalog_ids = Vec::with_capacity(4);
         for item in &self.items {
@@ -281,10 +315,12 @@ impl DesignRepository {
     pub fn overwrite_items(
         &self,
         id: &PresetId,
+        scope: ZoneScope,
         objects: &[PlacedObject],
         now_ms: u64,
     ) -> Result<CustomDesign> {
         let existing = self.load(id)?;
+        existing.require_scope(scope)?;
         let mut updated =
             build_design_from_objects(existing.id, existing.name, existing.scope, objects, now_ms)?;
         updated.created_at_unix = existing.created_at_unix;
@@ -328,6 +364,12 @@ fn read_and_validate_design(path: &Path) -> Result<CustomDesign> {
     let mut design: CustomDesign = serde_json::from_slice(&raw)
         .with_context(|| format!("Parsing custom design {}", path.display()))?;
     design.validate_and_sanitize()?;
+    anyhow::ensure!(
+        path.file_stem().and_then(|s| s.to_str()) == Some(design.id.as_str()),
+        "Design ID '{}' differs from filename {}",
+        design.id.as_str(),
+        path.display()
+    );
     Ok(design)
 }
 

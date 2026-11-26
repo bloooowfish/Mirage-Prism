@@ -1,3 +1,6 @@
+#[path = "history_atomic.rs"]
+mod history_atomic;
+
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 use crate::db::{
@@ -236,11 +239,11 @@ fn edit_op_environment_fixtures_cameras_and_metadata_round_trip() {
     let d_atmo = assert_op_roundtrip(
         &mut session,
         EditOp::SetAtmosphere {
-            atmosphere: AtmosphereSettings {
-                light_level: 4,
-                enable_ssao: false,
-                eorzea_hour: 21.0,
-                weather_id: Some(7),
+            changes: crate::editor::command::AtmospherePatch {
+                light_level: Some(4),
+                enable_ssao: Some(false),
+                eorzea_hour: Some(21.0),
+                weather_id: Some(Some(7)),
             },
         },
         40,
@@ -1478,7 +1481,10 @@ fn design_repository_rename_overwrite_and_delete() {
     assert_eq!(renamed.updated_at_unix, 1_700_000_300);
     assert_eq!(repo.load(&id).unwrap().name, "Reading Nook");
 
-    assert!(repo.overwrite_items(&id, &[], 1_700_000_400_000).is_err());
+    assert!(
+        repo.overwrite_items(&id, ZoneScope::Interior, &[], 1_700_000_400_000)
+            .is_err()
+    );
     assert_eq!(repo.load(&id).unwrap().items.len(), 2);
 
     let new_objs = [
@@ -1487,7 +1493,7 @@ fn design_repository_rename_overwrite_and_delete() {
         make_placed_for_design(12, 99, 990, [2.0, 5.0, 3.0], 0.6, 11),
     ];
     let overwritten = repo
-        .overwrite_items(&id, &new_objs, 1_700_000_500_000)
+        .overwrite_items(&id, d1.scope, &new_objs, 1_700_000_500_000)
         .unwrap();
     assert_eq!(overwritten.name, "Reading Nook");
     assert_eq!(overwritten.created_at_unix, 1_700_000_100);
@@ -2233,4 +2239,83 @@ fn independent_indoor_outdoor_undo_stacks_and_non_undoable_scope_switch() {
     session.undo().unwrap();
     assert!(session.document.interior.furniture.is_empty());
     assert!(!session.is_dirty());
+}
+
+#[test]
+fn stage2_clipboard_rejects_indoor_catalog_key_one_in_yard_before_allocating() {
+    let mut session = blank_session(HouseSize::Medium);
+    let (inside, _) = session
+        .spawn_object(1, 6601, Transform3D::default(), 1)
+        .unwrap();
+    let payload =
+        build_clipboard_payload(&session.document, ZoneScope::Interior, &[inside]).unwrap();
+    let payload = decode_clipboard_json(&serde_json::to_string(&payload).unwrap()).unwrap();
+    session.switch_active_scope(ZoneScope::Exterior).unwrap();
+    let _ = session
+        .spawn_object(1, 6686, Transform3D::default(), 2)
+        .unwrap();
+    let before = session.document.clone();
+    let revision = session.history.current_revision();
+    let selection = session.selection.clone();
+    assert!(
+        session
+            .paste_payload(&payload, [0.25, 0.0, 0.25], 3)
+            .is_err()
+    );
+    assert_eq!(session.document, before);
+    assert_eq!(session.history.current_revision(), revision);
+    assert_eq!(session.selection, selection);
+}
+
+#[test]
+fn stage2_design_rejects_foreign_scope_before_allocating_group_and_items() {
+    let mut session = blank_session(HouseSize::Medium);
+    let (id, _) = session
+        .spawn_object(1, 6601, Transform3D::default(), 1)
+        .unwrap();
+    let design = build_design_from_objects(
+        PresetId::new("yard-set").unwrap(),
+        "Yard set".into(),
+        ZoneScope::Exterior,
+        &[
+            make_placed_for_design(2, 1, 6686, [0.0; 3], 0.0, 0),
+            make_placed_for_design(3, 1, 6686, [1.0; 3], 0.0, 0),
+        ],
+        50,
+    )
+    .unwrap();
+    let before = session.document.clone();
+    let revision = session.history.current_revision();
+    assert!(
+        session
+            .spawn_design_with_transforms(&design, &[Transform3D::default(); 2], 2)
+            .is_err()
+    );
+    assert_eq!(session.document, before);
+    assert_eq!(session.history.current_revision(), revision);
+    assert_eq!(session.selection.primary(), Some(id));
+}
+
+#[test]
+fn stage2_design_repository_rejects_mismatched_file_identity_without_modifying_source() {
+    let temp = temp_design_repo_root("mismatched-design-id");
+    let repo = DesignRepository::open(&temp);
+    let design = build_design_from_objects(
+        PresetId::new("legitimate").unwrap(),
+        "Legitimate".into(),
+        ZoneScope::Interior,
+        &[make_placed_for_design(1, 1, 6601, [0.0; 3], 0.0, 0)],
+        1,
+    )
+    .unwrap();
+    let path = repo.save(&design).unwrap();
+    let wrong = PresetId::new("wrong").unwrap();
+    let other = path.with_file_name("wrong.json");
+    let raw = std::fs::read(&path).unwrap();
+    std::fs::write(&other, &raw).unwrap();
+    let result = repo.load(&wrong);
+    let after = std::fs::read(&other).unwrap();
+    std::fs::remove_dir_all(&temp).unwrap();
+    assert!(result.is_err(), "filename and decoded design id differ");
+    assert_eq!(raw, after);
 }

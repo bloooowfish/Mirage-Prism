@@ -1,5 +1,8 @@
+use crate::editor::designs::PlacementTarget;
 mod commands;
+mod context;
 mod preset_import;
+mod recovery;
 mod shell_snap;
 mod viewport;
 
@@ -35,9 +38,7 @@ use crate::catalog::{CatalogLoadState, CatalogLoader, HousingCatalog};
 use crate::editor::clipboard::{build_clipboard_payload, decode_clipboard_json};
 use crate::editor::command::EditOp;
 use crate::editor::delta::SceneDelta;
-use crate::editor::designs::{
-    CustomDesign, DesignRepository, DesignSummary, instantiate_design_item_transform,
-};
+use crate::editor::designs::{DesignRepository, DesignSummary, instantiate_design_item_transform};
 use crate::editor::document::{ExteriorSection, PlacedObject, PresetDocument, Transform3D};
 use crate::editor::gizmo::GizmoBasis;
 use crate::editor::picking::PickRay;
@@ -54,7 +55,7 @@ use crate::i18n::UiLanguage;
 use crate::renderer::camera::Camera;
 use crate::renderer::editor_overlay::{EditorOverlayFrame, GhostPreviewSpec, GhostVisualStatus};
 use crate::renderer::{RenderOptions, Renderer};
-use crate::scene::ids::{ExteriorSurroundings, ObjectId, SceneOwner, ZoneScope};
+use crate::scene::ids::{ObjectId, SceneOwner, ZoneScope};
 use crate::settings::AppSettings;
 use crate::ui::UiOverlay;
 use crate::ui::editor::{
@@ -104,7 +105,7 @@ impl AutosaveTracker {
         self.first_dirty_at = None;
     }
 
-    fn tick(&mut self, session: &EditorSession, repo: &PresetRepository) {
+    fn tick(&mut self, session: &EditorSession, repo: &PresetRepository, has_offer: bool) {
         if !session.is_dirty() {
             self.reset(session.history.current_revision());
             return;
@@ -131,7 +132,14 @@ impl AutosaveTracker {
             .first_dirty_at
             .is_some_and(|t| now.duration_since(t) >= Duration::from_secs(AUTOSAVE_MAX_SECS));
         if idle_due || max_due {
-            if let Err(err) = repo.write_autosave(&session.document, current_unix_seconds()) {
+            let write = || -> anyhow::Result<()> {
+                if has_offer {
+                    repo.hold_recovery(&session.document.meta.id)?;
+                }
+                repo.write_autosave(&session.document, current_unix_seconds())?;
+                Ok(())
+            };
+            if let Err(err) = write() {
                 eprintln!("[mirage-prism] autosave failed: {err:#}");
             } else {
                 self.last_saved_rev = Some(rev);
@@ -147,7 +155,7 @@ pub(super) struct EditorRuntime {
     pub repo: PresetRepository,
     pub design_repo: DesignRepository,
     pub designs: Vec<DesignSummary>,
-    pub armed_design: Option<CustomDesign>,
+    pub placement_target: Option<PlacementTarget>,
     pub catalog_loader: CatalogLoader,
     pub catalog: Option<Arc<HousingCatalog>>,
     pending_preset: Option<preset_import::PendingPreset>,
@@ -171,7 +179,6 @@ pub(super) struct EditorRuntime {
     pub hovered_gizmo_handle: Option<GizmoHandle>,
     pub active_gizmo_drag: Option<GizmoDragSession>,
     pub active_marquee: Option<([f32; 2], [f32; 2])>,
-    pub ghost_item_id: u32,
     pub ghost_elev_y: f32,
     pub ghost_hover: Option<GhostHoverState>,
     pub ghost_hover_dirty: bool,
@@ -207,14 +214,7 @@ impl EditorRuntime {
         ui_state.favorite_stains = settings.interface.favorite_stains.clone();
         ui_state.favorite_furniture = settings.interface.favorite_furniture.clone();
         ui_state.wheel_mode = settings.camera.wheel_mode;
-        if let Some(rec) = repo.check_recovery(&initial_preset.meta.id) {
-            ui_state.set_recovery_prompt(Some(RecoveryPromptState {
-                preset_id: rec.id,
-                preset_name: rec.document.meta.name.clone(),
-                autosaved_at_unix: rec.autosaved_at_unix,
-                object_count: rec.document.interior.furniture.len(),
-            }));
-        }
+        ui_state.set_recovery_prompt(recovery::prompt_for(&repo, &initial_preset.meta.id));
         let session = EditorSession::new(initial_preset);
         let design_repo = DesignRepository::open(repo.root());
         let designs = design_repo.list(Some(session.active_scope()));
@@ -229,7 +229,7 @@ impl EditorRuntime {
             repo,
             design_repo,
             designs,
-            armed_design: None,
+            placement_target: None,
             catalog_loader,
             catalog: None,
             pending_preset: None,
@@ -253,7 +253,6 @@ impl EditorRuntime {
             hovered_gizmo_handle: None,
             active_gizmo_drag: None,
             active_marquee: None,
-            ghost_item_id: 0,
             ghost_elev_y: 0.0,
             ghost_hover: None,
             ghost_hover_dirty: false,
@@ -325,7 +324,11 @@ impl EditorRuntime {
                 self.excel_dropped = true;
             }
         }
-        self.autosave.tick(&self.session, &self.repo);
+        self.autosave.tick(
+            &self.session,
+            &self.repo,
+            self.ui_state.recovery_prompt.is_some(),
+        );
     }
 
     pub(super) fn pump_icon_atlas(
@@ -512,6 +515,31 @@ impl EditorRuntime {
         }
     }
 
+    fn validate_placement_row(
+        &self,
+        scope: ZoneScope,
+        catalog_id: u16,
+        item_id: u32,
+        assets: &GameAssets,
+    ) -> Result<()> {
+        let expected = assets.housing_item_id(scope, catalog_id).or_else(|| {
+            self.catalog
+                .as_ref()?
+                .furniture_by_catalog(scope, catalog_id)
+                .map(|f| f.item_id)
+        });
+        anyhow::ensure!(
+            expected.is_some(),
+            "No {scope:?} catalogue entry #{catalog_id} (item {item_id})"
+        );
+        if let Some(expected) = expected.filter(|id| *id != 0 && item_id != 0 && *id != item_id) {
+            anyhow::bail!(
+                "{scope:?} catalogue #{catalog_id} is item {expected}, but the source specifies item {item_id}"
+            );
+        }
+        Ok(())
+    }
+
     pub(super) fn refresh_designs(&mut self) {
         self.designs = self.design_repo.list(Some(self.session.active_scope()));
     }
@@ -542,7 +570,7 @@ impl EditorRuntime {
         };
         let sentinel_id = ObjectId::new(u64::MAX).expect("u64::MAX is non-zero");
 
-        if let Some(design) = &self.armed_design {
+        if let Some(PlacementTarget::Design(design)) = &self.placement_target {
             let over_limit = budget.used.saturating_add(design.items.len()) > budget.limit;
             let anchor = hover.world_pos.to_array();
             drag_ghosts.extend(design.items.iter().map(|item| {
@@ -582,7 +610,17 @@ impl EditorRuntime {
             return drag_ghosts;
         }
 
-        let catalog_id = ghost.catalog_id as u16;
+        let Some(PlacementTarget::Furniture {
+            scope: target_scope,
+            catalog_id,
+            item_id,
+        }) = self.placement_target
+        else {
+            return drag_ghosts;
+        };
+        if target_scope != scope {
+            return drag_ghosts;
+        }
         let tf = Transform3D {
             pos: hover.world_pos.to_array(),
             rotation_rad: ghost.yaw_rad,
@@ -596,7 +634,7 @@ impl EditorRuntime {
             let candidate = PlacedObject {
                 id: sentinel_id,
                 catalog_id,
-                item_id: self.ghost_item_id,
+                item_id,
                 transform: tf,
                 ..PlacedObject::default()
             };
@@ -628,30 +666,41 @@ impl EditorRuntime {
         options: &mut RenderOptions,
         deltas: &[SceneDelta],
     ) {
+        if let Err(err) =
+            self.sync_scene_deltas(&self.session.document, renderer, assets, options, deltas)
+        {
+            eprintln!("[mirage-prism] live scene delta error: {err:#}");
+            self.show_warning_toast(format!("렌더 업데이트 오류: {err:#}"));
+        }
+    }
+
+    fn sync_scene_deltas(
+        &self,
+        document: &PresetDocument,
+        renderer: &mut Renderer,
+        assets: &mut GameAssets,
+        options: &mut RenderOptions,
+        deltas: &[SceneDelta],
+    ) -> Result<()> {
         if deltas.is_empty() {
-            return;
+            return Ok(());
         }
         let needs_rebuild = deltas
             .iter()
             .any(|d| matches!(d, SceneDelta::RebuildShell { .. }));
-        let rebuild_input =
-            needs_rebuild.then(|| self.preview.scene_input(&self.session.document, true));
+        let rebuild_input = needs_rebuild.then(|| self.preview.scene_input(document, true));
         let deltas = self.preview.live_deltas(
             deltas,
-            self.session.document.shell.size.is_single_room(),
+            document.shell.size.is_single_room(),
             renderer.weather_catalog(),
             renderer.default_weather_id(),
         );
-        if let Err(err) = renderer.apply_scene_deltas(assets, &deltas, rebuild_input.as_ref()) {
-            eprintln!("[mirage-prism] live scene delta error: {err:#}");
-            self.show_toast(format!("렌더 업데이트 오류: {err}"));
-            return;
-        }
+        renderer.apply_scene_deltas(assets, &deltas, rebuild_input.as_ref())?;
         let pending = renderer.take_pending_atmosphere();
         if needs_rebuild {
             options.is_indoor = renderer.is_indoor_housing();
             self.preview.apply_atmosphere(
-                self.session.document.atmosphere,
+                document.atmosphere,
                 renderer.weather_catalog(),
                 renderer.default_weather_id(),
                 options,
@@ -662,18 +711,22 @@ impl EditorRuntime {
             options.eorzea_hour = atmo.eorzea_hour;
             options.weather_id = atmo.weather_id.unwrap_or(renderer.default_weather_id());
         }
+        Ok(())
     }
 
     pub(super) fn set_workspace_mode(&mut self, next: WorkspaceMode, ctx: &mut ViewportEnv<'_>) {
         self.handle_arbitration_event(ArbitrationEvent::SetMode(next), None, None, ctx);
         ctx.ui.visible = next == WorkspaceMode::Edit;
         if next == WorkspaceMode::View {
+            if ctx.ui.cancel_input(false) {
+                self.cancel_inspector_drag(ctx.renderer, ctx.assets, ctx.options);
+            }
             self.hovered_owner = None;
             self.hovered_gizmo_handle = None;
             self.active_marquee = None;
             self.ghost_hover = None;
             self.ghost_hover_dirty = false;
-            self.armed_design = None;
+            self.placement_target = None;
         }
     }
 
@@ -817,6 +870,14 @@ impl EditorRuntime {
     }
 
     pub(super) fn save_active_preset(&mut self) {
+        if self.ui_state.recovery_prompt.is_some()
+            && let Err(err) = self.repo.hold_recovery(&self.session.document.meta.id)
+        {
+            self.show_warning_toast(format!(
+                "기존 복구본을 보존할 수 없어 저장을 중단했습니다: {err:#}"
+            ));
+            return;
+        }
         let now_unix = current_unix_seconds();
         let lang = self.ui_state.ui_lang;
         match self.repo.save_with_catalog(
@@ -827,6 +888,9 @@ impl EditorRuntime {
             Ok(_) => {
                 self.session.mark_saved();
                 self.autosave.reset(self.session.history.current_revision());
+                if self.report_index_warning(true) {
+                    return;
+                }
                 let name = self.session.document.meta.name.clone();
                 let interior = self.session.budget_status(ZoneScope::Interior);
                 let exterior = self.session.budget_status(ZoneScope::Exterior);
@@ -850,8 +914,8 @@ impl EditorRuntime {
         doc: PresetDocument,
         mark_clean: bool,
         env: &mut CommandDispatchEnv<'_>,
-    ) {
-        self.activate_preset(doc, mark_clean, None, false, env);
+    ) -> bool {
+        self.activate_preset(doc, mark_clean, None, false, env)
     }
 
     fn activate_preset(
@@ -861,10 +925,10 @@ impl EditorRuntime {
         import_at: Option<u64>,
         prefer_previous_view: bool,
         env: &mut CommandDispatchEnv<'_>,
-    ) {
+    ) -> bool {
         self.pending_preset = None;
         let prev_scope = self.session.active_scope();
-        let prev_size = self.session.document.shell.size;
+        let previous = self.session.document.shell.clone();
         let original_scope = doc.shell.active_scope;
         let view_scope = if prefer_previous_view {
             prev_scope
@@ -872,20 +936,11 @@ impl EditorRuntime {
             original_scope
         };
         prepare_preset_for_switch(view_scope, &mut doc, self.catalog.as_deref());
-        if doc.shell.active_scope == ZoneScope::Exterior {
-            self.ensure_ward_plots_cached(doc.shell.district, env.assets);
-            if let Some(ExteriorSurroundings::Ward { district, .. }) =
-                doc.exterior.as_ref().map(|e| e.surroundings)
-            {
-                self.ensure_ward_plots_cached(district, env.assets);
-            }
-        }
         let next_scope = doc.shell.active_scope;
-        let next_size = doc.shell.size;
         let input = self.preview.scene_input(&doc, true);
         if let Err(err) = env.renderer.rebuild_shell(env.assets, &input) {
             self.restore_scene_after_failed_preset(env, err);
-            return;
+            return false;
         }
         if let Some(now) = import_at {
             doc.shell.active_scope = original_scope;
@@ -894,7 +949,7 @@ impl EditorRuntime {
                 .commit_import(&mut doc, self.catalog.as_deref(), now)
             {
                 self.restore_scene_after_failed_preset(env, err);
-                return;
+                return false;
             }
             doc.shell.active_scope = next_scope;
         }
@@ -905,41 +960,23 @@ impl EditorRuntime {
             env.renderer.default_weather_id(),
             env.options,
         );
-        let recovery = self.repo.check_recovery(&doc.meta.id);
+        let recovery = if mark_clean {
+            recovery::prompt_for(&self.repo, &doc.meta.id)
+        } else {
+            None
+        };
         let name = doc.meta.name.clone();
-        self.session = EditorSession::new(doc);
-        if !mark_clean {
-            // Leave dirty for recovered unsaved snapshots by bumping an unsaved mark.
-            let _ =
-                self.session
-                    .set_atmosphere(self.session.document.atmosphere, false, self.now_ms());
-        }
+        self.session = if mark_clean {
+            EditorSession::new(doc)
+        } else {
+            EditorSession::from_recovery(doc)
+        };
         self.autosave.reset(self.session.history.current_revision());
-        self.active_gizmo_drag = None;
-        self.active_gesture_ids.clear();
-        self.active_gesture_initial.clear();
-        self.active_marquee = None;
-        self.hovered_owner = None;
-        self.hovered_gizmo_handle = None;
-        self.ghost_hover = None;
-        self.ghost_hover_dirty = false;
-        self.armed_design = None;
-        self.cached_validation_key = None;
-        self.moved_ids_pending_wall_attach.clear();
-        self.refresh_designs();
-        if next_scope != prev_scope || (next_scope == ZoneScope::Exterior && next_size != prev_size)
-        {
-            commands::reposition_camera_for_scope(env.camera, next_scope, next_size);
-        }
-        self.ui_state
-            .set_recovery_prompt(recovery.map(|rec| RecoveryPromptState {
-                preset_id: rec.id,
-                preset_name: rec.document.meta.name.clone(),
-                autosaved_at_unix: rec.autosaved_at_unix,
-                object_count: rec.document.interior.furniture.len(),
-            }));
+        self.finish_context_change(&previous, true, env);
+        self.ui_state.set_recovery_prompt(recovery);
         let opened_lbl = self.ui_state.ui_lang.pick("열림", "Opened", "開きました");
         self.show_toast(format!("{opened_lbl}: {name}"));
+        true
     }
 
     fn restore_scene_after_failed_preset(
@@ -993,6 +1030,12 @@ impl EditorRuntime {
         let Ok(payload) = decode_clipboard_json(&text) else {
             return;
         };
+        if let Err(err) = payload.objects.iter().try_for_each(|obj| {
+            self.validate_placement_row(payload.source_scope, obj.catalog_id, obj.item_id, assets)
+        }) {
+            self.show_warning_toast(format!("{err:#}"));
+            return;
+        }
         let now_ms = self.now_ms();
         let lang = self.ui_state.ui_lang;
         match self
@@ -1181,6 +1224,10 @@ pub(crate) fn prepare_preset_for_switch(
     }
     ensure_default_exterior_fixtures(doc, catalog);
 }
+
+#[cfg(test)]
+#[path = "../../tests/sqpack/recovery.rs"]
+mod recovery_tests;
 
 #[cfg(test)]
 mod tests {

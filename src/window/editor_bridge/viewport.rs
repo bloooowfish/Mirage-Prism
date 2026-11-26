@@ -1,3 +1,4 @@
+use crate::editor::designs::PlacementTarget;
 use egui::PointerButton;
 use glam::{Mat4, Vec3};
 use windows::Win32::Foundation::HWND;
@@ -55,7 +56,7 @@ impl EditorRuntime {
         self.last_mouse_px = px;
         let ptr_btn = mouse_to_pointer_btn(btn);
         let event = if down {
-            let ui_wants_pointer = ctx.ui.wants_pointer();
+            let ui_wants_pointer = ctx.ui.wants_pointer_at(px);
             let (gizmo_hit, object_hit) = if self.arbitrator.mode() == WorkspaceMode::Edit
                 && !ui_wants_pointer
                 && btn == MouseBtn::Left
@@ -89,7 +90,7 @@ impl EditorRuntime {
         self.handle_arbitration_event(ArbitrationEvent::MouseMove { px }, None, None, ctx);
         if self.arbitrator.mode() == WorkspaceMode::Edit
             && matches!(self.arbitrator.state(), InteractionState::Idle)
-            && !ctx.ui.wants_pointer()
+            && !ctx.ui.wants_pointer_at(px)
         {
             self.update_idle_hover(px, ctx);
         } else if !matches!(self.arbitrator.state(), InteractionState::GizmoDrag { .. }) {
@@ -109,11 +110,13 @@ impl EditorRuntime {
 
     pub(in crate::window) fn handle_mouse_wheel(
         &mut self,
+        px: [f32; 2],
         delta: f32,
         mods: KeyMods,
         ctx: &mut ViewportEnv<'_>,
     ) {
-        let ui_wants_pointer = ctx.ui.wants_pointer();
+        self.last_mouse_px = px;
+        let ui_wants_pointer = ctx.ui.wants_pointer_at(px);
         let effects = self.arbitrator.handle(ArbitrationEvent::Wheel {
             delta,
             mods,
@@ -121,6 +124,7 @@ impl EditorRuntime {
         });
         for effect in effects {
             if matches!(effect, ArbitrationEffect::ForwardToUi) {
+                ctx.ui.on_mouse_move(px[0], px[1]);
                 ctx.ui.on_mouse_wheel(delta);
             } else {
                 self.apply_effect(effect, None, None, ctx);
@@ -197,7 +201,7 @@ impl EditorRuntime {
             ArbitrationEffect::CancelGhost => {
                 self.ghost_hover = None;
                 self.ghost_hover_dirty = false;
-                self.armed_design = None;
+                self.placement_target = None;
             }
             ArbitrationEffect::ClearSelection => {
                 let prev = self.session.selection.ordered_ids().to_vec();
@@ -253,6 +257,7 @@ impl EditorRuntime {
                         ctx.renderer,
                         ctx.assets,
                         ctx.options.show_furniture,
+                        ctx.ui,
                     );
                 }
             }
@@ -610,32 +615,13 @@ impl EditorRuntime {
             self.active_gizmo_drag = Some(drag);
             return;
         }
-        let snapped_count = self.snap_active_gesture_before_commit(
+        self.finish_transform_drag(
             ctx.renderer,
             ctx.assets,
             ctx.options,
             &drag.initial_transforms,
-            &drag.ids,
+            true,
         );
-        let moved_or_rotated = drag
-            .current_pos_delta
-            .is_some_and(|d| d[0].abs() > 1e-4 || d[1].abs() > 1e-4 || d[2].abs() > 1e-4)
-            || drag.current_yaw_delta.is_some_and(|d| d.abs() > 1e-4)
-            || snapped_count > 0;
-        if moved_or_rotated {
-            self.moved_ids_pending_wall_attach
-                .extend(drag.ids.iter().copied());
-        }
-        let now_ms = self.now_ms();
-        let _ = self
-            .session
-            .history
-            .commit_gesture(&self.session.selection, now_ms);
-        let end_delta = [SceneDelta::EndDrag {
-            scope: self.session.active_scope(),
-            ids: drag.ids,
-        }];
-        self.apply_deltas_and_sync(ctx.renderer, ctx.assets, ctx.options, &end_delta);
     }
 
     fn cancel_gizmo_drag(&mut self, tx_id: u64, ctx: &mut ViewportEnv<'_>) {
@@ -646,16 +632,13 @@ impl EditorRuntime {
             self.active_gizmo_drag = Some(drag);
             return;
         }
-        let mut deltas = self
-            .session
-            .history
-            .cancel_gesture(&mut self.session.document, &mut self.session.selection)
-            .unwrap_or_default();
-        deltas.push(SceneDelta::EndDrag {
-            scope: self.session.active_scope(),
-            ids: drag.ids,
-        });
-        self.apply_deltas_and_sync(ctx.renderer, ctx.assets, ctx.options, &deltas);
+        self.finish_transform_drag(
+            ctx.renderer,
+            ctx.assets,
+            ctx.options,
+            &drag.initial_transforms,
+            false,
+        );
     }
 
     pub(in crate::window) fn refresh_ghost_hover_after_camera_move(
@@ -664,8 +647,14 @@ impl EditorRuntime {
         renderer: &mut Renderer,
         assets: &mut GameAssets,
         show_furniture: bool,
+        ui: &UiOverlay,
     ) {
-        if let Some(ghost) = self.active_ghost() {
+        if self
+            .arbitrator
+            .ui_owns_pointer(ui.wants_pointer_at(self.last_mouse_px))
+        {
+            self.ghost_hover = None;
+        } else if let Some(ghost) = self.active_ghost() {
             self.update_ghost_hover_with_scene(
                 self.last_mouse_px,
                 ghost,
@@ -678,6 +667,10 @@ impl EditorRuntime {
     }
 
     fn update_ghost_hover(&mut self, px: [f32; 2], ghost: GhostState, ctx: &mut ViewportEnv<'_>) {
+        if self.arbitrator.ui_owns_pointer(ctx.ui.wants_pointer_at(px)) {
+            self.ghost_hover = None;
+            return;
+        }
         self.update_ghost_hover_with_scene(
             px,
             ghost,
@@ -730,74 +723,94 @@ impl EditorRuntime {
         ctx: &mut ViewportEnv<'_>,
     ) {
         self.update_ghost_hover(px, ghost, ctx);
-        let Some(hover) = self.ghost_hover.filter(|h| h.valid) else {
+        let (Some(hover), Some(target)) = (
+            self.ghost_hover.filter(|h| h.valid),
+            self.placement_target.clone(),
+        ) else {
+            self.retry_placement(ghost);
             return;
         };
-        let now_ms = self.now_ms();
-        if let Some(design) = self.armed_design.clone() {
-            let lang = self.ui_state.ui_lang;
-            let (transforms, _) = self.resolve_design_spawn_transforms(
-                ctx.renderer,
-                ctx.assets,
-                &design,
-                hover.world_pos.to_array(),
-                ghost.yaw_rad,
-                ctx.camera.pos,
-            );
-            match self
-                .session
-                .spawn_design_with_transforms(&design, &transforms, now_ms)
-            {
-                Ok((_, _, deltas)) => {
-                    self.apply_deltas_and_sync(ctx.renderer, ctx.assets, ctx.options, &deltas);
-                    let name = &design.name;
+        let now = self.now_ms();
+        let scope = self.session.active_scope();
+        let result = match &target {
+            PlacementTarget::Design(design) => {
+                if let Err(err) = design.require_scope(scope) {
+                    self.show_warning_toast(format!("{err:#}"));
+                    return;
+                }
+                let Some(transforms) = self.resolve_design_spawn_transforms(
+                    ctx.renderer,
+                    ctx.assets,
+                    design,
+                    hover.world_pos.to_array(),
+                    ghost.yaw_rad,
+                    ctx.camera.pos,
+                ) else {
+                    self.retry_placement(ghost);
+                    return;
+                };
+                self.session
+                    .spawn_design_with_transforms(design, &transforms, now)
+                    .map(|(_, _, deltas)| deltas)
+            }
+            PlacementTarget::Furniture {
+                scope: target_scope,
+                catalog_id,
+                item_id,
+            } if *target_scope == scope => {
+                let raw = Transform3D {
+                    pos: hover.world_pos.to_array(),
+                    rotation_rad: ghost.yaw_rad,
+                };
+                let Some((transform, _)) = self.snap_transform_if_colliding(
+                    ctx.renderer,
+                    ctx.assets,
+                    scope,
+                    *catalog_id,
+                    raw,
+                    Some(ctx.camera.pos),
+                ) else {
+                    self.retry_placement(ghost);
+                    return;
+                };
+                self.session
+                    .spawn_object(*catalog_id, *item_id, transform, now)
+                    .map(|(_, deltas)| deltas)
+            }
+            PlacementTarget::Furniture { .. } => {
+                self.show_warning_toast("가구의 영역이 바뀌었습니다.");
+                return;
+            }
+        };
+        match result {
+            Ok(deltas) => {
+                self.apply_deltas_and_sync(ctx.renderer, ctx.assets, ctx.options, &deltas);
+                if let PlacementTarget::Design(design) = target {
+                    let name = design.name;
                     let n = design.items.len();
-                    let msg = match lang {
+                    let msg = match self.ui_state.ui_lang {
                         UiLanguage::Ko => format!("디자인 '{name}' 배치됨 ({n}개 · 그룹)"),
                         UiLanguage::En => format!("Placed design '{name}' ({n} items · Group)"),
                         UiLanguage::Ja => format!("デザイン「{name}」を配置 ({n}個・グループ)"),
                     };
                     self.show_toast(msg);
                 }
-                Err(err) => {
-                    let lbl = lang.pick(
-                        "디자인 배치 실패",
-                        "Design place failed",
-                        "デザイン配置失敗",
-                    );
-                    self.show_toast(format!("{lbl}: {err}"));
+                if !keep_placing {
+                    self.ghost_hover = None;
+                    self.placement_target = None;
                 }
             }
-            if !keep_placing {
-                self.ghost_hover = None;
-                self.armed_design = None;
+            Err(err) => {
+                self.arbitrator.handle(ArbitrationEvent::ArmGhost(ghost));
+                self.show_warning_toast(format!("배치 실패: {err:#}"));
             }
-            return;
         }
-        let catalog_id = ghost.catalog_id as u16;
-        let raw_tf = Transform3D {
-            pos: hover.world_pos.to_array(),
-            rotation_rad: ghost.yaw_rad,
-        };
-        let (tf, _) = self.snap_transform_if_colliding(
-            ctx.renderer,
-            ctx.assets,
-            self.session.active_scope(),
-            catalog_id,
-            raw_tf,
-            Some(ctx.camera.pos),
-        );
-        match self
-            .session
-            .spawn_object(catalog_id, self.ghost_item_id, tf, now_ms)
-        {
-            Ok((_, deltas)) => {
-                self.apply_deltas_and_sync(ctx.renderer, ctx.assets, ctx.options, &deltas);
-            }
-            Err(err) => self.show_toast(format!("배치 실패: {err}")),
-        }
-        if !keep_placing {
-            self.ghost_hover = None;
+    }
+
+    fn retry_placement(&mut self, ghost: GhostState) {
+        if self.placement_target.is_some() {
+            self.arbitrator.handle(ArbitrationEvent::ArmGhost(ghost));
+            self.show_placement_failure();
         }
     }
 }

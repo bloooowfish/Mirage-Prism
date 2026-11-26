@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use glam::{Vec2, Vec3};
 
+use super::placement_bounds::{PlacementBounds, VALIDATION};
 use crate::assets::pcb::{PCB_MAT_FLOOR, PCB_MAT_OBSTACLE, PCB_MAT_TABLETOP, PCB_MAT_WALL};
 use crate::catalog::HousingCatalog;
 use crate::catalog::types::{
@@ -11,9 +12,6 @@ use crate::editor::document::{PlacedObject, PresetDocument};
 use crate::scene::collision::ShellCollisionData;
 use crate::scene::ids::{HouseSize, ObjectId, ZoneScope};
 
-const INDOOR_BOUNDS_TOL_XZ: f32 = 0.35;
-const INDOOR_BOUNDS_TOL_Y: f32 = 0.50;
-const EXTERIOR_MAX_ABS_Y: f32 = 7.0;
 const GROUNDED_CLEARANCE_MAX: f32 = 0.02;
 const FLOOR_LOW_FLOAT_MIN_SAFE: f32 = 0.38;
 const TABLETOP_LOW_FLOAT_MIN_SAFE: f32 = 0.25;
@@ -57,6 +55,11 @@ pub enum SpecialCapKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ValidationIssueKind {
     InvalidTransform,
+    ItemIdMismatch {
+        catalog_id: u16,
+        stored: u32,
+        expected: u32,
+    },
     WrongScope {
         expected: ZoneScope,
         actual: ZoneScope,
@@ -289,7 +292,7 @@ pub fn validate_objects(
     let mut special_buckets: HashMap<SpecialCapKind, Vec<ObjectId>> = HashMap::new();
     let mut pile_items: Vec<(&PlacedObject, &HousingPileLimitRow)> = Vec::new();
     let mut attach_items: Vec<&PlacedObject> = Vec::new();
-    let bounds = resolve_scope_bounds(scope, size, shell_collision);
+    let bounds = PlacementBounds::resolve(scope, size, shell_collision, VALIDATION);
 
     for obj in objects {
         let entry = resolve_catalog_entry(catalog, scope, obj.catalog_id);
@@ -310,7 +313,7 @@ pub fn validate_objects(
             continue;
         }
 
-        if !point_in_bounds(obj.transform.pos, scope, bounds) {
+        if !bounds.contains(obj.transform.pos.into()) {
             report.record_object(
                 obj.id,
                 ValidationSeverity::Error,
@@ -379,14 +382,8 @@ pub fn validate_single_candidate(
     }
 
     let entry = resolve_catalog_entry(catalog, scope, candidate.catalog_id);
-    if let Some(actual) = wrong_scope_actual(scope, catalog, candidate.catalog_id, entry) {
-        result.push(
-            ValidationSeverity::Error,
-            ValidationIssueKind::WrongScope {
-                expected: scope,
-                actual,
-            },
-        );
+    if let Some(issue) = catalog_issue(scope, catalog, candidate, entry) {
+        result.push(ValidationSeverity::Error, issue);
     }
 
     if let Some(e) = entry
@@ -419,8 +416,8 @@ pub fn validate_single_candidate(
         return result;
     }
 
-    let bounds = resolve_scope_bounds(scope, size, shell_collision);
-    if !point_in_bounds(candidate.transform.pos, scope, bounds) {
+    let bounds = PlacementBounds::resolve(scope, size, shell_collision, VALIDATION);
+    if !bounds.contains(candidate.transform.pos.into()) {
         result.push(
             ValidationSeverity::Error,
             ValidationIssueKind::OutOfBounds {
@@ -540,6 +537,28 @@ fn wrong_scope_actual(
         .map(|e| e.domain)
 }
 
+fn catalog_issue(
+    scope: ZoneScope,
+    catalog: Option<&HousingCatalog>,
+    object: &PlacedObject,
+    entry: Option<&FurnitureEntry>,
+) -> Option<ValidationIssueKind> {
+    if let Some(actual) = wrong_scope_actual(scope, catalog, object.catalog_id, entry) {
+        return Some(ValidationIssueKind::WrongScope {
+            expected: scope,
+            actual,
+        });
+    }
+    let expected = entry?.item_id;
+    (expected != 0 && object.item_id != 0 && expected != object.item_id).then_some(
+        ValidationIssueKind::ItemIdMismatch {
+            catalog_id: object.catalog_id,
+            stored: object.item_id,
+            expected,
+        },
+    )
+}
+
 fn check_scope_error(
     report: &mut ValidationReport,
     obj: &PlacedObject,
@@ -547,91 +566,9 @@ fn check_scope_error(
     catalog: Option<&HousingCatalog>,
     entry: Option<&FurnitureEntry>,
 ) {
-    if let Some(actual) = wrong_scope_actual(scope, catalog, obj.catalog_id, entry) {
-        report.record_object(
-            obj.id,
-            ValidationSeverity::Error,
-            ValidationIssueKind::WrongScope {
-                expected: scope,
-                actual,
-            },
-        );
+    if let Some(issue) = catalog_issue(scope, catalog, obj, entry) {
+        report.record_object(obj.id, ValidationSeverity::Error, issue);
     }
-}
-
-fn resolve_scope_bounds(
-    scope: ZoneScope,
-    size: HouseSize,
-    shell_collision: Option<&ShellCollisionData>,
-) -> (Vec3, Vec3) {
-    match scope {
-        ZoneScope::Interior => {
-            if let Some(sc) = shell_collision
-                && sc.has_placeable_bounds
-            {
-                let tol = Vec3::new(
-                    INDOOR_BOUNDS_TOL_XZ,
-                    INDOOR_BOUNDS_TOL_Y,
-                    INDOOR_BOUNDS_TOL_XZ,
-                );
-                return (sc.placeable_bounds_min - tol, sc.placeable_bounds_max + tol);
-            }
-            let (bmin, bmax) = match size {
-                HouseSize::Apartment | HouseSize::FcRoom => {
-                    (Vec3::new(-6.5, -1.0, -6.5), Vec3::new(6.5, 6.5, 6.5))
-                }
-                HouseSize::Small => (Vec3::new(-10.0, -7.5, -10.0), Vec3::new(10.0, 6.5, 10.0)),
-                HouseSize::Medium => (Vec3::new(-14.5, -8.5, -14.5), Vec3::new(14.5, 11.5, 14.5)),
-                HouseSize::Large => (Vec3::new(-22.0, -9.5, -22.0), Vec3::new(22.0, 14.5, 22.0)),
-            };
-            let tol = Vec3::new(
-                INDOOR_BOUNDS_TOL_XZ,
-                INDOOR_BOUNDS_TOL_Y,
-                INDOOR_BOUNDS_TOL_XZ,
-            );
-            (bmin - tol, bmax + tol)
-        }
-        ZoneScope::Exterior => {
-            if let Some(sc) = shell_collision
-                && sc.has_placeable_bounds
-            {
-                return (
-                    Vec3::new(
-                        sc.placeable_bounds_min.x - INDOOR_BOUNDS_TOL_XZ,
-                        -EXTERIOR_MAX_ABS_Y,
-                        sc.placeable_bounds_min.z - INDOOR_BOUNDS_TOL_XZ,
-                    ),
-                    Vec3::new(
-                        sc.placeable_bounds_max.x + INDOOR_BOUNDS_TOL_XZ,
-                        EXTERIOR_MAX_ABS_Y,
-                        sc.placeable_bounds_max.z + INDOOR_BOUNDS_TOL_XZ,
-                    ),
-                );
-            }
-            let (half_x, half_z) = match size {
-                HouseSize::Small => (12.0, 12.0),
-                HouseSize::Medium => (16.0, 16.0),
-                HouseSize::Large => (20.0, 24.0),
-                HouseSize::Apartment | HouseSize::FcRoom => (0.0, 0.0),
-            };
-            (
-                Vec3::new(-half_x, -EXTERIOR_MAX_ABS_Y, -half_z),
-                Vec3::new(half_x, EXTERIOR_MAX_ABS_Y, half_z),
-            )
-        }
-    }
-}
-
-fn point_in_bounds(pos: [f32; 3], scope: ZoneScope, (bmin, bmax): (Vec3, Vec3)) -> bool {
-    if scope == ZoneScope::Exterior && pos[1].abs() > EXTERIOR_MAX_ABS_Y {
-        return false;
-    }
-    pos[0] >= bmin.x
-        && pos[0] <= bmax.x
-        && pos[1] >= bmin.y
-        && pos[1] <= bmax.y
-        && pos[2] >= bmin.z
-        && pos[2] <= bmax.z
 }
 
 fn check_special_caps(

@@ -24,3 +24,5 @@ mod shell_collision;
 mod validation;
 mod vfx;
 mod window;
+
+mod stage2_pointer;

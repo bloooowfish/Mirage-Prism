@@ -33,7 +33,8 @@ struct Gesture {
 #[derive(Default)]
 pub(super) struct DragState {
     current: Cell<Option<Gesture>>,
-    generation: Cell<u64>,
+    buttons: Cell<u8>,
+    owns_capture: Cell<bool>,
 }
 
 impl DragState {
@@ -53,7 +54,6 @@ impl DragState {
         if mode == CaptureMode::None || self.active() {
             return false;
         }
-        self.generation.set(self.generation.get().wrapping_add(1));
         self.current.set(Some(Gesture {
             button,
             mode,
@@ -79,8 +79,68 @@ impl DragState {
         self.current.take()
     }
 
+    /// Client buttons share one OS capture, including presses destined for egui.
+    pub(super) fn pointer_button(
+        &self,
+        hwnd: HWND,
+        button: egui::PointerButton,
+        down: bool,
+    ) -> bool {
+        let bit = 1 << button as u8;
+        if !down {
+            self.buttons.set(self.buttons.get() & !bit);
+            return true;
+        }
+        self.buttons.set(self.buttons.get() | bit);
+        if !self.owns_capture.replace(true) {
+            // SAFETY: This UI thread owns hwnd. SetCapture can synchronously reenter window procedures.
+            unsafe {
+                SetCapture(hwnd);
+            }
+        }
+        // SAFETY: GetCapture returns the calling thread's window for an identity check.
+        let acquired = unsafe { GetCapture() } == hwnd;
+        if !acquired {
+            self.owns_capture.set(false);
+            self.buttons.set(0);
+        }
+        acquired
+    }
+
+    pub(super) fn finish_pointer_dispatch(&self, hwnd: HWND) {
+        if self.buttons.get() == 0 {
+            self.release_owned(hwnd);
+        }
+    }
+
+    fn release_owned(&self, hwnd: HWND) {
+        if self.owns_capture.replace(false) {
+            // SAFETY: Clear ownership before synchronous WM_CAPTURECHANGED, and never release a foreign capture.
+            unsafe {
+                if GetCapture() == hwnd {
+                    let _ = ReleaseCapture();
+                }
+            }
+        }
+    }
+
+    pub(super) fn interrupt(&self, hwnd: HWND, reason: End) -> bool {
+        let interrupted = self.buttons.get() != 0;
+        self.end(hwnd, reason);
+        interrupted
+    }
+
+    pub(super) fn capture_changed(&self, hwnd: HWND) -> bool {
+        if !self.owns_capture.replace(false) {
+            return false;
+        }
+        let pressed = self.buttons.replace(0) != 0;
+        self.end(hwnd, End::LostCapture);
+        pressed
+    }
+
     pub(super) fn begin_with_mode(&self, hwnd: HWND, button: Button, mode: CaptureMode) {
-        if mode == CaptureMode::None {
+        if mode == CaptureMode::None || !self.owns_capture.get() {
             return;
         }
         let anchor = if mode == CaptureMode::LockedLook {
@@ -91,19 +151,6 @@ impl DragState {
             None
         };
         if !self.start_with_mode(button, mode, anchor) {
-            return;
-        }
-        let generation = self.generation.get();
-        // SAFETY: hwnd belongs to the current thread. No state borrow spans capture notifications.
-        unsafe {
-            SetCapture(hwnd);
-        }
-        if self.generation.get() != generation || !self.active() {
-            return;
-        }
-        // SAFETY: GetCapture borrows the calling thread's current capture for comparison.
-        if unsafe { GetCapture() } != hwnd {
-            self.finish(End::LostCapture);
             return;
         }
         if mode == CaptureMode::ClientVisible {
@@ -132,15 +179,16 @@ impl DragState {
     }
 
     pub(super) fn end(&self, hwnd: HWND, reason: End) {
+        if matches!(reason, End::LostFocus | End::Closed) {
+            self.buttons.set(0);
+            self.release_owned(hwnd);
+        }
         let Some(gesture) = self.finish(reason) else {
             return;
         };
         // SAFETY: All restoration data was taken before any possibly reentrant call. A capture
         // transferred to another window is never released; only this gesture's hides are undone.
         unsafe {
-            if reason != End::LostCapture && GetCapture() == hwnd {
-                let _ = ReleaseCapture();
-            }
             if gesture.clipped {
                 let _ = ClipCursor(None);
             }

@@ -34,7 +34,6 @@ fn mouse_down(
 
 fn sample_ghost() -> GhostState {
     GhostState {
-        catalog_id: 196608,
         yaw_rad: 0.0,
         elev_y: 0.5,
         surface_snap: true,
@@ -104,7 +103,7 @@ fn assert_effects_valid(effects: &[ArbitrationEffect]) {
                 let _ = keep_placing;
             }
             ArbitrationEffect::GhostResume(ghost) => {
-                assert!(ghost.catalog_id > 0 && ghost.yaw_rad.is_finite());
+                assert!(ghost.yaw_rad.is_finite());
             }
             ArbitrationEffect::CameraRotate { dx, dy }
             | ArbitrationEffect::CameraPan { dx, dy } => {
@@ -353,7 +352,7 @@ fn placement_ghost_hover_rotate_snap_and_multi_place() {
         panic!("expected PlacementGhost after rotate");
     };
     assert!((rotated.yaw_rad - expected_yaw).abs() < 1e-5);
-    assert_eq!(rotated.catalog_id, 196608);
+    assert_eq!(rotated.elev_y, ghost.elev_y);
     assert!((rotated.elev_y - 0.5).abs() < 1e-6);
     assert_eq!(rot_fx, vec![ArbitrationEffect::GhostResume(rotated)]);
 
@@ -397,43 +396,79 @@ fn placement_ghost_hover_rotate_snap_and_multi_place() {
     );
     assert_eq!(arb.state(), InteractionState::PlacementGhost(toggled));
 
-    // Shift+LMB multi-places and keeps PlacementGhost armed; bare LMB places and exits to Idle.
-    assert_eq!(
-        arb.handle(mouse_down(
-            MouseBtn::Left,
-            [300.0, 250.0],
-            KeyMods {
-                shift: true,
-                ..Default::default()
-            },
-            false,
-            None,
-            None,
-        )),
-        vec![ArbitrationEffect::PlaceGhost {
-            px: [300.0, 250.0],
-            ghost: toggled,
-            keep_placing: true,
-        }]
-    );
-    assert_eq!(arb.state(), InteractionState::PlacementGhost(toggled));
-
-    assert_eq!(
-        arb.handle(mouse_down(
-            MouseBtn::Left,
-            [420.0, 310.0],
-            KeyMods::default(),
-            false,
-            None,
-            None,
-        )),
-        vec![ArbitrationEffect::PlaceGhost {
-            px: [420.0, 310.0],
-            ghost: toggled,
-            keep_placing: false,
-        }]
-    );
+    for (px, keep_placing) in [([300., 250.], true), ([420., 310.], false)] {
+        let mods = KeyMods {
+            shift: keep_placing,
+            ..Default::default()
+        };
+        assert!(
+            arb.handle(mouse_down(MouseBtn::Left, px, mods, false, None, None))
+                .is_empty()
+        );
+        assert_eq!(
+            arb.handle(ArbitrationEvent::MouseUp {
+                btn: MouseBtn::Left,
+                px,
+                mods: KeyMods::default()
+            }),
+            vec![ArbitrationEffect::PlaceGhost {
+                px,
+                ghost: toggled,
+                keep_placing
+            }]
+        );
+        if keep_placing {
+            assert_eq!(arb.state(), InteractionState::PlacementGhost(toggled));
+        }
+    }
     assert_eq!(arb.state(), InteractionState::Idle);
+}
+
+#[test]
+fn stage2_ghost_placement_requires_matching_release_and_discards_cancelled_or_stale_presses() {
+    let mut arb = InputArbitrator::default();
+    let ghost = sample_ghost();
+    let px = [305., 250.];
+    let down = || mouse_down(MouseBtn::Left, px, KeyMods::default(), false, None, None);
+    let up = |btn| ArbitrationEvent::MouseUp {
+        btn,
+        px,
+        mods: KeyMods::default(),
+    };
+    for cancelled in [ArbitrationEvent::CaptureLost, ArbitrationEvent::FocusLost] {
+        arb.handle(ArbitrationEvent::ArmGhost(ghost));
+        assert!(
+            arb.handle(down()).is_empty(),
+            "an interrupted press must not place on Down"
+        );
+        assert!(arb.handle(up(MouseBtn::Right)).is_empty());
+        arb.handle(cancelled);
+        assert!(arb.handle(up(MouseBtn::Left)).is_empty());
+        assert_eq!(arb.state(), InteractionState::PlacementGhost(ghost));
+    }
+    arb.handle(down());
+    assert!(
+        arb.handle(ArbitrationEvent::MouseUp {
+            btn: MouseBtn::Left,
+            px: [-10., 20.],
+            mods: KeyMods::default()
+        })
+        .is_empty()
+    );
+    arb.handle(down());
+    arb.scene_changed();
+    arb.handle(ArbitrationEvent::ArmGhost(ghost));
+    assert!(arb.handle(up(MouseBtn::Left)).is_empty());
+    arb.handle(down());
+    assert_eq!(
+        arb.handle(up(MouseBtn::Left)),
+        vec![ArbitrationEffect::PlaceGhost {
+            px,
+            ghost,
+            keep_placing: false
+        }]
+    );
+    assert!(arb.handle(up(MouseBtn::Left)).is_empty());
 }
 
 #[test]

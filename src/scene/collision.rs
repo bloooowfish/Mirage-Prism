@@ -83,6 +83,7 @@ pub struct ShellCollisionData {
     pub has_placeable_bounds: bool,
     pub plot_ranges: Vec<PlotRangeObb>,
     chunks: Vec<CollisionChunk>,
+    measured_shell_bounds: Option<(Vec3, Vec3)>,
 }
 
 /// Returns `true` when `tri` represents a vertical/steep wall or solid obstacle collider.
@@ -403,9 +404,7 @@ impl ShellCollisionData {
             self.triangles = next_tris;
             self.chunks = next_chunks;
         }
-        let prev_min = self.placeable_bounds_min;
-        let prev_max = self.placeable_bounds_max;
-        self.finalize_bounds(prev_min, prev_max);
+        self.refresh_bounds();
     }
 
     /// Appends pre-transformed world-space triangles as one spatial collision chunk.
@@ -419,9 +418,25 @@ impl ShellCollisionData {
         self.record_chunk_from(owner, start);
     }
 
-    /// Computes `placeable_bounds_min/max` from `PCB_MAT_PLACEABLE` triangles, falling back
-    /// to `fallback_min/fallback_max` when shell triangles carry no placeable flags.
+    /// Model bounds from the housing shell only, independent of placed items or replaceable mounts.
+    pub(super) fn record_shell_corner(&mut self, corner: Vec3) {
+        if corner.is_finite() {
+            let (min, max) = self.measured_shell_bounds.get_or_insert((corner, corner));
+            *min = min.min(corner);
+            *max = max.max(corner);
+        }
+    }
+
+    #[cfg(test)]
     pub fn finalize_bounds(&mut self, fallback_min: Vec3, fallback_max: Vec3) {
+        self.measured_shell_bounds = (fallback_min.is_finite()
+            && fallback_max.is_finite()
+            && fallback_min.cmple(fallback_max).all())
+        .then_some((fallback_min, fallback_max));
+        self.refresh_bounds();
+    }
+
+    pub(super) fn refresh_bounds(&mut self) {
         let mut pmin = Vec3::splat(f32::INFINITY);
         let mut pmax = Vec3::splat(f32::NEG_INFINITY);
         let mut found_placeable = false;
@@ -438,14 +453,13 @@ impl ShellCollisionData {
             self.placeable_bounds_min = pmin;
             self.placeable_bounds_max = pmax;
             self.has_placeable_bounds = true;
-        } else if !self.triangles.is_empty() && fallback_min.is_finite() && fallback_max.is_finite()
-        {
-            self.placeable_bounds_min = fallback_min;
-            self.placeable_bounds_max = fallback_max;
+        } else if let Some((min, max)) = self.measured_shell_bounds {
+            self.placeable_bounds_min = min;
+            self.placeable_bounds_max = max;
             self.has_placeable_bounds = true;
         } else {
-            self.placeable_bounds_min = fallback_min;
-            self.placeable_bounds_max = fallback_max;
+            self.placeable_bounds_min = Vec3::ZERO;
+            self.placeable_bounds_max = Vec3::ZERO;
             self.has_placeable_bounds = false;
         }
     }
@@ -480,11 +494,7 @@ impl ShellCollisionData {
     ) -> Self {
         let mut out = Self {
             triangles,
-            placeable_bounds_min: Vec3::ZERO,
-            placeable_bounds_max: Vec3::ZERO,
-            has_placeable_bounds: false,
-            plot_ranges: Vec::new(),
-            chunks: Vec::new(),
+            ..Self::default()
         };
         out.record_chunk_from(SceneOwner::Shell, 0);
         out.finalize_bounds(fallback_min, fallback_max);

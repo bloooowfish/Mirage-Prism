@@ -1,6 +1,7 @@
 mod d3d_backend;
 pub(crate) mod editor;
 pub(crate) mod icon_atlas;
+pub(crate) mod input;
 pub(crate) mod panels;
 
 use std::cell::RefCell;
@@ -9,8 +10,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use egui::{
     Color32, Context as EguiContext, CursorIcon, Event, FontData, FontDefinitions, FontFamily,
-    ImeEvent, Modifiers, MouseWheelUnit, OutputCommand, PointerButton, Pos2, RawInput, Rect,
-    Stroke, Vec2, ViewportId,
+    ImeEvent, MouseWheelUnit, OutputCommand, PointerButton, Pos2, Rect, Stroke, Vec2,
 };
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device, ID3D11DeviceContext, ID3D11RenderTargetView,
@@ -95,6 +95,16 @@ impl RenderControlState {
     }
 }
 
+pub(crate) fn draw_render_drawer_with_edits(
+    ui: &mut egui::Ui,
+    args: &mut RenderDrawerArgs<'_>,
+    edits: &mut Vec<(RenderControlState, RenderControlState)>,
+) {
+    let before = RenderControlState::capture(args.camera, *args.options);
+    draw_render_drawer(ui, args);
+    before.finish(args.camera, *args.options, edits);
+}
+
 pub struct UiActions {
     pub(crate) render_edits: Vec<(RenderControlState, RenderControlState)>,
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
@@ -122,9 +132,7 @@ impl Default for UiActions {
 pub struct UiOverlay {
     ctx: EguiContext,
     pub visible: bool,
-    pending_events: Vec<Event>,
-    modifiers: Modifiers,
-    last_pointer_pos: Pos2,
+    input: input::UiInput,
     pixels_per_point: f32,
     ui_scale_override: Option<f32>,
     icon_atlas_created: bool,
@@ -143,9 +151,7 @@ impl UiOverlay {
         Ok(Self {
             ctx,
             visible: true,
-            pending_events: Vec::new(),
-            modifiers: Modifiers::default(),
-            last_pointer_pos: Pos2::ZERO,
+            input: input::UiInput::default(),
             pixels_per_point: 1.0,
             ui_scale_override: editor::DEFAULT_UI_SCALE_OVERRIDE,
             icon_atlas_created: false,
@@ -194,84 +200,74 @@ impl UiOverlay {
         )
     }
 
-    pub fn wants_pointer(&self) -> bool {
-        self.visible && (self.ctx.wants_pointer_input() || self.ctx.is_pointer_over_area())
+    pub fn wants_pointer_at(&self, px: [f32; 2]) -> bool {
+        self.visible && self.input.hit_at(&self.ctx, px, self.pixels_per_point)
     }
 
     pub fn wants_keyboard(&self) -> bool {
-        self.visible && self.ctx.wants_keyboard_input()
-    }
-
-    fn physical_to_logical(&self, x: f32, y: f32) -> Pos2 {
-        let ppp = self.pixels_per_point.max(0.5);
-        Pos2::new(x / ppp, y / ppp)
+        self.visible && self.input.focused && self.ctx.wants_keyboard_input()
     }
 
     pub fn on_mouse_move(&mut self, x: f32, y: f32) {
-        self.last_pointer_pos = self.physical_to_logical(x, y);
-        self.pending_events
-            .push(Event::PointerMoved(self.last_pointer_pos));
+        self.input.move_to([x, y], self.pixels_per_point);
     }
 
     pub fn on_mouse_button(&mut self, x: f32, y: f32, button: PointerButton, pressed: bool) {
-        self.last_pointer_pos = self.physical_to_logical(x, y);
-        self.pending_events.push(Event::PointerButton {
-            pos: self.last_pointer_pos,
-            button,
-            pressed,
-            modifiers: self.modifiers,
-        });
+        self.input
+            .button([x, y], self.pixels_per_point, button, pressed);
+    }
+
+    pub(crate) fn cancel_input(&mut self, focus_lost: bool) -> bool {
+        self.input.cancel(&self.ctx, focus_lost)
+    }
+
+    pub(crate) fn gain_focus(&mut self, modifiers: [bool; 3]) {
+        self.input.gain_focus(modifiers);
     }
 
     pub fn on_mouse_wheel(&mut self, delta_lines: f32) {
-        self.pending_events.push(Event::MouseWheel {
+        self.input.events.push(Event::MouseWheel {
             unit: MouseWheelUnit::Line,
             delta: Vec2::new(0.0, delta_lines),
-            modifiers: self.modifiers,
+            modifiers: self.input.modifiers,
         });
     }
 
     pub fn on_modifiers(&mut self, shift: bool, ctrl: bool, alt: bool) {
-        self.modifiers = Modifiers {
-            alt,
-            ctrl,
-            shift,
-            mac_cmd: false,
-            command: ctrl,
-        };
+        self.input.set_modifiers(shift, ctrl, alt);
     }
 
     pub fn on_key(&mut self, vk: u16, pressed: bool, repeat: bool) {
         if let Some(key) = vk_to_egui_key(vk) {
-            self.pending_events.push(Event::Key {
+            self.input.events.push(Event::Key {
                 key,
                 physical_key: None,
                 pressed,
                 repeat,
-                modifiers: self.modifiers,
+                modifiers: self.input.modifiers,
             });
         }
     }
 
     pub fn on_copy(&mut self) {
-        self.pending_events.push(Event::Copy);
+        self.input.events.push(Event::Copy);
     }
 
     pub fn on_cut(&mut self) {
-        self.pending_events.push(Event::Cut);
+        self.input.events.push(Event::Cut);
     }
 
     pub fn on_paste(&mut self, text: String) {
-        self.pending_events.push(Event::Paste(text));
+        self.input.events.push(Event::Paste(text));
     }
 
     pub fn on_ime(&mut self, ime: ImeEvent) {
-        self.pending_events.push(Event::Ime(ime));
+        self.input.ime(ime);
     }
 
     pub fn on_char(&mut self, ch: char) {
         if !ch.is_control() {
-            self.pending_events.push(Event::Text(ch.to_string()));
+            self.input.events.push(Event::Text(ch.to_string()));
         }
     }
 
@@ -326,7 +322,7 @@ impl UiOverlay {
 
         let show_edit_ui = self.visible && editor_ctx.mode == WorkspaceMode::Edit;
         if !show_edit_ui {
-            self.pending_events.clear();
+            self.input.events.clear();
             return Ok(UiActions {
                 viewport_rect: full_rect,
                 ..UiActions::default()
@@ -339,16 +335,7 @@ impl UiOverlay {
             viewport_rect: full_rect,
             ..UiActions::default()
         };
-        let mut raw_input = RawInput {
-            screen_rect: Some(full_rect),
-            predicted_dt: frame.dt_sec.clamp(0.001, 0.25),
-            modifiers: self.modifiers,
-            events: std::mem::take(&mut self.pending_events),
-            ..Default::default()
-        };
-        if let Some(viewport) = raw_input.viewports.get_mut(&ViewportId::ROOT) {
-            viewport.native_pixels_per_point = Some(ppp);
-        }
+        let raw_input = self.input.take_raw(full_rect, frame.dt_sec, ppp);
 
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
         let locks = SyncUiLocks {
@@ -373,7 +360,6 @@ impl UiOverlay {
             let draw_render_tab = |ui: &mut egui::Ui| {
                 let mut guard = shared_cam_opts.borrow_mut();
                 let (cam, opts) = &mut *guard;
-                let before = RenderControlState::capture(cam, **opts);
                 let mut drawer_args = RenderDrawerArgs {
                     frame: panels::RenderDrawerFrame::from_ui_context(frame),
                     camera: cam,
@@ -382,8 +368,7 @@ impl UiOverlay {
                     locks,
                     ui_lang,
                 };
-                draw_render_drawer(ui, &mut drawer_args);
-                before.finish(cam, **opts, &mut actions.render_edits);
+                draw_render_drawer_with_edits(ui, &mut drawer_args, &mut actions.render_edits);
             };
             #[cfg(any(debug_assertions, feature = "debug-compare"))]
             let draw_debug_tab: Option<DebugTabDrawer<'_>> = Some(Box::new(|ui: &mut egui::Ui| {
@@ -453,7 +438,11 @@ impl UiOverlay {
             }
         }
         UiPlatformSync {
-            ime: if self.visible { platform.ime } else { None },
+            ime: if self.visible && self.input.focused {
+                platform.ime
+            } else {
+                None
+            },
             copy_text,
             cursor_icon: if self.visible {
                 platform.cursor_icon

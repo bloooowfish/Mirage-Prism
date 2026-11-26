@@ -11,6 +11,28 @@ fn args(flags: &[&str]) -> crate::cli::CliArgs {
 }
 
 #[test]
+fn stage2_atmosphere_slider_merge_stays_within_the_authored_field() {
+    use crate::editor::EditorSession;
+    let mut session = EditorSession::new(PresetDocument::default());
+    let initial = session.document.atmosphere;
+    let mut light = initial;
+    light.light_level = 2;
+    session.set_atmosphere(light, true, 100).unwrap();
+    light.light_level = 4;
+    session.set_atmosphere(light, true, 110).unwrap();
+    let at_night = AtmosphereSettings {
+        eorzea_hour: 23.5,
+        ..light
+    };
+    session.set_atmosphere(at_night, true, 115).unwrap();
+    session.undo().unwrap();
+    assert_eq!(session.document.atmosphere, light);
+    session.undo().unwrap();
+    assert_eq!(session.document.atmosphere, initial);
+    assert!(!session.is_dirty());
+}
+
+#[test]
 fn preview_overrides_preserve_authored_document() {
     let mut doc = PresetDocument::default();
     doc.interior.furniture.push(PlacedObject {

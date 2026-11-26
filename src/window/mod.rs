@@ -9,6 +9,8 @@ mod input;
 pub(crate) mod layout;
 mod native;
 pub(crate) mod settings_writer;
+#[cfg(test)]
+mod stage2_capture_tests;
 mod timing;
 mod title;
 mod wndproc;
@@ -247,6 +249,7 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         for event in window.messages.take() {
             actions::apply(&mut state, &window, &mut renderer, &mut assets, event);
         }
+        window.messages.finish_pointer_dispatch(window.hwnd);
         if let Some(cmd) = state.pending_window_cmd.take() {
             window.apply_command(cmd);
             state.settings_save_now = true;

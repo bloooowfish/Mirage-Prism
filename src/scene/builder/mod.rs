@@ -244,7 +244,7 @@ impl<'a> SceneBuilder<'a> {
             unique_mtrl_variants.into_iter().collect(),
         );
         let mut shell_collision = self.shell_collision;
-        shell_collision.finalize_bounds(bounds_min, bounds_max);
+        shell_collision.refresh_bounds();
         Scene {
             draw_items: self.draw_items,
             point_lights: self.point_lights,
@@ -512,10 +512,10 @@ impl<'a> SceneBuilder<'a> {
                 entry.sgb_path()
             }
             ZoneScope::Exterior => {
-                let &model_key = assets.yard_objects.get(&spec.catalog_id).ok_or_else(|| {
+                let entry = assets.yard_objects.get(&spec.catalog_id).ok_or_else(|| {
                     anyhow!("Yard object catalog_id {} has no SGB path", spec.catalog_id)
                 })?;
-                yard_sgb_path(model_key)
+                yard_sgb_path(entry.model_key)
             }
         };
 
@@ -827,7 +827,7 @@ impl<'a> SceneBuilder<'a> {
         Ok(Some(meta))
     }
 
-    fn expand_bounds(&mut self, world: Mat4, bmin: Vec3, bmax: Vec3) {
+    fn expand_bounds(&mut self, world: Mat4, bmin: Vec3, bmax: Vec3, measure_shell: bool) {
         if !bmin.is_finite() || !bmax.is_finite() {
             return;
         }
@@ -841,6 +841,9 @@ impl<'a> SceneBuilder<'a> {
                         1.0,
                     );
                     let w = (world * c).truncate();
+                    if measure_shell {
+                        self.shell_collision.record_shell_corner(w);
+                    }
                     self.bounds_min = self.bounds_min.min(w);
                     self.bounds_max = self.bounds_max.max(w);
                 }
@@ -866,11 +869,11 @@ fn resolve_object_sgb_path(
             Some(entry.sgb_path())
         }
         ZoneScope::Exterior => {
-            let Some(&model_key) = assets.yard_objects.get(&catalog_id) else {
+            let Some(entry) = assets.yard_objects.get(&catalog_id) else {
                 eprintln!("[scene] warning: yard object catalog={catalog_id} has no SGB path");
                 return None;
             };
-            Some(yard_sgb_path(model_key))
+            Some(yard_sgb_path(entry.model_key))
         }
     }
 }

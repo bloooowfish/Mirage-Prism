@@ -296,9 +296,7 @@ fn draw_design_card(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.ui_lang;
-    let is_armed = data
-        .armed_design_info
-        .is_some_and(|(name, count)| name == summary.name && count == summary.item_count);
+    let is_armed = matches!(data.placement_hint, Some(super::PlacementHint::Design{id,..}) if id == summary.id.as_str());
     let frame = if is_armed {
         theme::selected_section_frame()
     } else {

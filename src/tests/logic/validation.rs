@@ -193,6 +193,130 @@ fn make_room_shell() -> ShellCollisionData {
     )
 }
 
+fn assert_placement_bounds(
+    scope: ZoneScope,
+    size: HouseSize,
+    shell: &ShellCollisionData,
+    pos: Vec3,
+    expected_inside: bool,
+) {
+    use crate::editor::shell_collision::{
+        ShellCollisionCheckInput, ShellCollisionReason, ShellCollisionStatus,
+        check_shell_fixture_collision,
+    };
+    let candidate = make_placed(1, 30, pos.to_array(), 0.0);
+    let hard = check_shell_fixture_collision(
+        ShellCollisionCheckInput {
+            pos,
+            yaw_rad: 0.0,
+            scope,
+            size,
+            category: PlacementCategory::Floor,
+            radius: 0.2,
+        },
+        shell,
+    );
+    let soft = validate_single_candidate(
+        &candidate,
+        &[],
+        scope,
+        size,
+        None,
+        Some(shell),
+        ValidationOptions::default(),
+    );
+    let is_out_of_bounds = |issue: &crate::editor::validation::ValidationIssue| {
+        matches!(issue.kind, ValidationIssueKind::OutOfBounds { .. })
+    };
+    let report = validate_objects(
+        std::slice::from_ref(&candidate),
+        scope,
+        size,
+        None,
+        Some(shell),
+        ValidationOptions::default(),
+    );
+    assert_eq!(
+        soft.issues.iter().any(is_out_of_bounds),
+        report.issues_for(candidate.id).iter().any(is_out_of_bounds)
+    );
+    assert_eq!(
+        hard != ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds),
+        expected_inside,
+        "hard {scope:?} {size:?} at {pos:?}"
+    );
+    assert_eq!(
+        !soft.issues.iter().any(is_out_of_bounds),
+        expected_inside,
+        "validation {scope:?} {size:?} at {pos:?}"
+    );
+}
+
+#[test]
+fn stage2_all_rooms_share_measured_bounds_and_size_fallbacks() {
+    let empty = ShellCollisionData::default();
+    let measured = make_room_shell();
+    for (size, z, inside) in [
+        (HouseSize::Apartment, 7.8, true),
+        (HouseSize::FcRoom, 7.8, true),
+        (HouseSize::Small, 13.0, true),
+        (HouseSize::Medium, 12.0, false),
+        (HouseSize::Large, 19.0, false),
+    ] {
+        assert_placement_bounds(ZoneScope::Interior, size, &empty, Vec3::Z * z, inside);
+        assert_placement_bounds(ZoneScope::Interior, size, &measured, Vec3::ZERO, true);
+        assert_placement_bounds(ZoneScope::Interior, size, &measured, Vec3::Z * 7.8, false);
+    }
+}
+
+#[test]
+fn stage2_validation_uses_its_own_horizontal_and_vertical_room_margin() {
+    let shell = make_room_shell();
+    for (pos, allowed) in [
+        ([5.20, 0.0, 0.0], true),
+        ([5.40, 0.0, 0.0], false),
+        ([0.0, 4.40, 0.0], true),
+        ([0.0, 4.60, 0.0], false),
+    ] {
+        let candidate = make_placed(1, 30, pos, 0.0);
+        let issues = validate_single_candidate(
+            &candidate,
+            &[],
+            ZoneScope::Interior,
+            HouseSize::Small,
+            None,
+            Some(&shell),
+            Default::default(),
+        );
+        assert_eq!(
+            issues
+                .issues
+                .iter()
+                .all(|issue| !matches!(issue.kind, ValidationIssueKind::OutOfBounds { .. })),
+            allowed,
+            "at {pos:?}"
+        );
+    }
+}
+
+#[test]
+fn stage2_yard_validation_uses_actual_rotated_disjoint_plot_ranges() {
+    let mut shell = ShellCollisionData::default();
+    let rotation = Mat4::from_rotation_y(std::f32::consts::FRAC_PI_4);
+    for x in [-5.0, 5.0] {
+        let rigid = Mat4::from_translation(Vec3::X * x) * rotation;
+        shell.add_plot_range(rigid, Vec3::new(3.0, 2.0, 0.4));
+    }
+    for (pos, inside) in [
+        (Vec3::X * -5.0, true),
+        (Vec3::X * 5.0, true),
+        (Vec3::ZERO, false),
+        (Vec3::new(-3.6, 0.0, 1.4), false),
+    ] {
+        assert_placement_bounds(ZoneScope::Exterior, HouseSize::Small, &shell, pos, inside);
+    }
+}
+
 #[test]
 fn synthetic_mesh_pcb_parse_raycast_and_guards() {
     for ver in [0, 1, 4] {
@@ -879,4 +1003,38 @@ fn exterior_surface_float_and_strict_vanilla_rules() {
             .iter()
             .any(|i| i.kind == ValidationIssueKind::VanillaWallClearanceBlocked)
     );
+}
+
+#[test]
+fn stage2_old_preset_reports_ambiguous_catalog_number_with_conflicting_item_metadata() {
+    let mut indoor = make_entry(1, PlacementCategory::Floor, SpecialBehavior::None, 0);
+    indoor.item_id = 6601;
+    let mut yard = make_entry(
+        1,
+        PlacementCategory::OutdoorFurnishing,
+        SpecialBehavior::None,
+        0,
+    );
+    yard.item_id = 6686;
+    let cat = HousingCatalog::from_furniture_and_pile_limits(vec![indoor, yard], vec![]);
+    let mut obj = make_placed(1, 1, [0.0; 3], 0.0);
+    obj.item_id = 6601;
+    let issues = validate_single_candidate(
+        &obj,
+        &[],
+        ZoneScope::Exterior,
+        HouseSize::Small,
+        Some(&cat),
+        None,
+        ValidationOptions::default(),
+    );
+    assert!(issues.issues.iter().any(|issue| matches!(
+        issue.kind,
+        ValidationIssueKind::ItemIdMismatch {
+            catalog_id: 1,
+            stored: 6601,
+            expected: 6686
+        }
+    )));
+    assert_eq!(obj.item_id, 6601);
 }

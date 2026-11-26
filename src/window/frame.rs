@@ -12,6 +12,10 @@ use crate::ui::editor::EditorUiContext;
 use crate::ui::icon_atlas::ICON_ATLAS_USER_ID;
 use crate::ui::{UiRenderContext, UiRenderInputs};
 
+#[cfg(test)]
+#[path = "../tests/sqpack/atmosphere_input.rs"]
+mod atmosphere_input_tests;
+
 #[derive(Clone, Copy)]
 pub(super) struct OverlayFrameTiming {
     pub dt: f32,
@@ -125,6 +129,7 @@ pub(super) fn overlay(
                 renderer,
                 assets,
                 state.options.show_furniture,
+                &state.ui,
             );
         }
         let overlay_frame =
@@ -152,7 +157,7 @@ pub(super) fn overlay(
     let furniture_was_visible = state.options.show_furniture;
     let ui_actions = render_ui_pass(state, renderer, window, dpi_scale, timing)?;
     for &(before, after) in &ui_actions.render_edits {
-        record_user_render_edit(state, before.options, after.options);
+        record_user_render_edit(state, before.options, after.options, true);
         if before.hfov != after.hfov {
             state.settings.camera.hfov_deg = after.hfov;
         }
@@ -189,23 +194,7 @@ pub(super) fn overlay(
         .set(state.ui.wants_keyboard());
 
     if !ui_actions.editor_commands.is_empty() || state.editor.has_pending_preset() {
-        state.editor.dispatch_ui_commands(
-            ui_actions.editor_commands,
-            super::editor_bridge::CommandDispatchEnv {
-                hwnd: window.hwnd,
-                drag: &window.messages.drag,
-                renderer,
-                assets,
-                camera: &mut state.camera,
-                options: &mut state.options,
-                limit_inactive_fps: &mut state.limit_inactive_fps,
-                settings: &mut state.settings,
-                settings_save_now: &mut state.settings_save_now,
-                pending_window_cmd: &mut state.pending_window_cmd,
-                ui: &mut state.ui,
-                quit: &mut state.quit,
-            },
-        );
+        dispatch_editor_commands(state, window, renderer, assets, ui_actions.editor_commands);
     }
     if state.options.show_furniture != furniture_was_visible {
         state.editor.hovered_owner = None;
@@ -221,6 +210,32 @@ pub(super) fn overlay(
     }
 
     Ok(())
+}
+
+pub(super) fn dispatch_editor_commands(
+    state: &mut WindowState,
+    window: &NativeWindow,
+    renderer: &mut Renderer,
+    assets: &mut GameAssets,
+    commands: Vec<crate::ui::editor::EditorUiCommand>,
+) {
+    state.editor.dispatch_ui_commands(
+        commands,
+        super::editor_bridge::CommandDispatchEnv {
+            hwnd: window.hwnd,
+            drag: &window.messages.drag,
+            renderer,
+            assets,
+            camera: &mut state.camera,
+            options: &mut state.options,
+            limit_inactive_fps: &mut state.limit_inactive_fps,
+            settings: &mut state.settings,
+            settings_save_now: &mut state.settings_save_now,
+            pending_window_cmd: &mut state.pending_window_cmd,
+            ui: &mut state.ui,
+            quit: &mut state.quit,
+        },
+    );
 }
 
 fn render_ui_pass(
@@ -274,11 +289,25 @@ fn render_ui_pass(
         session: &state.editor.session,
         repo: &state.editor.repo,
         designs: &state.editor.designs,
-        armed_design_info: state
+        placement_hint: state
             .editor
-            .armed_design
+            .placement_target
             .as_ref()
-            .map(|d| (d.name.as_str(), d.items.len())),
+            .map(|target| match target {
+                crate::editor::designs::PlacementTarget::Furniture {
+                    scope, catalog_id, ..
+                } => crate::ui::editor::PlacementHint::Furniture {
+                    scope: *scope,
+                    catalog_id: *catalog_id,
+                },
+                crate::editor::designs::PlacementTarget::Design(d) => {
+                    crate::ui::editor::PlacementHint::Design {
+                        id: d.id.as_str(),
+                        name: &d.name,
+                        count: d.items.len(),
+                    }
+                }
+            }),
         catalog: catalog_ref.as_deref(),
         catalog_state: state.editor.catalog_loader.poll(),
         icon_atlas: &mut state.editor.icon_atlas,
@@ -317,17 +346,18 @@ fn render_ui_pass(
     })
 }
 
-fn record_user_render_edit(
+pub(super) fn record_user_render_edit(
     state: &mut WindowState,
     before: crate::renderer::RenderOptions,
     after: crate::renderer::RenderOptions,
+    merge: bool,
 ) {
     let mut preview = state.editor.preview;
     if let Some(next) =
         preview.user_atmosphere_edit(state.editor.session.document.atmosphere, before, after)
     {
         let now_ms = state.editor.now_ms();
-        if let Err(err) = state.editor.session.set_atmosphere(next, true, now_ms) {
+        if let Err(err) = state.editor.session.set_atmosphere(next, merge, now_ms) {
             state.options.light_level = before.light_level;
             state.options.eorzea_hour = before.eorzea_hour;
             state.options.weather_id = before.weather_id;

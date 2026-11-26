@@ -46,6 +46,21 @@ pub fn format_validation_issue(
         ValidationIssueKind::InvalidTransform => lang
             .pick("잘못된 좌표 값", "Invalid coordinates", "無効な座標")
             .to_owned(),
+        ValidationIssueKind::ItemIdMismatch {
+            catalog_id,
+            stored,
+            expected,
+        } => match lang {
+            UiLanguage::Ko => format!(
+                "가구 #{catalog_id}의 아이템 ID는 {expected}이지만 문서에 {stored}가 저장돼 있습니다."
+            ),
+            UiLanguage::En => format!(
+                "Furniture #{catalog_id} uses item {expected}. The document specifies {stored}."
+            ),
+            UiLanguage::Ja => format!(
+                "家具 #{catalog_id} のアイテムIDは {expected} ですが、保存値は {stored} です。"
+            ),
+        },
         ValidationIssueKind::WrongScope { .. } => lang
             .pick(
                 "실내/실외 영역 불일치",

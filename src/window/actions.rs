@@ -66,24 +66,24 @@ pub(super) fn apply(
             };
             state.ui.on_ime(ev);
         }
-        InputEvent::ResetSprint => state.sprint.reset(),
-        InputEvent::FocusLost => {
+        InputEvent::FocusGained(modifiers) => state.ui.gain_focus(modifiers),
+        InputEvent::FocusLost | InputEvent::CaptureLost => {
+            let focus_lost = matches!(input, InputEvent::FocusLost);
+            if focus_lost {
+                state.sprint.reset();
+            }
+            let event = if focus_lost {
+                ArbitrationEvent::FocusLost
+            } else {
+                ArbitrationEvent::CaptureLost
+            };
             let mut env = make_viewport_env(state, window, renderer, assets);
-            env.editor.handle_arbitration_event(
-                ArbitrationEvent::FocusLost,
-                None,
-                None,
-                &mut env.ctx,
-            );
-        }
-        InputEvent::CaptureLost => {
-            let mut env = make_viewport_env(state, window, renderer, assets);
-            env.editor.handle_arbitration_event(
-                ArbitrationEvent::CaptureLost,
-                None,
-                None,
-                &mut env.ctx,
-            );
+            if env.ctx.ui.cancel_input(focus_lost) {
+                env.editor
+                    .cancel_inspector_drag(env.ctx.renderer, env.ctx.assets, env.ctx.options);
+            }
+            env.editor
+                .handle_arbitration_event(event, None, None, &mut env.ctx);
         }
         InputEvent::CloseRequested => {
             state.editor.request_close_or_quit(
@@ -117,6 +117,7 @@ pub(super) fn apply(
                 .handle_mouse_button([x, y], btn, down, mods, &mut env.ctx);
         }
         InputEvent::Wheel {
+            px,
             delta,
             modifiers: [shift, ctrl, alt],
         } => {
@@ -124,7 +125,7 @@ pub(super) fn apply(
             let mods = KeyMods { shift, ctrl, alt };
             let speed_before = state.camera.move_speed;
             let mut env = make_viewport_env(state, window, renderer, assets);
-            env.editor.handle_mouse_wheel(delta, mods, &mut env.ctx);
+            env.editor.handle_mouse_wheel(px, delta, mods, &mut env.ctx);
             let speed_after = state.camera.move_speed;
             if (speed_after - speed_before).abs() > 1e-4 {
                 state.settings.camera.move_speed = speed_after;
@@ -238,18 +239,12 @@ fn hotkey(
         env.editor.set_workspace_mode(next, &mut env.ctx);
         return;
     }
-    if !mods.ctrl && !mods.alt {
-        match vk.0 {
-            0xDB => {
-                state.options.eorzea_hour = (state.options.eorzea_hour - 1.0).rem_euclid(24.0);
-                return;
-            }
-            0xDD => {
-                state.options.eorzea_hour = (state.options.eorzea_hour + 1.0).rem_euclid(24.0);
-                return;
-            }
-            _ => {}
-        }
+    if !mods.ctrl && !mods.alt && matches!(vk.0, 0xDB | 0xDD) {
+        let before = state.options;
+        let step = if vk.0 == 0xDB { -1.0 } else { 1.0 };
+        state.options.eorzea_hour = (before.eorzea_hour + step).rem_euclid(24.0);
+        super::frame::record_user_render_edit(state, before, state.options, repeat);
+        return;
     }
     if repeat {
         return;
@@ -330,7 +325,7 @@ fn handle_view_mode_hotkey(
         _ if !mods.ctrl && !mods.alt => {
             let before = state.options;
             apply_view_letter_hotkey(state, vk.0 as u8);
-            crate::launch::record_graphics_edit(&mut state.settings, before, state.options);
+            super::frame::record_user_render_edit(state, before, state.options, false);
         }
         _ => {}
     }
@@ -422,26 +417,13 @@ fn handle_edit_ctrl_shortcut(
         b'3' => state.editor.ui_state.toggle_tab(LeftDrawerTab::Outliner),
         b'4' => state.editor.ui_state.toggle_tab(LeftDrawerTab::Fixtures),
         b'5' => state.editor.ui_state.toggle_tab(LeftDrawerTab::RenderCam),
-        b'Z' if shift => {
-            if let Ok(deltas) = state.editor.session.redo() {
-                state
-                    .editor
-                    .apply_deltas_and_sync(renderer, assets, &mut state.options, &deltas);
-            }
-        }
-        b'Z' => {
-            if let Ok(deltas) = state.editor.session.undo() {
-                state
-                    .editor
-                    .apply_deltas_and_sync(renderer, assets, &mut state.options, &deltas);
-            }
-        }
-        b'Y' => {
-            if let Ok(deltas) = state.editor.session.redo() {
-                state
-                    .editor
-                    .apply_deltas_and_sync(renderer, assets, &mut state.options, &deltas);
-            }
+        b'Z' | b'Y' => {
+            let cmd = if key == b'Y' || shift {
+                crate::ui::editor::EditorUiCommand::Redo
+            } else {
+                crate::ui::editor::EditorUiCommand::Undo
+            };
+            super::frame::dispatch_editor_commands(state, window, renderer, assets, vec![cmd]);
         }
         b'S' if shift => {
             let name = state.editor.session.document.meta.name.clone();

@@ -60,6 +60,126 @@ fn resolve_presets_root_follows_cli_env_exe_cwd_precedence() {
 }
 
 #[test]
+fn stage2_saved_body_survives_derived_index_write_failure() {
+    let tmp = TempDir::new("saved-with-index-warning");
+    let root = tmp.path();
+    let mut repo = PresetRepository::open(root.to_owned()).unwrap();
+    let mut doc = repo
+        .create_blank(
+            "Saved body".into(),
+            HouseSize::Small,
+            HousingDistrict::Mist,
+            10,
+        )
+        .unwrap();
+    doc.meta.description = "x".repeat("the last explicit save".len());
+    let path = repo.save(&mut doc, 11).unwrap();
+    let old_stamp = fs::metadata(&path).unwrap().modified().unwrap();
+    doc.meta.description = "the last explicit save".into();
+    let index = root.join("index.json");
+    fs::rename(&index, root.join("old-index")).unwrap();
+    fs::create_dir(&index).unwrap();
+    let saved = repo.save(&mut doc, 20);
+    assert_eq!(
+        repo.load(&doc.meta.id).unwrap().meta.description,
+        "the last explicit save"
+    );
+    assert!(
+        saved.is_ok(),
+        "a committed body must be reported as saved: {saved:?}"
+    );
+    assert!(
+        repo.take_index_warning()
+            .is_some_and(|warning| warning.contains("index.json"))
+    );
+    assert!(repo.take_index_warning().is_none());
+    let mut blocked = PresetRepository::open(root.to_owned()).unwrap();
+    assert_eq!(
+        blocked.get_summary(&doc.meta.id).unwrap().description,
+        doc.meta.description
+    );
+    assert!(blocked.take_index_warning().is_some());
+    fs::remove_dir(&index).unwrap();
+    fs::rename(root.join("old-index"), &index).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(old_stamp)
+        .unwrap();
+    let reopened = PresetRepository::open(root.to_owned()).unwrap();
+    assert_eq!(
+        reopened.get_summary(&doc.meta.id).unwrap().description,
+        doc.meta.description
+    );
+}
+
+#[test]
+fn stage2_autosave_after_reopen_preserves_the_offered_snapshot() {
+    let tmp = TempDir::new("two-autosave-generations");
+    let root = tmp.path();
+    let mut repo = PresetRepository::open(root.to_owned()).unwrap();
+    let mut draft = repo
+        .create_blank(
+            "Recovery".into(),
+            HouseSize::Small,
+            HousingDistrict::Mist,
+            10,
+        )
+        .unwrap();
+    draft.meta.description = "previous unsaved session".into();
+    let id = draft.meta.id.clone();
+    repo.write_autosave(&draft, 20).unwrap();
+    drop(repo);
+    let next = PresetRepository::open(root.to_owned()).unwrap();
+    let offered = next.check_recovery(&id).unwrap();
+    draft.meta.description = "new edit while the banner is open".into();
+    let working = next.write_autosave(&draft, 30).unwrap();
+    assert_eq!(next.check_recovery(&id).unwrap(), offered);
+    let stored: serde_json::Value = serde_json::from_slice(&fs::read(working).unwrap()).unwrap();
+    assert_eq!(
+        stored["document"]["meta"]["description"],
+        draft.meta.description
+    );
+    drop(next);
+    let reopened = PresetRepository::open(root.to_owned()).unwrap();
+    assert_eq!(reopened.check_recovery(&id).unwrap(), offered);
+    reopened.discard_recovery(&id).unwrap();
+    assert_eq!(
+        reopened
+            .check_recovery(&id)
+            .unwrap()
+            .document
+            .meta
+            .description,
+        draft.meta.description
+    );
+}
+
+#[test]
+fn stage2_failed_body_write_preserves_document_and_recovery() {
+    let tmp = TempDir::new("unwritten-preset");
+    let mut repo = PresetRepository::open(tmp.path().to_owned()).unwrap();
+    let mut doc = repo
+        .create_blank(
+            "Unwritten".into(),
+            HouseSize::Small,
+            HousingDistrict::Mist,
+            10,
+        )
+        .unwrap();
+    doc.meta.description = "keep open edits".into();
+    let autosave = repo.write_autosave(&doc, 15).unwrap();
+    let before = doc.clone();
+    let path = repo.preset_path_for(&doc.meta.id, doc.shell.size);
+    fs::rename(&path, tmp.path().join("original")).unwrap();
+    fs::create_dir(path).unwrap();
+    assert!(repo.save(&mut doc, 20).is_err());
+    assert!(autosave.is_file());
+    assert_eq!(doc, before);
+}
+
+#[test]
 fn repo_crud_size_subdirs_size_migration_save_as_duplicate_and_metadata() {
     let tmp = TempDir::new("repo-crud");
     let mut repo = PresetRepository::open(tmp.path().join("presets")).unwrap();

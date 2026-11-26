@@ -1604,9 +1604,10 @@ fn sqpack_shell_collision_geometry_interior_and_exterior() {
     }
     let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
 
-    // 1) Real interior rooms (Apartment / S / M / L): center valid, pushing into north/east wall triggers snap.
+    // 1) Center and perimeter correction in all five types of real interiors.
     for size in [
         HouseSize::Apartment,
+        HouseSize::FcRoom,
         HouseSize::Small,
         HouseSize::Medium,
         HouseSize::Large,
@@ -1654,7 +1655,8 @@ fn sqpack_shell_collision_geometry_interior_and_exterior() {
             check_shell_fixture_collision(clip_wall, sc).is_colliding(),
             "interior perimeter clip should collide for {size:?}"
         );
-        let snapped = resolve_forced_shell_snap(clip_wall, sc, Some(Vec3::ZERO));
+        let snapped = resolve_forced_shell_snap(clip_wall, sc, Some(Vec3::ZERO))
+            .expect("test placement has a valid correction");
         assert_eq!(
             check_shell_fixture_collision(
                 ShellCollisionCheckInput {
@@ -1724,7 +1726,8 @@ fn sqpack_shell_collision_geometry_interior_and_exterior() {
         check_shell_fixture_collision(inside_house, sc),
         ShellCollisionStatus::Colliding(ShellCollisionReason::InsideSolidVolume)
     );
-    let snapped_house = resolve_forced_shell_snap(inside_house, sc, Some(yard_ok.pos));
+    let snapped_house = resolve_forced_shell_snap(inside_house, sc, Some(yard_ok.pos))
+        .expect("test placement has a valid correction");
     assert_eq!(
         check_shell_fixture_collision(
             ShellCollisionCheckInput {
@@ -1842,7 +1845,8 @@ fn sqpack_exterior_map_range_and_retail_item_radii() {
                 radius: 0.4,
             };
             assert!(check_shell_fixture_collision(on_roof, sc).is_colliding());
-            let snapped = resolve_forced_shell_snap(on_roof, sc, Some(Vec3::new(0.0, 0.0, 10.0)));
+            let snapped = resolve_forced_shell_snap(on_roof, sc, Some(Vec3::new(0.0, 0.0, 10.0)))
+                .expect("test placement has a valid correction");
             assert_eq!(
                 check_shell_fixture_collision(
                     ShellCollisionCheckInput {

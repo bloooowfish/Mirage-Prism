@@ -170,7 +170,10 @@ impl SceneBuilder<'_> {
             0.0
         };
 
-        self.expand_bounds(eval_world, meta.bounds_min, meta.bounds_max);
+        let measure_shell = !is_furniture
+            && ctx.inherited.collect_collision
+            && ctx.inherited.owner == SceneOwner::Shell;
+        self.expand_bounds(eval_world, meta.bounds_min, meta.bounds_max, measure_shell);
         let tag = if obj.name.value.is_empty() {
             tag_prefix.to_string()
         } else {

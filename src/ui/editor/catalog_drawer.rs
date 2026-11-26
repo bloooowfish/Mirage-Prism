@@ -99,7 +99,16 @@ pub fn draw_catalog_drawer(
     if state.catalog.cached_indices.is_empty() {
         draw_catalog_empty_state(ui, state, catalog, scope, lang);
     } else {
-        let active_ghost_id = data.active_ghost.map(|g| g.catalog_id as u16);
+        let active_ghost_id = match (data.active_ghost, data.placement_hint) {
+            (
+                Some(_),
+                Some(super::PlacementHint::Furniture {
+                    scope: source,
+                    catalog_id,
+                }),
+            ) if source == scope => Some(catalog_id),
+            _ => None,
+        };
         let right_clicked = draw_catalog_grid(ui, state, data, catalog, active_ghost_id, commands);
         if let Some((catalog_id, pos)) = right_clicked {
             state.catalog_fav_menu = Some(CatalogFavMenuState {
@@ -946,6 +955,7 @@ pub(crate) fn draw_catalog_grid_entries(
                                 );
                                 if act.clicked {
                                     commands.push(EditorUiCommand::ArmPlacementGhost {
+                                        scope: entry.domain,
                                         catalog_id: entry.catalog_id,
                                         item_id: entry.item_id,
                                     });

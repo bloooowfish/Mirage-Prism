@@ -453,16 +453,19 @@ impl PresetDocument {
         }
     }
 
+    pub fn reserve_ids(&self) -> ReservedIds {
+        ReservedIds {
+            next_object_id: self.next_object_id,
+            next_group_id: self.next_group_id,
+        }
+    }
+
     pub fn allocate_object_id(&mut self) -> ObjectId {
-        let raw = self.next_object_id.max(1);
-        self.next_object_id = raw.saturating_add(1);
-        ObjectId::new(raw).expect("next_object_id >= 1")
+        ObjectId(advance_id(&mut self.next_object_id))
     }
 
     pub fn allocate_group_id(&mut self) -> GroupId {
-        let raw = self.next_group_id.max(1);
-        self.next_group_id = raw.saturating_add(1);
-        GroupId::new(raw).expect("next_group_id >= 1")
+        GroupId(advance_id(&mut self.next_group_id))
     }
 
     pub fn validate_and_sanitize(&mut self) -> Result<()> {
@@ -593,5 +596,32 @@ fn break_group_cycles(groups: &mut [ObjectGroup], valid_ids: &HashSet<GroupId>) 
         } else {
             g.parent_id.filter(|p| valid_ids.contains(p) && *p != g.id)
         };
+    }
+}
+
+/// Stage ID allocations alongside the operations that will consume them.
+pub struct ReservedIds {
+    next_object_id: u64,
+    next_group_id: u64,
+}
+
+fn advance_id(next: &mut u64) -> std::num::NonZeroU64 {
+    let id = std::num::NonZeroU64::new((*next).max(1)).expect("ID is at least one");
+    *next = id.get().saturating_add(1);
+    id
+}
+
+impl ReservedIds {
+    pub fn allocate_object_id(&mut self) -> ObjectId {
+        ObjectId(advance_id(&mut self.next_object_id))
+    }
+
+    pub fn allocate_group_id(&mut self) -> GroupId {
+        GroupId(advance_id(&mut self.next_group_id))
+    }
+
+    pub fn commit(self, doc: &mut PresetDocument) {
+        doc.next_object_id = self.next_object_id;
+        doc.next_group_id = self.next_group_id;
     }
 }

@@ -436,13 +436,11 @@ fn draw_recovery_card_if_any(
                 if theme::toned_button(ui, restore_lbl, ButtonTone::Primary, false, true).clicked()
                 {
                     commands.push(EditorUiCommand::RestoreRecovery(rec.preset_id.clone()));
-                    state.recovery_prompt = None;
                 }
                 if theme::toned_button(ui, discard_lbl, ButtonTone::Secondary, false, true)
                     .clicked()
                 {
                     commands.push(EditorUiCommand::DiscardRecovery(rec.preset_id.clone()));
-                    state.recovery_prompt = None;
                 }
             });
         } else {
@@ -452,13 +450,11 @@ fn draw_recovery_card_if_any(
                 if theme::toned_button(ui, restore_lbl, ButtonTone::Primary, false, true).clicked()
                 {
                     commands.push(EditorUiCommand::RestoreRecovery(rec.preset_id.clone()));
-                    state.recovery_prompt = None;
                 }
                 if theme::toned_button(ui, discard_lbl, ButtonTone::Secondary, false, true)
                     .clicked()
                 {
                     commands.push(EditorUiCommand::DiscardRecovery(rec.preset_id.clone()));
-                    state.recovery_prompt = None;
                 }
             });
         }
@@ -1239,6 +1235,9 @@ fn request_or_prompt_unsaved(
         return;
     }
     match action {
+        PendingUnsavedAction::RestoreRecovery(id) => {
+            commands.push(EditorUiCommand::RestoreRecovery(id))
+        }
         PendingUnsavedAction::NewPreset => {
             let shell = &data.session.document.shell;
             state.open_new_preset_modal(shell.size, shell.district);
@@ -1870,6 +1869,7 @@ fn unsaved_prompt_line(lang: UiLanguage, pending: &PendingUnsavedAction) -> Stri
         UiLanguage::Ko => {
             let action_desc = match pending {
                 PendingUnsavedAction::CloseApp => "프로그램을 종료하기 전에",
+                PendingUnsavedAction::RestoreRecovery(_) => "복구본을 열기 전에",
                 PendingUnsavedAction::NewPreset => "새 프리셋을 만들기 전에",
                 PendingUnsavedAction::OpenPreset(_) => "다른 프리셋을 열기 전에",
                 PendingUnsavedAction::ImportJson => "JSON을 가져오기 전에",
@@ -1880,6 +1880,7 @@ fn unsaved_prompt_line(lang: UiLanguage, pending: &PendingUnsavedAction) -> Stri
         UiLanguage::En => {
             let action_desc = match pending {
                 PendingUnsavedAction::CloseApp => "exiting",
+                PendingUnsavedAction::RestoreRecovery(_) => "restoring the autosave",
                 PendingUnsavedAction::NewPreset => "creating a new preset",
                 PendingUnsavedAction::OpenPreset(_) => "opening another preset",
                 PendingUnsavedAction::ImportJson => "importing JSON",
@@ -1890,6 +1891,7 @@ fn unsaved_prompt_line(lang: UiLanguage, pending: &PendingUnsavedAction) -> Stri
         UiLanguage::Ja => {
             let action_desc = match pending {
                 PendingUnsavedAction::CloseApp => "終了する前に",
+                PendingUnsavedAction::RestoreRecovery(_) => "自動保存を復元する前に",
                 PendingUnsavedAction::NewPreset => "新規プリセット作成前に",
                 PendingUnsavedAction::OpenPreset(_) => "別のプリセットを開く前に",
                 PendingUnsavedAction::ImportJson => "JSON インポート前に",

@@ -18,7 +18,10 @@ use crate::editor::makeplace::PresetInput;
 use crate::editor::scene_adapter::preset_from_full_estate;
 use crate::scene::ids::{HouseSize, HousingDistrict, ZoneScope};
 
+mod recovery;
+
 const INDEX_FILE: &str = "index.json";
+const INDEX_STALE: &str = ".index-outdated";
 const AUTOSAVE_DIR: &str = "autosave";
 const TRASH_DIR: &str = "trash";
 const PRESET_EXT: &str = ".json";
@@ -132,16 +135,12 @@ struct PresetIndexFile {
     entries: Vec<PresetSummary>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct RecoverySnapshotFile {
-    autosaved_at_unix: u64,
-    document: PresetDocument,
-}
-
 #[derive(Debug)]
 pub struct PresetRepository {
     root: PathBuf,
     entries: HashMap<PresetId, PresetSummary>,
+    autosave_generation: String,
+    index_warning: Option<String>,
 }
 
 impl PresetRepository {
@@ -151,6 +150,8 @@ impl PresetRepository {
         let mut repo = Self {
             root,
             entries: HashMap::new(),
+            autosave_generation: recovery::generation(),
+            index_warning: None,
         };
         repo.refresh_index()?;
         Ok(repo)
@@ -180,13 +181,22 @@ impl PresetRepository {
             .collect();
 
         let disk_files = scan_preset_files(&self.root)?;
+        let stale_dirs: Vec<_> = HouseSize::ALL
+            .iter()
+            .map(|size| self.root.join(size.dir_name()))
+            .chain(std::iter::once(self.root.clone()))
+            .filter(|dir| dir.join(INDEX_STALE).exists())
+            .collect();
         let mut next = HashMap::with_capacity(disk_files.len());
-        let mut dirty_index = disk_files.len() != cached_by_rel.len();
+        let mut dirty_index = !stale_dirs.is_empty() || disk_files.len() != cached_by_rel.len();
 
         for (rel, path, len, mtime) in disk_files {
             if let Some(prev) = cached_by_rel.remove(&rel)
                 && prev.file_len == len
                 && prev.mtime_unix == mtime
+                && !stale_dirs
+                    .iter()
+                    .any(|dir| path.parent() == Some(dir.as_path()))
             {
                 next.insert(prev.id.clone(), prev);
                 continue;
@@ -198,7 +208,14 @@ impl PresetRepository {
         }
         self.entries = next;
         if dirty_index {
-            self.write_index()?;
+            match self.write_index() {
+                Ok(()) => {
+                    for dir in stale_dirs {
+                        let _ = fs::remove_file(dir.join(INDEX_STALE));
+                    }
+                }
+                Err(err) => self.record_index_warning(err),
+            }
         }
         Ok(())
     }
@@ -298,19 +315,54 @@ impl PresetRepository {
         catalog: Option<&HousingCatalog>,
         now_unix: u64,
     ) -> Result<PathBuf> {
-        doc.validate_and_sanitize()?;
-        if doc.meta.created_at_unix == 0 {
-            doc.meta.created_at_unix = now_unix;
+        let target = self.save_body(doc, catalog, now_unix)?;
+        if let Err(err) = self.write_index() {
+            // A replaced JSON can have the old length and the same filesystem timestamp.
+            if let Some(parent) = target.parent()
+                && let Err(mark_err) = fs::write(parent.join(INDEX_STALE), b"")
+            {
+                eprintln!(
+                    "[mirage-prism] marking {} for index repair failed: {mark_err}",
+                    parent.display()
+                );
+            }
+            self.record_index_warning(err);
+        } else {
+            self.index_warning = None;
         }
-        doc.meta.updated_at_unix = now_unix;
+        Ok(target)
+    }
 
-        let target = self.preset_path_for(&doc.meta.id, doc.shell.size);
+    pub(crate) fn take_index_warning(&mut self) -> Option<String> {
+        self.index_warning.take()
+    }
+
+    fn record_index_warning(&mut self, err: anyhow::Error) {
+        let message = format!("{}: {err:#}", self.root.join(INDEX_FILE).display());
+        eprintln!("[mirage-prism] preset index update failed: {message}");
+        self.index_warning = Some(message);
+    }
+
+    fn save_body(
+        &mut self,
+        doc: &mut PresetDocument,
+        catalog: Option<&HousingCatalog>,
+        now_unix: u64,
+    ) -> Result<PathBuf> {
+        let mut proposed = doc.clone();
+        proposed.validate_and_sanitize()?;
+        if proposed.meta.created_at_unix == 0 {
+            proposed.meta.created_at_unix = now_unix;
+        }
+        proposed.meta.updated_at_unix = now_unix;
+        let target = self.preset_path_for(&proposed.meta.id, proposed.shell.size);
         let old_path = self
             .entries
             .get(&doc.meta.id)
             .map(|s| self.root.join(&s.relative_path));
-        let json = encode_preset_json(doc, catalog)?;
+        let json = encode_preset_json(&proposed, catalog)?;
         write_atomic(&target, json.as_bytes())?;
+        *doc = proposed;
         if let Some(prev) = old_path
             && prev != target
             && prev.exists()
@@ -322,14 +374,13 @@ impl PresetRepository {
             let _ = fs::remove_file(legacy_same_size);
         }
 
-        let _ = self.discard_recovery(&doc.meta.id);
+        let _ = self.clear_current_autosave(&doc.meta.id);
         let (len, mtime) = file_len_mtime(&target);
         let rel = rel_string(&self.root, &target);
         self.entries.insert(
             doc.meta.id.clone(),
             PresetSummary::from_doc(doc, rel, len, mtime),
         );
-        self.write_index()?;
         Ok(target)
     }
 
@@ -426,7 +477,12 @@ impl PresetRepository {
         };
         fs::rename(&src, &dst)
             .with_context(|| format!("Moving preset {} to trash", src.display()))?;
-        let _ = self.discard_recovery(id);
+        if let Err(err) = self.clear_all_recoveries(id) {
+            eprintln!(
+                "[mirage-prism] recovery cleanup for {} failed: {err:#}",
+                id.as_str()
+            );
+        }
         self.entries.remove(id);
         self.write_index()?;
         Ok(TrashEntry {
@@ -518,38 +574,6 @@ impl PresetRepository {
         Ok(removed)
     }
 
-    pub fn write_autosave(&self, doc: &PresetDocument, now_unix: u64) -> Result<PathBuf> {
-        let path = self.autosave_path(&doc.meta.id);
-        let snap = RecoverySnapshotFile {
-            autosaved_at_unix: now_unix,
-            document: doc.clone(),
-        };
-        let bytes = serde_json::to_vec(&snap)?;
-        write_atomic(&path, &bytes)?;
-        Ok(path)
-    }
-
-    pub fn check_recovery(&self, id: &PresetId) -> Option<RecoveryEntry> {
-        let path = self.autosave_path(id);
-        let raw = fs::read(&path).ok()?;
-        let mut snap: RecoverySnapshotFile = serde_json::from_slice(&raw).ok()?;
-        snap.document.validate_and_sanitize().ok()?;
-        let saved_updated = self.entries.get(id).map(|e| e.updated_at_unix).unwrap_or(0);
-        (snap.autosaved_at_unix >= saved_updated).then_some(RecoveryEntry {
-            id: id.clone(),
-            autosaved_at_unix: snap.autosaved_at_unix,
-            document: snap.document,
-        })
-    }
-
-    pub fn discard_recovery(&self, id: &PresetId) -> Result<()> {
-        let path = self.autosave_path(id);
-        if path.exists() {
-            fs::remove_file(path)?;
-        }
-        Ok(())
-    }
-
     pub fn import_world_db(
         &mut self,
         db_path: &Path,
@@ -603,7 +627,8 @@ impl PresetRepository {
         }
         doc.meta.source = Some(PresetSource::ImportedFile);
         let target = self.preset_path_for(&doc.meta.id, doc.shell.size);
-        if let Err(err) = self.save_with_catalog(doc, catalog, now_unix) {
+        self.save_body(doc, catalog, now_unix)?;
+        if let Err(err) = self.write_index() {
             if self.entries.remove(&doc.meta.id).is_some() {
                 fs::remove_file(&target).with_context(|| {
                     format!("Rolling back import {} after {err:#}", target.display())

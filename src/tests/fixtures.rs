@@ -2,6 +2,8 @@ use crate::cli::{DEFAULT_DB_PATH, DEFAULT_GAME_DIR};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+pub(crate) static NATIVE_WINDOW_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn fixture_path(slot: &'static OnceLock<PathBuf>, name: &str, default: &str) -> &'static Path {
     slot.get_or_init(|| {
         std::env::var_os(name)

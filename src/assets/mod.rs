@@ -209,15 +209,17 @@ pub struct VaseFlowerEntry {
     pub color_idx: u8,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct YardCatalogEntry {
+    pub model_key: u16,
+    pub item_id: u32,
+}
+
 #[derive(Clone, Debug)]
 pub struct FurnitureCatalogEntry {
     pub model_key: u16,
     pub usage_type: u8,
     pub usage_parameter: u32,
-    #[expect(
-        dead_code,
-        reason = "Keep the source item ID with the furniture catalog row."
-    )]
     pub item_id: u32,
 }
 
@@ -793,7 +795,7 @@ pub struct GameAssets {
     scene_mtrl_manifest: Vec<SceneMtrlManifestEntry>,
     pub territory_bg: HashMap<u16, String>,
     pub furniture: HashMap<u16, FurnitureCatalogEntry>,
-    pub yard_objects: HashMap<u16, u16>,
+    pub yard_objects: HashMap<u16, YardCatalogEntry>,
     pub interior_fixtures: HashMap<u32, InteriorFixtureEntry>,
     pub exterior_fixtures: HashMap<u32, ExteriorFixtureEntry>,
     pub aquarium_fish: HashMap<u32, AquariumFishEntry>,
@@ -1130,7 +1132,13 @@ impl GameAssets {
             let model_key = field_u16(row.columns.first()).unwrap_or(0);
             if model_key > 0 {
                 let catalog_id = (row_id & 0xFFFF) as u16;
-                self.yard_objects.insert(catalog_id, model_key);
+                self.yard_objects.insert(
+                    catalog_id,
+                    YardCatalogEntry {
+                        model_key,
+                        item_id: field_u32(row.columns.get(6)).unwrap_or(0),
+                    },
+                );
             }
         }
         Ok(())
@@ -1227,6 +1235,22 @@ impl GameAssets {
         self.exists(&entry.path).then(|| entry.path.clone())
     }
 
+    pub fn housing_item_id(
+        &self,
+        scope: crate::scene::ids::ZoneScope,
+        catalog_id: u16,
+    ) -> Option<u32> {
+        match scope {
+            crate::scene::ids::ZoneScope::Interior => {
+                self.furniture.get(&catalog_id).map(|f| f.item_id)
+            }
+            crate::scene::ids::ZoneScope::Exterior => self
+                .yard_objects
+                .get(&catalog_id)
+                .map(|entry| entry.item_id),
+        }
+    }
+
     pub fn furniture_sgb_path(&self, catalog_id: u16) -> Option<String> {
         self.furniture
             .get(&catalog_id)
@@ -1236,8 +1260,7 @@ impl GameAssets {
     pub fn yard_object_sgb_path(&self, catalog_id: u16) -> Option<String> {
         self.yard_objects
             .get(&catalog_id)
-            .copied()
-            .map(yard_sgb_path)
+            .map(|entry| yard_sgb_path(entry.model_key))
     }
 
     pub fn resolve_custom_material(

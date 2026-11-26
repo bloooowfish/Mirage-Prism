@@ -8,6 +8,8 @@ pub mod history;
 pub mod interchange;
 pub mod makeplace;
 pub mod picking;
+mod placement_bounds;
+mod placement_snap;
 pub mod repo;
 pub mod scene_adapter;
 pub mod selection;
@@ -73,6 +75,12 @@ impl EditorSession {
             budget_policy: BudgetPolicy::SoftWarn,
             snap: SnapSettings::default(),
         }
+    }
+
+    pub fn from_recovery(document: PresetDocument) -> Self {
+        let mut session = Self::new(document);
+        session.history.forget_saved_baseline();
+        session
     }
 
     /// Switches `active_scope` without pushing an undo transaction or dirtying the document,
@@ -147,7 +155,8 @@ impl EditorSession {
     ) -> Result<(ObjectId, Vec<SceneDelta>)> {
         let scope = self.active_scope();
         self.check_spawn_budget(scope, 1)?;
-        let id = self.document.allocate_object_id();
+        let mut reserved = self.document.reserve_ids();
+        let id = reserved.allocate_object_id();
         let obj = PlacedObject {
             id,
             catalog_id,
@@ -166,6 +175,7 @@ impl EditorSession {
                 objects: vec![obj],
             }],
         )?;
+        reserved.commit(&mut self.document);
         self.selection.apply(&[id], SelectionMode::Replace);
         self.history.set_last_selection_after(&self.selection);
         Ok((id, deltas))
@@ -211,8 +221,14 @@ impl EditorSession {
         now_ms: u64,
     ) -> Result<Vec<SceneDelta>> {
         let scope = self.active_scope();
+        anyhow::ensure!(
+            payload.source_scope == scope,
+            "Cannot paste {:?} furniture into {scope:?}",
+            payload.source_scope
+        );
         self.check_spawn_budget(scope, payload.objects.len())?;
-        let (objects, groups) = instantiate_from_payload(&mut self.document, payload, offset);
+        let mut reserved = self.document.reserve_ids();
+        let (objects, groups) = instantiate_from_payload(&mut reserved, payload, offset);
         let new_ids: Vec<ObjectId> = objects.iter().map(|o| o.id).collect();
         let mut ops: Vec<EditOp> = groups
             .into_iter()
@@ -227,6 +243,7 @@ impl EditorSession {
             now_ms,
             ops,
         )?;
+        reserved.commit(&mut self.document);
         self.selection.apply(&new_ids, SelectionMode::Replace);
         self.history.set_last_selection_after(&self.selection);
         Ok(deltas)
@@ -253,6 +270,7 @@ impl EditorSession {
         transforms: &[Transform3D],
         now_ms: u64,
     ) -> Result<(Vec<ObjectId>, Option<GroupId>, Vec<SceneDelta>)> {
+        design.require_scope(self.active_scope())?;
         if design.items.is_empty() {
             bail!("Cannot spawn an empty custom design");
         }
@@ -265,11 +283,12 @@ impl EditorSession {
         let scope = self.active_scope();
         self.check_spawn_budget(scope, design.items.len())?;
 
-        let created_group_id = (design.items.len() >= 2).then(|| self.document.allocate_group_id());
+        let mut reserved = self.document.reserve_ids();
+        let created_group_id = (design.items.len() >= 2).then(|| reserved.allocate_group_id());
         let mut spawned_ids = Vec::with_capacity(design.items.len());
         let mut objects = Vec::with_capacity(design.items.len());
         for (item, &tf) in design.items.iter().zip(transforms.iter()) {
-            let id = self.document.allocate_object_id();
+            let id = reserved.allocate_object_id();
             spawned_ids.push(id);
             objects.push(PlacedObject {
                 id,
@@ -307,6 +326,7 @@ impl EditorSession {
             now_ms,
             ops,
         )?;
+        reserved.commit(&mut self.document);
         self.selection.apply(&spawned_ids, SelectionMode::Replace);
         self.history.set_last_selection_after(&self.selection);
         Ok((spawned_ids, created_group_id, deltas))
@@ -485,7 +505,8 @@ impl EditorSession {
         if ids.is_empty() {
             return Ok(None);
         }
-        let gid = self.document.allocate_group_id();
+        let mut reserved = self.document.reserve_ids();
+        let gid = reserved.allocate_group_id();
         let group = ObjectGroup {
             id: gid,
             name,
@@ -516,6 +537,7 @@ impl EditorSession {
                 },
             ],
         )?;
+        reserved.commit(&mut self.document);
         Ok(Some(gid))
     }
 
@@ -682,13 +704,17 @@ impl EditorSession {
         merge: bool,
         now_ms: u64,
     ) -> Result<Vec<SceneDelta>> {
+        let changes = command::AtmospherePatch::between(self.document.atmosphere, atmosphere);
+        if changes == command::AtmospherePatch::default() {
+            return Ok(Vec::new());
+        }
         self.history.execute(
             &mut self.document,
             &self.selection,
             "Adjust atmosphere",
-            merge.then_some(MergeKey::Atmosphere),
+            merge.then(|| changes.merge_key()),
             now_ms,
-            vec![EditOp::SetAtmosphere { atmosphere }],
+            vec![EditOp::SetAtmosphere { changes }],
         )
     }
 

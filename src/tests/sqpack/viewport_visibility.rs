@@ -1,5 +1,8 @@
 use anyhow::Result;
 
+#[path = "placement_snap.rs"]
+mod placement_snap;
+
 use super::*;
 use crate::editor::document::{PlacedObject, PresetDocument};
 use crate::editor::repo::PresetRepository;
@@ -172,6 +175,9 @@ fn sqpack_758_viewport_visibility_matches_mouse_input_and_editor_overlays() -> R
         ..Default::default()
     };
     renderer.render(&camera, options)?;
+    let _class = crate::tests::fixtures::NATIVE_WINDOW_TEST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let window = NativeWindow::create_with_mode(256, 144, false, (256, 144))?;
     let mut ui = UiOverlay::new(renderer.present_ui_targets().0)?;
     let stamp = std::time::SystemTime::now()
@@ -202,4 +208,282 @@ fn sqpack_758_viewport_visibility_matches_mouse_input_and_editor_overlays() -> R
     renderer.finish_gpu()?;
     std::fs::remove_dir_all(root)?;
     Ok(())
+}
+
+#[test]
+fn stage2_sqpack_context_switch_publishes_ghost_and_hit_reset_only_on_success() -> Result<()> {
+    use crate::window::editor_bridge::CommandDispatchEnv;
+    if !game_dir().exists() {
+        return Ok(());
+    }
+    let mut assets = GameAssets::open(game_dir())?;
+    let mut doc = PresetDocument::default();
+    doc.shell.size = HouseSize::Small;
+    doc.shell.territory_override = Some(342);
+    let scene = Scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
+    let mut renderer = Renderer::new_interactive(None, 176, 96, &mut assets, &scene)?;
+    let _class = crate::tests::fixtures::NATIVE_WINDOW_TEST
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let window = NativeWindow::create_with_mode(176, 96, false, (176, 96))?;
+    let mut ui = UiOverlay::new(renderer.present_ui_targets().0)?;
+    let mut camera = Camera::look_at(Vec3::new(0.0, 2.0, 4.0), Vec3::ZERO);
+    let mut options = RenderOptions::default();
+    let mut settings = AppSettings::default();
+    let root = std::env::temp_dir().join(format!(
+        "mirage-stage2-context-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    let repo = PresetRepository::open(root.clone())?;
+    let mut editor = EditorRuntime::new(&assets, repo, doc, None, 176, 96, &settings);
+    let other = editor.repo.create_blank(
+        "Other".into(),
+        HouseSize::Small,
+        editor.session.document.shell.district,
+        5,
+    )?;
+    let mut dispatch = |editor: &mut EditorRuntime, cmd| {
+        editor.dispatch_ui_commands(
+            vec![cmd],
+            CommandDispatchEnv {
+                hwnd: window.hwnd,
+                drag: &DragState::default(),
+                renderer: &mut renderer,
+                assets: &mut assets,
+                camera: &mut camera,
+                options: &mut options,
+                limit_inactive_fps: &mut false,
+                settings: &mut settings,
+                settings_save_now: &mut false,
+                pending_window_cmd: &mut None,
+                ui: &mut ui,
+                quit: &mut false,
+            },
+        );
+    };
+    let (failed_preserved, switched_clean, resized_clean) =
+        verify_pointer_transition(&mut editor, &mut dispatch, &other.meta.id)?;
+    verify_design_history_and_resume(&mut editor, &mut dispatch)?;
+    let mut state = crate::window::WindowState {
+        quit: false,
+        window_active: true,
+        limit_inactive_fps: false,
+        size_explicit: true,
+        camera,
+        sprint: Default::default(),
+        options,
+        settings_writer: crate::window::SettingsWriter::new(&settings, false),
+        settings,
+        previous_window: (false, None),
+        settings_save_now: false,
+        screenshot_requested: false,
+        pending_window_cmd: None,
+        ui,
+        editor,
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        pair_capture_requested: false,
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        debug_compare: crate::debug_compare::DebugCompareState::new(
+            renderer.present_ui_targets().0,
+            Default::default(),
+        )?,
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        pending_dropped_ref: None,
+    };
+    verify_context_shortcuts(&mut state, &window, &mut renderer, &mut assets);
+
+    renderer.finish_gpu()?;
+    std::fs::remove_dir_all(root)?;
+    assert!(
+        failed_preserved && switched_clean && resized_clean,
+        "failed transition retained state={failed_preserved}, successful open cleared UI resume/hits={switched_clean}, SetShellSizeDistrict cleared ghost={resized_clean}"
+    );
+    Ok(())
+}
+
+fn verify_pointer_transition(
+    editor: &mut EditorRuntime,
+    dispatch: &mut impl FnMut(&mut EditorRuntime, crate::ui::editor::EditorUiCommand),
+    other: &crate::editor::document::PresetId,
+) -> Result<(bool, bool, bool)> {
+    use crate::scene::ids::ZoneScope;
+    use crate::ui::editor::EditorUiCommand;
+    let arm = || EditorUiCommand::ArmPlacementGhost {
+        scope: ZoneScope::Interior,
+        catalog_id: 1,
+        item_id: 6601,
+    };
+    dispatch(editor, arm());
+    assert!(editor.active_ghost().is_some());
+    let hit = ObjectId::new(1).unwrap();
+    editor.last_click_hits.push(hit);
+    editor.ui_state.outliner.last_clicked_id = Some(hit);
+    editor
+        .session
+        .history
+        .begin_gesture("in progress", &editor.session.selection)?;
+    let document = editor.session.document.clone();
+    dispatch(editor, EditorUiCommand::SetActiveScope(ZoneScope::Exterior));
+    let failed_preserved = editor.active_ghost().is_some()
+        && editor.session.document == document
+        && editor.ui_state.outliner.last_clicked_id == Some(hit)
+        && editor.last_click_hits == [hit];
+    editor
+        .session
+        .history
+        .cancel_gesture(&mut editor.session.document, &mut editor.session.selection)?;
+    dispatch(editor, arm());
+    editor.arbitrator.handle(ArbitrationEvent::MouseDown {
+        btn: MouseBtn::Left,
+        px: [10.0; 2],
+        mods: KeyMods::default(),
+        ui_wants_pointer: true,
+        gizmo_hit: None,
+        object_hit: None,
+        orbit_pivot: [0.0; 3],
+        orbit_distance: 5.0,
+    });
+    dispatch(editor, EditorUiCommand::OpenPreset(other.clone()));
+    assert_eq!(editor.session.document.meta.id, *other);
+    let effects = editor.arbitrator.handle(ArbitrationEvent::MouseUp {
+        btn: MouseBtn::Left,
+        px: [10.0; 2],
+        mods: KeyMods::default(),
+    });
+    let switched_clean = editor.active_ghost().is_none()
+        && editor.ui_state.outliner.last_clicked_id.is_none()
+        && editor.last_click_hits.is_empty()
+        && !effects
+            .iter()
+            .any(|effect| matches!(effect, ArbitrationEffect::GhostResume(_)));
+    dispatch(editor, arm());
+    let district = editor.session.document.shell.district;
+    dispatch(
+        editor,
+        EditorUiCommand::SetShellSizeDistrict {
+            size: HouseSize::Apartment,
+            district,
+        },
+    );
+    let resized_clean = editor.session.document.shell.size == HouseSize::Apartment
+        && editor.active_ghost().is_none();
+    Ok((failed_preserved, switched_clean, resized_clean))
+}
+
+fn verify_design_history_and_resume(
+    editor: &mut EditorRuntime,
+    dispatch: &mut impl FnMut(&mut EditorRuntime, crate::ui::editor::EditorUiCommand),
+) -> Result<()> {
+    use crate::editor::designs::build_design_from_objects;
+    use crate::editor::document::PresetId;
+    use crate::scene::ids::ZoneScope;
+    use crate::ui::editor::EditorUiCommand;
+    let obj = PlacedObject {
+        catalog_id: 1,
+        item_id: 6601,
+        ..Default::default()
+    };
+    let mut design = build_design_from_objects(
+        PresetId::new("indoor-chair")?,
+        "Chair".into(),
+        ZoneScope::Interior,
+        &[obj],
+        1,
+    )?;
+    editor.design_repo.save(&design)?;
+    let valid = design.id.clone();
+    design.id = PresetId::new("mismatched")?;
+    design.items[0].item_id = 6686;
+    editor.design_repo.save(&design)?;
+    dispatch(editor, EditorUiCommand::ArmDesignGhost(design.id.clone()));
+    assert!(editor.active_ghost().is_none());
+    design.id = PresetId::new("yard-furniture")?;
+    design.scope = ZoneScope::Exterior;
+    editor.design_repo.save(&design)?;
+    dispatch(editor, EditorUiCommand::ArmDesignGhost(design.id));
+    assert!(editor.active_ghost().is_none());
+    dispatch(editor, EditorUiCommand::ArmDesignGhost(valid.clone()));
+    assert!(editor.active_ghost().is_some());
+    for (undo, expected) in [(true, HouseSize::Small), (false, HouseSize::Apartment)] {
+        dispatch(editor, EditorUiCommand::ArmDesignGhost(valid.clone()));
+        editor.arbitrator.handle(ArbitrationEvent::MouseDown {
+            btn: MouseBtn::Middle,
+            px: [10.0; 2],
+            mods: KeyMods::default(),
+            ui_wants_pointer: false,
+            gizmo_hit: None,
+            object_hit: None,
+            orbit_pivot: [0.0; 3],
+            orbit_distance: 5.0,
+        });
+        dispatch(
+            editor,
+            if undo {
+                EditorUiCommand::Undo
+            } else {
+                EditorUiCommand::Redo
+            },
+        );
+        assert_eq!(editor.session.document.shell.size, expected);
+        let effects = editor.arbitrator.handle(ArbitrationEvent::MouseUp {
+            btn: MouseBtn::Middle,
+            px: [10.0; 2],
+            mods: KeyMods::default(),
+        });
+        assert!(
+            editor.active_ghost().is_none()
+                && !effects
+                    .iter()
+                    .any(|effect| matches!(effect, ArbitrationEffect::GhostResume(_)))
+        );
+        assert!(editor.designs.iter().any(|d| d.id == valid));
+    }
+    Ok(())
+}
+
+fn verify_context_shortcuts(
+    state: &mut crate::window::WindowState,
+    window: &NativeWindow,
+    renderer: &mut Renderer,
+    assets: &mut GameAssets,
+) {
+    use crate::ui::editor::EditorUiCommand;
+    use crate::window::{actions, frame, wndproc::InputEvent};
+    for (key, shift, expected) in [
+        (b'Z', false, HouseSize::Small),
+        (b'Y', false, HouseSize::Apartment),
+        (b'Z', false, HouseSize::Small),
+        (b'Z', true, HouseSize::Apartment),
+    ] {
+        let id = crate::editor::document::PresetId::new("indoor-chair").unwrap();
+        frame::dispatch_editor_commands(
+            state,
+            window,
+            renderer,
+            assets,
+            vec![EditorUiCommand::ArmDesignGhost(id)],
+        );
+        state.editor.designs.clear();
+        state.camera.pos.x += 42.0;
+        for down in [true, false] {
+            actions::apply(
+                state,
+                window,
+                renderer,
+                assets,
+                InputEvent::Key {
+                    vk: u16::from(key),
+                    down,
+                    repeat: false,
+                    modifiers: [shift, true, false],
+                },
+            );
+        }
+        assert_eq!(state.editor.session.document.shell.size, expected);
+        assert!(state.editor.active_ghost().is_none() && !state.editor.designs.is_empty());
+        assert_eq!(state.camera.pos, Camera::default().pos);
+    }
 }

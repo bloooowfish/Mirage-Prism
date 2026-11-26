@@ -1,5 +1,6 @@
 use glam::{Vec2, Vec3};
 
+use super::placement_bounds::{PLACEMENT, PlacementBounds};
 use crate::assets::pcb::{PCB_MAT_FLOOR, PCB_MAT_OBSTACLE, PCB_MAT_WALL};
 use crate::catalog::types::PlacementCategory;
 use crate::editor::document::Transform3D;
@@ -14,10 +15,7 @@ const RETAIL_CROSS_RAY_HEIGHT_Y: f32 = 0.20;
 const DOWN_RAY_OFFSET_Y: f32 = 0.05;
 const DOWN_RAY_MAX_DIST: f32 = 24.0;
 const INSIDE_RAY_MAX_DIST: f32 = 24.0;
-const EXTERIOR_MAX_ABS_Y: f32 = 7.0;
 const FLOOR_SINK_TOL_Y: f32 = 0.05;
-const BOUNDS_TOL_XZ: f32 = 0.05;
-const BOUNDS_TOL_Y: f32 = 0.05;
 const SNAP_CLEARANCE_MARGIN: f32 = 0.03;
 const WALL_ATTACH_OFFSET: f32 = 0.02;
 const WALL_SEARCH_MAX_DIST: f32 = 4.0;
@@ -67,6 +65,56 @@ impl ShellCollisionStatus {
     }
 }
 
+/// Preserve a design's relative layout when a shared translation fits every item.
+/// Otherwise each item needs a verified individual position before the design can be placed.
+pub(crate) fn plan_design_shell_snap(
+    inputs: &[ShellCollisionCheckInput],
+    shell: &ShellCollisionData,
+    anchor: Vec3,
+) -> Option<Vec<Transform3D>> {
+    let mut individual = Vec::with_capacity(inputs.len());
+    let mut largest_delta = Vec3::ZERO;
+    for &input in inputs {
+        let raw = Transform3D {
+            pos: input.pos.to_array(),
+            rotation_rad: input.yaw_rad,
+        };
+        if !check_shell_fixture_collision(input, shell).is_colliding() {
+            individual.push(Some(raw));
+            continue;
+        }
+        let verified = resolve_forced_shell_snap(input, shell, Some(anchor));
+        if let Some(tf) = verified {
+            let delta = Vec3::from_array(tf.pos) - input.pos;
+            if delta.length_squared() > largest_delta.length_squared() {
+                largest_delta = delta;
+            }
+        }
+        individual.push(verified);
+    }
+    if largest_delta != Vec3::ZERO {
+        let shifted: Option<Vec<_>> = inputs
+            .iter()
+            .map(|&input| {
+                let candidate = ShellCollisionCheckInput {
+                    pos: input.pos + largest_delta,
+                    ..input
+                };
+                (!check_shell_fixture_collision(candidate, shell).is_colliding()).then_some(
+                    Transform3D {
+                        pos: candidate.pos.to_array(),
+                        rotation_rad: candidate.yaw_rad,
+                    },
+                )
+            })
+            .collect();
+        if shifted.is_some() {
+            return shifted;
+        }
+    }
+    individual.into_iter().collect()
+}
+
 /// Retail `ffxiv_dx11.exe` `sub_14072F530` collision radius: `fminf(half_x, half_z)`.
 pub fn compute_item_collision_radius(bounds_min: Vec3, bounds_max: Vec3) -> f32 {
     if !bounds_min.is_finite()
@@ -92,75 +140,6 @@ fn clamp_radius(r: f32) -> f32 {
     } else {
         DEFAULT_ITEM_COLLISION_RADIUS
     }
-}
-
-pub fn resolve_shell_bounds(
-    scope: ZoneScope,
-    size: HouseSize,
-    shell: &ShellCollisionData,
-) -> (Vec3, Vec3) {
-    match scope {
-        ZoneScope::Interior => {
-            if shell.has_placeable_bounds {
-                let tol = Vec3::new(BOUNDS_TOL_XZ, BOUNDS_TOL_Y, BOUNDS_TOL_XZ);
-                return (
-                    shell.placeable_bounds_min - tol,
-                    shell.placeable_bounds_max + tol,
-                );
-            }
-            let (bmin, bmax) = match size {
-                HouseSize::Apartment | HouseSize::FcRoom => {
-                    (Vec3::new(-6.5, -1.0, -8.5), Vec3::new(6.5, 6.5, 8.5))
-                }
-                HouseSize::Small => (Vec3::new(-10.0, -7.5, -10.0), Vec3::new(10.0, 6.5, 14.5)),
-                HouseSize::Medium => (Vec3::new(-14.5, -8.5, -10.0), Vec3::new(14.5, 12.5, 10.0)),
-                HouseSize::Large => (Vec3::new(-22.0, -9.5, -18.0), Vec3::new(22.0, 14.5, 16.0)),
-            };
-            let tol = Vec3::new(BOUNDS_TOL_XZ, BOUNDS_TOL_Y, BOUNDS_TOL_XZ);
-            (bmin - tol, bmax + tol)
-        }
-        ZoneScope::Exterior => {
-            if let Some((rmin, rmax)) = shell.plot_range_bounds() {
-                return (
-                    Vec3::new(rmin.x, -EXTERIOR_MAX_ABS_Y, rmin.z),
-                    Vec3::new(rmax.x, EXTERIOR_MAX_ABS_Y, rmax.z),
-                );
-            }
-            if shell.has_placeable_bounds {
-                return (
-                    Vec3::new(
-                        shell.placeable_bounds_min.x - BOUNDS_TOL_XZ,
-                        -EXTERIOR_MAX_ABS_Y,
-                        shell.placeable_bounds_min.z - BOUNDS_TOL_XZ,
-                    ),
-                    Vec3::new(
-                        shell.placeable_bounds_max.x + BOUNDS_TOL_XZ,
-                        EXTERIOR_MAX_ABS_Y,
-                        shell.placeable_bounds_max.z + BOUNDS_TOL_XZ,
-                    ),
-                );
-            }
-            let (half_x, half_z) = match size {
-                HouseSize::Small => (12.0, 12.0),
-                HouseSize::Medium => (16.0, 16.0),
-                HouseSize::Large => (20.0, 24.0),
-                HouseSize::Apartment | HouseSize::FcRoom => (0.0, 0.0),
-            };
-            (
-                Vec3::new(-half_x, -EXTERIOR_MAX_ABS_Y, -half_z),
-                Vec3::new(half_x, EXTERIOR_MAX_ABS_Y, half_z),
-            )
-        }
-    }
-}
-
-fn in_bounds(pos: Vec3, (bmin, bmax): (Vec3, Vec3)) -> bool {
-    pos.x >= bmin.x
-        && pos.x <= bmax.x
-        && pos.y >= bmin.y
-        && pos.y <= bmax.y
-        && pos.z >= bmin.z
-        && pos.z <= bmax.z
 }
 
 fn check_floor_and_ceiling_support(
@@ -283,14 +262,8 @@ pub fn check_shell_fixture_collision(
     if !input.pos.is_finite() || !input.yaw_rad.is_finite() {
         return ShellCollisionStatus::Colliding(ShellCollisionReason::InvalidTransform);
     }
-    let bounds = resolve_shell_bounds(input.scope, input.size, shell);
-    if !in_bounds(input.pos, bounds) {
-        return ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds);
-    }
-    if input.scope == ZoneScope::Exterior
-        && !shell.plot_ranges.is_empty()
-        && !shell.contains_in_plot_range(input.pos)
-    {
+    let bounds = PlacementBounds::resolve(input.scope, input.size, Some(shell), PLACEMENT);
+    if !bounds.contains(input.pos) {
         return ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds);
     }
     if shell.is_empty() {
@@ -368,7 +341,12 @@ fn rescue_floor_y(
         })
         .min_by(|a, b| (a - target_y).abs().total_cmp(&(b - target_y).abs()))?;
     if is_wall_mounted {
-        let wall_y = (best_floor + 1.0).clamp(best_floor + 0.1, bounds.1.y - 0.1);
+        let min = best_floor + 0.1;
+        let max = bounds.1.y - 0.1;
+        if min > max {
+            return None;
+        }
+        let wall_y = (best_floor + 1.0).clamp(min, max);
         Some(wall_y)
     } else {
         Some(best_floor)
@@ -604,7 +582,7 @@ pub fn resolve_forced_shell_snap(
     input: ShellCollisionCheckInput,
     shell: &ShellCollisionData,
     anchor_hint: Option<Vec3>,
-) -> Transform3D {
+) -> Option<Transform3D> {
     let sanitized_yaw = if input.yaw_rad.is_finite() {
         input.yaw_rad
     } else {
@@ -627,13 +605,14 @@ pub fn resolve_forced_shell_snap(
         );
     }
     if check_shell_fixture_collision(clean_in, shell) == ShellCollisionStatus::Ok {
-        return Transform3D {
+        return Some(Transform3D {
             pos: clean_in.pos.to_array(),
             rotation_rad: sanitized_yaw,
-        };
+        });
     }
 
-    let bounds = resolve_shell_bounds(clean_in.scope, clean_in.size, shell);
+    let bounds =
+        PlacementBounds::resolve(clean_in.scope, clean_in.size, Some(shell), PLACEMENT).extents;
     let is_wall = clean_in.category == PlacementCategory::WallMounted;
     let margin = if is_wall {
         0.0
@@ -664,7 +643,7 @@ pub fn resolve_forced_shell_snap(
                 shell,
             )
         }) {
-            return tf;
+            return Some(tf);
         }
     }
 
@@ -675,10 +654,10 @@ pub fn resolve_forced_shell_snap(
         };
         match check_shell_fixture_collision(cur_in, shell) {
             ShellCollisionStatus::Ok => {
-                return Transform3D {
+                return Some(Transform3D {
                     pos: cur.to_array(),
                     rotation_rad: sanitized_yaw,
-                };
+                });
             }
             ShellCollisionStatus::Colliding(ShellCollisionReason::InsideSolidVolume) => {
                 let Some(next) = push_out_of_solid_volume(cur, clean_in.radius, shell) else {
@@ -704,10 +683,10 @@ pub fn resolve_forced_shell_snap(
     if let Some(anchor) = anchor_hint
         && let Some(tf) = search_anchor_backtrack(clean_in, anchor, bounds, shell)
     {
-        return tf;
+        return Some(tf);
     }
     if let Some(tf) = search_expanding_spiral(clean_in, cur, bounds, shell) {
-        return tf;
+        return Some(tf);
     }
     if let Some(anchor) = anchor_hint.filter(|a| a.is_finite()) {
         let anc_in = ShellCollisionCheckInput {
@@ -715,10 +694,10 @@ pub fn resolve_forced_shell_snap(
             ..clean_in
         };
         if check_shell_fixture_collision(anc_in, shell) == ShellCollisionStatus::Ok {
-            return Transform3D {
+            return Some(Transform3D {
                 pos: anchor.to_array(),
                 rotation_rad: sanitized_yaw,
-            };
+            });
         }
     }
     let center = Vec3::new(
@@ -727,10 +706,14 @@ pub fn resolve_forced_shell_snap(
         0.5 * (bounds.0.z + bounds.1.z),
     );
     if let Some(tf) = search_expanding_spiral(clean_in, center, bounds, shell) {
-        return tf;
+        return Some(tf);
     }
-    Transform3D {
+    let candidate = ShellCollisionCheckInput {
+        pos: center,
+        ..clean_in
+    };
+    (!check_shell_fixture_collision(candidate, shell).is_colliding()).then_some(Transform3D {
         pos: center.to_array(),
         rotation_rad: sanitized_yaw,
-    }
+    })
 }

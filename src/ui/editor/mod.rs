@@ -290,6 +290,7 @@ pub enum ShoppingListFormat {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PendingUnsavedAction {
+    RestoreRecovery(PresetId),
     CloseApp,
     NewPreset,
     OpenPreset(PresetId),
@@ -508,6 +509,17 @@ impl Default for EditorUiState {
 }
 
 impl EditorUiState {
+    pub(crate) fn clear_scene_targets(&mut self) {
+        self.outliner.last_clicked_id = None;
+        self.outliner.cached_key = None;
+        self.outliner.cached_rows.clear();
+        self.inspector.active_single_drag = None;
+        self.inspector.active_multi_drag = None;
+        self.designs.rename_id = None;
+        self.designs.confirm_delete_id = None;
+        self.pending_size_change = None;
+    }
+
     pub fn new() -> Self {
         Self {
             ui_lang: detect_system_ui_language(),
@@ -790,11 +802,24 @@ pub struct StatusToast<'a> {
     pub is_warning: bool,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum PlacementHint<'a> {
+    Furniture {
+        scope: ZoneScope,
+        catalog_id: u16,
+    },
+    Design {
+        id: &'a str,
+        name: &'a str,
+        count: usize,
+    },
+}
+
 pub struct EditorUiContext<'a> {
     pub session: &'a EditorSession,
     pub repo: &'a PresetRepository,
     pub designs: &'a [DesignSummary],
-    pub armed_design_info: Option<(&'a str, usize)>,
+    pub placement_hint: Option<PlacementHint<'a>>,
     pub catalog: Option<&'a HousingCatalog>,
     pub catalog_state: &'a CatalogLoadState,
     pub icon_atlas: &'a mut IconAtlasCache,
@@ -890,6 +915,7 @@ pub enum EditorUiCommand {
     SetCatalogLanguage(ExhLang),
     RetryCatalogLoad,
     ArmPlacementGhost {
+        scope: ZoneScope,
         catalog_id: u16,
         item_id: u32,
     },
@@ -1151,14 +1177,12 @@ fn draw_recovery_banner(
                         .clicked()
                     {
                         commands.push(EditorUiCommand::RestoreRecovery(recovery.preset_id.clone()));
-                        state.recovery_prompt = None;
                     }
                     if ui
                         .small_button(lang.pick("무시", "Discard", "破棄"))
                         .clicked()
                     {
                         commands.push(EditorUiCommand::DiscardRecovery(recovery.preset_id.clone()));
-                        state.recovery_prompt = None;
                     }
                 });
             });
@@ -1174,8 +1198,8 @@ fn draw_ghost_hint_pill(
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let scope = data.session.active_scope();
-    let placing_text = if let Some((name, count)) = data.armed_design_info {
+    let placing_text = if let Some(PlacementHint::Design { name, count, .. }) = data.placement_hint
+    {
         match lang {
             UiLanguage::Ko => format!("배치 중: {name} ({count}개 · 그룹)"),
             UiLanguage::En => format!("Placing: {name} ({count} items · Group)"),
@@ -1183,8 +1207,13 @@ fn draw_ghost_hint_pill(
         }
     } else {
         let item_name = data
-            .catalog
-            .and_then(|c| c.furniture_by_catalog(scope, ghost.catalog_id as u16))
+            .placement_hint
+            .and_then(|hint| {
+                let PlacementHint::Furniture { scope, catalog_id } = hint else {
+                    return None;
+                };
+                data.catalog?.furniture_by_catalog(scope, catalog_id)
+            })
             .map(|e| e.name.as_str())
             .unwrap_or_else(|| lang.pick("가구", "Item", "家具"));
         match lang {

@@ -1,3 +1,4 @@
+use crate::editor::designs::PlacementTarget;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -61,6 +62,7 @@ impl EditorRuntime {
         if !*env.quit {
             self.poll_pending_preset(&mut env);
         }
+        self.report_index_warning(false);
     }
 
     fn dispatch_one_command(&mut self, cmd: EditorUiCommand, env: &mut CommandDispatchEnv<'_>) {
@@ -214,30 +216,8 @@ impl EditorRuntime {
                 self.ui_state.quit_confirm_open = false;
                 *env.quit = true;
             }
-            EditorUiCommand::Undo => {
-                let prev_scope = self.session.active_scope();
-                let prev_size = self.session.document.shell.size;
-                if let Ok(deltas) = self.session.undo() {
-                    self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
-                    let next_scope = self.session.active_scope();
-                    let next_size = self.session.document.shell.size;
-                    if next_scope != prev_scope || next_size != prev_size {
-                        reposition_camera_for_scope(env.camera, next_scope, next_size);
-                    }
-                }
-            }
-            EditorUiCommand::Redo => {
-                let prev_scope = self.session.active_scope();
-                let prev_size = self.session.document.shell.size;
-                if let Ok(deltas) = self.session.redo() {
-                    self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
-                    let next_scope = self.session.active_scope();
-                    let next_size = self.session.document.shell.size;
-                    if next_scope != prev_scope || next_size != prev_size {
-                        reposition_camera_for_scope(env.camera, next_scope, next_size);
-                    }
-                }
-            }
+            EditorUiCommand::Undo => self.transition_session(env, EditorSession::undo),
+            EditorUiCommand::Redo => self.transition_session(env, EditorSession::redo),
             EditorUiCommand::SetCatalogLanguage(lang) => {
                 self.catalog_loader
                     .reload(env.assets.fast_sqpack(), Some(lang));
@@ -251,9 +231,10 @@ impl EditorRuntime {
                 );
             }
             EditorUiCommand::ArmPlacementGhost {
+                scope,
                 catalog_id,
                 item_id,
-            } => self.arm_placement_ghost(catalog_id, item_id, env),
+            } => self.arm_placement_ghost(scope, catalog_id, item_id, env),
             EditorUiCommand::CancelPlacementGhost => self.cancel_placement_ghost(env),
             _ => {}
         }
@@ -302,17 +283,27 @@ impl EditorRuntime {
 
     fn arm_placement_ghost(
         &mut self,
+        scope: ZoneScope,
         catalog_id: u16,
         item_id: u32,
         env: &mut CommandDispatchEnv<'_>,
     ) {
-        self.armed_design = None;
-        self.ghost_item_id = item_id;
+        if scope != self.session.active_scope() {
+            self.show_warning_toast("가구를 선택한 영역이 바뀌었습니다.");
+            return;
+        }
+        if let Err(err) = self.validate_placement_row(scope, catalog_id, item_id, env.assets) {
+            self.show_warning_toast(format!("{err:#}"));
+            return;
+        }
+        self.placement_target = Some(PlacementTarget::Furniture {
+            scope,
+            catalog_id,
+            item_id,
+        });
         self.ghost_elev_y = 0.0;
-        let scope = self.session.active_scope();
         self.prewarm_catalog_radius(env.renderer, env.assets, scope, catalog_id);
         let ghost = GhostState {
-            catalog_id: u32::from(catalog_id),
             yaw_rad: 0.0,
             elev_y: 0.0,
             surface_snap: !self.session.snap.free_float,
@@ -332,7 +323,7 @@ impl EditorRuntime {
 
     fn cancel_placement_ghost(&mut self, env: &mut CommandDispatchEnv<'_>) {
         self.ghost_hover = None;
-        self.armed_design = None;
+        self.placement_target = None;
         if self.active_ghost().is_none() {
             return;
         }
@@ -378,7 +369,10 @@ impl EditorRuntime {
             EditorUiCommand::RenameCustomDesign { id, new_name } => {
                 match self.design_repo.rename(&id, &new_name, now_unix) {
                     Ok(updated) => {
-                        if let Some(armed) = self.armed_design.as_mut()
+                        if let Some(armed) = self
+                            .placement_target
+                            .as_mut()
+                            .and_then(PlacementTarget::design_mut)
                             && armed.id == id
                         {
                             armed.name = updated.name.clone();
@@ -400,7 +394,11 @@ impl EditorRuntime {
             }
             EditorUiCommand::DeleteCustomDesign(id) => match self.design_repo.delete(&id) {
                 Ok(()) => {
-                    if self.armed_design.as_ref().is_some_and(|d| d.id == id) {
+                    if self
+                        .placement_target
+                        .as_ref()
+                        .is_some_and(|t| t.is_design(&id))
+                    {
                         self.cancel_placement_ghost(env);
                     }
                     self.refresh_designs();
@@ -472,10 +470,18 @@ impl EditorRuntime {
             ));
             return;
         }
-        match self.design_repo.overwrite_items(&id, &objects, now_ms) {
+        match self
+            .design_repo
+            .overwrite_items(&id, self.session.active_scope(), &objects, now_ms)
+        {
             Ok(updated) => {
-                if self.armed_design.as_ref().is_some_and(|d| d.id == id) {
-                    self.armed_design = Some(updated.clone());
+                if self
+                    .placement_target
+                    .as_ref()
+                    .is_some_and(|t| t.is_design(&id))
+                {
+                    self.placement_target =
+                        Some(PlacementTarget::Design(Box::new(updated.clone())));
                 }
                 self.refresh_designs();
                 let n = updated.items.len();
@@ -499,12 +505,23 @@ impl EditorRuntime {
         match self.design_repo.load(&id) {
             Ok(design) => {
                 let scope = self.session.active_scope();
+                if let Err(err) = design.require_scope(scope).and_then(|()| {
+                    design.items.iter().try_for_each(|item| {
+                        self.validate_placement_row(
+                            scope,
+                            item.catalog_id,
+                            item.item_id,
+                            env.assets,
+                        )
+                    })
+                }) {
+                    self.show_warning_toast(format!("{err:#}"));
+                    return;
+                }
                 self.prewarm_radii_for_design(env.renderer, env.assets, scope, &design);
-                self.armed_design = Some(design);
-                self.ghost_item_id = 0;
+                self.placement_target = Some(PlacementTarget::Design(Box::new(design)));
                 self.ghost_elev_y = 0.0;
                 let ghost = GhostState {
-                    catalog_id: 0,
                     yaw_rad: 0.0,
                     elev_y: 0.0,
                     surface_snap: !self.session.snap.free_float,
@@ -667,14 +684,20 @@ impl EditorRuntime {
                 self.resolve_unsaved(action, save_first, now_unix, env);
             }
             EditorUiCommand::RestoreRecovery(id) => {
-                if let Some(rec) = self.repo.check_recovery(&id) {
-                    self.switch_active_preset(rec.document, false, env);
-                    self.ui_state.set_recovery_prompt(None);
+                if self.session.is_dirty() {
+                    self.ui_state
+                        .prompt_unsaved(PendingUnsavedAction::RestoreRecovery(id));
+                } else {
+                    self.restore_recovery(&id, env);
                 }
             }
             EditorUiCommand::DiscardRecovery(id) => {
-                let _ = self.repo.discard_recovery(&id);
-                self.ui_state.set_recovery_prompt(None);
+                if let Err(err) = self.repo.discard_recovery(&id) {
+                    self.show_warning_toast(format!("복구본 삭제 실패: {err:#}"));
+                } else {
+                    self.ui_state
+                        .set_recovery_prompt(super::recovery::pending_prompt(&self.repo, &id));
+                }
             }
             _ => {}
         }
@@ -804,7 +827,9 @@ impl EditorRuntime {
             self.catalog.as_deref(),
             now_unix,
         ) {
-            Ok(doc) => self.switch_active_preset(doc, true, env),
+            Ok(doc) => {
+                self.switch_active_preset(doc, true, env);
+            }
             Err(err) => self.show_toast(format!("Estate 가져오기 실패: {err}")),
         }
     }
@@ -941,6 +966,7 @@ impl EditorRuntime {
             PendingUnsavedAction::OpenPreset(id) => self.open_preset_now(&id, env),
             PendingUnsavedAction::ImportJson => self.import_json_now(now_unix, env),
             PendingUnsavedAction::ImportWorldDb => self.browse_world_db_file(env.hwnd),
+            PendingUnsavedAction::RestoreRecovery(id) => self.restore_recovery(&id, env),
         }
     }
 
@@ -1316,7 +1342,6 @@ impl EditorRuntime {
         cmd: EditorUiCommand,
         env: &mut CommandDispatchEnv<'_>,
     ) {
-        let now_ms = self.now_ms();
         let scope = self.session.active_scope();
         match cmd {
             EditorUiCommand::BeginTransformGesture { label } => {
@@ -1324,6 +1349,9 @@ impl EditorRuntime {
                     .session
                     .selection
                     .partition_editable(&self.session.document, scope);
+                if editable.is_empty() {
+                    return;
+                }
                 let objects = self.session.document.scope_objects(scope);
                 let initial: Vec<(ObjectId, crate::editor::document::Transform3D)> = editable
                     .iter()
@@ -1342,17 +1370,22 @@ impl EditorRuntime {
                 {
                     self.active_gesture_ids = editable.clone();
                     self.active_gesture_initial = initial;
-                    if !editable.is_empty() {
-                        self.prewarm_radii_for_objects(env.renderer, env.assets, scope, &editable);
-                        let d = [SceneDelta::BeginDrag {
-                            scope,
-                            ids: editable,
-                        }];
-                        self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &d);
-                    }
+                    self.prewarm_radii_for_objects(env.renderer, env.assets, scope, &editable);
+                    let d = [SceneDelta::BeginDrag {
+                        scope,
+                        ids: editable,
+                    }];
+                    self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &d);
                 }
             }
             EditorUiCommand::PreviewTransformGesture { entries } => {
+                if entries.is_empty()
+                    || !entries
+                        .iter()
+                        .all(|(id, _)| self.active_gesture_ids.contains(id))
+                {
+                    return;
+                }
                 if let Ok(deltas) = self.session.history.preview_gesture(
                     &mut self.session.document,
                     vec![EditOp::SetTransforms {
@@ -1364,44 +1397,41 @@ impl EditorRuntime {
                     self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
                 }
             }
-            EditorUiCommand::CommitTransformGesture => {
-                let initial = std::mem::take(&mut self.active_gesture_initial);
-                let ids = std::mem::take(&mut self.active_gesture_ids);
-                let snapped_count = self.snap_active_gesture_before_commit(
-                    env.renderer,
-                    env.assets,
-                    env.options,
-                    &initial,
-                    &ids,
-                );
-                let _ = self
-                    .session
-                    .history
-                    .commit_gesture(&self.session.selection, now_ms);
-                if snapped_count > 0 {
-                    self.moved_ids_pending_wall_attach
-                        .extend(ids.iter().copied());
-                }
-                if !ids.is_empty() {
-                    let d = [SceneDelta::EndDrag { scope, ids }];
-                    self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &d);
-                }
-            }
-            EditorUiCommand::CancelTransformGesture => {
-                let mut deltas = self
-                    .session
-                    .history
-                    .cancel_gesture(&mut self.session.document, &mut self.session.selection)
-                    .unwrap_or_default();
-                self.active_gesture_initial.clear();
-                let ids = std::mem::take(&mut self.active_gesture_ids);
-                if !ids.is_empty() {
-                    deltas.push(SceneDelta::EndDrag { scope, ids });
-                }
-                self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+            EditorUiCommand::CommitTransformGesture | EditorUiCommand::CancelTransformGesture => {
+                let commit = matches!(cmd, EditorUiCommand::CommitTransformGesture);
+                self.finish_inspector_drag(env.renderer, env.assets, env.options, commit);
             }
             _ => {}
         }
+    }
+
+    pub(in crate::window) fn cancel_inspector_drag(
+        &mut self,
+        renderer: &mut Renderer,
+        assets: &mut GameAssets,
+        options: &mut RenderOptions,
+    ) {
+        let inspector = &mut self.ui_state.inspector;
+        let single = inspector.active_single_drag.take();
+        let multi = inspector.active_multi_drag.take();
+        if single.is_some() || multi.is_some() || !self.active_gesture_initial.is_empty() {
+            self.finish_inspector_drag(renderer, assets, options, false);
+        }
+    }
+
+    fn finish_inspector_drag(
+        &mut self,
+        renderer: &mut Renderer,
+        assets: &mut GameAssets,
+        options: &mut RenderOptions,
+        commit: bool,
+    ) {
+        let initial = std::mem::take(&mut self.active_gesture_initial);
+        self.active_gesture_ids.clear();
+        if initial.is_empty() {
+            return;
+        }
+        self.finish_transform_drag(renderer, assets, options, &initial, commit);
     }
 
     fn handle_immediate_transform_cmd(
@@ -1526,54 +1556,33 @@ impl EditorRuntime {
                 .set_custom_data(id, material_item_key, sgb_state, *object_data, now_ms)
                 .ok(),
             EditorUiCommand::SetRenovation { renovation_row_id } => {
-                let mut shell = self.session.document.shell.clone();
-                shell.renovation_row_id = renovation_row_id;
-                let mut fixtures = self.session.document.interior.fixtures.clone();
-                fixtures.renovation_row_id = renovation_row_id;
-                self.session
-                    .set_shell_config(shell, Some(fixtures), now_ms)
-                    .ok()
+                self.transition_session(env, |session| {
+                    let mut shell = session.document.shell.clone();
+                    let mut fixtures = session.document.interior.fixtures.clone();
+                    shell.renovation_row_id = renovation_row_id;
+                    fixtures.renovation_row_id = renovation_row_id;
+                    session.set_shell_config(shell, Some(fixtures), now_ms)
+                });
+                return;
             }
             EditorUiCommand::SetShellSizeDistrict { size, district } => {
-                let mut shell = self.session.document.shell.clone();
-                let leaving_exterior =
-                    size.is_single_room() && shell.active_scope == ZoneScope::Exterior;
-                if leaving_exterior {
-                    self.cancel_placement_ghost(env);
-                    self.session.selection.clear();
-                    self.moved_ids_pending_wall_attach.clear();
-                    shell.active_scope = ZoneScope::Interior;
-                }
-                shell.size = size;
-                shell.district = district;
-                shell.territory_override = None;
-                self.cached_validation_key = None;
-                if shell.active_scope == ZoneScope::Exterior && !size.is_single_room() {
-                    self.ensure_ward_plots_cached(district, env.assets);
-                }
-                self.session.set_shell_config(shell, None, now_ms).ok()
+                self.transition_session(env, |session| {
+                    let mut shell = session.document.shell.clone();
+                    if size.is_single_room() {
+                        shell.active_scope = ZoneScope::Interior;
+                    }
+                    shell.size = size;
+                    shell.district = district;
+                    shell.territory_override = None;
+                    session.set_shell_config(shell, None, now_ms)
+                });
+                return;
             }
             EditorUiCommand::ConfirmHouseSizeReset { size, district } => {
-                let prev_scope = self.session.active_scope();
-                self.cancel_placement_ghost(env);
-                self.session.selection.clear();
-                self.moved_ids_pending_wall_attach.clear();
-                self.cached_validation_key = None;
-                let deltas = self
-                    .session
-                    .reset_for_house_size(size, district, now_ms)
-                    .ok();
-                if deltas.is_some() {
-                    let next_scope = self.session.active_scope();
-                    if next_scope != prev_scope {
-                        self.refresh_designs();
-                        reposition_camera_for_scope(env.camera, next_scope, size);
-                    } else if next_scope == ZoneScope::Exterior {
-                        reposition_camera_for_scope(env.camera, next_scope, size);
-                        self.ensure_ward_plots_cached(district, env.assets);
-                    }
-                }
-                deltas
+                self.transition_session(env, |session| {
+                    session.reset_for_house_size(size, district, now_ms)
+                });
+                return;
             }
             EditorUiCommand::SetInteriorFixtures { fixtures } => {
                 self.session.set_interior_fixtures(*fixtures, now_ms).ok()
@@ -1650,30 +1659,14 @@ impl EditorRuntime {
         if self.session.document.shell.active_scope == scope {
             return;
         }
-        self.cancel_placement_ghost(env);
-        self.moved_ids_pending_wall_attach.clear();
-        self.cached_validation_key = None;
-        if scope == ZoneScope::Exterior {
-            super::ensure_default_exterior_fixtures(
-                &mut self.session.document,
-                self.catalog.as_deref(),
-            );
-            self.ensure_ward_plots_cached(self.session.document.shell.district, env.assets);
-            if let Some(ExteriorSurroundings::Ward { district, .. }) = self
-                .session
-                .document
-                .exterior
-                .as_ref()
-                .map(|e| e.surroundings)
-            {
-                self.ensure_ward_plots_cached(district, env.assets);
+        let catalog = self.catalog.clone();
+        self.transition_session(env, move |session| {
+            let deltas = session.switch_active_scope(scope)?;
+            if scope == ZoneScope::Exterior {
+                super::ensure_default_exterior_fixtures(&mut session.document, catalog.as_deref());
             }
-        }
-        if let Ok(deltas) = self.session.switch_active_scope(scope) {
-            self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
-            self.refresh_designs();
-            reposition_camera_for_scope(env.camera, scope, size);
-        }
+            Ok(deltas)
+        });
     }
 
     fn drop_selected_to_floor(&mut self, env: &mut CommandDispatchEnv<'_>) {
