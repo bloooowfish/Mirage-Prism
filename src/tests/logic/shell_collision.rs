@@ -479,81 +479,171 @@ fn exterior_house_volume_and_height_bounds_snap_to_yard() {
         ShellCollisionStatus::Ok
     );
 
-    // Completely inside the house footprint (0, 0, -6) -> InsideSolidVolume!
-    let inside_house = ShellCollisionCheckInput {
-        pos: Vec3::new(0.0, 0.0, -6.0),
-        ..yard_ok
-    };
-    assert_eq!(
-        check_shell_fixture_collision(inside_house, &shell),
-        ShellCollisionStatus::Colliding(ShellCollisionReason::InsideSolidVolume)
-    );
-    let snapped_house = resolve_forced_shell_snap(inside_house, &shell, Some(yard_ok.pos))
-        .expect("test placement has a valid correction");
-    assert_eq!(
-        check_shell_fixture_collision(
-            ShellCollisionCheckInput {
-                pos: Vec3::from_array(snapped_house.pos),
-                ..inside_house
-            },
-            &shell
-        ),
-        ShellCollisionStatus::Ok
-    );
+    // Server hard limit does not enforce house-body solid volume, roof PCB, or sinking.
+    for pos in [
+        Vec3::new(0.0, 0.0, -6.0),
+        Vec3::new(0.0, 6.0, -6.0),
+        Vec3::new(0.0, -6.99, 6.0),
+        Vec3::new(0.0, -7.0, 6.0),
+        Vec3::new(0.0, 7.0, 6.0),
+    ] {
+        assert_eq!(
+            check_shell_fixture_collision(ShellCollisionCheckInput { pos, ..yard_ok }, &shell),
+            ShellCollisionStatus::Ok,
+            "server limit should accept exterior pos {pos:?}"
+        );
+    }
 
-    // Above 7.0m exterior ceiling -> OutOfBounds!
-    let too_high = ShellCollisionCheckInput {
-        pos: Vec3::new(0.0, 7.5, 6.0),
-        ..yard_ok
-    };
-    assert_eq!(
-        check_shell_fixture_collision(too_high, &shell),
-        ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds)
-    );
-    let snapped_high = resolve_forced_shell_snap(too_high, &shell, None)
-        .expect("test placement has a valid correction");
-    assert_eq!(
-        check_shell_fixture_collision(
-            ShellCollisionCheckInput {
-                pos: Vec3::from_array(snapped_high.pos),
-                ..too_high
-            },
-            &shell
-        ),
-        ShellCollisionStatus::Ok
-    );
+    // Above +7.0m or below -7.0m exterior ceiling/floor -> OutOfBounds, clamping only Y.
+    for (pos, exp_y) in [
+        (Vec3::new(0.0, 7.5, 6.0), 7.0),
+        (Vec3::new(0.0, -7.5, 6.0), -7.0),
+    ] {
+        let oob = ShellCollisionCheckInput { pos, ..yard_ok };
+        assert_eq!(
+            check_shell_fixture_collision(oob, &shell),
+            ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds)
+        );
+        let snapped =
+            resolve_forced_shell_snap(oob, &shell, None).expect("vertical clamp should succeed");
+        assert!((snapped.pos[0] - pos.x).abs() < 1e-5);
+        assert!((snapped.pos[1] - exp_y).abs() < 1e-5);
+        assert!((snapped.pos[2] - pos.z).abs() < 1e-5);
+        assert_eq!(
+            check_shell_fixture_collision(
+                ShellCollisionCheckInput {
+                    pos: Vec3::from_array(snapped.pos),
+                    ..oob
+                },
+                &shell
+            ),
+            ShellCollisionStatus::Ok
+        );
+    }
 
-    // On top of the house roof (y = 6.0 over PCB_MAT_OBSTACLE roof box) -> WallOrObstacleOverlap & snaps to yard!
-    let on_roof = ShellCollisionCheckInput {
-        pos: Vec3::new(0.0, 6.0, -6.0),
-        ..yard_ok
-    };
-    assert_eq!(
-        check_shell_fixture_collision(on_roof, &shell),
-        ShellCollisionStatus::Colliding(ShellCollisionReason::WallOrObstacleOverlap)
-    );
-    let snapped_roof = resolve_forced_shell_snap(on_roof, &shell, Some(yard_ok.pos))
-        .expect("test placement has a valid correction");
-    assert_eq!(
-        check_shell_fixture_collision(
-            ShellCollisionCheckInput {
-                pos: Vec3::from_array(snapped_roof.pos),
-                ..on_roof
-            },
-            &shell
-        ),
-        ShellCollisionStatus::Ok
-    );
-
-    // Outside rotated/offset PlotRangeObb -> OutOfBounds even when floor mesh extends further.
+    // Outside PlotRangeObb -> OutOfBounds, snapping to exact boundary while preserving Y (no radius margin).
     let outside_range = ShellCollisionCheckInput {
-        pos: Vec3::new(12.01, 0.0, 6.0),
+        pos: Vec3::new(12.01, 2.25, 6.0),
         ..yard_ok
     };
     assert_eq!(
         check_shell_fixture_collision(outside_range, &shell),
         ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds)
     );
+    let snapped_edge =
+        resolve_forced_shell_snap(outside_range, &shell, None).expect("edge clamp should succeed");
+    assert!((snapped_edge.pos[0] - 12.0).abs() < 1e-4);
+    assert!((snapped_edge.pos[1] - 2.25).abs() < 1e-4);
+    assert!((snapped_edge.pos[2] - 6.0).abs() < 1e-4);
+    assert_eq!(
+        check_shell_fixture_collision(
+            ShellCollisionCheckInput {
+                pos: Vec3::from_array(snapped_edge.pos),
+                ..outside_range
+            },
+            &shell
+        ),
+        ShellCollisionStatus::Ok
+    );
+
+    // Server ignores item collision radius near plot boundary.
+    let large_radius_edge = ShellCollisionCheckInput {
+        pos: Vec3::new(11.95, -0.56, 11.95),
+        radius: 2.5,
+        ..yard_ok
+    };
+    assert_eq!(
+        check_shell_fixture_collision(large_radius_edge, &shell),
+        ShellCollisionStatus::Ok
+    );
+}
+
+#[test]
+fn exterior_rotated_and_disjoint_plot_range_server_snap_preserves_y_and_picks_nearest() {
+    let mut rotated_shell = ShellCollisionData::default();
+    let rigid = Mat4::from_translation(Vec3::new(2.0, 0.0, -3.0))
+        * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_4);
+    rotated_shell.add_plot_range(rigid, Vec3::new(10.0, 20.0, 10.0));
+
+    let corner_outside = ShellCollisionCheckInput {
+        pos: Vec3::new(19.0, -2.5, -3.0),
+        yaw_rad: 0.4,
+        scope: ZoneScope::Exterior,
+        size: HouseSize::Small,
+        category: PlacementCategory::OutdoorFurnishing,
+        radius: 1.5,
+    };
+    assert_eq!(
+        check_shell_fixture_collision(corner_outside, &rotated_shell),
+        ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds)
+    );
+    let snapped = resolve_forced_shell_snap(corner_outside, &rotated_shell, None)
+        .expect("rotated OBB snap should succeed");
+    assert!((snapped.pos[1] - (-2.5)).abs() < 1e-4);
+    assert_eq!(
+        check_shell_fixture_collision(
+            ShellCollisionCheckInput {
+                pos: Vec3::from_array(snapped.pos),
+                ..corner_outside
+            },
+            &rotated_shell
+        ),
+        ShellCollisionStatus::Ok
+    );
+
+    // Disjoint plot ranges where one box is above exterior vertical cap and one is valid at y = 0.
+    let mut disjoint = ShellCollisionData::default();
+    disjoint.add_plot_range(Mat4::from_translation(Vec3::Y * 100.0), Vec3::ONE);
+    disjoint.add_plot_range(
+        Mat4::from_translation(Vec3::new(-4.0, 0.0, 0.0)),
+        Vec3::new(3.0, 20.0, 3.0),
+    );
+    let oob = ShellCollisionCheckInput {
+        pos: Vec3::new(2.0, -1.25, 0.0),
+        ..corner_outside
+    };
+    let snapped_disjoint =
+        resolve_forced_shell_snap(oob, &disjoint, None).expect("reachable OBB should succeed");
+    assert!((snapped_disjoint.pos[0] - (-1.0)).abs() < 1e-4);
+    assert!((snapped_disjoint.pos[1] - (-1.25)).abs() < 1e-4);
+    assert_eq!(
+        check_shell_fixture_collision(
+            ShellCollisionCheckInput {
+                pos: Vec3::from_array(snapped_disjoint.pos),
+                ..oob
+            },
+            &disjoint
+        ),
+        ShellCollisionStatus::Ok
+    );
+}
+
+#[test]
+fn exterior_design_shell_snap_shifts_overlapping_items_into_plot_range() {
+    use crate::editor::shell_collision::plan_design_shell_snap;
+
+    let shell = build_exterior_yard_with_house_box();
+    let item_in = ShellCollisionCheckInput {
+        pos: Vec3::new(9.5, -1.5, 4.0),
+        yaw_rad: 0.25,
+        scope: ZoneScope::Exterior,
+        size: HouseSize::Small,
+        category: PlacementCategory::OutdoorFurnishing,
+        radius: 1.0,
+    };
+    let item_out = ShellCollisionCheckInput {
+        pos: Vec3::new(13.5, 2.5, 4.0),
+        ..item_in
+    };
+    let planned = plan_design_shell_snap(&[item_in, item_out], &shell, Vec3::ZERO)
+        .expect("exterior design snap should fit rigidly inside plot");
+    assert_eq!(planned.len(), 2);
+    // Rigidly shifted left by -1.5 while preserving relative offset and Y elevations.
+    assert!((planned[0].pos[0] - 8.0).abs() < 1e-4);
+    assert!((planned[0].pos[1] - (-1.5)).abs() < 1e-4);
+    assert!((planned[1].pos[0] - 12.0).abs() < 1e-4);
+    assert!((planned[1].pos[1] - 2.5).abs() < 1e-4);
+    assert!((planned[1].pos[0] - planned[0].pos[0] - 4.0).abs() < 1e-4);
 }
 
 #[test]

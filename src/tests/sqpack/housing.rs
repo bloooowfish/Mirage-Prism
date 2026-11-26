@@ -1621,8 +1621,8 @@ fn sqpack_shell_collision_geometry_interior_and_exterior() {
     use crate::db::{StoredHouseExterior, StoredHouseInterior};
     use crate::editor::scene_adapter::SceneInput;
     use crate::editor::shell_collision::{
-        ShellCollisionCheckInput, ShellCollisionReason, ShellCollisionStatus,
-        check_shell_fixture_collision, resolve_forced_shell_snap,
+        ShellCollisionCheckInput, ShellCollisionStatus, check_shell_fixture_collision,
+        resolve_forced_shell_snap,
     };
     use crate::scene::ids::{
         ExteriorEntrance, ExteriorSurroundings, HouseSize, HousingDistrict, ZoneScope,
@@ -1729,7 +1729,18 @@ fn sqpack_shell_collision_geometry_interior_and_exterior() {
         },
     )
     .expect("build Large Ward scene");
-    let sc = &ward_scene.shell_collision;
+    assert_exterior_ward_server_limits(&ward_scene.shell_collision);
+}
+
+fn assert_exterior_ward_server_limits(sc: &crate::scene::collision::ShellCollisionData) {
+    use crate::catalog::types::PlacementCategory;
+    use crate::editor::shell_collision::{
+        ShellCollisionCheckInput, ShellCollisionReason, ShellCollisionStatus,
+        check_shell_fixture_collision, resolve_forced_shell_snap,
+    };
+    use crate::scene::ids::{HouseSize, ZoneScope};
+    use glam::Vec3;
+
     assert!(
         (sc.placeable_bounds_max.x - sc.placeable_bounds_min.x) < 42.0
             && (sc.placeable_bounds_max.z - sc.placeable_bounds_min.z) < 50.0,
@@ -1751,26 +1762,44 @@ fn sqpack_shell_collision_geometry_interior_and_exterior() {
         ShellCollisionStatus::Ok
     );
 
+    // Exterior uses retail server hard limit: house volume is allowed, outside plot or |y| > 7 snaps in.
     let inside_house = ShellCollisionCheckInput {
         pos: Vec3::new(0.0, 0.0, -8.0),
         ..yard_ok
     };
     assert_eq!(
         check_shell_fixture_collision(inside_house, sc),
-        ShellCollisionStatus::Colliding(ShellCollisionReason::InsideSolidVolume)
-    );
-    let snapped_house = resolve_forced_shell_snap(inside_house, sc, Some(yard_ok.pos))
-        .expect("test placement has a valid correction");
-    assert_eq!(
-        check_shell_fixture_collision(
-            ShellCollisionCheckInput {
-                pos: Vec3::from_array(snapped_house.pos),
-                ..inside_house
-            },
-            sc
-        ),
         ShellCollisionStatus::Ok
     );
+    for (bad_pos, check_y) in [
+        (Vec3::new(25.0, 2.5, 0.0), Some(2.5f32)),
+        (Vec3::new(0.0, 7.5, 14.0), Some(7.0f32)),
+        (Vec3::new(0.0, -7.5, 14.0), Some(-7.0f32)),
+    ] {
+        let oob = ShellCollisionCheckInput {
+            pos: bad_pos,
+            ..yard_ok
+        };
+        assert_eq!(
+            check_shell_fixture_collision(oob, sc),
+            ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds)
+        );
+        let snapped = resolve_forced_shell_snap(oob, sc, Some(yard_ok.pos))
+            .expect("exterior server snap must find valid position");
+        if let Some(expected_y) = check_y {
+            assert!((snapped.pos[1] - expected_y).abs() < 1e-4);
+        }
+        assert_eq!(
+            check_shell_fixture_collision(
+                ShellCollisionCheckInput {
+                    pos: Vec3::from_array(snapped.pos),
+                    ..oob
+                },
+                sc
+            ),
+            ShellCollisionStatus::Ok
+        );
+    }
 }
 
 #[test]
@@ -1879,14 +1908,29 @@ fn sqpack_exterior_map_range_and_retail_item_radii() {
                 category: PlacementCategory::OutdoorFurnishing,
                 radius: 0.4,
             };
-            assert!(check_shell_fixture_collision(on_roof, sc).is_colliding());
-            let snapped = resolve_forced_shell_snap(on_roof, sc, Some(Vec3::new(0.0, 0.0, 10.0)))
-                .expect("test placement has a valid correction");
+            assert_eq!(
+                check_shell_fixture_collision(on_roof, sc),
+                ShellCollisionStatus::Ok
+            );
+            let above_ceiling = ShellCollisionCheckInput {
+                pos: Vec3::new(0.0, 7.2, -4.0),
+                ..on_roof
+            };
+            assert_eq!(
+                check_shell_fixture_collision(above_ceiling, sc),
+                ShellCollisionStatus::Colliding(
+                    crate::editor::shell_collision::ShellCollisionReason::OutOfBounds
+                )
+            );
+            let snapped =
+                resolve_forced_shell_snap(above_ceiling, sc, Some(Vec3::new(0.0, 0.0, 10.0)))
+                    .expect("test placement has a valid correction");
+            assert!((snapped.pos[1] - 7.0).abs() < 1e-4);
             assert_eq!(
                 check_shell_fixture_collision(
                     ShellCollisionCheckInput {
                         pos: Vec3::from_array(snapped.pos),
-                        ..on_roof
+                        ..above_ceiling
                     },
                     sc
                 ),
@@ -2000,7 +2044,7 @@ fn assert_stargazing_deck_exterior_collision(
     use crate::catalog::types::PlacementCategory;
     use crate::editor::shell_collision::{
         ShellCollisionCheckInput, ShellCollisionReason, ShellCollisionStatus,
-        check_shell_fixture_collision,
+        check_shell_fixture_collision, resolve_forced_shell_snap,
     };
     use crate::scene::ids::{HouseSize, ZoneScope};
     use glam::Vec3;
@@ -2020,21 +2064,156 @@ fn assert_stargazing_deck_exterior_collision(
             .shell_collision
             .contains_in_plot_range(Vec3::new(-15.68, -0.56, 12.21))
     );
-    let st = check_shell_fixture_collision(
-        ShellCollisionCheckInput {
-            pos: Vec3::new(-15.68, -0.56, 12.21),
-            yaw_rad: 0.0,
-            scope: ZoneScope::Exterior,
-            size: HouseSize::Medium,
-            category: PlacementCategory::OutdoorFurnishing,
-            radius: stargazing_r,
-        },
-        &scene.shell_collision,
-    );
+    let inside_deck = ShellCollisionCheckInput {
+        pos: Vec3::new(-15.68, -0.56, 12.21),
+        yaw_rad: 0.0,
+        scope: ZoneScope::Exterior,
+        size: HouseSize::Medium,
+        category: PlacementCategory::OutdoorFurnishing,
+        radius: stargazing_r,
+    };
     assert_eq!(
-        st,
+        check_shell_fixture_collision(inside_deck, &scene.shell_collision),
+        ShellCollisionStatus::Ok
+    );
+
+    let oob_deck = ShellCollisionCheckInput {
+        pos: Vec3::new(-17.0, -0.56, 12.21),
+        ..inside_deck
+    };
+    assert_eq!(
+        check_shell_fixture_collision(oob_deck, &scene.shell_collision),
         ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds)
     );
+    let snapped = resolve_forced_shell_snap(oob_deck, &scene.shell_collision, None)
+        .expect("out-of-bounds Stargazing Deck should snap to MapRange edge");
+    assert!((snapped.pos[1] - (-0.56)).abs() < 1e-4);
+    assert_eq!(
+        check_shell_fixture_collision(
+            ShellCollisionCheckInput {
+                pos: Vec3::from_array(snapped.pos),
+                ..oob_deck
+            },
+            &scene.shell_collision
+        ),
+        ShellCollisionStatus::Ok
+    );
+}
+
+#[test]
+fn sqpack_all_ward_plots_have_server_map_range_and_shirogane_p1_matches_retail_probe() {
+    use crate::catalog::types::PlacementCategory;
+    use crate::db::{StoredHouseExterior, StoredHouseInterior};
+    use crate::editor::scene_adapter::SceneInput;
+    use crate::editor::shell_collision::{
+        ShellCollisionCheckInput, ShellCollisionReason, ShellCollisionStatus,
+        check_shell_fixture_collision,
+    };
+    use crate::scene::ids::{
+        ExteriorEntrance, ExteriorSurroundings, HouseSize, HousingDistrict, ZoneScope,
+    };
+    use crate::scene::load_territory_lgb_bytes;
+    use crate::scene::ward_terrain::{extract_ward_plots_from_lgb, load_plot_map_range};
+    use glam::Vec3;
+
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
+    let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
+    for district in [
+        HousingDistrict::Mist,
+        HousingDistrict::LavenderBeds,
+        HousingDistrict::Goblet,
+        HousingDistrict::Shirogane,
+        HousingDistrict::Empyreum,
+    ] {
+        let territory_id = district.ward_territory_id();
+        let (_, _, _, lgb) = load_territory_lgb_bytes(&mut assets, territory_id).unwrap();
+        let plots = extract_ward_plots_from_lgb(&lgb);
+        assert_eq!(plots.len(), 60, "expected 60 plots in {district:?}");
+        for plot in plots {
+            let (_, ext) =
+                load_plot_map_range(&mut assets, territory_id, plot.plot_number, plot.world)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "missing planmap MapRange for {district:?} plot #{}",
+                            plot.plot_number
+                        )
+                    });
+            assert!(
+                ext.is_finite() && ext.min_element() > 5.0,
+                "invalid MapRange extents for {district:?} plot #{}: {ext:?}",
+                plot.plot_number
+            );
+        }
+    }
+
+    let scene = Scene::build_from_input(
+        &mut assets,
+        &SceneInput {
+            territory_id: HousingDistrict::Shirogane.ward_territory_id(),
+            scope: ZoneScope::Exterior,
+            size: HouseSize::Medium,
+            is_single_room: false,
+            light_level: 0,
+            enable_ssao: true,
+            interior: StoredHouseInterior::default(),
+            exterior: StoredHouseExterior::default(),
+            exterior_entrance: ExteriorEntrance::FrontCenter,
+            exterior_surroundings: ExteriorSurroundings::Ward {
+                district: HousingDistrict::Shirogane,
+                plot_number: 1,
+            },
+            objects: Vec::new(),
+        },
+    )
+    .expect("build Shirogane Plot 1 Medium scene");
+    let check = |pos: Vec3| {
+        check_shell_fixture_collision(
+            ShellCollisionCheckInput {
+                pos,
+                yaw_rad: 0.0,
+                scope: ZoneScope::Exterior,
+                size: HouseSize::Medium,
+                category: PlacementCategory::OutdoorFurnishing,
+                radius: 2.5,
+            },
+            &scene.shell_collision,
+        )
+    };
+    for ok_pos in [
+        Vec3::new(-15.77, 0.0, 0.0),
+        Vec3::new(15.81, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, -15.90),
+        Vec3::new(0.0, 0.0, 16.06),
+        Vec3::new(0.0, -7.0, 0.0),
+        Vec3::new(0.0, 7.0, 0.0),
+        Vec3::new(0.0, 0.0, -4.0),
+        Vec3::new(0.0, 3.0, -4.0),
+        Vec3::new(0.0, -0.56, 12.21),
+    ] {
+        assert_eq!(
+            check(ok_pos),
+            ShellCollisionStatus::Ok,
+            "expected Ok at {ok_pos:?}"
+        );
+    }
+    for oob_pos in [
+        Vec3::new(-15.79, 0.0, 0.0),
+        Vec3::new(15.84, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, -15.93),
+        Vec3::new(0.0, 0.0, 16.08),
+        Vec3::new(0.0, -7.01, 0.0),
+        Vec3::new(0.0, 7.01, 0.0),
+    ] {
+        assert_eq!(
+            check(oob_pos),
+            ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds),
+            "expected OutOfBounds at {oob_pos:?}"
+        );
+    }
 }
 
 #[test]

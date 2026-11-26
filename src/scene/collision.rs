@@ -31,6 +31,7 @@ struct CollisionChunk {
 /// Oriented housing plot boundary box extracted from retail `planmap.lgb` `MapRange`.
 #[derive(Clone, Copy, Debug)]
 pub struct PlotRangeObb {
+    pub rigid: Mat4,
     pub inv_rigid: Mat4,
     pub half_extents: Vec3,
     pub local_min: Vec3,
@@ -59,6 +60,7 @@ impl PlotRangeObb {
             }
         }
         (local_min.is_finite() && local_max.is_finite()).then_some(Self {
+            rigid,
             inv_rigid,
             half_extents: ext,
             local_min,
@@ -71,6 +73,12 @@ impl PlotRangeObb {
         local.x.abs() <= self.half_extents.x + 1e-3
             && local.y.abs() <= self.half_extents.y + 1e-3
             && local.z.abs() <= self.half_extents.z + 1e-3
+    }
+
+    pub fn clamp_point(&self, pos: Vec3) -> Vec3 {
+        let local = self.inv_rigid.transform_point3(pos);
+        let clamped = local.clamp(-self.half_extents, self.half_extents);
+        self.rigid.transform_point3(clamped)
     }
 }
 

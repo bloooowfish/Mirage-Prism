@@ -22,7 +22,7 @@ use crate::scene::sgb::extract_shared_group_overrides;
 
 /// Full discovered housing plot entry extracted from a residential ward `bg.lgb`.
 #[derive(Clone, Debug)]
-pub(super) struct DiscoveredWardPlot {
+pub(crate) struct DiscoveredWardPlot {
     pub plot_number: u8,
     pub size: HouseSize,
     pub sgb_path: String,
@@ -177,7 +177,7 @@ fn subdivision_centers(
 }
 
 /// Extracts all discovered housing plots (`1..=60`) with their world transforms from a ward `bg.lgb`.
-pub(super) fn extract_ward_plots_from_lgb(lgb: &Lgb) -> Vec<DiscoveredWardPlot> {
+pub(crate) fn extract_ward_plots_from_lgb(lgb: &Lgb) -> Vec<DiscoveredWardPlot> {
     let mut by_plot: BTreeMap<u8, DiscoveredWardPlot> = BTreeMap::new();
     for chunk in &lgb.chunks {
         for layer in &chunk.layers {
@@ -422,7 +422,7 @@ fn load_ward_non_sg_instance(
 
 /// Resolves the plot-local rigid transform and half-extents of the retail housing plot
 /// containment box (`MapRange` in `planmap.lgb`, matching `sub_14072D9B0`).
-pub(super) fn load_plot_map_range(
+pub(crate) fn load_plot_map_range(
     assets: &mut GameAssets,
     territory_id: u16,
     plot_number: u8,

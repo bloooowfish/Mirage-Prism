@@ -1,7 +1,7 @@
 use glam::{Vec2, Vec3};
 
 use super::placement_bounds::{PLACEMENT, PlacementBounds};
-use crate::assets::pcb::{PCB_MAT_FLOOR, PCB_MAT_OBSTACLE, PCB_MAT_WALL};
+use crate::assets::pcb::{PCB_MAT_FLOOR, PCB_MAT_WALL};
 use crate::catalog::types::PlacementCategory;
 use crate::editor::document::Transform3D;
 use crate::scene::collision::ShellCollisionData;
@@ -144,7 +144,6 @@ fn clamp_radius(r: f32) -> f32 {
 
 fn check_floor_and_ceiling_support(
     pos: Vec3,
-    scope: ZoneScope,
     shell: &ShellCollisionData,
 ) -> Option<ShellCollisionReason> {
     let origin = Vec3::new(pos.x, pos.y + DOWN_RAY_OFFSET_Y, pos.z);
@@ -154,25 +153,10 @@ fn check_floor_and_ceiling_support(
         if is_ceiling && !floor_above_hit {
             return Some(ShellCollisionReason::CeilingOrVoidOverlap);
         }
-        if scope == ZoneScope::Exterior
-            && (any_hit.material & PCB_MAT_FLOOR) == 0
-            && (any_hit.material & (PCB_MAT_OBSTACLE | PCB_MAT_WALL)) != 0
-            && !floor_above_hit
-        {
-            return Some(ShellCollisionReason::WallOrObstacleOverlap);
-        }
     }
 
     let Some(hit) = floor_hit else {
-        if scope == ZoneScope::Interior
-            || shell
-                .triangles
-                .iter()
-                .any(|t| (t.material & PCB_MAT_FLOOR) != 0)
-        {
-            return Some(ShellCollisionReason::OutOfBounds);
-        }
-        return None;
+        return Some(ShellCollisionReason::OutOfBounds);
     };
     if pos.y < hit.point.y - FLOOR_SINK_TOL_Y {
         return Some(ShellCollisionReason::WallOrObstacleOverlap);
@@ -184,7 +168,6 @@ fn check_wall_mounted_collision(
     pos: Vec3,
     yaw_rad: f32,
     radius: f32,
-    scope: ZoneScope,
     shell: &ShellCollisionData,
 ) -> ShellCollisionStatus {
     let (sin_y, cos_y) = yaw_rad.sin_cos();
@@ -192,7 +175,7 @@ fn check_wall_mounted_collision(
     let right = Vec3::new(cos_y, 0.0, -sin_y);
 
     let front_probe = Vec3::new(pos.x + front.x * 0.15, pos.y, pos.z + front.z * 0.15);
-    if let Some(reason) = check_floor_and_ceiling_support(front_probe, scope, shell) {
+    if let Some(reason) = check_floor_and_ceiling_support(front_probe, shell) {
         return ShellCollisionStatus::Colliding(reason);
     }
 
@@ -253,8 +236,10 @@ fn is_inside_solid_volume(pos: Vec3, shell: &ShellCollisionData) -> bool {
 }
 
 /// Evaluates whether placing or moving an item at `input` collides with shell/fixture geometry.
-/// Matches retail `ffxiv_dx11.exe` `sub_140730E10` + `sub_140731130` Layer-1 cross checks
-/// and adds retail `.pcb` enclosure / inter-floor void checks.
+/// For `ZoneScope::Exterior`, enforces the retail server hard limit (`planmap.lgb` `MapRange`
+/// OBB and vertical `|y| <= 7.0`) at the item's pivot point. For `ZoneScope::Interior`, matches
+/// retail `ffxiv_dx11.exe` `sub_140730E10` + `sub_140731130` Layer-1 cross checks and adds
+/// retail `.pcb` enclosure / inter-floor void checks.
 pub fn check_shell_fixture_collision(
     input: ShellCollisionCheckInput,
     shell: &ShellCollisionData,
@@ -266,19 +251,13 @@ pub fn check_shell_fixture_collision(
     if !bounds.contains(input.pos) {
         return ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds);
     }
-    if shell.is_empty() {
+    if input.scope == ZoneScope::Exterior || shell.is_empty() {
         return ShellCollisionStatus::Ok;
     }
     if input.category == PlacementCategory::WallMounted {
-        return check_wall_mounted_collision(
-            input.pos,
-            input.yaw_rad,
-            input.radius,
-            input.scope,
-            shell,
-        );
+        return check_wall_mounted_collision(input.pos, input.yaw_rad, input.radius, shell);
     }
-    if let Some(reason) = check_floor_and_ceiling_support(input.pos, input.scope, shell) {
+    if let Some(reason) = check_floor_and_ceiling_support(input.pos, shell) {
         return ShellCollisionStatus::Colliding(reason);
     }
     if has_blocking_cross_overlap(input.pos, input.radius, shell) {
@@ -288,6 +267,38 @@ pub fn check_shell_fixture_collision(
         return ShellCollisionStatus::Colliding(ShellCollisionReason::InsideSolidVolume);
     }
     ShellCollisionStatus::Ok
+}
+
+fn resolve_exterior_server_snap(
+    input: ShellCollisionCheckInput,
+    shell: &ShellCollisionData,
+    anchor_hint: Option<Vec3>,
+) -> Option<Transform3D> {
+    let bounds = PlacementBounds::resolve(ZoneScope::Exterior, input.size, Some(shell), PLACEMENT);
+    let y_clamped = Vec3::new(
+        input.pos.x,
+        input.pos.y.clamp(bounds.extents.0.y, bounds.extents.1.y),
+        input.pos.z,
+    );
+    let snapped = if !shell.plot_ranges.is_empty() {
+        shell
+            .plot_ranges
+            .iter()
+            .map(|range| clamp_pos_to_bounds(range.clamp_point(y_clamped), bounds.extents, 0.0))
+            .filter(|cand| cand.is_finite() && bounds.contains(*cand))
+            .min_by(|a, b| {
+                a.distance_squared(input.pos)
+                    .total_cmp(&b.distance_squared(input.pos))
+            })
+    } else {
+        let cand = clamp_pos_to_bounds(y_clamped, bounds.extents, 0.0);
+        (cand.is_finite() && bounds.contains(cand)).then_some(cand)
+    }
+    .or_else(|| anchor_hint.filter(|a| a.is_finite() && bounds.contains(*a)))?;
+    Some(Transform3D {
+        pos: snapped.to_array(),
+        rotation_rad: input.yaw_rad,
+    })
 }
 
 fn clamp_pos_to_bounds(pos: Vec3, (bmin, bmax): (Vec3, Vec3), margin_xz: f32) -> Vec3 {
@@ -328,7 +339,6 @@ fn find_floor_y_levels(
 fn rescue_floor_y(
     pos: Vec3,
     target_y: f32,
-    scope: ZoneScope,
     bounds: (Vec3, Vec3),
     is_wall_mounted: bool,
     shell: &ShellCollisionData,
@@ -336,9 +346,7 @@ fn rescue_floor_y(
     let levels = find_floor_y_levels(pos.x, bounds, pos.z, shell);
     let best_floor = levels
         .into_iter()
-        .filter(|&fy| {
-            check_floor_and_ceiling_support(Vec3::new(pos.x, fy, pos.z), scope, shell).is_none()
-        })
+        .filter(|&fy| check_floor_and_ceiling_support(Vec3::new(pos.x, fy, pos.z), shell).is_none())
         .min_by(|a, b| (a - target_y).abs().total_cmp(&(b - target_y).abs()))?;
     if is_wall_mounted {
         let min = best_floor + 0.1;
@@ -502,7 +510,7 @@ fn search_anchor_backtrack(
         let t = step as f32 / 16.0;
         let cand_xz = input.pos.lerp(anchor, t);
         let mut try_ys = vec![cand_xz.y];
-        if let Some(fy) = rescue_floor_y(cand_xz, cand_xz.y, input.scope, bounds, is_wall, shell) {
+        if let Some(fy) = rescue_floor_y(cand_xz, cand_xz.y, bounds, is_wall, shell) {
             try_ys.push(fy);
         }
         for y in try_ys {
@@ -541,7 +549,7 @@ fn search_expanding_spiral(
                 bounds,
                 0.0,
             );
-            let try_y = rescue_floor_y(probe, input.pos.y, input.scope, bounds, is_wall, shell)
+            let try_y = rescue_floor_y(probe, input.pos.y, bounds, is_wall, shell)
                 .into_iter()
                 .chain(std::iter::once(probe.y));
             for y in try_y {
@@ -610,6 +618,9 @@ pub fn resolve_forced_shell_snap(
             rotation_rad: sanitized_yaw,
         });
     }
+    if clean_in.scope == ZoneScope::Exterior {
+        return resolve_exterior_server_snap(clean_in, shell, anchor_hint);
+    }
 
     let bounds =
         PlacementBounds::resolve(clean_in.scope, clean_in.size, Some(shell), PLACEMENT).extents;
@@ -621,9 +632,8 @@ pub fn resolve_forced_shell_snap(
     };
     let mut cur = clamp_pos_to_bounds(clean_in.pos, bounds, margin);
 
-    if check_floor_and_ceiling_support(cur, clean_in.scope, shell).is_some()
-        && let Some(fy) =
-            rescue_floor_y(cur, clean_in.pos.y, clean_in.scope, bounds, is_wall, shell)
+    if check_floor_and_ceiling_support(cur, shell).is_some()
+        && let Some(fy) = rescue_floor_y(cur, clean_in.pos.y, bounds, is_wall, shell)
     {
         cur.y = fy;
     }
@@ -670,7 +680,7 @@ pub fn resolve_forced_shell_snap(
                     break;
                 };
                 cur = clamp_pos_to_bounds(next, bounds, 0.0);
-                if let Some(fy) = rescue_floor_y(cur, cur.y, clean_in.scope, bounds, is_wall, shell)
+                if let Some(fy) = rescue_floor_y(cur, cur.y, bounds, is_wall, shell)
                     && (cur.y - fy).abs() < 0.25
                 {
                     cur.y = fy;
