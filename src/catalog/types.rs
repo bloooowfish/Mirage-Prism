@@ -154,6 +154,7 @@ pub struct FurnitureEntry {
     pub role_mask: u16,
     pub has_sgb_light: bool,
     pub has_lightshaft: bool,
+    pub has_vfx: bool,
     pub special: SpecialBehavior,
     /// Row index into `HousingPileLimit` (`0` = no pile limit; `1..=5` = restricted footprint).
     pub pile_limit_id: u8,

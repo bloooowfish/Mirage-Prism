@@ -107,6 +107,7 @@ fn make_entry(
         role_mask: 0,
         has_sgb_light: false,
         has_lightshaft: false,
+        has_vfx: false,
         special,
         pile_limit_id,
         dye_count: 1,

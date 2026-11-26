@@ -34,6 +34,12 @@ pub struct CustomDesignItem {
     pub sgb_state: u8,
     #[serde(default)]
     pub object_data: FurnitureObjectData,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub vfx_disabled: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -136,6 +142,7 @@ pub fn build_design_from_objects(
                 material_item_key: obj.material_item_key,
                 sgb_state: obj.sgb_state,
                 object_data: obj.object_data.clone(),
+                vfx_disabled: obj.vfx_disabled,
             }
         })
         .collect();

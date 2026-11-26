@@ -122,6 +122,7 @@ impl GhostPass {
             object_data: FurnitureObjectData::default(),
             sgb_state: 0,
             hidden: false,
+            vfx_disabled: false,
         };
         let parts = Scene::build_single_object(
             assets,

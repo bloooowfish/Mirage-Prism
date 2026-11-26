@@ -59,6 +59,7 @@ fn make_furniture(spec: FurnitureSpec<'_>) -> FurnitureEntry {
         role_mask,
         has_sgb_light: false,
         has_lightshaft: false,
+        has_vfx: false,
         special: spec.special,
         pile_limit_id: 0,
         dye_count: spec.dye_count,
@@ -1175,6 +1176,45 @@ fn synthetic_sgb_with_objects(
     buf
 }
 
+fn synthetic_sgb_with_vfx(vfx_path: Option<&str>) -> Vec<u8> {
+    let mut buf = vec![0u8; 512];
+    buf[0..4].copy_from_slice(b"SGB1");
+    buf[8..12].copy_from_slice(&1u32.to_le_bytes());
+
+    let scn = 12usize;
+    buf[scn..scn + 4].copy_from_slice(b"SCN1");
+    let scn_base = scn + 8;
+    let lg_arr = 48usize;
+    buf[scn_base..scn_base + 4].copy_from_slice(&((lg_arr - scn_base) as i32).to_le_bytes());
+    buf[scn_base + 4..scn_base + 8].copy_from_slice(&1i32.to_le_bytes());
+
+    let layer_arr = 64usize;
+    buf[lg_arr + 8..lg_arr + 12].copy_from_slice(&((layer_arr - lg_arr) as i32).to_le_bytes());
+    buf[lg_arr + 12..lg_arr + 16].copy_from_slice(&1i32.to_le_bytes());
+
+    let layer_off = 80usize;
+    buf[layer_arr..layer_arr + 4].copy_from_slice(&((layer_off - layer_arr) as i32).to_le_bytes());
+
+    let obj_base = 112usize;
+    let obj = 144usize;
+    let str_cursor = 360usize;
+    buf[obj..obj + 4].copy_from_slice(&4i32.to_le_bytes());
+    if let Some(p) = vfx_path {
+        let rel = (str_cursor - obj) as i32;
+        buf[obj + 0x30..obj + 0x34].copy_from_slice(&rel.to_le_bytes());
+        buf[str_cursor..str_cursor + p.len()].copy_from_slice(p.as_bytes());
+        buf[str_cursor + p.len()] = 0;
+    }
+
+    buf[layer_off + 8..layer_off + 12]
+        .copy_from_slice(&((obj_base - layer_off) as i32).to_le_bytes());
+    buf[layer_off + 12..layer_off + 16].copy_from_slice(&1i32.to_le_bytes());
+    buf[obj_base..obj_base + 4].copy_from_slice(&((obj - obj_base) as i32).to_le_bytes());
+    let scn_len = (buf.len() - scn) as i32;
+    buf[scn + 4..scn + 8].copy_from_slice(&scn_len.to_le_bytes());
+    buf
+}
+
 #[test]
 fn role_taxonomy_sort_facets_and_sgb_scanner_contract() {
     use crate::catalog::taxonomy::{INDOOR_758_ROLES, lookup_indoor_758_role};
@@ -1336,7 +1376,12 @@ fn sgb_scanner_detects_light_lightshaft_and_nested_sgb() {
     );
     let mut nested = Vec::new();
     let f_both = scan_sgb_bytes(&sgb_both, &mut nested);
-    assert!(f_both.has_sgb_light && f_both.has_lightshaft);
+    assert!(f_both.has_sgb_light && f_both.has_lightshaft && !f_both.has_vfx);
+
+    let sgb_vfx = synthetic_sgb_with_vfx(Some("vfx/common/eff/test.avfx"));
+    nested.clear();
+    let f_vfx = scan_sgb_bytes(&sgb_vfx, &mut nested);
+    assert!(f_vfx.has_vfx && !f_vfx.has_sgb_light && !f_vfx.has_lightshaft);
 
     let sgb_nested = synthetic_sgb_with_objects(
         false,
@@ -1345,7 +1390,7 @@ fn sgb_scanner_detects_light_lightshaft_and_nested_sgb() {
     );
     nested.clear();
     let f_nested = scan_sgb_bytes(&sgb_nested, &mut nested);
-    assert!(!f_nested.has_sgb_light && !f_nested.has_lightshaft);
+    assert!(!f_nested.has_sgb_light && !f_nested.has_lightshaft && !f_nested.has_vfx);
     assert_eq!(
         nested,
         vec!["bgcommon/hou/indoor/common/asset/nested_light.sgb"]

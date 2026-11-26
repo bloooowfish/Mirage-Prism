@@ -396,7 +396,8 @@ impl SceneEmitters {
                     parent_anim_idx,
                     binder_vec,
                     static_emit_mat: emit_mat,
-                    base_visible: inst.visible,
+                    base_visible: inst.visible
+                        || (inst.editor_hidden && inst.base_visible && inst.base_vfx_active),
                     editor_hidden: inst.editor_hidden,
                     visible: inst.visible && !inst.editor_hidden,
                     phase,
@@ -429,7 +430,8 @@ impl SceneEmitters {
                 parent_anim_idx,
                 binder_vec,
                 static_emit_mat: emit_mat,
-                base_visible: inst.visible,
+                base_visible: inst.visible
+                    || (inst.editor_hidden && inst.base_visible && inst.base_vfx_active),
                 editor_hidden: inst.editor_hidden,
                 visible: inst.visible && !inst.editor_hidden,
                 phase,
@@ -476,7 +478,8 @@ impl SceneEmitters {
             parent_anim_idx,
             binder_vec,
             static_emit_mat: emit_mat,
-            base_visible: inst.visible,
+            base_visible: inst.visible
+                || (inst.editor_hidden && inst.base_visible && inst.base_vfx_active),
             editor_hidden: inst.editor_hidden,
             visible: inst.visible && !inst.editor_hidden,
             phase,

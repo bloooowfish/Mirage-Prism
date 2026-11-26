@@ -493,6 +493,7 @@ fn run_tier2_add_replace_remove_churn(
             object_data: FurnitureObjectData::default(),
             sgb_state: 0,
             hidden: false,
+            vfx_disabled: false,
         };
 
         renderer.apply_scene_deltas(

@@ -587,9 +587,10 @@ fn sqpack_758_role_taxonomy_sgb_lights_patch_sort_and_lang_parity() {
         );
     }
 
-    // SGB Light & LightShaft scanner checks on live 7.58 imitation windows
+    // SGB Light, LightShaft, and VFX scanner checks on live 7.58 imitation windows
     let sgb_light_cnt = indoor.iter().filter(|e| e.has_sgb_light).count();
     let shaft_cnt = indoor.iter().filter(|e| e.has_lightshaft).count();
+    let vfx_cnt = indoor.iter().filter(|e| e.has_vfx).count();
     assert!(
         sgb_light_cnt >= 140,
         "expected >=140 indoor SGB lights, got {sgb_light_cnt}"
@@ -597,6 +598,10 @@ fn sqpack_758_role_taxonomy_sgb_lights_patch_sort_and_lang_parity() {
     assert!(
         shaft_cnt >= 10,
         "expected >=10 indoor lightshafts, got {shaft_cnt}"
+    );
+    assert!(
+        vfx_cnt >= 20,
+        "expected >=20 indoor VFX items, got {vfx_cnt}"
     );
 
     for (cid, require_shaft, label) in [
@@ -670,6 +675,7 @@ fn sqpack_758_role_taxonomy_sgb_lights_patch_sort_and_lang_parity() {
         );
         assert_eq!(en_item.has_sgb_light, ja_item.has_sgb_light);
         assert_eq!(en_item.has_lightshaft, ja_item.has_lightshaft);
+        assert_eq!(en_item.has_vfx, ja_item.has_vfx);
     }
 
     let sgb_targets: Vec<(ZoneScope, u16)> = indoor

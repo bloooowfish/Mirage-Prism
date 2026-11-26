@@ -617,6 +617,27 @@ pub fn surface_raycast(
     meshes: &HashMap<u32, PickMesh>,
     exclude_owners: &[SceneOwner],
 ) -> Option<PickHit> {
+    surface_raycast_impl(ray, instances, meshes, exclude_owners, false)
+}
+
+/// Front-face-only surface intersection (never hits or flips back faces), used for wall-mount
+/// probes so rays inside/behind a wall never snap onto its far face.
+pub fn surface_raycast_front_face(
+    ray: &PickRay,
+    instances: &[PickInstance],
+    meshes: &HashMap<u32, PickMesh>,
+    exclude_owners: &[SceneOwner],
+) -> Option<PickHit> {
+    surface_raycast_impl(ray, instances, meshes, exclude_owners, true)
+}
+
+fn surface_raycast_impl(
+    ray: &PickRay,
+    instances: &[PickInstance],
+    meshes: &HashMap<u32, PickMesh>,
+    exclude_owners: &[SceneOwner],
+    front_face_only: bool,
+) -> Option<PickHit> {
     let mut candidates: Vec<(f32, &PickInstance)> = Vec::new();
     for inst in instances {
         if !inst.pickable || exclude_owners.contains(&inst.owner) {
@@ -636,7 +657,7 @@ pub fn surface_raycast(
         let Some(mesh) = meshes.get(&inst.mesh_id) else {
             continue;
         };
-        let Some(hit) = intersect_instance(ray, inst, mesh) else {
+        let Some(hit) = intersect_instance_impl(ray, inst, mesh, front_face_only) else {
             continue;
         };
         if best.is_none_or(|b| hit.t < b.t) {
@@ -751,6 +772,15 @@ fn compute_local_aabb(positions: &[[f32; 3]], indices: &[u16]) -> (Vec3, Vec3) {
 }
 
 fn intersect_instance(ray: &PickRay, inst: &PickInstance, mesh: &PickMesh) -> Option<PickHit> {
+    intersect_instance_impl(ray, inst, mesh, false)
+}
+
+fn intersect_instance_impl(
+    ray: &PickRay,
+    inst: &PickInstance,
+    mesh: &PickMesh,
+    front_face_only: bool,
+) -> Option<PickHit> {
     let local_origin = inst.inv_world.transform_point3(ray.origin);
     let local_dir_raw = inst.inv_world.transform_vector3(ray.dir);
     let dir_scale = local_dir_raw.length();
@@ -762,7 +792,7 @@ fn intersect_instance(ray: &PickRay, inst: &PickInstance, mesh: &PickMesh) -> Op
         origin: local_origin,
         dir: local_dir_raw / dir_scale,
     };
-    let cull = if inst.two_sided {
+    let cull = if !front_face_only && inst.two_sided {
         TriangleCull::None
     } else if inst.world.determinant() < 0.0 {
         TriangleCull::Front
@@ -779,8 +809,14 @@ fn intersect_instance(ray: &PickRay, inst: &PickInstance, mesh: &PickMesh) -> Op
     let raw_world_normal = inst.inv_world.transpose().transform_vector3(local_normal);
     let mut world_normal = raw_world_normal.normalize_or_zero();
     if world_normal.length_squared() < 1e-12 {
+        if front_face_only {
+            return None;
+        }
         world_normal = -ray.dir;
     } else if world_normal.dot(ray.dir) > 0.0 {
+        if front_face_only {
+            return None;
+        }
         world_normal = -world_normal;
     }
 

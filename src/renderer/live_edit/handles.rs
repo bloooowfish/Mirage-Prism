@@ -51,6 +51,7 @@ pub(crate) struct ObjectGpuHandle {
     pub(crate) has_vfx: bool,
     pub(crate) world_aabb: (Vec3, Vec3),
     pub(crate) editor_hidden: bool,
+    pub(crate) vfx_disabled: bool,
     pub(crate) dragging: bool,
     pub(crate) owner_furniture_id: Option<u32>,
 }
@@ -64,6 +65,7 @@ impl ObjectGpuHandle {
             has_vfx: false,
             world_aabb: (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
             editor_hidden: false,
+            vfx_disabled: false,
             dragging: false,
             owner_furniture_id,
         }

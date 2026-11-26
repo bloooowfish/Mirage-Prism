@@ -274,6 +274,8 @@ pub struct PlacedObject {
     pub locked: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub hidden: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub vfx_disabled: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
 }
@@ -292,6 +294,7 @@ impl Default for PlacedObject {
             group_id: None,
             locked: false,
             hidden: false,
+            vfx_disabled: false,
             label: String::new(),
         }
     }

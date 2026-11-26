@@ -116,6 +116,7 @@ fn populate_rich_exterior(doc: &mut PresetDocument) {
                 group_id: Some(ext_root_grp),
                 locked: true,
                 hidden: false,
+                vfx_disabled: false,
                 label: "Lantern Gate".to_owned(),
             },
             PlacedObject {
@@ -236,6 +237,7 @@ fn build_rich_dual_scope_document(id: PresetId, now_unix: u64) -> PresetDocument
         group_id: Some(int_group_id),
         locked: false,
         hidden: false,
+        vfx_disabled: false,
         label: "Grand Aquarium".to_owned(),
     });
     doc.interior.furniture.push(PlacedObject {

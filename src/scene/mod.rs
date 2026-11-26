@@ -321,10 +321,6 @@ pub struct VfxInstance {
     pub from_furniture: bool,
     pub owner: SceneOwner,
     pub is_chandelier: bool,
-    #[expect(
-        dead_code,
-        reason = "records the source visibility independently of timeline and VFX activation"
-    )]
     pub base_visible: bool,
     pub base_vfx_active: bool,
     pub visible: bool,
@@ -375,6 +371,7 @@ pub struct Scene {
     pub vfx_instances: Vec<VfxInstance>,
     pub fixture_mounts: Vec<FixtureMount>,
     pub owner_worlds: HashMap<SceneOwner, Mat4>,
+    pub vfx_disabled_owners: std::collections::HashSet<SceneOwner>,
     pub light_clips: LightClipTable,
     pub env: ZoneEnvironment,
     pub weather_catalog: WeatherCatalog,

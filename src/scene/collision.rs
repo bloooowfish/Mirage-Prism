@@ -146,6 +146,28 @@ impl ShellCollisionData {
 
     /// Raycasts against shell collision triangles filtered by `mat_mask`.
     pub fn raycast(&self, origin: Vec3, dir: Vec3, max_dist: f32, mat_mask: u64) -> Option<PcbHit> {
+        self.raycast_with_facing(origin, dir, max_dist, mat_mask, false)
+    }
+
+    /// Raycasts against front-facing shell collision triangles (`tri.normal.dot(dir) < 0.0`).
+    pub fn raycast_front_face(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        max_dist: f32,
+        mat_mask: u64,
+    ) -> Option<PcbHit> {
+        self.raycast_with_facing(origin, dir, max_dist, mat_mask, true)
+    }
+
+    fn raycast_with_facing(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        max_dist: f32,
+        mat_mask: u64,
+        front_face_only: bool,
+    ) -> Option<PcbHit> {
         if self.triangles.is_empty()
             || !origin.is_finite()
             || !dir.is_finite()
@@ -159,8 +181,17 @@ impl ShellCollisionData {
             return None;
         }
         let ray_dir = dir / dir_len_sq.sqrt();
+        let test_slice = |slice: &[PcbTriangle], best_d: f32| {
+            if front_face_only {
+                crate::assets::pcb::raycast_triangles_front_face(
+                    origin, ray_dir, best_d, mat_mask, slice,
+                )
+            } else {
+                raycast_triangles(origin, ray_dir, best_d, mat_mask, slice)
+            }
+        };
         if self.chunks.is_empty() {
-            return raycast_triangles(origin, ray_dir, max_dist, mat_mask, &self.triangles);
+            return test_slice(&self.triangles, max_dist);
         }
 
         let mut best_dist = max_dist;
@@ -173,7 +204,7 @@ impl ShellCollisionData {
                 continue;
             }
             let slice = &self.triangles[chunk.start..chunk.start + chunk.len];
-            if let Some(hit) = raycast_triangles(origin, ray_dir, best_dist, mat_mask, slice) {
+            if let Some(hit) = test_slice(slice, best_dist) {
                 best_dist = hit.distance;
                 best = Some(hit);
             }

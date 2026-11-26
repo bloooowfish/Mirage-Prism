@@ -41,6 +41,7 @@ fn sample_placed_object(id: u64, group_id: Option<GroupId>) -> PlacedObject {
         group_id,
         locked: true,
         hidden: false,
+        vfx_disabled: false,
         label: "Centerpiece".to_owned(),
     }
 }

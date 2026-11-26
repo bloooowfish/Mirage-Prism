@@ -222,6 +222,7 @@ fn verify_tier2_splice(
         object_data: FurnitureObjectData::default(),
         sgb_state: 0,
         hidden: false,
+        vfx_disabled: false,
     };
     renderer.apply_scene_deltas(
         assets,
@@ -344,6 +345,7 @@ fn verify_tier3_fixtures_and_rebuild(
         object_data: FurnitureObjectData::default(),
         sgb_state: 0,
         hidden: false,
+        vfx_disabled: false,
     };
     renderer.apply_scene_deltas(assets, &[SceneDelta::AddObject(Box::new(sub_spec))], None)?;
     renderer.render(camera, options)?;
@@ -431,6 +433,7 @@ fn sqpack_758_live_edit_tier1_tier2_tier3_and_picking() -> Result<()> {
             sgb_state: 0,
             object_data: FurnitureObjectData::default(),
             hidden: false,
+            vfx_disabled: false,
         }],
     };
 

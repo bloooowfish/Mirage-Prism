@@ -133,6 +133,9 @@ impl EditorRuntime {
             | EditorUiCommand::ToggleGroupLocked { .. } => {
                 self.handle_selection_outliner_cmd(cmd, env);
             }
+            EditorUiCommand::SetObjectsVfxDisabled { ids, vfx_disabled } => {
+                self.apply_objects_vfx_disabled(ids, vfx_disabled, env);
+            }
             _ => self.handle_transform_and_appearance_cmd(cmd, env),
         }
     }
@@ -948,61 +951,11 @@ impl EditorRuntime {
             EditorUiCommand::FocusObject(id) => {
                 self.frame_objects(&[id], env.renderer, env.camera);
             }
-            EditorUiCommand::ToggleObjectHidden { id, hidden } => {
-                let patch = ObjectFlagsPatch {
-                    id,
-                    locked: None,
-                    hidden: Some(hidden),
-                    label: None,
-                    group_id: None,
-                };
-                self.apply_object_flag_patches(vec![patch], "Toggle visibility", None, true, env);
-            }
-            EditorUiCommand::SetObjectsHidden { ids, hidden } => {
-                let patches =
-                    build_flag_patches(&self.session.document, scope, &ids, Some(hidden), None);
-                if !patches.is_empty() {
-                    let label = if hidden { "Hide items" } else { "Show items" };
-                    self.apply_object_flag_patches(patches, label, None, true, env);
-                }
-            }
-            EditorUiCommand::ToggleObjectLocked { id, locked } => {
-                let patch = ObjectFlagsPatch {
-                    id,
-                    locked: Some(locked),
-                    hidden: None,
-                    label: None,
-                    group_id: None,
-                };
-                self.apply_object_flag_patches(vec![patch], "Toggle lock", None, false, env);
-            }
-            EditorUiCommand::SetObjectsLocked { ids, locked } => {
-                let patches =
-                    build_flag_patches(&self.session.document, scope, &ids, None, Some(locked));
-                if !patches.is_empty() {
-                    let label = if locked { "Lock items" } else { "Unlock items" };
-                    self.apply_object_flag_patches(patches, label, None, false, env);
-                }
-            }
-            EditorUiCommand::UnhideAll => {
-                let patches: Vec<ObjectFlagsPatch> = self
-                    .session
-                    .document
-                    .scope_objects(scope)
-                    .iter()
-                    .filter(|o| o.hidden)
-                    .map(|o| ObjectFlagsPatch {
-                        id: o.id,
-                        locked: None,
-                        hidden: Some(false),
-                        label: None,
-                        group_id: None,
-                    })
-                    .collect();
-                if !patches.is_empty() {
-                    self.apply_object_flag_patches(patches, "Unhide all", None, false, env);
-                }
-            }
+            EditorUiCommand::ToggleObjectHidden { .. }
+            | EditorUiCommand::SetObjectsHidden { .. }
+            | EditorUiCommand::ToggleObjectLocked { .. }
+            | EditorUiCommand::SetObjectsLocked { .. }
+            | EditorUiCommand::UnhideAll => self.handle_object_flag_cmd(cmd, scope, env),
             EditorUiCommand::DeleteObjects(ids) => {
                 let (deleted, skipped, deltas) =
                     delete_unlocked_objects(&mut self.session, &ids, now_ms);
@@ -1055,6 +1008,112 @@ impl EditorRuntime {
         }
     }
 
+    fn handle_object_flag_cmd(
+        &mut self,
+        cmd: EditorUiCommand,
+        scope: ZoneScope,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        match cmd {
+            EditorUiCommand::ToggleObjectHidden { id, hidden } => {
+                let patch = ObjectFlagsPatch {
+                    id,
+                    locked: None,
+                    hidden: Some(hidden),
+                    vfx_disabled: None,
+                    label: None,
+                    group_id: None,
+                };
+                self.apply_object_flag_patches(vec![patch], "Toggle visibility", None, true, env);
+            }
+            EditorUiCommand::SetObjectsHidden { ids, hidden } => {
+                let patches = build_flag_patches(
+                    &self.session.document,
+                    scope,
+                    &ids,
+                    Some(hidden),
+                    None,
+                    None,
+                );
+                if !patches.is_empty() {
+                    let label = if hidden { "Hide items" } else { "Show items" };
+                    self.apply_object_flag_patches(patches, label, None, true, env);
+                }
+            }
+            EditorUiCommand::ToggleObjectLocked { id, locked } => {
+                let patch = ObjectFlagsPatch {
+                    id,
+                    locked: Some(locked),
+                    hidden: None,
+                    vfx_disabled: None,
+                    label: None,
+                    group_id: None,
+                };
+                self.apply_object_flag_patches(vec![patch], "Toggle lock", None, false, env);
+            }
+            EditorUiCommand::SetObjectsLocked { ids, locked } => {
+                let patches = build_flag_patches(
+                    &self.session.document,
+                    scope,
+                    &ids,
+                    None,
+                    Some(locked),
+                    None,
+                );
+                if !patches.is_empty() {
+                    let label = if locked { "Lock items" } else { "Unlock items" };
+                    self.apply_object_flag_patches(patches, label, None, false, env);
+                }
+            }
+            EditorUiCommand::UnhideAll => {
+                let patches: Vec<ObjectFlagsPatch> = self
+                    .session
+                    .document
+                    .scope_objects(scope)
+                    .iter()
+                    .filter(|o| o.hidden)
+                    .map(|o| ObjectFlagsPatch {
+                        id: o.id,
+                        locked: None,
+                        hidden: Some(false),
+                        vfx_disabled: None,
+                        label: None,
+                        group_id: None,
+                    })
+                    .collect();
+                if !patches.is_empty() {
+                    self.apply_object_flag_patches(patches, "Unhide all", None, false, env);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_objects_vfx_disabled(
+        &mut self,
+        ids: Vec<ObjectId>,
+        vfx_disabled: bool,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        let scope = self.session.active_scope();
+        let patches = build_flag_patches(
+            &self.session.document,
+            scope,
+            &ids,
+            None,
+            None,
+            Some(vfx_disabled),
+        );
+        if !patches.is_empty() {
+            let label = if vfx_disabled {
+                "Disable VFX"
+            } else {
+                "Enable VFX"
+            };
+            self.apply_object_flag_patches(patches, label, None, false, env);
+        }
+    }
+
     fn apply_object_flag_patches(
         &mut self,
         entries: Vec<ObjectFlagsPatch>,
@@ -1092,6 +1151,7 @@ impl EditorRuntime {
                 id: o.id,
                 locked: None,
                 hidden: None,
+                vfx_disabled: None,
                 label: None,
                 group_id: Some(None),
             })
@@ -1143,6 +1203,7 @@ impl EditorRuntime {
                 id: o.id,
                 locked: None,
                 hidden: Some(hidden),
+                vfx_disabled: None,
                 label: None,
                 group_id: None,
             })
@@ -1377,6 +1438,7 @@ impl EditorRuntime {
                 if leaving_exterior {
                     self.cancel_placement_ghost(env);
                     self.session.selection.clear();
+                    self.moved_ids_pending_wall_attach.clear();
                     shell.active_scope = ZoneScope::Interior;
                 }
                 shell.size = size;
@@ -1392,6 +1454,7 @@ impl EditorRuntime {
                 let prev_scope = self.session.active_scope();
                 self.cancel_placement_ghost(env);
                 self.session.selection.clear();
+                self.moved_ids_pending_wall_attach.clear();
                 self.cached_validation_key = None;
                 let deltas = self
                     .session
@@ -1481,6 +1544,7 @@ impl EditorRuntime {
             return;
         }
         self.cancel_placement_ghost(env);
+        self.moved_ids_pending_wall_attach.clear();
         self.cached_validation_key = None;
         if scope == ZoneScope::Exterior {
             self.ensure_ward_plots_cached(self.session.document.shell.district, env.assets);
@@ -1611,6 +1675,7 @@ fn build_flag_patches(
     ids: &[ObjectId],
     hidden: Option<bool>,
     locked: Option<bool>,
+    vfx_disabled: Option<bool>,
 ) -> Vec<ObjectFlagsPatch> {
     let id_set: HashSet<ObjectId> = ids.iter().copied().collect();
     if id_set.is_empty() {
@@ -1621,12 +1686,14 @@ fn build_flag_patches(
         .filter(|obj| {
             id_set.contains(&obj.id)
                 && (hidden.is_some_and(|h| obj.hidden != h)
-                    || locked.is_some_and(|l| obj.locked != l))
+                    || locked.is_some_and(|l| obj.locked != l)
+                    || vfx_disabled.is_some_and(|v| obj.vfx_disabled != v))
         })
         .map(|obj| ObjectFlagsPatch {
             id: obj.id,
             locked,
             hidden,
+            vfx_disabled,
             label: None,
             group_id: None,
         })
@@ -1771,8 +1838,14 @@ mod tests {
         let scope = session.active_scope();
 
         // Batch hide in 1 Undo op
-        let patches =
-            build_flag_patches(&session.document, scope, &[id1, id2, id2], Some(true), None);
+        let patches = build_flag_patches(
+            &session.document,
+            scope,
+            &[id1, id2, id2],
+            Some(true),
+            None,
+            None,
+        );
         assert_eq!(patches.len(), 2);
         session
             .history
@@ -1799,7 +1872,8 @@ mod tests {
         assert!(!session.document.interior.furniture[1].hidden);
 
         // Lock id2, then delete [id1, id2, id3] -> deletes 2, skips 1, 1 undo restores both
-        let lock_patches = build_flag_patches(&session.document, scope, &[id2], None, Some(true));
+        let lock_patches =
+            build_flag_patches(&session.document, scope, &[id2], None, Some(true), None);
         session
             .history
             .execute(

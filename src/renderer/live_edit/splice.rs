@@ -803,7 +803,11 @@ pub(super) fn apply_add_object(
             .expect("live_edit active");
         Scene::build_single_object(assets, &rt.light_clips, &mut rt.mdl_meta_cache, owner, spec)?
     };
-    splice_single_object(renderer, assets, owner, spec.world, spec.hidden, built)
+    splice_single_object(renderer, assets, owner, spec.world, spec.hidden, built)?;
+    if spec.vfx_disabled {
+        super::tier1::apply_set_vfx_disabled(renderer, spec.id, true);
+    }
+    Ok(())
 }
 
 pub(super) fn apply_replace_object(

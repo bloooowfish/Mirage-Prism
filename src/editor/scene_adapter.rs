@@ -35,6 +35,7 @@ pub struct SceneInputObject {
     pub sgb_state: u8,
     pub object_data: crate::db::FurnitureObjectData,
     pub hidden: bool,
+    pub vfx_disabled: bool,
 }
 
 impl SceneInput {
@@ -58,6 +59,7 @@ impl SceneInput {
                 sgb_state: o.sgb_state,
                 object_data: o.object_data.clone(),
                 hidden: o.hidden,
+                vfx_disabled: o.vfx_disabled,
             })
             .collect();
         let exterior = doc
@@ -139,6 +141,7 @@ pub fn preset_from_full_estate(
                     group_id: None,
                     locked: false,
                     hidden: false,
+                    vfx_disabled: false,
                     label: String::new(),
                 }
             })

@@ -262,6 +262,7 @@ impl EditorSession {
                 material_item_key: item.material_item_key,
                 sgb_state: item.sgb_state,
                 object_data: item.object_data.clone(),
+                vfx_disabled: item.vfx_disabled,
                 group_id: created_group_id,
                 ..PlacedObject::default()
             });
@@ -478,6 +479,7 @@ impl EditorSession {
                 id,
                 locked: None,
                 hidden: None,
+                vfx_disabled: None,
                 label: None,
                 group_id: Some(Some(gid)),
             })
@@ -511,6 +513,7 @@ impl EditorSession {
                 id,
                 locked: None,
                 hidden: None,
+                vfx_disabled: None,
                 label: None,
                 group_id: Some(None),
             })

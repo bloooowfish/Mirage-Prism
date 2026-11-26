@@ -85,6 +85,10 @@ impl LiveEditRuntime {
         );
         for (&owner, handle) in &mut index.handles {
             handle.has_vfx = vfx.has_owner(owner);
+            handle.vfx_disabled = scene.vfx_disabled_owners.contains(&owner);
+            if handle.has_vfx && (handle.editor_hidden || handle.vfx_disabled) {
+                vfx.set_owner_hidden(owner, true);
+            }
         }
 
         Self {
@@ -246,6 +250,9 @@ impl Renderer {
                 ..
             } => tier1::apply_set_transform(self, *id, transform.to_mat4(), *teleport),
             SceneDelta::SetHidden { id, hidden, .. } => tier1::apply_set_hidden(self, *id, *hidden),
+            SceneDelta::SetVfxDisabled {
+                id, vfx_disabled, ..
+            } => tier1::apply_set_vfx_disabled(self, *id, *vfx_disabled),
             SceneDelta::SetStain { id, stain, .. } => {
                 tier1::apply_set_stain(self, assets, SceneOwner::Placed(*id), *stain);
             }
@@ -323,6 +330,26 @@ impl Renderer {
         }
         let rt = self.scene_gpu.live_edit.as_ref()?;
         surface_raycast(ray, &candidates, rt.pick_cache.meshes(), exclude_owners)
+    }
+
+    /// Front-face-only CPU raycast for wall-attachment probes so back faces never invert normals.
+    pub fn surface_raycast_front_face(
+        &mut self,
+        assets: &mut GameAssets,
+        ray: &PickRay,
+        exclude_owners: &[SceneOwner],
+    ) -> Option<PickHit> {
+        let candidates = collect_ray_pick_candidates(self, assets, ray, true);
+        if candidates.is_empty() {
+            return None;
+        }
+        let rt = self.scene_gpu.live_edit.as_ref()?;
+        crate::editor::picking::surface_raycast_front_face(
+            ray,
+            &candidates,
+            rt.pick_cache.meshes(),
+            exclude_owners,
+        )
     }
 
     /// Screen-space box/marquee selection over all visible `SceneOwner::Placed(id)` bounds.

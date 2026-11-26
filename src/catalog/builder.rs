@@ -792,6 +792,7 @@ fn build_single_furniture_entry(
         role_mask,
         has_sgb_light: flags.has_sgb_light,
         has_lightshaft: flags.has_lightshaft,
+        has_vfx: flags.has_vfx,
         special: spec.special,
         pile_limit_id: spec.pile_limit_id,
         dye_count: item.dye_count,

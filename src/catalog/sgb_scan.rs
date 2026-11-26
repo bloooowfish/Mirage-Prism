@@ -7,6 +7,7 @@ use crate::scene::sgb::find_scn1_chunk;
 
 const ASSET_TYPE_BG_PART: i32 = 1;
 const ASSET_TYPE_LIGHT: i32 = 3;
+const ASSET_TYPE_VFX: i32 = 4;
 const ASSET_TYPE_SHARED_GROUP: i32 = 6;
 const MAX_NESTED_SGB_DEPTH: u8 = 2;
 const SCAN_WORKERS: usize = 4;
@@ -16,12 +17,13 @@ const SCAN_WORKERS: usize = 4;
 pub struct SgbLightFlags {
     pub has_sgb_light: bool,
     pub has_lightshaft: bool,
+    pub has_vfx: bool,
 }
 
 impl SgbLightFlags {
     #[inline]
     pub const fn is_complete(self) -> bool {
-        self.has_sgb_light && self.has_lightshaft
+        self.has_sgb_light && self.has_lightshaft && self.has_vfx
     }
 
     #[inline]
@@ -29,6 +31,7 @@ impl SgbLightFlags {
         Self {
             has_sgb_light: self.has_sgb_light || other.has_sgb_light,
             has_lightshaft: self.has_lightshaft || other.has_lightshaft,
+            has_vfx: self.has_vfx || other.has_vfx,
         }
     }
 }
@@ -102,6 +105,16 @@ fn scan_layer_objects(
                 flags.has_sgb_light = true;
                 if flags.is_complete() {
                     return;
+                }
+            }
+            ASSET_TYPE_VFX => {
+                if let Some(path) = read_rel_cstr(data, obj, 0x30)
+                    && !path.is_empty()
+                {
+                    flags.has_vfx = true;
+                    if flags.is_complete() {
+                        return;
+                    }
                 }
             }
             ASSET_TYPE_BG_PART => {

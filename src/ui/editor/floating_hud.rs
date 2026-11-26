@@ -270,7 +270,7 @@ struct AutoHeightBottomGeom {
 fn compute_overlay_width(inputs: &BottomOverlayInputs, worst_top: f32) -> (f32, f32) {
     let screen_w = inputs.screen.width().max(320.0);
     let overlay_left = inputs.category_rail.right() + OVERLAY_GAP;
-    let focused_max_w = (screen_w * 0.60).clamp(480.0, 760.0);
+    let focused_max_w = (screen_w * 0.66).clamp(480.0, 840.0);
 
     let mut overlay_right =
         (overlay_left + focused_max_w).min(inputs.screen.right() - HUD_EDGE_MARGIN);
@@ -285,8 +285,8 @@ fn compute_overlay_width(inputs: &BottomOverlayInputs, worst_top: f32) -> (f32, 
 
 fn compute_bottom_overlay_rect(inputs: &BottomOverlayInputs) -> Rect {
     let screen_h = inputs.screen.height().max(320.0);
-    let overlay_h = (screen_h * 0.30)
-        .clamp(200.0, 300.0)
+    let overlay_h = (screen_h * 0.36)
+        .clamp(200.0, 372.0)
         .min((screen_h - 96.0).max(160.0));
     let overlay_bottom = inputs.screen.bottom() - HUD_BOTTOM_MARGIN;
     let overlay_top = overlay_bottom - overlay_h;

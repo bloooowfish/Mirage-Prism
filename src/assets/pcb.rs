@@ -220,6 +220,28 @@ pub fn raycast_triangles(
     mat_mask: u64,
     triangles: &[PcbTriangle],
 ) -> Option<PcbHit> {
+    raycast_triangles_impl(origin, dir, max_dist, mat_mask, triangles, false)
+}
+
+/// Raycasts `triangles` considering only front-facing surfaces (`tri.normal.dot(dir) < 0.0`).
+pub fn raycast_triangles_front_face(
+    origin: Vec3,
+    dir: Vec3,
+    max_dist: f32,
+    mat_mask: u64,
+    triangles: &[PcbTriangle],
+) -> Option<PcbHit> {
+    raycast_triangles_impl(origin, dir, max_dist, mat_mask, triangles, true)
+}
+
+fn raycast_triangles_impl(
+    origin: Vec3,
+    dir: Vec3,
+    max_dist: f32,
+    mat_mask: u64,
+    triangles: &[PcbTriangle],
+    front_face_only: bool,
+) -> Option<PcbHit> {
     if !origin.is_finite() || !dir.is_finite() || !max_dist.is_finite() || max_dist <= 0.0 {
         return None;
     }
@@ -233,6 +255,9 @@ pub fn raycast_triangles(
 
     for tri in triangles {
         if mat_mask != 0 && (tri.material & mat_mask) == 0 {
+            continue;
+        }
+        if front_face_only && tri.normal.dot(ray_dir) >= 0.0 {
             continue;
         }
         let edge1 = tri.v1 - tri.v0;
@@ -256,7 +281,7 @@ pub fn raycast_triangles(
         let t = inv_det * edge2.dot(q);
         if t >= 0.0 && t <= best_t {
             best_t = t;
-            let normal = if tri.normal.dot(ray_dir) > 0.0 {
+            let normal = if !front_face_only && tri.normal.dot(ray_dir) > 0.0 {
                 -tri.normal
             } else {
                 tri.normal

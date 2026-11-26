@@ -1,6 +1,7 @@
 mod commands;
 mod viewport;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -180,6 +181,7 @@ pub(super) struct EditorRuntime {
     pub last_viewport_size: [u32; 2],
     pub last_ui_ppp: f32,
     pub active_gesture_ids: Vec<ObjectId>,
+    pub moved_ids_pending_wall_attach: HashSet<ObjectId>,
 }
 
 impl EditorRuntime {
@@ -258,6 +260,7 @@ impl EditorRuntime {
             last_viewport_size: [width.max(1), height.max(1)],
             last_ui_ppp: 1.0,
             active_gesture_ids: Vec::new(),
+            moved_ids_pending_wall_attach: HashSet::new(),
         }
     }
 
@@ -683,6 +686,9 @@ impl EditorRuntime {
             if self.session.selection.contains(id) {
                 continue;
             }
+            if !self.moved_ids_pending_wall_attach.remove(&id) {
+                continue;
+            }
             let Some(obj) = self
                 .session
                 .document
@@ -707,10 +713,10 @@ impl EditorRuntime {
                 |origin, dir| {
                     let shell_hit = renderer
                         .shell_collision()
-                        .raycast(origin, dir, WALL_AUTO_ATTACH_MAX_DIST, PCB_MAT_WALL)
+                        .raycast_front_face(origin, dir, WALL_AUTO_ATTACH_MAX_DIST, PCB_MAT_WALL)
                         .map(|h| (h.point, h.normal, h.distance));
                     let mesh_hit = renderer
-                        .surface_raycast(assets, &PickRay { origin, dir }, &exclude)
+                        .surface_raycast_front_face(assets, &PickRay { origin, dir }, &exclude)
                         .filter(|h| {
                             h.t <= WALL_AUTO_ATTACH_MAX_DIST && h.world_normal.y.abs() < 0.25
                         })
@@ -814,6 +820,7 @@ impl EditorRuntime {
         self.ghost_hover_dirty = false;
         self.armed_design = None;
         self.cached_validation_key = None;
+        self.moved_ids_pending_wall_attach.clear();
         self.refresh_designs();
         self.ui_state
             .set_recovery_prompt(recovery.map(|rec| RecoveryPromptState {

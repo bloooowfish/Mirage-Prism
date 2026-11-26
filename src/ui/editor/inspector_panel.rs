@@ -1057,6 +1057,11 @@ fn draw_single_special_card(
 ) {
     let lang = state.ui_lang;
     let special = entry.map(|e| e.special).unwrap_or(SpecialBehavior::None);
+    let has_vfx_card = entry.is_some_and(|e| e.has_vfx) || obj.vfx_disabled;
+    if has_vfx_card {
+        draw_single_vfx_card(ui, obj, is_locked, lang, commands);
+        ui.add_space(sp::S);
+    }
     let has_specific = matches!(
         special,
         SpecialBehavior::Aquarium { .. }
@@ -1169,6 +1174,40 @@ fn draw_interactive_switch_editor(
             object_data: Box::new(obj.object_data.clone()),
         });
     }
+}
+
+fn draw_single_vfx_card(
+    ui: &mut egui::Ui,
+    obj: &PlacedObject,
+    is_locked: bool,
+    lang: UiLanguage,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    theme::section_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        theme::section_header(
+            ui,
+            None,
+            lang.pick("VFX 이펙트", "VFX Effects", "VFXエフェクト"),
+            |_| {},
+        );
+        ui.add_space(sp::XS + 1.0);
+        ui.add_enabled_ui(!is_locked, |ui| {
+            let mut vfx_enabled = !obj.vfx_disabled;
+            if ui
+                .checkbox(
+                    &mut vfx_enabled,
+                    lang.pick("이펙트 표시", "Show VFX Effects", "VFXエフェクトを表示"),
+                )
+                .changed()
+            {
+                commands.push(EditorUiCommand::SetObjectsVfxDisabled {
+                    ids: vec![obj.id],
+                    vfx_disabled: !vfx_enabled,
+                });
+            }
+        });
+    });
 }
 
 fn draw_material_slot_editor(
@@ -1716,6 +1755,7 @@ fn draw_multi_inspector(
     ui.add_space(sp::S);
     draw_multi_align_distribute_mirror_card(ui, editable_ids.len(), state, commands);
     ui.add_space(sp::S);
+    draw_multi_vfx_card(ui, &editable_ids, scope, state, data, commands);
     draw_multi_batch_dye_card(ui, !editable_ids.is_empty(), state, data, commands);
 }
 
@@ -2221,6 +2261,85 @@ fn draw_multi_align_distribute_mirror_card(
             );
         });
     });
+}
+
+fn draw_multi_vfx_card(
+    ui: &mut egui::Ui,
+    editable_ids: &[ObjectId],
+    scope: ZoneScope,
+    state: &EditorUiState,
+    data: &EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let mut vfx_ids = Vec::new();
+    let mut enabled_cnt = 0usize;
+    let mut disabled_cnt = 0usize;
+    for obj in data.session.document.scope_objects(scope) {
+        if !editable_ids.contains(&obj.id) {
+            continue;
+        }
+        let has_vfx = data
+            .catalog
+            .and_then(|c| c.furniture_by_catalog(scope, obj.catalog_id))
+            .is_some_and(|e| e.has_vfx);
+        if has_vfx || obj.vfx_disabled {
+            vfx_ids.push(obj.id);
+            if obj.vfx_disabled {
+                disabled_cnt += 1;
+            } else {
+                enabled_cnt += 1;
+            }
+        }
+    }
+    if vfx_ids.is_empty() {
+        return;
+    }
+
+    let lang = state.ui_lang;
+    theme::section_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        theme::section_header(
+            ui,
+            None,
+            lang.pick("일괄 VFX 이펙트", "Batch VFX Effects", "一括VFXエフェクト"),
+            |_| {},
+        );
+        ui.add_space(sp::XS + 1.0);
+        let all_on = disabled_cnt == 0;
+        let all_off = enabled_cnt == 0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = sp::S;
+            if theme::toned_button(
+                ui,
+                lang.pick("모두 켜기", "Enable All", "すべてオン"),
+                ButtonTone::Secondary,
+                all_on,
+                true,
+            )
+            .clicked()
+            {
+                commands.push(EditorUiCommand::SetObjectsVfxDisabled {
+                    ids: vfx_ids.clone(),
+                    vfx_disabled: false,
+                });
+            }
+            if theme::toned_button(
+                ui,
+                lang.pick("모두 끄기", "Disable All", "すべてオフ"),
+                ButtonTone::Secondary,
+                all_off,
+                true,
+            )
+            .clicked()
+            {
+                commands.push(EditorUiCommand::SetObjectsVfxDisabled {
+                    ids: vfx_ids,
+                    vfx_disabled: true,
+                });
+            }
+        });
+    });
+    ui.add_space(sp::S);
 }
 
 fn draw_multi_batch_dye_card(

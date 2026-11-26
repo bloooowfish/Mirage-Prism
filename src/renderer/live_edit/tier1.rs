@@ -236,13 +236,35 @@ pub(super) fn apply_set_hidden(renderer: &mut Renderer, id: ObjectId, hidden: bo
         }
     }
     if handle.has_vfx {
-        renderer.vfx.set_owner_hidden(owner, hidden);
+        renderer
+            .vfx
+            .set_owner_hidden(owner, hidden || handle.vfx_disabled);
     }
     if any_animated {
         scene_gpu.last_sgb_anim_eval = None;
     }
     scene_gpu.hiz.invalidate();
     scene_gpu.anim_motion_epoch = scene_gpu.anim_motion_epoch.wrapping_add(1);
+}
+
+pub(super) fn apply_set_vfx_disabled(renderer: &mut Renderer, id: ObjectId, vfx_disabled: bool) {
+    let scene_gpu = &mut renderer.scene_gpu;
+    let Some(rt) = scene_gpu.live_edit.as_mut() else {
+        return;
+    };
+    let owner = SceneOwner::Placed(id);
+    let Some(handle) = rt.index.handles.get_mut(&owner) else {
+        return;
+    };
+    if handle.vfx_disabled == vfx_disabled {
+        return;
+    }
+    handle.vfx_disabled = vfx_disabled;
+    if handle.has_vfx {
+        renderer
+            .vfx
+            .set_owner_hidden(owner, handle.editor_hidden || vfx_disabled);
+    }
 }
 
 pub(super) fn apply_set_stain(

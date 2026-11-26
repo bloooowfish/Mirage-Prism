@@ -101,6 +101,7 @@ pub(super) struct SceneBuilder<'a> {
     vfx_instances: Vec<VfxInstance>,
     pub(super) fixture_mounts: Vec<FixtureMount>,
     owner_worlds: HashMap<SceneOwner, Mat4>,
+    vfx_disabled_owners: std::collections::HashSet<SceneOwner>,
     behavior_cache: crate::scene::obsb::BehaviorCache,
     mdl_meta_cache: MetaCacheRef<'a>,
     mdl_mesh_materials: HashMap<String, Vec<u16>>,
@@ -122,6 +123,7 @@ impl<'a> SceneBuilder<'a> {
             vfx_instances: Vec::new(),
             fixture_mounts: Vec::new(),
             owner_worlds: HashMap::new(),
+            vfx_disabled_owners: std::collections::HashSet::new(),
             behavior_cache: Default::default(),
             mdl_meta_cache: MetaCacheRef::Owned(HashMap::new()),
             mdl_mesh_materials: HashMap::new(),
@@ -147,6 +149,7 @@ impl<'a> SceneBuilder<'a> {
             vfx_instances: Vec::new(),
             fixture_mounts: Vec::new(),
             owner_worlds: HashMap::new(),
+            vfx_disabled_owners: std::collections::HashSet::new(),
             behavior_cache: Default::default(),
             mdl_meta_cache: MetaCacheRef::Borrowed(mdl_meta_cache),
             mdl_mesh_materials: HashMap::new(),
@@ -247,6 +250,7 @@ impl<'a> SceneBuilder<'a> {
             vfx_instances: self.vfx_instances,
             fixture_mounts: self.fixture_mounts,
             owner_worlds: self.owner_worlds,
+            vfx_disabled_owners: self.vfx_disabled_owners,
             light_clips: self.light_clips.into_owned(),
             env,
             weather_catalog,
@@ -473,6 +477,10 @@ impl<'a> SceneBuilder<'a> {
                 InheritanceContext::root(world, obj.stain, Some(obj.id.0.get() as u32), &tag);
             root_ctx.owner = owner;
             root_ctx.editor_hidden = obj.hidden;
+            root_ctx.vfx_disabled = obj.vfx_disabled;
+            if obj.vfx_disabled {
+                self.vfx_disabled_owners.insert(owner);
+            }
             self.owner_worlds.insert(owner, world);
 
             if let Err(err) = self.instantiate_sgb(&sgb_path, &mut custom, root_ctx, None) {
@@ -526,6 +534,7 @@ impl<'a> SceneBuilder<'a> {
         root_ctx.owner = owner;
         root_ctx.is_furniture = matches!(owner, SceneOwner::Placed(_));
         root_ctx.editor_hidden = spec.hidden;
+        root_ctx.vfx_disabled = spec.vfx_disabled;
 
         let mut builder = SceneBuilder::new_borrowed(assets, light_clips, mdl_meta_cache);
         builder.instantiate_sgb(&sgb_path, &mut custom, root_ctx, None)?;
@@ -564,6 +573,7 @@ impl<'a> SceneBuilder<'a> {
                 owner_furniture_id: None,
                 is_chandelier: mount.is_chandelier,
                 editor_hidden: false,
+                vfx_disabled: false,
                 tag_prefix: &mount.layer_name,
             };
             if let Err(err) = builder.instantiate_sgb(

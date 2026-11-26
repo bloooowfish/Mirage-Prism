@@ -420,6 +420,7 @@ impl SceneBuilder<'_> {
                         (f32::from(vfx.color.alpha) / 255.0).clamp(0.25, 1.0),
                     ]
                 };
+                let vfx_hidden = ctx.inherited.editor_hidden || ctx.inherited.vfx_disabled;
                 self.vfx_instances.push(VfxInstance {
                     asset_path: normalize_path(raw_path),
                     world: eval_world,
@@ -431,8 +432,8 @@ impl SceneBuilder<'_> {
                     is_chandelier,
                     base_visible: step_base_vis,
                     base_vfx_active,
-                    visible: eval_active && !ctx.inherited.editor_hidden,
-                    editor_hidden: ctx.inherited.editor_hidden,
+                    visible: eval_active && !vfx_hidden,
+                    editor_hidden: vfx_hidden,
                     anim_seed,
                     anim_chain: child_chain_owned,
                 });

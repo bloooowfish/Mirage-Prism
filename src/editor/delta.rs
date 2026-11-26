@@ -16,6 +16,7 @@ pub struct ObjectBuildSpec {
     pub object_data: FurnitureObjectData,
     pub sgb_state: u8,
     pub hidden: bool,
+    pub vfx_disabled: bool,
 }
 
 impl ObjectBuildSpec {
@@ -30,6 +31,7 @@ impl ObjectBuildSpec {
             object_data: obj.object_data.clone(),
             sgb_state: obj.sgb_state,
             hidden: obj.hidden,
+            vfx_disabled: obj.vfx_disabled,
         }
     }
 }
@@ -77,6 +79,11 @@ pub enum SceneDelta {
         scope: ZoneScope,
         id: ObjectId,
         hidden: bool,
+    },
+    SetVfxDisabled {
+        scope: ZoneScope,
+        id: ObjectId,
+        vfx_disabled: bool,
     },
     SetStain {
         scope: ZoneScope,

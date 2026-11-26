@@ -142,6 +142,8 @@ struct MiragePrismFurnitureExt {
     locked: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     hidden: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    vfx_disabled: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     label: String,
 }
@@ -380,6 +382,7 @@ fn export_furniture_item(
         group_id: obj.group_id,
         locked: obj.locked,
         hidden: obj.hidden,
+        vfx_disabled: obj.vfx_disabled,
         label: obj.label.clone(),
     };
     properties.insert(
@@ -855,6 +858,7 @@ fn import_single_furniture(
             group_id: ext.group_id,
             locked: ext.locked,
             hidden: ext.hidden,
+            vfx_disabled: ext.vfx_disabled,
             label: ext.label,
         });
     }

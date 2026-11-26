@@ -226,6 +226,7 @@ pub(in crate::scene) struct InheritanceContext<'a> {
     pub(super) layout_key: Option<crate::assets::light_clip::LayoutLightKey>,
     pub(super) is_chandelier: bool,
     pub(in crate::scene) editor_hidden: bool,
+    pub(in crate::scene) vfx_disabled: bool,
     pub(super) tag_prefix: &'a str,
 }
 impl<'a> InheritanceContext<'a> {
@@ -263,6 +264,7 @@ impl<'a> InheritanceContext<'a> {
             owner_furniture_id,
             is_chandelier: false,
             editor_hidden: false,
+            vfx_disabled: false,
             tag_prefix,
         }
     }
@@ -288,6 +290,7 @@ impl<'a> InheritanceContext<'a> {
             owner_furniture_id: None,
             is_chandelier: false,
             editor_hidden: false,
+            vfx_disabled: false,
             tag_prefix,
         }
     }

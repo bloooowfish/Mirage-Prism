@@ -150,6 +150,7 @@ fn edit_op_object_and_group_variants_round_trip_undo_redo() {
                 id: obj_id,
                 locked: Some(true),
                 hidden: Some(true),
+                vfx_disabled: None,
                 label: Some("Desk".to_owned()),
                 group_id: Some(Some(grp_id)),
             }],
@@ -2097,6 +2098,77 @@ fn compute_nearby_wall_snap_aligns_pos_and_yaw_within_threshold() {
         )
         .is_none()
     );
+
+    // Back-facing hit behind a wall or partition (normal points same way as probe ray)
+    // must be rejected cleanly rather than flipping 180 degrees.
+    let backface_probe = |_origin: Vec3, dir: Vec3| -> Option<(Vec3, Vec3, f32)> {
+        if dir.z < -0.5 {
+            Some((Vec3::new(1.2, 2.15, -5.1), Vec3::NEG_Z, 0.20))
+        } else {
+            None
+        }
+    };
+    assert!(
+        compute_nearby_wall_snap(
+            Vec3::new(1.2, 2.0, -4.90),
+            0.0,
+            WALL_AUTO_ATTACH_MAX_DIST,
+            backface_probe,
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn vfx_disabled_flag_emits_delta_and_roundtrips_undo_redo() {
+    let mut session = blank_session(HouseSize::Small);
+    let (id, _) = session
+        .spawn_object(100, 1000, Transform3D::default(), 10)
+        .unwrap();
+    let d_off = session
+        .history
+        .execute(
+            &mut session.document,
+            &session.selection,
+            "Disable VFX",
+            None,
+            20,
+            vec![EditOp::SetEditorFlags {
+                scope: ZoneScope::Interior,
+                entries: vec![ObjectFlagsPatch {
+                    id,
+                    locked: None,
+                    hidden: None,
+                    vfx_disabled: Some(true),
+                    label: None,
+                    group_id: None,
+                }],
+            }],
+        )
+        .unwrap();
+    assert_eq!(
+        d_off,
+        vec![SceneDelta::SetVfxDisabled {
+            scope: ZoneScope::Interior,
+            id,
+            vfx_disabled: true,
+        }]
+    );
+    assert!(session.document.interior.furniture[0].vfx_disabled);
+
+    let d_undo = session
+        .history
+        .undo(&mut session.document, &mut session.selection)
+        .unwrap();
+    assert_eq!(
+        d_undo,
+        vec![SceneDelta::SetVfxDisabled {
+            scope: ZoneScope::Interior,
+            id,
+            vfx_disabled: false,
+        }]
+    );
+    assert!(!session.document.interior.furniture[0].vfx_disabled);
 }
 
 #[test]

@@ -512,6 +512,17 @@ pub(super) fn rebuild_shell(
         for (&owner, handle) in &mut rt.index.handles {
             handle.has_vfx = renderer.vfx.has_owner(owner);
         }
+        for o in &input.objects {
+            if o.vfx_disabled {
+                let owner = SceneOwner::Placed(o.id);
+                if let Some(handle) = rt.index.handles.get_mut(&owner) {
+                    handle.vfx_disabled = true;
+                    if handle.has_vfx {
+                        renderer.vfx.set_owner_hidden(owner, true);
+                    }
+                }
+            }
+        }
         rt.mdl_meta_cache = scene.mdl_meta_cache;
         rt.light_clips = scene.light_clips;
         rt.fixture_mounts = scene.fixture_mounts;

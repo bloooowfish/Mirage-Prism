@@ -21,6 +21,7 @@ pub struct ObjectFlagsPatch {
     pub id: ObjectId,
     pub locked: Option<bool>,
     pub hidden: Option<bool>,
+    pub vfx_disabled: Option<bool>,
     pub label: Option<String>,
     pub group_id: Option<Option<GroupId>>,
 }
@@ -377,6 +378,7 @@ fn apply_flags(
             id: obj.id,
             locked: patch.locked.map(|_| obj.locked),
             hidden: patch.hidden.map(|_| obj.hidden),
+            vfx_disabled: patch.vfx_disabled.map(|_| obj.vfx_disabled),
             label: patch.label.as_ref().map(|_| obj.label.clone()),
             group_id: patch.group_id.map(|_| obj.group_id),
         });
@@ -392,6 +394,18 @@ fn apply_flags(
                     scope,
                     id: obj.id,
                     hidden,
+                });
+            }
+        }
+        if let Some(vfx_disabled) = patch.vfx_disabled
+            && obj.vfx_disabled != vfx_disabled
+        {
+            obj.vfx_disabled = vfx_disabled;
+            if emit {
+                deltas.push(SceneDelta::SetVfxDisabled {
+                    scope,
+                    id: obj.id,
+                    vfx_disabled,
                 });
             }
         }

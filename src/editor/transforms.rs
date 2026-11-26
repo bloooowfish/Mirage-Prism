@@ -335,6 +335,18 @@ pub fn compute_nearby_wall_snap(
         Vec3::NEG_Z,
     ];
     let origin = Vec3::new(pos.x, pos.y + 0.15, pos.z);
+    // If already flush on a front-facing wall directly behind the item, leave it untouched.
+    if let Some((_, normal, dist)) = probe_hit(origin, -local_fwd)
+        && normal.is_finite()
+        && dist <= 0.025
+        && normal.y.abs() < 0.25
+    {
+        let n_xz = Vec2::new(normal.x, normal.z).normalize_or_zero();
+        if n_xz.dot(Vec2::new(local_fwd.x, local_fwd.z)) > 0.985 {
+            return None;
+        }
+    }
+
     let mut best: Option<(f32, Vec3, Vec2)> = None;
 
     for dir in dirs {
@@ -348,12 +360,13 @@ pub fn compute_nearby_wall_snap(
         {
             continue;
         }
-        let mut n_xz = Vec2::new(normal.x, normal.z).normalize_or_zero();
+        let n_xz = Vec2::new(normal.x, normal.z).normalize_or_zero();
         if n_xz.length_squared() < 1e-6 {
             continue;
         }
-        if n_xz.dot(Vec2::new(-dir.x, -dir.z)) < 0.0 {
-            n_xz = -n_xz;
+        // Only snap to front-facing surfaces whose normal points back toward the ray origin.
+        if n_xz.dot(Vec2::new(-dir.x, -dir.z)) <= 0.1 {
+            continue;
         }
         if best.is_none_or(|(best_dist, _, _)| dist < best_dist) {
             best = Some((dist, hit_point, n_xz));

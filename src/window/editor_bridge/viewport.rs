@@ -585,6 +585,14 @@ impl EditorRuntime {
             self.active_gizmo_drag = Some(drag);
             return;
         }
+        let moved_or_rotated = drag
+            .current_pos_delta
+            .is_some_and(|d| d[0].abs() > 1e-4 || d[1].abs() > 1e-4 || d[2].abs() > 1e-4)
+            || drag.current_yaw_delta.is_some_and(|d| d.abs() > 1e-4);
+        if moved_or_rotated {
+            self.moved_ids_pending_wall_attach
+                .extend(drag.ids.iter().copied());
+        }
         let now_ms = self.now_ms();
         let _ = self
             .session

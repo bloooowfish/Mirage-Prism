@@ -1012,6 +1012,10 @@ pub enum EditorUiCommand {
         sgb_state: u8,
         object_data: Box<FurnitureObjectData>,
     },
+    SetObjectsVfxDisabled {
+        ids: Vec<ObjectId>,
+        vfx_disabled: bool,
+    },
 
     // Fixtures & Shell
     SetRenovation {

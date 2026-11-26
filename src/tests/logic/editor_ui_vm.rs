@@ -667,6 +667,7 @@ fn mock_furniture_entry(catalog_id: u16, name: &str) -> FurnitureEntry {
         role_mask: CatalogRole::Structure.bit(),
         has_sgb_light: false,
         has_lightshaft: false,
+        has_vfx: false,
         special: SpecialBehavior::None,
         pile_limit_id: 0,
         dye_count: 1,
@@ -4892,7 +4893,7 @@ fn compact_panel_style_keeps_bars_full_and_panels_compact_zero_clip() {
             if (font_px - 14.0).abs() < 0.01 {
                 assert!(outliner.width() <= 250.5, "got {}", outliner.width());
             }
-            assert!(overlay.width() <= 760.5 && overlay.height() <= 328.5);
+            assert!(overlay.width() <= 840.5 && overlay.height() <= 376.5);
         }
     }
 }
