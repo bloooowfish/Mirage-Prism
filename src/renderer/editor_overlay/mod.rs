@@ -39,6 +39,7 @@ pub struct GhostPreviewSpec {
     pub scope: ZoneScope,
     pub world: Mat4,
     pub status: GhostVisualStatus,
+    pub overlay_existing: bool,
 }
 
 const VALIDATION_ERROR_BRACKET_COLOR: [u8; 4] = [238, 78, 78, 235];
@@ -361,6 +362,109 @@ fn render_selected_outline(
     outline.render_draws(&mut draw_ctx, &outline_draws)
 }
 
+fn render_ghost_passes(
+    renderer: &mut Renderer,
+    overlay: &mut EditorOverlayRenderer,
+    assets: &mut GameAssets,
+    camera: &Camera,
+    vm: &OverlayViewMatrices,
+    ghosts: &[GhostPreviewSpec],
+) -> Result<()> {
+    if ghosts.is_empty() {
+        return Ok(());
+    }
+    let preview_ghosts: Vec<GhostPreviewSpec> = ghosts
+        .iter()
+        .copied()
+        .filter(|g| !g.overlay_existing)
+        .collect();
+    let existing_ghosts: Vec<GhostPreviewSpec> = ghosts
+        .iter()
+        .copied()
+        .filter(|g| g.overlay_existing)
+        .collect();
+
+    let ctx = &renderer.gpu.ctx;
+    let LiveEditRuntime {
+        gpu,
+        mdl_meta_cache,
+        light_clips,
+        ..
+    } = renderer
+        .scene_gpu
+        .live_edit
+        .as_mut()
+        .expect("live_edit active");
+    let mut ghost_io = GhostResolveCtx {
+        device: &renderer.gpu.device,
+        ctx,
+        assets,
+        gpu,
+        shaders: &mut renderer.shaders,
+        light_clips,
+        mdl_meta_cache,
+    };
+
+    if !preview_ghosts.is_empty() {
+        // SAFETY: Targets and pipeline states belong to this device and stay live during ghost rendering.
+        unsafe {
+            ctx.OMSetRenderTargets(
+                Some(&[Some(renderer.gpu.targets.present_rtv.clone())]),
+                Some(&renderer.gpu.targets.depth_dsv),
+            );
+            ctx.OMSetDepthStencilState(&renderer.states.ds_depth_read_only, 0);
+            ctx.OMSetBlendState(&renderer.states.bs_alpha, None, 0xFFFF_FFFF);
+            ctx.RSSetState(&renderer.states.raster.cull_none);
+        }
+        overlay.ghost.render_live_batch(
+            &mut ghost_io,
+            vm.vp_unjittered,
+            camera.pos,
+            &preview_ghosts,
+        )?;
+    }
+
+    if !existing_ghosts.is_empty() {
+        let vp_jittered = vm.proj_jittered * vm.view;
+        // SAFETY: Render targets and biased raster state prevent Z-fighting against jittered GBuffer depth.
+        unsafe {
+            ctx.OMSetRenderTargets(
+                Some(&[Some(renderer.gpu.targets.present_rtv.clone())]),
+                Some(&renderer.gpu.targets.depth_dsv),
+            );
+            ctx.OMSetDepthStencilState(&renderer.states.ds_depth_read_only, 0);
+            ctx.OMSetBlendState(&renderer.states.bs_alpha, None, 0xFFFF_FFFF);
+            ctx.RSSetState(&overlay.ghost.rs_bias_none);
+        }
+        overlay.ghost.render_live_batch_tinted(
+            &mut ghost_io,
+            vp_jittered,
+            camera.pos,
+            &existing_ghosts,
+            Some([1.0, 0.22, 0.18, 0.85]),
+        )?;
+
+        // SAFETY: Disabled depth pass draws a subtle X-ray red silhouette when penetrating behind walls.
+        unsafe {
+            ctx.OMSetRenderTargets(
+                Some(&[Some(renderer.gpu.targets.present_rtv.clone())]),
+                None,
+            );
+            ctx.OMSetDepthStencilState(&renderer.states.ds_disabled, 0);
+            ctx.OMSetBlendState(&renderer.states.bs_alpha, None, 0xFFFF_FFFF);
+            ctx.RSSetState(&renderer.states.raster.cull_none);
+        }
+        overlay.ghost.render_live_batch_tinted(
+            &mut ghost_io,
+            vp_jittered,
+            camera.pos,
+            &existing_ghosts,
+            Some([1.0, 0.18, 0.16, 0.28]),
+        )?;
+    }
+    Ok(())
+}
+
 fn render_overlay_passes(
     renderer: &mut Renderer,
     overlay: &mut EditorOverlayRenderer,
@@ -400,44 +504,7 @@ fn render_overlay_passes(
     };
     render_selected_outline(renderer, &overlay.outline, &grouped_selected, vm)?;
 
-    if !frame.ghosts.is_empty() {
-        let ctx = &renderer.gpu.ctx;
-        // SAFETY: Targets and pipeline states belong to this device and stay live during ghost rendering.
-        unsafe {
-            ctx.OMSetRenderTargets(
-                Some(&[Some(renderer.gpu.targets.present_rtv.clone())]),
-                Some(&renderer.gpu.targets.depth_dsv),
-            );
-            ctx.OMSetDepthStencilState(&renderer.states.ds_depth_read_only, 0);
-            ctx.OMSetBlendState(&renderer.states.bs_alpha, None, 0xFFFF_FFFF);
-            ctx.RSSetState(&renderer.states.raster.cull_none);
-        }
-        let LiveEditRuntime {
-            gpu,
-            mdl_meta_cache,
-            light_clips,
-            ..
-        } = renderer
-            .scene_gpu
-            .live_edit
-            .as_mut()
-            .expect("live_edit active");
-        let mut ghost_io = GhostResolveCtx {
-            device: &renderer.gpu.device,
-            ctx,
-            assets,
-            gpu,
-            shaders: &mut renderer.shaders,
-            light_clips,
-            mdl_meta_cache,
-        };
-        overlay.ghost.render_live_batch(
-            &mut ghost_io,
-            vm.vp_unjittered,
-            camera.pos,
-            &frame.ghosts,
-        )?;
-    }
+    render_ghost_passes(renderer, overlay, assets, camera, vm, &frame.ghosts)?;
 
     overlay.depth_batcher.clear();
     overlay.top_batcher.clear();

@@ -251,6 +251,7 @@ fn build_edit_overlay(
                 scope: ZoneScope::Interior,
                 world: Mat4::from_translation(gizmo_pos + Vec3::new(1.0, 0.0, 0.0)),
                 status: GhostVisualStatus::Valid,
+                overlay_existing: false,
             })
             .collect(),
         show_light_helpers: true,

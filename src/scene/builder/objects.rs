@@ -8,11 +8,13 @@ use crate::scene::lighting::{
 };
 use crate::scene::{DrawItem, VfxInstance, eval_anim_chain};
 use anyhow::Result;
-use glam::Vec4;
-use physis::layer::{InstanceObject, LayerEntryData, ModelCollisionType, ShadowMode};
+use glam::{Affine3A, Mat4, Vec3, Vec4};
+use physis::layer::{
+    AnalyticColliderType, BgPartInstanceObject, CollisionBoxInstanceObject, InstanceObject,
+    LayerEntryData, LightInstanceObject, ModelCollisionType, ShadowMode, TriggerBoxShape,
+    VfxInstanceObject,
+};
 use std::collections::HashMap;
-
-use physis::layer::{BgPartInstanceObject, LightInstanceObject, VfxInstanceObject};
 impl SceneBuilder<'_> {
     pub(super) fn process_instance(
         &mut self,
@@ -27,6 +29,19 @@ impl SceneBuilder<'_> {
             LayerEntryData::SharedGroup(sg) => self.add_shared_group(obj, sg, ctx, node, custom),
             LayerEntryData::Light(light) => self.add_light(obj, light, ctx, node),
             LayerEntryData::Vfx(vfx) => self.add_vfx(obj, vfx, ctx, node),
+            LayerEntryData::CollisionBox(cb) => {
+                if !ctx.inherited.is_furniture
+                    && ctx.inherited.collect_collision
+                    && node.step_base_vis
+                    && matches!(
+                        ctx.inherited.owner,
+                        SceneOwner::Shell | SceneOwner::Fixture(_)
+                    )
+                {
+                    self.add_collision_box(cb, ctx.inherited.owner, node.static_world);
+                }
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -67,12 +82,13 @@ impl SceneBuilder<'_> {
         }
         if raw_path.is_empty() {
             if !is_furniture
+                && ctx.inherited.collect_collision
                 && matches!(
                     ctx.inherited.owner,
                     SceneOwner::Shell | SceneOwner::Fixture(_)
                 )
             {
-                self.collect_shell_pcb(bg, static_world);
+                self.collect_shell_pcb(bg, static_world, ctx.inherited.owner);
             }
             return Ok(());
         }
@@ -124,8 +140,11 @@ impl SceneBuilder<'_> {
         } else {
             ctx.inherited.owner
         };
-        if !is_furniture && matches!(item_owner, SceneOwner::Shell | SceneOwner::Fixture(_)) {
-            self.collect_shell_pcb(bg, eval_world);
+        if !is_furniture
+            && ctx.inherited.collect_collision
+            && matches!(item_owner, SceneOwner::Shell | SceneOwner::Fixture(_))
+        {
+            self.collect_shell_pcb(bg, eval_world, item_owner);
         }
 
         let cast_dir_shadow =
@@ -176,19 +195,133 @@ impl SceneBuilder<'_> {
         Ok(())
     }
 
-    fn collect_shell_pcb(&mut self, bg: &BgPartInstanceObject, world: glam::Mat4) {
-        if bg.collision_type != ModelCollisionType::Replace
-            || bg.collision_asset_path.value.is_empty()
-        {
+    fn collect_shell_pcb(&mut self, bg: &BgPartInstanceObject, world: Mat4, owner: SceneOwner) {
+        match bg.collision_type {
+            ModelCollisionType::Replace => {
+                if !bg.collision_asset_path.value.is_empty()
+                    && let Some(pcb) = self.assets.load_pcb(&bg.collision_asset_path.value)
+                {
+                    self.shell_collision.append_pcb_owned(
+                        owner,
+                        &pcb,
+                        world,
+                        bg.collision_attributes.material_id,
+                        bg.collision_attributes.material_mask,
+                    );
+                }
+            }
+            ModelCollisionType::Box => {
+                let Some(ac) = bg.analytic_collider.as_ref() else {
+                    return;
+                };
+                let ac_local = Mat4::from(Affine3A::from(ac.transform));
+                let ac_world = world * ac_local;
+                let material = if ac.material_id != 0 {
+                    u64::from(ac.material_id)
+                } else {
+                    bg.collision_attributes.material_id
+                };
+                let bmin = Vec3::from(ac.bounds.min);
+                let bmax = Vec3::from(ac.bounds.max);
+                let has_bounds =
+                    bmin.is_finite() && bmax.is_finite() && (bmax - bmin).max_element() > 1e-4;
+                let (mn, mx) = if has_bounds {
+                    (bmin, bmax)
+                } else {
+                    (Vec3::splat(-0.5), Vec3::splat(0.5))
+                };
+                match ac.collider_type {
+                    AnalyticColliderType::None => {}
+                    AnalyticColliderType::Box => {
+                        self.shell_collision
+                            .append_analytic_box(owner, ac_world, mn, mx, material);
+                    }
+                    AnalyticColliderType::Sphere => {
+                        let r = if has_bounds {
+                            0.5 * (mx - mn).max_element()
+                        } else {
+                            0.5
+                        };
+                        self.shell_collision
+                            .append_analytic_sphere(owner, ac_world, r, material);
+                    }
+                    AnalyticColliderType::Cylinder => {
+                        let (r, hh) = if has_bounds {
+                            let ext = 0.5 * (mx - mn);
+                            (ext.x.max(ext.z), ext.y)
+                        } else {
+                            (0.5, 0.5)
+                        };
+                        self.shell_collision
+                            .append_analytic_cylinder(owner, ac_world, r, hh, material);
+                    }
+                    AnalyticColliderType::Plane => {
+                        let (hx, hy) = if has_bounds {
+                            let ext = 0.5 * (mx - mn);
+                            (ext.x, ext.y)
+                        } else {
+                            (0.5, 0.5)
+                        };
+                        self.shell_collision.append_analytic_plane(
+                            owner,
+                            ac_world,
+                            [hx, hy],
+                            material,
+                            false,
+                        );
+                    }
+                }
+            }
+            ModelCollisionType::None => {}
+        }
+    }
+
+    fn add_collision_box(
+        &mut self,
+        cb: &CollisionBoxInstanceObject,
+        owner: SceneOwner,
+        world: Mat4,
+    ) {
+        if !cb.parent_data.enabled {
             return;
         }
-        if let Some(pcb) = self.assets.load_pcb(&bg.collision_asset_path.value) {
-            self.shell_collision.append_pcb(
-                &pcb,
-                world,
-                bg.collision_attributes.material_id,
-                bg.collision_attributes.material_mask,
-            );
+        let mat_id = cb.collision_attributes.material_id;
+        let mat_mask = cb.collision_attributes.material_mask;
+        match cb.parent_data.trigger_box_shape {
+            TriggerBoxShape::None => {}
+            TriggerBoxShape::Box => {
+                self.shell_collision.append_analytic_box(
+                    owner,
+                    world,
+                    Vec3::splat(-0.5),
+                    Vec3::splat(0.5),
+                    mat_id,
+                );
+            }
+            TriggerBoxShape::Sphere => {
+                self.shell_collision
+                    .append_analytic_sphere(owner, world, 0.5, mat_id);
+            }
+            TriggerBoxShape::Cylinder => {
+                self.shell_collision
+                    .append_analytic_cylinder(owner, world, 0.5, 0.5, mat_id);
+            }
+            TriggerBoxShape::Plane => {
+                self.shell_collision
+                    .append_analytic_plane(owner, world, [0.5, 0.5], mat_id, false);
+            }
+            TriggerBoxShape::PlaneTwoSided => {
+                self.shell_collision
+                    .append_analytic_plane(owner, world, [0.5, 0.5], mat_id, true);
+            }
+            TriggerBoxShape::Mesh => {
+                if !cb.collision_asset_path.value.is_empty()
+                    && let Some(pcb) = self.assets.load_pcb(&cb.collision_asset_path.value)
+                {
+                    self.shell_collision
+                        .append_pcb_owned(owner, &pcb, world, mat_id, mat_mask);
+                }
+            }
         }
     }
 

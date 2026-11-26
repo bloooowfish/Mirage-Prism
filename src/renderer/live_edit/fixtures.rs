@@ -374,6 +374,10 @@ pub(super) fn apply_set_fixture_style(
         )?
     };
     let owner = SceneOwner::Fixture(slot);
+    renderer
+        .scene_gpu
+        .shell_collision
+        .replace_owner(owner, &built.shell_collision);
     remove_owner(renderer, owner);
     splice_single_object(renderer, assets, owner, Mat4::IDENTITY, false, built)
 }

@@ -5,8 +5,8 @@ use bytemuck::{Pod, Zeroable, cast_slice};
 use glam::{Mat4, Vec3};
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
-    ID3D11Buffer, ID3D11Device, ID3D11DeviceContext, ID3D11InputLayout, ID3D11PixelShader,
-    ID3D11VertexShader,
+    D3D11_CULL_NONE, D3D11_FILL_SOLID, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext,
+    ID3D11InputLayout, ID3D11PixelShader, ID3D11RasterizerState, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
 
@@ -15,7 +15,9 @@ use crate::assets::light_clip::LightClipTable;
 use crate::assets::mdl::MeshCategory;
 use crate::db::FurnitureObjectData;
 use crate::editor::delta::ObjectBuildSpec;
-use crate::renderer::d3d_helpers::{create_dynamic_cb, update_dynamic_buffer};
+use crate::renderer::d3d_helpers::{
+    create_dynamic_cb, create_rasterizer_state, update_dynamic_buffer,
+};
 use crate::renderer::editor_overlay::{GhostPreviewSpec, GhostVisualStatus};
 use crate::renderer::gpu_cache::GpuCache;
 use crate::renderer::shaders::{ShaderCache, compile_hlsl};
@@ -64,6 +66,7 @@ pub(crate) struct GhostPass {
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
     cb_param: ID3D11Buffer,
+    pub(crate) rs_bias_none: ID3D11RasterizerState,
     resolved_cache: HashMap<(ZoneScope, u16), Vec<GhostModelPart>>,
 }
 
@@ -88,11 +91,22 @@ impl GhostPass {
             device.CreatePixelShader(&ps_bc, None, Some(&mut ps))?;
         }
         let cb_param = create_dynamic_cb(device, std::mem::size_of::<GhostCbData>() as u32)?;
+        let rs_bias_none = create_rasterizer_state(
+            device,
+            D3D11_FILL_SOLID,
+            D3D11_CULL_NONE,
+            true,
+            false,
+            24,
+            0.002,
+            1.0,
+        )?;
 
         Ok(Self {
             vs: vs.ok_or_else(|| anyhow!("CreateVertexShader (overlay ghost) returned null"))?,
             ps: ps.ok_or_else(|| anyhow!("CreatePixelShader (overlay ghost) returned null"))?,
             cb_param,
+            rs_bias_none,
             resolved_cache: HashMap::new(),
         })
     }
@@ -149,9 +163,20 @@ impl GhostPass {
     pub(crate) fn render_live_batch(
         &mut self,
         io: &mut GhostResolveCtx<'_>,
-        vp_jittered: Mat4,
+        vp: Mat4,
         camera_pos: Vec3,
         specs: &[GhostPreviewSpec],
+    ) -> Result<()> {
+        self.render_live_batch_tinted(io, vp, camera_pos, specs, None)
+    }
+
+    pub(crate) fn render_live_batch_tinted(
+        &mut self,
+        io: &mut GhostResolveCtx<'_>,
+        vp: Mat4,
+        camera_pos: Vec3,
+        specs: &[GhostPreviewSpec],
+        color_override: Option<[f32; 4]>,
     ) -> Result<()> {
         if specs.is_empty() {
             return Ok(());
@@ -179,7 +204,7 @@ impl GhostPass {
                 self.bind_pipeline(io.ctx);
                 pipeline_bound = true;
             }
-            let color = status_color(spec.status);
+            let color = color_override.unwrap_or_else(|| status_color(spec.status));
             for part in parts {
                 let Ok(model) = io
                     .gpu
@@ -208,7 +233,7 @@ impl GhostPass {
                         index_count: mesh.index_count,
                         world,
                     };
-                    self.submit_mesh(io.ctx, vp_jittered, camera_pos, color, &draw)?;
+                    self.submit_mesh(io.ctx, vp, camera_pos, color, &draw)?;
                 }
             }
         }

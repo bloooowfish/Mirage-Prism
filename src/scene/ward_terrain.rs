@@ -362,8 +362,9 @@ fn load_ward_lgb_props(
                         continue;
                     }
                     let world = frame.plot_inv * transform_to_mat4(&obj.transform);
-                    let inherited =
+                    let mut inherited =
                         InheritanceContext::exterior_part(world, 0, SceneOwner::Shell, layer_name);
+                    inherited.collect_collision = false;
                     if let Err(err) = builder.instantiate_sgb(
                         &raw_sgb,
                         custom,

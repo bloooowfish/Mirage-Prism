@@ -11,6 +11,7 @@ pub mod picking;
 pub mod repo;
 pub mod scene_adapter;
 pub mod selection;
+pub mod shell_collision;
 pub mod transforms;
 pub mod validation;
 
@@ -238,8 +239,25 @@ impl EditorSession {
         yaw_rad: f32,
         now_ms: u64,
     ) -> Result<(Vec<ObjectId>, Option<GroupId>, Vec<SceneDelta>)> {
+        let transforms: Vec<Transform3D> = design
+            .items
+            .iter()
+            .map(|item| instantiate_design_item_transform(item, anchor_pos, yaw_rad))
+            .collect();
+        self.spawn_design_with_transforms(design, &transforms, now_ms)
+    }
+
+    pub fn spawn_design_with_transforms(
+        &mut self,
+        design: &CustomDesign,
+        transforms: &[Transform3D],
+        now_ms: u64,
+    ) -> Result<(Vec<ObjectId>, Option<GroupId>, Vec<SceneDelta>)> {
         if design.items.is_empty() {
             bail!("Cannot spawn an empty custom design");
+        }
+        if design.items.len() != transforms.len() {
+            bail!("Design transform count mismatch");
         }
         if self.history.gesture_active() {
             bail!("Cannot spawn custom design while an interactive gesture is active");
@@ -250,14 +268,14 @@ impl EditorSession {
         let created_group_id = (design.items.len() >= 2).then(|| self.document.allocate_group_id());
         let mut spawned_ids = Vec::with_capacity(design.items.len());
         let mut objects = Vec::with_capacity(design.items.len());
-        for item in &design.items {
+        for (item, &tf) in design.items.iter().zip(transforms.iter()) {
             let id = self.document.allocate_object_id();
             spawned_ids.push(id);
             objects.push(PlacedObject {
                 id,
                 catalog_id: item.catalog_id,
                 item_id: item.item_id,
-                transform: instantiate_design_item_transform(item, anchor_pos, yaw_rad),
+                transform: tf.sanitized(),
                 stain: item.stain,
                 material_item_key: item.material_item_key,
                 sgb_state: item.sgb_state,

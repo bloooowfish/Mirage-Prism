@@ -1,4 +1,5 @@
 mod commands;
+mod shell_snap;
 mod viewport;
 
 use std::collections::HashSet;
@@ -181,6 +182,7 @@ pub(super) struct EditorRuntime {
     pub last_viewport_size: [u32; 2],
     pub last_ui_ppp: f32,
     pub active_gesture_ids: Vec<ObjectId>,
+    pub active_gesture_initial: Vec<(ObjectId, Transform3D)>,
     pub moved_ids_pending_wall_attach: HashSet<ObjectId>,
 }
 
@@ -260,6 +262,7 @@ impl EditorRuntime {
             last_viewport_size: [width.max(1), height.max(1)],
             last_ui_ppp: 1.0,
             active_gesture_ids: Vec::new(),
+            active_gesture_initial: Vec::new(),
             moved_ids_pending_wall_attach: HashSet::new(),
         }
     }
@@ -493,11 +496,12 @@ impl EditorRuntime {
     }
 
     fn build_ghost_overlay_specs(&self, renderer: &Renderer) -> Vec<GhostPreviewSpec> {
+        let mut drag_ghosts = self.build_drag_collision_ghosts(renderer);
         let Some(ghost) = self.active_ghost() else {
-            return Vec::new();
+            return drag_ghosts;
         };
         let Some(hover) = self.ghost_hover else {
-            return Vec::new();
+            return drag_ghosts;
         };
         let scope = self.session.active_scope();
         let budget = self.session.budget_status(scope);
@@ -512,52 +516,57 @@ impl EditorRuntime {
         if let Some(design) = &self.armed_design {
             let over_limit = budget.used.saturating_add(design.items.len()) > budget.limit;
             let anchor = hover.world_pos.to_array();
-            return design
-                .items
-                .iter()
-                .map(|item| {
-                    let tf = instantiate_design_item_transform(item, anchor, ghost.yaw_rad);
-                    let status = if !hover.valid {
-                        GhostVisualStatus::Invalid
-                    } else {
-                        let candidate = PlacedObject {
-                            id: sentinel_id,
-                            catalog_id: item.catalog_id,
-                            item_id: item.item_id,
-                            transform: tf,
-                            ..PlacedObject::default()
-                        };
-                        let val = validate_single_candidate(
-                            &candidate,
-                            existing,
-                            scope,
-                            size,
-                            self.catalog.as_deref(),
-                            shell_col,
-                            val_opts,
-                        );
-                        ghost_status_from_validation(&val, over_limit)
-                    };
-                    GhostPreviewSpec {
+            drag_ghosts.extend(design.items.iter().map(|item| {
+                let tf = instantiate_design_item_transform(item, anchor, ghost.yaw_rad);
+                let shell_colliding = self
+                    .check_object_shell_collision(renderer, scope, item.catalog_id, tf)
+                    .is_colliding();
+                let status = if !hover.valid || shell_colliding {
+                    GhostVisualStatus::Invalid
+                } else {
+                    let candidate = PlacedObject {
+                        id: sentinel_id,
                         catalog_id: item.catalog_id,
+                        item_id: item.item_id,
+                        transform: tf,
+                        ..PlacedObject::default()
+                    };
+                    let val = validate_single_candidate(
+                        &candidate,
+                        existing,
                         scope,
-                        world: tf.to_mat4(),
-                        status,
-                    }
-                })
-                .collect();
+                        size,
+                        self.catalog.as_deref(),
+                        shell_col,
+                        val_opts,
+                    );
+                    ghost_status_from_validation(&val, over_limit)
+                };
+                GhostPreviewSpec {
+                    catalog_id: item.catalog_id,
+                    scope,
+                    world: tf.to_mat4(),
+                    status,
+                    overlay_existing: false,
+                }
+            }));
+            return drag_ghosts;
         }
 
+        let catalog_id = ghost.catalog_id as u16;
         let tf = Transform3D {
             pos: hover.world_pos.to_array(),
             rotation_rad: ghost.yaw_rad,
         };
-        let status = if !hover.valid {
+        let shell_colliding = self
+            .check_object_shell_collision(renderer, scope, catalog_id, tf)
+            .is_colliding();
+        let status = if !hover.valid || shell_colliding {
             GhostVisualStatus::Invalid
         } else {
             let candidate = PlacedObject {
                 id: sentinel_id,
-                catalog_id: ghost.catalog_id as u16,
+                catalog_id,
                 item_id: self.ghost_item_id,
                 transform: tf,
                 ..PlacedObject::default()
@@ -573,12 +582,14 @@ impl EditorRuntime {
             );
             ghost_status_from_validation(&val, budget.over_limit)
         };
-        vec![GhostPreviewSpec {
-            catalog_id: ghost.catalog_id as u16,
+        drag_ghosts.push(GhostPreviewSpec {
+            catalog_id,
             scope,
             world: tf.to_mat4(),
             status,
-        }]
+            overlay_existing: false,
+        });
+        drag_ghosts
     }
 
     pub(super) fn apply_deltas_and_sync(
@@ -729,7 +740,16 @@ impl EditorRuntime {
                     }
                 },
             );
-            if let Some(next_tf) = snapped {
+            if let Some(next_tf) = snapped
+                && !self
+                    .check_object_shell_collision(
+                        renderer,
+                        ZoneScope::Interior,
+                        obj.catalog_id,
+                        next_tf,
+                    )
+                    .is_colliding()
+            {
                 entries.push((id, next_tf));
             }
         }
@@ -813,6 +833,8 @@ impl EditorRuntime {
         }
         self.autosave.reset(self.session.history.current_revision());
         self.active_gizmo_drag = None;
+        self.active_gesture_ids.clear();
+        self.active_gesture_initial.clear();
         self.active_marquee = None;
         self.hovered_owner = None;
         self.hovered_gizmo_handle = None;

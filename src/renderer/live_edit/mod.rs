@@ -36,6 +36,7 @@ pub(crate) struct LiveEditRuntime {
     pub(crate) index: LiveHandleIndex,
     pub(crate) pick_cache: PickMeshCache,
     pub(crate) mdl_meta_cache: HashMap<String, MdlQuickMeta>,
+    pub(crate) catalog_radius_cache: HashMap<(ZoneScope, u16), f32>,
     pub(crate) light_clips: LightClipTable,
     pub(crate) fixture_mounts: Vec<FixtureMount>,
     pub(crate) interior: StoredHouseInterior,
@@ -96,6 +97,7 @@ impl LiveEditRuntime {
             index,
             pick_cache: PickMeshCache::new(),
             mdl_meta_cache: scene.mdl_meta_cache.clone(),
+            catalog_radius_cache: HashMap::new(),
             light_clips: scene.light_clips.clone(),
             fixture_mounts: scene.fixture_mounts.clone(),
             interior: StoredHouseInterior::default(),
@@ -207,6 +209,66 @@ impl Renderer {
             .as_ref()
             .and_then(|rt| rt.index.handles.get(&owner))
             .map_or(0, |h| h.instances.len())
+    }
+
+    pub fn cached_catalog_collision_radius(
+        &self,
+        scope: ZoneScope,
+        catalog_id: u16,
+    ) -> Option<f32> {
+        self.scene_gpu
+            .live_edit
+            .as_ref()?
+            .catalog_radius_cache
+            .get(&(scope, catalog_id))
+            .copied()
+    }
+
+    pub fn resolve_catalog_collision_radius(
+        &mut self,
+        assets: &mut GameAssets,
+        scope: ZoneScope,
+        catalog_id: u16,
+    ) -> f32 {
+        use crate::editor::delta::ObjectBuildSpec;
+        use crate::editor::shell_collision::{
+            DEFAULT_ITEM_COLLISION_RADIUS, compute_item_collision_radius,
+        };
+
+        let key = (scope, catalog_id);
+        let Some(rt) = self.scene_gpu.live_edit.as_mut() else {
+            return DEFAULT_ITEM_COLLISION_RADIUS;
+        };
+        if let Some(&r) = rt.catalog_radius_cache.get(&key) {
+            return r;
+        }
+        let synth_id = ObjectId::new(1).expect("non-zero synthetic id");
+        let spec = ObjectBuildSpec {
+            id: synth_id,
+            scope,
+            catalog_id,
+            world: Mat4::IDENTITY,
+            stain: 0,
+            material_item_key: 0,
+            object_data: crate::db::FurnitureObjectData::default(),
+            sgb_state: 0,
+            hidden: false,
+            vfx_disabled: false,
+        };
+        let r = Scene::build_single_object(
+            assets,
+            &rt.light_clips,
+            &mut rt.mdl_meta_cache,
+            SceneOwner::Placed(synth_id),
+            &spec,
+        )
+        .map(|built| compute_item_collision_radius(built.bounds_min, built.bounds_max))
+        .unwrap_or(DEFAULT_ITEM_COLLISION_RADIUS);
+        if rt.catalog_radius_cache.len() >= 512 {
+            rt.catalog_radius_cache.clear();
+        }
+        rt.catalog_radius_cache.insert(key, r);
+        r
     }
 
     pub fn rebuild_shell(&mut self, assets: &mut GameAssets, input: &SceneInput) -> Result<()> {

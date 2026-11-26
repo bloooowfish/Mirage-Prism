@@ -724,6 +724,28 @@ fn verify_ghost_and_light_passes(
         );
     }
 
+    // Verify depth-biased raster state for colliding existing-item warning overlay renders cleanly.
+    harness.clear(0.0);
+    harness.bind_present(true);
+    // SAFETY: Valid test raster state bound onto the live D3D11 test device context.
+    unsafe {
+        harness.ctx.RSSetState(&overlay.ghost.rs_bias_none);
+    }
+    overlay
+        .ghost
+        .draw_meshes(
+            &harness.ctx,
+            vp,
+            camera.pos,
+            GhostVisualStatus::Invalid,
+            ghost_draw,
+        )
+        .expect("biased collision ghost draw");
+    assert!(
+        count_lit_pixels(&harness.readback_rgba()) > 200,
+        "expected red warning pixels for biased collision ghost overlay"
+    );
+
     let sel_owner = SceneOwner::Placed(ObjectId::new(1).expect("non-zero"));
     let lights = [
         sample_scene_light(SceneLightShape::Point, Vec3::new(-1.0, 0.8, 0.0), sel_owner),

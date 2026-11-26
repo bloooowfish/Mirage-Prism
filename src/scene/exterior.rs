@@ -203,12 +203,13 @@ pub(in crate::scene) fn load_empty_plot_ground(
                             if raw_sgb.is_empty() || raw_sgb.contains("_blank.sgb") {
                                 continue;
                             }
-                            let inherited = InheritanceContext::exterior_part(
+                            let mut inherited = InheritanceContext::exterior_part(
                                 combined,
                                 0,
                                 SceneOwner::Shell,
                                 eff_layer,
                             );
+                            inherited.collect_collision = false;
                             if let Err(err) = builder.instantiate_sgb(
                                 &raw_sgb,
                                 custom,

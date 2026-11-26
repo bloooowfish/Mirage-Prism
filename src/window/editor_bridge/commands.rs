@@ -304,6 +304,8 @@ impl EditorRuntime {
         self.armed_design = None;
         self.ghost_item_id = item_id;
         self.ghost_elev_y = 0.0;
+        let scope = self.session.active_scope();
+        self.prewarm_catalog_radius(env.renderer, env.assets, scope, catalog_id);
         let ghost = GhostState {
             catalog_id: u32::from(catalog_id),
             yaw_rad: 0.0,
@@ -491,6 +493,8 @@ impl EditorRuntime {
         let lang = self.ui_state.ui_lang;
         match self.design_repo.load(&id) {
             Ok(design) => {
+                let scope = self.session.active_scope();
+                self.prewarm_radii_for_design(env.renderer, env.assets, scope, &design);
                 self.armed_design = Some(design);
                 self.ghost_item_id = 0;
                 self.ghost_elev_y = 0.0;
@@ -1291,6 +1295,16 @@ impl EditorRuntime {
                     .session
                     .selection
                     .partition_editable(&self.session.document, scope);
+                let objects = self.session.document.scope_objects(scope);
+                let initial: Vec<(ObjectId, crate::editor::document::Transform3D)> = editable
+                    .iter()
+                    .filter_map(|&id| {
+                        objects
+                            .iter()
+                            .find(|o| o.id == id)
+                            .map(|o| (id, o.transform))
+                    })
+                    .collect();
                 if self
                     .session
                     .history
@@ -1298,7 +1312,9 @@ impl EditorRuntime {
                     .is_ok()
                 {
                     self.active_gesture_ids = editable.clone();
+                    self.active_gesture_initial = initial;
                     if !editable.is_empty() {
+                        self.prewarm_radii_for_objects(env.renderer, env.assets, scope, &editable);
                         let d = [SceneDelta::BeginDrag {
                             scope,
                             ids: editable,
@@ -1320,11 +1336,23 @@ impl EditorRuntime {
                 }
             }
             EditorUiCommand::CommitTransformGesture => {
+                let initial = std::mem::take(&mut self.active_gesture_initial);
+                let ids = std::mem::take(&mut self.active_gesture_ids);
+                let snapped_count = self.snap_active_gesture_before_commit(
+                    env.renderer,
+                    env.assets,
+                    env.options,
+                    &initial,
+                    &ids,
+                );
                 let _ = self
                     .session
                     .history
                     .commit_gesture(&self.session.selection, now_ms);
-                let ids = std::mem::take(&mut self.active_gesture_ids);
+                if snapped_count > 0 {
+                    self.moved_ids_pending_wall_attach
+                        .extend(ids.iter().copied());
+                }
                 if !ids.is_empty() {
                     let d = [SceneDelta::EndDrag { scope, ids }];
                     self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &d);
@@ -1336,6 +1364,7 @@ impl EditorRuntime {
                     .history
                     .cancel_gesture(&mut self.session.document, &mut self.session.selection)
                     .unwrap_or_default();
+                self.active_gesture_initial.clear();
                 let ids = std::mem::take(&mut self.active_gesture_ids);
                 if !ids.is_empty() {
                     deltas.push(SceneDelta::EndDrag { scope, ids });
@@ -1351,57 +1380,102 @@ impl EditorRuntime {
         cmd: EditorUiCommand,
         env: &mut CommandDispatchEnv<'_>,
     ) {
-        let now_ms = self.now_ms();
+        use crate::editor::transforms::{
+            align_objects, distribute_objects, mirror_objects, rotate_objects, translate_objects,
+        };
+
         let scope = self.session.active_scope();
-        let deltas = match cmd {
-            EditorUiCommand::SetObjectTransform { id, transform } => self
-                .session
-                .history
-                .execute(
-                    &mut self.session.document,
-                    &self.session.selection,
+        match cmd {
+            EditorUiCommand::SetObjectTransform { id, transform } => {
+                self.execute_snapped_transforms(
+                    env,
                     "Set transform",
                     Some(MergeKey::Nudge(vec![id])),
-                    now_ms,
-                    vec![EditOp::SetTransforms {
-                        scope,
-                        entries: vec![(id, transform)],
-                        teleport: false,
-                    }],
-                )
-                .ok(),
+                    false,
+                    vec![(id, transform)],
+                );
+            }
             EditorUiCommand::TranslateSelected {
                 delta,
                 space,
                 merge,
-            } => self
-                .session
-                .translate_selected(delta, space, merge, now_ms)
-                .ok(),
+            } => {
+                let (editable, _) = self
+                    .session
+                    .selection
+                    .partition_editable(&self.session.document, scope);
+                let entries = translate_objects(
+                    &self.session.document,
+                    scope,
+                    &editable,
+                    delta,
+                    space,
+                    self.session.selection.primary(),
+                    self.session.snap,
+                );
+                let merge_key = merge.then_some(MergeKey::Nudge(editable));
+                self.execute_snapped_transforms(env, "Move furniture", merge_key, false, entries);
+            }
             EditorUiCommand::RotateSelected { delta_rad, pivot } => {
-                self.session.rotate_selected(delta_rad, pivot, now_ms).ok()
+                let (editable, _) = self
+                    .session
+                    .selection
+                    .partition_editable(&self.session.document, scope);
+                let entries = rotate_objects(
+                    &self.session.document,
+                    scope,
+                    &editable,
+                    delta_rad,
+                    pivot,
+                    self.session.selection.primary(),
+                    self.session.snap,
+                );
+                self.execute_snapped_transforms(env, "Rotate furniture", None, false, entries);
             }
             EditorUiCommand::DropSelectedToFloor => {
-                self.drop_selected_to_floor(now_ms, env);
-                None
+                self.drop_selected_to_floor(env);
             }
             EditorUiCommand::AlignSelected { axis, mode } => {
-                self.session.align_selected(axis, mode, now_ms).ok()
+                let (editable, _) = self
+                    .session
+                    .selection
+                    .partition_editable(&self.session.document, scope);
+                let entries = align_objects(
+                    &self.session.document,
+                    scope,
+                    &editable,
+                    axis,
+                    mode,
+                    self.session.selection.primary(),
+                );
+                self.execute_snapped_transforms(env, "Align furniture", None, true, entries);
             }
             EditorUiCommand::DistributeSelected { axis } => {
-                self.session.distribute_selected(axis, now_ms).ok()
+                let (editable, _) = self
+                    .session
+                    .selection
+                    .partition_editable(&self.session.document, scope);
+                let entries = distribute_objects(&self.session.document, scope, &editable, axis);
+                self.execute_snapped_transforms(env, "Distribute furniture", None, true, entries);
             }
             EditorUiCommand::MirrorSelected {
                 axis,
                 mirror_rotation,
-            } => self
-                .session
-                .mirror_selected(axis, mirror_rotation, now_ms)
-                .ok(),
-            _ => None,
-        };
-        if let Some(deltas) = deltas {
-            self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+            } => {
+                let (editable, _) = self
+                    .session
+                    .selection
+                    .partition_editable(&self.session.document, scope);
+                let entries = mirror_objects(
+                    &self.session.document,
+                    scope,
+                    &editable,
+                    axis,
+                    mirror_rotation,
+                );
+                self.execute_snapped_transforms(env, "Mirror furniture", None, true, entries);
+            }
+            _ => {}
         }
     }
 
@@ -1565,7 +1639,7 @@ impl EditorRuntime {
         }
     }
 
-    fn drop_selected_to_floor(&mut self, now_ms: u64, env: &mut CommandDispatchEnv<'_>) {
+    fn drop_selected_to_floor(&mut self, env: &mut CommandDispatchEnv<'_>) {
         let scope = self.session.active_scope();
         let (editable, _) = self
             .session
@@ -1638,21 +1712,8 @@ impl EditorRuntime {
             next.pos[1] = target_y;
             entries.push((id, next));
         }
-        if !entries.is_empty()
-            && let Ok(deltas) = self.session.history.execute(
-                &mut self.session.document,
-                &self.session.selection,
-                "Drop to floor",
-                None,
-                now_ms,
-                vec![EditOp::SetTransforms {
-                    scope,
-                    entries,
-                    teleport: false,
-                }],
-            )
-        {
-            self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+        if !entries.is_empty() {
+            self.execute_snapped_transforms(env, "Drop to floor", None, false, entries);
         }
     }
 

@@ -19,6 +19,7 @@ mod preset_schema;
 pub(crate) mod regressions;
 mod sgb;
 mod sgb_events;
+mod shell_collision;
 mod validation;
 mod vfx;
 mod window;

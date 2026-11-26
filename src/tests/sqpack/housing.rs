@@ -1583,3 +1583,156 @@ fn sqpack_makeplace_json_roundtrip_with_real_catalog() {
         roof_fix.fixture_id
     );
 }
+
+#[test]
+fn sqpack_shell_collision_geometry_interior_and_exterior() {
+    use crate::catalog::types::PlacementCategory;
+    use crate::db::{StoredHouseExterior, StoredHouseInterior};
+    use crate::editor::scene_adapter::SceneInput;
+    use crate::editor::shell_collision::{
+        ShellCollisionCheckInput, ShellCollisionReason, ShellCollisionStatus,
+        check_shell_fixture_collision, resolve_forced_shell_snap,
+    };
+    use crate::scene::ids::{
+        ExteriorEntrance, ExteriorSurroundings, HouseSize, HousingDistrict, ZoneScope,
+    };
+    use crate::scene::resolve_shell_territory;
+    use glam::Vec3;
+
+    if !game_dir().exists() {
+        return;
+    }
+    let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
+
+    // 1) Real interior rooms (Apartment / S / M / L): center valid, pushing into north/east wall triggers snap.
+    for size in [
+        HouseSize::Apartment,
+        HouseSize::Small,
+        HouseSize::Medium,
+        HouseSize::Large,
+    ] {
+        let tid =
+            resolve_shell_territory(None, ZoneScope::Interior, size, HousingDistrict::Mist, 0);
+        let input = SceneInput {
+            territory_id: tid,
+            scope: ZoneScope::Interior,
+            size,
+            is_single_room: size.is_single_room(),
+            light_level: 0,
+            enable_ssao: true,
+            interior: StoredHouseInterior::default(),
+            exterior: StoredHouseExterior::default(),
+            exterior_entrance: ExteriorEntrance::FrontCenter,
+            exterior_surroundings: ExteriorSurroundings::FlatStudio,
+            objects: Vec::new(),
+        };
+        let scene = Scene::build_from_input(&mut assets, &input).expect("build interior");
+        let sc = &scene.shell_collision;
+        assert!(!sc.is_empty(), "empty collision for interior {size:?}");
+        assert!(sc.has_placeable_bounds);
+
+        let center_ok = ShellCollisionCheckInput {
+            pos: Vec3::ZERO,
+            yaw_rad: 0.0,
+            scope: ZoneScope::Interior,
+            size,
+            category: PlacementCategory::Floor,
+            radius: 0.4,
+        };
+        assert_eq!(
+            check_shell_fixture_collision(center_ok, sc),
+            ShellCollisionStatus::Ok,
+            "interior center should be valid for {size:?}"
+        );
+
+        let wall_x = sc.placeable_bounds_max.x - 0.1;
+        let clip_wall = ShellCollisionCheckInput {
+            pos: Vec3::new(wall_x, 0.0, 0.0),
+            ..center_ok
+        };
+        assert!(
+            check_shell_fixture_collision(clip_wall, sc).is_colliding(),
+            "interior perimeter clip should collide for {size:?}"
+        );
+        let snapped = resolve_forced_shell_snap(clip_wall, sc, Some(Vec3::ZERO));
+        assert_eq!(
+            check_shell_fixture_collision(
+                ShellCollisionCheckInput {
+                    pos: Vec3::from_array(snapped.pos),
+                    ..clip_wall
+                },
+                sc
+            ),
+            ShellCollisionStatus::Ok,
+            "forced snap must resolve interior collision for {size:?}"
+        );
+    }
+
+    // 2) Real exterior yards (FlatStudio & Ward + Sukiya house walls_id=3677):
+    //    Ward neighbor plots/props do not inflate placeable bounds, inside house volume collides & snaps to yard.
+    let sukiya_ext = StoredHouseExterior {
+        walls_id: 3677,
+        ..StoredHouseExterior::default()
+    };
+    let ward_scene = Scene::build_from_input(
+        &mut assets,
+        &SceneInput {
+            territory_id: HousingDistrict::Mist.ward_territory_id(),
+            scope: ZoneScope::Exterior,
+            size: HouseSize::Large,
+            is_single_room: false,
+            light_level: 0,
+            enable_ssao: true,
+            interior: StoredHouseInterior::default(),
+            exterior: sukiya_ext,
+            exterior_entrance: ExteriorEntrance::FrontCenter,
+            exterior_surroundings: ExteriorSurroundings::Ward {
+                district: HousingDistrict::Mist,
+                plot_number: 2,
+            },
+            objects: Vec::new(),
+        },
+    )
+    .expect("build Large Ward scene");
+    let sc = &ward_scene.shell_collision;
+    assert!(
+        (sc.placeable_bounds_max.x - sc.placeable_bounds_min.x) < 42.0
+            && (sc.placeable_bounds_max.z - sc.placeable_bounds_min.z) < 50.0,
+        "ward bounds leaked outside plot: {:?}..{:?}",
+        sc.placeable_bounds_min,
+        sc.placeable_bounds_max
+    );
+
+    let yard_ok = ShellCollisionCheckInput {
+        pos: Vec3::new(0.0, 0.0, 14.0),
+        yaw_rad: 0.0,
+        scope: ZoneScope::Exterior,
+        size: HouseSize::Large,
+        category: PlacementCategory::OutdoorFurnishing,
+        radius: 0.5,
+    };
+    assert_eq!(
+        check_shell_fixture_collision(yard_ok, sc),
+        ShellCollisionStatus::Ok
+    );
+
+    let inside_house = ShellCollisionCheckInput {
+        pos: Vec3::new(0.0, 0.0, -8.0),
+        ..yard_ok
+    };
+    assert_eq!(
+        check_shell_fixture_collision(inside_house, sc),
+        ShellCollisionStatus::Colliding(ShellCollisionReason::InsideSolidVolume)
+    );
+    let snapped_house = resolve_forced_shell_snap(inside_house, sc, Some(yard_ok.pos));
+    assert_eq!(
+        check_shell_fixture_collision(
+            ShellCollisionCheckInput {
+                pos: Vec3::from_array(snapped_house.pos),
+                ..inside_house
+            },
+            sc
+        ),
+        ShellCollisionStatus::Ok
+    );
+}

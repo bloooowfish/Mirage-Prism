@@ -351,6 +351,7 @@ pub struct SingleObjectScene {
     pub vfx_instances: Vec<VfxInstance>,
     pub bounds_min: Vec3,
     pub bounds_max: Vec3,
+    pub shell_collision: collision::ShellCollisionData,
 }
 
 impl SingleObjectScene {
@@ -361,6 +362,7 @@ impl SingleObjectScene {
             vfx_instances: Vec::new(),
             bounds_min: Vec3::ZERO,
             bounds_max: Vec3::ZERO,
+            shell_collision: collision::ShellCollisionData::default(),
         }
     }
 }

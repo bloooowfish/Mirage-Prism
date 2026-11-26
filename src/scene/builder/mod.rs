@@ -175,6 +175,7 @@ impl<'a> SceneBuilder<'a> {
             vfx_instances: self.vfx_instances,
             bounds_min,
             bounds_max,
+            shell_collision: self.shell_collision,
         }
     }
 
@@ -568,6 +569,7 @@ impl<'a> SceneBuilder<'a> {
                 parent_anim_chain: &[],
                 ctrl_mask: ChildControllerMask::default(),
                 is_furniture: false,
+                collect_collision: true,
                 receives_room_brightness: !matches!(slot, FixtureSlot::Exterior(_)),
                 owner: SceneOwner::Fixture(slot),
                 owner_furniture_id: None,
