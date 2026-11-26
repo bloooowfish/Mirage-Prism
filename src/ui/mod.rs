@@ -69,7 +69,34 @@ pub struct UiPlatformSync {
     pub cursor_icon: CursorIcon,
 }
 
+/// Snapshot at the actual settings or scene widget. Comparison tools can update the same
+/// camera/options during this UI pass without authoring a preference or preset.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct RenderControlState {
+    pub options: RenderOptions,
+    pub hfov: Option<f32>,
+    pub move_speed: f32,
+}
+
+impl RenderControlState {
+    fn capture(camera: &Camera, options: RenderOptions) -> Self {
+        Self {
+            options,
+            hfov: (!camera.is_retail_default_fov()).then(|| camera.hfov_deg()),
+            move_speed: camera.move_speed,
+        }
+    }
+
+    fn finish(self, camera: &Camera, options: RenderOptions, edits: &mut Vec<(Self, Self)>) {
+        let after = Self::capture(camera, options);
+        if self != after {
+            edits.push((self, after));
+        }
+    }
+}
+
 pub struct UiActions {
+    pub(crate) render_edits: Vec<(RenderControlState, RenderControlState)>,
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     pub comparison: Option<crate::debug_compare::CompareRequest>,
     pub window_cmd: Option<WindowCommand>,
@@ -81,6 +108,7 @@ pub struct UiActions {
 impl Default for UiActions {
     fn default() -> Self {
         Self {
+            render_edits: Vec::new(),
             #[cfg(any(debug_assertions, feature = "debug-compare"))]
             comparison: None,
             window_cmd: None,
@@ -345,6 +373,7 @@ impl UiOverlay {
             let draw_render_tab = |ui: &mut egui::Ui| {
                 let mut guard = shared_cam_opts.borrow_mut();
                 let (cam, opts) = &mut *guard;
+                let before = RenderControlState::capture(cam, **opts);
                 let mut drawer_args = RenderDrawerArgs {
                     frame: panels::RenderDrawerFrame::from_ui_context(frame),
                     camera: cam,
@@ -354,6 +383,7 @@ impl UiOverlay {
                     ui_lang,
                 };
                 draw_render_drawer(ui, &mut drawer_args);
+                before.finish(cam, **opts, &mut actions.render_edits);
             };
             #[cfg(any(debug_assertions, feature = "debug-compare"))]
             let draw_debug_tab: Option<DebugTabDrawer<'_>> = Some(Box::new(|ui: &mut egui::Ui| {
@@ -377,6 +407,7 @@ impl UiOverlay {
             if editor_state.options_modal_open {
                 let mut guard = shared_cam_opts.borrow_mut();
                 let (cam, opts) = &mut *guard;
+                let before = RenderControlState::capture(cam, **opts);
                 let mut wheel_mode = editor_state.wheel_mode;
                 let mut opt_args = editor::options_modal::OptionsModalArgs {
                     display: editor::options_modal::OptionsDisplayInfo {
@@ -399,6 +430,7 @@ impl UiOverlay {
                     &mut opt_args,
                 );
                 editor_state.wheel_mode = wheel_mode;
+                before.finish(cam, **opts, &mut actions.render_edits);
             }
         });
 

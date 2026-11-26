@@ -58,6 +58,9 @@ impl EditorRuntime {
                 break;
             }
         }
+        if !*env.quit {
+            self.poll_pending_preset(&mut env);
+        }
     }
 
     fn dispatch_one_command(&mut self, cmd: EditorUiCommand, env: &mut CommandDispatchEnv<'_>) {
@@ -263,6 +266,7 @@ impl EditorRuntime {
         defaults.interface.favorite_stains = fav_stains;
         defaults.interface.favorite_furniture = fav_furniture;
 
+        self.preview.reset_graphics();
         defaults.graphics.apply_to_render_options(env.options);
         env.options.max_fps = defaults.display.max_fps;
         *env.limit_inactive_fps = defaults.display.limit_inactive_fps;
@@ -279,6 +283,7 @@ impl EditorRuntime {
         self.ui_state.wheel_mode = defaults.camera.wheel_mode;
         self.show_validation_highlights = defaults.interface.show_validation_highlights;
         self.strict_vanilla_validation = defaults.interface.strict_vanilla_validation;
+        self.auto_attach_wall_mounted = defaults.interface.auto_attach_wall_mounted;
         env.ui
             .set_ui_scale_override(defaults.interface.ui_scale_override);
 
@@ -534,6 +539,16 @@ impl EditorRuntime {
 
     fn handle_preset_io_cmd(&mut self, cmd: EditorUiCommand, env: &mut CommandDispatchEnv<'_>) {
         let now_unix = current_unix_seconds();
+        if matches!(
+            cmd,
+            EditorUiCommand::OpenPreset(_)
+                | EditorUiCommand::ImportJsonFile
+                | EditorUiCommand::CreateBlankPreset { .. }
+                | EditorUiCommand::ImportWorldDbEstate { .. }
+                | EditorUiCommand::RestoreRecovery(_)
+        ) {
+            self.pending_preset = None;
+        }
         match cmd {
             EditorUiCommand::CreateBlankPreset {
                 name,
@@ -717,16 +732,16 @@ impl EditorRuntime {
                         self.repo
                             .save_with_catalog(&mut doc, self.catalog.as_deref(), now_unix);
                 }
-                self.switch_active_preset(doc, true, env);
+                self.activate_preset(doc, true, None, true, env);
             }
             Err(err) => self.show_toast(format!("프리셋 생성 실패: {err}")),
         }
     }
 
     fn open_preset_now(&mut self, id: &PresetId, env: &mut CommandDispatchEnv<'_>) {
-        match self.repo.load_with_catalog(id, self.catalog.as_deref()) {
-            Ok(doc) => self.switch_active_preset(doc, true, env),
-            Err(err) => self.show_toast(format!("열기 실패: {err}")),
+        match self.repo.resolve_existing_path(id) {
+            Ok(path) => self.request_preset(&path, None, env),
+            Err(err) => self.show_warning_toast(format!("열기 실패: {err:#}")),
         }
     }
 
@@ -807,24 +822,20 @@ impl EditorRuntime {
         ) else {
             return;
         };
-        match self
-            .repo
-            .import_json_file_with_catalog(&path, self.catalog.as_deref(), now_unix)
-        {
-            Ok(doc) => self.switch_active_preset(doc, true, env),
-            Err(err) => self.show_toast(format!("JSON 가져오기 실패: {err}")),
-        }
+        self.request_preset(&path, Some(now_unix), env);
     }
 
     fn export_json_file(&mut self, preset_id: Option<&PresetId>, hwnd: HWND) {
         let doc = match preset_id {
-            Some(id) if *id != self.session.document.meta.id => match self.repo.load(id) {
-                Ok(d) => d,
-                Err(err) => {
-                    self.show_toast(format!("내보내기 실패: {err}"));
-                    return;
+            Some(id) if *id != self.session.document.meta.id => {
+                match self.repo.load_with_catalog(id, self.catalog.as_deref()) {
+                    Ok(d) => d,
+                    Err(err) => {
+                        self.show_toast(format!("내보내기 실패: {err}"));
+                        return;
+                    }
                 }
-            },
+            }
             _ => self.session.document.clone(),
         };
         let default_name = format!("{}.json", doc.meta.id.as_str());
@@ -1698,7 +1709,7 @@ impl EditorRuntime {
                             dir: -Vec3::Y,
                         };
                         env.renderer
-                            .surface_raycast(env.assets, &ray, &exclude)
+                            .surface_raycast(env.assets, &ray, &exclude, env.options.show_furniture)
                             .map(|h| h.world_pos.y)
                     })
                     .unwrap_or(0.0)
@@ -1708,7 +1719,12 @@ impl EditorRuntime {
                     dir: -Vec3::Y,
                 };
                 env.renderer
-                    .surface_raycast(env.assets, &primary_ray, &exclude)
+                    .surface_raycast(
+                        env.assets,
+                        &primary_ray,
+                        &exclude,
+                        env.options.show_furniture,
+                    )
                     .map(|h| h.world_pos.y)
                     .or_else(|| {
                         let fallback_ray = PickRay {
@@ -1716,7 +1732,12 @@ impl EditorRuntime {
                             dir: -Vec3::Y,
                         };
                         env.renderer
-                            .surface_raycast(env.assets, &fallback_ray, &exclude)
+                            .surface_raycast(
+                                env.assets,
+                                &fallback_ray,
+                                &exclude,
+                                env.options.show_furniture,
+                            )
                             .map(|h| h.world_pos.y)
                     })
                     .or_else(|| {

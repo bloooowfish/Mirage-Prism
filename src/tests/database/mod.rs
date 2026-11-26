@@ -63,6 +63,97 @@ impl Drop for Fixture {
     }
 }
 
+fn estate_json_fixture(changes: &str) -> Fixture {
+    Fixture::from_sql(&format!(
+        "{}\nDELETE FROM stored WHERE land_ident <> 1; DELETE FROM estates WHERE land_ident <> 1; {changes}",
+        include_str!("fixture.sql")
+    ))
+}
+
+#[test]
+fn estate_json_empty_forms_preserve_field_defaults() {
+    for value in [
+        "NULL", "''", "' \t '", "'null'", "'{}'", "' { } '", "'\"\"'",
+    ] {
+        let fixture = estate_json_fixture(&format!(
+            "UPDATE estates SET interior_json={value}, exterior_json={value};
+             UPDATE stored SET object_data_json={value};"
+        ));
+        let full = load_estate_full(&fixture.0, 1).unwrap();
+        assert_eq!(full.estate.interior, Default::default(), "{value}");
+        assert_eq!(full.exterior, None, "{value}");
+        assert!(
+            full.indoor_furniture
+                .iter()
+                .all(|r| r.object_data.is_empty())
+        );
+        assert_eq!(list_estates(&fixture.0).unwrap()[0].renovation_row_id, 0);
+    }
+}
+
+#[test]
+fn estate_json_rejects_corruption_with_row_context() {
+    for (column, table, selection) in [
+        ("interior_json", "estates", "land_ident=1"),
+        ("exterior_json", "estates", "land_ident=1"),
+        (
+            "object_data_json",
+            "stored",
+            "container_type=25014 AND slot=0",
+        ),
+    ] {
+        for invalid in [
+            "'{'",
+            "'[]'",
+            "'17'",
+            "'\"not an object\"'",
+            "'{}' || char(0) || 'broken'",
+            "CAST(X'80' AS TEXT)",
+        ] {
+            let fixture = estate_json_fixture(&format!(
+                "UPDATE {table} SET {column}={invalid} WHERE {selection};"
+            ));
+            let error = load_estate_full(&fixture.0, 1).unwrap_err().to_string();
+            assert!(
+                error.contains(column) && error.contains("land_ident=1"),
+                "{error}"
+            );
+            if column == "object_data_json" {
+                assert!(
+                    error.contains("slot=0") && error.contains("25014"),
+                    "{error}"
+                );
+            }
+            if column == "interior_json" {
+                let list_error = list_estates(&fixture.0).unwrap_err().to_string();
+                assert!(list_error.contains(column) && list_error.contains("land_ident=1"));
+            }
+        }
+    }
+}
+
+#[test]
+fn estate_json_keeps_legacy_aliases_and_rejects_invalid_field_types() {
+    let fixture =
+        estate_json_fixture(r#"UPDATE estates SET exterior_json='{"roof":17,"future_style":4}';"#);
+    assert_eq!(
+        load_estate_full(&fixture.0, 1)
+            .unwrap()
+            .exterior
+            .unwrap()
+            .roof_id,
+        17
+    );
+    let fixture = estate_json_fixture(
+        r#"UPDATE estates SET exterior_json='{"roof":"private_fixture_text"}';"#,
+    );
+    let error = format!("{:#}", load_estate_full(&fixture.0, 1).unwrap_err());
+    assert!(
+        error.contains("exterior_json") && !error.contains("private_fixture_text"),
+        "{error}"
+    );
+}
+
 #[test]
 fn estate_reads_distinguish_missing_empty_and_complete() {
     let fixture = Fixture::new();
@@ -290,6 +381,29 @@ struct TempRepoDir(PathBuf);
 impl Drop for TempRepoDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn corrupt_estate_never_becomes_a_blank_launch_or_saved_import() {
+    let fixture = estate_json_fixture("UPDATE estates SET interior_json='{' WHERE land_ident=1;");
+    let dir = TempRepoDir(fixture.0.with_extension("presets"));
+    let mut repo = PresetRepository::open(dir.0.clone()).unwrap();
+
+    let error = crate::initial_estate_or_blank(&repo, Some(&fixture.0), 1, 42)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("interior_json") && error.contains("land_ident=1"),
+        "{error}"
+    );
+    assert!(load_estate(&fixture.0, 1).is_err());
+    assert!(repo.import_world_db(&fixture.0, 1, None, 42).is_err());
+    assert!(repo.list(&Default::default()).is_empty());
+
+    for db in [Some(fixture.0.as_path()), None] {
+        let blank = crate::initial_estate_or_blank(&repo, db, 999, 42).unwrap();
+        assert_eq!(blank.meta.name, "Untitled Preset");
     }
 }
 

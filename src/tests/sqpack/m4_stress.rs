@@ -27,10 +27,10 @@ const STRESS_ESTATE_ID: i64 = 34_000_003;
 const STRESS_WIDTH: u32 = 256;
 const STRESS_HEIGHT: u32 = 144;
 
-struct TempDir(PathBuf);
+pub(super) struct TempDir(PathBuf);
 
 impl TempDir {
-    fn new(prefix: &str) -> Self {
+    pub(super) fn new(prefix: &str) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = loop {
             let seq = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -47,7 +47,7 @@ impl TempDir {
         Self(dir)
     }
 
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         &self.0
     }
 }
@@ -238,6 +238,7 @@ fn build_edit_overlay(
 ) -> EditorOverlayFrame {
     EditorOverlayFrame {
         active: true,
+        show_furniture: true,
         selected_owners: vec![selected],
         hovered_owner: hovered,
         error_owners: Vec::new(),

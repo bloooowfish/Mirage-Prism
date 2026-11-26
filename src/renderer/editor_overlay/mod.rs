@@ -48,6 +48,7 @@ const VALIDATION_WARNING_BRACKET_COLOR: [u8; 4] = [245, 184, 64, 210];
 #[derive(Clone, Debug)]
 pub struct EditorOverlayFrame {
     pub active: bool,
+    pub show_furniture: bool,
     pub selected_owners: Vec<SceneOwner>,
     pub hovered_owner: Option<SceneOwner>,
     pub error_owners: Vec<SceneOwner>,
@@ -63,6 +64,7 @@ impl Default for EditorOverlayFrame {
     fn default() -> Self {
         Self {
             active: false,
+            show_furniture: true,
             selected_owners: Vec::new(),
             hovered_owner: None,
             error_owners: Vec::new(),
@@ -526,6 +528,7 @@ fn render_overlay_passes(
         emit_light_helpers(
             &renderer.scene_gpu.scene_lights,
             &renderer.scene_gpu.light_alive,
+            frame.show_furniture,
             &frame.selected_owners,
             camera.pos,
             &mut overlay.depth_batcher,

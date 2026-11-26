@@ -1,3 +1,6 @@
+#[path = "favorite_settings.rs"]
+mod favorite_settings;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,7 +13,7 @@ use crate::settings::{
     InterfaceSettings, SETTINGS_FILE, SETTINGS_SCHEMA_VERSION, WheelMode, compute_effective_ppp,
     load_or_migrate_settings, resolve_settings_path, save_settings,
 };
-use crate::ui::editor::ui_prefs::{UiPreferences, save_ui_prefs};
+use crate::ui::editor::ui_prefs::{FurnitureFavorites, UiPreferences, save_ui_prefs};
 use crate::window::layout::{ScreenRect, fit_centered_aspect_rect, fit_windowed_client_rect};
 
 struct TempTestDir(PathBuf);
@@ -245,7 +248,7 @@ fn app_settings_defaults_and_json_roundtrip() {
             font_size_px: 16.0,
             ui_scale_override: Some(1.25),
             favorite_stains: vec![4, 12],
-            favorite_furniture: vec![101, 202],
+            favorite_furniture: FurnitureFavorites::from_legacy(vec![101, 202]),
             show_validation_highlights: false,
             strict_vanilla_validation: true,
             auto_attach_wall_mounted: false,
@@ -256,8 +259,8 @@ fn app_settings_defaults_and_json_roundtrip() {
             wheel_mode: WheelMode::Dolly,
         },
     };
-    save_settings(&tmp.0, &custom);
-    let loaded = load_or_migrate_settings(&tmp.0);
+    save_settings(&tmp.0, &custom).unwrap();
+    let loaded = load_or_migrate_settings(&tmp.0).settings;
     assert_eq!(loaded.schema_version, SETTINGS_SCHEMA_VERSION);
     assert_eq!(loaded.display, custom.display);
     assert_eq!(loaded.graphics, custom.graphics);
@@ -296,7 +299,10 @@ fn app_settings_sanitizes_out_of_bounds_nan_and_duplicate_values() {
             font_size_px: 99.0,
             ui_scale_override: Some(9.0),
             favorite_stains: vec![0, 5, 5, 9],
-            favorite_furniture: vec![0, 77, 77, 88],
+            favorite_furniture: FurnitureFavorites {
+                entries: Vec::new(),
+                pending_legacy_ids: vec![0, 77, 77, 88],
+            },
             show_validation_highlights: false,
             strict_vanilla_validation: true,
             auto_attach_wall_mounted: true,
@@ -317,7 +323,10 @@ fn app_settings_sanitizes_out_of_bounds_nan_and_duplicate_values() {
     assert!((dirty.interface.font_size_px - 20.0).abs() < 1e-6);
     assert_eq!(dirty.interface.ui_scale_override, Some(2.5));
     assert_eq!(dirty.interface.favorite_stains, vec![5, 9]);
-    assert_eq!(dirty.interface.favorite_furniture, vec![77, 88]);
+    assert_eq!(
+        dirty.interface.favorite_furniture.pending_legacy_ids,
+        vec![77, 88]
+    );
     assert!(!dirty.interface.show_validation_highlights);
     assert!(dirty.interface.strict_vanilla_validation);
     assert!((dirty.camera.move_speed - 6.0).abs() < 1e-6);
@@ -341,7 +350,7 @@ fn app_settings_migrates_legacy_ui_prefs_and_falls_back_on_corrupt_json() {
     let settings_file = tmp.0.join(SETTINGS_FILE);
     assert!(!settings_file.exists());
 
-    let migrated = load_or_migrate_settings(&presets_dir);
+    let migrated = load_or_migrate_settings(&presets_dir).settings;
     assert_eq!(
         migrated.display.mode,
         DisplayModeSetting::BorderlessWindowed
@@ -350,16 +359,19 @@ fn app_settings_migrates_legacy_ui_prefs_and_falls_back_on_corrupt_json() {
     assert!((migrated.interface.font_size_px - 16.0).abs() < 1e-6);
     assert_eq!(migrated.interface.ui_scale_override, None);
     assert_eq!(migrated.interface.favorite_stains, vec![3, 8]);
-    assert_eq!(migrated.interface.favorite_furniture, vec![50, 60]);
+    assert_eq!(
+        migrated.interface.favorite_furniture.pending_legacy_ids,
+        vec![50, 60]
+    );
 
-    save_settings(&presets_dir, &migrated);
+    save_settings(&presets_dir, &migrated).unwrap();
     assert!(settings_file.is_file());
     assert!(!presets_dir.join(SETTINGS_FILE).exists());
-    assert_eq!(load_or_migrate_settings(&presets_dir), migrated);
+    assert_eq!(load_or_migrate_settings(&presets_dir).settings, migrated);
 
     fs::write(&settings_file, "{ invalid json").expect("write corrupt settings");
     assert_eq!(
-        load_or_migrate_settings(&presets_dir),
+        load_or_migrate_settings(&presets_dir).settings,
         AppSettings::default()
     );
 }

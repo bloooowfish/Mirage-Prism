@@ -155,19 +155,25 @@ fn verify_tier1_and_picking(
         renderer.pick_cache_bytes()
     );
 
-    let surface_hit = renderer.surface_raycast(assets, &pick_ray, &[]);
+    let surface_hit = renderer.surface_raycast(assets, &pick_ray, &[], options.show_furniture);
     assert!(
         surface_hit.is_some(),
         "surface_raycast must hit scene geometry"
     );
 
     let view_proj = camera.projection_matrix(256.0 / 144.0) * camera.view_matrix();
-    let marquee_ids =
-        renderer.marquee_select(view_proj, [0.0, 0.0], [256.0, 144.0], [256.0, 144.0]);
+    let marquee_ids = renderer.marquee_select(
+        view_proj,
+        [0.0, 0.0],
+        [256.0, 144.0],
+        [256.0, 144.0],
+        options.show_furniture,
+    );
     assert!(
         marquee_ids.contains(&id1),
         "full-viewport marquee must include visible Placed(id1)"
     );
+    verify_global_furniture_visibility(renderer, assets, camera, *options, &pick_ray, id1)?;
 
     renderer.apply_scene_deltas(
         assets,
@@ -196,6 +202,56 @@ fn verify_tier1_and_picking(
         None,
     )?;
     renderer.render(camera, *options)?;
+    Ok(())
+}
+
+fn verify_global_furniture_visibility(
+    renderer: &mut Renderer,
+    assets: &mut GameAssets,
+    camera: &Camera,
+    mut options: RenderOptions,
+    ray: &PickRay,
+    placed: ObjectId,
+) -> Result<()> {
+    let viewport = [256.0, 144.0];
+    let view_proj = camera.projection_matrix(viewport[0] / viewport[1]) * camera.view_matrix();
+    let owner = SceneOwner::Placed(placed);
+    let shell_front = renderer
+        .surface_raycast_front_face(assets, ray, &[owner], true)
+        .expect("room front face behind the placed item");
+    for show_furniture in [true, false, true] {
+        options.show_furniture = show_furniture;
+        renderer.render(camera, options)?;
+        let clicked = renderer.pick_viewport_ray(assets, ray, options.show_furniture);
+        let shell = clicked
+            .first_shell_hit
+            .expect("room surface behind the item");
+        let marquee = renderer.marquee_select(
+            view_proj,
+            [0.0, 0.0],
+            viewport,
+            viewport,
+            options.show_furniture,
+        );
+        let snap = renderer
+            .surface_raycast(assets, ray, &[], options.show_furniture)
+            .expect("snap surface");
+        let wall_probe =
+            renderer.surface_raycast_front_face(assets, ray, &[], options.show_furniture);
+        assert_eq!(
+            (
+                clicked.placed_hits.iter().any(|hit| hit.owner == owner),
+                marquee.contains(&placed),
+                snap.owner == owner,
+            ),
+            (show_furniture, show_furniture, show_furniture),
+            "click, area selection, and surface snapping must follow the active view",
+        );
+        if !show_furniture {
+            assert_eq!(snap.owner, shell.owner);
+            assert_eq!(wall_probe, Some(shell_front));
+        }
+    }
     Ok(())
 }
 
@@ -354,7 +410,7 @@ fn verify_tier3_fixtures_and_rebuild(
         origin: Vec3::new(0.0, 2.0, 0.0),
         dir: -Vec3::Y,
     };
-    let occluded = renderer.pick_viewport_ray(assets, &down_through_floor);
+    let occluded = renderer.pick_viewport_ray(assets, &down_through_floor, options.show_furniture);
     assert!(
         occluded
             .placed_hits

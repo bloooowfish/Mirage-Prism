@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+#[cfg(test)]
 use std::fs;
 #[cfg(test)]
 use std::fs::File;
@@ -10,11 +11,75 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
+use crate::scene::ids::ZoneScope;
+
 use super::{DEFAULT_FONT_SIZE_PX, DEFAULT_UI_SCALE_OVERRIDE, clamp_font_size};
 
 pub const UI_SETTINGS_FILE: &str = "ui_settings.json";
 pub const MAX_FAVORITE_STAINS: usize = 64;
 pub const MAX_FAVORITE_FURNITURE: usize = 256;
+/// A catalog ID only identifies an item within its indoor or outdoor sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FurnitureFavorite {
+    pub scope: ZoneScope,
+    pub catalog_id: u16,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FurnitureFavorites {
+    pub entries: Vec<FurnitureFavorite>,
+    pub pending_legacy_ids: Vec<u16>,
+}
+
+impl FurnitureFavorites {
+    pub fn from_legacy(ids: Vec<u16>) -> Self {
+        Self {
+            entries: Vec::new(),
+            pending_legacy_ids: sanitize_favorite_furniture(ids),
+        }
+    }
+
+    pub fn sanitized(mut self) -> Self {
+        let mut seen = HashSet::new();
+        self.entries
+            .retain(|key| key.catalog_id != 0 && seen.insert(*key));
+        self.pending_legacy_ids = sanitize_favorite_furniture(self.pending_legacy_ids);
+        self
+    }
+
+    /// Keep unknown numbers until a later catalog can resolve them.
+    pub fn resolve_legacy(&mut self, mut exists: impl FnMut(ZoneScope, u16) -> bool) {
+        if self.pending_legacy_ids.is_empty() {
+            return;
+        }
+        let mut known: HashSet<_> = self.entries.iter().copied().collect();
+        self.pending_legacy_ids.retain(|&catalog_id| {
+            let mut resolved = false;
+            for scope in [ZoneScope::Interior, ZoneScope::Exterior] {
+                if exists(scope, catalog_id) {
+                    let key = FurnitureFavorite { scope, catalog_id };
+                    if known.insert(key) {
+                        self.entries.push(key);
+                    }
+                    resolved = true;
+                }
+            }
+            !resolved
+        });
+    }
+
+    pub fn toggle(&mut self, key: FurnitureFavorite) {
+        if key.catalog_id == 0 {
+            return;
+        }
+        if let Some(index) = self.entries.iter().position(|entry| *entry == key) {
+            self.entries.remove(index);
+        } else if self.entries.len() < 2 * MAX_FAVORITE_FURNITURE {
+            self.entries.push(key);
+        }
+    }
+}
 const MIN_UI_SCALE: f32 = 0.5;
 const MAX_UI_SCALE: f32 = 2.5;
 #[cfg(test)]
@@ -95,6 +160,7 @@ pub fn prefs_path(presets_root: &Path) -> PathBuf {
     presets_root.join(UI_SETTINGS_FILE)
 }
 
+#[cfg(test)]
 pub fn load_ui_prefs(presets_root: &Path) -> Option<UiPreferences> {
     let path = prefs_path(presets_root);
     let text = fs::read_to_string(&path).ok()?;

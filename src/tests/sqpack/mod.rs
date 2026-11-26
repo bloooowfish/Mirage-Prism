@@ -5,6 +5,7 @@ mod client;
 mod environment;
 mod estate;
 mod housing;
+mod launch;
 mod live_edit;
 mod m4_stress;
 mod materials;

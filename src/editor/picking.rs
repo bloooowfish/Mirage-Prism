@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 
@@ -519,7 +519,7 @@ pub fn pick_viewport_sorted(
     instances: &[PickInstance],
     meshes: &HashMap<u32, PickMesh>,
 ) -> ViewportPickResult {
-    let mut per_placed: HashMap<SceneOwner, PickHit> = HashMap::new();
+    let mut per_placed: BTreeMap<ObjectId, PickHit> = BTreeMap::new();
     let mut first_shell_hit: Option<PickHit> = None;
     let mut nearest_occluder_t = f32::INFINITY;
 
@@ -537,9 +537,9 @@ pub fn pick_viewport_sorted(
             nearest_occluder_t = hit.t;
         }
         match inst.owner {
-            SceneOwner::Placed(_) => {
+            SceneOwner::Placed(id) => {
                 per_placed
-                    .entry(inst.owner)
+                    .entry(id)
                     .and_modify(|prev| {
                         if hit.t < prev.t {
                             *prev = hit;
@@ -557,6 +557,7 @@ pub fn pick_viewport_sorted(
 
     let max_t = nearest_occluder_t + OCCLUSION_DEPTH_EPS;
     let mut placed_hits: Vec<PickHit> = per_placed.into_values().filter(|h| h.t <= max_t).collect();
+    // A stable distance sort preserves ObjectId order for coplanar hits across repeated clicks.
     placed_hits.sort_by(|a, b| a.t.total_cmp(&b.t));
     ViewportPickResult {
         placed_hits,

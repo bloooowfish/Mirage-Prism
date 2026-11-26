@@ -40,6 +40,10 @@ pub struct SceneInputObject {
 
 impl SceneInput {
     pub fn from_preset(doc: &PresetDocument) -> Self {
+        Self::from_preset_with_furniture(doc, true)
+    }
+
+    pub fn from_preset_with_furniture(doc: &PresetDocument, include_furniture: bool) -> Self {
         let territory_id = resolve_shell_territory(
             doc.shell.territory_override,
             doc.shell.active_scope,
@@ -47,8 +51,12 @@ impl SceneInput {
             doc.shell.district,
             doc.shell.renovation_row_id,
         );
-        let objects = doc
-            .scope_objects(doc.shell.active_scope)
+        let furniture = if include_furniture {
+            doc.scope_objects(doc.shell.active_scope)
+        } else {
+            &[]
+        };
+        let objects = furniture
             .iter()
             .map(|o| SceneInputObject {
                 id: o.id,

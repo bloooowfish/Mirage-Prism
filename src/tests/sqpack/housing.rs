@@ -2147,3 +2147,55 @@ fn sqpack_mirage_prism_export_is_rmp_compatible_without_extension_metadata() {
         outdoor.catalog_id
     );
 }
+
+#[test]
+#[ignore = "requires MIRAGE_MAKEPLACE_SAVES and an installed game catalog"]
+fn sqpack_installed_makeplace_library_resolves_without_writes() {
+    use crate::assets::GameAssets;
+    use crate::catalog::HousingCatalog;
+    use crate::editor::makeplace::PresetInput;
+    use crate::scene::ids::ZoneScope;
+    use std::{fs, path::PathBuf};
+    let dir = PathBuf::from(
+        std::env::var_os("MIRAGE_MAKEPLACE_SAVES").expect("set MIRAGE_MAKEPLACE_SAVES"),
+    );
+    let assets = GameAssets::open(crate::tests::fixtures::game_dir()).unwrap();
+    let cat = HousingCatalog::build_from_sqpack(&assets.fast_sqpack(), None).unwrap();
+    let mut paths = vec![dir];
+    let mut counts = [0; 2];
+    let mut objects = [0; 2];
+    let mut failures = Vec::new();
+    while let Some(path) = paths.pop() {
+        if path.is_dir() {
+            paths.extend(fs::read_dir(path).unwrap().map(|p| p.unwrap().path()));
+            continue;
+        }
+        let index = match path.extension().and_then(|ext| ext.to_str()) {
+            Some("json") => 0,
+            Some("backup") => 1,
+            _ => continue,
+        };
+        counts[index] += 1;
+        let input = PresetInput::read(&path).unwrap();
+        let (_, _, inside, outside) = input.metadata().unwrap();
+        match input.resolve(Some(&cat)) {
+            Ok(doc) => {
+                let furnishings = doc
+                    .scope_objects(ZoneScope::Interior)
+                    .iter()
+                    .chain(doc.scope_objects(ZoneScope::Exterior));
+                assert!(
+                    furnishings.clone().all(|item| item.catalog_id != 0),
+                    "{}",
+                    path.display()
+                );
+                assert_eq!(furnishings.count(), inside + outside, "{}", path.display());
+                objects[index] += inside + outside;
+            }
+            Err(err) => failures.push(format!("{}: {err:#}", path.display())),
+        }
+    }
+    eprintln!("MakePlace library: JSON/backups {counts:?}, resolved objects {objects:?}");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(counts[0] > 0);
+}

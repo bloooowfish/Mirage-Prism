@@ -541,6 +541,34 @@ fn marquee_select_handles_inside_outside_occluded_behind_and_spanning() {
 }
 
 #[test]
+fn coplanar_placed_hits_cycle_by_id_after_nearer_hits() {
+    let mesh = quad_mesh_z0(1.0, 1.0);
+    let mut instances: Vec<_> = [7, 3, 5, 1, 4, 2, 6, 5]
+        .into_iter()
+        .map(|id| make_instance(SceneOwner::Placed(obj(id)), Mat4::IDENTITY, 1, &mesh, true))
+        .collect();
+    instances.push(make_instance(
+        SceneOwner::Placed(obj(10)),
+        Mat4::from_translation(Vec3::Z),
+        1,
+        &mesh,
+        true,
+    ));
+    let meshes = HashMap::from([(1, mesh)]);
+    let ray = PickRay {
+        origin: Vec3::Z * 4.0,
+        dir: -Vec3::Z,
+    };
+    let expected = [10, 1, 2, 3, 4, 5, 6, 7].map(|id| SceneOwner::Placed(obj(id)));
+    for _ in 0..instances.len() {
+        let pick = pick_viewport_sorted(&ray, &instances, &meshes);
+        let actual: Vec<_> = pick.placed_hits.iter().map(|hit| hit.owner).collect();
+        assert_eq!(actual, expected);
+        instances.rotate_left(1);
+    }
+}
+
+#[test]
 fn pick_viewport_sorted_occludes_placed_behind_opaque_floor() {
     let mut meshes = HashMap::new();
     // CCW when viewed from +Y (normal +Y).

@@ -15,6 +15,9 @@ use crate::scene::ids::{
     HousingDistrict, ObjectId, ZoneScope,
 };
 
+mod input;
+pub use input::PresetInput;
+
 const MIRAGE_PRISM_PROP_KEY: &str = "miragePrism";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -280,33 +283,7 @@ pub fn decode_preset_json(
     fallback_name: Option<&str>,
     catalog: Option<&HousingCatalog>,
 ) -> Result<PresetDocument> {
-    let clean_raw = raw.trim_start_matches('\u{FEFF}');
-    let root: Value = serde_json::from_str(clean_raw).context("Parsing preset JSON")?;
-    let Some(obj) = root.as_object() else {
-        bail!("Preset JSON root must be an object");
-    };
-
-    let is_legacy_native = obj.get("format").and_then(Value::as_str) == Some(PRESET_FORMAT_TAG)
-        || (obj.contains_key("meta") && obj.contains_key("shell") && obj.contains_key("interior"));
-    if is_legacy_native {
-        let mut doc: PresetDocument = serde_json::from_value(root)?;
-        doc.validate_and_sanitize()?;
-        return Ok(doc);
-    }
-
-    let is_makeplace = obj.contains_key("interiorFurniture")
-        || obj.contains_key("exteriorFurniture")
-        || obj.contains_key("houseSize")
-        || obj.contains_key("interiorFixture")
-        || obj.contains_key("exteriorFixture");
-    if is_makeplace {
-        let layout: MpLayout = serde_json::from_value(root)?;
-        let mut doc = makeplace_to_document(&layout, fallback_name, catalog)?;
-        doc.validate_and_sanitize()?;
-        return Ok(doc);
-    }
-
-    bail!("Unrecognized preset JSON schema (expected MakePlace/RMP Layout or legacy preset)")
+    PresetInput::parse(raw, fallback_name)?.resolve(catalog)
 }
 
 fn document_to_makeplace(
@@ -759,7 +736,14 @@ fn external_makeplace_layout_ext(
         ..AtmosphereSettings::default()
     };
     let shell = EstateShellConfig {
-        active_scope: ZoneScope::Interior,
+        active_scope: if !size.is_single_room()
+            && layout.interior_furniture.is_empty()
+            && !layout.exterior_furniture.is_empty()
+        {
+            ZoneScope::Exterior
+        } else {
+            ZoneScope::Interior
+        },
         size,
         district,
         renovation_row_id,
@@ -789,16 +773,32 @@ fn external_makeplace_layout_ext(
     }
 }
 
+fn layout_ext(
+    layout: &MpLayout,
+    fallback_name: Option<&str>,
+    catalog: Option<&HousingCatalog>,
+) -> Result<MiragePrismLayoutExt> {
+    if let Some(value) = layout.properties.get(MIRAGE_PRISM_PROP_KEY) {
+        anyhow::ensure!(
+            value.get("meta").is_some() && value.get("shell").is_some(),
+            "Incomplete miragePrism layout metadata"
+        );
+        return serde_json::from_value(value.clone())
+            .context("Invalid miragePrism layout metadata");
+    }
+    Ok(external_makeplace_layout_ext(
+        layout,
+        fallback_name,
+        catalog,
+    ))
+}
+
 fn makeplace_to_document(
     layout: &MpLayout,
     fallback_name: Option<&str>,
     catalog: Option<&HousingCatalog>,
 ) -> Result<PresetDocument> {
-    let ext = layout
-        .properties
-        .get(MIRAGE_PRISM_PROP_KEY)
-        .and_then(|v| serde_json::from_value::<MiragePrismLayoutExt>(v.clone()).ok())
-        .unwrap_or_else(|| external_makeplace_layout_ext(layout, fallback_name, catalog));
+    let ext = layout_ext(layout, fallback_name, catalog)?;
 
     let mut next_id = ext.next_object_id.max(1);
     let next_grp = ext.next_group_id.max(1);
@@ -810,7 +810,7 @@ fn makeplace_to_document(
         catalog,
         &mut next_id,
         &mut interior_furniture,
-    );
+    )?;
 
     let mut exterior_furniture = Vec::with_capacity(layout.exterior_furniture.len());
     import_furniture_list(
@@ -820,7 +820,7 @@ fn makeplace_to_document(
         catalog,
         &mut next_id,
         &mut exterior_furniture,
-    );
+    )?;
 
     let exterior = if let Some(ee) = ext.exterior {
         Some(ExteriorSection {
@@ -858,159 +858,8 @@ fn makeplace_to_document(
     })
 }
 
-fn import_furniture_list(
-    items: &[MpFurniture],
-    scope: ZoneScope,
-    layout_scale: f32,
-    catalog: Option<&HousingCatalog>,
-    next_id: &mut u64,
-    out: &mut Vec<PlacedObject>,
-) {
-    let inv_scale = if layout_scale.is_finite() && layout_scale > 1e-5 {
-        1.0 / layout_scale
-    } else {
-        1.0
-    };
-    for item in items {
-        if let Some(obj) = import_single_furniture(item, scope, inv_scale, catalog, next_id) {
-            out.push(obj);
-        }
-        if !item.attachments.is_empty() {
-            import_furniture_list(
-                &item.attachments,
-                scope,
-                layout_scale,
-                catalog,
-                next_id,
-                out,
-            );
-        }
-    }
-}
-
-fn parse_mp_hex_rgb(raw: &str) -> Option<[u8; 3]> {
-    let trimmed = raw.trim().trim_start_matches('#');
-    if trimmed.len() < 6 {
-        return None;
-    }
-    let r = u8::from_str_radix(&trimmed[0..2], 16).ok()?;
-    let g = u8::from_str_radix(&trimmed[2..4], 16).ok()?;
-    let b = u8::from_str_radix(&trimmed[4..6], 16).ok()?;
-    Some([r, g, b])
-}
-
-fn import_single_furniture(
-    item: &MpFurniture,
-    scope: ZoneScope,
-    inv_scale: f32,
-    catalog: Option<&HousingCatalog>,
-    next_id: &mut u64,
-) -> Option<PlacedObject> {
-    let ext = item
-        .properties
-        .get(MIRAGE_PRISM_PROP_KEY)
-        .and_then(|v| serde_json::from_value::<MiragePrismFurnitureExt>(v.clone()).ok());
-
-    let entry = catalog.and_then(|cat| {
-        if item.item_id != 0 {
-            cat.furniture_by_item_id(scope, item.item_id)
-        } else {
-            None
-        }
-        .or_else(|| cat.furniture_by_name(scope, &item.name))
-        .or_else(|| {
-            ext.as_ref()
-                .and_then(|e| cat.furniture_by_catalog(scope, e.catalog_id))
-        })
-    });
-
-    let catalog_id = ext
-        .as_ref()
-        .map(|e| e.catalog_id)
-        .filter(|&cid| cid != 0)
-        .or_else(|| entry.map(|e| e.catalog_id))
-        .unwrap_or(0);
-    let item_id = if item.item_id != 0 {
-        item.item_id
-    } else {
-        entry.map_or(0, |e| e.item_id)
-    };
-    if catalog.is_some() && catalog_id == 0 {
-        return None;
-    }
-    if catalog.is_none() && catalog_id == 0 && item_id == 0 && ext.is_none() {
-        return None;
-    }
-
-    let loc = item.transform.location;
-    let transform = Transform3D {
-        pos: [
-            clean_zero(loc[0] * inv_scale),
-            clean_zero(loc[2] * inv_scale),
-            clean_zero(loc[1] * inv_scale),
-        ],
-        rotation_rad: makeplace_quat_to_yaw(item.transform.rotation),
-    }
-    .sanitized();
-
-    let mut alloc_id = || {
-        let raw = (*next_id).max(1);
-        *next_id = raw.saturating_add(1);
-        ObjectId::new(raw).expect("raw >= 1")
-    };
-
-    if let Some(ext) = ext {
-        let id = ObjectId::new(ext.id).unwrap_or_else(alloc_id);
-        *next_id = (*next_id).max(id.0.get().saturating_add(1));
-        return Some(PlacedObject {
-            id,
-            catalog_id,
-            item_id,
-            transform: ext
-                .transform
-                .map(Transform3D::sanitized)
-                .unwrap_or(transform),
-            stain: ext.stain,
-            material_item_key: ext.material_item_key,
-            sgb_state: ext.sgb_state,
-            object_data: ext.object_data,
-            group_id: ext.group_id,
-            locked: ext.locked,
-            hidden: ext.hidden,
-            vfx_disabled: ext.vfx_disabled,
-            label: ext.label,
-        });
-    }
-
-    let stain = item
-        .properties
-        .get("color")
-        .and_then(Value::as_str)
-        .and_then(parse_mp_hex_rgb)
-        .and_then(|rgb| catalog.and_then(|cat| cat.closest_stain_for_rgb(rgb)))
-        .unwrap_or(0);
-    let material_item_key = item
-        .properties
-        .get("material")
-        .and_then(|v| serde_json::from_value::<MpBasicItem>(v.clone()).ok())
-        .and_then(|mat| {
-            catalog.and_then(|cat| {
-                cat.material_by_item_id(mat.item_id)
-                    .map(|m| m.vase_flower_row_id)
-            })
-        })
-        .unwrap_or(0);
-
-    Some(PlacedObject {
-        id: alloc_id(),
-        catalog_id,
-        item_id,
-        transform,
-        stain,
-        material_item_key,
-        ..PlacedObject::default()
-    })
-}
+mod furniture_import;
+use furniture_import::{import_furniture_list, parse_mp_hex_rgb};
 
 fn resolve_fixture_id_from_mp(
     fix: &MpFixture,
@@ -1335,98 +1184,6 @@ mod tests {
     }
 
     #[test]
-    fn imports_external_makeplace_json_with_cm_scale_and_attachments() {
-        let external_json = r#"{
-          "playerTransform": { "location": [0,0,0], "rotation": [0,0,0,1], "scale": [1,1,1] },
-          "houseSize": "Small",
-          "interiorScale": 100.0,
-          "interiorFixture": [
-            { "type": "District", "name": "Lavender Beds", "level": "", "itemId": 0 }
-          ],
-          "interiorFurniture": [
-            {
-              "name": "Wooden Loft",
-              "itemId": 28901,
-              "transform": {
-                "location": [150.0, -250.0, 300.0],
-                "rotation": [0.0, 0.0, 0.70710677, 0.70710677],
-                "scale": [1.0, 1.0, 1.0]
-              },
-              "properties": {},
-              "attachments": [
-                {
-                  "name": "Mounted Vase",
-                  "itemId": 31002,
-                  "transform": {
-                    "location": [-100.0, 200.0, 50.0],
-                    "rotation": [0.0, 0.0, 0.0, 1.0],
-                    "scale": [1.0, 1.0, 1.0]
-                  },
-                  "properties": {},
-                  "attachments": []
-                }
-              ]
-            }
-          ],
-          "exteriorScale": 1.0,
-          "exteriorFixture": [],
-          "exteriorFurniture": [],
-          "properties": {}
-        }"#;
-
-        let doc = decode_preset_json(external_json, Some("Cozy Cottage"), None).unwrap();
-        assert_eq!(doc.meta.id.as_str(), "cozy-cottage");
-        assert_eq!(doc.meta.name, "Cozy Cottage");
-        assert_eq!(doc.shell.size, HouseSize::Small);
-        assert_eq!(doc.shell.district, HousingDistrict::LavenderBeds);
-        assert_eq!(doc.interior.furniture.len(), 2);
-
-        let f0 = &doc.interior.furniture[0];
-        assert_eq!(f0.item_id, 28901);
-        assert!((f0.transform.pos[0] - 1.5).abs() < 1e-4);
-        assert!((f0.transform.pos[1] - 3.0).abs() < 1e-4);
-        assert!((f0.transform.pos[2] - (-2.5)).abs() < 1e-4);
-        assert!((f0.transform.rotation_rad - (-PI * 0.5)).abs() < 1e-3);
-
-        let f1 = &doc.interior.furniture[1];
-        assert_eq!(f1.item_id, 31002);
-        assert!((f1.transform.pos[0] - (-1.0)).abs() < 1e-4);
-        assert!((f1.transform.pos[1] - 0.5).abs() < 1e-4);
-        assert!((f1.transform.pos[2] - 2.0).abs() < 1e-4);
-    }
-
-    #[test]
-    fn decodes_utf16le_utf16be_and_utf8_bom_json_with_remakeplace_metadata() {
-        use crate::editor::interchange::decode_json_text_bytes;
-
-        let sample = "{\n  \"lightLevel\": 2,\n  \"houseSize\": \"Medium\",\n  \"interiorScale\": 100,\n  \"exteriorScale\": 1,\n  \"interiorFixture\": [{\"type\": \"District\", \"name\": \"Mist\", \"level\": \"\", \"itemId\": 0}],\n  \"exteriorFixture\": [{\"type\": \"Door\", \"name\": \"Hingan Door\", \"level\": \"\", \"itemId\": 20701, \"color\": \"\"}],\n  \"interiorFurniture\": [],\n  \"exteriorFurniture\": [{\"name\": \"プライベート・エーテライト\", \"itemId\": 6600, \"transform\": {\"location\": [14.94, 13.65, 0], \"rotation\": [0,0,0,1], \"scale\": [1,1,1]}, \"properties\": {}, \"attachments\": []}],\n  \"properties\": {\"entranceLayout\": \"Left\"}\n}";
-
-        let mut utf16_le = vec![0xFFu8, 0xFEu8];
-        for u in sample.encode_utf16() {
-            utf16_le.extend_from_slice(&u.to_le_bytes());
-        }
-        let mut utf16_be = vec![0xFEu8, 0xFFu8];
-        for u in sample.encode_utf16() {
-            utf16_be.extend_from_slice(&u.to_be_bytes());
-        }
-        let mut utf8_bom = vec![0xEFu8, 0xBBu8, 0xBFu8];
-        utf8_bom.extend_from_slice(sample.as_bytes());
-
-        for raw_bytes in [sample.as_bytes().to_vec(), utf8_bom, utf16_le, utf16_be] {
-            let text = decode_json_text_bytes(&raw_bytes).expect("decode json text bytes");
-            let doc = decode_preset_json(&text, Some("MyMediumSave"), None).expect("decode doc");
-            assert_eq!(doc.shell.size, HouseSize::Medium);
-            assert_eq!(doc.shell.district, HousingDistrict::Mist);
-            assert_eq!(doc.atmosphere.light_level, 2);
-            let ext = doc.exterior.as_ref().expect("exterior");
-            assert_eq!(ext.entrance, ExteriorEntrance::FrontLeft);
-            assert_eq!(ext.furniture.len(), 1);
-            assert!((ext.furniture[0].transform.pos[0] - 14.94).abs() < 1e-3);
-            assert!((ext.furniture[0].transform.pos[2] - 13.65).abs() < 1e-3);
-        }
-    }
-
-    #[test]
     fn minimalist_and_dark_minimalist_district_map_to_renovation_rows() {
         for (size, expected_min, expected_dark) in [
             (HouseSize::Small, 16u16, 19u16),
@@ -1441,7 +1198,15 @@ mod tests {
                 let raw = format!(
                     r#"{{"houseSize":"{size_label}","interiorFixture":[{{"type":"District","name":"{district_name}","level":"","itemId":0}}]}}"#
                 );
-                let doc = decode_preset_json(&raw, Some("RenTest"), None).unwrap();
+                let doc = decode_preset_json(
+                    &raw,
+                    Some("RenTest"),
+                    Some(&HousingCatalog::from_furniture_and_pile_limits(
+                        vec![],
+                        vec![],
+                    )),
+                )
+                .unwrap();
                 assert_eq!(doc.shell.renovation_row_id, expected_row);
                 assert_eq!(doc.interior.fixtures.renovation_row_id, expected_row);
             }
@@ -1463,7 +1228,15 @@ mod tests {
             "exteriorFurniture": [],
             "properties": {"entranceLayout": "Far Right"}
         }"#;
-        let doc = decode_preset_json(raw_rmp, Some("RmpScale"), None).expect("decode float light");
+        let doc = decode_preset_json(
+            raw_rmp,
+            Some("RmpScale"),
+            Some(&HousingCatalog::from_furniture_and_pile_limits(
+                vec![],
+                vec![],
+            )),
+        )
+        .expect("decode float light");
         assert_eq!(doc.atmosphere.light_level, 2);
         assert_eq!(doc.shell.renovation_row_id, 17);
         assert_eq!(

@@ -36,7 +36,7 @@ pub enum OutputLutMode {
     Tritanopia,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderOptions {
     pub is_indoor: bool,
     pub debug_mode: u32,

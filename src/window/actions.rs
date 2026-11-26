@@ -127,6 +127,7 @@ pub(super) fn apply(
             env.editor.handle_mouse_wheel(delta, mods, &mut env.ctx);
             let speed_after = state.camera.move_speed;
             if (speed_after - speed_before).abs() > 1e-4 {
+                state.settings.camera.move_speed = speed_after;
                 let lang = state.editor.ui_state.ui_lang;
                 let is_exterior =
                     state.editor.session.active_scope() == crate::scene::ids::ZoneScope::Exterior;
@@ -312,6 +313,9 @@ fn handle_view_mode_hotkey(
 ) {
     match vk {
         VK_ESCAPE => {
+            if state.editor.cancel_pending_preset() {
+                return;
+            }
             let mut env = make_viewport_env(state, window, renderer, assets);
             env.editor.handle_arbitration_event(
                 ArbitrationEvent::Escape {
@@ -323,7 +327,11 @@ fn handle_view_mode_hotkey(
                 &mut env.ctx,
             );
         }
-        _ if !mods.ctrl && !mods.alt => apply_view_letter_hotkey(state, vk.0 as u8),
+        _ if !mods.ctrl && !mods.alt => {
+            let before = state.options;
+            apply_view_letter_hotkey(state, vk.0 as u8);
+            crate::launch::record_graphics_edit(&mut state.settings, before, state.options);
+        }
         _ => {}
     }
 }
@@ -342,6 +350,9 @@ fn handle_edit_mode_hotkey(
         }
         if state.editor.ui_state.has_open_modal() {
             state.editor.ui_state.dismiss_top_modal();
+            return;
+        }
+        if state.editor.cancel_pending_preset() {
             return;
         }
         let active_viewport_op = matches!(

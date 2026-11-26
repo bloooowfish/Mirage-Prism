@@ -28,6 +28,10 @@ use crate::window::arbitration::{
 };
 use crate::window::drag::{Button, DragState, End};
 
+#[cfg(test)]
+#[path = "../../tests/sqpack/viewport_visibility.rs"]
+mod visibility_tests;
+
 pub(in crate::window) struct ViewportEnv<'a> {
     pub hwnd: HWND,
     pub drag: &'a DragState,
@@ -248,6 +252,7 @@ impl EditorRuntime {
                         ctx.camera,
                         ctx.renderer,
                         ctx.assets,
+                        ctx.options.show_furniture,
                     );
                 }
             }
@@ -317,10 +322,11 @@ impl EditorRuntime {
         px: [f32; 2],
         ctx: &mut ViewportEnv<'_>,
     ) -> (Option<GizmoHandle>, Option<ObjectId>) {
+        self.last_click_hits.clear();
         self.last_click_shell_hit = None;
         let (vp, inv_vp, size) = self.viewport_matrices(ctx.camera);
         let hit_scale = self.last_ui_ppp.max(1.0);
-        if let Some(basis) = self.compute_gizmo_basis(ctx.camera)
+        if let Some(basis) = self.compute_gizmo_basis(ctx.camera, ctx.options.show_furniture)
             && let Some(handle) = hit_test_gizmo_2d(
                 px,
                 &basis,
@@ -336,7 +342,9 @@ impl EditorRuntime {
         let Some(ray) = PickRay::from_screen_px(inv_vp, px, size) else {
             return (None, None);
         };
-        let pick = ctx.renderer.pick_viewport_ray(ctx.assets, &ray);
+        let pick = ctx
+            .renderer
+            .pick_viewport_ray(ctx.assets, &ray, ctx.options.show_furniture);
         self.last_click_hits = pick
             .placed_hits
             .iter()
@@ -364,7 +372,7 @@ impl EditorRuntime {
     fn update_idle_hover(&mut self, px: [f32; 2], ctx: &mut ViewportEnv<'_>) {
         let (vp, inv_vp, size) = self.viewport_matrices(ctx.camera);
         let hit_scale = self.last_ui_ppp.max(1.0);
-        if let Some(basis) = self.compute_gizmo_basis(ctx.camera)
+        if let Some(basis) = self.compute_gizmo_basis(ctx.camera, ctx.options.show_furniture)
             && let Some(handle) = hit_test_gizmo_2d(
                 px,
                 &basis,
@@ -384,7 +392,9 @@ impl EditorRuntime {
             self.hovered_owner = None;
             return;
         };
-        let pick = ctx.renderer.pick_viewport_ray(ctx.assets, &ray);
+        let pick = ctx
+            .renderer
+            .pick_viewport_ray(ctx.assets, &ray, ctx.options.show_furniture);
         self.hovered_owner = pick.placed_hits.first().map(|h| h.owner);
     }
 
@@ -395,6 +405,10 @@ impl EditorRuntime {
         cycle_index: usize,
         ctx: &mut ViewportEnv<'_>,
     ) {
+        // Visibility can change between the press that captured a hit and its release.
+        if !ctx.options.show_furniture && hit.is_some() {
+            return;
+        }
         let prev = self.session.selection.ordered_ids().to_vec();
         let shell_hit = self.last_click_shell_hit.take();
         match op {
@@ -448,7 +462,9 @@ impl EditorRuntime {
         self.active_marquee = None;
         let prev = self.session.selection.ordered_ids().to_vec();
         let (vp, _, size) = self.viewport_matrices(ctx.camera);
-        let ids = ctx.renderer.marquee_select(vp, start_px, end_px, size);
+        let ids =
+            ctx.renderer
+                .marquee_select(vp, start_px, end_px, size, ctx.options.show_furniture);
         let mode = if mods.ctrl {
             SelectionMode::Toggle
         } else if mods.shift {
@@ -476,7 +492,7 @@ impl EditorRuntime {
         if editable.is_empty() {
             return;
         }
-        let Some(basis) = self.compute_gizmo_basis(ctx.camera) else {
+        let Some(basis) = self.compute_gizmo_basis(ctx.camera, ctx.options.show_furniture) else {
             return;
         };
         let Some(ray) = self.screen_ray(ctx.camera, start_px) else {
@@ -547,6 +563,10 @@ impl EditorRuntime {
         tx_id: u64,
         ctx: &mut ViewportEnv<'_>,
     ) {
+        if !ctx.options.show_furniture {
+            self.cancel_gizmo_drag(tx_id, ctx);
+            return;
+        }
         let Some(ray) = self.screen_ray(ctx.camera, cur_px) else {
             return;
         };
@@ -579,6 +599,10 @@ impl EditorRuntime {
     }
 
     fn commit_gizmo_drag(&mut self, tx_id: u64, ctx: &mut ViewportEnv<'_>) {
+        if !ctx.options.show_furniture {
+            self.cancel_gizmo_drag(tx_id, ctx);
+            return;
+        }
         let Some(drag) = self.active_gizmo_drag.take() else {
             return;
         };
@@ -639,14 +663,29 @@ impl EditorRuntime {
         camera: &Camera,
         renderer: &mut Renderer,
         assets: &mut GameAssets,
+        show_furniture: bool,
     ) {
         if let Some(ghost) = self.active_ghost() {
-            self.update_ghost_hover_with_scene(self.last_mouse_px, ghost, camera, renderer, assets);
+            self.update_ghost_hover_with_scene(
+                self.last_mouse_px,
+                ghost,
+                camera,
+                renderer,
+                assets,
+                show_furniture,
+            );
         }
     }
 
     fn update_ghost_hover(&mut self, px: [f32; 2], ghost: GhostState, ctx: &mut ViewportEnv<'_>) {
-        self.update_ghost_hover_with_scene(px, ghost, ctx.camera, ctx.renderer, ctx.assets);
+        self.update_ghost_hover_with_scene(
+            px,
+            ghost,
+            ctx.camera,
+            ctx.renderer,
+            ctx.assets,
+            ctx.options.show_furniture,
+        );
     }
 
     fn update_ghost_hover_with_scene(
@@ -656,6 +695,7 @@ impl EditorRuntime {
         camera: &Camera,
         renderer: &mut Renderer,
         assets: &mut GameAssets,
+        show_furniture: bool,
     ) {
         self.ghost_hover_dirty = false;
         let Some(ray) = self.screen_ray(camera, px) else {
@@ -665,7 +705,7 @@ impl EditorRuntime {
         let elev_y = ghost.elev_y + self.ghost_elev_y;
         let hit_pos = if ghost.surface_snap {
             renderer
-                .surface_raycast(assets, &ray, &[])
+                .surface_raycast(assets, &ray, &[], show_furniture)
                 .map(|h| h.world_pos)
                 .or_else(|| solve_plane_drag(&ray, Vec3::new(0.0, elev_y, 0.0), Vec3::Y))
         } else {

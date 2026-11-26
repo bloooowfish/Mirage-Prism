@@ -13,7 +13,8 @@ use crate::db::load_estate_full;
 use crate::editor::document::{
     ExteriorSection, PresetDocument, PresetId, PresetMetadata, PresetSource,
 };
-use crate::editor::interchange::{decode_preset_json, encode_preset_json, read_preset_json_file};
+use crate::editor::interchange::encode_preset_json;
+use crate::editor::makeplace::PresetInput;
 use crate::editor::scene_adapter::preset_from_full_estate;
 use crate::scene::ids::{HouseSize, HousingDistrict, ZoneScope};
 
@@ -23,7 +24,7 @@ const TRASH_DIR: &str = "trash";
 const PRESET_EXT: &str = ".json";
 const LEGACY_PRESET_EXT: &str = ".mprism.json";
 const RECOVERY_EXT: &str = ".recovery.json";
-const INDEX_VERSION: u32 = 2;
+const INDEX_VERSION: u32 = 3;
 static ATOMIC_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub fn resolve_presets_root(
@@ -191,8 +192,7 @@ impl PresetRepository {
                 continue;
             }
             dirty_index = true;
-            if let Ok(doc) = read_and_validate_preset(&path) {
-                let summary = PresetSummary::from_doc(&doc, rel, len, mtime);
+            if let Ok(summary) = read_preset_summary(&path, rel, len, mtime) {
                 next.insert(summary.id.clone(), summary);
             }
         }
@@ -408,8 +408,8 @@ impl PresetRepository {
 
     pub fn soft_delete(&mut self, id: &PresetId, now_unix: u64) -> Result<TrashEntry> {
         let src = self.resolve_existing_path(id)?;
-        let doc = read_and_validate_preset(&src)?;
-        let trash_sub = self.root.join(TRASH_DIR).join(doc.shell.size.dir_name());
+        let (meta, shell, _, _) = PresetInput::read(&src)?.metadata()?;
+        let trash_sub = self.root.join(TRASH_DIR).join(shell.size.dir_name());
         fs::create_dir_all(&trash_sub)?;
         let mut seq = 0u32;
         let dst = loop {
@@ -435,9 +435,9 @@ impl PresetRepository {
                 .and_then(|s| s.to_str())
                 .unwrap_or_default()
                 .to_owned(),
-            size: doc.shell.size,
-            id: doc.meta.id,
-            name: doc.meta.name,
+            size: shell.size,
+            id: meta.id,
+            name: meta.name,
             deleted_at_unix: now_unix,
         })
     }
@@ -455,17 +455,17 @@ impl PresetRepository {
                 let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
                     continue;
                 };
-                if !is_preset_filename(fname) {
+                if !is_preset_filename(fname, false) {
                     continue;
                 }
-                if let Ok(doc) = read_and_validate_preset(&path) {
+                if let Ok((meta, _, _, _)) = PresetInput::read(&path).and_then(|p| p.metadata()) {
                     let (_, mtime) = file_len_mtime(&path);
                     let deleted_at_unix = parse_trash_timestamp(fname).unwrap_or(mtime);
                     out.push(TrashEntry {
                         file_name: fname.to_owned(),
                         size,
-                        id: doc.meta.id,
-                        name: doc.meta.name,
+                        id: meta.id,
+                        name: meta.name,
                         deleted_at_unix,
                     });
                 }
@@ -586,20 +586,32 @@ impl PresetRepository {
         catalog: Option<&HousingCatalog>,
         now_unix: u64,
     ) -> Result<PresetDocument> {
-        let raw = read_preset_json_file(src_path)
-            .with_context(|| format!("Reading preset JSON {}", src_path.display()))?;
-        let fallback_name = src_path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .map(strip_preset_ext)
-            .filter(|s| !s.is_empty());
-        let mut doc = decode_preset_json(&raw, fallback_name, catalog)?;
-        if self.entries.contains_key(&doc.meta.id) {
+        let mut doc = PresetInput::read(src_path)?.resolve(catalog)?;
+        self.commit_import(&mut doc, catalog, now_unix)?;
+        Ok(doc)
+    }
+
+    /// Called only after every row has resolved and (for an interactive import) the scene has built.
+    pub(crate) fn commit_import(
+        &mut self,
+        doc: &mut PresetDocument,
+        catalog: Option<&HousingCatalog>,
+        now_unix: u64,
+    ) -> Result<()> {
+        if self.entries.contains_key(&doc.meta.id) || self.any_file_exists(&doc.meta.id) {
             doc.meta.id = self.allocate_unique_id(&doc.meta.name);
         }
         doc.meta.source = Some(PresetSource::ImportedFile);
-        self.save_with_catalog(&mut doc, catalog, now_unix)?;
-        Ok(doc)
+        let target = self.preset_path_for(&doc.meta.id, doc.shell.size);
+        if let Err(err) = self.save_with_catalog(doc, catalog, now_unix) {
+            if self.entries.remove(&doc.meta.id).is_some() {
+                fs::remove_file(&target).with_context(|| {
+                    format!("Rolling back import {} after {err:#}", target.display())
+                })?;
+            }
+            return Err(err);
+        }
+        Ok(())
     }
 
     pub fn export_json_file(&self, doc: &PresetDocument, dst_path: &Path) -> Result<()> {
@@ -643,7 +655,7 @@ impl PresetRepository {
             .join(format!("{}{RECOVERY_EXT}", id.as_str()))
     }
 
-    fn resolve_existing_path(&self, id: &PresetId) -> Result<PathBuf> {
+    pub(crate) fn resolve_existing_path(&self, id: &PresetId) -> Result<PathBuf> {
         if let Some(summary) = self.entries.get(id) {
             let path = self.root.join(&summary.relative_path);
             if path.exists() {
@@ -718,14 +730,18 @@ fn read_cached_index(path: &Path) -> Vec<PresetSummary> {
     idx.entries
 }
 
-fn is_preset_filename(name: &str) -> bool {
+fn is_preset_filename(name: &str, at_profile_root: bool) -> bool {
+    let is_metadata = at_profile_root
+        && [INDEX_FILE, "settings.json", "ui_settings.json"]
+            .iter()
+            .any(|reserved| name.eq_ignore_ascii_case(reserved));
     name.ends_with(PRESET_EXT)
-        && name != INDEX_FILE
+        && !is_metadata
         && !name.ends_with(RECOVERY_EXT)
         && !name.contains(".tmp.")
 }
 
-fn strip_preset_ext(name: &str) -> &str {
+pub(crate) fn strip_preset_ext(name: &str) -> &str {
     name.strip_suffix(LEGACY_PRESET_EXT)
         .or_else(|| name.strip_suffix(PRESET_EXT))
         .unwrap_or(name)
@@ -749,7 +765,7 @@ fn scan_preset_files(root: &Path) -> Result<Vec<(String, PathBuf, u64, u64)>> {
             let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
                 continue;
             };
-            if !is_preset_filename(name) {
+            if !is_preset_filename(name, dir == root) {
                 continue;
             }
             let (len, mtime) = file_len_mtime(&path);
@@ -759,21 +775,41 @@ fn scan_preset_files(root: &Path) -> Result<Vec<(String, PathBuf, u64, u64)>> {
     Ok(out)
 }
 
-fn read_and_validate_preset(path: &Path) -> Result<PresetDocument> {
-    read_and_validate_preset_with_catalog(path, None)
+fn read_preset_summary(path: &Path, rel: String, len: u64, mtime: u64) -> Result<PresetSummary> {
+    let input = PresetInput::read(path)?;
+    if !input.requires_catalog() {
+        return Ok(PresetSummary::from_doc(
+            &input.resolve(None)?,
+            rel,
+            len,
+            mtime,
+        ));
+    }
+    let (meta, shell, interior_count, exterior_count) = input.metadata()?;
+    Ok(PresetSummary {
+        id: meta.id,
+        name: meta.name,
+        description: meta.description,
+        tags: meta.tags,
+        size: shell.size,
+        district: shell.district,
+        active_scope: shell.active_scope,
+        interior_count,
+        exterior_count,
+        created_at_unix: meta.created_at_unix,
+        updated_at_unix: meta.updated_at_unix,
+        relative_path: rel,
+        file_len: len,
+        mtime_unix: mtime,
+    })
 }
 
 fn read_and_validate_preset_with_catalog(
     path: &Path,
     catalog: Option<&HousingCatalog>,
 ) -> Result<PresetDocument> {
-    let raw = read_preset_json_file(path)?;
-    let fallback_name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .map(strip_preset_ext)
-        .filter(|s| !s.is_empty());
-    decode_preset_json(&raw, fallback_name, catalog)
+    PresetInput::read(path)?
+        .resolve(catalog)
         .with_context(|| format!("Parsing preset {}", path.display()))
 }
 

@@ -20,6 +20,7 @@ mod debug_compare;
 )]
 mod editor;
 mod i18n;
+mod launch;
 mod renderer;
 mod scene;
 mod settings;
@@ -35,17 +36,18 @@ use anyhow::{Context, Result};
 
 use crate::assets::GameAssets;
 use crate::cli::{CliArgs, default_camera, parse_args};
-use crate::db::load_estate_full;
-use crate::editor::document::{PresetDocument, PresetId};
-use crate::editor::interchange::{decode_preset_json, read_preset_json_file};
+use crate::db::find_estate_full;
+use crate::editor::document::{AtmosphereSettings, PresetDocument, PresetId};
+use crate::editor::makeplace::PresetInput;
 use crate::editor::repo::{PresetRepository, current_unix_seconds, resolve_presets_root};
-use crate::editor::scene_adapter::{SceneInput, preset_from_full_estate};
+use crate::editor::scene_adapter::preset_from_full_estate;
+use crate::launch::PreviewOverrides;
 use crate::renderer::{GtaoQuality, RenderOptions, Renderer};
 use crate::scene::ids::{HouseSize, HousingDistrict};
 use crate::scene::{InteriorOverrides, Scene, TableCustomOptions};
 
 fn main() -> Result<()> {
-    let args = parse_args()?;
+    let args = parse_args(std::env::args().skip(1))?;
     let t_start = Instant::now();
 
     let mut assets = GameAssets::open(&args.game_dir)
@@ -74,58 +76,29 @@ fn open_preset_repository(args: &CliArgs) -> Result<PresetRepository> {
     PresetRepository::open(root)
 }
 
-fn load_preset_from_spec(spec: &str, repo: &PresetRepository) -> Result<PresetDocument> {
-    let as_path = Path::new(spec);
-    if as_path.is_file() {
-        let raw = read_preset_json_file(as_path)?;
-        let fallback_name = as_path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .map(|n| {
-                n.strip_suffix(".mprism.json")
-                    .or_else(|| n.strip_suffix(".json"))
-                    .unwrap_or(n)
-            })
-            .filter(|s| !s.is_empty());
-        return decode_preset_json(&raw, fallback_name, None);
-    }
-    let id = PresetId::new(spec)
-        .with_context(|| format!("Invalid preset ID or missing file '{spec}'"))?;
-    repo.load(&id)
-}
-
-fn apply_cli_overrides_to_preset(doc: &mut PresetDocument, args: &CliArgs) {
-    if args.empty_room {
-        doc.interior.furniture.clear();
-    }
-    if let Some(tid) = args.territory {
-        doc.shell.territory_override = Some(tid);
-    }
-    if !doc.shell.size.is_single_room() {
-        if let Some(ws) = args.window_style {
-            doc.interior.fixtures.window_style = ws;
-        }
-        if let Some(wst) = args.window_stain {
-            doc.interior.fixtures.window_stain = wst;
-        }
-        if let Some(ds) = args.door_style {
-            doc.interior.fixtures.door_style = ds;
-        }
-        if let Some(dst) = args.door_stain {
-            doc.interior.fixtures.door_stain = dst;
-        }
-    }
-    if let Some(ll) = args.light_level {
-        doc.atmosphere.light_level = ll.min(5);
-    }
-    if let Some(wid) = args.weather {
-        doc.atmosphere.weather_id = Some(wid);
-    }
-    if args.sgb_state > 0 {
-        for obj in &mut doc.interior.furniture {
-            obj.sgb_state = args.sgb_state;
-        }
-    }
+fn load_preset_from_spec(
+    spec: &str,
+    repo: &PresetRepository,
+    assets: &GameAssets,
+    requested_lang: Option<crate::assets::exd_fast::ExhLang>,
+) -> Result<PresetDocument> {
+    let path = Path::new(spec);
+    let source = if path.is_file() {
+        PresetInput::read(path)?
+    } else {
+        let id = PresetId::new(spec)
+            .with_context(|| format!("Invalid preset ID or missing file '{spec}'"))?;
+        PresetInput::read(&repo.resolve_existing_path(&id)?)?
+    };
+    let catalog = source
+        .requires_catalog()
+        .then(|| {
+            crate::catalog::HousingCatalog::build_from_sqpack(&assets.fast_sqpack(), requested_lang)
+        })
+        .transpose()?;
+    source
+        .resolve(catalog.as_ref())
+        .with_context(|| format!("Resolving preset {spec}"))
 }
 
 fn resolve_db_path(args: &CliArgs) -> Option<&Path> {
@@ -149,51 +122,44 @@ fn load_initial_interactive_preset(
     args: &CliArgs,
     repo: &PresetRepository,
     db_ref: Option<&Path>,
+    assets: &GameAssets,
+    lang: Option<crate::assets::exd_fast::ExhLang>,
 ) -> Result<PresetDocument> {
-    let now_unix = current_unix_seconds();
-    let mut doc = if let Some(spec) = &args.preset {
-        load_preset_from_spec(spec, repo)?
-    } else if !args.table_only
-        && let Some(db_path) = db_ref
-    {
-        match load_estate_full(db_path, args.estate_id) {
-            Ok(full) => {
-                let fallback_name = if full.estate_name.trim().is_empty() {
-                    format!("Estate {}", full.estate.land_ident)
-                } else {
-                    full.estate_name.clone()
-                };
-                let id = repo.allocate_unique_id(&fallback_name);
-                preset_from_full_estate(&full, id, None, now_unix)
-            }
-            Err(err) => {
-                eprintln!(
-                    "[mirage-prism] warning: failed loading estate {} from {}: {err:#}; starting blank preset",
-                    args.estate_id,
-                    db_path.display()
-                );
-                let id = repo.allocate_unique_id("Untitled Preset");
-                PresetDocument::new_blank(
-                    id,
-                    "Untitled Preset".to_owned(),
-                    HouseSize::Large,
-                    HousingDistrict::LavenderBeds,
-                    now_unix,
-                )
-            }
+    if let Some(spec) = &args.preset {
+        return load_preset_from_spec(spec, repo, assets, lang);
+    }
+    initial_estate_or_blank(repo, db_ref, args.estate_id, current_unix_seconds())
+}
+
+fn initial_estate_or_blank(
+    repo: &PresetRepository,
+    db_ref: Option<&Path>,
+    estate_id: i64,
+    now_unix: u64,
+) -> Result<PresetDocument> {
+    if let Some(db_path) = db_ref {
+        if let Some(full) = find_estate_full(db_path, estate_id)? {
+            let name = if full.estate_name.trim().is_empty() {
+                format!("Estate {}", full.estate.land_ident)
+            } else {
+                full.estate_name.clone()
+            };
+            let id = repo.allocate_unique_id(&name);
+            return Ok(preset_from_full_estate(&full, id, None, now_unix));
         }
-    } else {
-        let id = repo.allocate_unique_id("Untitled Preset");
-        PresetDocument::new_blank(
-            id,
-            "Untitled Preset".to_owned(),
-            HouseSize::Large,
-            HousingDistrict::LavenderBeds,
-            now_unix,
-        )
-    };
-    apply_cli_overrides_to_preset(&mut doc, args);
-    Ok(doc)
+        eprintln!(
+            "[mirage-prism] warning: estate {estate_id} not found in {}; starting blank preset",
+            db_path.display()
+        );
+    }
+    let id = repo.allocate_unique_id("Untitled Preset");
+    Ok(PresetDocument::new_blank(
+        id,
+        "Untitled Preset".to_owned(),
+        HouseSize::Large,
+        HousingDistrict::LavenderBeds,
+        now_unix,
+    ))
 }
 
 fn build_table_scene(args: &CliArgs, assets: &mut GameAssets) -> Result<Scene> {
@@ -202,9 +168,60 @@ fn build_table_scene(args: &CliArgs, assets: &mut GameAssets) -> Result<Scene> {
         aquarium_fish: args.aquarium_fish.clone(),
         aquarium_trim: args.aquarium_trim,
         aquarium_water: args.aquarium_water,
-        sgb_state: args.sgb_state,
+        sgb_state: args.sgb_state.unwrap_or_default(),
     };
     Scene::build_table_only(assets, args.catalog, args.stain, &custom)
+}
+
+fn prepare_headless_scene(
+    args: &CliArgs,
+    assets: &mut GameAssets,
+) -> Result<(Scene, RenderOptions)> {
+    let db_ref = resolve_db_path(args);
+    let preview = PreviewOverrides::from_cli(args, true);
+    let (scene, preset_atmosphere) = if args.table_only {
+        (build_table_scene(args, assets)?, None)
+    } else if let Some(spec) = &args.preset {
+        let repo = open_preset_repository(args)?;
+        let doc = load_preset_from_spec(spec, &repo, assets, None)?;
+        (
+            Scene::build_from_input(assets, &preview.scene_input(&doc, !args.empty_room))?,
+            Some(doc.atmosphere),
+        )
+    } else {
+        let overrides = InteriorOverrides {
+            window_style: args.window_style,
+            window_stain: args.window_stain,
+            door_style: args.door_style,
+            door_stain: args.door_stain,
+        };
+        (
+            Scene::build_estate(
+                assets,
+                db_ref,
+                args.estate_id,
+                args.empty_room,
+                args.territory,
+                &overrides,
+                args.sgb_state.unwrap_or_default(),
+            )?,
+            None,
+        )
+    };
+    let mut options = build_render_options(args, &scene);
+    let authored = preset_atmosphere.unwrap_or(AtmosphereSettings {
+        light_level: scene.default_light_level,
+        enable_ssao: scene.default_enable_ssao,
+        ..Default::default()
+    });
+    preview.apply_atmosphere(
+        authored,
+        &scene.weather_catalog,
+        scene.env.active_weather_id,
+        &mut options,
+    );
+
+    Ok((scene, options))
 }
 
 fn run_headless(
@@ -213,36 +230,10 @@ fn run_headless(
     t_start: Instant,
     t_assets: std::time::Duration,
 ) -> Result<()> {
-    let db_ref = resolve_db_path(args);
-    let mut scene = if args.table_only {
-        build_table_scene(args, assets)?
-    } else if let Some(spec) = &args.preset {
-        let repo = open_preset_repository(args)?;
-        let mut doc = load_preset_from_spec(spec, &repo)?;
-        apply_cli_overrides_to_preset(&mut doc, args);
-        Scene::build_from_input(assets, &SceneInput::from_preset(&doc))?
-    } else {
-        let overrides = InteriorOverrides {
-            window_style: args.window_style,
-            window_stain: args.window_stain,
-            door_style: args.door_style,
-            door_stain: args.door_stain,
-        };
-        Scene::build_estate(
-            assets,
-            db_ref,
-            args.estate_id,
-            args.empty_room,
-            args.territory,
-            &overrides,
-            args.sgb_state,
-        )?
-    };
-    apply_cli_weather(&mut scene, args.weather);
+    let (scene, options) = prepare_headless_scene(args, assets)?;
     let t_scene = t_start.elapsed();
-    let (assets_ms, scene_ms) = print_scene_summary(&scene, t_assets, t_scene);
     let camera = default_camera(args);
-    let options = build_render_options(args, &scene);
+    let (assets_ms, scene_ms) = print_scene_summary(&scene, options.weather_id, t_assets, t_scene);
 
     if let Some(bench_frames) = args.benchmark {
         let frames = bench_frames.max(1);
@@ -300,6 +291,38 @@ fn run_headless(
     Ok(())
 }
 
+fn prepare_interactive_scene(
+    args: &CliArgs,
+    assets: &mut GameAssets,
+    app_settings: &settings::AppSettings,
+    initial_preset: &PresetDocument,
+) -> Result<(Scene, RenderOptions, PreviewOverrides)> {
+    let preview = PreviewOverrides::from_cli(args, app_settings.graphics.enable_housing_ssao);
+
+    let scene = if args.table_only {
+        build_table_scene(args, assets)?
+    } else {
+        Scene::build_from_input(assets, &preview.scene_input(initial_preset, true))?
+    };
+    let mut options = build_interactive_render_options(args, &scene, app_settings);
+    let authored = if args.table_only {
+        AtmosphereSettings {
+            light_level: scene.default_light_level,
+            enable_ssao: scene.default_enable_ssao,
+            ..Default::default()
+        }
+    } else {
+        initial_preset.atmosphere
+    };
+    preview.apply_atmosphere(
+        authored,
+        &scene.weather_catalog,
+        scene.env.active_weather_id,
+        &mut options,
+    );
+    Ok((scene, options, preview))
+}
+
 fn run_interactive_launch(
     args: &CliArgs,
     mut assets: GameAssets,
@@ -307,36 +330,25 @@ fn run_interactive_launch(
     t_assets: std::time::Duration,
 ) -> Result<()> {
     let repo = open_preset_repository(args)?;
-    let app_settings = settings::load_or_migrate_settings(repo.root());
+    let settings::StartupSettings {
+        settings: app_settings,
+        migration_pending,
+    } = settings::load_or_migrate_settings(repo.root());
     let db_ref = resolve_db_path(args);
-    let mut initial_preset = load_initial_interactive_preset(args, &repo, db_ref)?;
-
-    let mut scene = if args.table_only {
-        build_table_scene(args, &mut assets)?
-    } else {
-        Scene::build_from_input(&mut assets, &SceneInput::from_preset(&initial_preset))?
-    };
-    let req_weather = args.weather.or(initial_preset.atmosphere.weather_id);
-    apply_cli_weather(&mut scene, req_weather);
+    let initial_preset = load_initial_interactive_preset(
+        args,
+        &repo,
+        db_ref,
+        &assets,
+        app_settings.interface.game_language,
+    )?;
+    let (scene, options, preview) =
+        prepare_interactive_scene(args, &mut assets, &app_settings, &initial_preset)?;
     let t_scene = t_start.elapsed();
-    let _ = print_scene_summary(&scene, t_assets, t_scene);
 
-    let mut camera = default_camera(args);
-    camera.move_speed = app_settings.camera.move_speed;
-    if args.fov_deg.is_none()
-        && let Some(hfov) = app_settings.camera.hfov_deg
-    {
-        camera.set_hfov_deg(hfov);
-    }
+    let camera = interactive_camera(args, &app_settings.camera);
 
-    let mut options = build_interactive_render_options(args, &scene, &app_settings);
-    if args.preset.is_some() && args.eorzea_time == 12.0 {
-        options.eorzea_hour = initial_preset.atmosphere.eorzea_hour;
-    }
-    initial_preset.atmosphere.light_level = options.light_level;
-    initial_preset.atmosphere.enable_ssao = options.enable_housing_ssao;
-    initial_preset.atmosphere.eorzea_hour = options.eorzea_hour;
-    initial_preset.atmosphere.weather_id = Some(options.weather_id);
+    let _ = print_scene_summary(&scene, options.weather_id, t_assets, t_scene);
 
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     let debug_init = debug_compare::DebugCompareInit {
@@ -357,11 +369,27 @@ fn run_interactive_launch(
         default_world_db: args.db_path.clone(),
         initial_camera: camera,
         initial_options: options,
+        preview,
         settings: app_settings,
+        migration_pending,
         screenshot_dir: PathBuf::from("captures"),
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
         debug_init,
     })
+}
+
+fn interactive_camera(
+    args: &CliArgs,
+    preferences: &settings::CameraSettings,
+) -> crate::renderer::camera::Camera {
+    let mut camera = default_camera(args);
+    camera.move_speed = preferences.move_speed;
+    if args.fov_deg.is_none()
+        && let Some(hfov) = preferences.hfov_deg
+    {
+        camera.set_hfov_deg(hfov);
+    }
+    camera
 }
 
 fn build_interactive_render_options(
@@ -407,6 +435,7 @@ fn build_interactive_render_options(
 
 fn print_scene_summary(
     scene: &Scene,
+    effective_weather: u16,
     t_assets: std::time::Duration,
     t_scene: std::time::Duration,
 ) -> (f64, f64) {
@@ -416,7 +445,7 @@ fn print_scene_summary(
         scene.env.envb_path,
         scene.env.amb_path,
         scene.env.env_map_path,
-        scene.weather_catalog.label(scene.env.active_weather_id),
+        scene.weather_catalog.label(effective_weather),
         scene.weather_catalog.zone_weathers.len(),
     );
     if let Some(general) = scene.env.lvb_environment {
@@ -482,36 +511,13 @@ fn build_render_options(args: &CliArgs, scene: &Scene) -> RenderOptions {
         output_lut_mode: args.output_lut,
         output_lut_strength: args.output_lut_strength,
         max_fps: args.max_fps,
-        eorzea_hour: args.eorzea_time,
+        eorzea_hour: args.eorzea_time.unwrap_or(12.0),
         weather_id: scene.env.active_weather_id,
         exposure: args.exposure,
         gamma: args.gamma,
         soft_focus: args.soft_focus,
         chromatic_aberration: args.chromatic_aberration,
     }
-}
-
-fn apply_cli_weather(scene: &mut Scene, requested: Option<u16>) {
-    let Some(req_wid) = requested else {
-        return;
-    };
-    if !scene.weather_catalog.supports(req_wid) {
-        let available: Vec<String> = scene
-            .weather_catalog
-            .zone_weathers
-            .iter()
-            .map(|w| format!("{}:{}", w.id, w.name))
-            .collect();
-        eprintln!(
-            "[mirage-prism] warning: weather {} not available in territory {} (available: [{}]); keeping {}",
-            scene.weather_catalog.label(req_wid),
-            scene.territory_id,
-            available.join(", "),
-            scene.weather_catalog.label(scene.env.active_weather_id),
-        );
-        return;
-    }
-    let _ = scene.env.select_weather(req_wid);
 }
 
 fn print_renderer_stats(renderer: &Renderer, total_load_ms: f64) {

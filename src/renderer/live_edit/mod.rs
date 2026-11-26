@@ -113,6 +113,7 @@ fn collect_ray_pick_candidates(
     assets: &mut GameAssets,
     ray: &PickRay,
     include_shell: bool,
+    show_furniture: bool,
 ) -> Vec<PickInstance> {
     let mut candidates = Vec::new();
     let scene_gpu = &mut renderer.scene_gpu;
@@ -140,7 +141,8 @@ fn collect_ray_pick_candidates(
             if !inst.visible {
                 continue;
             }
-            if !include_shell && !matches!(inst.owner, SceneOwner::Placed(_)) {
+            let is_placed = matches!(inst.owner, SceneOwner::Placed(_));
+            if (is_placed && !show_furniture) || (!is_placed && !include_shell) {
                 continue;
             }
             if ray_aabb(ray, inst.aabb_min, inst.aabb_max).is_none() {
@@ -152,7 +154,6 @@ fn collect_ray_pick_candidates(
             else {
                 continue;
             };
-            let is_placed = matches!(inst.owner, SceneOwner::Placed(_));
             candidates.push(PickInstance {
                 owner: inst.owner,
                 world: inst.world,
@@ -361,7 +362,7 @@ impl Renderer {
         ray: &PickRay,
         include_shell: bool,
     ) -> Vec<PickHit> {
-        let candidates = collect_ray_pick_candidates(self, assets, ray, include_shell);
+        let candidates = collect_ray_pick_candidates(self, assets, ray, include_shell, true);
         if candidates.is_empty() {
             return Vec::new();
         }
@@ -377,8 +378,9 @@ impl Renderer {
         &mut self,
         assets: &mut GameAssets,
         ray: &PickRay,
+        show_furniture: bool,
     ) -> ViewportPickResult {
-        let candidates = collect_ray_pick_candidates(self, assets, ray, true);
+        let candidates = collect_ray_pick_candidates(self, assets, ray, true, show_furniture);
         if candidates.is_empty() {
             return ViewportPickResult::default();
         }
@@ -394,8 +396,9 @@ impl Renderer {
         assets: &mut GameAssets,
         ray: &PickRay,
         exclude_owners: &[SceneOwner],
+        show_furniture: bool,
     ) -> Option<PickHit> {
-        let candidates = collect_ray_pick_candidates(self, assets, ray, true);
+        let candidates = collect_ray_pick_candidates(self, assets, ray, true, show_furniture);
         if candidates.is_empty() {
             return None;
         }
@@ -409,8 +412,9 @@ impl Renderer {
         assets: &mut GameAssets,
         ray: &PickRay,
         exclude_owners: &[SceneOwner],
+        show_furniture: bool,
     ) -> Option<PickHit> {
-        let candidates = collect_ray_pick_candidates(self, assets, ray, true);
+        let candidates = collect_ray_pick_candidates(self, assets, ray, true, show_furniture);
         if candidates.is_empty() {
             return None;
         }
@@ -430,7 +434,11 @@ impl Renderer {
         rect_min_px: [f32; 2],
         rect_max_px: [f32; 2],
         viewport_size: [f32; 2],
+        show_furniture: bool,
     ) -> Vec<ObjectId> {
+        if !show_furniture {
+            return Vec::new();
+        }
         let Some(rt) = self.scene_gpu.live_edit.as_ref() else {
             return Vec::new();
         };

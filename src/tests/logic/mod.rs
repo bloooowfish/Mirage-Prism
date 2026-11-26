@@ -9,6 +9,7 @@ mod fixtures;
 mod gizmo;
 mod icon_atlas;
 mod input_arbitration;
+mod launch_preferences;
 mod lighting;
 mod live_edit;
 mod m4_integration;

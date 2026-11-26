@@ -35,6 +35,9 @@ struct FurnitureSpec<'a> {
     sort_key: u16,
 }
 
+#[path = "makeplace_import.rs"]
+mod makeplace_import;
+
 fn make_furniture(spec: FurnitureSpec<'_>) -> FurnitureEntry {
     let domain = spec.category.scope();
     let role_mask = classify_furniture_roles(&RoleClassifyInput {
@@ -482,6 +485,117 @@ fn search_furniture_multi_token_chosung_and_deterministic_ranking() {
         ..CatalogQuery::default()
     };
     assert_eq!(search_furniture(&entries, &q_item), vec![4]);
+}
+
+#[test]
+fn hangul_search_canonicalizes_all_modern_initials_after_syllable_composition() {
+    let leading = "ᄀᄁᄂᄃᄄᄅᄆᄇᄈᄉᄊᄋᄌᄍᄎᄏᄐᄑᄒ";
+    let compatible = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
+    assert_eq!(fold_text(leading), compatible);
+    assert_eq!(extract_hangul_chosung(leading), compatible);
+    assert_eq!(fold_text("깎 파티션 A-42"), "깎 파티션 a-42");
+    assert_eq!(extract_hangul_chosung("깎 파티션"), "ㄲ ㅍㅌㅅ");
+}
+
+#[test]
+fn hangul_search_catalog_and_ui_agree_across_nfc_nfd_and_initials() {
+    use crate::ui::editor::matches_folded_query;
+
+    for (name, alias) in [("파티션 A42", "벽"), ("파티션 A42", "벽")] {
+        let entry = make_furniture(FurnitureSpec {
+            catalog_id: 10,
+            item_id: 1010,
+            name,
+            alias,
+            category: PlacementCategory::Floor,
+            special: SpecialBehavior::None,
+            dye_count: 0,
+            sort_key: 0,
+        });
+        for text in [
+            "파티션",
+            "파티션",
+            "ㅍㅌㅅ",
+            "ᄑᄐᄉ",
+            "ᄑᄐᄉ A42",
+            "벽",
+            "벽",
+            "1010",
+        ] {
+            let query = CatalogQuery {
+                text: text.to_owned(),
+                ..Default::default()
+            };
+            assert_eq!(
+                search_furniture(std::slice::from_ref(&entry), &query),
+                [0],
+                "{name} / {text}"
+            );
+            assert!(
+                matches_folded_query(
+                    &entry.name_folded,
+                    &entry.alias_folded,
+                    &entry.chosung,
+                    "1010",
+                    &fold_text(text)
+                ),
+                "{name} / {text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn hangul_search_exact_lookups_keep_whole_names_and_aliases() {
+    use crate::catalog::HousingCatalog;
+    use crate::catalog::types::{FixtureEntry, FixtureSlotKind};
+
+    let entry = make_furniture(FurnitureSpec {
+        catalog_id: 18,
+        item_id: 21,
+        name: "파티션",
+        alias: "벽",
+        category: PlacementCategory::Floor,
+        special: SpecialBehavior::None,
+        dye_count: 0,
+        sort_key: 0,
+    });
+    let fixture = FixtureEntry {
+        domain: entry.domain,
+        kind: FixtureSlotKind::InteriorWall,
+        fixture_id: 74,
+        item_id: 37,
+        plot_size: None,
+        united_part_ids: None,
+        dye_count: 0,
+        icon_id: 0,
+        name: entry.name.clone(),
+        alias_name: entry.alias_name.clone(),
+        name_folded: entry.name_folded.clone(),
+        alias_folded: entry.alias_folded.clone(),
+        chosung: entry.chosung.clone(),
+    };
+    let mut catalog = HousingCatalog::from_furniture_and_pile_limits(vec![entry], vec![]);
+    catalog.fixtures.push(fixture);
+    for (name, found) in [
+        ("파티션", true),
+        ("벽", true),
+        ("ㅍㅌㅅ", false),
+        ("파티", false),
+    ] {
+        assert_eq!(
+            catalog
+                .furniture_by_name(ZoneScope::Interior, name)
+                .is_some(),
+            found
+        );
+        assert_eq!(
+            catalog
+                .fixture_by_name(FixtureSlotKind::InteriorWall, name)
+                .is_some(),
+            found
+        );
+    }
 }
 
 #[test]

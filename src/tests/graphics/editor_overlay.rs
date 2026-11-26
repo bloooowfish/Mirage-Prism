@@ -783,6 +783,7 @@ fn verify_ghost_and_light_passes(
     emit_light_helpers(
         &lights,
         &[true, true, true, true],
+        true,
         &[sel_owner],
         camera.pos,
         &mut depth_batch,

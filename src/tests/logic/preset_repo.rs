@@ -162,6 +162,39 @@ fn repo_crud_size_subdirs_size_migration_save_as_duplicate_and_metadata() {
 }
 
 #[test]
+fn custom_profile_metadata_is_not_indexed_as_a_preset() {
+    let tmp = TempDir::new("custom-profile");
+    let root = tmp.path();
+    let mut repo = PresetRepository::open(root.to_owned()).unwrap();
+    let saved = repo
+        .create_blank(
+            "Settings".into(),
+            HouseSize::Small,
+            HousingDistrict::Mist,
+            1,
+        )
+        .unwrap();
+    let index = root.join("index.json");
+    for name in ["settings.json", "ui_settings.json", "settings.v1.json.bak"] {
+        fs::write(root.join(name), "{}").unwrap();
+    }
+    let file = fs::OpenOptions::new().write(true).open(&index).unwrap();
+    file.set_modified(
+        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000),
+    )
+    .unwrap();
+    let previous_time = file.metadata().unwrap().modified().unwrap();
+    drop(file);
+    repo.refresh_index().unwrap();
+    assert_eq!(repo.load(&saved.meta.id).unwrap(), saved);
+    assert_eq!(repo.list(&PresetQuery::default()).len(), 1);
+    assert_eq!(
+        fs::metadata(index).unwrap().modified().unwrap(),
+        previous_time
+    );
+}
+
+#[test]
 fn repo_root_level_scan_corrupt_index_rebuild_and_orphan_tmp_cleanup() {
     let tmp = TempDir::new("repo-recovery-index");
     let root = tmp.path().join("presets");
@@ -402,6 +435,8 @@ fn repo_query_filtering_sorting_and_json_export_import_round_trip() {
         let id = p1.allocate_object_id();
         p1.interior.furniture.push(PlacedObject {
             id,
+            catalog_id: 1,
+            item_id: 6601,
             ..PlacedObject::default()
         });
     }
@@ -419,6 +454,8 @@ fn repo_query_filtering_sorting_and_json_export_import_round_trip() {
     let id2 = p2.allocate_object_id();
     p2.interior.furniture.push(PlacedObject {
         id: id2,
+        catalog_id: 1,
+        item_id: 6601,
         ..PlacedObject::default()
     });
     repo.save(&mut p2, 1_700_004_020).unwrap();
@@ -479,5 +516,52 @@ fn repo_query_filtering_sorting_and_json_export_import_round_trip() {
     assert_ne!(imported.meta.id, p1.meta.id);
     assert_eq!(imported.meta.source, Some(PresetSource::ImportedFile));
     assert_eq!(imported.interior.furniture.len(), 3);
+    assert_eq!(imported.interior.furniture, p1.interior.furniture);
     assert_eq!(imported.shell, p1.shell);
+}
+
+#[test]
+fn standard_makeplace_index_keeps_unresolved_files_but_import_never_publishes_partial_rows() {
+    let temp = TempDir::new("external-index");
+    let mut repo = PresetRepository::open(temp.path().join("profiles")).unwrap();
+    let id = PresetId::new("yard").unwrap();
+    let source = repo.preset_path_for(&id, HouseSize::Small);
+    let raw = br#"{"houseSize":"Small","exteriorFurniture":[{"itemId":987456,"attachments":[{"itemId":54321}]}]}"#;
+    fs::write(&source, raw).unwrap();
+    repo.refresh_index().unwrap();
+    let before = fs::read(repo.root().join("index.json")).unwrap();
+    let summary = repo.get_summary(&id).unwrap();
+    assert_eq!(summary.active_scope, ZoneScope::Exterior);
+    assert_eq!(summary.exterior_count, 2);
+    assert!(repo.load(&id).is_err());
+    let cat = crate::catalog::HousingCatalog::from_furniture_and_pile_limits(vec![], vec![]);
+    let err = repo
+        .import_json_file_with_catalog(&source, Some(&cat), 5)
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("987456"));
+    assert_eq!(repo.list(&PresetQuery::default()).len(), 1);
+    assert_eq!(fs::read(repo.root().join("index.json")).unwrap(), before);
+    assert_eq!(fs::read(&source).unwrap(), raw);
+    assert_eq!(fs::read_dir(source.parent().unwrap()).unwrap().count(), 1);
+}
+
+#[test]
+fn makeplace_import_index_write_failure_rolls_back_new_file_and_in_memory_entry() {
+    let temp = TempDir::new("external-index-rollback");
+    let mut repo = PresetRepository::open(temp.path().join("profiles")).unwrap();
+    let doc = PresetDocument::new_blank(
+        PresetId::new("source").unwrap(),
+        "Source".into(),
+        HouseSize::Small,
+        HousingDistrict::Mist,
+        1,
+    );
+    let source = temp.path().join("original.json");
+    let raw = crate::editor::interchange::encode_preset_json(&doc, None).unwrap();
+    fs::write(&source, &raw).unwrap();
+    fs::create_dir(repo.root().join("index.json")).unwrap();
+    assert!(repo.import_json_file(&source, 99).is_err());
+    assert!(repo.get_summary(&doc.meta.id).is_none());
+    assert!(!repo.preset_path_for(&doc.meta.id, doc.shell.size).exists());
+    assert_eq!(fs::read_to_string(&source).unwrap(), raw);
 }

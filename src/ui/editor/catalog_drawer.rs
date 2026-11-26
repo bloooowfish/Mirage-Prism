@@ -15,6 +15,7 @@ use crate::scene::ids::ZoneScope;
 
 use super::icons::{IconKind, icon_text_full_width_button, paint_icon, selectable_icon_button};
 use super::theme::{self, ButtonTone, Thumb};
+use super::ui_prefs::FurnitureFavorite;
 use super::{
     CatalogFavMenuState, CatalogFilterKey, EditorUiCommand, EditorUiContext, EditorUiState,
     clamp_font_size, small_font_size,
@@ -101,7 +102,11 @@ pub fn draw_catalog_drawer(
         let active_ghost_id = data.active_ghost.map(|g| g.catalog_id as u16);
         let right_clicked = draw_catalog_grid(ui, state, data, catalog, active_ghost_id, commands);
         if let Some((catalog_id, pos)) = right_clicked {
-            state.catalog_fav_menu = Some(CatalogFavMenuState { catalog_id, pos });
+            state.catalog_fav_menu = Some(CatalogFavMenuState {
+                scope,
+                catalog_id,
+                pos,
+            });
             just_opened_fav_menu = true;
         }
     }
@@ -794,7 +799,7 @@ fn catalog_cache_is_valid(
         state.catalog.category
     };
     let favs_match = if state.catalog.favorites_only {
-        cached.favorite_filter_ids == state.favorite_furniture
+        cached.favorite_filter_ids == state.favorite_furniture.entries
     } else {
         cached.favorite_filter_ids.is_empty()
     };
@@ -822,7 +827,7 @@ pub(crate) fn refresh_catalog_cache(
         return;
     }
     let fav_snapshot = if state.catalog.favorites_only {
-        state.favorite_furniture.clone()
+        state.favorite_furniture.entries.clone()
     } else {
         Vec::new()
     };
@@ -861,8 +866,14 @@ pub(crate) fn refresh_catalog_cache(
     };
     let mut indices = catalog.search(&query);
     if state.catalog.favorites_only {
-        let fav_set: HashSet<u16> = state.favorite_furniture.iter().copied().collect();
-        indices.retain(|&idx| fav_set.contains(&catalog.furniture[idx].catalog_id));
+        let fav_set: HashSet<_> = state.favorite_furniture.entries.iter().copied().collect();
+        indices.retain(|&idx| {
+            let entry = &catalog.furniture[idx];
+            fav_set.contains(&FurnitureFavorite {
+                scope: entry.domain,
+                catalog_id: entry.catalog_id,
+            })
+        });
     }
     state.catalog.cached_indices = indices;
     state.catalog.cached_key = Some(key);
@@ -904,7 +915,7 @@ pub(crate) fn draw_catalog_grid_entries(
     let tile_size = Vec2::new(tile_w, tile_h);
     let total = state.catalog.cached_indices.len();
     let row_count = total.div_ceil(cols);
-    let fav_set: HashSet<u16> = state.favorite_furniture.iter().copied().collect();
+    let fav_set: HashSet<_> = state.favorite_furniture.entries.iter().copied().collect();
     let mut right_clicked = None;
     let mut armed_click = false;
 
@@ -925,7 +936,10 @@ pub(crate) fn draw_catalog_grid_entries(
                                 let entry = &entries[entry_idx];
                                 let flags = CatalogTileFlags {
                                     armed: active_ghost_id == Some(entry.catalog_id),
-                                    favorite: fav_set.contains(&entry.catalog_id),
+                                    favorite: fav_set.contains(&FurnitureFavorite {
+                                        scope: entry.domain,
+                                        catalog_id: entry.catalog_id,
+                                    }),
                                 };
                                 let act = draw_grid_tile(
                                     ui, data, entry, tile_size, flags, font_size, lang,
@@ -1064,7 +1078,17 @@ fn draw_catalog_fav_context_menu(
         return;
     };
     let lang = state.ui_lang;
-    let is_fav = state.favorite_furniture.contains(&menu.catalog_id);
+    if menu.scope != scope {
+        state.catalog_fav_menu = None;
+        return;
+    }
+    let is_fav = state
+        .favorite_furniture
+        .entries
+        .contains(&FurnitureFavorite {
+            scope,
+            catalog_id: menu.catalog_id,
+        });
     let fallback_prefix = lang.pick("가구", "Item", "家具");
     let item_name = catalog
         .furniture_by_catalog(scope, menu.catalog_id)
@@ -1108,7 +1132,7 @@ fn draw_catalog_fav_context_menu(
         });
 
     if toggled {
-        state.toggle_favorite_furniture(menu.catalog_id);
+        state.toggle_favorite_furniture(menu.scope, menu.catalog_id);
         state.catalog_fav_menu = None;
         return;
     }

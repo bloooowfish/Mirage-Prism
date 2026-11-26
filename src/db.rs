@@ -3,7 +3,7 @@ use std::ffi::CString;
 use std::path::Path;
 use std::ptr;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use libsqlite3_sys as sqlite;
 use serde::{Deserialize, Serialize};
 
@@ -316,6 +316,53 @@ fn open_readonly(db_path: &Path) -> Result<SqliteDb> {
 }
 
 impl SqliteStmt<'_> {
+    fn json_column<T: serde::de::DeserializeOwned>(&self, index: i32) -> Result<Option<T>> {
+        // SAFETY: The statement holds a live row. SQLite's UTF-8 text and byte count refer to
+        // the same column, and we finish parsing before stepping or converting that column again.
+        let bytes = unsafe {
+            if sqlite::sqlite3_column_type(self.raw, index) == sqlite::SQLITE_NULL {
+                return Ok(None);
+            }
+            let ptr = sqlite::sqlite3_column_text(self.raw, index);
+            if ptr.is_null() {
+                bail!("SQLite could not read JSON text");
+            }
+            let len = usize::try_from(sqlite::sqlite3_column_bytes(self.raw, index))?;
+            std::slice::from_raw_parts(ptr, len)
+        };
+        let text = std::str::from_utf8(bytes)?;
+        let whitespace = [' ', '\t', '\r', '\n'];
+        let trimmed = text.trim_matches(whitespace);
+        if text.trim().is_empty() || matches!(trimmed, "null" | "\"\"") {
+            return Ok(None);
+        }
+        let Some(members) = trimmed.strip_prefix('{') else {
+            bail!("expected a JSON object");
+        };
+        if members
+            .strip_suffix('}')
+            .is_some_and(|inner| inner.trim_matches(whitespace).is_empty())
+        {
+            return Ok(None);
+        }
+        // A serde type error can include a field value. Report the location without copying it.
+        serde_json::from_str(trimmed).map(Some).map_err(|err| {
+            anyhow::anyhow!(
+                "invalid JSON ({:?}) at line {}, column {}",
+                err.classify(),
+                err.line(),
+                err.column()
+            )
+        })
+    }
+
+    fn estate_interior(&self, land_ident: i64) -> Result<StoredHouseInterior> {
+        Ok(self
+            .json_column(4)
+            .with_context(|| format!("Invalid interior_json for land_ident={land_ident}"))?
+            .unwrap_or_default())
+    }
+
     fn next_row(&mut self) -> Result<bool> {
         // SAFETY: The statement and its connection are live; no column pointer survives this step.
         match unsafe { sqlite::sqlite3_step(self.raw) } {
@@ -328,7 +375,8 @@ impl SqliteStmt<'_> {
 
 pub fn load_estate(db_path: &Path, land_ident: i64) -> Result<EstateData> {
     let db = open_readonly(db_path)?;
-    let estate = query_estate(&db, land_ident)?;
+    let estate = query_estate(&db, land_ident)?
+        .with_context(|| format!("Estate land_ident={land_ident} not found in world.db"))?;
     let furniture = query_furniture(&db, land_ident)?;
     Ok(EstateData { estate, furniture })
 }
@@ -356,15 +404,22 @@ pub fn list_estates(db_path: &Path) -> Result<Vec<EstateSummaryRow>> {
     let mut stmt = db.prepare_unbound(&sql, "list_estates", 0)?;
     let mut out = Vec::new();
     while stmt.next_row()? {
-        out.push(read_summary_row(&stmt, &counts));
+        out.push(read_summary_row(&stmt, &counts)?);
     }
     Ok(out)
 }
 
 pub fn load_estate_full(db_path: &Path, land_ident: i64) -> Result<FullEstateData> {
+    find_estate_full(db_path, land_ident)?
+        .with_context(|| format!("Estate land_ident={land_ident} not found in world.db"))
+}
+
+pub(crate) fn find_estate_full(db_path: &Path, land_ident: i64) -> Result<Option<FullEstateData>> {
     let db = open_readonly(db_path)?;
     let cols = estate_table_columns(&db)?;
-    let estate = query_estate(&db, land_ident)?;
+    let Some(estate) = query_estate(&db, land_ident)? else {
+        return Ok(None);
+    };
     let (estate_name, room_number, exterior) = query_estate_extras(&db, &cols, land_ident)?;
     let is_fc_room = !estate.is_apartment && room_number.is_some_and(|r| r > 0);
     let indoor_furniture = query_furniture(&db, land_ident)?;
@@ -373,24 +428,24 @@ pub fn load_estate_full(db_path: &Path, land_ident: i64) -> Result<FullEstateDat
         land_ident,
         &format!("container_type IN ({FIRST_OUTDOOR_PLACED}, {EXTERIOR_YARD_CONTAINER})"),
     )?;
-    Ok(FullEstateData {
+    Ok(Some(FullEstateData {
         estate,
         estate_name,
         is_fc_room,
         exterior,
         indoor_furniture,
         outdoor_furniture,
-    })
+    }))
 }
 
-fn query_estate(db: &SqliteDb, land_ident: i64) -> Result<EstateRow> {
+fn query_estate(db: &SqliteDb, land_ident: i64) -> Result<Option<EstateRow>> {
     let mut stmt = db.prepare_for_land(
         "SELECT territory_type_id, plot_size, is_apartment, light_level, interior_json, enable_ssao \
          FROM housing_estates WHERE land_ident = ?1",
         "estate", land_ident,
     )?;
     if !stmt.next_row()? {
-        bail!("Estate land_ident={land_ident} not found in world.db");
+        return Ok(None);
     }
     // SAFETY: next_row returned ROW for this six-column SELECT. Text is copied while the row is current.
     unsafe {
@@ -398,10 +453,9 @@ fn query_estate(db: &SqliteDb, land_ident: i64) -> Result<EstateRow> {
         let plot_size = sqlite::sqlite3_column_int(stmt.raw, 1);
         let is_apartment = sqlite::sqlite3_column_int(stmt.raw, 2) != 0;
         let light_level = sqlite::sqlite3_column_int(stmt.raw, 3).clamp(0, 5) as u8;
-        let interior_raw = cstr_to_string(sqlite::sqlite3_column_text(stmt.raw, 4).cast());
-        let interior: StoredHouseInterior = serde_json::from_str(&interior_raw).unwrap_or_default();
+        let interior = stmt.estate_interior(land_ident)?;
         let enable_ssao = sqlite::sqlite3_column_int(stmt.raw, 5) != 0;
-        Ok(EstateRow {
+        Ok(Some(EstateRow {
             land_ident,
             territory_type_id,
             plot_size,
@@ -409,7 +463,7 @@ fn query_estate(db: &SqliteDb, land_ident: i64) -> Result<EstateRow> {
             light_level,
             enable_ssao,
             interior,
-        })
+        }))
     }
 }
 
@@ -468,15 +522,14 @@ fn optional_col_i32(stmt: &SqliteStmt<'_>, idx: i32) -> Option<i32> {
 fn read_summary_row(
     stmt: &SqliteStmt<'_>,
     counts: &std::collections::HashMap<i64, (usize, usize)>,
-) -> EstateSummaryRow {
+) -> Result<EstateSummaryRow> {
     // SAFETY: list_estates selects ten columns in fixed order while stmt holds ROW.
     unsafe {
         let land_ident = sqlite::sqlite3_column_int64(stmt.raw, 0);
         let territory_type_id = sqlite::sqlite3_column_int(stmt.raw, 1) as u16;
         let plot_size = sqlite::sqlite3_column_int(stmt.raw, 2);
         let is_apartment = sqlite::sqlite3_column_int(stmt.raw, 3) != 0;
-        let interior_raw = cstr_to_string(sqlite::sqlite3_column_text(stmt.raw, 4).cast());
-        let interior: StoredHouseInterior = serde_json::from_str(&interior_raw).unwrap_or_default();
+        let interior = stmt.estate_interior(land_ident)?;
         let estate_name = cstr_to_string(sqlite::sqlite3_column_text(stmt.raw, 5).cast());
         let owner_name = cstr_to_string(sqlite::sqlite3_column_text(stmt.raw, 6).cast());
         let ward_index = optional_col_i32(stmt, 7);
@@ -484,7 +537,7 @@ fn read_summary_row(
         let room_number = optional_col_i32(stmt, 9);
         let is_fc_room = !is_apartment && room_number.is_some_and(|r| r > 0);
         let (indoor_count, outdoor_count) = counts.get(&land_ident).copied().unwrap_or((0, 0));
-        EstateSummaryRow {
+        Ok(EstateSummaryRow {
             land_ident,
             territory_type_id,
             plot_size,
@@ -498,7 +551,7 @@ fn read_summary_row(
             room_number,
             indoor_count,
             outdoor_count,
-        }
+        })
     }
 }
 
@@ -533,12 +586,9 @@ fn query_estate_extras(
     unsafe {
         let estate_name = cstr_to_string(sqlite::sqlite3_column_text(stmt.raw, 0).cast());
         let room_number = optional_col_i32(&stmt, 1);
-        let ext_raw = cstr_to_string(sqlite::sqlite3_column_text(stmt.raw, 2).cast());
-        let exterior = if ext_raw.trim().is_empty() || ext_raw.trim() == "{}" {
-            None
-        } else {
-            serde_json::from_str::<StoredHouseExterior>(&ext_raw).ok()
-        };
+        let exterior = stmt
+            .json_column(2)
+            .with_context(|| format!("Invalid exterior_json for land_ident={land_ident}"))?;
         Ok((estate_name, room_number, exterior))
     }
 }
@@ -558,7 +608,7 @@ fn query_furniture_range(
 ) -> Result<Vec<FurnitureRow>> {
     let mut stmt = db.prepare_for_land(
         &format!(
-            "SELECT slot, item_id, catalog_id, material_item_key, stain, pos_x, pos_y, pos_z, rotation, object_data_json \
+            "SELECT slot, item_id, catalog_id, material_item_key, stain, pos_x, pos_y, pos_z, rotation, object_data_json, container_type \
              FROM housing_furniture WHERE land_ident = ?1 AND placed != 0 \
              AND {container_filter} ORDER BY container_type, slot"
         ),
@@ -567,13 +617,15 @@ fn query_furniture_range(
     )?;
     let mut rows = Vec::new();
     while stmt.next_row()? {
-        // SAFETY: The query selected ten columns and returned ROW. Text is copied before the next step.
+        // SAFETY: The query selected eleven columns and returned ROW. All fields are read before the next step.
         unsafe {
-            let obj_raw = cstr_to_string(sqlite::sqlite3_column_text(stmt.raw, 9).cast());
-            let object_data: FurnitureObjectData =
-                serde_json::from_str(&obj_raw).unwrap_or_default();
+            let slot = sqlite::sqlite3_column_int(stmt.raw, 0);
+            let container = sqlite::sqlite3_column_int(stmt.raw, 10);
+            let object_data = stmt.json_column(9)
+                .with_context(|| format!("Invalid object_data_json for land_ident={land_ident} container_type={container} slot={slot}"))?
+                .unwrap_or_default();
             rows.push(FurnitureRow {
-                slot: sqlite::sqlite3_column_int(stmt.raw, 0),
+                slot,
                 item_id: sqlite::sqlite3_column_int(stmt.raw, 1) as u32,
                 catalog_id: sqlite::sqlite3_column_int(stmt.raw, 2) as u16,
                 material_item_key: sqlite::sqlite3_column_int(stmt.raw, 3).max(0) as u16,

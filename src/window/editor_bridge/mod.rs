@@ -1,4 +1,5 @@
 mod commands;
+mod preset_import;
 mod shell_snap;
 mod viewport;
 
@@ -41,7 +42,6 @@ use crate::editor::document::{ExteriorSection, PlacedObject, PresetDocument, Tra
 use crate::editor::gizmo::GizmoBasis;
 use crate::editor::picking::PickRay;
 use crate::editor::repo::{PresetRepository, current_unix_seconds};
-use crate::editor::scene_adapter::SceneInput;
 use crate::editor::transforms::{
     CoordSpace, WALL_AUTO_ATTACH_MAX_DIST, compute_nearby_wall_snap, selection_centroid,
 };
@@ -142,6 +142,7 @@ impl AutosaveTracker {
 }
 
 pub(super) struct EditorRuntime {
+    pub(super) preview: crate::launch::PreviewOverrides,
     pub session: EditorSession,
     pub repo: PresetRepository,
     pub design_repo: DesignRepository,
@@ -149,6 +150,7 @@ pub(super) struct EditorRuntime {
     pub armed_design: Option<CustomDesign>,
     pub catalog_loader: CatalogLoader,
     pub catalog: Option<Arc<HousingCatalog>>,
+    pending_preset: Option<preset_import::PendingPreset>,
     excel_dropped: bool,
     pub arbitrator: InputArbitrator,
     pub ui_state: EditorUiState,
@@ -222,6 +224,7 @@ impl EditorRuntime {
         arbitrator.set_wheel_mode(settings.camera.wheel_mode);
 
         Self {
+            preview: Default::default(),
             session,
             repo,
             design_repo,
@@ -229,6 +232,7 @@ impl EditorRuntime {
             armed_design: None,
             catalog_loader,
             catalog: None,
+            pending_preset: None,
             excel_dropped: false,
             arbitrator,
             ui_state,
@@ -312,6 +316,9 @@ impl EditorRuntime {
                 .as_ref()
                 .is_none_or(|prev| !Arc::ptr_eq(prev, cat))
         {
+            self.ui_state
+                .favorite_furniture
+                .resolve_legacy(|scope, id| cat.furniture_by_catalog(scope, id).is_some());
             self.catalog = Some(Arc::clone(cat));
             if !self.excel_dropped {
                 assets.drop_excel_reader();
@@ -363,8 +370,12 @@ impl EditorRuntime {
         Ok(())
     }
 
-    pub(super) fn compute_gizmo_basis(&self, camera: &Camera) -> Option<GizmoBasis> {
-        if self.arbitrator.mode() != WorkspaceMode::Edit {
+    pub(super) fn compute_gizmo_basis(
+        &self,
+        camera: &Camera,
+        show_furniture: bool,
+    ) -> Option<GizmoBasis> {
+        if !show_furniture || self.arbitrator.mode() != WorkspaceMode::Edit {
             return None;
         }
         if !matches!(self.arbitrator.tool(), EditTool::Move | EditTool::Rotate) {
@@ -395,11 +406,12 @@ impl EditorRuntime {
         ))
     }
 
-    pub(super) fn build_gizmo_overlay_state(&self, camera: &Camera) -> Option<GizmoOverlayState> {
-        if self.arbitrator.mode() != WorkspaceMode::Edit {
-            return None;
-        }
-        let basis = self.compute_gizmo_basis(camera)?;
+    pub(super) fn build_gizmo_overlay_state(
+        &self,
+        camera: &Camera,
+        show_furniture: bool,
+    ) -> Option<GizmoOverlayState> {
+        let basis = self.compute_gizmo_basis(camera, show_furniture)?;
         let (vp, _, _) = self.viewport_matrices(camera);
         let drag = self.active_gizmo_drag.as_ref();
         Some(GizmoOverlayState {
@@ -440,21 +452,26 @@ impl EditorRuntime {
         &self,
         camera: &Camera,
         renderer: &Renderer,
+        show_furniture: bool,
     ) -> EditorOverlayFrame {
         if self.arbitrator.mode() != WorkspaceMode::Edit {
             return EditorOverlayFrame::default();
         }
-        let gizmo_basis = self.compute_gizmo_basis(camera);
-        let selected_owners: Vec<SceneOwner> = self
-            .session
-            .selection
-            .ordered_ids()
-            .iter()
-            .map(|&id| SceneOwner::Placed(id))
-            .collect();
+        let gizmo_basis = self.compute_gizmo_basis(camera, show_furniture);
+        let selected_owners: Vec<SceneOwner> = if show_furniture {
+            self.session
+                .selection
+                .ordered_ids()
+                .iter()
+                .copied()
+                .map(SceneOwner::Placed)
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut error_owners = Vec::new();
         let mut warning_owners = Vec::new();
-        if self.show_validation_highlights {
+        if show_furniture && self.show_validation_highlights {
             for (&id, val) in &self.cached_validation.per_object {
                 let owner = SceneOwner::Placed(id);
                 if selected_owners.contains(&owner) {
@@ -467,9 +484,10 @@ impl EditorRuntime {
                 }
             }
         }
-        let ghosts = self.build_ghost_overlay_specs(renderer);
-        let show_grid =
-            self.show_snap_grid || self.active_gizmo_drag.is_some() || !ghosts.is_empty();
+        let ghosts = self.build_ghost_overlay_specs(renderer, show_furniture);
+        let show_grid = self.show_snap_grid
+            || (show_furniture && self.active_gizmo_drag.is_some())
+            || !ghosts.is_empty();
         let grid_y = show_grid.then_some(if let Some(h) = self.ghost_hover {
             h.world_pos.y
         } else if let Some(b) = gizmo_basis {
@@ -479,8 +497,11 @@ impl EditorRuntime {
         });
         EditorOverlayFrame {
             active: true,
+            show_furniture,
             selected_owners,
-            hovered_owner: self.hovered_owner,
+            hovered_owner: self
+                .hovered_owner
+                .filter(|owner| show_furniture || !matches!(owner, SceneOwner::Placed(_))),
             error_owners,
             warning_owners,
             grid_y,
@@ -495,8 +516,16 @@ impl EditorRuntime {
         self.designs = self.design_repo.list(Some(self.session.active_scope()));
     }
 
-    fn build_ghost_overlay_specs(&self, renderer: &Renderer) -> Vec<GhostPreviewSpec> {
-        let mut drag_ghosts = self.build_drag_collision_ghosts(renderer);
+    fn build_ghost_overlay_specs(
+        &self,
+        renderer: &Renderer,
+        show_furniture: bool,
+    ) -> Vec<GhostPreviewSpec> {
+        let mut drag_ghosts = if show_furniture {
+            self.build_drag_collision_ghosts(renderer)
+        } else {
+            Vec::new()
+        };
         let Some(ghost) = self.active_ghost() else {
             return drag_ghosts;
         };
@@ -605,24 +634,33 @@ impl EditorRuntime {
         let needs_rebuild = deltas
             .iter()
             .any(|d| matches!(d, SceneDelta::RebuildShell { .. }));
-        let rebuild_input = needs_rebuild.then(|| SceneInput::from_preset(&self.session.document));
-        if let Err(err) = renderer.apply_scene_deltas(assets, deltas, rebuild_input.as_ref()) {
+        let rebuild_input =
+            needs_rebuild.then(|| self.preview.scene_input(&self.session.document, true));
+        let deltas = self.preview.live_deltas(
+            deltas,
+            self.session.document.shell.size.is_single_room(),
+            renderer.weather_catalog(),
+            renderer.default_weather_id(),
+        );
+        if let Err(err) = renderer.apply_scene_deltas(assets, &deltas, rebuild_input.as_ref()) {
             eprintln!("[mirage-prism] live scene delta error: {err:#}");
             self.show_toast(format!("렌더 업데이트 오류: {err}"));
+            return;
         }
-        if let Some(atmo) = renderer.take_pending_atmosphere() {
-            options.light_level = atmo.light_level.min(5);
+        let pending = renderer.take_pending_atmosphere();
+        if needs_rebuild {
+            options.is_indoor = renderer.is_indoor_housing();
+            self.preview.apply_atmosphere(
+                self.session.document.atmosphere,
+                renderer.weather_catalog(),
+                renderer.default_weather_id(),
+                options,
+            );
+        } else if let Some(atmo) = pending {
+            options.light_level = atmo.light_level;
             options.enable_housing_ssao = atmo.enable_ssao;
-            options.eorzea_hour = atmo.eorzea_hour.rem_euclid(24.0);
-            if let Some(wid) = atmo.weather_id {
-                options.weather_id = wid;
-            }
-        }
-        let catalog = renderer.weather_catalog();
-        if !catalog.supports(options.weather_id)
-            && let Some(first) = catalog.zone_weathers.first()
-        {
-            options.weather_id = first.id;
+            options.eorzea_hour = atmo.eorzea_hour;
+            options.weather_id = atmo.weather_id.unwrap_or(renderer.default_weather_id());
         }
     }
 
@@ -727,7 +765,12 @@ impl EditorRuntime {
                         .raycast_front_face(origin, dir, WALL_AUTO_ATTACH_MAX_DIST, PCB_MAT_WALL)
                         .map(|h| (h.point, h.normal, h.distance));
                     let mesh_hit = renderer
-                        .surface_raycast_front_face(assets, &PickRay { origin, dir }, &exclude)
+                        .surface_raycast_front_face(
+                            assets,
+                            &PickRay { origin, dir },
+                            &exclude,
+                            options.show_furniture,
+                        )
                         .filter(|h| {
                             h.t <= WALL_AUTO_ATTACH_MAX_DIST && h.world_normal.y.abs() < 0.25
                         })
@@ -804,13 +847,31 @@ impl EditorRuntime {
 
     pub(super) fn switch_active_preset(
         &mut self,
-        mut doc: PresetDocument,
+        doc: PresetDocument,
         mark_clean: bool,
         env: &mut CommandDispatchEnv<'_>,
     ) {
+        self.activate_preset(doc, mark_clean, None, false, env);
+    }
+
+    fn activate_preset(
+        &mut self,
+        mut doc: PresetDocument,
+        mark_clean: bool,
+        import_at: Option<u64>,
+        prefer_previous_view: bool,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        self.pending_preset = None;
         let prev_scope = self.session.active_scope();
         let prev_size = self.session.document.shell.size;
-        prepare_preset_for_switch(prev_scope, &mut doc, self.catalog.as_deref());
+        let original_scope = doc.shell.active_scope;
+        let view_scope = if prefer_previous_view {
+            prev_scope
+        } else {
+            original_scope
+        };
+        prepare_preset_for_switch(view_scope, &mut doc, self.catalog.as_deref());
         if doc.shell.active_scope == ZoneScope::Exterior {
             self.ensure_ward_plots_cached(doc.shell.district, env.assets);
             if let Some(ExteriorSurroundings::Ward { district, .. }) =
@@ -821,18 +882,29 @@ impl EditorRuntime {
         }
         let next_scope = doc.shell.active_scope;
         let next_size = doc.shell.size;
-        let input = SceneInput::from_preset(&doc);
+        let input = self.preview.scene_input(&doc, true);
         if let Err(err) = env.renderer.rebuild_shell(env.assets, &input) {
-            eprintln!("[mirage-prism] preset shell rebuild failed: {err:#}");
-            self.show_toast(format!("프리셋 로드 실패: {err}"));
+            self.restore_scene_after_failed_preset(env, err);
             return;
         }
-        env.options.light_level = doc.atmosphere.light_level.min(5);
-        env.options.enable_housing_ssao = doc.atmosphere.enable_ssao;
-        env.options.eorzea_hour = doc.atmosphere.eorzea_hour.rem_euclid(24.0);
-        if let Some(wid) = doc.atmosphere.weather_id {
-            env.options.weather_id = wid;
+        if let Some(now) = import_at {
+            doc.shell.active_scope = original_scope;
+            if let Err(err) = self
+                .repo
+                .commit_import(&mut doc, self.catalog.as_deref(), now)
+            {
+                self.restore_scene_after_failed_preset(env, err);
+                return;
+            }
+            doc.shell.active_scope = next_scope;
         }
+        env.options.is_indoor = env.renderer.is_indoor_housing();
+        self.preview.apply_atmosphere(
+            doc.atmosphere,
+            env.renderer.weather_catalog(),
+            env.renderer.default_weather_id(),
+            env.options,
+        );
         let recovery = self.repo.check_recovery(&doc.meta.id);
         let name = doc.meta.name.clone();
         self.session = EditorSession::new(doc);
@@ -868,6 +940,22 @@ impl EditorRuntime {
             }));
         let opened_lbl = self.ui_state.ui_lang.pick("열림", "Opened", "開きました");
         self.show_toast(format!("{opened_lbl}: {name}"));
+    }
+
+    fn restore_scene_after_failed_preset(
+        &mut self,
+        env: &mut CommandDispatchEnv<'_>,
+        error: anyhow::Error,
+    ) {
+        let previous = self.preview.scene_input(&self.session.document, true);
+        let message = match env.renderer.rebuild_shell(env.assets, &previous) {
+            Ok(()) => format!("프리셋 불러오기 실패: {error:#}"),
+            Err(restore) => {
+                format!("프리셋 불러오기 실패: {error:#}; 이전 장면 복원 실패: {restore:#}")
+            }
+        };
+        eprintln!("[mirage-prism] {message}");
+        self.show_warning_toast(message);
     }
 
     pub(super) fn copy_selected_to_clipboard(&mut self, hwnd: HWND) {

@@ -68,6 +68,7 @@ pub(super) struct SceneGpuData {
     pub(super) light_alive: Vec<bool>,
     pub(super) light_gobo_srvs: Vec<Option<ID3D11ShaderResourceView>>,
     pub(super) env: ZoneEnvironment,
+    pub(super) default_weather_id: u16,
     pub(super) weather_catalog: crate::assets::env::WeatherCatalog,
     pub(super) has_cubemap: bool,
     pub(super) has_chara_stencil: bool,

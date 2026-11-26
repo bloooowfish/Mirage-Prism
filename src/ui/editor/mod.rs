@@ -269,6 +269,7 @@ pub struct DyeFavMenuState {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CatalogFavMenuState {
+    pub scope: ZoneScope,
     pub catalog_id: u16,
     pub pos: Pos2,
 }
@@ -370,7 +371,7 @@ pub(crate) struct CatalogFilterKey {
     pub interactive_only: bool,
     pub dyeable_only: bool,
     pub favorites_only: bool,
-    pub favorite_filter_ids: Vec<u16>,
+    pub favorite_filter_ids: Vec<ui_prefs::FurnitureFavorite>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -479,7 +480,7 @@ pub struct EditorUiState {
     pub font_size_px: f32,
     pub ui_scale_override: Option<f32>,
     pub favorite_stains: Vec<u8>,
-    pub favorite_furniture: Vec<u16>,
+    pub favorite_furniture: ui_prefs::FurnitureFavorites,
     pub dye_fav_menu: Option<DyeFavMenuState>,
     pub catalog_fav_menu: Option<CatalogFavMenuState>,
     pub options_modal_open: bool,
@@ -522,7 +523,7 @@ impl EditorUiState {
             font_size_px: DEFAULT_FONT_SIZE_PX,
             ui_scale_override: DEFAULT_UI_SCALE_OVERRIDE,
             favorite_stains: Vec::new(),
-            favorite_furniture: Vec::new(),
+            favorite_furniture: ui_prefs::FurnitureFavorites::default(),
             dye_fav_menu: None,
             catalog_fav_menu: None,
             options_modal_open: false,
@@ -564,21 +565,9 @@ impl EditorUiState {
         }
     }
 
-    pub fn toggle_favorite_furniture(&mut self, catalog_id: u16) {
-        if catalog_id == 0 {
-            return;
-        }
-        if let Some(pos) = self
-            .favorite_furniture
-            .iter()
-            .position(|&id| id == catalog_id)
-        {
-            self.favorite_furniture.remove(pos);
-        } else {
-            self.favorite_furniture.push(catalog_id);
-            self.favorite_furniture =
-                ui_prefs::sanitize_favorite_furniture(std::mem::take(&mut self.favorite_furniture));
-        }
+    pub fn toggle_favorite_furniture(&mut self, scope: ZoneScope, catalog_id: u16) {
+        self.favorite_furniture
+            .toggle(ui_prefs::FurnitureFavorite { scope, catalog_id });
     }
 
     pub fn dismiss_context_menus(&mut self) -> bool {

@@ -8,12 +8,13 @@ mod frame;
 mod input;
 pub(crate) mod layout;
 mod native;
+pub(crate) mod settings_writer;
 mod timing;
 mod title;
 mod wndproc;
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 
@@ -25,9 +26,7 @@ use crate::editor::repo::PresetRepository;
 use crate::renderer::camera::Camera;
 use crate::renderer::{RenderOptions, Renderer};
 use crate::scene::Scene;
-use crate::settings::{
-    AppSettings, DisplayModeSetting, GraphicsSettings, compute_effective_ppp, save_settings,
-};
+use crate::settings::{AppSettings, DisplayModeSetting, compute_effective_ppp, save_settings};
 use crate::ui::editor::clamp_font_size;
 use crate::ui::{UiOverlay, WindowCommand};
 
@@ -39,7 +38,7 @@ pub(crate) use self::editor_bridge::{
 pub(crate) use input::SprintState;
 use native::NativeWindow;
 
-const SETTINGS_SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
+use settings_writer::SettingsWriter;
 
 pub struct InteractiveLaunch {
     pub width: u32,
@@ -52,7 +51,9 @@ pub struct InteractiveLaunch {
     pub default_world_db: Option<PathBuf>,
     pub initial_camera: Camera,
     pub initial_options: RenderOptions,
+    pub preview: crate::launch::PreviewOverrides,
     pub settings: AppSettings,
+    pub migration_pending: bool,
     pub screenshot_dir: PathBuf,
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     pub debug_init: DebugCompareInit,
@@ -67,7 +68,8 @@ struct WindowState {
     sprint: SprintState,
     options: RenderOptions,
     settings: AppSettings,
-    settings_dirty_since: Option<Instant>,
+    settings_writer: SettingsWriter,
+    previous_window: (bool, Option<(u32, u32)>),
     settings_save_now: bool,
     screenshot_requested: bool,
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
@@ -81,23 +83,28 @@ struct WindowState {
     pending_dropped_ref: Option<PathBuf>,
 }
 
-fn build_live_settings(state: &WindowState, window: &NativeWindow) -> AppSettings {
-    let mut next = state.settings.clone();
+fn update_window_settings(state: &mut WindowState, window: &NativeWindow) {
+    let next = &mut state.settings;
     if !state.size_explicit && state.pending_window_cmd.is_none() {
         let borderless = window.is_borderless();
-        next.display.mode = if borderless {
-            DisplayModeSetting::BorderlessWindowed
-        } else {
-            DisplayModeSetting::Windowed
-        };
-        if !borderless && let Some((w, h)) = window.windowed_client_size() {
+        let size = window.windowed_client_size();
+        if state.previous_window.0 != borderless {
+            next.display.mode = if borderless {
+                DisplayModeSetting::BorderlessWindowed
+            } else {
+                DisplayModeSetting::Windowed
+            };
+        }
+        if !borderless
+            && state.previous_window.1 != size
+            && let Some((w, h)) = size
+        {
             next.display.windowed_width = w;
             next.display.windowed_height = h;
         }
+        state.previous_window = (borderless, size);
     }
-    next.display.max_fps = state.options.max_fps;
     next.display.limit_inactive_fps = state.limit_inactive_fps;
-    next.graphics = GraphicsSettings::from_render_options(&state.options);
     next.interface.font_size_px = clamp_font_size(state.editor.ui_state.font_size_px);
     next.interface.ui_scale_override = state.editor.ui_state.ui_scale_override;
     next.interface.favorite_stains = state.editor.ui_state.favorite_stains.clone();
@@ -105,34 +112,48 @@ fn build_live_settings(state: &WindowState, window: &NativeWindow) -> AppSetting
     next.interface.show_validation_highlights = state.editor.show_validation_highlights;
     next.interface.strict_vanilla_validation = state.editor.strict_vanilla_validation;
     next.interface.auto_attach_wall_mounted = state.editor.auto_attach_wall_mounted;
-    next.camera.move_speed = state.camera.move_speed;
-    next.camera.hfov_deg = (!state.camera.is_retail_default_fov()).then(|| state.camera.hfov_deg());
     next.camera.wheel_mode = state.editor.arbitrator.wheel_mode();
-    next.sanitized()
 }
 
-fn maybe_persist_settings(state: &mut WindowState, window: &NativeWindow, force: bool) {
-    let live = build_live_settings(state, window);
-    if live != state.settings {
-        state.settings = live;
-        if state.settings_dirty_since.is_none() {
-            state.settings_dirty_since = Some(Instant::now());
-        }
-    }
-    let immediate = force || std::mem::take(&mut state.settings_save_now);
-    let debounce_due = state
-        .settings_dirty_since
-        .is_some_and(|since| since.elapsed() >= SETTINGS_SAVE_DEBOUNCE);
-    if immediate || debounce_due {
-        save_settings(state.editor.repo.root(), &state.settings);
-        state.settings_dirty_since = None;
+fn maybe_persist_settings(
+    state: &mut WindowState,
+    window: &NativeWindow,
+    force: bool,
+) -> Result<()> {
+    update_window_settings(state, window);
+    let immediate = std::mem::take(&mut state.settings_save_now);
+    state.settings_writer.flush(
+        &state.settings,
+        Instant::now(),
+        immediate,
+        force,
+        |settings| save_settings(state.editor.repo.root(), settings),
+    )
+}
+
+impl InteractiveLaunch {
+    fn create_window(&self) -> Result<NativeWindow> {
+        let display = &self.settings.display;
+        let borderless =
+            !self.size_explicit && display.mode == DisplayModeSetting::BorderlessWindowed;
+        let saved_size = (display.windowed_width, display.windowed_height);
+        let requested = (self.width.max(64), self.height.max(64));
+        let (width, height) = if self.size_explicit {
+            requested
+        } else if borderless {
+            native::primary_monitor_rect()
+                .map(|r| (r.width().max(64) as u32, r.height().max(64) as u32))
+                .unwrap_or(requested)
+        } else {
+            saved_size
+        };
+        NativeWindow::create_with_mode(width, height, borderless, saved_size)
     }
 }
 
 pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
+    let mut window = launch.create_window()?;
     let InteractiveLaunch {
-        width,
-        height,
         size_explicit,
         mut assets,
         scene,
@@ -141,29 +162,15 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         default_world_db,
         initial_camera,
         initial_options,
+        preview,
         settings,
+        migration_pending,
         screenshot_dir,
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
         debug_init,
+        ..
     } = launch;
-
-    let start_borderless =
-        !size_explicit && settings.display.mode == DisplayModeSetting::BorderlessWindowed;
-    let windowed_size = (
-        settings.display.windowed_width,
-        settings.display.windowed_height,
-    );
-    let (req_w, req_h) = if size_explicit {
-        (width.max(64), height.max(64))
-    } else if start_borderless {
-        native::primary_monitor_rect()
-            .map(|r| (r.width().max(64) as u32, r.height().max(64) as u32))
-            .unwrap_or((width.max(64), height.max(64)))
-    } else {
-        windowed_size
-    };
-
-    let mut window = NativeWindow::create_with_mode(req_w, req_h, start_borderless, windowed_size)?;
+    let start_borderless = window.is_borderless();
     let hwnd = window.hwnd;
     let (init_w, init_h) = window.client_size();
     let mut renderer = Renderer::new_interactive(Some(hwnd), init_w, init_h, &mut assets, &scene)
@@ -188,6 +195,7 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         &settings,
     );
 
+    editor.preview = preview;
     let effective_ppp = compute_effective_ppp(
         init_w,
         init_h,
@@ -210,8 +218,9 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         camera: initial_camera,
         sprint: SprintState::default(),
         options: initial_options,
+        settings_writer: SettingsWriter::new(&settings, migration_pending),
         settings,
-        settings_dirty_since: None,
+        previous_window: (window.is_borderless(), window.windowed_client_size()),
         settings_save_now: false,
         screenshot_requested: false,
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
@@ -267,7 +276,12 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
                 display_ms,
             },
         )?;
-        maybe_persist_settings(&mut state, &window, false);
+        if let Err(err) = maybe_persist_settings(&mut state, &window, false) {
+            eprintln!("[mirage-prism] settings save failed: {err:#}");
+            state
+                .editor
+                .show_warning_toast(format!("Settings save failed: {err}"));
+        }
         if state.quit || window.messages.closing.get() {
             break;
         }
@@ -279,6 +293,5 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
             window.title(title::format_title(&state, &renderer, fps, ms));
         }
     }
-    maybe_persist_settings(&mut state, &window, true);
-    Ok(())
+    maybe_persist_settings(&mut state, &window, true).context("Saving changed preferences on exit")
 }

@@ -28,7 +28,7 @@ pub struct CliArgs {
     pub aquarium_fish: Vec<u32>,
     pub aquarium_trim: u8,
     pub aquarium_water: u8,
-    pub sgb_state: u8,
+    pub sgb_state: Option<u8>,
     pub no_sgb_anim: bool,
     pub anim_time: f32,
     pub empty_room: bool,
@@ -81,7 +81,7 @@ pub struct CliArgs {
     pub output_lut_strength: f32,
     pub max_fps: u32,
     pub max_fps_explicit: bool,
-    pub eorzea_time: f32,
+    pub eorzea_time: Option<f32>,
     pub weather: Option<u16>,
 }
 
@@ -201,7 +201,7 @@ fn parse_size(s: &str) -> Result<(u32, u32)> {
     clippy::too_many_lines,
     reason = "remediation: keep the existing flag parsing and defaults together until the CLI parser is separated"
 )]
-pub fn parse_args() -> Result<CliArgs> {
+pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<CliArgs> {
     let mut args = CliArgs {
         game_dir: PathBuf::from(DEFAULT_GAME_DIR),
         db_path: Some(PathBuf::from(DEFAULT_DB_PATH)),
@@ -220,7 +220,7 @@ pub fn parse_args() -> Result<CliArgs> {
         aquarium_fish: Vec::new(),
         aquarium_trim: 0,
         aquarium_water: 0,
-        sgb_state: 0,
+        sgb_state: None,
         no_sgb_anim: false,
         anim_time: 0.0,
         empty_room: false,
@@ -273,11 +273,10 @@ pub fn parse_args() -> Result<CliArgs> {
         output_lut_strength: 1.0,
         max_fps: 60,
         max_fps_explicit: false,
-        eorzea_time: 12.0,
+        eorzea_time: None,
         weather: None,
     };
 
-    let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
         let next = |f: &str, it: &mut dyn Iterator<Item = String>| -> Result<String> {
             it.next().ok_or_else(|| anyhow!("Missing value for {f}"))
@@ -325,7 +324,7 @@ pub fn parse_args() -> Result<CliArgs> {
             "--aquarium-water" => {
                 args.aquarium_water = next("--aquarium-water", &mut it)?.parse()?
             }
-            "--sgb-state" => args.sgb_state = next("--sgb-state", &mut it)?.parse()?,
+            "--sgb-state" => args.sgb_state = Some(next("--sgb-state", &mut it)?.parse()?),
             "--no-sgb-anim" => args.no_sgb_anim = true,
             "--anim-time" => {
                 let t: f32 = next("--anim-time", &mut it)?.parse()?;
@@ -361,7 +360,7 @@ pub fn parse_args() -> Result<CliArgs> {
             }
             "--eorzea-time" => {
                 let et: f32 = next("--eorzea-time", &mut it)?.parse()?;
-                args.eorzea_time = et.rem_euclid(24.0);
+                args.eorzea_time = Some(et.rem_euclid(24.0));
             }
             "--weather" => args.weather = Some(next("--weather", &mut it)?.parse()?),
             "--debug-mode" => {

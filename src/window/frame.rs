@@ -120,11 +120,17 @@ pub(super) fn overlay(
     if mode == WorkspaceMode::Edit {
         state.editor.refresh_validation(renderer);
         if state.editor.take_ghost_hover_dirty() {
+            state.editor.refresh_ghost_hover_after_camera_move(
+                &state.camera,
+                renderer,
+                assets,
+                state.options.show_furniture,
+            );
+        }
+        let overlay_frame =
             state
                 .editor
-                .refresh_ghost_hover_after_camera_move(&state.camera, renderer, assets);
-        }
-        let overlay_frame = state.editor.build_overlay_frame(&state.camera, renderer);
+                .build_overlay_frame(&state.camera, renderer, state.options.show_furniture);
         renderer.render_editor_overlay(assets, &state.camera, &overlay_frame)?;
     }
 
@@ -143,9 +149,17 @@ pub(super) fn overlay(
         state.editor.pump_icon_atlas(assets, &state.ui, &ctx)?;
     }
 
-    let options_before = state.options;
+    let furniture_was_visible = state.options.show_furniture;
     let ui_actions = render_ui_pass(state, renderer, window, dpi_scale, timing)?;
-    sync_render_drawer_atmosphere(state, options_before);
+    for &(before, after) in &ui_actions.render_edits {
+        record_user_render_edit(state, before.options, after.options);
+        if before.hfov != after.hfov {
+            state.settings.camera.hfov_deg = after.hfov;
+        }
+        if before.move_speed != after.move_speed {
+            state.settings.camera.move_speed = after.move_speed;
+        }
+    }
     state
         .editor
         .arbitrator
@@ -174,7 +188,7 @@ pub(super) fn overlay(
         .wants_keyboard
         .set(state.ui.wants_keyboard());
 
-    if !ui_actions.editor_commands.is_empty() {
+    if !ui_actions.editor_commands.is_empty() || state.editor.has_pending_preset() {
         state.editor.dispatch_ui_commands(
             ui_actions.editor_commands,
             super::editor_bridge::CommandDispatchEnv {
@@ -192,6 +206,11 @@ pub(super) fn overlay(
                 quit: &mut state.quit,
             },
         );
+    }
+    if state.options.show_furniture != furniture_was_visible {
+        state.editor.hovered_owner = None;
+        state.editor.hovered_gizmo_handle = None;
+        state.editor.mark_ghost_hover_dirty();
     }
 
     if !window.messages.closing.get()
@@ -231,7 +250,9 @@ fn render_ui_pass(
     let auto_attach_wall_mounted = state.editor.auto_attach_wall_mounted;
     let frame_index = state.editor.frame_index;
     let catalog_ref = state.editor.catalog.clone();
-    let gizmo_overlay = state.editor.build_gizmo_overlay_state(&state.camera);
+    let gizmo_overlay = state
+        .editor
+        .build_gizmo_overlay_state(&state.camera, state.options.show_furniture);
 
     let ui_frame = UiRenderContext {
         device: dev,
@@ -296,23 +317,30 @@ fn render_ui_pass(
     })
 }
 
-fn sync_render_drawer_atmosphere(state: &mut WindowState, before: crate::renderer::RenderOptions) {
-    let after = state.options;
-    let changed = after.light_level != before.light_level
-        || (after.eorzea_hour - before.eorzea_hour).abs() > 1e-4
-        || after.weather_id != before.weather_id
-        || after.enable_housing_ssao != before.enable_housing_ssao;
-    if !changed {
-        return;
+fn record_user_render_edit(
+    state: &mut WindowState,
+    before: crate::renderer::RenderOptions,
+    after: crate::renderer::RenderOptions,
+) {
+    let mut preview = state.editor.preview;
+    if let Some(next) =
+        preview.user_atmosphere_edit(state.editor.session.document.atmosphere, before, after)
+    {
+        let now_ms = state.editor.now_ms();
+        if let Err(err) = state.editor.session.set_atmosphere(next, true, now_ms) {
+            state.options.light_level = before.light_level;
+            state.options.eorzea_hour = before.eorzea_hour;
+            state.options.weather_id = before.weather_id;
+            state.options.enable_housing_ssao = before.enable_housing_ssao;
+            state
+                .editor
+                .show_warning_toast(format!("Atmosphere edit failed: {err}"));
+            crate::launch::record_graphics_edit(&mut state.settings, before, state.options);
+            return;
+        }
     }
-    let atmo = crate::editor::document::AtmosphereSettings {
-        light_level: after.light_level.min(5),
-        enable_ssao: after.enable_housing_ssao,
-        eorzea_hour: after.eorzea_hour.rem_euclid(24.0),
-        weather_id: Some(after.weather_id),
-    };
-    let now_ms = state.editor.now_ms();
-    let _ = state.editor.session.set_atmosphere(atmo, true, now_ms);
+    state.editor.preview = preview;
+    crate::launch::record_graphics_edit(&mut state.settings, before, after);
 }
 
 #[cfg(any(debug_assertions, feature = "debug-compare"))]

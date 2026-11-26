@@ -9,8 +9,6 @@ use crate::db::StoredHouseInterior;
 use crate::editor::scene_adapter::SceneInput;
 use crate::renderer::Renderer;
 use crate::renderer::batches::build_prepared_batches;
-use crate::renderer::d3d_helpers::create_black_cube_array_srv;
-use crate::renderer::gpu_cache::{EnvSlicePlan, load_multi_cubemap_array_srv};
 use crate::renderer::live_edit::handles::{
     BatchKey, BatchMeta, is_wall_or_floor_slot, recompute_batch_bounds, wall_or_floor_category,
 };
@@ -398,22 +396,13 @@ pub(super) fn rebuild_shell(
     let old_cube_paths = renderer.scene_gpu.env.unique_env_map_paths();
     if new_cube_paths != old_cube_paths {
         let (reflection_srv, reflection_cube_srv, reflection_mapping) =
-            match load_multi_cubemap_array_srv(
+            crate::renderer::load_scene_cubemaps(
                 &device,
                 &ctx,
                 assets,
                 &renderer.states.linear_clamp,
                 &new_cube_paths,
-            ) {
-                Ok(result) => result,
-                Err(err) => {
-                    eprintln!(
-                        "[live_edit] warning: cubemap reload failed ({new_cube_paths:?}): {err:#}"
-                    );
-                    let (arr_srv, cube_srv) = create_black_cube_array_srv(&device)?;
-                    (arr_srv, cube_srv, EnvSlicePlan::default())
-                }
-            };
+            )?;
         renderer.scene_gpu.has_cubemap = reflection_mapping.has_cubemap();
         renderer.scene_gpu.reflection_srv = reflection_srv;
         renderer.scene_gpu.reflection_cube_srv = reflection_cube_srv;
@@ -493,6 +482,7 @@ pub(super) fn rebuild_shell(
     renderer.scene_gpu.animated_batch_instances = animated_batch_instances;
     renderer.scene_gpu.animated_batches = animated_batches;
     renderer.scene_gpu.animated_lights = animated_lights;
+    renderer.scene_gpu.default_weather_id = scene.env.active_weather_id;
     renderer.scene_gpu.env = scene.env;
     renderer.scene_gpu.weather_catalog = scene.weather_catalog;
     renderer.scene_gpu.bounds_min = scene.bounds_min;

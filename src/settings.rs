@@ -1,8 +1,9 @@
 use std::fs::{self, File};
-use std::io::Write;
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::assets::exd_fast::ExhLang;
@@ -10,11 +11,11 @@ use crate::i18n::{UiLanguage, detect_system_ui_language};
 use crate::renderer::camera::{Camera, HFOV_MAX_DEG, HFOV_MIN_DEG};
 use crate::renderer::{GtaoQuality, RenderOptions, SsrQuality};
 use crate::ui::editor::ui_prefs::{
-    load_ui_prefs, sanitize_favorite_furniture, sanitize_favorite_stains,
+    FurnitureFavorites, UiPreferences, prefs_path, sanitize_favorite_stains,
 };
 use crate::ui::editor::{DEFAULT_FONT_SIZE_PX, clamp_font_size};
 
-pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
+pub const SETTINGS_SCHEMA_VERSION: u32 = 2;
 pub const SETTINGS_FILE: &str = "settings.json";
 
 const DEFAULT_WINDOWED_WIDTH: u32 = 1600;
@@ -269,7 +270,7 @@ pub struct InterfaceSettings {
     pub font_size_px: f32,
     pub ui_scale_override: Option<f32>,
     pub favorite_stains: Vec<u8>,
-    pub favorite_furniture: Vec<u16>,
+    pub favorite_furniture: FurnitureFavorites,
     pub show_validation_highlights: bool,
     pub strict_vanilla_validation: bool,
     pub auto_attach_wall_mounted: bool,
@@ -283,7 +284,7 @@ impl Default for InterfaceSettings {
             font_size_px: DEFAULT_FONT_SIZE_PX,
             ui_scale_override: None,
             favorite_stains: Vec::new(),
-            favorite_furniture: Vec::new(),
+            favorite_furniture: FurnitureFavorites::default(),
             show_validation_highlights: true,
             strict_vanilla_validation: false,
             auto_attach_wall_mounted: true,
@@ -302,7 +303,7 @@ impl InterfaceSettings {
                 .filter(|s| s.is_finite())
                 .map(|s| s.clamp(MIN_UI_SCALE, MAX_UI_SCALE)),
             favorite_stains: sanitize_favorite_stains(self.favorite_stains),
-            favorite_furniture: sanitize_favorite_furniture(self.favorite_furniture),
+            favorite_furniture: self.favorite_furniture.sanitized(),
             show_validation_highlights: self.show_validation_highlights,
             strict_vanilla_validation: self.strict_vanilla_validation,
             auto_attach_wall_mounted: self.auto_attach_wall_mounted,
@@ -444,49 +445,157 @@ pub fn resolve_settings_path(presets_root: &Path) -> PathBuf {
     presets_root.join(SETTINGS_FILE)
 }
 
-pub fn load_or_migrate_settings(presets_root: &Path) -> AppSettings {
-    let path = resolve_settings_path(presets_root);
-    if let Ok(text) = fs::read_to_string(&path) {
-        return serde_json::from_str::<AppSettings>(&text)
-            .map(AppSettings::sanitized)
-            .unwrap_or_default();
-    }
-    if let Some(legacy) = load_ui_prefs(presets_root) {
-        let mut migrated = AppSettings::default();
-        migrated.interface.font_size_px = legacy.font_size_px;
-        migrated.interface.ui_scale_override = None;
-        migrated.interface.favorite_stains = legacy.favorite_stains;
-        migrated.interface.favorite_furniture = legacy.favorite_furniture;
-        return migrated.sanitized();
-    }
-    AppSettings::default()
+struct LoadedSettings {
+    settings: AppSettings,
+    migration_backup: Option<(PathBuf, Vec<u8>)>,
 }
 
-pub fn save_settings(presets_root: &Path, settings: &AppSettings) {
-    let sanitized = settings.clone().sanitized();
-    let Ok(json) = serde_json::to_string_pretty(&sanitized) else {
-        return;
+fn read_optional(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("Reading {}", path.display())),
+    }
+}
+
+fn decode_settings(bytes: &[u8]) -> Result<(AppSettings, bool)> {
+    let mut value: serde_json::Value = serde_json::from_slice(bytes)?;
+    let object = value
+        .as_object()
+        .context("Settings must be a JSON object")?;
+    let version = match object.get("schema_version") {
+        Some(version) => version
+            .as_u64()
+            .context("Invalid settings schema_version")?,
+        None => 1,
     };
+    match version {
+        1 => {
+            if let Some(favorites) = value.pointer_mut("/interface/favorite_furniture") {
+                let ids: Vec<u16> = serde_json::from_value(favorites.take())?;
+                *favorites = serde_json::to_value(FurnitureFavorites::from_legacy(ids))?;
+            }
+        }
+        v if v == u64::from(SETTINGS_SCHEMA_VERSION) => {}
+        _ => bail!("Unsupported settings schema version {version}"),
+    }
+    let settings: AppSettings = serde_json::from_value(value)?;
+    Ok((settings.sanitized(), version == 1))
+}
+
+fn read_settings(presets_root: &Path) -> Result<LoadedSettings> {
+    let target = resolve_settings_path(presets_root);
+    if let Some(bytes) = read_optional(&target)? {
+        let (settings, migrating) =
+            decode_settings(&bytes).with_context(|| format!("Decoding {}", target.display()))?;
+        return Ok(LoadedSettings {
+            settings,
+            migration_backup: migrating.then_some((target, bytes)),
+        });
+    }
+    let mut settings = AppSettings::default();
+    let legacy_path = prefs_path(presets_root);
+    let Some(bytes) = read_optional(&legacy_path)? else {
+        return Ok(LoadedSettings {
+            settings,
+            migration_backup: None,
+        });
+    };
+    let legacy = serde_json::from_slice::<UiPreferences>(&bytes)
+        .with_context(|| format!("Decoding {}", legacy_path.display()))?
+        .sanitized();
+    settings.interface.font_size_px = legacy.font_size_px;
+    settings.interface.favorite_stains = legacy.favorite_stains;
+    settings.interface.favorite_furniture =
+        FurnitureFavorites::from_legacy(legacy.favorite_furniture);
+    Ok(LoadedSettings {
+        settings,
+        migration_backup: Some((legacy_path, bytes)),
+    })
+}
+
+pub struct StartupSettings {
+    pub settings: AppSettings,
+    /// Only a successfully decoded legacy source needs a write without a user edit.
+    pub migration_pending: bool,
+}
+
+pub fn load_or_migrate_settings(presets_root: &Path) -> StartupSettings {
+    match read_settings(presets_root) {
+        Ok(loaded) => StartupSettings {
+            settings: loaded.settings,
+            migration_pending: loaded.migration_backup.is_some(),
+        },
+        Err(error) => {
+            eprintln!("[mirage-prism] settings unavailable: {error:#}");
+            StartupSettings {
+                settings: AppSettings::default(),
+                migration_pending: false,
+            }
+        }
+    }
+}
+
+fn write_synced_temp(target: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    let seq = SETTINGS_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = target.with_added_extension(format!("tmp.{}.{seq}", std::process::id()));
+    let mut file = File::create_new(&tmp)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(error).with_context(|| format!("Staging {}", target.display()));
+    }
+    Ok(tmp)
+}
+
+fn preserve_original(source: &Path, bytes: &[u8]) -> Result<()> {
+    // Serialize cooperating migrations before checking or publishing their first backup.
+    let mut original = File::open(source)?;
+    original
+        .try_lock()
+        .with_context(|| format!("Locking {}", source.display()))?;
+    let mut current = Vec::new();
+    original.read_to_end(&mut current)?;
+    if current != bytes {
+        bail!("Settings changed during migration: {}", source.display());
+    }
+    let backup = source.with_extension("json.bak");
+    if let Some(previous) = read_optional(&backup)? {
+        if previous != bytes {
+            bail!("Existing settings backup differs from {}", source.display());
+        }
+        return Ok(());
+    }
+    let tmp = write_synced_temp(&backup, bytes)?;
+    if let Err(error) = fs::rename(&tmp, &backup) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error).with_context(|| format!("Publishing {}", backup.display()));
+    }
+    Ok(())
+}
+
+/// Recheck the source before writing so an unknown version, corrupted file, or
+/// failed read cannot be replaced by in-memory defaults on shutdown.
+pub fn save_settings(presets_root: &Path, settings: &AppSettings) -> Result<()> {
+    let loaded = read_settings(presets_root)?;
+    let json = serde_json::to_vec_pretty(&settings.clone().sanitized())?;
     let target = resolve_settings_path(presets_root);
     let dir = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    if fs::create_dir_all(dir).is_err() {
-        return;
-    }
-    let pid = std::process::id();
-    let seq = SETTINGS_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = dir.join(format!("{SETTINGS_FILE}.tmp.{pid}.{seq}"));
-    let written = File::create(&tmp).and_then(|mut f| {
-        f.write_all(json.as_bytes())?;
-        f.sync_all()
-    });
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
-        return;
-    }
-    if fs::rename(&tmp, &target).is_err() {
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)?;
+    let tmp = write_synced_temp(&target, &json)?;
+    let replaced = (|| -> Result<()> {
+        if let Some((source, bytes)) = loaded.migration_backup {
+            preserve_original(&source, &bytes)?;
+        }
+        fs::rename(&tmp, &target)?;
+        Ok(())
+    })();
+    if replaced.is_err() {
         let _ = fs::remove_file(&tmp);
     }
+    replaced.with_context(|| format!("Saving {}", target.display()))
 }

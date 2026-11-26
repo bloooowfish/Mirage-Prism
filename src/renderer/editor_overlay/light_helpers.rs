@@ -118,6 +118,7 @@ fn emit_line_wireframe(
 pub(crate) fn emit_light_helpers(
     lights: &[SceneLight],
     light_alive: &[bool],
+    show_furniture: bool,
     selected_owners: &[SceneOwner],
     camera_pos: Vec3,
     depth_tested: &mut PrimitiveBatcher,
@@ -125,7 +126,12 @@ pub(crate) fn emit_light_helpers(
 ) {
     for (li, light) in lights.iter().enumerate() {
         let alive = light_alive.get(li).copied().unwrap_or(true);
-        if !alive || !light.visible || light.editor_hidden || !light.position.is_finite() {
+        if !alive
+            || !light.visible
+            || light.editor_hidden
+            || (!show_furniture && light.from_furniture)
+            || !light.position.is_finite()
+        {
             continue;
         }
         let is_selected = selected_owners.contains(&light.owner);

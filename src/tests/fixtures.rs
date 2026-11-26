@@ -10,7 +10,7 @@ fn fixture_path(slot: &'static OnceLock<PathBuf>, name: &str, default: &str) -> 
     })
     .as_path()
 }
-pub(super) fn game_dir() -> &'static Path {
+pub(crate) fn game_dir() -> &'static Path {
     static GAME: OnceLock<PathBuf> = OnceLock::new();
     fixture_path(&GAME, "MIRAGE_GAME_DIR", DEFAULT_GAME_DIR)
 }

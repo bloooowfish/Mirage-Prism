@@ -207,14 +207,13 @@ fn load_scene_cubemaps(
     ctx: &ID3D11DeviceContext,
     assets: &mut GameAssets,
     linear_clamp: &ID3D11SamplerState,
-    scene: &Scene,
+    cube_paths: &[String],
 ) -> Result<(
     ID3D11ShaderResourceView,
     ID3D11ShaderResourceView,
     gpu_cache::EnvSlicePlan,
 )> {
-    let cube_paths = scene.env.unique_env_map_paths();
-    match load_multi_cubemap_array_srv(device, ctx, assets, linear_clamp, &cube_paths) {
+    match load_multi_cubemap_array_srv(device, ctx, assets, linear_clamp, cube_paths) {
         Ok(result) => Ok(result),
         Err(err) => {
             eprintln!("[renderer] warning: cubemap load failed ({cube_paths:?}): {err:#}");
@@ -285,8 +284,13 @@ impl Renderer {
 
         let states = RenderPipelineStates::new(&device, assets, &mut gpu)?;
         load_timer.profile_mut().states_systex_ms = load_timer.lap();
-        let (reflection_srv, reflection_cube_srv, reflection_mapping) =
-            load_scene_cubemaps(&device, &ctx, assets, &states.linear_clamp, scene)?;
+        let (reflection_srv, reflection_cube_srv, reflection_mapping) = load_scene_cubemaps(
+            &device,
+            &ctx,
+            assets,
+            &states.linear_clamp,
+            &scene.env.unique_env_map_paths(),
+        )?;
         load_timer.profile_mut().cubemap_ms = load_timer.lap();
 
         let has_cubemap = reflection_mapping.has_cubemap();
@@ -375,6 +379,7 @@ impl Renderer {
                 light_alive,
                 light_gobo_srvs,
                 env: scene.env.clone(),
+                default_weather_id: scene.env.active_weather_id,
                 weather_catalog: scene.weather_catalog.clone(),
                 has_cubemap,
                 has_chara_stencil: false,
@@ -423,6 +428,14 @@ impl Renderer {
 
     pub fn shell_collision(&self) -> &crate::scene::collision::ShellCollisionData {
         &self.scene_gpu.shell_collision
+    }
+
+    pub fn is_indoor_housing(&self) -> bool {
+        self.scene_gpu.env.is_indoor_housing
+    }
+
+    pub fn default_weather_id(&self) -> u16 {
+        self.scene_gpu.default_weather_id
     }
 
     pub fn weather_catalog(&self) -> &crate::assets::env::WeatherCatalog {

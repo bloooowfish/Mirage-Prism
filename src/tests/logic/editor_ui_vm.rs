@@ -261,6 +261,7 @@ fn modal_lifecycle_and_dismiss_cascade() {
         pos: Pos2::ZERO,
     });
     state.catalog_fav_menu = Some(CatalogFavMenuState {
+        scope: ZoneScope::Interior,
         catalog_id: 10,
         pos: Pos2::ZERO,
     });
@@ -640,16 +641,25 @@ fn ui_prefs_round_trip_and_corrupt_handling() {
     assert!(state.favorite_stains.is_empty());
     state.toggle_favorite_stain(12);
     state.toggle_favorite_stain(5);
-    state.toggle_favorite_furniture(0);
-    assert!(state.favorite_furniture.is_empty());
-    state.toggle_favorite_furniture(420);
-    state.toggle_favorite_furniture(88);
+    state.toggle_favorite_furniture(ZoneScope::Interior, 0);
+    assert!(state.favorite_furniture.entries.is_empty());
+    state.toggle_favorite_furniture(ZoneScope::Interior, 420);
+    state.toggle_favorite_furniture(ZoneScope::Interior, 88);
     assert_eq!(state.favorite_stains, vec![12, 5]);
-    assert_eq!(state.favorite_furniture, vec![420, 88]);
+    assert_eq!(
+        state
+            .favorite_furniture
+            .entries
+            .iter()
+            .map(|k| k.catalog_id)
+            .collect::<Vec<_>>(),
+        vec![420, 88]
+    );
     state.toggle_favorite_stain(12);
-    state.toggle_favorite_furniture(420);
+    state.toggle_favorite_furniture(ZoneScope::Interior, 420);
     assert_eq!(state.favorite_stains, vec![5]);
-    assert_eq!(state.favorite_furniture, vec![88]);
+    assert_eq!(state.favorite_furniture.entries.len(), 1);
+    assert_eq!(state.favorite_furniture.entries[0].catalog_id, 88);
 
     // Corrupt JSON is ignored silently
     fs::write(prefs_path(&tmp.0), "{not valid json").expect("write corrupt");
@@ -682,6 +692,34 @@ fn mock_furniture_entry(catalog_id: u16, name: &str) -> FurnitureEntry {
         alias_folded: "test alias".to_owned(),
         chosung: String::new(),
     }
+}
+
+#[test]
+fn scoped_favorites_filter_and_cache_do_not_share_the_same_catalog_id() {
+    use crate::catalog::HousingCatalog;
+    use crate::ui::editor::catalog_drawer::refresh_catalog_cache;
+
+    let indoor = mock_furniture_entry(17, "Indoor chair");
+    let mut outdoor = mock_furniture_entry(17, "Outdoor planter");
+    outdoor.domain = ZoneScope::Exterior;
+    outdoor.category = PlacementCategory::OutdoorFurnishing;
+    outdoor.item_id = 22_987;
+    let catalog = HousingCatalog::from_furniture_and_pile_limits(vec![indoor, outdoor], vec![]);
+    let mut state = EditorUiState::new();
+    state.catalog.favorites_only = true;
+    state.toggle_favorite_furniture(ZoneScope::Interior, 17);
+    refresh_catalog_cache(&mut state, &catalog, ZoneScope::Interior);
+    assert_eq!(state.catalog.cached_indices, vec![0]);
+    refresh_catalog_cache(&mut state, &catalog, ZoneScope::Exterior);
+    assert!(state.catalog.cached_indices.is_empty());
+    state.toggle_favorite_furniture(ZoneScope::Exterior, 17);
+    refresh_catalog_cache(&mut state, &catalog, ZoneScope::Exterior);
+    assert_eq!(state.catalog.cached_indices, vec![1]);
+    state.toggle_favorite_furniture(ZoneScope::Interior, 17);
+    refresh_catalog_cache(&mut state, &catalog, ZoneScope::Exterior);
+    assert_eq!(state.catalog.cached_indices, vec![1]);
+    refresh_catalog_cache(&mut state, &catalog, ZoneScope::Interior);
+    assert!(state.catalog.cached_indices.is_empty());
 }
 
 #[test]

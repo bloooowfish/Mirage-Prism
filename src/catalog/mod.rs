@@ -145,17 +145,19 @@ impl HousingCatalog {
     }
 
     pub fn furniture_by_name(&self, scope: ZoneScope, name: &str) -> Option<&FurnitureEntry> {
-        let trimmed = name.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let lower = trimmed.to_lowercase();
-        self.furniture.iter().find(|e| {
+        self.furniture_matching_name(scope, name).next()
+    }
+
+    pub fn furniture_matching_name<'a>(
+        &'a self,
+        scope: ZoneScope,
+        name: &str,
+    ) -> impl Iterator<Item = &'a FurnitureEntry> + use<'a> {
+        let folded = search::fold_text(name);
+        self.furniture.iter().filter(move |e| {
             e.domain == scope
-                && (e.name.trim().eq_ignore_ascii_case(trimmed)
-                    || e.alias_name.trim().eq_ignore_ascii_case(trimmed)
-                    || e.name_folded == lower
-                    || e.alias_folded == lower)
+                && !folded.is_empty()
+                && (e.name_folded == folded || e.alias_folded == folded)
         })
     }
 
@@ -220,10 +222,13 @@ impl HousingCatalog {
         if trimmed.is_empty() {
             return None;
         }
+        let folded = search::fold_text(trimmed);
         self.fixtures.iter().find(|f| {
             f.kind == kind
                 && (f.name.trim().eq_ignore_ascii_case(trimmed)
-                    || f.alias_name.trim().eq_ignore_ascii_case(trimmed))
+                    || f.alias_name.trim().eq_ignore_ascii_case(trimmed)
+                    || f.name_folded == folded
+                    || f.alias_folded == folded)
         })
     }
 
