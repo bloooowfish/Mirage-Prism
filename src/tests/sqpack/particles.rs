@@ -7,10 +7,7 @@ use crate::tests::fixtures::game_dir;
 #[test]
 fn avfx_r6_modl_and_uvscroll_parse() {
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping test: game dir not present");
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).unwrap();
     let bytes = assets
         .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_0698_u.avfx")
@@ -56,10 +53,7 @@ fn avfx_r6_modl_and_uvscroll_parse() {
 #[test]
 fn avfx_r7_holodisplay_emits_and_rmt() {
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping test: game dir not present");
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).unwrap();
     let scene = Scene::build_table_only(&mut assets, Some(1534), 0, &TableCustomOptions::default())
         .expect("build Holodisplay (cat=1534) scene");
@@ -103,10 +97,7 @@ fn avfx_r7_holodisplay_emits_and_rmt() {
 #[test]
 fn avfx_r8_holodisplay_emit9_loop_scale_and_dpof() {
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping test: game dir not present");
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).unwrap();
     let bytes = assets
         .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene1397b_y.avfx")
@@ -155,11 +146,8 @@ fn avfx_r8_holodisplay_emit9_loop_scale_and_dpof() {
 }
 
 #[test]
-fn r12_apricot_shpk_native_load() {
-    use crate::renderer::{
-        APRICOT_PASS_0, APRICOT_SAMPLER_DOF_LUT, APRICOT_SAMPLER_TONEMAP, APRICOT_SHPK_PATHS,
-        ApricotRenderBucket, bucket_from_avfx_layer, dxbc_ps_output_count,
-    };
+fn quick_no_assets_r12_apricot_shpk_native_load() {
+    use crate::renderer::{ApricotRenderBucket, bucket_from_avfx_layer};
 
     assert_eq!(
         bucket_from_avfx_layer(0),
@@ -193,12 +181,15 @@ fn r12_apricot_shpk_native_load() {
         bucket_from_avfx_layer(11),
         ApricotRenderBucket::Pass10PostFog
     );
+}
 
+#[test]
+fn r12_apricot_shpk_native_load() {
+    use crate::renderer::{
+        APRICOT_PASS_0, APRICOT_SAMPLER_DOF_LUT, APRICOT_SAMPLER_TONEMAP, APRICOT_SHPK_PATHS,
+        dxbc_ps_output_count,
+    };
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping SqPack apricot_*.shpk check: game dir missing");
-        return;
-    }
     let mut assets = GameAssets::open(dir).unwrap();
     for path in APRICOT_SHPK_PATHS {
         let bytes = assets.read_bytes(path).unwrap();
@@ -228,17 +219,17 @@ fn r12_apricot_shpk_native_load() {
 }
 
 #[test]
-fn r14_avfx_fresnel_and_uv_rot_parse() {
-    use crate::assets::avfx::{AvfxBlendMode, parse_avfx};
+fn quick_no_assets_r14_avfx_fresnel_and_uv_rot_parse() {
+    use crate::assets::avfx::AvfxBlendMode;
 
     assert_ne!(AvfxBlendMode::Subtract, AvfxBlendMode::Multiply);
     assert_ne!(AvfxBlendMode::Screen, AvfxBlendMode::Additive);
+}
 
+#[test]
+fn r14_avfx_fresnel_and_uv_rot_parse() {
+    use crate::assets::avfx::parse_avfx;
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping R14 SqPack AVFX Fresnel check: game dir missing");
-        return;
-    }
     let mut assets = GameAssets::open(dir).unwrap();
     let bytes = assets
         .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_0452_y.avfx")
@@ -270,10 +261,7 @@ fn r20_waterfall_avfx_parse_and_fresnel() {
     use crate::renderer::eval_fresnel_params;
 
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping: game dir missing");
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).expect("open GameAssets");
     let bytes = assets
         .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_0967_y1.avfx")
@@ -315,10 +303,7 @@ fn r21_waterfall_simple_particles_and_retail_glare_shcds() {
     use crate::renderer::vfx::sim::EmitterPoolState;
 
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping: game dir missing");
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).expect("open GameAssets");
 
     // 1. Retail bloom shaders used in PostEffectManager::RenderGlare
@@ -412,12 +397,7 @@ fn r21_waterfall_simple_particles_and_retail_glare_shcds() {
 }
 
 #[test]
-#[expect(
-    clippy::cognitive_complexity,
-    reason = "remediation: split the AVFX texture/color fixtures during the domain test migration"
-)]
-fn avfx_apricot_tcct_tcat_and_jellyfish_waterfall_parse() {
-    use crate::assets::avfx::{AvfxParticleKind, parse_avfx};
+fn quick_no_assets_avfx_apricot_tcct_tcat_and_jellyfish_waterfall_parse() {
     use crate::renderer::vfx::native_apricot::{
         APRICOT_KEY_COLOR2_AOP, APRICOT_KEY_COLOR2_COP, APRICOT_VAL_COLOR2_AOP_MAX,
         APRICOT_VAL_COLOR2_AOP_MIN, APRICOT_VAL_COLOR2_AOP_MUL, APRICOT_VAL_COLOR2_AOP_NONE,
@@ -425,7 +405,7 @@ fn avfx_apricot_tcct_tcat_and_jellyfish_waterfall_parse() {
         APRICOT_VAL_COLOR2_COP_MUL, APRICOT_VAL_COLOR2_COP_NONE, APRICOT_VAL_COLOR2_COP_SUB,
         ApricotSceneRequest, ApricotShpkKind, build_apricot_scene_keys,
     };
-    use crate::renderer::vfx::{compute_particle_tint_rgba, windmill_quadrants};
+    use crate::renderer::vfx::windmill_quadrants;
 
     let expected_cop = [
         (0, APRICOT_VAL_COLOR2_COP_MUL),
@@ -484,12 +464,13 @@ fn avfx_apricot_tcct_tcat_and_jellyfish_waterfall_parse() {
         assert_eq!(center_count, 4);
         assert_eq!(outer_corner_count, 4);
     }
+}
 
+#[test]
+fn avfx_apricot_tcct_tcat_and_jellyfish_waterfall_parse() {
+    use crate::assets::avfx::{AvfxParticleKind, parse_avfx};
+    use crate::renderer::vfx::compute_particle_tint_rgba;
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping: game dir missing");
-        return;
-    }
     let mut assets = GameAssets::open(dir).expect("open GameAssets");
 
     let jf_bytes = assets
@@ -560,9 +541,7 @@ fn avfx_apricot_tcct_tcat_and_jellyfish_waterfall_parse() {
 fn retail_apricot_housing_clock_fields() {
     use crate::assets::avfx::{AvfxParticleKind, parse_avfx};
     let dir = game_dir();
-    if !dir.exists() {
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).unwrap();
     let mut load = |name| {
         let path = format!("bgcommon/hou/common/vfx_hou_ind1/eff/{name}.avfx");

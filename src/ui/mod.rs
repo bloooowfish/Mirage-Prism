@@ -537,7 +537,9 @@ pub(crate) fn apply_editor_visuals(ctx: &EguiContext) {
     visuals.popup_shadow = egui::epaint::Shadow::NONE;
 
     visuals.widgets.noninteractive.bg_fill = Color32::TRANSPARENT;
-    visuals.widgets.noninteractive.weak_bg_fill = Color32::TRANSPARENT;
+    // egui also uses this color to tint disabled controls. A transparent tint suppresses
+    // their paint altogether, including the Ward entrance and single-room outdoor button.
+    visuals.widgets.noninteractive.weak_bg_fill = theme::GLASS_FILL_SUBTLE;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, theme::GLASS_BORDER);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, theme::GLASS_TEXT);
 

@@ -1,80 +1,77 @@
+// D3D10_SB_OPCODE values from Microsoft's tokenized program format.
+const OPCODE_DISCARD: u32 = 13;
+const OPCODE_CUSTOMDATA: u32 = 53;
+const OPCODE_DCL_OUTPUT_SIV: u32 = 103;
+
+fn dword(bytes: &[u8], offset: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(*bytes.get(offset..)?.first_chunk()?))
+}
+
+fn find_chunk<'a>(bytecode: &'a [u8], tags: &[[u8; 4]]) -> Option<&'a [u8]> {
+    if !bytecode.starts_with(b"DXBC") {
+        return None;
+    }
+    let container = bytecode.get(..dword(bytecode, 24)? as usize)?;
+    let chunk_count = dword(container, 28)? as usize;
+    let table_end = 32usize.checked_add(chunk_count.checked_mul(4)?)?;
+    let offsets = container.get(32..table_end)?;
+    let mut found = None;
+    for &offset in offsets.as_chunks::<4>().0 {
+        let offset = u32::from_le_bytes(offset) as usize;
+        if offset < table_end {
+            return None;
+        }
+        let (tag, chunk) = container.get(offset..)?.split_first_chunk::<4>()?;
+        let (length, contents) = chunk.split_first_chunk::<4>()?;
+        let payload = contents.get(..u32::from_le_bytes(*length) as usize)?;
+        if found.is_none() && tags.contains(tag) {
+            found = Some(payload);
+        }
+    }
+    found
+}
+
+fn program_uses_discard(chunk: &[u8]) -> Option<bool> {
+    let (words, partial_word) = chunk.as_chunks::<4>();
+    if !partial_word.is_empty() {
+        return None;
+    }
+    let declared_end = u32::from_le_bytes(*words.get(1)?) as usize;
+    let instructions = words.get(2..declared_end)?;
+    let mut index = 0usize;
+    while let Some(&word) = instructions.get(index) {
+        let token = u32::from_le_bytes(word);
+        let opcode = token & 0x7ff;
+        let token_length = ((token >> 24) & 0x7f) as usize;
+        let (length, minimum) = match opcode {
+            OPCODE_CUSTOMDATA => (
+                u32::from_le_bytes(*instructions.get(index + 1)?) as usize,
+                2,
+            ),
+            // An output SIV declaration carries an output operand and a name token.
+            OPCODE_DCL_OUTPUT_SIV => (token_length, 3),
+            _ => (token_length, 1),
+        };
+        let next = index.checked_add(length)?;
+        if length < minimum || next > instructions.len() {
+            return None;
+        }
+        if opcode == OPCODE_DISCARD {
+            return Some(true);
+        }
+        index = next;
+    }
+    Some(false)
+}
+
 pub(crate) fn dxbc_ps_uses_discard(bytecode: &[u8]) -> bool {
-    if bytecode.len() < 36 || &bytecode[0..4] != b"DXBC" {
-        return true;
-    }
-    let chunk_count = u32::from_le_bytes(bytecode[28..32].try_into().unwrap_or([0; 4])) as usize;
-    for i in 0..chunk_count {
-        let off_pos = 32 + i * 4;
-        let Some(off_bytes) = bytecode.get(off_pos..off_pos + 4) else {
-            return true;
-        };
-        let chunk_off = u32::from_le_bytes(off_bytes.try_into().unwrap()) as usize;
-        let Some(tag) = bytecode.get(chunk_off..chunk_off + 4) else {
-            continue;
-        };
-        if tag != b"SHEX" && tag != b"SHDR" {
-            continue;
-        }
-        let Some(sz_bytes) = bytecode.get(chunk_off + 4..chunk_off + 8) else {
-            return true;
-        };
-        let chunk_size = u32::from_le_bytes(sz_bytes.try_into().unwrap()) as usize;
-        let code_start = chunk_off + 8;
-        let Some(code_end) = code_start.checked_add(chunk_size) else {
-            return true;
-        };
-        if code_end > bytecode.len() || chunk_size < 8 {
-            return true;
-        }
-        let total_dwords =
-            u32::from_le_bytes(bytecode[code_start + 4..code_start + 8].try_into().unwrap())
-                as usize;
-        let max_dwords = total_dwords.min(chunk_size / 4);
-        let mut idx = 2usize;
-        while idx < max_dwords {
-            let tok_off = code_start + idx * 4;
-            let tok = u32::from_le_bytes(bytecode[tok_off..tok_off + 4].try_into().unwrap());
-            let opcode = tok & 0x7FF;
-            // D3D10_SB_OPCODE_DISCARD = 13, D3D10_SB_OPCODE_CUSTOMDATA = 103
-            if opcode == 13 {
-                return true;
-            }
-            if opcode == 103 {
-                let custom_len = bytecode
-                    .get(tok_off + 4..tok_off + 8)
-                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
-                    .unwrap_or(2);
-                idx += custom_len.max(2);
-            } else {
-                let inst_len = ((tok >> 24) & 0x7F) as usize;
-                idx += inst_len.max(1);
-            }
-        }
-        return false;
-    }
-    true
+    find_chunk(bytecode, &[*b"SHDR", *b"SHEX"])
+        .and_then(program_uses_discard)
+        .unwrap_or(true)
 }
 
 pub(crate) fn dxbc_ps_output_count(bytecode: &[u8]) -> u32 {
-    if bytecode.len() < 36 || &bytecode[0..4] != b"DXBC" {
-        return 0;
-    }
-    let chunk_count = u32::from_le_bytes(bytecode[28..32].try_into().unwrap_or([0; 4])) as usize;
-    for i in 0..chunk_count {
-        let off_pos = 32 + i * 4;
-        let Some(off_bytes) = bytecode.get(off_pos..off_pos + 4) else {
-            break;
-        };
-        let chunk_off = u32::from_le_bytes(off_bytes.try_into().unwrap()) as usize;
-        let Some(tag) = bytecode.get(chunk_off..chunk_off + 4) else {
-            continue;
-        };
-        if tag == b"OSGN" || tag == b"OSG5" {
-            let Some(cnt_bytes) = bytecode.get(chunk_off + 8..chunk_off + 12) else {
-                return 0;
-            };
-            return u32::from_le_bytes(cnt_bytes.try_into().unwrap());
-        }
-    }
-    0
+    find_chunk(bytecode, &[*b"OSGN", *b"OSG5"])
+        .and_then(|signature| dword(signature, 0))
+        .unwrap_or(0)
 }

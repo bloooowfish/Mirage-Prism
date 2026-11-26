@@ -8,6 +8,9 @@ use crate::scene::resolve_mdl_material_path;
 use crate::tests::fixtures::game_dir;
 use sha2::{Digest, Sha256};
 
+#[path = "dxbc.rs"]
+mod dxbc;
+
 fn find_spm_bytes(assets: &mut GameAssets, file: &str) -> (String, Vec<u8>) {
     let full = format!("common/graphics/{file}");
     let bytes = assets
@@ -28,7 +31,7 @@ fn spm_matches_retail_sha256() {
     println!("[test] SPM paths: {p0}, {p1}, {p2}");
     assert_eq!(
         format!("{:x}", Sha256::digest(&common)),
-        "aeeb81fb268e95b5262724f06fef5e537abca52b0d93ebac3ba25b161ca55a5f"
+        crate::tests::required_installation::COMMON_SPM_758_SHA256
     );
     assert_eq!(
         format!("{:x}", Sha256::digest(&chara)),
@@ -99,10 +102,7 @@ fn shpk_selector_matches_known_nodes() {
 #[test]
 fn dxbc_discard_scanner_matches_retail_shaders() {
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping test: game dir not present");
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).unwrap();
     let bg_bytes = assets.read_bytes("shader/sm5/shpk/bg.shpk").unwrap();
     let bg = ShpkPackage::parse("shader/sm5/shpk/bg.shpk", &bg_bytes).unwrap();
@@ -126,15 +126,14 @@ fn dxbc_discard_scanner_matches_retail_shaders() {
 }
 
 #[test]
-fn r12_bg_shpk_feature_keys() {
+fn quick_no_assets_r12_bg_shpk_feature_keys() {
     use crate::assets::shpk::{
         BG_KEY_APPLY_DETAIL_MAP, BG_KEY_APPLY_DITHER_CLIP, BG_KEY_APPLY_WAVING_ANIM,
         BG_KEY_GET_NORMAL_MAP, BG_KEY_GET_VELOCITY, BG_VAL_DETAIL_MAP_DISABLE,
-        BG_VAL_DETAIL_MAP_ENABLE, BG_VAL_DITHER_CLIP_ON, BG_VAL_NORMAL_MAP_OFF,
-        BG_VAL_NORMAL_MAP_ON, BG_VAL_NORMAL_MAP_PARALLAX, BG_VAL_VELOCITY_MOVABLE,
-        BG_VAL_WAVING_ANIM_ON,
+        BG_VAL_DETAIL_MAP_ENABLE, BG_VAL_DITHER_CLIP_ON, BG_VAL_NORMAL_MAP_ON,
+        BG_VAL_NORMAL_MAP_PARALLAX, BG_VAL_VELOCITY_MOVABLE, BG_VAL_WAVING_ANIM_ON,
     };
-    use crate::renderer::{build_bg_scene_overrides, dxbc_ps_output_count};
+    use crate::renderer::build_bg_scene_overrides;
 
     let ov_default = build_bg_scene_overrides(0, true, false, false);
     assert_eq!(
@@ -165,12 +164,17 @@ fn r12_bg_shpk_feature_keys() {
 
     let ov_no_parallax = build_bg_scene_overrides(0x01, false, false, false);
     assert!(ov_no_parallax.contains(&(BG_KEY_GET_NORMAL_MAP, BG_VAL_NORMAL_MAP_ON)));
+}
 
+#[test]
+fn r12_bg_shpk_feature_keys() {
+    use crate::assets::shpk::{
+        BG_KEY_APPLY_DETAIL_MAP, BG_KEY_GET_NORMAL_MAP, BG_VAL_DETAIL_MAP_DISABLE,
+        BG_VAL_DETAIL_MAP_ENABLE, BG_VAL_NORMAL_MAP_OFF, BG_VAL_NORMAL_MAP_ON,
+        BG_VAL_NORMAL_MAP_PARALLAX,
+    };
+    use crate::renderer::dxbc_ps_output_count;
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping SqPack bg/bgdecal check: game dir missing");
-        return;
-    }
     let mut assets = GameAssets::open(dir).unwrap();
     let bg_bytes = assets.read_bytes("shader/sm5/shpk/bg.shpk").unwrap();
     let bg = ShpkPackage::parse("shader/sm5/shpk/bg.shpk", &bg_bytes).unwrap();

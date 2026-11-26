@@ -584,6 +584,7 @@ fn run_benchmark(
     let mut frame_ms = Vec::with_capacity(frames as usize);
     let t_bench = Instant::now();
     let mut transparent_draws = 0;
+    let mut decal_totals = crate::renderer::vfx::decal_budget::DecalFrameStats::default();
     for fi in 0..frames {
         let tf = Instant::now();
         renderer.render(camera, options)?;
@@ -593,6 +594,9 @@ fn run_benchmark(
         frame_ms.push(tf.elapsed().as_secs_f64() * 1000.0);
         renderer.resolve_profiler_frame()?;
         transparent_draws += renderer.transparent_draws();
+        let decals = renderer.decal_stats();
+        decal_totals.hdr += decals.hdr;
+        decal_totals.gbuffer += decals.gbuffer;
     }
     let wall_ms = t_bench.elapsed().as_secs_f64() * 1000.0;
     frame_ms.sort_by(|a, b| a.total_cmp(b));
@@ -612,6 +616,17 @@ fn run_benchmark(
         "[benchmark] synchronized submission-to-completion; forward transparent draws={} over {frames} frames",
         transparent_draws
     );
+    for (name, stats) in [("HDR", decal_totals.hdr), ("GBuffer", decal_totals.gbuffer)] {
+        println!(
+            "[benchmark] decal {name} over {frames} frames: eligible={}, excluded={}, budget_dropped={}, submitted={}, per_command_cb_maps={}, invalid_transform={}",
+            stats.eligible,
+            stats.excluded,
+            stats.budget_dropped,
+            stats.submitted,
+            stats.cb_maps,
+            stats.invalid_transform
+        );
+    }
     if profile_passes {
         renderer.load_profile.print_report(
             assets_ms,

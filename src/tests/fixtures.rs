@@ -16,7 +16,7 @@ pub(crate) fn game_dir() -> &'static Path {
     static GAME: OnceLock<PathBuf> = OnceLock::new();
     fixture_path(&GAME, "MIRAGE_GAME_DIR", DEFAULT_GAME_DIR)
 }
-pub(super) fn db_path() -> &'static Path {
+pub(crate) fn db_path() -> &'static Path {
     static DB: OnceLock<PathBuf> = OnceLock::new();
     fixture_path(&DB, "MIRAGE_DB_PATH", DEFAULT_DB_PATH)
 }

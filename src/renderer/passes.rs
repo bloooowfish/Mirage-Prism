@@ -351,19 +351,11 @@ impl Renderer {
                     .ctx
                     .OMSetRenderTargets(Some(&gbuf_decal_rtvs), None);
             }
-            let hiz_opt = if use_hiz {
-                Some(&self.scene_gpu.hiz)
-            } else {
-                None
-            };
             self.scratch.last_draw_calls += self.vfx.render_gbuffer_decals(
                 &self.gpu.device,
                 &self.gpu.ctx,
-                camera.pos,
                 vp_mat,
                 proj,
-                frustum,
-                hiz_opt,
                 camera.near,
                 camera.far,
                 self.gpu.targets.width as f32,
@@ -373,13 +365,10 @@ impl Renderer {
                 &self.scene_gpu.reflection_cube_srv,
                 self.post
                     .current_adapted_lum_srv(options.enable_auto_exposure),
-                level_scale,
                 &self.states.ds_disabled,
                 &self.states.raster.cull_front,
                 &self.states.point_clamp,
                 &self.states.linear_clamp,
-                elapsed_sec,
-                options.show_furniture,
             )?;
             unbind_ps_srvs(&self.gpu.ctx);
             // SAFETY: Detaching the VFX decal MRTs releases their output bindings before any subsequent

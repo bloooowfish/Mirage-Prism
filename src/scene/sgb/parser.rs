@@ -393,33 +393,10 @@ pub fn extract_shared_group_overrides(file_bytes: &[u8]) -> HashMap<u32, HashMap
         let Some(scn) = find_scn1_chunk(file_bytes) else {
             return out;
         };
-        let (Ok(off_lg), Ok(num_lg)) = (
-            read_i32(file_bytes, scn + 8),
-            read_i32(file_bytes, scn + 12),
-        ) else {
-            return out;
-        };
-        let Some(lg_arr) = (scn + 8).checked_add_signed(off_lg as isize) else {
-            return out;
-        };
-        for g in 0..num_lg.max(0) as usize {
-            let lg = lg_arr + g * 16;
-            let (Ok(loff_start), Ok(loff_cnt)) =
-                (read_i32(file_bytes, lg + 8), read_i32(file_bytes, lg + 12))
-            else {
-                break;
-            };
-            let Some(arr) = lg.checked_add_signed(loff_start as isize) else {
-                continue;
-            };
-            for i in 0..loff_cnt.max(0) as usize {
-                let Ok(loff) = read_i32(file_bytes, arr + i * 4) else {
-                    break;
-                };
-                if let Some(layer_off) = arr.checked_add_signed(loff as isize) {
-                    collect_layer_sg_overrides(file_bytes, layer_off, &mut out);
-                }
-            }
+        for layer in
+            crate::assets::sgb_directory::layer_offsets(file_bytes, scn, usize::MAX, usize::MAX)
+        {
+            collect_layer_sg_overrides(file_bytes, layer, &mut out);
         }
     } else if magic == b"LGB1" {
         let mut pos = 12usize;

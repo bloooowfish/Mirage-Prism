@@ -441,9 +441,7 @@ fn verify_tier3_fixtures_and_rebuild(
 #[test]
 fn sqpack_758_live_edit_tier1_tier2_tier3_and_picking() -> Result<()> {
     let dir = game_dir();
-    if !dir.exists() {
-        return Ok(());
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
 
     let mut assets = GameAssets::open(dir)?;
     // Dropping redundant physis SqPackResource must never break live-edit mutations.

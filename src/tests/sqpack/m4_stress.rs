@@ -730,9 +730,12 @@ fn select_drag_targets(
 fn sqpack_m4_595_object_mansion_live_edit_stress_and_stability() -> Result<()> {
     let dir = game_dir();
     let db = db_path();
-    if !dir.exists() || !db.exists() {
-        return Ok(());
-    }
+    assert!(
+        dir.exists() && db.exists(),
+        "Required fixture missing: {}, {}",
+        dir.display(),
+        db.display()
+    );
 
     // 1. Load real 595-object estate 34000003 -> PresetDocument -> save/reload in RAII temp dir.
     let full = load_estate_full(db, STRESS_ESTATE_ID)?;

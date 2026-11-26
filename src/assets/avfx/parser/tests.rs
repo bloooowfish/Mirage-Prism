@@ -1,6 +1,5 @@
 use super::{decode_tag, links::*, parse_emit_chunk};
 use crate::assets::GameAssets;
-use std::path::Path;
 
 fn chunks(bytes: &[u8]) -> Vec<(String, &[u8])> {
     let mut cursor = bytes;
@@ -14,22 +13,16 @@ fn chunks(bytes: &[u8]) -> Vec<(String, &[u8])> {
     out
 }
 
-fn read_effect(name: &str) -> Option<Vec<u8>> {
-    let path = Path::new(crate::cli::DEFAULT_GAME_DIR);
-    if !path.exists() {
-        return None;
-    }
-    let mut assets = GameAssets::open(path).unwrap();
-    Some(
-        ["ind1", "ind2"]
-            .into_iter()
-            .find_map(|dir| {
-                assets.try_read_bytes(&format!(
-                    "bgcommon/hou/common/vfx_hou_{dir}/eff/{name}.avfx"
-                ))
-            })
-            .expect("known retail AVFX"),
-    )
+fn read_effect(name: &str) -> Vec<u8> {
+    let mut assets = GameAssets::open(crate::tests::fixtures::game_dir()).expect("open SqPack");
+    ["ind1", "ind2"]
+        .into_iter()
+        .find_map(|dir| {
+            assets.try_read_bytes(&format!(
+                "bgcommon/hou/common/vfx_hou_{dir}/eff/{name}.avfx"
+            ))
+        })
+        .unwrap_or_else(|| panic!("missing retail AVFX {name}"))
 }
 
 impl crate::tests::logic::regressions::AvfxLinks {
@@ -73,9 +66,7 @@ impl crate::tests::logic::regressions::AvfxLinks {
 
 #[test]
 fn holodisplay_child_links_follow_emit_headers() {
-    let Some(data) = read_effect("igene1397b_y") else {
-        return;
-    };
+    let data = read_effect("igene1397b_y");
     let root = chunks(&data);
     let mut warnings = vec![];
     let nodes: Vec<_> = chunks(root[0].1)
@@ -100,9 +91,7 @@ fn holodisplay_child_links_follow_emit_headers() {
 
 #[test]
 fn two_retail_emitters_keep_independent_curves_for_shared_particles() {
-    let Some(data) = read_effect("igene_1591_c1") else {
-        return;
-    };
+    let data = read_effect("igene_1591_c1");
     let root = chunks(&data);
     let mut warnings = vec![];
     let emitters: Vec<_> = chunks(root[0].1)

@@ -1,7 +1,6 @@
 use crate::renderer::vfx::VfxRenderer;
 use crate::renderer::vfx::native_apricot::{
-    ApricotPowderVertex, ApricotShapeVertex, ApricotShpkKind, pack_apricot_decal_specific,
-    pack_apricot_mat4,
+    ApricotPowderVertex, ApricotShapeVertex, ApricotShpkKind, pack_apricot_mat4,
 };
 use crate::renderer::vfx::submit_native::VfxFrame;
 use crate::renderer::vfx::submit_native::bindings::{
@@ -259,24 +258,40 @@ impl VfxRenderer {
             }
             for i in 0..self.decal_cmd_scratch.len() {
                 let cmd = self.decal_cmd_scratch[i];
+                #[cfg(test)]
+                let _trace = super::super::budget_gpu_tests::enter_command(false);
                 let dd = &self.decal_draws[cmd.dd_idx];
                 let bs = self.blend_states.get(&dd.desc, false);
                 // SAFETY: All pipeline states are live handles created for this device and are retained during submission.
                 unsafe {
                     ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
                 }
-                let decal_mvp = vp_mat * cmd.world_mat;
-                update_cb(
+                let Some((decal_mvp, inverse)) =
+                    super::decals::decal_projection(vp_mat, cmd.world_mat)
+                else {
+                    self.decal_frame.stats.hdr.invalid_transform += 1;
+                    self.decal_frame.stats.hdr.excluded += 1;
+                    continue;
+                };
+                let req = build_apricot_request(&dd.desc, &dd.extra, false, 0, false);
+                let Some((vs_idx, ps_idx)) =
+                    self.native_apricot
+                        .variant_for_draw(device, ApricotShpkKind::Decal, req)
+                else {
+                    self.decal_frame.stats.hdr.excluded += 1;
+                    continue;
+                };
+                self.decal_frame.stats.hdr.cb_maps += update_cb(
                     ctx,
                     &self.native_apricot.cb_vs_view_proj,
                     &pack_apricot_mat4(decal_mvp),
                 )?;
-                update_cb(
+                self.decal_frame.stats.hdr.cb_maps += update_cb(
                     ctx,
                     &self.native_apricot.cb_ps_view_proj_inv,
-                    &pack_apricot_mat4(decal_mvp.inverse()),
+                    &pack_apricot_mat4(inverse),
                 )?;
-                update_apricot_common_instance_cbs(
+                self.decal_frame.stats.hdr.cb_maps += update_apricot_common_instance_cbs(
                     ctx,
                     &self.native_apricot,
                     &dd.desc,
@@ -290,18 +305,6 @@ impl VfxRenderer {
                     cam_far,
                     true,
                 )?;
-                update_cb(
-                    ctx,
-                    &self.native_apricot.cb_ps_decal_specific,
-                    &pack_apricot_decal_specific([1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0]),
-                )?;
-                let req = build_apricot_request(&dd.desc, &dd.extra, false, 0, false);
-                let Some((vs_idx, ps_idx)) =
-                    self.native_apricot
-                        .variant_for_draw(device, ApricotShpkKind::Decal, req)
-                else {
-                    continue;
-                };
                 let (vs, ps) = self
                     .native_apricot
                     .package(ApricotShpkKind::Decal)?
@@ -330,6 +333,9 @@ impl VfxRenderer {
                 unsafe {
                     ctx.DrawIndexed(36, 0, 0);
                 }
+                #[cfg(test)]
+                super::super::budget_gpu_tests::issued(false, dd.render_bucket, cmd.dd_idx);
+                self.decal_frame.stats.hdr.submitted += 1;
                 draws += 1;
             }
             // SAFETY: All pipeline states are live handles created for this device and are retained during submission.

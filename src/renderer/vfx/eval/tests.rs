@@ -69,12 +69,9 @@ fn retail_models_emit_a_draw_for_each_visible_simulated_particle() {
         assets::{GameAssets, avfx::parse_avfx},
         scene::{InteriorOverrides, Scene},
     };
-    use std::{collections::BTreeSet, path::Path};
-    let game = Path::new(crate::cli::DEFAULT_GAME_DIR);
-    let db = Path::new(crate::cli::DEFAULT_DB_PATH);
-    if !game.exists() || !db.exists() {
-        return;
-    }
+    use std::collections::BTreeSet;
+    let game = crate::tests::fixtures::game_dir();
+    let db = crate::tests::fixtures::db_path();
     let mut assets = GameAssets::open(game).unwrap();
     let scene = Scene::build_estate(
         &mut assets,

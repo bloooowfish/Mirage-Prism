@@ -153,7 +153,7 @@ impl HousingDistrict {
 }
 
 /// Phase 2 exterior fixture part categories.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum ExteriorFixtureKind {
     Roof,
@@ -366,7 +366,7 @@ pub struct WardPlotMeta {
 }
 
 /// Identifies a hot-swappable interior or exterior architectural fixture slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum FixtureSlot {
     GroundWalls,
@@ -385,7 +385,7 @@ pub enum FixtureSlot {
 }
 
 /// Ownership tag attached to GPU instances, lights, and VFX emitters for O(1) incremental updates.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SceneOwner {
     #[default]
     Shell,

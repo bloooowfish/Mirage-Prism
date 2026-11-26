@@ -18,8 +18,11 @@ pub(super) fn update_cb<T: bytemuck::Pod>(
     ctx: &ID3D11DeviceContext,
     cb: &ID3D11Buffer,
     val: &T,
-) -> Result<()> {
-    update_dynamic_buffer(ctx, cb, bytemuck::bytes_of(val))
+) -> Result<usize> {
+    update_dynamic_buffer(ctx, cb, bytemuck::bytes_of(val))?;
+    #[cfg(test)]
+    super::super::budget_gpu_tests::mapped();
+    Ok(1)
 }
 
 #[expect(
@@ -95,8 +98,9 @@ pub(super) fn update_apricot_common_instance_cbs(
     cam_near: f32,
     cam_far: f32,
     decal_centered: bool,
-) -> Result<()> {
-    update_cb(
+) -> Result<usize> {
+    let mut maps = 0;
+    maps += update_cb(
         ctx,
         &native.cb_vs_per_instance,
         &pack_apricot_per_instance(world, desc.depth_offset, color_sqrt),
@@ -125,7 +129,7 @@ pub(super) fn update_apricot_common_instance_cbs(
     } else {
         0.0
     };
-    update_cb(
+    maps += update_cb(
         ctx,
         &native.cb_ps_instance_extra,
         &pack_apricot_instance_extra(
@@ -137,7 +141,7 @@ pub(super) fn update_apricot_common_instance_cbs(
         ),
     )?;
     if decal_centered {
-        update_cb(
+        maps += update_cb(
             ctx,
             &native.cb_ps_document,
             &pack_apricot_document_params(
@@ -165,12 +169,12 @@ pub(super) fn update_apricot_common_instance_cbs(
     } else {
         1.0
     };
-    update_cb(
+    maps += update_cb(
         ctx,
         &native.cb_ps_parameters,
         &pack_apricot_ps_parameters(dist_power, palette_offset, reflection_rate, normal_power),
     )?;
-    update_cb(
+    maps += update_cb(
         ctx,
         &native.cb_ps_uv_transform,
         &pack_apricot_uv_transform(
@@ -180,7 +184,7 @@ pub(super) fn update_apricot_common_instance_cbs(
             decal_centered,
         ),
     )?;
-    Ok(())
+    Ok(maps)
 }
 
 pub(super) type ApricotPointLight = (Vec3, [f32; 3], f32);

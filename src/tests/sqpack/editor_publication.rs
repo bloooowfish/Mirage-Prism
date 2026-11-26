@@ -147,9 +147,11 @@ impl EditFixture {
 #[test]
 fn stage3_incremental_command_and_redo_publish_cpu_only_after_every_gpu_delta_succeeds()
 -> Result<()> {
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().is_dir(),
+        "Missing SqPack fixture: {}",
+        game_dir().display()
+    );
     let mut f = EditFixture::new()?;
     let original = f.editor.session.document.clone();
     let selection = f.editor.session.selection.clone();
@@ -219,9 +221,11 @@ fn stage3_incremental_command_and_redo_publish_cpu_only_after_every_gpu_delta_su
 
 #[test]
 fn stage3_uncertain_scene_refuses_new_edits_until_the_confirmed_revision_rebuilds() -> Result<()> {
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut f = EditFixture::new()?;
     f.command(EditorUiCommand::DuplicateSelected);
     f.editor.save_active_preset();
@@ -266,9 +270,11 @@ fn stage3_uncertain_scene_refuses_new_edits_until_the_confirmed_revision_rebuild
 #[test]
 fn stage3_failed_transform_preview_releases_both_gesture_owners_and_keeps_autosave_confirmed()
 -> Result<()> {
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().is_dir(),
+        "Missing SqPack fixture: {}",
+        game_dir().display()
+    );
     let mut f = EditFixture::new()?;
     f.editor.save_active_preset();
     let saved = f.editor.session.document.clone();
@@ -317,9 +323,11 @@ fn stage3_failed_transform_preview_releases_both_gesture_owners_and_keeps_autosa
 
 #[test]
 fn stage3_failed_atmosphere_edit_keeps_launch_override_and_authored_weather() -> Result<()> {
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut f = EditFixture::new()?;
     f.editor.preview = crate::launch::PreviewOverrides::from_cli(
         &crate::cli::parse_args(["--light-level", "4"].into_iter().map(str::to_owned))?,
@@ -363,9 +371,11 @@ fn stage3_failed_atmosphere_edit_keeps_launch_override_and_authored_weather() ->
 fn stage3_device_recovery_builds_new_renderer_and_ui_for_the_same_window_and_revision() -> Result<()>
 {
     use crate::window::{NativeWindow, SettingsWriter, WindowState, device_recovery};
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().is_dir(),
+        "Missing SqPack fixture: {}",
+        game_dir().display()
+    );
     let _lock = crate::tests::fixtures::NATIVE_WINDOW_TEST
         .lock()
         .unwrap_or_else(|error| error.into_inner());

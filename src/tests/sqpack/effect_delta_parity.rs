@@ -84,9 +84,11 @@ fn stage3_retained_low_effects_follow_the_next_animation_frame() -> Result<()> {
     use crate::renderer::RenderOptions;
     use crate::scene::AnimChainStep;
     use crate::scene::sgb_timeline::{SgTransformController, SgTransformTimer};
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir())?;
     let mut doc = PresetDocument::default();
     doc.shell.territory_override = Some(342);
@@ -203,9 +205,11 @@ fn stage3_retained_low_effects_follow_the_next_animation_frame() -> Result<()> {
 
 #[test]
 fn stage3_move_replace_spawn_and_full_build_preserve_owner_effects_at_depth() -> Result<()> {
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir())?;
     let mut doc = PresetDocument::default();
     doc.shell.size = HouseSize::Small;

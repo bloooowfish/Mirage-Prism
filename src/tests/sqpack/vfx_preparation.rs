@@ -50,9 +50,11 @@ fn fixture(path: &str, owner: SceneOwner) -> VfxInstance {
 }
 
 fn with_vfx(test: impl FnOnce(&mut VfxRenderer, &mut VfxLiveIo<'_>) -> Result<()>) -> Result<()> {
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().is_dir(),
+        "Missing SqPack fixture: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir())?;
     let graphics = GpuDeviceAndTargets::new(None, 64, 64)?;
     let mut gpu = GpuCache::new(&graphics.device)?;

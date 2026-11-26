@@ -201,6 +201,40 @@ pub(super) struct NativeModelDraw {
     pub dist_power: f32,
 }
 
+pub(super) fn particle_frame(
+    desc: &AvfxParticleDesc,
+    particle: Option<&SimulatedParticle>,
+    elapsed_sec: f32,
+    phase: f32,
+) -> (f32, f32) {
+    if let Some(p) = particle {
+        let frame = desc.simple.as_ref().map_or_else(
+            || p.authored_frame(desc),
+            |simple| (p.age_sec / p.life_sec.max(0.05)).clamp(0., 1.) * simple.life_frames.max(4.),
+        );
+        (frame, 1.0)
+    } else {
+        eval_life_frame(desc, elapsed_sec, phase)
+    }
+}
+
+pub(super) fn emitter_tint_rgba(
+    desc: &AvfxParticleDesc,
+    pool: &EmitterPoolState,
+    base: [f32; 4],
+    particle: Option<&SimulatedParticle>,
+    frame: f32,
+    fade: f32,
+) -> [f32; 4] {
+    let tint = pool.parent_tint(desc, base, particle);
+    let sample = pool.color_sample(particle);
+    if particle.is_some() {
+        compute_particle_tint_rgba(desc, tint, frame, fade, sample)
+    } else {
+        compute_tint_rgba(desc, tint, frame, fade, sample)
+    }
+}
+
 impl ModelEmitter<'_> {
     fn sample(
         &self,
@@ -209,22 +243,8 @@ impl ModelEmitter<'_> {
         particle: Option<&SimulatedParticle>,
     ) -> Option<NativeModelDraw> {
         let desc = self.desc;
-        let (frame, fade) = if let Some(p) = particle {
-            let fraction = (p.age_sec / p.life_sec.max(0.05)).clamp(0., 1.);
-            let frame = desc.simple.as_ref().map_or_else(
-                || p.authored_frame(desc),
-                |simple| fraction * simple.life_frames.max(4.0),
-            );
-            (frame, 1.0)
-        } else {
-            eval_life_frame(desc, camera.elapsed_sec, self.phase)
-        };
-        let tint = self.pool.parent_tint(desc, self.tint, particle);
-        let mut color_sqrt = if particle.is_some() {
-            compute_particle_tint_rgba(desc, tint, frame, fade, self.pool.color_sample(particle))
-        } else {
-            compute_tint_rgba(desc, tint, frame, fade, self.pool.color_sample(particle))
-        };
+        let (frame, fade) = particle_frame(desc, particle, camera.elapsed_sec, self.phase);
+        let mut color_sqrt = emitter_tint_rgba(desc, self.pool, self.tint, particle, frame, fade);
         color_sqrt[3] *= self.alpha_scale;
         if color_sqrt[3] <= 0.005 {
             return None;

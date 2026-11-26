@@ -12,10 +12,11 @@ fn r16_apricot_scene_key_selector_matrix() {
     };
 
     let game = game_dir();
-    if !game.exists() {
-        println!("Skipping test: game dir not present");
-        return;
-    }
+    assert!(
+        game.exists(),
+        "Required fixture missing: {}",
+        game.display()
+    );
     let mut assets = GameAssets::open(game).expect("open GameAssets");
 
     let mut load = |path: &str| {
@@ -180,10 +181,11 @@ fn r16_apricot_decal_shpk_load() {
     };
 
     let game = game_dir();
-    if !game.exists() {
-        println!("Skipping test: game dir not present");
-        return;
-    }
+    assert!(
+        game.exists(),
+        "Required fixture missing: {}",
+        game.display()
+    );
     let mut assets = GameAssets::open(game).expect("open GameAssets");
 
     let d_bytes = assets.read_bytes(APRICOT_DECAL_SHPK_PATHS[0]).unwrap();
@@ -230,8 +232,8 @@ fn r16_apricot_decal_shpk_load() {
 }
 
 #[test]
-fn r17_avfx_ribbon_bind_subemitter_parse() {
-    use crate::assets::avfx::{AvfxParticleKind, parse_avfx};
+fn quick_no_assets_r17_avfx_ribbon_bind_subemitter_parse() {
+    use crate::assets::avfx::parse_avfx;
 
     fn make_chunk(tag: &str, payload: &[u8]) -> Vec<u8> {
         let mut buf = Vec::with_capacity(8 + payload.len() + 3);
@@ -279,12 +281,12 @@ fn r17_avfx_ribbon_bind_subemitter_parse() {
     assert_eq!(parsed_synth.binders[0].bind_point_id, 5);
     assert!((parsed_synth.binders[0].position[0] - 1.75).abs() < 1e-5);
     assert_eq!(parsed_synth.timeline_binders, vec![0]);
+}
 
+#[test]
+fn r17_avfx_ribbon_bind_subemitter_parse() {
+    use crate::assets::avfx::{AvfxParticleKind, parse_avfx};
     let game = game_dir();
-    if !game.exists() {
-        println!("Skipping SqPack part: game dir not present");
-        return;
-    }
     let mut assets = GameAssets::open(game).expect("open GameAssets");
 
     let rib_scene =
@@ -335,48 +337,37 @@ fn r17_avfx_ribbon_bind_subemitter_parse() {
         "igene_1591_c1.avfx",
         "igene_0010_u.avfx",
     ];
-    let mut parsed_named = 0usize;
     let mut saw_sub_links = false;
     let mut saw_extended_geom = false;
     for name in sample_names {
-        for dir in [
-            "bgcommon/hou/common/vfx_hou_ind1/eff/",
-            "bgcommon/hou/common/vfx_hou_ind2/eff/",
-        ] {
-            let full = format!("{dir}{name}");
-            if let Ok(b) = assets.read_bytes(&full) {
-                let p = parse_avfx(&b);
-                parsed_named += 1;
-                if p.sub_emitter_links > 0 {
-                    saw_sub_links = true;
-                }
-                if p.particles.iter().any(|pt| {
-                    matches!(
-                        pt.kind,
-                        AvfxParticleKind::Polyline
-                            | AvfxParticleKind::Laser
-                            | AvfxParticleKind::Line
-                            | AvfxParticleKind::Disc
-                            | AvfxParticleKind::DecalRing { .. }
-                    )
-                }) {
-                    saw_extended_geom = true;
-                }
-                println!(
-                    "[r17 test] {full}: ptcls={} sub_links={} binders={} tmln_binders={:?}",
-                    p.particles.len(),
-                    p.sub_emitter_links,
-                    p.binders.len(),
-                    p.timeline_binders
-                );
-                break;
-            }
+        let full = format!("bgcommon/hou/common/vfx_hou_ind1/eff/{name}");
+        let b = assets
+            .read_bytes(&full)
+            .unwrap_or_else(|err| panic!("{full}: {err}"));
+        let p = parse_avfx(&b);
+        if p.sub_emitter_links > 0 {
+            saw_sub_links = true;
         }
+        if p.particles.iter().any(|pt| {
+            matches!(
+                pt.kind,
+                AvfxParticleKind::Polyline
+                    | AvfxParticleKind::Laser
+                    | AvfxParticleKind::Line
+                    | AvfxParticleKind::Disc
+                    | AvfxParticleKind::DecalRing { .. }
+            )
+        }) {
+            saw_extended_geom = true;
+        }
+        println!(
+            "[r17 test] {full}: ptcls={} sub_links={} binders={} tmln_binders={:?}",
+            p.particles.len(),
+            p.sub_emitter_links,
+            p.binders.len(),
+            p.timeline_binders
+        );
     }
-    assert!(
-        parsed_named >= 3,
-        "expected >= 3 named R17 sample .avfx assets in SqPack"
-    );
     assert!(
         saw_extended_geom || found_poly,
         "expected extended PrVT geometry across sampled SqPack .avfx assets"
@@ -388,12 +379,9 @@ fn r17_avfx_ribbon_bind_subemitter_parse() {
 }
 
 #[test]
-fn r17_avfx_tn_tr_tp_and_pass13_15() {
-    use crate::assets::avfx::{ApricotRenderBucket, bucket_from_avfx_layer, parse_avfx};
-    use crate::renderer::vfx::native_apricot::{
-        APRICOT_PASS_0, APRICOT_SHPK_PATHS, ApricotSceneRequest, ApricotShpkKind,
-        build_apricot_scene_keys, pack_apricot_ps_parameters,
-    };
+fn quick_no_assets_r17_avfx_tn_tr_tp_and_pass13_15() {
+    use crate::assets::avfx::{ApricotRenderBucket, bucket_from_avfx_layer};
+    use crate::renderer::vfx::native_apricot::pack_apricot_ps_parameters;
 
     assert_eq!(
         bucket_from_avfx_layer(12),
@@ -407,12 +395,16 @@ fn r17_avfx_tn_tr_tp_and_pass13_15() {
         pack_apricot_ps_parameters(0.15, 0.25, 0.6, 1.5),
         [0.15, 0.25, 0.6, 1.5]
     );
+}
 
+#[test]
+fn r17_avfx_tn_tr_tp_and_pass13_15() {
+    use crate::assets::avfx::parse_avfx;
+    use crate::renderer::vfx::native_apricot::{
+        APRICOT_PASS_0, APRICOT_SHPK_PATHS, ApricotSceneRequest, ApricotShpkKind,
+        build_apricot_scene_keys,
+    };
     let game = game_dir();
-    if !game.exists() {
-        println!("Skipping SqPack part: game dir not present");
-        return;
-    }
     let mut assets = GameAssets::open(game).expect("open GameAssets");
 
     let tn_scene =

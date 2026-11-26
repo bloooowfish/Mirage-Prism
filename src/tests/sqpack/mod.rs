@@ -10,6 +10,7 @@ mod launch;
 mod live_edit;
 mod m4_stress;
 mod materials;
+mod option_markers;
 mod particles;
 mod postfx;
 mod sgb;

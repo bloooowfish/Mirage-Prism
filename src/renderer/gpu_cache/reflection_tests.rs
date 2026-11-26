@@ -1,6 +1,5 @@
 use super::*;
 use crate::renderer::d3d_helpers::create_simple_sampler;
-use std::path::PathBuf;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::*;
@@ -136,10 +135,7 @@ fn env_slices_load_real_probe_in_either_order_and_sample_mixed_array() -> Result
         D3D11_TEXTURE_ADDRESS_CLAMP,
         f32::MAX,
     )?;
-    let game = std::env::var_os("MIRAGE_GAME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"D:\SquareEnix\FINAL FANTASY XIV - A Realm Reborn\game"));
-    let mut assets = GameAssets::open(&game)?;
+    let mut assets = GameAssets::open(crate::tests::fixtures::game_dir())?;
     let real = "bg/ffxiv/hou_xx/ind/h1i3/level/envl/evl10854176.tex".to_owned();
     let missing = "missing/reflection-fixture.tex".to_owned();
     for paths in [[missing.clone(), real.clone()], [real, missing]] {

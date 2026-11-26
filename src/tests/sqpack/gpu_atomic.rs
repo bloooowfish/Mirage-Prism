@@ -68,9 +68,11 @@ fn batches(renderer: &Renderer) -> Vec<BatchSnapshot> {
 #[test]
 fn stage3_wall_layout_failure_preserves_existing_instances_keys_and_animation_indices() -> Result<()>
 {
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().is_dir(),
+        "Missing SqPack fixture: {}",
+        game_dir().display()
+    );
     let mut f = Fixture::open()?;
     let slot = FixtureSlot::GroundWalls;
     let index = &f.renderer.scene_gpu.live_edit.as_ref().unwrap().index;
@@ -201,9 +203,11 @@ impl Fixture {
 
 #[test]
 fn stage3_invalid_replacement_preserves_mesh_and_first_delta_and_allows_retry() -> Result<()> {
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut f = Fixture::open()?;
     let owner = SceneOwner::Placed(f.spec.id);
     let ray = f.ray();
@@ -254,9 +258,11 @@ fn stage3_invalid_replacement_preserves_mesh_and_first_delta_and_allows_retry() 
 
 #[test]
 fn stage3_nth_delta_failure_does_not_publish_transform_or_hidden_pick_state() -> Result<()> {
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut f = Fixture::open()?;
     let ray = f.ray();
     let deltas = [
@@ -295,9 +301,11 @@ fn stage3_nth_delta_failure_does_not_publish_transform_or_hidden_pick_state() ->
 
 #[test]
 fn stage3_failed_shell_rebuild_preserves_reflection_resources() -> Result<()> {
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut f = Fixture::open()?;
     f.renderer.scene_gpu.env.env_map_path = Some("test/previous-zone.tex".into());
     let old = f.renderer.scene_gpu.reflection_srv.clone();
@@ -314,9 +322,11 @@ fn stage3_failed_shell_rebuild_preserves_reflection_resources() -> Result<()> {
 
 #[test]
 fn stage3_missing_second_required_mount_rejects_entire_fixture() -> Result<()> {
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut f = Fixture::open()?;
     let slot = FixtureSlot::InteriorWindow;
     let rt = f.renderer.scene_gpu.live_edit.as_mut().unwrap();

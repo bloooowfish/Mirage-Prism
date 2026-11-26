@@ -1,4 +1,5 @@
 mod blend;
+mod decal_particle;
 mod eval;
 mod live;
 mod material;
@@ -238,6 +239,7 @@ pub struct VfxRenderer {
     powder_ranges_scratch: Vec<NativeQuadRange>,
     shape_ranges_scratch: Vec<NativeQuadRange>,
     decal_cmd_scratch: Vec<NativeDecalCmd>,
+    decal_frame: decal_budget::DecalFrame,
     pub emitter_count: usize,
 }
 
@@ -374,12 +376,11 @@ impl VfxRenderer {
             ));
         }
         for dd in &mut self.decal_draws {
-            dd.pool.set_sleeping(check_sleep(
-                dd.visible,
-                dd.world_origin,
-                dd.from_furniture,
-                dd.is_chandelier,
-            ));
+            let awake = dd.visible
+                && (!dd.from_furniture || show_furniture)
+                && (!dd.is_chandelier || level_scale > 0.001)
+                && decal_particle::in_simulation_range(dd, elapsed_sec, camera_pos);
+            dd.pool.set_sleeping(!awake);
         }
         if ticks == 0 {
             return;
@@ -468,27 +469,9 @@ impl VfxRenderer {
         }) {
             return true;
         }
-        self.decal_draws.iter().any(|d| {
-            !d.gbuffer_decal
-                && d.visible
-                && d.desc.tc1.use_screen_copy
-                && is_vfx_visible(
-                    d.world_origin,
-                    d.bound_radius,
-                    d.from_furniture,
-                    d.is_chandelier,
-                    d.render_bucket,
-                    bf,
-                    show_furniture,
-                    level_scale,
-                    camera_pos,
-                    frustum,
-                    if d.parent_anim_idx.is_some() {
-                        None
-                    } else {
-                        hiz
-                    },
-                )
+        self.decal_frame.hdr.iter().any(|cmd| {
+            let dd = &self.decal_draws[cmd.dd_idx];
+            dd.render_bucket == bucket && dd.desc.tc1.use_screen_copy
         })
     }
 
@@ -627,5 +610,10 @@ fn is_vfx_visible(
     true
 }
 #[cfg(test)]
+#[path = "../../tests/sqpack/decal_budget_gpu.rs"]
+mod budget_gpu_tests;
+pub(crate) mod decal_budget;
+#[cfg(test)]
 #[path = "../../tests/sqpack/effect_delta_parity.rs"]
 mod effect_delta_parity;
+pub(in crate::renderer) use submit_native::DecalView;

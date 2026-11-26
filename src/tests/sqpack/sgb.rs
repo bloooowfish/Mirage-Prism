@@ -7,9 +7,7 @@ fn retail_shaft_sources_stay_local_and_optional() {
     use crate::scene::{Scene, TableCustomOptions};
     use glam::Vec3;
     let dir = game_dir();
-    if !dir.exists() {
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).unwrap();
     let shader_path = "shader/sm5/shpk/lightshaft.shpk";
     let package = crate::assets::shpk::ShpkPackage::parse(
@@ -75,9 +73,7 @@ fn retail_shaft_sources_stay_local_and_optional() {
 fn retail_window_obset_controls_authored_parts_and_weather() {
     use crate::scene::{Scene, TableCustomOptions};
     let dir = game_dir();
-    if !dir.exists() {
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).unwrap();
     for (catalog, expected, is_night) in [(561, 1, false), (1388, 2, false), (1072, 1, true)] {
         let scene = Scene::build_table_only(
@@ -140,10 +136,7 @@ fn r20_sgb_default_stain_and_stain_colors() {
     use crate::scene::extract_sgb_default_stain;
 
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping: game dir missing");
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).expect("open GameAssets");
     let cases = [
         (
@@ -218,10 +211,11 @@ fn r18_real_housing_animations_sqpack() {
     use crate::scene::{AnimEvalContext, Scene, TableCustomOptions, eval_anim_chain};
 
     let game = game_dir();
-    if !game.exists() {
-        println!("Skipping test: game dir not present");
-        return;
-    }
+    assert!(
+        game.exists(),
+        "Required fixture missing: {}",
+        game.display()
+    );
     let mut assets = GameAssets::open(game).expect("open GameAssets");
 
     // 1. Jellyfish Lamp (cat=766, fun_b0_m0710.sgb -> fun_b0_m0710a.sgb + igene_0710_u.avfx)
@@ -483,9 +477,10 @@ fn r18_real_housing_animations_sqpack() {
     );
 
     // Linear HDR intensity (not squared) + dual timer1 (BgPart) / timer2 (Light) on Illuminated Tree
-    if let Some(m0269b) =
-        assets.try_read_bytes("bgcommon/hou/outdoor/general/0269/asset/gar_b0_m0269b.sgb")
     {
+        let m0269b = assets
+            .read_bytes("bgcommon/hou/outdoor/general/0269/asset/gar_b0_m0269b.sgb")
+            .expect("Illuminated Tree fixture");
         let tl_269 = evaluate_sgb_timelines(&m0269b, 0);
         let col_269 = tl_269
             .tracks
@@ -536,7 +531,12 @@ fn r18_real_housing_animations_sqpack() {
         fish_tmfc.duration_sec
     );
 
-    if let Some((&marimo_cat, _)) = assets.furniture.iter().find(|(_, e)| e.model_key == 776) {
+    {
+        let (&marimo_cat, _) = assets
+            .furniture
+            .iter()
+            .find(|(_, e)| e.model_key == 776)
+            .expect("Marimo Lamp row");
         let marimo_scene = Scene::build_table_only(
             &mut assets,
             Some(marimo_cat),
@@ -555,7 +555,12 @@ fn r18_real_housing_animations_sqpack() {
         );
     }
 
-    if let Some((&aq_cat, _)) = assets.furniture.iter().find(|(_, e)| e.model_key == 456) {
+    {
+        let (&aq_cat, _) = assets
+            .furniture
+            .iter()
+            .find(|(_, e)| e.model_key == 456)
+            .expect("Aquarium row");
         let aq_scene = Scene::build_table_only(
             &mut assets,
             Some(aq_cat),

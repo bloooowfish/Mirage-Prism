@@ -14,9 +14,11 @@ fn retail_0945_main_mesh_uses_unculled_local_shadow() {
     use crate::assets::mdl::MeshCategory;
     use crate::renderer::omni_shadow::local_shadow_two_sided;
 
-    if !game_dir().exists() {
-        return;
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir()).unwrap();
     let raw = RawMdl::parse(
         &assets
@@ -52,9 +54,11 @@ fn retail_partition_1495_wallpaper_0057_uses_two_sided_local_shadow() {
     use crate::assets::mdl::MeshCategory;
     use crate::renderer::omni_shadow::local_shadow_two_sided;
 
-    if !game_dir().exists() {
-        return;
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir()).unwrap();
     let mdl = RawMdl::parse(
         &assets
@@ -174,16 +178,15 @@ fn estate_34000003_scene_resolution() {
 }
 
 #[test]
-fn envb_eorzea_time_and_light_level_table() {
+fn quick_no_assets_envb_eorzea_time_and_light_level_table() {
     let scales: Vec<f32> = (0..=5).map(crate::renderer::light_level_scale).collect();
     assert_eq!(scales, vec![1.0, 0.8, 0.6, 0.4, 0.2, 0.0]);
+}
 
+#[test]
+fn envb_eorzea_time_and_light_level_table() {
     let dir = game_dir();
     let db = db_path();
-    if !dir.exists() || !db.exists() {
-        println!("Skipping scene half: game/db missing");
-        return;
-    }
     let mut assets = GameAssets::open(dir).unwrap();
     let scene = Scene::build_estate(
         &mut assets,
@@ -223,10 +226,12 @@ fn envb_eorzea_time_and_light_level_table() {
 fn avfx_parse_estate_34000003() {
     let dir = game_dir();
     let db = db_path();
-    if !dir.exists() || !db.exists() {
-        println!("Skipping test: game/db missing");
-        return;
-    }
+    assert!(
+        dir.exists() && db.exists(),
+        "Required fixture missing: {}, {}",
+        dir.display(),
+        db.display()
+    );
     let mut assets = GameAssets::open(dir).unwrap();
     let scene = Scene::build_estate(
         &mut assets,
@@ -276,10 +281,12 @@ fn avfx_parse_estate_34000003() {
 fn faerie_door_light_range_rate_and_cone() {
     let dir = game_dir();
     let db = db_path();
-    if !dir.exists() || !db.exists() {
-        println!("Skipping test: game/db missing");
-        return;
-    }
+    assert!(
+        dir.exists() && db.exists(),
+        "Required fixture missing: {}, {}",
+        dir.display(),
+        db.display()
+    );
     let mut assets = GameAssets::open(dir).unwrap();
     let scene = Scene::build_estate(
         &mut assets,
@@ -322,10 +329,12 @@ fn r9_local_light_intensity_sq_and_range() {
 
     let game = game_dir();
     let db = db_path();
-    if !game.exists() || !db.exists() {
-        println!("Skipping: game dir or world.db missing");
-        return;
-    }
+    assert!(
+        game.exists() && db.exists(),
+        "Required fixture missing: {}, {}",
+        game.display(),
+        db.display()
+    );
     let mut assets = GameAssets::open(game).expect("open GameAssets");
     let scene = Scene::build_estate(
         &mut assets,
@@ -384,7 +393,7 @@ fn r9_local_light_intensity_sq_and_range() {
 }
 
 #[test]
-fn r10_bgpart_flags_and_housing_ssao() {
+fn quick_no_assets_r10_bgpart_flags_and_housing_ssao() {
     let f_off = crate::renderer::encode_instance_sky_vis(Some(0.75), true, false);
     let f_on = crate::renderer::encode_instance_sky_vis(Some(0.75), true, true);
     assert!((f_off.abs() - 0.75).abs() < 1e-6);
@@ -393,43 +402,46 @@ fn r10_bgpart_flags_and_housing_ssao() {
     let bg_off = crate::renderer::encode_instance_sky_vis(Some(0.75), false, false);
     let bg_on = crate::renderer::encode_instance_sky_vis(Some(0.75), false, true);
     assert_eq!(bg_off, bg_on);
+}
 
-    if let Ok(mut assets) = crate::assets::GameAssets::open(game_dir())
-        && let Some(lgb_bytes) = assets.try_read_bytes("bg/ffxiv/hou_xx/ind/h1i3/level/bg.lgb")
-    {
-        // Extract real housing .mdl strings embedded in h1i3 bg.lgb and inspect flags1 & clip dist
-        let mut checked = 0usize;
-        let mut idx = 0usize;
-        while let Some(rel) = lgb_bytes[idx..].windows(5).position(|w| w == b".mdl\0") {
-            let end = idx + rel + 4;
-            let start = lgb_bytes[..end]
-                .iter()
-                .rposition(|&b| b == 0)
-                .map_or(0, |p| p + 1);
-            if let Ok(path) = std::str::from_utf8(&lgb_bytes[start..end])
-                && path.starts_with("bg")
-                && let Some(mdl_bytes) = assets.try_read_bytes(path)
-                && let Ok(mdl) = crate::assets::mdl::RawMdl::parse(&mdl_bytes)
-            {
-                assert!(mdl.model_clip_distance.is_finite() && mdl.model_clip_distance >= 0.0);
-                checked += 1;
-                if checked >= 8 {
-                    break;
-                }
+#[test]
+fn r10_bgpart_flags_and_housing_ssao() {
+    let mut assets = crate::assets::GameAssets::open(game_dir()).expect("open SqPack");
+    let lgb_bytes = assets
+        .read_bytes("bg/ffxiv/hou_xx/ind/h1i3/level/bg.lgb")
+        .expect("housing LGB");
+    use physis::{Platform, ReadableFile, layer::LayerEntryData, lgb::Lgb};
+    let layout = Lgb::from_existing(Platform::Win32, &lgb_bytes).expect("parse housing LGB");
+    let paths: std::collections::BTreeSet<_> = layout
+        .chunks
+        .iter()
+        .flat_map(|group| &group.layers)
+        .flat_map(|layer| &layer.objects)
+        .filter_map(|obj| match &obj.data {
+            LayerEntryData::BgPart(bg) if bg.asset_path.value.ends_with(".mdl") => {
+                Some(bg.asset_path.value.as_str())
             }
-            idx = end + 1;
-        }
-        assert!(checked > 0, "expected readable MDLs from h1i3 bg.lgb");
+            _ => None,
+        })
+        .collect();
+    assert!(paths.len() >= 8, "expected eight distinct housing models");
+    for path in paths.into_iter().take(8) {
+        let bytes = assets
+            .read_bytes(path)
+            .unwrap_or_else(|err| panic!("{path}: {err}"));
+        let mdl =
+            crate::assets::mdl::RawMdl::parse(&bytes).unwrap_or_else(|err| panic!("{path}: {err}"));
+        assert!(
+            mdl.model_clip_distance.is_finite() && mdl.model_clip_distance >= 0.0,
+            "{path}"
+        );
     }
 }
 
 #[test]
 fn r13_db_enable_ssao() {
     let db = db_path();
-    if !db.exists() {
-        println!("Skipping r13_db_enable_ssao: DB missing");
-        return;
-    }
+    assert!(db.exists(), "Required fixture missing: {}", db.display());
     let estate_data = load_estate(db, 34_000_003).expect("load_estate 34000003");
     assert!(
         estate_data.estate.enable_ssao,
@@ -597,10 +609,12 @@ fn housing_exterior_pathless_window_and_door_variants_resolve() {
 fn r15_interior_window_door_style_and_stain() {
     let game = game_dir();
     let db = db_path();
-    if !game.exists() || !db.exists() {
-        println!("Skipping test: game dir or world.db missing");
-        return;
-    }
+    assert!(
+        game.exists() && db.exists(),
+        "Required fixture missing: {}, {}",
+        game.display(),
+        db.display()
+    );
     let mut assets = GameAssets::open(game).expect("open GameAssets");
     assert!(
         !assets.exterior_fixtures.is_empty(),
@@ -662,10 +676,11 @@ fn r15_interior_window_door_style_and_stain() {
 #[test]
 fn r15_custom_material_and_aquarium_parse() {
     let game = game_dir();
-    if !game.exists() {
-        println!("Skipping test: game dir not present");
-        return;
-    }
+    assert!(
+        game.exists(),
+        "Required fixture missing: {}",
+        game.display()
+    );
     let mut assets = GameAssets::open(game).expect("open GameAssets");
 
     let painting = Scene::build_table_only(
@@ -805,9 +820,11 @@ fn retail_758_pile_limit_sheet_and_shell_pcb_collision() {
     use crate::scene::ids::ZoneScope;
     use glam::Vec3;
 
-    if !game_dir().exists() {
-        return;
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir()).expect("open retail SqPack");
     let catalog = HousingCatalog::build_from_sqpack(&assets.fast_sqpack(), None)
         .expect("build HousingCatalog");
@@ -971,9 +988,11 @@ fn sqpack_ward_terrain_tera_parses_all_five_districts() {
     };
     use crate::scene::ids::HousingDistrict;
 
-    if !game_dir().exists() {
-        return;
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
     let expected = [
         (HousingDistrict::Mist, 36usize),
@@ -1022,9 +1041,11 @@ fn sqpack_ward_discover_plots_returns_sixty_plots_for_all_districts() {
     use crate::scene::ids::{HouseSize, HousingDistrict};
     use crate::scene::ward_terrain::discover_ward_plots;
 
-    if !game_dir().exists() {
-        return;
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
     for district in [
         HousingDistrict::Mist,
@@ -1067,9 +1088,11 @@ fn sqpack_ward_surroundings_scene_builds_with_empty_neighbor_plots() {
     };
     use glam::Vec3;
 
-    if !game_dir().exists() {
-        return;
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
 
     let cases = [
@@ -1283,9 +1306,11 @@ fn sqpack_exterior_wall_roof_type68_locators_place_signboard_and_roof_decor() {
     };
     use glam::Vec3;
 
-    if !game_dir().exists() {
-        return;
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
 
     // 1) Verify direct binary extraction of PositionMarker (type == 68) on Sukiya-zukuri walls,
@@ -1356,9 +1381,11 @@ fn sqpack_meadow_studio_builds_terrain_and_forest_cleanly() {
     };
     use crate::scene::meadow::MEADOW_TERRAIN_MDL_PATH;
 
-    if !game_dir().exists() {
-        return;
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
     for size in [HouseSize::Small, HouseSize::Medium, HouseSize::Large] {
         let input = SceneInput {
@@ -1430,9 +1457,11 @@ fn sqpack_envb_rain_and_snow_timelines_and_studio_weather_availability() {
         ExteriorEntrance, ExteriorSurroundings, HouseSize, HousingDistrict, ZoneScope,
     };
 
-    if !game_dir().exists() {
-        return;
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
     let input = SceneInput {
         territory_id: HousingDistrict::LavenderBeds.ward_territory_id(),
@@ -1496,9 +1525,11 @@ fn sqpack_makeplace_json_roundtrip_with_real_catalog() {
     use crate::editor::interchange::{decode_preset_json, encode_preset_json};
     use crate::scene::ids::{HouseSize, HousingDistrict, ZoneScope};
 
-    if !game_dir().exists() {
-        return;
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let assets = GameAssets::open(game_dir()).expect("open SqPack for catalog");
     let catalog =
         HousingCatalog::build_from_sqpack(&assets.fast_sqpack(), None).expect("build catalog");
@@ -1599,9 +1630,11 @@ fn sqpack_shell_collision_geometry_interior_and_exterior() {
     use crate::scene::resolve_shell_territory;
     use glam::Vec3;
 
-    if !game_dir().exists() {
-        return;
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
 
     // 1) Center and perimeter correction in all five types of real interiors.
@@ -1756,9 +1789,11 @@ fn sqpack_exterior_map_range_and_retail_item_radii() {
     use glam::Vec3;
     use std::collections::HashMap;
 
-    if !game_dir().exists() {
-        return;
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
     let catalog =
         HousingCatalog::build_from_sqpack(&assets.fast_sqpack(), None).expect("build catalog");
@@ -1868,9 +1903,11 @@ fn sqpack_remakeplace_partial_exterior_and_stargazing_deck_diagnostics() {
     use crate::editor::scene_adapter::SceneInput;
     use crate::scene::ids::{ExteriorFixtureKind, FixtureSlot, HouseSize, SceneOwner, ZoneScope};
 
-    if !game_dir().exists() {
-        return;
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
     let catalog =
         HousingCatalog::build_from_sqpack(&assets.fast_sqpack(), None).expect("build catalog");
@@ -2009,9 +2046,11 @@ fn sqpack_mirage_prism_export_is_rmp_compatible_without_extension_metadata() {
     use crate::editor::repo::{PresetMetadataPatch, PresetRepository};
     use crate::scene::ids::{ExteriorEntrance, HouseSize, HousingDistrict, ZoneScope};
 
-    if !game_dir().exists() {
-        return;
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let assets = GameAssets::open(game_dir()).expect("open SqPack for catalog");
     let catalog =
         HousingCatalog::build_from_sqpack(&assets.fast_sqpack(), None).expect("build catalog");

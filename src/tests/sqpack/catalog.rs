@@ -339,9 +339,7 @@ fn assert_vases_and_presets(catalog: &HousingCatalog) {
 #[test]
 fn sqpack_758_catalog_counts_and_lookups() {
     let dir = game_dir();
-    if !dir.exists() {
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
 
     let assets = GameAssets::open(dir).expect("open GameAssets");
     let fast = assets.fast_sqpack();
@@ -387,9 +385,7 @@ fn sqpack_758_catalog_counts_and_lookups() {
 #[test]
 fn sqpack_758_icon_decode_and_background_loader_language_switch() {
     let dir = game_dir();
-    if !dir.exists() {
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
 
     let assets = GameAssets::open(dir).expect("open GameAssets");
     let fast = assets.fast_sqpack();
@@ -425,7 +421,11 @@ fn sqpack_758_icon_decode_and_background_loader_language_switch() {
     }
     assert!(saw_transparent_corner, "expected transparent BC1 corners");
 
-    if let Some(reno) = cat.renovations.first() {
+    {
+        let reno = cat
+            .renovations
+            .first()
+            .expect("retail renovation banner row");
         let banner = decode_icon_rgba8(&fast, &mut pool, reno.icon_id)
             .expect("decode HousingRenovation banner");
         assert_eq!((banner.width, banner.height), (752, 336));
@@ -434,24 +434,21 @@ fn sqpack_758_icon_decode_and_background_loader_language_switch() {
         assert_eq!(thumb.premul_rgba.len(), 80 * 80 * 4);
     }
 
-    if let Some(&alt_lang) = cat
+    let &alt_lang = cat
         .available_langs
         .iter()
         .find(|&&lang| lang != cat.active_lang)
-    {
-        loader.reload(Arc::clone(&fast), Some(alt_lang));
-        let switched = poll_loader_ready(&mut loader, Some(alt_lang));
-        assert_eq!(switched.active_lang, alt_lang);
-        assert_eq!(switched.furniture.len(), cat.furniture.len());
-    }
+        .expect("alternate language for catalog reload");
+    loader.reload(Arc::clone(&fast), Some(alt_lang));
+    let switched = poll_loader_ready(&mut loader, Some(alt_lang));
+    assert_eq!(switched.active_lang, alt_lang);
+    assert_eq!(switched.furniture.len(), cat.furniture.len());
 }
 
 #[test]
 fn sqpack_758_sub_tag_audit_has_no_cross_language_false_positives() {
     let dir = game_dir();
-    if !dir.exists() {
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
 
     let assets = GameAssets::open(dir).expect("open GameAssets");
     let fast = assets.fast_sqpack();
@@ -550,9 +547,7 @@ fn sqpack_758_sub_tag_audit_has_no_cross_language_false_positives() {
 #[test]
 fn sqpack_758_role_taxonomy_sgb_lights_patch_sort_and_lang_parity() {
     let dir = game_dir();
-    if !dir.exists() {
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
 
     let assets = GameAssets::open(dir).expect("open GameAssets");
     let fast = assets.fast_sqpack();
@@ -711,9 +706,7 @@ fn sqpack_758_role_taxonomy_sgb_lights_patch_sort_and_lang_parity() {
 #[test]
 fn sqpack_758_all_languages_ui_font_glyph_coverage() {
     let dir = game_dir();
-    if !dir.exists() {
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
 
     let assets = GameAssets::open(dir).expect("open GameAssets");
     let fast = assets.fast_sqpack();

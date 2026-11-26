@@ -22,6 +22,7 @@ pub mod light_clip;
 pub mod mdl;
 pub mod mtrl;
 pub mod pcb;
+pub(crate) mod sgb_directory;
 pub mod shcd;
 pub mod shpk;
 pub mod skeleton;

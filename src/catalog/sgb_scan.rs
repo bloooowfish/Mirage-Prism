@@ -43,32 +43,10 @@ pub fn scan_sgb_bytes(data: &[u8], nested_sgbs: &mut Vec<String>) -> SgbLightFla
     let Some(scn) = find_scn1_chunk(data) else {
         return flags;
     };
-    let (Ok(off_lg), Ok(num_lg)) = (read_i32(data, scn + 8), read_i32(data, scn + 12)) else {
-        return flags;
-    };
-    let Some(lg_arr) = (scn + 8).checked_add_signed(off_lg as isize) else {
-        return flags;
-    };
-
-    for g in 0..num_lg.max(0) as usize {
-        let lg = lg_arr + g * 16;
-        let (Ok(loff_start), Ok(loff_cnt)) = (read_i32(data, lg + 8), read_i32(data, lg + 12))
-        else {
+    for layer in crate::assets::sgb_directory::layer_offsets(data, scn, usize::MAX, usize::MAX) {
+        scan_layer_objects(data, layer, &mut flags, nested_sgbs);
+        if flags.is_complete() {
             break;
-        };
-        let Some(arr) = lg.checked_add_signed(loff_start as isize) else {
-            continue;
-        };
-        for i in 0..loff_cnt.max(0) as usize {
-            let Ok(loff) = read_i32(data, arr + i * 4) else {
-                break;
-            };
-            if let Some(layer_off) = arr.checked_add_signed(loff as isize) {
-                scan_layer_objects(data, layer_off, &mut flags, nested_sgbs);
-                if flags.is_complete() {
-                    return flags;
-                }
-            }
         }
     }
     flags

@@ -2,19 +2,13 @@ use super::*;
 use crate::assets::GameAssets;
 use crate::renderer::{RenderOptions, Renderer, camera::Camera};
 use crate::scene::{InteriorOverrides, Scene};
-use std::path::{Path, PathBuf};
 
 fn load_estate() -> Result<(GameAssets, Scene)> {
-    let game = std::env::var_os("MIRAGE_GAME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(crate::cli::DEFAULT_GAME_DIR));
-    let db = std::env::var_os("MIRAGE_DB_PATH")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(crate::cli::DEFAULT_DB_PATH));
-    let mut assets = GameAssets::open(Path::new(&game))?;
+    let db = crate::tests::fixtures::db_path();
+    let mut assets = GameAssets::open(crate::tests::fixtures::game_dir())?;
     let scene = Scene::build_estate(
         &mut assets,
-        Some(&db),
+        Some(db),
         34_000_003,
         false,
         None,

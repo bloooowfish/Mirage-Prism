@@ -1,4 +1,4 @@
-use crate::assets::avfx::{AvfxParticleDesc, AvfxParticleKind};
+use crate::assets::avfx::AvfxParticleKind;
 use crate::renderer::vfx::VfxQuadEmitter;
 use crate::renderer::vfx::sim::{SimulatedParticle, eval_ptcl_pos_offset};
 use glam::{EulerRot, Mat4, Vec3, Vec4};
@@ -158,37 +158,4 @@ pub(super) fn to_int4_scaled(c: [f32; 4]) -> [i32; 4] {
         (c[2] * 1000.0).round() as i32,
         (c[3] * 1000.0).round() as i32,
     ]
-}
-
-pub(super) fn compute_decal_world(
-    desc: &AvfxParticleDesc,
-    emit_world: Mat4,
-    scaling_scale: f32,
-    frame: f32,
-) -> Mat4 {
-    let px = desc.pos_curves[0].eval(frame, 0.0);
-    let py = desc.pos_curves[1].eval(frame, 0.0);
-    let pz = desc.pos_curves[2].eval(frame, 0.0);
-    let rx = desc.rot_curves[0].eval(frame, 0.0);
-    let ry = desc.rot_curves[1].eval(frame, 0.0);
-    let rz = desc.rot_curves[2].eval(frame, 0.0);
-    let sx = desc.scl_curves[0]
-        .eval(frame, desc.scale[0])
-        .abs()
-        .clamp(0.05, 16.0)
-        * scaling_scale;
-    let sy = desc.scl_curves[1]
-        .eval(frame, desc.scale[1])
-        .abs()
-        .clamp(0.05, 16.0)
-        * scaling_scale;
-    let sz = desc.scl_curves[2]
-        .eval(frame, desc.scale[0].max(desc.scale[1]))
-        .abs()
-        .clamp(0.05, 16.0)
-        * scaling_scale;
-    let local_mat = Mat4::from_translation(Vec3::new(px, py, pz))
-        * Mat4::from_euler(EulerRot::YXZ, ry, rx, rz)
-        * Mat4::from_scale(Vec3::new(sx, sy, sz));
-    emit_world * local_mat
 }

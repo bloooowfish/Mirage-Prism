@@ -59,7 +59,7 @@ fn collect_layer_light_flags(data: &[u8], layer_off: usize, out: &mut HashMap<u3
 
 /// Extracts raw `PostColor4B` (`+0x54..+0x57` on `FileLayerGroupInstanceLight`) keyed by
 /// `instance_id` from `.lgb` (`LGB1`) and `.sgb` (`SGB1`) buffers, recovering flags skipped by `physis`.
-pub(super) fn extract_light_post_color_flags(file_bytes: &[u8]) -> HashMap<u32, [u8; 4]> {
+pub(crate) fn extract_light_post_color_flags(file_bytes: &[u8]) -> HashMap<u32, [u8; 4]> {
     let mut out = HashMap::new();
     let Some(magic) = file_bytes.get(0..4) else {
         return out;
@@ -69,34 +69,10 @@ pub(super) fn extract_light_post_color_flags(file_bytes: &[u8]) -> HashMap<u32, 
         if file_bytes.get(scn..scn + 4) != Some(b"SCN1") {
             return out;
         }
-        let Some(off_lg) = read_i32_le(file_bytes, scn + 8) else {
-            return out;
-        };
-        let Some(num_lg) = read_i32_le(file_bytes, scn + 12) else {
-            return out;
-        };
-        let Some(lg_arr) = (scn + 8).checked_add_signed(off_lg as isize) else {
-            return out;
-        };
-        for g in 0..num_lg.max(0) as usize {
-            let lg = lg_arr + g * 16;
-            let (Some(loff_start), Some(loff_cnt)) = (
-                read_i32_le(file_bytes, lg + 8),
-                read_i32_le(file_bytes, lg + 12),
-            ) else {
-                break;
-            };
-            let Some(arr) = lg.checked_add_signed(loff_start as isize) else {
-                continue;
-            };
-            for i in 0..loff_cnt.max(0) as usize {
-                let Some(loff) = read_i32_le(file_bytes, arr + i * 4) else {
-                    break;
-                };
-                if let Some(layer_off) = arr.checked_add_signed(loff as isize) {
-                    collect_layer_light_flags(file_bytes, layer_off, &mut out);
-                }
-            }
+        for layer in
+            crate::assets::sgb_directory::layer_offsets(file_bytes, scn, usize::MAX, usize::MAX)
+        {
+            collect_layer_light_flags(file_bytes, layer, &mut out);
         }
     } else if magic == b"LGB1" {
         let mut pos = 12usize;

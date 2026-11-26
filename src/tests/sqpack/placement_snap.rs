@@ -90,9 +90,11 @@ fn check_drags(editor: &mut EditorRuntime, ctx: &mut ViewportEnv<'_>, ids: [Obje
 
 #[test]
 fn stage2_sqpack_failed_placement_preserves_new_ghost_and_restores_both_drag_tools() -> Result<()> {
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir())?;
     let catalog_id = *assets
         .furniture

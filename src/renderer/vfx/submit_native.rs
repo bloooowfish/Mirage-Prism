@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Direct3D11::{
 mod bindings;
 pub(super) use bindings::build_apricot_request;
 mod decals;
-use decals::{DecalPass, DecalView};
+pub(in crate::renderer) use decals::DecalView;
 mod geometry;
 mod model;
 mod surfaces;
@@ -88,17 +88,12 @@ impl VfxRenderer {
         self.shape_ranges_scratch.clear();
         self.plan_models(pass);
         self.plan_quads(pass);
-        self.collect_decals(
-            DecalView {
-                camera_pos: pass.camera_pos,
-                frustum: pass.frustum,
-                hiz: pass.hiz,
-                level_scale: pass.level_scale,
-                elapsed_sec: pass.elapsed_sec,
-                show_furniture: pass.show_furniture,
-            },
-            DecalPass::Hdr(pass.bucket_filter),
-        );
+        self.decal_cmd_scratch.clear();
+        self.decal_cmd_scratch
+            .extend(self.decal_frame.hdr.iter().copied().filter(|cmd| {
+                pass.bucket_filter
+                    .is_none_or(|bucket| self.decal_draws[cmd.dd_idx].render_bucket == bucket)
+            }));
         if self.model_evals_scratch.is_empty()
             && self.powder_ranges_scratch.is_empty()
             && self.shape_ranges_scratch.is_empty()

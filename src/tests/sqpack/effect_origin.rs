@@ -23,9 +23,11 @@ fn interior(territory: u16) -> PresetDocument {
 
 #[test]
 fn stage3_low_furniture_keeps_its_lights_and_vfx_in_full_builds() -> Result<()> {
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir())?;
     let mut doc = interior(342);
     let expected = [(766, 1, 1), (1194, 1, 0), (111, 0, 1)];
@@ -64,9 +66,11 @@ fn stage3_low_furniture_keeps_its_lights_and_vfx_in_full_builds() -> Result<()> 
 
 #[test]
 fn stage3_low_fixture_mount_and_invalid_matrix_are_independent() -> Result<()> {
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir())?;
     let slot = FixtureSlot::GroundChandelier;
     let mount = FixtureMount {
@@ -112,9 +116,11 @@ fn stage3_low_fixture_mount_and_invalid_matrix_are_independent() -> Result<()> {
 
 #[test]
 fn stage3_indoor_capture_room_and_ordinary_bg018_doors_have_distinct_sources() -> Result<()> {
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir())?;
     for territory in [283, 284, 1250, 1251] {
         let (_, _, _, lgb) = crate::scene::load_territory_lgb_bytes(&mut assets, territory)?;
@@ -189,9 +195,11 @@ fn stage3_indoor_capture_room_and_ordinary_bg018_doors_have_distinct_sources() -
 #[test]
 fn stage3_capture_provenance_keeps_mixed_and_non_indoor_siblings() -> Result<()> {
     use crate::scene::capture_room::{EffectLayout, capture_room_members};
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir())?;
     let (_, _, _, lgb) = crate::scene::load_territory_lgb_bytes(&mut assets, 1251)?;
     let mut layer = lgb
@@ -240,9 +248,11 @@ fn stage3_capture_provenance_keeps_mixed_and_non_indoor_siblings() -> Result<()>
 fn stage3_capture_members_match_all_installed_housing_layouts() -> Result<()> {
     use crate::scene::capture_room::{EffectLayout, capture_room_members};
     use std::collections::HashSet;
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir())?;
     let mut distinct = HashSet::new();
     for territory in [
@@ -282,9 +292,11 @@ fn stage3_capture_members_match_all_installed_housing_layouts() -> Result<()> {
 
 #[test]
 fn stage3_ward_shell_keeps_ordinary_low_effects() -> Result<()> {
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir())?;
     let mut counts = Vec::new();
     for (district, plot_number, size) in [

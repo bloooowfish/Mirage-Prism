@@ -138,9 +138,11 @@ fn verify_viewport(
 
 #[test]
 fn sqpack_758_viewport_visibility_matches_mouse_input_and_editor_overlays() -> Result<()> {
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir())?;
     let (&catalog_id, _) = assets
         .furniture
@@ -213,9 +215,11 @@ fn sqpack_758_viewport_visibility_matches_mouse_input_and_editor_overlays() -> R
 #[test]
 fn stage2_sqpack_context_switch_publishes_ghost_and_hit_reset_only_on_success() -> Result<()> {
     use crate::window::editor_bridge::CommandDispatchEnv;
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir())?;
     let mut doc = PresetDocument::default();
     doc.shell.size = HouseSize::Small;

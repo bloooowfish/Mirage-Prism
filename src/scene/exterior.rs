@@ -499,82 +499,37 @@ struct ExteriorMarkerMounts {
     roof_decor_world: Option<Mat4>,
 }
 
-fn read_f32(bytes: &[u8], off: usize) -> Option<f32> {
-    let slice: [u8; 4] = bytes.get(off..off + 4)?.try_into().ok()?;
-    Some(f32::from_le_bytes(slice))
-}
-
-fn checked_rel(base: usize, rel: i32) -> Option<usize> {
-    base.checked_add_signed(rel as isize)
-}
-
-fn scan_layer_option_marker(bytes: &[u8], io_base: usize, io_cnt: usize) -> Option<Mat4> {
-    for oi in 0..io_cnt {
-        let o_rel = read_i32(bytes, io_base.checked_add(oi * 4)?).ok()?;
-        let Some(ob) = checked_rel(io_base, o_rel) else {
-            continue;
-        };
-        if read_u32(bytes, ob).ok()? != 68 {
-            continue;
-        }
-        let tx = read_f32(bytes, ob + 12)?;
-        let ty = read_f32(bytes, ob + 16)?;
-        let tz = read_f32(bytes, ob + 20)?;
-        let rx = read_f32(bytes, ob + 24)?;
-        let ry = read_f32(bytes, ob + 28)?;
-        let rz = read_f32(bytes, ob + 32)?;
-        let sx = read_f32(bytes, ob + 36)?;
-        let sy = read_f32(bytes, ob + 40)?;
-        let sz = read_f32(bytes, ob + 44)?;
-        let rot = Quat::from_euler(EulerRot::XYZ, rx, ry, rz);
-        return Some(Mat4::from_scale_rotation_translation(
-            Vec3::new(sx, sy, sz),
-            rot,
-            Vec3::new(tx, ty, tz),
-        ));
+fn option_marker(bytes: &[u8], object: usize) -> Option<Mat4> {
+    let record = bytes.get(object..)?.get(..48)?;
+    if read_u32(record, 0).ok()? != 68 {
+        return None;
     }
-    None
+    let vec3 = |at: usize| -> Option<Vec3> {
+        let v = Vec3::from_array([
+            crate::assets::read_f32(record, at).ok()?,
+            crate::assets::read_f32(record, at + 4).ok()?,
+            crate::assets::read_f32(record, at + 8).ok()?,
+        ]);
+        v.is_finite().then_some(v)
+    };
+    let translation = vec3(12)?;
+    let rotation = vec3(24)?;
+    let scale = vec3(36)?;
+    let matrix = Mat4::from_scale_rotation_translation(
+        scale,
+        Quat::from_euler(EulerRot::XYZ, rotation.x, rotation.y, rotation.z),
+        translation,
+    );
+    matrix.is_finite().then_some(matrix)
 }
 
-/// Extracts the local transform of the first retail `PositionMarker` (`asset_type == 68`)
-/// embedded in a wall or roof `.sgb` asset, used to position `Signboard` (`opt_sg`) and
-/// `RoofDecor` (`opt_rf`) fixtures relative to the active exterior structure.
+/// First finite retail TargetMarker (type 68) on the selected wall or roof.
 pub(crate) fn extract_sgb_option_marker_transform(bytes: &[u8]) -> Option<Mat4> {
+    use crate::assets::sgb_directory::{layer_offsets, member_offsets};
     let scn = find_scn1_chunk(bytes)?;
-    let body = scn + 8;
-    let lg_rel = read_i32(bytes, body).ok()?;
-    let lg_cnt = usize::try_from(read_u32(bytes, body + 4).ok()?)
-        .ok()?
-        .min(64);
-    let lg_base = checked_rel(body, lg_rel)?;
-
-    for gi in 0..lg_cnt {
-        let gb = lg_base.checked_add(gi * 24)?;
-        let lo_rel = read_i32(bytes, gb + 8).ok()?;
-        let l_cnt = usize::try_from(read_u32(bytes, gb + 12).ok()?)
-            .ok()?
-            .min(256);
-        let Some(lo_base) = checked_rel(gb, lo_rel) else {
-            continue;
-        };
-        for li in 0..l_cnt {
-            let l_rel = read_i32(bytes, lo_base.checked_add(li * 4)?).ok()?;
-            let Some(lb) = checked_rel(lo_base, l_rel) else {
-                continue;
-            };
-            let io_rel = read_i32(bytes, lb + 8).ok()?;
-            let io_cnt = usize::try_from(read_u32(bytes, lb + 12).ok()?)
-                .ok()?
-                .min(4096);
-            let Some(io_base) = checked_rel(lb, io_rel) else {
-                continue;
-            };
-            if let Some(marker) = scan_layer_option_marker(bytes, io_base, io_cnt) {
-                return Some(marker);
-            }
-        }
-    }
-    None
+    layer_offsets(bytes, scn, 64, 256)
+        .flat_map(|layer| member_offsets(bytes, layer, 4096))
+        .find_map(|obj| option_marker(bytes, obj))
 }
 
 fn resolve_parent_fixture_markers(
@@ -631,6 +586,9 @@ fn resolve_parent_fixture_markers(
                         Vec3::from(tf.translation),
                     );
                     let world = parent_world * marker_local;
+                    if !world.is_finite() {
+                        continue;
+                    }
                     match kind {
                         ExteriorFixtureKind::Wall => markers.signboard_world = Some(world),
                         ExteriorFixtureKind::Roof => markers.roof_decor_world = Some(world),

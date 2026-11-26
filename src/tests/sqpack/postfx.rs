@@ -7,10 +7,7 @@ mod temporal;
 #[test]
 fn shcd_parse_gtao_and_posteffect() {
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping: game dir missing");
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).unwrap();
     let shcds = [
         "shader/sm5/compute/GtaoPrefilterDepth.shcd",
@@ -35,10 +32,7 @@ fn shcd_parse_gtao_and_posteffect() {
 #[test]
 fn shcd_parse_r4_temporal_and_high_gtao() {
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping: game dir missing");
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).unwrap();
     let shcds = [
         "shader/sm5/compute/GtaoMainPass_High.shcd",
@@ -55,10 +49,7 @@ fn shcd_parse_r4_temporal_and_high_gtao() {
 #[test]
 fn shcd_parse_r5_eye_adaptation() {
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping test: game dir not present");
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).unwrap();
     let shcds = [
         "shader/sm5/posteffect/MeasureLumInitial.shcd",
@@ -74,7 +65,7 @@ fn shcd_parse_r5_eye_adaptation() {
 }
 
 #[test]
-fn r9_bloom_order_and_glare_alpha() {
+fn quick_no_assets_r9_bloom_order_and_glare_alpha() {
     use crate::renderer::pack_fake_specular_param;
     use glam::Mat4;
 
@@ -87,12 +78,11 @@ fn r9_bloom_order_and_glare_alpha() {
     assert_eq!(rows[1], [1.0, 2.0, 3.0, 0.0]);
     assert_eq!(rows[4], [0.0, 0.0, -1.0, 0.0]);
     assert_eq!(rows[5], [7.0, 8.0, 9.0, 0.0]);
+}
 
+#[test]
+fn r9_bloom_order_and_glare_alpha() {
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping: game dir missing");
-        return;
-    }
     let mut assets = GameAssets::open(dir).unwrap();
     for path in [
         "shader/sm5/posteffect/BrightPassFilterUpdate.shcd",
@@ -107,9 +97,9 @@ fn r9_bloom_order_and_glare_alpha() {
 }
 
 #[test]
-fn r12_colorfilter_darkblend_8matrix_and_lut() {
+fn quick_no_assets_r12_colorfilter_darkblend_8matrix_and_lut() {
     use crate::assets::env::ColorFilterKey;
-    use crate::assets::shcd::ShcdProgram;
+
     use crate::renderer::{
         build_color_filter_matrix, build_dark_filter_matrix, generate_cf_lut_test,
         is_cf_active_test,
@@ -252,12 +242,12 @@ fn r12_colorfilter_darkblend_8matrix_and_lut() {
     assert_eq!(lut_curve[0], 0);
     assert_eq!(lut_curve[255], 255);
     assert_ne!(lut_curve, lut_id);
+}
 
+#[test]
+fn r12_colorfilter_darkblend_8matrix_and_lut() {
+    use crate::assets::shcd::ShcdProgram;
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping SqPack PostEffect shcd check: game dir missing");
-        return;
-    }
     let mut assets = GameAssets::open(dir).unwrap();
     for path in [
         "shader/sm5/posteffect/ColorFilter_DarkBlend.shcd",
@@ -271,8 +261,7 @@ fn r12_colorfilter_darkblend_8matrix_and_lut() {
 }
 
 #[test]
-fn r13_posteffect_shcd_and_glare_params() {
-    use crate::assets::shcd::ShcdProgram;
+fn quick_no_assets_r13_posteffect_shcd_and_glare_params() {
     use crate::renderer::{pack_glare_source_param_test, pack_vignetting_param_test};
     use glam::Mat4;
 
@@ -308,12 +297,12 @@ fn r13_posteffect_shcd_and_glare_params() {
     assert_eq!(vig[1], [0.0, 0.0, 0.0, 1.0]);
     let vig_clamped = pack_vignetting_param_test(1280.0, 720.0, 5.0);
     assert!((vig_clamped[0][3] - 1.1).abs() < 1e-6);
+}
 
+#[test]
+fn r13_posteffect_shcd_and_glare_params() {
+    use crate::assets::shcd::ShcdProgram;
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping R13 SqPack shcd check: game dir missing");
-        return;
-    }
     let mut assets = GameAssets::open(dir).unwrap();
     for path in [
         "shader/sm5/posteffect/GlareSource.shcd",
@@ -331,8 +320,7 @@ fn r13_posteffect_shcd_and_glare_params() {
 }
 
 #[test]
-fn r19_native_viewdepth_and_hdr_scale_ema() {
-    use crate::assets::shcd::ShcdProgram;
+fn quick_no_assets_r19_native_viewdepth_and_hdr_scale_ema() {
     use crate::renderer::camera::pack_common_parameter_scaled;
     use crate::renderer::{pack_view_depth_factor_test, step_hdr_scale_ema_test};
 
@@ -366,12 +354,12 @@ fn r19_native_viewdepth_and_hdr_scale_ema() {
     let inv_cb = f32::from_le_bytes(cb[52..56].try_into().unwrap());
     assert!((hs_cb - 0.75).abs() < 1e-6);
     assert!((inv_cb - (1.0 / 0.75)).abs() < 1e-5);
+}
 
+#[test]
+fn r19_native_viewdepth_and_hdr_scale_ema() {
+    use crate::assets::shcd::ShcdProgram;
     let game = game_dir();
-    if !game.exists() {
-        println!("Skipping SqPack part: game dir not present");
-        return;
-    }
     let mut assets = GameAssets::open(game).expect("open GameAssets");
     let vd_bytes = assets
         .read_bytes("shader/sm5/posteffect/ViewDepth.shcd")
@@ -382,13 +370,10 @@ fn r19_native_viewdepth_and_hdr_scale_ema() {
 }
 
 #[test]
-fn r19_dof_shcd_chain_load_and_params() {
+fn quick_no_assets_r19_dof_shcd_chain_load_and_params() {
     use glam::Mat4;
 
-    use crate::assets::shcd::ShcdProgram;
-    use crate::renderer::{
-        DOF_SHCD_PATHS, dof_disc_offsets_16, dof_upscale_offsets_4, pack_dof_weight_param,
-    };
+    use crate::renderer::{dof_disc_offsets_16, dof_upscale_offsets_4, pack_dof_weight_param};
 
     let cb_wide = pack_dof_weight_param(5.0, 1.4, 0.1, 500.0, Mat4::IDENTITY, 0.7, 1280.0, 720.0);
     let cb_narrow = pack_dof_weight_param(5.0, 8.0, 0.1, 500.0, Mat4::IDENTITY, 0.7, 1280.0, 720.0);
@@ -422,12 +407,13 @@ fn r19_dof_shcd_chain_load_and_params() {
 
     let up = dof_upscale_offsets_4(1.0 / 320.0, 1.0 / 180.0);
     assert!(up.iter().flatten().all(|v| v.is_finite()));
+}
 
+#[test]
+fn r19_dof_shcd_chain_load_and_params() {
+    use crate::assets::shcd::ShcdProgram;
+    use crate::renderer::DOF_SHCD_PATHS;
     let game = game_dir();
-    if !game.exists() {
-        println!("Skipping SqPack part: game dir not present");
-        return;
-    }
     let mut assets = GameAssets::open(game).expect("open GameAssets");
     for path in DOF_SHCD_PATHS.into_iter().chain([
         "shader/sm5/posteffect/VSSampling4.shcd",
@@ -441,23 +427,20 @@ fn r19_dof_shcd_chain_load_and_params() {
 }
 
 #[test]
-fn r19_motionblur_and_output_lut_load() {
-    use crate::assets::shcd::ShcdProgram;
-    use crate::renderer::{
-        CINEMATIC_SHCD_PATHS, OUTPUT_LUT_PATHS_TEST, pack_halo_param, pack_radial_blur_param,
-        parse_output_lut_3d_bgrx,
-    };
+fn quick_no_assets_r19_motionblur_and_output_lut_load() {
+    use crate::renderer::{pack_halo_param, pack_radial_blur_param};
 
     let rb = pack_radial_blur_param([0.5, 0.4], 0.8, 0.2);
     assert!((rb[0] - 0.5).abs() < 1e-6 && (rb[2] - 0.8).abs() < 1e-6);
     let halo = pack_halo_param(16.0 / 9.0, [0.5, 0.3], [1.0, 0.8, 0.5], 0.25);
     assert!((halo[2][0] - 0.25).abs() < 1e-6 && (halo[2][2] - 0.125).abs() < 1e-6);
+}
 
+#[test]
+fn r19_motionblur_and_output_lut_load() {
+    use crate::assets::shcd::ShcdProgram;
+    use crate::renderer::{CINEMATIC_SHCD_PATHS, OUTPUT_LUT_PATHS_TEST, parse_output_lut_3d_bgrx};
     let game = game_dir();
-    if !game.exists() {
-        println!("Skipping SqPack part: game dir not present");
-        return;
-    }
     let mut assets = GameAssets::open(game).expect("open GameAssets");
 
     for path in CINEMATIC_SHCD_PATHS {
@@ -491,7 +474,7 @@ fn r19_motionblur_and_output_lut_load() {
 }
 
 #[test]
-fn retail_post_tonemap_and_ldr_target_formats() {
+fn quick_no_assets_retail_post_tonemap_and_ldr_target_formats() {
     use windows::Win32::Graphics::Dxgi::Common::{
         DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT,
     };

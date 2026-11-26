@@ -4,12 +4,8 @@ use crate::assets::shpk::ShpkPackage;
 use crate::tests::fixtures::game_dir;
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "remediation: split the timeline cases when moving the SGB tests to their domain module"
-)]
-fn r10_sgb_timeline_default_state() {
-    use crate::scene::sgb_timeline::{evaluate_sgb_initial_state, extract_shared_group_overrides};
+fn quick_no_assets_r10_sgb_timeline_default_state() {
+    use crate::scene::sgb_timeline::evaluate_sgb_initial_state;
 
     // Build minimal synthetic SGB1 + SCN1 with two timelines:
     //   - TL0 (auto_play=true, loop=false): C019 @ t=0 sets inst 10 visible=true, C019 @ t=29 tries visible=false (must ignore!)
@@ -177,8 +173,11 @@ fn r10_sgb_timeline_default_state() {
         !st.vfx_active.contains_key(&18),
         "non-AutoPlay toggle timeline must not execute"
     );
+}
 
-    // Verify extract_shared_group_overrides guards 12-byte vs 48-byte records
+#[test]
+fn quick_no_assets_shared_group_overrides_distinguish_record_sizes() {
+    use crate::scene::sgb_timeline::extract_shared_group_overrides;
     let mut lgb = vec![0u8; 0x300];
     lgb[0..4].copy_from_slice(b"LGB1");
     let lgp = 12usize;
@@ -229,29 +228,34 @@ fn r10_sgb_timeline_default_state() {
     let ovs = extract_shared_group_overrides(&lgb);
     assert_eq!(ovs.get(&100).and_then(|m| m.get(&7)), Some(&false));
     assert!(!ovs.contains_key(&200));
+}
 
-    if let Ok(mut assets) = crate::assets::GameAssets::open(game_dir()) {
-        if let Some(real_lgb) = assets.try_read_bytes("bg/ffxiv/hou_xx/ind/h1i3/level/bg.lgb") {
-            let _real_ovs = extract_shared_group_overrides(&real_lgb);
-        }
-        if let Some(holo_sgb) =
-            assets.try_read_bytes("bgcommon/hou/indoor/general/1397/asset/fun_b0_m1397.sgb")
-        {
-            let holo_st = evaluate_sgb_initial_state(&holo_sgb);
-            assert_eq!(holo_st.vfx_active.get(&11), Some(&true));
-            assert!(!holo_st.emissive_off.contains(&1));
-        }
-    }
+#[test]
+fn r10_sgb_timeline_default_state() {
+    use crate::scene::sgb_timeline::{evaluate_sgb_initial_state, extract_shared_group_overrides};
+    let mut assets = crate::assets::GameAssets::open(game_dir()).expect("open SqPack");
+    let real_lgb = assets
+        .read_bytes("bg/ffxiv/hou_xx/ind/h1i3/level/bg.lgb")
+        .expect("housing layout");
+    assert!(real_lgb.starts_with(b"LGB1"));
+    let _real_ovs = extract_shared_group_overrides(&real_lgb);
+    let holo_sgb = assets
+        .read_bytes("bgcommon/hou/indoor/general/1397/asset/fun_b0_m1397.sgb")
+        .expect("hologram fixture");
+    let holo_st = evaluate_sgb_initial_state(&holo_sgb);
+    assert_eq!(holo_st.vfx_active.get(&11), Some(&true));
+    assert!(!holo_st.emissive_off.contains(&1));
 }
 
 #[test]
 fn r15_sgb_loop_timeline_eval() {
     use crate::scene::sgb_timeline::evaluate_sgb_timelines;
     let game = game_dir();
-    if !game.exists() {
-        println!("Skipping test: game dir not present");
-        return;
-    }
+    assert!(
+        game.exists(),
+        "Required fixture missing: {}",
+        game.display()
+    );
     let mut assets = GameAssets::open(game).expect("open GameAssets");
 
     let m0776 = assets
@@ -299,22 +303,20 @@ fn r15_sgb_loop_timeline_eval() {
 }
 
 #[test]
-fn r15_bgskin_joint_palette() {
-    use crate::assets::skeleton::{
-        JointMatrix3x4, MAX_SKIN_JOINTS, PapClipInfo, SkeletonRig, pack_identity_joint_palette,
-    };
-    use crate::renderer::gpu_cache::VsSrvRole;
+fn quick_no_assets_r15_bgskin_joint_palette() {
+    use crate::assets::skeleton::{JointMatrix3x4, MAX_SKIN_JOINTS, pack_identity_joint_palette};
 
     assert_eq!(std::mem::size_of::<JointMatrix3x4>(), 48);
     let palette = pack_identity_joint_palette(MAX_SKIN_JOINTS);
     assert_eq!(palette.len(), MAX_SKIN_JOINTS);
     assert_eq!(palette[0], JointMatrix3x4::IDENTITY);
+}
 
+#[test]
+fn r15_bgskin_joint_palette() {
+    use crate::assets::skeleton::{PapClipInfo, SkeletonRig};
+    use crate::renderer::gpu_cache::VsSrvRole;
     let game = game_dir();
-    if !game.exists() {
-        println!("Skipping test: game dir not present");
-        return;
-    }
     let mut assets = GameAssets::open(game).expect("open GameAssets");
 
     let mdl_bytes = assets
@@ -355,21 +357,20 @@ fn r15_bgskin_joint_palette() {
 }
 
 #[test]
-fn r22_furniture_lamp_self_shadow_exclusion() {
+fn quick_no_assets_r22_furniture_lamp_self_shadow_exclusion() {
     use crate::renderer::should_exclude_self_shadow;
-    use crate::scene::{Scene, TableCustomOptions};
 
     assert!(should_exclude_self_shadow(Some(0), Some(0)));
     assert!(!should_exclude_self_shadow(Some(0), Some(1)));
     assert!(!should_exclude_self_shadow(Some(0), None));
     assert!(!should_exclude_self_shadow(None, None));
     assert!(!should_exclude_self_shadow(None, Some(0)));
+}
 
+#[test]
+fn r22_furniture_lamp_self_shadow_exclusion() {
+    use crate::scene::{Scene, TableCustomOptions};
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping: game dir missing");
-        return;
-    }
     let mut assets = GameAssets::open(dir).expect("open GameAssets");
     let scene = Scene::build_table_only(&mut assets, Some(766), 0, &TableCustomOptions::default())
         .expect("build Jellyfish 766 scene");

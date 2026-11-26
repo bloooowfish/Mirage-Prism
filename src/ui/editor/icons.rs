@@ -1080,7 +1080,9 @@ pub fn dropdown_box_button_with_lead(
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_owned(), font_id, GLASS_TEXT);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let ink = galley.mesh_bounds;
+    let height = size.y.max(ink.height().ceil() + 2.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(size.x, height), Sense::click());
     let bg = if resp.hovered() {
         GLASS_BTN_HOVER
     } else {
@@ -1118,7 +1120,13 @@ pub fn dropdown_box_button_with_lead(
             rect.bottom() - 1.0,
         ),
     );
-    let text_pos = Pos2::new(text_clip.left(), rect.center().y - galley.size().y * 0.5);
+    let mut text_y = rect.center().y - galley.size().y * 0.5;
+    if ink.is_positive() {
+        // Fallback fonts can paint descenders below the nominal line box.
+        let top = text_clip.top() - ink.top();
+        text_y = text_y.clamp(top, (text_clip.bottom() - ink.bottom()).max(top));
+    }
+    let text_pos = Pos2::new(text_clip.left(), text_y);
     painter
         .with_clip_rect(text_clip)
         .galley(text_pos, galley, GLASS_TEXT);

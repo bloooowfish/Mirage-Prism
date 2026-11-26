@@ -15,10 +15,7 @@ fn r11_system_textures_9_loaded() {
     use physis::tex::{Texture, TextureAttribute, TextureFormat};
 
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping: game dir missing");
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).unwrap();
     assert_eq!(SYSTEM_TEXTURE_PATHS.len(), 9);
     for path in SYSTEM_TEXTURE_PATHS {
@@ -106,11 +103,7 @@ fn r11_system_textures_9_loaded() {
 }
 
 #[test]
-fn r11_water_shpk_3pass_and_304b_param() {
-    use crate::assets::shpk::{
-        PASS_G_SEMITRANSPARENCY, PASS_LIGHTING_SEMITRANSPARENCY, PASS_SHADOW, PASS_WATER,
-        ShpkPackage, WATER_KEY_GET_RLR, WATER_VAL_RLR_ON,
-    };
+fn quick_no_assets_r11_water_shpk_3pass_and_304b_param() {
     use crate::renderer::{pack_water_parameter, pack_water_parameter_ex};
 
     let bytes_off = pack_water_parameter(1280.0, 720.0, 1.5);
@@ -122,12 +115,16 @@ fn r11_water_shpk_3pass_and_304b_param() {
     let rows_on: [[f32; 4]; 19] = bytemuck::pod_read_unaligned(&bytes_on);
     assert_eq!(rows_on[6], [1.0, 1.0, 0.0, 0.0]);
     assert_eq!(rows_on[10], [1.0; 4]);
+}
+
+#[test]
+fn r11_water_shpk_3pass_and_304b_param() {
+    use crate::assets::shpk::{
+        PASS_G_SEMITRANSPARENCY, PASS_LIGHTING_SEMITRANSPARENCY, PASS_SHADOW, PASS_WATER,
+        ShpkPackage, WATER_KEY_GET_RLR, WATER_VAL_RLR_ON,
+    };
 
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping SqPack water.shpk half: game dir missing");
-        return;
-    }
     let mut assets = GameAssets::open(dir).unwrap();
     let shpk_bytes = assets.read_bytes("shader/sm5/shpk/water.shpk").unwrap();
     let pkg = ShpkPackage::parse("shader/sm5/shpk/water.shpk", &shpk_bytes).unwrap();
@@ -171,8 +168,7 @@ fn r11_water_shpk_3pass_and_304b_param() {
 }
 
 #[test]
-fn r11_ssr_reflection_param_80b_and_144b() {
-    use crate::assets::shcd::ShcdProgram;
+fn quick_no_assets_r11_ssr_reflection_param_80b_and_144b() {
     use crate::renderer::{pack_general_reflection_param, pack_water_reflection_param};
 
     let gen_cb = pack_general_reflection_param(640.0, 360.0, 3, 2.5, 0.8, true);
@@ -190,12 +186,12 @@ fn r11_ssr_reflection_param_80b_and_144b() {
     let weight_sum: f32 = wat_rows[5].iter().sum::<f32>() + wat_rows[6].iter().sum::<f32>();
     assert!((weight_sum - 0.5).abs() < 1e-5, "sum={weight_sum}");
     assert_eq!(wat_rows[8][0].to_bits(), 0);
+}
 
+#[test]
+fn r11_ssr_reflection_param_80b_and_144b() {
+    use crate::assets::shcd::ShcdProgram;
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping SqPack SSR shcd half: game dir missing");
-        return;
-    }
     let mut assets = GameAssets::open(dir).unwrap();
     let paths = [
         "shader/sm5/compute/CreateHierarchicalZ.shcd",
@@ -227,9 +223,7 @@ fn r11_ssr_reflection_param_80b_and_144b() {
 }
 
 #[test]
-fn r14_waving_wetness_ca_and_shpk() {
-    use crate::assets::shcd::ShcdProgram;
-    use crate::assets::shpk::PASS_BG_GLASS;
+fn quick_no_assets_r14_waving_wetness_ca_and_shpk() {
     use crate::renderer::{
         pack_chromatic_aberration_params_test, pack_waving_param, pack_wetness_param,
     };
@@ -264,12 +258,13 @@ fn r14_waving_wetness_ca_and_shpk() {
     assert!((read_f32(&ca1, 0) - 1.004).abs() < 1e-6);
     assert!((read_f32(&ca1, 8) - 1.0).abs() < 1e-6);
     assert!((read_f32(&ca1, 16) - 0.996).abs() < 1e-6);
+}
 
+#[test]
+fn r14_waving_wetness_ca_and_shpk() {
+    use crate::assets::shcd::ShcdProgram;
+    use crate::assets::shpk::PASS_BG_GLASS;
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping R14 SqPack check: game dir missing");
-        return;
-    }
     let mut assets = GameAssets::open(dir).unwrap();
     let copy_env_bytes = assets
         .read_bytes("shader/sm5/compute/CopyEnvLocation.shcd")
@@ -287,9 +282,9 @@ fn r14_waving_wetness_ca_and_shpk() {
 }
 
 #[test]
-fn r18_water_caustics_and_params() {
+fn quick_no_assets_r18_water_caustics_and_params() {
     use crate::assets::env::ZoneEnvironment;
-    use crate::assets::shcd::ShcdProgram;
+
     use crate::renderer::{pack_caustics_material_param, pack_water_parameter_dynamic};
 
     let eval = ZoneEnvironment::default().evaluate(12.0);
@@ -305,12 +300,12 @@ fn r18_water_caustics_and_params() {
     assert!((read_f32(&mat_cb, 0) - 0.4).abs() < 1e-5);
     assert!((read_f32(&mat_cb, 12) - 0.01).abs() < 1e-5);
     assert!((read_f32(&mat_cb, 16) - 0.005).abs() < 1e-5);
+}
 
+#[test]
+fn r18_water_caustics_and_params() {
+    use crate::assets::shcd::ShcdProgram;
     let game = game_dir();
-    if !game.exists() {
-        println!("Skipping SqPack part: game dir not present");
-        return;
-    }
     let mut assets = GameAssets::open(game).expect("open GameAssets");
 
     let wc_bytes = assets
@@ -339,19 +334,12 @@ fn r18_water_caustics_and_params() {
 }
 
 #[test]
-fn r18_bluenoise_16_and_movable_velocity() {
+fn quick_no_assets_r18_bluenoise_16_and_movable_velocity() {
     use glam::Mat4;
-    use physis::ReadableFile;
-    use physis::tex::Texture;
 
-    use crate::assets::shpk::{
-        BG_KEY_APPLY_DITHER_CLIP, BG_KEY_GET_VELOCITY, BG_VAL_DITHER_CLIP_ON,
-        BG_VAL_VELOCITY_MOVABLE, build_bg_scene_overrides,
-    };
-    use crate::assets::xiv_crc;
     use crate::renderer::camera::pack_camera_parameter;
-    use crate::renderer::gpu_cache::{CbRole, SysTexRole};
-    use crate::renderer::{BLUE_NOISE_PATHS, dxbc_ps_uses_discard, pack_decal_parameter};
+
+    use crate::renderer::pack_decal_parameter;
 
     let cam = pack_camera_parameter(
         Mat4::IDENTITY,
@@ -370,12 +358,20 @@ fn r18_bluenoise_16_and_movable_velocity() {
     let dec = pack_decal_parameter(Mat4::IDENTITY, Mat4::IDENTITY, Mat4::IDENTITY);
     let m_param_y = f32::from_le_bytes(dec[14 * 16 + 4..14 * 16 + 8].try_into().unwrap());
     assert!((m_param_y - 1.0).abs() < 1e-6);
+}
 
+#[test]
+fn r18_bluenoise_16_and_movable_velocity() {
+    use crate::assets::shpk::{
+        BG_KEY_APPLY_DITHER_CLIP, BG_KEY_GET_VELOCITY, BG_VAL_DITHER_CLIP_ON,
+        BG_VAL_VELOCITY_MOVABLE, build_bg_scene_overrides,
+    };
+    use crate::assets::xiv_crc;
+    use crate::renderer::gpu_cache::{CbRole, SysTexRole};
+    use crate::renderer::{BLUE_NOISE_PATHS, dxbc_ps_uses_discard};
+    use physis::ReadableFile;
+    use physis::tex::Texture;
     let game = game_dir();
-    if !game.exists() {
-        println!("Skipping SqPack part: game dir not present");
-        return;
-    }
     let mut assets = GameAssets::open(game).expect("open GameAssets");
 
     for path in BLUE_NOISE_PATHS {

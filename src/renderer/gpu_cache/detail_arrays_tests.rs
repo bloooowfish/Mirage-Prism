@@ -1,5 +1,4 @@
 use super::*;
-use std::path::PathBuf;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0, D3D11_SRV_DIMENSION_TEXTURE2DARRAY,
@@ -25,10 +24,7 @@ fn detail_arrays_preserve_all_retail_bc1_layers_and_mips() -> Result<()> {
         )?;
     }
     let (device, context) = (device.unwrap(), context.unwrap());
-    let game = std::env::var_os("MIRAGE_GAME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(crate::cli::DEFAULT_GAME_DIR));
-    let mut assets = GameAssets::open(&game)?;
+    let mut assets = GameAssets::open(crate::tests::fixtures::game_dir())?;
     for path in [DETAIL_NORMAL_PATH, DETAIL_COLOR_PATH] {
         let raw = assets.read_bytes(path)?;
         let view = load_detail_array(&device, &mut assets, path)?;

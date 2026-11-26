@@ -25,6 +25,8 @@ pub use self::builder::resolve_mdl_material_path;
 use self::builder::{InheritanceContext, ItemCustomContext, SceneBuilder};
 pub use self::ids::{FixtureSlot, ObjectId, SceneOwner, ZoneScope};
 pub use self::lighting::InteriorOverrides;
+#[cfg(test)]
+pub(crate) use self::lighting::extract_light_post_color_flags;
 use self::lighting::load_default_interior_env;
 #[cfg(test)]
 pub use self::sgb_timeline::extract_sgb_default_stain;

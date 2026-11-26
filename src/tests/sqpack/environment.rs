@@ -7,10 +7,7 @@ fn zone_env_h1i3_loads_cubemap_amb_envb() {
     use physis::{Platform, ReadableFile};
 
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping: game dir missing");
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).unwrap();
     let bg_name = assets
         .territory_bg
@@ -67,10 +64,7 @@ fn zone_env_h1i3_loads_cubemap_amb_envb() {
 #[test]
 fn envb_r5_extra_ambient_daylight_curve() {
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping test: game dir not present");
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).unwrap();
     let bytes = assets
         .read_bytes("bgcommon/env/global/ffxiv_genv/genv_hou_xx/genv_h1i0.envb")
@@ -97,24 +91,22 @@ fn envb_r5_extra_ambient_daylight_curve() {
 }
 
 #[test]
-fn r9_ambient_sh_norm_and_light_level() {
-    use crate::renderer::{
-        env_light_level_scale, light_level_scale, pack_ambient_param_array, sky_visibility_scale,
-    };
-    use glam::{Mat4, Vec3};
-    use physis::lgb::Lgb;
-    use physis::{Platform, ReadableFile};
+fn quick_no_assets_r9_ambient_sh_norm_and_light_level() {
+    use crate::renderer::{env_light_level_scale, sky_visibility_scale};
 
     assert!((env_light_level_scale(5) - 0.1).abs() < 1e-6);
     assert!((env_light_level_scale(0) - 1.0).abs() < 1e-6);
     assert!((sky_visibility_scale(5) - 0.01).abs() < 1e-6);
     assert!((sky_visibility_scale(0) - 1.0).abs() < 1e-6);
+}
 
+#[test]
+fn r9_ambient_sh_norm_and_light_level() {
+    use crate::renderer::{env_light_level_scale, light_level_scale, pack_ambient_param_array};
+    use glam::{Mat4, Vec3};
+    use physis::lgb::Lgb;
+    use physis::{Platform, ReadableFile};
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping: game dir missing");
-        return;
-    }
     let mut assets = GameAssets::open(dir).unwrap();
     let bg_name = assets.territory_bg.get(&1251).unwrap().clone();
     let lgb_bytes = assets
@@ -216,10 +208,7 @@ fn r9_tonemap_lut_1024_and_envb_params() {
     use physis::{Platform, ReadableFile};
 
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping: game dir missing");
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).unwrap();
     let bg_name = assets.territory_bg.get(&1251).unwrap().clone();
     let lgb_bytes = assets
@@ -242,7 +231,7 @@ fn r9_tonemap_lut_1024_and_envb_params() {
 }
 
 #[test]
-fn r10_env_orbit_and_lvb_weather_u16() {
+fn quick_no_assets_r10_env_orbit_and_lvb_weather_u16() {
     use crate::assets::env::{compute_retail_sun_moon_dir, extract_lvb_weather_ids_u16};
 
     let (noon_dir, is_day_noon) =
@@ -275,25 +264,26 @@ fn r10_env_orbit_and_lvb_weather_u16() {
 
     let ids = extract_lvb_weather_ids_u16(&lvb);
     assert_eq!(&ids[..3], &[0, 2, 7]);
+}
 
-    if let Ok(mut assets) = crate::assets::GameAssets::open(game_dir())
-        && let Some(h1i3) = assets.try_read_bytes("bg/ffxiv/hou_xx/ind/h1i3/level/h1i3.lvb")
-    {
-        let real_ids = extract_lvb_weather_ids_u16(&h1i3);
-        assert_eq!(
-            real_ids[1], 2,
-            "h1i3 housing indoor weather slot 1 is Fair Skies (2)"
-        );
-    }
+#[test]
+fn r10_env_orbit_and_lvb_weather_u16() {
+    use crate::assets::env::extract_lvb_weather_ids_u16;
+    let mut assets = crate::assets::GameAssets::open(game_dir()).expect("open SqPack");
+    let h1i3 = assets
+        .read_bytes("bg/ffxiv/hou_xx/ind/h1i3/level/h1i3.lvb")
+        .expect("housing LVB");
+    let real_ids = extract_lvb_weather_ids_u16(&h1i3);
+    assert_eq!(
+        real_ids[1], 2,
+        "h1i3 housing indoor weather slot 1 is Fair Skies (2)"
+    );
 }
 
 #[test]
 fn weather_excel_sheet_loads_standard_names() {
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping: game dir missing");
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let assets = GameAssets::open(dir).unwrap();
     assert_eq!(
         assets.weather_names.get(&1).map(String::as_str),
@@ -327,10 +317,7 @@ fn zone_env_s1h1_runtime_weather_switching() {
     use physis::{Platform, ReadableFile};
 
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping: game dir missing");
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).unwrap();
     let bg_name = assets
         .territory_bg
@@ -380,10 +367,7 @@ fn zone_env_h1i3_single_weather_graceful_fallback() {
     use physis::{Platform, ReadableFile};
 
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping: game dir missing");
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).unwrap();
     let bg_name = assets.territory_bg.get(&1251).unwrap().clone();
     let lgb_bytes = assets
@@ -402,9 +386,7 @@ fn zone_env_h1i3_single_weather_graceful_fallback() {
 #[test]
 fn retail_envspace_masks_independent_of_global_mask() {
     use crate::assets::env::layout::finite_ssao_masks;
-    let Ok(mut assets) = GameAssets::open(game_dir()) else {
-        return;
-    };
+    let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
     let bg = "bg/ex5/07_mid_m6/dun/m6d1/level/bg.lgb";
     let masks = finite_ssao_masks(&assets.read_bytes(bg).unwrap());
     for (id, expected) in [(11_955_067, 0.7), (11_939_965, 0.5), (12_036_497, 1.0)] {
@@ -422,10 +404,7 @@ fn outdoor_wards_load_skylight_amb_sh_while_indoors_stays_zero() {
     use physis::{Platform, ReadableFile};
 
     let dir = game_dir();
-    if !dir.exists() {
-        println!("Skipping: game dir missing");
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).expect("open SqPack");
 
     for territory_id in [339u16, 340, 641, 979] {

@@ -422,6 +422,10 @@ impl Renderer {
         self.scratch.transparent_draws
     }
 
+    pub(crate) fn decal_stats(&self) -> vfx::decal_budget::DecalFrameStats {
+        self.vfx.decal_stats()
+    }
+
     pub fn last_draw_calls(&self) -> usize {
         self.scratch.last_draw_calls
     }
@@ -624,6 +628,17 @@ impl Renderer {
     }
 
     fn render_passes(&mut self, frame: &FrameInputs<'_>) -> Result<()> {
+        self.vfx.prepare_decal_frame(
+            vfx::DecalView {
+                camera_pos: frame.camera.pos,
+                frustum: frame.frustum,
+                hiz: frame.use_hiz.then_some(&self.scene_gpu.hiz),
+                level_scale: frame.level_scale,
+                elapsed_sec: frame.elapsed_sec,
+                show_furniture: frame.options.show_furniture,
+            },
+            frame.options.enable_vfx && !frame.options.legacy_vfx_hlsl,
+        );
         self.render_gbuffer_pass(frame)?;
         let has_water = self.has_visible_forward_batches(
             frame.frustum,

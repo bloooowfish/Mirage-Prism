@@ -52,9 +52,11 @@ fn fixture(with_water: bool) -> Result<(GameAssets, Renderer, PresetDocument, Ca
 
 #[test]
 fn stage3_water_static_edits_reject_fast_and_late_occlusion_results() -> Result<()> {
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let (mut assets, mut renderer, doc, camera) = fixture(true)?;
     assert!(renderer.stage3_water_draw_wanted(&camera, false));
     renderer.stage3_check_pending_water_query(&camera)?;
@@ -134,9 +136,11 @@ fn stage3_water_static_edits_reject_fast_and_late_occlusion_results() -> Result<
 
 #[test]
 fn stage3_ao_disabled_or_velocity_only_frames_cold_start_each_depth_source() -> Result<()> {
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let (_, mut renderer, _, camera) = fixture(false)?;
     for wet in [false, true] {
         renderer.stage3_reset_ao();
@@ -162,9 +166,11 @@ fn stage3_ao_disabled_or_velocity_only_frames_cold_start_each_depth_source() -> 
 
 #[test]
 fn stage3_ao_failed_constants_keep_last_output_and_restart_cold() -> Result<()> {
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let (_, mut renderer, _, camera) = fixture(false)?;
     assert_eq!(renderer.stage3_ao(&camera, 0, true, true)?, "pack");
     renderer.stage3_fail_ao(&camera, 1)?;
@@ -183,9 +189,11 @@ fn stage3_ao_failed_constants_keep_last_output_and_restart_cold() -> Result<()> 
 #[test]
 fn stage3_ao_camera_cut_and_resize_start_with_a_cold_frame() -> Result<()> {
     use crate::renderer::{GtaoQuality, RenderOptions};
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
     let (_, mut renderer, _, start) = fixture(false)?;
     let options = RenderOptions {
         enable_gtao: true,

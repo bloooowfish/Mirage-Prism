@@ -1425,7 +1425,13 @@ impl NativeApricotShaders {
             cb_ps_parameters: create_dynamic_cb(device, 16)?,
             cb_ps_uv_transform: create_dynamic_cb(device, 128)?,
             cb_ps_shading: create_dynamic_cb(device, 64)?,
-            cb_ps_decal_specific: create_dynamic_cb(device, 32)?,
+            cb_ps_decal_specific: create_immutable_buffer(
+                device,
+                bytemuck::bytes_of(&pack_apricot_decal_specific([1.; 4], [1.; 4])),
+                windows::Win32::Graphics::Direct3D11::D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                0,
+                0,
+            )?,
             cb_zero_fallback,
         })
     }

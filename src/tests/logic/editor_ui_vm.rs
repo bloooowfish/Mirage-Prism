@@ -1,3 +1,5 @@
+#[path = "drawer_matrix.rs"]
+mod drawer_matrix;
 #[path = "ward_plot_edits.rs"]
 mod ward_plot_edits;
 
@@ -3766,7 +3768,7 @@ fn validation_hud_inspector_outliner_and_options_zero_clip_matrix() {
 }
 
 #[test]
-fn exterior_fixtures_and_zone_pill_headless_zero_clip_smoke() {
+fn exterior_drawer_without_catalog_or_stored_section_smoke() {
     let (_tmp, repo, mut session) = setup_test_session("ext_ui");
     session.document.shell.size = HouseSize::Large;
     session.document.shell.active_scope = ZoneScope::Exterior;

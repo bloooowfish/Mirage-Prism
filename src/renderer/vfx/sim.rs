@@ -21,11 +21,8 @@ pub struct SimulatedParticle {
     pub ang_vel: Vec3,
     pub scale_mul: f32,
     pub seed: u32,
-    #[expect(
-        dead_code,
-        reason = "Preserve the deterministic spawn identity with the simulated particle."
-    )]
-    pub sub_index: u8,
+    /// Monotonic within an emitter, including after evicting older live particles.
+    pub spawn_order: u64,
     pub trail: VecDeque<Vec3>,
 }
 
@@ -41,7 +38,7 @@ pub struct EmitterPoolState {
     pub has_ptcl_pos_curve: bool,
     pub sleeping: bool,
     pub total_ticks: u64,
-    next_sub_index: u8,
+    next_spawn_order: u64,
 }
 
 impl SimulatedParticle {
@@ -101,7 +98,7 @@ impl EmitterPoolState {
             has_ptcl_pos_curve,
             sleeping: false,
             total_ticks: 0,
-            next_sub_index: 0,
+            next_spawn_order: 0,
         };
 
         if is_persistent {
@@ -130,7 +127,7 @@ impl EmitterPoolState {
                     ang_vel: Vec3::ZERO,
                     scale_mul: 1.0,
                     seed: s,
-                    sub_index: sub_i,
+                    spawn_order: u64::from(sub_i),
                     trail,
                 });
             }
@@ -432,8 +429,8 @@ impl EmitterPoolState {
                 let rot_z = self.next_unit() * smpl.rot_begin_z;
                 let ang_vel_z = (smpl.rot_add_z + smpl.rot_vel_z) * VFX_AVFX_FPS;
                 let scale_mul = (sx0 + (sx1 - sx0) * r6).clamp(0.1, 4.0);
-                let sub_index = self.next_sub_index;
-                self.next_sub_index = self.next_sub_index.wrapping_add(1);
+                let spawn_order = self.next_spawn_order;
+                self.next_spawn_order = self.next_spawn_order.saturating_add(1);
 
                 self.particles.push(SimulatedParticle {
                     age_sec: 0.0,
@@ -445,7 +442,7 @@ impl EmitterPoolState {
                     ang_vel: Vec3::new(0.0, 0.0, ang_vel_z),
                     scale_mul,
                     seed,
-                    sub_index,
+                    spawn_order,
                     trail: VecDeque::new(),
                 });
             }
@@ -542,8 +539,8 @@ impl EmitterPoolState {
                 trail.push_back(p0);
             }
 
-            let sub_index = self.next_sub_index;
-            self.next_sub_index = self.next_sub_index.wrapping_add(1);
+            let spawn_order = self.next_spawn_order;
+            self.next_spawn_order = self.next_spawn_order.saturating_add(1);
 
             self.particles.push(SimulatedParticle {
                 age_sec: 0.0,
@@ -555,7 +552,7 @@ impl EmitterPoolState {
                 ang_vel: Vec3::new(0.0, 0.0, (r1 - 0.5) * 0.6),
                 scale_mul: (0.88 + 0.24 * r2).clamp(0.5, 1.5),
                 seed,
-                sub_index,
+                spawn_order,
                 trail,
             });
         }

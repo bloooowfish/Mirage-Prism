@@ -5,9 +5,7 @@ use crate::tests::fixtures::game_dir;
 #[test]
 fn housing_switches_follow_authored_slots_and_member_controls() {
     let dir = game_dir();
-    if !dir.exists() {
-        return;
-    }
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).unwrap();
     let mut timeline = |model: u16, state, placed| {
         let path = format!("bgcommon/hou/indoor/general/{model:04}/asset/fun_b0_m{model:04}.sgb");

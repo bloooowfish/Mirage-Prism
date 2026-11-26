@@ -185,9 +185,11 @@ fn apply_comparison_preview(state: &mut WindowState, renderer: &Renderer) {
 #[test]
 fn stage2_view_keys_and_slider_author_only_their_field_and_preview_frames_stay_clean() -> Result<()>
 {
-    if !game_dir().exists() {
-        return Ok(());
-    }
+    assert!(
+        game_dir().is_dir(),
+        "Missing SqPack fixture: {}",
+        game_dir().display()
+    );
     let mut assets = GameAssets::open(game_dir())?;
     let mut doc = PresetDocument::default();
     doc.shell.size = HouseSize::Small;

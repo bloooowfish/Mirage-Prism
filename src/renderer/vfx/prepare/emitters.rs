@@ -425,7 +425,15 @@ impl SceneEmitters {
         }
 
         if let Some((gbuffer_decal, scale_mul)) = decal_scale(desc) {
-            let bound_radius = (axis_max_scale * scale_mul * 2.0 + 1.5).max(1.5);
+            let area = desc
+                .simple
+                .as_ref()
+                .map_or(Vec3::ZERO, |simple| Vec3::from(simple.area).abs());
+            let spawn_extent = emitter_world.x_axis.truncate().abs() * area.x
+                + emitter_world.y_axis.truncate().abs() * area.y
+                + emitter_world.z_axis.truncate().abs() * area.z;
+            let bound_radius =
+                (axis_max_scale * scale_mul * 2.0 + 1.5 + spawn_extent.length()).max(1.5);
             let pool = EmitterPoolState::new_prewarmed(desc, 1, seed);
             self.decal_draws.push(VfxDecalDraw {
                 owner: inst.owner,

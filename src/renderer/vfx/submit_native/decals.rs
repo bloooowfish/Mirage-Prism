@@ -1,18 +1,14 @@
 use crate::assets::avfx::ApricotRenderBucket;
 use crate::renderer::culling::{Frustum, HiZOcclusion};
-use crate::renderer::vfx::eval::{
-    compute_tint_rgba, eval_dist_power, eval_emitter_world, eval_life_frame,
-};
-use crate::renderer::vfx::motion::compute_decal_world;
-use crate::renderer::vfx::native_apricot::{
-    ApricotShpkKind, pack_apricot_decal_specific, pack_apricot_mat4,
-};
+use crate::renderer::vfx::VfxRenderer;
+use crate::renderer::vfx::native_apricot::{ApricotShpkKind, pack_apricot_mat4};
 use crate::renderer::vfx::submit_native::bindings::{
     bind_apricot_shader_and_resources, build_apricot_request, update_apricot_common_instance_cbs,
     update_cb, upload_apricot_per_frame_cbs,
 };
-use crate::renderer::vfx::{NativeDecalCmd, VfxRenderer, is_vfx_visible};
+mod evaluate;
 use anyhow::Result;
+use evaluate::visit_decal_candidates;
 use glam::{Mat4, Vec3};
 use std::mem::size_of;
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
@@ -22,6 +18,15 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
 
+pub(super) fn decal_projection(vp: Mat4, world: Mat4) -> Option<(Mat4, Mat4)> {
+    let m = vp * world;
+    let det = m.determinant();
+    if !m.is_finite() || !det.is_finite() || det == 0.0 {
+        return None;
+    }
+    let inv = m.inverse();
+    inv.is_finite().then_some((m, inv))
+}
 impl VfxRenderer {
     #[expect(
         clippy::too_many_arguments,
@@ -31,11 +36,8 @@ impl VfxRenderer {
         &mut self,
         device: &ID3D11Device,
         ctx: &ID3D11DeviceContext,
-        camera_pos: Vec3,
         vp_mat: Mat4,
         proj: Mat4,
-        frustum: &Frustum,
-        hiz: Option<&HiZOcclusion>,
         cam_near: f32,
         cam_far: f32,
         width: f32,
@@ -44,26 +46,12 @@ impl VfxRenderer {
         hdr_copy_srv: &ID3D11ShaderResourceView,
         reflection_cube_srv: &ID3D11ShaderResourceView,
         adapted_lum_srv: &ID3D11ShaderResourceView,
-        level_scale: f32,
         ds_disabled: &ID3D11DepthStencilState,
         rs_cull_front: &ID3D11RasterizerState,
         point_clamp: &ID3D11SamplerState,
         linear_clamp: &ID3D11SamplerState,
-        elapsed_sec: f32,
-        show_furniture: bool,
     ) -> Result<usize> {
-        self.collect_decals(
-            DecalView {
-                camera_pos,
-                frustum,
-                hiz,
-                level_scale,
-                elapsed_sec,
-                show_furniture,
-            },
-            DecalPass::GBuffer,
-        );
-        if self.decal_cmd_scratch.is_empty() {
+        if self.decal_frame.gbuffer.is_empty() {
             return Ok(0);
         }
 
@@ -99,21 +87,35 @@ impl VfxRenderer {
         }
 
         let mut draws = 0usize;
-        for idx in 0..self.decal_cmd_scratch.len() {
-            let cmd = self.decal_cmd_scratch[idx];
+        for idx in 0..self.decal_frame.gbuffer.len() {
+            let cmd = self.decal_frame.gbuffer[idx];
+            #[cfg(test)]
+            let _trace = super::super::budget_gpu_tests::enter_command(true);
             let dd = &self.decal_draws[cmd.dd_idx];
-            let decal_mvp = vp_mat * cmd.world_mat;
-            update_cb(
+            let Some((decal_mvp, inverse)) = decal_projection(vp_mat, cmd.world_mat) else {
+                self.decal_frame.stats.gbuffer.invalid_transform += 1;
+                self.decal_frame.stats.gbuffer.excluded += 1;
+                continue;
+            };
+            let req = build_apricot_request(&dd.desc, &dd.extra, false, 0, false);
+            let Some((vs_idx, ps_idx)) =
+                self.native_apricot
+                    .variant_for_draw(device, ApricotShpkKind::GBufferDecal, req)
+            else {
+                self.decal_frame.stats.gbuffer.excluded += 1;
+                continue;
+            };
+            self.decal_frame.stats.gbuffer.cb_maps += update_cb(
                 ctx,
                 &self.native_apricot.cb_vs_view_proj,
                 &pack_apricot_mat4(decal_mvp),
             )?;
-            update_cb(
+            self.decal_frame.stats.gbuffer.cb_maps += update_cb(
                 ctx,
                 &self.native_apricot.cb_ps_view_proj_inv,
-                &pack_apricot_mat4(decal_mvp.inverse()),
+                &pack_apricot_mat4(inverse),
             )?;
-            update_apricot_common_instance_cbs(
+            self.decal_frame.stats.gbuffer.cb_maps += update_apricot_common_instance_cbs(
                 ctx,
                 &self.native_apricot,
                 &dd.desc,
@@ -127,18 +129,6 @@ impl VfxRenderer {
                 cam_far,
                 true,
             )?;
-            update_cb(
-                ctx,
-                &self.native_apricot.cb_ps_decal_specific,
-                &pack_apricot_decal_specific([1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0]),
-            )?;
-            let req = build_apricot_request(&dd.desc, &dd.extra, false, 0, false);
-            let Some((vs_idx, ps_idx)) =
-                self.native_apricot
-                    .variant_for_draw(device, ApricotShpkKind::GBufferDecal, req)
-            else {
-                continue;
-            };
             let (vs, ps) = self
                 .native_apricot
                 .package(ApricotShpkKind::GBufferDecal)?
@@ -172,6 +162,9 @@ impl VfxRenderer {
                 );
                 ctx.DrawIndexed(36, 0, 0);
             }
+            #[cfg(test)]
+            super::super::budget_gpu_tests::issued(true, dd.render_bucket, cmd.dd_idx);
+            self.decal_frame.stats.gbuffer.submitted += 1;
             draws += 1;
         }
         // SAFETY: The null view array spans exactly the slots being cleared and lives through the context call.
@@ -183,81 +176,79 @@ impl VfxRenderer {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum DecalPass {
     GBuffer,
     Hdr(Option<ApricotRenderBucket>),
 }
-pub(super) struct DecalView<'a> {
-    pub(super) camera_pos: Vec3,
-    pub(super) frustum: &'a Frustum,
-    pub(super) hiz: Option<&'a HiZOcclusion>,
-    pub(super) level_scale: f32,
-    pub(super) elapsed_sec: f32,
-    pub(super) show_furniture: bool,
+#[derive(Clone, Copy)]
+pub(in crate::renderer) struct DecalView<'a> {
+    pub(in crate::renderer) camera_pos: Vec3,
+    pub(in crate::renderer) frustum: &'a Frustum,
+    pub(in crate::renderer) hiz: Option<&'a HiZOcclusion>,
+    pub(in crate::renderer) level_scale: f32,
+    pub(in crate::renderer) elapsed_sec: f32,
+    pub(in crate::renderer) show_furniture: bool,
 }
 impl VfxRenderer {
-    pub(super) fn collect_decals(&mut self, view: DecalView, target: DecalPass) {
-        let DecalView {
-            camera_pos,
-            frustum,
-            hiz,
-            level_scale,
-            elapsed_sec,
-            show_furniture,
-        } = view;
-        let bucket_filter = match target {
-            DecalPass::GBuffer => None,
-            DecalPass::Hdr(bucket) => bucket,
+    pub(in crate::renderer) fn prepare_decal_frame(&mut self, view: DecalView, enabled: bool) {
+        use crate::renderer::vfx::decal_budget::{
+            DecalPassStats, GBUFFER_DECAL_BUDGET, HDR_DECAL_BUDGET,
         };
-        self.decal_cmd_scratch.clear();
-        for (dd_idx, dd) in self.decal_draws.iter().enumerate() {
-            if dd.gbuffer_decal != matches!(target, DecalPass::GBuffer) || !dd.visible {
-                continue;
-            }
-            let eff_hiz = if dd.parent_anim_idx.is_some() {
-                None
-            } else {
-                hiz
+        self.decal_frame.stats = Default::default();
+        self.decal_frame.hdr.clear();
+        self.decal_frame.gbuffer.clear();
+        if !enabled || self.decal_draws.is_empty() {
+            return;
+        }
+        for (target, budget) in [
+            (DecalPass::Hdr(None), HDR_DECAL_BUDGET),
+            (DecalPass::GBuffer, GBUFFER_DECAL_BUDGET),
+        ] {
+            #[cfg(test)]
+            let budget = super::super::budget_gpu_tests::override_budget().unwrap_or(budget);
+            let (out, stats) = match target {
+                DecalPass::GBuffer => (
+                    &mut self.decal_frame.gbuffer,
+                    &mut self.decal_frame.stats.gbuffer,
+                ),
+                DecalPass::Hdr(_) => (&mut self.decal_frame.hdr, &mut self.decal_frame.stats.hdr),
             };
-            if !is_vfx_visible(
-                dd.world_origin,
-                dd.bound_radius,
-                dd.from_furniture,
-                dd.is_chandelier,
-                dd.render_bucket,
-                bucket_filter,
-                show_furniture,
-                level_scale,
-                camera_pos,
-                frustum,
-                eff_hiz,
-            ) {
-                continue;
-            }
-            let (frame, life_fade) = eval_life_frame(&dd.desc, elapsed_sec, dd.phase);
-            let mut tint_rgba = compute_tint_rgba(
-                &dd.desc,
-                dd.pool.parent_tint(&dd.desc, dd.tint_rgba, None),
-                frame,
-                life_fade,
-                dd.pool.color_sample(None),
-            );
-            if dd.is_chandelier {
-                tint_rgba[3] *= level_scale;
-            }
-            if tint_rgba[3] <= 0.005 {
-                continue;
-            }
-            let emit_world = eval_emitter_world(dd.base_world, &dd.desc, &dd.pool);
-            let world_mat = compute_decal_world(&dd.desc, emit_world, dd.scaling_scale, frame);
-            let dist_power = eval_dist_power(&dd.desc, dd.extra.td.is_some(), frame);
-            self.decal_cmd_scratch.push(NativeDecalCmd {
-                dd_idx,
-                frame,
-                world_mat,
-                color_sqrt: tint_rgba,
-                dist_power,
+            let selector = &mut self.decal_frame.selector;
+            let evaluated = visit_decal_candidates(&self.decal_draws, view, target, |candidate| {
+                selector.consider(budget, candidate)
             });
+            let dropped = selector.finish(out);
+            *stats = DecalPassStats {
+                eligible: dropped + out.len(),
+                excluded: evaluated.excluded,
+                invalid_transform: evaluated.invalid_transform,
+                budget_dropped: dropped,
+                ..Default::default()
+            };
+        }
+    }
+
+    #[cfg(test)]
+    fn collect_decals(&mut self, view: DecalView, target: DecalPass) {
+        self.prepare_decal_frame(view, true);
+        self.decal_cmd_scratch.clear();
+        match target {
+            DecalPass::GBuffer => self
+                .decal_cmd_scratch
+                .extend_from_slice(&self.decal_frame.gbuffer),
+            DecalPass::Hdr(filter) => {
+                self.decal_cmd_scratch
+                    .extend(self.decal_frame.hdr.iter().copied().filter(|cmd| {
+                        filter.is_none_or(|bucket| {
+                            self.decal_draws[cmd.dd_idx].render_bucket == bucket
+                        })
+                    }))
+            }
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/sqpack/decal_particles.rs"]
+mod particle_tests;
