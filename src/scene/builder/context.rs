@@ -212,6 +212,7 @@ pub(super) fn collect_client_paths_from_layer(layer: &Layer, out: &mut ClientPat
 
 #[derive(Clone, Copy)]
 pub(in crate::scene) struct InheritanceContext<'a> {
+    pub(super) effect_layout: crate::scene::capture_room::EffectLayout,
     pub(super) parent_world: Mat4,
     pub(super) stain_id: u8,
     pub(super) default_stain_id: u8,
@@ -252,6 +253,7 @@ impl<'a> InheritanceContext<'a> {
     ) -> Self {
         Self {
             parent_world,
+            effect_layout: crate::scene::capture_room::EffectLayout::Ordinary,
             stain_id,
             default_stain_id: 0,
             depth: 0,
@@ -279,6 +281,7 @@ impl<'a> InheritanceContext<'a> {
     ) -> Self {
         Self {
             parent_world,
+            effect_layout: crate::scene::capture_room::EffectLayout::Ordinary,
             stain_id,
             default_stain_id: 0,
             depth: 1,

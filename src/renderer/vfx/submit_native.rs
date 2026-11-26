@@ -14,6 +14,7 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 
 mod bindings;
+pub(super) use bindings::build_apricot_request;
 mod decals;
 use decals::{DecalPass, DecalView};
 mod geometry;

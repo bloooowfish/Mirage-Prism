@@ -13,26 +13,10 @@ impl EditorRuntime {
         env: &mut CommandDispatchEnv<'_>,
         edit: impl FnOnce(&mut EditorSession) -> Result<Vec<SceneDelta>>,
     ) {
-        let mut proposed = self.session.clone();
-        let deltas = match edit(&mut proposed) {
-            Ok(deltas) => deltas,
-            Err(err) => {
-                self.show_warning_toast(format!("{err:#}"));
-                return;
-            }
-        };
-        if let Err(err) = self.sync_scene_deltas(
-            &proposed.document,
-            env.renderer,
-            env.assets,
-            env.options,
-            &deltas,
-        ) {
-            self.restore_scene_after_failed_preset(env, err);
+        let previous = self.session.document.shell.clone();
+        if !self.edit_scene(env.renderer, env.assets, env.options, edit) {
             return;
         }
-        let previous = self.session.document.shell.clone();
-        self.session = proposed;
         self.finish_context_change(&previous, false, env);
     }
 

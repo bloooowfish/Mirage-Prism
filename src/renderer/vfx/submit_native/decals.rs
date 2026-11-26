@@ -133,14 +133,16 @@ impl VfxRenderer {
                 &pack_apricot_decal_specific([1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0]),
             )?;
             let req = build_apricot_request(&dd.desc, &dd.extra, false, 0, false);
-            let (vs_idx, ps_idx) = self
-                .native_apricot
-                .package_mut(ApricotShpkKind::GBufferDecal)
-                .resolve_and_compile(device, ApricotShpkKind::GBufferDecal, req)?;
+            let Some((vs_idx, ps_idx)) =
+                self.native_apricot
+                    .variant_for_draw(device, ApricotShpkKind::GBufferDecal, req)
+            else {
+                continue;
+            };
             let (vs, ps) = self
                 .native_apricot
-                .package(ApricotShpkKind::GBufferDecal)
-                .compiled(vs_idx, ps_idx);
+                .package(ApricotShpkKind::GBufferDecal)?
+                .compiled(vs_idx, ps_idx)?;
             bind_apricot_shader_and_resources(
                 ctx,
                 &self.native_apricot,

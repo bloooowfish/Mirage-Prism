@@ -12,6 +12,10 @@ use super::*;
 use crate::renderer::culling::Frustum;
 use crate::renderer::scene_gpu::BatchBuckets;
 
+#[cfg(test)]
+#[path = "../tests/sqpack/water_probe.rs"]
+mod water_probe;
+
 pub(super) const INSTANCE_RING_MAX_CONSTANTS: u32 = 16_384; // 256 KiB (multiple of 16 float4s)
 
 #[derive(Clone, Copy)]
@@ -42,6 +46,7 @@ pub(super) struct WaterOcclusionTracker {
     slots: [WaterOccSlot; 2],
     write_idx: usize,
     generation: u64,
+    hiz_generation: u64,
     active_view: Option<(Vec3, Frustum, bool)>,
     cached: Option<WaterOccResult>,
 }
@@ -69,6 +74,7 @@ impl WaterOcclusionTracker {
             slots: [WaterOccSlot::default(); 2],
             write_idx: 0,
             generation: 1,
+            hiz_generation: 0,
             active_view: None,
             cached: None,
         }
@@ -110,43 +116,13 @@ impl WaterOcclusionTracker {
             Self::views_match(p, &f, sf, cam_pos, frustum, show_furniture)
         });
         if !same_view {
-            self.generation = self.generation.wrapping_add(1);
+            self.invalidate();
             self.active_view = Some((cam_pos, *frustum, show_furniture));
-            self.cached = None;
         }
 
-        if let Some(queries) = &self.queries {
-            let flags = D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32;
-            let oldest = self.write_idx;
-            for idx in [oldest, 1 - oldest] {
-                if !self.slots[idx].pending {
-                    continue;
-                }
-                let mut pred: u32 = 1;
-                // SAFETY: `ctx` and `queries[idx]` are retained COM objects; `pred` is a live 4-byte
-                // `BOOL` output for `D3D11_QUERY_OCCLUSION_PREDICATE`.
-                let hr = unsafe {
-                    (ctx.vtable().GetData)(
-                        ctx.as_raw(),
-                        queries[idx].as_raw(),
-                        (&mut pred as *mut u32).cast::<c_void>(),
-                        std::mem::size_of::<u32>() as u32,
-                        flags,
-                    )
-                };
-                if hr == S_OK {
-                    let slot = self.slots[idx];
-                    self.slots[idx].pending = false;
-                    if slot.generation == self.generation {
-                        self.cached = Some(WaterOccResult {
-                            generation: slot.generation,
-                            visible: pred != 0,
-                            anim_epoch: slot.anim_epoch,
-                        });
-                    }
-                }
-            }
-        }
+        let oldest = self.write_idx;
+        self.poll_slot(ctx, oldest);
+        self.poll_slot(ctx, 1 - oldest);
 
         if let Some(res) = self.cached
             && !res.visible
@@ -154,6 +130,41 @@ impl WaterOcclusionTracker {
             && anim_occluder_in_frustum
         {
             self.cached = None;
+        }
+    }
+
+    fn poll_slot(&mut self, ctx: &ID3D11DeviceContext, index: usize) {
+        let slot = &mut self.slots[index];
+        if !slot.pending {
+            return;
+        }
+        let Some(queries) = &self.queries else {
+            return;
+        };
+        let mut predicate: u32 = 1;
+        // SAFETY: The device context and query are live COM objects. The initialized
+        // four-byte output matches the BOOL returned for an occlusion predicate.
+        let status = unsafe {
+            (ctx.vtable().GetData)(
+                ctx.as_raw(),
+                queries[index].as_raw(),
+                (&mut predicate as *mut u32).cast::<c_void>(),
+                std::mem::size_of::<u32>() as u32,
+                D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32,
+            )
+        };
+        if status == S_OK {
+            slot.pending = false;
+            if slot.generation == self.generation {
+                self.cached = Some(WaterOccResult {
+                    generation: slot.generation,
+                    visible: predicate != 0,
+                    anim_epoch: slot.anim_epoch,
+                });
+            }
+        } else if status.is_err() {
+            slot.pending = false;
+            self.invalidate();
         }
     }
 
@@ -166,7 +177,13 @@ impl WaterOcclusionTracker {
         let Some(res) = self.cached else {
             return false;
         };
-        if res.visible || res.generation != self.generation {
+        if res.visible
+            || res.generation != self.generation
+            || self
+                .slots
+                .iter()
+                .any(|slot| slot.pending && slot.generation == self.generation)
+        {
             return false;
         }
         self.active_view.is_some_and(|(p, f, sf)| {
@@ -196,6 +213,15 @@ impl WaterOcclusionTracker {
     pub(super) fn invalidate(&mut self) {
         self.cached = None;
         self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub(super) fn observe_hiz_generation(&mut self, generation: u64) {
+        if self.hiz_generation != generation {
+            self.hiz_generation = generation;
+            // Pending D3D queries retain their slots until GetData completes.
+            // Advancing the generation discards their results even for a stationary camera.
+            self.invalidate();
+        }
     }
 
     pub(super) fn end_probe(

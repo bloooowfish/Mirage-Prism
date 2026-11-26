@@ -1,6 +1,9 @@
 use crate::assets::GameAssets;
 use crate::tests::fixtures::game_dir;
 
+#[path = "temporal.rs"]
+mod temporal;
+
 #[test]
 fn shcd_parse_gtao_and_posteffect() {
     let dir = game_dir();

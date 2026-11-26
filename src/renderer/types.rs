@@ -205,6 +205,7 @@ pub(crate) struct PreparedSubPass {
     pub(crate) ps_cbs: Vec<(u32, CbRole)>,
 }
 
+#[derive(Clone)]
 pub(crate) struct PreparedBatch {
     pub(crate) vb: ID3D11Buffer,
     pub(crate) ib: ID3D11Buffer,

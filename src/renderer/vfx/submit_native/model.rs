@@ -117,11 +117,15 @@ impl VfxRenderer {
                     pt_cnt,
                     false,
                 );
-                let (vs_idx, ps_idx) = self
+                let Some((vs_idx, ps_idx)) =
+                    self.native_apricot.variant_for_draw(device, kind, req)
+                else {
+                    continue;
+                };
+                let (vs, ps) = self
                     .native_apricot
-                    .package_mut(kind)
-                    .resolve_and_compile(device, kind, req)?;
-                let (vs, ps) = self.native_apricot.package(kind).compiled(vs_idx, ps_idx);
+                    .package(kind)?
+                    .compiled(vs_idx, ps_idx)?;
                 bind_apricot_shader_and_resources(
                     ctx,
                     &self.native_apricot,

@@ -91,6 +91,52 @@ fn published(bank: &OmniShadowBank, lights: &[SceneLight], camera: Vec3, show: b
 }
 
 #[test]
+fn stage3_ward_low_lights_share_the_same_twenty_shadow_slots_after_render() -> Result<()> {
+    use crate::editor::document::PresetDocument;
+    use crate::editor::scene_adapter::SceneInput;
+    use crate::scene::ids::{ExteriorSurroundings, HouseSize, HousingDistrict, ZoneScope};
+    let mut assets = GameAssets::open(crate::tests::fixtures::game_dir())?;
+    for (district, plot_number, size, total) in [
+        (HousingDistrict::Mist, 1, HouseSize::Medium, 192),
+        (HousingDistrict::Empyreum, 60, HouseSize::Large, 510),
+    ] {
+        let mut doc = PresetDocument::default();
+        doc.shell.active_scope = ZoneScope::Exterior;
+        doc.shell.size = size;
+        doc.shell.district = district;
+        doc.exterior
+            .get_or_insert_with(Default::default)
+            .surroundings = ExteriorSurroundings::Ward {
+            district,
+            plot_number,
+        };
+        let scene = Scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
+        assert_eq!(scene.point_lights.len(), total);
+        let mut renderer = Renderer::new(None, 256, 144, &mut assets, &scene)?;
+        let options = RenderOptions {
+            is_indoor: false,
+            enable_sgb_anim: false,
+            eorzea_hour: 12.0,
+            ..Default::default()
+        };
+        for pos in [Vec3::new(0.0, 3.2, 10.5), Vec3::new(14.0, 7.0, 16.0)] {
+            let camera = Camera::look_at(pos, Vec3::new(0.0, 1.0, -3.0));
+            renderer.set_synthetic_elapsed(Some(0.0));
+            renderer.render(&camera, options)?;
+            renderer.finish_gpu()?;
+            let lights = &renderer.scene_gpu.scene_lights;
+            assert_eq!(
+                rank_visible_shadow_candidates(lights, pos, true).len(),
+                MAX_OMNI_SHADOWS
+            );
+            published(&renderer.omni_shadows, lights, pos, true);
+            assert!(renderer.last_draw_calls() > 0);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn graphics_estate_shadows_drain_and_stay_idle_for_120_frames() -> Result<()> {
     let (mut assets, scene) = load_estate()?;
     let mut renderer = Renderer::new(None, 192, 128, &mut assets, &scene)?;

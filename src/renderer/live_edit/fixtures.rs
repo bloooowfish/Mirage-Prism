@@ -5,7 +5,6 @@ use anyhow::Result;
 use glam::Mat4;
 
 use crate::assets::GameAssets;
-use crate::db::StoredHouseInterior;
 use crate::editor::scene_adapter::SceneInput;
 use crate::renderer::Renderer;
 use crate::renderer::batches::build_prepared_batches;
@@ -13,186 +12,15 @@ use crate::renderer::live_edit::handles::{
     BatchKey, BatchMeta, is_wall_or_floor_slot, recompute_batch_bounds, wall_or_floor_category,
 };
 use crate::renderer::live_edit::splice::{
-    GPU_CACHE_SOFT_CAP_TEX_BYTES, SingleBatchSpec, create_prepared_batch, gc_gpu_cache_if_needed,
-    refresh_stats, remove_owner, replace_batch_material, splice_single_object,
+    GPU_CACHE_SOFT_CAP_TEX_BYTES, PreparedBatches, PreparedObject, ResourcePlan,
+    gc_gpu_cache_if_needed, refresh_stats,
 };
 use crate::renderer::scene_gpu::{light_flicker_amplitudes, load_light_gobos};
 use crate::renderer::vfx::VfxLiveIo;
 use crate::scene::Scene;
 use crate::scene::ids::{FixtureSlot, SceneOwner};
 
-fn update_stored_interior_slot(
-    interior: &mut StoredHouseInterior,
-    slot: FixtureSlot,
-    fixture_id: u32,
-    stain: u8,
-) {
-    match slot {
-        FixtureSlot::GroundWalls => interior.ground_walls = fixture_id,
-        FixtureSlot::GroundFloor => interior.ground_floor = fixture_id,
-        FixtureSlot::GroundChandelier => interior.ground_chandelier = fixture_id,
-        FixtureSlot::TopWalls => interior.top_walls = fixture_id,
-        FixtureSlot::TopFloor => interior.top_floor = fixture_id,
-        FixtureSlot::TopChandelier => interior.top_chandelier = fixture_id,
-        FixtureSlot::CellarWalls => interior.cellar_walls = fixture_id,
-        FixtureSlot::CellarFloor => interior.cellar_floor = fixture_id,
-        FixtureSlot::CellarChandelier => interior.cellar_chandelier = fixture_id,
-        FixtureSlot::GrandChandelier => interior.grand_chandelier = fixture_id,
-        FixtureSlot::InteriorWindow => {
-            interior.window_style = fixture_id as u16;
-            interior.window_stain = stain;
-        }
-        FixtureSlot::InteriorDoor => {
-            interior.door_style = fixture_id as u16;
-            interior.door_stain = stain;
-        }
-        FixtureSlot::Exterior(_) => {}
-    }
-}
-
-fn swap_wall_floor_batch_in_place(
-    renderer: &mut Renderer,
-    assets: &mut GameAssets,
-    bi: usize,
-    old_key: &BatchKey,
-    new_key: BatchKey,
-) -> Result<bool> {
-    let device = renderer.gpu.device.clone();
-    let water_refl_bc = renderer.ssr.water_refl_vs_bytecode.clone();
-    let water_caustics_bc = renderer.water_caustics.prism_vs_bytecode().to_vec();
-
-    let (mat, texture_paths) = {
-        let rt = renderer
-            .scene_gpu
-            .live_edit
-            .as_mut()
-            .expect("live_edit active");
-        let Some(mat) = rt
-            .gpu
-            .get_or_load_material_variant(
-                &device,
-                assets,
-                &mut renderer.shaders,
-                &new_key.mtrl_path,
-                new_key.enable_dither,
-                new_key.movable,
-            )?
-            .cloned()
-        else {
-            return Ok(false);
-        };
-        let texture_paths = mat.texture_paths.clone();
-        (mat, texture_paths)
-    };
-
-    let rt = renderer
-        .scene_gpu
-        .live_edit
-        .as_mut()
-        .expect("live_edit active");
-    let mdl = rt
-        .gpu
-        .get_or_load_model(&device, assets, &new_key.mdl_path)?;
-    let spec = SingleBatchSpec {
-        device: &device,
-        shaders: &mut renderer.shaders,
-        mdl,
-        mesh_idx: new_key.mesh_idx,
-        mat,
-        enable_dither: new_key.enable_dither,
-        water_refl_vs_bc: &water_refl_bc,
-        water_caustics_vs_bc: &water_caustics_bc,
-    };
-    replace_batch_material(spec, &mut renderer.scene_gpu.batches[bi])?;
-
-    if rt.index.batch_key_to_idx.get(old_key) == Some(&bi) {
-        rt.index.batch_key_to_idx.remove(old_key);
-    }
-    rt.index.batch_key_to_idx.insert(new_key.clone(), bi);
-    if let Some(Some(meta)) = rt.index.batch_meta.get_mut(bi) {
-        meta.key = new_key;
-        meta.texture_paths = texture_paths;
-    }
-    Ok(true)
-}
-
-fn split_wall_floor_batch_instances(
-    renderer: &mut Renderer,
-    assets: &mut GameAssets,
-    owner: SceneOwner,
-    bi: usize,
-    new_key: BatchKey,
-    default_mtrl_path: String,
-) -> Result<bool> {
-    let dst_bi = if let Some(&existing) = renderer
-        .scene_gpu
-        .live_edit
-        .as_ref()
-        .and_then(|rt| rt.index.batch_key_to_idx.get(&new_key))
-    {
-        existing
-    } else {
-        let device = renderer.gpu.device.clone();
-        let water_refl_bc = renderer.ssr.water_refl_vs_bytecode.clone();
-        let water_caustics_bc = renderer.water_caustics.prism_vs_bytecode().to_vec();
-        let (batch, texture_paths) = {
-            let rt = renderer
-                .scene_gpu
-                .live_edit
-                .as_mut()
-                .expect("live_edit active");
-            let Some(mat) = rt
-                .gpu
-                .get_or_load_material_variant(
-                    &device,
-                    assets,
-                    &mut renderer.shaders,
-                    &new_key.mtrl_path,
-                    new_key.enable_dither,
-                    new_key.movable,
-                )?
-                .cloned()
-            else {
-                return Ok(false);
-            };
-            let texture_paths = mat.texture_paths.clone();
-            let mdl = rt
-                .gpu
-                .get_or_load_model(&device, assets, &new_key.mdl_path)?;
-            let spec = SingleBatchSpec {
-                device: &device,
-                shaders: &mut renderer.shaders,
-                mdl,
-                mesh_idx: new_key.mesh_idx,
-                mat,
-                enable_dither: new_key.enable_dither,
-                water_refl_vs_bc: &water_refl_bc,
-                water_caustics_vs_bc: &water_caustics_bc,
-            };
-            (create_prepared_batch(spec, Vec::new())?, texture_paths)
-        };
-        let meta = BatchMeta {
-            key: new_key,
-            is_bg_change_slot: true,
-            default_mtrl_path,
-            texture_paths,
-        };
-        let cur_len = renderer.scene_gpu.batches.len();
-        let (slot, reused) = renderer
-            .scene_gpu
-            .live_edit
-            .as_mut()
-            .expect("live_edit active")
-            .index
-            .alloc_batch_slot(meta, cur_len);
-        if reused && slot < renderer.scene_gpu.batches.len() {
-            renderer.scene_gpu.batches[slot] = batch;
-        } else {
-            renderer.scene_gpu.batches.push(batch);
-        }
-        slot
-    };
-
+fn move_wall_floor_instances(renderer: &mut Renderer, owner: SceneOwner, bi: usize, dst_bi: usize) {
     let mut matching_refs: Vec<(usize, usize)> = renderer
         .scene_gpu
         .live_edit
@@ -240,49 +68,120 @@ fn split_wall_floor_batch_instances(
         }
     }
     recompute_batch_bounds(&mut scene_gpu.batches[dst_bi]);
-    Ok(true)
 }
 
-fn hot_swap_wall_or_floor(
+fn wall_floor_batches(renderer: &Renderer, owner: SceneOwner) -> Vec<(usize, BatchKey, String)> {
+    let Some(rt) = renderer.scene_gpu.live_edit.as_ref() else {
+        return Vec::new();
+    };
+    let Some(handle) = rt.index.handles.get(&owner) else {
+        return Vec::new();
+    };
+    let mut seen = Vec::new();
+    for iref in &handle.instances {
+        if seen.iter().any(|(bi, _, _)| *bi == iref.batch_idx) {
+            continue;
+        }
+        if let Some(Some(meta)) = rt.index.batch_meta.get(iref.batch_idx)
+            && meta.is_bg_change_slot
+        {
+            seen.push((
+                iref.batch_idx,
+                meta.key.clone(),
+                meta.default_mtrl_path.clone(),
+            ));
+        }
+    }
+    seen
+}
+
+pub(super) struct WallMaterialChange {
+    owner: SceneOwner,
+    override_mtrl: Option<String>,
+}
+
+pub(super) enum PreparedFixture {
+    Material(WallMaterialChange),
+    Mount(Box<PreparedObject>),
+}
+
+pub(super) fn prepare_fixture(
     renderer: &mut Renderer,
     assets: &mut GameAssets,
+    plan: &mut ResourcePlan,
     slot: FixtureSlot,
     fixture_id: u32,
-) -> Result<()> {
+    stain: u8,
+) -> Result<PreparedFixture> {
     let owner = SceneOwner::Fixture(slot);
-    let override_mtrl = if fixture_id == 0 {
-        None
-    } else {
-        wall_or_floor_category(slot).and_then(|cat| assets.interior_fixture_mtrl(fixture_id, cat))
-    };
-
-    let candidate_batches: Vec<(usize, BatchKey, String)> = {
-        let Some(rt) = renderer.scene_gpu.live_edit.as_ref() else {
-            return Ok(());
+    if is_wall_or_floor_slot(slot) {
+        let override_mtrl = if fixture_id == 0 {
+            None
+        } else {
+            Some(
+                wall_or_floor_category(slot)
+                    .and_then(|category| assets.interior_fixture_mtrl(fixture_id, category))
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("No material for {slot:?} fixture {fixture_id}")
+                    })?,
+            )
         };
-        let Some(handle) = rt.index.handles.get(&owner) else {
-            return Ok(());
-        };
-        let mut seen = Vec::new();
-        for iref in &handle.instances {
-            if seen.iter().any(|(bi, _, _)| *bi == iref.batch_idx) {
+        for (_, base, default) in wall_floor_batches(renderer, owner) {
+            let mtrl = override_mtrl.as_ref().unwrap_or(&default);
+            if mtrl.is_empty() {
                 continue;
             }
-            if let Some(Some(meta)) = rt.index.batch_meta.get(iref.batch_idx)
-                && meta.is_bg_change_slot
-            {
-                seen.push((
-                    iref.batch_idx,
-                    meta.key.clone(),
-                    meta.default_mtrl_path.clone(),
-                ));
-            }
+            let key = BatchKey {
+                mtrl_path: mtrl.clone(),
+                ..base
+            };
+            anyhow::ensure!(
+                plan.batches
+                    .prepare(renderer, assets, &key, true, default)?,
+                "Unavailable fixture material {}",
+                key.mtrl_path
+            );
         }
-        seen
-    };
+        return Ok(PreparedFixture::Material(WallMaterialChange {
+            owner,
+            override_mtrl,
+        }));
+    }
+    let rt = renderer
+        .scene_gpu
+        .live_edit
+        .as_mut()
+        .expect("live editing enabled");
+    let built = Scene::build_fixture_mounts(
+        assets,
+        &rt.light_clips,
+        &mut rt.mdl_meta_cache,
+        slot,
+        fixture_id,
+        stain,
+        &rt.fixture_mounts,
+    )?;
+    Ok(PreparedFixture::Mount(Box::new(plan.object(
+        renderer,
+        assets,
+        owner,
+        Mat4::IDENTITY,
+        built,
+        (false, false),
+    )?)))
+}
 
+pub(super) fn publish_wall_material(
+    renderer: &mut Renderer,
+    batches: &PreparedBatches,
+    plan: WallMaterialChange,
+) {
+    let WallMaterialChange {
+        owner,
+        override_mtrl,
+    } = plan;
+    let candidate_batches = wall_floor_batches(renderer, owner);
     let mut changed = false;
-    let mut buckets_dirty = false;
     for (bi, old_key, default_mtrl) in candidate_batches {
         let target_mtrl = override_mtrl
             .clone()
@@ -305,79 +204,20 @@ fn hot_swap_wall_or_floor(
             .is_some_and(|rt| rt.index.batch_key_to_idx.contains_key(&new_key));
 
         if exclusive && !key_taken {
-            if swap_wall_floor_batch_in_place(renderer, assets, bi, &old_key, new_key)? {
-                changed = true;
-                buckets_dirty = true;
-            }
-        } else if split_wall_floor_batch_instances(
-            renderer,
-            assets,
-            owner,
-            bi,
-            new_key,
-            default_mtrl,
-        )? {
-            changed = true;
-            buckets_dirty = true;
+            batches.replace_material(renderer, bi, &old_key, &new_key);
+        } else {
+            let (dst, _) = batches.install(renderer, &new_key);
+            move_wall_floor_instances(renderer, owner, bi, dst);
         }
+        changed = true;
     }
 
     if changed {
-        if let Some(rt) = renderer.scene_gpu.live_edit.as_mut() {
-            rt.gpu.clear_prefetch_cache();
-        }
-        if buckets_dirty {
-            renderer.scratch.invalidate_buckets();
-        }
+        renderer.scratch.invalidate_buckets();
         renderer.scene_gpu.hiz.invalidate();
         renderer.post.reset_history();
         renderer.gtao.reset_history();
-        gc_gpu_cache_if_needed(renderer, GPU_CACHE_SOFT_CAP_TEX_BYTES);
-        refresh_stats(renderer);
     }
-    Ok(())
-}
-
-pub(super) fn apply_set_fixture_style(
-    renderer: &mut Renderer,
-    assets: &mut GameAssets,
-    slot: FixtureSlot,
-    fixture_id: u32,
-    stain: u8,
-) -> Result<()> {
-    if let Some(rt) = renderer.scene_gpu.live_edit.as_mut() {
-        update_stored_interior_slot(&mut rt.interior, slot, fixture_id, stain);
-    } else {
-        return Ok(());
-    }
-
-    if is_wall_or_floor_slot(slot) {
-        return hot_swap_wall_or_floor(renderer, assets, slot, fixture_id);
-    }
-
-    let built = {
-        let rt = renderer
-            .scene_gpu
-            .live_edit
-            .as_mut()
-            .expect("live_edit active");
-        Scene::build_fixture_mounts(
-            assets,
-            &rt.light_clips,
-            &mut rt.mdl_meta_cache,
-            slot,
-            fixture_id,
-            stain,
-            &rt.fixture_mounts,
-        )?
-    };
-    let owner = SceneOwner::Fixture(slot);
-    renderer
-        .scene_gpu
-        .shell_collision
-        .replace_owner(owner, &built.shell_collision);
-    remove_owner(renderer, owner);
-    splice_single_object(renderer, assets, owner, Mat4::IDENTITY, false, built)
 }
 
 pub(super) fn rebuild_shell(
@@ -394,20 +234,19 @@ pub(super) fn rebuild_shell(
 
     let new_cube_paths = scene.env.unique_env_map_paths();
     let old_cube_paths = renderer.scene_gpu.env.unique_env_map_paths();
-    if new_cube_paths != old_cube_paths {
-        let (reflection_srv, reflection_cube_srv, reflection_mapping) =
-            crate::renderer::load_scene_cubemaps(
-                &device,
-                &ctx,
-                assets,
-                &renderer.states.linear_clamp,
-                &new_cube_paths,
-            )?;
-        renderer.scene_gpu.has_cubemap = reflection_mapping.has_cubemap();
-        renderer.scene_gpu.reflection_srv = reflection_srv;
-        renderer.scene_gpu.reflection_cube_srv = reflection_cube_srv;
-        renderer.scene_gpu.reflection_mapping = reflection_mapping;
-    }
+    let cubemaps = if new_cube_paths != old_cube_paths {
+        Some(crate::renderer::load_scene_cubemaps(
+            &device,
+            &ctx,
+            assets,
+            &renderer.states.linear_clamp,
+            &new_cube_paths,
+        )?)
+    } else {
+        None
+    };
+    #[cfg(test)]
+    super::test_failures::check(super::test_failures::FailurePoint::Rebuild)?;
 
     let water_refl_bc = renderer.ssr.water_refl_vs_bytecode.clone();
     let water_caustics_bc = renderer.water_caustics.prism_vs_bytecode().to_vec();
@@ -438,7 +277,7 @@ pub(super) fn rebuild_shell(
     let light_alive = vec![true; scene.point_lights.len()];
     let owner_worlds: HashMap<SceneOwner, Mat4> = scene.owner_worlds.clone();
 
-    {
+    let prepared_vfx = {
         let rt = renderer
             .scene_gpu
             .live_edit
@@ -451,8 +290,8 @@ pub(super) fn rebuild_shell(
         };
         renderer
             .vfx
-            .replace_all_instances(&mut vfx_io, &scene.vfx_instances, &owner_worlds)?;
-    }
+            .prepare_instances(&mut vfx_io, &scene.vfx_instances, 0)?
+    };
 
     let scene_diag = if scene.bounds_min.is_finite() && scene.bounds_max.is_finite() {
         (scene.bounds_max - scene.bounds_min).length()
@@ -474,6 +313,16 @@ pub(super) fn rebuild_shell(
         })
         .unzip();
 
+    renderer.live_device_status()?;
+    renderer
+        .vfx
+        .publish_all_instances(prepared_vfx, &owner_worlds);
+    if let Some((reflection_srv, reflection_cube_srv, mapping)) = cubemaps {
+        renderer.scene_gpu.has_cubemap = mapping.has_cubemap();
+        renderer.scene_gpu.reflection_srv = reflection_srv;
+        renderer.scene_gpu.reflection_cube_srv = reflection_cube_srv;
+        renderer.scene_gpu.reflection_mapping = mapping;
+    }
     renderer.scene_gpu.batches = batches;
     renderer.scene_gpu.scene_lights = scene.point_lights;
     renderer.scene_gpu.light_alive = light_alive;
@@ -520,7 +369,6 @@ pub(super) fn rebuild_shell(
         rt.mdl_meta_cache = scene.mdl_meta_cache;
         rt.light_clips = scene.light_clips;
         rt.fixture_mounts = scene.fixture_mounts;
-        rt.interior = input.interior.clone();
         rt.active_scope = input.scope;
         rt.gpu.clear_prefetch_cache();
     }

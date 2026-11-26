@@ -227,7 +227,7 @@ fn should_skip_ward_layer(layer: &Layer) -> bool {
         return true;
     }
     let name = layer.header.name.value.as_str();
-    name == "BG_018" || name.eq_ignore_ascii_case("bg_2dmap_mask")
+    name.eq_ignore_ascii_case("bg_2dmap_mask")
 }
 
 /// Loads residential ward `terrain.tera` plates and non-house `bg.lgb` surroundings transformed
@@ -397,10 +397,7 @@ fn load_ward_non_sg_instance(
 ) -> Result<()> {
     match &obj.data {
         LayerEntryData::BgPart(bg) => {
-            if !bg.visible
-                || bg.asset_path.value.is_empty()
-                || bg.asset_path.value.contains("env_room")
-            {
+            if !bg.visible || bg.asset_path.value.is_empty() {
                 return Ok(());
             }
             let mut stripped = bg.clone();

@@ -265,10 +265,6 @@ pub(super) fn convert_light(
         return None;
     }
     let pos = (world * Vec4::W).truncate();
-    // Skip underground hidden lights (e.g. env_room around y=-15)
-    if pos.y < -12.0 {
-        return None;
-    }
 
     let c0 = world.x_axis.truncate();
     let c1 = world.y_axis.truncate();

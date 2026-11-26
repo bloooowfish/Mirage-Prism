@@ -135,6 +135,9 @@ impl Renderer {
         show_furniture: bool,
     ) {
         let anim_moved = self.has_moved_animated_opaque_in_frustum(frustum, show_furniture);
+        self.scratch
+            .water_occ
+            .observe_hiz_generation(self.scene_gpu.hiz.generation());
         self.scratch.water_occ.begin_frame(
             &self.gpu.ctx,
             cam_pos,

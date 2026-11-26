@@ -113,6 +113,19 @@ pub(super) fn save_requested(state: &mut WindowState, renderer: &Renderer, scree
     }
 }
 
+pub(super) fn draw(
+    state: &mut WindowState,
+    renderer: &mut Renderer,
+    assets: &mut GameAssets,
+    window: &mut NativeWindow,
+    timing: OverlayFrameTiming,
+    screenshot_dir: &Path,
+) -> Result<()> {
+    renderer.render(&state.camera, state.options)?;
+    save_requested(state, renderer, screenshot_dir);
+    overlay(state, renderer, assets, window, timing)
+}
+
 pub(super) fn overlay(
     state: &mut WindowState,
     renderer: &mut Renderer,
@@ -157,7 +170,7 @@ pub(super) fn overlay(
     let furniture_was_visible = state.options.show_furniture;
     let ui_actions = render_ui_pass(state, renderer, window, dpi_scale, timing)?;
     for &(before, after) in &ui_actions.render_edits {
-        record_user_render_edit(state, before.options, after.options, true);
+        record_user_render_edit(state, renderer, assets, before.options, after.options, true);
         if before.hfov != after.hfov {
             state.settings.camera.hfov_deg = after.hfov;
         }
@@ -348,29 +361,32 @@ fn render_ui_pass(
 
 pub(super) fn record_user_render_edit(
     state: &mut WindowState,
+    renderer: &mut Renderer,
+    assets: &mut GameAssets,
     before: crate::renderer::RenderOptions,
     after: crate::renderer::RenderOptions,
     merge: bool,
 ) {
-    let mut preview = state.editor.preview;
-    if let Some(next) =
-        preview.user_atmosphere_edit(state.editor.session.document.atmosphere, before, after)
+    let mut accepted = after;
+    if !state
+        .editor
+        .edit_atmosphere(renderer, assets, before, after, merge)
     {
-        let now_ms = state.editor.now_ms();
-        if let Err(err) = state.editor.session.set_atmosphere(next, merge, now_ms) {
+        if before.light_level != after.light_level {
             state.options.light_level = before.light_level;
-            state.options.eorzea_hour = before.eorzea_hour;
-            state.options.weather_id = before.weather_id;
-            state.options.enable_housing_ssao = before.enable_housing_ssao;
-            state
-                .editor
-                .show_warning_toast(format!("Atmosphere edit failed: {err}"));
-            crate::launch::record_graphics_edit(&mut state.settings, before, state.options);
-            return;
         }
+        if before.eorzea_hour != after.eorzea_hour {
+            state.options.eorzea_hour = before.eorzea_hour;
+        }
+        if before.weather_id != after.weather_id {
+            state.options.weather_id = before.weather_id;
+        }
+        if before.enable_housing_ssao != after.enable_housing_ssao {
+            state.options.enable_housing_ssao = before.enable_housing_ssao;
+        }
+        accepted.enable_housing_ssao = before.enable_housing_ssao;
     }
-    state.editor.preview = preview;
-    crate::launch::record_graphics_edit(&mut state.settings, before, after);
+    crate::launch::record_graphics_edit(&mut state.settings, before, accepted);
 }
 
 #[cfg(any(debug_assertions, feature = "debug-compare"))]

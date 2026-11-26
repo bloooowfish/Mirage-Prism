@@ -2,6 +2,7 @@ mod apricot;
 mod catalog;
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 mod client;
+mod effect_origin;
 mod environment;
 mod estate;
 mod housing;

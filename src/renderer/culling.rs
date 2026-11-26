@@ -140,6 +140,7 @@ pub struct HiZOcclusion {
     write_idx: usize,
     cpu_depths: Vec<f32>,
     cpu_meta: Option<StagingMeta>,
+    generation: u64,
 }
 
 impl HiZOcclusion {
@@ -225,13 +226,19 @@ impl HiZOcclusion {
             write_idx: 0,
             cpu_depths: vec![0.0; (HIZ_W * HIZ_H) as usize],
             cpu_meta: None,
+            generation: 0,
         })
     }
 
     pub fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         self.cpu_meta = None;
         self.staging_meta[0].pending = false;
         self.staging_meta[1].pending = false;
+    }
+
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Non-blocking poll of the oldest pending staging copy; never stalls the GPU/CPU pipeline.

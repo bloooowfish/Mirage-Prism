@@ -66,6 +66,20 @@ impl EditorRuntime {
     }
 
     fn dispatch_one_command(&mut self, cmd: EditorUiCommand, env: &mut CommandDispatchEnv<'_>) {
+        if !self.scene_ready()
+            && !matches!(
+                cmd,
+                EditorUiCommand::RequestExitApp
+                    | EditorUiCommand::ConfirmQuitApp
+                    | EditorUiCommand::ResolveUnsaved {
+                        action: PendingUnsavedAction::CloseApp,
+                        ..
+                    }
+                    | EditorUiCommand::SavePreset
+            )
+        {
+            return;
+        }
         match cmd {
             EditorUiCommand::SetWorkspaceMode(_)
             | EditorUiCommand::SetTool(_)
@@ -582,36 +596,7 @@ impl EditorRuntime {
                 }
             }
             EditorUiCommand::SavePreset => self.save_active_preset(),
-            EditorUiCommand::SavePresetAs { new_name } => {
-                let lang = self.ui_state.ui_lang;
-                let mut cloned = self.session.document.clone();
-                cloned.meta.id = self.repo.allocate_unique_id(&new_name);
-                cloned.meta.name = new_name;
-                cloned.meta.created_at_unix = now_unix;
-                match self
-                    .repo
-                    .save_with_catalog(&mut cloned, self.catalog.as_deref(), now_unix)
-                {
-                    Ok(_) => {
-                        self.session.document.meta = cloned.meta;
-                        self.session.mark_saved();
-                        let name = self.session.document.meta.name.clone();
-                        let interior = self.session.budget_status(ZoneScope::Interior);
-                        let exterior = self.session.budget_status(ZoneScope::Exterior);
-                        let (msg, is_warning) =
-                            super::format_save_toast(lang, true, &name, interior, exterior);
-                        if is_warning {
-                            self.show_warning_toast(msg);
-                        } else {
-                            self.show_toast(msg);
-                        }
-                    }
-                    Err(err) => {
-                        let lbl = lang.pick("저장 실패", "Save failed", "保存失敗");
-                        self.show_warning_toast(format!("{lbl}: {err}"));
-                    }
-                }
-            }
+            EditorUiCommand::SavePresetAs { new_name } => self.save_preset_as(new_name, now_unix),
             EditorUiCommand::DuplicatePreset(id) => {
                 match self
                     .repo
@@ -700,6 +685,46 @@ impl EditorRuntime {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn save_preset_as(&mut self, new_name: String, now_unix: u64) {
+        let lang = self.ui_state.ui_lang;
+        let mut cloned = self
+            .gesture_checkpoint
+            .as_ref()
+            .unwrap_or(&self.session)
+            .document
+            .clone();
+        cloned.meta.id = self.repo.allocate_unique_id(&new_name);
+        cloned.meta.name = new_name;
+        cloned.meta.created_at_unix = now_unix;
+        match self
+            .repo
+            .save_with_catalog(&mut cloned, self.catalog.as_deref(), now_unix)
+        {
+            Ok(_) => {
+                if let Some(checkpoint) = &mut self.gesture_checkpoint {
+                    checkpoint.document.meta = cloned.meta.clone();
+                    checkpoint.mark_saved();
+                }
+                self.session.document.meta = cloned.meta;
+                self.session.mark_saved();
+                let name = self.session.document.meta.name.clone();
+                let interior = self.session.budget_status(ZoneScope::Interior);
+                let exterior = self.session.budget_status(ZoneScope::Exterior);
+                let (msg, is_warning) =
+                    super::format_save_toast(lang, true, &name, interior, exterior);
+                if is_warning {
+                    self.show_warning_toast(msg);
+                } else {
+                    self.show_toast(msg);
+                }
+            }
+            Err(err) => {
+                let lbl = lang.pick("저장 실패", "Save failed", "保存失敗");
+                self.show_warning_toast(format!("{lbl}: {err}"));
+            }
         }
     }
 
@@ -1016,28 +1041,29 @@ impl EditorRuntime {
             | EditorUiCommand::SetObjectsLocked { .. }
             | EditorUiCommand::UnhideAll => self.handle_object_flag_cmd(cmd, scope, env),
             EditorUiCommand::DeleteObjects(ids) => {
-                let (deleted, skipped, deltas) =
-                    delete_unlocked_objects(&mut self.session, &ids, now_ms);
-                if !deltas.is_empty() {
-                    self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+                let mut counts = (0, 0);
+                if self.edit_scene(env.renderer, env.assets, env.options, |session| {
+                    let (deleted, skipped, deltas) = delete_unlocked_objects(session, &ids, now_ms);
+                    counts = (deleted, skipped);
+                    Ok(deltas)
+                }) {
+                    self.show_delete_toast(counts.0, counts.1);
                 }
-                self.show_delete_toast(deleted, skipped);
             }
             EditorUiCommand::DeleteSelected => {
-                if let Ok((deleted, skipped, deltas)) = self.session.delete_selected(now_ms) {
-                    if !deltas.is_empty() {
-                        self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
-                    }
-                    self.show_delete_toast(deleted, skipped);
+                let mut counts = (0, 0);
+                if self.edit_scene(env.renderer, env.assets, env.options, |session| {
+                    let (deleted, skipped, deltas) = session.delete_selected(now_ms)?;
+                    counts = (deleted, skipped);
+                    Ok(deltas)
+                }) {
+                    self.show_delete_toast(counts.0, counts.1);
                 }
             }
             EditorUiCommand::DuplicateSelected => {
-                match self.session.duplicate_selected([0.25, 0.0, 0.25], now_ms) {
-                    Ok(deltas) => {
-                        self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
-                    }
-                    Err(err) => self.show_toast(format!("복제 실패: {err}")),
-                }
+                self.edit_scene(env.renderer, env.assets, env.options, |session| {
+                    session.duplicate_selected([0.25, 0., 0.25], now_ms)
+                });
             }
             EditorUiCommand::GroupSelected { name } => {
                 let _ = self.session.group_selected(name, now_ms);
@@ -1183,19 +1209,20 @@ impl EditorRuntime {
     ) {
         let scope = self.session.active_scope();
         let now_ms = self.now_ms();
-        if let Ok(deltas) = self.session.history.execute(
-            &mut self.session.document,
-            &self.session.selection,
-            label,
-            merge_key,
-            now_ms,
-            vec![EditOp::SetEditorFlags { scope, entries }],
-        ) {
+        self.edit_scene(env.renderer, env.assets, env.options, |session| {
+            let deltas = session.history.execute(
+                &mut session.document,
+                &session.selection,
+                label,
+                merge_key,
+                now_ms,
+                vec![EditOp::SetEditorFlags { scope, entries }],
+            )?;
             if prune_selection {
-                self.session.selection.prune(&self.session.document, scope);
+                session.selection.prune(&session.document, scope);
             }
-            self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
-        }
+            Ok(deltas)
+        });
     }
 
     fn ungroup_group(&mut self, gid: GroupId, now_ms: u64) {
@@ -1274,17 +1301,18 @@ impl EditorRuntime {
                 entries: patches,
             });
         }
-        if let Ok(deltas) = self.session.history.execute(
-            &mut self.session.document,
-            &self.session.selection,
-            "Toggle group visibility",
-            None,
-            now_ms,
-            ops,
-        ) {
-            self.session.selection.prune(&self.session.document, scope);
-            self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
-        }
+        self.edit_scene(env.renderer, env.assets, env.options, |session| {
+            let deltas = session.history.execute(
+                &mut session.document,
+                &session.selection,
+                "Toggle group visibility",
+                None,
+                now_ms,
+                ops,
+            )?;
+            session.selection.prune(&session.document, scope);
+            Ok(deltas)
+        });
     }
 
     fn toggle_group_locked(&mut self, gid: GroupId, locked: bool, now_ms: u64) {
@@ -1362,20 +1390,10 @@ impl EditorRuntime {
                             .map(|o| (id, o.transform))
                     })
                     .collect();
-                if self
-                    .session
-                    .history
-                    .begin_gesture(label, &self.session.selection)
-                    .is_ok()
-                {
-                    self.active_gesture_ids = editable.clone();
-                    self.active_gesture_initial = initial;
+                if self.begin_transform(env.renderer, env.assets, env.options, label, &editable) {
                     self.prewarm_radii_for_objects(env.renderer, env.assets, scope, &editable);
-                    let d = [SceneDelta::BeginDrag {
-                        scope,
-                        ids: editable,
-                    }];
-                    self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &d);
+                    self.active_gesture_ids = editable;
+                    self.active_gesture_initial = initial;
                 }
             }
             EditorUiCommand::PreviewTransformGesture { entries } => {
@@ -1386,16 +1404,7 @@ impl EditorRuntime {
                 {
                     return;
                 }
-                if let Ok(deltas) = self.session.history.preview_gesture(
-                    &mut self.session.document,
-                    vec![EditOp::SetTransforms {
-                        scope,
-                        entries,
-                        teleport: false,
-                    }],
-                ) {
-                    self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
-                }
+                self.preview_transform(env.renderer, env.assets, env.options, entries);
             }
             EditorUiCommand::CommitTransformGesture | EditorUiCommand::CancelTransformGesture => {
                 let commit = matches!(cmd, EditorUiCommand::CommitTransformGesture);
@@ -1544,17 +1553,22 @@ impl EditorRuntime {
         env: &mut CommandDispatchEnv<'_>,
     ) {
         let now_ms = self.now_ms();
-        let deltas = match cmd {
-            EditorUiCommand::DyeSelected { stain } => self.session.dye_selected(stain, now_ms).ok(),
+        match cmd {
+            EditorUiCommand::DyeSelected { stain } => {
+                self.edit_scene(env.renderer, env.assets, env.options, |session| {
+                    session.dye_selected(stain, now_ms)
+                });
+            }
             EditorUiCommand::SetObjectCustomData {
                 id,
                 material_item_key,
                 sgb_state,
                 object_data,
-            } => self
-                .session
-                .set_custom_data(id, material_item_key, sgb_state, *object_data, now_ms)
-                .ok(),
+            } => {
+                self.edit_scene(env.renderer, env.assets, env.options, |session| {
+                    session.set_custom_data(id, material_item_key, sgb_state, *object_data, now_ms)
+                });
+            }
             EditorUiCommand::SetRenovation { renovation_row_id } => {
                 self.transition_session(env, |session| {
                     let mut shell = session.document.shell.clone();
@@ -1563,7 +1577,6 @@ impl EditorRuntime {
                     fixtures.renovation_row_id = renovation_row_id;
                     session.set_shell_config(shell, Some(fixtures), now_ms)
                 });
-                return;
             }
             EditorUiCommand::SetShellSizeDistrict { size, district } => {
                 self.transition_session(env, |session| {
@@ -1576,22 +1589,26 @@ impl EditorRuntime {
                     shell.territory_override = None;
                     session.set_shell_config(shell, None, now_ms)
                 });
-                return;
             }
             EditorUiCommand::ConfirmHouseSizeReset { size, district } => {
                 self.transition_session(env, |session| {
                     session.reset_for_house_size(size, district, now_ms)
                 });
-                return;
             }
             EditorUiCommand::SetInteriorFixtures { fixtures } => {
-                self.session.set_interior_fixtures(*fixtures, now_ms).ok()
+                self.edit_scene(env.renderer, env.assets, env.options, |session| {
+                    session.set_interior_fixtures(*fixtures, now_ms)
+                });
             }
             EditorUiCommand::SetExteriorFixtures { fixtures } => {
-                self.session.set_exterior_fixtures(*fixtures, now_ms).ok()
+                self.edit_scene(env.renderer, env.assets, env.options, |session| {
+                    session.set_exterior_fixtures(*fixtures, now_ms)
+                });
             }
             EditorUiCommand::SetExteriorEntrance { entrance } => {
-                self.session.set_exterior_entrance(entrance, now_ms).ok()
+                self.edit_scene(env.renderer, env.assets, env.options, |session| {
+                    session.set_exterior_entrance(entrance, now_ms)
+                });
             }
             EditorUiCommand::SetExteriorSurroundings(mut surroundings) => {
                 if let ExteriorSurroundings::Ward {
@@ -1611,14 +1628,11 @@ impl EditorRuntime {
                         *plot_number = first_match.plot_number;
                     }
                 }
-                self.session
-                    .set_exterior_surroundings(surroundings, now_ms)
-                    .ok()
+                self.edit_scene(env.renderer, env.assets, env.options, |session| {
+                    session.set_exterior_surroundings(surroundings, now_ms)
+                });
             }
-            _ => None,
-        };
-        if let Some(deltas) = deltas {
-            self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
+            _ => {}
         }
     }
 

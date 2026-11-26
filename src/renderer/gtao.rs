@@ -25,6 +25,10 @@ use crate::renderer::shaders::compile_hlsl;
 
 const HILBERT_WIDTH: u32 = 64;
 
+#[cfg(test)]
+#[path = "../tests/sqpack/ao_probe.rs"]
+mod ao_probe;
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct ScreenParam {
@@ -55,6 +59,17 @@ pub struct GtaoTargets {
     prev_depth_srv: ID3D11ShaderResourceView,
 }
 
+#[derive(Clone, Copy)]
+enum PreviousDepth {
+    FrameEnd,
+    BeforeWater,
+}
+
+struct AoFrame {
+    index: u32,
+    depth: PreviousDepth,
+}
+
 /// Native FFXIV 7.58 Intel XeGTAO High/Medium + `ScreenSpaceVelocity` + `GtaoTAA` pipeline.
 pub struct GtaoPass {
     cs_velocity: ID3D11ComputeShader,
@@ -72,9 +87,10 @@ pub struct GtaoPass {
     cb_vel_param: ID3D11Buffer,
     screen_cb_dirty: bool,
     last_taa_params: Option<[[f32; 4]; 2]>,
-    prev_depth_is_local: bool,
+    previous_frame: Option<AoFrame>,
     curr_idx: usize,
-    history_valid: bool,
+    #[cfg(test)]
+    bound_temporal_depth: Option<ID3D11ShaderResourceView>,
     targets: GtaoTargets,
 }
 
@@ -153,9 +169,10 @@ impl GtaoPass {
             cb_vel_param,
             screen_cb_dirty: true,
             last_taa_params: None,
-            prev_depth_is_local: false,
+            previous_frame: None,
             curr_idx: 0,
-            history_valid: false,
+            #[cfg(test)]
+            bound_temporal_depth: None,
             targets,
         })
     }
@@ -164,17 +181,15 @@ impl GtaoPass {
         if self.targets.width == width && self.targets.height == height {
             return Ok(());
         }
+        self.reset_history();
         self.targets = GtaoTargets::new(device, width, height)?;
         self.screen_cb_dirty = true;
-        self.prev_depth_is_local = false;
         self.curr_idx = 0;
-        self.history_valid = false;
         Ok(())
     }
 
     pub fn reset_history(&mut self) {
-        self.history_valid = false;
-        self.prev_depth_is_local = false;
+        self.previous_frame = None;
     }
 
     pub fn ao_srv(&self) -> &ID3D11ShaderResourceView {
@@ -287,11 +302,16 @@ impl GtaoPass {
         enable_taa: bool,
         quality: GtaoQuality,
     ) -> Result<()> {
+        // A failed submission cannot be a temporal input, even if retried at the same index.
+        let previous_depth = self
+            .previous_frame
+            .take()
+            .filter(|frame| enable_taa && frame.index.wrapping_add(1) == frame_index)
+            .map(|frame| frame.depth);
         self.dispatch_velocity(ctx, cb_camera, depth_copy_srv, gbuf3_vel_srv)?;
 
         let prev_idx = self.curr_idx;
         let next_idx = 1 - self.curr_idx;
-        self.curr_idx = next_idx;
 
         self.upload_frame_constants(ctx, camera, frame_index, enable_taa, quality)?;
 
@@ -362,11 +382,10 @@ impl GtaoPass {
             self.dispatch_denoise_passes(ctx, point_clamp);
 
             // 5. Temporal accumulation (native GtaoTAA.shcd -> u7) or cold-start RGBA8 pack
-            if enable_taa && self.history_valid {
-                let prev_depth_bind = if self.prev_depth_is_local {
-                    &self.targets.prev_depth_srv
-                } else {
-                    depth_prev_srv
+            if let Some(previous_depth) = previous_depth {
+                let prev_depth_bind = match previous_depth {
+                    PreviousDepth::BeforeWater => &self.targets.prev_depth_srv,
+                    PreviousDepth::FrameEnd => depth_prev_srv,
                 };
                 ctx.CSSetShader(&self.cs_taa, None);
                 ctx.CSSetConstantBuffers(
@@ -382,6 +401,11 @@ impl GtaoPass {
                         Some(depth_copy_srv.clone()),
                         Some(prev_depth_bind.clone()),
                     ]),
+                );
+                #[cfg(test)]
+                ctx.CSGetShaderResources(
+                    4,
+                    Some(std::slice::from_mut(&mut self.bound_temporal_depth)),
                 );
                 ctx.CSSetSamplers(
                     0,
@@ -401,6 +425,10 @@ impl GtaoPass {
                 );
             } else {
                 ctx.CSSetShader(&self.cs_pack, None);
+                #[cfg(test)]
+                {
+                    self.bound_temporal_depth = None;
+                }
                 ctx.CSSetShaderResources(0, Some(&[Some(self.targets.ao_a_srv.clone())]));
                 let pack_uavs = [Some(self.targets.occ_uav[next_idx].clone())];
                 ctx.CSSetUnorderedAccessViews(0, 1, Some(pack_uavs.as_ptr()), None);
@@ -420,8 +448,15 @@ impl GtaoPass {
                 ctx.CopyResource(&self.targets.prev_depth_tex, depth_copy_tex);
             }
         }
-        self.prev_depth_is_local = has_water;
-        self.history_valid = true;
+        self.curr_idx = next_idx;
+        self.previous_frame = Some(AoFrame {
+            index: frame_index,
+            depth: if has_water {
+                PreviousDepth::BeforeWater
+            } else {
+                PreviousDepth::FrameEnd
+            },
+        });
         Ok(())
     }
 

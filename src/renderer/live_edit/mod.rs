@@ -4,6 +4,32 @@ pub(crate) mod pick_cache;
 pub(crate) mod splice;
 pub(crate) mod tier1;
 
+#[cfg(test)]
+#[path = "../../tests/sqpack/gpu_atomic.rs"]
+mod atomic_tests;
+#[cfg(test)]
+pub(crate) mod test_failures {
+    use std::cell::Cell;
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(crate) enum FailurePoint {
+        Delta(usize),
+        BatchLayout,
+        Rebuild,
+    }
+    thread_local! { static NEXT: Cell<Option<FailurePoint>> = const { Cell::new(None) }; }
+    pub(crate) fn fail_next(point: FailurePoint) {
+        NEXT.set(Some(point));
+    }
+    pub(super) fn check(point: FailurePoint) -> anyhow::Result<()> {
+        if NEXT.get() == Some(point) {
+            NEXT.set(None);
+            anyhow::bail!("injected failure at {point:?}");
+        }
+        Ok(())
+    }
+}
+
 use std::collections::HashMap;
 
 use anyhow::Result;
@@ -11,7 +37,6 @@ use glam::{Mat4, Vec3};
 
 use crate::assets::GameAssets;
 use crate::assets::light_clip::LightClipTable;
-use crate::db::StoredHouseInterior;
 use crate::editor::delta::SceneDelta;
 use crate::editor::document::AtmosphereSettings;
 use crate::editor::picking::{
@@ -39,10 +64,28 @@ pub(crate) struct LiveEditRuntime {
     pub(crate) catalog_radius_cache: HashMap<(ZoneScope, u16), f32>,
     pub(crate) light_clips: LightClipTable,
     pub(crate) fixture_mounts: Vec<FixtureMount>,
-    pub(crate) interior: StoredHouseInterior,
     pub(crate) active_scope: ZoneScope,
     pub(crate) pending_atmosphere: Option<AtmosphereSettings>,
     pub(crate) overlay: Option<crate::renderer::editor_overlay::EditorOverlayRenderer>,
+}
+
+#[derive(Debug)]
+struct SceneStateUncertain(windows::core::Error);
+impl std::error::Error for SceneStateUncertain {}
+impl std::fmt::Display for SceneStateUncertain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "live scene device unavailable: {}", self.0)
+    }
+}
+
+pub(crate) fn is_scene_state_uncertain(error: &anyhow::Error) -> bool {
+    error.is::<SceneStateUncertain>()
+}
+
+enum PreparedDelta<'a> {
+    Simple(&'a SceneDelta),
+    Object(Box<splice::PreparedObject>),
+    Fixture(fixtures::PreparedFixture),
 }
 
 impl LiveEditRuntime {
@@ -100,7 +143,6 @@ impl LiveEditRuntime {
             catalog_radius_cache: HashMap::new(),
             light_clips: scene.light_clips.clone(),
             fixture_mounts: scene.fixture_mounts.clone(),
-            interior: StoredHouseInterior::default(),
             active_scope: ZoneScope::Interior,
             pending_atmosphere: None,
             overlay: None,
@@ -282,10 +324,32 @@ impl Renderer {
     }
 
     pub fn rebuild_shell(&mut self, assets: &mut GameAssets, input: &SceneInput) -> Result<()> {
-        fixtures::rebuild_shell(self, assets, input)
+        let result = fixtures::rebuild_shell(self, assets, input);
+        self.finish_live_edit(assets, result)
     }
 
-    /// Applies an ordered batch of Tier 1/2/3 `SceneDelta` mutations against resident GPU state.
+    fn finish_live_edit(&mut self, assets: &mut GameAssets, result: Result<()>) -> Result<()> {
+        result.map_err(|err| {
+            // Pending resources have been dropped; only the published scene protects cache entries.
+            splice::gc_gpu_cache_if_needed(self, splice::GPU_CACHE_SOFT_CAP_TEX_BYTES);
+            assets.trim_raw_cache(64);
+            assets.cap_reader_pool(8);
+            if is_scene_state_uncertain(&err) {
+                return err;
+            }
+            if let Err(status) = self.live_device_status() {
+                err.context(status)
+            } else {
+                err
+            }
+        })
+    }
+
+    fn live_device_status(&self) -> std::result::Result<(), SceneStateUncertain> {
+        // SAFETY: The retained device is valid for this read-only status query.
+        unsafe { self.gpu.device.GetDeviceRemovedReason() }.map_err(SceneStateUncertain)
+    }
+
     pub fn apply_scene_deltas(
         &mut self,
         assets: &mut GameAssets,
@@ -295,23 +359,94 @@ impl Renderer {
         if self.scene_gpu.live_edit.is_none() || deltas.is_empty() {
             return Ok(());
         }
-        // If any delta requires a full warm shell rebuild and `rebuild_input` is supplied,
-        // rebuild once from the authoritative post-mutation `SceneInput`.
         if deltas
             .iter()
-            .any(|d| matches!(d, SceneDelta::RebuildShell { .. }))
-            && let Some(input) = rebuild_input
+            .any(|delta| matches!(delta, SceneDelta::RebuildShell { .. }))
         {
-            return fixtures::rebuild_shell(self, assets, input);
+            let input = rebuild_input.ok_or_else(|| {
+                anyhow::anyhow!("a shell rebuild requires the proposed scene input")
+            })?;
+            return self.rebuild_shell(assets, input);
         }
+        let structural = deltas.iter().any(|delta| {
+            matches!(
+                delta,
+                SceneDelta::AddObject(_)
+                    | SceneDelta::ReplaceObject(_)
+                    | SceneDelta::SetFixtureStyle { .. }
+            )
+        });
+        if !structural {
+            self.live_device_status()?;
+            #[cfg(test)]
+            for i in 1..=deltas.len() {
+                test_failures::check(test_failures::FailurePoint::Delta(i))?;
+            }
+            for delta in deltas {
+                self.publish_simple_delta(assets, delta);
+            }
+            return Ok(());
+        }
+        let result = self.prepare_and_publish(assets, deltas);
+        self.finish_live_edit(assets, result)
+    }
 
+    fn prepare_and_publish(
+        &mut self,
+        assets: &mut GameAssets,
+        deltas: &[SceneDelta],
+    ) -> Result<()> {
+        let mut plan = splice::ResourcePlan::new(self);
+        let mut prepared = Vec::with_capacity(deltas.len());
         for delta in deltas {
-            self.apply_one_delta(assets, delta)?;
+            #[cfg(test)]
+            test_failures::check(test_failures::FailurePoint::Delta(prepared.len() + 1))?;
+            prepared.push(match delta {
+                SceneDelta::AddObject(spec) | SceneDelta::ReplaceObject(spec) => {
+                    PreparedDelta::Object(Box::new(splice::prepare_placed(
+                        self, assets, &mut plan, spec,
+                    )?))
+                }
+                SceneDelta::SetFixtureStyle {
+                    slot,
+                    fixture_id,
+                    stain,
+                } => PreparedDelta::Fixture(fixtures::prepare_fixture(
+                    self,
+                    assets,
+                    &mut plan,
+                    *slot,
+                    *fixture_id,
+                    *stain,
+                )?),
+                other => PreparedDelta::Simple(other),
+            });
         }
+        self.live_device_status()?;
+        for delta in prepared {
+            match delta {
+                PreparedDelta::Simple(delta) => self.publish_simple_delta(assets, delta),
+                PreparedDelta::Object(owner)
+                | PreparedDelta::Fixture(fixtures::PreparedFixture::Mount(owner)) => {
+                    splice::publish_object(self, &plan.batches, *owner)
+                }
+                PreparedDelta::Fixture(fixtures::PreparedFixture::Material(material)) => {
+                    fixtures::publish_wall_material(self, &plan.batches, material)
+                }
+            }
+        }
+        drop(plan);
+        if let Some(rt) = self.scene_gpu.live_edit.as_mut() {
+            rt.gpu.clear_prefetch_cache();
+        }
+        assets.trim_raw_cache(64);
+        assets.cap_reader_pool(8);
+        splice::gc_gpu_cache_if_needed(self, splice::GPU_CACHE_SOFT_CAP_TEX_BYTES);
+        splice::refresh_stats(self);
         Ok(())
     }
 
-    fn apply_one_delta(&mut self, assets: &mut GameAssets, delta: &SceneDelta) -> Result<()> {
+    fn publish_simple_delta(&mut self, assets: &GameAssets, delta: &SceneDelta) {
         match delta {
             SceneDelta::BeginDrag { ids, .. } => tier1::apply_begin_drag(self, ids),
             SceneDelta::EndDrag { ids, .. } => tier1::apply_end_drag(self, ids),
@@ -339,19 +474,16 @@ impl Renderer {
                     rt.pending_atmosphere = Some(*atmo);
                 }
             }
-            SceneDelta::AddObject(spec) => splice::apply_add_object(self, assets, spec)?,
             SceneDelta::RemoveObject { id, .. } => {
                 splice::remove_owner(self, SceneOwner::Placed(*id));
             }
-            SceneDelta::ReplaceObject(spec) => splice::apply_replace_object(self, assets, spec)?,
-            SceneDelta::SetFixtureStyle {
-                slot,
-                fixture_id,
-                stain,
-            } => fixtures::apply_set_fixture_style(self, assets, *slot, *fixture_id, *stain)?,
-            SceneDelta::RebuildShell { .. } => {}
+            SceneDelta::AddObject(_)
+            | SceneDelta::ReplaceObject(_)
+            | SceneDelta::SetFixtureStyle { .. }
+            | SceneDelta::RebuildShell { .. } => {
+                unreachable!("structural deltas are published through their prepared resources")
+            }
         }
-        Ok(())
     }
 
     /// Two-phase CPU raycast returning all deduplicated `PickHit`s sorted nearest-first.

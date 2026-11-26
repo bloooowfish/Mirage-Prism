@@ -230,29 +230,21 @@ impl EditorRuntime {
         if commit && plan.is_none() {
             self.show_placement_failure();
         }
+        let mut pending_attach = self.moved_ids_pending_wall_attach.clone();
         let now = self.now_ms();
-        let result = self.session.finish_placement_gesture(
-            initial,
-            &mut self.moved_ids_pending_wall_attach,
-            plan,
-            now,
-        );
-        let deltas = match result {
-            Ok(deltas) => deltas,
-            Err(error) => {
-                self.show_warning_toast(format!("{error:#}"));
-                let Ok(deltas) = self.session.finish_placement_gesture(
-                    initial,
-                    &mut self.moved_ids_pending_wall_attach,
-                    None,
-                    now,
-                ) else {
-                    return;
-                };
-                deltas
+        let result = self
+            .session
+            .finish_placement_gesture(initial, &mut pending_attach, plan, now)
+            .and_then(|deltas| {
+                self.sync_scene_deltas(&self.session.document, renderer, assets, options, &deltas)
+            });
+        match result {
+            Ok(()) => {
+                self.gesture_checkpoint = None;
+                self.moved_ids_pending_wall_attach = pending_attach;
             }
-        };
-        self.apply_deltas_and_sync(renderer, assets, options, &deltas);
+            Err(error) => self.abandon_transform(renderer, assets, error),
+        }
     }
 
     pub(super) fn show_placement_failure(&mut self) {
@@ -289,20 +281,20 @@ impl EditorRuntime {
             return;
         };
         let now_ms = self.now_ms();
-        if let Ok(deltas) = self.session.history.execute(
-            &mut self.session.document,
-            &self.session.selection,
-            label,
-            merge_key,
-            now_ms,
-            vec![EditOp::SetTransforms {
-                scope,
-                entries,
-                teleport,
-            }],
-        ) {
-            self.apply_deltas_and_sync(env.renderer, env.assets, env.options, &deltas);
-        }
+        self.edit_scene(env.renderer, env.assets, env.options, |session| {
+            session.history.execute(
+                &mut session.document,
+                &session.selection,
+                label,
+                merge_key,
+                now_ms,
+                vec![EditOp::SetTransforms {
+                    scope,
+                    entries,
+                    teleport,
+                }],
+            )
+        });
     }
 
     pub(super) fn resolve_design_spawn_transforms(

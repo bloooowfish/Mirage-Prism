@@ -221,7 +221,7 @@ pub(super) fn pick_nearest_point_lights(
     )
 }
 
-pub(super) fn build_apricot_request(
+pub(in crate::renderer::vfx) fn build_apricot_request(
     desc: &AvfxParticleDesc,
     extra: &VfxExtraTexSrvs,
     dir_light: bool,

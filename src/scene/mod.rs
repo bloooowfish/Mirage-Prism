@@ -1,4 +1,5 @@
 mod builder;
+pub(crate) mod capture_room;
 pub mod collision;
 mod estate;
 pub(crate) mod exterior;
@@ -240,9 +241,12 @@ pub struct DrawItem {
     pub editor_hidden: bool,
     pub anim_seed: u64,
     pub anim_chain: Vec<AnimChainStep>,
-    #[expect(
-        dead_code,
-        reason = "keeps the source layer and furniture instance label in scene diagnostics"
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "keeps the source layer and furniture instance label in scene diagnostics"
+        )
     )]
     pub tag: String,
 }
@@ -312,9 +316,12 @@ pub struct VfxInstance {
     pub asset_path: String,
     pub world: Mat4,
     pub root_world: Mat4,
-    #[expect(
-        dead_code,
-        reason = "records the emitter origin at scene construction alongside its animated transform"
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "records the emitter origin at scene construction alongside its animated transform"
+        )
     )]
     pub position: Vec3,
     pub tint: [f32; 4],
@@ -497,7 +504,13 @@ impl Scene {
         let env = load_zone_environment(assets, &bg_name, &lgb, &lgb_bytes);
         let mut builder = SceneBuilder::new(assets);
         builder.load_light_clips(env.light_clip_path.as_deref(), env.is_indoor_housing);
-        builder.load_territory_lgb(&lgb, &lgb_bytes, &interior, sgb_state)?;
+        builder.load_territory_lgb(
+            &lgb,
+            &lgb_bytes,
+            &interior,
+            sgb_state,
+            capture_room::EffectLayout::territory(env.is_indoor_housing),
+        )?;
 
         let furn_count = if !empty_room {
             if let Some(ed) = &estate_data {
@@ -546,7 +559,13 @@ impl Scene {
         let env = load_zone_environment(assets, &bg_name, &lgb, &lgb_bytes);
         let mut builder = SceneBuilder::new(assets);
         builder.load_light_clips(env.light_clip_path.as_deref(), env.is_indoor_housing);
-        builder.load_territory_lgb(&lgb, &lgb_bytes, &interior, 0)?;
+        builder.load_territory_lgb(
+            &lgb,
+            &lgb_bytes,
+            &interior,
+            0,
+            capture_room::EffectLayout::territory(env.is_indoor_housing),
+        )?;
         builder.load_input_objects(input.scope, &input.objects)?;
 
         let summary = format!(

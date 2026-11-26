@@ -133,6 +133,7 @@ pub struct DebugCompareState {
     pub(super) overlay_split_x: f32,
     pub(super) overlay_diff_gain: f32,
     pub(super) ref_path_input: String,
+    loaded_ref_path: Option<PathBuf>,
     pub(super) ref_status: String,
     pub(super) ref_overlay: RefOverlayPass,
     pub(super) last_copied_at: Option<Instant>,
@@ -167,6 +168,7 @@ impl DebugCompareState {
             overlay_split_x: 0.5,
             overlay_diff_gain: 4.0,
             ref_path_input: String::new(),
+            loaded_ref_path: None,
             ref_status: "미로드 (PNG 파일을 드래그하거나 선택하세요)".to_string(),
             ref_overlay,
             last_copied_at: None,
@@ -182,6 +184,19 @@ impl DebugCompareState {
             state.load_ref_image(device, &ref_path);
         }
         Ok(state)
+    }
+
+    pub(crate) fn restore_graphics(&mut self, device: &ID3D11Device) -> Result<()> {
+        let reload_ref = self.loaded_ref_path.clone();
+        let mode = self.overlay_mode;
+        self.ref_overlay = RefOverlayPass::new(device)?;
+        if let Some(path) = reload_ref {
+            let input = self.ref_path_input.clone();
+            self.load_ref_image(device, &path);
+            self.ref_path_input = input;
+            self.overlay_mode = mode;
+        }
+        Ok(())
     }
 
     pub fn load_ref_image(&mut self, device: &ID3D11Device, path: &Path) {
@@ -205,6 +220,7 @@ impl DebugCompareState {
         self.ref_path_input = path.display().to_string();
         match self.ref_overlay.set_ref_rgba8(device, w, h, rgba) {
             Ok(()) => {
+                self.loaded_ref_path = Some(path.to_path_buf());
                 let name = path
                     .file_name()
                     .and_then(|s| s.to_str())
@@ -223,6 +239,7 @@ impl DebugCompareState {
 
     pub fn clear_ref_image(&mut self) {
         self.ref_overlay.clear_ref();
+        self.loaded_ref_path = None;
         self.overlay_mode = RefOverlayMode::Off;
         self.ref_status = "해제됨".to_string();
     }

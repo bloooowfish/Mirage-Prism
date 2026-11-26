@@ -438,6 +438,7 @@ impl Renderer {
             )?;
             self.gtao.ao_srv().clone()
         } else {
+            self.gtao.reset_history();
             if options.enable_taa {
                 self.gtao.dispatch_velocity(
                     &self.gpu.ctx,

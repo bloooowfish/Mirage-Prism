@@ -2,6 +2,7 @@ use crate::editor::designs::PlacementTarget;
 mod commands;
 mod context;
 mod preset_import;
+mod publication;
 mod recovery;
 mod shell_snap;
 mod viewport;
@@ -149,9 +150,17 @@ impl AutosaveTracker {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(in crate::window) enum SceneRecovery {
+    Rebuild(Instant),
+    ReplaceDevice(Instant),
+}
+
 pub(super) struct EditorRuntime {
     pub(super) preview: crate::launch::PreviewOverrides,
     pub session: EditorSession,
+    pub(in crate::window) recovery: Option<SceneRecovery>,
+    gesture_checkpoint: Option<EditorSession>,
     pub repo: PresetRepository,
     pub design_repo: DesignRepository,
     pub designs: Vec<DesignSummary>,
@@ -226,6 +235,8 @@ impl EditorRuntime {
         Self {
             preview: Default::default(),
             session,
+            recovery: None,
+            gesture_checkpoint: None,
             repo,
             design_repo,
             designs,
@@ -325,7 +336,7 @@ impl EditorRuntime {
             }
         }
         self.autosave.tick(
-            &self.session,
+            self.gesture_checkpoint.as_ref().unwrap_or(&self.session),
             &self.repo,
             self.ui_state.recovery_prompt.is_some(),
         );
@@ -659,21 +670,6 @@ impl EditorRuntime {
         drag_ghosts
     }
 
-    pub(super) fn apply_deltas_and_sync(
-        &mut self,
-        renderer: &mut Renderer,
-        assets: &mut GameAssets,
-        options: &mut RenderOptions,
-        deltas: &[SceneDelta],
-    ) {
-        if let Err(err) =
-            self.sync_scene_deltas(&self.session.document, renderer, assets, options, deltas)
-        {
-            eprintln!("[mirage-prism] live scene delta error: {err:#}");
-            self.show_warning_toast(format!("렌더 업데이트 오류: {err:#}"));
-        }
-    }
-
     fn sync_scene_deltas(
         &self,
         document: &PresetDocument,
@@ -784,13 +780,15 @@ impl EditorRuntime {
             return;
         };
         let mut entries = Vec::new();
+        let mut processed = Vec::new();
         for &id in prev_selected {
             if self.session.selection.contains(id) {
                 continue;
             }
-            if !self.moved_ids_pending_wall_attach.remove(&id) {
+            if !self.moved_ids_pending_wall_attach.contains(&id) {
                 continue;
             }
+            processed.push(id);
             let Some(obj) = self
                 .session
                 .document
@@ -849,23 +847,27 @@ impl EditorRuntime {
                 entries.push((id, next_tf));
             }
         }
-        if entries.is_empty() {
-            return;
+        if !entries.is_empty() {
+            let now = self.now_ms();
+            if !self.edit_scene(renderer, assets, options, |session| {
+                session.history.execute(
+                    &mut session.document,
+                    &session.selection,
+                    "Auto-attach to wall",
+                    None,
+                    now,
+                    vec![EditOp::SetTransforms {
+                        scope: ZoneScope::Interior,
+                        entries,
+                        teleport: false,
+                    }],
+                )
+            }) {
+                return;
+            }
         }
-        let now_ms = self.now_ms();
-        if let Ok(deltas) = self.session.history.execute(
-            &mut self.session.document,
-            &self.session.selection,
-            "Auto-attach to wall",
-            None,
-            now_ms,
-            vec![EditOp::SetTransforms {
-                scope: ZoneScope::Interior,
-                entries,
-                teleport: false,
-            }],
-        ) {
-            self.apply_deltas_and_sync(renderer, assets, options, &deltas);
+        for id in processed {
+            self.moved_ids_pending_wall_attach.remove(&id);
         }
     }
 
@@ -880,13 +882,21 @@ impl EditorRuntime {
         }
         let now_unix = current_unix_seconds();
         let lang = self.ui_state.ui_lang;
+        let confirmed = self
+            .gesture_checkpoint
+            .as_mut()
+            .unwrap_or(&mut self.session);
         match self.repo.save_with_catalog(
-            &mut self.session.document,
+            &mut confirmed.document,
             self.catalog.as_deref(),
             now_unix,
         ) {
             Ok(_) => {
-                self.session.mark_saved();
+                confirmed.mark_saved();
+                if let Some(checkpoint) = &self.gesture_checkpoint {
+                    self.session.document.meta = checkpoint.document.meta.clone();
+                    self.session.mark_saved();
+                }
                 self.autosave.reset(self.session.history.current_revision());
                 if self.report_index_warning(true) {
                     return;
@@ -926,6 +936,9 @@ impl EditorRuntime {
         prefer_previous_view: bool,
         env: &mut CommandDispatchEnv<'_>,
     ) -> bool {
+        if !self.scene_ready() || self.session.history.gesture_active() {
+            return false;
+        }
         self.pending_preset = None;
         let prev_scope = self.session.active_scope();
         let previous = self.session.document.shell.clone();
@@ -939,7 +952,7 @@ impl EditorRuntime {
         let next_scope = doc.shell.active_scope;
         let input = self.preview.scene_input(&doc, true);
         if let Err(err) = env.renderer.rebuild_shell(env.assets, &input) {
-            self.restore_scene_after_failed_preset(env, err);
+            self.reject_scene_edit(err);
             return false;
         }
         if let Some(now) = import_at {
@@ -984,15 +997,7 @@ impl EditorRuntime {
         env: &mut CommandDispatchEnv<'_>,
         error: anyhow::Error,
     ) {
-        let previous = self.preview.scene_input(&self.session.document, true);
-        let message = match env.renderer.rebuild_shell(env.assets, &previous) {
-            Ok(()) => format!("프리셋 불러오기 실패: {error:#}"),
-            Err(restore) => {
-                format!("프리셋 불러오기 실패: {error:#}; 이전 장면 복원 실패: {restore:#}")
-            }
-        };
-        eprintln!("[mirage-prism] {message}");
-        self.show_warning_toast(message);
+        self.restore_confirmed_scene(env.renderer, env.assets, error);
     }
 
     pub(super) fn copy_selected_to_clipboard(&mut self, hwnd: HWND) {
@@ -1038,24 +1043,16 @@ impl EditorRuntime {
         }
         let now_ms = self.now_ms();
         let lang = self.ui_state.ui_lang;
-        match self
-            .session
-            .paste_payload(&payload, [0.25, 0.0, 0.25], now_ms)
-        {
-            Ok(deltas) => {
-                self.apply_deltas_and_sync(renderer, assets, options, &deltas);
-                let count = payload.objects.len();
-                let msg = match lang {
-                    crate::i18n::UiLanguage::Ko => format!("{count}개 붙여넣기 완료"),
-                    crate::i18n::UiLanguage::En => format!("Pasted {count} item(s)"),
-                    crate::i18n::UiLanguage::Ja => format!("{count}個貼り付けました"),
-                };
-                self.show_toast(msg);
-            }
-            Err(err) => {
-                let lbl = lang.pick("붙여넣기 실패", "Paste failed", "貼り付け失敗");
-                self.show_toast(format!("{lbl}: {err}"));
-            }
+        if self.edit_scene(renderer, assets, options, |session| {
+            session.paste_payload(&payload, [0.25, 0.0, 0.25], now_ms)
+        }) {
+            let count = payload.objects.len();
+            let msg = match lang {
+                crate::i18n::UiLanguage::Ko => format!("{count}개 붙여넣기 완료"),
+                crate::i18n::UiLanguage::En => format!("Pasted {count} item(s)"),
+                crate::i18n::UiLanguage::Ja => format!("{count}個貼り付けました"),
+            };
+            self.show_toast(msg);
         }
     }
 
@@ -1273,3 +1270,7 @@ mod tests {
         assert_eq!(stay_int.shell.active_scope, ZoneScope::Interior);
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/sqpack/editor_publication.rs"]
+mod publication_tests;

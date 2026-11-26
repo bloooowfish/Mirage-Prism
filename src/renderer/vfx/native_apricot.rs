@@ -7,7 +7,7 @@ pub use params::{
     pack_apricot_shading_params, pack_apricot_tonemap_param, pack_apricot_uv_transform,
 };
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 use std::sync::Arc;
 
@@ -922,8 +922,20 @@ impl LoadedApricotPackage {
         Ok((pass.vs_index, pass.ps_index))
     }
 
-    pub fn compiled(&self, vs_idx: u32, ps_idx: u32) -> (&CompiledApricotVs, &CompiledApricotPs) {
-        (&self.vs_cache[&vs_idx], &self.ps_cache[&ps_idx])
+    pub fn compiled(
+        &self,
+        vs_idx: u32,
+        ps_idx: u32,
+    ) -> Result<(&CompiledApricotVs, &CompiledApricotPs)> {
+        let vs = self
+            .vs_cache
+            .get(&vs_idx)
+            .with_context(|| format!("{} unprepared VS {vs_idx}", self.path))?;
+        let ps = self
+            .ps_cache
+            .get(&ps_idx)
+            .with_context(|| format!("{} unprepared PS {ps_idx}", self.path))?;
+        Ok((vs, ps))
     }
 }
 
@@ -1261,6 +1273,7 @@ pub struct NativeApricotShaders {
     device: ID3D11Device,
     fast: Arc<FastSqPack>,
     slots: [Option<LoadedApricotPackage>; 6],
+    runtime_failures: HashSet<(ApricotShpkKind, ApricotSceneRequest)>,
     pub dof_mask_rtv: ID3D11RenderTargetView,
     pub dof_mask_srv: ID3D11ShaderResourceView,
     pub dof_lut_srv: ID3D11ShaderResourceView,
@@ -1387,6 +1400,7 @@ impl NativeApricotShaders {
             device: device.clone(),
             fast,
             slots,
+            runtime_failures: HashSet::new(),
             dof_mask_rtv,
             dof_mask_srv,
             dof_lut_srv,
@@ -1416,24 +1430,66 @@ impl NativeApricotShaders {
         })
     }
 
-    pub fn package(&self, kind: ApricotShpkKind) -> &LoadedApricotPackage {
-        self.slots[kind_slot_index(kind)]
+    pub fn package(&self, kind: ApricotShpkKind) -> Result<&LoadedApricotPackage> {
+        let index = kind_slot_index(kind);
+        self.slots[index]
             .as_ref()
-            .expect("Apricot package accessed before package_mut initialization")
+            .with_context(|| format!("Apricot package not prepared: {}", ALL_APRICOT_PATHS[index]))
     }
 
-    pub fn package_mut(&mut self, kind: ApricotShpkKind) -> &mut LoadedApricotPackage {
-        let idx = kind_slot_index(kind);
-        if self.slots[idx].is_none() {
-            let loaded = LoadedApricotPackage::load_from_fast(
+    pub fn package_mut(&mut self, kind: ApricotShpkKind) -> Result<&mut LoadedApricotPackage> {
+        let index = kind_slot_index(kind);
+        if self.slots[index].is_none() {
+            let package = LoadedApricotPackage::load_from_fast(
                 &self.device,
                 &self.fast,
-                ALL_APRICOT_PATHS[idx],
-            )
-            .expect("Lazy Apricot package load failed");
-            self.slots[idx] = Some(loaded);
+                ALL_APRICOT_PATHS[index],
+            )?;
+            self.slots[index] = Some(package);
         }
-        self.slots[idx].as_mut().unwrap()
+        self.slots[index]
+            .as_mut()
+            .context("Apricot package unavailable after loading")
+    }
+
+    pub(super) fn prepare_variant(
+        &mut self,
+        device: &ID3D11Device,
+        kind: ApricotShpkKind,
+        request: ApricotSceneRequest,
+    ) -> Result<(u32, u32)> {
+        let package = self.package_mut(kind)?;
+        let pair = package
+            .resolve_and_compile(device, kind, request)
+            .with_context(|| format!("Preparing {kind:?} Apricot variant {request:?}"))?;
+        package.compiled(pair.0, pair.1)?;
+        self.runtime_failures.remove(&(kind, request));
+        Ok(pair)
+    }
+
+    /// An unanticipated frame-only selector can fail independently of other effects.
+    pub(super) fn variant_for_draw(
+        &mut self,
+        device: &ID3D11Device,
+        kind: ApricotShpkKind,
+        request: ApricotSceneRequest,
+    ) -> Option<(u32, u32)> {
+        if self.runtime_failures.contains(&(kind, request)) {
+            return None;
+        }
+        let index = kind_slot_index(kind);
+        let result = self.slots[index]
+            .as_mut()
+            .with_context(|| format!("Unprepared package {}", ALL_APRICOT_PATHS[index]))
+            .and_then(|pkg| pkg.resolve_and_compile(device, kind, request));
+        match result {
+            Ok(pair) => Some(pair),
+            Err(err) => {
+                self.runtime_failures.insert((kind, request));
+                eprintln!("[mirage-prism] skipping {kind:?} VFX variant {request:?}: {err:#}");
+                None
+            }
+        }
     }
 
     pub fn cb_for_slot(&self, slot: ApricotCbSlot) -> &ID3D11Buffer {
@@ -1542,3 +1598,7 @@ fn create_identity_dof_lut(device: &ID3D11Device) -> Result<ID3D11ShaderResource
     }
     srv.ok_or_else(|| anyhow!("CreateShaderResourceView (dof_lut) returned null"))
 }
+
+#[cfg(test)]
+#[path = "../../tests/sqpack/vfx_preparation.rs"]
+mod preparation_tests;

@@ -15,6 +15,25 @@ use physis::layer::{
     VfxInstanceObject,
 };
 use std::collections::HashMap;
+
+fn checked_effect_root(
+    ctx: &LayerContext<'_>,
+    obj: &InstanceObject,
+    world: Mat4,
+    root: Option<Mat4>,
+) -> Option<Mat4> {
+    let root = root.unwrap_or(world);
+    if world.is_finite() && root.is_finite() {
+        Some(root)
+    } else {
+        eprintln!(
+            "[scene] non-finite effect transform in {} (instance {}, owner {:?})",
+            ctx.inherited.tag_prefix, obj.instance_id, ctx.inherited.owner
+        );
+        None
+    }
+}
+
 impl SceneBuilder<'_> {
     pub(super) fn process_instance(
         &mut self,
@@ -77,9 +96,6 @@ impl SceneBuilder<'_> {
             ..
         } = node;
         let raw_path = bg.asset_path.value.as_str();
-        if raw_path.contains("env_room") {
-            return Ok(());
-        }
         if raw_path.is_empty() {
             if !is_furniture
                 && ctx.inherited.collect_collision
@@ -461,6 +477,9 @@ impl SceneBuilder<'_> {
             .get(&obj.instance_id)
             .copied()
             .unwrap_or([0; 4]);
+        let Some(root) = checked_effect_root(ctx, obj, eval_world, eff_root_world) else {
+            return Ok(());
+        };
         if let Some(mut sl) = convert_light(
             light,
             eval_world,
@@ -479,7 +498,7 @@ impl SceneBuilder<'_> {
             sl.base_light_active = base_light_active;
             sl.visible = eval_light && eval_vis && !ctx.inherited.editor_hidden;
             sl.anim_seed = anim_seed;
-            sl.root_world = eff_root_world.unwrap_or(eval_world);
+            sl.root_world = root;
             sl.anim_chain = child_chain_owned;
             if let Some(ov) = eval_color_ov
                 && ov[3] > 0.0
@@ -550,41 +569,42 @@ impl SceneBuilder<'_> {
         }
         let raw_path = vfx.asset_path.value.as_str();
         if !raw_path.is_empty() {
+            let Some(root) = checked_effect_root(ctx, obj, eval_world, eff_root_world) else {
+                return Ok(());
+            };
             let pos = (eval_world * Vec4::W).truncate();
-            if pos.y >= -12.0 {
-                let tint = if vfx.color.red == 0
-                    && vfx.color.green == 0
-                    && vfx.color.blue == 0
-                    && vfx.color.alpha == 0
-                {
-                    [1.0, 1.0, 1.0, 1.0]
-                } else {
-                    // Keep sqrt (gamma-2) authoring space to match retail apricot_* inputs.
-                    [
-                        f32::from(vfx.color.red) / 255.0,
-                        f32::from(vfx.color.green) / 255.0,
-                        f32::from(vfx.color.blue) / 255.0,
-                        (f32::from(vfx.color.alpha) / 255.0).clamp(0.25, 1.0),
-                    ]
-                };
-                let vfx_hidden = ctx.inherited.editor_hidden || ctx.inherited.vfx_disabled;
-                self.vfx_instances.push(VfxInstance {
-                    asset_path: normalize_path(raw_path),
-                    world: eval_world,
-                    root_world: eff_root_world.unwrap_or(eval_world),
-                    position: pos,
-                    tint,
-                    from_furniture: is_furniture,
-                    owner: ctx.inherited.owner,
-                    is_chandelier,
-                    base_visible: step_base_vis,
-                    base_vfx_active,
-                    visible: eval_active && !vfx_hidden,
-                    editor_hidden: vfx_hidden,
-                    anim_seed,
-                    anim_chain: child_chain_owned,
-                });
-            }
+            let tint = if vfx.color.red == 0
+                && vfx.color.green == 0
+                && vfx.color.blue == 0
+                && vfx.color.alpha == 0
+            {
+                [1.0, 1.0, 1.0, 1.0]
+            } else {
+                // Keep sqrt (gamma-2) authoring space to match retail apricot_* inputs.
+                [
+                    f32::from(vfx.color.red) / 255.0,
+                    f32::from(vfx.color.green) / 255.0,
+                    f32::from(vfx.color.blue) / 255.0,
+                    (f32::from(vfx.color.alpha) / 255.0).clamp(0.25, 1.0),
+                ]
+            };
+            let vfx_hidden = ctx.inherited.editor_hidden || ctx.inherited.vfx_disabled;
+            self.vfx_instances.push(VfxInstance {
+                asset_path: normalize_path(raw_path),
+                world: eval_world,
+                root_world: root,
+                position: pos,
+                tint,
+                from_furniture: is_furniture,
+                owner: ctx.inherited.owner,
+                is_chandelier,
+                base_visible: step_base_vis,
+                base_vfx_active,
+                visible: eval_active && !vfx_hidden,
+                editor_hidden: vfx_hidden,
+                anim_seed,
+                anim_chain: child_chain_owned,
+            });
         }
         Ok(())
     }

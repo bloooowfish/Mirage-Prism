@@ -5,8 +5,6 @@ use windows::Win32::Foundation::HWND;
 
 use super::{EditorRuntime, GhostHoverState, GizmoDragSession};
 use crate::assets::GameAssets;
-use crate::editor::command::EditOp;
-use crate::editor::delta::SceneDelta;
 use crate::editor::document::{Transform3D, normalize_yaw};
 use crate::editor::gizmo::{
     GizmoBasis, hit_test_gizmo_2d, solve_axis_drag, solve_plane_drag, solve_yaw_drag,
@@ -165,7 +163,13 @@ impl EditorRuntime {
                 handle,
                 start_px,
                 tx_id,
-            } => self.begin_gizmo_drag(handle, start_px, tx_id, ctx),
+            } => {
+                self.begin_gizmo_drag(handle, start_px, tx_id, ctx);
+                if self.active_gizmo_drag.is_none() {
+                    self.arbitrator.handle(ArbitrationEvent::CaptureLost);
+                    ctx.drag.end(ctx.hwnd, End::Cancelled);
+                }
+            }
             ArbitrationEffect::UpdateGizmoDrag {
                 handle,
                 cur_px,
@@ -532,19 +536,9 @@ impl EditorRuntime {
         } else {
             "Move furniture"
         };
-        if self
-            .session
-            .history
-            .begin_gesture(label, &self.session.selection)
-            .is_err()
-        {
+        if !self.begin_transform(ctx.renderer, ctx.assets, ctx.options, label, &editable) {
             return;
         }
-        let begin_delta = [SceneDelta::BeginDrag {
-            scope,
-            ids: editable.clone(),
-        }];
-        self.apply_deltas_and_sync(ctx.renderer, ctx.assets, ctx.options, &begin_delta);
         self.prewarm_radii_for_objects(ctx.renderer, ctx.assets, scope, &editable);
 
         self.active_gizmo_drag = Some(GizmoDragSession {
@@ -590,16 +584,9 @@ impl EditorRuntime {
             drag.current_pos_delta = sol.pos_delta;
             sol.entries
         };
-        let scope = self.session.active_scope();
-        if let Ok(deltas) = self.session.history.preview_gesture(
-            &mut self.session.document,
-            vec![EditOp::SetTransforms {
-                scope,
-                entries,
-                teleport: false,
-            }],
-        ) {
-            self.apply_deltas_and_sync(ctx.renderer, ctx.assets, ctx.options, &deltas);
+        self.preview_transform(ctx.renderer, ctx.assets, ctx.options, entries);
+        if self.active_gizmo_drag.is_none() {
+            ctx.drag.end(ctx.hwnd, End::Cancelled);
         }
     }
 
@@ -732,7 +719,7 @@ impl EditorRuntime {
         };
         let now = self.now_ms();
         let scope = self.session.active_scope();
-        let result = match &target {
+        let applied = match &target {
             PlacementTarget::Design(design) => {
                 if let Err(err) = design.require_scope(scope) {
                     self.show_warning_toast(format!("{err:#}"));
@@ -749,9 +736,11 @@ impl EditorRuntime {
                     self.retry_placement(ghost);
                     return;
                 };
-                self.session
-                    .spawn_design_with_transforms(design, &transforms, now)
-                    .map(|(_, _, deltas)| deltas)
+                self.edit_scene(ctx.renderer, ctx.assets, ctx.options, |session| {
+                    session
+                        .spawn_design_with_transforms(design, &transforms, now)
+                        .map(|(_, _, deltas)| deltas)
+                })
             }
             PlacementTarget::Furniture {
                 scope: target_scope,
@@ -773,37 +762,34 @@ impl EditorRuntime {
                     self.retry_placement(ghost);
                     return;
                 };
-                self.session
-                    .spawn_object(*catalog_id, *item_id, transform, now)
-                    .map(|(_, deltas)| deltas)
+                self.edit_scene(ctx.renderer, ctx.assets, ctx.options, |session| {
+                    session
+                        .spawn_object(*catalog_id, *item_id, transform, now)
+                        .map(|(_, deltas)| deltas)
+                })
             }
             PlacementTarget::Furniture { .. } => {
                 self.show_warning_toast("가구의 영역이 바뀌었습니다.");
                 return;
             }
         };
-        match result {
-            Ok(deltas) => {
-                self.apply_deltas_and_sync(ctx.renderer, ctx.assets, ctx.options, &deltas);
-                if let PlacementTarget::Design(design) = target {
-                    let name = design.name;
-                    let n = design.items.len();
-                    let msg = match self.ui_state.ui_lang {
-                        UiLanguage::Ko => format!("디자인 '{name}' 배치됨 ({n}개 · 그룹)"),
-                        UiLanguage::En => format!("Placed design '{name}' ({n} items · Group)"),
-                        UiLanguage::Ja => format!("デザイン「{name}」を配置 ({n}個・グループ)"),
-                    };
-                    self.show_toast(msg);
-                }
-                if !keep_placing {
-                    self.ghost_hover = None;
-                    self.placement_target = None;
-                }
+        if applied {
+            if let PlacementTarget::Design(design) = target {
+                let name = design.name;
+                let n = design.items.len();
+                let msg = match self.ui_state.ui_lang {
+                    UiLanguage::Ko => format!("디자인 '{name}' 배치됨 ({n}개 · 그룹)"),
+                    UiLanguage::En => format!("Placed design '{name}' ({n} items · Group)"),
+                    UiLanguage::Ja => format!("デザイン「{name}」を配置 ({n}個・グループ)"),
+                };
+                self.show_toast(msg);
             }
-            Err(err) => {
-                self.arbitrator.handle(ArbitrationEvent::ArmGhost(ghost));
-                self.show_warning_toast(format!("배치 실패: {err:#}"));
+            if !keep_placing {
+                self.ghost_hover = None;
+                self.placement_target = None;
             }
+        } else {
+            self.arbitrator.handle(ArbitrationEvent::ArmGhost(ghost));
         }
     }
 

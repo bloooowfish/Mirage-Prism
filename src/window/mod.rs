@@ -1,6 +1,7 @@
 mod actions;
 pub(crate) mod arbitration;
 pub(crate) mod clipboard;
+mod device_recovery;
 mod drag;
 mod editor_bridge;
 pub(crate) mod file_dialog;
@@ -241,15 +242,7 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
     let mut display_fps = 60.0;
     let mut display_ms = 16.67;
     loop {
-        window.pump();
-        let (cur_w, cur_h) = window.client_size();
-        state
-            .ui
-            .set_pixels_per_point(cur_w, cur_h, window.dpi_scale());
-        for event in window.messages.take() {
-            actions::apply(&mut state, &window, &mut renderer, &mut assets, event);
-        }
-        window.messages.finish_pointer_dispatch(window.hwnd);
+        dispatch_input(&mut state, &window, &mut renderer, &mut assets);
         if let Some(cmd) = state.pending_window_cmd.take() {
             window.apply_command(cmd);
             state.settings_save_now = true;
@@ -258,17 +251,24 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
             break;
         }
         state.window_active = window.messages.active.get();
-        if let Some((w, h)) = window.messages.resize.take() {
-            renderer.resize(w, h)?;
-            state.editor.last_viewport_size = [w, h];
-        }
         let frame_start = Instant::now();
         let dt = timing.begin(frame_start);
+        device_recovery::retry(&mut state, &window, &mut renderer, &mut assets, frame_start);
         state.editor.tick(&mut assets);
+        if !state.editor.scene_ready() {
+            window.title("Mirage Prism — restoring the last confirmed scene".to_owned());
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            continue;
+        }
+        if let Some((w, h)) = window.messages.resize.take() {
+            let resized = renderer.resize(w, h);
+            if !device_recovery::check_frame_result(&mut state, &renderer, resized)? {
+                continue;
+            }
+            state.editor.last_viewport_size = [w, h];
+        }
         frame::update_input(&mut state, &window, &renderer, dt);
-        renderer.render(&state.camera, state.options)?;
-        frame::save_requested(&mut state, &renderer, &screenshot_dir);
-        frame::overlay(
+        let result = frame::draw(
             &mut state,
             &mut renderer,
             &mut assets,
@@ -278,7 +278,11 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
                 display_fps,
                 display_ms,
             },
-        )?;
+            &screenshot_dir,
+        );
+        if !device_recovery::check_frame_result(&mut state, &renderer, result)? {
+            continue;
+        }
         if let Err(err) = maybe_persist_settings(&mut state, &window, false) {
             eprintln!("[mirage-prism] settings save failed: {err:#}");
             state
@@ -288,7 +292,13 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         if state.quit || window.messages.closing.get() {
             break;
         }
-        renderer.present(false)?;
+        if !state.editor.scene_ready() {
+            continue;
+        }
+        let presented = renderer.present(false);
+        if !device_recovery::check_frame_result(&mut state, &renderer, presented)? {
+            continue;
+        }
         frame::pace(&state, frame_start);
         if let Some((fps, ms)) = timing.take_display() {
             display_fps = fps as f32;
@@ -297,4 +307,23 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         }
     }
     maybe_persist_settings(&mut state, &window, true).context("Saving changed preferences on exit")
+}
+
+fn dispatch_input(
+    state: &mut WindowState,
+    window: &NativeWindow,
+    renderer: &mut Renderer,
+    assets: &mut GameAssets,
+) {
+    window.pump();
+    let (w, h) = window.client_size();
+    state.ui.set_pixels_per_point(w, h, window.dpi_scale());
+    for event in window.messages.take() {
+        if state.editor.scene_ready() {
+            actions::apply(state, window, renderer, assets, event);
+        } else {
+            device_recovery::input(state, window, event);
+        }
+    }
+    window.messages.finish_pointer_dispatch(window.hwnd);
 }

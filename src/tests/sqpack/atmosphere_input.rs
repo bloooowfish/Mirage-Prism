@@ -60,7 +60,7 @@ fn verify_keys(
     }
 }
 
-fn verify_slider(state: &mut WindowState) {
+fn verify_slider(state: &mut WindowState, renderer: &mut Renderer, assets: &mut GameAssets) {
     use crate::ui::panels::{RenderDrawerArgs, RenderDrawerFrame, SyncUiLocks};
     let ctx = egui::Context::default();
     ctx.style_mut(|s| s.animation_time = 0.0);
@@ -135,7 +135,7 @@ fn verify_slider(state: &mut WindowState) {
     assert_ne!(before.light_level, after.light_level, "real slider changed");
     assert_eq!(edits.len(), 1, "one click must produce one authored edit");
     for (old, new) in edits {
-        record_user_render_edit(state, old.options, new.options, true);
+        record_user_render_edit(state, renderer, assets, old.options, new.options, true);
     }
     assert_eq!(
         state.editor.session.document.atmosphere,
@@ -282,7 +282,7 @@ fn stage2_view_keys_and_slider_author_only_their_field_and_preview_frames_stay_c
     assert_eq!(state.editor.session.document.atmosphere, authored);
     assert!(!state.editor.session.is_dirty() && !state.editor.session.history.can_undo());
     verify_keys(&mut state, &window, &mut renderer, &mut assets);
-    verify_slider(&mut state);
+    verify_slider(&mut state, &mut renderer, &mut assets);
     renderer.finish_gpu()?;
     std::fs::remove_dir_all(root)?;
     Ok(())

@@ -243,7 +243,14 @@ fn hotkey(
         let before = state.options;
         let step = if vk.0 == 0xDB { -1.0 } else { 1.0 };
         state.options.eorzea_hour = (before.eorzea_hour + step).rem_euclid(24.0);
-        super::frame::record_user_render_edit(state, before, state.options, repeat);
+        super::frame::record_user_render_edit(
+            state,
+            renderer,
+            assets,
+            before,
+            state.options,
+            repeat,
+        );
         return;
     }
     if repeat {
@@ -325,7 +332,14 @@ fn handle_view_mode_hotkey(
         _ if !mods.ctrl && !mods.alt => {
             let before = state.options;
             apply_view_letter_hotkey(state, vk.0 as u8);
-            super::frame::record_user_render_edit(state, before, state.options, false);
+            super::frame::record_user_render_edit(
+                state,
+                renderer,
+                assets,
+                before,
+                state.options,
+                false,
+            );
         }
         _ => {}
     }
@@ -390,12 +404,13 @@ fn handle_edit_mode_hotkey(
     }
 
     if vk == VK_DELETE || vk == VK_BACK {
-        let now_ms = state.editor.now_ms();
-        if let Ok((_, _, deltas)) = state.editor.session.delete_selected(now_ms) {
-            state
-                .editor
-                .apply_deltas_and_sync(renderer, assets, &mut state.options, &deltas);
-        }
+        super::frame::dispatch_editor_commands(
+            state,
+            window,
+            renderer,
+            assets,
+            vec![crate::ui::editor::EditorUiCommand::DeleteSelected],
+        );
         return;
     }
 
@@ -410,7 +425,6 @@ fn handle_edit_ctrl_shortcut(
     key: u8,
     shift: bool,
 ) {
-    let now_ms = state.editor.now_ms();
     match key {
         b'1' => state.editor.ui_state.toggle_tab(LeftDrawerTab::Presets),
         b'2' => state.editor.ui_state.toggle_tab(LeftDrawerTab::Catalog),
@@ -445,32 +459,29 @@ fn handle_edit_ctrl_shortcut(
             }
         }
         b'F' => state.editor.ui_state.focus_catalog_search(),
-        b'D' => {
-            if let Ok(deltas) = state
-                .editor
-                .session
-                .duplicate_selected([0.25, 0.0, 0.25], now_ms)
-            {
-                state
-                    .editor
-                    .apply_deltas_and_sync(renderer, assets, &mut state.options, &deltas);
-            }
-        }
+        b'D' => super::frame::dispatch_editor_commands(
+            state,
+            window,
+            renderer,
+            assets,
+            vec![crate::ui::editor::EditorUiCommand::DuplicateSelected],
+        ),
         b'C' => state.editor.copy_selected_to_clipboard(window.hwnd),
         b'V' => {
             state
                 .editor
                 .paste_from_clipboard(window.hwnd, renderer, assets, &mut state.options);
         }
-        b'G' if shift => {
-            let _ = state.editor.session.ungroup_selected(now_ms);
-        }
         b'G' => {
-            let n = state.editor.session.document.next_group_id;
-            let _ = state
-                .editor
-                .session
-                .group_selected(format!("Group {n}"), now_ms);
+            let cmd = if shift {
+                crate::ui::editor::EditorUiCommand::UngroupSelected
+            } else {
+                let n = state.editor.session.document.next_group_id;
+                crate::ui::editor::EditorUiCommand::GroupSelected {
+                    name: format!("Group {n}"),
+                }
+            };
+            super::frame::dispatch_editor_commands(state, window, renderer, assets, vec![cmd]);
         }
         b'A' => {
             let scope = state.editor.session.active_scope();
@@ -579,18 +590,11 @@ fn handle_edit_bare_letter(
                 );
             } else {
                 let now_ms = state.editor.now_ms();
-                if let Ok(deltas) = state.editor.session.rotate_selected(
-                    delta,
-                    RotationPivot::SelectionCenter,
-                    now_ms,
-                ) {
-                    state.editor.apply_deltas_and_sync(
-                        renderer,
-                        assets,
-                        &mut state.options,
-                        &deltas,
-                    );
-                }
+                state
+                    .editor
+                    .edit_scene(renderer, assets, &mut state.options, |session| {
+                        session.rotate_selected(delta, RotationPivot::SelectionCenter, now_ms)
+                    });
             }
         }
         b'F' => {

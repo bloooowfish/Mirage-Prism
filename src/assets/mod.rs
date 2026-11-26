@@ -623,6 +623,11 @@ pub struct FastSqPack {
 }
 
 impl FastSqPack {
+    #[cfg(test)]
+    pub(crate) fn without_repositories_for_test(&self) -> Self {
+        Self::new(Path::new("."), &[], self.platform)
+    }
+
     fn new(game_dir: &Path, repositories: &[Repository], platform: Platform) -> Self {
         let repo_names: Vec<String> = repositories.iter().map(|r| r.name.clone()).collect();
         let mut discovered: DiscoveredIndexMap = HashMap::new();

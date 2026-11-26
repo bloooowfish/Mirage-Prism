@@ -27,6 +27,18 @@ pub(crate) struct VfxLiveIo<'a> {
     pub(crate) gpu: &'a mut GpuCache,
 }
 
+/// All parent references are local to these vectors until publication.
+pub(crate) struct PreparedVfxInstances {
+    emitters: SceneEmitters,
+    next_seed: usize,
+}
+
+impl PreparedVfxInstances {
+    pub(crate) fn next_seed_index(&self) -> usize {
+        self.next_seed
+    }
+}
+
 fn update_model_from_eff_world(md: &mut VfxModelDraw, eff_world: Mat4) {
     md.base_world = eff_world * Mat4::from_translation(md.binder_vec) * md.desc.emit_parent;
     md.inst_world = md.base_world * md.static_emit_mat;
@@ -255,20 +267,17 @@ impl VfxRenderer {
         true
     }
 
-    pub(crate) fn add_owner_instances(
+    pub(crate) fn next_seed_index(&self) -> usize {
+        self.next_live_seed_idx
+    }
+
+    pub(crate) fn prepare_instances(
         &mut self,
         io: &mut VfxLiveIo<'_>,
-        owner: SceneOwner,
-        owner_world: Mat4,
         instances: &[VfxInstance],
-    ) -> Result<bool> {
-        if instances.is_empty() {
-            return Ok(false);
-        }
-        let seed_offset = self.next_live_seed_idx;
-        self.next_live_seed_idx = self.next_live_seed_idx.saturating_add(instances.len());
-
-        let mut prepared = SceneEmitters::prepare_with_seed_offset(
+        seed_offset: usize,
+    ) -> Result<PreparedVfxInstances> {
+        let emitters = SceneEmitters::prepare_with_seed_offset(
             io.device,
             io.assets,
             io.gpu,
@@ -276,6 +285,26 @@ impl VfxRenderer {
             &self.white_srv,
             seed_offset,
         )?;
+        emitters.prepare_apricot(&mut self.native_apricot, io.device)?;
+        let next_seed = if emitters.has_draws() {
+            seed_offset.saturating_add(instances.len())
+        } else {
+            seed_offset
+        };
+        Ok(PreparedVfxInstances {
+            emitters,
+            next_seed,
+        })
+    }
+
+    pub(crate) fn publish_owner_instances(
+        &mut self,
+        owner: SceneOwner,
+        owner_world: Mat4,
+        prepared: PreparedVfxInstances,
+    ) -> bool {
+        self.next_live_seed_idx = prepared.next_seed;
+        let mut prepared = prepared.emitters;
         let inv_owner = safe_inverse(owner_world);
 
         let mut anim_remap = Vec::with_capacity(prepared.parent_anims.len());
@@ -324,35 +353,26 @@ impl VfxRenderer {
             );
             self.refresh_live_metadata();
             self.last_parent_anim_eval = None;
-            return Ok(true);
+            return true;
         }
-        Ok(false)
+        false
     }
 
-    pub(crate) fn replace_all_instances(
+    pub(crate) fn publish_all_instances(
         &mut self,
-        io: &mut VfxLiveIo<'_>,
-        instances: &[VfxInstance],
+        prepared: PreparedVfxInstances,
         owner_worlds: &HashMap<SceneOwner, Mat4>,
-    ) -> Result<()> {
-        let prepared = SceneEmitters::prepare_with_seed_offset(
-            io.device,
-            io.assets,
-            io.gpu,
-            instances,
-            &self.white_srv,
-            0,
-        )?;
+    ) {
+        self.next_live_seed_idx = prepared.next_seed;
+        let prepared = prepared.emitters;
         self.parent_anims = prepared.parent_anims;
         self.free_parent_anims.clear();
         self.model_draws = prepared.model_draws;
         self.quad_emitters = prepared.quad_emitters;
         self.decal_draws = prepared.decal_draws;
-        self.next_live_seed_idx = instances.len();
         self.last_parent_anim_eval = None;
         self.init_live_owner_index(owner_worlds);
         self.refresh_live_metadata();
-        Ok(())
     }
 
     pub(crate) fn collect_active_texture_paths(&self, out: &mut HashSet<String>) {

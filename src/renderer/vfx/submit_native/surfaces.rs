@@ -81,14 +81,16 @@ impl VfxRenderer {
                     false,
                 )?;
                 let req = build_apricot_request(&em.desc, &em.extra, false, 0, false);
-                let (vs_idx, ps_idx) = self
-                    .native_apricot
-                    .package_mut(ApricotShpkKind::Powder)
-                    .resolve_and_compile(device, ApricotShpkKind::Powder, req)?;
+                let Some((vs_idx, ps_idx)) =
+                    self.native_apricot
+                        .variant_for_draw(device, ApricotShpkKind::Powder, req)
+                else {
+                    continue;
+                };
                 let (vs, ps) = self
                     .native_apricot
-                    .package(ApricotShpkKind::Powder)
-                    .compiled(vs_idx, ps_idx);
+                    .package(ApricotShpkKind::Powder)?
+                    .compiled(vs_idx, ps_idx)?;
                 bind_apricot_shader_and_resources(
                     ctx,
                     &self.native_apricot,
@@ -176,14 +178,16 @@ impl VfxRenderer {
                     false,
                 )?;
                 let req = build_apricot_request(&em.desc, &em.extra, false, 0, true);
-                let (vs_idx, ps_idx) = self
-                    .native_apricot
-                    .package_mut(ApricotShpkKind::Shape)
-                    .resolve_and_compile(device, ApricotShpkKind::Shape, req)?;
+                let Some((vs_idx, ps_idx)) =
+                    self.native_apricot
+                        .variant_for_draw(device, ApricotShpkKind::Shape, req)
+                else {
+                    continue;
+                };
                 let (vs, ps) = self
                     .native_apricot
-                    .package(ApricotShpkKind::Shape)
-                    .compiled(vs_idx, ps_idx);
+                    .package(ApricotShpkKind::Shape)?
+                    .compiled(vs_idx, ps_idx)?;
                 bind_apricot_shader_and_resources(
                     ctx,
                     &self.native_apricot,
@@ -292,14 +296,16 @@ impl VfxRenderer {
                     &pack_apricot_decal_specific([1.0, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0]),
                 )?;
                 let req = build_apricot_request(&dd.desc, &dd.extra, false, 0, false);
-                let (vs_idx, ps_idx) = self
-                    .native_apricot
-                    .package_mut(ApricotShpkKind::Decal)
-                    .resolve_and_compile(device, ApricotShpkKind::Decal, req)?;
+                let Some((vs_idx, ps_idx)) =
+                    self.native_apricot
+                        .variant_for_draw(device, ApricotShpkKind::Decal, req)
+                else {
+                    continue;
+                };
                 let (vs, ps) = self
                     .native_apricot
-                    .package(ApricotShpkKind::Decal)
-                    .compiled(vs_idx, ps_idx);
+                    .package(ApricotShpkKind::Decal)?
+                    .compiled(vs_idx, ps_idx)?;
                 bind_apricot_shader_and_resources(
                     ctx,
                     &self.native_apricot,

@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use glam::{Mat4, Vec3};
@@ -19,10 +19,10 @@ use crate::renderer::omni_shadow::local_shadow_two_sided;
 use crate::renderer::scene_gpu::compute_light_flicker_amp;
 use crate::renderer::shaders::ShaderCache;
 use crate::renderer::types::{BatchInstance, PreparedBatch};
-use crate::renderer::vfx::VfxLiveIo;
+use crate::renderer::vfx::{PreparedVfxInstances, VfxLiveIo};
 use crate::scene::ids::SceneOwner;
 use crate::scene::{DrawItem, MdlQuickMeta, Scene, SceneLight, SingleObjectScene, VfxInstance};
-use windows::Win32::Graphics::Direct3D11::ID3D11Device;
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11ShaderResourceView};
 
 /// Soft VRAM texture cache cap (256 MiB) for path-based LRU GC during live editing.
 pub(super) const GPU_CACHE_SOFT_CAP_TEX_BYTES: usize = 256 * 1024 * 1024;
@@ -53,6 +53,8 @@ pub(super) fn create_prepared_batch(
         water_caustics_vs_bc,
     } = spec;
     let mesh = &mdl.meshes[mesh_idx];
+    #[cfg(test)]
+    super::test_failures::check(super::test_failures::FailurePoint::BatchLayout)?;
     let layout =
         shaders.get_or_create_input_layout(device, &mat.shpk_path, mat.vs_index, &mesh.elements)?;
     let shadow_layout = shaders.get_or_create_shadow_input_layout(device, &mesh.elements)?;
@@ -152,15 +154,6 @@ pub(super) fn create_prepared_batch(
     };
     recompute_batch_bounds(&mut batch);
     Ok(batch)
-}
-
-pub(super) fn replace_batch_material(
-    spec: SingleBatchSpec<'_>,
-    batch: &mut PreparedBatch,
-) -> Result<()> {
-    let existing_instances = std::mem::take(&mut batch.instances);
-    *batch = create_prepared_batch(spec, existing_instances)?;
-    Ok(())
 }
 
 pub(super) fn refresh_stats(renderer: &mut Renderer) {
@@ -346,16 +339,15 @@ struct SpliceOwnerCtx {
 
 fn splice_lights(
     renderer: &mut Renderer,
-    assets: &mut GameAssets,
+    gobos: Vec<Option<ID3D11ShaderResourceView>>,
     ctx: SpliceOwnerCtx,
     lights: Vec<SceneLight>,
     vfx_instances: &[VfxInstance],
 ) -> (Vec<usize>, Vec<LightRef>) {
     let mut light_remap = Vec::with_capacity(lights.len());
     let mut light_refs = Vec::with_capacity(lights.len());
-    let device = renderer.gpu.device.clone();
 
-    for mut light in lights {
+    for (mut light, gobo_srv) in lights.into_iter().zip(gobos) {
         light.owner = ctx.owner;
         if light.owner_furniture_id.is_none() {
             light.owner_furniture_id = ctx.owner_furn_id;
@@ -369,19 +361,12 @@ fn splice_lights(
         let flicker = compute_light_flicker_amp(&light, vfx_instances);
         let is_anim = !light.anim_chain.is_empty();
 
-        let (li, reused, gobo_srv) = {
-            let scene_gpu = &mut renderer.scene_gpu;
-            let rt = scene_gpu
-                .live_edit
-                .as_mut()
-                .expect("live_edit active during splice");
-            let gobo_srv = light
-                .texture_path
-                .as_deref()
-                .and_then(|p| rt.gpu.get_or_load_texture(&device, assets, p).ok());
-            let (li, reused) = rt.index.alloc_light_slot(&mut scene_gpu.light_alive);
-            (li, reused, gobo_srv)
-        };
+        let scene_gpu = &mut renderer.scene_gpu;
+        let rt = scene_gpu
+            .live_edit
+            .as_mut()
+            .expect("live edit during publication");
+        let (li, reused) = rt.index.alloc_light_slot(&mut scene_gpu.light_alive);
 
         if reused && li < renderer.scene_gpu.scene_lights.len() {
             renderer.scene_gpu.scene_lights[li] = light;
@@ -476,92 +461,134 @@ fn make_batch_instance(
     }
 }
 
-fn ensure_batch_for_key(
-    renderer: &mut Renderer,
-    assets: &mut GameAssets,
-    key: &BatchKey,
-    is_bg_change_slot: bool,
-    default_mtrl_path: String,
-) -> Result<Option<(usize, bool)>> {
-    if let Some(&bi) = renderer
-        .scene_gpu
-        .live_edit
-        .as_ref()
-        .and_then(|rt| rt.index.batch_key_to_idx.get(key))
-    {
-        return Ok(Some((bi, false)));
+#[derive(Default)]
+pub(super) struct PreparedBatches {
+    // Each template has zero instances. Keys, rather than slots, survive preceding edits in the same transaction.
+    templates: HashMap<BatchKey, (PreparedBatch, BatchMeta)>,
+}
+
+impl PreparedBatches {
+    pub(super) fn prepare(
+        &mut self,
+        renderer: &mut Renderer,
+        assets: &mut GameAssets,
+        key: &BatchKey,
+        is_bg_change_slot: bool,
+        default_mtrl_path: String,
+    ) -> Result<bool> {
+        if self.templates.contains_key(key) {
+            return Ok(true);
+        }
+        let device = renderer.gpu.device.clone();
+        let water_refl_bc = &renderer.ssr.water_refl_vs_bytecode;
+        let water_caustics_bc = renderer.water_caustics.prism_vs_bytecode();
+
+        let (batch, texture_paths) = {
+            let rt = renderer
+                .scene_gpu
+                .live_edit
+                .as_mut()
+                .expect("live_edit active");
+            let Some(mat) = rt
+                .gpu
+                .get_or_load_material_variant(
+                    &device,
+                    assets,
+                    &mut renderer.shaders,
+                    &key.mtrl_path,
+                    key.enable_dither,
+                    key.movable,
+                )?
+                .cloned()
+            else {
+                return Ok(false);
+            };
+            let texture_paths = mat.texture_paths.clone();
+            let mdl = rt.gpu.get_or_load_model(&device, assets, &key.mdl_path)?;
+            let spec = SingleBatchSpec {
+                device: &device,
+                shaders: &mut renderer.shaders,
+                mdl,
+                mesh_idx: key.mesh_idx,
+                mat,
+                enable_dither: key.enable_dither,
+                water_refl_vs_bc: water_refl_bc,
+                water_caustics_vs_bc: water_caustics_bc,
+            };
+            (create_prepared_batch(spec, Vec::new())?, texture_paths)
+        };
+
+        let meta = BatchMeta {
+            key: key.clone(),
+            is_bg_change_slot,
+            default_mtrl_path,
+            texture_paths,
+        };
+        self.templates.insert(key.clone(), (batch, meta));
+        Ok(true)
     }
 
-    let device = renderer.gpu.device.clone();
-    let water_refl_bc = renderer.ssr.water_refl_vs_bytecode.clone();
-    let water_caustics_bc = renderer.water_caustics.prism_vs_bytecode().to_vec();
+    pub(super) fn install(&self, renderer: &mut Renderer, key: &BatchKey) -> (usize, bool) {
+        if let Some(&idx) = renderer
+            .scene_gpu
+            .live_edit
+            .as_ref()
+            .and_then(|rt| rt.index.batch_key_to_idx.get(key))
+        {
+            return (idx, false);
+        }
+        let (batch, meta) = self.templates[key].clone();
+        let current_len = renderer.scene_gpu.batches.len();
+        let (batch_idx, reused) = renderer
+            .scene_gpu
+            .live_edit
+            .as_mut()
+            .expect("live_edit active")
+            .index
+            .alloc_batch_slot(meta, current_len);
+        if reused && batch_idx < renderer.scene_gpu.batches.len() {
+            renderer.scene_gpu.batches[batch_idx] = batch;
+        } else {
+            renderer.scene_gpu.batches.push(batch);
+        }
+        (batch_idx, true)
+    }
 
-    let (batch, texture_paths) = {
+    pub(super) fn replace_material(
+        &self,
+        renderer: &mut Renderer,
+        bi: usize,
+        old: &BatchKey,
+        new: &BatchKey,
+    ) {
+        let (mut batch, meta) = self.templates[new].clone();
+        batch.instances = std::mem::take(&mut renderer.scene_gpu.batches[bi].instances);
+        recompute_batch_bounds(&mut batch);
+        renderer.scene_gpu.batches[bi] = batch;
         let rt = renderer
             .scene_gpu
             .live_edit
             .as_mut()
-            .expect("live_edit active");
-        let Some(mat) = rt
-            .gpu
-            .get_or_load_material_variant(
-                &device,
-                assets,
-                &mut renderer.shaders,
-                &key.mtrl_path,
-                key.enable_dither,
-                key.movable,
-            )?
-            .cloned()
-        else {
-            return Ok(None);
-        };
-        let texture_paths = mat.texture_paths.clone();
-        let mdl = rt.gpu.get_or_load_model(&device, assets, &key.mdl_path)?;
-        let spec = SingleBatchSpec {
-            device: &device,
-            shaders: &mut renderer.shaders,
-            mdl,
-            mesh_idx: key.mesh_idx,
-            mat,
-            enable_dither: key.enable_dither,
-            water_refl_vs_bc: &water_refl_bc,
-            water_caustics_vs_bc: &water_caustics_bc,
-        };
-        (create_prepared_batch(spec, Vec::new())?, texture_paths)
-    };
-
-    let meta = BatchMeta {
-        key: key.clone(),
-        is_bg_change_slot,
-        default_mtrl_path,
-        texture_paths,
-    };
-    let current_len = renderer.scene_gpu.batches.len();
-    let (batch_idx, reused) = renderer
-        .scene_gpu
-        .live_edit
-        .as_mut()
-        .expect("live_edit active")
-        .index
-        .alloc_batch_slot(meta, current_len);
-    if reused && batch_idx < renderer.scene_gpu.batches.len() {
-        renderer.scene_gpu.batches[batch_idx] = batch;
-    } else {
-        renderer.scene_gpu.batches.push(batch);
+            .expect("live edit during publication");
+        rt.index.batch_key_to_idx.remove(old);
+        rt.index.batch_key_to_idx.insert(new.clone(), bi);
+        rt.index.batch_meta[bi] = Some(meta);
     }
-    Ok(Some((batch_idx, true)))
 }
 
-fn splice_draw_items(
+struct PreparedMesh {
+    item: usize,
+    key: BatchKey,
+    local_bounds: Option<(Vec3, Vec3)>,
+}
+
+fn prepare_meshes(
     renderer: &mut Renderer,
     assets: &mut GameAssets,
-    ctx: SpliceOwnerCtx,
     draw_items: &[DrawItem],
-    light_remap: &[usize],
-    instances_out: &mut Vec<InstanceRef>,
-) -> Result<bool> {
-    let mut buckets_dirty = false;
+    batches: &mut PreparedBatches,
+) -> Result<Vec<PreparedMesh>> {
+    let mut meshes = Vec::new();
     let device = renderer.gpu.device.clone();
     let scene_diag = renderer
         .scene_gpu
@@ -569,7 +596,7 @@ fn splice_draw_items(
         .as_ref()
         .map_or(100.0, |rt| rt.index.scene_diag);
 
-    for item in draw_items {
+    for (item_index, item) in draw_items.iter().enumerate() {
         let mesh_metas: Vec<(usize, u16)> = {
             let rt = renderer
                 .scene_gpu
@@ -595,10 +622,6 @@ fn splice_draw_items(
                     && (m.bounds_max - m.bounds_min).length_squared() >= 1e-4)
                     .then_some((m.bounds_min, m.bounds_max))
             });
-        let shaft_light = item
-            .shaft_light
-            .and_then(|local_li| light_remap.get(local_li).copied());
-
         for (mi, mat_idx) in mesh_metas {
             let resolved = {
                 let rt = renderer
@@ -630,62 +653,173 @@ fn splice_draw_items(
                 enable_dither,
                 movable,
             };
-            let Some((batch_idx, created_batch)) =
-                ensure_batch_for_key(renderer, assets, &key, is_bg_change_slot, default_mtrl_path)?
-            else {
-                continue;
-            };
-            if created_batch {
-                buckets_dirty = true;
+            if batches.prepare(renderer, assets, &key, is_bg_change_slot, default_mtrl_path)? {
+                meshes.push(PreparedMesh {
+                    item: item_index,
+                    key,
+                    local_bounds,
+                });
             }
-            let mut inst = make_batch_instance(
-                item,
-                ctx.owner,
-                ctx.owner_furn_id,
-                ctx.hidden,
-                shaft_light,
-                local_bounds,
-            );
-            let batch = &mut renderer.scene_gpu.batches[batch_idx];
-            if batch.is_lightshaft {
-                inst.aabb_min -= Vec3::splat(4.5);
-                inst.aabb_max += Vec3::splat(4.5);
-            }
-            let needs_anim = !inst.anim_chain.is_empty() || inst.object_behavior.is_some();
-            let inst_idx = batch.instances.len();
-            if needs_anim {
-                let anim_slot = renderer.scene_gpu.animated_batch_instances.len();
-                renderer
-                    .scene_gpu
-                    .animated_batch_instances
-                    .push((batch_idx, inst_idx));
-                inst.anim_list_slot = Some(anim_slot);
-                if !renderer.scene_gpu.animated_batches.contains(&batch_idx) {
-                    renderer.scene_gpu.animated_batches.push(batch_idx);
-                }
-            }
-            batch.instances.push(inst);
-            recompute_batch_bounds(batch);
-            instances_out.push(InstanceRef {
-                batch_idx,
-                inst_idx,
-                local_in_owner: ctx.inv_owner * item.world,
-                local_root_in_owner: ctx.inv_owner * item.root_world,
-                default_stain_linear: item.default_stain_linear,
-            });
         }
     }
-    Ok(buckets_dirty)
+    Ok(meshes)
 }
 
-pub(super) fn splice_single_object(
+fn publish_meshes(
     renderer: &mut Renderer,
-    assets: &mut GameAssets,
+    batches: &PreparedBatches,
+    ctx: SpliceOwnerCtx,
+    draw_items: &[DrawItem],
+    meshes: Vec<PreparedMesh>,
+    light_remap: &[usize],
+    instances_out: &mut Vec<InstanceRef>,
+) -> bool {
+    let mut buckets_dirty = false;
+    for mesh in meshes {
+        let item = &draw_items[mesh.item];
+        let local_bounds = mesh.local_bounds;
+        let shaft_light = item
+            .shaft_light
+            .and_then(|index| light_remap.get(index).copied());
+        let (batch_idx, created) = batches.install(renderer, &mesh.key);
+        buckets_dirty |= created;
+        let mut inst = make_batch_instance(
+            item,
+            ctx.owner,
+            ctx.owner_furn_id,
+            ctx.hidden,
+            shaft_light,
+            local_bounds,
+        );
+        let batch = &mut renderer.scene_gpu.batches[batch_idx];
+        if batch.is_lightshaft {
+            inst.aabb_min -= Vec3::splat(4.5);
+            inst.aabb_max += Vec3::splat(4.5);
+        }
+        let needs_anim = !inst.anim_chain.is_empty() || inst.object_behavior.is_some();
+        let inst_idx = batch.instances.len();
+        if needs_anim {
+            let anim_slot = renderer.scene_gpu.animated_batch_instances.len();
+            renderer
+                .scene_gpu
+                .animated_batch_instances
+                .push((batch_idx, inst_idx));
+            inst.anim_list_slot = Some(anim_slot);
+            if !renderer.scene_gpu.animated_batches.contains(&batch_idx) {
+                renderer.scene_gpu.animated_batches.push(batch_idx);
+            }
+        }
+        batch.instances.push(inst);
+        recompute_batch_bounds(batch);
+        instances_out.push(InstanceRef {
+            batch_idx,
+            inst_idx,
+            local_in_owner: ctx.inv_owner * item.world,
+            local_root_in_owner: ctx.inv_owner * item.root_world,
+            default_stain_linear: item.default_stain_linear,
+        });
+    }
+    buckets_dirty
+}
+pub(super) struct PreparedObject {
     owner: SceneOwner,
-    owner_world: Mat4,
+    world: Mat4,
     hidden: bool,
+    vfx_disabled: bool,
     built: SingleObjectScene,
-) -> Result<()> {
+    meshes: Vec<PreparedMesh>,
+    gobos: Vec<Option<ID3D11ShaderResourceView>>,
+    vfx: Option<PreparedVfxInstances>,
+}
+
+pub(super) struct ResourcePlan {
+    pub(super) batches: PreparedBatches,
+    next_seed: usize,
+}
+
+impl ResourcePlan {
+    pub(super) fn new(renderer: &Renderer) -> Self {
+        Self {
+            batches: PreparedBatches::default(),
+            next_seed: renderer.vfx.next_seed_index(),
+        }
+    }
+
+    pub(super) fn object(
+        &mut self,
+        renderer: &mut Renderer,
+        assets: &mut GameAssets,
+        owner: SceneOwner,
+        world: Mat4,
+        built: SingleObjectScene,
+        flags: (bool, bool),
+    ) -> Result<PreparedObject> {
+        let meshes = prepare_meshes(renderer, assets, &built.draw_items, &mut self.batches)?;
+        let rt = renderer
+            .scene_gpu
+            .live_edit
+            .as_mut()
+            .expect("live editing enabled");
+        let device = &renderer.gpu.device;
+        let gobos = built
+            .point_lights
+            .iter()
+            .map(|l| {
+                l.texture_path
+                    .as_deref()
+                    .and_then(|p| rt.gpu.get_or_load_texture(device, assets, p).ok())
+            })
+            .collect();
+        let vfx = if built.vfx_instances.is_empty() {
+            None
+        } else {
+            let mut io = VfxLiveIo {
+                device,
+                assets,
+                gpu: &mut rt.gpu,
+            };
+            let vfx =
+                renderer
+                    .vfx
+                    .prepare_instances(&mut io, &built.vfx_instances, self.next_seed)?;
+            self.next_seed = vfx.next_seed_index();
+            Some(vfx)
+        };
+        Ok(PreparedObject {
+            owner,
+            world,
+            hidden: flags.0,
+            vfx_disabled: flags.1,
+            built,
+            meshes,
+            gobos,
+            vfx,
+        })
+    }
+}
+
+pub(super) fn publish_object(
+    renderer: &mut Renderer,
+    batches: &PreparedBatches,
+    obj: PreparedObject,
+) {
+    let PreparedObject {
+        owner,
+        world: owner_world,
+        hidden,
+        vfx_disabled,
+        built,
+        meshes,
+        gobos,
+        vfx,
+    } = obj;
+    remove_owner(renderer, owner);
+    if matches!(owner, SceneOwner::Fixture(_)) {
+        renderer
+            .scene_gpu
+            .shell_collision
+            .replace_owner(owner, &built.shell_collision);
+    }
     let inv_owner = safe_inverse(owner_world);
     let owner_furn_id = built
         .draw_items
@@ -715,45 +849,30 @@ pub(super) fn splice_single_object(
     };
     let (light_remap, light_refs) = splice_lights(
         renderer,
-        assets,
+        gobos,
         owner_ctx,
         built.point_lights,
         &built.vfx_instances,
     );
     handle.lights = light_refs;
-
-    let buckets_dirty = splice_draw_items(
+    let buckets_dirty = publish_meshes(
         renderer,
-        assets,
+        batches,
         owner_ctx,
         &built.draw_items,
+        meshes,
         &light_remap,
         &mut handle.instances,
-    )?;
-
-    if !built.vfx_instances.is_empty() {
-        let device = renderer.gpu.device.clone();
-        let rt = renderer
-            .scene_gpu
-            .live_edit
-            .as_mut()
-            .expect("live_edit active");
-        let mut vfx_io = VfxLiveIo {
-            device: &device,
-            assets,
-            gpu: &mut rt.gpu,
-        };
-        handle.has_vfx = renderer.vfx.add_owner_instances(
-            &mut vfx_io,
-            owner,
-            owner_world,
-            &built.vfx_instances,
-        )?;
-        if hidden && handle.has_vfx {
+    );
+    handle.vfx_disabled = vfx_disabled;
+    if let Some(prepared) = vfx {
+        handle.has_vfx = renderer
+            .vfx
+            .publish_owner_instances(owner, owner_world, prepared);
+        if (hidden || vfx_disabled) && handle.has_vfx {
             renderer.vfx.set_owner_hidden(owner, true);
         }
     }
-
     recompute_handle_aabb(&mut handle, &renderer.scene_gpu.batches);
     if !handle.has_valid_bounds()
         && built.bounds_min.is_finite()
@@ -771,10 +890,7 @@ pub(super) fn splice_single_object(
 
     if let Some(rt) = renderer.scene_gpu.live_edit.as_mut() {
         rt.index.handles.insert(owner, handle);
-        rt.gpu.clear_prefetch_cache();
     }
-    assets.trim_raw_cache(64);
-    assets.cap_reader_pool(8);
 
     if buckets_dirty {
         renderer.scratch.invalidate_buckets();
@@ -784,38 +900,28 @@ pub(super) fn splice_single_object(
     renderer.scene_gpu.anim_motion_epoch = renderer.scene_gpu.anim_motion_epoch.wrapping_add(1);
     renderer.post.reset_history();
     renderer.gtao.reset_history();
-    gc_gpu_cache_if_needed(renderer, GPU_CACHE_SOFT_CAP_TEX_BYTES);
-    refresh_stats(renderer);
-    Ok(())
 }
 
-pub(super) fn apply_add_object(
+pub(super) fn prepare_placed(
     renderer: &mut Renderer,
     assets: &mut GameAssets,
+    plan: &mut ResourcePlan,
     spec: &ObjectBuildSpec,
-) -> Result<()> {
+) -> Result<PreparedObject> {
     let owner = SceneOwner::Placed(spec.id);
-    let built = {
-        let rt = renderer
-            .scene_gpu
-            .live_edit
-            .as_mut()
-            .expect("live_edit active");
-        Scene::build_single_object(assets, &rt.light_clips, &mut rt.mdl_meta_cache, owner, spec)?
-    };
-    splice_single_object(renderer, assets, owner, spec.world, spec.hidden, built)?;
-    if spec.vfx_disabled {
-        super::tier1::apply_set_vfx_disabled(renderer, spec.id, true);
-    }
-    Ok(())
-}
-
-pub(super) fn apply_replace_object(
-    renderer: &mut Renderer,
-    assets: &mut GameAssets,
-    spec: &ObjectBuildSpec,
-) -> Result<()> {
-    let owner = SceneOwner::Placed(spec.id);
-    remove_owner(renderer, owner);
-    apply_add_object(renderer, assets, spec)
+    let rt = renderer
+        .scene_gpu
+        .live_edit
+        .as_mut()
+        .expect("live editing enabled");
+    let built =
+        Scene::build_single_object(assets, &rt.light_clips, &mut rt.mdl_meta_cache, owner, spec)?;
+    plan.object(
+        renderer,
+        assets,
+        owner,
+        spec.world,
+        built,
+        (spec.hidden, spec.vfx_disabled),
+    )
 }

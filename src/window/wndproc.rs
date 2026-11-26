@@ -63,7 +63,7 @@ pub(super) enum InputEvent {
     DropFile(PathBuf),
 }
 
-fn current_modifiers() -> [bool; 3] {
+pub(super) fn current_modifiers() -> [bool; 3] {
     // SAFETY: GetKeyState samples keyboard state for the message being dispatched on this UI thread.
     [VK_SHIFT, VK_CONTROL, VK_MENU].map(|key| unsafe { GetKeyState(i32::from(key.0)) < 0 })
 }

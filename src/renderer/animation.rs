@@ -137,6 +137,14 @@ impl SceneGpuData {
                 light.base_light_active,
                 true,
             );
+            if !ev.world.is_finite() {
+                light.visible = false;
+                if old_vis {
+                    self.shadow_changes.lights.push(li);
+                    any_motion = true;
+                }
+                continue;
+            }
             light.world = ev.world;
             light.position = (ev.world * glam::Vec4::W).truncate();
             light.direction = (ev.world * glam::Vec4::Z)

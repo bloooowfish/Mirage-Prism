@@ -1,0 +1,451 @@
+use super::{CommandDispatchEnv, EditorRuntime};
+use crate::assets::GameAssets;
+use crate::editor::document::{PlacedObject, PresetDocument};
+use crate::editor::repo::PresetRepository;
+use crate::editor::scene_adapter::SceneInput;
+use crate::editor::selection::SelectionMode;
+use crate::renderer::live_edit::test_failures::{FailurePoint, fail_next};
+use crate::renderer::{RenderOptions, Renderer, camera::Camera};
+use crate::scene::{
+    Scene,
+    ids::{HouseSize, ObjectId, SceneOwner},
+};
+use crate::settings::AppSettings;
+use crate::tests::fixtures::game_dir;
+use crate::ui::{UiOverlay, editor::EditorUiCommand};
+use anyhow::{Result, anyhow};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+struct FixtureDirectory(std::path::PathBuf);
+
+impl Drop for FixtureDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct EditFixture {
+    _directory: FixtureDirectory,
+    editor: EditorRuntime,
+    renderer: Renderer,
+    assets: GameAssets,
+    options: RenderOptions,
+    camera: Camera,
+    settings: AppSettings,
+    ui: UiOverlay,
+}
+
+impl EditFixture {
+    fn new() -> Result<Self> {
+        Self::with_window(None)
+    }
+
+    fn with_window(hwnd: Option<windows::Win32::Foundation::HWND>) -> Result<Self> {
+        let mut assets = GameAssets::open(game_dir())?;
+        let mut doc = PresetDocument::default();
+        doc.shell.size = HouseSize::Small;
+        doc.shell.territory_override = Some(342);
+        for x in [0., 2.] {
+            let id = doc.allocate_object_id();
+            let mut object = PlacedObject {
+                id,
+                catalog_id: 1,
+                item_id: 6601,
+                ..Default::default()
+            };
+            object.transform.pos[0] = x;
+            doc.interior.furniture.push(object);
+        }
+        let scene = Scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
+        let renderer = Renderer::new_interactive(hwnd, 160, 96, &mut assets, &scene)?;
+        let ui = UiOverlay::new(renderer.present_ui_targets().0)?;
+        let settings = AppSettings::default();
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "mirage-stage3-publish-{}-{stamp}",
+            std::process::id()
+        ));
+        let directory = FixtureDirectory(root.clone());
+        let repo = PresetRepository::open(root)?;
+        let mut editor = EditorRuntime::new(&assets, repo, doc, None, 160, 96, &settings);
+        let ids = editor
+            .session
+            .document
+            .interior
+            .furniture
+            .iter()
+            .map(|o| o.id)
+            .collect::<Vec<_>>();
+        editor.session.select(&ids, SelectionMode::Replace, true);
+        for id in &ids {
+            assert!(
+                renderer.owner_world_aabb(SceneOwner::Placed(*id)).is_some(),
+                "live fixture must contain each selected owner"
+            );
+        }
+        Ok(Self {
+            _directory: directory,
+            editor,
+            renderer,
+            assets,
+            options: RenderOptions::default(),
+            camera: Camera::default(),
+            settings,
+            ui,
+        })
+    }
+
+    fn with_env(&mut self, f: impl FnOnce(&mut EditorRuntime, CommandDispatchEnv<'_>)) {
+        f(
+            &mut self.editor,
+            CommandDispatchEnv {
+                hwnd: Default::default(),
+                drag: &Default::default(),
+                renderer: &mut self.renderer,
+                assets: &mut self.assets,
+                camera: &mut self.camera,
+                options: &mut self.options,
+                limit_inactive_fps: &mut false,
+                settings: &mut self.settings,
+                settings_save_now: &mut false,
+                pending_window_cmd: &mut None,
+                ui: &mut self.ui,
+                quit: &mut false,
+            },
+        );
+    }
+
+    fn command(&mut self, command: EditorUiCommand) {
+        self.with_env(|editor, env| editor.dispatch_ui_commands(vec![command], env));
+    }
+
+    fn expire_autosave(&mut self) {
+        let past = Instant::now() - Duration::from_secs(90);
+        self.editor.autosave.last_seen_rev = self.editor.session.history.current_revision();
+        self.editor.autosave.last_edit_at = Some(past);
+        self.editor.autosave.first_dirty_at = Some(past);
+        self.editor.tick(&mut self.assets);
+    }
+
+    fn owners(&self) -> Vec<(ObjectId, Option<(glam::Vec3, glam::Vec3)>)> {
+        self.editor
+            .session
+            .document
+            .interior
+            .furniture
+            .iter()
+            .map(|o| {
+                (
+                    o.id,
+                    self.renderer.owner_world_aabb(SceneOwner::Placed(o.id)),
+                )
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn stage3_incremental_command_and_redo_publish_cpu_only_after_every_gpu_delta_succeeds()
+-> Result<()> {
+    if !game_dir().exists() {
+        return Ok(());
+    }
+    let mut f = EditFixture::new()?;
+    let original = f.editor.session.document.clone();
+    let selection = f.editor.session.selection.clone();
+    let original_owners = f.owners();
+    let staged_id = original.clone().allocate_object_id();
+    let before = f.editor.session.history.current_revision();
+    let options = f.options;
+    fail_next(FailurePoint::Delta(2));
+    f.command(EditorUiCommand::DuplicateSelected);
+    assert_eq!(
+        f.editor.session.document, original,
+        "failed duplicate must discard its candidate document and ID cursor"
+    );
+    assert_eq!(f.editor.session.selection, selection);
+    assert_eq!(f.editor.session.history.current_revision(), before);
+    assert!(!f.editor.session.history.can_undo() && !f.editor.session.is_dirty());
+    assert_eq!(f.owners(), original_owners);
+    assert!(
+        f.renderer
+            .owner_world_aabb(SceneOwner::Placed(staged_id))
+            .is_none()
+    );
+    assert_eq!(f.options, options);
+    f.expire_autosave();
+    assert!(f.editor.repo.check_recovery(&original.meta.id).is_none());
+    assert!(
+        f.editor
+            .status_toast
+            .as_ref()
+            .is_some_and(|(_, warning, _)| *warning)
+    );
+    f.command(EditorUiCommand::DuplicateSelected);
+    let applied = f.editor.session.document.clone();
+    assert_eq!(applied.interior.furniture.len(), 4);
+    f.expire_autosave();
+    let recovery = f
+        .editor
+        .repo
+        .check_recovery(&applied.meta.id)
+        .expect("confirmed revision autosaved");
+    assert_eq!(recovery.document, applied);
+    assert!(
+        f.renderer
+            .owner_world_aabb(SceneOwner::Placed(staged_id))
+            .is_some()
+    );
+    f.command(EditorUiCommand::Undo);
+    let undone = f.editor.session.document.clone();
+    let undone_rev = f.editor.session.history.current_revision();
+    fail_next(FailurePoint::Delta(2));
+    f.command(EditorUiCommand::Redo);
+    assert_eq!(f.editor.session.document, undone);
+    assert_eq!(f.editor.session.history.current_revision(), undone_rev);
+    assert!(f.editor.session.history.can_redo());
+    assert_eq!(f.owners(), original_owners);
+    assert!(
+        f.renderer
+            .owner_world_aabb(SceneOwner::Placed(staged_id))
+            .is_none()
+    );
+    f.command(EditorUiCommand::Redo);
+    assert_eq!(f.editor.session.document, applied);
+    f.command(EditorUiCommand::DeleteSelected);
+    assert_eq!(f.editor.session.document.interior.furniture.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn stage3_uncertain_scene_refuses_new_edits_until_the_confirmed_revision_rebuilds() -> Result<()> {
+    if !game_dir().exists() {
+        return Ok(());
+    }
+    let mut f = EditFixture::new()?;
+    f.command(EditorUiCommand::DuplicateSelected);
+    f.editor.save_active_preset();
+    let saved = f.editor.session.document.clone();
+    let owners = f.owners();
+    let rev = f.editor.session.history.current_revision();
+    let options = f.options;
+    fail_next(FailurePoint::Rebuild);
+    f.with_env(|editor, mut env| {
+        editor.restore_scene_after_failed_preset(
+            &mut env,
+            anyhow!("replacement was already published before import failed"),
+        )
+    });
+    f.command(EditorUiCommand::DeleteSelected);
+    assert_eq!(
+        f.editor.session.document, saved,
+        "edits must remain blocked after an unsuccessful restoration"
+    );
+    assert_eq!(f.editor.session.history.current_revision(), rev);
+    assert_eq!(f.editor.repo.load(&saved.meta.id)?, saved);
+    assert!(f.editor.repo.check_recovery(&saved.meta.id).is_none());
+    fail_next(FailurePoint::Rebuild);
+    let later = Instant::now() + Duration::from_secs(20);
+    f.editor
+        .retry_scene_if_due(&mut f.renderer, &mut f.assets, later);
+    f.command(EditorUiCommand::Undo);
+    assert_eq!(f.editor.session.document, saved);
+    assert_eq!(f.editor.session.history.current_revision(), rev);
+    f.editor.retry_scene_if_due(
+        &mut f.renderer,
+        &mut f.assets,
+        later + Duration::from_secs(20),
+    );
+    assert_eq!(f.owners(), owners);
+    assert_eq!(f.options, options);
+    f.command(EditorUiCommand::DeleteSelected);
+    assert_eq!(f.editor.session.document.interior.furniture.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn stage3_failed_transform_preview_releases_both_gesture_owners_and_keeps_autosave_confirmed()
+-> Result<()> {
+    if !game_dir().exists() {
+        return Ok(());
+    }
+    let mut f = EditFixture::new()?;
+    f.editor.save_active_preset();
+    let saved = f.editor.session.document.clone();
+    let selection = f.editor.session.selection.clone();
+    let owners = f.owners();
+    let id = saved.interior.furniture[0].id;
+    let rev = f.editor.session.history.current_revision();
+    f.command(EditorUiCommand::BeginTransformGesture {
+        label: "move".into(),
+    });
+    let mut moved = saved.interior.furniture[0].transform;
+    moved.pos[1] += 1.;
+    f.command(EditorUiCommand::PreviewTransformGesture {
+        entries: vec![(id, moved)],
+    });
+    assert_ne!(f.editor.session.document, saved);
+    f.editor.save_active_preset();
+    let persisted = f.editor.repo.load(&saved.meta.id)?;
+    assert_eq!(
+        persisted.interior, saved.interior,
+        "saving during preview writes only the last confirmed transforms"
+    );
+    let saved = persisted;
+    fail_next(FailurePoint::Delta(1));
+    moved.pos[1] += 2.;
+    f.command(EditorUiCommand::PreviewTransformGesture {
+        entries: vec![(id, moved)],
+    });
+    assert_eq!(
+        f.editor.session.document, saved,
+        "rejected drag must return to its last committed revision"
+    );
+    assert_eq!(f.editor.session.selection, selection);
+    assert_eq!(f.owners(), owners);
+    assert!(!f.editor.session.history.gesture_active());
+    assert!(f.editor.active_gesture_ids.is_empty() && f.editor.active_gizmo_drag.is_none());
+    assert_eq!(f.editor.session.history.current_revision(), rev);
+    f.editor.tick(&mut f.assets);
+    assert!(f.editor.repo.check_recovery(&saved.meta.id).is_none());
+    f.command(EditorUiCommand::CommitTransformGesture);
+    assert_eq!(f.editor.session.history.current_revision(), rev);
+    f.command(EditorUiCommand::DuplicateSelected);
+    assert_eq!(f.editor.session.document.interior.furniture.len(), 4);
+    Ok(())
+}
+
+#[test]
+fn stage3_failed_atmosphere_edit_keeps_launch_override_and_authored_weather() -> Result<()> {
+    if !game_dir().exists() {
+        return Ok(());
+    }
+    let mut f = EditFixture::new()?;
+    f.editor.preview = crate::launch::PreviewOverrides::from_cli(
+        &crate::cli::parse_args(["--light-level", "4"].into_iter().map(str::to_owned))?,
+        true,
+    );
+    let before = RenderOptions {
+        light_level: 4,
+        eorzea_hour: 18.0,
+        ..f.options
+    };
+    let after = RenderOptions {
+        light_level: 3,
+        ..before
+    };
+    let old = f.editor.session.document.clone();
+    fail_next(FailurePoint::Delta(1));
+    assert!(
+        !f.editor
+            .edit_atmosphere(&mut f.renderer, &mut f.assets, before, after, false)
+    );
+    assert_eq!(f.editor.session.document, old);
+    assert!(!f.editor.session.history.can_undo());
+    assert_eq!(f.editor.preview.scene_input(&old, true).light_level, 4);
+    assert!(
+        f.editor
+            .edit_atmosphere(&mut f.renderer, &mut f.assets, before, after, false)
+    );
+    assert_eq!(f.editor.session.document.atmosphere.light_level, 3);
+    assert_eq!(
+        f.editor.session.document.atmosphere.eorzea_hour,
+        old.atmosphere.eorzea_hour
+    );
+    assert_eq!(
+        f.editor.session.document.atmosphere.weather_id,
+        old.atmosphere.weather_id
+    );
+    Ok(())
+}
+
+#[test]
+fn stage3_device_recovery_builds_new_renderer_and_ui_for_the_same_window_and_revision() -> Result<()>
+{
+    use crate::window::{NativeWindow, SettingsWriter, WindowState, device_recovery};
+    if !game_dir().exists() {
+        return Ok(());
+    }
+    let _lock = crate::tests::fixtures::NATIVE_WINDOW_TEST
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let mut window = NativeWindow::create_with_mode(160, 96, false, (160, 96))?;
+    let mut f = EditFixture::with_window(Some(window.hwnd))?;
+    f.command(EditorUiCommand::DuplicateSelected);
+    let saved = f.editor.session.document.clone();
+    let rev = f.editor.session.history.current_revision();
+    let before = f.owners();
+    f.settings.camera.move_speed = 23.;
+    f.camera.move_speed = 23.;
+    f.options.max_fps = 72;
+    let old_settings = f.settings.clone();
+    let old_options = f.options;
+    let old_device = f.renderer.present_ui_targets().0.clone();
+    let mut state = WindowState {
+        quit: false,
+        window_active: true,
+        limit_inactive_fps: false,
+        size_explicit: true,
+        settings_writer: SettingsWriter::new(&f.settings, false),
+        settings: f.settings,
+        options: f.options,
+        camera: f.camera,
+        editor: f.editor,
+        ui: f.ui,
+        sprint: Default::default(),
+        previous_window: (false, None),
+        settings_save_now: false,
+        screenshot_requested: false,
+        pending_window_cmd: None,
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        pair_capture_requested: false,
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        pending_dropped_ref: None,
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        debug_compare: crate::debug_compare::DebugCompareState::new(
+            &old_device,
+            Default::default(),
+        )?,
+    };
+    let removed = windows::core::Error::from_hresult(
+        windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED,
+    );
+    assert!(!device_recovery::check_frame_result(
+        &mut state,
+        &f.renderer,
+        Err(removed.into())
+    )?);
+    assert!(!state.editor.scene_ready());
+    device_recovery::retry(
+        &mut state,
+        &window,
+        &mut f.renderer,
+        &mut f.assets,
+        Instant::now(),
+    );
+    assert!(state.editor.scene_ready());
+    assert_ne!(&old_device, f.renderer.present_ui_targets().0);
+    assert_eq!(state.settings, old_settings);
+    assert_eq!(state.options, old_options);
+    assert_eq!(state.camera.move_speed, 23.);
+    assert_eq!(state.editor.session.history.current_revision(), rev);
+    assert_eq!(state.editor.session.document, saved);
+    for (id, bounds) in before {
+        assert_eq!(f.renderer.owner_world_aabb(SceneOwner::Placed(id)), bounds);
+    }
+    f.renderer.render(&state.camera, state.options)?;
+    crate::window::frame::overlay(
+        &mut state,
+        &mut f.renderer,
+        &mut f.assets,
+        &mut window,
+        crate::window::frame::OverlayFrameTiming {
+            dt: 1. / 60.,
+            display_fps: 60.,
+            display_ms: 16.7,
+        },
+    )?;
+    f.renderer.present(false)?;
+    f.renderer.finish_gpu()?;
+    Ok(())
+}

@@ -282,6 +282,11 @@ impl SceneEmitters {
                 )
                 * Mat4::from_scale(Vec3::from(p.revised_scale));
             let eff_world = inst.world * root_mat;
+            let start_draws = (
+                scene.model_draws.len(),
+                scene.quad_emitters.len(),
+                scene.decal_draws.len(),
+            );
             let parent_anim_idx = if !inst.anim_chain.is_empty() {
                 let idx = scene.parent_anims.len();
                 scene.parent_anims.push(VfxParentAnim {
@@ -318,6 +323,17 @@ impl SceneEmitters {
             };
             for (ei, desc) in cached.parsed.prepared_particles().enumerate() {
                 scene.append_emitter(&mut io, &info, ei, desc, &mut tr_cube_cache)?;
+            }
+            // Only retained emitter records need a parent; an empty particle pool can still spawn later.
+            if parent_anim_idx.is_some()
+                && start_draws
+                    == (
+                        scene.model_draws.len(),
+                        scene.quad_emitters.len(),
+                        scene.decal_draws.len(),
+                    )
+            {
+                scene.parent_anims.pop();
             }
         }
         // Draw alpha/multiply VFX first (sorted by DpOf ascending), then subtract/screen/additive glow VFX on top

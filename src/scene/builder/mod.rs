@@ -371,6 +371,7 @@ impl<'a> SceneBuilder<'a> {
         lgb_bytes: &[u8],
         interior: &StoredHouseInterior,
         sgb_state: u8,
+        effect_layout: crate::scene::capture_room::EffectLayout,
     ) -> Result<()> {
         let post_color_flags = extract_light_post_color_flags(lgb_bytes);
         let sg_overrides = extract_shared_group_overrides(lgb_bytes);
@@ -388,10 +389,6 @@ impl<'a> SceneBuilder<'a> {
         for chunk in &lgb.chunks {
             for layer in &chunk.layers {
                 let layer_name = layer.header.name.value.as_str();
-                // BG_018 in h1i3 is the hidden env_room cubemap capture room at y = -15
-                if layer_name == "BG_018" {
-                    continue;
-                }
                 let layer_action = classify_interior_layer(self.assets, layer_name, interior);
                 let layer_owner = classify_interior_layer_slot(layer_name)
                     .map_or(SceneOwner::Shell, SceneOwner::Fixture);
@@ -400,6 +397,7 @@ impl<'a> SceneBuilder<'a> {
                     layer,
                     &LayerContext {
                         inherited: InheritanceContext {
+                            effect_layout,
                             owner: layer_owner,
                             is_chandelier,
                             ..InheritanceContext::root(Mat4::IDENTITY, 0, None, layer_name)
@@ -462,7 +460,8 @@ impl<'a> SceneBuilder<'a> {
         objects: &[SceneInputObject],
     ) -> Result<()> {
         for obj in objects {
-            let Some(sgb_path) = resolve_object_sgb_path(self.assets, scope, obj.catalog_id) else {
+            let Some(sgb_path) = resolve_object_sgb_path(self.assets, scope, obj.catalog_id)?
+            else {
                 continue;
             };
             let world = obj.transform.to_mat4();
@@ -484,12 +483,10 @@ impl<'a> SceneBuilder<'a> {
             }
             self.owner_worlds.insert(owner, world);
 
-            if let Err(err) = self.instantiate_sgb(&sgb_path, &mut custom, root_ctx, None) {
-                eprintln!(
-                    "[scene] warning: failed object {} ({sgb_path}): {err:#}",
-                    obj.id.0.get()
-                );
-            }
+            self.instantiate_sgb(&sgb_path, &mut custom, root_ctx, None)
+                .with_context(|| {
+                    format!("loading placed object {} ({sgb_path})", obj.id.0.get())
+                })?;
         }
         Ok(())
     }
@@ -501,24 +498,9 @@ impl<'a> SceneBuilder<'a> {
         owner: SceneOwner,
         spec: &ObjectBuildSpec,
     ) -> Result<SingleObjectScene> {
-        let sgb_path = match spec.scope {
-            ZoneScope::Interior => {
-                let entry = assets.furniture.get(&spec.catalog_id).ok_or_else(|| {
-                    anyhow!("Furniture catalog_id {} has no SGB path", spec.catalog_id)
-                })?;
-                if entry.employment_npc_list_id().is_some() {
-                    return Ok(SingleObjectScene::empty());
-                }
-                entry.sgb_path()
-            }
-            ZoneScope::Exterior => {
-                let entry = assets.yard_objects.get(&spec.catalog_id).ok_or_else(|| {
-                    anyhow!("Yard object catalog_id {} has no SGB path", spec.catalog_id)
-                })?;
-                yard_sgb_path(entry.model_key)
-            }
+        let Some(sgb_path) = resolve_object_sgb_path(assets, spec.scope, spec.catalog_id)? else {
+            return Ok(SingleObjectScene::empty());
         };
-
         let mut custom = ItemCustomContext::from_object_data(
             assets,
             spec.material_item_key,
@@ -554,13 +536,14 @@ impl<'a> SceneBuilder<'a> {
         let mut builder = SceneBuilder::new_borrowed(assets, light_clips, mdl_meta_cache);
         let eff_stain = if stain == u8::MAX { 0 } else { stain };
         for mount in mounts.iter().filter(|m| m.slot == slot) {
-            let sgb_path = resolve_fixture_mount_sgb(builder.assets, mount, fixture_id);
-            if sgb_path.is_empty() {
+            let Some(sgb_path) = resolve_fixture_mount_sgb(builder.assets, mount, fixture_id)?
+            else {
                 continue;
-            }
+            };
             let mut custom = ItemCustomContext::default();
             let inherited = InheritanceContext {
                 parent_world: mount.world,
+                effect_layout: crate::scene::capture_room::EffectLayout::Ordinary,
                 stain_id: eff_stain,
                 default_stain_id: 0,
                 depth: 1,
@@ -578,14 +561,14 @@ impl<'a> SceneBuilder<'a> {
                 vfx_disabled: false,
                 tag_prefix: &mount.layer_name,
             };
-            if let Err(err) = builder.instantiate_sgb(
-                &sgb_path,
-                &mut custom,
-                inherited,
-                mount.member_overrides.as_ref(),
-            ) {
-                eprintln!("[scene] warning: missing/bad fixture SGB {sgb_path}: {err:#}");
-            }
+            builder
+                .instantiate_sgb(
+                    &sgb_path,
+                    &mut custom,
+                    inherited,
+                    mount.member_overrides.as_ref(),
+                )
+                .with_context(|| format!("loading required {slot:?} mount {sgb_path}"))?;
         }
         Ok(builder.finish_single())
     }
@@ -631,7 +614,14 @@ impl<'a> SceneBuilder<'a> {
                     .background_parts(self.assets, layer, ctx.common_behavior);
             let mut local_meshes = Vec::new();
             let mut local_lights = Vec::new();
+            let capture = crate::scene::capture_room::capture_room_members(
+                layer,
+                ctx.inherited.effect_layout,
+            );
             for obj in &layer.objects {
+                if capture.contains(&obj.instance_id) {
+                    continue;
+                }
                 let draw_index = self.draw_items.len();
                 let light_index = self.point_lights.len();
                 self.process_instance(obj, ctx, custom, bindings.get(&obj.instance_id))?;
@@ -856,24 +846,24 @@ fn resolve_object_sgb_path(
     assets: &GameAssets,
     scope: ZoneScope,
     catalog_id: u16,
-) -> Option<String> {
+) -> Result<Option<String>> {
     match scope {
         ZoneScope::Interior => {
-            let Some(entry) = assets.furniture.get(&catalog_id) else {
-                eprintln!("[scene] warning: furniture catalog={catalog_id} has no SGB path");
-                return None;
-            };
-            if entry.employment_npc_list_id().is_some() {
-                return None;
-            }
-            Some(entry.sgb_path())
+            let entry = assets
+                .furniture
+                .get(&catalog_id)
+                .with_context(|| format!("Furniture catalog_id {catalog_id} has no SGB path"))?;
+            Ok(entry
+                .employment_npc_list_id()
+                .is_none()
+                .then(|| entry.sgb_path()))
         }
         ZoneScope::Exterior => {
-            let Some(entry) = assets.yard_objects.get(&catalog_id) else {
-                eprintln!("[scene] warning: yard object catalog={catalog_id} has no SGB path");
-                return None;
-            };
-            Some(yard_sgb_path(entry.model_key))
+            let entry = assets
+                .yard_objects
+                .get(&catalog_id)
+                .with_context(|| format!("Yard object catalog_id {catalog_id} has no SGB path"))?;
+            Ok(Some(yard_sgb_path(entry.model_key)))
         }
     }
 }
@@ -882,9 +872,9 @@ fn resolve_fixture_mount_sgb(
     assets: &mut GameAssets,
     mount: &FixtureMount,
     fixture_id: u32,
-) -> String {
+) -> Result<Option<String>> {
     if fixture_id == 0 {
-        return mount.default_sgb.clone();
+        return Ok((!mount.default_sgb.is_empty()).then(|| mount.default_sgb.clone()));
     }
     let replacement = match mount.slot {
         FixtureSlot::GroundChandelier
@@ -894,7 +884,12 @@ fn resolve_fixture_mount_sgb(
         FixtureSlot::InteriorWindow => assets.interior_window_sgb(fixture_id),
         FixtureSlot::InteriorDoor => {
             if mount.is_door_back {
-                assets.interior_door_back_sgb(fixture_id)
+                // Some valid doors reuse the shell's back face instead of shipping a back SGB.
+                assets.interior_door_back_sgb(fixture_id).or_else(|| {
+                    assets.interior_door_sgb(fixture_id).and_then(|_| {
+                        (!mount.default_sgb.is_empty()).then(|| mount.default_sgb.clone())
+                    })
+                })
             } else {
                 assets.interior_door_sgb(fixture_id)
             }
@@ -909,7 +904,12 @@ fn resolve_fixture_mount_sgb(
         | FixtureSlot::CellarWalls
         | FixtureSlot::CellarFloor => None,
     };
-    replacement.unwrap_or_else(|| mount.default_sgb.clone())
+    replacement.map(Some).with_context(|| {
+        format!(
+            "unavailable fixture {fixture_id} for required {:?} mount {}",
+            mount.slot, mount.default_sgb
+        )
+    })
 }
 
 fn fallback_fish_offset(target_sgb: &str, slot_idx: usize) -> Vec3 {

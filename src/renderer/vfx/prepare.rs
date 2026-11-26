@@ -1,9 +1,8 @@
 use crate::assets::GameAssets;
 use crate::assets::avfx::AvfxModel;
 use crate::renderer::gpu_cache::{GpuCache, create_1x1_bgra_srv, create_immutable_buffer};
-use crate::renderer::vfx::native_apricot::{ApricotNeededKinds, NativeApricotShaders};
+use crate::renderer::vfx::native_apricot::NativeApricotShaders;
 use crate::renderer::vfx::shader::VfxVertex;
-use crate::renderer::vfx::shapes::is_shape_emitter;
 use crate::renderer::vfx::sim::VfxClock;
 use crate::renderer::vfx::{VfxGpuMesh, VfxRenderer, bucket_bit};
 use crate::scene::VfxInstance;
@@ -17,6 +16,7 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11Device, ID3D11SamplerState,
 };
 
+mod apricot;
 mod emitters;
 mod resources;
 use super::blend::BlendStates;
@@ -109,22 +109,20 @@ impl VfxRenderer {
             draw_buf,
             draw_srv,
         } = buffers;
+        let mut native_apricot =
+            NativeApricotShaders::load(device, assets, width, height, emitters.needed_kinds())?;
+        emitters.prepare_apricot(&mut native_apricot, device)?;
+        let next_live_seed_idx = if emitters.has_draws() {
+            instances.len()
+        } else {
+            0
+        };
         let SceneEmitters {
             parent_anims,
             model_draws,
             quad_emitters,
             decal_draws,
         } = emitters;
-        let needed_apricot = ApricotNeededKinds {
-            powder: quad_emitters.iter().any(|em| !is_shape_emitter(em)),
-            shape: quad_emitters.iter().any(is_shape_emitter),
-            model: model_draws.iter().any(|md| !md.is_light_model),
-            light_model: model_draws.iter().any(|md| md.is_light_model),
-            decal: decal_draws.iter().any(|dd| !dd.gbuffer_decal),
-            gbuffer_decal: decal_draws.iter().any(|dd| dd.gbuffer_decal),
-        };
-        let native_apricot =
-            NativeApricotShaders::load(device, assets, width, height, needed_apricot)?;
         // Transient raw SqPack and prefetched MTRL buffers are no longer needed once VFX init ends.
         gpu.clear_prefetch_cache();
         assets.clear_raw_cache();
@@ -154,7 +152,7 @@ impl VfxRenderer {
             parent_anims,
             free_parent_anims: Vec::new(),
             owner_map: std::collections::HashMap::new(),
-            next_live_seed_idx: instances.len(),
+            next_live_seed_idx,
             last_parent_anim_eval: None,
             model_draws,
             quad_emitters,

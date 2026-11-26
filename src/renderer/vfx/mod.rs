@@ -11,7 +11,7 @@ pub mod sim;
 mod submit_legacy;
 mod submit_native;
 
-pub(crate) use live::VfxLiveIo;
+pub(crate) use live::{PreparedVfxInstances, VfxLiveIo};
 
 #[cfg(test)]
 pub(crate) use eval::compute_particle_tint_rgba;
@@ -285,7 +285,12 @@ impl VfxRenderer {
                 true,
                 pa.base_vfx_active,
             );
-            pa.cur_eff_world = ev.world * pa.root_mat;
+            let world = ev.world * pa.root_mat;
+            if !world.is_finite() {
+                pa.visible = false;
+                continue;
+            }
+            pa.cur_eff_world = world;
             pa.visible = ev.visible && ev.vfx_active && !pa.editor_hidden;
         }
 
@@ -621,3 +626,6 @@ fn is_vfx_visible(
     }
     true
 }
+#[cfg(test)]
+#[path = "../../tests/sqpack/effect_delta_parity.rs"]
+mod effect_delta_parity;
