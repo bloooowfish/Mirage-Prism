@@ -12,6 +12,13 @@ const N: u16 = CatalogRole::NatureGreenery.bit();
 const F: u16 = CatalogRole::WallFabric.bit();
 const P: u16 = CatalogRole::FoodProps.bit();
 const U: u16 = CatalogRole::FunctionalNpc.bit();
+const YS: u16 = CatalogRole::YardStructure.bit();
+const YF: u16 = CatalogRole::YardFlora.bit();
+const YW: u16 = CatalogRole::YardWaterStone.bit();
+const YL: u16 = CatalogRole::YardLighting.bit();
+const YB: u16 = CatalogRole::YardSeatingDining.bit();
+const YD: u16 = CatalogRole::YardDecor.bit();
+const YU: u16 = CatalogRole::YardUtility.bit();
 
 /// Input metadata for pure-CPU furniture role classification.
 #[derive(Clone, Copy, Debug)]
@@ -210,16 +217,67 @@ pub fn lookup_indoor_758_role(catalog_id: u16) -> Option<u16> {
         .map(|idx| INDOOR_758_ROLES[idx].1)
 }
 
+/// Clean-room FFXIV 7.58 outdoor furniture `catalog_id -> role_mask` table, sorted by `catalog_id`.
+///
+/// Bit legend: `YS`=YardStructure, `YF`=YardFlora, `YW`=YardWaterStone, `YL`=YardLighting,
+/// `YB`=YardSeatingDining, `YD`=YardDecor, `YU`=YardUtility.
+#[rustfmt::skip]
+pub const OUTDOOR_758_ROLES: &[(u16, u16)] = &[
+    (1,YD),(2,YF),(3,YW),(4,YU),(5,YL),(6,YB),(7,YB),(8,YB),(9,YB),(10,YB),(11,YB),(12,YS|YD),(13,YF),(14,YF),
+    (15,YF),(16,YF),(17,YW),(18,YL),(19,YD),(20,YD),(21,YB),(22,YU),(23,YD),(24,YF|YL),(25,YL),(26,YL),(27,YW),
+    (28,YL),(29,YW),(30,YW),(31,YD),(32,YD),(33,YD),(34,YL),(35,YF),(36,YF),(37,YF),(38,YF),(39,YF),(40,YL),
+    (41,YU),(42,YB),(43,YB),(44,YU),(45,YU),(46,YU),(47,YU),(48,YL),(49,YB|YD),(50,YS),(51,YD),(52,YD),(53,YL|YD),
+    (54,YF|YU),(55,YF|YU),(56,YF|YU),(57,YU),(58,YL),(59,YF|YD),(60,YF),(61,YF),(62,YF|YW),(63,YW),(64,YB|YL),
+    (65,YS),(66,YS|YW),(67,YS|YW),(68,YS),(69,YS),(70,YF),(71,YW|YD),(72,YL|YD),(73,YF|YD),(74,YF|YL|YD),(75,YF),
+    (76,YL),(77,YL),(78,YL),(79,YL),(80,YL),(81,YF|YL|YD),(82,YF|YL|YD),(83,YD),(84,YD),(85,YW),(86,YU),(87,YF),
+    (88,YB),(89,YL),(90,YF),(91,YD),(92,YB),(93,YD),(94,YF|YD),(95,YF|YD),(96,YF|YD),(97,YD),(98,YD),(99,YW|YD),
+    (100,YL),(101,YF|YD),(102,YW|YD),(103,YD),(104,YD),(105,YD),(106,YS|YU),(107,YS|YU),(108,YU),(109,YF|YL|YD),
+    (110,YF|YL|YD),(111,YF|YL|YD),(112,YF),(113,YW),(114,YW),(115,YF),(116,YF),(117,YF),(118,YL),(119,YD),(120,YU),
+    (121,YF),(122,YF),(123,YF),(124,YD),(125,YD),(126,YD),(127,YF),(128,YS|YF),(129,YW),(132,YB|YL),(133,YS|YW),
+    (134,YU),(135,YF|YL),(136,YB),(137,YF),(138,YW),(139,YS),(140,YS),(141,YD),(142,YL),(143,YF),(144,YF),(145,YF),
+    (146,YW),(147,YS|YD),(148,YF|YD),(149,YF),(150,YF),(151,YU),(152,YU),(153,YU),(154,YD),(155,YD),(156,YL|YD),
+    (157,YL),(158,YF),(159,YB),(160,YD),(161,YD),(162,YF|YD),(163,YD),(164,YU),(165,YF),(166,YB),(167,YF|YD),
+    (168,YD),(169,YD),(170,YU),(171,YL),(172,YS|YD),(173,YS|YF),(174,YF),(175,YL),(176,YW),(177,YF|YD),(178,YS|YF),
+    (179,YF),(180,YW),(181,YD),(182,YB),(183,YF),(184,YF|YD),(185,YU),(186,YB),(187,YD),(189,YF),(190,YS|YF),
+    (191,YL),(192,YB|YL),(193,YL|YD),(194,YW),(195,YS|YW),(196,YS),(197,YF),(198,YD),(199,YF),(202,YF),(203,YF),
+    (206,YU),(207,YF|YL),(208,YL),(209,YW),(210,YS|YD),(211,YS),(212,YS),(213,YS),(214,YS),(215,YS|YF),(216,YS),
+    (217,YS),(218,YS),(219,YS),(220,YS),(221,YS),(222,YS),(224,YS|YF),(226,YS),(227,YS),(228,YS),(229,YS),(230,YS),
+    (231,YW),(232,YB),(233,YF),(234,YD),(235,YF),(236,YF),(237,YB),(238,YS|YD),(239,YS),(240,YS),(241,YS),(242,YF),
+    (243,YU),(244,YW),(245,YS|YD),(246,YD),(247,YF),(248,YF),(249,YS),(250,YS|YD),(251,YD),(252,YU),(253,YS|YF),
+    (254,YF|YW),(255,YL|YD),(256,YF),(257,YS),(258,YD),(259,YF),(260,YS|YD),(261,YD),(262,YD),(263,YB|YD),(264,YD),
+    (265,YD),(266,YS|YD),(267,YD),(268,YL),(269,YD),(270,YF),(271,YS|YW),(272,YS|YF),(273,YB),(274,YS),(275,YS),
+    (276,YF),(277,YD),(278,YS),(279,YS),(280,YS),(281,YL),(282,YW),(283,YL),(284,YS|YD),(285,YB|YF),(286,YS),
+    (287,YB),(288,YF|YL),(289,YW),(290,YL),(291,YS),(292,YD),(293,YL|YD),(294,YS|YF),(295,YD),(296,YW),(297,YL),
+    (298,YW),(299,YD),(300,YS|YB),(301,YB|YL),(302,YS),(303,YF),(304,YS|YF),(305,YS),(306,YB),(307,YB),(308,YS),
+    (309,YW),(310,YL),(311,YB),(312,YW),(313,YF|YD),(314,YW),(315,YS|YF),(316,YD),(317,YL),(318,YL),(319,YF|YL|YD),
+    (320,YL),(324,YS),(325,YS|YF),(326,YL),(327,YW),(328,YF),(330,YS|YD),(331,YL),(332,YW),(333,YW),(334,YF|YL),
+    (335,YS|YD),(336,YD),(337,YD),(338,YF),(339,YS|YF),(340,YU),(341,YS|YB),(342,YS),(343,YF),(344,YL),(345,YF),
+    (346,YF),(347,YS),(348,YS|YW),(349,YD),(350,YD),(351,YF),(352,YL),(353,YF),(354,YF|YL|YD),(355,YD),(356,YF),
+    (357,YS|YF),(358,YS),(359,YF),(360,YW),(361,YD),(362,YL),(363,YF),(364,YD),(365,YF|YD),(366,YW),(367,YL),
+    (368,YB|YL),(370,YS),(371,YS),(372,YU),(373,YS|YD),(374,YF),(375,YS),(376,YB),(377,YB),(378,YL),(379,YD),
+    (380,YS),(381,YD),(382,YL),(383,YD),(384,YD),(385,YD),(387,YL),(388,YW),(389,YS),(390,YS|YW),(391,YS),(392,YL),
+    (393,YD),(394,YD),
+];
+
+/// Binary-searches the audited 7.58 outdoor role table by `catalog_id`.
+pub fn lookup_outdoor_758_role(catalog_id: u16) -> Option<u16> {
+    OUTDOOR_758_ROLES
+        .binary_search_by_key(&catalog_id, |&(id, _)| id)
+        .ok()
+        .map(|idx| OUTDOOR_758_ROLES[idx].1)
+}
+
 /// Computes the deterministic role bitmask for an indoor or outdoor furniture item.
 ///
-/// Uses the audited 7.58 indoor table first, always ORs in authoritative SQPack / SGB lighting
-/// signals, falls back cleanly for future patches (> 7.58) and yard objects, and guarantees a
-/// non-zero `role_mask` for every valid item.
+/// Uses the domain-specific audited 7.58 role tables first, ORs in authoritative SQPack / SGB
+/// lighting and special behavior signals, falls back cleanly for future patches (> 7.58), and
+/// guarantees a non-zero `role_mask` within the item's scope bitspace.
 pub fn classify_furniture_roles(input: &RoleClassifyInput<'_>) -> u16 {
+    if input.domain == ZoneScope::Exterior {
+        return classify_outdoor_roles(input);
+    }
     let det = deterministic_signal_bits(input);
-    if input.domain == ZoneScope::Interior
-        && let Some(base) = lookup_indoor_758_role(input.catalog_id)
-    {
+    if let Some(base) = lookup_indoor_758_role(input.catalog_id) {
         return base | det;
     }
 
@@ -228,6 +286,254 @@ pub fn classify_furniture_roles(input: &RoleClassifyInput<'_>) -> u16 {
         mask = fallback_category_role(input.category);
     }
     mask
+}
+
+fn classify_outdoor_roles(input: &RoleClassifyInput<'_>) -> u16 {
+    let det = deterministic_outdoor_signal_bits(input);
+    if let Some(base) = lookup_outdoor_758_role(input.catalog_id) {
+        return base | det;
+    }
+    let mask = det | infer_outdoor_fallback_roles(input);
+    if mask == 0 { YD } else { mask }
+}
+
+fn deterministic_outdoor_signal_bits(input: &RoleClassifyInput<'_>) -> u16 {
+    let mut mask = 0u16;
+    if input.has_sgb_light || input.has_lightshaft {
+        mask |= YL;
+    }
+    match input.special {
+        SpecialBehavior::GardenPatch => mask |= YF | YU,
+        SpecialBehavior::ChocoboStable
+        | SpecialBehavior::StrikingDummy { .. }
+        | SpecialBehavior::MessageBook
+        | SpecialBehavior::NpcPermit { .. } => mask |= YU,
+        _ => {}
+    }
+    mask
+}
+
+fn infer_outdoor_fallback_roles(input: &RoleClassifyInput<'_>) -> u16 {
+    let mut mask = 0u16;
+    let sub_tags = infer_furniture_sub_tags_for_langs(
+        input.name,
+        input.name_lang,
+        input.alias_name,
+        input.alias_lang,
+        input.special,
+    );
+    if (sub_tags & (FurnitureSubTags::LOFT | FurnitureSubTags::PARTITION | FurnitureSubTags::STAGE))
+        != 0
+    {
+        mask |= YS;
+    }
+    if (sub_tags & FurnitureSubTags::LIGHTING) != 0 {
+        mask |= YL;
+    }
+    if (sub_tags & FurnitureSubTags::SEATING) != 0 {
+        mask |= YB;
+    }
+    let primary = fold_text(input.name);
+    let alias = fold_text(input.alias_name);
+    mask |= outdoor_name_roles(&primary, input.name_lang);
+    if let Some(lang) = input.alias_lang {
+        mask |= outdoor_name_roles(&alias, lang);
+    }
+    mask
+}
+
+fn outdoor_name_roles(folded: &str, lang: ExhLang) -> u16 {
+    if folded.is_empty() {
+        return 0;
+    }
+    let is_cjk =
+        matches!(lang, ExhLang::Ja | ExhLang::Ko) || (lang == ExhLang::None && !folded.is_ascii());
+    if is_cjk {
+        outdoor_cjk_name_roles(folded)
+    } else {
+        outdoor_latin_name_roles(folded)
+    }
+}
+
+fn outdoor_cjk_name_roles(folded: &str) -> u16 {
+    let rules: &[(u16, &[&str])] = &[
+        (
+            YS,
+            &[
+                "ガゼボ",
+                "デッキ",
+                "ベランダ",
+                "ブリッジ",
+                "ゲート",
+                "フェンス",
+                "テント",
+                "キャンプ",
+                "露店",
+                "屋台",
+                "ショーウィンドウ",
+                "정자",
+                "데크",
+                "다리",
+                "대문",
+                "텐트",
+                "노점",
+                "쇼윈도",
+                "울타리",
+            ],
+        ),
+        (
+            YF,
+            &[
+                "ツリー",
+                "プランター",
+                "ガーデン",
+                "トピアリー",
+                "盆栽",
+                "竹林",
+                "柳",
+                "나무",
+                "화단",
+                "화분",
+                "대나무",
+                "토피어리",
+            ],
+        ),
+        (
+            YW,
+            &[
+                "ポンド",
+                "ファウンテン",
+                "プール",
+                "温泉",
+                "井戸",
+                "庭石",
+                "噴水",
+                "연못",
+                "분수",
+                "수영장",
+                "온천",
+                "우물",
+                "정원석",
+            ],
+        ),
+        (
+            YB,
+            &[
+                "テーブル",
+                "パラソル",
+                "ピクニック",
+                "キッチン",
+                "ストーブ",
+                "테이블",
+                "파라솔",
+                "피크닉",
+                "주방",
+            ],
+        ),
+        (
+            YU,
+            &[
+                "エーテライト",
+                "ポスト",
+                "ダミー",
+                "厩舎",
+                "リテイナー",
+                "에테라이트",
+                "우편",
+                "허수아비",
+                "나무인형",
+                "마구간",
+                "집사",
+            ],
+        ),
+    ];
+    rules
+        .iter()
+        .filter(|(_, kws)| contains_any(folded, kws))
+        .fold(0, |acc, &(bit, _)| acc | bit)
+}
+
+fn outdoor_latin_name_roles(folded: &str) -> u16 {
+    let rules: &[(u16, &[&str])] = &[
+        (
+            YS,
+            &[
+                "gazebo",
+                "deck",
+                "bridge",
+                "footbridge",
+                "gate",
+                "waygate",
+                "fence",
+                "wall",
+                "tent",
+                "camp",
+                "stall",
+                "pergola",
+                "arbor",
+                "trellis",
+                "paving",
+                "steps",
+                "shelter",
+                "window",
+                "stage",
+            ],
+        ),
+        (
+            YF,
+            &[
+                "tree",
+                "trees",
+                "shrub",
+                "hedge",
+                "planter",
+                "flower",
+                "flowers",
+                "plot",
+                "patch",
+                "topiary",
+                "bamboo",
+                "willow",
+                "palm",
+                "bonsai",
+                "treehouse",
+                "petal",
+                "leaf",
+            ],
+        ),
+        (
+            YW,
+            &[
+                "pond", "fountain", "fount", "pool", "bath", "spring", "well", "creek", "canal",
+                "aqueduct", "rock", "stone", "stones", "snow", "frost", "frozen", "crystal",
+            ],
+        ),
+        (
+            YB,
+            &[
+                "table", "parasol", "picnic", "grill", "bbq", "kitchen", "kiln", "swing",
+                "cookpot", "mat",
+            ],
+        ),
+        (
+            YU,
+            &[
+                "aetheryte",
+                "letter",
+                "mailbox",
+                "stable",
+                "dummy",
+                "retainer",
+                "permit",
+                "cartonnier",
+                "counter",
+            ],
+        ),
+    ];
+    rules
+        .iter()
+        .filter(|(_, kws)| has_word_any(folded, kws))
+        .fold(0, |acc, &(bit, _)| acc | bit)
 }
 
 fn deterministic_signal_bits(input: &RoleClassifyInput<'_>) -> u16 {

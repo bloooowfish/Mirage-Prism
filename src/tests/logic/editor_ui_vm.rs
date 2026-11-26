@@ -728,6 +728,111 @@ fn scoped_favorites_filter_and_cache_do_not_share_the_same_catalog_id() {
 }
 
 #[test]
+fn scoped_role_filter_and_exterior_hud_rail_ignore_incompatible_roles() {
+    use crate::catalog::HousingCatalog;
+    use crate::ui::editor::catalog_drawer::refresh_catalog_cache;
+
+    let mut indoor = mock_furniture_entry(10, "Indoor Window");
+    indoor.role_mask = CatalogRole::WindowsDrapes.bit();
+    let mut outdoor_gazebo = mock_furniture_entry(257, "Glade Gazebo");
+    outdoor_gazebo.domain = ZoneScope::Exterior;
+    outdoor_gazebo.category = PlacementCategory::OutdoorFurnishing;
+    outdoor_gazebo.item_id = 33_295;
+    outdoor_gazebo.role_mask = CatalogRole::YardStructure.bit();
+    let mut outdoor_statue = mock_furniture_entry(168, "Moai Statue");
+    outdoor_statue.domain = ZoneScope::Exterior;
+    outdoor_statue.category = PlacementCategory::OutdoorFurnishing;
+    outdoor_statue.item_id = 17_985;
+    outdoor_statue.role_mask = CatalogRole::YardDecor.bit();
+
+    let catalog = HousingCatalog::from_furniture_and_pile_limits(
+        vec![indoor, outdoor_gazebo, outdoor_statue],
+        vec![],
+    );
+    let mut state = EditorUiState::new();
+    state.set_font_size_px(14.0);
+    state.bottom_dock_open = true;
+    state.bottom_tab = BottomDockTab::Catalog;
+    state.catalog.role = Some(CatalogRole::WindowsDrapes);
+    refresh_catalog_cache(&mut state, &catalog, ZoneScope::Exterior);
+    assert_eq!(
+        state.catalog.cached_indices,
+        vec![1, 2],
+        "stale indoor role must be ignored when refreshing exterior catalog cache"
+    );
+
+    state.catalog.role = Some(CatalogRole::YardStructure);
+    refresh_catalog_cache(&mut state, &catalog, ZoneScope::Exterior);
+    assert_eq!(state.catalog.cached_indices, vec![1]);
+
+    // Headless floating HUD render in Exterior scope renders outdoor rail, catalog drawer, and badge.
+    let (_tmp, repo, mut session) = setup_test_session("ext_hud");
+    session.switch_active_scope(ZoneScope::Exterior).unwrap();
+    session
+        .spawn_object(257, 33_295, Transform3D::default(), 100)
+        .unwrap();
+    let mut atlas = IconAtlasCache::new();
+    let report = ValidationReport::default();
+    let catalog_arc = std::sync::Arc::new(catalog);
+    let catalog_state = CatalogLoadState::Ready(std::sync::Arc::clone(&catalog_arc));
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let egui_ctx = egui::Context::default();
+    egui_ctx.set_fonts(build_ui_font_definitions());
+    let mut hud = FloatingHudRects::default();
+    let mut texts = Vec::new();
+    for pass in 1..=2u64 {
+        let out = egui_ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                crate::ui::apply_editor_visuals(ctx);
+                apply_font_size_to_context(ctx, 14.0);
+                let mut data = EditorUiContext {
+                    session: &session,
+                    repo: &repo,
+                    designs: &[],
+                    placement_hint: None,
+                    catalog: Some(catalog_arc.as_ref()),
+                    catalog_state: &catalog_state,
+                    icon_atlas: &mut atlas,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: pass,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Move,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings::default(),
+                    active_ghost: None,
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    validation: Some(&report),
+                    show_validation_highlights: true,
+                    strict_vanilla_validation: false,
+                    auto_attach_wall_mounted: true,
+                    dpi_scale: 1.0,
+                    status_toast: None,
+                    gizmo_overlay: None,
+                };
+                let mut cmds = Vec::new();
+                hud =
+                    draw_floating_hud_measured(ctx, &mut state, &mut data, &mut cmds, |_| {}, None);
+            },
+        );
+        texts = collect_rendered_texts(&out.shapes);
+    }
+    assert!(hud.category_rail.is_some() && hud.bottom_overlay.is_some());
+    assert!(
+        texts.iter().any(|(t, _, _)| t == "건축·구조"),
+        "expected outdoor YardStructure filter badge in HUD header"
+    );
+    assert!(
+        texts.iter().any(|(t, _, _)| t.contains("Glade Gazebo")),
+        "expected matching outdoor catalog item to render"
+    );
+}
+
+#[test]
 fn virtualized_row_heights_match_show_rows_stride() {
     let (_tmp, repo, mut session) = setup_test_session("stride");
     let (id1, _) = session
@@ -906,6 +1011,10 @@ fn all_vector_icons_paint_cleanly() {
         IconKind::RoleWallFabric,
         IconKind::RoleFoodProps,
         IconKind::RoleFunctionalNpc,
+        IconKind::RoleYardStructure,
+        IconKind::RoleYardWaterStone,
+        IconKind::RoleYardDecor,
+        IconKind::RoleYardUtility,
         IconKind::Trash,
         IconKind::Focus,
         IconKind::Duplicate,
@@ -1275,7 +1384,7 @@ fn dye_favorites_collection_and_right_click_clear_smoke() {
 #[test]
 fn catalog_roles_sort_labels_and_options_modal_headless_smoke() {
     assert_eq!(
-        CatalogRole::ALL.map(catalog_role_label),
+        CatalogRole::INDOOR.map(catalog_role_label),
         [
             "건축·구조",
             "창문·채광",
@@ -1288,6 +1397,23 @@ fn catalog_roles_sort_labels_and_options_modal_headless_smoke() {
             "기능·NPC",
         ]
     );
+    assert_eq!(
+        CatalogRole::OUTDOOR.map(catalog_role_label),
+        [
+            "건축·구조",
+            "수목·화초",
+            "수경·정원석",
+            "조명·화기",
+            "휴식·야외가구",
+            "조형·장식",
+            "기능·시설",
+        ]
+    );
+    for lang in UiLanguage::ALL {
+        for &role in &CatalogRole::ALL {
+            assert!(!crate::i18n::role_label(lang, role).is_empty());
+        }
+    }
     assert_eq!(
         [
             CatalogSort::PatchNewest,

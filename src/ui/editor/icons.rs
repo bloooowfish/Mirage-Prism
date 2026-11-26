@@ -50,6 +50,10 @@ pub enum IconKind {
     RoleWallFabric,
     RoleFoodProps,
     RoleFunctionalNpc,
+    RoleYardStructure,
+    RoleYardWaterStone,
+    RoleYardDecor,
+    RoleYardUtility,
     // Used in P2-P4 UI polish phases.
     #[allow(dead_code)]
     Trash,
@@ -111,6 +115,13 @@ pub const fn role_icon_kind(role: CatalogRole) -> IconKind {
         CatalogRole::WallFabric => IconKind::RoleWallFabric,
         CatalogRole::FoodProps => IconKind::RoleFoodProps,
         CatalogRole::FunctionalNpc => IconKind::RoleFunctionalNpc,
+        CatalogRole::YardStructure => IconKind::RoleYardStructure,
+        CatalogRole::YardFlora => IconKind::RoleNatureGreenery,
+        CatalogRole::YardWaterStone => IconKind::RoleYardWaterStone,
+        CatalogRole::YardLighting => IconKind::RoleLighting,
+        CatalogRole::YardSeatingDining => IconKind::RoleSeatingBeds,
+        CatalogRole::YardDecor => IconKind::RoleYardDecor,
+        CatalogRole::YardUtility => IconKind::RoleYardUtility,
     }
 }
 
@@ -203,6 +214,10 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Co
         IconKind::RoleWallFabric => paint_role_wall_fabric(painter, &c),
         IconKind::RoleFoodProps => paint_role_food_props(painter, &c, color),
         IconKind::RoleFunctionalNpc => paint_role_functional_npc(painter, &c, color),
+        IconKind::RoleYardStructure => paint_role_yard_structure(painter, &c, color),
+        IconKind::RoleYardWaterStone => paint_role_yard_water_stone(painter, &c, color),
+        IconKind::RoleYardDecor => paint_role_yard_decor(painter, &c, color),
+        IconKind::RoleYardUtility => paint_role_yard_utility(painter, &c, color),
         IconKind::Trash => paint_trash(painter, &c),
         IconKind::Focus => paint_focus(painter, &c, color),
         IconKind::Duplicate => paint_duplicate(painter, &c, color),
@@ -674,6 +689,77 @@ fn paint_role_functional_npc(painter: &egui::Painter, c: &IconCanvas, color: Col
         fill: color.gamma_multiply(0.16),
         stroke: c.stroke.into(),
     }));
+}
+
+fn paint_role_yard_structure(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    let roof = vec![c.pt(0.14, 0.40), c.pt(0.50, 0.16), c.pt(0.86, 0.40)];
+    painter.add(Shape::Path(PathShape {
+        points: roof,
+        closed: true,
+        fill: color.gamma_multiply(0.18),
+        stroke: c.stroke.into(),
+    }));
+    painter.line_segment([c.pt(0.28, 0.40), c.pt(0.28, 0.80)], c.stroke);
+    painter.line_segment([c.pt(0.72, 0.40), c.pt(0.72, 0.80)], c.stroke);
+    painter.line_segment([c.pt(0.16, 0.82), c.pt(0.84, 0.82)], c.stroke);
+}
+
+fn paint_role_yard_water_stone(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    let drop = vec![
+        c.pt(0.50, 0.14),
+        c.pt(0.70, 0.46),
+        c.pt(0.64, 0.62),
+        c.pt(0.50, 0.68),
+        c.pt(0.36, 0.62),
+        c.pt(0.30, 0.46),
+    ];
+    painter.add(Shape::Path(PathShape {
+        points: drop,
+        closed: true,
+        fill: color.gamma_multiply(0.18),
+        stroke: c.stroke.into(),
+    }));
+    painter.line_segment([c.pt(0.16, 0.80), c.pt(0.84, 0.80)], c.stroke);
+    painter.line_segment([c.pt(0.26, 0.88), c.pt(0.74, 0.88)], c.stroke);
+}
+
+fn paint_role_yard_decor(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    let monument = vec![
+        c.pt(0.50, 0.14),
+        c.pt(0.68, 0.40),
+        c.pt(0.50, 0.66),
+        c.pt(0.32, 0.40),
+    ];
+    painter.add(Shape::Path(PathShape {
+        points: monument,
+        closed: true,
+        fill: color.gamma_multiply(0.18),
+        stroke: c.stroke.into(),
+    }));
+    let base = c.rect(0.22, 0.72, 0.78, 0.86);
+    painter.rect_stroke(
+        base,
+        CornerRadius::same(1),
+        c.stroke,
+        egui::StrokeKind::Middle,
+    );
+}
+
+fn paint_role_yard_utility(painter: &egui::Painter, c: &IconCanvas, color: Color32) {
+    let shard = vec![
+        c.pt(0.50, 0.14),
+        c.pt(0.66, 0.44),
+        c.pt(0.50, 0.74),
+        c.pt(0.34, 0.44),
+    ];
+    painter.add(Shape::Path(PathShape {
+        points: shard,
+        closed: true,
+        fill: color.gamma_multiply(0.20),
+        stroke: c.stroke.into(),
+    }));
+    painter.line_segment([c.pt(0.22, 0.84), c.pt(0.78, 0.84)], c.stroke);
+    painter.circle_filled(c.pt(0.50, 0.44), (c.side * 0.06).max(1.1), color);
 }
 
 fn paint_trash(painter: &egui::Painter, c: &IconCanvas) {

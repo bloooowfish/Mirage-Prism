@@ -570,8 +570,8 @@ fn sqpack_758_role_taxonomy_sgb_lights_patch_sort_and_lang_parity() {
         "every catalog item must have non-zero role_mask"
     );
 
-    // Every one of the 9 CatalogRole categories must have clean non-empty indoor coverage
-    for role in CatalogRole::ALL {
+    // Every one of the 9 indoor CatalogRole categories must have clean non-empty indoor coverage
+    for role in CatalogRole::INDOOR {
         let count = indoor
             .iter()
             .filter(|e| (e.role_mask & role.bit()) != 0)
@@ -581,6 +581,13 @@ fn sqpack_758_role_taxonomy_sgb_lights_patch_sort_and_lang_parity() {
             "role {role:?} unexpectedly sparse ({count} indoor items)"
         );
     }
+    assert!(
+        indoor
+            .iter()
+            .all(|e| (e.role_mask & CatalogRole::OUTDOOR_MASK) == 0),
+        "indoor item leaked outdoor role bits"
+    );
+    assert_sqpack_758_outdoor_taxonomy(&en_cat);
 
     // SGB Light, LightShaft, and VFX scanner checks on live 7.58 imitation windows
     let sgb_light_cnt = indoor.iter().filter(|e| e.has_sgb_light).count();
@@ -686,7 +693,7 @@ fn sqpack_758_role_taxonomy_sgb_lights_patch_sort_and_lang_parity() {
         scanned.len()
     );
 
-    let role_summary: Vec<String> = CatalogRole::ALL
+    let role_summary: Vec<String> = CatalogRole::INDOOR
         .iter()
         .map(|&role| {
             let cnt = indoor
@@ -701,6 +708,59 @@ fn sqpack_758_role_taxonomy_sgb_lights_patch_sort_and_lang_parity() {
         indoor.len(),
         role_summary.join(", ")
     );
+}
+
+fn assert_sqpack_758_outdoor_taxonomy(cat: &HousingCatalog) {
+    let outdoor: Vec<_> = cat
+        .furniture
+        .iter()
+        .filter(|e| e.domain == ZoneScope::Exterior)
+        .collect();
+    assert_eq!(outdoor.len(), 379);
+    for entry in &outdoor {
+        assert_eq!(
+            entry.role_mask & CatalogRole::INDOOR_MASK,
+            0,
+            "outdoor {:?} ({}) leaked indoor bits",
+            entry.name,
+            entry.catalog_id
+        );
+        assert_ne!(
+            entry.role_mask & CatalogRole::OUTDOOR_MASK,
+            0,
+            "outdoor {:?} ({}) has no outdoor role",
+            entry.name,
+            entry.catalog_id
+        );
+    }
+    for role in CatalogRole::OUTDOOR {
+        let count = outdoor
+            .iter()
+            .filter(|e| (e.role_mask & role.bit()) != 0)
+            .count();
+        assert!(
+            count >= 20,
+            "outdoor role {role:?} unexpectedly sparse ({count} items)"
+        );
+    }
+    for (cid, expected, label) in [
+        (341u16, CatalogRole::YardStructure, "Stargazing Deck"),
+        (22u16, CatalogRole::YardUtility, "Miniature Aetheryte"),
+        (4u16, CatalogRole::YardUtility, "Moogle Letter Box"),
+        (180u16, CatalogRole::YardWaterStone, "Hingan Hot Spring"),
+        (87u16, CatalogRole::YardFlora, "Eastern Cherry Tree"),
+        (18u16, CatalogRole::YardLighting, "Riviera Lamppost"),
+        (168u16, CatalogRole::YardDecor, "Moai Statue"),
+    ] {
+        let entry = cat
+            .furniture_by_catalog(ZoneScope::Exterior, cid)
+            .unwrap_or_else(|| panic!("missing outdoor {label} ({cid})"));
+        assert_ne!(
+            entry.role_mask & expected.bit(),
+            0,
+            "outdoor {label} ({cid}) missing expected role {expected:?}"
+        );
+    }
 }
 
 #[test]

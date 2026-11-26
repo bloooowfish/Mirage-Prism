@@ -556,28 +556,29 @@ fn draw_narrow_role_and_secondary_filters(
     ui.add_space(theme::sp::S);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(theme::sp::S, theme::sp::XS);
-        draw_role_filter_chips(ui, state);
+        draw_role_filter_chips(ui, state, scope);
     });
 
     ui.add_space(theme::sp::XS);
     draw_narrow_filter_combos_row(ui, state, scope)
 }
 
-fn draw_role_filter_chips(ui: &mut egui::Ui, state: &mut EditorUiState) {
+fn draw_role_filter_chips(ui: &mut egui::Ui, state: &mut EditorUiState, scope: ZoneScope) {
     let lang = state.ui_lang;
+    let effective_role = state.catalog.role.filter(|r| r.scope() == scope);
     if theme::toned_button(
         ui,
         lang.pick("전체", "All", "すべて"),
         ButtonTone::Secondary,
-        state.catalog.role.is_none(),
+        effective_role.is_none(),
         true,
     )
     .clicked()
     {
         state.catalog.role = None;
     }
-    for role in CatalogRole::ALL {
-        let active = state.catalog.role == Some(role);
+    for &role in CatalogRole::for_scope(scope) {
+        let active = effective_role == Some(role);
         if theme::toned_button(
             ui,
             i18n_role_label(lang, role),
@@ -774,7 +775,7 @@ fn draw_catalog_filter_combos(
 
 fn active_filter_count(cat: &super::CatalogDrawerState, scope: ZoneScope) -> usize {
     usize::from(!cat.search.is_empty())
-        + usize::from(cat.role.is_some())
+        + usize::from(cat.role.is_some_and(|r| r.scope() == scope))
         + usize::from(scope == ZoneScope::Interior && cat.category.is_some())
         + usize::from(cat.special.is_some())
         + usize::from(cat.has_light_only)
@@ -802,6 +803,7 @@ fn catalog_cache_is_valid(
     let Some(cached) = state.catalog.cached_key.as_ref() else {
         return false;
     };
+    let effective_role = state.catalog.role.filter(|r| r.scope() == scope);
     let effective_category = if scope == ZoneScope::Exterior {
         None
     } else {
@@ -816,7 +818,7 @@ fn catalog_cache_is_valid(
         && cached.catalog_len == catalog.furniture.len()
         && cached.scope == scope
         && cached.text == state.catalog.search
-        && cached.role == state.catalog.role
+        && cached.role == effective_role
         && cached.category == effective_category
         && cached.special == state.catalog.special
         && cached.sort == state.catalog.sort
@@ -840,6 +842,7 @@ pub(crate) fn refresh_catalog_cache(
     } else {
         Vec::new()
     };
+    let effective_role = state.catalog.role.filter(|r| r.scope() == scope);
     let effective_category = if scope == ZoneScope::Exterior {
         None
     } else {
@@ -850,7 +853,7 @@ pub(crate) fn refresh_catalog_cache(
         catalog_len: catalog.furniture.len(),
         scope,
         text: state.catalog.search.clone(),
-        role: state.catalog.role,
+        role: effective_role,
         category: effective_category,
         special: state.catalog.special,
         sort: state.catalog.sort,
@@ -864,7 +867,7 @@ pub(crate) fn refresh_catalog_cache(
         text: state.catalog.search.clone(),
         domain: Some(scope),
         category: effective_category,
-        role: state.catalog.role,
+        role: effective_role,
         sub_tags_mask: 0,
         special: state.catalog.special,
         dyeable_only: state.catalog.dyeable_only,

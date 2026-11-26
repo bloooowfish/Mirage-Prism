@@ -96,7 +96,8 @@ pub(crate) fn draw_floating_hud_measured(
         (utility_strip.left() - screen.left() - HUD_EDGE_MARGIN - OVERLAY_GAP).max(320.0);
 
     let top_left_pill = draw_top_left_pill(ctx, screen, state, data, top_left_max_w, commands);
-    let category_rail = draw_category_launcher_rail(ctx, screen, state);
+    let category_rail =
+        draw_category_launcher_rail(ctx, screen, state, data.session.active_scope());
 
     let right_top_y = utility_strip.bottom() + HUD_CARD_GAP;
     let right_slots =
@@ -348,15 +349,18 @@ fn draw_category_launcher_rail(
     ctx: &egui::Context,
     screen: Rect,
     state: &mut EditorUiState,
+    scope: ZoneScope,
 ) -> Rect {
     let lang = state.ui_lang;
     let catalog_open = state.bottom_dock_open && state.bottom_tab == BottomDockTab::Catalog;
     let designs_open = state.bottom_dock_open && state.bottom_tab == BottomDockTab::Designs;
+    let roles = CatalogRole::for_scope(scope);
+    let effective_role = state.catalog.role.filter(|r| r.scope() == scope);
     let btn_size = Vec2::splat(RAIL_BTN_SIDE);
     let frame = hud_rail_frame();
     let pad_y = frame.total_margin().sum().y;
     let spacing_y = 2.0;
-    let item_count = (CatalogRole::ALL.len() + 3) as f32;
+    let item_count = (roles.len() + 3) as f32;
     let rail_h = item_count * RAIL_BTN_SIDE + 7.0 + item_count * spacing_y + pad_y;
     let pos = Pos2::new(
         screen.left() + HUD_EDGE_MARGIN,
@@ -371,7 +375,7 @@ fn draw_category_launcher_rail(
             frame.show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(0.0, spacing_y);
                 let search_active =
-                    catalog_open && !state.catalog.favorites_only && state.catalog.role.is_none();
+                    catalog_open && !state.catalog.favorites_only && effective_role.is_none();
                 if selectable_icon_button(
                     ui,
                     search_active,
@@ -423,10 +427,10 @@ fn draw_category_launcher_rail(
 
                 draw_rail_divider(ui, RAIL_BTN_SIDE);
 
-                for role in CatalogRole::ALL {
+                for &role in roles {
                     let active = catalog_open
                         && !state.catalog.favorites_only
-                        && state.catalog.role == Some(role);
+                        && effective_role == Some(role);
                     if selectable_icon_button(
                         ui,
                         active,
@@ -1038,7 +1042,7 @@ fn draw_bottom_overlay_header(ui: &mut egui::Ui, state: &mut EditorUiState, scop
                 }
             }
             if state.bottom_tab == BottomDockTab::Catalog {
-                let (f, r) = draw_active_catalog_filter_badge(ui, state);
+                let (f, r) = draw_active_catalog_filter_badge(ui, state, scope);
                 clear_fav = f;
                 clear_role = r;
             }
@@ -1058,9 +1062,14 @@ fn draw_bottom_overlay_header(ui: &mut egui::Ui, state: &mut EditorUiState, scop
     }
 }
 
-fn draw_active_catalog_filter_badge(ui: &mut egui::Ui, state: &EditorUiState) -> (bool, bool) {
+fn draw_active_catalog_filter_badge(
+    ui: &mut egui::Ui,
+    state: &EditorUiState,
+    scope: ZoneScope,
+) -> (bool, bool) {
     let lang = state.ui_lang;
     let all_lbl = lang.pick("전체", "All", "すべて");
+    let effective_role = state.catalog.role.filter(|r| r.scope() == scope);
     if state.catalog.favorites_only {
         ui.label(
             RichText::new(lang.pick("즐겨찾기", "Favorites", "お気に入り"))
@@ -1077,7 +1086,7 @@ fn draw_active_catalog_filter_badge(ui: &mut egui::Ui, state: &EditorUiState) ->
             ))
             .clicked();
         (cleared, false)
-    } else if let Some(role) = state.catalog.role {
+    } else if let Some(role) = effective_role {
         ui.label(
             RichText::new(role_label(lang, role))
                 .small()

@@ -1730,6 +1730,15 @@ impl EditorRuntime {
             }
             Ok(deltas)
         });
+        let active_scope = self.session.active_scope();
+        if self
+            .ui_state
+            .catalog
+            .role
+            .is_some_and(|r| r.scope() != active_scope)
+        {
+            self.ui_state.catalog.role = None;
+        }
     }
 
     fn drop_selected_to_floor(&mut self, env: &mut CommandDispatchEnv<'_>) {

@@ -88,19 +88,29 @@ pub enum SpecialBehavior {
 /// High-level functional role taxonomy for indoor/outdoor catalog filtering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CatalogRole {
-    Structure,      // 1 << 0: 건축·구조
-    WindowsDrapes,  // 1 << 1: 창문·채광
-    Lighting,       // 1 << 2: 조명·광원
-    SeatingBeds,    // 1 << 3: 좌석·침구
-    TablesStorage,  // 1 << 4: 테이블·수납
-    NatureGreenery, // 1 << 5: 식물·자연
-    WallFabric,     // 1 << 6: 벽장식·패브릭
-    FoodProps,      // 1 << 7: 음식·소품
-    FunctionalNpc,  // 1 << 8: 기능·NPC
+    Structure,         // 1 << 0: 건축·구조 (실내)
+    WindowsDrapes,     // 1 << 1: 창문·채광 (실내)
+    Lighting,          // 1 << 2: 조명·광원 (실내)
+    SeatingBeds,       // 1 << 3: 좌석·침구 (실내)
+    TablesStorage,     // 1 << 4: 테이블·수납 (실내)
+    NatureGreenery,    // 1 << 5: 식물·자연 (실내)
+    WallFabric,        // 1 << 6: 벽장식·패브릭 (실내)
+    FoodProps,         // 1 << 7: 음식·소품 (실내)
+    FunctionalNpc,     // 1 << 8: 기능·NPC (실내)
+    YardStructure,     // 1 << 9: 건축·구조 (실외)
+    YardFlora,         // 1 << 10: 수목·화초 (실외)
+    YardWaterStone,    // 1 << 11: 수경·정원석 (실외)
+    YardLighting,      // 1 << 12: 조명·화기 (실외)
+    YardSeatingDining, // 1 << 13: 휴식·야외가구 (실외)
+    YardDecor,         // 1 << 14: 조형·장식 (실외)
+    YardUtility,       // 1 << 15: 기능·시설 (실외)
 }
 
 impl CatalogRole {
-    pub const ALL: [Self; 9] = [
+    pub const INDOOR_MASK: u16 = 0x01FF;
+    pub const OUTDOOR_MASK: u16 = 0xFE00;
+
+    pub const INDOOR: [Self; 9] = [
         Self::Structure,
         Self::WindowsDrapes,
         Self::Lighting,
@@ -111,6 +121,63 @@ impl CatalogRole {
         Self::FoodProps,
         Self::FunctionalNpc,
     ];
+
+    pub const OUTDOOR: [Self; 7] = [
+        Self::YardStructure,
+        Self::YardFlora,
+        Self::YardWaterStone,
+        Self::YardLighting,
+        Self::YardSeatingDining,
+        Self::YardDecor,
+        Self::YardUtility,
+    ];
+
+    pub const ALL: [Self; 16] = [
+        Self::Structure,
+        Self::WindowsDrapes,
+        Self::Lighting,
+        Self::SeatingBeds,
+        Self::TablesStorage,
+        Self::NatureGreenery,
+        Self::WallFabric,
+        Self::FoodProps,
+        Self::FunctionalNpc,
+        Self::YardStructure,
+        Self::YardFlora,
+        Self::YardWaterStone,
+        Self::YardLighting,
+        Self::YardSeatingDining,
+        Self::YardDecor,
+        Self::YardUtility,
+    ];
+
+    pub const fn for_scope(scope: ZoneScope) -> &'static [Self] {
+        match scope {
+            ZoneScope::Interior => &Self::INDOOR,
+            ZoneScope::Exterior => &Self::OUTDOOR,
+        }
+    }
+
+    pub const fn scope(self) -> ZoneScope {
+        match self {
+            Self::Structure
+            | Self::WindowsDrapes
+            | Self::Lighting
+            | Self::SeatingBeds
+            | Self::TablesStorage
+            | Self::NatureGreenery
+            | Self::WallFabric
+            | Self::FoodProps
+            | Self::FunctionalNpc => ZoneScope::Interior,
+            Self::YardStructure
+            | Self::YardFlora
+            | Self::YardWaterStone
+            | Self::YardLighting
+            | Self::YardSeatingDining
+            | Self::YardDecor
+            | Self::YardUtility => ZoneScope::Exterior,
+        }
+    }
 
     pub const fn bit(self) -> u16 {
         1u16 << (self as u8)

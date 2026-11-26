@@ -1477,6 +1477,80 @@ fn role_taxonomy_sort_facets_and_sgb_scanner_contract() {
         ),
         vec![2]
     );
+
+    assert_outdoor_758_taxonomy_contract();
+}
+
+fn assert_outdoor_758_taxonomy_contract() {
+    use crate::catalog::taxonomy::{OUTDOOR_758_ROLES, lookup_outdoor_758_role};
+
+    assert_eq!(OUTDOOR_758_ROLES.len(), 379);
+    for pair in OUTDOOR_758_ROLES.windows(2) {
+        assert!(
+            pair[0].0 < pair[1].0,
+            "OUTDOOR_758_ROLES must stay strictly sorted: {:?} >= {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
+    for &(cid, mask) in OUTDOOR_758_ROLES {
+        assert_ne!(mask, 0, "outdoor catalog_id {cid} has zero role_mask");
+        assert_eq!(
+            mask & CatalogRole::INDOOR_MASK,
+            0,
+            "outdoor catalog_id {cid} leaked indoor role bits: {mask:#x}"
+        );
+    }
+
+    for (cid, expected_role, label) in [
+        (341u16, CatalogRole::YardStructure, "Stargazing Deck"),
+        (341u16, CatalogRole::YardSeatingDining, "Stargazing Deck"),
+        (4u16, CatalogRole::YardUtility, "Moogle Letter Box"),
+        (22u16, CatalogRole::YardUtility, "Miniature Aetheryte"),
+        (257u16, CatalogRole::YardStructure, "Glade Gazebo"),
+        (180u16, CatalogRole::YardWaterStone, "Hingan Hot Spring"),
+        (18u16, CatalogRole::YardLighting, "Riviera Lamppost"),
+        (168u16, CatalogRole::YardDecor, "Moai Statue"),
+    ] {
+        let mask =
+            lookup_outdoor_758_role(cid).unwrap_or_else(|| panic!("missing {label} ({cid})"));
+        assert_ne!(
+            mask & expected_role.bit(),
+            0,
+            "{label} ({cid}) expected {expected_role:?}, got {mask:#x}"
+        );
+    }
+
+    let classify_future = |name: &str, special: SpecialBehavior, has_light: bool| {
+        classify_furniture_roles(&RoleClassifyInput {
+            domain: ZoneScope::Exterior,
+            catalog_id: 60_000,
+            category: PlacementCategory::OutdoorFurnishing,
+            special,
+            has_sgb_light: has_light,
+            has_lightshaft: false,
+            name,
+            name_lang: ExhLang::En,
+            alias_name: "",
+            alias_lang: None,
+        })
+    };
+
+    let future_plain =
+        classify_future("Unknown Future Lawn Monument", SpecialBehavior::None, false);
+    assert_eq!(future_plain, CatalogRole::YardDecor.bit());
+    assert_eq!(future_plain & CatalogRole::INDOOR_MASK, 0);
+
+    let future_lamp = classify_future("Future Garden Lantern", SpecialBehavior::None, true);
+    assert_ne!(future_lamp & CatalogRole::YardLighting.bit(), 0);
+    assert_eq!(future_lamp & CatalogRole::INDOOR_MASK, 0);
+
+    let future_patch = classify_future("Future Plot", SpecialBehavior::GardenPatch, false);
+    assert_ne!(future_patch & CatalogRole::YardFlora.bit(), 0);
+    assert_ne!(future_patch & CatalogRole::YardUtility.bit(), 0);
+
+    let future_gazebo = classify_future("Future Oriental Gazebo", SpecialBehavior::None, false);
+    assert_ne!(future_gazebo & CatalogRole::YardStructure.bit(), 0);
 }
 
 #[test]

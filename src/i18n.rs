@@ -131,6 +131,15 @@ pub const fn role_label(lang: UiLanguage, role: CatalogRole) -> &'static str {
         }
         CatalogRole::FoodProps => lang.pick("음식·소품", "Food & Props", "料理・小物"),
         CatalogRole::FunctionalNpc => lang.pick("기능·NPC", "Functional & NPC", "機能・NPC"),
+        CatalogRole::YardStructure => lang.pick("건축·구조", "Structures & Paths", "建築・構造"),
+        CatalogRole::YardFlora => lang.pick("수목·화초", "Trees & Plants", "樹木・花草"),
+        CatalogRole::YardWaterStone => lang.pick("수경·정원석", "Water & Stone", "水景・庭石"),
+        CatalogRole::YardLighting => lang.pick("조명·화기", "Lights & Fire", "照明・火気"),
+        CatalogRole::YardSeatingDining => {
+            lang.pick("휴식·야외가구", "Seating & Patio", "休憩・庭家具")
+        }
+        CatalogRole::YardDecor => lang.pick("조형·장식", "Statues & Decor", "造形・装飾"),
+        CatalogRole::YardUtility => lang.pick("기능·시설", "Utility & Facilities", "機能・施設"),
     }
 }
 
