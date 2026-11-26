@@ -68,7 +68,7 @@ pub struct MpFurniture {
 #[serde(default, rename_all = "camelCase")]
 pub struct MpLayout {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub light_level: Option<u8>,
+    pub light_level: Option<f32>,
     pub player_transform: MpTransform,
     pub house_size: String,
     pub interior_scale: f32,
@@ -217,6 +217,43 @@ fn mp_district_label(district: HousingDistrict) -> &'static str {
     }
 }
 
+fn mp_interior_district_label(district: HousingDistrict, renovation_row_id: u16) -> &'static str {
+    match renovation_row_id {
+        16..=18 => "Minimalist",
+        19..=21 => "Dark Minimalist",
+        _ => mp_district_label(district),
+    }
+}
+
+fn mp_entrance_layout_label(entrance: ExteriorEntrance) -> &'static str {
+    match entrance {
+        ExteriorEntrance::FrontCenter => "Center",
+        ExteriorEntrance::FrontLeft => "Left",
+        ExteriorEntrance::FrontRight => "Right",
+        ExteriorEntrance::FrontFarRight => "Far Right",
+        ExteriorEntrance::RightSideFront => "Right Side Front",
+        ExteriorEntrance::RightSideCenter => "Right Side Center",
+        ExteriorEntrance::LeftSideCenter => "Left Side Center",
+        ExteriorEntrance::LeftSideFront => "Left Side Front",
+    }
+}
+
+fn ffxiv_light_level_to_mp(level: u8) -> f32 {
+    let clamped = f32::from(level.min(5));
+    ((1.0 - clamped / 5.0) * 1000.0).round() / 1000.0
+}
+
+fn parse_mp_light_level(raw: Option<f32>) -> u8 {
+    let Some(v) = raw.filter(|v| v.is_finite()) else {
+        return 0;
+    };
+    if v <= 1.0 {
+        ((1.0 - v.clamp(0.0, 1.0)) * 5.0).round() as u8
+    } else {
+        (v.round() as u8).min(5)
+    }
+}
+
 fn parse_mp_district(raw: &str) -> Option<HousingDistrict> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "mist" => Some(HousingDistrict::Mist),
@@ -297,6 +334,16 @@ fn document_to_makeplace(
     };
 
     let mut properties = Map::new();
+    if !doc.shell.size.is_single_room()
+        && let Some(ext) = &doc.exterior
+    {
+        properties.insert(
+            "entranceLayout".to_owned(),
+            Value::String(
+                mp_entrance_layout_label(ext.entrance.clamp_for_size(doc.shell.size)).to_owned(),
+            ),
+        );
+    }
     properties.insert(
         MIRAGE_PRISM_PROP_KEY.to_owned(),
         serde_json::to_value(layout_ext)?,
@@ -324,7 +371,7 @@ fn document_to_makeplace(
     };
 
     Ok(MpLayout {
-        light_level: Some(doc.atmosphere.light_level.min(5)),
+        light_level: Some(ffxiv_light_level_to_mp(doc.atmosphere.light_level)),
         player_transform: MpTransform::default(),
         house_size: mp_house_size_label(doc.shell.size).to_owned(),
         interior_scale: 1.0,
@@ -414,35 +461,38 @@ fn export_furniture_item(
     })
 }
 
-fn push_interior_fixture_entry(
-    out: &mut Vec<MpFixture>,
+fn resolve_mp_interior_fixture(
     catalog: Option<&HousingCatalog>,
     slot_kind: FixtureSlotKind,
-    mp_type: &str,
-    mp_level: &str,
+    plot_size: Option<u8>,
     fixture_id: u32,
-) {
-    if fixture_id == 0 {
-        return;
+) -> Option<(String, u32)> {
+    let cat = catalog?;
+    if let Some(f) = cat.fixture_by_id(slot_kind, fixture_id) {
+        return Some((
+            cat.preferred_english_name(&f.name, &f.alias_name)
+                .to_owned(),
+            f.item_id,
+        ));
     }
-    let (name, item_id) = catalog
-        .and_then(|cat| {
-            cat.fixture_by_id(slot_kind, fixture_id).map(|f| {
-                (
-                    cat.preferred_english_name(&f.name, &f.alias_name)
-                        .to_owned(),
-                    f.item_id,
-                )
-            })
+    let idx = match slot_kind {
+        FixtureSlotKind::InteriorWindow => 2,
+        FixtureSlotKind::InteriorDoor => 3,
+        _ => return None,
+    };
+    cat.fixtures_by_kind(FixtureSlotKind::UnitedExterior)
+        .find(|u| {
+            u.plot_size.is_none_or(|ps| Some(ps) == plot_size)
+                && u.united_part_ids
+                    .is_some_and(|parts| parts[idx] == fixture_id)
         })
-        .unwrap_or_default();
-    out.push(MpFixture {
-        kind: mp_type.to_owned(),
-        name,
-        level: mp_level.to_owned(),
-        item_id,
-        color: String::new(),
-    });
+        .map(|u| {
+            (
+                cat.preferred_english_name(&u.name, &u.alias_name)
+                    .to_owned(),
+                u.item_id,
+            )
+        })
 }
 
 fn export_interior_fixtures(
@@ -452,27 +502,41 @@ fn export_interior_fixtures(
     let f = &doc.interior.fixtures;
     let mut out = Vec::new();
     let is_single = doc.shell.size.is_single_room();
+    let plot_size = ExteriorEntrance::plot_size_index(doc.shell.size);
     let ground_lvl = if is_single { "Main" } else { "Ground Floor" };
+    let mut push_entry = |slot_kind: FixtureSlotKind, mp_type: &str, mp_level: &str, fid: u32| {
+        if fid == 0 {
+            return;
+        }
+        let Some((name, item_id)) = resolve_mp_interior_fixture(catalog, slot_kind, plot_size, fid)
+        else {
+            return;
+        };
+        if name.is_empty() && item_id == 0 {
+            return;
+        }
+        out.push(MpFixture {
+            kind: mp_type.to_owned(),
+            name,
+            level: mp_level.to_owned(),
+            item_id,
+            color: String::new(),
+        });
+    };
 
-    push_interior_fixture_entry(
-        &mut out,
-        catalog,
+    push_entry(
         FixtureSlotKind::InteriorWall,
         "Wall",
         ground_lvl,
         f.ground_walls,
     );
-    push_interior_fixture_entry(
-        &mut out,
-        catalog,
+    push_entry(
         FixtureSlotKind::InteriorFloor,
         "Floor",
         ground_lvl,
         f.ground_floor,
     );
-    push_interior_fixture_entry(
-        &mut out,
-        catalog,
+    push_entry(
         FixtureSlotKind::Chandelier,
         "Light",
         ground_lvl,
@@ -481,66 +545,50 @@ fn export_interior_fixtures(
 
     if !is_single {
         if doc.shell.size != HouseSize::Small {
-            push_interior_fixture_entry(
-                &mut out,
-                catalog,
+            push_entry(
                 FixtureSlotKind::InteriorWall,
                 "Wall",
                 "Upper Floor",
                 f.top_walls,
             );
-            push_interior_fixture_entry(
-                &mut out,
-                catalog,
+            push_entry(
                 FixtureSlotKind::InteriorFloor,
                 "Floor",
                 "Upper Floor",
                 f.top_floor,
             );
-            push_interior_fixture_entry(
-                &mut out,
-                catalog,
+            push_entry(
                 FixtureSlotKind::Chandelier,
                 "Light",
                 "Upper Floor",
                 f.top_chandelier,
             );
         }
-        push_interior_fixture_entry(
-            &mut out,
-            catalog,
+        push_entry(
             FixtureSlotKind::InteriorWall,
             "Wall",
             "Basement",
             f.cellar_walls,
         );
-        push_interior_fixture_entry(
-            &mut out,
-            catalog,
+        push_entry(
             FixtureSlotKind::InteriorFloor,
             "Floor",
             "Basement",
             f.cellar_floor,
         );
-        push_interior_fixture_entry(
-            &mut out,
-            catalog,
+        push_entry(
             FixtureSlotKind::Chandelier,
             "Light",
             "Basement",
             f.cellar_chandelier,
         );
-        push_interior_fixture_entry(
-            &mut out,
-            catalog,
+        push_entry(
             FixtureSlotKind::InteriorWindow,
             "Window",
             "Ground Floor",
             u32::from(f.window_style),
         );
-        push_interior_fixture_entry(
-            &mut out,
-            catalog,
+        push_entry(
             FixtureSlotKind::InteriorDoor,
             "Door",
             "Ground Floor",
@@ -548,9 +596,14 @@ fn export_interior_fixtures(
         );
     }
 
+    let ren_id = if doc.shell.renovation_row_id != 0 {
+        doc.shell.renovation_row_id
+    } else {
+        f.renovation_row_id
+    };
     out.push(MpFixture {
         kind: "District".to_owned(),
-        name: mp_district_label(doc.shell.district).to_owned(),
+        name: mp_interior_district_label(doc.shell.district, ren_id).to_owned(),
         level: String::new(),
         item_id: 0,
         color: String::new(),
@@ -593,6 +646,15 @@ fn export_exterior_fixtures(
     if let Some(cat) = catalog
         && let Some(united) = cat.active_united_exterior(&ext.fixtures, size)
     {
+        let united_stain = Some(ext.fixtures.part_stain(ExteriorFixtureKind::Wall))
+            .filter(|&s| s != 0)
+            .or_else(|| {
+                ExteriorFixtureKind::ALL
+                    .into_iter()
+                    .map(|k| ext.fixtures.part_stain(k))
+                    .find(|&s| s != 0)
+            })
+            .unwrap_or(0);
         out.push(MpFixture {
             kind: "Exterior Wall".to_owned(),
             name: cat
@@ -600,10 +662,7 @@ fn export_exterior_fixtures(
                 .to_owned(),
             level: String::new(),
             item_id: united.item_id,
-            color: stain_to_mp_hex(
-                ext.fixtures.part_stain(ExteriorFixtureKind::Wall),
-                Some(cat),
-            ),
+            color: stain_to_mp_hex(united_stain, Some(cat)),
         });
         return out;
     }
@@ -625,6 +684,9 @@ fn export_exterior_fixtures(
                 })
             })
             .unwrap_or_default();
+        if name.is_empty() && item_id == 0 {
+            continue;
+        }
         out.push(MpFixture {
             kind: mp_type.to_owned(),
             name,
@@ -693,7 +755,7 @@ fn external_makeplace_layout_ext(
             parse_mp_entrance_layout(raw, size)
         });
     let atmosphere = AtmosphereSettings {
-        light_level: layout.light_level.unwrap_or(0).min(5),
+        light_level: parse_mp_light_level(layout.light_level),
         ..AtmosphereSettings::default()
     };
     let shell = EstateShellConfig {
@@ -1388,5 +1450,39 @@ mod tests {
             parse_mp_renovation_row("Minimalist", HouseSize::Apartment),
             None
         );
+    }
+
+    #[test]
+    fn light_level_and_entrance_layout_roundtrip_with_rmp_float_scale() {
+        let raw_rmp = r#"{
+            "lightLevel": 0.6,
+            "houseSize": "Medium",
+            "interiorFixture": [{"type": "District", "name": "Minimalist", "level": "", "itemId": 0}],
+            "exteriorFixture": [],
+            "interiorFurniture": [],
+            "exteriorFurniture": [],
+            "properties": {"entranceLayout": "Far Right"}
+        }"#;
+        let doc = decode_preset_json(raw_rmp, Some("RmpScale"), None).expect("decode float light");
+        assert_eq!(doc.atmosphere.light_level, 2);
+        assert_eq!(doc.shell.renovation_row_id, 17);
+        assert_eq!(
+            doc.exterior.as_ref().map(|e| e.entrance),
+            Some(ExteriorEntrance::FrontFarRight)
+        );
+
+        let exported = encode_makeplace_json(&doc, None).expect("encode MP JSON");
+        let val: Value = serde_json::from_str(&exported).expect("parse exported JSON");
+        let light = val["lightLevel"].as_f64().expect("float lightLevel");
+        assert!((light - 0.6).abs() < 1e-3);
+        assert_eq!(
+            val["properties"]["entranceLayout"].as_str(),
+            Some("Far Right")
+        );
+        let district = val["interiorFixture"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|f| f["type"] == "District"))
+            .and_then(|f| f["name"].as_str());
+        assert_eq!(district, Some("Minimalist"));
     }
 }

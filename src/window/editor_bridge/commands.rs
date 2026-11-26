@@ -581,34 +581,16 @@ impl EditorRuntime {
                 }
             }
             EditorUiCommand::DuplicatePreset(id) => {
-                match self.repo.duplicate(&id, None, now_unix) {
+                match self
+                    .repo
+                    .duplicate_with_catalog(&id, None, self.catalog.as_deref(), now_unix)
+                {
                     Ok(dup) => self.show_toast(format!("복제 완료: {}", dup.meta.name)),
                     Err(err) => self.show_toast(format!("복제 실패: {err}")),
                 }
             }
             EditorUiCommand::RenamePreset { id, new_name } => {
-                let patch = crate::editor::repo::PresetMetadataPatch {
-                    name: new_name.clone(),
-                    description: self
-                        .repo
-                        .get_summary(&id)
-                        .map(|s| s.description.clone())
-                        .unwrap_or_default(),
-                    tags: self
-                        .repo
-                        .get_summary(&id)
-                        .map(|s| s.tags.clone())
-                        .unwrap_or_default(),
-                };
-                match self.repo.update_metadata(&id, patch, now_unix) {
-                    Ok(_) => {
-                        if self.session.document.meta.id == id {
-                            self.session.document.meta.name = new_name;
-                        }
-                        self.show_toast("이름이 변경되었습니다.");
-                    }
-                    Err(err) => self.show_toast(format!("이름 변경 실패: {err}")),
-                }
+                self.rename_preset_now(&id, new_name, now_unix);
             }
             EditorUiCommand::SoftDeletePreset(id) => match self.repo.soft_delete(&id, now_unix) {
                 Ok(entry) => {
@@ -618,7 +600,12 @@ impl EditorRuntime {
                 Err(err) => self.show_toast(format!("삭제 실패: {err}")),
             },
             EditorUiCommand::RestoreTrashEntry { size, file_name } => {
-                match self.repo.restore_from_trash(size, &file_name, now_unix) {
+                match self.repo.restore_from_trash_with_catalog(
+                    size,
+                    &file_name,
+                    self.catalog.as_deref(),
+                    now_unix,
+                ) {
                     Ok(doc) => {
                         self.ui_state.invalidate_trash_cache();
                         self.show_toast(format!("복원 완료: {}", doc.meta.name));
@@ -678,6 +665,34 @@ impl EditorRuntime {
         }
     }
 
+    fn rename_preset_now(&mut self, id: &PresetId, new_name: String, now_unix: u64) {
+        let patch = crate::editor::repo::PresetMetadataPatch {
+            name: new_name.clone(),
+            description: self
+                .repo
+                .get_summary(id)
+                .map(|s| s.description.clone())
+                .unwrap_or_default(),
+            tags: self
+                .repo
+                .get_summary(id)
+                .map(|s| s.tags.clone())
+                .unwrap_or_default(),
+        };
+        match self
+            .repo
+            .update_metadata_with_catalog(id, patch, self.catalog.as_deref(), now_unix)
+        {
+            Ok(_) => {
+                if self.session.document.meta.id == *id {
+                    self.session.document.meta.name = new_name;
+                }
+                self.show_toast("이름이 변경되었습니다.");
+            }
+            Err(err) => self.show_toast(format!("이름 변경 실패: {err}")),
+        }
+    }
+
     fn create_and_open_blank(
         &mut self,
         name: String,
@@ -687,7 +702,13 @@ impl EditorRuntime {
         now_unix: u64,
         env: &mut CommandDispatchEnv<'_>,
     ) {
-        match self.repo.create_blank(name, size, district, now_unix) {
+        match self.repo.create_blank_with_catalog(
+            name,
+            size,
+            district,
+            self.catalog.as_deref(),
+            now_unix,
+        ) {
             Ok(mut doc) => {
                 if renovation_row_id > 0 {
                     doc.shell.renovation_row_id = renovation_row_id;
@@ -761,10 +782,13 @@ impl EditorRuntime {
             self.show_toast("선택된 world.db 파일이 없습니다.");
             return;
         };
-        match self
-            .repo
-            .import_world_db(&db_path, land_ident, name_override, now_unix)
-        {
+        match self.repo.import_world_db_with_catalog(
+            &db_path,
+            land_ident,
+            name_override,
+            self.catalog.as_deref(),
+            now_unix,
+        ) {
             Ok(doc) => self.switch_active_preset(doc, true, env),
             Err(err) => self.show_toast(format!("Estate 가져오기 실패: {err}")),
         }

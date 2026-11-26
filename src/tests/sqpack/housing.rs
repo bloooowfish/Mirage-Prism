@@ -1995,3 +1995,155 @@ fn assert_stargazing_deck_exterior_collision(
         ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds)
     );
 }
+
+#[test]
+fn sqpack_mirage_prism_export_is_rmp_compatible_without_extension_metadata() {
+    use crate::catalog::HousingCatalog;
+    use crate::catalog::types::FixtureSlotKind;
+    use crate::editor::document::{PlacedObject, PresetDocument, PresetId, Transform3D};
+    use crate::editor::interchange::decode_preset_json;
+    use crate::editor::repo::{PresetMetadataPatch, PresetRepository};
+    use crate::scene::ids::{ExteriorEntrance, HouseSize, HousingDistrict, ZoneScope};
+
+    if !game_dir().exists() {
+        return;
+    }
+    let assets = GameAssets::open(game_dir()).expect("open SqPack for catalog");
+    let catalog =
+        HousingCatalog::build_from_sqpack(&assets.fast_sqpack(), None).expect("build catalog");
+
+    let indoor = catalog
+        .furniture
+        .iter()
+        .find(|f| f.domain == ZoneScope::Interior && f.item_id > 0 && f.dye_count > 0)
+        .expect("indoor dyeable furniture");
+    let outdoor = catalog
+        .furniture
+        .iter()
+        .find(|f| f.domain == ZoneScope::Exterior && f.item_id > 0 && f.dye_count > 0)
+        .expect("outdoor dyeable furniture");
+    let stain = catalog
+        .stains
+        .iter()
+        .find(|s| s.id > 0 && s.is_housing_applicable)
+        .expect("housing stain");
+    let united = catalog
+        .fixtures_by_kind(FixtureSlotKind::UnitedExterior)
+        .find(|u| u.plot_size == Some(1) && u.united_part_ids.is_some_and(|p| p[2] > 0 && p[3] > 0))
+        .expect("medium united exterior");
+    let united_parts = united.united_part_ids.unwrap();
+
+    let mut doc = PresetDocument::new_blank(
+        PresetId::new("rmp-compat-src").unwrap(),
+        "RMP Compat Source".to_owned(),
+        HouseSize::Medium,
+        HousingDistrict::Mist,
+        1_700_600_000,
+    );
+    doc.atmosphere.light_level = 2;
+    doc.shell.renovation_row_id = 17;
+    doc.interior.fixtures.renovation_row_id = 17;
+    doc.interior.fixtures.window_style = united_parts[2] as u16;
+    doc.interior.fixtures.door_style = united_parts[3] as u16;
+    let oid_in = doc.allocate_object_id();
+    doc.interior.furniture.push(PlacedObject {
+        id: oid_in,
+        catalog_id: indoor.catalog_id,
+        item_id: indoor.item_id,
+        transform: Transform3D {
+            pos: [1.5, 0.5, -2.0],
+            rotation_rad: 0.75,
+        },
+        stain: stain.id,
+        ..PlacedObject::default()
+    });
+    let oid_out = doc.allocate_object_id();
+    let ext = doc.exterior.get_or_insert_with(Default::default);
+    ext.entrance = ExteriorEntrance::FrontLeft;
+    ext.fixtures.apply_united_parts(united_parts);
+    ext.furniture.push(PlacedObject {
+        id: oid_out,
+        catalog_id: outdoor.catalog_id,
+        item_id: outdoor.item_id,
+        transform: Transform3D {
+            pos: [4.0, 0.0, 3.0],
+            rotation_rad: -0.5,
+        },
+        stain: stain.id,
+        ..PlacedObject::default()
+    });
+
+    let tmp_root = std::env::temp_dir().join(format!("mprism_rmp_compat_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_root);
+    let mut repo = PresetRepository::open(tmp_root.clone()).expect("open temp repo");
+    repo.save_with_catalog(&mut doc, Some(&catalog), 1_700_600_001)
+        .expect("save preset");
+    let dup = repo
+        .duplicate_with_catalog(&doc.meta.id, None, Some(&catalog), 1_700_600_002)
+        .expect("duplicate with catalog");
+    let patch = PresetMetadataPatch {
+        name: "RMP Compat Renamed".to_owned(),
+        description: String::new(),
+        tags: Vec::new(),
+    };
+    repo.update_metadata_with_catalog(&dup.meta.id, patch, Some(&catalog), 1_700_600_003)
+        .expect("rename with catalog");
+
+    let saved_path = tmp_root
+        .join("medium")
+        .join(format!("{}.json", dup.meta.id.as_str()));
+    let raw = std::fs::read_to_string(&saved_path).expect("read saved preset JSON");
+    let mut val: serde_json::Value = serde_json::from_str(&raw).expect("parse saved JSON");
+    assert!((val["lightLevel"].as_f64().unwrap() - 0.6).abs() < 1e-3);
+    assert_eq!(val["properties"]["entranceLayout"].as_str(), Some("Left"));
+    val["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("miragePrism");
+    for key in ["interiorFurniture", "exteriorFurniture"] {
+        for item in val[key].as_array_mut().unwrap() {
+            item["properties"]
+                .as_object_mut()
+                .unwrap()
+                .remove("miragePrism");
+        }
+    }
+    for key in ["interiorFixture", "exteriorFixture"] {
+        for fix in val[key].as_array().unwrap() {
+            assert!(
+                !(fix["name"].as_str().unwrap_or("").is_empty() && fix["itemId"] == 0),
+                "empty ghost fixture in {key}: {fix}"
+            );
+        }
+    }
+
+    let recovered = decode_preset_json(&val.to_string(), Some("StrippedRMP"), Some(&catalog))
+        .expect("decode stripped RMP JSON");
+    let _ = std::fs::remove_dir_all(&tmp_root);
+
+    assert_eq!(recovered.atmosphere.light_level, 2);
+    assert_eq!(recovered.shell.renovation_row_id, 17);
+    assert_eq!(
+        recovered.interior.fixtures.window_style,
+        united_parts[2] as u16
+    );
+    assert_eq!(
+        recovered.interior.fixtures.door_style,
+        united_parts[3] as u16
+    );
+    assert_eq!(
+        recovered.exterior.as_ref().unwrap().entrance,
+        ExteriorEntrance::FrontLeft
+    );
+    assert_eq!(recovered.interior.furniture.len(), 1);
+    assert_eq!(recovered.exterior.as_ref().unwrap().furniture.len(), 1);
+    assert_eq!(
+        recovered.interior.furniture[0].catalog_id,
+        indoor.catalog_id
+    );
+    assert_eq!(recovered.interior.furniture[0].stain, stain.id);
+    assert_eq!(
+        recovered.exterior.as_ref().unwrap().furniture[0].catalog_id,
+        outdoor.catalog_id
+    );
+}

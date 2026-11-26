@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::HousingCatalog;
 use crate::db::load_estate_full;
-use crate::editor::document::{PresetDocument, PresetId, PresetMetadata, PresetSource};
+use crate::editor::document::{
+    ExteriorSection, PresetDocument, PresetId, PresetMetadata, PresetSource,
+};
 use crate::editor::interchange::{decode_preset_json, encode_preset_json, read_preset_json_file};
 use crate::editor::scene_adapter::preset_from_full_estate;
 use crate::scene::ids::{HouseSize, HousingDistrict, ZoneScope};
@@ -262,9 +264,27 @@ impl PresetRepository {
         district: HousingDistrict,
         now_unix: u64,
     ) -> Result<PresetDocument> {
+        self.create_blank_with_catalog(name, size, district, None, now_unix)
+    }
+
+    pub fn create_blank_with_catalog(
+        &mut self,
+        name: String,
+        size: HouseSize,
+        district: HousingDistrict,
+        catalog: Option<&HousingCatalog>,
+        now_unix: u64,
+    ) -> Result<PresetDocument> {
         let id = self.allocate_unique_id(&name);
         let mut doc = PresetDocument::new_blank(id, name, size, district, now_unix);
-        self.save(&mut doc, now_unix)?;
+        if !size.is_single_room() {
+            let mut exterior = ExteriorSection::default();
+            if let Some(cat) = catalog {
+                exterior.fixtures = cat.default_exterior_for(district, size);
+            }
+            doc.exterior = Some(exterior);
+        }
+        self.save_with_catalog(&mut doc, catalog, now_unix)?;
         Ok(doc)
     }
 
@@ -319,11 +339,21 @@ impl PresetRepository {
         new_name: String,
         now_unix: u64,
     ) -> Result<PresetDocument> {
+        self.save_as_with_catalog(doc, new_name, None, now_unix)
+    }
+
+    pub fn save_as_with_catalog(
+        &mut self,
+        doc: &PresetDocument,
+        new_name: String,
+        catalog: Option<&HousingCatalog>,
+        now_unix: u64,
+    ) -> Result<PresetDocument> {
         let mut clone = doc.clone();
         clone.meta.id = self.allocate_unique_id(&new_name);
         clone.meta.name = new_name;
         clone.meta.created_at_unix = now_unix;
-        self.save(&mut clone, now_unix)?;
+        self.save_with_catalog(&mut clone, catalog, now_unix)?;
         Ok(clone)
     }
 
@@ -333,12 +363,22 @@ impl PresetRepository {
         new_name: Option<String>,
         now_unix: u64,
     ) -> Result<PresetDocument> {
-        let mut doc = self.load(id)?;
+        self.duplicate_with_catalog(id, new_name, None, now_unix)
+    }
+
+    pub fn duplicate_with_catalog(
+        &mut self,
+        id: &PresetId,
+        new_name: Option<String>,
+        catalog: Option<&HousingCatalog>,
+        now_unix: u64,
+    ) -> Result<PresetDocument> {
+        let mut doc = self.load_with_catalog(id, catalog)?;
         let name = new_name.unwrap_or_else(|| format!("{} (Copy)", doc.meta.name));
         doc.meta.id = self.allocate_unique_id(&name);
         doc.meta.name = name;
         doc.meta.created_at_unix = now_unix;
-        self.save(&mut doc, now_unix)?;
+        self.save_with_catalog(&mut doc, catalog, now_unix)?;
         Ok(doc)
     }
 
@@ -348,11 +388,21 @@ impl PresetRepository {
         patch: PresetMetadataPatch,
         now_unix: u64,
     ) -> Result<PresetMetadata> {
-        let mut doc = self.load(id)?;
+        self.update_metadata_with_catalog(id, patch, None, now_unix)
+    }
+
+    pub fn update_metadata_with_catalog(
+        &mut self,
+        id: &PresetId,
+        patch: PresetMetadataPatch,
+        catalog: Option<&HousingCatalog>,
+        now_unix: u64,
+    ) -> Result<PresetMetadata> {
+        let mut doc = self.load_with_catalog(id, catalog)?;
         doc.meta.name = patch.name;
         doc.meta.description = patch.description;
         doc.meta.tags = patch.tags;
-        self.save(&mut doc, now_unix)?;
+        self.save_with_catalog(&mut doc, catalog, now_unix)?;
         Ok(doc.meta)
     }
 
@@ -431,12 +481,22 @@ impl PresetRepository {
         file_name: &str,
         now_unix: u64,
     ) -> Result<PresetDocument> {
+        self.restore_from_trash_with_catalog(size, file_name, None, now_unix)
+    }
+
+    pub fn restore_from_trash_with_catalog(
+        &mut self,
+        size: HouseSize,
+        file_name: &str,
+        catalog: Option<&HousingCatalog>,
+        now_unix: u64,
+    ) -> Result<PresetDocument> {
         let src = safe_trash_path(&self.root, size, file_name)?;
-        let mut doc = read_and_validate_preset(&src)?;
+        let mut doc = read_and_validate_preset_with_catalog(&src, catalog)?;
         if self.entries.contains_key(&doc.meta.id) {
             doc.meta.id = self.allocate_unique_id(&doc.meta.name);
         }
-        self.save(&mut doc, now_unix)?;
+        self.save_with_catalog(&mut doc, catalog, now_unix)?;
         let _ = fs::remove_file(src);
         Ok(doc)
     }
@@ -497,11 +557,22 @@ impl PresetRepository {
         name_override: Option<String>,
         now_unix: u64,
     ) -> Result<PresetDocument> {
+        self.import_world_db_with_catalog(db_path, land_ident, name_override, None, now_unix)
+    }
+
+    pub fn import_world_db_with_catalog(
+        &mut self,
+        db_path: &Path,
+        land_ident: i64,
+        name_override: Option<String>,
+        catalog: Option<&HousingCatalog>,
+        now_unix: u64,
+    ) -> Result<PresetDocument> {
         let data = load_estate_full(db_path, land_ident)?;
         let temp_id = PresetId::new("import").expect("valid id");
         let mut doc = preset_from_full_estate(&data, temp_id, name_override, now_unix);
         doc.meta.id = self.allocate_unique_id(&doc.meta.name);
-        self.save(&mut doc, now_unix)?;
+        self.save_with_catalog(&mut doc, catalog, now_unix)?;
         Ok(doc)
     }
 
