@@ -1,8 +1,8 @@
 use super::*;
-use crate::assets::pcb::PCB_MAT_OBSTACLE;
 use crate::editor::designs::{PlacementTarget, build_design_from_objects};
 use crate::editor::document::PresetId;
 use crate::scene::collision::ShellCollisionData;
+use crate::scene::ids::HousingDistrict;
 use crate::ui::editor::EditorUiCommand;
 use crate::window::editor_bridge::CommandDispatchEnv;
 
@@ -98,44 +98,38 @@ fn stage2_sqpack_failed_placement_preserves_new_ghost_and_restores_both_drag_too
     );
     let mut assets = GameAssets::open(game_dir())?;
     let catalog_id = *assets
-        .furniture
-        .iter()
-        .filter(|(_, row)| {
-            row.employment_npc_list_id().is_none()
-                && row.model_key > 0
-                && assets.exists(&row.sgb_path())
+        .yard_objects
+        .keys()
+        .filter(|&&id| {
+            assets
+                .yard_object_sgb_path(id)
+                .is_some_and(|p| assets.exists(&p))
         })
-        .map(|(id, _)| id)
         .min()
-        .expect("installed indoor furnishing");
+        .expect("installed outdoor furnishing");
     let mut doc = PresetDocument::default();
+    doc.shell.active_scope = ZoneScope::Exterior;
     doc.shell.size = HouseSize::Small;
-    doc.shell.territory_override = Some(342);
+    doc.shell.district = HousingDistrict::Mist;
     let ids = [doc.allocate_object_id(), doc.allocate_object_id()];
     for (id, x, yaw) in [(ids[0], -0.6, -0.75), (ids[1], 0.6, 1.3)] {
-        doc.interior.furniture.push(PlacedObject {
-            id,
-            catalog_id,
-            transform: Transform3D {
-                pos: [x, 0.5, 0.0],
-                rotation_rad: yaw,
-            },
-            ..Default::default()
-        });
+        doc.scope_objects_mut(ZoneScope::Exterior)
+            .push(PlacedObject {
+                id,
+                catalog_id,
+                transform: Transform3D {
+                    pos: [x, 0.5, 0.0],
+                    rotation_rad: yaw,
+                },
+                ..Default::default()
+            });
     }
     let mut scene = Scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
-    // A visible scene with an obstacle-only collision file has no indoor floor to support any placement.
+    // A plot range disjoint from the exterior's allowed |y| <= 7.0m vertical range has no valid placement.
     scene.shell_collision = ShellCollisionData::default();
-    scene.shell_collision.append_analytic_box(
-        SceneOwner::Shell,
-        glam::Mat4::IDENTITY,
-        Vec3::splat(-1.0),
-        Vec3::ONE,
-        PCB_MAT_OBSTACLE,
-    );
     scene
         .shell_collision
-        .finalize_bounds(Vec3::splat(-5.0), Vec3::splat(5.0));
+        .add_plot_range(glam::Mat4::from_translation(Vec3::Y * 100.0), Vec3::ONE);
     let mut renderer = Renderer::new_interactive(None, 160, 96, &mut assets, &scene)?;
     let mut ui = UiOverlay::new(renderer.present_ui_targets().0)?;
     let root = std::env::temp_dir().join(format!(
@@ -167,7 +161,7 @@ fn stage2_sqpack_failed_placement_preserves_new_ghost_and_restores_both_drag_too
         PresetId::new("snap")?,
         "Snap".into(),
         scope,
-        &doc.interior.furniture,
+        doc.scope_objects(scope),
         0,
     )?;
     for target in [

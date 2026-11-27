@@ -3,20 +3,12 @@ use std::f32::consts::TAU;
 use glam::{Mat4, Vec3};
 
 use crate::assets::pcb::{
-    PCB_MAT_FLOOR, PCB_MAT_OBSTACLE, PCB_MAT_TABLETOP, PCB_MAT_WALL, PcbHit, PcbMesh, PcbTriangle,
-    raycast_triangles,
+    PCB_MAT_FLOOR, PCB_MAT_TABLETOP, PCB_MAT_WALL, PcbHit, PcbMesh, PcbTriangle, raycast_triangles,
 };
 use crate::scene::ids::SceneOwner;
 
 /// Bitmask of retail `.pcb` collision surfaces that define a room's placeable interior envelope.
 pub const PCB_MAT_PLACEABLE: u64 = PCB_MAT_FLOOR | PCB_MAT_WALL | PCB_MAT_TABLETOP;
-
-/// Closest ray hit alongside whether the struck triangle faced the ray origin (`normal · dir < 0`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SignedPcbHit {
-    pub hit: PcbHit,
-    pub front_face: bool,
-}
 
 #[derive(Clone, Copy, Debug)]
 struct CollisionChunk {
@@ -92,19 +84,6 @@ pub struct ShellCollisionData {
     pub plot_ranges: Vec<PlotRangeObb>,
     chunks: Vec<CollisionChunk>,
     measured_shell_bounds: Option<(Vec3, Vec3)>,
-}
-
-/// Returns `true` when `tri` represents a vertical/steep wall or solid obstacle collider.
-/// Retail `.pcb` floors carry `PCB_MAT_OBSTACLE` alongside `PCB_MAT_FLOOR`; flat walkable
-/// floors and flat ceilings must not block horizontal wall-clearance checks.
-pub fn is_blocking_wall_or_obstacle(tri: &PcbTriangle) -> bool {
-    if (tri.material & PCB_MAT_FLOOR) != 0 && tri.normal.y > 0.707 {
-        return false;
-    }
-    if tri.normal.y < -0.707 && (tri.material & PCB_MAT_WALL) == 0 {
-        return false;
-    }
-    (tri.material & (PCB_MAT_WALL | PCB_MAT_OBSTACLE)) != 0 || tri.normal.y.abs() < 0.707
 }
 
 impl ShellCollisionData {
@@ -577,134 +556,10 @@ impl ShellCollisionData {
         best
     }
 
-    /// Raycasts blocking wall/obstacle surfaces, preserving raw outward triangle normals
-    /// and reporting whether the ray entered from the front side (`front_face`).
-    pub fn raycast_blocking(&self, origin: Vec3, dir: Vec3, max_dist: f32) -> Option<SignedPcbHit> {
-        if self.triangles.is_empty()
-            || !origin.is_finite()
-            || !dir.is_finite()
-            || !max_dist.is_finite()
-            || max_dist <= 0.0
-        {
-            return None;
-        }
-        let dir_len_sq = dir.length_squared();
-        if dir_len_sq < 1e-12 {
-            return None;
-        }
-        let ray_dir = dir / dir_len_sq.sqrt();
-        let mut best_dist = max_dist;
-        let mut best: Option<SignedPcbHit> = None;
-
-        if self.chunks.is_empty() {
-            for tri in &self.triangles {
-                if is_blocking_wall_or_obstacle(tri)
-                    && let Some(hit) = raycast_single_tri_signed(origin, ray_dir, best_dist, tri)
-                {
-                    best_dist = hit.hit.distance;
-                    best = Some(hit);
-                }
-            }
-            return best;
-        }
-
-        for chunk in &self.chunks {
-            if !ray_intersects_aabb(origin, ray_dir, best_dist, chunk.aabb_min, chunk.aabb_max) {
-                continue;
-            }
-            for tri in &self.triangles[chunk.start..chunk.start + chunk.len] {
-                if is_blocking_wall_or_obstacle(tri)
-                    && let Some(hit) = raycast_single_tri_signed(origin, ray_dir, best_dist, tri)
-                {
-                    best_dist = hit.hit.distance;
-                    best = Some(hit);
-                }
-            }
-        }
-        best
-    }
-
-    /// Raycasts straight down (`-Y`) across all collision triangles, returning the raw hit and
-    /// `true` when the struck triangle faces downward (`raw_normal.y < -0.5`, i.e., a ceiling).
-    pub fn raycast_any_down(&self, origin: Vec3, max_dist: f32) -> Option<(PcbHit, bool)> {
-        if self.triangles.is_empty()
-            || !origin.is_finite()
-            || !max_dist.is_finite()
-            || max_dist <= 0.0
-        {
-            return None;
-        }
-        let ray_dir = Vec3::NEG_Y;
-        let mut best_dist = max_dist;
-        let mut best: Option<(PcbHit, bool)> = None;
-
-        if self.chunks.is_empty() {
-            for tri in &self.triangles {
-                if let Some(signed) = raycast_single_tri_signed(origin, ray_dir, best_dist, tri) {
-                    best_dist = signed.hit.distance;
-                    best = Some((signed.hit, tri.normal.y < -0.5));
-                }
-            }
-            return best;
-        }
-
-        for chunk in &self.chunks {
-            if !ray_intersects_aabb(origin, ray_dir, best_dist, chunk.aabb_min, chunk.aabb_max) {
-                continue;
-            }
-            for tri in &self.triangles[chunk.start..chunk.start + chunk.len] {
-                if let Some(signed) = raycast_single_tri_signed(origin, ray_dir, best_dist, tri) {
-                    best_dist = signed.hit.distance;
-                    best = Some((signed.hit, tri.normal.y < -0.5));
-                }
-            }
-        }
-        best
-    }
-
     /// Raycasts straight down (`-Y`) from `origin` up to `max_dist` meters.
     pub fn raycast_down(&self, origin: Vec3, max_dist: f32, mat_mask: u64) -> Option<PcbHit> {
         self.raycast(origin, Vec3::NEG_Y, max_dist, mat_mask)
     }
-}
-
-fn raycast_single_tri_signed(
-    origin: Vec3,
-    ray_dir: Vec3,
-    best_t: f32,
-    tri: &PcbTriangle,
-) -> Option<SignedPcbHit> {
-    let edge1 = tri.v1 - tri.v0;
-    let edge2 = tri.v2 - tri.v0;
-    let h = ray_dir.cross(edge2);
-    let det = edge1.dot(h);
-    if det.abs() < 1e-7 {
-        return None;
-    }
-    let inv_det = 1.0 / det;
-    let s = origin - tri.v0;
-    let u = inv_det * s.dot(h);
-    if !(0.0..=1.0).contains(&u) {
-        return None;
-    }
-    let q = s.cross(edge1);
-    let v = inv_det * ray_dir.dot(q);
-    if v < 0.0 || u + v > 1.0 {
-        return None;
-    }
-    let t = inv_det * edge2.dot(q);
-    if t < 0.0 || t > best_t {
-        return None;
-    }
-    Some(SignedPcbHit {
-        hit: PcbHit {
-            distance: t,
-            point: origin + ray_dir * t,
-            normal: tri.normal,
-            material: tri.material,
-        },
-        front_face: tri.normal.dot(ray_dir) < 0.0,
-    })
 }
 
 fn ray_intersects_aabb(origin: Vec3, dir: Vec3, max_dist: f32, bmin: Vec3, bmax: Vec3) -> bool {

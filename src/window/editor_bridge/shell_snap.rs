@@ -249,9 +249,9 @@ impl EditorRuntime {
 
     pub(super) fn show_placement_failure(&mut self) {
         self.show_warning_toast(self.ui_state.ui_lang.pick(
-            "충돌하지 않는 배치 위치를 찾을 수 없습니다.",
-            "Could not find a placement clear of the room or plot.",
-            "衝突のない配置位置が見つかりません。",
+            "배치 가능 범위를 벗어나 위치를 확정할 수 없습니다.",
+            "Could not find a valid placement within the estate bounds.",
+            "配置可能範囲内に有効な位置が見つかりません。",
         ));
     }
 

@@ -1621,8 +1621,8 @@ fn sqpack_shell_collision_geometry_interior_and_exterior() {
     use crate::db::{StoredHouseExterior, StoredHouseInterior};
     use crate::editor::scene_adapter::SceneInput;
     use crate::editor::shell_collision::{
-        ShellCollisionCheckInput, ShellCollisionStatus, check_shell_fixture_collision,
-        resolve_forced_shell_snap,
+        ShellCollisionCheckInput, ShellCollisionReason, ShellCollisionStatus,
+        check_shell_fixture_collision, resolve_forced_shell_snap,
     };
     use crate::scene::ids::{
         ExteriorEntrance, ExteriorSurroundings, HouseSize, HousingDistrict, ZoneScope,
@@ -1684,22 +1684,33 @@ fn sqpack_shell_collision_geometry_interior_and_exterior() {
             pos: Vec3::new(wall_x, 0.0, 0.0),
             ..center_ok
         };
-        assert!(
-            check_shell_fixture_collision(clip_wall, sc).is_colliding(),
-            "interior perimeter clip should collide for {size:?}"
+        assert_eq!(
+            check_shell_fixture_collision(clip_wall, sc),
+            ShellCollisionStatus::Ok,
+            "interior perimeter wall overlap should be allowed for {size:?}"
         );
-        let snapped = resolve_forced_shell_snap(clip_wall, sc, Some(Vec3::ZERO))
+        let beyond_sphere = ShellCollisionCheckInput {
+            pos: Vec3::new(55.0, 0.0, 0.0),
+            ..center_ok
+        };
+        assert_eq!(
+            check_shell_fixture_collision(beyond_sphere, sc),
+            ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds),
+            "interior >50m sphere should reject for {size:?}"
+        );
+        let snapped = resolve_forced_shell_snap(beyond_sphere, sc, Some(Vec3::ZERO))
             .expect("test placement has a valid correction");
+        assert!(Vec3::from_array(snapped.pos).length() <= 50.0 + 1e-4);
         assert_eq!(
             check_shell_fixture_collision(
                 ShellCollisionCheckInput {
                     pos: Vec3::from_array(snapped.pos),
-                    ..clip_wall
+                    ..beyond_sphere
                 },
                 sc
             ),
             ShellCollisionStatus::Ok,
-            "forced snap must resolve interior collision for {size:?}"
+            "forced snap must resolve interior out-of-bounds for {size:?}"
         );
     }
 
@@ -1799,6 +1810,110 @@ fn assert_exterior_ward_server_limits(sc: &crate::scene::collision::ShellCollisi
             ),
             ShellCollisionStatus::Ok
         );
+    }
+}
+
+#[test]
+fn sqpack_interior_retail_50m_sphere_matches_live_probe() {
+    use crate::catalog::types::PlacementCategory;
+    use crate::db::{StoredHouseExterior, StoredHouseInterior};
+    use crate::editor::scene_adapter::SceneInput;
+    use crate::editor::shell_collision::{
+        ShellCollisionCheckInput, ShellCollisionReason, ShellCollisionStatus,
+        check_shell_fixture_collision, resolve_forced_shell_snap,
+    };
+    use crate::scene::ids::{ExteriorEntrance, ExteriorSurroundings, HouseSize, ZoneScope};
+    use glam::Vec3;
+
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
+    let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
+    for (size, tid) in [(HouseSize::Medium, 283u16), (HouseSize::Large, 344u16)] {
+        let scene = Scene::build_from_input(
+            &mut assets,
+            &SceneInput {
+                territory_id: tid,
+                scope: ZoneScope::Interior,
+                size,
+                is_single_room: false,
+                light_level: 0,
+                enable_ssao: true,
+                interior: StoredHouseInterior::default(),
+                exterior: StoredHouseExterior::default(),
+                exterior_entrance: ExteriorEntrance::FrontCenter,
+                exterior_surroundings: ExteriorSurroundings::FlatStudio,
+                objects: Vec::new(),
+            },
+        )
+        .expect("build interior probe scene");
+        let sc = &scene.shell_collision;
+        let check = |pos: Vec3, cat: PlacementCategory| {
+            check_shell_fixture_collision(
+                ShellCollisionCheckInput {
+                    pos,
+                    yaw_rad: 0.0,
+                    scope: ZoneScope::Interior,
+                    size,
+                    category: cat,
+                    radius: 0.45,
+                },
+                sc,
+            )
+        };
+        for ok_pos in [
+            Vec3::new(0.0, -1.5, 0.0),
+            Vec3::new(11.95, 0.0, 2.0),
+            Vec3::new(19.85, 0.0, 2.0),
+            Vec3::new(50.0, 0.0, 0.0),
+            Vec3::new(0.0, 50.0, 0.0),
+            Vec3::new(0.0, -50.0, 0.0),
+            Vec3::new(0.0, 0.0, 50.0),
+            Vec3::new(35.35, 35.35, 0.0),
+            Vec3::new(28.86, 28.86, 28.86),
+            Vec3::new(30.0, 0.0, 40.0),
+            Vec3::new(30.0, 40.0, 0.0),
+        ] {
+            for cat in [
+                PlacementCategory::Floor,
+                PlacementCategory::Tabletop,
+                PlacementCategory::WallMounted,
+            ] {
+                assert_eq!(
+                    check(ok_pos, cat),
+                    ShellCollisionStatus::Ok,
+                    "{size:?} {cat:?} should allow {ok_pos:?}"
+                );
+            }
+        }
+        for oob_pos in [
+            Vec3::new(50.01, 0.0, 0.0),
+            Vec3::new(35.36, 35.36, 0.0),
+            Vec3::new(28.87, 28.87, 28.87),
+            Vec3::new(30.0, 40.01, 0.0),
+        ] {
+            let input = ShellCollisionCheckInput {
+                pos: oob_pos,
+                yaw_rad: 0.0,
+                scope: ZoneScope::Interior,
+                size,
+                category: PlacementCategory::Floor,
+                radius: 0.45,
+            };
+            assert_eq!(
+                check_shell_fixture_collision(input, sc),
+                ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds),
+                "{size:?} should reject {oob_pos:?}"
+            );
+            let snapped = resolve_forced_shell_snap(input, sc, None).expect("interior sphere snap");
+            assert!(Vec3::from_array(snapped.pos).length() <= 50.0 + 1e-4);
+            assert_eq!(
+                check(Vec3::from_array(snapped.pos), PlacementCategory::Floor),
+                ShellCollisionStatus::Ok
+            );
+        }
     }
 }
 

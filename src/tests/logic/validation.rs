@@ -256,16 +256,30 @@ fn assert_placement_bounds(
 fn stage2_all_rooms_share_measured_bounds_and_size_fallbacks() {
     let empty = ShellCollisionData::default();
     let measured = make_room_shell();
-    for (size, z, inside) in [
-        (HouseSize::Apartment, 7.8, true),
-        (HouseSize::FcRoom, 7.8, true),
-        (HouseSize::Small, 13.0, true),
-        (HouseSize::Medium, 12.0, false),
-        (HouseSize::Large, 19.0, false),
+    for size in [
+        HouseSize::Apartment,
+        HouseSize::FcRoom,
+        HouseSize::Small,
+        HouseSize::Medium,
+        HouseSize::Large,
     ] {
-        assert_placement_bounds(ZoneScope::Interior, size, &empty, Vec3::Z * z, inside);
-        assert_placement_bounds(ZoneScope::Interior, size, &measured, Vec3::ZERO, true);
-        assert_placement_bounds(ZoneScope::Interior, size, &measured, Vec3::Z * 7.8, false);
+        for shell in [&empty, &measured] {
+            for inside in [
+                Vec3::new(30.0, 0.0, 40.0),
+                Vec3::new(0.0, 50.0, 0.0),
+                Vec3::new(0.0, -50.0, 0.0),
+                Vec3::new(20.0, 0.0, 20.0),
+            ] {
+                assert_placement_bounds(ZoneScope::Interior, size, shell, inside, true);
+            }
+            for outside in [
+                Vec3::new(30.0, 0.0, 40.01),
+                Vec3::new(40.0, 40.0, 0.0),
+                Vec3::new(0.0, 50.01, 0.0),
+            ] {
+                assert_placement_bounds(ZoneScope::Interior, size, shell, outside, false);
+            }
+        }
     }
 }
 
@@ -273,10 +287,11 @@ fn stage2_all_rooms_share_measured_bounds_and_size_fallbacks() {
 fn stage2_validation_uses_its_own_horizontal_and_vertical_room_margin() {
     let shell = make_room_shell();
     for (pos, allowed) in [
-        ([5.20, 0.0, 0.0], true),
-        ([5.40, 0.0, 0.0], false),
-        ([0.0, 4.40, 0.0], true),
-        ([0.0, 4.60, 0.0], false),
+        ([5.40, 0.0, 0.0], true),
+        ([0.0, 4.60, 0.0], true),
+        ([35.35, 35.35, 0.0], true),
+        ([50.01, 0.0, 0.0], false),
+        ([35.36, 35.36, 0.0], false),
     ] {
         let candidate = make_placed(1, 30, pos, 0.0);
         let issues = validate_single_candidate(
@@ -625,10 +640,11 @@ fn float_warnings_bounds_scope_clusters_and_strict_vanilla() {
     let wall_clip = make_placed(4, 1, [0.0, 0.0, -4.95], 0.0);
     let tt_on_shelf = make_placed(5, 2, [2.0, 1.0, 0.0], 0.0);
     let tt_low_floor = make_placed(6, 2, [-2.0, 0.12, 0.0], 0.0);
-    let out_of_bounds = make_placed(7, 1, [20.0, 0.0, 0.0], 0.0);
+    let out_of_bounds = make_placed(7, 1, [55.0, 0.0, 0.0], 0.0);
     let wrong_scope = make_placed(8, 4, [0.0, 0.0, 0.0], 0.0);
     let invalid_tf = make_placed(9, 1, [f32::NAN, 0.0, 0.0], 0.0);
     let unattached_wall = make_placed(10, 3, [0.0, 1.5, 0.0], 0.0);
+    let void_build = make_placed(11, 1, [20.0, 0.0, 0.0], 0.0);
 
     let all = vec![
         grounded.clone(),
@@ -641,9 +657,10 @@ fn float_warnings_bounds_scope_clusters_and_strict_vanilla() {
         wrong_scope.clone(),
         invalid_tf.clone(),
         unattached_wall.clone(),
+        void_build.clone(),
     ];
 
-    // Default A-plan mode: floating and wall-clipping are Ok; low float is Warning; real rejections are Error
+    // Default mode: floating, wall-clipping, and void-building within R=50m are Ok; low float is Warning; real rejections are Error
     let rep = validate_objects(
         &all,
         ZoneScope::Interior,
@@ -657,6 +674,7 @@ fn float_warnings_bounds_scope_clusters_and_strict_vanilla() {
     assert_eq!(rep.severity_for(wall_clip.id), ValidationSeverity::Ok);
     assert_eq!(rep.severity_for(tt_on_shelf.id), ValidationSeverity::Ok);
     assert_eq!(rep.severity_for(unattached_wall.id), ValidationSeverity::Ok);
+    assert_eq!(rep.severity_for(void_build.id), ValidationSeverity::Ok);
     assert_eq!(rep.severity_for(low_float.id), ValidationSeverity::Warning);
     assert_eq!(
         rep.severity_for(tt_low_floor.id),
@@ -669,7 +687,7 @@ fn float_warnings_bounds_scope_clusters_and_strict_vanilla() {
     assert_eq!(rep.severity_for(wrong_scope.id), ValidationSeverity::Error);
     assert_eq!(rep.severity_for(invalid_tf.id), ValidationSeverity::Error);
 
-    // Opt-in strict_vanilla catches floating, wall-clipping, and unattached wall items as Error
+    // Opt-in strict_vanilla catches floating, wall-clipping, void-building, and unattached wall items as Error
     let strict = validate_objects(
         &all,
         ZoneScope::Interior,
@@ -697,6 +715,12 @@ fn float_warnings_bounds_scope_clusters_and_strict_vanilla() {
     assert!(
         strict
             .issues_for(unattached_wall.id)
+            .iter()
+            .any(|i| i.kind == ValidationIssueKind::VanillaSurfaceMissing)
+    );
+    assert!(
+        strict
+            .issues_for(void_build.id)
             .iter()
             .any(|i| i.kind == ValidationIssueKind::VanillaSurfaceMissing)
     );
@@ -754,7 +778,7 @@ fn parent_attachment_overload_and_single_candidate_validation() {
     );
     assert!(cand_ok_val.is_ok());
 
-    let candidate_err = make_placed(100, 1, [30.0, 0.0, 0.0], 0.0);
+    let candidate_err = make_placed(100, 1, [55.0, 0.0, 0.0], 0.0);
     let cand_err_val = validate_single_candidate(
         &candidate_err,
         &cluster,

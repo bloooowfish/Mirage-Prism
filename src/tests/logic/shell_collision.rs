@@ -149,51 +149,54 @@ fn stage2_forced_snap_exhaustion_returns_no_transform() {
 #[test]
 fn stage2_design_requires_every_member_to_have_a_valid_snap() {
     use crate::editor::shell_collision::plan_design_shell_snap;
-    // The floor accepts small items, but enclosing walls block a radius of 2.5 everywhere.
-    let mut shell = ShellCollisionData::default();
-    shell.append_world_triangles(
-        SceneOwner::Shell,
-        &quad(
-            Vec3::new(-1.0, 0.0, -1.0),
-            Vec3::new(-1.0, 0.0, 1.0),
-            Vec3::new(1.0, 0.0, 1.0),
-            Vec3::new(1.0, 0.0, -1.0),
-            PCB_MAT_FLOOR,
-        ),
-    );
-    for x in [-1.0, 1.0] {
-        shell.append_world_triangles(
-            SceneOwner::Shell,
-            &quad(
-                Vec3::new(x, 0.0, -1.0),
-                Vec3::new(x, 0.0, 1.0),
-                Vec3::new(x, 2.0, 1.0),
-                Vec3::new(x, 2.0, -1.0),
-                PCB_MAT_OBSTACLE,
-            ),
-        );
-    }
-    shell.finalize_bounds(Vec3::splat(-1.0), Vec3::ONE);
-    let small = ShellCollisionCheckInput {
+
+    // 1) Exterior design fails when any member's PlotRangeObb has no valid placement.
+    let mut ext_shell = ShellCollisionData::default();
+    ext_shell.add_plot_range(Mat4::from_translation(Vec3::Y * 100.0), Vec3::ONE);
+    let mut valid_ext_shell = ShellCollisionData::default();
+    valid_ext_shell.add_plot_range(Mat4::IDENTITY, Vec3::new(12.0, 20.0, 12.0));
+    let ext_item = ShellCollisionCheckInput {
         pos: Vec3::ZERO,
         yaw_rad: 0.6,
-        scope: ZoneScope::Interior,
+        scope: ZoneScope::Exterior,
         size: HouseSize::Small,
-        category: PlacementCategory::Floor,
-        radius: 0.1,
-    };
-    let oversized = ShellCollisionCheckInput {
-        radius: 2.5,
-        ..small
+        category: PlacementCategory::OutdoorFurnishing,
+        radius: 0.5,
     };
     assert_eq!(
-        check_shell_fixture_collision(small, &shell),
+        check_shell_fixture_collision(ext_item, &valid_ext_shell),
         ShellCollisionStatus::Ok
     );
-    assert!(check_shell_fixture_collision(oversized, &shell).is_colliding());
-    assert!(plan_design_shell_snap(&[small, small], &shell, Vec3::ZERO).is_some());
-    assert!(plan_design_shell_snap(&[small, oversized], &shell, Vec3::ZERO).is_none());
-    assert!(plan_design_shell_snap(&[oversized, small], &shell, Vec3::ZERO).is_none());
+    assert!(check_shell_fixture_collision(ext_item, &ext_shell).is_colliding());
+    assert!(plan_design_shell_snap(&[ext_item, ext_item], &valid_ext_shell, Vec3::ZERO).is_some());
+    assert!(plan_design_shell_snap(&[ext_item, ext_item], &ext_shell, Vec3::ZERO).is_none());
+
+    // 2) Interior design extending beyond R = 50.0m shifts rigidly back inside R = 50.0m.
+    let room = build_interior_room_with_void_and_cutout();
+    let item_in = ShellCollisionCheckInput {
+        pos: Vec3::new(40.0, 0.0, 0.0),
+        yaw_rad: 0.25,
+        scope: ZoneScope::Interior,
+        size: HouseSize::Large,
+        category: PlacementCategory::Floor,
+        radius: 0.5,
+    };
+    let item_out = ShellCollisionCheckInput {
+        pos: Vec3::new(55.0, 1.5, 0.0),
+        ..item_in
+    };
+    let planned = plan_design_shell_snap(&[item_in, item_out], &room, Vec3::ZERO)
+        .expect("interior design beyond 50m sphere should snap inside");
+    assert_eq!(planned.len(), 2);
+    for tf in &planned {
+        let p = Vec3::from_array(tf.pos);
+        assert!(
+            p.length() <= 50.0 + 1e-4,
+            "snapped outside 50m sphere: {p:?}"
+        );
+    }
+    assert!((planned[1].pos[0] - planned[0].pos[0] - 15.0).abs() < 1e-3);
+    assert!((planned[1].pos[1] - planned[0].pos[1] - 1.5).abs() < 1e-4);
 }
 
 #[test]
@@ -211,28 +214,32 @@ fn stage2_flat_floor_without_wall_clearance_only_returns_verified_positions() {
         Vec3::new(2.0, 0.0, 2.0),
     );
     let input = ShellCollisionCheckInput {
-        pos: Vec3::new(15.0, 2.0, 0.0),
+        pos: Vec3::new(60.0, 2.0, 0.0),
         yaw_rad: 0.0,
         scope: ZoneScope::Interior,
         size: HouseSize::Small,
         category: PlacementCategory::WallMounted,
         radius: 0.25,
     };
-    let result: Option<crate::editor::document::Transform3D> =
-        resolve_forced_shell_snap(input, &shell, Some(Vec3::ZERO));
-    if let Some(tf) = result {
-        assert_eq!(
-            check_shell_fixture_collision(
-                ShellCollisionCheckInput {
-                    pos: tf.pos.into(),
-                    yaw_rad: tf.rotation_rad,
-                    ..input
-                },
-                &shell
-            ),
-            ShellCollisionStatus::Ok
-        );
-    }
+    assert_eq!(
+        check_shell_fixture_collision(input, &shell),
+        ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds)
+    );
+    let tf = resolve_forced_shell_snap(input, &shell, Some(Vec3::ZERO))
+        .expect("interior wall-mounted beyond 50m should snap onto sphere");
+    let snapped_pos = Vec3::from_array(tf.pos);
+    assert!(snapped_pos.length() <= 50.0 + 1e-4);
+    assert_eq!(
+        check_shell_fixture_collision(
+            ShellCollisionCheckInput {
+                pos: snapped_pos,
+                yaw_rad: tf.rotation_rad,
+                ..input
+            },
+            &shell
+        ),
+        ShellCollisionStatus::Ok
+    );
 }
 
 #[test]
@@ -360,107 +367,86 @@ fn interior_collision_detection_and_forced_snap_guarantee_valid() {
         category: PlacementCategory::Floor,
         radius: 0.45,
     };
-    assert_eq!(
-        check_shell_fixture_collision(base, &shell),
-        ShellCollisionStatus::Ok
-    );
 
-    // Floating in open air stays valid (shell collision only, no vanilla ground lock).
-    let high_float = ShellCollisionCheckInput {
-        pos: Vec3::new(1.0, 2.2, 1.0),
-        ..base
-    };
-    assert_eq!(
-        check_shell_fixture_collision(high_float, &shell),
-        ShellCollisionStatus::Ok
-    );
+    // Retail server enforces no interior fixture collision and allows void building anywhere
+    // within the origin-centered 50.0m 3D Euclidean sphere.
+    for ok_pos in [
+        Vec3::new(1.0, 0.0, 1.0),
+        Vec3::new(1.0, 2.2, 1.0),
+        Vec3::new(1.0, 0.0, -4.75),
+        Vec3::new(4.85, 0.0, -4.80),
+        Vec3::new(1.0, -0.35, 1.0),
+        Vec3::new(1.0, -6.0, 1.0),
+        Vec3::new(25.0, 0.0, 25.0),
+        Vec3::new(50.0, 0.0, 0.0),
+        Vec3::new(-50.0, 0.0, 0.0),
+        Vec3::new(0.0, 50.0, 0.0),
+        Vec3::new(0.0, -50.0, 0.0),
+        Vec3::new(0.0, 0.0, 50.0),
+        Vec3::new(0.0, 0.0, -50.0),
+        Vec3::new(35.35, 0.0, 35.35),
+        Vec3::new(35.35, 35.35, 0.0),
+        Vec3::new(28.86, 28.86, 28.86),
+        Vec3::new(30.0, 0.0, 40.0),
+        Vec3::new(30.0, 40.0, 0.0),
+    ] {
+        assert_eq!(
+            check_shell_fixture_collision(
+                ShellCollisionCheckInput {
+                    pos: ok_pos,
+                    ..base
+                },
+                &shell
+            ),
+            ShellCollisionStatus::Ok,
+            "retail 50m sphere should accept interior pos {ok_pos:?}"
+        );
+    }
 
-    // Wall overlap at north wall (z = -4.75, r = 0.45 -> -4.75 - 0.45 < -5.0)
-    let wall_clip = ShellCollisionCheckInput {
-        pos: Vec3::new(1.0, 0.0, -4.75),
-        ..base
-    };
-    assert_eq!(
-        check_shell_fixture_collision(wall_clip, &shell),
-        ShellCollisionStatus::Colliding(ShellCollisionReason::WallOrObstacleOverlap)
-    );
-    let snapped_wall = resolve_forced_shell_snap(wall_clip, &shell, Some(base.pos))
-        .expect("test placement has a valid correction");
-    assert!(snapped_wall.pos[2] >= -4.55);
-    assert_eq!(
-        check_shell_fixture_collision(
-            ShellCollisionCheckInput {
-                pos: Vec3::from_array(snapped_wall.pos),
-                ..wall_clip
-            },
-            &shell
-        ),
-        ShellCollisionStatus::Ok
-    );
-
-    // Diagonal corner overlap (near NE corner (4.85, 0, -4.80))
-    let corner_clip = ShellCollisionCheckInput {
-        pos: Vec3::new(4.85, 0.0, -4.80),
-        ..base
-    };
-    assert!(check_shell_fixture_collision(corner_clip, &shell).is_colliding());
-    let snapped_corner = resolve_forced_shell_snap(corner_clip, &shell, Some(base.pos))
-        .expect("test placement has a valid correction");
-    assert_eq!(
-        check_shell_fixture_collision(
-            ShellCollisionCheckInput {
-                pos: Vec3::from_array(snapped_corner.pos),
-                ..corner_clip
-            },
-            &shell
-        ),
-        ShellCollisionStatus::Ok
-    );
-
-    // Inter-floor ceiling void at y = -0.35 (between -0.5 ceiling and 0.0 ground floor)
-    let void_clip = ShellCollisionCheckInput {
-        pos: Vec3::new(1.0, -0.35, 1.0),
-        ..base
-    };
-    assert_eq!(
-        check_shell_fixture_collision(void_clip, &shell),
-        ShellCollisionStatus::Colliding(ShellCollisionReason::CeilingOrVoidOverlap)
-    );
-    let snapped_void = resolve_forced_shell_snap(void_clip, &shell, None)
-        .expect("test placement has a valid correction");
-    assert!(snapped_void.pos[1].abs() < 0.05);
-    assert_eq!(
-        check_shell_fixture_collision(
-            ShellCollisionCheckInput {
-                pos: Vec3::from_array(snapped_void.pos),
-                ..void_clip
-            },
-            &shell
-        ),
-        ShellCollisionStatus::Ok
-    );
-
-    // Far out of bounds
-    let oob = ShellCollisionCheckInput {
-        pos: Vec3::new(25.0, 0.0, 25.0),
-        ..base
-    };
-    assert_eq!(
-        check_shell_fixture_collision(oob, &shell),
-        ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds)
-    );
-    let snapped_oob = resolve_forced_shell_snap(oob, &shell, Some(base.pos))
-        .expect("test placement has a valid correction");
-    assert_eq!(
-        check_shell_fixture_collision(
-            ShellCollisionCheckInput {
-                pos: Vec3::from_array(snapped_oob.pos),
-                ..oob
-            },
-            &shell
-        ),
-        ShellCollisionStatus::Ok
-    );
+    // Any position outside ||pos||_2 <= 50.0 is OutOfBounds and projects onto the sphere.
+    for oob_pos in [
+        Vec3::new(50.01, 0.0, 0.0),
+        Vec3::new(-50.01, 0.0, 0.0),
+        Vec3::new(0.0, 50.01, 0.0),
+        Vec3::new(0.0, -50.01, 0.0),
+        Vec3::new(0.0, 0.0, 50.01),
+        Vec3::new(0.0, 0.0, -50.01),
+        Vec3::new(35.36, 0.0, 35.36),
+        Vec3::new(35.36, 35.36, 0.0),
+        Vec3::new(28.87, 28.87, 28.87),
+        Vec3::new(30.0, 0.0, 40.01),
+        Vec3::new(30.0, 40.01, 0.0),
+        Vec3::new(40.0, 40.0, 0.0),
+        Vec3::new(40.0, -40.0, 0.0),
+        Vec3::new(30.0, -30.0, -30.0),
+    ] {
+        let oob = ShellCollisionCheckInput {
+            pos: oob_pos,
+            ..base
+        };
+        assert_eq!(
+            check_shell_fixture_collision(oob, &shell),
+            ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds),
+            "expected OutOfBounds for interior pos {oob_pos:?}"
+        );
+        let snapped = resolve_forced_shell_snap(oob, &shell, Some(base.pos))
+            .expect("interior sphere clamp should succeed");
+        let snapped_pos = Vec3::from_array(snapped.pos);
+        assert!(
+            snapped_pos.length() <= 50.0 + 1e-4,
+            "snapped pos exceeded 50m: {snapped_pos:?}"
+        );
+        assert_eq!(
+            check_shell_fixture_collision(
+                ShellCollisionCheckInput {
+                    pos: snapped_pos,
+                    ..oob
+                },
+                &shell
+            ),
+            ShellCollisionStatus::Ok
+        );
+    }
 }
 
 #[test]
@@ -649,7 +635,6 @@ fn exterior_design_shell_snap_shifts_overlapping_items_into_plot_range() {
 #[test]
 fn wall_mounted_allows_midroom_partitions_and_snaps_when_behind_wall() {
     let shell = build_interior_room_with_void_and_cutout();
-    // 1) WallMounted on a partition in the middle of the room (far from shell walls) -> Ok
     let midroom = ShellCollisionCheckInput {
         pos: Vec3::new(0.0, 1.5, 0.0),
         yaw_rad: 0.0,
@@ -663,7 +648,6 @@ fn wall_mounted_allows_midroom_partitions_and_snaps_when_behind_wall() {
         ShellCollisionStatus::Ok
     );
 
-    // 2) WallMounted flush on north wall facing +Z -> Ok
     let flush_wall = ShellCollisionCheckInput {
         pos: Vec3::new(1.0, 1.5, -4.98),
         yaw_rad: 0.0,
@@ -674,22 +658,35 @@ fn wall_mounted_allows_midroom_partitions_and_snaps_when_behind_wall() {
         ShellCollisionStatus::Ok
     );
 
-    // 3) WallMounted buried behind north wall (facing +Z from z = -5.06) -> Colliding & snaps to -4.98
+    // WallMounted buried behind north wall (void building / inside shell) -> Ok under retail server rule
     let behind_wall = ShellCollisionCheckInput {
         pos: Vec3::new(1.0, 1.5, -5.06),
         yaw_rad: 0.0,
         ..midroom
     };
-    assert!(check_shell_fixture_collision(behind_wall, &shell).is_colliding());
-    let snapped = resolve_forced_shell_snap(behind_wall, &shell, Some(midroom.pos))
-        .expect("test placement has a valid correction");
-    assert!((snapped.pos[2] - (-4.98)).abs() < 0.05);
+    assert_eq!(
+        check_shell_fixture_collision(behind_wall, &shell),
+        ShellCollisionStatus::Ok
+    );
+
+    // Outside 50.0m sphere -> OutOfBounds and snaps onto R <= 50.0m
+    let far_wall = ShellCollisionCheckInput {
+        pos: Vec3::new(0.0, 1.5, -55.0),
+        ..midroom
+    };
+    assert_eq!(
+        check_shell_fixture_collision(far_wall, &shell),
+        ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds)
+    );
+    let snapped = resolve_forced_shell_snap(far_wall, &shell, Some(midroom.pos))
+        .expect("wall-mounted beyond 50m should snap onto sphere");
+    assert!(Vec3::from_array(snapped.pos).length() <= 50.0 + 1e-4);
     assert_eq!(
         check_shell_fixture_collision(
             ShellCollisionCheckInput {
                 pos: Vec3::from_array(snapped.pos),
                 yaw_rad: snapped.rotation_rad,
-                ..behind_wall
+                ..far_wall
             },
             &shell
         ),
@@ -724,20 +721,27 @@ fn shell_collision_analytic_primitives_and_replace_owner() {
     shell.finalize_bounds(Vec3::new(-4.0, 0.0, -4.0), Vec3::new(4.0, 2.0, 4.0));
 
     let door_owner = SceneOwner::Fixture(crate::scene::ids::FixtureSlot::InteriorDoor);
-    let near_cyl = ShellCollisionCheckInput {
-        pos: Vec3::new(0.3, 0.0, 0.0),
-        yaw_rad: 0.0,
-        scope: ZoneScope::Interior,
-        size: HouseSize::Small,
-        category: PlacementCategory::Floor,
-        radius: 0.35,
-    };
-    assert!(check_shell_fixture_collision(near_cyl, &shell).is_colliding());
+    assert!(
+        shell
+            .raycast(Vec3::new(0.0, 1.0, 2.0), Vec3::NEG_Z, 5.0, PCB_MAT_OBSTACLE)
+            .is_some()
+    );
+    assert!(
+        shell
+            .raycast(Vec3::new(2.0, 2.0, 2.0), Vec3::NEG_Y, 5.0, PCB_MAT_OBSTACLE)
+            .is_some()
+    );
 
-    // Live fixture swap replacing the door pillar with an empty collision set clears that obstacle.
+    // Live fixture swap replacing the door pillar with an empty collision set clears its triangles.
     shell.replace_owner(door_owner, &ShellCollisionData::default());
-    assert_eq!(
-        check_shell_fixture_collision(near_cyl, &shell),
-        ShellCollisionStatus::Ok
+    assert!(
+        shell
+            .raycast(Vec3::new(0.0, 1.0, 2.0), Vec3::NEG_Z, 5.0, PCB_MAT_OBSTACLE)
+            .is_none()
+    );
+    assert!(
+        shell
+            .raycast(Vec3::new(2.0, 2.0, 2.0), Vec3::NEG_Y, 5.0, PCB_MAT_OBSTACLE)
+            .is_some()
     );
 }
