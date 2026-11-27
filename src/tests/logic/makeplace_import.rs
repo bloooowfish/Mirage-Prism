@@ -251,7 +251,7 @@ fn explicit_native_scope_and_single_room_are_preserved_while_loading_without_cat
     let legacy = serde_json::to_string(&doc).unwrap();
     for input in [native, legacy] {
         let source = PresetInput::parse(&input, None).unwrap();
-        assert!(!source.requires_catalog() && !source.view_preference_applies());
+        assert!(!source.requires_catalog());
         assert_eq!(source.resolve(None).unwrap(), doc);
     }
     doc.shell.size = HouseSize::Apartment;
@@ -263,4 +263,95 @@ fn explicit_native_scope_and_single_room_are_preserved_while_loading_without_cat
         .unwrap();
     assert_eq!(recovered.shell.active_scope, ZoneScope::Interior);
     assert_eq!(recovered.scope_objects(ZoneScope::Exterior).len(), 1);
+}
+
+#[test]
+fn cross_size_united_exterior_resolves_and_syncs_interior_window_door() {
+    use crate::catalog::search::fold_text;
+    use crate::catalog::types::{FixtureEntry, FixtureSlotKind};
+
+    let mut cat = catalog();
+    cat.fixtures.push(FixtureEntry {
+        domain: ZoneScope::Exterior,
+        kind: FixtureSlotKind::UnitedExterior,
+        fixture_id: 0x50010,
+        item_id: 38954,
+        plot_size: Some(1),
+        united_part_ids: Some([201, 202, 103, 104, 205, 206, 207, 208]),
+        dye_count: 1,
+        icon_id: 0,
+        name: "Sukiya-zukuri House Walls".to_owned(),
+        alias_name: "数寄屋造屋敷壁".to_owned(),
+        name_folded: fold_text("Sukiya-zukuri House Walls"),
+        alias_folded: fold_text("数寄屋造屋敷壁"),
+        chosung: String::new(),
+    });
+    cat.fixtures.push(FixtureEntry {
+        domain: ZoneScope::Exterior,
+        kind: FixtureSlotKind::UnitedExterior,
+        fixture_id: 0x50011,
+        item_id: 38955,
+        plot_size: Some(2),
+        united_part_ids: Some([301, 302, 103, 104, 305, 306, 307, 308]),
+        dye_count: 1,
+        icon_id: 0,
+        name: "Sukiya-zukuri Mansion Walls".to_owned(),
+        alias_name: "数寄屋造御殿壁".to_owned(),
+        name_folded: fold_text("Sukiya-zukuri Mansion Walls"),
+        alias_folded: fold_text("数寄屋造御殿壁"),
+        chosung: String::new(),
+    });
+
+    // Case A: Medium exterior has 38954 while RMP wrote Large 38955 in interior Window/Door.
+    let raw_with_ext = json!({
+        "houseSize": "Medium",
+        "interiorFixture": [
+            {"type": "District", "name": "Mist", "level": "", "itemId": 0},
+            {"type": "Window", "name": "数寄屋造御殿壁", "level": "Main", "itemId": 38955},
+            {"type": "Door", "name": "数寄屋造御殿壁", "level": "Main", "itemId": 38955}
+        ],
+        "exteriorFixture": [
+            {"type": "Exterior Wall", "name": "数寄屋造屋敷壁", "level": "", "itemId": 38954}
+        ]
+    })
+    .to_string();
+    let doc_a = decode_preset_json(&raw_with_ext, Some("SukiyaMed"), Some(&cat)).unwrap();
+    let ext_a = doc_a.exterior.as_ref().expect("medium exterior");
+    assert_eq!(
+        (
+            ext_a.fixtures.roof_id,
+            ext_a.fixtures.walls_id,
+            ext_a.fixtures.windows_id,
+            ext_a.fixtures.door_id,
+            ext_a.fixtures.fence_id,
+        ),
+        (201, 202, 103, 104, 208)
+    );
+    assert_eq!(doc_a.interior.fixtures.window_style, 103);
+    assert_eq!(doc_a.interior.fixtures.door_style, 104);
+
+    // Case B: Empty exteriorFixture with only Large 38955 in interior Window/Door resolves uniquely to Medium 38954.
+    let raw_int_only = json!({
+        "houseSize": "Medium",
+        "interiorFixture": [
+            {"type": "District", "name": "Mist", "level": "", "itemId": 0},
+            {"type": "Window", "name": "数寄屋造御殿壁", "level": "Main", "itemId": 38955},
+            {"type": "Door", "name": "数寄屋造御殿壁", "level": "Main", "itemId": 38955}
+        ],
+        "exteriorFixture": []
+    })
+    .to_string();
+    let doc_b = decode_preset_json(&raw_int_only, Some("SukiyaFallback"), Some(&cat)).unwrap();
+    let ext_b = doc_b.exterior.as_ref().expect("medium fallback exterior");
+    assert_eq!(
+        (
+            ext_b.fixtures.roof_id,
+            ext_b.fixtures.walls_id,
+            ext_b.fixtures.windows_id,
+            ext_b.fixtures.door_id,
+        ),
+        (201, 202, 103, 104)
+    );
+    assert_eq!(doc_b.interior.fixtures.window_style, 103);
+    assert_eq!(doc_b.interior.fixtures.door_style, 104);
 }

@@ -77,12 +77,6 @@ impl PresetInput {
                 .any(requires_furniture_catalog)
     }
 
-    pub fn view_preference_applies(&self) -> bool {
-        matches!(&self.source, InputFormat::Layout(l) if !l.properties.contains_key(MIRAGE_PRISM_PROP_KEY)
-            && !parse_mp_house_size(&l.house_size).is_single_room()
-            && (!l.interior_furniture.is_empty() || l.exterior_furniture.is_empty()))
-    }
-
     pub fn metadata(&self) -> Result<(PresetMetadata, EstateShellConfig, usize, usize)> {
         match &self.source {
             InputFormat::Legacy(d) => Ok((

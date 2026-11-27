@@ -98,10 +98,9 @@ impl EditorRuntime {
         import_at: Option<u64>,
         env: &mut CommandDispatchEnv<'_>,
     ) {
-        let prefer_previous_view = source.view_preference_applies();
         match source.resolve(self.catalog.as_deref()) {
             Ok(doc) => {
-                self.activate_preset(doc, true, import_at, prefer_previous_view, env);
+                self.activate_preset(doc, true, import_at, env);
             }
             Err(err) => self.show_warning_toast(format!("프리셋 불러오기 실패: {err:#}")),
         }

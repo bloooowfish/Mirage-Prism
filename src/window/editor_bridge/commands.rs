@@ -780,7 +780,7 @@ impl EditorRuntime {
                         self.repo
                             .save_with_catalog(&mut doc, self.catalog.as_deref(), now_unix);
                 }
-                self.activate_preset(doc, true, None, true, env);
+                self.activate_preset(doc, true, None, env);
             }
             Err(err) => self.show_toast(format!("프리셋 생성 실패: {err}")),
         }
@@ -1554,21 +1554,10 @@ impl EditorRuntime {
                 }
             }
             EditorUiCommand::SetInteriorFixtures { fixtures } => {
-                let prev_preview = self.preview;
-                self.preview.release_interior_fixture_edits(
-                    &self.session.document.interior.fixtures,
-                    &fixtures,
-                );
-                if !self.edit_scene(env.renderer, env.assets, env.options, |session| {
-                    session.set_interior_fixtures(*fixtures, now_ms)
-                }) {
-                    self.preview = prev_preview;
-                }
+                self.apply_interior_fixtures_cmd(*fixtures, now_ms, env);
             }
             EditorUiCommand::SetExteriorFixtures { fixtures } => {
-                self.edit_scene(env.renderer, env.assets, env.options, |session| {
-                    session.set_exterior_fixtures(*fixtures, now_ms)
-                });
+                self.apply_exterior_fixtures_cmd(*fixtures, now_ms, env);
             }
             EditorUiCommand::SetExteriorEntrance { entrance } => {
                 self.edit_scene(env.renderer, env.assets, env.options, |session| {
@@ -1598,6 +1587,79 @@ impl EditorRuntime {
                 });
             }
             _ => {}
+        }
+    }
+
+    fn apply_interior_fixtures_cmd(
+        &mut self,
+        mut fixtures: crate::db::StoredHouseInterior,
+        now_ms: u64,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        let size = self.session.document.shell.size;
+        if !size.is_single_room()
+            && let (Some(cat), Some(ext)) = (
+                self.catalog.as_deref(),
+                self.session.document.exterior.as_ref(),
+            )
+            && cat.active_united_exterior(&ext.fixtures, size).is_some()
+        {
+            fixtures.window_style = ext.fixtures.windows_id as u16;
+            fixtures.window_stain = ext.fixtures.windows_stain;
+            fixtures.door_style = ext.fixtures.door_id as u16;
+            fixtures.door_stain = ext.fixtures.door_stain;
+        }
+        if fixtures == self.session.document.interior.fixtures {
+            return;
+        }
+        let prev_preview = self.preview;
+        self.preview
+            .release_interior_fixture_edits(&self.session.document.interior.fixtures, &fixtures);
+        if !self.edit_scene(env.renderer, env.assets, env.options, |session| {
+            session.set_interior_fixtures(fixtures, now_ms)
+        }) {
+            self.preview = prev_preview;
+        }
+    }
+
+    fn apply_exterior_fixtures_cmd(
+        &mut self,
+        fixtures: crate::db::StoredHouseExterior,
+        now_ms: u64,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        let size = self.session.document.shell.size;
+        let synced_int =
+            if !size.is_single_room()
+                && let Some(cat) = self.catalog.as_deref()
+            {
+                let is_united = cat.active_united_exterior(&fixtures, size).is_some();
+                let was_united =
+                    self.session.document.exterior.as_ref().is_some_and(|ext| {
+                        cat.active_united_exterior(&ext.fixtures, size).is_some()
+                    });
+                if is_united || was_united {
+                    let mut next_int = self.session.document.interior.fixtures.clone();
+                    next_int.window_style = fixtures.windows_id as u16;
+                    next_int.window_stain = fixtures.windows_stain;
+                    next_int.door_style = fixtures.door_id as u16;
+                    next_int.door_stain = fixtures.door_stain;
+                    (next_int != self.session.document.interior.fixtures).then_some(next_int)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+        let prev_preview = self.preview;
+        if let Some(ref next_int) = synced_int {
+            self.preview
+                .release_interior_fixture_edits(&self.session.document.interior.fixtures, next_int);
+        }
+        if !self.edit_scene(env.renderer, env.assets, env.options, |session| {
+            session.set_exterior_fixtures_with_interior(fixtures, synced_int, now_ms)
+        }) {
+            self.preview = prev_preview;
         }
     }
 

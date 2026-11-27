@@ -715,7 +715,7 @@ fn external_makeplace_layout_ext(
         updated_at_unix: 0,
         source: Some(PresetSource::ImportedFile),
     };
-    let (district, renovation_row_id, interior_fixtures) =
+    let (district, renovation_row_id, mut interior_fixtures) =
         import_interior_fixtures(&layout.interior_fixture, size, catalog);
     let ext_fix = import_exterior_fixtures(
         &layout.exterior_fixture,
@@ -724,6 +724,15 @@ fn external_makeplace_layout_ext(
         size,
         catalog,
     );
+    if catalog
+        .and_then(|cat| cat.active_united_exterior(&ext_fix, size))
+        .is_some()
+    {
+        interior_fixtures.window_style = ext_fix.windows_id as u16;
+        interior_fixtures.window_stain = ext_fix.windows_stain;
+        interior_fixtures.door_style = ext_fix.door_id as u16;
+        interior_fixtures.door_stain = ext_fix.door_stain;
+    }
     let entrance = layout
         .properties
         .get("entranceLayout")
@@ -905,6 +914,44 @@ fn find_united_exterior<'a>(
         })
 }
 
+fn find_united_exterior_any_size<'a>(
+    fix: &MpFixture,
+    cat: &'a HousingCatalog,
+) -> Option<&'a FixtureEntry> {
+    let target = fix.name.trim();
+    cat.fixtures_by_kind(FixtureSlotKind::UnitedExterior)
+        .find(|u| {
+            (fix.item_id != 0 && u.item_id == fix.item_id)
+                || (!target.is_empty()
+                    && (u.name.trim().eq_ignore_ascii_case(target)
+                        || u.alias_name.trim().eq_ignore_ascii_case(target)))
+        })
+}
+
+fn find_united_exterior_for_size<'a>(
+    fix: &MpFixture,
+    plot_size: Option<u8>,
+    cat: &'a HousingCatalog,
+) -> Option<&'a FixtureEntry> {
+    if let Some(exact) = find_united_exterior(fix, plot_size, cat) {
+        return Some(exact);
+    }
+    let target_ps = plot_size?;
+    let any_parts = find_united_exterior_any_size(fix, cat)?.united_part_ids?;
+    if any_parts[2] == 0 || any_parts[3] == 0 {
+        return None;
+    }
+    let mut matches = cat
+        .fixtures_by_kind(FixtureSlotKind::UnitedExterior)
+        .filter(|u| {
+            u.plot_size == Some(target_ps)
+                && u.united_part_ids
+                    .is_some_and(|p| p[2] == any_parts[2] && p[3] == any_parts[3])
+        });
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
 fn import_interior_fixtures(
     fixtures: &[MpFixture],
     size: HouseSize,
@@ -950,8 +997,9 @@ fn import_interior_fixtures(
                 slot_kind,
                 FixtureSlotKind::InteriorWindow | FixtureSlotKind::InteriorDoor
             )
-            && let Some(parts) =
-                find_united_exterior(fix, plot_size, cat).and_then(|u| u.united_part_ids)
+            && let Some(parts) = find_united_exterior(fix, plot_size, cat)
+                .or_else(|| find_united_exterior_any_size(fix, cat))
+                .and_then(|u| u.united_part_ids)
         {
             fid = if slot_kind == FixtureSlotKind::InteriorWindow {
                 parts[2]
@@ -1068,7 +1116,7 @@ fn import_exterior_fixtures(
             kind_lc.as_str(),
             "exterior wall" | "walls" | "wall" | "roof" | "united exterior"
         ) && let Some(parts) =
-            find_united_exterior(fix, plot_size, cat).and_then(|u| u.united_part_ids)
+            find_united_exterior_for_size(fix, plot_size, cat).and_then(|u| u.united_part_ids)
         {
             apply_united_exterior_with_color(&mut out, parts, &fix.color, cat);
             return out;
@@ -1101,7 +1149,7 @@ fn import_exterior_fixtures(
                 fix.kind.trim().to_ascii_lowercase().as_str(),
                 "door" | "window"
             ) && let Some(parts) =
-                find_united_exterior(fix, plot_size, cat).and_then(|u| u.united_part_ids)
+                find_united_exterior_for_size(fix, plot_size, cat).and_then(|u| u.united_part_ids)
             {
                 apply_united_exterior_with_color(&mut out, parts, &fix.color, cat);
                 return out;

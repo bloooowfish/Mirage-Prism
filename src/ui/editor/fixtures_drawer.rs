@@ -417,6 +417,29 @@ fn draw_window_door_section(
             );
             return;
         }
+        let active_united = data
+            .catalog
+            .zip(data.session.document.exterior.as_ref())
+            .and_then(|(cat, ext)| cat.active_united_exterior(&ext.fixtures, size))
+            .map(|u| u.name.clone());
+        if let Some(united_name) = active_united {
+            ui.add_space(theme::sp::XS + 1.0);
+            ui.colored_label(
+                GLASS_MUTED,
+                match lang {
+                    UiLanguage::Ko => format!(
+                        "일체형 외장재({united_name}) 적용 중에는 창문·출입문 스타일과 염색이 외장재에 고정됩니다."
+                    ),
+                    UiLanguage::En => format!(
+                        "Window and door styles and dye are locked to the equipped united exterior ({united_name})."
+                    ),
+                    UiLanguage::Ja => format!(
+                        "一体型外装（{united_name}）適用中は窓・ドアのスタイルと染色が外装に固定されます。"
+                    ),
+                },
+            );
+            return;
+        }
         ui.add_space(theme::sp::XS + 1.0);
 
         let win_lbl = lang.pick("창문", "Window", "窓");

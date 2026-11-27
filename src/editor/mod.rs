@@ -619,15 +619,30 @@ impl EditorSession {
         fixtures: StoredHouseExterior,
         now_ms: u64,
     ) -> Result<Vec<SceneDelta>> {
+        self.set_exterior_fixtures_with_interior(fixtures, None, now_ms)
+    }
+
+    pub fn set_exterior_fixtures_with_interior(
+        &mut self,
+        fixtures: StoredHouseExterior,
+        interior: Option<StoredHouseInterior>,
+        now_ms: u64,
+    ) -> Result<Vec<SceneDelta>> {
+        let mut ops = vec![EditOp::SetExteriorFixtures {
+            fixtures: Box::new(fixtures),
+        }];
+        if let Some(int_fixtures) = interior {
+            ops.push(EditOp::SetInteriorFixtures {
+                fixtures: Box::new(int_fixtures),
+            });
+        }
         self.history.execute(
             &mut self.document,
             &self.selection,
             "Change exterior fixtures",
             None,
             now_ms,
-            vec![EditOp::SetExteriorFixtures {
-                fixtures: Box::new(fixtures),
-            }],
+            ops,
         )
     }
 

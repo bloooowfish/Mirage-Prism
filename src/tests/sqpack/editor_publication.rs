@@ -693,7 +693,7 @@ fn opening_external_rmp_preset_preserves_out_of_bounds_without_auto_snap_and_war
     let preset_input = crate::editor::makeplace::PresetInput::read(&tmp_path)?;
     let doc = preset_input.resolve(Some(&catalog))?;
     f.with_env(|editor, mut env| {
-        assert!(editor.activate_preset(doc, true, Some(1_700_000_000), false, &mut env));
+        assert!(editor.activate_preset(doc, true, Some(1_700_000_000), &mut env));
     });
 
     let loaded_objs = &f.editor.session.document.interior.furniture;
@@ -712,6 +712,230 @@ fn opening_external_rmp_preset_preserves_out_of_bounds_without_auto_snap_and_war
             || toast_msg.contains("no auto-snap")
             || toast_msg.contains("自動補正なし")
     );
+
+    f.renderer.finish_gpu()?;
+    Ok(())
+}
+
+fn seed_scope_matrix_presets_and_rmp_file(
+    f: &mut EditFixture,
+    catalog: &crate::catalog::HousingCatalog,
+) -> Result<(
+    crate::editor::document::PresetId,
+    crate::editor::document::PresetId,
+    crate::editor::document::PresetId,
+    std::path::PathBuf,
+)> {
+    use crate::scene::ids::ZoneScope;
+
+    let indoor_item = catalog
+        .furniture
+        .iter()
+        .find(|e| e.domain == ZoneScope::Interior)
+        .expect("sqpack indoor item");
+    let outdoor_item = catalog
+        .furniture
+        .iter()
+        .find(|e| e.domain == ZoneScope::Exterior)
+        .expect("sqpack outdoor item");
+
+    let mut baseline_doc = f.editor.session.document.clone();
+    f.editor
+        .repo
+        .save_with_catalog(&mut baseline_doc, Some(catalog), 1_700_000_050)?;
+
+    let mut ext_saved_doc = PresetDocument::new_blank(
+        crate::editor::document::PresetId::new("ext-saved")?,
+        "Ext Saved".to_owned(),
+        HouseSize::Large,
+        crate::scene::ids::HousingDistrict::Mist,
+        1_700_000_060,
+    );
+    ext_saved_doc.shell.active_scope = ZoneScope::Exterior;
+    f.editor
+        .repo
+        .save_with_catalog(&mut ext_saved_doc, Some(catalog), 1_700_000_060)?;
+
+    let mut apt_doc = PresetDocument::new_blank(
+        crate::editor::document::PresetId::new("apt-room")?,
+        "Apt Room".to_owned(),
+        HouseSize::Apartment,
+        crate::scene::ids::HousingDistrict::Mist,
+        1_700_000_070,
+    );
+    f.editor
+        .repo
+        .save_with_catalog(&mut apt_doc, Some(catalog), 1_700_000_070)?;
+
+    let rmp_path = f._directory.0.join("MyMediumSukiya.json");
+    let rmp_json = format!(
+        r#"{{
+        "houseSize": "Medium",
+        "interiorScale": 1.0,
+        "exteriorScale": 1.0,
+        "interiorFixture": [
+            {{"level": "Main", "type": "Window", "name": "数寄屋造御殿壁", "itemId": 38955}},
+            {{"level": "Main", "type": "Door", "name": "数寄屋造御殿壁", "itemId": 38955}},
+            {{"level": "", "type": "District", "name": "Mist", "itemId": 0}}
+        ],
+        "exteriorFixture": [
+            {{"level": "", "type": "Exterior Wall", "name": "数寄屋造屋敷壁", "itemId": 38954}}
+        ],
+        "interiorFurniture": [
+            {{"name": "", "itemId": {}, "transform": {{"location": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]}}, "properties": {{}}, "attachments": []}}
+        ],
+        "exteriorFurniture": [
+            {{"name": "", "itemId": {}, "transform": {{"location": [0.0, 5.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0]}}, "properties": {{}}, "attachments": []}}
+        ]
+    }}"#,
+        indoor_item.item_id, outdoor_item.item_id
+    );
+    std::fs::write(&rmp_path, rmp_json)?;
+
+    Ok((
+        baseline_doc.meta.id,
+        ext_saved_doc.meta.id,
+        apt_doc.meta.id,
+        rmp_path,
+    ))
+}
+
+fn verify_sukiya_lock_and_scope_matrix(
+    f: &mut EditFixture,
+    sukiya_ext: &crate::db::StoredHouseExterior,
+    ext_saved_id: &crate::editor::document::PresetId,
+    apt_id: &crate::editor::document::PresetId,
+) {
+    use crate::scene::ids::ZoneScope;
+
+    // Independent interior Window/Door edits stay locked while Sukiya-zukuri is active.
+    let mut bad_int = f.editor.session.document.interior.fixtures.clone();
+    bad_int.window_style = 2561;
+    bad_int.door_style = 513;
+    f.command(EditorUiCommand::SetInteriorFixtures {
+        fixtures: Box::new(bad_int),
+    });
+    assert_eq!(
+        f.editor.session.document.interior.fixtures.window_style,
+        sukiya_ext.windows_id as u16
+    );
+    assert_eq!(
+        f.editor.session.document.interior.fixtures.door_style,
+        sukiya_ext.door_id as u16
+    );
+
+    // Dyeing the united exterior syncs interior window/door stain atomically and undoes together.
+    let mut dyed = sukiya_ext.clone();
+    for kind in crate::scene::ids::ExteriorFixtureKind::ALL {
+        dyed.set_part_stain(kind, 31);
+    }
+    f.command(EditorUiCommand::SetExteriorFixtures {
+        fixtures: Box::new(dyed),
+    });
+    assert_eq!(f.editor.session.document.interior.fixtures.window_stain, 31);
+    assert_eq!(f.editor.session.document.interior.fixtures.door_stain, 31);
+    f.command(EditorUiCommand::Undo);
+    assert_eq!(f.editor.session.document.interior.fixtures.window_stain, 0);
+    assert_eq!(
+        f.editor
+            .session
+            .document
+            .exterior
+            .as_ref()
+            .unwrap()
+            .fixtures
+            .walls_stain,
+        0
+    );
+
+    // Opening an exterior-saved preset while inside keeps Interior; single-room Apartment forces Interior.
+    assert!(!f.editor.session.is_dirty());
+    f.command(EditorUiCommand::SetActiveScope(ZoneScope::Interior));
+    f.command(EditorUiCommand::OpenPreset(ext_saved_id.clone()));
+    assert_eq!(f.editor.session.document.meta.id, *ext_saved_id);
+    assert_eq!(f.editor.session.active_scope(), ZoneScope::Interior);
+    f.command(EditorUiCommand::SetActiveScope(ZoneScope::Exterior));
+    f.command(EditorUiCommand::OpenPreset(apt_id.clone()));
+    assert_eq!(f.editor.session.document.meta.id, *apt_id);
+    assert_eq!(f.editor.session.active_scope(), ZoneScope::Interior);
+}
+
+#[test]
+fn preset_load_preserves_view_scope_and_syncs_united_exterior_window_door() -> Result<()> {
+    use crate::scene::ids::ZoneScope;
+
+    assert!(
+        game_dir().is_dir(),
+        "Missing SqPack fixture: {}",
+        game_dir().display()
+    );
+    let mut f = EditFixture::new()?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while f.editor.catalog.is_none() && Instant::now() < deadline {
+        f.editor.tick(&mut f.assets);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let catalog = f
+        .editor
+        .catalog
+        .clone()
+        .expect("background catalog loader must hydrate in test");
+
+    let (baseline_id, ext_saved_id, apt_id, rmp_path) =
+        seed_scope_matrix_presets_and_rmp_file(&mut f, &catalog)?;
+
+    // Start in Large Exterior, then import Medium RMP JSON containing Medium Sukiya (38954) and Large Window/Door (38955).
+    f.command(EditorUiCommand::SetActiveScope(ZoneScope::Exterior));
+    assert_eq!(f.editor.session.active_scope(), ZoneScope::Exterior);
+    f.with_env(|editor, mut env| {
+        editor.request_preset(&rmp_path, Some(1_700_000_100), &mut env);
+    });
+    assert!(!f.editor.has_pending_preset());
+    assert_eq!(f.editor.session.active_scope(), ZoneScope::Exterior);
+    let imported_id = f.editor.session.document.meta.id.clone();
+    let sukiya_ext = f
+        .editor
+        .session
+        .document
+        .exterior
+        .as_ref()
+        .expect("medium exterior section")
+        .fixtures
+        .clone();
+    let active_united = catalog
+        .active_united_exterior(&sukiya_ext, HouseSize::Medium)
+        .expect("medium Sukiya-zukuri House Walls must resolve");
+    assert_eq!(active_united.item_id, 38954);
+    assert_eq!(
+        f.editor.session.document.interior.fixtures.window_style,
+        sukiya_ext.windows_id as u16
+    );
+    assert_eq!(
+        f.editor.session.document.interior.fixtures.door_style,
+        sukiya_ext.door_id as u16
+    );
+
+    // Reopening from Large Exterior keeps Exterior and Sukiya-zukuri intact.
+    f.command(EditorUiCommand::OpenPreset(baseline_id));
+    assert_eq!(f.editor.session.active_scope(), ZoneScope::Exterior);
+    f.command(EditorUiCommand::OpenPreset(imported_id));
+    assert_eq!(f.editor.session.active_scope(), ZoneScope::Exterior);
+    let reopened_ext = &f
+        .editor
+        .session
+        .document
+        .exterior
+        .as_ref()
+        .unwrap()
+        .fixtures;
+    assert_eq!(
+        catalog
+            .active_united_exterior(reopened_ext, HouseSize::Medium)
+            .map(|u| u.item_id),
+        Some(38954)
+    );
+
+    verify_sukiya_lock_and_scope_matrix(&mut f, &sukiya_ext, &ext_saved_id, &apt_id);
 
     f.renderer.finish_gpu()?;
     Ok(())

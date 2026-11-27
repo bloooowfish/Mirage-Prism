@@ -906,7 +906,7 @@ impl EditorRuntime {
         mark_clean: bool,
         env: &mut CommandDispatchEnv<'_>,
     ) -> bool {
-        self.activate_preset(doc, mark_clean, None, false, env)
+        self.activate_preset(doc, mark_clean, None, env)
     }
 
     fn activate_preset(
@@ -914,7 +914,6 @@ impl EditorRuntime {
         mut doc: PresetDocument,
         mark_clean: bool,
         import_at: Option<u64>,
-        prefer_previous_view: bool,
         env: &mut CommandDispatchEnv<'_>,
     ) -> bool {
         if !self.scene_ready() || self.session.history.gesture_active() {
@@ -924,12 +923,7 @@ impl EditorRuntime {
         let prev_scope = self.session.active_scope();
         let previous = self.session.document.shell.clone();
         let original_scope = doc.shell.active_scope;
-        let view_scope = if prefer_previous_view {
-            prev_scope
-        } else {
-            original_scope
-        };
-        prepare_preset_for_switch(view_scope, &mut doc, self.catalog.as_deref());
+        prepare_preset_for_switch(prev_scope, &mut doc, self.catalog.as_deref());
         let next_scope = doc.shell.active_scope;
         let input = self.preview.scene_input(&doc, true);
         if let Err(err) = env.renderer.rebuild_shell(env.assets, &input) {
@@ -1240,15 +1234,40 @@ pub(crate) fn ensure_default_exterior_fixtures(
     }
 }
 
+pub(crate) fn sync_united_interior_window_door(
+    doc: &mut PresetDocument,
+    catalog: Option<&HousingCatalog>,
+) {
+    if doc.shell.size.is_single_room() {
+        return;
+    }
+    let (Some(cat), Some(ext)) = (catalog, doc.exterior.as_ref()) else {
+        return;
+    };
+    if cat
+        .active_united_exterior(&ext.fixtures, doc.shell.size)
+        .is_some()
+    {
+        doc.interior.fixtures.window_style = ext.fixtures.windows_id as u16;
+        doc.interior.fixtures.window_stain = ext.fixtures.windows_stain;
+        doc.interior.fixtures.door_style = ext.fixtures.door_id as u16;
+        doc.interior.fixtures.door_stain = ext.fixtures.door_stain;
+    }
+}
+
 pub(crate) fn prepare_preset_for_switch(
     prev_scope: ZoneScope,
     doc: &mut PresetDocument,
     catalog: Option<&HousingCatalog>,
 ) {
-    if prev_scope == ZoneScope::Exterior && !doc.shell.size.is_single_room() {
-        doc.shell.active_scope = ZoneScope::Exterior;
-    }
+    doc.shell.active_scope =
+        if prev_scope == ZoneScope::Exterior && !doc.shell.size.is_single_room() {
+            ZoneScope::Exterior
+        } else {
+            ZoneScope::Interior
+        };
     ensure_default_exterior_fixtures(doc, catalog);
+    sync_united_interior_window_door(doc, catalog);
 }
 
 #[cfg(test)]
@@ -1295,6 +1314,7 @@ mod tests {
             HousingDistrict::Mist,
             0,
         );
+        stay_int.shell.active_scope = ZoneScope::Exterior;
         prepare_preset_for_switch(ZoneScope::Interior, &mut stay_int, None);
         assert_eq!(stay_int.shell.active_scope, ZoneScope::Interior);
     }

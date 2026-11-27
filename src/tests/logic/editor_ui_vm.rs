@@ -5185,6 +5185,44 @@ fn inline_dye_square_swatch_opens_palette_and_clears_on_right_click() {
 }
 
 #[test]
+fn interior_window_door_locks_when_united_exterior_is_active() {
+    use crate::db::StoredHouseExterior;
+    use crate::editor::document::ExteriorSection;
+
+    let catalog = mock_united_catalog();
+    let mut united_ext = StoredHouseExterior::default();
+    united_ext.apply_united_parts([101, 102, 103, 104, 105, 106, 107, 108]);
+
+    let (_tmp, repo, mut session) = setup_test_session("united_int_lock");
+    session.document.shell.size = HouseSize::Large;
+    session.document.shell.district = HousingDistrict::LavenderBeds;
+    session.document.shell.active_scope = ZoneScope::Interior;
+    session.document.interior.fixtures.window_style = 301;
+    session.document.exterior = Some(ExteriorSection {
+        fixtures: united_ext,
+        ..ExteriorSection::default()
+    });
+
+    let mut harness = FixturesHarness::new(&repo, &catalog);
+    let mut ui_state = EditorUiState::new();
+    ui_state.ui_lang = UiLanguage::Ko;
+
+    let (shapes, cmds) = harness.run(&session, Vec::new(), &mut ui_state);
+    assert!(cmds.is_empty());
+    let texts = collect_rendered_texts(&shapes);
+    assert!(
+        texts
+            .iter()
+            .any(|(t, _, _)| t.contains("창문·출입문 스타일과 염색이 외장재에 고정됩니다")),
+        "active united exterior must show locked window/door notice in interior fixtures"
+    );
+    assert!(
+        !texts.iter().any(|(t, _, _)| t.contains("라벤더 실내 창문")),
+        "editable interior window dropdown must not render while united exterior is active"
+    );
+}
+
+#[test]
 fn shell_or_fixture_click_opens_fixtures_tab_without_hijacking_deselect() {
     use glam::Vec3;
 
