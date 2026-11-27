@@ -25,7 +25,7 @@ use super::native::NativeWindow;
 use super::wndproc::{ImeInput, InputEvent};
 use crate::game_path::{
     GameDirError, GameDirInfo, discover_installed_game_dirs, format_languages_summary,
-    inspect_game_dir,
+    inspect_game_dir, inspect_language_client_dir, paths_same,
 };
 use crate::i18n::UiLanguage;
 use crate::settings::{AppSettings, GraphicsPreset, compute_effective_ppp, save_settings};
@@ -188,8 +188,11 @@ struct OnboardingState {
     path_text: String,
     detected: Vec<GameDirInfo>,
     validation: Result<GameDirInfo, GameDirError>,
+    extra_dirs: Vec<GameDirInfo>,
     preset: GraphicsPreset,
     browse_requested: bool,
+    add_extra_requested: bool,
+    remove_extra_idx: Option<usize>,
     start_requested: bool,
     exit_requested: bool,
 }
@@ -204,21 +207,47 @@ impl OnboardingState {
             .unwrap_or_default();
         let path_text = initial_path.to_string_lossy().into_owned();
         let validation = inspect_game_dir(Path::new(&path_text));
+        let extra_dirs = settings
+            .extra_game_dirs
+            .iter()
+            .filter_map(|p| inspect_language_client_dir(p).ok())
+            .filter(|info| !info.languages.is_empty())
+            .collect();
         Self {
             ui_lang: settings.resolved_ui_language(),
             path_text,
             detected,
             validation,
+            extra_dirs,
             preset: GraphicsPreset::detect_settings(&settings.graphics)
                 .unwrap_or(GraphicsPreset::Maximum),
             browse_requested: false,
+            add_extra_requested: false,
+            remove_extra_idx: None,
             start_requested: false,
             exit_requested: false,
         }
     }
 
     fn revalidate(&mut self) {
-        self.validation = inspect_game_dir(Path::new(self.path_text.trim()));
+        let primary = Path::new(self.path_text.trim());
+        self.validation = inspect_game_dir(primary);
+        self.extra_dirs
+            .retain(|info| !paths_same(&info.game_dir, primary));
+    }
+
+    fn add_extra_dir(&mut self, info: GameDirInfo) {
+        let primary = Path::new(self.path_text.trim());
+        if info.languages.is_empty()
+            || paths_same(&info.game_dir, primary)
+            || self
+                .extra_dirs
+                .iter()
+                .any(|e| paths_same(&e.game_dir, &info.game_dir))
+        {
+            return;
+        }
+        self.extra_dirs.push(info);
     }
 }
 
@@ -262,11 +291,34 @@ pub fn run_onboarding(settings: &mut AppSettings, presets_root: &Path) -> Result
                 state.revalidate();
             }
         }
+        if state.add_extra_requested {
+            state.add_extra_requested = false;
+            let title = state.ui_lang.pick(
+                "추가 언어 데이터를 불러올 FFXIV 클라이언트 폴더 선택",
+                "Select additional FFXIV client folder for language data",
+                "言語データを読み込むFFXIVクライアントを選択",
+            );
+            if let Some(picked) = pick_folder_dialog(Some(window.hwnd), title, None)
+                && let Ok(info) = inspect_language_client_dir(&picked)
+            {
+                state.add_extra_dir(info);
+            }
+        }
+        if let Some(idx) = state.remove_extra_idx.take()
+            && idx < state.extra_dirs.len()
+        {
+            state.extra_dirs.remove(idx);
+        }
         if state.start_requested {
             state.start_requested = false;
             if let Ok(valid) = &state.validation {
                 settings.interface.ui_language = Some(state.ui_lang);
                 settings.game_dir = Some(valid.game_dir.clone());
+                settings.extra_game_dirs = state
+                    .extra_dirs
+                    .iter()
+                    .map(|info| info.game_dir.clone())
+                    .collect();
                 settings.onboarding_completed = true;
                 state.preset.apply_to_settings(&mut settings.graphics);
                 let _ = save_settings(presets_root, settings);
@@ -400,6 +452,7 @@ fn draw_onboarding_ui(ctx: &egui::Context, state: &mut OnboardingState) {
     egui::CentralPanel::default()
         .frame(panel_frame)
         .show(ctx, |ui| {
+            ui.spacing_mut().interact_size.y = 24.0;
             theme::VScroll::new("mp_onboarding_scroll")
                 .max_height((ui.available_height() - 48.0).max(160.0))
                 .auto_shrink([false, false])
@@ -620,6 +673,9 @@ fn draw_path_section(ui: &mut egui::Ui, state: &mut OnboardingState) {
         }
 
         ui.add_space(sp::S);
+        draw_extra_paths_section(ui, state, lang);
+
+        ui.add_space(sp::S);
         let baseline_note = lang.pick(
             "Mirage Prism은 글로벌 7.x 클라이언트를 기준으로 개발·검증됩니다. 한국/중국/대만 7.x 클라이언트도 사용할 수 있으며, 클라이언트에 없는 가구는 원본 데이터를 보존한 채 플레이스홀더로 표시됩니다.",
             "Mirage Prism is developed and verified on the Global 7.x client. KR/CN/TW 7.x clients also work; furnishings missing from a local client are preserved cleanly and shown as placeholders.",
@@ -629,6 +685,80 @@ fn draw_path_section(ui: &mut egui::Ui, state: &mut OnboardingState) {
             egui::Label::new(RichText::new(baseline_note).small().color(GLASS_MUTED)).wrap(),
         );
     });
+}
+
+fn draw_extra_paths_section(ui: &mut egui::Ui, state: &mut OnboardingState, lang: UiLanguage) {
+    theme::hairline(ui);
+    ui.add_space(sp::S);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(lang.pick(
+                "추가 언어 데이터 클라이언트 (선택)",
+                "Additional Language Clients (Optional)",
+                "追加言語データクライアント（任意）",
+            ))
+            .small()
+            .color(GLASS_TEXT),
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if theme::toned_button(
+                ui,
+                lang.pick("경로 추가...", "Add...", "パス追加..."),
+                ButtonTone::Secondary,
+                false,
+                true,
+            )
+            .clicked()
+            {
+                state.add_extra_requested = true;
+            }
+        });
+    });
+
+    let primary_trimmed = state.path_text.trim().to_owned();
+    let mut quick_add = None;
+    for info in &state.detected {
+        let already = paths_same(&info.game_dir, Path::new(&primary_trimmed))
+            || state
+                .extra_dirs
+                .iter()
+                .any(|e| paths_same(&e.game_dir, &info.game_dir));
+        if already || info.languages.is_empty() {
+            continue;
+        }
+        ui.add_space(sp::XS);
+        let langs = format_languages_summary(&info.languages);
+        let btn_text = format!("+ {}  ({langs})", info.game_dir.display());
+        if ui.selectable_label(false, btn_text).clicked() {
+            quick_add = Some(info.clone());
+        }
+    }
+    if let Some(info) = quick_add {
+        state.add_extra_dir(info);
+    }
+
+    for (idx, info) in state.extra_dirs.iter().enumerate() {
+        ui.add_space(sp::XS);
+        let langs = format_languages_summary(&info.languages);
+        let label = format!("[{langs}] {}", info.game_dir.display());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = sp::S;
+            ui.add(egui::Label::new(RichText::new(label).small().color(GLASS_TEXT)).truncate());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::toned_button(
+                    ui,
+                    lang.pick("제거", "Remove", "削除"),
+                    ButtonTone::Ghost,
+                    false,
+                    true,
+                )
+                .clicked()
+                {
+                    state.remove_extra_idx = Some(idx);
+                }
+            });
+        });
+    }
 }
 
 fn draw_preset_section(ui: &mut egui::Ui, state: &mut OnboardingState) {

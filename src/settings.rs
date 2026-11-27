@@ -286,6 +286,28 @@ impl GraphicsPreset {
         )
     }
 
+    /// Exact retail `SystemGraphicPreset` Row 2 (`ClientPlatform == 3` Windows DX11) mapping.
+    ///
+    /// Retail `Addon` mapping per subrow:
+    /// - `Maximum` (sub 0): `SSAO=6(GTAO:Quality)`, `Glare=2(Normal)`, `Vignetting=1`,
+    ///   `AntiAliasing=3(TSCMAA)`, `Reflection=3(Max)`, `ShadowSoft=2(PCSS)`, `ShadowTex=2(2048p)`,
+    ///   `ShadowCascades=2(Best)`, `ShadowLightValidType=1`, `ShadowBgLOD=0`
+    /// - `HighDesktop` (sub 1): `SSAO=5(GTAO:Standard)`, `Glare=2`, `Vignetting=1`,
+    ///   `AntiAliasing=3(TSCMAA)`, `Reflection=3(Max)`, `ShadowSoft=1(5x5)`, `ShadowTex=2`,
+    ///   `ShadowCascades=2`, `ShadowLightValidType=1`, `ShadowBgLOD=0`
+    /// - `HighLaptop` (sub 2): `SSAO=5(GTAO:Standard)`, `Glare=2`, `Vignetting=1`,
+    ///   `AntiAliasing=1(FXAA)`, `Reflection=0(Off)`, `ShadowSoft=0(1x1)`, `ShadowTex=2`,
+    ///   `ShadowCascades=2`, `ShadowLightValidType=1`, `ShadowBgLOD=1(Lo)`
+    /// - `StandardDesktop` (sub 3): `SSAO=3(HBAO+:Standard → GTAO Medium)`, `Glare=2`,
+    ///   `Vignetting=0`, `AntiAliasing=1(FXAA)`, `Reflection=0(Off)`, `ShadowSoft=0`,
+    ///   `ShadowTex=1(1024p)`, `ShadowCascades=1`, `ShadowLightValidType=0`, `ShadowBgLOD=1`
+    /// - `StandardLaptop` (sub 4): `SSAO=3(HBAO+:Standard → GTAO Medium)`, `Glare=2`,
+    ///   `Vignetting=0`, `AntiAliasing=0(Off)`, `Reflection=0(Off)`, `ShadowSoft=0`,
+    ///   `ShadowTex=0(512p)`, `ShadowCascades=0`, `ShadowLightValidType=0`, `ShadowBgLOD=1`
+    ///
+    /// Note: Mirage Prism does not expose separate toggles for shadow resolution/cascade count,
+    /// `HBAO+` vs `GTAO`, or `ShadowLightValidType`; those are approximated via our closest
+    /// quality/pass toggles (`HBAO+:Standard` -> `GtaoQuality::Medium`), keeping all 5 distinct.
     fn target_profile(self) -> PresetProfile {
         match self {
             Self::Maximum => PresetProfile {
@@ -296,9 +318,10 @@ impl GraphicsPreset {
                 gtao_quality: GtaoQuality::High,
                 ssr: SsrQuality::High,
                 taa: true,
-                fxaa: true,
+                fxaa: false,
                 bloom: true,
                 housing_ssao: true,
+                vignette: true,
                 lightshafts: true,
                 vfx: true,
                 sgb_anim: true,
@@ -309,11 +332,12 @@ impl GraphicsPreset {
                 omni_shadows: true,
                 gtao: true,
                 gtao_quality: GtaoQuality::Medium,
-                ssr: SsrQuality::Low,
+                ssr: SsrQuality::High,
                 taa: true,
-                fxaa: true,
+                fxaa: false,
                 bloom: true,
                 housing_ssao: true,
+                vignette: true,
                 lightshafts: true,
                 vfx: true,
                 sgb_anim: true,
@@ -321,44 +345,47 @@ impl GraphicsPreset {
             Self::HighLaptop => PresetProfile {
                 point_lights: true,
                 shadows: true,
-                omni_shadows: false,
+                omni_shadows: true,
                 gtao: true,
                 gtao_quality: GtaoQuality::Medium,
-                ssr: SsrQuality::Low,
+                ssr: SsrQuality::Off,
                 taa: false,
                 fxaa: true,
                 bloom: true,
                 housing_ssao: true,
-                lightshafts: true,
+                vignette: true,
+                lightshafts: false,
                 vfx: true,
                 sgb_anim: true,
             },
             Self::StandardDesktop => PresetProfile {
                 point_lights: true,
                 shadows: true,
-                omni_shadows: false,
-                gtao: false,
+                omni_shadows: true,
+                gtao: true,
                 gtao_quality: GtaoQuality::Medium,
                 ssr: SsrQuality::Off,
                 taa: false,
                 fxaa: true,
                 bloom: true,
-                housing_ssao: false,
+                housing_ssao: true,
+                vignette: false,
                 lightshafts: false,
                 vfx: true,
                 sgb_anim: true,
             },
             Self::StandardLaptop => PresetProfile {
                 point_lights: true,
-                shadows: false,
-                omni_shadows: false,
-                gtao: false,
+                shadows: true,
+                omni_shadows: true,
+                gtao: true,
                 gtao_quality: GtaoQuality::Medium,
                 ssr: SsrQuality::Off,
                 taa: false,
                 fxaa: false,
-                bloom: false,
-                housing_ssao: false,
+                bloom: true,
+                housing_ssao: true,
+                vignette: false,
                 lightshafts: false,
                 vfx: true,
                 sgb_anim: true,
@@ -380,6 +407,7 @@ impl GraphicsPreset {
         if !lock_housing_ssao {
             opts.enable_housing_ssao = p.housing_ssao;
         }
+        opts.enable_vignette = p.vignette;
         opts.enable_lightshafts = p.lightshafts;
         opts.enable_vfx = p.vfx;
         opts.enable_sgb_anim = p.sgb_anim;
@@ -397,6 +425,7 @@ impl GraphicsPreset {
         g.enable_fxaa = p.fxaa;
         g.enable_bloom = p.bloom;
         g.enable_housing_ssao = p.housing_ssao;
+        g.enable_vignette = p.vignette;
         g.enable_lightshafts = p.lightshafts;
         g.enable_vfx = p.vfx;
         g.enable_sgb_anim = p.sgb_anim;
@@ -416,6 +445,7 @@ impl GraphicsPreset {
                 && opts.enable_fxaa == p.fxaa
                 && opts.enable_bloom == p.bloom
                 && opts.enable_housing_ssao == p.housing_ssao
+                && opts.enable_vignette == p.vignette
                 && opts.enable_lightshafts == p.lightshafts
                 && opts.enable_vfx == p.vfx
                 && opts.enable_sgb_anim == p.sgb_anim
@@ -441,6 +471,7 @@ struct PresetProfile {
     fxaa: bool,
     bloom: bool,
     housing_ssao: bool,
+    vignette: bool,
     lightshafts: bool,
     vfx: bool,
     sgb_anim: bool,
@@ -597,6 +628,7 @@ impl CameraSettings {
 pub struct AppSettings {
     pub schema_version: u32,
     pub game_dir: Option<PathBuf>,
+    pub extra_game_dirs: Vec<PathBuf>,
     pub onboarding_completed: bool,
     pub display: DisplaySettings,
     pub graphics: GraphicsSettings,
@@ -610,6 +642,7 @@ impl Default for AppSettings {
         Self {
             schema_version: SETTINGS_SCHEMA_VERSION,
             game_dir: None,
+            extra_game_dirs: Vec::new(),
             onboarding_completed: false,
             display: DisplaySettings::default(),
             graphics: GraphicsSettings::default(),
@@ -622,9 +655,30 @@ impl Default for AppSettings {
 
 impl AppSettings {
     pub fn sanitized(self) -> Self {
+        let primary = self.game_dir.filter(|p| !p.as_os_str().is_empty());
+        let mut extra_game_dirs: Vec<PathBuf> = Vec::new();
+        for raw in self.extra_game_dirs {
+            if raw.as_os_str().is_empty() {
+                continue;
+            }
+            let norm = crate::game_path::normalize_game_dir(&raw);
+            if primary
+                .as_ref()
+                .is_some_and(|p| crate::game_path::paths_same(p, &norm))
+            {
+                continue;
+            }
+            if !extra_game_dirs
+                .iter()
+                .any(|existing| crate::game_path::paths_same(existing, &norm))
+            {
+                extra_game_dirs.push(norm);
+            }
+        }
         Self {
             schema_version: SETTINGS_SCHEMA_VERSION,
-            game_dir: self.game_dir.filter(|p| !p.as_os_str().is_empty()),
+            game_dir: primary,
+            extra_game_dirs,
             onboarding_completed: self.onboarding_completed,
             display: self.display.sanitized(),
             graphics: self.graphics.sanitized(),

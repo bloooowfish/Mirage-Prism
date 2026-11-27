@@ -168,6 +168,7 @@ pub(super) struct EditorRuntime {
     pub designs: Vec<DesignSummary>,
     pub placement_target: Option<PlacementTarget>,
     pub catalog_loader: CatalogLoader,
+    pub extra_sqpacks: Vec<(std::path::PathBuf, Arc<crate::assets::FastSqPack>)>,
     pub catalog: Option<Arc<HousingCatalog>>,
     pending_preset: Option<preset_import::PendingPreset>,
     excel_dropped: bool,
@@ -212,8 +213,25 @@ impl EditorRuntime {
         height: u32,
         settings: &AppSettings,
     ) -> Self {
-        let catalog_loader =
-            CatalogLoader::spawn(assets.fast_sqpack(), settings.interface.game_language);
+        let mut extra_sqpacks = Vec::new();
+        let mut extra_ui = Vec::new();
+        for raw_dir in &settings.extra_game_dirs {
+            if let Ok(info) = crate::game_path::inspect_language_client_dir(raw_dir)
+                && let Some(pack) = crate::game_path::open_fast_sqpack(&info.game_dir)
+            {
+                extra_ui.push((info.game_dir.clone(), info.languages));
+                extra_sqpacks.push((info.game_dir, pack));
+            }
+        }
+        let extra_packs_only: Vec<_> = extra_sqpacks
+            .iter()
+            .map(|(_, pack)| Arc::clone(pack))
+            .collect();
+        let catalog_loader = CatalogLoader::spawn_with_extras(
+            assets.fast_sqpack(),
+            extra_packs_only,
+            settings.interface.game_language,
+        );
         let mut ui_state = EditorUiState::new();
         ui_state.ui_lang = settings.resolved_ui_language();
         ui_state.set_font_size_px(settings.interface.font_size_px);
@@ -223,6 +241,7 @@ impl EditorRuntime {
         ui_state.wheel_mode = settings.camera.wheel_mode;
         ui_state.keybinds = settings.keybinds.clone();
         ui_state.configured_game_dir = settings.game_dir.clone();
+        ui_state.extra_game_dirs = extra_ui;
         ui_state.set_recovery_prompt(recovery::prompt_for(&repo, &initial_preset.meta.id));
         let session = EditorSession::new(initial_preset);
         let design_repo = DesignRepository::open(repo.root());
@@ -242,6 +261,7 @@ impl EditorRuntime {
             designs,
             placement_target: None,
             catalog_loader,
+            extra_sqpacks,
             catalog: None,
             pending_preset: None,
             excel_dropped: false,
@@ -280,6 +300,20 @@ impl EditorRuntime {
 
     pub(super) fn now_ms(&self) -> u64 {
         self.start_instant.elapsed().as_millis() as u64
+    }
+
+    pub(super) fn reload_catalog(
+        &mut self,
+        fast: Arc<crate::assets::FastSqPack>,
+        requested_lang: Option<crate::assets::exd_fast::ExhLang>,
+    ) {
+        let extras: Vec<_> = self
+            .extra_sqpacks
+            .iter()
+            .map(|(_, pack)| Arc::clone(pack))
+            .collect();
+        self.catalog_loader
+            .reload_with_extras(fast, extras, requested_lang);
     }
 
     pub(super) fn show_toast(&mut self, msg: impl Into<String>) {

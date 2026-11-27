@@ -190,13 +190,10 @@ fn resolve_settings_path_handles_portable_presets_parent_and_temp_dirs() {
 
 #[test]
 fn graphics_presets_roundtrip_and_detect_custom_modifications() {
+    use crate::renderer::{GtaoQuality, SsrQuality};
     use crate::settings::GraphicsPreset;
 
     let mut default_opts = RenderOptions::default();
-    assert_eq!(
-        GraphicsPreset::detect(&default_opts),
-        Some(GraphicsPreset::Maximum)
-    );
     for preset in GraphicsPreset::ALL {
         preset.apply_to_render_options(&mut default_opts, false);
         assert_eq!(
@@ -206,8 +203,34 @@ fn graphics_presets_roundtrip_and_detect_custom_modifications() {
         );
     }
 
+    // Verify exact FFXIV 7.58 Dawntrail SystemGraphicPreset Row 2 fidelity.
+    GraphicsPreset::Maximum.apply_to_render_options(&mut default_opts, false);
+    assert!(default_opts.enable_taa && !default_opts.enable_fxaa);
+    assert!(default_opts.enable_vignette && default_opts.enable_lightshafts);
+    assert_eq!(
+        (default_opts.gtao_quality, default_opts.ssr_quality),
+        (GtaoQuality::High, SsrQuality::High)
+    );
+
     GraphicsPreset::HighDesktop.apply_to_render_options(&mut default_opts, false);
-    default_opts.enable_bloom = false;
+    assert_eq!(
+        (default_opts.gtao_quality, default_opts.ssr_quality),
+        (GtaoQuality::Medium, SsrQuality::High)
+    );
+    assert!(default_opts.enable_taa && !default_opts.enable_fxaa);
+
+    GraphicsPreset::HighLaptop.apply_to_render_options(&mut default_opts, false);
+    assert!(!default_opts.enable_taa && default_opts.enable_fxaa);
+    assert!(!default_opts.enable_lightshafts && default_opts.enable_vignette);
+
+    GraphicsPreset::StandardDesktop.apply_to_render_options(&mut default_opts, false);
+    assert!(default_opts.enable_fxaa && !default_opts.enable_vignette);
+
+    GraphicsPreset::StandardLaptop.apply_to_render_options(&mut default_opts, false);
+    assert!(!default_opts.enable_fxaa && default_opts.enable_bloom && default_opts.enable_shadows);
+
+    GraphicsPreset::HighDesktop.apply_to_render_options(&mut default_opts, false);
+    default_opts.enable_vignette = false;
     assert_eq!(GraphicsPreset::detect(&default_opts), None);
 
     // Non-blocking lock keeps housing_ssao untouched when requested.
@@ -217,6 +240,39 @@ fn graphics_presets_roundtrip_and_detect_custom_modifications() {
     };
     GraphicsPreset::StandardDesktop.apply_to_render_options(&mut locked_opts, true);
     assert!(locked_opts.enable_housing_ssao);
+}
+
+#[test]
+fn segmented_control_fits_ko_en_ja_text_without_vertical_clipping() {
+    use crate::ui::editor::{apply_font_size_to_context, theme};
+
+    for font_px in [14.0_f32, 18.0] {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::ui::build_ui_font_definitions_for_lang(
+            UiLanguage::Ko,
+        ));
+        apply_font_size_to_context(&ctx, font_px);
+        let mut allocated = egui::Vec2::ZERO;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.spacing_mut().interact_size.y = 18.0;
+                let mut current = UiLanguage::Ko;
+                let items = [
+                    (UiLanguage::Ko, UiLanguage::Ko.display_label(), ""),
+                    (UiLanguage::En, UiLanguage::En.display_label(), ""),
+                    (UiLanguage::Ja, UiLanguage::Ja.display_label(), ""),
+                ];
+                let before = ui.cursor().top();
+                theme::segmented(ui, &mut current, &items);
+                allocated.y = ui.cursor().top() - before;
+            });
+        });
+        assert!(
+            allocated.y >= font_px + 8.0,
+            "segmented control height {:.1} too short for {font_px}px text",
+            allocated.y
+        );
+    }
 }
 
 #[test]
@@ -246,6 +302,7 @@ fn app_settings_defaults_and_json_roundtrip() {
     let custom = AppSettings {
         schema_version: 99,
         game_dir: Some(PathBuf::from(r"C:\Games\FFXIV\game")),
+        extra_game_dirs: vec![PathBuf::from(r"D:\FFXIV-KR\game")],
         onboarding_completed: true,
         display: DisplaySettings {
             mode: DisplayModeSetting::Windowed,
@@ -302,6 +359,7 @@ fn app_settings_defaults_and_json_roundtrip() {
     let loaded = load_or_migrate_settings(&tmp.0).settings;
     assert_eq!(loaded.schema_version, SETTINGS_SCHEMA_VERSION);
     assert_eq!(loaded.game_dir, custom.game_dir);
+    assert_eq!(loaded.extra_game_dirs, custom.extra_game_dirs);
     assert!(loaded.onboarding_completed);
     assert_eq!(loaded.display, custom.display);
     assert_eq!(loaded.graphics, custom.graphics);
@@ -323,6 +381,11 @@ fn app_settings_sanitizes_out_of_bounds_nan_and_duplicate_values() {
     let dirty = AppSettings {
         schema_version: 0,
         game_dir: Some(PathBuf::new()),
+        extra_game_dirs: vec![
+            PathBuf::new(),
+            PathBuf::from(r"E:\KR\game"),
+            PathBuf::from(r"e:\kr\game"),
+        ],
         onboarding_completed: false,
         display: DisplaySettings {
             mode: DisplayModeSetting::Windowed,
@@ -359,6 +422,7 @@ fn app_settings_sanitizes_out_of_bounds_nan_and_duplicate_values() {
     }
     .sanitized();
     assert_eq!(dirty.display.windowed_width, 640);
+    assert_eq!(dirty.extra_game_dirs, vec![PathBuf::from(r"E:\KR\game")]);
     assert_eq!(dirty.display.windowed_height, 4320);
     assert_eq!(dirty.display.max_fps, 1000);
     assert!(!dirty.graphics.enable_gtao);

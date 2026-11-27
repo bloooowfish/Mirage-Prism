@@ -83,6 +83,14 @@ impl HousingCatalog {
         builder::build_catalog_from_sqpack(fast, requested_lang)
     }
 
+    pub fn build_from_sqpack_with_extras(
+        fast: &Arc<FastSqPack>,
+        extras: &[Arc<FastSqPack>],
+        requested_lang: Option<ExhLang>,
+    ) -> Result<Self> {
+        builder::build_catalog_from_sqpack_with_extras(fast, extras, requested_lang)
+    }
+
     pub fn from_furniture_and_pile_limits(
         furniture: Vec<FurnitureEntry>,
         pile_limits: Vec<HousingPileLimitRow>,
@@ -389,20 +397,39 @@ impl CatalogLoader {
     }
 
     pub fn spawn(fast: Arc<FastSqPack>, requested_lang: Option<ExhLang>) -> Self {
+        Self::spawn_with_extras(fast, Vec::new(), requested_lang)
+    }
+
+    pub fn spawn_with_extras(
+        fast: Arc<FastSqPack>,
+        extras: Vec<Arc<FastSqPack>>,
+        requested_lang: Option<ExhLang>,
+    ) -> Self {
         let mut loader = Self::new();
-        loader.reload(fast, requested_lang);
+        loader.reload_with_extras(fast, extras, requested_lang);
         loader
     }
 
     /// Starts or restarts background hydration (e.g. when switching display language at runtime).
     pub fn reload(&mut self, fast: Arc<FastSqPack>, requested_lang: Option<ExhLang>) {
+        self.reload_with_extras(fast, Vec::new(), requested_lang);
+    }
+
+    /// Starts or restarts background hydration with additional client language packs.
+    pub fn reload_with_extras(
+        &mut self,
+        fast: Arc<FastSqPack>,
+        extras: Vec<Arc<FastSqPack>>,
+        requested_lang: Option<ExhLang>,
+    ) {
         let (tx, rx) = mpsc::channel();
         let handle = std::thread::Builder::new()
             .name("catalog-loader".to_owned())
             .spawn(move || {
-                let res = HousingCatalog::build_from_sqpack(&fast, requested_lang)
-                    .map(Arc::new)
-                    .map_err(|err| format!("{err:#}"));
+                let res =
+                    HousingCatalog::build_from_sqpack_with_extras(&fast, &extras, requested_lang)
+                        .map(Arc::new)
+                        .map_err(|err| format!("{err:#}"));
                 let _ = tx.send(res);
             });
         match handle {

@@ -90,15 +90,15 @@ struct RawVaseFlower {
     item_id: u32,
 }
 
-struct RawStain {
-    id: u8,
-    color: u32,
-    shade: u8,
-    sub_order: u8,
-    item_id: u32,
-    name: String,
-    is_metallic: bool,
-    is_housing_applicable: bool,
+pub(crate) struct RawStain {
+    pub(crate) id: u8,
+    pub(crate) color: u32,
+    pub(crate) shade: u8,
+    pub(crate) sub_order: u8,
+    pub(crate) item_id: u32,
+    pub(crate) name: String,
+    pub(crate) is_metallic: bool,
+    pub(crate) is_housing_applicable: bool,
 }
 
 struct RawSheets {
@@ -135,26 +135,152 @@ impl<'a> ItemLookup<'a> {
     }
 }
 
+struct ExtraLangSource<'a> {
+    fast: &'a Arc<FastSqPack>,
+    langs: Vec<ExhLang>,
+}
+
+struct LangSources<'a> {
+    primary: &'a Arc<FastSqPack>,
+    primary_langs: Vec<ExhLang>,
+    primary_fallback: ExhLang,
+    extras: Vec<ExtraLangSource<'a>>,
+    merged_langs: Vec<ExhLang>,
+}
+
+impl<'a> LangSources<'a> {
+    fn discover(primary: &'a Arc<FastSqPack>, extra_packs: &'a [Arc<FastSqPack>]) -> Self {
+        let mut pool = primary.new_reader_pool();
+        let primary_langs = detect_available_languages(primary, &mut pool);
+        let primary_fallback = if primary_langs.contains(&ExhLang::En) {
+            ExhLang::En
+        } else {
+            primary_langs.first().copied().unwrap_or(ExhLang::None)
+        };
+        let mut extras = Vec::with_capacity(extra_packs.len());
+        let mut per_extra_langs = Vec::with_capacity(extra_packs.len());
+        for ext in extra_packs {
+            let mut ext_pool = ext.new_reader_pool();
+            let langs = detect_available_languages(ext, &mut ext_pool);
+            per_extra_langs.push(langs.clone());
+            extras.push(ExtraLangSource { fast: ext, langs });
+        }
+        let merged_langs = merge_available_languages(&primary_langs, &per_extra_langs);
+        Self {
+            primary,
+            primary_langs,
+            primary_fallback,
+            extras,
+            merged_langs,
+        }
+    }
+
+    fn source_for(&self, lang: ExhLang) -> Option<&'a Arc<FastSqPack>> {
+        if self.primary_langs.contains(&lang) {
+            return Some(self.primary);
+        }
+        self.extras
+            .iter()
+            .find(|ext| ext.langs.contains(&lang))
+            .map(|ext| ext.fast)
+    }
+
+    fn uses_primary(&self, lang: ExhLang) -> bool {
+        self.primary_langs.is_empty() || self.primary_langs.contains(&lang)
+    }
+}
+
+/// Merges primary and extra client languages in canonical display order without duplicates.
+pub(crate) fn merge_available_languages(
+    primary: &[ExhLang],
+    extras: &[Vec<ExhLang>],
+) -> Vec<ExhLang> {
+    const ORDER: [ExhLang; 7] = [
+        ExhLang::Ja,
+        ExhLang::En,
+        ExhLang::De,
+        ExhLang::Fr,
+        ExhLang::Ko,
+        ExhLang::Chs,
+        ExhLang::Tc,
+    ];
+    ORDER
+        .into_iter()
+        .filter(|lang| primary.contains(lang) || extras.iter().any(|list| list.contains(lang)))
+        .collect()
+}
+
+/// Overlays non-empty localized item names/descriptions onto primary structural item rows.
+pub(crate) fn overlay_item_names(
+    base: &mut HashMap<u32, RawItemRow>,
+    localized: &HashMap<u32, RawItemRow>,
+) {
+    for (id, loc) in localized {
+        if let Some(target) = base.get_mut(id) {
+            let name = loc.name.trim();
+            if !name.is_empty() {
+                target.name = name.to_owned();
+            }
+            let desc = loc.description.trim();
+            if !desc.is_empty() {
+                target.description = desc.to_owned();
+            }
+        }
+    }
+}
+
+/// Overlays non-empty localized stain names onto primary stain rows by stain ID.
+pub(crate) fn overlay_stain_names(base: &mut [RawStain], localized: &HashMap<u8, String>) {
+    for row in base {
+        if let Some(name) = localized.get(&row.id)
+            && !name.trim().is_empty()
+        {
+            row.name = name.trim().to_owned();
+        }
+    }
+}
+
 pub(crate) fn build_catalog_from_sqpack(
     fast: &Arc<FastSqPack>,
     requested_lang: Option<ExhLang>,
 ) -> Result<HousingCatalog> {
-    let mut pool = fast.new_reader_pool();
-    let available_langs = detect_available_languages(fast, &mut pool);
+    build_catalog_from_sqpack_with_extras(fast, &[], requested_lang)
+}
+
+pub(crate) fn build_catalog_from_sqpack_with_extras(
+    fast: &Arc<FastSqPack>,
+    extras: &[Arc<FastSqPack>],
+    requested_lang: Option<ExhLang>,
+) -> Result<HousingCatalog> {
+    let sources = LangSources::discover(fast, extras);
+    let available_langs = sources.merged_langs.clone();
     let active_lang = match requested_lang {
         Some(lang) if available_langs.is_empty() || available_langs.contains(&lang) => lang,
         _ => select_default_language(&available_langs),
     };
     let alias_lang = select_alias_language(active_lang, &available_langs);
 
-    let raw = read_raw_sheets(fast, &mut pool, active_lang, alias_lang)?;
+    let mut pool = fast.new_reader_pool();
+    let raw = read_raw_sheets(&sources, &mut pool, active_lang, alias_lang)?;
     let explicit_ids = collect_explicit_item_ids(&raw);
 
-    let primary_items = read_housing_items_parallel(fast, active_lang, &explicit_ids)?;
-    let alias_items = match alias_lang {
-        Some(lang) => Some(read_housing_items_parallel(fast, lang, &explicit_ids)?),
-        None => None,
+    let primary_text_lang = if sources.uses_primary(active_lang) {
+        active_lang
+    } else {
+        sources.primary_fallback
     };
+    let mut primary_items = read_housing_items_parallel(fast, primary_text_lang, &explicit_ids)?;
+    if !sources.uses_primary(active_lang)
+        && let Some(ext_fast) = sources.source_for(active_lang)
+        && let Ok(ext_items) = read_housing_items_parallel(ext_fast, active_lang, &explicit_ids)
+    {
+        overlay_item_names(&mut primary_items, &ext_items);
+    }
+
+    let alias_items = alias_lang.and_then(|lang| {
+        let src = sources.source_for(lang).unwrap_or(fast);
+        read_housing_items_parallel(src, lang, &explicit_ids).ok()
+    });
 
     let lookup = ItemLookup {
         primary: &primary_items,
@@ -216,24 +342,42 @@ pub(crate) fn build_catalog_from_sqpack(
 }
 
 fn read_raw_sheets(
-    fast: &FastSqPack,
+    sources: &LangSources<'_>,
     pool: &mut SqPackReaderPool,
     active_lang: ExhLang,
     alias_lang: Option<ExhLang>,
 ) -> Result<RawSheets> {
+    let fast = sources.primary;
+    let primary_text_lang = if sources.uses_primary(active_lang) {
+        active_lang
+    } else {
+        sources.primary_fallback
+    };
+    let ext_source = (!sources.uses_primary(active_lang))
+        .then(|| sources.source_for(active_lang))
+        .flatten();
     let furniture = read_furniture_sheet(fast, pool)?;
     let yard_objects = read_yard_sheet(fast, pool)?;
     let interior_fixtures = read_interior_fixtures_sheet(fast, pool)?;
     let exterior_fixtures = read_exterior_fixtures_sheet(fast, pool)?;
     let united_exteriors = read_united_exteriors_sheet(fast, pool)?;
-    let presets = read_presets_sheet(fast, pool, active_lang)?;
+    let presets = read_presets_sheet(fast, pool, primary_text_lang)?;
     let aquarium_fish = read_aquarium_fish_sheet(fast, pool)?;
-    let aquarium_waters = read_aquarium_waters_sheet(fast, pool, active_lang)?;
+    let aquarium_waters =
+        read_aquarium_waters_with_extra(fast, pool, ext_source, primary_text_lang, active_lang)?;
     let vase_ranges = read_vase_sheet(fast, pool)?;
     let vase_flowers = read_vase_flower_sheet(fast, pool)?;
     let picture_images = read_picture_sheet(fast, pool)?;
-    let renovations = read_renovation_sheet(fast, pool, active_lang)?;
-    let (stains, alias_stain_names) = read_stain_sheets(fast, pool, active_lang, alias_lang)?;
+    let renovations =
+        read_renovation_with_extra(fast, pool, ext_source, primary_text_lang, active_lang)?;
+    let (stains, alias_stain_names) = read_stain_sheets_with_extra(
+        sources,
+        pool,
+        ext_source,
+        primary_text_lang,
+        active_lang,
+        alias_lang,
+    )?;
     let pile_limits = read_pile_limit_sheet(fast, pool)?;
 
     Ok(RawSheets {
@@ -446,6 +590,30 @@ fn read_aquarium_fish_sheet(
     Ok(rows)
 }
 
+fn read_aquarium_waters_with_extra(
+    fast: &FastSqPack,
+    pool: &mut SqPackReaderPool,
+    ext_source: Option<&Arc<FastSqPack>>,
+    primary_lang: ExhLang,
+    active_lang: ExhLang,
+) -> Result<Vec<(u8, String)>> {
+    let mut rows = read_aquarium_waters_sheet(fast, pool, primary_lang)?;
+    if let Some(ext) = ext_source {
+        let mut ext_pool = ext.new_reader_pool();
+        if let Ok(ext_rows) = read_aquarium_waters_sheet(ext, &mut ext_pool, active_lang) {
+            let ext_map: HashMap<u8, String> = ext_rows.into_iter().collect();
+            for (id, name) in &mut rows {
+                if let Some(ext_name) = ext_map.get(id)
+                    && !ext_name.is_empty()
+                {
+                    *name = ext_name.clone();
+                }
+            }
+        }
+    }
+    Ok(rows)
+}
+
 fn read_aquarium_waters_sheet(
     fast: &FastSqPack,
     pool: &mut SqPackReaderPool,
@@ -541,6 +709,48 @@ fn renovation_size_from_bg(bg: &str) -> Option<HouseSize> {
     }
 }
 
+fn read_renovation_with_extra(
+    fast: &FastSqPack,
+    pool: &mut SqPackReaderPool,
+    ext_source: Option<&Arc<FastSqPack>>,
+    primary_lang: ExhLang,
+    active_lang: ExhLang,
+) -> Result<Vec<RenovationEntry>> {
+    let mut rows = read_renovation_sheet(fast, pool, primary_lang)?;
+    if let Some(ext) = ext_source {
+        let mut ext_pool = ext.new_reader_pool();
+        let mut ext_text: HashMap<u16, (String, String)> = HashMap::new();
+        if read_sheet_rows(
+            ext,
+            &mut ext_pool,
+            "HousingRenovation",
+            active_lang,
+            |id, r| {
+                if let Ok(rid) = u16::try_from(id) {
+                    ext_text.insert(
+                        rid,
+                        (r.string(2).trim().to_owned(), r.string(3).trim().to_owned()),
+                    );
+                }
+            },
+        )
+        .is_ok()
+        {
+            for entry in &mut rows {
+                if let Some((name, desc)) = ext_text.get(&entry.row_id) {
+                    if !name.is_empty() {
+                        entry.name = name.clone();
+                    }
+                    if !desc.is_empty() {
+                        entry.description = desc.clone();
+                    }
+                }
+            }
+        }
+    }
+    Ok(rows)
+}
+
 fn read_renovation_sheet(
     fast: &FastSqPack,
     pool: &mut SqPackReaderPool,
@@ -584,14 +794,17 @@ fn read_renovation_sheet(
     Ok(rows)
 }
 
-fn read_stain_sheets(
-    fast: &FastSqPack,
+fn read_stain_sheets_with_extra(
+    sources: &LangSources<'_>,
     pool: &mut SqPackReaderPool,
+    ext_source: Option<&Arc<FastSqPack>>,
+    primary_lang: ExhLang,
     active_lang: ExhLang,
     alias_lang: Option<ExhLang>,
 ) -> Result<(Vec<RawStain>, HashMap<u8, String>)> {
+    let fast = sources.primary;
     let mut primary = Vec::with_capacity(130);
-    read_sheet_rows(fast, pool, "Stain", active_lang, |row_id, r| {
+    read_sheet_rows(fast, pool, "Stain", primary_lang, |row_id, r| {
         let Ok(id) = u8::try_from(row_id) else {
             return;
         };
@@ -607,16 +820,35 @@ fn read_stain_sheets(
         });
     })?;
 
+    if let Some(ext) = ext_source {
+        let mut ext_pool = ext.new_reader_pool();
+        let mut ext_names = HashMap::new();
+        if read_sheet_rows(ext, &mut ext_pool, "Stain", active_lang, |row_id, r| {
+            if let Ok(id) = u8::try_from(row_id) {
+                let name = r.string(6).trim().to_owned();
+                if !name.is_empty() {
+                    ext_names.insert(id, name);
+                }
+            }
+        })
+        .is_ok()
+        {
+            overlay_stain_names(&mut primary, &ext_names);
+        }
+    }
+
     let mut alias_names = HashMap::new();
     if let Some(lang) = alias_lang {
-        read_sheet_rows(fast, pool, "Stain", lang, |row_id, r| {
+        let alias_fast = sources.source_for(lang).unwrap_or(fast);
+        let mut alias_pool = alias_fast.new_reader_pool();
+        let _ = read_sheet_rows(alias_fast, &mut alias_pool, "Stain", lang, |row_id, r| {
             if let Ok(id) = u8::try_from(row_id) {
                 let name = r.string(6).trim().to_owned();
                 if !name.is_empty() {
                     alias_names.insert(id, name);
                 }
             }
-        })?;
+        });
     }
     Ok((primary, alias_names))
 }

@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use physis::resource::{Resource, SqPackResource};
 
@@ -43,7 +44,18 @@ pub fn normalize_game_dir(raw: &Path) -> PathBuf {
     raw.to_path_buf()
 }
 
+/// Checks whether a normalized FFXIV directory is a valid Dawntrail (7.x) client installation.
 pub fn inspect_game_dir(raw: &Path) -> Result<GameDirInfo, GameDirError> {
+    inspect_dir_inner(raw, true)
+}
+
+/// Checks whether a directory contains valid FFXIV SqPack EXD data for supplying extra languages.
+/// Unlike `inspect_game_dir`, older client patches without `sqpack/ex5` are accepted.
+pub fn inspect_language_client_dir(raw: &Path) -> Result<GameDirInfo, GameDirError> {
+    inspect_dir_inner(raw, false)
+}
+
+fn inspect_dir_inner(raw: &Path, require_dawntrail: bool) -> Result<GameDirInfo, GameDirError> {
     if raw.as_os_str().is_empty() {
         return Err(GameDirError::MissingDirectory);
     }
@@ -65,7 +77,7 @@ pub fn inspect_game_dir(raw: &Path) -> Result<GameDirInfo, GameDirError> {
         .filter(|s| !s.is_empty());
 
     let is_dawntrail = game_dir.join("sqpack").join("ex5").is_dir();
-    if !is_dawntrail {
+    if require_dawntrail && !is_dawntrail {
         return Err(GameDirError::PreDawntrail { version });
     }
 
@@ -85,6 +97,31 @@ pub fn inspect_game_dir(raw: &Path) -> Result<GameDirInfo, GameDirError> {
         languages,
         is_dawntrail,
     })
+}
+
+/// Opens a `FastSqPack` reader for a validated language-client installation directory.
+pub fn open_fast_sqpack(raw: &Path) -> Option<Arc<FastSqPack>> {
+    let info = inspect_language_client_dir(raw).ok()?;
+    let dir_str = info.game_dir.to_string_lossy().into_owned();
+    let resource = SqPackResource::from_existing(&dir_str);
+    let fast = Arc::new(FastSqPack::new(
+        &info.game_dir,
+        &resource.repositories,
+        resource.platform(),
+    ));
+    fast.exists("exd/root.exl").then_some(fast)
+}
+
+/// Compares two FFXIV installation paths after normalization (case-insensitive on Windows).
+pub fn paths_same(a: &Path, b: &Path) -> bool {
+    let na = normalize_game_dir(a);
+    let nb = normalize_game_dir(b);
+    if cfg!(windows) {
+        na.to_string_lossy()
+            .eq_ignore_ascii_case(&nb.to_string_lossy())
+    } else {
+        na == nb
+    }
 }
 
 pub fn discover_installed_game_dirs() -> Vec<GameDirInfo> {

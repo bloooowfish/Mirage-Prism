@@ -940,3 +940,55 @@ fn preset_load_preserves_view_scope_and_syncs_united_exterior_window_door() -> R
     f.renderer.finish_gpu()?;
     Ok(())
 }
+
+#[test]
+fn dispatch_routes_keybinds_and_extra_game_dir_commands() -> Result<()> {
+    use crate::assets::exd_fast::ExhLang;
+    use crate::keybinds::{KeyCombo, ShortcutAction};
+    use std::path::PathBuf;
+
+    assert!(
+        game_dir().is_dir(),
+        "Missing SqPack fixture: {}",
+        game_dir().display()
+    );
+    let mut f = EditFixture::new()?;
+
+    let custom_combo = KeyCombo::ctrl(b'K' as u16);
+    f.command(EditorUiCommand::SetKeyBinding(
+        ShortcutAction::SavePreset,
+        custom_combo,
+    ));
+    assert_eq!(
+        f.settings.keybinds.combo(ShortcutAction::SavePreset),
+        Some(custom_combo)
+    );
+    assert_eq!(
+        f.editor.ui_state.keybinds.combo(ShortcutAction::SavePreset),
+        Some(custom_combo)
+    );
+
+    f.command(EditorUiCommand::ClearKeyBinding(ShortcutAction::SavePreset));
+    assert_eq!(f.settings.keybinds.combo(ShortcutAction::SavePreset), None);
+
+    f.command(EditorUiCommand::ResetKeyBinding(ShortcutAction::SavePreset));
+    assert!(
+        f.settings
+            .keybinds
+            .combo(ShortcutAction::SavePreset)
+            .is_some()
+    );
+
+    let extra_path = PathBuf::from(r"E:\KR-Client\game");
+    f.settings.extra_game_dirs.push(extra_path.clone());
+    f.editor
+        .ui_state
+        .extra_game_dirs
+        .push((extra_path.clone(), vec![ExhLang::Ko]));
+    f.command(EditorUiCommand::RemoveExtraGameDir(extra_path));
+    assert!(f.settings.extra_game_dirs.is_empty());
+    assert!(f.editor.ui_state.extra_game_dirs.is_empty());
+
+    f.renderer.finish_gpu()?;
+    Ok(())
+}

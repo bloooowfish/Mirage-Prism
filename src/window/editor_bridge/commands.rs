@@ -72,6 +72,10 @@ impl EditorRuntime {
                 cmd,
                 EditorUiCommand::RequestExitApp
                     | EditorUiCommand::ConfirmQuitApp
+                    | EditorUiCommand::PickGameInstallDir
+                    | EditorUiCommand::PickExtraGameDir
+                    | EditorUiCommand::RemoveExtraGameDir(_)
+                    | EditorUiCommand::RestartApp
                     | EditorUiCommand::ResolveUnsaved {
                         action: PendingUnsavedAction::CloseApp,
                         ..
@@ -94,6 +98,14 @@ impl EditorRuntime {
             | EditorUiCommand::SetUiScale(_)
             | EditorUiCommand::SetUiLanguage(_)
             | EditorUiCommand::SetWheelMode(_)
+            | EditorUiCommand::SetKeyBinding(..)
+            | EditorUiCommand::ResetKeyBinding(_)
+            | EditorUiCommand::ClearKeyBinding(_)
+            | EditorUiCommand::ResetAllKeyBindings
+            | EditorUiCommand::PickGameInstallDir
+            | EditorUiCommand::PickExtraGameDir
+            | EditorUiCommand::RemoveExtraGameDir(_)
+            | EditorUiCommand::RestartApp
             | EditorUiCommand::ResetAppSettings
             | EditorUiCommand::RequestExitApp
             | EditorUiCommand::ConfirmQuitApp
@@ -256,6 +268,8 @@ impl EditorRuntime {
                 ));
             }
             EditorUiCommand::PickGameInstallDir => self.pick_game_install_dir(env),
+            EditorUiCommand::PickExtraGameDir => self.pick_extra_game_dir(env),
+            EditorUiCommand::RemoveExtraGameDir(path) => self.remove_extra_game_dir(&path, env),
             EditorUiCommand::RestartApp => self.restart_app(env),
             EditorUiCommand::ResetAppSettings => self.reset_app_settings(env),
             EditorUiCommand::RequestExitApp => self.prompt_exit_app(),
@@ -270,13 +284,12 @@ impl EditorRuntime {
                 self.transition_session(env, EditorSession::redo);
             }
             EditorUiCommand::SetCatalogLanguage(lang) => {
-                self.catalog_loader
-                    .reload(env.assets.fast_sqpack(), Some(lang));
+                self.reload_catalog(env.assets.fast_sqpack(), Some(lang));
                 env.settings.interface.game_language = Some(lang);
                 *env.settings_save_now = true;
             }
             EditorUiCommand::RetryCatalogLoad => {
-                self.catalog_loader.reload(
+                self.reload_catalog(
                     env.assets.fast_sqpack(),
                     env.settings.interface.game_language,
                 );
@@ -332,7 +345,7 @@ impl EditorRuntime {
         env.ui
             .set_ui_scale_override(defaults.interface.ui_scale_override);
 
-        self.catalog_loader.reload(env.assets.fast_sqpack(), None);
+        self.reload_catalog(env.assets.fast_sqpack(), None);
         *env.pending_window_cmd = Some(WindowCommand::SetBorderlessFullscreen(
             defaults.display.mode == DisplayModeSetting::BorderlessWindowed,
         ));
@@ -399,6 +412,99 @@ impl EditorRuntime {
                 ));
             }
         }
+    }
+
+    fn pick_extra_game_dir(&mut self, env: &mut CommandDispatchEnv<'_>) {
+        let lang = self.ui_state.ui_lang;
+        let title = lang.pick(
+            "추가 언어 데이터를 불러올 FFXIV 클라이언트 폴더 선택",
+            "Select additional FFXIV client folder for language data",
+            "言語データを読み込むFFXIVクライアントを選択",
+        );
+        let Some(picked) = pick_folder_dialog(Some(env.hwnd), title, None) else {
+            return;
+        };
+        let info = match crate::game_path::inspect_language_client_dir(&picked) {
+            Ok(info) => info,
+            Err(_) => {
+                self.show_warning_toast(lang.pick(
+                    "sqpack 데이터를 찾을 수 없는 폴더입니다.",
+                    "Could not find FFXIV sqpack data in the selected folder.",
+                    "選択したフォルダーに sqpack データが見つかりません。",
+                ));
+                return;
+            }
+        };
+        if info.languages.is_empty() {
+            self.show_warning_toast(lang.pick(
+                "선택한 클라이언트에서 EXD 언어 데이터를 찾지 못했습니다.",
+                "No EXD language tables found in the selected client.",
+                "選択したクライアントにEXD言語データが見つかりません。",
+            ));
+            return;
+        }
+        let same_as_primary = !self.ui_state.active_game_dir.as_os_str().is_empty()
+            && crate::game_path::paths_same(&self.ui_state.active_game_dir, &info.game_dir);
+        if same_as_primary
+            || self
+                .extra_sqpacks
+                .iter()
+                .any(|(p, _)| crate::game_path::paths_same(p, &info.game_dir))
+        {
+            self.show_warning_toast(lang.pick(
+                "이미 등록된 클라이언트 경로입니다.",
+                "That client folder is already registered.",
+                "すでに登録されているクライアントパスです。",
+            ));
+            return;
+        }
+        let Some(pack) = crate::game_path::open_fast_sqpack(&info.game_dir) else {
+            self.show_warning_toast(lang.pick(
+                "언어 데이터 팩을 열지 못했습니다.",
+                "Failed to open language pack in that folder.",
+                "言語データパックを開けませんでした。",
+            ));
+            return;
+        };
+        let langs_summary = crate::game_path::format_languages_summary(&info.languages);
+        self.extra_sqpacks.push((info.game_dir.clone(), pack));
+        self.ui_state
+            .extra_game_dirs
+            .push((info.game_dir.clone(), info.languages));
+        env.settings.extra_game_dirs.push(info.game_dir);
+        *env.settings_save_now = true;
+        self.reload_catalog(
+            env.assets.fast_sqpack(),
+            env.settings.interface.game_language,
+        );
+        self.show_toast(match lang {
+            UiLanguage::Ko => format!("추가 언어 클라이언트 등록 ({langs_summary}) · 목록 갱신 중"),
+            UiLanguage::En => {
+                format!("Added language client ({langs_summary}) · reloading catalog")
+            }
+            UiLanguage::Ja => format!("追加言語クライアントを登録 ({langs_summary}) ・再読込中"),
+        });
+    }
+
+    fn remove_extra_game_dir(&mut self, path: &std::path::Path, env: &mut CommandDispatchEnv<'_>) {
+        self.extra_sqpacks
+            .retain(|(p, _)| !crate::game_path::paths_same(p, path));
+        self.ui_state
+            .extra_game_dirs
+            .retain(|(p, _)| !crate::game_path::paths_same(p, path));
+        env.settings
+            .extra_game_dirs
+            .retain(|p| !crate::game_path::paths_same(p, path));
+        *env.settings_save_now = true;
+        self.reload_catalog(
+            env.assets.fast_sqpack(),
+            env.settings.interface.game_language,
+        );
+        self.show_toast(self.ui_state.ui_lang.pick(
+            "추가 언어 클라이언트를 제거했습니다.",
+            "Removed additional language client.",
+            "追加言語クライアントを削除しました。",
+        ));
     }
 
     fn restart_app(&mut self, env: &mut CommandDispatchEnv<'_>) {

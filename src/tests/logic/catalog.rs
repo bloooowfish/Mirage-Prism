@@ -79,6 +79,117 @@ fn make_furniture(spec: FurnitureSpec<'_>) -> FurnitureEntry {
     }
 }
 
+#[test]
+fn multi_client_language_merge_and_text_overlay_preserve_primary_fallbacks() {
+    use crate::assets::exd_fast::RawItemRow;
+    use crate::catalog::builder::{
+        RawStain, merge_available_languages, overlay_item_names, overlay_stain_names,
+    };
+    use std::collections::HashMap;
+
+    let merged = merge_available_languages(
+        &[ExhLang::En, ExhLang::Ja, ExhLang::De, ExhLang::Fr],
+        &[vec![ExhLang::Ko], vec![ExhLang::En, ExhLang::Chs]],
+    );
+    assert_eq!(
+        merged,
+        vec![
+            ExhLang::Ja,
+            ExhLang::En,
+            ExhLang::De,
+            ExhLang::Fr,
+            ExhLang::Ko,
+            ExhLang::Chs,
+        ]
+    );
+
+    let mut base = HashMap::new();
+    base.insert(
+        100,
+        RawItemRow {
+            id: 100,
+            name: "Riviera Chair".to_owned(),
+            description: "EN desc".to_owned(),
+            icon_id: 1234,
+            filter_group: 14,
+            additional_data: 0,
+            ui_category: 65,
+            subcategory_sort: 1,
+            dye_count: 1,
+        },
+    );
+    base.insert(
+        200,
+        RawItemRow {
+            id: 200,
+            name: "Global-Only Item".to_owned(),
+            description: "Global desc".to_owned(),
+            icon_id: 5678,
+            filter_group: 14,
+            additional_data: 0,
+            ui_category: 65,
+            subcategory_sort: 2,
+            dye_count: 0,
+        },
+    );
+
+    let mut localized = HashMap::new();
+    localized.insert(
+        100,
+        RawItemRow {
+            id: 100,
+            name: "라노시아 의자".to_owned(),
+            description: "KO desc".to_owned(),
+            icon_id: 9999,
+            filter_group: 14,
+            additional_data: 0,
+            ui_category: 65,
+            subcategory_sort: 1,
+            dye_count: 1,
+        },
+    );
+
+    overlay_item_names(&mut base, &localized);
+    assert_eq!(base[&100].name, "라노시아 의자");
+    assert_eq!(base[&100].description, "KO desc");
+    assert_eq!(
+        base[&100].icon_id, 1234,
+        "structural icon_id must come from primary"
+    );
+    assert_eq!(
+        base[&200].name, "Global-Only Item",
+        "missing item keeps primary name"
+    );
+
+    let mut stains = vec![
+        RawStain {
+            id: 1,
+            color: 0xFFFFFF,
+            shade: 1,
+            sub_order: 1,
+            item_id: 0,
+            name: "Snow White".to_owned(),
+            is_metallic: false,
+            is_housing_applicable: true,
+        },
+        RawStain {
+            id: 2,
+            color: 0x000000,
+            shade: 1,
+            sub_order: 2,
+            item_id: 0,
+            name: "Ruby Tide".to_owned(),
+            is_metallic: false,
+            is_housing_applicable: true,
+        },
+    ];
+    let mut ext_stains = HashMap::new();
+    ext_stains.insert(1, "순백색".to_owned());
+    overlay_stain_names(&mut stains, &ext_stains);
+    assert_eq!(stains[0].name, "순백색");
+    assert_eq!(stains[1].name, "Ruby Tide");
+}
+
 fn synthetic_tex(format_raw: u32, width: u16, height: u16, payload: &[u8]) -> Vec<u8> {
     let mut buf = vec![0u8; 80 + payload.len()];
     buf[0..4].copy_from_slice(&0x0020_0000u32.to_le_bytes()); // TEXTURE_TYPE2_D

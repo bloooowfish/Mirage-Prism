@@ -1269,6 +1269,11 @@ fn draw_game_install_card(
                 });
             }
 
+            ui.add_space(sp::M);
+            theme::hairline(ui);
+            ui.add_space(sp::S);
+            draw_extra_game_dirs_list(ui, state, actions, lang);
+
             ui.add_space(sp::S);
             ui.add(
                 egui::Label::new(
@@ -1284,6 +1289,93 @@ fn draw_game_install_card(
             );
         },
     );
+}
+
+fn draw_extra_game_dirs_list(
+    ui: &mut egui::Ui,
+    state: &EditorUiState,
+    actions: &mut UiActions,
+    lang: UiLanguage,
+) {
+    let add_lbl = lang.pick("경로 추가...", "Add Path...", "パス追加...");
+    let title_lbl = lang.pick(
+        "추가 언어 데이터 클라이언트",
+        "Additional Language Clients",
+        "追加言語データクライアント",
+    );
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = sp::M;
+        let btn_w = measure_toned_btn_width(ui, add_lbl);
+        let text_w = (ui.available_width() - btn_w - sp::M).max(80.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(text_w, 0.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.set_max_width(text_w);
+                ui.add(
+                    egui::Label::new(RichText::new(title_lbl).small().color(GLASS_TEXT_DIM)).wrap(),
+                );
+            },
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if theme::toned_button(ui, add_lbl, ButtonTone::Secondary, false, true).clicked() {
+                actions
+                    .editor_commands
+                    .push(EditorUiCommand::PickExtraGameDir);
+            }
+        });
+    });
+
+    if state.extra_game_dirs.is_empty() {
+        ui.add_space(sp::XS);
+        ui.add(
+            egui::Label::new(
+                RichText::new(lang.pick(
+                    "다른 국가 클라이언트를 추가하면 재시작 없이 해당 언어의 가구·염료 이름을 불러올 수 있습니다.",
+                    "Add another regional FFXIV client to unlock its item/dye languages live without restarting.",
+                    "他リージョンのクライアントを追加すると、再起動なしで家具・カララント名を読み込めます。",
+                ))
+                .small()
+                .color(GLASS_MUTED),
+            )
+            .wrap(),
+        );
+        return;
+    }
+
+    let remove_lbl = lang.pick("제거", "Remove", "削除");
+    for (dir, langs) in &state.extra_game_dirs {
+        ui.add_space(sp::XS);
+        let lang_tag = crate::game_path::format_languages_summary(langs);
+        let dir_str = dir.to_string_lossy();
+        let line = format!("[{lang_tag}] {dir_str}");
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = sp::S;
+            let btn_w = measure_toned_btn_width(ui, remove_lbl);
+            let text_w = (ui.available_width() - btn_w - sp::S).max(80.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(text_w, 0.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_max_width(text_w);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&line).monospace().small().color(GLASS_TEXT),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(dir_str.as_ref());
+                },
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::toned_button(ui, remove_lbl, ButtonTone::Ghost, false, true).clicked() {
+                    actions
+                        .editor_commands
+                        .push(EditorUiCommand::RemoveExtraGameDir(dir.clone()));
+                }
+            });
+        });
+    }
 }
 
 fn draw_placement_validation_card(

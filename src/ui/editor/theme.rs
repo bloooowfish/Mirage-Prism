@@ -456,20 +456,22 @@ pub fn segmented<T: Copy + PartialEq>(
         return false;
     }
     let mut changed = false;
-    let h = control_h(ui);
     let font = button_font(ui);
-    let seg_h = h - SEGMENT_INSET * 2.0;
-    let widths: Vec<f32> = items
-        .iter()
-        .map(|(_, label, _)| {
-            let w = ui
-                .painter()
-                .layout_no_wrap((*label).to_owned(), font.clone(), GLASS_TEXT)
-                .size()
-                .x;
-            (w + sp::L * 2.0).ceil().max(seg_h)
-        })
-        .collect();
+    let mut widths = Vec::with_capacity(items.len());
+    let mut max_text_h = 0.0_f32;
+    for (_, label, _) in items {
+        let size = ui
+            .painter()
+            .layout_no_wrap((*label).to_owned(), font.clone(), GLASS_TEXT)
+            .size();
+        max_text_h = max_text_h.max(size.y);
+        widths.push(size.x);
+    }
+    let seg_h = (control_h(ui) - SEGMENT_INSET * 2.0).max(max_text_h.ceil() + 4.0);
+    let h = seg_h + SEGMENT_INSET * 2.0;
+    for w in &mut widths {
+        *w = (*w + sp::L * 2.0).ceil().max(seg_h);
+    }
     let track_w = widths.iter().sum::<f32>() + SEGMENT_INSET * 2.0;
     let (track, _) = ui.allocate_exact_size(Vec2::new(track_w, h), Sense::hover());
     ui.painter().rect_filled(
