@@ -134,14 +134,6 @@ pub fn selected_section_frame() -> Frame {
         .inner_margin(Margin::symmetric(sp::M as i8, sp::S as i8))
 }
 
-pub fn inset_frame() -> Frame {
-    Frame::new()
-        .fill(GLASS_INPUT_BG)
-        .stroke(Stroke::new(1.0, GLASS_INPUT_STROKE))
-        .corner_radius(CornerRadius::same(radius::CTRL))
-        .inner_margin(Margin::symmetric(sp::M as i8, sp::S as i8))
-}
-
 pub fn banner_frame(accent: Color32) -> Frame {
     Frame::new()
         .fill(GLASS_BAR_BG)

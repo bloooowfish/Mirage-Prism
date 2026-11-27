@@ -729,7 +729,7 @@ fn draw_single_header_card(
         });
 
         ui.add_space(sp::S);
-        draw_single_quick_action_strip(ui, obj, is_locked, lang, commands);
+        draw_single_quick_action_strip(ui, obj, is_locked, state, commands);
 
         ui.add_space(sp::S);
         let save_lbl = lang.pick("디자인 저장", "Save Design", "デザイン保存");
@@ -751,9 +751,11 @@ fn draw_single_quick_action_strip(
     ui: &mut egui::Ui,
     obj: &PlacedObject,
     is_locked: bool,
-    lang: UiLanguage,
+    state: &EditorUiState,
     commands: &mut Vec<EditorUiCommand>,
 ) {
+    let lang = state.ui_lang;
+    let kb = &state.keybinds;
     let mut delete_clicked = false;
     egui::Sides::new().show(
         ui,
@@ -765,10 +767,13 @@ fn draw_single_quick_action_strip(
                     IconKind::Focus,
                     ButtonTone::Ghost,
                     true,
-                    lang.pick(
-                        "선택 가구로 카메라 이동 (F)",
-                        "Frame selected item (F)",
-                        "選択家具にフォーカス (F)",
+                    &kb.hint_suffix(
+                        crate::keybinds::ShortcutAction::FocusSelection,
+                        lang.pick(
+                            "선택 가구로 카메라 이동",
+                            "Frame selected item",
+                            "選択家具にフォーカス",
+                        ),
                     ),
                 )
                 .clicked()
@@ -821,10 +826,13 @@ fn draw_single_quick_action_strip(
                     IconKind::Duplicate,
                     ButtonTone::Ghost,
                     true,
-                    lang.pick(
-                        "선택 가구 복제 (Ctrl+D)",
-                        "Duplicate selected item (Ctrl+D)",
-                        "選択家具を複製 (Ctrl+D)",
+                    &kb.hint_suffix(
+                        crate::keybinds::ShortcutAction::DuplicateSelection,
+                        lang.pick(
+                            "선택 가구 복제",
+                            "Duplicate selected item",
+                            "選択家具を複製",
+                        ),
                     ),
                 )
                 .clicked()
@@ -839,10 +847,9 @@ fn draw_single_quick_action_strip(
                 IconKind::Trash,
                 ButtonTone::Danger,
                 !is_locked,
-                lang.pick(
-                    "선택 가구 삭제 (Del)",
-                    "Delete selected item (Del)",
-                    "選択家具を削除 (Del)",
+                &kb.hint_suffix(
+                    crate::keybinds::ShortcutAction::DeleteSelection,
+                    lang.pick("선택 가구 삭제", "Delete selected item", "選択家具を削除"),
                 ),
             )
             .clicked();
@@ -1762,10 +1769,13 @@ fn draw_multi_header_card(
                         IconKind::Group,
                         ButtonTone::Ghost,
                         true,
-                        lang.pick(
-                            "선택 가구 그룹화 (Ctrl+G)",
-                            "Group selected items (Ctrl+G)",
-                            "選択家具をグループ化 (Ctrl+G)",
+                        &state.keybinds.hint_suffix(
+                            crate::keybinds::ShortcutAction::GroupSelection,
+                            lang.pick(
+                                "선택 가구 그룹화",
+                                "Group selected items",
+                                "選択家具をグループ化",
+                            ),
                         ),
                     )
                     .clicked()
@@ -1780,10 +1790,13 @@ fn draw_multi_header_card(
                         IconKind::Ungroup,
                         ButtonTone::Ghost,
                         true,
-                        lang.pick(
-                            "선택 가구 그룹 해제",
-                            "Ungroup selected items",
-                            "選択家具のグループ解除",
+                        &state.keybinds.hint_suffix(
+                            crate::keybinds::ShortcutAction::UngroupSelection,
+                            lang.pick(
+                                "선택 가구 그룹 해제",
+                                "Ungroup selected items",
+                                "選択家具のグループ解除",
+                            ),
                         ),
                     )
                     .clicked()
@@ -1795,10 +1808,13 @@ fn draw_multi_header_card(
                         IconKind::Focus,
                         ButtonTone::Ghost,
                         true,
-                        lang.pick(
-                            "선택 가구로 카메라 이동 (F)",
-                            "Frame selection (F)",
-                            "選択家具にフォーカス (F)",
+                        &state.keybinds.hint_suffix(
+                            crate::keybinds::ShortcutAction::FocusSelection,
+                            lang.pick(
+                                "선택 가구로 카메라 이동",
+                                "Frame selection",
+                                "選択家具にフォーカス",
+                            ),
                         ),
                     )
                     .clicked()
@@ -1810,10 +1826,9 @@ fn draw_multi_header_card(
                         IconKind::Duplicate,
                         ButtonTone::Ghost,
                         true,
-                        lang.pick(
-                            "선택 가구 복제 (Ctrl+D)",
-                            "Duplicate selection (Ctrl+D)",
-                            "選択家具を複製 (Ctrl+D)",
+                        &state.keybinds.hint_suffix(
+                            crate::keybinds::ShortcutAction::DuplicateSelection,
+                            lang.pick("선택 가구 복제", "Duplicate selection", "選択家具を複製"),
                         ),
                     )
                     .clicked()
@@ -1823,13 +1838,12 @@ fn draw_multi_header_card(
                 });
             },
             |ui| {
-                let del_tip = lang.pick(
-                    "선택 가구 삭제 (Del)",
-                    "Delete selection (Del)",
-                    "選択家具を削除 (Del)",
+                let del_tip = state.keybinds.hint_suffix(
+                    crate::keybinds::ShortcutAction::DeleteSelection,
+                    lang.pick("선택 가구 삭제", "Delete selection", "選択家具を削除"),
                 );
                 delete_clicked =
-                    draw_trash_count_button(ui, count, has_editable, del_tip).clicked();
+                    draw_trash_count_button(ui, count, has_editable, &del_tip).clicked();
             },
         );
         if delete_clicked {

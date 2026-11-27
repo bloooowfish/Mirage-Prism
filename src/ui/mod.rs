@@ -5,7 +5,7 @@ pub(crate) mod input;
 pub(crate) mod panels;
 
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::Result;
 use egui::{
@@ -22,6 +22,7 @@ use self::editor::{
 };
 use self::panels::{RenderDrawerArgs, SyncUiLocks, draw_render_drawer};
 use crate::assets::env::WeatherCatalog;
+use crate::i18n::UiLanguage;
 use crate::renderer::RenderOptions;
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 use crate::renderer::RenderStats;
@@ -145,6 +146,7 @@ pub struct UiOverlay {
     input: input::UiInput,
     pixels_per_point: f32,
     ui_scale_override: Option<f32>,
+    applied_font_lang: Option<UiLanguage>,
     icon_atlas_created: bool,
     d3d: UiD3dBackend,
 }
@@ -152,8 +154,9 @@ pub struct UiOverlay {
 impl UiOverlay {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
         let ctx = EguiContext::default();
+        let initial_lang = UiLanguage::Ko;
 
-        configure_fonts(&ctx);
+        configure_fonts_for_lang(&ctx, initial_lang);
         apply_editor_visuals(&ctx);
 
         let d3d = UiD3dBackend::new(device)?;
@@ -164,6 +167,7 @@ impl UiOverlay {
             input: input::UiInput::default(),
             pixels_per_point: 1.0,
             ui_scale_override: editor::DEFAULT_UI_SCALE_OVERRIDE,
+            applied_font_lang: Some(initial_lang),
             icon_atlas_created: false,
             d3d,
         })
@@ -326,6 +330,10 @@ impl UiOverlay {
         let ppp = self.effective_pixels_per_point(frame.width, frame.height, frame.dpi_scale);
         self.pixels_per_point = ppp;
         editor_state.effective_ui_scale = ppp;
+        if self.applied_font_lang != Some(editor_state.ui_lang) {
+            configure_fonts_for_lang(&self.ctx, editor_state.ui_lang);
+            self.applied_font_lang = Some(editor_state.ui_lang);
+        }
         let logical_w = frame.width.max(1) as f32 / ppp;
         let logical_h = frame.height.max(1) as f32 / ppp;
         let full_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(logical_w, logical_h));
@@ -470,20 +478,53 @@ impl UiOverlay {
     }
 }
 
-const WINDOWS_JP_FALLBACK_FONTS: [&str; 4] = [
-    r"C:\Windows\Fonts\YuGothM.ttc",
-    r"C:\Windows\Fonts\YuGothR.ttc",
-    r"C:\Windows\Fonts\meiryo.ttc",
-    r"C:\Windows\Fonts\msgothic.ttc",
+// Use Windows UI-metric faces (`Yu Gothic UI Regular` at TTC index 1, `Meiryo UI` at TTC
+// index 2) so Japanese glyphs share Malgun Gothic's ~1.08em ascender and don't float upward.
+const WINDOWS_JP_FALLBACK_FONTS: [(&str, u32); 4] = [
+    (r"C:\Windows\Fonts\YuGothM.ttc", 1),
+    (r"C:\Windows\Fonts\meiryo.ttc", 2),
+    (r"C:\Windows\Fonts\YuGothR.ttc", 1),
+    (r"C:\Windows\Fonts\msgothic.ttc", 0),
 ];
+
+struct CachedSystemFonts {
+    malgun: Option<Arc<FontData>>,
+    jp_ui: Option<Arc<FontData>>,
+    seguisym: Option<Arc<FontData>>,
+}
+
+static SYSTEM_FONTS_CACHE: OnceLock<CachedSystemFonts> = OnceLock::new();
+
+fn cached_system_fonts() -> &'static CachedSystemFonts {
+    SYSTEM_FONTS_CACHE.get_or_init(|| {
+        let malgun = std::fs::read(r"C:\Windows\Fonts\malgun.ttf")
+            .ok()
+            .map(|bytes| Arc::new(FontData::from_owned(bytes)));
+        let jp_ui = WINDOWS_JP_FALLBACK_FONTS.iter().find_map(|&(path, index)| {
+            std::fs::read(path).ok().map(|bytes| {
+                let mut data = FontData::from_owned(bytes);
+                data.index = index;
+                Arc::new(data)
+            })
+        });
+        let seguisym = std::fs::read(r"C:\Windows\Fonts\seguisym.ttf")
+            .ok()
+            .map(|bytes| Arc::new(FontData::from_owned(bytes)));
+        CachedSystemFonts {
+            malgun,
+            jp_ui,
+            seguisym,
+        }
+    })
+}
 
 fn insert_priority_font(
     fonts: &mut FontDefinitions,
     next_idx: &mut usize,
     name: &str,
-    data: FontData,
+    data: Arc<FontData>,
 ) {
-    fonts.font_data.insert(name.to_owned(), Arc::new(data));
+    fonts.font_data.insert(name.to_owned(), data);
     if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
         list.insert(*next_idx, name.to_owned());
     }
@@ -493,42 +534,42 @@ fn insert_priority_font(
     *next_idx += 1;
 }
 
-pub(crate) fn build_ui_font_definitions() -> FontDefinitions {
-    // Load Malgun Gothic first for crisp Korean/Latin, then a Windows Japanese UI font
-    // (Yu Gothic / Meiryo / MS Gothic) for Katakana prolonged marks (`ー`) and JIS Kanji
-    // absent from Malgun Gothic, then Segoe UI Symbol for geometric/symbol fallback,
-    // before falling back to egui's built-in defaults.
+pub(crate) fn build_ui_font_definitions_for_lang(ui_lang: UiLanguage) -> FontDefinitions {
+    // Prioritize `jp_ui` when Japanese UI is active so JP kanji/kana/Latin stay on one face;
+    // otherwise load `malgun` first for crisp Korean/Latin, followed by `jp_ui` and `seguisym`.
+    let cached = cached_system_fonts();
     let mut fonts = FontDefinitions::default();
     let mut next_idx = 0usize;
-    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\malgun.ttf") {
-        insert_priority_font(
-            &mut fonts,
-            &mut next_idx,
-            "malgun",
-            FontData::from_owned(bytes),
-        );
+    let push_malgun = |fonts: &mut FontDefinitions, next_idx: &mut usize| {
+        if let Some(data) = &cached.malgun {
+            insert_priority_font(fonts, next_idx, "malgun", Arc::clone(data));
+        }
+    };
+    let push_jp_ui = |fonts: &mut FontDefinitions, next_idx: &mut usize| {
+        if let Some(data) = &cached.jp_ui {
+            insert_priority_font(fonts, next_idx, "jp_ui", Arc::clone(data));
+        }
+    };
+    if ui_lang == UiLanguage::Ja {
+        push_jp_ui(&mut fonts, &mut next_idx);
+        push_malgun(&mut fonts, &mut next_idx);
+    } else {
+        push_malgun(&mut fonts, &mut next_idx);
+        push_jp_ui(&mut fonts, &mut next_idx);
     }
-    if let Some(bytes) = WINDOWS_JP_FALLBACK_FONTS
-        .iter()
-        .find_map(|path| std::fs::read(path).ok())
-    {
-        let mut data = FontData::from_owned(bytes);
-        data.index = 0;
-        insert_priority_font(&mut fonts, &mut next_idx, "jp_fallback", data);
-    }
-    if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\seguisym.ttf") {
-        insert_priority_font(
-            &mut fonts,
-            &mut next_idx,
-            "seguisym",
-            FontData::from_owned(bytes),
-        );
+    if let Some(data) = &cached.seguisym {
+        insert_priority_font(&mut fonts, &mut next_idx, "seguisym", Arc::clone(data));
     }
     fonts
 }
 
-fn configure_fonts(ctx: &EguiContext) {
-    ctx.set_fonts(build_ui_font_definitions());
+#[cfg(test)]
+pub(crate) fn build_ui_font_definitions() -> FontDefinitions {
+    build_ui_font_definitions_for_lang(UiLanguage::Ko)
+}
+
+fn configure_fonts_for_lang(ctx: &EguiContext, ui_lang: UiLanguage) {
+    ctx.set_fonts(build_ui_font_definitions_for_lang(ui_lang));
 }
 
 pub(crate) fn ensure_editor_visuals(ctx: &EguiContext) {

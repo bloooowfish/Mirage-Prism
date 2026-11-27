@@ -4,6 +4,7 @@ use egui::{
 };
 
 use crate::i18n::UiLanguage;
+use crate::keybinds::{KeyBindings, ShortcutAction, ShortcutGroup};
 use crate::renderer::camera::{Camera, HFOV_MAX_DEG, HFOV_MIN_DEG};
 use crate::renderer::{GtaoQuality, RenderOptions, SsrQuality};
 use crate::settings::WheelMode;
@@ -86,6 +87,7 @@ pub fn draw_options_modal(
     args: &mut OptionsModalArgs<'_>,
 ) {
     if !state.options_modal_open {
+        state.capturing_keybind = None;
         return;
     }
 
@@ -333,6 +335,9 @@ fn draw_sidebar_nav(
     for tab in OptionsTab::ALL {
         let selected = state.options_tab == tab;
         if draw_sidebar_tab_button(&mut sb_ui, tab, selected, lang).clicked() {
+            if state.options_tab != tab {
+                state.capturing_keybind = None;
+            }
             state.options_tab = tab;
         }
     }
@@ -824,9 +829,9 @@ fn draw_render_pass_aa_and_effects(
                         "調度品の立体感を強調する効果",
                     ),
                     lang.pick(
-                        "실내 가구에 입체감 강조(SSAO) 효과를 적용합니다.",
-                        "Apply SSAO rendering enhancement to indoor furnishings.",
-                        "室内調度品へのSSAO適用を有効にします。",
+                        "실내에 배치된 가구에만 입체감 강조(SSAO) 음영을 적용합니다. (방·벽 구조의 일반 SSAO와 별개로 동작)",
+                        "Applies Screen-Space Ambient Occlusion shading only to placed indoor furnishings (separate from room SSAO).",
+                        "室内に配置された調度品のみに立体感強調(SSAO)を適用します。（部屋全体のSSAOとは独立して動作）",
                     ),
                 );
             });
@@ -1175,23 +1180,6 @@ fn draw_placement_validation_card(
                     .editor_commands
                     .push(EditorUiCommand::SetAutoAttachWallMounted(auto_attach));
             }
-
-            ui.add_space(sp::M);
-            theme::inset_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(lang.pick(
-                            "배치 검증은 인게임 배치 가능 범위·겹침·상한 기준의 통과/위반으로 판정합니다. 외부 프리셋은 좌표를 자동 보정하지 않고 위반 항목만 표시합니다.",
-                            "Placement checks follow official in-game bounds, overlap, and slot limits as pass/fail. Imported presets are loaded as-is without auto-snapping; only violations are highlighted.",
-                            "配置検証はゲーム内の配置可能範囲・重複・上限基準の可否で判定します。外部プリセットは座標を自動補正せず違反項目のみ表示します。",
-                        ))
-                        .small()
-                        .color(GLASS_MUTED),
-                    )
-                    .wrap(),
-                );
-            });
         },
     );
 }
@@ -1282,23 +1270,6 @@ fn draw_language_card(
                 )
                 .on_hover_text(loading_msg);
             }
-        });
-
-        ui.add_space(sp::L);
-        theme::inset_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.add(
-                egui::Label::new(
-                    RichText::new(lang.pick(
-                        "인터페이스 언어와 FFXIV 가구·염료 데이터 언어는 독립적으로 동작합니다. 첫 실행 시 OS 언어를 자동 감지하며, 게임 클라이언트에 해당 언어가 없으면 영어로 표시됩니다.",
-                        "Interface language and FFXIV item/dye language are independent. First launch detects your OS language; game data falls back to English if unavailable in your client.",
-                        "インターフェース言語とFFXIV家具・染料データ言語は独立して設定されます。初回起動時はOS言語を自動検出し、クライアントに該当言語がない場合は英語で表示されます。",
-                    ))
-                    .small()
-                    .color(GLASS_MUTED),
-                )
-                .wrap(),
-            );
         });
     });
 }
@@ -1441,7 +1412,7 @@ fn draw_camera_controls_tab(
     lang: UiLanguage,
 ) {
     draw_camera_settings_card(ui, state, args, lang);
-    draw_keybind_reference_card(ui, *args.wheel_mode, lang);
+    draw_keybind_editor_card(ui, state, args.actions, lang);
 }
 
 fn draw_camera_settings_card(
@@ -1603,255 +1574,205 @@ fn draw_camera_fov_controls(
     });
 }
 
-const STATIC_KEYBINDS: &[(&[&str], &str, &str, &str)] = &[
-    (
-        &["WASD", "QE", "Space", "C"],
-        "카메라 이동 · 상하 비행",
-        "Camera flight & vertical move",
-        "カメラ移動・上下飛行",
-    ),
-    (
-        &["Shift"],
-        "유지 시 카메라 3× 가속 (스프린트)",
-        "Hold for 3× camera sprint speed",
-        "長押しでカメラ3倍加速",
-    ),
-];
-
-const EDITOR_KEYBINDS: &[(&[&str], &str, &str, &str)] = &[
-    (
-        &["Ctrl+S", "Ctrl+Shift+S"],
-        "저장 · 다른 이름으로 저장",
-        "Save · Save As",
-        "保存・別名保存",
-    ),
-    (
-        &["Ctrl+Z", "Ctrl+Y"],
-        "실행 취소 · 다시 실행",
-        "Undo · Redo",
-        "元に戻す・やり直し",
-    ),
-    (
-        &["Ctrl+D"],
-        "선택 가구 복제",
-        "Duplicate selection",
-        "選択家具を複製",
-    ),
-    (
-        &["Ctrl+F"],
-        "가구 카탈로그 검색",
-        "Search furniture catalog",
-        "家具カタログ検索",
-    ),
-    (
-        &["Ctrl+G"],
-        "선택 가구 그룹화",
-        "Group selected items",
-        "選択家具をグループ化",
-    ),
-    (
-        &["1"],
-        "이동·회전 기즈모 표시/숨기기",
-        "Toggle move/rotate gizmo",
-        "移動・回転ギズモの表示切替",
-    ),
-    (
-        &["X"],
-        "좌표계 전환 (월드 ↔ 로컬)",
-        "Toggle coordinate space (World ↔ Local)",
-        "座標系切替 (ワールド↔ローカル)",
-    ),
-    (
-        &["G", "Shift+G"],
-        "그리드 · 각도 스냅 전환",
-        "Toggle grid · angle snap",
-        "グリッド・角度スナップ切替",
-    ),
-    (
-        &["R", "Shift+R"],
-        "선택 가구 · 배치 미리보기 회전",
-        "Rotate selection or placement preview",
-        "選択家具・配置プレビューを回転",
-    ),
-    (
-        &["F"],
-        "선택 가구로 카메라 이동",
-        "Frame selection",
-        "選択家具にフォーカス",
-    ),
-    (
-        &["V"],
-        "배치 중 표면스냅 ↔ 자유부양 전환",
-        "Toggle Surface Snap ↔ Free Float while placing",
-        "配置中の表面スナップ↔自由配置切替",
-    ),
-    (
-        &["Del"],
-        "선택 가구 삭제",
-        "Delete selection",
-        "選択家具を削除",
-    ),
-    (
-        &["Tab"],
-        "HUD 숨기기 / 복귀",
-        "Toggle HUD visibility",
-        "HUD表示の切り替え",
-    ),
-    (
-        &["F11", "Alt+Enter"],
-        "가상 전체 화면 모드 전환",
-        "Toggle Borderless Windowed",
-        "仮想フルスクリーンモード切替",
-    ),
-    (
-        &["F12"],
-        "PNG 스크린샷 캡처",
-        "Capture PNG screenshot",
-        "PNGスクリーンショット撮影",
-    ),
-    (
-        &["Esc"],
-        "메뉴 · 선택 취소 / 종료 확인",
-        "Dismiss modal/selection or confirm exit",
-        "メニュー・選択解除 / 終了確認",
-    ),
-];
-
-fn keybind_rows(
-    wheel_mode: WheelMode,
+fn draw_keybind_editor_card(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    actions: &mut UiActions,
     lang: UiLanguage,
-) -> Vec<(&'static [&'static str], &'static str)> {
-    let wheel_desc = match wheel_mode {
-        WheelMode::FlySpeed => lang.pick(
-            "카메라 이동 속도 조절 (Alt+휠 앞뒤 이동)",
-            "Adjust camera move speed (Alt+Wheel dolly)",
-            "カメラ移動速度を調整 (Alt+ホイール前後移動)",
-        ),
-        WheelMode::Dolly => lang.pick(
-            "카메라 앞뒤 이동 (우클릭 중에는 속도 조절)",
-            "Dolly camera forward/back (speed while right-dragging)",
-            "カメラ前後移動 (右ドラッグ中は速度調整)",
-        ),
-    };
-    let rmb_keys: &'static [&'static str] = match lang {
-        UiLanguage::Ko => &["우클릭 드래그"],
-        UiLanguage::En => &["Right-Drag"],
-        UiLanguage::Ja => &["右ドラッグ"],
-    };
-    let wheel_keys: &'static [&'static str] = match lang {
-        UiLanguage::Ko => &["마우스 휠"],
-        UiLanguage::En => &["Mouse Wheel"],
-        UiLanguage::Ja => &["マウスホイール"],
-    };
-    let mut rows: Vec<(&'static [&'static str], &'static str)> = STATIC_KEYBINDS
-        .iter()
-        .map(|&(keys, ko, en, ja)| (keys, lang.pick(ko, en, ja)))
-        .collect();
-    rows.push((
-        rmb_keys,
-        lang.pick(
-            "시점 회전 (Alt+좌클릭 궤도 · 중클릭 패닝)",
-            "Free look (Alt+LMB orbit · MMB pan)",
-            "視点回転 (Alt+左ドラッグ旋回・中ドラッグ移動)",
-        ),
-    ));
-    rows.push((wheel_keys, wheel_desc));
-    rows.extend(
-        EDITOR_KEYBINDS
-            .iter()
-            .map(|&(keys, ko, en, ja)| (keys, lang.pick(ko, en, ja))),
-    );
-    rows
-}
+) {
+    let any_modified = state.keybinds != KeyBindings::default();
+    theme::section_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        theme::section_header(
+            ui,
+            None,
+            lang.pick("단축키 설정", "Shortcuts", "操作ショートカット"),
+            |ui| {
+                let reset_all_lbl = lang.pick("전체 초기화", "Reset All", "すべてリセット");
+                if theme::toned_button(ui, reset_all_lbl, ButtonTone::Ghost, false, any_modified)
+                    .clicked()
+                {
+                    state.capturing_keybind = None;
+                    actions
+                        .editor_commands
+                        .push(EditorUiCommand::ResetAllKeyBindings);
+                }
+            },
+        );
+        ui.add_space(sp::S);
 
-fn draw_keybind_reference_card(ui: &mut egui::Ui, wheel_mode: WheelMode, lang: UiLanguage) {
-    let rows = keybind_rows(wheel_mode, lang);
+        let help = if state.capturing_keybind.is_some() {
+            lang.pick(
+                "원하는 키 또는 조합(Ctrl / Alt / Shift + 키)을 누르세요. Esc로 취소합니다.",
+                "Press the desired key or chord (Ctrl / Alt / Shift + Key). Press Esc to cancel.",
+                "割り当てるキーまたは組み合わせを入力してください。Escでキャンセルします。",
+            )
+        } else {
+            lang.pick(
+                "단축키 버튼을 클릭해 변경할 수 있습니다. 우클릭으로 할당을 해제합니다.",
+                "Click a keycap to rebind it, or right-click to unbind.",
+                "キーボタンをクリックして変更、右クリックで割り当てを解除します。",
+            )
+        };
+        ui.add(egui::Label::new(RichText::new(help).small().color(GLASS_MUTED)).wrap());
 
-    draw_options_section(
-        ui,
-        lang.pick("조작 단축키", "Shortcuts", "操作ショートカット"),
-        None,
-        |ui| {
-            for (idx, (keys, desc)) in rows.into_iter().enumerate() {
-                let row_fill = if idx % 2 == 1 {
-                    GLASS_SECTION_BG.gamma_multiply(0.7)
-                } else {
-                    Color32::TRANSPARENT
-                };
-                Frame::new()
-                    .fill(row_fill)
-                    .corner_radius(CornerRadius::same(radius::CTRL))
-                    .inner_margin(Margin::symmetric(sp::M as i8, sp::S as i8))
-                    .show(ui, |ui| {
-                        let row_w = ui.available_width().max(150.0);
-                        ui.set_width(row_w);
-                        if row_w < 320.0 {
-                            draw_keycap_group(ui, keys);
-                            ui.add_space(sp::XS);
-                            ui.add(egui::Label::new(RichText::new(desc).color(GLASS_TEXT)).wrap());
-                        } else {
-                            let gap = 10.0;
-                            let key_col_w = (row_w * 0.40).clamp(116.0, 188.0).floor();
-                            let desc_col_w = (row_w - key_col_w - gap).max(100.0);
-                            ui.horizontal_top(|ui| {
-                                ui.spacing_mut().item_spacing.x = gap;
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(key_col_w, 0.0),
-                                    Layout::top_down(Align::LEFT),
-                                    |ui| {
-                                        ui.set_max_width(key_col_w);
-                                        draw_keycap_group(ui, keys);
-                                    },
-                                );
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(desc_col_w, 0.0),
-                                    Layout::top_down(Align::LEFT),
-                                    |ui| {
-                                        ui.set_max_width(desc_col_w);
-                                        ui.add(
-                                            egui::Label::new(RichText::new(desc).color(GLASS_TEXT))
-                                                .wrap(),
-                                        );
-                                    },
-                                );
-                            });
-                        }
-                    });
+        for group in ShortcutGroup::ALL {
+            theme::hairline(ui);
+            ui.label(
+                RichText::new(group.label(lang))
+                    .small()
+                    .strong()
+                    .color(GLASS_TEXT_DIM),
+            );
+            ui.add_space(sp::XS);
+            let group_actions = ShortcutAction::ALL
+                .into_iter()
+                .filter(|action| action.group() == group);
+            for (idx, action) in group_actions.enumerate() {
+                draw_keybind_row(ui, idx, action, state, actions, lang);
             }
-        },
-    );
-}
-
-fn draw_keycap_group(ui: &mut egui::Ui, keys: &[&str]) {
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::splat(sp::S);
-        for &key in keys {
-            draw_keycap_badge(ui, key);
         }
+
+        theme::hairline(ui);
+        let mouse_note = lang.pick(
+            "고정 마우스·보조 조작: 우클릭 드래그 시점 회전 · Alt+좌클릭 궤도 · 중클릭 패닝 · Shift 카메라 3× 가속 · Alt+휠 앞뒤/높이 · Ctrl+Shift+Z 다시 실행 · Esc 취소",
+            "Fixed mouse & modifier controls: Right-drag Look · Alt+LMB Orbit · MMB Pan · Hold Shift 3× Speed · Alt+Wheel Dolly/Height · Ctrl+Shift+Z Redo · Esc Cancel",
+            "固定操作: 右ドラッグ視点回転・Alt+左ドラッグ旋回・中ドラッグ移動・Shift長押し3倍加速・Alt+ホイール前後/高さ・Ctrl+Shift+Zやり直し・Escキャンセル",
+        );
+        ui.add(
+            egui::Label::new(RichText::new(mouse_note).small().color(GLASS_MUTED)).wrap(),
+        );
     });
 }
 
-fn draw_keycap_badge(ui: &mut egui::Ui, text: &str) {
+fn draw_keybind_row(
+    ui: &mut egui::Ui,
+    idx: usize,
+    action: ShortcutAction,
+    state: &mut EditorUiState,
+    actions: &mut UiActions,
+    lang: UiLanguage,
+) {
+    let row_fill = if idx % 2 == 1 {
+        GLASS_SECTION_BG.gamma_multiply(0.7)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let label = action.label(lang);
+
+    Frame::new()
+        .fill(row_fill)
+        .corner_radius(CornerRadius::same(radius::CTRL))
+        .inner_margin(Margin::symmetric(sp::M as i8, sp::S as i8))
+        .show(ui, |ui| {
+            let row_w = ui.available_width().max(150.0);
+            ui.set_width(row_w);
+            if row_w < 360.0 {
+                ui.add(egui::Label::new(RichText::new(label).color(GLASS_TEXT)).wrap());
+                ui.add_space(sp::XS);
+                draw_keybind_row_controls(ui, action, state, actions);
+            } else {
+                let controls_w = (row_w * 0.48).clamp(156.0, 216.0).floor();
+                let desc_w = (row_w - controls_w - sp::M).max(80.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = sp::M;
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(desc_w, 0.0),
+                        Layout::top_down(Align::LEFT),
+                        |ui| {
+                            ui.set_max_width(desc_w);
+                            ui.add(egui::Label::new(RichText::new(label).color(GLASS_TEXT)).wrap());
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(controls_w, 0.0),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            ui.set_max_width(controls_w);
+                            draw_keybind_row_controls(ui, action, state, actions);
+                        },
+                    );
+                });
+            }
+        });
+}
+
+fn draw_keybind_row_controls(
+    ui: &mut egui::Ui,
+    action: ShortcutAction,
+    state: &mut EditorUiState,
+    actions: &mut UiActions,
+) {
+    let lang = state.ui_lang;
+    let is_capturing = state.capturing_keybind == Some(action);
+    let current = state.keybinds.combo(action);
+    let is_default = current == Some(action.default_combo());
+    let key_text = if is_capturing {
+        lang.pick("키 입력...", "Press key...", "キー入力...")
+            .to_owned()
+    } else {
+        current.map_or_else(|| "-".to_owned(), |c| c.display_label())
+    };
+
+    if !is_default
+        && theme::icon_btn(
+            ui,
+            IconKind::Undo,
+            ButtonTone::Ghost,
+            true,
+            lang.pick("기본값으로 복원", "Reset to default", "初期値に戻す"),
+        )
+        .clicked()
+    {
+        state.capturing_keybind = None;
+        actions
+            .editor_commands
+            .push(EditorUiCommand::ResetKeyBinding(action));
+    }
+
     let font = text_font(ui, TextStyle::Monospace);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font, GLASS_ACCENT);
+    let fg = if is_capturing {
+        GLASS_ACCENT_TEXT
+    } else if key_text == "-" {
+        GLASS_DISABLED
+    } else {
+        GLASS_ACCENT
+    };
+    let galley = ui.painter().layout_no_wrap(key_text, font, fg);
+    let min_w = 64.0;
     let size = Vec2::new(
-        (galley.size().x + sp::XL).ceil(),
-        (galley.size().y + 5.0).round().max(theme::control_h(ui)),
+        (galley.size().x + sp::XL).ceil().max(min_w),
+        (galley.size().y + 6.0).round().max(theme::control_h(ui)),
     );
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let cr = CornerRadius::same(radius::CTRL);
+    let (fill, stroke) = if is_capturing {
+        (GLASS_ACCENT_TINT, Stroke::new(1.5, GLASS_ACCENT))
+    } else if resp.hovered() {
+        (GLASS_FILL_HOVER, Stroke::new(1.0, GLASS_HAIRLINE))
+    } else {
+        (GLASS_FILL_SUBTLE, Stroke::new(1.0, GLASS_HAIRLINE))
+    };
     let painter = ui.painter();
-    painter.rect_filled(rect, cr, GLASS_FILL_SUBTLE);
+    painter.rect_filled(rect, cr, fill);
+    painter.rect_stroke(rect, cr, stroke, egui::StrokeKind::Inside);
     painter.galley(
         Pos2::new(
             rect.center().x - galley.size().x * 0.5,
             rect.center().y - galley.size().y * 0.5,
         ),
         galley,
-        GLASS_ACCENT,
+        fg,
     );
+
+    if resp.clicked() {
+        state.capturing_keybind = if is_capturing { None } else { Some(action) };
+    } else if resp.secondary_clicked() {
+        state.capturing_keybind = None;
+        actions
+            .editor_commands
+            .push(EditorUiCommand::ClearKeyBinding(action));
+    }
 }
 
 fn draw_options_section(

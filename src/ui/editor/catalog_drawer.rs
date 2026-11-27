@@ -279,10 +279,13 @@ fn draw_wide_row1_bar(
                     ui.add(
                         egui::TextEdit::singleline(&mut state.catalog.search)
                             .desired_width(search_w)
-                            .hint_text(lang.pick(
-                                "이름 · 초성(ㅍㅌㅅ) 검색 (Ctrl+F)",
-                                "Search furniture... (Ctrl+F)",
-                                "家具を検索... (Ctrl+F)",
+                            .hint_text(state.keybinds.hint_suffix(
+                                crate::keybinds::ShortcutAction::FocusCatalogSearch,
+                                lang.pick(
+                                    "이름 · 초성(ㅍㅌㅅ) 검색",
+                                    "Search furniture...",
+                                    "家具を検索...",
+                                ),
                             )),
                     )
                 })
@@ -521,10 +524,13 @@ fn draw_search_bar(ui: &mut egui::Ui, state: &mut EditorUiState) {
                 ui.add(
                     egui::TextEdit::singleline(&mut state.catalog.search)
                         .desired_width(w)
-                        .hint_text(lang.pick(
-                            "이름 · 초성(ㅍㅌㅅ) 검색 (Ctrl+F)",
-                            "Search furniture... (Ctrl+F)",
-                            "家具を検索... (Ctrl+F)",
+                        .hint_text(state.keybinds.hint_suffix(
+                            crate::keybinds::ShortcutAction::FocusCatalogSearch,
+                            lang.pick(
+                                "이름 · 초성(ㅍㅌㅅ) 검색",
+                                "Search furniture...",
+                                "家具を検索...",
+                            ),
                         )),
                 )
             })

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::assets::exd_fast::ExhLang;
 use crate::i18n::{UiLanguage, detect_system_ui_language};
+use crate::keybinds::KeyBindings;
 use crate::renderer::camera::{Camera, HFOV_MAX_DEG, HFOV_MIN_DEG};
 use crate::renderer::{GtaoQuality, RenderOptions, SsrQuality};
 use crate::ui::editor::ui_prefs::{
@@ -354,6 +355,7 @@ pub struct AppSettings {
     pub graphics: GraphicsSettings,
     pub interface: InterfaceSettings,
     pub camera: CameraSettings,
+    pub keybinds: KeyBindings,
 }
 
 impl Default for AppSettings {
@@ -364,6 +366,7 @@ impl Default for AppSettings {
             graphics: GraphicsSettings::default(),
             interface: InterfaceSettings::default(),
             camera: CameraSettings::default(),
+            keybinds: KeyBindings::default(),
         }
     }
 }
@@ -376,6 +379,7 @@ impl AppSettings {
             graphics: self.graphics.sanitized(),
             interface: self.interface.sanitized(),
             camera: self.camera.sanitized(),
+            keybinds: self.keybinds.sanitized(),
         }
     }
 

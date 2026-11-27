@@ -478,6 +478,8 @@ pub struct EditorUiState {
     pub focus_catalog_search: bool,
     pub font_size_px: f32,
     pub ui_scale_override: Option<f32>,
+    pub keybinds: crate::keybinds::KeyBindings,
+    pub capturing_keybind: Option<crate::keybinds::ShortcutAction>,
     pub favorite_stains: Vec<u8>,
     pub favorite_furniture: ui_prefs::FurnitureFavorites,
     pub dye_fav_menu: Option<DyeFavMenuState>,
@@ -523,6 +525,8 @@ impl EditorUiState {
             ui_lang,
             effective_ui_scale: 1.0,
             wheel_mode: WheelMode::FlySpeed,
+            keybinds: crate::keybinds::KeyBindings::default(),
+            capturing_keybind: None,
             bottom_tab: BottomDockTab::Catalog,
             bottom_dock_open: false,
             right_tab: RightDockTab::Scene,
@@ -755,6 +759,9 @@ impl EditorUiState {
             self.new_preset_modal.open = false;
             return true;
         }
+        if self.capturing_keybind.take().is_some() {
+            return true;
+        }
         if self.options_modal_open {
             self.options_modal_open = false;
             return true;
@@ -830,6 +837,10 @@ pub enum EditorUiCommand {
     SetUiScale(Option<f32>),
     SetUiLanguage(UiLanguage),
     SetWheelMode(WheelMode),
+    SetKeyBinding(crate::keybinds::ShortcutAction, crate::keybinds::KeyCombo),
+    ResetKeyBinding(crate::keybinds::ShortcutAction),
+    ClearKeyBinding(crate::keybinds::ShortcutAction),
+    ResetAllKeyBindings,
     ResetAppSettings,
     RequestExitApp,
     ConfirmQuitApp,
@@ -1085,15 +1096,7 @@ fn draw_viewport_overlays(
         draw_recovery_banner(ctx, viewport_rect, hud, &recovery, state, commands);
     }
     if let Some(ghost) = data.active_ghost {
-        draw_ghost_hint_pill(
-            ctx,
-            viewport_rect,
-            hud,
-            ghost,
-            state.ui_lang,
-            data,
-            commands,
-        );
+        draw_ghost_hint_pill(ctx, viewport_rect, hud, ghost, state, data, commands);
     }
     if let Some(toast) = data.status_toast
         && !toast.message.is_empty()
@@ -1162,10 +1165,12 @@ fn draw_ghost_hint_pill(
     viewport_rect: Rect,
     hud: &floating_hud::FloatingHudRects,
     ghost: GhostState,
-    lang: UiLanguage,
+    state: &EditorUiState,
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
+    let lang = state.ui_lang;
+    let kb = &state.keybinds;
     let placing_text = if let Some(PlacementHint::Design { name, count, .. }) = data.placement_hint
     {
         match lang {
@@ -1196,22 +1201,57 @@ fn draw_ghost_hint_pill(
     } else {
         lang.pick("자유부양", "Free Float", "自由配置")
     };
-    let snap_btn_tip = lang.pick(
-        "표면스냅: 바닥·테이블·가구 표면에 자동 부착\n자유부양: Alt+휠로 고정한 높이에 자유 배치 (V)",
-        "Surface Snap: raycast onto floors, tables, and furniture\nFree Float: place at fixed Alt+Wheel elevation plane (V)",
-        "表面スナップ: 床・テーブル・家具表面に自動吸着\n自由配置: Alt+ホイールで固定した高さに配置 (V)",
-    );
+    let float_key = kb.label(crate::keybinds::ShortcutAction::ToggleFreeFloat);
+    let snap_btn_tip = match lang {
+        UiLanguage::Ko => {
+            if float_key.is_empty() {
+                "표면스냅: 바닥·테이블·가구 표면에 자동 부착\n자유부양: Alt+휠로 고정한 높이에 자유 배치".to_string()
+            } else {
+                format!(
+                    "표면스냅: 바닥·테이블·가구 표면에 자동 부착\n자유부양: Alt+휠로 고정한 높이에 자유 배치 ({float_key})"
+                )
+            }
+        }
+        UiLanguage::En => {
+            if float_key.is_empty() {
+                "Surface Snap: raycast onto floors, tables, and furniture\nFree Float: place at fixed Alt+Wheel elevation plane".to_string()
+            } else {
+                format!(
+                    "Surface Snap: raycast onto floors, tables, and furniture\nFree Float: place at fixed Alt+Wheel elevation plane ({float_key})"
+                )
+            }
+        }
+        UiLanguage::Ja => {
+            if float_key.is_empty() {
+                "表面スナップ: 床・テーブル・家具表面に自動吸着\n自由配置: Alt+ホイールで固定した高さに配置".to_string()
+            } else {
+                format!(
+                    "表面スナップ: 床・テーブル・家具表面に自動吸着\n自由配置: Alt+ホイールで固定した高さに配置 ({float_key})"
+                )
+            }
+        }
+    };
     let yaw_deg = ghost.yaw_rad.to_degrees();
     let metrics_text = match lang {
         UiLanguage::Ko => format!("각도 {yaw_deg:.0}° · 높이 {:.2}", ghost.elev_y),
         UiLanguage::En => format!("Yaw {yaw_deg:.0}° · Height {:.2}", ghost.elev_y),
         UiLanguage::Ja => format!("角度 {yaw_deg:.0}° · 高さ {:.2}", ghost.elev_y),
     };
-    let controls_hint = lang.pick(
-        "R 회전 · Shift 연속배치 · Alt+휠 높이 · Esc 취소",
-        "R Rotate · Shift Multi-place · Alt+Wheel Height · Esc Cancel",
-        "R 回転 · Shift 連続配置 · Alt+ホイール 高さ · Esc キャンセル",
-    );
+    let rot_key = kb.label(crate::keybinds::ShortcutAction::RotateCw);
+    let rot_prefix = if rot_key.is_empty() {
+        String::new()
+    } else {
+        format!("{rot_key} ")
+    };
+    let controls_hint = match lang {
+        UiLanguage::Ko => format!("{rot_prefix}회전 · Shift 연속배치 · Alt+휠 높이 · Esc 취소"),
+        UiLanguage::En => {
+            format!("{rot_prefix}Rotate · Shift Multi-place · Alt+Wheel Height · Esc Cancel")
+        }
+        UiLanguage::Ja => {
+            format!("{rot_prefix}回転 · Shift 連続配置 · Alt+ホイール 高さ · Esc キャンセル")
+        }
+    };
     let bottom_y = hud
         .bottom_overlay
         .map_or(viewport_rect.bottom() - 14.0, |r| r.top() - 10.0);

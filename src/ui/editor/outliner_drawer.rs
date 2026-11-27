@@ -1486,7 +1486,7 @@ pub(crate) fn draw_object_row(
                     ui.label(tip);
                 });
             }
-            draw_object_row_trailing(ui, obj, row_hovered, &target, btn_side, lang, commands);
+            draw_object_row_trailing(ui, obj, row_hovered, &target, btn_side, state, commands);
         },
     );
 }
@@ -1665,9 +1665,10 @@ fn draw_object_row_trailing(
     row_hovered: bool,
     target: &RowActionTarget,
     btn_side: f32,
-    lang: UiLanguage,
+    state: &EditorUiState,
     commands: &mut Vec<EditorUiCommand>,
 ) {
+    let lang = state.ui_lang;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = theme::sp::XS;
         ui.add_space(theme::sp::S);
@@ -1682,11 +1683,14 @@ fn draw_object_row_trailing(
         }
 
         let delete_clicked = if let Some(n) = target.batch_count {
-            let tip = match lang {
-                UiLanguage::Ko => format!("선택한 {n}개 삭제 (Del)"),
-                UiLanguage::En => format!("Delete {n} selected (Del)"),
-                UiLanguage::Ja => format!("選択した{n}個を削除 (Del)"),
+            let base = match lang {
+                UiLanguage::Ko => format!("선택한 {n}개 삭제"),
+                UiLanguage::En => format!("Delete {n} selected"),
+                UiLanguage::Ja => format!("選択した{n}個を削除"),
             };
+            let tip = state
+                .keybinds
+                .hint_suffix(crate::keybinds::ShortcutAction::DeleteSelection, &base);
             draw_trash_badge_button(ui, n, btn_side, target.can_delete, &tip).clicked()
         } else {
             let tip = lang.pick("이 항목 삭제", "Delete item", "この項目を削除");

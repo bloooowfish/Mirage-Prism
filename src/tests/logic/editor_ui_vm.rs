@@ -2089,10 +2089,11 @@ fn catalog_tile_click_arms_placement_and_auto_closes_overlay() {
 fn ui_font_fallback_covers_japanese_korean_and_european_glyphs() {
     let defs = build_ui_font_definitions();
     let has_malgun = std::path::Path::new(r"C:\Windows\Fonts\malgun.ttf").exists();
+    let has_yugothm = std::path::Path::new(r"C:\Windows\Fonts\YuGothM.ttc").exists();
     let has_jp_font = [
         r"C:\Windows\Fonts\YuGothM.ttc",
-        r"C:\Windows\Fonts\YuGothR.ttc",
         r"C:\Windows\Fonts\meiryo.ttc",
+        r"C:\Windows\Fonts\YuGothR.ttc",
         r"C:\Windows\Fonts\msgothic.ttc",
     ]
     .iter()
@@ -2104,14 +2105,11 @@ fn ui_font_fallback_covers_japanese_korean_and_european_glyphs() {
         expected_prefix.push("malgun");
     }
     if has_jp_font {
-        expected_prefix.push("jp_fallback");
-        assert_eq!(
-            defs.font_data
-                .get("jp_fallback")
-                .expect("jp_fallback font data")
-                .index,
-            0
-        );
+        expected_prefix.push("jp_ui");
+        let idx = defs.font_data.get("jp_ui").expect("jp_ui font data").index;
+        if has_yugothm {
+            assert_eq!(idx, 1, "YuGothM should select Yu Gothic UI Regular face");
+        }
     }
     if has_seguisym {
         expected_prefix.push("seguisym");
@@ -2133,6 +2131,15 @@ fn ui_font_fallback_covers_japanese_korean_and_european_glyphs() {
         );
     }
 
+    if has_jp_font {
+        let ja_defs = crate::ui::build_ui_font_definitions_for_lang(UiLanguage::Ja);
+        let prop = ja_defs
+            .families
+            .get(&FontFamily::Proportional)
+            .expect("proportional family for Ja");
+        assert_eq!(prop.first().map(String::as_str), Some("jp_ui"));
+    }
+
     let ctx = egui::Context::default();
     ctx.set_fonts(defs);
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0));
@@ -2141,6 +2148,7 @@ fn ui_font_fallback_covers_japanese_korean_and_european_glyphs() {
         "星芒祭のポスター2022",
         "星芒祭の卓上絵画2025",
         "守護天節のポスター2016",
+        "インターフェース・独立検当強択戻",
         "한국어 맑은고딕",
         "äöüßÄÖÜ",
         "éèêàçœÉÀ",
@@ -5541,14 +5549,6 @@ fn theme_frames_and_control_height_contract() {
     assert_eq!(selected.fill, theme::GLASS_ACCENT_TINT);
     assert_eq!(selected.stroke, egui::Stroke::NONE);
 
-    let inset = theme::inset_frame();
-    assert_eq!(inset.fill, theme::GLASS_INPUT_BG);
-    assert_eq!(inset.stroke.color, theme::GLASS_INPUT_STROKE);
-    assert_eq!(
-        inset.corner_radius,
-        egui::CornerRadius::same(theme::radius::CTRL)
-    );
-
     let banner = theme::banner_frame(theme::GLASS_AMBER);
     assert_eq!(banner.fill, theme::GLASS_BAR_BG);
     assert_eq!(banner.stroke.color, theme::GLASS_AMBER);
@@ -6097,12 +6097,14 @@ fn outliner_rows_and_footer_stay_inside_card_width() {
 
 #[test]
 fn preset_menu_keeps_shortcuts_out_of_labels() {
-    use crate::ui::editor::top_bar::preset_menu_entries;
+    use crate::keybinds::{KeyBindings, KeyCombo, ShortcutAction};
+    use crate::ui::editor::top_bar::{PresetMenuAction, preset_menu_entries};
+    let defaults = KeyBindings::default();
     for lang in [UiLanguage::Ko, UiLanguage::En, UiLanguage::Ja] {
-        let entries = preset_menu_entries(lang);
+        let entries = preset_menu_entries(lang, &defaults);
         assert_eq!(entries.len(), 15);
         assert_eq!(entries.iter().filter(|e| e.is_none()).count(), 4);
-        for (_, label, shortcut) in entries.iter().flatten() {
+        for (action, label, shortcut) in entries.iter().flatten() {
             assert!(
                 !label.contains("Ctrl"),
                 "{lang:?}: shortcut leaked into label {label:?}"
@@ -6112,8 +6114,23 @@ fn preset_menu_keeps_shortcuts_out_of_labels() {
                 "{lang:?}: unexpected world.db menu option {label:?}"
             );
             assert!(shortcut.is_empty() || shortcut.starts_with("Ctrl+"));
+            if *action == PresetMenuAction::Open {
+                assert_eq!(shortcut, "Ctrl+O");
+            }
+            if *action == PresetMenuAction::Settings {
+                assert_eq!(shortcut, "Ctrl+,");
+            }
         }
     }
+    let mut custom = defaults;
+    custom.assign(ShortcutAction::OpenSettings, KeyCombo::ctrl(b'P' as u16));
+    let entries = preset_menu_entries(UiLanguage::En, &custom);
+    let settings_shortcut = entries
+        .iter()
+        .flatten()
+        .find(|(action, _, _)| *action == PresetMenuAction::Settings)
+        .map(|(_, _, s)| s.as_str());
+    assert_eq!(settings_shortcut, Some("Ctrl+P"));
 }
 
 #[test]

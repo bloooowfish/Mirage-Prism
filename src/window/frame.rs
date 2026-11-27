@@ -57,6 +57,7 @@ pub(super) fn update_input(
     if allow_manual_cam && state.window_active && allows_wasd {
         let is_exterior =
             state.editor.session.active_scope() == crate::scene::ids::ZoneScope::Exterior;
+        let camera_keys = state.settings.keybinds.camera_keys();
         let moved = super::input::update_camera_input(
             window.hwnd,
             &mut state.camera,
@@ -64,6 +65,7 @@ pub(super) fn update_input(
             dt,
             true,
             is_exterior,
+            camera_keys,
         );
         if moved && state.editor.active_ghost().is_some() {
             state.editor.mark_ghost_hover_dirty();

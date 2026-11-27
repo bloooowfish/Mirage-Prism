@@ -4,6 +4,7 @@ use egui::{
 
 use crate::editor::transforms::{CoordSpace, SnapSettings};
 use crate::i18n::UiLanguage;
+use crate::keybinds::{KeyBindings, ShortcutAction};
 use crate::scene::ids::ZoneScope;
 use crate::window::arbitration::EditTool;
 
@@ -38,7 +39,6 @@ pub fn draw_floating_top_left_bar(
     } else {
         (clamped_w - 640.0).clamp(88.0, 172.0)
     };
-    let lang = state.ui_lang;
 
     ui.scope(|ui| {
         if compact {
@@ -49,9 +49,9 @@ pub fn draw_floating_top_left_bar(
             ui.spacing_mut().item_spacing.x = if compact { 3.0 } else { 5.0 };
             draw_preset_menu(ui, state, data, title_max_w, commands);
             draw_pill_divider(ui, effective_px);
-            draw_history_buttons(ui, effective_px, lang, data, commands);
+            draw_history_buttons(ui, effective_px, state, data, commands);
             draw_pill_divider(ui, effective_px);
-            draw_tool_and_snap_controls(ui, lang, data, commands);
+            draw_tool_and_snap_controls(ui, state, data, commands);
         });
     });
 }
@@ -129,16 +129,22 @@ fn draw_preset_menu(
 
     if save_text_button(ui, lang.pick("저장", "Save", "保存"), dirty)
         .on_hover_text(if dirty {
-            lang.pick(
-                "저장되지 않은 변경 사항 있음 · 저장 (Ctrl+S)",
-                "Unsaved changes · Save (Ctrl+S)",
-                "未保存の変更あり · 保存 (Ctrl+S)",
+            state.keybinds.hint_suffix(
+                ShortcutAction::SavePreset,
+                lang.pick(
+                    "저장되지 않은 변경 사항 있음 · 저장",
+                    "Unsaved changes · Save",
+                    "未保存の変更あり · 保存",
+                ),
             )
         } else {
-            lang.pick(
-                "현재 프리셋 저장 (Ctrl+S)",
-                "Save current preset (Ctrl+S)",
-                "現在のプリセットを保存 (Ctrl+S)",
+            state.keybinds.hint_suffix(
+                ShortcutAction::SavePreset,
+                lang.pick(
+                    "현재 프리셋 저장",
+                    "Save current preset",
+                    "現在のプリセットを保存",
+                ),
             )
         })
         .clicked()
@@ -204,28 +210,35 @@ pub(crate) enum PresetMenuAction {
 }
 
 /// One row of the preset file menu: `(action, label, shortcut)`; `None` is a separator.
-pub(crate) type PresetMenuEntry = Option<(PresetMenuAction, &'static str, &'static str)>;
+pub(crate) type PresetMenuEntry = Option<(PresetMenuAction, &'static str, String)>;
 
 /// Menu rows with the shortcut split into its own right-aligned column so labels never wrap.
-pub(crate) fn preset_menu_entries(lang: UiLanguage) -> [PresetMenuEntry; 15] {
+pub(crate) fn preset_menu_entries(
+    lang: UiLanguage,
+    keybinds: &KeyBindings,
+) -> [PresetMenuEntry; 15] {
     use PresetMenuAction as A;
     [
         Some((
             A::New,
             lang.pick("새 프리셋...", "New Preset...", "新規プリセット..."),
-            "Ctrl+N",
+            keybinds.label(ShortcutAction::NewPreset),
         )),
         Some((
             A::Open,
             lang.pick("프리셋 열기...", "Open Preset...", "プリセットを開く..."),
-            "Ctrl+1",
+            keybinds.label(ShortcutAction::OpenPresets),
         )),
         None,
-        Some((A::Save, lang.pick("저장", "Save", "保存"), "Ctrl+S")),
+        Some((
+            A::Save,
+            lang.pick("저장", "Save", "保存"),
+            keybinds.label(ShortcutAction::SavePreset),
+        )),
         Some((
             A::SaveAs,
             lang.pick("다른 이름으로 저장...", "Save As...", "名前を付けて保存..."),
-            "Ctrl+Shift+S",
+            keybinds.label(ShortcutAction::SavePresetAs),
         )),
         Some((
             A::Duplicate,
@@ -234,18 +247,18 @@ pub(crate) fn preset_menu_entries(lang: UiLanguage) -> [PresetMenuEntry; 15] {
                 "Duplicate Preset",
                 "現在のプリセットを複製",
             ),
-            "",
+            String::new(),
         )),
         None,
         Some((
             A::ImportJson,
             lang.pick("JSON 가져오기...", "Import JSON...", "JSON インポート..."),
-            "",
+            String::new(),
         )),
         Some((
             A::ExportJson,
             lang.pick("JSON 내보내기...", "Export JSON...", "JSON エクスポート..."),
-            "",
+            String::new(),
         )),
         None,
         Some((
@@ -255,7 +268,7 @@ pub(crate) fn preset_menu_entries(lang: UiLanguage) -> [PresetMenuEntry; 15] {
                 "Shopping List (CSV)...",
                 "買物リスト (CSV)...",
             ),
-            "",
+            String::new(),
         )),
         Some((
             A::ShoppingMarkdown,
@@ -264,15 +277,15 @@ pub(crate) fn preset_menu_entries(lang: UiLanguage) -> [PresetMenuEntry; 15] {
                 "Shopping List (Markdown)...",
                 "買物リスト (Markdown)...",
             ),
-            "",
+            String::new(),
         )),
         None,
         Some((
             A::Settings,
             lang.pick("설정...", "Settings...", "設定..."),
-            "",
+            keybinds.label(ShortcutAction::OpenSettings),
         )),
-        Some((A::Exit, lang.pick("종료", "Exit", "終了"), "")),
+        Some((A::Exit, lang.pick("종료", "Exit", "終了"), String::new())),
     ]
 }
 
@@ -355,7 +368,7 @@ fn draw_preset_menu_contents(
     dirty: bool,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let entries = preset_menu_entries(state.ui_lang);
+    let entries = preset_menu_entries(state.ui_lang, &state.keybinds);
     let width = preset_menu_width(ui, &entries);
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.set_width(width);
@@ -418,37 +431,45 @@ fn run_preset_menu_action(
 fn draw_history_buttons(
     ui: &mut egui::Ui,
     font_size_px: f32,
-    lang: UiLanguage,
+    state: &EditorUiState,
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
+    let lang = state.ui_lang;
+    let kb = &state.keybinds;
     let hist = &data.session.history;
     let undo_prefix = lang.pick("실행 취소", "Undo", "元に戻す");
-    let undo_empty = lang.pick(
-        "실행 취소할 작업 없음 (Ctrl+Z)",
-        "Nothing to undo (Ctrl+Z)",
-        "元に戻す操作なし (Ctrl+Z)",
+    let undo_empty = kb.hint_suffix(
+        ShortcutAction::Undo,
+        lang.pick(
+            "실행 취소할 작업 없음",
+            "Nothing to undo",
+            "元に戻す操作なし",
+        ),
     );
     let redo_prefix = lang.pick("다시 실행", "Redo", "やり直し");
-    let redo_empty = lang.pick(
-        "다시 실행할 작업 없음 (Ctrl+Y)",
-        "Nothing to redo (Ctrl+Y)",
-        "やり直す操作なし (Ctrl+Y)",
+    let redo_empty = kb.hint_suffix(
+        ShortcutAction::Redo,
+        lang.pick(
+            "다시 실행할 작업 없음",
+            "Nothing to redo",
+            "やり直す操作なし",
+        ),
     );
     let undo_tip = hist
         .undo_label()
         .map(|l| {
             let localized = crate::i18n::localize_history_label(lang, l);
-            format!("{undo_prefix}: {localized} (Ctrl+Z)")
+            kb.hint_suffix(ShortcutAction::Undo, &format!("{undo_prefix}: {localized}"))
         })
-        .unwrap_or_else(|| undo_empty.to_owned());
+        .unwrap_or(undo_empty);
     let redo_tip = hist
         .redo_label()
         .map(|l| {
             let localized = crate::i18n::localize_history_label(lang, l);
-            format!("{redo_prefix}: {localized} (Ctrl+Y)")
+            kb.hint_suffix(ShortcutAction::Redo, &format!("{redo_prefix}: {localized}"))
         })
-        .unwrap_or_else(|| redo_empty.to_owned());
+        .unwrap_or(redo_empty);
     let btn_h = (font_size_px + 6.0).round().clamp(22.0, 28.0);
     let btn_size = Vec2::new((btn_h + 2.0).clamp(24.0, 30.0), btn_h);
 
@@ -480,16 +501,21 @@ fn draw_history_buttons(
 
 fn draw_tool_and_snap_controls(
     ui: &mut egui::Ui,
-    lang: UiLanguage,
+    state: &EditorUiState,
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
+    let lang = state.ui_lang;
+    let kb = &state.keybinds;
     let gizmo_on = data.tool != EditTool::Select;
     let gizmo_label = lang.pick("기즈모", "Gizmo", "ギズモ");
-    let gizmo_tip = lang.pick(
-        "이동·회전 기즈모 표시/숨기기 (1)",
-        "Toggle move/rotate gizmo (1)",
-        "移動・回転ギズモの表示切替 (1)",
+    let gizmo_tip = kb.hint_suffix(
+        ShortcutAction::ToolToggleGizmo,
+        lang.pick(
+            "이동·회전 기즈모 표시/숨기기",
+            "Toggle move/rotate gizmo",
+            "移動・回転ギズモの表示切替",
+        ),
     );
     if ui
         .selectable_label(gizmo_on, gizmo_label)
@@ -511,10 +537,13 @@ fn draw_tool_and_snap_controls(
     };
     if ui
         .selectable_label(data.coord_space == CoordSpace::Local, space_label)
-        .on_hover_text(lang.pick(
-            "좌표계 전환: 월드 <-> 로컬 (X)",
-            "Toggle coordinate space: World <-> Local (X)",
-            "座標系切替: ワールド <-> ローカル (X)",
+        .on_hover_text(kb.hint_suffix(
+            ShortcutAction::ToggleCoordSpace,
+            lang.pick(
+                "좌표계 전환: 월드 <-> 로컬",
+                "Toggle coordinate space: World <-> Local",
+                "座標系切替: ワールド <-> ローカル",
+            ),
         ))
         .clicked()
     {
@@ -525,17 +554,18 @@ fn draw_tool_and_snap_controls(
         commands.push(EditorUiCommand::SetCoordSpace(next));
     }
 
-    draw_grid_snap_popover(ui, lang, data.snap, data.show_snap_grid, commands);
-    draw_angle_snap_popover(ui, lang, data.snap, commands);
+    draw_grid_snap_popover(ui, state, data.snap, data.show_snap_grid, commands);
+    draw_angle_snap_popover(ui, state, data.snap, commands);
 }
 
 fn draw_grid_snap_popover(
     ui: &mut egui::Ui,
-    lang: UiLanguage,
+    state: &EditorUiState,
     snap: SnapSettings,
     show_snap_grid: bool,
     commands: &mut Vec<EditorUiCommand>,
 ) {
+    let lang = state.ui_lang;
     let prefix = lang.pick("그리드", "Grid", "グリッド");
     let off = lang.pick("끔", "Off", "オフ");
     let label = match snap.grid_step {
@@ -547,10 +577,13 @@ fn draw_grid_snap_popover(
         ui,
         snap.grid_step.is_some(),
         &label,
-        lang.pick(
-            "이동 그리드 스냅 간격 설정 (G)",
-            "Grid snap interval (G)",
-            "移動グリッドスナップ間隔 (G)",
+        &state.keybinds.hint_suffix(
+            ShortcutAction::ToggleGridSnap,
+            lang.pick(
+                "이동 그리드 스냅 간격 설정",
+                "Grid snap interval",
+                "移動グリッドスナップ間隔",
+            ),
         ),
     );
     if resp.clicked() {
@@ -607,10 +640,11 @@ fn draw_grid_snap_popover(
 
 fn draw_angle_snap_popover(
     ui: &mut egui::Ui,
-    lang: UiLanguage,
+    state: &EditorUiState,
     snap: SnapSettings,
     commands: &mut Vec<EditorUiCommand>,
 ) {
+    let lang = state.ui_lang;
     let prefix = lang.pick("각도", "Angle", "角度");
     let off = lang.pick("끔", "Off", "オフ");
     let label = match snap.angle_step_deg {
@@ -622,10 +656,13 @@ fn draw_angle_snap_popover(
         ui,
         snap.angle_step_deg.is_some(),
         &label,
-        lang.pick(
-            "회전 각도 스냅 설정 (Shift+G)",
-            "Rotation angle snap (Shift+G)",
-            "回転角度スナップ (Shift+G)",
+        &state.keybinds.hint_suffix(
+            ShortcutAction::ToggleAngleSnap,
+            lang.pick(
+                "회전 각도 스냅 설정",
+                "Rotation angle snap",
+                "回転角度スナップ",
+            ),
         ),
     );
     if resp.clicked() {

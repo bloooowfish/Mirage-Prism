@@ -14,7 +14,7 @@ use windows::Win32::UI::Input::Ime::{
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_F10;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, GetKeyState, VK_CONTROL, VK_MENU, VK_RETURN, VK_SHIFT,
+    GetCapture, GetKeyState, VK_CONTROL, VK_F4, VK_MENU, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB,
 };
 use windows::Win32::UI::Input::{
     GetRawInputData, HRAWINPUT, MOUSE_MOVE_ABSOLUTE, RAWINPUT, RAWINPUTHEADER, RID_INPUT,
@@ -428,13 +428,11 @@ impl Messages {
                 None
             }
             WM_SYSCHAR if wp.0 as u16 == VK_RETURN.0 && (lp.0 & (1 << 29)) != 0 => Some(LRESULT(0)),
-            WM_SYSKEYDOWN if is_alt_digit_hotkey(wp, lp) && !self.wants_keyboard.get() => {
+            WM_SYSKEYDOWN if is_alt_chord_hotkey(wp, lp) => {
                 self.key(wp, lp, true);
                 Some(LRESULT(0))
             }
-            WM_SYSCHAR if is_alt_digit_hotkey(wp, lp) && !self.wants_keyboard.get() => {
-                Some(LRESULT(0))
-            }
+            WM_SYSCHAR if is_alt_chord_hotkey(wp, lp) => Some(LRESULT(0)),
             #[cfg(any(debug_assertions, feature = "debug-compare"))]
             WM_SYSKEYDOWN if wp.0 as u16 == VK_F10.0 && !self.wants_keyboard.get() => {
                 self.key(wp, lp, true);
@@ -452,8 +450,19 @@ impl Messages {
     }
 }
 
-fn is_alt_digit_hotkey(wp: WPARAM, lp: LPARAM) -> bool {
-    (u16::from(b'1')..=u16::from(b'9')).contains(&(wp.0 as u16)) && (lp.0 & (1 << 29)) != 0
+fn is_alt_chord_hotkey(wp: WPARAM, lp: LPARAM) -> bool {
+    if (lp.0 & (1 << 29)) == 0 {
+        return false;
+    }
+    let vk = wp.0 as u16;
+    !matches!(
+        vk,
+        x if x == VK_RETURN.0
+            || x == VK_MENU.0
+            || x == VK_F4.0
+            || x == VK_SPACE.0
+            || x == VK_TAB.0
+    )
 }
 
 fn mouse_delta(lp: LPARAM) -> Option<(i32, i32)> {

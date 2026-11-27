@@ -256,6 +256,14 @@ fn app_settings_defaults_and_json_roundtrip() {
             hfov_deg: Some(85.0),
             wheel_mode: WheelMode::Dolly,
         },
+        keybinds: {
+            let mut kb = crate::keybinds::KeyBindings::default();
+            kb.assign(
+                crate::keybinds::ShortcutAction::SavePreset,
+                crate::keybinds::KeyCombo::ctrl(b'K' as u16),
+            );
+            kb
+        },
     };
     save_settings(&tmp.0, &custom).unwrap();
     let loaded = load_or_migrate_settings(&tmp.0).settings;
@@ -264,6 +272,7 @@ fn app_settings_defaults_and_json_roundtrip() {
     assert_eq!(loaded.graphics, custom.graphics);
     assert_eq!(loaded.interface, custom.interface);
     assert_eq!(loaded.camera, custom.camera);
+    assert_eq!(loaded.keybinds, custom.keybinds);
     assert_eq!(loaded.resolved_ui_language(), UiLanguage::Ja);
 
     let mut render_opts = RenderOptions::default();
@@ -309,6 +318,7 @@ fn app_settings_sanitizes_out_of_bounds_nan_and_duplicate_values() {
             hfov_deg: Some(200.0),
             wheel_mode: WheelMode::FlySpeed,
         },
+        keybinds: crate::keybinds::KeyBindings::default(),
     }
     .sanitized();
     assert_eq!(dirty.display.windowed_width, 640);

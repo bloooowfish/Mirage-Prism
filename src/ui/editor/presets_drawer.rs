@@ -1551,11 +1551,36 @@ fn draw_size_change_confirm_modal(
         house_size_label(lang, cur_size),
         house_size_label(lang, next_size)
     );
-    let warn_body = lang.pick(
-        "하우징 크기를 변경하면 실내와 실외에 배치된 모든 가구, 그룹, 내·외장재가 초기화됩니다.\n(변경 후 Ctrl+Z 실행 취소로 복구할 수 있습니다.)",
-        "Changing house size will wipe all placed interior and exterior furniture, groups, and fixtures.\n(You can restore everything with Ctrl+Z Undo.)",
-        "ハウスサイズを変更すると、室内・庭に配置された全ての家具・グループ・内装・外装が初期化されます。\n(変更後 Ctrl+Z で元に戻せます。)",
-    );
+    let undo_key = state.keybinds.label(crate::keybinds::ShortcutAction::Undo);
+    let warn_body = match lang {
+        UiLanguage::Ko => {
+            if undo_key.is_empty() {
+                "하우징 크기를 변경하면 실내와 실외에 배치된 모든 가구, 그룹, 내·외장재가 초기화됩니다.\n(변경 후 실행 취소로 복구할 수 있습니다.)".to_owned()
+            } else {
+                format!(
+                    "하우징 크기를 변경하면 실내와 실외에 배치된 모든 가구, 그룹, 내·외장재가 초기화됩니다.\n(변경 후 {undo_key} 실행 취소로 복구할 수 있습니다.)"
+                )
+            }
+        }
+        UiLanguage::En => {
+            if undo_key.is_empty() {
+                "Changing house size will wipe all placed interior and exterior furniture, groups, and fixtures.\n(You can restore everything with Undo.)".to_owned()
+            } else {
+                format!(
+                    "Changing house size will wipe all placed interior and exterior furniture, groups, and fixtures.\n(You can restore everything with {undo_key} Undo.)"
+                )
+            }
+        }
+        UiLanguage::Ja => {
+            if undo_key.is_empty() {
+                "ハウスサイズを変更すると、室内・庭に配置された全ての家具・グループ・内装・外装が初期化されます。\n(変更後、元に戻すで復旧できます。)".to_owned()
+            } else {
+                format!(
+                    "ハウスサイズを変更すると、室内・庭に配置された全ての家具・グループ・内装・外装が初期化されます。\n(変更後 {undo_key} で元に戻せます。)"
+                )
+            }
+        }
+    };
 
     egui::Window::new(lang.pick(
         "하우징 크기 변경 확인",

@@ -215,6 +215,44 @@ impl EditorRuntime {
                 env.settings.camera.wheel_mode = mode;
                 *env.settings_save_now = true;
             }
+            EditorUiCommand::SetKeyBinding(action, combo) => {
+                self.apply_set_key_binding(action, combo, env);
+            }
+            EditorUiCommand::ResetKeyBinding(action) => {
+                let restored = env.settings.keybinds.reset_action(action);
+                self.ui_state.keybinds = env.settings.keybinds.clone();
+                *env.settings_save_now = true;
+                let lang = self.ui_state.ui_lang;
+                let name = action.label(lang);
+                let key = restored.display_label();
+                self.show_toast(match lang {
+                    UiLanguage::Ko => format!("'{name}' 단축키를 {key}(으)로 초기화했습니다."),
+                    UiLanguage::En => format!("Reset '{name}' shortcut to {key}."),
+                    UiLanguage::Ja => format!("「{name}」を {key} にリセットしました。"),
+                });
+            }
+            EditorUiCommand::ClearKeyBinding(action) => {
+                env.settings.keybinds.clear_action(action);
+                self.ui_state.keybinds = env.settings.keybinds.clone();
+                *env.settings_save_now = true;
+                let lang = self.ui_state.ui_lang;
+                let name = action.label(lang);
+                self.show_toast(match lang {
+                    UiLanguage::Ko => format!("'{name}' 단축키 할당을 해제했습니다."),
+                    UiLanguage::En => format!("Cleared shortcut for '{name}'."),
+                    UiLanguage::Ja => format!("「{name}」の割り当てを解除しました。"),
+                });
+            }
+            EditorUiCommand::ResetAllKeyBindings => {
+                env.settings.keybinds.reset_all();
+                self.ui_state.keybinds = env.settings.keybinds.clone();
+                *env.settings_save_now = true;
+                self.show_toast(self.ui_state.ui_lang.pick(
+                    "모든 단축키를 기본값으로 복원했습니다.",
+                    "All shortcuts restored to defaults.",
+                    "すべてのショートカットを初期値に戻しました。",
+                ));
+            }
             EditorUiCommand::ResetAppSettings => self.reset_app_settings(env),
             EditorUiCommand::RequestExitApp => self.prompt_exit_app(),
             EditorUiCommand::ConfirmQuitApp => {
@@ -283,6 +321,8 @@ impl EditorRuntime {
             .set_font_size_px(defaults.interface.font_size_px);
         self.ui_state.ui_scale_override = defaults.interface.ui_scale_override;
         self.ui_state.wheel_mode = defaults.camera.wheel_mode;
+        self.ui_state.keybinds = defaults.keybinds.clone();
+        self.ui_state.capturing_keybind = None;
         self.show_validation_highlights = defaults.interface.show_validation_highlights;
         self.auto_attach_wall_mounted = defaults.interface.auto_attach_wall_mounted;
         env.ui
@@ -299,6 +339,77 @@ impl EditorRuntime {
             "Settings restored to defaults.",
             "設定を初期値に戻しました。",
         ));
+    }
+
+    fn apply_set_key_binding(
+        &mut self,
+        action: crate::keybinds::ShortcutAction,
+        combo: crate::keybinds::KeyCombo,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        let lang = self.ui_state.ui_lang;
+        match env.settings.keybinds.assign(action, combo) {
+            crate::keybinds::RebindOutcome::RejectedModifierRequired => {
+                self.show_warning_toast(lang.pick(
+                    "카메라 이동은 보조 키 없이 단일 키만 지정할 수 있습니다.",
+                    "Camera movement must use a single key without modifiers.",
+                    "カメラ移動は修飾キーなしの単一キーのみ指定できます。",
+                ));
+            }
+            crate::keybinds::RebindOutcome::RejectedReserved => {
+                self.show_warning_toast(lang.pick(
+                    "이 키 조합은 시스템 예약 키라 지정할 수 없습니다.",
+                    "That key combination is reserved by the system.",
+                    "このキーはシステム予約のため指定できません。",
+                ));
+            }
+            crate::keybinds::RebindOutcome::Bound {
+                combo: bound,
+                moved_from,
+                swapped,
+            } => {
+                self.ui_state.keybinds = env.settings.keybinds.clone();
+                *env.settings_save_now = true;
+                let target_name = action.label(lang);
+                let key = bound.display_label();
+                let msg = match moved_from {
+                    Some(other) => {
+                        let other_name = other.label(lang);
+                        if swapped {
+                            match lang {
+                                UiLanguage::Ko => format!(
+                                    "'{target_name}' → {key} ('{other_name}'와 서로 교체됨)"
+                                ),
+                                UiLanguage::En => {
+                                    format!("'{target_name}' → {key} (swapped with '{other_name}')")
+                                }
+                                UiLanguage::Ja => format!(
+                                    "「{target_name}」→ {key}（「{other_name}」と入れ替え）"
+                                ),
+                            }
+                        } else {
+                            match lang {
+                                UiLanguage::Ko => {
+                                    format!("'{target_name}' → {key} ('{other_name}' 할당 해제됨)")
+                                }
+                                UiLanguage::En => {
+                                    format!("'{target_name}' → {key} (unbound '{other_name}')")
+                                }
+                                UiLanguage::Ja => {
+                                    format!("「{target_name}」→ {key}（「{other_name}」を解除）")
+                                }
+                            }
+                        }
+                    }
+                    None => match lang {
+                        UiLanguage::Ko => format!("'{target_name}' → {key}"),
+                        UiLanguage::En => format!("'{target_name}' → {key}"),
+                        UiLanguage::Ja => format!("「{target_name}」→ {key}"),
+                    },
+                };
+                self.show_toast(msg);
+            }
+        }
     }
 
     fn arm_placement_ghost(
@@ -1951,8 +2062,12 @@ impl EditorRuntime {
     }
 
     fn show_delete_toast(&mut self, deleted: usize, skipped: usize) {
+        let undo_key = self
+            .ui_state
+            .keybinds
+            .label(crate::keybinds::ShortcutAction::Undo);
         if let Some((msg, is_warning)) =
-            format_delete_toast(self.ui_state.ui_lang, deleted, skipped)
+            format_delete_toast(self.ui_state.ui_lang, &undo_key, deleted, skipped)
         {
             if is_warning {
                 self.show_warning_toast(msg);
@@ -2054,12 +2169,35 @@ fn delete_unlocked_objects(
     (deleted, skipped, deltas)
 }
 
-fn format_delete_toast(lang: UiLanguage, deleted: usize, skipped: usize) -> Option<(String, bool)> {
+fn format_delete_toast(
+    lang: UiLanguage,
+    undo_key: &str,
+    deleted: usize,
+    skipped: usize,
+) -> Option<(String, bool)> {
     if deleted > 0 {
         let mut msg = match lang {
-            UiLanguage::Ko => format!("{deleted}개 삭제됨 · Ctrl+Z 되돌리기"),
-            UiLanguage::En => format!("Deleted {deleted} item(s) · Ctrl+Z to undo"),
-            UiLanguage::Ja => format!("{deleted}個削除 · Ctrl+Zで元に戻す"),
+            UiLanguage::Ko => {
+                if undo_key.is_empty() {
+                    format!("{deleted}개 삭제됨")
+                } else {
+                    format!("{deleted}개 삭제됨 · {undo_key} 되돌리기")
+                }
+            }
+            UiLanguage::En => {
+                if undo_key.is_empty() {
+                    format!("Deleted {deleted} item(s)")
+                } else {
+                    format!("Deleted {deleted} item(s) · {undo_key} to undo")
+                }
+            }
+            UiLanguage::Ja => {
+                if undo_key.is_empty() {
+                    format!("{deleted}個削除")
+                } else {
+                    format!("{deleted}個削除 · {undo_key}で元に戻す")
+                }
+            }
         };
         if skipped > 0 {
             let suffix = match lang {
@@ -2260,29 +2398,34 @@ mod tests {
         assert_eq!(session.document.interior.furniture.len(), 1);
         assert_eq!(session.document.interior.furniture[0].id, id2);
 
-        let (msg_ko, warn_ko) = format_delete_toast(UiLanguage::Ko, deleted, skipped).unwrap();
+        let (msg_ko, warn_ko) =
+            format_delete_toast(UiLanguage::Ko, "Ctrl+Z", deleted, skipped).unwrap();
         assert!(!warn_ko);
         assert_eq!(msg_ko, "2개 삭제됨 · Ctrl+Z 되돌리기 (잠긴 1개 제외)");
-        let (msg_en, warn_en) = format_delete_toast(UiLanguage::En, deleted, skipped).unwrap();
+        let (msg_en, warn_en) =
+            format_delete_toast(UiLanguage::En, "Ctrl+Z", deleted, skipped).unwrap();
         assert!(!warn_en);
         assert_eq!(
             msg_en,
             "Deleted 2 item(s) · Ctrl+Z to undo (1 locked skipped)"
         );
-        let (msg_ja, warn_ja) = format_delete_toast(UiLanguage::Ja, deleted, skipped).unwrap();
+        let (msg_ja, warn_ja) =
+            format_delete_toast(UiLanguage::Ja, "Ctrl+Z", deleted, skipped).unwrap();
         assert!(!warn_ja);
         assert_eq!(msg_ja, "2個削除 · Ctrl+Zで元に戻す (固定1個除外)");
+        let (msg_unbound, _) = format_delete_toast(UiLanguage::Ko, "", deleted, 0).unwrap();
+        assert_eq!(msg_unbound, "2개 삭제됨");
 
         // Deleting only locked id2 skips 1 and emits warning toast
         let (d2, s2, _) = delete_unlocked_objects(&mut session, &[id2], 25);
         assert_eq!((d2, s2), (0, 1));
-        let (w_ko, is_w) = format_delete_toast(UiLanguage::Ko, d2, s2).unwrap();
+        let (w_ko, is_w) = format_delete_toast(UiLanguage::Ko, "Ctrl+Z", d2, s2).unwrap();
         assert!(is_w);
         assert_eq!(w_ko, "잠긴 항목 1개는 삭제되지 않았습니다.");
-        let (w_en, is_w_en) = format_delete_toast(UiLanguage::En, d2, s2).unwrap();
+        let (w_en, is_w_en) = format_delete_toast(UiLanguage::En, "Ctrl+Z", d2, s2).unwrap();
         assert!(is_w_en);
         assert_eq!(w_en, "1 locked item(s) were not deleted.");
-        let (w_ja, is_w_ja) = format_delete_toast(UiLanguage::Ja, d2, s2).unwrap();
+        let (w_ja, is_w_ja) = format_delete_toast(UiLanguage::Ja, "Ctrl+Z", d2, s2).unwrap();
         assert!(is_w_ja);
         assert_eq!(w_ja, "固定中の1件は削除されませんでした。");
     }

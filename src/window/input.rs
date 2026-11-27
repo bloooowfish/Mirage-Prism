@@ -4,6 +4,7 @@ use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT, VK_SPACE};
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow};
 
+use crate::keybinds::CameraKeySet;
 use crate::renderer::camera::Camera;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -45,6 +46,7 @@ pub(super) fn update_camera_input(
     dt: f32,
     hold_shift_sprint: bool,
     is_exterior: bool,
+    keys: CameraKeySet,
 ) -> bool {
     // SAFETY: GetForegroundWindow returns a borrowed handle used only for identity comparison.
     let focused = unsafe { GetForegroundWindow() == hwnd };
@@ -56,22 +58,22 @@ pub(super) fn update_camera_input(
     let fwd = camera.forward();
     let right = camera.right();
     let mut move_vec = Vec3::ZERO;
-    if key_down(b'W' as u16) {
+    if keys.forward.is_some_and(key_down) {
         move_vec += fwd;
     }
-    if key_down(b'S' as u16) {
+    if keys.backward.is_some_and(key_down) {
         move_vec -= fwd;
     }
-    if key_down(b'D' as u16) {
+    if keys.right.is_some_and(key_down) {
         move_vec += right;
     }
-    if key_down(b'A' as u16) {
+    if keys.left.is_some_and(key_down) {
         move_vec -= right;
     }
-    if key_down(b'E' as u16) || key_down(VK_SPACE.0) {
+    if keys.up.is_some_and(key_down) || (keys.allow_space_up && key_down(VK_SPACE.0)) {
         move_vec += Vec3::Y;
     }
-    if key_down(b'Q' as u16) || key_down(b'C' as u16) {
+    if keys.down.is_some_and(key_down) || (keys.allow_c_down && key_down(b'C' as u16)) {
         move_vec -= Vec3::Y;
     }
     let is_moving = move_vec.length_squared() > 1e-6;

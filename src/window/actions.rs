@@ -1,10 +1,10 @@
 use egui::{ImeEvent, PointerButton};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VIRTUAL_KEY, VK_BACK, VK_DELETE, VK_ESCAPE, VK_F11, VK_F12, VK_SPACE, VK_TAB,
+    VIRTUAL_KEY, VK_BACK, VK_ESCAPE, VK_SPACE, VK_TAB,
 };
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F9, VK_F10};
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_F9, VK_F10, VK_F12};
 
 use super::arbitration::{
     ArbitrationEvent, EditTool, InteractionState, KeyMods, MouseBtn, WorkspaceMode,
@@ -16,9 +16,10 @@ use super::{WindowState, clipboard};
 use crate::assets::GameAssets;
 use crate::editor::selection::SelectionMode;
 use crate::editor::transforms::{CoordSpace, RotationPivot};
+use crate::keybinds::{KeyCombo, ShortcutAction, is_modifier_vk};
 use crate::renderer::Renderer;
 use crate::ui::WindowCommand;
-use crate::ui::editor::{LeftDrawerTab, PendingUnsavedAction};
+use crate::ui::editor::{EditorUiCommand, LeftDrawerTab, OptionsTab, PendingUnsavedAction};
 
 pub(super) fn apply(
     state: &mut WindowState,
@@ -35,6 +36,12 @@ pub(super) fn apply(
             modifiers: [shift, ctrl, alt],
         } => {
             state.ui.on_modifiers(shift, ctrl, alt);
+            if state.editor.ui_state.capturing_keybind.is_some() {
+                if down && !repeat && !is_modifier_vk(vk) {
+                    handle_keybind_capture(state, window, renderer, assets, vk, [shift, ctrl, alt]);
+                }
+                return;
+            }
             let ui_wants_keyboard = state.ui.wants_keyboard();
             if down && ctrl && !alt && ui_wants_keyboard {
                 synthesize_text_clipboard(state, window.hwnd, vk);
@@ -94,6 +101,9 @@ pub(super) fn apply(
             );
         }
         InputEvent::ToggleFullscreen => {
+            if state.editor.ui_state.capturing_keybind.is_some() {
+                return;
+            }
             super::request_user_window_command(
                 state,
                 window,
@@ -221,6 +231,32 @@ fn synthesize_text_clipboard(state: &mut WindowState, hwnd: HWND, vk: u16) {
     }
 }
 
+fn handle_keybind_capture(
+    state: &mut WindowState,
+    window: &NativeWindow,
+    renderer: &mut Renderer,
+    assets: &mut GameAssets,
+    vk: u16,
+    modifiers: [bool; 3],
+) {
+    let Some(target) = state.editor.ui_state.capturing_keybind else {
+        return;
+    };
+    if vk == VK_ESCAPE.0 && !modifiers[0] && !modifiers[1] && !modifiers[2] {
+        state.editor.ui_state.capturing_keybind = None;
+        return;
+    }
+    state.editor.ui_state.capturing_keybind = None;
+    let combo = KeyCombo::from_parts(vk, modifiers);
+    super::frame::dispatch_editor_commands(
+        state,
+        window,
+        renderer,
+        assets,
+        vec![EditorUiCommand::SetKeyBinding(target, combo)],
+    );
+}
+
 fn hotkey(
     state: &mut WindowState,
     window: &NativeWindow,
@@ -233,18 +269,18 @@ fn hotkey(
     if state.ui.wants_keyboard() {
         return;
     }
-    if !repeat && vk == VK_TAB && !mods.ctrl && !mods.alt {
-        let next = match state.editor.arbitrator.mode() {
-            WorkspaceMode::Edit => WorkspaceMode::View,
-            WorkspaceMode::View => WorkspaceMode::Edit,
+    let mod_arr = [mods.shift, mods.ctrl, mods.alt];
+    let kb = &state.settings.keybinds;
+
+    if kb.matches(ShortcutAction::TimeEarlier, vk.0, mod_arr)
+        || kb.matches(ShortcutAction::TimeLater, vk.0, mod_arr)
+    {
+        let step = if kb.matches(ShortcutAction::TimeEarlier, vk.0, mod_arr) {
+            -1.0
+        } else {
+            1.0
         };
-        let mut env = make_viewport_env(state, window, renderer, assets);
-        env.editor.set_workspace_mode(next, &mut env.ctx);
-        return;
-    }
-    if !mods.ctrl && !mods.alt && matches!(vk.0, 0xDB | 0xDD) {
         let before = state.options;
-        let step = if vk.0 == 0xDB { -1.0 } else { 1.0 };
         state.options.eorzea_hour = (before.eorzea_hour + step).rem_euclid(24.0);
         super::frame::record_user_render_edit(
             state,
@@ -259,18 +295,29 @@ fn hotkey(
     if repeat {
         return;
     }
+    if kb.matches(ShortcutAction::ToggleUiMode, vk.0, mod_arr) {
+        let next = match state.editor.arbitrator.mode() {
+            WorkspaceMode::Edit => WorkspaceMode::View,
+            WorkspaceMode::View => WorkspaceMode::Edit,
+        };
+        let mut env = make_viewport_env(state, window, renderer, assets);
+        env.editor.set_workspace_mode(next, &mut env.ctx);
+        return;
+    }
     if handle_global_function_key(state, window, vk, mods) {
         return;
     }
-    if mods.alt && !mods.ctrl && (u16::from(b'1')..=u16::from(b'9')).contains(&vk.0) {
-        state.options.debug_mode = u32::from((vk.0 as u8) - b'0');
-        return;
-    }
-    if state.editor.arbitrator.mode() == WorkspaceMode::View {
-        handle_view_mode_hotkey(state, window, renderer, assets, vk, mods);
+    let handled = if state.editor.arbitrator.mode() == WorkspaceMode::View {
+        handle_view_mode_hotkey(state, window, renderer, assets, vk, mods)
     } else {
-        handle_edit_mode_hotkey(state, window, renderer, assets, vk, mods);
+        handle_edit_mode_hotkey(state, window, renderer, assets, vk, mods)
+    };
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    if !handled && mods.alt && !mods.ctrl && (u16::from(b'1')..=u16::from(b'9')).contains(&vk.0) {
+        state.options.debug_mode = u32::from((vk.0 as u8) - b'0');
     }
+    #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
+    let _ = handled;
 }
 
 fn handle_global_function_key(
@@ -279,41 +326,49 @@ fn handle_global_function_key(
     vk: VIRTUAL_KEY,
     mods: KeyMods,
 ) -> bool {
-    match vk {
-        VK_F11 => {
-            super::request_user_window_command(
-                state,
-                window,
-                WindowCommand::ToggleBorderlessFullscreen,
-            );
-            true
-        }
-        VK_F12 => {
-            #[cfg(any(debug_assertions, feature = "debug-compare"))]
-            if mods.ctrl || state.debug_compare.f12_captures_pair() {
-                state.pair_capture_requested = true;
-            } else {
-                state.screenshot_requested = true;
-            }
-            #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
-            {
-                let _ = mods;
-                state.screenshot_requested = true;
-            }
-            true
-        }
+    let mod_arr = [mods.shift, mods.ctrl, mods.alt];
+    let kb = &state.settings.keybinds;
+
+    if kb.matches(ShortcutAction::ToggleFullscreen, vk.0, mod_arr) {
+        super::request_user_window_command(
+            state,
+            window,
+            WindowCommand::ToggleBorderlessFullscreen,
+        );
+        return true;
+    }
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    if vk == VK_F12 && mods.ctrl {
+        state.pair_capture_requested = true;
+        return true;
+    }
+    if kb.matches(ShortcutAction::CaptureScreenshot, vk.0, mod_arr) {
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        if state.debug_compare.f12_captures_pair() {
+            state.pair_capture_requested = true;
+        } else {
+            state.screenshot_requested = true;
+        }
+        #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
+        {
+            state.screenshot_requested = true;
+        }
+        return true;
+    }
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    match vk {
         VK_F9 => {
             state.debug_compare.toggle_overlay();
             true
         }
-        #[cfg(any(debug_assertions, feature = "debug-compare"))]
         VK_F10 => {
             state.debug_compare.toggle_sync();
             true
         }
         _ => false,
     }
+    #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
+    false
 }
 
 fn handle_view_mode_hotkey(
@@ -323,37 +378,65 @@ fn handle_view_mode_hotkey(
     assets: &mut GameAssets,
     vk: VIRTUAL_KEY,
     mods: KeyMods,
-) {
-    match vk {
-        VK_ESCAPE => {
-            if state.editor.cancel_pending_preset() {
-                return;
-            }
-            let mut env = make_viewport_env(state, window, renderer, assets);
-            env.editor.handle_arbitration_event(
-                ArbitrationEvent::Escape {
-                    ui_wants_keyboard: false,
-                    has_selection: false,
-                },
-                None,
-                None,
-                &mut env.ctx,
-            );
+) -> bool {
+    if vk == VK_ESCAPE {
+        if state.editor.cancel_pending_preset() {
+            return true;
         }
-        _ if !mods.ctrl && !mods.alt => {
-            let before = state.options;
-            apply_view_letter_hotkey(state, vk.0 as u8);
-            super::frame::record_user_render_edit(
-                state,
-                renderer,
-                assets,
-                before,
-                state.options,
-                false,
-            );
-        }
-        _ => {}
+        let mut env = make_viewport_env(state, window, renderer, assets);
+        env.editor.handle_arbitration_event(
+            ArbitrationEvent::Escape {
+                ui_wants_keyboard: false,
+                has_selection: false,
+            },
+            None,
+            None,
+            &mut env.ctx,
+        );
+        return true;
     }
+
+    let mod_arr = [mods.shift, mods.ctrl, mods.alt];
+    let before = state.options;
+    let mut handled = false;
+    if state
+        .settings
+        .keybinds
+        .matches(ShortcutAction::ToggleAtmosphereLights, vk.0, mod_arr)
+    {
+        state.options.light_level = (state.options.light_level + 1) % 6;
+        handled = true;
+    } else if state
+        .settings
+        .keybinds
+        .matches(ShortcutAction::CycleTimePreset, vk.0, mod_arr)
+    {
+        const PRESETS: [f32; 4] = [12.0, 17.5, 0.0, 7.0];
+        let idx = PRESETS
+            .iter()
+            .position(|&h| (h - state.options.eorzea_hour).abs() < 0.6)
+            .map(|i| (i + 1) % PRESETS.len())
+            .unwrap_or(0);
+        state.options.eorzea_hour = PRESETS[idx];
+        handled = true;
+    } else {
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        if !mods.ctrl && !mods.alt {
+            handled = apply_dev_view_letter_hotkey(state, vk.0 as u8);
+        }
+    }
+
+    if handled {
+        super::frame::record_user_render_edit(
+            state,
+            renderer,
+            assets,
+            before,
+            state.options,
+            false,
+        );
+    }
+    handled
 }
 
 fn handle_edit_mode_hotkey(
@@ -363,17 +446,17 @@ fn handle_edit_mode_hotkey(
     assets: &mut GameAssets,
     vk: VIRTUAL_KEY,
     mods: KeyMods,
-) {
+) -> bool {
     if vk == VK_ESCAPE {
         if state.editor.ui_state.dismiss_context_menus() {
-            return;
+            return true;
         }
         if state.editor.ui_state.has_open_modal() {
             state.editor.ui_state.dismiss_top_modal();
-            return;
+            return true;
         }
         if state.editor.cancel_pending_preset() {
-            return;
+            return true;
         }
         let active_viewport_op = matches!(
             state.editor.arbitrator.state(),
@@ -385,7 +468,7 @@ fn handle_edit_mode_hotkey(
                 | InteractionState::CameraOrbit { .. }
         );
         if !active_viewport_op && state.editor.ui_state.dismiss_floating_overlay() {
-            return;
+            return true;
         }
         let has_sel = !state.editor.session.selection.is_empty();
         let mut env = make_viewport_env(state, window, renderer, assets);
@@ -398,12 +481,28 @@ fn handle_edit_mode_hotkey(
             None,
             &mut env.ctx,
         );
-        return;
+        return true;
     }
 
-    if mods.ctrl && !mods.alt {
-        handle_edit_ctrl_shortcut(state, window, renderer, assets, vk.0 as u8, mods.shift);
-        return;
+    let mod_arr = [mods.shift, mods.ctrl, mods.alt];
+    if handle_edit_global_binding(state, window, renderer, assets, vk.0, mod_arr) {
+        return true;
+    }
+
+    if handle_edit_tool_binding(state, window, renderer, assets, vk.0, mods) {
+        return true;
+    }
+
+    // Secondary Windows/creative-app Redo chord (`Ctrl+Shift+Z`) after explicit user bindings.
+    if vk.0 == u16::from(b'Z') && mod_arr == [true, true, false] {
+        super::frame::dispatch_editor_commands(
+            state,
+            window,
+            renderer,
+            assets,
+            vec![EditorUiCommand::Redo],
+        );
+        return true;
     }
 
     if !state
@@ -411,51 +510,112 @@ fn handle_edit_mode_hotkey(
         .arbitrator
         .allows_edit_tool_hotkeys(false, mods)
     {
-        return;
+        return false;
     }
 
-    if vk == VK_DELETE || vk == VK_BACK {
+    if vk == VK_BACK && !mods.ctrl && !mods.alt {
         super::frame::dispatch_editor_commands(
             state,
             window,
             renderer,
             assets,
-            vec![crate::ui::editor::EditorUiCommand::DeleteSelected],
+            vec![EditorUiCommand::DeleteSelected],
         );
-        return;
+        return true;
     }
-
-    handle_edit_bare_letter(state, window, renderer, assets, vk.0 as u8, mods.shift);
+    if state
+        .settings
+        .keybinds
+        .matches_ignoring_shift(ShortcutAction::RotateCw, vk.0, mod_arr)
+    {
+        apply_edit_tool_action(
+            state,
+            window,
+            renderer,
+            assets,
+            ShortcutAction::RotateCw,
+            mods.shift,
+        );
+        return true;
+    }
+    false
 }
 
-fn handle_edit_ctrl_shortcut(
+fn handle_edit_global_binding(
     state: &mut WindowState,
     window: &NativeWindow,
     renderer: &mut Renderer,
     assets: &mut GameAssets,
-    key: u8,
-    shift: bool,
-) {
-    match key {
-        b'1' => state.editor.ui_state.toggle_tab(LeftDrawerTab::Presets),
-        b'2' => state.editor.ui_state.toggle_tab(LeftDrawerTab::Catalog),
-        b'3' => state.editor.ui_state.toggle_tab(LeftDrawerTab::Outliner),
-        b'4' => state.editor.ui_state.toggle_tab(LeftDrawerTab::Fixtures),
-        b'5' => state.editor.ui_state.toggle_tab(LeftDrawerTab::RenderCam),
-        b'Z' | b'Y' => {
-            let cmd = if key == b'Y' || shift {
-                crate::ui::editor::EditorUiCommand::Redo
-            } else {
-                crate::ui::editor::EditorUiCommand::Undo
-            };
-            super::frame::dispatch_editor_commands(state, window, renderer, assets, vec![cmd]);
+    vk: u16,
+    mods: [bool; 3],
+) -> bool {
+    const GLOBAL_ACTIONS: [ShortcutAction; 19] = [
+        ShortcutAction::TogglePresetsDrawer,
+        ShortcutAction::ToggleCatalogDrawer,
+        ShortcutAction::ToggleOutlinerDrawer,
+        ShortcutAction::ToggleFixturesDrawer,
+        ShortcutAction::ToggleRenderDrawer,
+        ShortcutAction::NewPreset,
+        ShortcutAction::OpenPresets,
+        ShortcutAction::SavePreset,
+        ShortcutAction::SavePresetAs,
+        ShortcutAction::Undo,
+        ShortcutAction::Redo,
+        ShortcutAction::CopySelection,
+        ShortcutAction::PasteSelection,
+        ShortcutAction::SelectAll,
+        ShortcutAction::OpenSettings,
+        ShortcutAction::FocusCatalogSearch,
+        ShortcutAction::DuplicateSelection,
+        ShortcutAction::GroupSelection,
+        ShortcutAction::UngroupSelection,
+    ];
+    let Some(action) = GLOBAL_ACTIONS
+        .into_iter()
+        .find(|&action| state.settings.keybinds.matches(action, vk, mods))
+    else {
+        return false;
+    };
+
+    match action {
+        ShortcutAction::TogglePresetsDrawer => {
+            state.editor.ui_state.toggle_tab(LeftDrawerTab::Presets);
         }
-        b'S' if shift => {
+        ShortcutAction::OpenPresets => {
+            state.editor.ui_state.select_tab(LeftDrawerTab::Presets);
+        }
+        ShortcutAction::ToggleCatalogDrawer => {
+            state.editor.ui_state.toggle_tab(LeftDrawerTab::Catalog);
+        }
+        ShortcutAction::ToggleOutlinerDrawer => {
+            state.editor.ui_state.toggle_tab(LeftDrawerTab::Outliner);
+        }
+        ShortcutAction::ToggleFixturesDrawer => {
+            state.editor.ui_state.toggle_tab(LeftDrawerTab::Fixtures);
+        }
+        ShortcutAction::ToggleRenderDrawer => {
+            state.editor.ui_state.toggle_tab(LeftDrawerTab::RenderCam);
+        }
+        ShortcutAction::Undo => super::frame::dispatch_editor_commands(
+            state,
+            window,
+            renderer,
+            assets,
+            vec![EditorUiCommand::Undo],
+        ),
+        ShortcutAction::Redo => super::frame::dispatch_editor_commands(
+            state,
+            window,
+            renderer,
+            assets,
+            vec![EditorUiCommand::Redo],
+        ),
+        ShortcutAction::SavePresetAs => {
             let name = state.editor.session.document.meta.name.clone();
             state.editor.ui_state.open_save_as_modal(&name);
         }
-        b'S' => state.editor.save_active_preset(),
-        b'N' => {
+        ShortcutAction::SavePreset => state.editor.save_active_preset(),
+        ShortcutAction::NewPreset => {
             if state.editor.session.is_dirty() {
                 state
                     .editor
@@ -469,32 +629,49 @@ fn handle_edit_ctrl_shortcut(
                     .open_new_preset_modal(shell.size, shell.district);
             }
         }
-        b'F' => state.editor.ui_state.focus_catalog_search(),
-        b'D' => super::frame::dispatch_editor_commands(
+        ShortcutAction::OpenSettings => {
+            if state.editor.ui_state.options_modal_open {
+                state.editor.ui_state.options_modal_open = false;
+                state.editor.ui_state.capturing_keybind = None;
+            } else {
+                state.editor.ui_state.options_tab = OptionsTab::Display;
+                state.editor.ui_state.options_modal_open = true;
+            }
+        }
+        ShortcutAction::FocusCatalogSearch => state.editor.ui_state.focus_catalog_search(),
+        ShortcutAction::DuplicateSelection => super::frame::dispatch_editor_commands(
             state,
             window,
             renderer,
             assets,
-            vec![crate::ui::editor::EditorUiCommand::DuplicateSelected],
+            vec![EditorUiCommand::DuplicateSelected],
         ),
-        b'C' => state.editor.copy_selected_to_clipboard(window.hwnd),
-        b'V' => {
+        ShortcutAction::CopySelection => state.editor.copy_selected_to_clipboard(window.hwnd),
+        ShortcutAction::PasteSelection => {
             state
                 .editor
                 .paste_from_clipboard(window.hwnd, renderer, assets, &mut state.options);
         }
-        b'G' => {
-            let cmd = if shift {
-                crate::ui::editor::EditorUiCommand::UngroupSelected
-            } else {
-                let n = state.editor.session.document.next_group_id;
-                crate::ui::editor::EditorUiCommand::GroupSelected {
+        ShortcutAction::GroupSelection => {
+            let n = state.editor.session.document.next_group_id;
+            super::frame::dispatch_editor_commands(
+                state,
+                window,
+                renderer,
+                assets,
+                vec![EditorUiCommand::GroupSelected {
                     name: format!("Group {n}"),
-                }
-            };
-            super::frame::dispatch_editor_commands(state, window, renderer, assets, vec![cmd]);
+                }],
+            );
         }
-        b'A' => {
+        ShortcutAction::UngroupSelection => super::frame::dispatch_editor_commands(
+            state,
+            window,
+            renderer,
+            assets,
+            vec![EditorUiCommand::UngroupSelected],
+        ),
+        ShortcutAction::SelectAll => {
             let scope = state.editor.session.active_scope();
             let ids: Vec<_> = state
                 .editor
@@ -510,20 +687,79 @@ fn handle_edit_ctrl_shortcut(
                 .session
                 .select(&ids, SelectionMode::Replace, true);
         }
-        _ => {}
+        _ => return false,
     }
+    true
 }
 
-fn handle_edit_bare_letter(
+fn handle_edit_tool_binding(
     state: &mut WindowState,
     window: &NativeWindow,
     renderer: &mut Renderer,
     assets: &mut GameAssets,
-    key: u8,
+    vk: u16,
+    mods: KeyMods,
+) -> bool {
+    const TOOL_ACTIONS: [ShortcutAction; 10] = [
+        ShortcutAction::DeleteSelection,
+        ShortcutAction::ToolToggleGizmo,
+        ShortcutAction::ToolMove,
+        ShortcutAction::ToolRotate,
+        ShortcutAction::ToggleCoordSpace,
+        ShortcutAction::ToggleGridSnap,
+        ShortcutAction::ToggleAngleSnap,
+        ShortcutAction::ToggleFreeFloat,
+        ShortcutAction::RotateCw,
+        ShortcutAction::FocusSelection,
+    ];
+    let mod_arr = [mods.shift, mods.ctrl, mods.alt];
+    let Some(action) = TOOL_ACTIONS
+        .into_iter()
+        .find(|&action| state.settings.keybinds.matches(action, vk, mod_arr))
+    else {
+        return false;
+    };
+
+    let allowed = if mods.ctrl || mods.alt {
+        !matches!(
+            state.editor.arbitrator.state(),
+            InteractionState::CameraFreeLook { .. }
+                | InteractionState::CameraPan { .. }
+                | InteractionState::CameraOrbit { .. }
+        )
+    } else {
+        state
+            .editor
+            .arbitrator
+            .allows_edit_tool_hotkeys(false, mods)
+    };
+    if !allowed {
+        return false;
+    }
+
+    apply_edit_tool_action(state, window, renderer, assets, action, mods.shift);
+    true
+}
+
+fn apply_edit_tool_action(
+    state: &mut WindowState,
+    window: &NativeWindow,
+    renderer: &mut Renderer,
+    assets: &mut GameAssets,
+    action: ShortcutAction,
     shift: bool,
 ) {
-    match key {
-        b'1' => {
+    match action {
+        ShortcutAction::DeleteSelection => {
+            super::frame::dispatch_editor_commands(
+                state,
+                window,
+                renderer,
+                assets,
+                vec![EditorUiCommand::DeleteSelected],
+            );
+        }
+        ShortcutAction::ToolToggleGizmo => {
             let next = if state.editor.arbitrator.tool() == EditTool::Select {
                 EditTool::Move
             } else {
@@ -534,13 +770,13 @@ fn handle_edit_bare_letter(
                 .arbitrator
                 .handle(ArbitrationEvent::SetTool(next));
         }
-        b'2' => {
+        ShortcutAction::ToolMove => {
             let _ = state
                 .editor
                 .arbitrator
                 .handle(ArbitrationEvent::SetTool(EditTool::Move));
         }
-        b'3' => {
+        ShortcutAction::ToolRotate => {
             let next = if state.editor.arbitrator.tool() == EditTool::Rotate {
                 EditTool::Move
             } else {
@@ -551,20 +787,28 @@ fn handle_edit_bare_letter(
                 .arbitrator
                 .handle(ArbitrationEvent::SetTool(next));
         }
-        b'X' => {
+        ShortcutAction::ToggleCoordSpace => {
             state.editor.coord_space = match state.editor.coord_space {
                 CoordSpace::World => CoordSpace::Local,
                 CoordSpace::Local => CoordSpace::World,
             };
         }
-        b'G' => {
+        ShortcutAction::ToggleGridSnap => {
             state.editor.session.snap.grid_step = if state.editor.session.snap.grid_step.is_some() {
                 None
             } else {
                 Some(0.25)
             };
         }
-        b'V' => {
+        ShortcutAction::ToggleAngleSnap => {
+            state.editor.session.snap.angle_step_deg =
+                if state.editor.session.snap.angle_step_deg.is_some() {
+                    None
+                } else {
+                    Some(15.0)
+                };
+        }
+        ShortcutAction::ToggleFreeFloat => {
             state.editor.session.snap.free_float = !state.editor.session.snap.free_float;
             if matches!(
                 state.editor.arbitrator.state(),
@@ -579,7 +823,7 @@ fn handle_edit_bare_letter(
                 );
             }
         }
-        b'R' => {
+        ShortcutAction::RotateCw => {
             let step = state
                 .editor
                 .session
@@ -608,7 +852,7 @@ fn handle_edit_bare_letter(
                     });
             }
         }
-        b'F' => {
+        ShortcutAction::FocusSelection => {
             let ids = state.editor.session.selection.ordered_ids().to_vec();
             state
                 .editor
@@ -618,53 +862,21 @@ fn handle_edit_bare_letter(
     }
 }
 
-fn apply_view_letter_hotkey(state: &mut WindowState, key: u8) {
+#[cfg(any(debug_assertions, feature = "debug-compare"))]
+fn apply_dev_view_letter_hotkey(state: &mut WindowState, key: u8) -> bool {
     match key {
-        b'L' => {
-            state.options.light_level = (state.options.light_level + 1) % 6;
-        }
-        b'F' => {
-            state.options.show_furniture = !state.options.show_furniture;
-        }
-        b'P' => {
-            state.options.enable_point_lights = !state.options.enable_point_lights;
-        }
-        b'G' => {
-            state.options.enable_gtao = !state.options.enable_gtao;
-        }
-        b'H' => {
-            state.options.enable_shadows = !state.options.enable_shadows;
-        }
-        b'J' => {
-            state.options.enable_vfx = !state.options.enable_vfx;
-        }
-        b'K' => {
-            state.options.enable_lightshafts = !state.options.enable_lightshafts;
-        }
-        b'U' => {
-            state.options.enable_auto_exposure = !state.options.enable_auto_exposure;
-        }
-        b'B' => {
-            state.options.enable_bloom = !state.options.enable_bloom;
-        }
-        b'X' => {
-            state.options.enable_fxaa = !state.options.enable_fxaa;
-        }
-        b'V' => {
-            state.options.enable_taa = !state.options.enable_taa;
-        }
-        b'O' => {
-            state.options.enable_omni_shadows = !state.options.enable_omni_shadows;
-        }
-        b'T' => {
-            const PRESETS: [f32; 4] = [12.0, 17.5, 0.0, 7.0];
-            let idx = PRESETS
-                .iter()
-                .position(|&h| (h - state.options.eorzea_hour).abs() < 0.6)
-                .map(|i| (i + 1) % PRESETS.len())
-                .unwrap_or(0);
-            state.options.eorzea_hour = PRESETS[idx];
-        }
-        _ => {}
+        b'F' => state.options.show_furniture = !state.options.show_furniture,
+        b'P' => state.options.enable_point_lights = !state.options.enable_point_lights,
+        b'G' => state.options.enable_gtao = !state.options.enable_gtao,
+        b'H' => state.options.enable_shadows = !state.options.enable_shadows,
+        b'J' => state.options.enable_vfx = !state.options.enable_vfx,
+        b'K' => state.options.enable_lightshafts = !state.options.enable_lightshafts,
+        b'U' => state.options.enable_auto_exposure = !state.options.enable_auto_exposure,
+        b'B' => state.options.enable_bloom = !state.options.enable_bloom,
+        b'X' => state.options.enable_fxaa = !state.options.enable_fxaa,
+        b'V' => state.options.enable_taa = !state.options.enable_taa,
+        b'O' => state.options.enable_omni_shadows = !state.options.enable_omni_shadows,
+        _ => return false,
     }
+    true
 }

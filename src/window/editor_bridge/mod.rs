@@ -221,6 +221,7 @@ impl EditorRuntime {
         ui_state.favorite_stains = settings.interface.favorite_stains.clone();
         ui_state.favorite_furniture = settings.interface.favorite_furniture.clone();
         ui_state.wheel_mode = settings.camera.wheel_mode;
+        ui_state.keybinds = settings.keybinds.clone();
         ui_state.set_recovery_prompt(recovery::prompt_for(&repo, &initial_preset.meta.id));
         let session = EditorSession::new(initial_preset);
         let design_repo = DesignRepository::open(repo.root());

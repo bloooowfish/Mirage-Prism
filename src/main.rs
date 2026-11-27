@@ -20,6 +20,7 @@ mod debug_compare;
 )]
 mod editor;
 mod i18n;
+mod keybinds;
 mod launch;
 mod renderer;
 mod scene;
