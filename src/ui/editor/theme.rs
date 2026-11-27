@@ -440,11 +440,14 @@ pub fn hairline(ui: &mut egui::Ui) {
 }
 
 pub fn paint_left_accent_bar(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let bar_w = 2.5_f32.min(rect.width());
+    let inset_x = 1.5_f32.min((rect.width() - bar_w).max(0.0));
+    let inset_y = f32::from(radius::CARD).min((rect.height() - 4.0).max(0.0) * 0.5);
     let bar = Rect::from_min_max(
-        rect.min,
-        Pos2::new((rect.min.x + 2.0).min(rect.max.x), rect.max.y),
+        Pos2::new(rect.min.x + inset_x, rect.min.y + inset_y),
+        Pos2::new(rect.min.x + inset_x + bar_w, rect.max.y - inset_y),
     );
-    painter.rect_filled(bar, CornerRadius::ZERO, color);
+    painter.rect_filled(bar, CornerRadius::same(2), color);
 }
 
 /// Inner inset between the segmented track and its segments.

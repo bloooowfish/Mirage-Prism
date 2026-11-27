@@ -636,7 +636,7 @@ fn draw_single_validation_card(
         "配置ルール違反",
     );
     let title_col = GLASS_DANGER;
-    let resp = Frame::new()
+    Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, stroke))
         .corner_radius(CornerRadius::same(radius::CARD))
@@ -664,7 +664,6 @@ fn draw_single_validation_card(
                 );
             }
         });
-    theme::paint_left_accent_bar(ui.painter(), resp.response.rect, title_col);
 }
 
 fn is_object_effectively_locked(
