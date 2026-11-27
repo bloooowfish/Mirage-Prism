@@ -287,6 +287,7 @@ pub(super) struct PassFrameScratch {
     pub(super) cb_light_draw_semi: ID3D11Buffer,
     pub(super) cb_fake_specular: ID3D11Buffer,
     pub(super) cb_dir_shadow: ID3D11Buffer,
+    pub(super) cb_csm_resolve: ID3D11Buffer,
     pub(super) cb_cloud_zero: ID3D11Buffer,
     pub(super) cb_shadow_proj: ID3D11Buffer,
     pub(super) cb_shadow_bias: ID3D11Buffer,
@@ -405,6 +406,7 @@ impl PassFrameScratch {
             )?,
             cb_fake_specular: create_dynamic_cb(device, 96)?,
             cb_dir_shadow: create_dynamic_cb(device, 128)?,
+            cb_csm_resolve: create_dynamic_cb(device, 224)?,
             cb_cloud_zero: create_immutable_buffer(device, &[0u8; 64], cb_bind, 0, 0)?,
             cb_shadow_proj: create_dynamic_cb(device, 64)?,
             cb_shadow_bias: create_immutable_buffer(

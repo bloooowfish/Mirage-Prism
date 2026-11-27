@@ -7,6 +7,7 @@ use windows::Win32::Graphics::Direct3D11::{
 use crate::renderer::gpu_cache::{CbRole, SysTexRole};
 
 pub(super) const SHADOW_MAP_SIZE: u32 = 2048;
+pub(super) const DIR_SHADOW_CASCADE_COUNT: usize = 3;
 
 /// Retail `ShadowManager` (`0x1402C3633` + `0x1402D3AB0`): `g_ShadowBiasParameter = [0.0, 0.05, 1.0, 0.0]`.
 pub const RETAIL_SHADOW_BIAS_PARAM: [f32; 4] = [0.0, 0.05, 1.0, 0.0];

@@ -107,6 +107,14 @@ pub(crate) fn local_shadow_two_sided(
     main_two_sided || (matches!(category, Main | MaterialChange) && shadow_selector == 0)
 }
 
+/// Returns true for `Flat` time-adjusted window lights that are currently inactive
+/// (nighttime or sun behind the window normal) and should neither bake nor claim shadow slots.
+pub(super) fn is_dormant_window_light(l: &SceneLight, env: &EvaluatedEnv) -> bool {
+    l.shape == SceneLightShape::Flat
+        && l.follows_directional_light
+        && (!env.is_day || compute_plane_skew(l, env).2 <= 0.001)
+}
+
 /// Excludes a furniture lamp's own geometry from its local shadow map so internal domes
 /// (e.g., Jellyfish `fun_b0_m0710a.mdl`) do not self-occlude their point light.
 pub fn should_exclude_self_shadow(light_owner: Option<u32>, inst_owner: Option<u32>) -> bool {

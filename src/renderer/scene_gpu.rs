@@ -79,7 +79,7 @@ pub(super) struct SceneGpuData {
     pub(super) territory_id: u16,
     pub(super) reflection_srv: ID3D11ShaderResourceView,
     pub(super) reflection_cube_srv: ID3D11ShaderResourceView,
-    pub(super) shadow_dsv: ID3D11DepthStencilView,
+    pub(super) shadow_dsvs: [ID3D11DepthStencilView; types::DIR_SHADOW_CASCADE_COUNT],
     pub(super) shadow_srv: ID3D11ShaderResourceView,
     pub(super) hiz: HiZOcclusion,
     pub(super) cached_dir_shadow: Option<CachedDirShadow>,

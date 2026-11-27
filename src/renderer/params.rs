@@ -1,7 +1,7 @@
 mod directional_shadow;
 pub(super) use directional_shadow::{
-    compute_shadow_focus_and_band, compute_shadow_matrices_from_focus,
-    pack_directional_shadow_param,
+    DirShadowContext, compute_directional_shadow_plan, compute_shadow_matrices_from_focus,
+    pack_csm_resolve_param, pack_directional_shadow_param,
 };
 
 use bytemuck::cast_slice;

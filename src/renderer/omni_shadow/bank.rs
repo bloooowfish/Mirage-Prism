@@ -1,6 +1,7 @@
 use super::refresh::RefreshQueue;
 use super::selection::{
-    assign_ranked, rank_visible_shadow_candidates, rank_visible_shadow_candidates_with_hysteresis,
+    assign_ranked_preserving_fading, rank_visible_shadow_candidates_for_env,
+    rank_visible_shadow_candidates_with_hysteresis,
 };
 use super::submission::ShadowWriter;
 use super::*;
@@ -190,6 +191,7 @@ pub(in crate::renderer) struct OmniShadowBank {
     spare: Vec<(TargetSpec, ShadowTexture)>,
     refresh: RefreshQueue,
     layout: [Option<(usize, usize)>; MAX_OMNI_SHADOWS],
+    has_deferred_candidates: bool,
     last_camera: Option<Vec3>,
     last_furniture: Option<bool>,
     last_plane_hour: Option<f32>,
@@ -210,6 +212,7 @@ impl OmniShadowBank {
             spare: Vec::new(),
             refresh: Default::default(),
             layout: [None; MAX_OMNI_SHADOWS],
+            has_deferred_candidates: false,
             last_camera: None,
             last_furniture: None,
             last_plane_hour: None,
@@ -244,6 +247,7 @@ impl OmniShadowBank {
                 self.slots[i].assignment = None;
                 self.retire_map(i);
                 self.layout[i] = None;
+                self.has_deferred_candidates = true;
             }
         }
     }
@@ -256,6 +260,7 @@ impl OmniShadowBank {
             self.layout[i] = None;
         }
         self.published.clear();
+        self.has_deferred_candidates = false;
         self.last_camera = None;
         self.last_furniture = None;
         self.last_plane_hour = None;
@@ -271,16 +276,68 @@ impl OmniShadowBank {
             .filter(|entry| entry.light_idx == owner)
     }
 
+    fn build_fading_locks(
+        &self,
+        scene: &ShadowScene<'_>,
+        ranked: &[usize],
+        allow_fade_out: bool,
+    ) -> [bool; MAX_OMNI_SHADOWS] {
+        let mut locks = [false; MAX_OMNI_SHADOWS];
+        if !allow_fade_out {
+            return locks;
+        }
+        for (i, slot) in self.slots.iter().enumerate() {
+            let Some(a) = slot.assignment else {
+                continue;
+            };
+            if a.fade >= 1.0
+                || ranked.contains(&a.light)
+                || slot.ready.as_ref().is_none_or(|r| r.light_idx != a.light)
+            {
+                continue;
+            }
+            if scene.lights.get(a.light).is_some_and(|l| {
+                l.visible
+                    && l.bg_shadow_enabled
+                    && (!l.from_furniture || scene.show_furniture)
+                    && !is_dormant_window_light(l, scene.env)
+            }) {
+                locks[i] = true;
+            }
+        }
+        locks
+    }
+
     pub fn update(&mut self, scene: ShadowScene<'_>, pass: &mut impl ShadowWriter) -> Result<()> {
         let full = self.last_furniture != Some(scene.show_furniture);
         let first = self.last_camera.is_none();
+        let plane_due = self
+            .last_plane_hour
+            .is_none_or(|h| (h - scene.hour).abs() >= 0.20)
+            || self.last_plane_day != Some(scene.env.is_day);
+        let has_fading_out = self
+            .slots
+            .iter()
+            .any(|s| s.assignment.is_some_and(|a| !a.selected));
         self.revision = self.revision.wrapping_add(1);
-        if full || self.last_camera != Some(scene.camera) || !scene.changes.lights.is_empty() {
+        if full
+            || plane_due
+            || self.last_camera != Some(scene.camera)
+            || !scene.changes.lights.is_empty()
+            || self.has_deferred_candidates
+            || has_fading_out
+        {
             let camera_jumped = self
                 .last_camera
                 .is_none_or(|prev| prev.distance_squared(scene.camera) > 2.5 * 2.5);
-            let ranked = if full || scene.synthetic || camera_jumped {
-                rank_visible_shadow_candidates(scene.lights, scene.camera, scene.show_furniture)
+            let allow_fade_out = !(full || scene.synthetic || camera_jumped);
+            let ranked = if !allow_fade_out {
+                rank_visible_shadow_candidates_for_env(
+                    scene.lights,
+                    scene.camera,
+                    scene.show_furniture,
+                    scene.env,
+                )
             } else {
                 let mut active_owners = [None; MAX_OMNI_SHADOWS];
                 let mut tier0_owners = [None; 4];
@@ -300,15 +357,16 @@ impl OmniShadowBank {
                     scene.show_furniture,
                     &active_owners,
                     &tier0_owners,
+                    Some(scene.env),
                 )
             };
             let owners = self.slots.each_ref().map(|s| s.assignment.map(|a| a.light));
-            self.layout = assign_ranked(&ranked, &owners);
+            let fading_locks = self.build_fading_locks(&scene, &ranked, allow_fade_out);
+            let (layout, deferred) =
+                assign_ranked_preserving_fading(&ranked, &owners, &fading_locks);
+            self.layout = layout;
+            self.has_deferred_candidates = deferred;
         }
-        let plane_due = self
-            .last_plane_hour
-            .is_none_or(|h| (h - scene.hour).abs() >= 0.20)
-            || self.last_plane_day != Some(scene.env.is_day);
         self.assign(&scene, first, full, plane_due);
         let budget = if full || scene.synthetic {
             MAX_OMNI_SHADOWS
@@ -395,7 +453,11 @@ impl OmniShadowBank {
                 a.tier = None;
                 a.selected = false;
                 a.fade = step_shadow_fade(a.fade, false, scene.dt);
-                if a.fade >= 1.0 || !l.visible || (l.from_furniture && !scene.show_furniture) {
+                if a.fade >= 1.0
+                    || !l.visible
+                    || (l.from_furniture && !scene.show_furniture)
+                    || is_dormant_window_light(l, scene.env)
+                {
                     self.slots[i].assignment = None;
                     self.retire_map(i);
                     continue;
@@ -435,10 +497,7 @@ impl OmniShadowBank {
     }
 
     fn check_active_slot_casters(&mut self, i: usize, l: &SceneLight, scene: &ShadowScene<'_>) {
-        let dormant_window = l.shape == SceneLightShape::Flat
-            && l.follows_directional_light
-            && (!scene.env.is_day || compute_plane_skew(l, scene.env).2 <= 0.001);
-        if dormant_window {
+        if is_dormant_window_light(l, scene.env) {
             return;
         }
         let static_retired = self.slots[i]

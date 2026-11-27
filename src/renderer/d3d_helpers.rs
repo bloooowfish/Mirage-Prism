@@ -4,8 +4,8 @@ pub(crate) use dxbc::{dxbc_ps_output_count, dxbc_ps_uses_discard};
 
 use anyhow::{Result, anyhow};
 use windows::Win32::Graphics::Direct3D::{
-    D3D11_SRV_DIMENSION_TEXTURE2D, D3D11_SRV_DIMENSION_TEXTURECUBE,
-    D3D11_SRV_DIMENSION_TEXTURECUBEARRAY,
+    D3D11_SRV_DIMENSION_TEXTURE2D, D3D11_SRV_DIMENSION_TEXTURE2DARRAY,
+    D3D11_SRV_DIMENSION_TEXTURECUBE, D3D11_SRV_DIMENSION_TEXTURECUBEARRAY,
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_DEPTH_STENCIL, D3D11_BIND_RENDER_TARGET,
@@ -16,16 +16,17 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_COMPARISON_LESS_EQUAL, D3D11_COMPARISON_NEVER, D3D11_COMPARISON_NOT_EQUAL,
     D3D11_CPU_ACCESS_READ, D3D11_CPU_ACCESS_WRITE, D3D11_CULL_MODE, D3D11_DEPTH_STENCIL_DESC,
     D3D11_DEPTH_STENCIL_VIEW_DESC, D3D11_DEPTH_STENCILOP_DESC, D3D11_DEPTH_WRITE_MASK_ALL,
-    D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_DSV_DIMENSION_TEXTURE2D, D3D11_FILL_MODE, D3D11_FILTER,
-    D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT, D3D11_MAP_WRITE_DISCARD,
-    D3D11_MAPPED_SUBRESOURCE, D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC,
-    D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_SAMPLER_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC,
-    D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_REPLACE, D3D11_STENCIL_OP_ZERO, D3D11_SUBRESOURCE_DATA,
-    D3D11_TEXTURE_ADDRESS_BORDER, D3D11_TEXTURE_ADDRESS_MODE, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_USAGE_IMMUTABLE, D3D11_USAGE_STAGING,
-    ID3D11BlendState, ID3D11Buffer, ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device,
-    ID3D11DeviceContext, ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState,
-    ID3D11ShaderResourceView, ID3D11Texture2D,
+    D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_DSV_DIMENSION_TEXTURE2D, D3D11_DSV_DIMENSION_TEXTURE2DARRAY,
+    D3D11_FILL_MODE, D3D11_FILTER, D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT,
+    D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE, D3D11_RASTERIZER_DESC,
+    D3D11_RENDER_TARGET_BLEND_DESC, D3D11_RESOURCE_MISC_TEXTURECUBE, D3D11_SAMPLER_DESC,
+    D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_REPLACE,
+    D3D11_STENCIL_OP_ZERO, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE_ADDRESS_BORDER,
+    D3D11_TEXTURE_ADDRESS_MODE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC,
+    D3D11_USAGE_IMMUTABLE, D3D11_USAGE_STAGING, ID3D11BlendState, ID3D11Buffer,
+    ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device, ID3D11DeviceContext,
+    ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
+    ID3D11Texture2D,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_D32_FLOAT,
@@ -112,12 +113,16 @@ pub(super) fn create_dynamic_cb(device: &ID3D11Device, byte_width: u32) -> Resul
 pub(super) fn create_shadow_depth_target(
     device: &ID3D11Device,
     size: u32,
-) -> Result<(ID3D11DepthStencilView, ID3D11ShaderResourceView)> {
+) -> Result<(
+    [ID3D11DepthStencilView; super::types::DIR_SHADOW_CASCADE_COUNT],
+    ID3D11ShaderResourceView,
+)> {
+    const CASCADES: usize = super::types::DIR_SHADOW_CASCADE_COUNT;
     let desc = D3D11_TEXTURE2D_DESC {
         Width: size,
         Height: size,
         MipLevels: 1,
-        ArraySize: 1,
+        ArraySize: CASCADES as u32,
         Format: DXGI_FORMAT_R32_TYPELESS,
         SampleDesc: DXGI_SAMPLE_DESC {
             Count: 1,
@@ -135,31 +140,43 @@ pub(super) fn create_shadow_depth_target(
     }
     let tex = tex.unwrap();
 
-    let mut dsv_desc = D3D11_DEPTH_STENCIL_VIEW_DESC {
-        Format: DXGI_FORMAT_D32_FLOAT,
-        ViewDimension: D3D11_DSV_DIMENSION_TEXTURE2D,
-        ..Default::default()
-    };
-    dsv_desc.Anonymous.Texture2D.MipSlice = 0;
-    let mut dsv = None;
-    // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
-    unsafe {
-        device.CreateDepthStencilView(&tex, Some(&dsv_desc), Some(&mut dsv))?;
+    let mut dsvs = Vec::with_capacity(CASCADES);
+    for i in 0..CASCADES {
+        let mut dsv_desc = D3D11_DEPTH_STENCIL_VIEW_DESC {
+            Format: DXGI_FORMAT_D32_FLOAT,
+            ViewDimension: D3D11_DSV_DIMENSION_TEXTURE2DARRAY,
+            ..Default::default()
+        };
+        dsv_desc.Anonymous.Texture2DArray.MipSlice = 0;
+        dsv_desc.Anonymous.Texture2DArray.FirstArraySlice = i as u32;
+        dsv_desc.Anonymous.Texture2DArray.ArraySize = 1;
+        let mut dsv = None;
+        // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
+        unsafe {
+            device.CreateDepthStencilView(&tex, Some(&dsv_desc), Some(&mut dsv))?;
+        }
+        dsvs.push(dsv.unwrap());
     }
+    let dsvs: [ID3D11DepthStencilView; CASCADES] = dsvs
+        .try_into()
+        .map_err(|_| anyhow!("unexpected directional shadow cascade DSV count"))?;
 
     let mut srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
         Format: DXGI_FORMAT_R32_FLOAT,
-        ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2D,
+        ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2DARRAY,
         ..Default::default()
     };
-    srv_desc.Anonymous.Texture2D.MipLevels = 1;
+    srv_desc.Anonymous.Texture2DArray.MostDetailedMip = 0;
+    srv_desc.Anonymous.Texture2DArray.MipLevels = 1;
+    srv_desc.Anonymous.Texture2DArray.FirstArraySlice = 0;
+    srv_desc.Anonymous.Texture2DArray.ArraySize = CASCADES as u32;
     let mut srv = None;
     // SAFETY: The source texture belongs to this device and stays alive throughout view creation.
     unsafe {
         device.CreateShaderResourceView(&tex, Some(&srv_desc), Some(&mut srv))?;
     }
 
-    Ok((dsv.unwrap(), srv.unwrap()))
+    Ok((dsvs, srv.unwrap()))
 }
 
 pub(super) fn create_shadow_cmp_sampler(device: &ID3D11Device) -> Result<ID3D11SamplerState> {

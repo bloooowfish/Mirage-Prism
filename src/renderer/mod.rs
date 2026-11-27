@@ -223,14 +223,19 @@ fn load_scene_cubemaps(
     }
 }
 
-pub(super) struct CachedDirShadow {
+#[derive(Clone, Copy)]
+pub(super) struct CachedDirShadowCascade {
     pub shadow_view: Mat4,
     pub shadow_proj: Mat4,
     pub focus: Vec3,
-    pub floor_band: u8,
+    pub ext: f32,
     pub key_dir: Vec3,
     pub show_furniture: bool,
     pub anim_epoch: u64,
+}
+
+pub(super) struct CachedDirShadow {
+    pub cascades: [Option<CachedDirShadowCascade>; types::DIR_SHADOW_CASCADE_COUNT],
 }
 
 impl Renderer {
@@ -299,7 +304,7 @@ impl Renderer {
         let water_caustics = WaterCausticsPipeline::new(&device, assets, width, height)?;
         load_timer.profile_mut().caustics_init_ms = load_timer.lap();
 
-        let (shadow_dsv, shadow_srv) = create_shadow_depth_target(&device, SHADOW_MAP_SIZE)?;
+        let (shadow_dsvs, shadow_srv) = create_shadow_depth_target(&device, SHADOW_MAP_SIZE)?;
         let mut initial_meta = Vec::new();
         let (mut batches, total_triangles) = self::batches::build_prepared_batches(
             &device,
@@ -390,7 +395,7 @@ impl Renderer {
                 reflection_srv,
                 reflection_cube_srv,
                 reflection_mapping,
-                shadow_dsv,
+                shadow_dsvs,
                 shadow_srv,
                 hiz,
                 cached_dir_shadow: None,

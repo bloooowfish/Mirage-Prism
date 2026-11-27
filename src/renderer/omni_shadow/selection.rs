@@ -1,6 +1,9 @@
 use glam::Vec3;
 
-use super::{MAX_LOCAL_SHADOW_DISTANCE, MAX_OMNI_SHADOWS, SHADOW_FADE_DURATION_SEC};
+use super::{
+    MAX_LOCAL_SHADOW_DISTANCE, MAX_OMNI_SHADOWS, SHADOW_FADE_DURATION_SEC, is_dormant_window_light,
+};
+use crate::assets::env::EvaluatedEnv;
 use crate::scene::{SceneLight, SceneLightShape};
 
 /// Computes signed distance from camera to a light's bounding volume for retail `ShadowManager` sorting.
@@ -49,12 +52,29 @@ pub fn rank_shadow_candidates(lights: &[SceneLight], cam_pos: Vec3) -> Vec<usize
     rank_visible_shadow_candidates(lights, cam_pos, true)
 }
 
+#[cfg(test)]
 pub(super) fn rank_visible_shadow_candidates(
     lights: &[SceneLight],
     cam_pos: Vec3,
     show_furniture: bool,
 ) -> Vec<usize> {
-    rank_visible_shadow_candidates_with_hysteresis(lights, cam_pos, show_furniture, &[], &[])
+    rank_visible_shadow_candidates_with_hysteresis(lights, cam_pos, show_furniture, &[], &[], None)
+}
+
+pub(super) fn rank_visible_shadow_candidates_for_env(
+    lights: &[SceneLight],
+    cam_pos: Vec3,
+    show_furniture: bool,
+    env: &EvaluatedEnv,
+) -> Vec<usize> {
+    rank_visible_shadow_candidates_with_hysteresis(
+        lights,
+        cam_pos,
+        show_furniture,
+        &[],
+        &[],
+        Some(env),
+    )
 }
 
 /// Ranks visible local-shadow candidates with optional boundary hysteresis for lights that already
@@ -66,12 +86,17 @@ pub(super) fn rank_visible_shadow_candidates_with_hysteresis(
     show_furniture: bool,
     prev_active: &[Option<usize>],
     prev_tier0: &[Option<usize>],
+    env: Option<&EvaluatedEnv>,
 ) -> Vec<usize> {
     let mut ranked: Vec<(usize, f32)> = lights
         .iter()
         .enumerate()
         .filter_map(|(idx, l)| {
-            if !l.visible || !l.bg_shadow_enabled || (l.from_furniture && !show_furniture) {
+            if !l.visible
+                || !l.bg_shadow_enabled
+                || (l.from_furniture && !show_furniture)
+                || env.is_some_and(|e| is_dormant_window_light(l, e))
+            {
                 return None;
             }
             if !matches!(
@@ -136,17 +161,20 @@ pub fn step_shadow_fade(current: f32, active: bool, dt_sec: f32) -> f32 {
     }
 }
 
-/// Match existing owners first so changes within the ranking only change shader channels.
-pub(super) fn assign_ranked(
+/// Match existing owners first, then assign newcomers while honoring any fading-out locks.
+/// Returns `(slot_layout, has_deferred_candidates)`.
+pub(super) fn assign_ranked_preserving_fading(
     ranked: &[usize],
     owners: &[Option<usize>; MAX_OMNI_SHADOWS],
-) -> [Option<(usize, usize)>; MAX_OMNI_SHADOWS] {
+    fading_locks: &[bool; MAX_OMNI_SHADOWS],
+) -> ([Option<(usize, usize)>; MAX_OMNI_SHADOWS], bool) {
     let mut slots = [None; MAX_OMNI_SHADOWS];
     for (rank, &light) in ranked.iter().enumerate() {
         if let Some(i) = owners.iter().position(|owner| *owner == Some(light)) {
             slots[i] = Some((light, rank));
         }
     }
+    let mut has_deferred = false;
     for (rank, &light) in ranked.iter().enumerate() {
         if owners.contains(&Some(light)) {
             continue;
@@ -154,13 +182,29 @@ pub(super) fn assign_ranked(
         let free = slots
             .iter()
             .enumerate()
-            .position(|(i, s)| s.is_none() && owners[i].is_none());
-        let i = free
-            .or_else(|| slots.iter().position(Option::is_none))
-            .expect("the ranked candidate list is capped to the slot count");
-        slots[i] = Some((light, rank));
+            .position(|(i, s)| s.is_none() && !fading_locks[i] && owners[i].is_none())
+            .or_else(|| {
+                slots
+                    .iter()
+                    .enumerate()
+                    .position(|(i, s)| s.is_none() && !fading_locks[i])
+            });
+        if let Some(i) = free {
+            slots[i] = Some((light, rank));
+        } else {
+            has_deferred = true;
+        }
     }
-    slots
+    (slots, has_deferred)
+}
+
+/// Match existing owners first so changes within the ranking only change shader channels.
+#[cfg(test)]
+pub(super) fn assign_ranked(
+    ranked: &[usize],
+    owners: &[Option<usize>; MAX_OMNI_SHADOWS],
+) -> [Option<(usize, usize)>; MAX_OMNI_SHADOWS] {
+    assign_ranked_preserving_fading(ranked, owners, &[false; MAX_OMNI_SHADOWS]).0
 }
 
 #[cfg(test)]
@@ -228,8 +272,14 @@ mod tests {
 
             let cam_left = Vec3::new(4.9, 0.0, 0.0);
             let cold = rank_visible_shadow_candidates(&lights, cam_left, true);
-            let cold_explicit =
-                rank_visible_shadow_candidates_with_hysteresis(&lights, cam_left, true, &[], &[]);
+            let cold_explicit = rank_visible_shadow_candidates_with_hysteresis(
+                &lights,
+                cam_left,
+                true,
+                &[],
+                &[],
+                None,
+            );
             assert_eq!(cold, cold_explicit);
             assert!(cold[..4].contains(&3));
             assert!(!cold[..4].contains(&4));
@@ -246,6 +296,7 @@ mod tests {
                 true,
                 &active,
                 &tier0,
+                None,
             );
             assert!(near_right[..4].contains(&3));
             assert!(!near_right[..4].contains(&4));
@@ -259,11 +310,59 @@ mod tests {
                 true,
                 &active,
                 &tier0,
+                None,
             );
             assert!(far_right[..4].contains(&4));
             assert!(!far_right[..4].contains(&3));
             assert!(far_right.contains(&20));
             assert!(!far_right.contains(&19));
+        }
+
+        pub(crate) fn fading_slot_locks_defer_newcomers_and_dormant_windows_skip_ranking() {
+            let owners: [Option<usize>; MAX_OMNI_SHADOWS] = std::array::from_fn(Some);
+            let mut locks = [false; MAX_OMNI_SHADOWS];
+            locks[19] = true;
+            let mut ranked: Vec<usize> = (0..19).collect();
+            ranked.push(20);
+
+            // While slot 19 holds a fading-out owner, newcomer 20 is deferred instead of snapping off 19.
+            let (layout, deferred) = assign_ranked_preserving_fading(&ranked, &owners, &locks);
+            assert!(deferred);
+            assert!(layout[19].is_none());
+
+            // If light 19 re-enters the top-20 while still fading, it reclaims its own locked slot.
+            let reclaimed_ranked: Vec<usize> = (0..20).collect();
+            let (reclaimed, not_deferred) =
+                assign_ranked_preserving_fading(&reclaimed_ranked, &owners, &locks);
+            assert!(!not_deferred);
+            assert_eq!(reclaimed[19], Some((19, 19)));
+
+            // Dormant time-adjusted Flat windows must not rank at night or with back-facing sun.
+            let mut window = point_light(Vec3::ZERO, 10.0);
+            window.shape = SceneLightShape::Flat;
+            window.follows_directional_light = true;
+            window.world = Mat4::IDENTITY;
+
+            let mut env = crate::assets::env::ZoneEnvironment::default().evaluate(12.0);
+            env.is_day = true;
+            env.sun_dir = Vec3::NEG_Z; // ray_world = -sun_dir = +Z aligns with window +Z normal
+            assert_eq!(
+                rank_visible_shadow_candidates_for_env(&[window.clone()], Vec3::ZERO, true, &env),
+                vec![0]
+            );
+
+            env.sun_dir = Vec3::Z; // sun behind window (+Z => ray_world = -Z => cos = 0)
+            assert!(
+                rank_visible_shadow_candidates_for_env(&[window.clone()], Vec3::ZERO, true, &env)
+                    .is_empty()
+            );
+
+            env.sun_dir = Vec3::NEG_Z;
+            env.is_day = false;
+            assert!(
+                rank_visible_shadow_candidates_for_env(&[window], Vec3::ZERO, true, &env)
+                    .is_empty()
+            );
         }
     }
 }

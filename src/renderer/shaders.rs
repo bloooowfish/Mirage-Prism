@@ -76,30 +76,50 @@ pub struct ShaderCache {
     pub shadow_cutout_vs: ID3D11VertexShader,
     shadow_cutout_vs_bc: Vec<u8>,
     pub shadow_cutout_ps: ID3D11PixelShader,
+    pub dir_shadow_csm_vs: ID3D11VertexShader,
+    pub dir_shadow_csm_ps: ID3D11PixelShader,
     pub present_vs: ID3D11VertexShader,
     pub present_ps: ID3D11PixelShader,
 }
 
 impl ShaderCache {
     pub fn new(device: &ID3D11Device) -> Result<Self> {
-        let (shadow_vs_bc, shadow_cutout_vs_bc, shadow_cutout_ps_bc, pr_vs_bc, pr_ps_bc) =
-            std::thread::scope(|s| -> Result<_> {
-                let t0 = s.spawn(|| compile_hlsl(SHADOW_DEPTH_VS_HLSL, "VSMain", "vs_5_0"));
-                let t1 = s.spawn(|| compile_hlsl(SHADOW_CUTOUT_HLSL, "VSMain", "vs_5_0"));
-                let t2 = s.spawn(|| compile_hlsl(SHADOW_CUTOUT_HLSL, "PSMain", "ps_5_0"));
-                let t3 = s.spawn(|| compile_hlsl(PRESENT_HLSL, "VSMain", "vs_5_0"));
-                let pr_ps = compile_hlsl(PRESENT_HLSL, "PSMain", "ps_5_0")?;
-                let join =
-                    |h: std::thread::ScopedJoinHandle<'_, Result<Vec<u8>>>| -> Result<Vec<u8>> {
-                        h.join()
-                            .map_err(|_| anyhow!("HLSL compile worker panicked"))?
-                    };
-                Ok((join(t0)?, join(t1)?, join(t2)?, join(t3)?, pr_ps))
-            })?;
+        let (
+            shadow_vs_bc,
+            shadow_cutout_vs_bc,
+            shadow_cutout_ps_bc,
+            csm_vs_bc,
+            csm_ps_bc,
+            pr_vs_bc,
+            pr_ps_bc,
+        ) = std::thread::scope(|s| -> Result<_> {
+            let t0 = s.spawn(|| compile_hlsl(SHADOW_DEPTH_VS_HLSL, "VSMain", "vs_5_0"));
+            let t1 = s.spawn(|| compile_hlsl(SHADOW_CUTOUT_HLSL, "VSMain", "vs_5_0"));
+            let t2 = s.spawn(|| compile_hlsl(SHADOW_CUTOUT_HLSL, "PSMain", "ps_5_0"));
+            let t3 = s.spawn(|| compile_hlsl(DIR_SHADOW_CSM_HLSL, "VSMain", "vs_5_0"));
+            let t4 = s.spawn(|| compile_hlsl(DIR_SHADOW_CSM_HLSL, "PSMain", "ps_5_0"));
+            let t5 = s.spawn(|| compile_hlsl(PRESENT_HLSL, "VSMain", "vs_5_0"));
+            let pr_ps = compile_hlsl(PRESENT_HLSL, "PSMain", "ps_5_0")?;
+            let join = |h: std::thread::ScopedJoinHandle<'_, Result<Vec<u8>>>| -> Result<Vec<u8>> {
+                h.join()
+                    .map_err(|_| anyhow!("HLSL compile worker panicked"))?
+            };
+            Ok((
+                join(t0)?,
+                join(t1)?,
+                join(t2)?,
+                join(t3)?,
+                join(t4)?,
+                join(t5)?,
+                pr_ps,
+            ))
+        })?;
 
         let mut shadow_depth_vs = None;
         let mut shadow_cutout_vs = None;
         let mut shadow_cutout_ps = None;
+        let mut dir_shadow_csm_vs = None;
+        let mut dir_shadow_csm_ps = None;
         let mut present_vs = None;
         let mut present_ps = None;
         // SAFETY: The device reads the borrowed shader bytecode during creation; the output slot owns the returned COM reference.
@@ -107,6 +127,8 @@ impl ShaderCache {
             device.CreateVertexShader(&shadow_vs_bc, None, Some(&mut shadow_depth_vs))?;
             device.CreateVertexShader(&shadow_cutout_vs_bc, None, Some(&mut shadow_cutout_vs))?;
             device.CreatePixelShader(&shadow_cutout_ps_bc, None, Some(&mut shadow_cutout_ps))?;
+            device.CreateVertexShader(&csm_vs_bc, None, Some(&mut dir_shadow_csm_vs))?;
+            device.CreatePixelShader(&csm_ps_bc, None, Some(&mut dir_shadow_csm_ps))?;
             device.CreateVertexShader(&pr_vs_bc, None, Some(&mut present_vs))?;
             device.CreatePixelShader(&pr_ps_bc, None, Some(&mut present_ps))?;
         }
@@ -141,6 +163,8 @@ impl ShaderCache {
             shadow_cutout_vs: shadow_cutout_vs.unwrap(),
             shadow_cutout_vs_bc,
             shadow_cutout_ps: shadow_cutout_ps.unwrap(),
+            dir_shadow_csm_vs: dir_shadow_csm_vs.unwrap(),
+            dir_shadow_csm_ps: dir_shadow_csm_ps.unwrap(),
             present_vs: present_vs.unwrap(),
             present_ps: present_ps.unwrap(),
         })
@@ -836,6 +860,99 @@ void PSMain(ShadowCutoutOut i) {
     if (tColor0.Sample(sColor0, i.uv).a < 0.5) {
         discard;
     }
+}
+"#;
+
+const DIR_SHADOW_CSM_HLSL: &str = r#"
+cbuffer CommonParam : register(b0) {
+    float4 m_RenderTargetSize;
+    float4 m_ScreenPosToNdc;
+};
+
+cbuffer CameraParam : register(b1) {
+    float4 m_CameraPad[14];
+    row_major float4x4 m_InvProj;
+};
+
+cbuffer CsmResolveParam : register(b2) {
+    row_major float4x4 m_ShadowFromView[3];
+    float4 m_FadeParam;
+    float4 m_TexelSize;
+};
+
+Texture2D<float>      tDepth       : register(t0);
+Texture2DArray<float> tShadowArray : register(t1);
+SamplerComparisonState sShadowCmp  : register(s0);
+
+float4 VSMain(uint id : SV_VertexID) : SV_Position {
+    float2 p = float2((id == 1) ? 3.0 : -1.0, (id == 2) ? 3.0 : -1.0);
+    return float4(p, 0.5, 1.0);
+}
+
+float cascade_edge(float3 uvw) {
+    return max(max(abs(uvw.x - 0.5), abs(uvw.y - 0.5)), abs(uvw.z - 0.5));
+}
+
+float sample_cascade(uint idx, float3 uvw) {
+    float z = saturate(uvw.z);
+    float2 h = m_TexelSize.xy * 0.5;
+    float s = 0.0;
+    s += tShadowArray.SampleCmpLevelZero(sShadowCmp, float3(uvw.xy + float2(-h.x, -h.y), (float)idx), z);
+    s += tShadowArray.SampleCmpLevelZero(sShadowCmp, float3(uvw.xy + float2( h.x, -h.y), (float)idx), z);
+    s += tShadowArray.SampleCmpLevelZero(sShadowCmp, float3(uvw.xy + float2(-h.x,  h.y), (float)idx), z);
+    s += tShadowArray.SampleCmpLevelZero(sShadowCmp, float3(uvw.xy + float2( h.x,  h.y), (float)idx), z);
+    return s * 0.25;
+}
+
+float4 PSMain(float4 pos : SV_Position) : SV_Target {
+    float d = tDepth.Load(int3((int2)pos.xy, 0));
+    if (d <= 0.000001) {
+        return float4(1.0, 1.0, 1.0, 1.0);
+    }
+    float2 ndc = pos.xy * m_ScreenPosToNdc.xy + m_ScreenPosToNdc.zw;
+    float4 vh = mul(m_InvProj, float4(ndc, d, 1.0));
+    float3 view_pos = vh.xyz / vh.w;
+    float4 vp4 = float4(view_pos, 1.0);
+
+    float limit = 0.495;
+    float band = max(m_FadeParam.w, 0.0001);
+    uint count = (uint)m_FadeParam.z;
+
+    float shadow = 1.0;
+    float3 uvw0 = mul(m_ShadowFromView[0], vp4).xyz;
+    float e0 = cascade_edge(uvw0);
+    if (e0 < limit) {
+        shadow = sample_cascade(0, uvw0);
+        if (count > 1 && e0 > limit - band) {
+            float3 uvw1 = mul(m_ShadowFromView[1], vp4).xyz;
+            if (cascade_edge(uvw1) < limit) {
+                shadow = lerp(shadow, sample_cascade(1, uvw1), saturate((e0 - (limit - band)) / band));
+            }
+        }
+    } else if (count > 1) {
+        float3 uvw1 = mul(m_ShadowFromView[1], vp4).xyz;
+        float e1 = cascade_edge(uvw1);
+        if (e1 < limit) {
+            shadow = sample_cascade(1, uvw1);
+            if (count > 2 && e1 > limit - band) {
+                float3 uvw2 = mul(m_ShadowFromView[2], vp4).xyz;
+                if (cascade_edge(uvw2) < limit) {
+                    shadow = lerp(shadow, sample_cascade(2, uvw2), saturate((e1 - (limit - band)) / band));
+                }
+            }
+        } else if (count > 2) {
+            float3 uvw2 = mul(m_ShadowFromView[2], vp4).xyz;
+            if (cascade_edge(uvw2) < limit) {
+                shadow = sample_cascade(2, uvw2);
+            }
+        }
+    }
+
+    if (m_FadeParam.y > 0.0) {
+        float fade = saturate((-view_pos.z - m_FadeParam.x) * m_FadeParam.y);
+        shadow = lerp(shadow, 1.0, fade * fade);
+    }
+    return float4(shadow, shadow, shadow, shadow);
 }
 "#;
 

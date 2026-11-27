@@ -30,9 +30,6 @@ pub(super) struct NativePasses {
     pub viewpos_vs: ID3D11VertexShader,
     pub viewpos_ps: ID3D11PixelShader,
     pub viewpos_layout: ID3D11InputLayout,
-    pub dirshadow_vs: ID3D11VertexShader,
-    pub dirshadow_ps: ID3D11PixelShader,
-    pub dirshadow_layout: ID3D11InputLayout,
     pub dir_vs: ID3D11VertexShader,
     pub dir_ps: ID3D11PixelShader,
     pub dir_shadow_masked_ps: ID3D11PixelShader,
@@ -292,19 +289,6 @@ pub(super) fn create_native_passes(
         shaders.get_or_create_ps(device, "shader/sm5/shpk/createviewposition.shpk", 0)?;
     let viewpos_layout = create_pos3_layout(&vp_vs_bc)?;
 
-    shaders.load_shpk(assets, "directionalshadow.shpk")?;
-    let ds_vs_bc = shaders
-        .get_shpk("directionalshadow.shpk")
-        .unwrap()
-        .vertex_shaders[0]
-        .bytecode
-        .clone();
-    let dirshadow_vs =
-        shaders.get_or_create_vs(device, "shader/sm5/shpk/directionalshadow.shpk", 0)?;
-    let dirshadow_ps =
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/directionalshadow.shpk", 2)?;
-    let dirshadow_layout = create_pos3_layout(&ds_vs_bc)?;
-
     shaders.load_shpk(assets, "directionallighting.shpk")?;
     let dir_vs_bc = shaders
         .get_shpk("directionallighting.shpk")
@@ -496,9 +480,6 @@ pub(super) fn create_native_passes(
         viewpos_vs,
         viewpos_ps,
         viewpos_layout,
-        dirshadow_vs,
-        dirshadow_ps,
-        dirshadow_layout,
         dir_vs,
         dir_ps,
         dir_shadow_masked_ps,

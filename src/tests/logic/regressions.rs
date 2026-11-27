@@ -54,6 +54,7 @@ urgent_bakes_preempt_and_promote_deferred_caster_refreshes,
 suite!(
 ShadowSelection:
 cold_ranking_matches_zero_hysteresis_and_boundaries_resist_chatter,
+fading_slot_locks_defer_newcomers_and_dormant_windows_skip_ranking,
 );
 
 suite!(
