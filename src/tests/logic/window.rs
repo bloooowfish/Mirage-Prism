@@ -429,3 +429,136 @@ fn format_save_toast_flags_over_limit_across_languages() {
     assert!(msg_both.contains("실내 305 / 300"));
     assert!(msg_both.contains("실외 45 / 40"));
 }
+
+#[test]
+fn format_title_clean_release_omits_telemetry_and_preserves_dirty_and_hud_tags() {
+    use crate::window::arbitration::WorkspaceMode;
+    use crate::window::format_clean_title;
+
+    assert_eq!(
+        format_clean_title("My House", false, WorkspaceMode::Edit),
+        "Mirage Prism — My House"
+    );
+    assert_eq!(
+        format_clean_title("My House", true, WorkspaceMode::Edit),
+        "Mirage Prism — My House*"
+    );
+    assert_eq!(
+        format_clean_title("My House", false, WorkspaceMode::View),
+        "Mirage Prism — My House [HUD OFF]"
+    );
+
+    let dirty_view = format_clean_title("My House", true, WorkspaceMode::View);
+    assert_eq!(dirty_view, "Mirage Prism — My House* [HUD OFF]");
+    for forbidden in [
+        "FPS",
+        "ms)",
+        "items",
+        "draws=",
+        "UI_L=",
+        "ET=",
+        "cam=(",
+        "[BG 15 FPS]",
+        "[UNL]",
+        "[SPRINT]",
+        "[SYNC]",
+        "[WRITE]",
+        "[REF]",
+    ] {
+        assert!(
+            !dirty_view.contains(forbidden),
+            "clean title should not contain {forbidden}: {dirty_view}"
+        );
+    }
+}
+
+#[cfg(any(debug_assertions, feature = "debug-compare"))]
+#[test]
+fn format_title_debug_includes_telemetry_and_compare_tags() {
+    use crate::window::arbitration::WorkspaceMode;
+    use crate::window::{TitleTelemetry, format_debug_title};
+
+    let full = format_debug_title(
+        "Test House",
+        true,
+        WorkspaceMode::View,
+        &TitleTelemetry {
+            fps: 144.0,
+            ms: 6.94,
+            items_used: 12,
+            items_limit: 300,
+            draws: 87,
+            light_level: 2,
+            eorzea_hour: 17.5,
+            debug_mode: 2,
+            camera_pos: [1.5, 2.0, -3.5],
+            window_active: true,
+            limit_inactive_fps: true,
+            max_fps: 144,
+            sprint_active: true,
+            compare_sync_controlling: true,
+            compare_sync_enabled: true,
+            compare_write_control: true,
+            compare_overlay_active: true,
+        },
+    );
+    assert_eq!(
+        full,
+        "Mirage Prism — Test House* [HUD OFF] | 144.0 FPS (6.94 ms) | 12/300 items | draws=87 | UI_L=3 | ET=17:30 | 2:Albedo | cam=(1.5,2.0,-3.5) [144 FPS] [SPRINT] [SYNC] [WRITE] [REF]"
+    );
+
+    let bg = format_debug_title(
+        "Quiet",
+        false,
+        WorkspaceMode::Edit,
+        &TitleTelemetry {
+            fps: 15.0,
+            ms: 66.67,
+            items_used: 0,
+            items_limit: 400,
+            draws: 10,
+            light_level: 0,
+            eorzea_hour: 0.0,
+            debug_mode: 1,
+            camera_pos: [0.0, 1.0, 2.0],
+            window_active: false,
+            limit_inactive_fps: true,
+            max_fps: 0,
+            sprint_active: false,
+            compare_sync_controlling: false,
+            compare_sync_enabled: true,
+            compare_write_control: false,
+            compare_overlay_active: false,
+        },
+    );
+    assert_eq!(
+        bg,
+        "Mirage Prism — Quiet | 15.0 FPS (66.67 ms) | 0/400 items | draws=10 | UI_L=5 | ET=00:00 | 1:Lit | cam=(0.0,1.0,2.0) [BG 15 FPS] [SYNC-WAIT]"
+    );
+
+    let unl = format_debug_title(
+        "Unlimited",
+        false,
+        WorkspaceMode::Edit,
+        &TitleTelemetry {
+            fps: 240.0,
+            ms: 4.17,
+            items_used: 5,
+            items_limit: 40,
+            draws: 22,
+            light_level: 5,
+            eorzea_hour: 12.0,
+            debug_mode: 0,
+            camera_pos: [-1.0, 0.5, 4.0],
+            window_active: true,
+            limit_inactive_fps: true,
+            max_fps: 0,
+            sprint_active: false,
+            compare_sync_controlling: false,
+            compare_sync_enabled: false,
+            compare_write_control: false,
+            compare_overlay_active: false,
+        },
+    );
+    assert!(unl.ends_with("| UI_L=0 | ET=12:00 | Lit | cam=(-1.0,0.5,4.0) [UNL]"));
+}

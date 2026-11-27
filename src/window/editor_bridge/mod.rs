@@ -17,6 +17,7 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext;
 
 pub(super) use self::commands::CommandDispatchEnv;
+pub(super) use self::publication::restoring_scene_title;
 pub(super) use self::viewport::ViewportEnv;
 #[cfg(test)]
 pub(crate) use self::viewport::{
@@ -853,16 +854,19 @@ impl EditorRuntime {
     }
 
     pub(super) fn save_active_preset(&mut self) {
+        let lang = self.ui_state.ui_lang;
         if self.ui_state.recovery_prompt.is_some()
             && let Err(err) = self.repo.hold_recovery(&self.session.document.meta.id)
         {
-            self.show_warning_toast(format!(
-                "기존 복구본을 보존할 수 없어 저장을 중단했습니다: {err:#}"
+            eprintln!("[mirage-prism] hold_recovery before save failed: {err:#}");
+            self.show_warning_toast(lang.pick(
+                "기존 복구본을 보존할 수 없어 저장을 중단했습니다.",
+                "Save cancelled because the existing recovery file could not be preserved.",
+                "既存の復旧データを保持できないため、保存を中止しました。",
             ));
             return;
         }
         let now_unix = current_unix_seconds();
-        let lang = self.ui_state.ui_lang;
         let confirmed = self
             .gesture_checkpoint
             .as_mut()
@@ -1030,7 +1034,12 @@ impl EditorRuntime {
         if let Err(err) = payload.objects.iter().try_for_each(|obj| {
             self.validate_placement_row(payload.source_scope, obj.catalog_id, obj.item_id, assets)
         }) {
-            self.show_warning_toast(format!("{err:#}"));
+            eprintln!("[mirage-prism] clipboard paste validation failed: {err:#}");
+            self.show_warning_toast(self.ui_state.ui_lang.pick(
+                "클립보드 항목을 붙여넣을 수 없습니다.",
+                "Cannot paste clipboard items.",
+                "クリップボードの項目を貼り付けできません。",
+            ));
             return;
         }
         let now_ms = self.now_ms();

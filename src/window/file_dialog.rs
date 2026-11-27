@@ -38,7 +38,7 @@ impl ComInitGuard {
                 uninit_on_drop: false,
             })
         } else {
-            Err(anyhow!("CoInitializeEx 실패: {hr:?}"))
+            Err(anyhow!("CoInitializeEx failed: {hr:?}"))
         }
     }
 }

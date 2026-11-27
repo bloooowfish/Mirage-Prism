@@ -77,7 +77,7 @@ impl Drop for LockedGlobal {
 
 pub(crate) fn copy_text(hwnd: HWND, text: &str) -> Result<()> {
     if hwnd.is_invalid() {
-        return Err(anyhow!("창 핸들이 유효하지 않습니다"));
+        return Err(anyhow!("Invalid window handle"));
     }
     let memory = TextAllocation::new(text)?;
     // SAFETY: The caller owns this live window while the synchronous copy operation runs.
@@ -96,7 +96,7 @@ pub(crate) fn copy_text(hwnd: HWND, text: &str) -> Result<()> {
 
 pub(crate) fn read_text(hwnd: HWND) -> Result<Option<String>> {
     if hwnd.is_invalid() {
-        return Err(anyhow!("창 핸들이 유효하지 않습니다"));
+        return Err(anyhow!("Invalid window handle"));
     }
     // SAFETY: The caller owns this live window while the synchronous clipboard read runs.
     unsafe { OpenClipboard(Some(hwnd)) }.context("OpenClipboard")?;

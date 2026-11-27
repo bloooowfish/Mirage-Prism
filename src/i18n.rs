@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
 
 use crate::assets::exd_fast::ExhLang;
@@ -222,5 +224,107 @@ pub const fn shade_group_label(lang: UiLanguage, shade: u8) -> &'static str {
         9 => lang.pick("보라", "Purple", "紫系"),
         10 => lang.pick("특수 · 메탈릭", "Special / Metallic", "特殊・メタリック"),
         _ => lang.pick("기타", "Other", "その他"),
+    }
+}
+
+const HISTORY_LABELS: &[(&str, &str, &str)] = &[
+    ("Place furniture", "가구 배치", "家具を配置"),
+    ("Delete furniture", "가구 삭제", "家具を削除"),
+    ("Paste furniture", "가구 붙여넣기", "家具を貼り付け"),
+    (
+        "Place custom design",
+        "조합 가구 배치",
+        "カスタムデザインを配置",
+    ),
+    ("Move furniture", "가구 이동", "家具を移動"),
+    ("Rotate furniture", "가구 회전", "家具を回転"),
+    ("Align furniture", "가구 정렬", "家具を整列"),
+    ("Distribute furniture", "가구 균등 분배", "家具を均等配置"),
+    ("Mirror furniture", "가구 대칭", "家具を反転"),
+    ("Dye furniture", "가구 염색", "家具を染色"),
+    ("Group furniture", "가구 그룹화", "家具をグループ化"),
+    ("Ungroup furniture", "가구 그룹 해제", "家具のグループ解除"),
+    ("Update item state", "가구 상태 변경", "家具の状態を変更"),
+    ("Change interior fixtures", "실내 내장재 변경", "内装を変更"),
+    ("Change exterior fixtures", "실외 외장재 변경", "外装を変更"),
+    (
+        "Change exterior entrance",
+        "마당 입구 위치 변경",
+        "庭の入り口位置を変更",
+    ),
+    (
+        "Change exterior surroundings",
+        "주변 환경 변경",
+        "周辺環境を変更",
+    ),
+    (
+        "Change house size and reset layout",
+        "하우징 크기 변경 및 초기화",
+        "ハウスサイズ変更と初期化",
+    ),
+    (
+        "Change house layout",
+        "하우징 구조 변경",
+        "ハウス構造を変更",
+    ),
+    ("Adjust atmosphere", "분위기·조명 조정", "環境・照明を調整"),
+    ("Toggle visibility", "표시/숨김 전환", "表示/非表示を切替"),
+    ("Hide items", "가구 숨기기", "家具を非表示"),
+    ("Show items", "가구 보이기", "家具を表示"),
+    ("Toggle lock", "잠금 전환", "固定を切替"),
+    ("Lock items", "가구 잠금", "家具を固定"),
+    ("Unlock items", "가구 잠금 해제", "家具の固定を解除"),
+    ("Unhide all", "숨긴 가구 모두 표시", "非表示をすべて表示"),
+    ("Disable VFX", "VFX 이펙트 끄기", "VFXエフェクトをオフ"),
+    ("Enable VFX", "VFX 이펙트 켜기", "VFXエフェクトをオン"),
+    ("Ungroup", "그룹 해제", "グループ解除"),
+    (
+        "Toggle group visibility",
+        "그룹 표시/숨김 전환",
+        "グループ表示/非表示を切替",
+    ),
+    ("Toggle group lock", "그룹 잠금 전환", "グループ固定を切替"),
+    ("Set transform", "위치·회전 설정", "位置・回転を設定"),
+    ("Drop to floor", "바닥으로 내리기", "床に接地"),
+    ("Auto-attach to wall", "벽면 자동 부착", "壁面へ自動吸着"),
+    ("Transform furniture", "가구 변형", "家具を変形"),
+    ("Transform selection", "선택 항목 변형", "選択項目を変形"),
+];
+
+/// Localizes canonical English `UndoHistory` command labels for UI tooltips while keeping
+/// the underlying transaction labels unchanged. Falls back to `label` for unknown strings.
+pub fn localize_history_label<'a>(lang: UiLanguage, label: &'a str) -> Cow<'a, str> {
+    if lang == UiLanguage::En {
+        return Cow::Borrowed(label);
+    }
+    if let Some(&(en, ko, ja)) = HISTORY_LABELS.iter().find(|&&(en, _, _)| en == label) {
+        return Cow::Borrowed(lang.pick(ko, en, ja));
+    }
+    Cow::Borrowed(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn localize_history_label_covers_all_canonical_labels_in_all_languages() {
+        for &(canonical, expected_ko, expected_ja) in HISTORY_LABELS {
+            assert_eq!(localize_history_label(UiLanguage::En, canonical), canonical);
+            let ko = localize_history_label(UiLanguage::Ko, canonical);
+            assert_eq!(ko, expected_ko);
+            assert!(!ko.is_empty());
+            let ja = localize_history_label(UiLanguage::Ja, canonical);
+            assert_eq!(ja, expected_ja);
+            assert!(!ja.is_empty());
+        }
+    }
+
+    #[test]
+    fn localize_history_label_preserves_unknown_labels() {
+        let custom = "Custom test command";
+        for lang in UiLanguage::ALL {
+            assert_eq!(localize_history_label(lang, custom), custom);
+        }
     }
 }

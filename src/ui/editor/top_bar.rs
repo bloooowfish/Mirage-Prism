@@ -437,11 +437,17 @@ fn draw_history_buttons(
     );
     let undo_tip = hist
         .undo_label()
-        .map(|l| format!("{undo_prefix}: {l} (Ctrl+Z)"))
+        .map(|l| {
+            let localized = crate::i18n::localize_history_label(lang, l);
+            format!("{undo_prefix}: {localized} (Ctrl+Z)")
+        })
         .unwrap_or_else(|| undo_empty.to_owned());
     let redo_tip = hist
         .redo_label()
-        .map(|l| format!("{redo_prefix}: {l} (Ctrl+Y)"))
+        .map(|l| {
+            let localized = crate::i18n::localize_history_label(lang, l);
+            format!("{redo_prefix}: {localized} (Ctrl+Y)")
+        })
         .unwrap_or_else(|| redo_empty.to_owned());
     let btn_h = (font_size_px + 6.0).round().clamp(22.0, 28.0);
     let btn_size = Vec2::new((btn_h + 2.0).clamp(24.0, 30.0), btn_h);

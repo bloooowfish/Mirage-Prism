@@ -722,7 +722,10 @@ impl EditorRuntime {
         let applied = match &target {
             PlacementTarget::Design(design) => {
                 if let Err(err) = design.require_scope(scope) {
-                    self.show_warning_toast(format!("{err:#}"));
+                    eprintln!("[mirage-prism] design scope check failed: {err:#}");
+                    self.show_warning_toast(super::commands::design_zone_mismatch_toast(
+                        self.ui_state.ui_lang,
+                    ));
                     return;
                 }
                 let Some(transforms) = self.resolve_design_spawn_transforms(
@@ -769,7 +772,9 @@ impl EditorRuntime {
                 })
             }
             PlacementTarget::Furniture { .. } => {
-                self.show_warning_toast("가구의 영역이 바뀌었습니다.");
+                self.show_warning_toast(super::commands::furniture_zone_changed_toast(
+                    self.ui_state.ui_lang,
+                ));
                 return;
             }
         };

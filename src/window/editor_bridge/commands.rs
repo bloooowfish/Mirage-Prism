@@ -13,7 +13,7 @@ use crate::editor::delta::SceneDelta;
 use crate::editor::designs::build_design_from_objects;
 use crate::editor::document::{PlacedObject, PresetDocument, PresetId};
 use crate::editor::interchange::{
-    build_shopping_list, export_shopping_csv, export_shopping_markdown,
+    build_shopping_list, export_shopping_csv_for_lang, export_shopping_markdown_for_lang,
 };
 use crate::editor::picking::PickRay;
 use crate::editor::repo::current_unix_seconds;
@@ -308,12 +308,18 @@ impl EditorRuntime {
         item_id: u32,
         env: &mut CommandDispatchEnv<'_>,
     ) {
+        let lang = self.ui_state.ui_lang;
         if scope != self.session.active_scope() {
-            self.show_warning_toast("가구를 선택한 영역이 바뀌었습니다.");
+            self.show_warning_toast(furniture_zone_changed_toast(lang));
             return;
         }
         if let Err(err) = self.validate_placement_row(scope, catalog_id, item_id, env.assets) {
-            self.show_warning_toast(format!("{err:#}"));
+            eprintln!("[mirage-prism] placement validation failed: {err:#}");
+            self.show_warning_toast(lang.pick(
+                "선택한 가구를 배치할 수 없습니다.",
+                "Cannot place the selected furniture.",
+                "選択した家具を配置できません。",
+            ));
             return;
         }
         self.placement_target = Some(PlacementTarget::Furniture {
@@ -535,7 +541,8 @@ impl EditorRuntime {
                         )
                     })
                 }) {
-                    self.show_warning_toast(format!("{err:#}"));
+                    eprintln!("[mirage-prism] design validation failed: {err:#}");
+                    self.show_warning_toast(design_zone_mismatch_toast(lang));
                     return;
                 }
                 self.prewarm_radii_for_design(env.renderer, env.assets, scope, &design);
@@ -602,55 +609,18 @@ impl EditorRuntime {
             }
             EditorUiCommand::SavePreset => self.save_active_preset(),
             EditorUiCommand::SavePresetAs { new_name } => self.save_preset_as(new_name, now_unix),
-            EditorUiCommand::DuplicatePreset(id) => {
-                match self
-                    .repo
-                    .duplicate_with_catalog(&id, None, self.catalog.as_deref(), now_unix)
-                {
-                    Ok(dup) => self.show_toast(format!("복제 완료: {}", dup.meta.name)),
-                    Err(err) => self.show_toast(format!("복제 실패: {err}")),
-                }
-            }
+            EditorUiCommand::DuplicatePreset(id) => self.duplicate_preset_now(&id, now_unix),
             EditorUiCommand::RenamePreset { id, new_name } => {
                 self.rename_preset_now(&id, new_name, now_unix);
             }
-            EditorUiCommand::SoftDeletePreset(id) => match self.repo.soft_delete(&id, now_unix) {
-                Ok(entry) => {
-                    self.ui_state.invalidate_trash_cache();
-                    self.show_toast(format!("휴지통으로 이동: {}", entry.name));
-                }
-                Err(err) => self.show_toast(format!("삭제 실패: {err}")),
-            },
+            EditorUiCommand::SoftDeletePreset(id) => self.soft_delete_preset_now(&id, now_unix),
             EditorUiCommand::RestoreTrashEntry { size, file_name } => {
-                match self.repo.restore_from_trash_with_catalog(
-                    size,
-                    &file_name,
-                    self.catalog.as_deref(),
-                    now_unix,
-                ) {
-                    Ok(doc) => {
-                        self.ui_state.invalidate_trash_cache();
-                        self.show_toast(format!("복원 완료: {}", doc.meta.name));
-                    }
-                    Err(err) => self.show_toast(format!("복원 실패: {err}")),
-                }
+                self.restore_trash_entry_now(size, &file_name, now_unix);
             }
             EditorUiCommand::PurgeTrashEntry { size, file_name } => {
-                match self.repo.purge_trash(size, &file_name) {
-                    Ok(()) => {
-                        self.ui_state.invalidate_trash_cache();
-                        self.show_toast("영구 삭제 완료");
-                    }
-                    Err(err) => self.show_toast(format!("영구 삭제 실패: {err}")),
-                }
+                self.purge_trash_entry_now(size, &file_name);
             }
-            EditorUiCommand::EmptyTrash => match self.repo.empty_trash() {
-                Ok(n) => {
-                    self.ui_state.invalidate_trash_cache();
-                    self.show_toast(format!("휴지통 비움 ({n}개 삭제)"));
-                }
-                Err(err) => self.show_toast(format!("휴지통 비우기 실패: {err}")),
-            },
+            EditorUiCommand::EmptyTrash => self.empty_trash_now(),
             EditorUiCommand::ImportJsonFile => {
                 if self.session.is_dirty() {
                     self.ui_state
@@ -676,14 +646,7 @@ impl EditorRuntime {
                     self.restore_recovery(&id, env);
                 }
             }
-            EditorUiCommand::DiscardRecovery(id) => {
-                if let Err(err) = self.repo.discard_recovery(&id) {
-                    self.show_warning_toast(format!("복구본 삭제 실패: {err:#}"));
-                } else {
-                    self.ui_state
-                        .set_recovery_prompt(super::recovery::pending_prompt(&self.repo, &id));
-                }
-            }
+            EditorUiCommand::DiscardRecovery(id) => self.discard_recovery_now(&id),
             _ => {}
         }
     }
@@ -728,7 +691,126 @@ impl EditorRuntime {
         }
     }
 
+    fn duplicate_preset_now(&mut self, id: &PresetId, now_unix: u64) {
+        let lang = self.ui_state.ui_lang;
+        match self
+            .repo
+            .duplicate_with_catalog(id, None, self.catalog.as_deref(), now_unix)
+        {
+            Ok(dup) => {
+                let lbl = lang.pick("복제 완료", "Duplicated", "複製完了");
+                self.show_toast(format!("{lbl}: {}", dup.meta.name));
+            }
+            Err(err) => {
+                eprintln!("[mirage-prism] preset duplicate failed: {err:#}");
+                self.show_warning_toast(lang.pick(
+                    "프리셋을 복제하지 못했습니다.",
+                    "Failed to duplicate preset.",
+                    "プリセットを複製できませんでした。",
+                ));
+            }
+        }
+    }
+
+    fn soft_delete_preset_now(&mut self, id: &PresetId, now_unix: u64) {
+        let lang = self.ui_state.ui_lang;
+        match self.repo.soft_delete(id, now_unix) {
+            Ok(entry) => {
+                self.ui_state.invalidate_trash_cache();
+                let lbl = lang.pick("휴지통으로 이동", "Moved to Trash", "ゴミ箱へ移動");
+                self.show_toast(format!("{lbl}: {}", entry.name));
+            }
+            Err(err) => {
+                eprintln!("[mirage-prism] preset soft-delete failed: {err:#}");
+                self.show_warning_toast(lang.pick(
+                    "프리셋을 삭제하지 못했습니다.",
+                    "Failed to delete preset.",
+                    "プリセットを削除できませんでした。",
+                ));
+            }
+        }
+    }
+
+    fn restore_trash_entry_now(&mut self, size: HouseSize, file_name: &str, now_unix: u64) {
+        let lang = self.ui_state.ui_lang;
+        match self.repo.restore_from_trash_with_catalog(
+            size,
+            file_name,
+            self.catalog.as_deref(),
+            now_unix,
+        ) {
+            Ok(doc) => {
+                self.ui_state.invalidate_trash_cache();
+                let lbl = lang.pick("복원 완료", "Restored", "復元完了");
+                self.show_toast(format!("{lbl}: {}", doc.meta.name));
+            }
+            Err(err) => {
+                eprintln!("[mirage-prism] restore from trash failed: {err:#}");
+                self.show_warning_toast(lang.pick(
+                    "휴지통에서 복원하지 못했습니다.",
+                    "Failed to restore from Trash.",
+                    "ゴミ箱から復元できませんでした。",
+                ));
+            }
+        }
+    }
+
+    fn purge_trash_entry_now(&mut self, size: HouseSize, file_name: &str) {
+        let lang = self.ui_state.ui_lang;
+        match self.repo.purge_trash(size, file_name) {
+            Ok(()) => {
+                self.ui_state.invalidate_trash_cache();
+                self.show_toast(lang.pick(
+                    "영구 삭제 완료",
+                    "Permanently deleted.",
+                    "完全に削除しました。",
+                ));
+            }
+            Err(err) => {
+                eprintln!("[mirage-prism] purge trash failed: {err:#}");
+                self.show_warning_toast(lang.pick(
+                    "영구 삭제하지 못했습니다.",
+                    "Failed to permanently delete.",
+                    "完全に削除できませんでした。",
+                ));
+            }
+        }
+    }
+
+    fn empty_trash_now(&mut self) {
+        let lang = self.ui_state.ui_lang;
+        match self.repo.empty_trash() {
+            Ok(n) => {
+                self.ui_state.invalidate_trash_cache();
+                self.show_toast(trash_emptied_toast(lang, n));
+            }
+            Err(err) => {
+                eprintln!("[mirage-prism] empty trash failed: {err:#}");
+                self.show_warning_toast(lang.pick(
+                    "휴지통을 비우지 못했습니다.",
+                    "Failed to empty Trash.",
+                    "ゴミ箱を空にできませんでした。",
+                ));
+            }
+        }
+    }
+
+    fn discard_recovery_now(&mut self, id: &PresetId) {
+        if let Err(err) = self.repo.discard_recovery(id) {
+            eprintln!("[mirage-prism] discard recovery failed: {err:#}");
+            self.show_warning_toast(self.ui_state.ui_lang.pick(
+                "복구본을 삭제하지 못했습니다.",
+                "Failed to discard recovery.",
+                "復旧データを破棄できませんでした。",
+            ));
+        } else {
+            self.ui_state
+                .set_recovery_prompt(super::recovery::pending_prompt(&self.repo, id));
+        }
+    }
+
     fn rename_preset_now(&mut self, id: &PresetId, new_name: String, now_unix: u64) {
+        let lang = self.ui_state.ui_lang;
         let patch = crate::editor::repo::PresetMetadataPatch {
             name: new_name.clone(),
             description: self
@@ -750,9 +832,20 @@ impl EditorRuntime {
                 if self.session.document.meta.id == *id {
                     self.session.document.meta.name = new_name;
                 }
-                self.show_toast("이름이 변경되었습니다.");
+                self.show_toast(lang.pick(
+                    "프리셋 이름이 변경되었습니다.",
+                    "Preset renamed.",
+                    "プリセット名を変更しました。",
+                ));
             }
-            Err(err) => self.show_toast(format!("이름 변경 실패: {err}")),
+            Err(err) => {
+                eprintln!("[mirage-prism] rename preset failed: {err:#}");
+                self.show_warning_toast(lang.pick(
+                    "프리셋 이름을 변경하지 못했습니다.",
+                    "Failed to rename preset.",
+                    "プリセット名を変更できませんでした。",
+                ));
+            }
         }
     }
 
@@ -782,40 +875,65 @@ impl EditorRuntime {
                 }
                 self.activate_preset(doc, true, None, env);
             }
-            Err(err) => self.show_toast(format!("프리셋 생성 실패: {err}")),
+            Err(err) => {
+                eprintln!("[mirage-prism] create blank preset failed: {err:#}");
+                self.show_warning_toast(self.ui_state.ui_lang.pick(
+                    "새 프리셋을 만들지 못했습니다.",
+                    "Failed to create preset.",
+                    "プリセットを作成できませんでした。",
+                ));
+            }
         }
     }
 
     fn open_preset_now(&mut self, id: &PresetId, env: &mut CommandDispatchEnv<'_>) {
         match self.repo.resolve_existing_path(id) {
             Ok(path) => self.request_preset(&path, None, env),
-            Err(err) => self.show_warning_toast(format!("열기 실패: {err:#}")),
+            Err(err) => {
+                eprintln!("[mirage-prism] open preset failed: {err:#}");
+                self.show_warning_toast(self.ui_state.ui_lang.pick(
+                    "프리셋을 열지 못했습니다.",
+                    "Failed to open preset.",
+                    "プリセットを開けませんでした。",
+                ));
+            }
         }
     }
 
     fn import_json_now(&mut self, now_unix: u64, env: &mut CommandDispatchEnv<'_>) {
+        let lang = self.ui_state.ui_lang;
         let filters = [FileFilter {
-            label: "Housing Layout JSON (*.json)",
+            label: lang.pick(
+                "하우징 레이아웃 JSON (*.json)",
+                "Housing Layout JSON (*.json)",
+                "ハウジングレイアウト JSON (*.json)",
+            ),
             pattern: "*.json;*.mprism.json",
         }];
-        let Some(path) = open_file_dialog(
-            Some(env.hwnd),
+        let title = lang.pick(
             "프리셋 / MakePlace JSON 가져오기",
-            &filters,
-            None,
-        ) else {
+            "Import Preset / MakePlace JSON",
+            "プリセット / MakePlace JSON をインポート",
+        );
+        let Some(path) = open_file_dialog(Some(env.hwnd), title, &filters, None) else {
             return;
         };
         self.request_preset(&path, Some(now_unix), env);
     }
 
     fn export_json_file(&mut self, preset_id: Option<&PresetId>, hwnd: HWND) {
+        let lang = self.ui_state.ui_lang;
         let doc = match preset_id {
             Some(id) if *id != self.session.document.meta.id => {
                 match self.repo.load_with_catalog(id, self.catalog.as_deref()) {
                     Ok(d) => d,
                     Err(err) => {
-                        self.show_toast(format!("내보내기 실패: {err}"));
+                        eprintln!("[mirage-prism] export preset load failed: {err:#}");
+                        self.show_warning_toast(lang.pick(
+                            "내보낼 프리셋을 불러오지 못했습니다.",
+                            "Failed to load preset for export.",
+                            "エクスポートするプリセットを読み込めませんでした。",
+                        ));
                         return;
                     }
                 }
@@ -827,9 +945,14 @@ impl EditorRuntime {
             label: "MakePlace / Mirage Prism JSON (*.json)",
             pattern: "*.json",
         }];
+        let title = lang.pick(
+            "프리셋 / MakePlace JSON 내보내기",
+            "Export Preset / MakePlace JSON",
+            "プリセット / MakePlace JSON をエクスポート",
+        );
         let Some(dst) = save_file_dialog(
             Some(hwnd),
-            "프리셋 / MakePlace JSON 내보내기",
+            title,
             &filters,
             Some("json"),
             Some(&default_name),
@@ -841,12 +964,23 @@ impl EditorRuntime {
             .repo
             .export_json_file_with_catalog(&doc, self.catalog.as_deref(), &dst)
         {
-            Ok(()) => self.show_toast(format!("내보내기 완료: {}", dst.display())),
-            Err(err) => self.show_toast(format!("내보내기 실패: {err}")),
+            Ok(()) => {
+                let lbl = lang.pick("내보내기 완료", "Exported", "エクスポート完了");
+                self.show_toast(format!("{lbl}: {}", dst.display()));
+            }
+            Err(err) => {
+                eprintln!("[mirage-prism] export json failed: {err:#}");
+                self.show_warning_toast(lang.pick(
+                    "JSON을 내보내지 못했습니다.",
+                    "Failed to export JSON.",
+                    "JSON をエクスポートできませんでした。",
+                ));
+            }
         }
     }
 
     fn export_shopping_list(&mut self, format: ShoppingListFormat, hwnd: HWND) {
+        let lang = self.ui_state.ui_lang;
         let scope = self.session.active_scope();
         let list = build_shopping_list(&self.session.document, scope);
         let catalog = self.catalog.clone();
@@ -855,31 +989,26 @@ impl EditorRuntime {
                 .as_deref()
                 .and_then(|c| c.furniture_by_catalog(scope, catalog_id))
                 .map(|e| e.name.clone())
-                .unwrap_or_else(|| format!("Catalog #{catalog_id} (Item {item_id})"))
+                .unwrap_or_else(|| shopping_fallback_item_name(lang, catalog_id, item_id))
         };
         let resolve_stain = |stain_id: u8| -> String {
             if stain_id == 0 {
-                return "None".to_owned();
+                return lang.pick("염색 없음", "None", "染色なし").to_owned();
             }
             catalog
                 .as_deref()
                 .and_then(|c| c.stain_by_id(stain_id))
                 .map(|s| s.name.clone())
-                .unwrap_or_else(|| format!("Stain #{stain_id}"))
+                .unwrap_or_else(|| shopping_fallback_stain_name(lang, stain_id))
         };
-        let (ext, filter_label, pattern, text) = match format {
-            ShoppingListFormat::Csv => (
-                "csv",
-                "CSV Shopping List (*.csv)",
-                "*.csv",
-                export_shopping_csv(&list, resolve_item, resolve_stain),
-            ),
-            ShoppingListFormat::Markdown => (
-                "md",
-                "Markdown Shopping List (*.md)",
-                "*.md",
-                export_shopping_markdown(&list, resolve_item, resolve_stain),
-            ),
+        let (ext, filter_label, pattern, title) = shopping_dialog_meta(lang, format);
+        let text = match format {
+            ShoppingListFormat::Csv => {
+                export_shopping_csv_for_lang(&list, lang, resolve_item, resolve_stain)
+            }
+            ShoppingListFormat::Markdown => {
+                export_shopping_markdown_for_lang(&list, lang, resolve_item, resolve_stain)
+            }
         };
         let default_name = format!("{}-shopping.{ext}", self.session.document.meta.id.as_str());
         let filters = [FileFilter {
@@ -888,7 +1017,7 @@ impl EditorRuntime {
         }];
         let Some(dst) = save_file_dialog(
             Some(hwnd),
-            "쇼핑 리스트 내보내기",
+            title,
             &filters,
             Some(ext),
             Some(&default_name),
@@ -897,8 +1026,22 @@ impl EditorRuntime {
             return;
         };
         match std::fs::write(&dst, text) {
-            Ok(()) => self.show_toast(format!("쇼핑 리스트 저장: {}", dst.display())),
-            Err(err) => self.show_toast(format!("쇼핑 리스트 저장 실패: {err}")),
+            Ok(()) => {
+                let lbl = lang.pick(
+                    "쇼핑 리스트 저장",
+                    "Saved shopping list",
+                    "買物リストを保存",
+                );
+                self.show_toast(format!("{lbl}: {}", dst.display()));
+            }
+            Err(err) => {
+                eprintln!("[mirage-prism] shopping list write failed: {err:#}");
+                self.show_warning_toast(lang.pick(
+                    "쇼핑 리스트를 저장하지 못했습니다.",
+                    "Failed to save shopping list.",
+                    "買物リストを保存できませんでした。",
+                ));
+            }
         }
     }
 
@@ -1939,6 +2082,79 @@ fn format_delete_toast(lang: UiLanguage, deleted: usize, skipped: usize) -> Opti
     }
 }
 
+pub(super) fn furniture_zone_changed_toast(lang: UiLanguage) -> &'static str {
+    lang.pick(
+        "가구를 선택한 영역이 바뀌었습니다.",
+        "Active zone changed; cannot place this furniture.",
+        "編集エリアが変更されたため、この家具を配置できません。",
+    )
+}
+
+pub(super) fn design_zone_mismatch_toast(lang: UiLanguage) -> &'static str {
+    lang.pick(
+        "현재 영역에서 이 디자인을 배치할 수 없습니다.",
+        "Cannot place this design in the current zone.",
+        "現在のエリアではこのデザインを配置できません。",
+    )
+}
+
+fn trash_emptied_toast(lang: UiLanguage, count: usize) -> String {
+    match lang {
+        UiLanguage::Ko => format!("휴지통 비움 ({count}개 삭제)"),
+        UiLanguage::En => format!("Emptied Trash ({count} deleted)"),
+        UiLanguage::Ja => format!("ゴミ箱を空にしました ({count}件削除)"),
+    }
+}
+
+fn shopping_fallback_item_name(lang: UiLanguage, catalog_id: u16, item_id: u32) -> String {
+    match lang {
+        UiLanguage::Ko => format!("카탈로그 #{catalog_id} (아이템 {item_id})"),
+        UiLanguage::En => format!("Catalog #{catalog_id} (Item {item_id})"),
+        UiLanguage::Ja => format!("カタログ #{catalog_id} (アイテム {item_id})"),
+    }
+}
+
+fn shopping_fallback_stain_name(lang: UiLanguage, stain_id: u8) -> String {
+    match lang {
+        UiLanguage::Ko => format!("염료 #{stain_id}"),
+        UiLanguage::En => format!("Stain #{stain_id}"),
+        UiLanguage::Ja => format!("カララント #{stain_id}"),
+    }
+}
+
+fn shopping_dialog_meta(
+    lang: UiLanguage,
+    format: ShoppingListFormat,
+) -> (&'static str, &'static str, &'static str, &'static str) {
+    let title = lang.pick(
+        "쇼핑 리스트 내보내기",
+        "Export Shopping List",
+        "買物リストをエクスポート",
+    );
+    match format {
+        ShoppingListFormat::Csv => (
+            "csv",
+            lang.pick(
+                "CSV 쇼핑 리스트 (*.csv)",
+                "CSV Shopping List (*.csv)",
+                "CSV 買物リスト (*.csv)",
+            ),
+            "*.csv",
+            title,
+        ),
+        ShoppingListFormat::Markdown => (
+            "md",
+            lang.pick(
+                "Markdown 쇼핑 리스트 (*.md)",
+                "Markdown Shopping List (*.md)",
+                "Markdown 買物リスト (*.md)",
+            ),
+            "*.md",
+            title,
+        ),
+    }
+}
+
 pub(super) fn reposition_camera_for_scope(camera: &mut Camera, scope: ZoneScope, size: HouseSize) {
     let fov_y_rad = camera.fov_y_rad;
     let move_speed = camera.move_speed;
@@ -2069,5 +2285,39 @@ mod tests {
         let (w_ja, is_w_ja) = format_delete_toast(UiLanguage::Ja, d2, s2).unwrap();
         assert!(is_w_ja);
         assert_eq!(w_ja, "固定中の1件は削除されませんでした。");
+    }
+
+    #[test]
+    fn localized_command_toasts_and_shopping_helpers_cover_all_languages() {
+        for lang in UiLanguage::ALL {
+            assert!(!furniture_zone_changed_toast(lang).is_empty());
+            assert!(!design_zone_mismatch_toast(lang).is_empty());
+            let emptied = trash_emptied_toast(lang, 3);
+            assert!(emptied.contains('3'));
+            let item = shopping_fallback_item_name(lang, 12, 345);
+            assert!(item.contains("12") && item.contains("345"));
+            let stain = shopping_fallback_stain_name(lang, 7);
+            assert!(stain.contains('7'));
+            let (csv_ext, csv_filter, csv_pat, csv_title) =
+                shopping_dialog_meta(lang, ShoppingListFormat::Csv);
+            assert_eq!((csv_ext, csv_pat), ("csv", "*.csv"));
+            assert!(!csv_filter.is_empty() && !csv_title.is_empty());
+            let (md_ext, md_filter, md_pat, md_title) =
+                shopping_dialog_meta(lang, ShoppingListFormat::Markdown);
+            assert_eq!((md_ext, md_pat), ("md", "*.md"));
+            assert!(!md_filter.is_empty() && !md_title.is_empty());
+        }
+        assert_eq!(
+            trash_emptied_toast(UiLanguage::Ko, 2),
+            "휴지통 비움 (2개 삭제)"
+        );
+        assert_eq!(
+            trash_emptied_toast(UiLanguage::En, 2),
+            "Emptied Trash (2 deleted)"
+        );
+        assert_eq!(
+            trash_emptied_toast(UiLanguage::Ja, 2),
+            "ゴミ箱を空にしました (2件削除)"
+        );
     }
 }

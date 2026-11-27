@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use crate::catalog::HousingCatalog;
 use crate::editor::document::PresetDocument;
 use crate::editor::makeplace::{decode_preset_json as decode_mp_or_legacy, encode_makeplace_json};
+use crate::i18n::UiLanguage;
 use crate::scene::ids::ZoneScope;
 
 /// Decodes preset JSON bytes saved in UTF-8 (with or without BOM) or UTF-16LE/BE
@@ -135,13 +136,29 @@ pub fn export_shopping_csv(
     resolve_item_name: impl Fn(u16, u32) -> String,
     resolve_stain_name: impl Fn(u8) -> String,
 ) -> String {
-    let mut out = String::from("kind,id,item_id,stain_id,name,stain_name,count\n");
+    export_shopping_csv_for_lang(list, UiLanguage::En, resolve_item_name, resolve_stain_name)
+}
+
+pub fn export_shopping_csv_for_lang(
+    list: &ShoppingList,
+    lang: UiLanguage,
+    resolve_item_name: impl Fn(u16, u32) -> String,
+    resolve_stain_name: impl Fn(u8) -> String,
+) -> String {
+    let header = lang.pick(
+        "구분,카탈로그_ID,아이템_ID,염색_ID,이름,염색명,수량\n",
+        "kind,id,item_id,stain_id,name,stain_name,count\n",
+        "種別,カタログID,アイテムID,染色ID,名前,染色名,数量\n",
+    );
+    let furniture_kind = lang.pick("가구", "furniture", "家具");
+    let dye_kind = lang.pick("염료", "dye", "カララント");
+    let mut out = String::from(header);
     for row in &list.items {
         let name = csv_escape(&resolve_item_name(row.catalog_id, row.item_id));
         let stain_name = csv_escape(&resolve_stain_name(row.stain));
         let _ = writeln!(
             out,
-            "furniture,{},{},{},{name},{stain_name},{}",
+            "{furniture_kind},{},{},{},{name},{stain_name},{}",
             row.catalog_id, row.item_id, row.stain, row.count
         );
     }
@@ -149,7 +166,7 @@ pub fn export_shopping_csv(
         let stain_name = csv_escape(&resolve_stain_name(stain));
         let _ = writeln!(
             out,
-            "dye,{stain},0,{stain},{stain_name},{stain_name},{count}"
+            "{dye_kind},{stain},0,{stain},{stain_name},{stain_name},{count}"
         );
     }
     out
@@ -160,11 +177,26 @@ pub fn export_shopping_markdown(
     resolve_item_name: impl Fn(u16, u32) -> String,
     resolve_stain_name: impl Fn(u8) -> String,
 ) -> String {
-    let mut out = format!(
-        "# {} — Shopping List ({:?})\n\n",
-        list.preset_name, list.scope
-    );
-    out.push_str("## Furniture\n| Item | Stain | Count |\n|---|---|---:|\n");
+    export_shopping_markdown_for_lang(list, UiLanguage::En, resolve_item_name, resolve_stain_name)
+}
+
+pub fn export_shopping_markdown_for_lang(
+    list: &ShoppingList,
+    lang: UiLanguage,
+    resolve_item_name: impl Fn(u16, u32) -> String,
+    resolve_stain_name: impl Fn(u8) -> String,
+) -> String {
+    let title_label = lang.pick("쇼핑 리스트", "Shopping List", "買物リスト");
+    let scope_label = match list.scope {
+        ZoneScope::Interior => lang.pick("실내", "Interior", "室内"),
+        ZoneScope::Exterior => lang.pick("실외", "Exterior", "庭"),
+    };
+    let mut out = format!("# {} — {title_label} ({scope_label})\n\n", list.preset_name);
+    out.push_str(lang.pick(
+        "## 가구\n| 가구 | 염색 | 수량 |\n|---|---|---:|\n",
+        "## Furniture\n| Item | Stain | Count |\n|---|---|---:|\n",
+        "## 家具\n| 家具 | 染色 | 数量 |\n|---|---|---:|\n",
+    ));
     for row in &list.items {
         let name = resolve_item_name(row.catalog_id, row.item_id);
         let stain = if row.stain == 0 {
@@ -175,7 +207,11 @@ pub fn export_shopping_markdown(
         let _ = writeln!(out, "| {name} | {stain} | {} |", row.count);
     }
     if !list.stains.is_empty() {
-        out.push_str("\n## Dyes\n| Dye | Count |\n|---|---:|\n");
+        out.push_str(lang.pick(
+            "\n## 염료\n| 염료 | 수량 |\n|---|---:|\n",
+            "\n## Dyes\n| Dye | Count |\n|---|---:|\n",
+            "\n## カララント\n| カララント | 数量 |\n|---|---:|\n",
+        ));
         for (&stain, &count) in &list.stains {
             let _ = writeln!(out, "| {} | {count} |", resolve_stain_name(stain));
         }
@@ -188,5 +224,89 @@ fn csv_escape(s: &str) -> String {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
         s.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_list(scope: ZoneScope) -> ShoppingList {
+        let mut stains = BTreeMap::new();
+        stains.insert(5, 2);
+        ShoppingList {
+            preset_name: "Tea House".to_owned(),
+            scope,
+            items: vec![
+                ShoppingItemRow {
+                    catalog_id: 10,
+                    item_id: 100,
+                    stain: 0,
+                    count: 1,
+                },
+                ShoppingItemRow {
+                    catalog_id: 10,
+                    item_id: 100,
+                    stain: 5,
+                    count: 2,
+                },
+            ],
+            stains,
+        }
+    }
+
+    #[test]
+    fn shopping_csv_delegates_to_english_and_localizes_ko_ja() {
+        let list = sample_list(ZoneScope::Interior);
+        let item = |cat: u16, _item: u32| format!("Item, #{cat}");
+        let stain = |s: u8| {
+            if s == 0 {
+                "None".to_owned()
+            } else {
+                format!("Dye {s}")
+            }
+        };
+
+        let default_csv = export_shopping_csv(&list, item, stain);
+        let en_csv = export_shopping_csv_for_lang(&list, UiLanguage::En, item, stain);
+        assert_eq!(default_csv, en_csv);
+        assert!(en_csv.starts_with("kind,id,item_id,stain_id,name,stain_name,count\n"));
+        assert!(en_csv.contains("furniture,10,100,5,\"Item, #10\",Dye 5,2"));
+        assert!(en_csv.contains("dye,5,0,5,Dye 5,Dye 5,2"));
+
+        let ko_csv = export_shopping_csv_for_lang(&list, UiLanguage::Ko, item, stain);
+        assert!(ko_csv.starts_with("구분,카탈로그_ID,아이템_ID,염색_ID,이름,염색명,수량\n"));
+        assert!(ko_csv.contains("가구,10,100,5,\"Item, #10\",Dye 5,2"));
+        assert!(ko_csv.contains("염료,5,0,5,Dye 5,Dye 5,2"));
+
+        let ja_csv = export_shopping_csv_for_lang(&list, UiLanguage::Ja, item, stain);
+        assert!(ja_csv.starts_with("種別,カタログID,アイテムID,染色ID,名前,染色名,数量\n"));
+        assert!(ja_csv.contains("家具,10,100,5,\"Item, #10\",Dye 5,2"));
+        assert!(ja_csv.contains("カララント,5,0,5,Dye 5,Dye 5,2"));
+    }
+
+    #[test]
+    fn shopping_markdown_delegates_to_english_and_localizes_ko_ja() {
+        let int_list = sample_list(ZoneScope::Interior);
+        let ext_list = sample_list(ZoneScope::Exterior);
+        let item = |cat: u16, _item: u32| format!("Item #{cat}");
+        let stain = |s: u8| format!("Dye {s}");
+
+        let default_md = export_shopping_markdown(&int_list, item, stain);
+        let en_md = export_shopping_markdown_for_lang(&int_list, UiLanguage::En, item, stain);
+        assert_eq!(default_md, en_md);
+        assert!(en_md.contains("# Tea House — Shopping List (Interior)"));
+        assert!(en_md.contains("## Furniture\n| Item | Stain | Count |"));
+        assert!(en_md.contains("\n## Dyes\n| Dye | Count |"));
+
+        let ko_md = export_shopping_markdown_for_lang(&int_list, UiLanguage::Ko, item, stain);
+        assert!(ko_md.contains("# Tea House — 쇼핑 리스트 (실내)"));
+        assert!(ko_md.contains("## 가구\n| 가구 | 염색 | 수량 |"));
+        assert!(ko_md.contains("\n## 염료\n| 염료 | 수량 |"));
+
+        let ja_md = export_shopping_markdown_for_lang(&ext_list, UiLanguage::Ja, item, stain);
+        assert!(ja_md.contains("# Tea House — 買物リスト (庭)"));
+        assert!(ja_md.contains("## 家具\n| 家具 | 染色 | 数量 |"));
+        assert!(ja_md.contains("\n## カララント\n| カララント | 数量 |"));
     }
 }

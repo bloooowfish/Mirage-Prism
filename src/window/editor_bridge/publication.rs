@@ -4,10 +4,35 @@ use crate::editor::EditorSession;
 use crate::editor::command::EditOp;
 use crate::editor::delta::SceneDelta;
 use crate::editor::document::Transform3D;
+use crate::i18n::UiLanguage;
 use crate::renderer::{RenderOptions, Renderer};
 use crate::scene::ids::ObjectId;
 use anyhow::Result;
 use std::time::{Duration, Instant};
+
+pub(in crate::window) fn restoring_scene_title(lang: UiLanguage) -> &'static str {
+    lang.pick(
+        "Mirage Prism — 마지막 확정 씬 복구 중",
+        "Mirage Prism — restoring the last confirmed scene",
+        "Mirage Prism — 最後に確定したシーンを復元中",
+    )
+}
+
+fn restore_confirmed_scene_toast(lang: UiLanguage, restored_immediately: bool) -> &'static str {
+    if restored_immediately {
+        lang.pick(
+            "씬 업데이트에 실패하여 마지막 확정 씬으로 되돌렸습니다.",
+            "Scene update failed; restored the last confirmed scene.",
+            "シーンの更新に失敗したため、最後に確定したシーンに戻しました。",
+        )
+    } else {
+        lang.pick(
+            "씬 업데이트에 실패했습니다. 마지막 확정 씬을 복원하는 중...",
+            "Scene update failed. Restoring the last confirmed scene...",
+            "シーンの更新に失敗しました。最後に確定したシーンを復元中...",
+        )
+    }
+}
 
 impl EditorRuntime {
     pub(in crate::window) fn scene_ready(&self) -> bool {
@@ -28,7 +53,12 @@ impl EditorRuntime {
         let deltas = match edit(&mut proposed) {
             Ok(deltas) => deltas,
             Err(error) => {
-                self.show_warning_toast(format!("{error:#}"));
+                eprintln!("[mirage-prism] edit rejected: {error:#}");
+                self.show_warning_toast(self.ui_state.ui_lang.pick(
+                    "편집을 적용하지 못했습니다.",
+                    "Could not apply edit.",
+                    "編集を適用できませんでした。",
+                ));
                 return false;
             }
         };
@@ -68,7 +98,12 @@ impl EditorRuntime {
         {
             let mut session = self.session.clone();
             if let Err(err) = session.set_atmosphere(next, merge, self.now_ms()) {
-                self.show_warning_toast(format!("Atmosphere edit failed: {err:#}"));
+                eprintln!("[mirage-prism] atmosphere edit failed: {err:#}");
+                self.show_warning_toast(self.ui_state.ui_lang.pick(
+                    "환경 설정을 변경하지 못했습니다.",
+                    "Atmosphere edit failed.",
+                    "環境設定を変更できませんでした。",
+                ));
                 return false;
             }
             proposed = Some(session);
@@ -100,7 +135,12 @@ impl EditorRuntime {
         if crate::renderer::live_edit::is_scene_state_uncertain(&error) {
             self.device_lost(error);
         } else {
-            self.show_warning_toast(format!("Scene update failed: {error:#}"));
+            eprintln!("[mirage-prism] scene update failed: {error:#}");
+            self.show_warning_toast(self.ui_state.ui_lang.pick(
+                "씬 업데이트에 실패했습니다.",
+                "Scene update failed.",
+                "シーンの更新に失敗しました。",
+            ));
         }
     }
 
@@ -111,20 +151,26 @@ impl EditorRuntime {
         error: anyhow::Error,
     ) {
         let input = self.preview.scene_input(&self.session.document, true);
-        let message = match renderer.rebuild_shell(assets, &input) {
+        let restored_immediately = match renderer.rebuild_shell(assets, &input) {
             Ok(()) => {
+                eprintln!(
+                    "[mirage-prism] scene update failed (restored confirmed scene): {error:#}"
+                );
                 self.recovery = None;
-                format!("Scene update failed: {error:#}")
+                true
             }
             Err(restore) => {
+                eprintln!(
+                    "[mirage-prism] scene update failed: {error:#}; restore confirmed scene failed: {restore:#}"
+                );
                 self.schedule_recovery(&restore, Instant::now() + Duration::from_millis(500));
-                format!(
-                    "Scene update failed: {error:#}. Restoring the confirmed scene: {restore:#}"
-                )
+                false
             }
         };
-        eprintln!("[mirage-prism] {message}");
-        self.show_warning_toast(message);
+        self.show_warning_toast(restore_confirmed_scene_toast(
+            self.ui_state.ui_lang,
+            restored_immediately,
+        ));
     }
 
     pub(in crate::window) fn retry_scene_if_due(
@@ -143,11 +189,20 @@ impl EditorRuntime {
         match renderer.rebuild_shell(assets, &input) {
             Ok(()) => {
                 self.recovery = None;
-                self.show_toast("Restored the last confirmed scene.");
+                self.show_toast(self.ui_state.ui_lang.pick(
+                    "마지막 확정 씬을 복구했습니다.",
+                    "Restored the last confirmed scene.",
+                    "最後に確定したシーンを復元しました。",
+                ));
             }
             Err(err) => {
+                eprintln!("[mirage-prism] waiting to restore confirmed scene: {err:#}");
                 self.schedule_recovery(&err, now + Duration::from_secs(2));
-                self.show_warning_toast(format!("Waiting to restore the confirmed scene: {err:#}"));
+                self.show_warning_toast(self.ui_state.ui_lang.pick(
+                    "마지막 확정 씬 복원을 다시 시도하는 중...",
+                    "Waiting to restore the confirmed scene...",
+                    "確定済みシーンの復元を再試行しています...",
+                ));
             }
         }
     }
@@ -166,7 +221,11 @@ impl EditorRuntime {
         self.restore_gesture_checkpoint();
         eprintln!("[mirage-prism] graphics device unavailable: {error:#}");
         self.recovery = Some(SceneRecovery::ReplaceDevice(Instant::now()));
-        self.show_warning_toast(format!("Graphics device unavailable: {error:#}"));
+        self.show_warning_toast(self.ui_state.ui_lang.pick(
+            "그래픽 장치를 사용할 수 없습니다. 복구를 시도합니다.",
+            "Graphics device unavailable. Attempting recovery.",
+            "グラフィックスデバイスを利用できません。復元を試行します。",
+        ));
     }
 
     pub(super) fn begin_transform(
@@ -260,5 +319,23 @@ impl EditorRuntime {
         self.arbitrator
             .handle(crate::window::arbitration::ArbitrationEvent::CaptureLost);
         self.arbitrator.scene_changed();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restoring_title_and_recovery_toasts_cover_all_languages() {
+        for lang in UiLanguage::ALL {
+            let title = restoring_scene_title(lang);
+            assert!(title.starts_with("Mirage Prism — "));
+            let immediate = restore_confirmed_scene_toast(lang, true);
+            let deferred = restore_confirmed_scene_toast(lang, false);
+            assert!(!immediate.is_empty());
+            assert!(!deferred.is_empty());
+            assert_ne!(immediate, deferred);
+        }
     }
 }

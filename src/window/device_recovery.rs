@@ -66,16 +66,23 @@ pub(super) fn retry(
     match replace_device(state, window, renderer, assets) {
         Ok(()) => {
             state.editor.recovery = None;
-            state
-                .editor
-                .show_toast("Restored the graphics device and confirmed scene.");
+            let lang = state.editor.ui_state.ui_lang;
+            state.editor.show_toast(lang.pick(
+                "그래픽 장치와 마지막 확정 씬을 복구했습니다.",
+                "Restored the graphics device and confirmed scene.",
+                "グラフィックスデバイスと確定済みシーンを復元しました。",
+            ));
         }
         Err(error) => {
+            eprintln!("[mirage-prism] graphics device recovery failed: {error:#}");
             state.editor.recovery =
                 Some(SceneRecovery::ReplaceDevice(now + Duration::from_secs(2)));
-            state
-                .editor
-                .show_warning_toast(format!("Graphics device recovery failed: {error:#}"));
+            let lang = state.editor.ui_state.ui_lang;
+            state.editor.show_warning_toast(lang.pick(
+                "그래픽 장치 복구에 실패했습니다.",
+                "Graphics device recovery failed.",
+                "グラフィックスデバイスの復元に失敗しました。",
+            ));
         }
     }
 }

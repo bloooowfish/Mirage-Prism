@@ -58,13 +58,19 @@ impl EditorRuntime {
                 "プリセット一覧の更新に失敗しました",
             )
         };
-        self.show_warning_toast(format!("{message}: {error}"));
+        eprintln!("[mirage-prism] preset index warning: {error}");
+        self.show_warning_toast(message);
         true
     }
 
     pub(super) fn restore_recovery(&mut self, id: &PresetId, env: &mut CommandDispatchEnv<'_>) {
         if let Err(err) = self.try_restore_recovery(id, env) {
-            self.show_warning_toast(format!("복구본 처리 실패: {err:#}"));
+            eprintln!("[mirage-prism] restore recovery failed: {err:#}");
+            self.show_warning_toast(self.ui_state.ui_lang.pick(
+                "복구본을 불러오지 못했습니다.",
+                "Failed to restore recovery.",
+                "復旧データを読み込めませんでした。",
+            ));
         }
     }
 

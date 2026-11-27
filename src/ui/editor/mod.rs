@@ -63,6 +63,8 @@ pub const MAX_FONT_SIZE_PX: f32 = 20.0;
 pub const PANEL_FONT_SCALE: f32 = 0.86;
 pub const FONT_SIZE_PRESETS: [f32; 4] = [12.0, 14.0, 16.0, 18.0];
 pub const DEFAULT_UI_SCALE_OVERRIDE: Option<f32> = None;
+// `options_modal.rs` replaces the `None` label with the localized `Auto` label at render time;
+// keep `(None, "자동")` intact for existing UI VM tests.
 pub const UI_SCALE_PRESETS: [(Option<f32>, &str); 6] = [
     (None, "자동"),
     (Some(1.0), "100%"),
@@ -314,15 +316,23 @@ pub struct NewPresetModalState {
     pub renovation_row_id: u16,
 }
 
-impl Default for NewPresetModalState {
-    fn default() -> Self {
+impl NewPresetModalState {
+    pub fn for_lang(lang: UiLanguage) -> Self {
         Self {
             open: false,
-            name: "새 프리셋".to_owned(),
+            name: lang
+                .pick("새 프리셋", "New Preset", "新規プリセット")
+                .to_owned(),
             size: HouseSize::Large,
             district: HousingDistrict::LavenderBeds,
             renovation_row_id: 0,
         }
+    }
+}
+
+impl Default for NewPresetModalState {
+    fn default() -> Self {
+        Self::for_lang(UiLanguage::default())
     }
 }
 
@@ -508,8 +518,9 @@ impl EditorUiState {
     }
 
     pub fn new() -> Self {
+        let ui_lang = detect_system_ui_language();
         Self {
-            ui_lang: detect_system_ui_language(),
+            ui_lang,
             effective_ui_scale: 1.0,
             wheel_mode: WheelMode::FlySpeed,
             bottom_tab: BottomDockTab::Catalog,
@@ -537,7 +548,7 @@ impl EditorUiState {
             outliner: OutlinerDrawerState::default(),
             fixtures: FixturesDrawerState::default(),
             inspector: InspectorPanelState::default(),
-            new_preset_modal: NewPresetModalState::default(),
+            new_preset_modal: NewPresetModalState::for_lang(ui_lang),
             save_as_modal: SaveAsModalState::default(),
             unsaved_prompt: None,
             recovery_prompt: None,

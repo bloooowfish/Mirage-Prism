@@ -38,6 +38,10 @@ use self::editor_bridge::EditorRuntime;
 pub(crate) use self::editor_bridge::{
     apply_shell_click_to_ui_state, classify_shell_click_hit, format_save_toast, step_fly_speed_half,
 };
+#[cfg(test)]
+pub(crate) use self::title::format_clean_title;
+#[cfg(all(test, any(debug_assertions, feature = "debug-compare")))]
+pub(crate) use self::title::{TitleTelemetry, format_debug_title};
 pub(crate) use input::SprintState;
 use native::NativeWindow;
 
@@ -267,7 +271,8 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         device_recovery::retry(&mut state, &window, &mut renderer, &mut assets, frame_start);
         state.editor.tick(&mut assets);
         if !state.editor.scene_ready() {
-            window.title("Mirage Prism — restoring the last confirmed scene".to_owned());
+            let title = editor_bridge::restoring_scene_title(state.editor.ui_state.ui_lang);
+            window.title(title.to_owned());
             std::thread::sleep(std::time::Duration::from_millis(40));
             continue;
         }
@@ -296,9 +301,12 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         }
         if let Err(err) = maybe_persist_settings(&mut state, &window, false) {
             eprintln!("[mirage-prism] settings save failed: {err:#}");
-            state
-                .editor
-                .show_warning_toast(format!("Settings save failed: {err}"));
+            let msg = state.editor.ui_state.ui_lang.pick(
+                "설정을 저장하지 못했습니다.",
+                "Failed to save settings.",
+                "設定を保存できませんでした。",
+            );
+            state.editor.show_warning_toast(msg);
         }
         if state.quit || window.messages.closing.get() {
             break;

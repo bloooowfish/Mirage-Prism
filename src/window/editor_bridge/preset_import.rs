@@ -2,6 +2,7 @@ use super::{CommandDispatchEnv, EditorRuntime};
 use crate::catalog::{CatalogLoadState, HousingCatalog};
 use crate::editor::document::PresetId;
 use crate::editor::makeplace::PresetInput;
+use crate::i18n::UiLanguage;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -12,6 +13,27 @@ pub(super) struct PendingPreset {
     import_at: Option<u64>,
 }
 
+#[derive(Debug)]
+enum TakeReadyError {
+    OriginChanged,
+    CatalogFailed(String),
+}
+
+fn pending_error_toast(lang: UiLanguage, err: &TakeReadyError) -> &'static str {
+    match err {
+        TakeReadyError::OriginChanged => lang.pick(
+            "편집 중인 프리셋이 바뀌어 불러오기를 취소했습니다.",
+            "Cancelled loading because the active preset changed.",
+            "編集中のプリセットが変更されたため、読み込みを中止しました。",
+        ),
+        TakeReadyError::CatalogFailed(_) => lang.pick(
+            "카탈로그를 불러올 수 없어 프리셋을 열지 못했습니다.",
+            "Could not open the preset because the catalog failed to load.",
+            "カタログを読み込めないため、プリセットを開けませんでした。",
+        ),
+    }
+}
+
 /// The single slot is the generation token. A new request replaces the old source, and taking
 /// it on Ready or failure consumes that generation exactly once.
 fn take_ready(
@@ -20,19 +42,20 @@ fn take_ready(
     revision: u64,
     state: &CatalogLoadState,
     installed: Option<&Arc<HousingCatalog>>,
-) -> anyhow::Result<Option<PendingPreset>> {
+) -> Result<Option<PendingPreset>, TakeReadyError> {
     let Some(request) = slot else { return Ok(None) };
     if &request.origin != origin || request.revision != revision {
         *slot = None;
-        anyhow::bail!("편집 중인 프리셋이 바뀌어 불러오기를 취소했습니다.");
+        return Err(TakeReadyError::OriginChanged);
     }
     match state {
         CatalogLoadState::Ready(ready) if installed.is_some_and(|cat| Arc::ptr_eq(ready, cat)) => {
             Ok(slot.take())
         }
         CatalogLoadState::Failed(reason) => {
+            let reason = reason.clone();
             *slot = None;
-            anyhow::bail!("카탈로그를 불러올 수 없어 프리셋을 열지 못했습니다: {reason}")
+            Err(TakeReadyError::CatalogFailed(reason))
         }
         _ => Ok(None),
     }
@@ -45,7 +68,11 @@ impl EditorRuntime {
 
     pub(in crate::window) fn cancel_pending_preset(&mut self) -> bool {
         if self.pending_preset.take().is_some() {
-            self.show_toast("프리셋 불러오기를 취소했습니다.");
+            self.show_toast(self.ui_state.ui_lang.pick(
+                "프리셋 불러오기를 취소했습니다.",
+                "Cancelled preset loading.",
+                "プリセットの読み込みを中止しました。",
+            ));
             return true;
         }
         false
@@ -59,7 +86,14 @@ impl EditorRuntime {
     ) {
         self.pending_preset = None;
         match PresetInput::read(path) {
-            Err(err) => self.show_warning_toast(format!("프리셋 읽기 실패: {err:#}")),
+            Err(err) => {
+                eprintln!("[mirage-prism] preset read failed: {err:#}");
+                self.show_warning_toast(self.ui_state.ui_lang.pick(
+                    "프리셋 파일을 읽지 못했습니다.",
+                    "Failed to read preset file.",
+                    "プリセットファイルを読み込めませんでした。",
+                ));
+            }
             Ok(source) if !source.requires_catalog() => self.finish_preset(source, import_at, env),
             Ok(source) => {
                 self.pending_preset = Some(PendingPreset {
@@ -70,9 +104,11 @@ impl EditorRuntime {
                 });
                 self.poll_pending_preset(env);
                 if self.has_pending_preset() {
-                    self.show_toast(
+                    self.show_toast(self.ui_state.ui_lang.pick(
                         "가구 카탈로그를 기다리는 중입니다. Esc 키로 취소할 수 있습니다.",
-                    );
+                        "Waiting for the furniture catalog... Press Esc to cancel.",
+                        "家具カタログの読み込みを待っています。Escキーで中止できます。",
+                    ));
                 }
             }
         }
@@ -88,7 +124,12 @@ impl EditorRuntime {
         ) {
             Ok(Some(request)) => self.finish_preset(request.source, request.import_at, env),
             Ok(None) => {}
-            Err(err) => self.show_warning_toast(format!("{err:#}")),
+            Err(err) => {
+                if let TakeReadyError::CatalogFailed(reason) = &err {
+                    eprintln!("[mirage-prism] catalog load failed while opening preset: {reason}");
+                }
+                self.show_warning_toast(pending_error_toast(self.ui_state.ui_lang, &err));
+            }
         }
     }
 
@@ -102,7 +143,14 @@ impl EditorRuntime {
             Ok(doc) => {
                 self.activate_preset(doc, true, import_at, env);
             }
-            Err(err) => self.show_warning_toast(format!("프리셋 불러오기 실패: {err:#}")),
+            Err(err) => {
+                eprintln!("[mirage-prism] preset resolve failed: {err:#}");
+                self.show_warning_toast(self.ui_state.ui_lang.pick(
+                    "프리셋을 불러오지 못했습니다.",
+                    "Failed to load preset.",
+                    "プリセットを読み込めませんでした。",
+                ));
+            }
         }
     }
 }
@@ -178,5 +226,19 @@ mod tests {
             .is_err()
         );
         assert!(slot.is_none());
+    }
+
+    #[test]
+    fn pending_error_toast_localizes_all_variants_without_leaking_internal_reason() {
+        let origin_err = TakeReadyError::OriginChanged;
+        let catalog_err = TakeReadyError::CatalogFailed("raw internal sqpack trace".into());
+        for lang in UiLanguage::ALL {
+            let origin_msg = pending_error_toast(lang, &origin_err);
+            let catalog_msg = pending_error_toast(lang, &catalog_err);
+            assert!(!origin_msg.is_empty());
+            assert!(!catalog_msg.is_empty());
+            assert_ne!(origin_msg, catalog_msg);
+            assert!(!catalog_msg.contains("raw internal sqpack trace"));
+        }
     }
 }
