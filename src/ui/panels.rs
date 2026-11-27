@@ -1,9 +1,11 @@
 use crate::assets::env::WeatherCatalog;
 use crate::i18n::UiLanguage;
+#[cfg(any(debug_assertions, feature = "debug-compare"))]
 use crate::renderer::camera::Camera;
 use crate::renderer::{OutputLutMode, RenderOptions};
 use crate::scene::ids::ZoneScope;
 
+#[cfg(any(debug_assertions, feature = "debug-compare"))]
 use super::UiRenderContext;
 use super::editor::theme;
 
@@ -28,14 +30,20 @@ pub(crate) struct SyncUiLocks {
 
 #[derive(Clone, Copy)]
 pub(crate) struct RenderDrawerFrame<'a> {
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
     pub fps: f32,
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
     pub frame_ms: f32,
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
     pub draw_calls: usize,
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
     pub triangles: usize,
     pub weather_catalog: &'a WeatherCatalog,
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
     pub sprint_active: bool,
 }
 
+#[cfg(any(debug_assertions, feature = "debug-compare"))]
 impl<'a> RenderDrawerFrame<'a> {
     pub(crate) fn from_ui_context(frame: &'a UiRenderContext<'a>) -> Self {
         Self {
@@ -51,6 +59,7 @@ impl<'a> RenderDrawerFrame<'a> {
 
 pub(crate) struct RenderDrawerArgs<'a> {
     pub frame: RenderDrawerFrame<'a>,
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
     pub camera: &'a Camera,
     pub options: &'a mut RenderOptions,
     pub active_scope: ZoneScope,
@@ -60,8 +69,11 @@ pub(crate) struct RenderDrawerArgs<'a> {
 
 pub(crate) fn draw_render_drawer(ui: &mut egui::Ui, args: &mut RenderDrawerArgs<'_>) {
     let lang = args.ui_lang;
-    draw_header_stats(ui, args.frame, args.camera, lang);
-    theme::hairline(ui);
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    {
+        draw_header_stats(ui, args.frame, args.camera, lang);
+        theme::hairline(ui);
+    }
     egui::CollapsingHeader::new(lang.pick(
         "조명 · 시간 · 날씨",
         "Lighting, Time & Weather",
@@ -80,9 +92,9 @@ pub(crate) fn draw_render_drawer(ui: &mut egui::Ui, args: &mut RenderDrawerArgs<
         );
     });
     egui::CollapsingHeader::new(lang.pick(
-        "카메라 효과 · 색각 보정",
-        "Camera FX & Colorblind Filter",
-        "カメラ効果・色覚補正",
+        "카메라 효과 · 색각 보정 설정",
+        "Camera FX & Color Filtering",
+        "カメラ効果・色覚多様性設定",
     ))
     .id_salt("mp_render_fx_hdr")
     .default_open(false)
@@ -176,6 +188,7 @@ fn draw_labeled_slider(ui: &mut egui::Ui, label: &str, slider: egui::Slider<'_>)
     resp
 }
 
+#[cfg(any(debug_assertions, feature = "debug-compare"))]
 fn draw_header_stats(
     ui: &mut egui::Ui,
     frame: RenderDrawerFrame<'_>,
@@ -311,14 +324,14 @@ fn draw_lighting_time_weather(
     );
     draw_labeled_slider(
         ui,
-        lang.pick("감마", "Gamma", "ガンマ"),
+        lang.pick("감마값 보정", "Gamma Correction", "ガンマ補正"),
         egui::Slider::new(&mut options.gamma, 0.5..=2.0)
             .step_by(0.05)
             .fixed_decimals(2),
     );
     draw_labeled_slider(
         ui,
-        lang.pick("소프트 포커스", "Soft Focus", "ソフトフォーカス"),
+        lang.pick("연초점", "Soft Focus", "ソフトフォーカス"),
         egui::Slider::new(&mut options.soft_focus, 0.0..=1.0)
             .step_by(0.05)
             .fixed_decimals(2),
@@ -346,7 +359,7 @@ fn draw_indoor_brightness_controls(
         let mut ui_bright = 5u8.saturating_sub(options.light_level.min(5)) as i32;
         if draw_labeled_slider(
             ui,
-            lang.pick("실내 밝기", "Indoor Lighting", "室内の明るさ"),
+            lang.pick("조명 밝기", "Indoor Lighting", "室内の明るさ"),
             egui::Slider::new(&mut ui_bright, 0..=5).suffix(" / 5"),
         )
         .changed()
@@ -505,15 +518,76 @@ fn draw_weather_selector(
     }
 }
 
+fn color_filter_label(mode: OutputLutMode, lang: UiLanguage) -> &'static str {
+    match mode {
+        OutputLutMode::Off => lang.pick("미설정", "None", "未設定"),
+        OutputLutMode::Protanopia => lang.pick(
+            "제1색각이상(적색약)",
+            "Type 1 (Protanopia)",
+            "1型色覚（P型）",
+        ),
+        OutputLutMode::Deuteranopia => lang.pick(
+            "제2색각이상(녹색약)",
+            "Type 2 (Deuteranopia)",
+            "2型色覚（D型）",
+        ),
+        OutputLutMode::Tritanopia => lang.pick(
+            "제3색각이상(청색약)",
+            "Type 3 (Tritanopia)",
+            "3型色覚（T型）",
+        ),
+    }
+}
+
+fn draw_color_filter_selector(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLanguage) {
+    let label = lang.pick("색각 보정", "Color Filtering", "色覚多様性");
+    let avail_w = ui.available_width().max(80.0);
+    let label_w = (avail_w * 0.34).clamp(44.0, 96.0);
+    theme::labeled_row(ui, label, label_w, |ui, ctrl_w| {
+        egui::ComboBox::from_id_salt("mp_render_color_filter")
+            .width(ctrl_w)
+            .truncate()
+            .selected_text(color_filter_label(options.output_lut_mode, lang))
+            .show_ui(ui, |ui| {
+                for mode in [
+                    OutputLutMode::Off,
+                    OutputLutMode::Protanopia,
+                    OutputLutMode::Deuteranopia,
+                    OutputLutMode::Tritanopia,
+                ] {
+                    ui.selectable_value(
+                        &mut options.output_lut_mode,
+                        mode,
+                        color_filter_label(mode, lang),
+                    );
+                }
+            });
+    });
+    if options.output_lut_mode != OutputLutMode::Off {
+        draw_labeled_slider(
+            ui,
+            lang.pick("보정 강도", "Range", "補正強度"),
+            egui::Slider::new(&mut options.output_lut_strength, 0.0..=1.0)
+                .step_by(0.05)
+                .fixed_decimals(2),
+        );
+    }
+}
+
 fn draw_cinematic_and_lut(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLanguage) {
     ui.checkbox(
         &mut options.enable_dof,
         lang.pick(
-            "피사계 심도 (배경 흐림)",
+            "피사계 심도 표현(DOF)",
             "Depth of Field",
-            "被写界深度 (背景ぼかし)",
+            "被写界深度表現（DOF）",
         ),
-    );
+    )
+    .on_hover_text(lang.pick(
+        "초점이 맞지 않는 부분을 흐리게 표현합니다.",
+        "Creates a blurred effect for objects and scenery beyond the camera's point of focus.",
+        "ピントが合わない部分をぼかして表現します。",
+    ));
     if options.enable_dof {
         draw_labeled_slider(
             ui,
@@ -525,7 +599,7 @@ fn draw_cinematic_and_lut(ui: &mut egui::Ui, options: &mut RenderOptions, lang: 
         );
         draw_labeled_slider(
             ui,
-            lang.pick("조리개", "Aperture", "絞り (F値)"),
+            lang.pick("조리개값", "Aperture", "絞り値"),
             egui::Slider::new(&mut options.dof_aperture, 1.0..=16.0)
                 .step_by(0.1)
                 .fixed_decimals(1)
@@ -547,49 +621,7 @@ fn draw_cinematic_and_lut(ui: &mut egui::Ui, options: &mut RenderOptions, lang: 
     }
     ui.checkbox(
         &mut options.enable_godrays,
-        lang.pick("화면 빛번짐 효과", "Screen Light Bloom", "画面ライトグレア"),
+        lang.pick("화면 빛번짐", "Screen Light Glare", "画面ライトグレア"),
     );
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(theme::sp::S, theme::sp::S);
-        ui.label(
-            egui::RichText::new(lang.pick("색각 보정:", "Colorblind:", "色覚補正:"))
-                .color(theme::GLASS_TEXT_DIM),
-        );
-        for (mode, label) in [
-            (OutputLutMode::Off, lang.pick("끄기", "Off", "オフ")),
-            (
-                OutputLutMode::Deuteranopia,
-                lang.pick("적록(D)", "Deutan", "緑弱(D)"),
-            ),
-            (
-                OutputLutMode::Protanopia,
-                lang.pick("적색(P)", "Protan", "赤弱(P)"),
-            ),
-            (
-                OutputLutMode::Tritanopia,
-                lang.pick("청황(T)", "Tritan", "青弱(T)"),
-            ),
-        ] {
-            if theme::toned_button(
-                ui,
-                label,
-                theme::ButtonTone::Secondary,
-                options.output_lut_mode == mode,
-                true,
-            )
-            .clicked()
-            {
-                options.output_lut_mode = mode;
-            }
-        }
-    });
-    if options.output_lut_mode != OutputLutMode::Off {
-        draw_labeled_slider(
-            ui,
-            lang.pick("보정 강도", "Filter Strength", "補正強度"),
-            egui::Slider::new(&mut options.output_lut_strength, 0.0..=1.0)
-                .step_by(0.05)
-                .fixed_decimals(2),
-        );
-    }
+    draw_color_filter_selector(ui, options, lang);
 }

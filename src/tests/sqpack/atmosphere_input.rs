@@ -98,19 +98,26 @@ fn verify_slider(state: &mut WindowState, renderer: &mut Renderer, assets: &mut 
                         ui,
                         &mut RenderDrawerArgs {
                             frame: RenderDrawerFrame {
+                                #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                 fps: 60.0,
+                                #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                 frame_ms: 16.7,
+                                #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                 draw_calls: 0,
+                                #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                 triangles: 0,
                                 weather_catalog: &weather,
+                                #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                 sprint_active: false,
                             },
+                            #[cfg(any(debug_assertions, feature = "debug-compare"))]
                             camera: &state.camera,
                             options: &mut state.options,
                             active_scope: crate::scene::ids::ZoneScope::Interior,
                             locks: SyncUiLocks::default(),
                             ui_lang: crate::i18n::UiLanguage::En,
                         },
+                        &state.camera,
                         &mut edits,
                     );
                 });

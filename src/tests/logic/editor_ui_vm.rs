@@ -1394,7 +1394,7 @@ fn catalog_roles_sort_labels_and_options_modal_headless_smoke() {
     );
     assert_eq!(
         OptionsTab::ALL.map(OptionsTab::label),
-        ["화면 · 창", "그래픽 · 품질", "인터페이스", "카메라 · 조작"]
+        ["화면 설정", "그래픽 설정", "인터페이스", "카메라 · 조작"]
     );
     for lang in UiLanguage::ALL {
         for tab in OptionsTab::ALL {
@@ -2681,6 +2681,7 @@ fn fixtures_responsive_zero_clip_across_breakpoints_fonts_and_languages() {
 #[test]
 fn atmosphere_panel_zero_clip_across_fonts_and_languages() {
     let weather_catalog = WeatherCatalog::default();
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
     let camera = Camera::default();
     let fonts = build_ui_font_definitions();
 
@@ -2704,12 +2705,18 @@ fn atmosphere_panel_zero_clip_across_fonts_and_languages() {
                         let mut args = RenderDrawerArgs {
                             frame: RenderDrawerFrame {
                                 weather_catalog: &weather_catalog,
+                                #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                 fps: 60.0,
+                                #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                 frame_ms: 16.6,
+                                #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                 draw_calls: 120,
+                                #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                 triangles: 420_000,
+                                #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                 sprint_active: true,
                             },
+                            #[cfg(any(debug_assertions, feature = "debug-compare"))]
                             camera: &camera,
                             options: &mut options,
                             active_scope: ZoneScope::Interior,
@@ -2755,6 +2762,7 @@ fn run_hud_matrix_case(
     ui_state.set_font_size_px(case.font_px);
     let weather_catalog = WeatherCatalog::default();
     let mut options = RenderOptions::default();
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
     let camera = Camera::default();
     let catalog_state = CatalogLoadState::Idle;
 
@@ -2819,12 +2827,18 @@ fn run_hud_matrix_case(
                             let mut rargs = RenderDrawerArgs {
                                 frame: RenderDrawerFrame {
                                     weather_catalog: &weather_catalog,
+                                    #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                     fps: 60.0,
+                                    #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                     frame_ms: 16.6,
+                                    #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                     draw_calls: 80,
+                                    #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                     triangles: 250_000,
+                                    #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                     sprint_active: false,
                                 },
+                                #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                 camera: &camera,
                                 options: &mut options,
                                 active_scope: session.active_scope(),
@@ -4185,8 +4199,9 @@ fn united_exterior_locks_individual_slots_and_unequips_cleanly() {
     assert!(texts.iter().any(|(t, _, _)| t.contains("카페 외벽 (대형)")));
     assert!(texts.iter().any(|(t, _, _)| t.contains("일체형 외벽 잠금")));
     assert!(
-        !texts.iter().any(|(t, _, _)| t.contains("건물 본체 외장")
-            || t.contains("장식 · 담장 외장")
+        !texts.iter().any(|(t, _, _)| t.contains("기본 요소")
+            || t.contains("추가 요소")
+            || t.contains("부품 #101")
             || t.contains("Fixture #101")),
         "individual exterior cards must be hidden when united exterior is active"
     );
@@ -4225,7 +4240,7 @@ fn united_exterior_locks_individual_slots_and_unequips_cleanly() {
     assert!(
         restored_texts
             .iter()
-            .any(|(t, _, _)| t.contains("건물 본체 외장"))
+            .any(|(t, _, _)| t.contains("기본 요소"))
     );
     assert!(
         restored_texts
@@ -4235,7 +4250,7 @@ fn united_exterior_locks_individual_slots_and_unequips_cleanly() {
     assert!(
         restored_texts
             .iter()
-            .any(|(t, _, _)| t.contains("장식 · 담장 외장"))
+            .any(|(t, _, _)| t.contains("추가 요소"))
     );
     assert!(
         !restored_texts
@@ -4674,6 +4689,7 @@ fn atmosphere_panel_scopes_indoor_controls_and_omits_duplicates() {
     let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
     let weather_catalog = WeatherCatalog::default();
     let mut options = RenderOptions::default();
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
     let camera = Camera::default();
     let catalog_state = CatalogLoadState::Idle;
 
@@ -4725,12 +4741,18 @@ fn atmosphere_panel_scopes_indoor_controls_and_omits_duplicates() {
                             let mut rargs = RenderDrawerArgs {
                                 frame: RenderDrawerFrame {
                                     weather_catalog: &weather_catalog,
+                                    #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                     fps: 60.0,
+                                    #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                     frame_ms: 16.6,
+                                    #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                     draw_calls: 50,
+                                    #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                     triangles: 100_000,
+                                    #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                     sprint_active: false,
                                 },
+                                #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                 camera: &camera,
                                 options: &mut options,
                                 active_scope,
@@ -4750,8 +4772,8 @@ fn atmosphere_panel_scopes_indoor_controls_and_omits_duplicates() {
 
     let indoor_texts = run_scope(ZoneScope::Interior);
     assert!(
-        indoor_texts.iter().any(|(t, _, _)| t == "실내 밝기"),
-        "Interior mode must show 실내 밝기"
+        indoor_texts.iter().any(|(t, _, _)| t == "조명 밝기"),
+        "Interior mode must show 조명 밝기"
     );
     assert!(
         indoor_texts.iter().any(|(t, _, _)| t == "최대 밝기")
@@ -4772,8 +4794,8 @@ fn atmosphere_panel_scopes_indoor_controls_and_omits_duplicates() {
 
     let outdoor_texts = run_scope(ZoneScope::Exterior);
     assert!(
-        !outdoor_texts.iter().any(|(t, _, _)| t == "실내 밝기"),
-        "Exterior mode must hide 실내 밝기"
+        !outdoor_texts.iter().any(|(t, _, _)| t == "조명 밝기"),
+        "Exterior mode must hide 조명 밝기"
     );
     assert!(
         !outdoor_texts
@@ -4801,6 +4823,7 @@ fn camera_fx_sliders_render_only_when_enabled() {
     ctx.set_fonts(build_ui_font_definitions());
     let container = Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 900.0));
     let weather_catalog = WeatherCatalog::default();
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
     let camera = Camera::default();
     let mut options = RenderOptions::default();
 
@@ -4828,13 +4851,19 @@ fn camera_fx_sliders_render_only_when_enabled() {
                     egui::CentralPanel::default().show(egui_ctx, |ui| {
                         let mut args = RenderDrawerArgs {
                             frame: RenderDrawerFrame {
+                                #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                 fps: 60.0,
+                                #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                 frame_ms: 16.6,
+                                #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                 draw_calls: 60,
+                                #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                 triangles: 120_000,
                                 weather_catalog: &weather_catalog,
+                                #[cfg(any(debug_assertions, feature = "debug-compare"))]
                                 sprint_active: false,
                             },
+                            #[cfg(any(debug_assertions, feature = "debug-compare"))]
                             camera: &camera,
                             options: opts,
                             active_scope: ZoneScope::Interior,
@@ -4867,7 +4896,7 @@ fn camera_fx_sliders_render_only_when_enabled() {
     assert!(
         !disabled_texts
             .iter()
-            .any(|(t, _, _)| t == "초점 거리" || t == "조리개" || t == "블러 강도"),
+            .any(|(t, _, _)| t == "초점 거리" || t == "조리개값" || t == "블러 강도"),
         "Disabled DOF and Motion Blur sliders must not reserve empty layout slots"
     );
 
@@ -4876,8 +4905,67 @@ fn camera_fx_sliders_render_only_when_enabled() {
     options.enable_motion_blur = true;
     let enabled_texts = render_fx(false, &mut options);
     assert!(enabled_texts.iter().any(|(t, _, _)| t == "초점 거리"));
-    assert!(enabled_texts.iter().any(|(t, _, _)| t == "조리개"));
+    assert!(enabled_texts.iter().any(|(t, _, _)| t == "조리개값"));
     assert!(enabled_texts.iter().any(|(t, _, _)| t == "블러 강도"));
+}
+
+#[test]
+fn render_drawer_header_stats_gated_by_build_profile() {
+    let weather_catalog = WeatherCatalog::default();
+    let mut options = RenderOptions::default();
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    let camera = Camera::default();
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let container = Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 500.0));
+    let out = ctx.run(
+        RawInput {
+            screen_rect: Some(container),
+            ..Default::default()
+        },
+        |egui_ctx| {
+            crate::ui::apply_editor_visuals(egui_ctx);
+            apply_font_size_to_context(egui_ctx, 14.0);
+            egui::CentralPanel::default().show(egui_ctx, |ui| {
+                let mut args = RenderDrawerArgs {
+                    frame: RenderDrawerFrame {
+                        weather_catalog: &weather_catalog,
+                        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+                        fps: 60.0,
+                        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+                        frame_ms: 16.6,
+                        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+                        draw_calls: 123,
+                        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+                        triangles: 456_000,
+                        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+                        sprint_active: false,
+                    },
+                    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+                    camera: &camera,
+                    options: &mut options,
+                    active_scope: ZoneScope::Interior,
+                    locks: SyncUiLocks::default(),
+                    ui_lang: UiLanguage::Ko,
+                };
+                draw_render_drawer(ui, &mut args);
+            });
+        },
+    );
+    let texts = collect_rendered_texts(&out.shapes);
+    let has_stats = texts
+        .iter()
+        .any(|(t, _, _)| t.contains("FPS") && t.contains("123d"));
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
+    assert!(
+        has_stats,
+        "debug/compare builds must show header telemetry stats"
+    );
+    #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
+    assert!(
+        !has_stats,
+        "release builds must omit header telemetry stats"
+    );
 }
 
 #[test]

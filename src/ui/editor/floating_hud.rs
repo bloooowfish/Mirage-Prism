@@ -830,7 +830,7 @@ fn draw_atmosphere_quick_helpers(
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    egui::CollapsingHeader::new(lang.pick("뷰포트 헬퍼", "Viewport Helpers", "ビューポート補助"))
+    egui::CollapsingHeader::new(lang.pick("화면 표시 보조", "Display Helpers", "表示補助"))
         .id_salt("mp_atmo_quick_helpers_hdr")
         .default_open(true)
         .show(ui, |ui| {
@@ -843,20 +843,6 @@ fn draw_atmosphere_quick_helpers(
                 .changed()
             {
                 commands.push(EditorUiCommand::SetShowLightHelpers(light_helpers));
-            }
-            let mut snap_grid = data.show_snap_grid;
-            if ui
-                .checkbox(
-                    &mut snap_grid,
-                    lang.pick(
-                        "스냅 그리드 표시",
-                        "Show Snap Grid",
-                        "スナップグリッドを表示",
-                    ),
-                )
-                .changed()
-            {
-                commands.push(EditorUiCommand::SetShowSnapGrid(snap_grid));
             }
         });
 }

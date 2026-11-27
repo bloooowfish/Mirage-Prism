@@ -364,9 +364,9 @@ fn draw_catalog_loading_state(
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(lang.pick(
-                    "FFXIV 7.58 가구 카탈로그 불러오는 중...",
-                    "Loading FFXIV 7.58 furniture catalog...",
-                    "FFXIV 7.58 家具カタログを読み込み中...",
+                    "가구 카탈로그 불러오는 중...",
+                    "Loading furniture catalog...",
+                    "家具カタログを読み込み中...",
                 ));
             });
             ui.small(lang.pick(
@@ -1199,7 +1199,7 @@ fn draw_catalog_entry_tooltip(ui: &mut egui::Ui, entry: &FurnitureEntry, lang: U
     );
     ui.label(
         RichText::new(lang.pick(
-            "좌클릭: 배치 고스트 시작 · 우클릭: 즐겨찾기",
+            "좌클릭: 배치 시작 · 우클릭: 즐겨찾기",
             "Left-click: Place item · Right-click: Favorite",
             "左クリック: 配置開始 · 右クリック: お気に入り",
         ))

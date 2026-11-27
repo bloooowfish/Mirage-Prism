@@ -22,8 +22,10 @@ use self::editor::{
 };
 use self::panels::{RenderDrawerArgs, SyncUiLocks, draw_render_drawer};
 use crate::assets::env::WeatherCatalog;
+use crate::renderer::RenderOptions;
+#[cfg(any(debug_assertions, feature = "debug-compare"))]
+use crate::renderer::RenderStats;
 use crate::renderer::camera::Camera;
-use crate::renderer::{RenderOptions, RenderStats};
 use crate::window::arbitration::WorkspaceMode;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,11 +44,16 @@ pub struct UiRenderContext<'a> {
     pub height: u32,
     pub dpi_scale: f32,
     pub dt_sec: f32,
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
     pub fps: f32,
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
     pub frame_ms: f32,
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
     pub stats: &'a RenderStats,
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
     pub draw_calls: usize,
     pub weather_catalog: &'a WeatherCatalog,
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
     pub sprint_active: bool,
     pub is_borderless: bool,
 }
@@ -100,11 +107,12 @@ impl RenderControlState {
 pub(crate) fn draw_render_drawer_with_edits(
     ui: &mut egui::Ui,
     args: &mut RenderDrawerArgs<'_>,
+    camera: &Camera,
     edits: &mut Vec<(RenderControlState, RenderControlState)>,
 ) {
-    let before = RenderControlState::capture(args.camera, *args.options);
+    let before = RenderControlState::capture(camera, *args.options);
     draw_render_drawer(ui, args);
-    before.finish(args.camera, *args.options, edits);
+    before.finish(camera, *args.options, edits);
 }
 
 pub struct UiActions {
@@ -362,15 +370,22 @@ impl UiOverlay {
             let draw_render_tab = |ui: &mut egui::Ui| {
                 let mut guard = shared_cam_opts.borrow_mut();
                 let (cam, opts) = &mut *guard;
+                #[cfg(any(debug_assertions, feature = "debug-compare"))]
+                let drawer_frame = panels::RenderDrawerFrame::from_ui_context(frame);
+                #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
+                let drawer_frame = panels::RenderDrawerFrame {
+                    weather_catalog: frame.weather_catalog,
+                };
                 let mut drawer_args = RenderDrawerArgs {
-                    frame: panels::RenderDrawerFrame::from_ui_context(frame),
+                    frame: drawer_frame,
+                    #[cfg(any(debug_assertions, feature = "debug-compare"))]
                     camera: cam,
                     options: opts,
                     active_scope,
                     locks,
                     ui_lang,
                 };
-                draw_render_drawer_with_edits(ui, &mut drawer_args, &mut actions.render_edits);
+                draw_render_drawer_with_edits(ui, &mut drawer_args, cam, &mut actions.render_edits);
             };
             #[cfg(any(debug_assertions, feature = "debug-compare"))]
             let draw_debug_tab: Option<DebugTabDrawer<'_>> = Some(Box::new(|ui: &mut egui::Ui| {

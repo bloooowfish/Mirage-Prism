@@ -487,9 +487,9 @@ fn draw_tool_and_snap_controls(
     let gizmo_on = data.tool != EditTool::Select;
     let gizmo_label = lang.pick("기즈모", "Gizmo", "ギズモ");
     let gizmo_tip = lang.pick(
-        "통합 이동·회전 기즈모 표시/숨기기 (1)",
-        "Toggle unified move/rotate gizmo (1)",
-        "統合移動・回転ギズモの表示切替 (1)",
+        "이동·회전 기즈모 표시/숨기기 (1)",
+        "Toggle move/rotate gizmo (1)",
+        "移動・回転ギズモの表示切替 (1)",
     );
     if ui
         .selectable_label(gizmo_on, gizmo_label)
@@ -506,15 +506,15 @@ fn draw_tool_and_snap_controls(
 
     draw_pill_divider(ui, ui.text_style_height(&egui::TextStyle::Body));
     let space_label = match data.coord_space {
-        CoordSpace::World => "World",
-        CoordSpace::Local => "Local",
+        CoordSpace::World => lang.pick("월드", "World", "ワールド"),
+        CoordSpace::Local => lang.pick("로컬", "Local", "ローカル"),
     };
     if ui
         .selectable_label(data.coord_space == CoordSpace::Local, space_label)
         .on_hover_text(lang.pick(
-            "좌표계 전환: World <-> Local (X)",
+            "좌표계 전환: 월드 <-> 로컬 (X)",
             "Toggle coordinate space: World <-> Local (X)",
-            "座標系切替: World <-> Local (X)",
+            "座標系切替: ワールド <-> ローカル (X)",
         ))
         .clicked()
     {
@@ -537,9 +537,10 @@ fn draw_grid_snap_popover(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let prefix = lang.pick("그리드", "Grid", "グリッド");
+    let off = lang.pick("끔", "Off", "オフ");
     let label = match snap.grid_step {
         Some(step) => format!("{prefix} {step}"),
-        None => format!("{prefix} Off"),
+        None => format!("{prefix} {off}"),
     };
     let popup_id = ui.make_persistent_id("mp_grid_snap_popup");
     let resp = dropdown_label_button(
@@ -565,7 +566,7 @@ fn draw_grid_snap_popover(
             if ui
                 .selectable_label(
                     snap.grid_step.is_none(),
-                    lang.pick("Off (자유 이동)", "Off (Free move)", "Off (自由移動)"),
+                    lang.pick("끔 (자유 이동)", "Off (Free move)", "オフ (自由移動)"),
                 )
                 .clicked()
             {
@@ -590,7 +591,11 @@ fn draw_grid_snap_popover(
             if ui
                 .checkbox(
                     &mut show,
-                    lang.pick("뷰포트 그리드 표시", "Show viewport grid", "グリッド表示"),
+                    lang.pick(
+                        "스냅 그리드 표시",
+                        "Show snap grid",
+                        "スナップグリッドを表示",
+                    ),
                 )
                 .changed()
             {
@@ -607,9 +612,10 @@ fn draw_angle_snap_popover(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let prefix = lang.pick("각도", "Angle", "角度");
+    let off = lang.pick("끔", "Off", "オフ");
     let label = match snap.angle_step_deg {
         Some(deg) => format!("{prefix} {deg}°"),
-        None => format!("{prefix} Off"),
+        None => format!("{prefix} {off}"),
     };
     let popup_id = ui.make_persistent_id("mp_angle_snap_popup");
     let resp = dropdown_label_button(
@@ -635,7 +641,7 @@ fn draw_angle_snap_popover(
             if ui
                 .selectable_label(
                     snap.angle_step_deg.is_none(),
-                    lang.pick("Off (자유 회전)", "Off (Free rotate)", "Off (自由回転)"),
+                    lang.pick("끔 (자유 회전)", "Off (Free rotate)", "オフ (自由回転)"),
                 )
                 .clicked()
             {
@@ -760,27 +766,27 @@ pub(crate) fn draw_slot_counter(ui: &mut egui::Ui, lang: UiLanguage, data: &Edit
     let size_name = house_size_label(lang, data.session.document.shell.size);
     let mut tip = match (lang, scope) {
         (UiLanguage::Ko, ZoneScope::Interior) => format!(
-            "FFXIV 7.58 {size_name} 실내 배치 상한: {}개 (현재 {}개)\n시뮬레이터에서는 상한 초과 시에도 배치를 차단하지 않습니다.",
+            "{size_name} 실내 배치 상한: {}개 (현재 {}개)\n시뮬레이터에서는 상한 초과 시에도 배치를 차단하지 않습니다.",
             status.limit, status.used
         ),
         (UiLanguage::Ko, ZoneScope::Exterior) => format!(
-            "FFXIV 7.58 {size_name} 실외 배치 상한: {}개 (현재 {}개)\n시뮬레이터에서는 상한 초과 시에도 배치를 차단하지 않습니다.",
+            "{size_name} 실외 배치 상한: {}개 (현재 {}개)\n시뮬레이터에서는 상한 초과 시에도 배치를 차단하지 않습니다.",
             status.limit, status.used
         ),
         (UiLanguage::En, ZoneScope::Interior) => format!(
-            "FFXIV 7.58 {size_name} interior limit: {} (current {})\nPlacement is not blocked when over limit in simulator.",
+            "{size_name} interior limit: {} (current {})\nPlacement is not blocked when over limit in simulator.",
             status.limit, status.used
         ),
         (UiLanguage::En, ZoneScope::Exterior) => format!(
-            "FFXIV 7.58 {size_name} exterior limit: {} (current {})\nPlacement is not blocked when over limit in simulator.",
+            "{size_name} exterior limit: {} (current {})\nPlacement is not blocked when over limit in simulator.",
             status.limit, status.used
         ),
         (UiLanguage::Ja, ZoneScope::Interior) => format!(
-            "FFXIV 7.58 {size_name} 室内設置上限: {}個 (現在 {}個)\nシミュレーターでは上限超過時も配置を制限しません。",
+            "{size_name} 室内設置上限: {}個 (現在 {}個)\nシミュレーターでは上限超過時も配置を制限しません。",
             status.limit, status.used
         ),
         (UiLanguage::Ja, ZoneScope::Exterior) => format!(
-            "FFXIV 7.58 {size_name} 庭設置上限: {}個 (現在 {}個)\nシミュレーターでは上限超過時も配置を制限しません。",
+            "{size_name} 庭設置上限: {}個 (現在 {}個)\nシミュレーターでは上限超過時も配置を制限しません。",
             status.limit, status.used
         ),
     };

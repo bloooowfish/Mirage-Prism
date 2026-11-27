@@ -571,9 +571,9 @@ fn draw_design_card_actions(
                 true,
             )
             .on_hover_text(lang.pick(
-                "3D 고스트로 이 디자인 배치 (그룹 유지)",
-                "Place this design with 3D ghost preview (keeps group)",
-                "3Dゴーストでこのデザインを配置 (グループ維持)",
+                "배치 미리보기로 이 디자인 배치 (그룹 유지)",
+                "Place this design with preview (keeps group)",
+                "プレビューでこのデザインを配置 (グループ維持)",
             ));
             place_clicked = place_resp.clicked();
         },

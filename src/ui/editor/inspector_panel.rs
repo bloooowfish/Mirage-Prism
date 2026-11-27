@@ -561,9 +561,9 @@ pub fn draw_inspector_panel_bounded(
             ),
         );
         ui.small(lang.pick(
-            "뷰포트에서 가구를 클릭하거나 아웃라이너에서 선택하세요.",
-            "Click an item in the viewport or select one in the Outliner.",
-            "ビューポートまたはアウトライナーから家具を選択してください。",
+            "화면에서 가구를 클릭하거나 배치 목록에서 선택하세요.",
+            "Click an item on screen or select one in the Outliner.",
+            "画面で家具をクリックするか、配置リストから選択してください。",
         ));
         return;
     }
@@ -1122,17 +1122,9 @@ fn draw_interactive_switch_editor(
     ui.add_space(sp::XS + 1.0);
     let is_alt = obj.sgb_state > 0;
     let label = if is_alt {
-        lang.pick(
-            "상태: 전환됨 (State 1)",
-            "State: Toggled (1)",
-            "状態: 切替済 (State 1)",
-        )
+        lang.pick("상태: 켜짐", "State: On", "状態: オン")
     } else {
-        lang.pick(
-            "상태: 기본 (State 0)",
-            "State: Default (0)",
-            "状態: 標準 (State 0)",
-        )
+        lang.pick("상태: 기본", "State: Default", "状態: 標準")
     };
     let tip = lang.pick(
         "클릭하여 상호작용 상태 전환",
@@ -1165,7 +1157,7 @@ fn draw_single_vfx_card(
         theme::section_header(
             ui,
             None,
-            lang.pick("VFX 이펙트", "VFX Effects", "VFXエフェクト"),
+            lang.pick("이펙트", "Effects", "エフェクト"),
             |_| {},
         );
         ui.add_space(sp::XS + 1.0);
@@ -1174,7 +1166,7 @@ fn draw_single_vfx_card(
             if ui
                 .checkbox(
                     &mut vfx_enabled,
-                    lang.pick("이펙트 표시", "Show VFX Effects", "VFXエフェクトを表示"),
+                    lang.pick("이펙트 표시", "Show Effects", "エフェクトを表示"),
                 )
                 .changed()
             {
@@ -1197,14 +1189,14 @@ fn draw_material_slot_editor(
 ) {
     let lang = state.ui_lang;
     let title = match vase_kind {
-        1 => lang.pick("화병 꽃 선택", "Vase Flower", "花瓶の花"),
-        2 => lang.pick("액자 그림 선택", "Picture Frame Art", "額縁の絵画"),
+        1 => lang.pick("꽃병 설정", "Flower Vase", "花瓶設定"),
+        2 => lang.pick("그림 액자 설정", "Frame Painting", "絵画設定"),
         3 => lang.pick(
             "칸막이 벽지 선택",
             "Partition Wallpaper",
             "パーティション壁紙",
         ),
-        4..=7 => lang.pick("어탁 캔버스 선택", "Angler's Print", "魚拓プリント"),
+        4..=7 => lang.pick("어탁 설정", "Angler's Print", "魚拓設定"),
         _ => lang.pick("커스텀 재질 선택", "Display Slot", "装飾スロット"),
     };
     theme::section_header(ui, None, title, |_| {});
@@ -1333,9 +1325,9 @@ fn draw_aquarium_editor(
 ) {
     let lang = state.ui_lang;
     let aq_title = match lang {
-        UiLanguage::Ko => format!("수족관 설정 (G{tier})"),
+        UiLanguage::Ko => format!("수조 설정 (G{tier})"),
         UiLanguage::En => format!("Aquarium Settings (G{tier})"),
-        UiLanguage::Ja => format!("アクアリウム設定 (G{tier})"),
+        UiLanguage::Ja => format!("水槽設定 (G{tier})"),
     };
     theme::section_header(ui, None, &aq_title, |_| {});
     ui.add_space(sp::XS + 1.0);
@@ -1395,7 +1387,7 @@ fn draw_aquarium_trim_combo(
     catalog: &HousingCatalog,
     lang: UiLanguage,
 ) -> bool {
-    let default_lbl = lang.pick("기본 배경 (없음)", "Default (None)", "標準 (なし)");
+    let default_lbl = lang.pick("기본값 (없음)", "Default (None)", "標準 (なし)");
     let selected_name: &str = if *trim_item_id == 0 {
         default_lbl
     } else {
@@ -1404,7 +1396,7 @@ fn draw_aquarium_trim_combo(
             .iter()
             .find(|t| t.item_id == *trim_item_id || u32::from(t.trim_id) == *trim_item_id)
             .map(|t| t.name.as_str())
-            .unwrap_or_else(|| lang.pick("알 수 없는 배경", "Unknown Trim", "不明な装飾"))
+            .unwrap_or_else(|| lang.pick("알 수 없는 장식물", "Unknown Accessory", "不明な内装"))
     };
     let font_sz = text_style_font(ui, TextStyle::Body).size;
     let label_size = Vec2::new(
@@ -1416,7 +1408,7 @@ fn draw_aquarium_trim_combo(
         draw_fixed_label(
             ui,
             label_size,
-            lang.pick("배경", "Trim", "背景"),
+            lang.pick("장식물", "Accessories", "内装"),
             GLASS_MUTED,
         );
         let combo_w = (ui.available_width() - sp::S).max(60.0);
@@ -1465,12 +1457,7 @@ fn draw_aquarium_water_combo(
     );
     let mut changed = false;
     ui.horizontal(|ui| {
-        draw_fixed_label(
-            ui,
-            label_size,
-            lang.pick("수질", "Water", "水質"),
-            GLASS_MUTED,
-        );
+        draw_fixed_label(ui, label_size, lang.pick("물", "Water", "水"), GLASS_MUTED);
         let combo_w = (ui.available_width() - sp::S).max(60.0);
         egui::ComboBox::from_id_salt("mp_aq_water")
             .width(combo_w)
@@ -2278,7 +2265,7 @@ fn draw_multi_vfx_card(
         theme::section_header(
             ui,
             None,
-            lang.pick("일괄 VFX 이펙트", "Batch VFX Effects", "一括VFXエフェクト"),
+            lang.pick("일괄 이펙트", "Batch Effects", "一括エフェクト"),
             |_| {},
         );
         ui.add_space(sp::XS + 1.0);

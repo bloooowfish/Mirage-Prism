@@ -858,7 +858,7 @@ fn draw_main_structure_card(
         theme::section_header(
             ui,
             None,
-            lang.pick("건물 본체 외장", "Main Structure", "建物本体の外装"),
+            lang.pick("기본 요소", "Basic Fixtures", "基本パーツ"),
             |_| {},
         );
         ui.add_space(theme::sp::XS + 1.0);
@@ -869,31 +869,31 @@ fn draw_main_structure_card(
                 slot_kind: FixtureSlotKind::Roof,
                 plot_size_filter: plot_size,
                 label: lang.pick("지붕", "Roof", "屋根"),
-                tooltip: lang.pick("지붕 (Roof)", "Roof", "屋根"),
+                tooltip: lang.pick("지붕", "Roof", "屋根"),
                 id_salt: "mp_ext_roof",
             },
             ExteriorPartRowSpec {
                 ext_kind: ExteriorFixtureKind::Wall,
                 slot_kind: FixtureSlotKind::ExteriorWall,
                 plot_size_filter: plot_size,
-                label: lang.pick("외벽", "Exterior Walls", "外壁"),
-                tooltip: lang.pick("외벽 (Walls)", "Exterior Walls", "外壁"),
+                label: lang.pick("외벽", "Exterior Wall", "外壁"),
+                tooltip: lang.pick("외벽", "Exterior Wall", "外壁"),
                 id_salt: "mp_ext_wall",
             },
             ExteriorPartRowSpec {
                 ext_kind: ExteriorFixtureKind::Window,
                 slot_kind: FixtureSlotKind::ExteriorWindow,
                 plot_size_filter: None,
-                label: lang.pick("창문", "Windows", "窓"),
-                tooltip: lang.pick("창문 (Windows)", "Windows", "窓"),
+                label: lang.pick("창문", "Window", "窓"),
+                tooltip: lang.pick("창문", "Window", "窓"),
                 id_salt: "mp_ext_window",
             },
             ExteriorPartRowSpec {
                 ext_kind: ExteriorFixtureKind::Door,
                 slot_kind: FixtureSlotKind::ExteriorDoor,
                 plot_size_filter: None,
-                label: lang.pick("출입문", "Door", "扉"),
-                tooltip: lang.pick("출입문 (Door)", "Door", "扉"),
+                label: lang.pick("문", "Door", "扉"),
+                tooltip: lang.pick("문", "Door", "扉"),
                 id_salt: "mp_ext_door",
             },
         ];
@@ -926,7 +926,7 @@ fn draw_decor_and_fence_card(
         theme::section_header(
             ui,
             None,
-            lang.pick("장식 · 담장 외장", "Decor & Fence", "装飾・塀"),
+            lang.pick("추가 요소", "Optional Fixtures", "追加パーツ"),
             |_| {},
         );
         ui.add_space(theme::sp::XS + 1.0);
@@ -936,8 +936,8 @@ fn draw_decor_and_fence_card(
                 ext_kind: ExteriorFixtureKind::RoofDecor,
                 slot_kind: FixtureSlotKind::RoofDeco,
                 plot_size_filter: None,
-                label: lang.pick("지붕 장식", "Roof Decor", "屋根装飾"),
-                tooltip: lang.pick("지붕 장식 (Roof Decor)", "Roof Decor", "屋根装飾"),
+                label: lang.pick("지붕 장식", "Roof Decoration", "屋根装飾"),
+                tooltip: lang.pick("지붕 장식", "Roof Decoration", "屋根装飾"),
                 id_salt: "mp_ext_roof_deco",
             },
             ExteriorPartRowSpec {
@@ -945,15 +945,15 @@ fn draw_decor_and_fence_card(
                 slot_kind: FixtureSlotKind::WallDeco,
                 plot_size_filter: None,
                 label: lang.pick("외벽 장식", "Wall Decor", "外壁装飾"),
-                tooltip: lang.pick("외벽 장식 (Wall Decor)", "Wall Decor", "外壁装飾"),
+                tooltip: lang.pick("외벽 장식", "Exterior Wall Decoration", "外壁装飾"),
                 id_salt: "mp_ext_wall_deco",
             },
             ExteriorPartRowSpec {
                 ext_kind: ExteriorFixtureKind::Signboard,
                 slot_kind: FixtureSlotKind::Placard,
                 plot_size_filter: None,
-                label: lang.pick("명패 · 간판", "Signboard", "看板"),
-                tooltip: lang.pick("명패 / 간판 (Signboard)", "Signboard / Placard", "看板"),
+                label: lang.pick("간판", "Placard", "看板"),
+                tooltip: lang.pick("간판", "Placard", "看板"),
                 id_salt: "mp_ext_signboard",
             },
             ExteriorPartRowSpec {
@@ -961,7 +961,7 @@ fn draw_decor_and_fence_card(
                 slot_kind: FixtureSlotKind::Fence,
                 plot_size_filter: None,
                 label: lang.pick("담장", "Fence", "塀"),
-                tooltip: lang.pick("담장 (Fence)", "Fence", "塀"),
+                tooltip: lang.pick("담장", "Fence", "塀"),
                 id_salt: "mp_ext_fence",
             },
         ];

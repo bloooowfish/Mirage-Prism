@@ -38,8 +38,6 @@ pub fn draw_presets_drawer(
         draw_preset_action_buttons(ui, state, data, commands);
     }
 
-    draw_recovery_card_if_any(ui, state, wide, commands);
-
     if !wide {
         ui.add_space(theme::sp::S);
         draw_preset_filters(ui, state);
@@ -304,57 +302,6 @@ fn paint_vertical_hairline(ui: &mut egui::Ui, h: f32) {
         ],
         Stroke::new(1.0, theme::GLASS_HAIRLINE),
     );
-}
-
-fn draw_recovery_card_if_any(
-    ui: &mut egui::Ui,
-    state: &mut EditorUiState,
-    wide: bool,
-    commands: &mut Vec<EditorUiCommand>,
-) {
-    let Some(rec) = state.recovery_prompt.clone() else {
-        return;
-    };
-    let lang = state.ui_lang;
-    let msg = match lang {
-        UiLanguage::Ko => format!("복구본 있음: {} ({}개)", rec.preset_name, rec.object_count),
-        UiLanguage::En => format!("Recovery: {} ({} items)", rec.preset_name, rec.object_count),
-        UiLanguage::Ja => format!("復旧データ: {} ({}個)", rec.preset_name, rec.object_count),
-    };
-    let restore_lbl = lang.pick("복구", "Restore", "復元");
-    let discard_lbl = lang.pick("무시", "Discard", "破棄");
-    ui.add_space(theme::sp::S);
-    let resp = theme::section_frame().show(ui, |ui| {
-        if wide {
-            ui.horizontal_wrapped(|ui| {
-                ui.colored_label(theme::GLASS_AMBER, &msg);
-                if theme::toned_button(ui, restore_lbl, ButtonTone::Primary, false, true).clicked()
-                {
-                    commands.push(EditorUiCommand::RestoreRecovery(rec.preset_id.clone()));
-                }
-                if theme::toned_button(ui, discard_lbl, ButtonTone::Secondary, false, true)
-                    .clicked()
-                {
-                    commands.push(EditorUiCommand::DiscardRecovery(rec.preset_id.clone()));
-                }
-            });
-        } else {
-            ui.colored_label(theme::GLASS_AMBER, &msg);
-            ui.add_space(theme::sp::XS);
-            ui.horizontal(|ui| {
-                if theme::toned_button(ui, restore_lbl, ButtonTone::Primary, false, true).clicked()
-                {
-                    commands.push(EditorUiCommand::RestoreRecovery(rec.preset_id.clone()));
-                }
-                if theme::toned_button(ui, discard_lbl, ButtonTone::Secondary, false, true)
-                    .clicked()
-                {
-                    commands.push(EditorUiCommand::DiscardRecovery(rec.preset_id.clone()));
-                }
-            });
-        }
-    });
-    theme::paint_left_accent_bar(ui.painter(), resp.response.rect, theme::GLASS_AMBER);
 }
 
 fn draw_preset_cards_grid(
@@ -1253,7 +1200,7 @@ fn draw_new_preset_modal(
                     });
                 ui.end_row();
 
-                ui.label(lang.pick("리노베이션", "Renovation", "リフォーム"));
+                ui.label(lang.pick("내장 스타일", "Interior Design", "内装のリフォーム"));
                 if state.new_preset_modal.size.is_single_room() {
                     state.new_preset_modal.renovation_row_id = 0;
                     ui.colored_label(
@@ -1328,7 +1275,7 @@ fn draw_renovation_combo(
         "District Default (0)",
         "エリア標準構造 (0)",
     );
-    let fallback_prefix = lang.pick("리노베이션", "Renovation", "リフォーム");
+    let fallback_prefix = lang.pick("내장 스타일", "Interior Design", "内装スタイル");
     let selected_text = if *row_id == 0 {
         default_lbl.to_owned()
     } else {

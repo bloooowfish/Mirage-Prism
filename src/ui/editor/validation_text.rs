@@ -168,15 +168,15 @@ pub fn format_report_summary_tooltip(
     }
     let toggle_hint = if highlights_on {
         lang.pick(
-            "클릭: 뷰포트 배치 위반 강조 끄기",
-            "Click: hide viewport violation highlights",
-            "クリック: ビューポートの違反強調をオフ",
+            "클릭: 화면 배치 위반 강조 끄기",
+            "Click: hide placement violation highlights",
+            "クリック: 配置違反の強調表示をオフ",
         )
     } else {
         lang.pick(
-            "클릭: 뷰포트 배치 위반 강조 켜기",
-            "Click: show viewport violation highlights",
-            "クリック: ビューポートの違反強調をオン",
+            "클릭: 화면 배치 위반 강조 켜기",
+            "Click: show placement violation highlights",
+            "クリック: 配置違反の強調表示をオン",
         )
     };
     lines.push(toggle_hint.to_owned());

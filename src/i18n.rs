@@ -275,8 +275,8 @@ const HISTORY_LABELS: &[(&str, &str, &str)] = &[
     ("Lock items", "가구 잠금", "家具を固定"),
     ("Unlock items", "가구 잠금 해제", "家具の固定を解除"),
     ("Unhide all", "숨긴 가구 모두 표시", "非表示をすべて表示"),
-    ("Disable VFX", "VFX 이펙트 끄기", "VFXエフェクトをオフ"),
-    ("Enable VFX", "VFX 이펙트 켜기", "VFXエフェクトをオン"),
+    ("Disable VFX", "이펙트 끄기", "エフェクトをオフ"),
+    ("Enable VFX", "이펙트 켜기", "エフェクトをオン"),
     ("Ungroup", "그룹 해제", "グループ解除"),
     (
         "Toggle group visibility",

@@ -57,9 +57,9 @@ pub(crate) fn draw_fixtures_contents(
             lang.pick("외장재 · 마당 입구", "Exterior & Entrance", "外装・入り口")
         } else {
             lang.pick(
-                "내장재 · 리노베이션",
-                "Fixtures & Renovation",
-                "内装・リフォーム",
+                "내장재 · 내장 스타일",
+                "Fixtures & Interior Design",
+                "内装・内装のリフォーム",
             )
         };
         ui.strong(heading);
@@ -246,9 +246,9 @@ fn draw_shell_and_renovation_section(
             ui,
             None,
             lang.pick(
-                "하우징 구조 · 리노베이션",
-                "House Shell & Renovation",
-                "ハウス構造・リフォーム",
+                "하우징 구조 · 내장 스타일",
+                "House Shell & Interior Design",
+                "ハウス構造・内装のリフォーム",
             ),
             |_| {},
         );
@@ -256,7 +256,7 @@ fn draw_shell_and_renovation_section(
 
         let size_lbl = lang.pick("크기", "Size", "サイズ");
         let dist_lbl = lang.pick("구역", "District", "エリア");
-        let reno_lbl = lang.pick("리노베이션", "Renovation", "リフォーム");
+        let reno_lbl = lang.pick("내장 스타일", "Interior Design", "内装のリフォーム");
         let avail_w = ui.available_width();
         let measured_lbl_w = measure_max_label_width(ui, &[size_lbl, dist_lbl, reno_lbl]) + 4.0;
         let stacked = avail_w < measured_lbl_w + 8.0 + 120.0;
@@ -304,9 +304,9 @@ fn draw_shell_and_renovation_section(
             ui.colored_label(
                 GLASS_MUTED,
                 lang.pick(
-                    "아파트 / 개인실은 단일 실내 구조를 사용합니다 (리노베이션 미적용).",
-                    "Apartments and FC rooms use a single-room interior (no renovation).",
-                    "アパルトメント・個室は単一室構造のためリフォーム非対応です。",
+                    "아파트 / 개인실은 단일 실내 구조를 사용합니다 (내장 스타일 변경 미적용).",
+                    "Apartments and FC rooms use a single-room interior (no interior design change).",
+                    "アパルトメント・個室は単一室構造のため内装のリフォーム非対応です。",
                 ),
             );
             return;
@@ -319,7 +319,7 @@ fn draw_shell_and_renovation_section(
             "0: District Default",
             "0: エリア標準構造",
         );
-        let fallback_prefix = lang.pick("리노베이션", "Renovation", "リフォーム");
+        let fallback_prefix = lang.pick("내장 스타일", "Interior Design", "内装スタイル");
         let mut reno_changed = false;
         draw_labeled_combo_row(ui, reno_lbl, label_w, stacked, |ui, combo_w| {
             egui::ComboBox::from_id_salt("mp_fix_renovation")
@@ -382,7 +382,7 @@ fn renovation_label(row_id: u16, catalog: Option<&HousingCatalog>, lang: UiLangu
             )
             .to_owned();
     }
-    let fallback_prefix = lang.pick("리노베이션", "Renovation", "リフォーム");
+    let fallback_prefix = lang.pick("내장 스타일", "Interior Design", "内装スタイル");
     catalog
         .and_then(|c| c.renovations.iter().find(|r| r.row_id == row_id))
         .map(|r| format!("{}: {}", r.row_id, r.name))
@@ -443,7 +443,7 @@ fn draw_window_door_section(
         ui.add_space(theme::sp::XS + 1.0);
 
         let win_lbl = lang.pick("창문", "Window", "窓");
-        let door_lbl = lang.pick("출입문", "Door", "ドア");
+        let door_lbl = lang.pick("문", "Door", "扉");
         let label_w = compute_fixture_label_width(ui, &[win_lbl, door_lbl], ui.available_width());
 
         let mut win_id = u32::from(fixtures.window_style);
@@ -457,7 +457,7 @@ fn draw_window_door_section(
                     lang,
                 },
                 label: win_lbl,
-                tooltip: lang.pick("창문 스타일 (Window Style)", "Window Style", "窓スタイル"),
+                tooltip: lang.pick("창문", "Window", "窓"),
                 label_w,
             },
             &mut win_id,
@@ -485,7 +485,7 @@ fn draw_window_door_section(
                     lang,
                 },
                 label: door_lbl,
-                tooltip: lang.pick("출입문 스타일 (Door Style)", "Door Style", "ドアスタイル"),
+                tooltip: lang.pick("문", "Door", "扉"),
                 label_w,
             },
             &mut door_id,
@@ -558,8 +558,8 @@ fn draw_floor_fixtures_section(
             ),
         };
 
-        let wall_lbl = lang.pick("벽지", "Walls", "内壁");
-        let floor_lbl = lang.pick("바닥재", "Flooring", "床材");
+        let wall_lbl = lang.pick("내벽", "Interior Wall", "内壁");
+        let floor_lbl = lang.pick("바닥", "Flooring", "床");
         let chand_lbl = lang.pick("천장 조명", "Ceiling Light", "天井照明");
         let grand_lbl = lang.pick("대형 샹들리에", "Grand Light", "大広間照明");
         let avail_w = ui.available_width();
@@ -579,7 +579,7 @@ fn draw_floor_fixtures_section(
                     lang,
                 },
                 label: wall_lbl,
-                tooltip: lang.pick("벽지 (Walls)", "Walls", "内壁"),
+                tooltip: lang.pick("내벽", "Interior Wall", "内壁"),
                 label_w,
             },
             wall,
@@ -601,7 +601,7 @@ fn draw_floor_fixtures_section(
                     lang,
                 },
                 label: floor_lbl,
-                tooltip: lang.pick("바닥재 (Floor)", "Flooring", "床材"),
+                tooltip: lang.pick("바닥", "Flooring", "床"),
                 label_w,
             },
             floor_id,
@@ -623,7 +623,7 @@ fn draw_floor_fixtures_section(
                     lang,
                 },
                 label: chand_lbl,
-                tooltip: lang.pick("천장 조명 (Chandelier)", "Ceiling Light", "天井照明"),
+                tooltip: lang.pick("천장 조명", "Ceiling Light", "天井照明"),
                 label_w,
             },
             chandelier,
@@ -806,7 +806,11 @@ pub(super) fn draw_fixture_slot_row(
         if *current_id == 0 {
             default_lbl.to_owned()
         } else {
-            format!("Fixture #{}", *current_id)
+            format!(
+                "{} #{}",
+                lang.pick("부품", "Fixture", "パーツ"),
+                *current_id
+            )
         }
     });
     let current_icon = current_entry.map(|f| f.icon_id).unwrap_or(0);

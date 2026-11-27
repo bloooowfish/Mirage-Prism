@@ -249,8 +249,8 @@ impl OptionsTab {
 
     pub const fn label_for(self, lang: UiLanguage) -> &'static str {
         match self {
-            Self::Display => lang.pick("화면 · 창", "Display", "画面・ウィンドウ"),
-            Self::Graphics => lang.pick("그래픽 · 품질", "Graphics", "グラフィック"),
+            Self::Display => lang.pick("화면 설정", "Display", "画面設定"),
+            Self::Graphics => lang.pick("그래픽 설정", "Graphics", "グラフィック設定"),
             Self::Interface => lang.pick("인터페이스", "Interface", "インターフェース"),
             Self::CameraControls => lang.pick("카메라 · 조작", "Controls", "カメラ・操作"),
         }

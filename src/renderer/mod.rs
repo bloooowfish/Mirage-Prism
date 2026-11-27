@@ -426,6 +426,7 @@ impl Renderer {
         self.vfx.decal_stats()
     }
 
+    #[cfg(any(test, debug_assertions, feature = "debug-compare"))]
     pub fn last_draw_calls(&self) -> usize {
         self.scratch.last_draw_calls
     }

@@ -590,9 +590,9 @@ fn draw_display_mode_card(
     draw_options_section(
         ui,
         lang.pick(
-            "화면 모드 · 해상도",
-            "Display Mode & Resolution",
-            "表示モード・解像度",
+            "화면 모드 · 해상도 설정",
+            "Screen Mode & Resolution",
+            "スクリーンモード・解像度設定",
         ),
         None,
         |ui| {
@@ -609,9 +609,9 @@ fn draw_display_mode_card(
             ui.add_space(sp::L);
             ui.label(
                 RichText::new(lang.pick(
-                    "해상도 프리셋 (창 모드)",
-                    "Resolution Presets (Windowed)",
-                    "解像度プリセット (ウィンドウ)",
+                    "해상도 선택 (창 모드)",
+                    "Presets (Windowed)",
+                    "画面解像度プリセット (ウィンドウモード)",
                 ))
                 .small()
                 .color(GLASS_MUTED),
@@ -668,11 +668,7 @@ fn draw_framerate_card(ui: &mut egui::Ui, args: &mut OptionsModalArgs<'_>, lang:
     };
     draw_options_section(
         ui,
-        lang.pick(
-            "프레임 레이트 (FPS)",
-            "Frame Rate (FPS)",
-            "フレームレート (FPS)",
-        ),
+        lang.pick("프레임 속도 제한", "Frame Rate", "描画制限"),
         Some(&current_badge),
         |ui| {
             let presets = [
@@ -714,11 +710,16 @@ fn draw_framerate_card(ui: &mut egui::Ui, args: &mut OptionsModalArgs<'_>, lang:
             ui.checkbox(
                 args.limit_inactive_fps,
                 lang.pick(
-                    "비활성 15 FPS 제한",
-                    "Limit to 15 FPS when unfocused",
-                    "非アクティブ時 15 FPS 制限",
+                    "클라이언트 비활성 시 프레임 속도 제한 (15 FPS)",
+                    "Limit frame rate when client is inactive (15 FPS)",
+                    "アプリケーションが非アクティブ時にfps設定を制限する (15 FPS)",
                 ),
-            );
+            )
+            .on_hover_text(lang.pick(
+                "다른 창을 조작할 때 프레임 속도를 15 FPS로 제한하여 부하를 줄입니다.",
+                "Limits the frame rate to 15 FPS when using another application while inactive.",
+                "非アクティブ時にフレームレートを15 FPSに制限して処理負荷を軽減します。",
+            ));
         },
     );
 }
@@ -730,6 +731,121 @@ fn draw_graphics_tab(ui: &mut egui::Ui, args: &mut OptionsModalArgs<'_>, lang: U
     draw_advanced_graphics_card(ui, args.options, lang);
 }
 
+fn render_pass_checkbox(ui: &mut egui::Ui, value: &mut bool, label: &str, tip: &str) {
+    ui.checkbox(value, label).on_hover_text(tip);
+}
+
+fn draw_render_pass_aa_and_effects(
+    ui: &mut egui::Ui,
+    options: &mut RenderOptions,
+    locks: SyncUiLocks,
+    lang: UiLanguage,
+) {
+    draw_two_col_row(
+        ui,
+        |ui| {
+            render_pass_checkbox(
+                ui,
+                &mut options.enable_gtao,
+                lang.pick(
+                    "입체감 강조(SSAO)",
+                    "Screen Space Ambient Occlusion",
+                    "SSAO（立体感を強調する効果）",
+                ),
+                lang.pick(
+                    "사물에 다가갔을 때 자연스러운 그림자를 만들어 입체감을 표현합니다.",
+                    "Renders natural shadows for objects in close proximity to create more realistic visuals.",
+                    "オブジェクトが近づいた際に自然な影を作り出し、立体感を表現します。",
+                ),
+            );
+        },
+        |ui| {
+            render_pass_checkbox(
+                ui,
+                &mut options.enable_taa,
+                lang.pick(
+                    "부드러운 외곽선 (TAA)",
+                    "Edge Smoothing (TAA)",
+                    "アンチエイリアス (TAA)",
+                ),
+                lang.pick(
+                    "사물의 윤곽과 배경을 부드럽게 처리해 계단 현상을 줄입니다 (시간적 안티에일리어싱).",
+                    "Smooths jagged edges along object outlines using temporal anti-aliasing.",
+                    "オブジェクトの輪郭のギザギザを滑らかに軽減します（時間軸アンチエイリアス）。",
+                ),
+            );
+        },
+    );
+    draw_two_col_row(
+        ui,
+        |ui| {
+            render_pass_checkbox(
+                ui,
+                &mut options.enable_fxaa,
+                lang.pick(
+                    "부드러운 외곽선 (FXAA)",
+                    "Edge Smoothing (FXAA)",
+                    "アンチエイリアス (FXAA)",
+                ),
+                lang.pick(
+                    "가벼운 후처리로 사물 윤곽의 계단 현상을 부드럽게 줄입니다.",
+                    "Fast post-process edge smoothing to reduce jagged outlines.",
+                    "軽量なポストプロセスで輪郭のギザギザを軽減します。",
+                ),
+            );
+        },
+        |ui| {
+            render_pass_checkbox(
+                ui,
+                &mut options.enable_bloom,
+                lang.pick(
+                    "눈부신 빛 표현(글레어)",
+                    "Glare",
+                    "グレア（光があふれる表現）",
+                ),
+                lang.pick(
+                    "조명이나 반사광이 주위에 퍼지는 효과를 표현합니다.",
+                    "Light refracting or reflecting off bright surfaces spreads softly.",
+                    "ライトや反射光が周囲に広がる効果を表現します。",
+                ),
+            );
+        },
+    );
+    draw_two_col_row(
+        ui,
+        |ui| {
+            ui.add_enabled_ui(!locks.housing_ssao, |ui| {
+                render_pass_checkbox(
+                    ui,
+                    &mut options.enable_housing_ssao,
+                    lang.pick(
+                        "가구의 입체감을 강조하는 효과",
+                        "Furnishing Render Enhancement",
+                        "調度品の立体感を強調する効果",
+                    ),
+                    lang.pick(
+                        "실내 가구에 입체감 강조(SSAO) 효과를 적용합니다.",
+                        "Apply SSAO rendering enhancement to indoor furnishings.",
+                        "室内調度品へのSSAO適用を有効にします。",
+                    ),
+                );
+            });
+        },
+        |ui| {
+            render_pass_checkbox(
+                ui,
+                &mut options.enable_vignette,
+                lang.pick("주변 광량 감소 효과", "Limb Darkening", "周辺減光"),
+                lang.pick(
+                    "화면 중심에서 바깥을 향해 밝기가 감소하는 시각 효과를 표현합니다.",
+                    "Darkens the edges of the screen, drawing focus toward the center.",
+                    "画面の中心から外側に向かって明るさが減少する視覚効果を表現します。",
+                ),
+            );
+        },
+    );
+}
+
 fn draw_render_passes_card(
     ui: &mut egui::Ui,
     options: &mut RenderOptions,
@@ -738,84 +854,64 @@ fn draw_render_passes_card(
 ) {
     draw_options_section(
         ui,
-        lang.pick("렌더 패스", "Render Passes", "レンダーパス"),
+        lang.pick("렌더링 설정", "General", "描画設定"),
         None,
         |ui| {
             draw_two_col_row(
                 ui,
                 |ui| {
-                    ui.checkbox(
+                    render_pass_checkbox(
+                        ui,
                         &mut options.show_furniture,
-                        lang.pick("가구", "Furniture", "家具"),
-                    );
-                },
-                |ui| {
-                    ui.checkbox(
-                        &mut options.enable_point_lights,
-                        lang.pick("로컬 광원", "Local Lights", "ローカル光源"),
-                    );
-                },
-            );
-            draw_two_col_row(
-                ui,
-                |ui| {
-                    ui.checkbox(
-                        &mut options.enable_omni_shadows,
-                        lang.pick("로컬 그림자", "Local Shadows", "ローカル影"),
-                    );
-                },
-                |ui| {
-                    ui.checkbox(
-                        &mut options.enable_shadows,
-                        lang.pick("방향성 그림자", "Directional Shadows", "太陽光・影"),
-                    );
-                },
-            );
-            draw_two_col_row(
-                ui,
-                |ui| {
-                    ui.checkbox(
-                        &mut options.enable_gtao,
+                        lang.pick("가구", "Furnishings", "調度品"),
                         lang.pick(
-                            "주변광 차폐 (AO)",
-                            "Ambient Occlusion (AO)",
-                            "環境遮蔽 (AO)",
+                            "배치된 가구 표시 여부",
+                            "Toggle visibility of placed furnishings",
+                            "配置済み調度品の表示を切り替えます",
                         ),
                     );
                 },
                 |ui| {
-                    ui.checkbox(&mut options.enable_taa, "TAA");
-                },
-            );
-            draw_two_col_row(
-                ui,
-                |ui| {
-                    ui.checkbox(&mut options.enable_fxaa, "FXAA");
-                },
-                |ui| {
-                    ui.checkbox(
-                        &mut options.enable_bloom,
-                        lang.pick("Bloom", "Bloom", "ブルーム"),
+                    render_pass_checkbox(
+                        ui,
+                        &mut options.enable_point_lights,
+                        lang.pick("로컬 광원", "Local Lights", "ローカル光源"),
+                        lang.pick(
+                            "가구 조명 등 점광원 효과를 활성화합니다.",
+                            "Enable point lights cast by furnishings.",
+                            "調度品のライトなど点光源を有効にします。",
+                        ),
                     );
                 },
             );
             draw_two_col_row(
                 ui,
                 |ui| {
-                    ui.add_enabled_ui(!locks.housing_ssao, |ui| {
-                        ui.checkbox(
-                            &mut options.enable_housing_ssao,
-                            lang.pick("가구 음영 (SSAO)", "Housing SSAO", "家具陰影 (SSAO)"),
-                        );
-                    });
+                    render_pass_checkbox(
+                        ui,
+                        &mut options.enable_omni_shadows,
+                        lang.pick("로컬 그림자", "Local Shadows", "ローカル影"),
+                        lang.pick(
+                            "가구 등 로컬 광원에서 생기는 그림자를 표현합니다.",
+                            "Enable shadows cast by local lights.",
+                            "ローカル光源による影を表現します。",
+                        ),
+                    );
                 },
                 |ui| {
-                    ui.checkbox(
-                        &mut options.enable_vignette,
-                        lang.pick("비네팅", "Vignette", "ビネット"),
+                    render_pass_checkbox(
+                        ui,
+                        &mut options.enable_shadows,
+                        lang.pick("그림자 표현", "Shadows", "影の表現"),
+                        lang.pick(
+                            "태양·달 등 방향성 광원의 그림자를 표현합니다.",
+                            "Enable directional shadows from sun and moon.",
+                            "太陽・月などの平行光源による影を表現します。",
+                        ),
                     );
                 },
             );
+            draw_render_pass_aa_and_effects(ui, options, locks, lang);
         },
     );
 }
@@ -824,17 +920,25 @@ fn draw_quality_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLan
     draw_options_section(ui, lang.pick("품질", "Quality", "品質"), None, |ui| {
         ui.label(
             RichText::new(lang.pick(
-                "주변광 차폐 품질",
-                "Ambient Occlusion Quality",
-                "環境遮蔽品質",
+                "입체감 강조(SSAO) 품질",
+                "Screen Space Ambient Occlusion",
+                "SSAO品質",
             ))
             .small()
             .color(GLASS_MUTED),
         );
         ui.add_space(sp::S);
         let gtao_items = [
-            (GtaoQuality::High, "High", ""),
-            (GtaoQuality::Medium, "Medium", ""),
+            (
+                GtaoQuality::High,
+                lang.pick("GTAO(고품질)", "GTAO: Quality", "GTAO：高品質"),
+                "",
+            ),
+            (
+                GtaoQuality::Medium,
+                lang.pick("GTAO(표준품질)", "GTAO: Standard", "GTAO：標準品質"),
+                "",
+            ),
         ];
         ui.add_enabled_ui(options.enable_gtao, |ui| {
             theme::segmented(ui, &mut options.gtao_quality, &gtao_items);
@@ -843,18 +947,31 @@ fn draw_quality_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLan
         ui.add_space(sp::L);
         ui.label(
             RichText::new(lang.pick(
-                "반사 품질 (SSR)",
-                "Reflection Quality (SSR)",
-                "反射品質 (SSR)",
+                "실시간 반사",
+                "Real-time Reflections",
+                "リアルタイムリフレクション",
             ))
             .small()
             .color(GLASS_MUTED),
-        );
+        )
+        .on_hover_text(lang.pick(
+            "수면이나 바닥에 반사되어 비치는 빛이나 사물을 표현하는 기능입니다.",
+            "Enable or disable the reflection of light and objects on water, floors, and other surfaces.",
+            "水面や床に光やオブジェクトが反射して映り込む表現を行う機能です。",
+        ));
         ui.add_space(sp::S);
         let ssr_items = [
-            (SsrQuality::Off, "Off", ""),
-            (SsrQuality::Low, "Low", ""),
-            (SsrQuality::High, "High", ""),
+            (
+                SsrQuality::Off,
+                lang.pick("적용 안 함", "Off", "適用しない"),
+                "",
+            ),
+            (
+                SsrQuality::Low,
+                lang.pick("표준품질", "Standard", "標準品質"),
+                "",
+            ),
+            (SsrQuality::High, lang.pick("고품질", "High", "高品質"), ""),
         ];
         theme::segmented(ui, &mut options.ssr_quality, &ssr_items);
     });
@@ -875,7 +992,7 @@ fn draw_effects_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLan
                 |ui| {
                     ui.checkbox(
                         &mut options.enable_vfx,
-                        lang.pick("가구 이펙트 (VFX)", "Furniture VFX", "家具エフェクト (VFX)"),
+                        lang.pick("가구 이펙트", "Furnishing Effects", "調度品エフェクト"),
                     );
                 },
                 |ui| {
@@ -1027,9 +1144,9 @@ fn draw_placement_validation_card(
                 .checkbox(
                     &mut show_highlights,
                     lang.pick(
-                        "뷰포트 배치 규칙 위반 강조",
-                        "Highlight placement violations in viewport",
-                        "ビューポートで配置ルール違反を強調表示",
+                        "화면에서 배치 규칙 위반 강조",
+                        "Highlight placement violations on screen",
+                        "画面上で配置ルール違反を強調表示",
                     ),
                 )
                 .changed()
@@ -1065,9 +1182,9 @@ fn draw_placement_validation_card(
                 ui.add(
                     egui::Label::new(
                         RichText::new(lang.pick(
-                            "모든 배치 검증은 리테일 7.58 서버 기준(실내 반경 50m 구체, 실외 부지 MapRange·높이 ±7m, 겹침·상한)의 O/X로 판정합니다. RMP 등 외부 프리셋은 좌표를 자동 보정하지 않고 위반 항목만 표시합니다.",
-                            "All placement checks follow retail 7.58 server rules (50 m interior sphere, exterior plot MapRange with ±7 m height, pile and slot caps) as pass/fail. External presets (e.g. RMP) are loaded verbatim without auto-snapping; only violations are flagged.",
-                            "すべての配置検証はリテール 7.58 サーバー基準（室内半径 50m 球・庭 MapRange／高さ ±7m・重複／上限）の可否で判定します。RMP 等の外部プリセットは座標を自動補正せず違反のみ表示します。",
+                            "배치 검증은 인게임 배치 가능 범위·겹침·상한 기준의 통과/위반으로 판정합니다. 외부 프리셋은 좌표를 자동 보정하지 않고 위반 항목만 표시합니다.",
+                            "Placement checks follow official in-game bounds, overlap, and slot limits as pass/fail. Imported presets are loaded as-is without auto-snapping; only violations are highlighted.",
+                            "配置検証はゲーム内の配置可能範囲・重複・上限基準の可否で判定します。外部プリセットは座標を自動補正せず違反項目のみ表示します。",
                         ))
                         .small()
                         .color(GLASS_MUTED),
@@ -1394,9 +1511,9 @@ fn draw_camera_settings_card(
             ui.add(
                 egui::Label::new(
                     RichText::new(lang.pick(
-                        "Alt + 휠은 항상 카메라 앞뒤 이동(배치 고스트 중에는 높이 조절)으로 동작합니다.",
-                        "Alt + Wheel always dollies the camera (or adjusts height during ghost placement).",
-                        "Alt + ホイールは常にカメラ前後移動（仮配置中は高さ調整）として動作します。",
+                        "Alt + 휠은 항상 카메라 앞뒤 이동(배치 중에는 높이 조절)으로 동작합니다.",
+                        "Alt + Wheel always moves the camera forward/back (or adjusts height while placing).",
+                        "Alt + ホイールは常にカメラ前後移動（配置中は高さ調整）として動作します。",
                     ))
                     .small()
                     .color(GLASS_MUTED),
@@ -1454,9 +1571,9 @@ fn draw_camera_fov_controls(
 
     ui.add_space(sp::M);
     let retail_tip = lang.pick(
-        "FFXIV 기본값 (0.78 rad, 16:9 수평 72.3°)",
-        "FFXIV default (0.78 rad, 72.3° horizontal 16:9)",
-        "FFXIV初期値 (0.78 rad, 16:9水平 72.3°)",
+        "FFXIV 기본 시야각 (16:9 수평 72.3°)",
+        "FFXIV default FOV (72.3° horizontal 16:9)",
+        "FFXIV標準視野角 (16:9水平 72.3°)",
     );
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(sp::M, sp::S);
@@ -1486,10 +1603,124 @@ fn draw_camera_fov_controls(
     });
 }
 
+const STATIC_KEYBINDS: &[(&[&str], &str, &str, &str)] = &[
+    (
+        &["WASD", "QE", "Space", "C"],
+        "카메라 이동 · 상하 비행",
+        "Camera flight & vertical move",
+        "カメラ移動・上下飛行",
+    ),
+    (
+        &["Shift"],
+        "유지 시 카메라 3× 가속 (스프린트)",
+        "Hold for 3× camera sprint speed",
+        "長押しでカメラ3倍加速",
+    ),
+];
+
+const EDITOR_KEYBINDS: &[(&[&str], &str, &str, &str)] = &[
+    (
+        &["Ctrl+S", "Ctrl+Shift+S"],
+        "저장 · 다른 이름으로 저장",
+        "Save · Save As",
+        "保存・別名保存",
+    ),
+    (
+        &["Ctrl+Z", "Ctrl+Y"],
+        "실행 취소 · 다시 실행",
+        "Undo · Redo",
+        "元に戻す・やり直し",
+    ),
+    (
+        &["Ctrl+D"],
+        "선택 가구 복제",
+        "Duplicate selection",
+        "選択家具を複製",
+    ),
+    (
+        &["Ctrl+F"],
+        "가구 카탈로그 검색",
+        "Search furniture catalog",
+        "家具カタログ検索",
+    ),
+    (
+        &["Ctrl+G"],
+        "선택 가구 그룹화",
+        "Group selected items",
+        "選択家具をグループ化",
+    ),
+    (
+        &["1"],
+        "이동·회전 기즈모 표시/숨기기",
+        "Toggle move/rotate gizmo",
+        "移動・回転ギズモの表示切替",
+    ),
+    (
+        &["X"],
+        "좌표계 전환 (월드 ↔ 로컬)",
+        "Toggle coordinate space (World ↔ Local)",
+        "座標系切替 (ワールド↔ローカル)",
+    ),
+    (
+        &["G", "Shift+G"],
+        "그리드 · 각도 스냅 전환",
+        "Toggle grid · angle snap",
+        "グリッド・角度スナップ切替",
+    ),
+    (
+        &["R", "Shift+R"],
+        "선택 가구 · 배치 미리보기 회전",
+        "Rotate selection or placement preview",
+        "選択家具・配置プレビューを回転",
+    ),
+    (
+        &["F"],
+        "선택 가구로 카메라 이동",
+        "Frame selection",
+        "選択家具にフォーカス",
+    ),
+    (
+        &["V"],
+        "배치 중 표면스냅 ↔ 자유부양 전환",
+        "Toggle Surface Snap ↔ Free Float while placing",
+        "配置中の表面スナップ↔自由配置切替",
+    ),
+    (
+        &["Del"],
+        "선택 가구 삭제",
+        "Delete selection",
+        "選択家具を削除",
+    ),
+    (
+        &["Tab"],
+        "HUD 숨기기 / 복귀",
+        "Toggle HUD visibility",
+        "HUD表示の切り替え",
+    ),
+    (
+        &["F11", "Alt+Enter"],
+        "가상 전체 화면 모드 전환",
+        "Toggle Borderless Windowed",
+        "仮想フルスクリーンモード切替",
+    ),
+    (
+        &["F12"],
+        "PNG 스크린샷 캡처",
+        "Capture PNG screenshot",
+        "PNGスクリーンショット撮影",
+    ),
+    (
+        &["Esc"],
+        "메뉴 · 선택 취소 / 종료 확인",
+        "Dismiss modal/selection or confirm exit",
+        "メニュー・選択解除 / 終了確認",
+    ),
+];
+
 fn keybind_rows(
     wheel_mode: WheelMode,
     lang: UiLanguage,
-) -> [(&'static [&'static str], &'static str); 10] {
+) -> Vec<(&'static [&'static str], &'static str)> {
     let wheel_desc = match wheel_mode {
         WheelMode::FlySpeed => lang.pick(
             "카메라 이동 속도 조절 (Alt+휠 앞뒤 이동)",
@@ -1512,81 +1743,25 @@ fn keybind_rows(
         UiLanguage::En => &["Mouse Wheel"],
         UiLanguage::Ja => &["マウスホイール"],
     };
-    [
-        (
-            &["WASD", "QE", "Space", "C"],
-            lang.pick(
-                "카메라 이동 · 상하 비행",
-                "Camera flight & vertical move",
-                "カメラ移動・上下飛行",
-            ),
+    let mut rows: Vec<(&'static [&'static str], &'static str)> = STATIC_KEYBINDS
+        .iter()
+        .map(|&(keys, ko, en, ja)| (keys, lang.pick(ko, en, ja)))
+        .collect();
+    rows.push((
+        rmb_keys,
+        lang.pick(
+            "시점 회전 (Alt+좌클릭 궤도 · 중클릭 패닝)",
+            "Free look (Alt+LMB orbit · MMB pan)",
+            "視点回転 (Alt+左ドラッグ旋回・中ドラッグ移動)",
         ),
-        (
-            &["Shift"],
-            lang.pick(
-                "유지 시 카메라 3× 가속 (스프린트)",
-                "Hold for 3× camera sprint speed",
-                "長押しでカメラ3倍加速",
-            ),
-        ),
-        (
-            rmb_keys,
-            lang.pick(
-                "시점 회전 (Alt+좌클릭 궤도 · 중클릭 패닝)",
-                "Free look (Alt+LMB orbit · MMB pan)",
-                "視点回転 (Alt+左ドラッグ旋回・中ドラッグ移動)",
-            ),
-        ),
-        (wheel_keys, wheel_desc),
-        (
-            &["1"],
-            lang.pick(
-                "통합 이동·회전 기즈모 표시/숨기기",
-                "Toggle unified move/rotate gizmo",
-                "統合移動・回転ギズモの表示切替",
-            ),
-        ),
-        (
-            &["R", "Shift+R"],
-            lang.pick(
-                "선택 가구 · 배치 고스트 회전",
-                "Rotate selection or placement ghost",
-                "選択家具・仮配置の回転",
-            ),
-        ),
-        (
-            &["Tab"],
-            lang.pick(
-                "HUD 숨기기 / 복귀",
-                "Toggle HUD visibility",
-                "HUD表示の切り替え",
-            ),
-        ),
-        (
-            &["F11", "Alt+Enter"],
-            lang.pick(
-                "테두리 없는 창모드 전환",
-                "Toggle Borderless Windowed",
-                "ボーダーレスウィンドウ切替",
-            ),
-        ),
-        (
-            &["F12"],
-            lang.pick(
-                "PNG 스크린샷 캡처",
-                "Capture PNG screenshot",
-                "PNGスクリーンショット撮影",
-            ),
-        ),
-        (
-            &["Esc"],
-            lang.pick(
-                "메뉴 · 선택 취소 / 종료 확인",
-                "Dismiss modal/selection or confirm exit",
-                "メニュー・選択解除 / 終了確認",
-            ),
-        ),
-    ]
+    ));
+    rows.push((wheel_keys, wheel_desc));
+    rows.extend(
+        EDITOR_KEYBINDS
+            .iter()
+            .map(|&(keys, ko, en, ja)| (keys, lang.pick(ko, en, ja))),
+    );
+    rows
 }
 
 fn draw_keybind_reference_card(ui: &mut egui::Ui, wheel_mode: WheelMode, lang: UiLanguage) {
@@ -1846,13 +2021,13 @@ fn sanitize_scale(val: f32) -> f32 {
 }
 
 const fn windowed_label(lang: UiLanguage) -> &'static str {
-    lang.pick("창 모드", "Windowed", "ウィンドウ")
+    lang.pick("창 모드", "Windowed", "ウィンドウモード")
 }
 
 const fn borderless_label(lang: UiLanguage) -> &'static str {
     lang.pick(
-        "테두리 없는 창모드",
+        "가상 전체 화면 모드",
         "Borderless Windowed",
-        "ボーダーレスウィンドウ",
+        "仮想フルスクリーンモード",
     )
 }

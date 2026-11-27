@@ -421,7 +421,7 @@ fn draw_outliner_header(
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = theme::sp::S;
-            ui.strong(lang.pick("아웃라이너", "Outliner", "アウトライナー"));
+            ui.strong(lang.pick("배치 목록", "Outliner", "配置リスト"));
             let summary = match lang {
                 UiLanguage::Ko if selected > 0 => format!("{total}개 · 선택 {selected}"),
                 UiLanguage::Ko => format!("{total}개"),
@@ -883,7 +883,7 @@ fn draw_sort_dropdown_button(ui: &mut egui::Ui, current: &mut OutlinerSort, lang
     };
     let tip = format!(
         "{}: {}",
-        lang.pick("아웃라이너 정렬", "Sort outliner", "並び順"),
+        lang.pick("배치 목록 정렬", "Sort outliner", "配置リストの並び順"),
         current.label_for(lang)
     );
     let resp = theme::icon_btn(ui, IconKind::Sort, tone, true, &tip);

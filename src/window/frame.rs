@@ -259,8 +259,12 @@ fn render_ui_pass(
     dpi_scale: f32,
     timing: OverlayFrameTiming,
 ) -> Result<crate::ui::UiActions> {
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
     let draw_calls = renderer.last_draw_calls();
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
     let stats = renderer.stats;
+    #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
+    let _ = (timing.display_fps, timing.display_ms);
     let (dev, ctx, rtv, rw, rh) = renderer.present_ui_targets();
     state.editor.last_viewport_size = [rw, rh];
     let toast_data = state
@@ -290,11 +294,16 @@ fn render_ui_pass(
         height: rh,
         dpi_scale,
         dt_sec: timing.dt,
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
         fps: timing.display_fps,
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
         frame_ms: timing.display_ms,
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
         stats: &stats,
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
         draw_calls,
         weather_catalog: renderer.weather_catalog(),
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
         sprint_active: state.sprint.active,
         is_borderless: window.is_borderless(),
     };
