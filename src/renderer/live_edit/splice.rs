@@ -840,6 +840,7 @@ pub(super) fn publish_object(
 
     let mut handle = ObjectGpuHandle::new(owner_world, owner_furn_id);
     handle.editor_hidden = hidden;
+    handle.is_placeholder = built.missing_placeholder;
 
     let owner_ctx = SpliceOwnerCtx {
         owner,

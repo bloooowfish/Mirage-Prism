@@ -201,6 +201,251 @@ impl Default for GraphicsSettings {
     }
 }
 
+/// Retail FFXIV Dawntrail graphics quality presets matching client `Addon` presets (`4060`, `16300..16311`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphicsPreset {
+    Maximum,
+    HighDesktop,
+    HighLaptop,
+    StandardDesktop,
+    StandardLaptop,
+}
+
+impl GraphicsPreset {
+    pub const ALL: [Self; 5] = [
+        Self::Maximum,
+        Self::HighDesktop,
+        Self::HighLaptop,
+        Self::StandardDesktop,
+        Self::StandardLaptop,
+    ];
+
+    pub const fn label(self, lang: UiLanguage) -> &'static str {
+        match self {
+            Self::Maximum => lang.pick("최고 품질", "Maximum", "最高品質"),
+            Self::HighDesktop => lang.pick(
+                "고품질(데스크톱 PC)",
+                "High (Desktop)",
+                "高品質（デスクトップPC）",
+            ),
+            Self::HighLaptop => {
+                lang.pick("고품질(노트북 PC)", "High (Laptop)", "高品質（ノートPC）")
+            }
+            Self::StandardDesktop => lang.pick(
+                "표준품질(데스크톱 PC)",
+                "Standard (Desktop)",
+                "標準品質（デスクトップPC）",
+            ),
+            Self::StandardLaptop => lang.pick(
+                "표준품질(노트북 PC)",
+                "Standard (Laptop)",
+                "標準品質（ノートPC）",
+            ),
+        }
+    }
+
+    pub const fn description(self, lang: UiLanguage) -> &'static str {
+        match self {
+            Self::Maximum => lang.pick(
+                "최고 한도의 품질로 영상을 표현합니다. (높은 시스템 사양 필요)",
+                "The highest possible graphical settings. Recommended for high-end PCs.",
+                "本作で設定できる最高の映像表現が可能になる設定です。（高いスペックの環境が必要）",
+            ),
+            Self::HighDesktop => lang.pick(
+                "권장 사양 데스크톱 PC에서 고품질로 영상을 표현합니다.",
+                "Settings optimized for desktop PCs meeting recommended specifications.",
+                "推奨環境のデスクトップPCで、快適に美しい映像になる設定です。",
+            ),
+            Self::HighLaptop => lang.pick(
+                "권장 사양 노트북 PC에서 균형 잡힌 고품질로 표현합니다.",
+                "Settings optimized for laptop PCs meeting recommended specifications.",
+                "推奨環境のノートPCで、快適に美しい映像になる設定です。",
+            ),
+            Self::StandardDesktop => lang.pick(
+                "최소 사양 데스크톱 PC에서 안정적인 성능으로 표현합니다.",
+                "Settings ensuring optimal performance on desktop PCs.",
+                "動作を保証するデスクトップPC環境でバランスの良い設定です。",
+            ),
+            Self::StandardLaptop => lang.pick(
+                "최소 사양 노트북 PC에서 쾌적하게 동작하도록 최적화합니다.",
+                "Settings ensuring balanced performance on laptop PCs.",
+                "動作を保証するノートPC環境で快適に動作する設定です。",
+            ),
+        }
+    }
+
+    pub const fn custom_label(lang: UiLanguage) -> &'static str {
+        lang.pick("사용자 정의", "Custom", "カスタム")
+    }
+
+    pub const fn custom_description(lang: UiLanguage) -> &'static str {
+        lang.pick(
+            "사용자가 정의한 설정입니다.",
+            "Settings have been customized.",
+            "プレイヤーによって設定がカスタマイズされています。",
+        )
+    }
+
+    fn target_profile(self) -> PresetProfile {
+        match self {
+            Self::Maximum => PresetProfile {
+                point_lights: true,
+                shadows: true,
+                omni_shadows: true,
+                gtao: true,
+                gtao_quality: GtaoQuality::High,
+                ssr: SsrQuality::High,
+                taa: true,
+                fxaa: true,
+                bloom: true,
+                housing_ssao: true,
+                lightshafts: true,
+                vfx: true,
+                sgb_anim: true,
+            },
+            Self::HighDesktop => PresetProfile {
+                point_lights: true,
+                shadows: true,
+                omni_shadows: true,
+                gtao: true,
+                gtao_quality: GtaoQuality::Medium,
+                ssr: SsrQuality::Low,
+                taa: true,
+                fxaa: true,
+                bloom: true,
+                housing_ssao: true,
+                lightshafts: true,
+                vfx: true,
+                sgb_anim: true,
+            },
+            Self::HighLaptop => PresetProfile {
+                point_lights: true,
+                shadows: true,
+                omni_shadows: false,
+                gtao: true,
+                gtao_quality: GtaoQuality::Medium,
+                ssr: SsrQuality::Low,
+                taa: false,
+                fxaa: true,
+                bloom: true,
+                housing_ssao: true,
+                lightshafts: true,
+                vfx: true,
+                sgb_anim: true,
+            },
+            Self::StandardDesktop => PresetProfile {
+                point_lights: true,
+                shadows: true,
+                omni_shadows: false,
+                gtao: false,
+                gtao_quality: GtaoQuality::Medium,
+                ssr: SsrQuality::Off,
+                taa: false,
+                fxaa: true,
+                bloom: true,
+                housing_ssao: false,
+                lightshafts: false,
+                vfx: true,
+                sgb_anim: true,
+            },
+            Self::StandardLaptop => PresetProfile {
+                point_lights: true,
+                shadows: false,
+                omni_shadows: false,
+                gtao: false,
+                gtao_quality: GtaoQuality::Medium,
+                ssr: SsrQuality::Off,
+                taa: false,
+                fxaa: false,
+                bloom: false,
+                housing_ssao: false,
+                lightshafts: false,
+                vfx: true,
+                sgb_anim: true,
+            },
+        }
+    }
+
+    pub fn apply_to_render_options(self, opts: &mut RenderOptions, lock_housing_ssao: bool) {
+        let p = self.target_profile();
+        opts.enable_point_lights = p.point_lights;
+        opts.enable_shadows = p.shadows;
+        opts.enable_omni_shadows = p.omni_shadows;
+        opts.enable_gtao = p.gtao;
+        opts.gtao_quality = p.gtao_quality;
+        opts.ssr_quality = p.ssr;
+        opts.enable_taa = p.taa;
+        opts.enable_fxaa = p.fxaa;
+        opts.enable_bloom = p.bloom;
+        if !lock_housing_ssao {
+            opts.enable_housing_ssao = p.housing_ssao;
+        }
+        opts.enable_lightshafts = p.lightshafts;
+        opts.enable_vfx = p.vfx;
+        opts.enable_sgb_anim = p.sgb_anim;
+    }
+
+    pub fn apply_to_settings(self, g: &mut GraphicsSettings) {
+        let p = self.target_profile();
+        g.enable_point_lights = p.point_lights;
+        g.enable_shadows = p.shadows;
+        g.enable_omni_shadows = p.omni_shadows;
+        g.enable_gtao = p.gtao;
+        g.gtao_quality = p.gtao_quality;
+        g.ssr_quality = p.ssr;
+        g.enable_taa = p.taa;
+        g.enable_fxaa = p.fxaa;
+        g.enable_bloom = p.bloom;
+        g.enable_housing_ssao = p.housing_ssao;
+        g.enable_lightshafts = p.lightshafts;
+        g.enable_vfx = p.vfx;
+        g.enable_sgb_anim = p.sgb_anim;
+    }
+
+    pub fn detect(opts: &RenderOptions) -> Option<Self> {
+        Self::ALL.into_iter().find(|&preset| {
+            let p = preset.target_profile();
+            let gtao_quality_matches = !p.gtao || opts.gtao_quality == p.gtao_quality;
+            opts.enable_point_lights == p.point_lights
+                && opts.enable_shadows == p.shadows
+                && opts.enable_omni_shadows == p.omni_shadows
+                && opts.enable_gtao == p.gtao
+                && gtao_quality_matches
+                && opts.ssr_quality == p.ssr
+                && opts.enable_taa == p.taa
+                && opts.enable_fxaa == p.fxaa
+                && opts.enable_bloom == p.bloom
+                && opts.enable_housing_ssao == p.housing_ssao
+                && opts.enable_lightshafts == p.lightshafts
+                && opts.enable_vfx == p.vfx
+                && opts.enable_sgb_anim == p.sgb_anim
+        })
+    }
+
+    pub fn detect_settings(g: &GraphicsSettings) -> Option<Self> {
+        let mut opts = RenderOptions::default();
+        g.apply_to_render_options(&mut opts);
+        Self::detect(&opts)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PresetProfile {
+    point_lights: bool,
+    shadows: bool,
+    omni_shadows: bool,
+    gtao: bool,
+    gtao_quality: GtaoQuality,
+    ssr: SsrQuality,
+    taa: bool,
+    fxaa: bool,
+    bloom: bool,
+    housing_ssao: bool,
+    lightshafts: bool,
+    vfx: bool,
+    sgb_anim: bool,
+}
+
 impl GraphicsSettings {
     pub fn from_render_options(opts: &RenderOptions) -> Self {
         Self {
@@ -351,6 +596,8 @@ impl CameraSettings {
 #[serde(default)]
 pub struct AppSettings {
     pub schema_version: u32,
+    pub game_dir: Option<PathBuf>,
+    pub onboarding_completed: bool,
     pub display: DisplaySettings,
     pub graphics: GraphicsSettings,
     pub interface: InterfaceSettings,
@@ -362,6 +609,8 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             schema_version: SETTINGS_SCHEMA_VERSION,
+            game_dir: None,
+            onboarding_completed: false,
             display: DisplaySettings::default(),
             graphics: GraphicsSettings::default(),
             interface: InterfaceSettings::default(),
@@ -375,6 +624,8 @@ impl AppSettings {
     pub fn sanitized(self) -> Self {
         Self {
             schema_version: SETTINGS_SCHEMA_VERSION,
+            game_dir: self.game_dir.filter(|p| !p.as_os_str().is_empty()),
+            onboarding_completed: self.onboarding_completed,
             display: self.display.sanitized(),
             graphics: self.graphics.sanitized(),
             interface: self.interface.sanitized(),

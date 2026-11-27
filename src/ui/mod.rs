@@ -59,6 +59,16 @@ pub struct UiRenderContext<'a> {
     pub is_borderless: bool,
 }
 
+pub struct CustomUiFrame<'a> {
+    pub device: &'a ID3D11Device,
+    pub ctx: &'a ID3D11DeviceContext,
+    pub rtv: &'a ID3D11RenderTargetView,
+    pub width: u32,
+    pub height: u32,
+    pub dpi_scale: f32,
+    pub dt_sec: f32,
+}
+
 pub struct UiRenderInputs<'a, 'e> {
     pub frame: &'a UiRenderContext<'a>,
     pub camera: &'a mut Camera,
@@ -285,14 +295,69 @@ impl UiOverlay {
         }
     }
 
+    pub fn render_custom<R>(
+        &mut self,
+        frame: CustomUiFrame<'_>,
+        ui_lang: UiLanguage,
+        font_size_px: f32,
+        mut add_ui: impl FnMut(&EguiContext) -> R,
+    ) -> Result<(R, UiPlatformSync)> {
+        let ppp = self.effective_pixels_per_point(frame.width, frame.height, frame.dpi_scale);
+        self.pixels_per_point = ppp;
+        if self.applied_font_lang != Some(ui_lang) {
+            configure_fonts_for_lang(&self.ctx, ui_lang);
+            self.applied_font_lang = Some(ui_lang);
+        }
+        let logical_w = frame.width.max(1) as f32 / ppp;
+        let logical_h = frame.height.max(1) as f32 / ppp;
+        let full_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(logical_w, logical_h));
+        let raw_input = self.input.take_raw(full_rect, frame.dt_sec, ppp);
+        let mut inner = None;
+        let full_output = self.ctx.run(raw_input, |ui_ctx| {
+            editor::apply_font_size_to_context(ui_ctx, font_size_px);
+            inner = Some(add_ui(ui_ctx));
+        });
+        let platform = self.extract_platform_sync(&full_output.platform_output);
+        self.draw_full_output(
+            frame.device,
+            frame.ctx,
+            frame.rtv,
+            frame.width,
+            frame.height,
+            full_output,
+        )?;
+        Ok((
+            inner.expect("egui::Context::run always invokes closure"),
+            platform,
+        ))
+    }
+
     fn upload_and_draw_frame(
         &mut self,
         frame: &UiRenderContext<'_>,
         full_output: egui::FullOutput,
     ) -> Result<()> {
+        self.draw_full_output(
+            frame.device,
+            frame.ctx,
+            frame.rtv,
+            frame.width,
+            frame.height,
+            full_output,
+        )
+    }
+
+    fn draw_full_output(
+        &mut self,
+        device: &ID3D11Device,
+        ctx: &ID3D11DeviceContext,
+        rtv: &ID3D11RenderTargetView,
+        width: u32,
+        height: u32,
+        full_output: egui::FullOutput,
+    ) -> Result<()> {
         for (id, delta) in &full_output.textures_delta.set {
-            self.d3d
-                .apply_texture_delta(frame.device, frame.ctx, *id, delta)?;
+            self.d3d.apply_texture_delta(device, ctx, *id, delta)?;
         }
 
         let primitives = self
@@ -300,10 +365,10 @@ impl UiOverlay {
             .tessellate(full_output.shapes, full_output.pixels_per_point);
         if !primitives.is_empty() && self.visible {
             self.d3d.draw_primitives(
-                frame.ctx,
-                frame.rtv,
-                frame.width,
-                frame.height,
+                ctx,
+                rtv,
+                width,
+                height,
                 full_output.pixels_per_point,
                 &primitives,
             )?;

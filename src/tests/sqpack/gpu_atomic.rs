@@ -219,10 +219,20 @@ fn stage3_invalid_replacement_preserves_mesh_and_first_delta_and_allows_retry() 
         hidden: true,
     };
     let mut broken = f.spec.clone();
-    broken.catalog_id = (0..=u16::MAX)
+    broken.catalog_id = (1..=u16::MAX)
         .rev()
         .find(|id| !f.assets.furniture.contains_key(id))
         .unwrap();
+    // Unmapped catalog IDs resolve to placeholders by design; register an entry whose SGB
+    // does not exist so both `ReplaceObject` and `rebuild_shell` exercise asset load failure.
+    let broken_entry = crate::assets::FurnitureCatalogEntry {
+        model_key: u16::MAX,
+        usage_type: 0,
+        usage_parameter: 0,
+        item_id: 0,
+    };
+    assert!(!f.assets.exists(&broken_entry.sgb_path()));
+    f.assets.furniture.insert(broken.catalog_id, broken_entry);
     let mut broken_shell = f.input.clone();
     broken_shell.objects[0].catalog_id = broken.catalog_id;
     assert!(

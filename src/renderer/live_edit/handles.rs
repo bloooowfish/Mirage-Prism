@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use glam::{Mat4, Vec3};
 
+use crate::renderer::culling::transform_aabb;
 use crate::renderer::types::{BatchInstance, PreparedBatch};
 use crate::scene::ids::{FixtureSlot, SceneOwner};
 
@@ -53,6 +54,7 @@ pub(crate) struct ObjectGpuHandle {
     pub(crate) editor_hidden: bool,
     pub(crate) vfx_disabled: bool,
     pub(crate) dragging: bool,
+    pub(crate) is_placeholder: bool,
     pub(crate) owner_furniture_id: Option<u32>,
 }
 
@@ -67,6 +69,7 @@ impl ObjectGpuHandle {
             editor_hidden: false,
             vfx_disabled: false,
             dragging: false,
+            is_placeholder: false,
             owner_furniture_id,
         }
     }
@@ -126,6 +129,15 @@ pub(crate) fn recompute_batch_bounds(batch: &mut PreparedBatch) {
 }
 
 pub(crate) fn recompute_handle_aabb(handle: &mut ObjectGpuHandle, batches: &[PreparedBatch]) {
+    if handle.is_placeholder {
+        handle.world_aabb = transform_aabb(
+            crate::scene::PLACEHOLDER_LOCAL_MIN,
+            crate::scene::PLACEHOLDER_LOCAL_MAX,
+            handle.owner_world,
+            0.0,
+        );
+        return;
+    }
     let mut bmin = Vec3::splat(f32::INFINITY);
     let mut bmax = Vec3::splat(f32::NEG_INFINITY);
     for iref in &handle.instances {

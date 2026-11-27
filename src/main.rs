@@ -19,6 +19,7 @@ mod debug_compare;
     )
 )]
 mod editor;
+mod game_path;
 mod i18n;
 mod keybinds;
 mod launch;
@@ -47,19 +48,53 @@ use crate::renderer::{GtaoQuality, RenderOptions, Renderer};
 use crate::scene::ids::{HouseSize, HousingDistrict};
 use crate::scene::{InteriorOverrides, Scene, TableCustomOptions};
 
+fn resolve_headless_game_dir(args: &CliArgs) -> PathBuf {
+    if args.game_dir_explicit || args.game_dir.is_dir() {
+        return args.game_dir.clone();
+    }
+    if let Ok(repo) = open_preset_repository(args)
+        && let Some(saved) = settings::load_or_migrate_settings(repo.root())
+            .settings
+            .game_dir
+        && game_path::inspect_game_dir(&saved).is_ok()
+    {
+        return saved;
+    }
+    args.game_dir.clone()
+}
+
 fn main() -> Result<()> {
     let args = parse_args(std::env::args().skip(1))?;
     let t_start = Instant::now();
 
-    let mut assets = GameAssets::open(&args.game_dir)
-        .with_context(|| format!("Opening game assets at {}", args.game_dir.display()))?;
-    let t_assets = t_start.elapsed();
-
     if args.benchmark.is_some() || args.screenshot.is_some() {
+        let game_dir = resolve_headless_game_dir(&args);
+        let mut assets = GameAssets::open(&game_dir)
+            .with_context(|| format!("Opening game assets at {}", game_dir.display()))?;
+        let t_assets = t_start.elapsed();
         return run_headless(&args, &mut assets, t_start, t_assets);
     }
 
-    run_interactive_launch(&args, assets, t_start, t_assets)
+    let repo = open_preset_repository(&args)?;
+    let mut startup = settings::load_or_migrate_settings(repo.root());
+    let game_dir = if args.game_dir_explicit {
+        args.game_dir.clone()
+    } else if startup.settings.onboarding_completed
+        && let Some(saved) = startup.settings.game_dir.as_deref()
+        && let Ok(info) = game_path::inspect_game_dir(saved)
+    {
+        info.game_dir
+    } else {
+        match window::onboarding::run_onboarding(&mut startup.settings, repo.root())? {
+            Some(dir) => dir,
+            None => return Ok(()),
+        }
+    };
+
+    let assets = GameAssets::open(&game_dir)
+        .with_context(|| format!("Opening game assets at {}", game_dir.display()))?;
+    let t_assets = t_start.elapsed();
+    run_interactive_launch(&args, assets, repo, startup, game_dir, t_start, t_assets)
 }
 
 fn open_preset_repository(args: &CliArgs) -> Result<PresetRepository> {
@@ -327,14 +362,16 @@ fn prepare_interactive_scene(
 fn run_interactive_launch(
     args: &CliArgs,
     mut assets: GameAssets,
+    repo: PresetRepository,
+    startup: settings::StartupSettings,
+    active_game_dir: PathBuf,
     t_start: Instant,
     t_assets: std::time::Duration,
 ) -> Result<()> {
-    let repo = open_preset_repository(args)?;
     let settings::StartupSettings {
         settings: app_settings,
         migration_pending,
-    } = settings::load_or_migrate_settings(repo.root());
+    } = startup;
     let db_ref = resolve_db_path(args);
     let initial_preset = load_initial_interactive_preset(
         args,
@@ -363,6 +400,7 @@ fn run_interactive_launch(
         width: args.width,
         height: args.height,
         size_explicit: args.size_explicit,
+        active_game_dir,
         assets,
         scene,
         repo,

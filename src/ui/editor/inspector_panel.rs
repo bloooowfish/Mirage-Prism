@@ -707,12 +707,18 @@ fn draw_single_header_card(
                 icon_id,
                 Vec2::splat(theme::thumb(Thumb::Card)),
             );
-            let title = entry
-                .map(|e| e.name.as_str())
-                .unwrap_or_else(|| lang.pick("알 수 없는 가구", "Unknown Item", "不明な家具"));
+            let title = if !obj.label.trim().is_empty() {
+                obj.label.as_str()
+            } else {
+                entry
+                    .map(|e| e.name.as_str())
+                    .unwrap_or_else(|| lang.pick("알 수 없는 가구", "Unknown Item", "不明な家具"))
+            };
             let caption = if let Some(e) = entry {
                 let cat = placement_filter_label(lang, Some(e.category));
                 format!("#{} · {cat}", obj.catalog_id)
+            } else if obj.catalog_id == 0 && obj.item_id != 0 {
+                format!("Item #{}", obj.item_id)
             } else {
                 format!("#{}", obj.catalog_id)
             };
@@ -730,6 +736,16 @@ fn draw_single_header_card(
 
         ui.add_space(sp::S);
         draw_single_quick_action_strip(ui, obj, is_locked, state, commands);
+
+        if entry.is_none() && data.catalog.is_some() {
+            ui.add_space(sp::S);
+            let missing_msg = lang.pick(
+                "이 클라이언트에 없는 가구입니다. 프리셋 저장 시 원본 itemId와 배치가 유지됩니다.",
+                "This item is missing in the active FFXIV client. Its original itemId and placement are preserved on save.",
+                "現在のFFXIVクライアントに未収録の家具です。プリセット保存時に元のitemIdと配置は保持されます。",
+            );
+            ui.colored_label(GLASS_WARN_TEXT, RichText::new(missing_msg).small());
+        }
 
         ui.add_space(sp::S);
         let save_lbl = lang.pick("디자인 저장", "Save Design", "デザイン保存");

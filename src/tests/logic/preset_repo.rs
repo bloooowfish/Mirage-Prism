@@ -641,7 +641,7 @@ fn repo_query_filtering_sorting_and_json_export_import_round_trip() {
 }
 
 #[test]
-fn standard_makeplace_index_keeps_unresolved_files_but_import_never_publishes_partial_rows() {
+fn standard_makeplace_index_and_import_preserve_missing_item_ids_as_placeholders() {
     let temp = TempDir::new("external-index");
     let mut repo = PresetRepository::open(temp.path().join("profiles")).unwrap();
     let id = PresetId::new("yard").unwrap();
@@ -649,20 +649,19 @@ fn standard_makeplace_index_keeps_unresolved_files_but_import_never_publishes_pa
     let raw = br#"{"houseSize":"Small","exteriorFurniture":[{"itemId":987456,"attachments":[{"itemId":54321}]}]}"#;
     fs::write(&source, raw).unwrap();
     repo.refresh_index().unwrap();
-    let before = fs::read(repo.root().join("index.json")).unwrap();
     let summary = repo.get_summary(&id).unwrap();
     assert_eq!(summary.active_scope, ZoneScope::Exterior);
     assert_eq!(summary.exterior_count, 2);
     assert!(repo.load(&id).is_err());
     let cat = crate::catalog::HousingCatalog::from_furniture_and_pile_limits(vec![], vec![]);
-    let err = repo
+    let imported = repo
         .import_json_file_with_catalog(&source, Some(&cat), 5)
-        .unwrap_err();
-    assert!(format!("{err:#}").contains("987456"));
-    assert_eq!(repo.list(&PresetQuery::default()).len(), 1);
-    assert_eq!(fs::read(repo.root().join("index.json")).unwrap(), before);
+        .unwrap();
+    let ext_furn = &imported.exterior.as_ref().unwrap().furniture;
+    assert_eq!(ext_furn.len(), 2);
+    assert_eq!((ext_furn[0].catalog_id, ext_furn[0].item_id), (0, 987456));
+    assert_eq!((ext_furn[1].catalog_id, ext_furn[1].item_id), (0, 54321));
     assert_eq!(fs::read(&source).unwrap(), raw);
-    assert_eq!(fs::read_dir(source.parent().unwrap()).unwrap().count(), 1);
 }
 
 #[test]

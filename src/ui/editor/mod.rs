@@ -480,6 +480,8 @@ pub struct EditorUiState {
     pub ui_scale_override: Option<f32>,
     pub keybinds: crate::keybinds::KeyBindings,
     pub capturing_keybind: Option<crate::keybinds::ShortcutAction>,
+    pub active_game_dir: std::path::PathBuf,
+    pub configured_game_dir: Option<std::path::PathBuf>,
     pub favorite_stains: Vec<u8>,
     pub favorite_furniture: ui_prefs::FurnitureFavorites,
     pub dye_fav_menu: Option<DyeFavMenuState>,
@@ -527,6 +529,8 @@ impl EditorUiState {
             wheel_mode: WheelMode::FlySpeed,
             keybinds: crate::keybinds::KeyBindings::default(),
             capturing_keybind: None,
+            active_game_dir: std::path::PathBuf::new(),
+            configured_game_dir: None,
             bottom_tab: BottomDockTab::Catalog,
             bottom_dock_open: false,
             right_tab: RightDockTab::Scene,
@@ -841,6 +845,8 @@ pub enum EditorUiCommand {
     ResetKeyBinding(crate::keybinds::ShortcutAction),
     ClearKeyBinding(crate::keybinds::ShortcutAction),
     ResetAllKeyBindings,
+    PickGameInstallDir,
+    RestartApp,
     ResetAppSettings,
     RequestExitApp,
     ConfirmQuitApp,
@@ -1414,13 +1420,28 @@ pub(crate) fn resolve_object_name(
     catalog: Option<&HousingCatalog>,
     lang: UiLanguage,
 ) -> String {
+    if let Some(c) = catalog {
+        if let Some(entry) = c.furniture_by_catalog(scope, obj.catalog_id) {
+            if !obj.label.trim().is_empty() {
+                return obj.label.clone();
+            }
+            if !entry.name.is_empty() {
+                return entry.name.clone();
+            }
+        } else {
+            let tag = lang.pick("[미지원]", "[Missing]", "[未収録]");
+            let trimmed = obj.label.trim();
+            if !trimmed.is_empty() {
+                return format!("{tag} {trimmed}");
+            }
+            if obj.item_id != 0 {
+                return format!("{tag} #{}", obj.item_id);
+            }
+            return format!("{tag} #{}", obj.catalog_id);
+        }
+    }
     if !obj.label.trim().is_empty() {
         return obj.label.clone();
-    }
-    if let Some(entry) = catalog.and_then(|c| c.furniture_by_catalog(scope, obj.catalog_id))
-        && !entry.name.is_empty()
-    {
-        return entry.name.clone();
     }
     format!("{} #{}", lang.pick("가구", "Item", "家具"), obj.catalog_id)
 }

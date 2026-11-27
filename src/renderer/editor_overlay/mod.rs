@@ -43,6 +43,63 @@ pub struct GhostPreviewSpec {
 }
 
 const VALIDATION_ERROR_BRACKET_COLOR: [u8; 4] = [238, 78, 78, 235];
+const PLACEHOLDER_WIRE_COLOR: [u8; 4] = [245, 166, 35, 235];
+const PLACEHOLDER_WIRE_SELECTED_COLOR: [u8; 4] = [255, 224, 130, 255];
+const PLACEHOLDER_FILL_COLOR: [u8; 4] = [245, 166, 35, 42];
+const PLACEHOLDER_FILL_SELECTED_COLOR: [u8; 4] = [255, 210, 96, 68];
+
+fn emit_missing_placeholders(
+    renderer: &Renderer,
+    frame: &EditorOverlayFrame,
+    batcher: &mut PrimitiveBatcher,
+) {
+    if !frame.show_furniture {
+        return;
+    }
+    let Some(rt) = renderer.scene_gpu.live_edit.as_ref() else {
+        return;
+    };
+    let bmin = crate::scene::PLACEHOLDER_LOCAL_MIN;
+    let bmax = crate::scene::PLACEHOLDER_LOCAL_MAX;
+    let local_corners = [
+        Vec3::new(bmin.x, bmin.y, bmin.z),
+        Vec3::new(bmin.x, bmin.y, bmax.z),
+        Vec3::new(bmin.x, bmax.y, bmin.z),
+        Vec3::new(bmin.x, bmax.y, bmax.z),
+        Vec3::new(bmax.x, bmin.y, bmin.z),
+        Vec3::new(bmax.x, bmin.y, bmax.z),
+        Vec3::new(bmax.x, bmax.y, bmin.z),
+        Vec3::new(bmax.x, bmax.y, bmax.z),
+    ];
+    for (&owner, handle) in &rt.index.handles {
+        if !handle.is_placeholder || handle.editor_hidden {
+            continue;
+        }
+        let selected = frame.selected_owners.contains(&owner);
+        let wire_color = if selected {
+            PLACEHOLDER_WIRE_SELECTED_COLOR
+        } else {
+            PLACEHOLDER_WIRE_COLOR
+        };
+        let fill_color = if selected {
+            PLACEHOLDER_FILL_SELECTED_COLOR
+        } else {
+            PLACEHOLDER_FILL_COLOR
+        };
+        let c = local_corners.map(|p| handle.owner_world.transform_point3(p));
+        batcher.push_quad_unlit(c[0], c[1], c[5], c[4], fill_color);
+        batcher.push_quad_unlit(c[2], c[6], c[7], c[3], fill_color);
+        batcher.push_quad_unlit(c[0], c[4], c[6], c[2], fill_color);
+        batcher.push_quad_unlit(c[1], c[3], c[7], c[5], fill_color);
+        batcher.push_quad_unlit(c[0], c[2], c[3], c[1], fill_color);
+        batcher.push_quad_unlit(c[4], c[5], c[7], c[6], fill_color);
+        batcher.push_wire_box(&c, wire_color);
+        batcher.push_line(c[2], c[7], wire_color);
+        batcher.push_line(c[3], c[6], wire_color);
+        batcher.push_line(c[1], c[7], wire_color);
+        batcher.push_line(c[3], c[5], wire_color);
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct EditorOverlayFrame {
@@ -520,6 +577,8 @@ fn render_overlay_passes(
             handle.world_aabb.1,
         );
     }
+    emit_missing_placeholders(renderer, frame, &mut overlay.depth_batcher);
+
     if frame.show_light_helpers {
         emit_light_helpers(
             &renderer.scene_gpu.scene_lights,

@@ -15,6 +15,7 @@ pub(crate) struct PickMeshCache {
     meshes: HashMap<u32, PickMesh>,
     mdl_to_mesh_ids: HashMap<String, Vec<Option<u32>>>,
     mdl_meta: HashMap<String, (usize, u64)>,
+    placeholder_box_mesh_id: Option<u32>,
     total_bytes: usize,
     next_mesh_id: u32,
     use_gen: u64,
@@ -26,10 +27,39 @@ impl PickMeshCache {
             meshes: HashMap::new(),
             mdl_to_mesh_ids: HashMap::new(),
             mdl_meta: HashMap::new(),
+            placeholder_box_mesh_id: None,
             total_bytes: 0,
             next_mesh_id: 1,
             use_gen: 0,
         }
+    }
+
+    /// Returns the resident `PickMesh` ID for the wireframe box used by missing-item placeholders.
+    pub(crate) fn get_or_create_placeholder_box_mesh_id(&mut self) -> u32 {
+        if let Some(id) = self.placeholder_box_mesh_id {
+            return id;
+        }
+        let bmin = crate::scene::PLACEHOLDER_LOCAL_MIN;
+        let bmax = crate::scene::PLACEHOLDER_LOCAL_MAX;
+        let positions = vec![
+            [bmin.x, bmin.y, bmin.z],
+            [bmin.x, bmin.y, bmax.z],
+            [bmin.x, bmax.y, bmin.z],
+            [bmin.x, bmax.y, bmax.z],
+            [bmax.x, bmin.y, bmin.z],
+            [bmax.x, bmin.y, bmax.z],
+            [bmax.x, bmax.y, bmin.z],
+            [bmax.x, bmax.y, bmax.z],
+        ];
+        let indices: Vec<u16> = vec![
+            0, 1, 5, 0, 5, 4, 2, 6, 7, 2, 7, 3, 0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5, 0, 2, 3, 0, 3,
+            1, 4, 5, 7, 4, 7, 6,
+        ];
+        let id = self.next_mesh_id;
+        self.next_mesh_id = self.next_mesh_id.wrapping_add(1).max(1);
+        self.meshes.insert(id, PickMesh::new(positions, indices));
+        self.placeholder_box_mesh_id = Some(id);
+        id
     }
 
     pub(crate) fn meshes(&self) -> &HashMap<u32, PickMesh> {

@@ -12,6 +12,7 @@ pub const DEFAULT_DB_PATH: &str = r"E:\FF14\Repos\PrivateTest\Foundation\world.d
 #[derive(Debug)]
 pub struct CliArgs {
     pub game_dir: PathBuf,
+    pub game_dir_explicit: bool,
     pub db_path: Option<PathBuf>,
     pub presets_dir: Option<PathBuf>,
     pub preset: Option<String>,
@@ -204,6 +205,7 @@ fn parse_size(s: &str) -> Result<(u32, u32)> {
 pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<CliArgs> {
     let mut args = CliArgs {
         game_dir: PathBuf::from(DEFAULT_GAME_DIR),
+        game_dir_explicit: false,
         db_path: Some(PathBuf::from(DEFAULT_DB_PATH)),
         presets_dir: None,
         preset: None,
@@ -286,7 +288,10 @@ pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<CliArgs> {
                 print_help();
                 std::process::exit(0);
             }
-            "--game" => args.game_dir = PathBuf::from(next("--game", &mut it)?),
+            "--game" => {
+                args.game_dir = PathBuf::from(next("--game", &mut it)?);
+                args.game_dir_explicit = true;
+            }
             "--db" => {
                 let val = next("--db", &mut it)?;
                 args.db_path = if val.eq_ignore_ascii_case("none") {

@@ -102,6 +102,8 @@ pub(super) struct SceneBuilder<'a> {
     pub(super) fixture_mounts: Vec<FixtureMount>,
     owner_worlds: HashMap<SceneOwner, Mat4>,
     vfx_disabled_owners: std::collections::HashSet<SceneOwner>,
+    missing_owners: std::collections::HashSet<SceneOwner>,
+    missing_hidden_owners: std::collections::HashSet<SceneOwner>,
     behavior_cache: crate::scene::obsb::BehaviorCache,
     mdl_meta_cache: MetaCacheRef<'a>,
     mdl_mesh_materials: HashMap<String, Vec<u16>>,
@@ -124,6 +126,8 @@ impl<'a> SceneBuilder<'a> {
             fixture_mounts: Vec::new(),
             owner_worlds: HashMap::new(),
             vfx_disabled_owners: std::collections::HashSet::new(),
+            missing_owners: std::collections::HashSet::new(),
+            missing_hidden_owners: std::collections::HashSet::new(),
             behavior_cache: Default::default(),
             mdl_meta_cache: MetaCacheRef::Owned(HashMap::new()),
             mdl_mesh_materials: HashMap::new(),
@@ -150,6 +154,8 @@ impl<'a> SceneBuilder<'a> {
             fixture_mounts: Vec::new(),
             owner_worlds: HashMap::new(),
             vfx_disabled_owners: std::collections::HashSet::new(),
+            missing_owners: std::collections::HashSet::new(),
+            missing_hidden_owners: std::collections::HashSet::new(),
             behavior_cache: Default::default(),
             mdl_meta_cache: MetaCacheRef::Borrowed(mdl_meta_cache),
             mdl_mesh_materials: HashMap::new(),
@@ -175,6 +181,7 @@ impl<'a> SceneBuilder<'a> {
             vfx_instances: self.vfx_instances,
             bounds_min,
             bounds_max,
+            missing_placeholder: false,
             shell_collision: self.shell_collision,
         }
     }
@@ -252,6 +259,8 @@ impl<'a> SceneBuilder<'a> {
             fixture_mounts: self.fixture_mounts,
             owner_worlds: self.owner_worlds,
             vfx_disabled_owners: self.vfx_disabled_owners,
+            missing_owners: self.missing_owners,
+            missing_hidden_owners: self.missing_hidden_owners,
             light_clips: self.light_clips.into_owned(),
             env,
             weather_catalog,
@@ -460,18 +469,32 @@ impl<'a> SceneBuilder<'a> {
         objects: &[SceneInputObject],
     ) -> Result<()> {
         for obj in objects {
-            let Some(sgb_path) = resolve_object_sgb_path(self.assets, scope, obj.catalog_id)?
-            else {
-                continue;
-            };
             let world = obj.transform.to_mat4();
+            let owner = SceneOwner::Placed(obj.id);
+            let sgb_path = match resolve_object_sgb_path(self.assets, scope, obj.catalog_id) {
+                ResolvedObjectSgb::Sgb(path) => path,
+                ResolvedObjectSgb::EmploymentPermit => continue,
+                ResolvedObjectSgb::MissingAsset => {
+                    self.owner_worlds.insert(owner, world);
+                    self.missing_owners.insert(owner);
+                    if obj.hidden {
+                        self.missing_hidden_owners.insert(owner);
+                    }
+                    self.expand_bounds(
+                        world,
+                        crate::scene::PLACEHOLDER_LOCAL_MIN,
+                        crate::scene::PLACEHOLDER_LOCAL_MAX,
+                        false,
+                    );
+                    continue;
+                }
+            };
             let mut custom = ItemCustomContext::from_object_data(
                 self.assets,
                 obj.material_item_key,
                 &obj.object_data,
                 obj.sgb_state,
             );
-            let owner = SceneOwner::Placed(obj.id);
             let tag = format!("obj:{}:{}", obj.id.0.get(), obj.catalog_id);
             let mut root_ctx =
                 InheritanceContext::root(world, obj.stain, Some(obj.id.0.get() as u32), &tag);
@@ -498,8 +521,17 @@ impl<'a> SceneBuilder<'a> {
         owner: SceneOwner,
         spec: &ObjectBuildSpec,
     ) -> Result<SingleObjectScene> {
-        let Some(sgb_path) = resolve_object_sgb_path(assets, spec.scope, spec.catalog_id)? else {
-            return Ok(SingleObjectScene::empty());
+        let sgb_path = match resolve_object_sgb_path(assets, spec.scope, spec.catalog_id) {
+            ResolvedObjectSgb::Sgb(path) => path,
+            ResolvedObjectSgb::EmploymentPermit => return Ok(SingleObjectScene::empty()),
+            ResolvedObjectSgb::MissingAsset => {
+                return Ok(SingleObjectScene {
+                    missing_placeholder: true,
+                    bounds_min: crate::scene::PLACEHOLDER_LOCAL_MIN,
+                    bounds_max: crate::scene::PLACEHOLDER_LOCAL_MAX,
+                    ..SingleObjectScene::empty()
+                });
+            }
         };
         let mut custom = ItemCustomContext::from_object_data(
             assets,
@@ -842,28 +874,36 @@ impl<'a> SceneBuilder<'a> {
     }
 }
 
+enum ResolvedObjectSgb {
+    Sgb(String),
+    EmploymentPermit,
+    MissingAsset,
+}
+
 fn resolve_object_sgb_path(
     assets: &GameAssets,
     scope: ZoneScope,
     catalog_id: u16,
-) -> Result<Option<String>> {
+) -> ResolvedObjectSgb {
+    if catalog_id == 0 {
+        return ResolvedObjectSgb::MissingAsset;
+    }
     match scope {
         ZoneScope::Interior => {
-            let entry = assets
-                .furniture
-                .get(&catalog_id)
-                .with_context(|| format!("Furniture catalog_id {catalog_id} has no SGB path"))?;
-            Ok(entry
-                .employment_npc_list_id()
-                .is_none()
-                .then(|| entry.sgb_path()))
+            let Some(entry) = assets.furniture.get(&catalog_id) else {
+                return ResolvedObjectSgb::MissingAsset;
+            };
+            if entry.employment_npc_list_id().is_some() {
+                ResolvedObjectSgb::EmploymentPermit
+            } else {
+                ResolvedObjectSgb::Sgb(entry.sgb_path())
+            }
         }
         ZoneScope::Exterior => {
-            let entry = assets
-                .yard_objects
-                .get(&catalog_id)
-                .with_context(|| format!("Yard object catalog_id {catalog_id} has no SGB path"))?;
-            Ok(Some(yard_sgb_path(entry.model_key)))
+            let Some(entry) = assets.yard_objects.get(&catalog_id) else {
+                return ResolvedObjectSgb::MissingAsset;
+            };
+            ResolvedObjectSgb::Sgb(yard_sgb_path(entry.model_key))
         }
     }
 }

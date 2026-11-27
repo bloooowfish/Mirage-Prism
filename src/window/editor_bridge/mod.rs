@@ -222,6 +222,7 @@ impl EditorRuntime {
         ui_state.favorite_furniture = settings.interface.favorite_furniture.clone();
         ui_state.wheel_mode = settings.camera.wheel_mode;
         ui_state.keybinds = settings.keybinds.clone();
+        ui_state.configured_game_dir = settings.game_dir.clone();
         ui_state.set_recovery_prompt(recovery::prompt_for(&repo, &initial_preset.meta.id));
         let session = EditorSession::new(initial_preset);
         let design_repo = DesignRepository::open(repo.root());
@@ -969,6 +970,28 @@ impl EditorRuntime {
         self.autosave.reset(self.session.history.current_revision());
         self.finish_context_change(&previous, true, env);
         self.refresh_validation(env.renderer);
+        let missing_count = self
+            .session
+            .document
+            .interior
+            .furniture
+            .iter()
+            .filter(|obj| {
+                env.assets
+                    .housing_item_id(ZoneScope::Interior, obj.catalog_id)
+                    .is_none()
+            })
+            .count()
+            + self.session.document.exterior.as_ref().map_or(0, |ext| {
+                ext.furniture
+                    .iter()
+                    .filter(|obj| {
+                        env.assets
+                            .housing_item_id(ZoneScope::Exterior, obj.catalog_id)
+                            .is_none()
+                    })
+                    .count()
+            });
         self.ui_state.set_recovery_prompt(recovery);
         if self.cached_validation.has_errors() {
             let count = if self.cached_validation.error_object_count > 0 {
@@ -976,12 +999,23 @@ impl EditorRuntime {
             } else {
                 self.cached_validation.total_errors
             };
-            self.show_warning_toast(format_opened_with_violations_toast(
+            let mut msg = format_opened_with_violations_toast(
                 self.ui_state.ui_lang,
                 &name,
                 count,
                 is_external,
-            ));
+            );
+            if missing_count > 0 {
+                msg.push_str(&format_missing_items_note(
+                    self.ui_state.ui_lang,
+                    missing_count,
+                ));
+            }
+            self.show_warning_toast(msg);
+        } else if missing_count > 0 {
+            let opened_lbl = self.ui_state.ui_lang.pick("열림", "Opened", "開きました");
+            let note = format_missing_items_note(self.ui_state.ui_lang, missing_count);
+            self.show_warning_toast(format!("{opened_lbl}: {name}{note}"));
         } else {
             let opened_lbl = self.ui_state.ui_lang.pick("열림", "Opened", "開きました");
             self.show_toast(format!("{opened_lbl}: {name}"));
@@ -1120,6 +1154,16 @@ fn ghost_status_from_validation(
         GhostVisualStatus::OverLimit
     } else {
         GhostVisualStatus::Valid
+    }
+}
+
+pub(crate) fn format_missing_items_note(lang: UiLanguage, count: usize) -> String {
+    match lang {
+        UiLanguage::Ko => format!(" (클라이언트 미지원 가구 {count}개 — 플레이스홀더 표시)"),
+        UiLanguage::En => {
+            format!(" ({count} item(s) missing in active client — placeholder shown)")
+        }
+        UiLanguage::Ja => format!(" (クライアント未収録家具 {count}件 — プレースホルダー表示)"),
     }
 }
 

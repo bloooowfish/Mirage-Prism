@@ -944,6 +944,32 @@ fn stage2_old_preset_reports_ambiguous_catalog_number_with_conflicting_item_meta
 }
 
 #[test]
+fn missing_catalog_placeholder_skips_false_item_id_mismatch_and_wrong_scope() {
+    let mut in_entry = make_entry(1, PlacementCategory::Floor, SpecialBehavior::None, 0);
+    in_entry.item_id = 6601;
+    let cat = HousingCatalog::from_furniture_and_pile_limits(vec![in_entry], vec![]);
+
+    let mut missing = make_placed(1, 0, [0.0; 3], 0.0);
+    missing.item_id = 999_999;
+    let issues = validate_single_candidate(
+        &missing,
+        &[],
+        ZoneScope::Interior,
+        HouseSize::Small,
+        Some(&cat),
+        None,
+    );
+    assert!(
+        !issues.issues.iter().any(|issue| matches!(
+            issue.kind,
+            ValidationIssueKind::ItemIdMismatch { .. } | ValidationIssueKind::WrongScope { .. }
+        )),
+        "missing catalog placeholders must not emit ItemIdMismatch or WrongScope: {:?}",
+        issues.issues
+    );
+}
+
+#[test]
 fn external_rmp_preset_preserves_out_of_bounds_transforms_without_auto_snap() {
     use crate::editor::document::PresetSource;
     use crate::editor::makeplace::PresetInput;

@@ -134,6 +134,14 @@ impl LiveEditRuntime {
                 vfx.set_owner_hidden(owner, true);
             }
         }
+        for &owner in &scene.missing_owners {
+            let world = owner_worlds.get(&owner).copied().unwrap_or(Mat4::IDENTITY);
+            let mut handle = handles::ObjectGpuHandle::new(world, None);
+            handle.is_placeholder = true;
+            handle.editor_hidden = scene.missing_hidden_owners.contains(&owner);
+            handles::recompute_handle_aabb(&mut handle, batches);
+            index.handles.insert(owner, handle);
+        }
 
         Self {
             gpu,
@@ -205,6 +213,33 @@ fn collect_ray_pick_candidates(
                 pickable: true,
                 two_sided: is_placed || batch.two_sided,
                 occludes_placed: !is_placed && batch_occludes,
+            });
+        }
+    }
+    if show_furniture
+        && rt
+            .index
+            .handles
+            .values()
+            .any(|h| h.is_placeholder && !h.editor_hidden)
+    {
+        let placeholder_mesh_id = rt.pick_cache.get_or_create_placeholder_box_mesh_id();
+        for (&owner, handle) in &rt.index.handles {
+            if !handle.is_placeholder || handle.editor_hidden {
+                continue;
+            }
+            if ray_aabb(ray, handle.world_aabb.0, handle.world_aabb.1).is_none() {
+                continue;
+            }
+            candidates.push(PickInstance {
+                owner,
+                world: handle.owner_world,
+                inv_world: safe_inverse(handle.owner_world),
+                world_aabb: handle.world_aabb,
+                mesh_id: placeholder_mesh_id,
+                pickable: true,
+                two_sided: true,
+                occludes_placed: false,
             });
         }
     }

@@ -178,20 +178,49 @@ fn import_single(
         .as_ref()
         .filter(|e| e.catalog_id != 0)
         .map(|e| e.catalog_id);
+    let mut preserved_label: Option<String> = None;
     let (catalog_id, item_id, stain, material_item_key) =
         if let (Some(id), Some(ext)) = (resolved_id, ext.as_ref()) {
             (id, item.item_id, ext.stain, ext.material_item_key)
         } else {
             let cat = catalog.context("Housing catalog is required for MakePlace items")?;
-            let entry = resolve_entry(item, scope, cat)?;
-            (
-                entry.catalog_id,
-                entry.item_id,
-                item_stain(item.properties.get("color"), cat)?,
-                item_material(item.properties.get("material"), cat)?,
-            )
+            if item.item_id != 0
+                && let Some(entry) = cat.furniture_by_item_id(scope, item.item_id)
+            {
+                (
+                    entry.catalog_id,
+                    entry.item_id,
+                    item_stain(item.properties.get("color"), cat)?,
+                    item_material(item.properties.get("material"), cat)?,
+                )
+            } else if item.item_id != 0 {
+                // Keep items missing from the active client (e.g. regional/newer patches) as placeholders.
+                let name = item.name.trim();
+                if !name.is_empty() {
+                    preserved_label = Some(name.to_owned());
+                }
+                (
+                    0,
+                    item.item_id,
+                    item_stain(item.properties.get("color"), cat).unwrap_or(0),
+                    item_material(item.properties.get("material"), cat).unwrap_or(0),
+                )
+            } else {
+                let entry = resolve_entry(item, scope, cat)?;
+                (
+                    entry.catalog_id,
+                    entry.item_id,
+                    item_stain(item.properties.get("color"), cat)?,
+                    item_material(item.properties.get("material"), cat)?,
+                )
+            }
         };
     let ext = ext.unwrap_or_default();
+    let label = if ext.label.trim().is_empty() {
+        preserved_label.unwrap_or(ext.label)
+    } else {
+        ext.label
+    };
     let raw_id = if ext.id == 0 { *next_id } else { ext.id };
     let id = ObjectId::new(raw_id).context("Invalid zero object ID")?;
     *next_id = (*next_id).max(raw_id.saturating_add(1));
@@ -208,6 +237,6 @@ fn import_single(
         locked: ext.locked,
         hidden: ext.hidden,
         vfx_disabled: ext.vfx_disabled,
-        label: ext.label,
+        label,
     })
 }

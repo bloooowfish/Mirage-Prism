@@ -360,6 +360,7 @@ pub struct SingleObjectScene {
     pub vfx_instances: Vec<VfxInstance>,
     pub bounds_min: Vec3,
     pub bounds_max: Vec3,
+    pub missing_placeholder: bool,
     pub shell_collision: collision::ShellCollisionData,
 }
 
@@ -371,10 +372,14 @@ impl SingleObjectScene {
             vfx_instances: Vec::new(),
             bounds_min: Vec3::ZERO,
             bounds_max: Vec3::ZERO,
+            missing_placeholder: false,
             shell_collision: collision::ShellCollisionData::default(),
         }
     }
 }
+
+pub const PLACEHOLDER_LOCAL_MIN: Vec3 = Vec3::new(-0.32, 0.0, -0.32);
+pub const PLACEHOLDER_LOCAL_MAX: Vec3 = Vec3::new(0.32, 0.64, 0.32);
 
 pub struct Scene {
     pub draw_items: Vec<DrawItem>,
@@ -383,6 +388,8 @@ pub struct Scene {
     pub fixture_mounts: Vec<FixtureMount>,
     pub owner_worlds: HashMap<SceneOwner, Mat4>,
     pub vfx_disabled_owners: std::collections::HashSet<SceneOwner>,
+    pub missing_owners: std::collections::HashSet<SceneOwner>,
+    pub missing_hidden_owners: std::collections::HashSet<SceneOwner>,
     pub light_clips: LightClipTable,
     pub env: ZoneEnvironment,
     pub weather_catalog: WeatherCatalog,

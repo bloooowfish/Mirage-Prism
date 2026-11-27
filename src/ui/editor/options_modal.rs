@@ -7,7 +7,7 @@ use crate::i18n::UiLanguage;
 use crate::keybinds::{KeyBindings, ShortcutAction, ShortcutGroup};
 use crate::renderer::camera::{Camera, HFOV_MAX_DEG, HFOV_MIN_DEG};
 use crate::renderer::{GtaoQuality, RenderOptions, SsrQuality};
-use crate::settings::WheelMode;
+use crate::settings::{GraphicsPreset, WheelMode};
 use crate::ui::panels::SyncUiLocks;
 use crate::ui::{UiActions, WindowCommand};
 
@@ -730,10 +730,55 @@ fn draw_framerate_card(ui: &mut egui::Ui, args: &mut OptionsModalArgs<'_>, lang:
 }
 
 fn draw_graphics_tab(ui: &mut egui::Ui, args: &mut OptionsModalArgs<'_>, lang: UiLanguage) {
+    draw_graphics_preset_card(ui, args.options, args.locks, lang);
     draw_render_passes_card(ui, args.options, args.locks, lang);
     draw_quality_card(ui, args.options, lang);
     draw_effects_card(ui, args.options, lang);
     draw_advanced_graphics_card(ui, args.options, lang);
+}
+
+fn draw_graphics_preset_card(
+    ui: &mut egui::Ui,
+    options: &mut RenderOptions,
+    locks: SyncUiLocks,
+    lang: UiLanguage,
+) {
+    let active = GraphicsPreset::detect(options);
+    let badge_text = active.map_or_else(
+        || GraphicsPreset::custom_label(lang),
+        |preset| preset.label(lang),
+    );
+    draw_options_section(
+        ui,
+        lang.pick(
+            "그래픽 간단 설정",
+            "Graphics Presets",
+            "グラフィック設定プリセット",
+        ),
+        None,
+        |ui| {
+            let combo_w = ui.available_width().clamp(180.0, 320.0);
+            egui::ComboBox::from_id_salt("mp_opt_graphics_preset")
+                .width(combo_w)
+                .selected_text(badge_text)
+                .show_ui(ui, |ui| {
+                    for preset in GraphicsPreset::ALL {
+                        if ui
+                            .selectable_label(active == Some(preset), preset.label(lang))
+                            .clicked()
+                        {
+                            preset.apply_to_render_options(options, locks.housing_ssao);
+                        }
+                    }
+                });
+            ui.add_space(sp::S);
+            let desc = active.map_or_else(
+                || GraphicsPreset::custom_description(lang),
+                |preset| preset.description(lang),
+            );
+            ui.add(egui::Label::new(RichText::new(desc).small().color(GLASS_MUTED)).wrap());
+        },
+    );
 }
 
 fn render_pass_checkbox(ui: &mut egui::Ui, value: &mut bool, label: &str, tip: &str) {
@@ -1129,8 +1174,116 @@ fn draw_interface_tab(
     lang: UiLanguage,
 ) {
     draw_language_card(ui, state, data, args.actions, lang);
+    draw_game_install_card(ui, state, args.actions, lang);
     draw_scale_and_font_card(ui, state, data, args, lang);
     draw_placement_validation_card(ui, data, args.actions, lang);
+}
+
+fn draw_game_install_card(
+    ui: &mut egui::Ui,
+    state: &EditorUiState,
+    actions: &mut UiActions,
+    lang: UiLanguage,
+) {
+    draw_options_section(
+        ui,
+        lang.pick(
+            "FFXIV 클라이언트 경로",
+            "FFXIV Installation",
+            "FFXIV クライアント",
+        ),
+        None,
+        |ui| {
+            let shown_path = state
+                .configured_game_dir
+                .as_deref()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(&state.active_game_dir);
+            let path_str = shown_path.to_string_lossy();
+            let path_display = if path_str.is_empty() {
+                lang.pick("(미지정)", "(Not set)", "(未設定)").to_owned()
+            } else {
+                path_str.into_owned()
+            };
+            let btn_lbl = lang.pick("경로 변경...", "Change Path...", "パス変更...");
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = sp::M;
+                let btn_w = 104.0;
+                let text_w = (ui.available_width() - btn_w - sp::M).max(80.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(text_w, 0.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_max_width(text_w);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&path_display)
+                                    .monospace()
+                                    .small()
+                                    .color(GLASS_TEXT),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&path_display);
+                    },
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::toned_button(ui, btn_lbl, ButtonTone::Secondary, false, true)
+                        .clicked()
+                    {
+                        actions
+                            .editor_commands
+                            .push(EditorUiCommand::PickGameInstallDir);
+                    }
+                });
+            });
+
+            let pending_restart = state
+                .configured_game_dir
+                .as_ref()
+                .is_some_and(|cfg| !cfg.as_os_str().is_empty() && cfg != &state.active_game_dir);
+            if pending_restart {
+                ui.add_space(sp::S);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::splat(sp::M);
+                    ui.label(
+                        RichText::new(lang.pick(
+                            "변경된 클라이언트 경로는 재시작 후 적용됩니다.",
+                            "Restart Mirage Prism to apply the new client folder.",
+                            "変更したクライアントは再起動後に適用されます。",
+                        ))
+                        .small()
+                        .color(super::theme::GLASS_WARN_TEXT),
+                    );
+                    if theme::toned_button(
+                        ui,
+                        lang.pick("지금 재시작", "Restart Now", "今すぐ再起動"),
+                        ButtonTone::Primary,
+                        false,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        actions.editor_commands.push(EditorUiCommand::RestartApp);
+                    }
+                });
+            }
+
+            ui.add_space(sp::S);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(lang.pick(
+                        "글로벌 7.x 클라이언트 기준으로 개발·검증됩니다. 한국/중국/대만 7.x 클라이언트도 지원하며 누락된 가구는 플레이스홀더로 표시됩니다.",
+                        "Built against Global 7.x; KR/CN/TW 7.x clients are also supported (missing items render as placeholders).",
+                        "グローバル版7.x基準で開発。韓国/中国/台湾版7.xも利用でき、未収録家具はプレースホルダーで表示されます。",
+                    ))
+                    .small()
+                    .color(GLASS_MUTED),
+                )
+                .wrap(),
+            );
+        },
+    );
 }
 
 fn draw_placement_validation_card(
@@ -1670,16 +1823,20 @@ fn draw_keybind_row(
             if row_w < 360.0 {
                 ui.add(egui::Label::new(RichText::new(label).color(GLASS_TEXT)).wrap());
                 ui.add_space(sp::XS);
-                draw_keybind_row_controls(ui, action, state, actions);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = sp::S;
+                    draw_keybind_row_controls(ui, action, state, actions);
+                });
             } else {
                 let controls_w = (row_w * 0.48).clamp(156.0, 216.0).floor();
                 let desc_w = (row_w - controls_w - sp::M).max(80.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = sp::M;
                     ui.allocate_ui_with_layout(
                         Vec2::new(desc_w, 0.0),
                         Layout::top_down(Align::LEFT),
                         |ui| {
+                            ui.set_min_width(desc_w);
                             ui.set_max_width(desc_w);
                             ui.add(egui::Label::new(RichText::new(label).color(GLASS_TEXT)).wrap());
                         },
@@ -1688,6 +1845,7 @@ fn draw_keybind_row(
                         Vec2::new(controls_w, 0.0),
                         Layout::right_to_left(Align::Center),
                         |ui| {
+                            ui.set_min_width(controls_w);
                             ui.set_max_width(controls_w);
                             draw_keybind_row_controls(ui, action, state, actions);
                         },
@@ -1714,22 +1872,6 @@ fn draw_keybind_row_controls(
         current.map_or_else(|| "-".to_owned(), |c| c.display_label())
     };
 
-    if !is_default
-        && theme::icon_btn(
-            ui,
-            IconKind::Undo,
-            ButtonTone::Ghost,
-            true,
-            lang.pick("기본값으로 복원", "Reset to default", "初期値に戻す"),
-        )
-        .clicked()
-    {
-        state.capturing_keybind = None;
-        actions
-            .editor_commands
-            .push(EditorUiCommand::ResetKeyBinding(action));
-    }
-
     let font = text_font(ui, TextStyle::Monospace);
     let fg = if is_capturing {
         GLASS_ACCENT_TEXT
@@ -1739,7 +1881,7 @@ fn draw_keybind_row_controls(
         GLASS_ACCENT
     };
     let galley = ui.painter().layout_no_wrap(key_text, font, fg);
-    let min_w = 64.0;
+    let min_w = 88.0;
     let size = Vec2::new(
         (galley.size().x + sp::XL).ceil().max(min_w),
         (galley.size().y + 6.0).round().max(theme::control_h(ui)),
@@ -1772,6 +1914,22 @@ fn draw_keybind_row_controls(
         actions
             .editor_commands
             .push(EditorUiCommand::ClearKeyBinding(action));
+    }
+
+    if !is_default
+        && theme::icon_btn(
+            ui,
+            IconKind::Undo,
+            ButtonTone::Ghost,
+            true,
+            lang.pick("기본값으로 복원", "Reset to default", "初期値に戻す"),
+        )
+        .clicked()
+    {
+        state.capturing_keybind = None;
+        actions
+            .editor_commands
+            .push(EditorUiCommand::ResetKeyBinding(action));
     }
 }
 

@@ -440,6 +440,9 @@ fn catalog_issue(
     object: &PlacedObject,
     entry: Option<&FurnitureEntry>,
 ) -> Option<ValidationIssueKind> {
+    if object.catalog_id == 0 {
+        return None;
+    }
     if let Some(actual) = wrong_scope_actual(scope, catalog, object.catalog_id, entry) {
         return Some(ValidationIssueKind::WrongScope {
             expected: scope,

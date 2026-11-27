@@ -9,6 +9,7 @@ mod frame;
 mod input;
 pub(crate) mod layout;
 mod native;
+pub(crate) mod onboarding;
 pub(crate) mod settings_writer;
 #[cfg(test)]
 mod stage2_capture_tests;
@@ -51,6 +52,7 @@ pub struct InteractiveLaunch {
     pub width: u32,
     pub height: u32,
     pub size_explicit: bool,
+    pub active_game_dir: PathBuf,
     pub assets: GameAssets,
     pub scene: Scene,
     pub repo: PresetRepository,
@@ -180,6 +182,7 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
     let mut window = launch.create_window()?;
     let InteractiveLaunch {
         size_explicit,
+        active_game_dir,
         mut assets,
         scene,
         repo,
@@ -211,6 +214,7 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
     let debug_compare = DebugCompareState::new(&ui_device, debug_init)?;
 
     let mut editor = EditorRuntime::new(&assets, repo, initial_preset, init_w, init_h, &settings);
+    editor.ui_state.active_game_dir = active_game_dir;
 
     editor.preview = preview;
     let effective_ppp = compute_effective_ppp(

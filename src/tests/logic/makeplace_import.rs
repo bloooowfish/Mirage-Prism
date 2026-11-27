@@ -63,19 +63,34 @@ fn standard_layout_scope_follows_furniture_and_room_kind() {
 }
 
 #[test]
-fn external_item_cannot_be_activated_without_catalog_or_via_unrelated_name() {
-    let raw = json!({"houseSize":"Small","interiorFurniture":[{"itemId":99999,"name":"Chair"}]})
-        .to_string();
+fn external_item_without_catalog_fails_while_missing_client_itemid_is_preserved_as_placeholder() {
+    let raw =
+        json!({"houseSize":"Small","interiorFurniture":[{"itemId":99999,"name":"Future Chair"}]})
+            .to_string();
     assert!(decode_preset_json(&raw, None, None).is_err());
-    let err = decode_preset_json(&raw, None, Some(&catalog())).unwrap_err();
-    assert!(format!("{err:#}").contains("99999"));
+
+    let cat = catalog();
+    let doc = decode_preset_json(&raw, None, Some(&cat)).unwrap();
+    assert_eq!(doc.interior.furniture.len(), 1);
+    let obj = &doc.interior.furniture[0];
+    assert_eq!(obj.catalog_id, 0);
+    assert_eq!(obj.item_id, 99999);
+    assert_eq!(obj.label, "Future Chair");
+
+    let exported = encode_preset_json(&doc, Some(&cat)).unwrap();
+    let roundtrip = decode_preset_json(&exported, None, Some(&cat)).unwrap();
+    assert_eq!(roundtrip.interior.furniture[0].item_id, 99999);
+    assert_eq!(roundtrip.interior.furniture[0].label, "Future Chair");
 }
 
 #[test]
 fn unresolved_attachment_color_and_material_report_original_values() {
     let cat = catalog();
     for (child, original) in [
-        (json!({"itemId":99998}), "99998"),
+        (
+            json!({"itemId":0,"name":"Unknown Widget"}),
+            "Unknown Widget",
+        ),
         (
             json!({"itemId":101,"properties":{"color":"unknown-red"}}),
             "unknown-red",

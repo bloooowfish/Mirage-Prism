@@ -28,7 +28,9 @@ use crate::ui::editor::{EditorUiCommand, PendingUnsavedAction, ShoppingListForma
 use crate::ui::{UiOverlay, WindowCommand};
 use crate::window::arbitration::{ArbitrationEvent, GhostState};
 use crate::window::drag::DragState;
-use crate::window::file_dialog::{FileFilter, open_file_dialog, save_file_dialog};
+use crate::window::file_dialog::{
+    FileFilter, open_file_dialog, pick_folder_dialog, save_file_dialog,
+};
 
 pub(in crate::window) struct CommandDispatchEnv<'a> {
     pub hwnd: HWND,
@@ -253,6 +255,8 @@ impl EditorRuntime {
                     "すべてのショートカットを初期値に戻しました。",
                 ));
             }
+            EditorUiCommand::PickGameInstallDir => self.pick_game_install_dir(env),
+            EditorUiCommand::RestartApp => self.restart_app(env),
             EditorUiCommand::ResetAppSettings => self.reset_app_settings(env),
             EditorUiCommand::RequestExitApp => self.prompt_exit_app(),
             EditorUiCommand::ConfirmQuitApp => {
@@ -339,6 +343,101 @@ impl EditorRuntime {
             "Settings restored to defaults.",
             "設定を初期値に戻しました。",
         ));
+    }
+
+    fn pick_game_install_dir(&mut self, env: &mut CommandDispatchEnv<'_>) {
+        let lang = self.ui_state.ui_lang;
+        let initial = self
+            .ui_state
+            .configured_game_dir
+            .as_deref()
+            .filter(|p| p.is_dir())
+            .or_else(|| {
+                (!self.ui_state.active_game_dir.as_os_str().is_empty()
+                    && self.ui_state.active_game_dir.is_dir())
+                .then_some(self.ui_state.active_game_dir.as_path())
+            });
+        let title = lang.pick(
+            "FFXIV 게임 설치 폴더 선택 (game 또는 설치 루트)",
+            "Select FFXIV installation folder",
+            "FFXIV インストールフォルダーを選択",
+        );
+        let Some(picked) = pick_folder_dialog(Some(env.hwnd), title, initial) else {
+            return;
+        };
+        match crate::game_path::inspect_game_dir(&picked) {
+            Ok(info) => {
+                env.settings.game_dir = Some(info.game_dir.clone());
+                env.settings.onboarding_completed = true;
+                self.ui_state.configured_game_dir = Some(info.game_dir);
+                *env.settings_save_now = true;
+                self.show_toast(lang.pick(
+                    "게임 설치 경로가 저장되었습니다. 재시작 시 적용됩니다.",
+                    "Game installation path saved. Restart to apply.",
+                    "インストールフォルダーを保存しました。再起動後に適用されます。",
+                ));
+            }
+            Err(crate::game_path::GameDirError::PreDawntrail { version }) => {
+                let ver = version.as_deref().unwrap_or("unknown");
+                self.show_warning_toast(match lang {
+                    UiLanguage::Ko => {
+                        format!("7.x(황금의 유산) 이후 클라이언트만 지원합니다 (감지: {ver}).")
+                    }
+                    UiLanguage::En => {
+                        format!("FFXIV 7.x (Dawntrail) or newer is required (detected: {ver}).")
+                    }
+                    UiLanguage::Ja => {
+                        format!("FFXIV 7.x以降のみ対応しています（検出: {ver}）。")
+                    }
+                });
+            }
+            Err(_) => {
+                self.show_warning_toast(lang.pick(
+                    "sqpack 데이터를 찾을 수 없는 폴더입니다.",
+                    "Could not find FFXIV sqpack data in the selected folder.",
+                    "選択したフォルダーに sqpack データが見つかりません。",
+                ));
+            }
+        }
+    }
+
+    fn restart_app(&mut self, env: &mut CommandDispatchEnv<'_>) {
+        let lang = self.ui_state.ui_lang;
+        if self.session.is_dirty() {
+            self.show_warning_toast(lang.pick(
+                "저장되지 않은 변경 사항이 있습니다. 먼저 저장한 뒤 재시작해 주세요.",
+                "You have unsaved changes. Save your preset before restarting.",
+                "未保存の変更があります。保存してから再起動してください。",
+            ));
+            return;
+        }
+        if let Err(err) = crate::settings::save_settings(self.repo.root(), env.settings) {
+            eprintln!("[mirage-prism] failed to save settings before restart: {err:#}");
+            self.show_warning_toast(lang.pick(
+                "설정을 저장하지 못해 재시작을 취소했습니다.",
+                "Failed to save settings before restarting.",
+                "設定の保存に失敗したため再起動を中止しました。",
+            ));
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            self.show_warning_toast(lang.pick(
+                "실행 파일 경로를 확인하지 못했습니다.",
+                "Could not locate current executable to restart.",
+                "実行ファイルのパスを取得できませんでした。",
+            ));
+            return;
+        };
+        if let Err(err) = std::process::Command::new(exe).spawn() {
+            eprintln!("[mirage-prism] failed to spawn restart process: {err:#}");
+            self.show_warning_toast(lang.pick(
+                "새 프로세스를 실행하지 못했습니다. 직접 다시 실행해 주세요.",
+                "Failed to relaunch application. Please reopen manually.",
+                "再起動に失敗しました。手動で開き直してください。",
+            ));
+            return;
+        }
+        *env.quit = true;
     }
 
     fn apply_set_key_binding(

@@ -376,6 +376,7 @@ fn export_furniture_item(
         (Some(cat), Some(e)) => cat
             .preferred_english_name(&e.name, &e.alias_name)
             .to_owned(),
+        _ if !obj.label.trim().is_empty() => obj.label.clone(),
         _ => String::new(),
     };
 

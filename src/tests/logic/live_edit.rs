@@ -262,3 +262,45 @@ fn fixture_slot_wall_and_floor_classification() {
         assert_eq!(wall_or_floor_category(non_mat_slot), None);
     }
 }
+
+#[test]
+fn missing_placeholder_handle_computes_bounds_and_box_pick_mesh_hits() {
+    use crate::editor::picking::PickRay;
+    use crate::renderer::live_edit::handles::recompute_handle_aabb;
+    use crate::renderer::live_edit::pick_cache::PickMeshCache;
+
+    let world = Mat4::from_translation(Vec3::new(3.0, 1.5, -2.0)) * Mat4::from_rotation_y(0.75);
+    let mut handle = ObjectGpuHandle::new(world, None);
+    handle.is_placeholder = true;
+    recompute_handle_aabb(&mut handle, &[]);
+    assert!(handle.has_valid_bounds());
+    let (bmin, bmax) = handle.world_aabb;
+    assert!(bmin.x < 3.0 && bmax.x > 3.0);
+    assert!((bmin.y - 1.5).abs() < 1e-4);
+    assert!(bmax.y > bmin.y + 0.6);
+
+    let mut cache = PickMeshCache::new();
+    let mesh_id_1 = cache.get_or_create_placeholder_box_mesh_id();
+    let mesh_id_2 = cache.get_or_create_placeholder_box_mesh_id();
+    assert_eq!(mesh_id_1, mesh_id_2);
+    let mesh = cache
+        .meshes()
+        .get(&mesh_id_1)
+        .expect("placeholder box mesh must be registered");
+
+    let hit_ray = PickRay {
+        origin: Vec3::new(0.0, 0.32, 2.0),
+        dir: Vec3::NEG_Z,
+    };
+    let hit = mesh.ray_intersect(&hit_ray);
+    assert!(hit.is_some(), "ray through center must hit placeholder box");
+
+    let miss_ray = PickRay {
+        origin: Vec3::new(2.0, 0.32, 2.0),
+        dir: Vec3::NEG_Z,
+    };
+    assert!(
+        mesh.ray_intersect(&miss_ray).is_none(),
+        "ray outside bounds must miss placeholder box"
+    );
+}
