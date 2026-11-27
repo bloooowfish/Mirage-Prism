@@ -88,7 +88,6 @@ impl EditorRuntime {
             | EditorUiCommand::SetShowLightHelpers(_)
             | EditorUiCommand::SetShowSnapGrid(_)
             | EditorUiCommand::SetShowValidationHighlights(_)
-            | EditorUiCommand::SetStrictVanillaValidation(_)
             | EditorUiCommand::SetAutoAttachWallMounted(_)
             | EditorUiCommand::SetUiScale(_)
             | EditorUiCommand::SetUiLanguage(_)
@@ -194,11 +193,6 @@ impl EditorRuntime {
                 env.settings.interface.show_validation_highlights = v;
                 *env.settings_save_now = true;
             }
-            EditorUiCommand::SetStrictVanillaValidation(v) => {
-                self.strict_vanilla_validation = v;
-                env.settings.interface.strict_vanilla_validation = v;
-                *env.settings_save_now = true;
-            }
             EditorUiCommand::SetAutoAttachWallMounted(v) => {
                 self.auto_attach_wall_mounted = v;
                 env.settings.interface.auto_attach_wall_mounted = v;
@@ -290,7 +284,6 @@ impl EditorRuntime {
         self.ui_state.ui_scale_override = defaults.interface.ui_scale_override;
         self.ui_state.wheel_mode = defaults.camera.wheel_mode;
         self.show_validation_highlights = defaults.interface.show_validation_highlights;
-        self.strict_vanilla_validation = defaults.interface.strict_vanilla_validation;
         self.auto_attach_wall_mounted = defaults.interface.auto_attach_wall_mounted;
         env.ui
             .set_ui_scale_override(defaults.interface.ui_scale_override);

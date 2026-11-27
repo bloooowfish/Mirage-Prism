@@ -43,7 +43,6 @@ pub struct GhostPreviewSpec {
 }
 
 const VALIDATION_ERROR_BRACKET_COLOR: [u8; 4] = [238, 78, 78, 235];
-const VALIDATION_WARNING_BRACKET_COLOR: [u8; 4] = [245, 184, 64, 210];
 
 #[derive(Clone, Debug)]
 pub struct EditorOverlayFrame {
@@ -52,7 +51,6 @@ pub struct EditorOverlayFrame {
     pub selected_owners: Vec<SceneOwner>,
     pub hovered_owner: Option<SceneOwner>,
     pub error_owners: Vec<SceneOwner>,
-    pub warning_owners: Vec<SceneOwner>,
     pub grid_y: Option<f32>,
     pub grid_step: f32,
     pub ghosts: Vec<GhostPreviewSpec>,
@@ -68,7 +66,6 @@ impl Default for EditorOverlayFrame {
             selected_owners: Vec::new(),
             hovered_owner: None,
             error_owners: Vec::new(),
-            warning_owners: Vec::new(),
             grid_y: None,
             grid_step: 0.25,
             ghosts: Vec::new(),
@@ -216,7 +213,7 @@ fn emit_validation_brackets(
     frame: &EditorOverlayFrame,
     batcher: &mut PrimitiveBatcher,
 ) {
-    if frame.warning_owners.is_empty() && frame.error_owners.is_empty() {
+    if frame.error_owners.is_empty() {
         return;
     }
     let Some(rt) = renderer.scene_gpu.live_edit.as_ref() else {
@@ -244,7 +241,6 @@ fn emit_validation_brackets(
             emit_colored_brackets(batcher, bmin, bmax, color);
         }
     };
-    push_group(&frame.warning_owners, VALIDATION_WARNING_BRACKET_COLOR);
     push_group(&frame.error_owners, VALIDATION_ERROR_BRACKET_COLOR);
 }
 

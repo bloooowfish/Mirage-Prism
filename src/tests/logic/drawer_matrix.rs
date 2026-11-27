@@ -157,7 +157,6 @@ impl<'a> MatrixDrawer<'a> {
                         show_snap_grid: false,
                         validation: None,
                         show_validation_highlights: false,
-                        strict_vanilla_validation: false,
                         auto_attach_wall_mounted: false,
                         dpi_scale: 1.,
                         status_toast: None,

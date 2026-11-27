@@ -1,8 +1,6 @@
 use glam::Vec3;
 
-use super::placement_bounds::{
-    INTERIOR_SPHERE_RADIUS, PLACEMENT, PlacementBounds, clamp_to_interior_sphere,
-};
+use super::placement_bounds::{INTERIOR_SPHERE_RADIUS, PlacementBounds, clamp_to_interior_sphere};
 use crate::catalog::types::PlacementCategory;
 use crate::editor::document::Transform3D;
 use crate::scene::collision::ShellCollisionData;
@@ -132,7 +130,7 @@ pub fn check_shell_fixture_collision(
     if !input.pos.is_finite() || !input.yaw_rad.is_finite() {
         return ShellCollisionStatus::Colliding(ShellCollisionReason::InvalidTransform);
     }
-    let bounds = PlacementBounds::resolve(input.scope, input.size, Some(shell), PLACEMENT);
+    let bounds = PlacementBounds::resolve(input.scope, input.size, Some(shell));
     if !bounds.contains(input.pos) {
         return ShellCollisionStatus::Colliding(ShellCollisionReason::OutOfBounds);
     }
@@ -154,7 +152,7 @@ fn resolve_exterior_server_snap(
     shell: &ShellCollisionData,
     anchor_hint: Option<Vec3>,
 ) -> Option<Transform3D> {
-    let bounds = PlacementBounds::resolve(ZoneScope::Exterior, input.size, Some(shell), PLACEMENT);
+    let bounds = PlacementBounds::resolve(ZoneScope::Exterior, input.size, Some(shell));
     let y_clamped = Vec3::new(
         input.pos.x,
         input.pos.y.clamp(bounds.extents.0.y, bounds.extents.1.y),

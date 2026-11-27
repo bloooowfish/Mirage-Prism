@@ -23,10 +23,9 @@ use super::theme::{self, ButtonTone};
 use super::top_bar::{draw_slot_counter, draw_zone_pill};
 use super::validation_text::{format_object_issues_tooltip, format_report_summary_tooltip};
 use super::{
-    EditorUiCommand, EditorUiContext, EditorUiState, GLASS_ACCENT, GLASS_AMBER, GLASS_BORDER,
-    GLASS_DANGER, GLASS_MUTED, GLASS_OK, GLASS_TEXT, OutlinerDrawerState, OutlinerFilter,
-    OutlinerSort, clamp_font_size, draw_icon_tile, matches_folded_query, resolve_object_name,
-    rgba_glass,
+    EditorUiCommand, EditorUiContext, EditorUiState, GLASS_ACCENT, GLASS_BORDER, GLASS_DANGER,
+    GLASS_MUTED, GLASS_OK, GLASS_TEXT, OutlinerDrawerState, OutlinerFilter, OutlinerSort,
+    clamp_font_size, draw_icon_tile, matches_folded_query, resolve_object_name, rgba_glass,
 };
 
 pub const OUTLINER_ROW_SPACING_Y: f32 = 1.0;
@@ -107,7 +106,6 @@ struct OutlinerFilterCounts {
     hidden: usize,
     locked: usize,
     err_objs: usize,
-    warn_objs: usize,
 }
 
 #[cfg(test)]
@@ -156,14 +154,12 @@ fn collect_filter_counts(
             locked += 1;
         }
     }
-    let (err_objs, warn_objs) =
-        validation.map_or((0, 0), |v| (v.error_object_count, v.warning_object_count));
+    let err_objs = validation.map_or(0, |v| v.error_object_count);
     OutlinerFilterCounts {
         total: objects.len(),
         hidden,
         locked,
         err_objs,
-        warn_objs,
     }
 }
 
@@ -509,7 +505,6 @@ fn draw_outliner_footer(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ValidationBadgeKind {
     Valid,
-    Warning(usize),
     Error(usize),
 }
 
@@ -535,29 +530,6 @@ fn paint_validation_badge_icon(
             painter.add(egui::Shape::Path(egui::epaint::PathShape::line(
                 pts, stroke,
             )));
-        }
-        ValidationBadgeKind::Warning(_) => {
-            let tri = vec![
-                center + Vec2::new(0.0, -r * 0.92),
-                center + Vec2::new(r * 0.96, r * 0.80),
-                center + Vec2::new(-r * 0.96, r * 0.80),
-            ];
-            painter.add(egui::Shape::Path(egui::epaint::PathShape::closed_line(
-                tri,
-                Stroke::new((stroke_w * 0.85).max(1.25), color),
-            )));
-            painter.line_segment(
-                [
-                    center + Vec2::new(0.0, -r * 0.30),
-                    center + Vec2::new(0.0, r * 0.24),
-                ],
-                Stroke::new((stroke_w * 0.85).max(1.25), color),
-            );
-            painter.circle_filled(
-                center + Vec2::new(0.0, r * 0.54),
-                (stroke_w * 0.48).max(0.85),
-                color,
-            );
         }
         ValidationBadgeKind::Error(_) => {
             let d = r * 0.76;
@@ -609,17 +581,6 @@ fn draw_validation_footer_badge(
             GLASS_DANGER,
             rgba_glass(72, 24, 28, 120),
         )
-    } else if report.warning_object_count > 0 || report.total_warnings > 0 {
-        let count = if report.warning_object_count > 0 {
-            report.warning_object_count
-        } else {
-            report.total_warnings
-        };
-        (
-            ValidationBadgeKind::Warning(count),
-            GLASS_AMBER,
-            rgba_glass(68, 50, 20, 120),
-        )
     } else {
         (
             ValidationBadgeKind::Valid,
@@ -640,10 +601,11 @@ fn draw_validation_footer_badge(
     let font_id = TextStyle::Small.resolve(ui.style());
     let count_galley = match kind {
         ValidationBadgeKind::Valid => None,
-        ValidationBadgeKind::Warning(count) | ValidationBadgeKind::Error(count) => Some(
-            ui.painter()
-                .layout_no_wrap(count.to_string(), font_id.clone(), eff_fg),
-        ),
+        ValidationBadgeKind::Error(count) => Some(ui.painter().layout_no_wrap(
+            count.to_string(),
+            font_id.clone(),
+            eff_fg,
+        )),
     };
     let text_row_h = ui.fonts(|f| f.row_height(&font_id));
     let badge_h = (text_row_h + 4.0).round().min(theme::control_h(ui));
@@ -771,24 +733,21 @@ fn draw_filter_segments(
     lang: UiLanguage,
     counts: OutlinerFilterCounts,
 ) {
-    let issue_objs = counts.err_objs + counts.warn_objs;
+    let issue_objs = counts.err_objs;
     let issues_tip = match lang {
         UiLanguage::Ko => {
-            format!(
-                "배치 규칙 이슈 가구만 표시 (오류 {} · 주의 {})",
-                counts.err_objs, counts.warn_objs
-            )
+            format!("리테일 배치 규칙 위반 가구만 표시 ({}개)", counts.err_objs)
         }
         UiLanguage::En => {
             format!(
-                "Show only items with placement issues ({} err · {} warn)",
-                counts.err_objs, counts.warn_objs
+                "Show only items violating retail placement rules ({})",
+                counts.err_objs
             )
         }
         UiLanguage::Ja => {
             format!(
-                "配置ルール問題のある家具のみ表示 (エラー {}・注意 {})",
-                counts.err_objs, counts.warn_objs
+                "リテール配置ルール違反の家具のみ表示 ({}件)",
+                counts.err_objs
             )
         }
     };
@@ -830,13 +789,7 @@ fn draw_filter_segments(
             OutlinerFilter::Issues,
             IconKind::Warning,
             issue_objs,
-            if counts.err_objs > 0 {
-                Some(GLASS_DANGER)
-            } else if counts.warn_objs > 0 {
-                Some(GLASS_AMBER)
-            } else {
-                None
-            },
+            (counts.err_objs > 0).then_some(GLASS_DANGER),
             issues_tip,
         ),
     ];
@@ -974,9 +927,7 @@ fn compute_validation_sig(validation: Option<&ValidationReport>) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     1u8.hash(&mut hasher);
     report.error_object_count.hash(&mut hasher);
-    report.warning_object_count.hash(&mut hasher);
     report.total_errors.hash(&mut hasher);
-    report.total_warnings.hash(&mut hasher);
     report.per_object.len().hash(&mut hasher);
     let mut order_independent = 0u64;
     for (id, val) in &report.per_object {
@@ -1480,13 +1431,9 @@ pub(crate) fn draw_object_row(
                 .validation
                 .map_or(ValidationSeverity::Ok, |v| v.severity_for(obj.id));
             if severity != ValidationSeverity::Ok {
-                let dot_col = match severity {
-                    ValidationSeverity::Error => GLASS_DANGER,
-                    ValidationSeverity::Warning => GLASS_AMBER,
-                    ValidationSeverity::Ok => GLASS_OK,
-                };
                 let (dot_rect, dot_resp) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
-                ui.painter().circle_filled(dot_rect.center(), 3.0, dot_col);
+                ui.painter()
+                    .circle_filled(dot_rect.center(), 3.0, GLASS_DANGER);
                 let doc = &data.session.document;
                 let catalog = data.catalog;
                 let validation = data.validation;

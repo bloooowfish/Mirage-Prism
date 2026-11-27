@@ -272,7 +272,6 @@ pub struct InterfaceSettings {
     pub favorite_stains: Vec<u8>,
     pub favorite_furniture: FurnitureFavorites,
     pub show_validation_highlights: bool,
-    pub strict_vanilla_validation: bool,
     pub auto_attach_wall_mounted: bool,
 }
 
@@ -286,7 +285,6 @@ impl Default for InterfaceSettings {
             favorite_stains: Vec::new(),
             favorite_furniture: FurnitureFavorites::default(),
             show_validation_highlights: true,
-            strict_vanilla_validation: false,
             auto_attach_wall_mounted: true,
         }
     }
@@ -305,7 +303,6 @@ impl InterfaceSettings {
             favorite_stains: sanitize_favorite_stains(self.favorite_stains),
             favorite_furniture: self.favorite_furniture.sanitized(),
             show_validation_highlights: self.show_validation_highlights,
-            strict_vanilla_validation: self.strict_vanilla_validation,
             auto_attach_wall_mounted: self.auto_attach_wall_mounted,
         }
     }

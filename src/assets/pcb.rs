@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use glam::Vec3;
 
 /// Retail 7.58 BGCollision material bit: obstacle / blocking geometry.
+#[cfg(test)]
 pub const PCB_MAT_OBSTACLE: u64 = 0x2000;
 /// Retail 7.58 BGCollision material bit: placeable floor surface.
 pub const PCB_MAT_FLOOR: u64 = 0x1_0000;

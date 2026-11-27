@@ -10,7 +10,7 @@ use crate::catalog::types::{
 };
 use crate::editor::document::{PlacedObject, Transform3D, normalize_yaw};
 use crate::editor::transforms::{AlignMode, Axis, CoordSpace, RotationPivot};
-use crate::editor::validation::{ValidationIssue, ValidationSeverity};
+use crate::editor::validation::ValidationIssue;
 use crate::i18n::{UiLanguage, placement_filter_label};
 use crate::scene::ids::{ObjectId, ZoneScope};
 
@@ -20,16 +20,16 @@ use super::icons::{
     paint_inline_icon_label,
 };
 use super::theme::{
-    self, AXIS_X, AXIS_Y, AXIS_Z, ButtonTone, GLASS_ACCENT, GLASS_AMBER, GLASS_BTN_ACTIVE,
-    GLASS_BTN_BG, GLASS_BTN_HOVER, GLASS_BTN_STROKE, GLASS_DANGER, GLASS_DANGER_BG,
-    GLASS_DANGER_TEXT, GLASS_DANGER_TINT_HOVER, GLASS_DANGER_TINT_PRESSED, GLASS_DISABLED,
-    GLASS_FILL_HOVER, GLASS_FILL_PRESSED, GLASS_FILL_SUBTLE, GLASS_MUTED, GLASS_TEXT,
-    GLASS_TEXT_DIM, GLASS_WARN_TEXT, Thumb, radius, sp,
+    self, AXIS_X, AXIS_Y, AXIS_Z, ButtonTone, GLASS_ACCENT, GLASS_BTN_ACTIVE, GLASS_BTN_BG,
+    GLASS_BTN_HOVER, GLASS_BTN_STROKE, GLASS_DANGER, GLASS_DANGER_BG, GLASS_DANGER_TEXT,
+    GLASS_DANGER_TINT_HOVER, GLASS_DANGER_TINT_PRESSED, GLASS_DISABLED, GLASS_FILL_HOVER,
+    GLASS_FILL_PRESSED, GLASS_FILL_SUBTLE, GLASS_MUTED, GLASS_TEXT, GLASS_TEXT_DIM,
+    GLASS_WARN_TEXT, Thumb, radius, sp,
 };
 use super::validation_text::{format_validation_issue, issue_prefix};
 use super::{
     ActiveMultiDrag, ActiveSingleDrag, EditorUiCommand, EditorUiContext, EditorUiState,
-    draw_icon_tile, matches_folded_query, paint_icon_tile, paint_none_tile, rgba_glass,
+    draw_icon_tile, matches_folded_query, paint_icon_tile, paint_none_tile,
 };
 
 fn apply_combo_button_visuals(ui: &mut egui::Ui) {
@@ -610,14 +610,7 @@ fn draw_single_inspector(
         let issues = report.issues_for(obj.id);
         if !issues.is_empty() {
             ui.add_space(sp::S);
-            draw_single_validation_card(
-                ui,
-                report.severity_for(obj.id),
-                issues,
-                scope,
-                state.ui_lang,
-                data,
-            );
+            draw_single_validation_card(ui, issues, scope, state.ui_lang, data);
         }
     }
     ui.add_space(sp::S);
@@ -630,30 +623,19 @@ fn draw_single_inspector(
 
 fn draw_single_validation_card(
     ui: &mut egui::Ui,
-    worst: ValidationSeverity,
     issues: &[ValidationIssue],
     scope: ZoneScope,
     lang: UiLanguage,
     data: &EditorUiContext<'_>,
 ) {
-    let (fill, stroke, title, title_col) = match worst {
-        ValidationSeverity::Error => (
-            GLASS_DANGER_BG,
-            GLASS_DANGER.gamma_multiply(0.55),
-            lang.pick(
-                "배치 규칙 위반",
-                "Placement Rule Violation",
-                "配置ルール違反",
-            ),
-            GLASS_DANGER,
-        ),
-        ValidationSeverity::Warning | ValidationSeverity::Ok => (
-            rgba_glass(62, 46, 18, 200),
-            GLASS_AMBER.gamma_multiply(0.55),
-            lang.pick("배치 주의사항", "Placement Warning", "配置の注意事項"),
-            GLASS_AMBER,
-        ),
-    };
+    let fill = GLASS_DANGER_BG;
+    let stroke = GLASS_DANGER.gamma_multiply(0.55);
+    let title = lang.pick(
+        "배치 규칙 위반",
+        "Placement Rule Violation",
+        "配置ルール違反",
+    );
+    let title_col = GLASS_DANGER;
     let resp = Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, stroke))
@@ -665,11 +647,6 @@ fn draw_single_validation_card(
             ui.add(egui::Label::new(RichText::new(title).small().strong().color(title_col)).wrap());
             for issue in issues {
                 let prefix = issue_prefix(issue.severity);
-                let col = match issue.severity {
-                    ValidationSeverity::Error => GLASS_DANGER,
-                    ValidationSeverity::Warning => GLASS_AMBER,
-                    ValidationSeverity::Ok => GLASS_TEXT,
-                };
                 let detail = format_validation_issue(
                     issue,
                     lang,
@@ -681,7 +658,7 @@ fn draw_single_validation_card(
                     egui::Label::new(
                         RichText::new(format!("{prefix} {detail}"))
                             .small()
-                            .color(col),
+                            .color(GLASS_DANGER),
                     )
                     .wrap(),
                 );

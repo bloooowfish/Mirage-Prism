@@ -840,7 +840,6 @@ fn editor_overlay_lazy_contract_and_d3d11_passes() {
     assert!((default_frame.grid_step - 0.25).abs() < 1e-6);
     assert!(default_frame.selected_owners.is_empty());
     assert!(default_frame.error_owners.is_empty());
-    assert!(default_frame.warning_owners.is_empty());
     assert_eq!(GhostVisualStatus::default(), GhostVisualStatus::Valid);
 
     let harness = TestGpuHarness::new(256, 192);

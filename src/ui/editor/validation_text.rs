@@ -11,7 +11,6 @@ use super::resolve_object_name;
 pub const fn issue_prefix(severity: ValidationSeverity) -> &'static str {
     match severity {
         ValidationSeverity::Error => "✕",
-        ValidationSeverity::Warning => "△",
         ValidationSeverity::Ok => "✓",
     }
 }
@@ -112,39 +111,6 @@ pub fn format_validation_issue(
                 UiLanguage::Ja => format!("{kind_lbl}上限超過 ({used}/{limit})"),
             }
         }
-        ValidationIssueKind::LowFloatSnapRisk {
-            clearance_m,
-            min_safe_m,
-        } => match lang {
-            UiLanguage::Ko => {
-                format!("재접속 시 바닥 스냅 위험 (높이 {clearance_m:.2}m < 권장 {min_safe_m:.2}m)")
-            }
-            UiLanguage::En => {
-                format!("Low-float snap risk on reload ({clearance_m:.2}m < safe {min_safe_m:.2}m)")
-            }
-            UiLanguage::Ja => {
-                format!("再入室時の床スナップ注意 (高さ {clearance_m:.2}m < 推奨 {min_safe_m:.2}m)")
-            }
-        },
-        ValidationIssueKind::ParentAttachmentOverload { count, limit } => match lang {
-            UiLanguage::Ko => format!("밀집 부착 주의 ({count}개 > 권장 {limit}개)"),
-            UiLanguage::En => format!("Dense attachment cluster ({count} > recommended {limit})"),
-            UiLanguage::Ja => format!("密集配置注意 ({count}個 > 推奨 {limit}個)"),
-        },
-        ValidationIssueKind::VanillaSurfaceMissing => lang
-            .pick(
-                "바닐라 배치 면 없음 (일반 배치 불가)",
-                "No vanilla placement surface (requires glitch)",
-                "バニラ配置面なし (通常配置不可)",
-            )
-            .to_owned(),
-        ValidationIssueKind::VanillaWallClearanceBlocked => lang
-            .pick(
-                "바닐라 벽 간섭 감지",
-                "Vanilla wall clearance blocked",
-                "バニラ壁干渉を検知",
-            )
-            .to_owned(),
     }
 }
 
@@ -175,30 +141,23 @@ pub fn format_report_summary_tooltip(
     document: &PresetDocument,
 ) -> String {
     let mut lines = Vec::new();
-    let header = if report.error_object_count == 0
-        && report.warning_object_count == 0
-        && report.global_issues.is_empty()
-    {
+    let header = if report.error_object_count == 0 && report.global_issues.is_empty() {
         lang.pick(
-            "배치 규칙 검증 통과 (이슈 없음)",
-            "Placement validation passed (no issues)",
-            "配置ルール検証OK (問題なし)",
+            "리테일 배치 규칙 통과 (위반 없음)",
+            "Retail placement rules passed (no violations)",
+            "リテール配置ルールOK (違反なし)",
         )
         .to_owned()
     } else {
+        let count = if report.error_object_count > 0 {
+            report.error_object_count
+        } else {
+            report.total_errors
+        };
         match lang {
-            UiLanguage::Ko => format!(
-                "배치 규칙 검증: 오류 {}개 가구 · 주의 {}개 가구",
-                report.error_object_count, report.warning_object_count
-            ),
-            UiLanguage::En => format!(
-                "Placement rules: {} error item(s) · {} warning item(s)",
-                report.error_object_count, report.warning_object_count
-            ),
-            UiLanguage::Ja => format!(
-                "配置ルール検証: エラー {}件・注意 {}件",
-                report.error_object_count, report.warning_object_count
-            ),
+            UiLanguage::Ko => format!("리테일 배치 규칙 위반: {count}개 가구"),
+            UiLanguage::En => format!("Retail placement rules: {count} violating item(s)"),
+            UiLanguage::Ja => format!("リテール配置ルール違反: {count}件"),
         }
     };
     lines.push(header);

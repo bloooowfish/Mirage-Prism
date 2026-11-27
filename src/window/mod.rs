@@ -114,7 +114,6 @@ fn update_window_settings(state: &mut WindowState, window: &NativeWindow) {
     next.interface.favorite_stains = state.editor.ui_state.favorite_stains.clone();
     next.interface.favorite_furniture = state.editor.ui_state.favorite_furniture.clone();
     next.interface.show_validation_highlights = state.editor.show_validation_highlights;
-    next.interface.strict_vanilla_validation = state.editor.strict_vanilla_validation;
     next.interface.auto_attach_wall_mounted = state.editor.auto_attach_wall_mounted;
     next.camera.wheel_mode = state.editor.arbitrator.wheel_mode();
 }

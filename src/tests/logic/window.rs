@@ -205,7 +205,6 @@ fn app_settings_defaults_and_json_roundtrip() {
     assert_eq!(defaults.interface.game_language, None);
     assert_eq!(defaults.interface.ui_scale_override, None);
     assert!(defaults.interface.show_validation_highlights);
-    assert!(!defaults.interface.strict_vanilla_validation);
     assert_eq!(defaults.camera.wheel_mode, WheelMode::FlySpeed);
     assert_eq!(defaults.camera.hfov_deg, None);
     assert_eq!(
@@ -250,7 +249,6 @@ fn app_settings_defaults_and_json_roundtrip() {
             favorite_stains: vec![4, 12],
             favorite_furniture: FurnitureFavorites::from_legacy(vec![101, 202]),
             show_validation_highlights: false,
-            strict_vanilla_validation: true,
             auto_attach_wall_mounted: false,
         },
         camera: CameraSettings {
@@ -304,7 +302,6 @@ fn app_settings_sanitizes_out_of_bounds_nan_and_duplicate_values() {
                 pending_legacy_ids: vec![0, 77, 77, 88],
             },
             show_validation_highlights: false,
-            strict_vanilla_validation: true,
             auto_attach_wall_mounted: true,
         },
         camera: CameraSettings {
@@ -328,7 +325,6 @@ fn app_settings_sanitizes_out_of_bounds_nan_and_duplicate_values() {
         vec![77, 88]
     );
     assert!(!dirty.interface.show_validation_highlights);
-    assert!(dirty.interface.strict_vanilla_validation);
     assert!((dirty.camera.move_speed - 6.0).abs() < 1e-6);
     assert_eq!(dirty.camera.hfov_deg, Some(120.0));
 }
@@ -374,6 +370,15 @@ fn app_settings_migrates_legacy_ui_prefs_and_falls_back_on_corrupt_json() {
         load_or_migrate_settings(&presets_dir).settings,
         AppSettings::default()
     );
+
+    fs::write(
+        &settings_file,
+        r#"{"schema_version":2,"interface":{"strict_vanilla_validation":true,"show_validation_highlights":false}}"#,
+    )
+    .expect("write legacy strict_vanilla settings");
+    let parsed = load_or_migrate_settings(&presets_dir);
+    assert!(!parsed.migration_pending);
+    assert!(!parsed.settings.interface.show_validation_highlights);
 }
 
 #[test]

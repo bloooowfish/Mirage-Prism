@@ -1,41 +1,19 @@
 use std::collections::HashMap;
 
-use glam::{Vec2, Vec3};
+use glam::Vec2;
 
-use super::placement_bounds::{PlacementBounds, VALIDATION};
-use crate::assets::pcb::{PCB_MAT_FLOOR, PCB_MAT_OBSTACLE, PCB_MAT_TABLETOP, PCB_MAT_WALL};
+use super::placement_bounds::PlacementBounds;
 use crate::catalog::HousingCatalog;
-use crate::catalog::types::{
-    FurnitureEntry, HousingPileLimitRow, PlacementCategory, SpecialBehavior,
-};
+use crate::catalog::types::{FurnitureEntry, HousingPileLimitRow, SpecialBehavior};
 use crate::editor::document::{PlacedObject, PresetDocument};
 use crate::scene::collision::ShellCollisionData;
 use crate::scene::ids::{HouseSize, ObjectId, ZoneScope};
-
-const GROUNDED_CLEARANCE_MAX: f32 = 0.02;
-const FLOOR_LOW_FLOAT_MIN_SAFE: f32 = 0.38;
-const TABLETOP_LOW_FLOAT_MIN_SAFE: f32 = 0.25;
-const TABLETOP_SUPPORT_SNAP_TOL: f32 = 0.03;
-const ATTACHMENT_CLUSTER_RADIUS_XZ: f32 = 0.50;
-const ATTACHMENT_CLUSTER_HALF_Y: f32 = 0.35;
-const ATTACHMENT_CLUSTER_LIMIT: usize = 10;
-const RAYCAST_DOWN_OFFSET_Y: f32 = 0.05;
-const RAYCAST_DOWN_MAX_DIST: f32 = 12.0;
-const VANILLA_SURFACE_TOL: f32 = 0.05;
-const VANILLA_WALL_ATTACH_MAX_DIST: f32 = 0.35;
-const VANILLA_WALL_CLEARANCE_DIST: f32 = 0.12;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ValidationSeverity {
     #[default]
     Ok,
-    Warning,
     Error,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ValidationOptions {
-    pub strict_vanilla: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -80,16 +58,6 @@ pub enum ValidationIssueKind {
         used: usize,
         limit: usize,
     },
-    LowFloatSnapRisk {
-        clearance_m: f32,
-        min_safe_m: f32,
-    },
-    ParentAttachmentOverload {
-        count: usize,
-        limit: usize,
-    },
-    VanillaSurfaceMissing,
-    VanillaWallClearanceBlocked,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -119,10 +87,6 @@ impl ObjectValidation {
     pub fn has_error(&self) -> bool {
         self.worst == ValidationSeverity::Error
     }
-
-    pub fn has_warning(&self) -> bool {
-        self.worst == ValidationSeverity::Warning
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -130,9 +94,7 @@ pub struct ValidationReport {
     pub per_object: HashMap<ObjectId, ObjectValidation>,
     pub global_issues: Vec<ValidationIssue>,
     pub error_object_count: usize,
-    pub warning_object_count: usize,
     pub total_errors: usize,
-    pub total_warnings: usize,
 }
 
 impl ValidationReport {
@@ -163,28 +125,20 @@ impl ValidationReport {
 
     fn finalize_counts(&mut self) {
         self.error_object_count = 0;
-        self.warning_object_count = 0;
         self.total_errors = 0;
-        self.total_warnings = 0;
 
         for issue in &self.global_issues {
-            match issue.severity {
-                ValidationSeverity::Error => self.total_errors += 1,
-                ValidationSeverity::Warning => self.total_warnings += 1,
-                ValidationSeverity::Ok => {}
+            if issue.severity == ValidationSeverity::Error {
+                self.total_errors += 1;
             }
         }
         for val in self.per_object.values() {
-            match val.worst {
-                ValidationSeverity::Error => self.error_object_count += 1,
-                ValidationSeverity::Warning => self.warning_object_count += 1,
-                ValidationSeverity::Ok => {}
+            if val.worst == ValidationSeverity::Error {
+                self.error_object_count += 1;
             }
             for issue in &val.issues {
-                match issue.severity {
-                    ValidationSeverity::Error => self.total_errors += 1,
-                    ValidationSeverity::Warning => self.total_warnings += 1,
-                    ValidationSeverity::Ok => {}
+                if issue.severity == ValidationSeverity::Error {
+                    self.total_errors += 1;
                 }
             }
         }
@@ -246,13 +200,12 @@ pub const fn special_cap_kind_for_behavior(behavior: SpecialBehavior) -> Option<
     }
 }
 
-/// Validates all placed objects for `scope` in `document` against FFXIV 7.58 placement rules.
+/// Validates all placed objects for `scope` in `document` against retail FFXIV 7.58 placement rules.
 pub fn validate_preset(
     document: &PresetDocument,
     scope: ZoneScope,
     catalog: Option<&HousingCatalog>,
     shell_collision: Option<&ShellCollisionData>,
-    options: ValidationOptions,
 ) -> ValidationReport {
     validate_objects(
         document.scope_objects(scope),
@@ -260,18 +213,16 @@ pub fn validate_preset(
         document.shell.size,
         catalog,
         shell_collision,
-        options,
     )
 }
 
-/// Validates a slice of placed objects for `(scope, size)` against FFXIV 7.58 placement rules.
+/// Validates a slice of placed objects for `(scope, size)` against retail FFXIV 7.58 placement rules.
 pub fn validate_objects(
     objects: &[PlacedObject],
     scope: ZoneScope,
     size: HouseSize,
     catalog: Option<&HousingCatalog>,
     shell_collision: Option<&ShellCollisionData>,
-    options: ValidationOptions,
 ) -> ValidationReport {
     let mut report = ValidationReport::default();
     let slot_limit = slot_cap_for_scope(size, scope);
@@ -291,8 +242,7 @@ pub fn validate_objects(
 
     let mut special_buckets: HashMap<SpecialCapKind, Vec<ObjectId>> = HashMap::new();
     let mut pile_items: Vec<(&PlacedObject, &HousingPileLimitRow)> = Vec::new();
-    let mut attach_items: Vec<&PlacedObject> = Vec::new();
-    let bounds = PlacementBounds::resolve(scope, size, shell_collision, VALIDATION);
+    let bounds = PlacementBounds::resolve(scope, size, shell_collision);
 
     for obj in objects {
         let entry = resolve_catalog_entry(catalog, scope, obj.catalog_id);
@@ -323,32 +273,18 @@ pub fn validate_objects(
             );
         }
 
-        if let Some(e) = entry {
-            if scope == ZoneScope::Interior
-                && let Some(cat) = catalog
-                && e.pile_limit_id > 0
-                && let Some(row) = cat.pile_limit(e.pile_limit_id)
-            {
-                pile_items.push((obj, row));
-            }
-            if scope == ZoneScope::Interior
-                && matches!(
-                    e.category,
-                    PlacementCategory::Tabletop | PlacementCategory::WallMounted
-                )
-            {
-                attach_items.push(obj);
-            }
-            if let Some(sc) = shell_collision.filter(|s| !s.is_empty()) {
-                let target = report.per_object.entry(obj.id).or_default();
-                check_surface_and_vanilla(target, obj, scope, e.category, sc, options);
-            }
+        if scope == ZoneScope::Interior
+            && let Some(e) = entry
+            && let Some(cat) = catalog
+            && e.pile_limit_id > 0
+            && let Some(row) = cat.pile_limit(e.pile_limit_id)
+        {
+            pile_items.push((obj, row));
         }
     }
 
     check_special_caps(&mut report, size, &special_buckets);
     check_pile_overlaps(&mut report, &pile_items);
-    check_attachment_clusters(&mut report, &attach_items);
 
     report.per_object.retain(|_, v| !v.issues.is_empty());
     report.finalize_counts();
@@ -365,7 +301,6 @@ pub fn validate_single_candidate(
     size: HouseSize,
     catalog: Option<&HousingCatalog>,
     shell_collision: Option<&ShellCollisionData>,
-    options: ValidationOptions,
 ) -> ObjectValidation {
     let mut result = ObjectValidation::default();
     let other_count = existing.iter().filter(|o| o.id != candidate.id).count();
@@ -416,7 +351,7 @@ pub fn validate_single_candidate(
         return result;
     }
 
-    let bounds = PlacementBounds::resolve(scope, size, shell_collision, VALIDATION);
+    let bounds = PlacementBounds::resolve(scope, size, shell_collision);
     if !bounds.contains(candidate.transform.pos.into()) {
         result.push(
             ValidationSeverity::Error,
@@ -426,67 +361,29 @@ pub fn validate_single_candidate(
         );
     }
 
-    if let Some(e) = entry {
-        if scope == ZoneScope::Interior
-            && let Some(cat) = catalog
-            && e.pile_limit_id > 0
-            && let Some(row_a) = cat.pile_limit(e.pile_limit_id)
-        {
-            for other in existing.iter().filter(|o| o.id != candidate.id) {
-                if !transform_is_finite(other) {
-                    continue;
-                }
-                if let Some(oe) = cat.furniture_by_catalog(ZoneScope::Interior, other.catalog_id)
-                    && oe.pile_limit_id > 0
-                    && let Some(row_b) = cat.pile_limit(oe.pile_limit_id)
-                    && pile_items_overlap(candidate, row_a, other, row_b)
-                {
-                    result.push(
-                        ValidationSeverity::Error,
-                        ValidationIssueKind::PileLimitOverlap {
-                            other_id: other.id,
-                            other_catalog_id: other.catalog_id,
-                        },
-                    );
-                }
+    if scope == ZoneScope::Interior
+        && let Some(e) = entry
+        && let Some(cat) = catalog
+        && e.pile_limit_id > 0
+        && let Some(row_a) = cat.pile_limit(e.pile_limit_id)
+    {
+        for other in existing.iter().filter(|o| o.id != candidate.id) {
+            if !transform_is_finite(other) {
+                continue;
             }
-        }
-
-        if scope == ZoneScope::Interior
-            && matches!(
-                e.category,
-                PlacementCategory::Tabletop | PlacementCategory::WallMounted
-            )
-        {
-            let mut cluster_count = 1usize;
-            for other in existing.iter().filter(|o| o.id != candidate.id) {
-                if !transform_is_finite(other) {
-                    continue;
-                }
-                let is_attached = resolve_catalog_entry(catalog, scope, other.catalog_id)
-                    .is_some_and(|oe| {
-                        matches!(
-                            oe.category,
-                            PlacementCategory::Tabletop | PlacementCategory::WallMounted
-                        )
-                    });
-                if is_attached && within_attachment_cluster(candidate, other) {
-                    cluster_count += 1;
-                }
-            }
-            if cluster_count > ATTACHMENT_CLUSTER_LIMIT {
+            if let Some(oe) = cat.furniture_by_catalog(ZoneScope::Interior, other.catalog_id)
+                && oe.pile_limit_id > 0
+                && let Some(row_b) = cat.pile_limit(oe.pile_limit_id)
+                && pile_items_overlap(candidate, row_a, other, row_b)
+            {
                 result.push(
-                    ValidationSeverity::Warning,
-                    ValidationIssueKind::ParentAttachmentOverload {
-                        count: cluster_count,
-                        limit: ATTACHMENT_CLUSTER_LIMIT,
+                    ValidationSeverity::Error,
+                    ValidationIssueKind::PileLimitOverlap {
+                        other_id: other.id,
+                        other_catalog_id: other.catalog_id,
                     },
                 );
             }
-        }
-
-        if let Some(sc) = shell_collision.filter(|s| !s.is_empty()) {
-            check_surface_and_vanilla(&mut result, candidate, scope, e.category, sc, options);
         }
     }
 
@@ -777,204 +674,4 @@ fn segments_intersect_2d(a0: Vec2, a1: Vec2, b0: Vec2, b1: Vec2) -> bool {
         || (d2.abs() <= eps && point_on_segment_2d(b1, a0, a1))
         || (d3.abs() <= eps && point_on_segment_2d(a0, b0, b1))
         || (d4.abs() <= eps && point_on_segment_2d(a1, b0, b1))
-}
-
-fn within_attachment_cluster(a: &PlacedObject, b: &PlacedObject) -> bool {
-    let dx = a.transform.pos[0] - b.transform.pos[0];
-    let dz = a.transform.pos[2] - b.transform.pos[2];
-    let dy = (a.transform.pos[1] - b.transform.pos[1]).abs();
-    dy <= ATTACHMENT_CLUSTER_HALF_Y
-        && dx * dx + dz * dz <= ATTACHMENT_CLUSTER_RADIUS_XZ * ATTACHMENT_CLUSTER_RADIUS_XZ
-}
-
-fn check_attachment_clusters(report: &mut ValidationReport, attach_items: &[&PlacedObject]) {
-    if attach_items.len() <= ATTACHMENT_CLUSTER_LIMIT {
-        return;
-    }
-    for (i, &item) in attach_items.iter().enumerate() {
-        let mut count = 1usize;
-        for (j, &other) in attach_items.iter().enumerate() {
-            if i != j && within_attachment_cluster(item, other) {
-                count += 1;
-            }
-        }
-        if count > ATTACHMENT_CLUSTER_LIMIT {
-            report.record_object(
-                item.id,
-                ValidationSeverity::Warning,
-                ValidationIssueKind::ParentAttachmentOverload {
-                    count,
-                    limit: ATTACHMENT_CLUSTER_LIMIT,
-                },
-            );
-        }
-    }
-}
-
-fn check_surface_and_vanilla(
-    target: &mut ObjectValidation,
-    obj: &PlacedObject,
-    _scope: ZoneScope,
-    category: PlacementCategory,
-    shell_collision: &ShellCollisionData,
-    options: ValidationOptions,
-) {
-    let pos = Vec3::from_array(obj.transform.pos);
-    let ray_origin = Vec3::new(pos.x, pos.y + RAYCAST_DOWN_OFFSET_Y, pos.z);
-    let down_hit = shell_collision.raycast_down(
-        ray_origin,
-        RAYCAST_DOWN_MAX_DIST,
-        PCB_MAT_FLOOR | PCB_MAT_TABLETOP,
-    );
-
-    match category {
-        PlacementCategory::Floor
-        | PlacementCategory::Table
-        | PlacementCategory::Rug
-        | PlacementCategory::OutdoorFurnishing => {
-            let floor_hit = down_hit
-                .filter(|h| (h.material & PCB_MAT_FLOOR) != 0)
-                .or_else(|| {
-                    shell_collision.raycast_down(ray_origin, RAYCAST_DOWN_MAX_DIST, PCB_MAT_FLOOR)
-                });
-            if let Some(hit) = floor_hit {
-                let clearance = (pos.y - hit.point.y).max(0.0);
-                if clearance > GROUNDED_CLEARANCE_MAX && clearance < FLOOR_LOW_FLOAT_MIN_SAFE {
-                    target.push(
-                        ValidationSeverity::Warning,
-                        ValidationIssueKind::LowFloatSnapRisk {
-                            clearance_m: clearance,
-                            min_safe_m: FLOOR_LOW_FLOAT_MIN_SAFE,
-                        },
-                    );
-                }
-            }
-        }
-        PlacementCategory::Tabletop => {
-            let supported_by_tabletop = down_hit.is_some_and(|h| {
-                (h.material & PCB_MAT_TABLETOP) != 0
-                    && (pos.y - h.point.y).abs() <= TABLETOP_SUPPORT_SNAP_TOL
-            });
-            if !supported_by_tabletop {
-                let floor_hit = down_hit
-                    .filter(|h| (h.material & PCB_MAT_FLOOR) != 0)
-                    .or_else(|| {
-                        shell_collision.raycast_down(
-                            ray_origin,
-                            RAYCAST_DOWN_MAX_DIST,
-                            PCB_MAT_FLOOR,
-                        )
-                    });
-                if let Some(hit) = floor_hit {
-                    let clearance = (pos.y - hit.point.y).max(0.0);
-                    if clearance > GROUNDED_CLEARANCE_MAX && clearance < TABLETOP_LOW_FLOAT_MIN_SAFE
-                    {
-                        target.push(
-                            ValidationSeverity::Warning,
-                            ValidationIssueKind::LowFloatSnapRisk {
-                                clearance_m: clearance,
-                                min_safe_m: TABLETOP_LOW_FLOAT_MIN_SAFE,
-                            },
-                        );
-                    }
-                }
-            }
-        }
-        PlacementCategory::WallMounted => {}
-    }
-
-    if options.strict_vanilla {
-        check_strict_vanilla_rules(target, pos, category, shell_collision, down_hit);
-    }
-}
-
-fn check_strict_vanilla_rules(
-    target: &mut ObjectValidation,
-    pos: Vec3,
-    category: PlacementCategory,
-    shell_collision: &ShellCollisionData,
-    down_hit: Option<crate::assets::pcb::PcbHit>,
-) {
-    let cardinal_origin = Vec3::new(pos.x, pos.y + 0.2, pos.z);
-    let cardinals = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z];
-
-    match category {
-        PlacementCategory::Floor
-        | PlacementCategory::Table
-        | PlacementCategory::Rug
-        | PlacementCategory::OutdoorFurnishing => {
-            let has_floor = down_hit.is_some_and(|h| {
-                (h.material & PCB_MAT_FLOOR) != 0
-                    && (pos.y - h.point.y).abs() <= VANILLA_SURFACE_TOL
-            });
-            if !has_floor {
-                target.push(
-                    ValidationSeverity::Error,
-                    ValidationIssueKind::VanillaSurfaceMissing,
-                );
-            }
-            let blocked = cardinals.iter().any(|&dir| {
-                shell_collision
-                    .raycast(
-                        cardinal_origin,
-                        dir,
-                        VANILLA_WALL_CLEARANCE_DIST,
-                        PCB_MAT_WALL | PCB_MAT_OBSTACLE,
-                    )
-                    .is_some()
-            });
-            if blocked {
-                target.push(
-                    ValidationSeverity::Error,
-                    ValidationIssueKind::VanillaWallClearanceBlocked,
-                );
-            }
-        }
-        PlacementCategory::Tabletop => {
-            let has_support = down_hit.is_some_and(|h| {
-                (h.material & (PCB_MAT_FLOOR | PCB_MAT_TABLETOP)) != 0
-                    && (pos.y - h.point.y).abs() <= VANILLA_SURFACE_TOL
-            });
-            if !has_support {
-                target.push(
-                    ValidationSeverity::Error,
-                    ValidationIssueKind::VanillaSurfaceMissing,
-                );
-            }
-            let blocked = cardinals.iter().any(|&dir| {
-                shell_collision
-                    .raycast(
-                        cardinal_origin,
-                        dir,
-                        VANILLA_WALL_CLEARANCE_DIST,
-                        PCB_MAT_WALL | PCB_MAT_OBSTACLE,
-                    )
-                    .is_some()
-            });
-            if blocked {
-                target.push(
-                    ValidationSeverity::Error,
-                    ValidationIssueKind::VanillaWallClearanceBlocked,
-                );
-            }
-        }
-        PlacementCategory::WallMounted => {
-            let has_wall = cardinals.iter().any(|&dir| {
-                shell_collision
-                    .raycast(
-                        cardinal_origin,
-                        dir,
-                        VANILLA_WALL_ATTACH_MAX_DIST,
-                        PCB_MAT_WALL,
-                    )
-                    .is_some()
-            });
-            if !has_wall {
-                target.push(
-                    ValidationSeverity::Error,
-                    ValidationIssueKind::VanillaSurfaceMissing,
-                );
-            }
-        }
-    }
 }

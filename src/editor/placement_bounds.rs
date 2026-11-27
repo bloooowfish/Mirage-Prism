@@ -5,15 +5,7 @@ use crate::scene::ids::{HouseSize, ZoneScope};
 
 const EXTERIOR_HEIGHT: f32 = 7.0;
 pub(super) const INTERIOR_SPHERE_RADIUS: f32 = 50.0;
-
-#[derive(Clone, Copy)]
-pub(super) struct BoundsTolerance {
-    xz: f32,
-}
-
-pub(super) const PLACEMENT: BoundsTolerance = BoundsTolerance { xz: 0.05 };
-// Existing documents get more leeway at measured exterior boundaries before validation reports an error.
-pub(super) const VALIDATION: BoundsTolerance = BoundsTolerance { xz: 0.35 };
+const FALLBACK_EXTERIOR_XZ_MARGIN: f32 = 0.05;
 
 enum BoundsShape<'a> {
     InteriorSphere(f32),
@@ -30,7 +22,6 @@ impl<'a> PlacementBounds<'a> {
         scope: ZoneScope,
         size: HouseSize,
         shell: Option<&'a ShellCollisionData>,
-        tolerance: BoundsTolerance,
     ) -> Self {
         match scope {
             ZoneScope::Interior => Self {
@@ -51,8 +42,8 @@ impl<'a> PlacementBounds<'a> {
                         bounds
                     } else if let Some((min, max)) = measured {
                         (
-                            min - Vec3::splat(tolerance.xz),
-                            max + Vec3::splat(tolerance.xz),
+                            min - Vec3::splat(FALLBACK_EXTERIOR_XZ_MARGIN),
+                            max + Vec3::splat(FALLBACK_EXTERIOR_XZ_MARGIN),
                         )
                     } else {
                         let half = match size {

@@ -87,6 +87,7 @@ pub struct ShellCollisionData {
 }
 
 impl ShellCollisionData {
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.triangles.is_empty()
     }

@@ -242,7 +242,6 @@ fn build_edit_overlay(
         selected_owners: vec![selected],
         hovered_owner: hovered,
         error_owners: Vec::new(),
-        warning_owners: Vec::new(),
         grid_y: Some(0.0),
         grid_step: 0.25,
         ghosts: ghost_cat

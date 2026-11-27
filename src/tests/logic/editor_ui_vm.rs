@@ -367,7 +367,6 @@ fn headless_view_mode_is_zero_hud() {
                 show_snap_grid: true,
                 validation: None,
                 show_validation_highlights: true,
-                strict_vanilla_validation: false,
                 auto_attach_wall_mounted: true,
                 dpi_scale: 1.0,
                 status_toast: None,
@@ -462,7 +461,6 @@ fn headless_edit_mode_renders_all_tabs_and_inspector() {
                     show_snap_grid: true,
                     validation: None,
                     show_validation_highlights: true,
-                    strict_vanilla_validation: false,
                     auto_attach_wall_mounted: true,
                     dpi_scale: 1.25,
                     status_toast: Some(crate::ui::editor::StatusToast {
@@ -781,7 +779,6 @@ fn scoped_role_filter_and_exterior_hud_rail_ignore_incompatible_roles() {
                     show_snap_grid: false,
                     validation: Some(&report),
                     show_validation_highlights: true,
-                    strict_vanilla_validation: false,
                     auto_attach_wall_mounted: true,
                     dpi_scale: 1.0,
                     status_toast: None,
@@ -866,7 +863,6 @@ fn virtualized_row_heights_match_show_rows_stride() {
                     show_snap_grid: false,
                     validation: None,
                     show_validation_highlights: true,
-                    strict_vanilla_validation: false,
                     auto_attach_wall_mounted: true,
                     dpi_scale: 1.0,
                     status_toast: None,
@@ -1476,7 +1472,6 @@ fn catalog_roles_sort_labels_and_options_modal_headless_smoke() {
                     show_snap_grid: false,
                     validation: None,
                     show_validation_highlights: true,
-                    strict_vanilla_validation: false,
                     auto_attach_wall_mounted: true,
                     dpi_scale: 1.25,
                     status_toast: None,
@@ -1555,7 +1550,6 @@ fn side_panel_bounds_never_detach_from_resize_edge() {
                     show_snap_grid: false,
                     validation: None,
                     show_validation_highlights: true,
-                    strict_vanilla_validation: false,
                     auto_attach_wall_mounted: true,
                     dpi_scale: 1.25,
                     status_toast: None,
@@ -1793,7 +1787,6 @@ fn run_dock_layout_measured(
                     show_snap_grid: false,
                     validation: None,
                     show_validation_highlights: true,
-                    strict_vanilla_validation: false,
                     auto_attach_wall_mounted: true,
                     dpi_scale: 1.0,
                     status_toast: None,
@@ -1999,7 +1992,6 @@ fn catalog_tile_click_arms_placement_and_auto_closes_overlay() {
                 show_snap_grid: false,
                 validation: None,
                 show_validation_highlights: true,
-                strict_vanilla_validation: false,
                 auto_attach_wall_mounted: true,
                 dpi_scale: 1.0,
                 status_toast: None,
@@ -2064,7 +2056,6 @@ fn catalog_tile_click_arms_placement_and_auto_closes_overlay() {
                 show_snap_grid: false,
                 validation: None,
                 show_validation_highlights: true,
-                strict_vanilla_validation: false,
                 auto_attach_wall_mounted: true,
                 dpi_scale: 1.0,
                 status_toast: None,
@@ -2277,7 +2268,6 @@ fn run_hud_with_debug_frames(
                     show_snap_grid: false,
                     validation: None,
                     show_validation_highlights: true,
-                    strict_vanilla_validation: false,
                     auto_attach_wall_mounted: true,
                     dpi_scale: 1.0,
                     status_toast: None,
@@ -2455,7 +2445,6 @@ fn outliner_footer_height_invariant_and_catalog_density() {
                         show_snap_grid: false,
                         validation: None,
                         show_validation_highlights: true,
-                        strict_vanilla_validation: false,
                         auto_attach_wall_mounted: true,
                         dpi_scale: 1.0,
                         status_toast: None,
@@ -2575,7 +2564,6 @@ fn utility_bar_spatial_grouping_outliner_and_atmosphere_adjacent() {
                     show_snap_grid: false,
                     validation: None,
                     show_validation_highlights: true,
-                    strict_vanilla_validation: false,
                     auto_attach_wall_mounted: true,
                     dpi_scale: 1.0,
                     status_toast: None,
@@ -2665,7 +2653,6 @@ fn fixtures_responsive_zero_clip_across_breakpoints_fonts_and_languages() {
                             show_snap_grid: false,
                             validation: None,
                             show_validation_highlights: true,
-                            strict_vanilla_validation: false,
                             auto_attach_wall_mounted: true,
                             dpi_scale: 1.0,
                             status_toast: None,
@@ -2814,7 +2801,6 @@ fn run_hud_matrix_case(
                         show_snap_grid: false,
                         validation: None,
                         show_validation_highlights: true,
-                        strict_vanilla_validation: false,
                         auto_attach_wall_mounted: true,
                         dpi_scale: 1.0,
                         status_toast: None,
@@ -2905,7 +2891,6 @@ fn run_options_modal_matrix_case(
                     show_snap_grid: false,
                     validation: None,
                     show_validation_highlights: true,
-                    strict_vanilla_validation: false,
                     auto_attach_wall_mounted: true,
                     dpi_scale: 1.0,
                     status_toast: None,
@@ -3064,7 +3049,6 @@ fn fixtures_overlay_auto_height_zero_vertical_and_horizontal_clip() {
                                 show_snap_grid: false,
                                 validation: None,
                                 show_validation_highlights: true,
-                                strict_vanilla_validation: false,
                                 auto_attach_wall_mounted: true,
                                 dpi_scale: 1.0,
                                 status_toast: None,
@@ -3236,7 +3220,6 @@ fn designs_drawer_crud_ui_zero_clip() {
                             show_snap_grid: false,
                             validation: None,
                             show_validation_highlights: true,
-                            strict_vanilla_validation: false,
                             auto_attach_wall_mounted: true,
                             dpi_scale: 1.0,
                             status_toast: None,
@@ -3311,7 +3294,6 @@ fn run_gizmo_bar_and_ghost_snap_toggle_for_lang(
                     show_snap_grid: false,
                     validation: None,
                     show_validation_highlights: true,
-                    strict_vanilla_validation: false,
                     auto_attach_wall_mounted: true,
                     dpi_scale: 1.0,
                     status_toast: None,
@@ -3393,7 +3375,6 @@ fn run_gizmo_bar_and_ghost_snap_toggle_for_lang(
                 show_snap_grid: false,
                 validation: None,
                 show_validation_highlights: true,
-                strict_vanilla_validation: false,
                 auto_attach_wall_mounted: true,
                 dpi_scale: 1.0,
                 status_toast: None,
@@ -3471,28 +3452,6 @@ fn sample_all_validation_issues(partner_id: ObjectId) -> Vec<ValidationIssue> {
                 limit: 10,
             },
         },
-        ValidationIssue {
-            severity: ValidationSeverity::Warning,
-            kind: ValidationIssueKind::LowFloatSnapRisk {
-                clearance_m: 0.12,
-                min_safe_m: 0.38,
-            },
-        },
-        ValidationIssue {
-            severity: ValidationSeverity::Warning,
-            kind: ValidationIssueKind::ParentAttachmentOverload {
-                count: 12,
-                limit: 10,
-            },
-        },
-        ValidationIssue {
-            severity: ValidationSeverity::Warning,
-            kind: ValidationIssueKind::VanillaSurfaceMissing,
-        },
-        ValidationIssue {
-            severity: ValidationSeverity::Warning,
-            kind: ValidationIssueKind::VanillaWallClearanceBlocked,
-        },
     ]
 }
 
@@ -3538,15 +3497,15 @@ fn validation_outliner_filter_and_localized_issue_texts() {
     }];
 
     let mut report = ValidationReport::default();
-    let mut warn_val = ObjectValidation::default();
-    warn_val.push(
-        ValidationSeverity::Warning,
-        ValidationIssueKind::LowFloatSnapRisk {
-            clearance_m: 0.15,
-            min_safe_m: 0.38,
+    let mut err_val_2 = ObjectValidation::default();
+    err_val_2.push(
+        ValidationSeverity::Error,
+        ValidationIssueKind::PileLimitOverlap {
+            other_id: id1,
+            other_catalog_id: 10,
         },
     );
-    report.per_object.insert(id2, warn_val);
+    report.per_object.insert(id2, err_val_2);
     let mut err_val = ObjectValidation::default();
     err_val.push(
         ValidationSeverity::Error,
@@ -3555,10 +3514,8 @@ fn validation_outliner_filter_and_localized_issue_texts() {
         },
     );
     report.per_object.insert(id3, err_val);
-    report.error_object_count = 1;
-    report.warning_object_count = 1;
-    report.total_errors = 1;
-    report.total_warnings = 1;
+    report.error_object_count = 2;
+    report.total_errors = 2;
 
     let outliner = OutlinerDrawerState {
         filter: OutlinerFilter::Issues,
@@ -3583,7 +3540,7 @@ fn validation_outliner_filter_and_localized_issue_texts() {
     assert_eq!(
         obj_ids,
         vec![id2, id3],
-        "Issues filter must surface warning & error items (including inside collapsed groups) and exclude ok item {id1:?}"
+        "Issues filter must surface retail error items (including inside collapsed groups) and exclude ok item {id1:?}"
     );
 
     let all_issues = sample_all_validation_issues(id1);
@@ -3603,7 +3560,7 @@ fn validation_outliner_filter_and_localized_issue_texts() {
             ZoneScope::Interior,
             &session.document,
         );
-        assert!(tip.contains('✕') && tip.contains('△'));
+        assert!(tip.contains('✕'));
         let summary = format_report_summary_tooltip(
             &report,
             true,
@@ -3658,7 +3615,6 @@ fn check_validation_hud_case(
                     show_snap_grid: false,
                     validation: Some(report),
                     show_validation_highlights: true,
-                    strict_vanilla_validation: false,
                     auto_attach_wall_mounted: true,
                     dpi_scale: 1.0,
                     status_toast: None,
@@ -3745,7 +3701,6 @@ fn check_validation_options_case(
                 show_snap_grid: false,
                 validation: Some(report),
                 show_validation_highlights: true,
-                strict_vanilla_validation: false,
                 auto_attach_wall_mounted: true,
                 dpi_scale: 1.0,
                 status_toast: None,
@@ -3810,18 +3765,9 @@ fn validation_hud_inspector_outliner_and_options_zero_clip_matrix() {
             other_catalog_id: 10,
         },
     );
-    err_val.push(
-        ValidationSeverity::Warning,
-        ValidationIssueKind::LowFloatSnapRisk {
-            clearance_m: 0.20,
-            min_safe_m: 0.38,
-        },
-    );
     report.per_object.insert(id2, err_val);
     report.error_object_count = 1;
-    report.warning_object_count = 0;
     report.total_errors = 2;
-    report.total_warnings = 1;
 
     let mut atlas = IconAtlasCache::new();
     let fonts = build_ui_font_definitions();
@@ -3915,7 +3861,6 @@ fn exterior_drawer_without_catalog_or_stored_section_smoke() {
                                 show_snap_grid: false,
                                 validation: None,
                                 show_validation_highlights: true,
-                                strict_vanilla_validation: false,
                                 auto_attach_wall_mounted: true,
                                 dpi_scale: 1.0,
                                 status_toast: None,
@@ -4150,7 +4095,6 @@ impl<'a> FixturesHarness<'a> {
                         show_snap_grid: false,
                         validation: None,
                         show_validation_highlights: true,
-                        strict_vanilla_validation: false,
                         auto_attach_wall_mounted: true,
                         dpi_scale: 1.0,
                         status_toast: None,
@@ -4345,7 +4289,6 @@ fn house_size_change_opens_confirm_modal_and_confirm_emits_reset() {
                         show_snap_grid: false,
                         validation: None,
                         show_validation_highlights: true,
-                        strict_vanilla_validation: false,
                         auto_attach_wall_mounted: true,
                         dpi_scale: 1.0,
                         status_toast: None,
@@ -4502,7 +4445,6 @@ fn exterior_surroundings_ward_picker_defaults_to_matching_size_plot() {
                             show_snap_grid: false,
                             validation: None,
                             show_validation_highlights: true,
-                            strict_vanilla_validation: false,
                             auto_attach_wall_mounted: true,
                             dpi_scale: 1.0,
                             status_toast: None,
@@ -4668,7 +4610,6 @@ fn renovations_filtered_by_house_size_in_fixtures_and_new_preset_modal() {
                     show_snap_grid: false,
                     validation: None,
                     show_validation_highlights: true,
-                    strict_vanilla_validation: false,
                     auto_attach_wall_mounted: true,
                     dpi_scale: 1.0,
                     status_toast: None,
@@ -4765,7 +4706,6 @@ fn atmosphere_panel_scopes_indoor_controls_and_omits_duplicates() {
                         show_snap_grid: false,
                         validation: None,
                         show_validation_highlights: true,
-                        strict_vanilla_validation: false,
                         auto_attach_wall_mounted: true,
                         dpi_scale: 1.0,
                         status_toast: None,
@@ -4996,7 +4936,6 @@ fn compact_panel_style_keeps_bars_full_and_panels_compact_zero_clip() {
                             show_snap_grid: false,
                             validation: None,
                             show_validation_highlights: true,
-                            strict_vanilla_validation: false,
                             auto_attach_wall_mounted: true,
                             dpi_scale: 1.0,
                             status_toast: None,
@@ -5757,7 +5696,6 @@ fn outliner_d4_hover_target_and_row_cache_invariants() {
                     show_snap_grid: false,
                     validation: None,
                     show_validation_highlights: true,
-                    strict_vanilla_validation: false,
                     auto_attach_wall_mounted: true,
                     dpi_scale: 1.0,
                     status_toast: None,
@@ -5830,7 +5768,6 @@ fn outliner_d4_hover_buttons_emit_batch_and_single_commands() {
                     show_snap_grid: false,
                     validation: None,
                     show_validation_highlights: true,
-                    strict_vanilla_validation: false,
                     auto_attach_wall_mounted: true,
                     dpi_scale: 1.0,
                     status_toast: None,
@@ -5992,7 +5929,6 @@ fn outliner_rows_and_footer_stay_inside_card_width() {
                     show_snap_grid: false,
                     validation: Some(&report),
                     show_validation_highlights: true,
-                    strict_vanilla_validation: false,
                     auto_attach_wall_mounted: true,
                     dpi_scale: 1.0,
                     status_toast: None,
@@ -6093,7 +6029,6 @@ fn presets_drawer_import_button_emits_json_import_directly() {
                 show_snap_grid: true,
                 validation: None,
                 show_validation_highlights: true,
-                strict_vanilla_validation: false,
                 auto_attach_wall_mounted: true,
                 dpi_scale: 1.0,
                 status_toast: None,
@@ -6159,7 +6094,6 @@ fn presets_drawer_import_button_emits_json_import_directly() {
                     show_snap_grid: true,
                     validation: None,
                     show_validation_highlights: true,
-                    strict_vanilla_validation: false,
                     auto_attach_wall_mounted: true,
                     dpi_scale: 1.0,
                     status_toast: None,

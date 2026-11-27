@@ -650,3 +650,69 @@ fn stage5_device_loss_clears_ghost_and_shell_undo_preserves_selection() -> Resul
     f.renderer.finish_gpu()?;
     Ok(())
 }
+
+#[test]
+fn opening_external_rmp_preset_preserves_out_of_bounds_without_auto_snap_and_warns() -> Result<()> {
+    assert!(
+        game_dir().is_dir(),
+        "Missing SqPack fixture: {}",
+        game_dir().display()
+    );
+    let mut f = EditFixture::new()?;
+    let catalog = crate::catalog::HousingCatalog::build_from_sqpack(&f.assets.fast_sqpack(), None)?;
+    let indoor_item = catalog
+        .furniture
+        .iter()
+        .find(|e| e.domain == crate::scene::ids::ZoneScope::Interior)
+        .expect("sqpack must provide an indoor furniture entry");
+    let tmp_path = f._directory.0.join("external_rmp.json");
+    let rmp_json = format!(
+        r#"{{
+        "houseSize": "Large",
+        "interiorScale": 100.0,
+        "interiorFurniture": [
+            {{
+                "itemId": {},
+                "name": "",
+                "transform": {{
+                    "location": [6500.0, 0.0, 125.0],
+                    "rotation": [0.0, 0.0, 0.0, 1.0],
+                    "scale": [1.0, 1.0, 1.0]
+                }}
+            }}
+        ],
+        "exteriorFurniture": []
+    }}"#,
+        indoor_item.item_id
+    );
+    std::fs::write(&tmp_path, rmp_json)?;
+
+    let before_count = f.editor.session.document.interior.furniture.len();
+    assert_eq!(before_count, 2);
+
+    let preset_input = crate::editor::makeplace::PresetInput::read(&tmp_path)?;
+    let doc = preset_input.resolve(Some(&catalog))?;
+    f.with_env(|editor, mut env| {
+        assert!(editor.activate_preset(doc, true, Some(1_700_000_000), false, &mut env));
+    });
+
+    let loaded_objs = &f.editor.session.document.interior.furniture;
+    assert_eq!(loaded_objs.len(), 1);
+    assert_eq!(loaded_objs[0].transform.pos, [65.0, 1.25, 0.0]);
+    assert!(f.editor.cached_validation.has_errors());
+    assert_eq!(f.editor.cached_validation.error_object_count, 1);
+
+    let (toast_msg, is_warning) = f
+        .editor
+        .active_toast()
+        .expect("loading invalid external preset should raise warning toast");
+    assert!(is_warning);
+    assert!(
+        toast_msg.contains("자동 보정 없음")
+            || toast_msg.contains("no auto-snap")
+            || toast_msg.contains("自動補正なし")
+    );
+
+    f.renderer.finish_gpu()?;
+    Ok(())
+}

@@ -39,7 +39,9 @@ use crate::editor::clipboard::{build_clipboard_payload, decode_clipboard_json};
 use crate::editor::command::EditOp;
 use crate::editor::delta::SceneDelta;
 use crate::editor::designs::{DesignRepository, DesignSummary, instantiate_design_item_transform};
-use crate::editor::document::{ExteriorSection, PlacedObject, PresetDocument, Transform3D};
+use crate::editor::document::{
+    ExteriorSection, PlacedObject, PresetDocument, PresetSource, Transform3D,
+};
 use crate::editor::gizmo::GizmoBasis;
 use crate::editor::picking::PickRay;
 use crate::editor::repo::{PresetRepository, current_unix_seconds};
@@ -47,7 +49,7 @@ use crate::editor::transforms::{
     CoordSpace, WALL_AUTO_ATTACH_MAX_DIST, compute_nearby_wall_snap, selection_centroid,
 };
 use crate::editor::validation::{
-    ValidationIssueKind, ValidationOptions, ValidationReport, ValidationSeverity, validate_preset,
+    ValidationIssueKind, ValidationReport, ValidationSeverity, validate_preset,
     validate_single_candidate,
 };
 use crate::editor::{BudgetStatus, EditorSession};
@@ -176,10 +178,9 @@ pub(super) struct EditorRuntime {
     pub show_light_helpers: bool,
     pub show_snap_grid: bool,
     pub show_validation_highlights: bool,
-    pub strict_vanilla_validation: bool,
     pub auto_attach_wall_mounted: bool,
     pub(in crate::window) cached_validation: ValidationReport,
-    cached_validation_key: Option<(u64, ZoneScope, bool, bool, usize)>,
+    cached_validation_key: Option<(u64, ZoneScope, bool, usize)>,
     pub frame_index: u64,
     start_instant: Instant,
     pub last_mouse_px: [f32; 2],
@@ -249,7 +250,6 @@ impl EditorRuntime {
             show_light_helpers: false,
             show_snap_grid: false,
             show_validation_highlights: settings.interface.show_validation_highlights,
-            strict_vanilla_validation: settings.interface.strict_vanilla_validation,
             auto_attach_wall_mounted: settings.interface.auto_attach_wall_mounted,
             cached_validation: ValidationReport::default(),
             cached_validation_key: None,
@@ -438,9 +438,8 @@ impl EditorRuntime {
         let scope = self.session.active_scope();
         let rev = self.session.history.current_revision();
         let has_catalog = self.catalog.is_some();
-        let strict = self.strict_vanilla_validation;
         let tri_count = renderer.shell_collision().triangles.len();
-        let key = (rev, scope, has_catalog, strict, tri_count);
+        let key = (rev, scope, has_catalog, tri_count);
         if self.cached_validation_key == Some(key) {
             return;
         }
@@ -449,9 +448,6 @@ impl EditorRuntime {
             scope,
             self.catalog.as_deref(),
             Some(renderer.shell_collision()),
-            ValidationOptions {
-                strict_vanilla: strict,
-            },
         );
         self.cached_validation_key = Some(key);
     }
@@ -478,17 +474,14 @@ impl EditorRuntime {
             Vec::new()
         };
         let mut error_owners = Vec::new();
-        let mut warning_owners = Vec::new();
         if show_furniture && self.show_validation_highlights {
             for (&id, val) in &self.cached_validation.per_object {
                 let owner = SceneOwner::Placed(id);
                 if selected_owners.contains(&owner) {
                     continue;
                 }
-                match val.worst {
-                    ValidationSeverity::Error => error_owners.push(owner),
-                    ValidationSeverity::Warning => warning_owners.push(owner),
-                    ValidationSeverity::Ok => {}
+                if val.worst == ValidationSeverity::Error {
+                    error_owners.push(owner);
                 }
             }
         }
@@ -511,7 +504,6 @@ impl EditorRuntime {
                 .hovered_owner
                 .filter(|owner| show_furniture || !matches!(owner, SceneOwner::Placed(_))),
             error_owners,
-            warning_owners,
             grid_y,
             grid_step: self.session.snap.grid_step.unwrap_or(0.25),
             ghosts,
@@ -570,9 +562,6 @@ impl EditorRuntime {
         let existing = self.session.document.scope_objects(scope);
         let size = self.session.document.shell.size;
         let shell_col = Some(renderer.shell_collision());
-        let val_opts = ValidationOptions {
-            strict_vanilla: self.strict_vanilla_validation,
-        };
         let sentinel_id = ObjectId::new(u64::MAX).expect("u64::MAX is non-zero");
 
         if let Some(PlacementTarget::Design(design)) = &self.placement_target {
@@ -600,7 +589,6 @@ impl EditorRuntime {
                         size,
                         self.catalog.as_deref(),
                         shell_col,
-                        val_opts,
                     );
                     ghost_status_from_validation(&val, over_limit)
                 };
@@ -650,7 +638,6 @@ impl EditorRuntime {
                 size,
                 self.catalog.as_deref(),
                 shell_col,
-                val_opts,
             );
             ghost_status_from_validation(&val, budget.over_limit)
         };
@@ -972,6 +959,8 @@ impl EditorRuntime {
         } else {
             None
         };
+        let is_external =
+            doc.meta.source == Some(PresetSource::ImportedFile) || import_at.is_some();
         let name = doc.meta.name.clone();
         self.session = if mark_clean {
             EditorSession::new(doc)
@@ -980,9 +969,24 @@ impl EditorRuntime {
         };
         self.autosave.reset(self.session.history.current_revision());
         self.finish_context_change(&previous, true, env);
+        self.refresh_validation(env.renderer);
         self.ui_state.set_recovery_prompt(recovery);
-        let opened_lbl = self.ui_state.ui_lang.pick("열림", "Opened", "開きました");
-        self.show_toast(format!("{opened_lbl}: {name}"));
+        if self.cached_validation.has_errors() {
+            let count = if self.cached_validation.error_object_count > 0 {
+                self.cached_validation.error_object_count
+            } else {
+                self.cached_validation.total_errors
+            };
+            self.show_warning_toast(format_opened_with_violations_toast(
+                self.ui_state.ui_lang,
+                &name,
+                count,
+                is_external,
+            ));
+        } else {
+            let opened_lbl = self.ui_state.ui_lang.pick("열림", "Opened", "開きました");
+            self.show_toast(format!("{opened_lbl}: {name}"));
+        }
         true
     }
 
@@ -1112,6 +1116,37 @@ fn ghost_status_from_validation(
         GhostVisualStatus::OverLimit
     } else {
         GhostVisualStatus::Valid
+    }
+}
+
+pub(crate) fn format_opened_with_violations_toast(
+    lang: UiLanguage,
+    name: &str,
+    count: usize,
+    is_external: bool,
+) -> String {
+    if is_external {
+        match lang {
+            UiLanguage::Ko => {
+                format!("열림: {name} (외부 프리셋 · 리테일 배치 위반 {count}개 — 자동 보정 없음)")
+            }
+            UiLanguage::En => {
+                format!(
+                    "Opened: {name} (External preset: {count} retail rule violation(s) — no auto-snap)"
+                )
+            }
+            UiLanguage::Ja => {
+                format!(
+                    "開きました: {name} (外部プリセット・リテール配置違反 {count}件 — 自動補正なし)"
+                )
+            }
+        }
+    } else {
+        match lang {
+            UiLanguage::Ko => format!("열림: {name} (리테일 배치 위반 {count}개)"),
+            UiLanguage::En => format!("Opened: {name} ({count} retail rule violation(s))"),
+            UiLanguage::Ja => format!("開きました: {name} (リテール配置違反 {count}件)"),
+        }
     }
 }
 
@@ -1262,6 +1297,29 @@ mod tests {
         );
         prepare_preset_for_switch(ZoneScope::Interior, &mut stay_int, None);
         assert_eq!(stay_int.shell.active_scope, ZoneScope::Interior);
+    }
+
+    #[test]
+    fn format_opened_with_violations_toast_covers_external_and_saved_across_languages() {
+        for lang in UiLanguage::ALL {
+            let ext_msg = format_opened_with_violations_toast(lang, "RMP", 3, true);
+            let saved_msg = format_opened_with_violations_toast(lang, "Saved", 2, false);
+            assert!(ext_msg.contains("RMP") && ext_msg.contains('3'));
+            assert!(saved_msg.contains("Saved") && saved_msg.contains('2'));
+            assert_ne!(ext_msg, saved_msg);
+        }
+        assert!(
+            format_opened_with_violations_toast(UiLanguage::Ko, "X", 1, true)
+                .contains("자동 보정 없음")
+        );
+        assert!(
+            format_opened_with_violations_toast(UiLanguage::En, "X", 1, true)
+                .contains("no auto-snap")
+        );
+        assert!(
+            format_opened_with_violations_toast(UiLanguage::Ja, "X", 1, true)
+                .contains("自動補正なし")
+        );
     }
 }
 

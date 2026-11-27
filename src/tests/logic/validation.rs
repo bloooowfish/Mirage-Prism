@@ -10,9 +10,8 @@ use crate::catalog::types::{
 };
 use crate::editor::document::{PlacedObject, PresetDocument, PresetId, Transform3D};
 use crate::editor::validation::{
-    SpecialCapKind, ValidationIssueKind, ValidationOptions, ValidationSeverity,
-    pile_rects_overlap_2d, special_category_cap, validate_objects, validate_preset,
-    validate_single_candidate,
+    SpecialCapKind, ValidationIssueKind, ValidationSeverity, pile_rects_overlap_2d,
+    special_category_cap, validate_objects, validate_preset, validate_single_candidate,
 };
 use crate::scene::collision::ShellCollisionData;
 use crate::scene::ids::{HouseSize, HousingDistrict, ObjectId, ZoneScope};
@@ -216,15 +215,7 @@ fn assert_placement_bounds(
         },
         shell,
     );
-    let soft = validate_single_candidate(
-        &candidate,
-        &[],
-        scope,
-        size,
-        None,
-        Some(shell),
-        ValidationOptions::default(),
-    );
+    let soft = validate_single_candidate(&candidate, &[], scope, size, None, Some(shell));
     let is_out_of_bounds = |issue: &crate::editor::validation::ValidationIssue| {
         matches!(issue.kind, ValidationIssueKind::OutOfBounds { .. })
     };
@@ -234,7 +225,6 @@ fn assert_placement_bounds(
         size,
         None,
         Some(shell),
-        ValidationOptions::default(),
     );
     assert_eq!(
         soft.issues.iter().any(is_out_of_bounds),
@@ -301,7 +291,6 @@ fn stage2_validation_uses_its_own_horizontal_and_vertical_room_margin() {
             HouseSize::Small,
             None,
             Some(&shell),
-            Default::default(),
         );
         assert_eq!(
             issues
@@ -460,7 +449,6 @@ fn housing_pile_limit_obb_and_vertical_overlap_matrix() {
         HouseSize::Large,
         Some(&catalog),
         None,
-        ValidationOptions::default(),
     );
     assert_eq!(rep.error_object_count, 2);
     assert!(rep.issues_for(overlapping[0].id).iter().any(|i| matches!(
@@ -479,7 +467,6 @@ fn housing_pile_limit_obb_and_vertical_overlap_matrix() {
         HouseSize::Large,
         Some(&catalog),
         None,
-        ValidationOptions::default(),
     );
     assert!(!rep_stacked.has_errors());
 
@@ -494,7 +481,6 @@ fn housing_pile_limit_obb_and_vertical_overlap_matrix() {
         HouseSize::Large,
         Some(&catalog),
         None,
-        ValidationOptions::default(),
     );
     assert!(!rep_compat.has_errors());
 
@@ -509,7 +495,6 @@ fn housing_pile_limit_obb_and_vertical_overlap_matrix() {
         HouseSize::Large,
         Some(&catalog),
         None,
-        ValidationOptions::default(),
     );
     assert!(!rep_normal.has_errors());
 }
@@ -557,13 +542,7 @@ fn slot_caps_and_special_category_caps_match_758() {
             .furniture
             .push(make_placed(i, 1, [0.0, 0.0, 0.0], 0.0));
     }
-    let rep = validate_preset(
-        &doc,
-        ZoneScope::Interior,
-        None,
-        None,
-        ValidationOptions::default(),
-    );
+    let rep = validate_preset(&doc, ZoneScope::Interior, None, None);
     assert_eq!(rep.error_object_count, 1);
     assert_eq!(
         rep.severity_for(ObjectId::new(150).unwrap()),
@@ -607,7 +586,6 @@ fn slot_caps_and_special_category_caps_match_758() {
         HouseSize::Apartment,
         Some(&catalog),
         None,
-        ValidationOptions::default(),
     );
     assert_eq!(cap_rep.error_object_count, 2);
     assert_eq!(cap_rep.severity_for(objs[3].id), ValidationSeverity::Ok);
@@ -617,7 +595,7 @@ fn slot_caps_and_special_category_caps_match_758() {
 }
 
 #[test]
-fn float_warnings_bounds_scope_clusters_and_strict_vanilla() {
+fn retail_binary_ox_allows_float_wall_clip_void_and_clusters_within_50m() {
     let shell = make_room_shell();
     let catalog = HousingCatalog::from_furniture_and_pile_limits(
         vec![
@@ -660,26 +638,21 @@ fn float_warnings_bounds_scope_clusters_and_strict_vanilla() {
         void_build.clone(),
     ];
 
-    // Default mode: floating, wall-clipping, and void-building within R=50m are Ok; low float is Warning; real rejections are Error
     let rep = validate_objects(
         &all,
         ZoneScope::Interior,
         HouseSize::Small,
         Some(&catalog),
         Some(&shell),
-        ValidationOptions::default(),
     );
     assert_eq!(rep.severity_for(grounded.id), ValidationSeverity::Ok);
+    assert_eq!(rep.severity_for(low_float.id), ValidationSeverity::Ok);
     assert_eq!(rep.severity_for(high_float.id), ValidationSeverity::Ok);
     assert_eq!(rep.severity_for(wall_clip.id), ValidationSeverity::Ok);
     assert_eq!(rep.severity_for(tt_on_shelf.id), ValidationSeverity::Ok);
+    assert_eq!(rep.severity_for(tt_low_floor.id), ValidationSeverity::Ok);
     assert_eq!(rep.severity_for(unattached_wall.id), ValidationSeverity::Ok);
     assert_eq!(rep.severity_for(void_build.id), ValidationSeverity::Ok);
-    assert_eq!(rep.severity_for(low_float.id), ValidationSeverity::Warning);
-    assert_eq!(
-        rep.severity_for(tt_low_floor.id),
-        ValidationSeverity::Warning
-    );
     assert_eq!(
         rep.severity_for(out_of_bounds.id),
         ValidationSeverity::Error
@@ -687,45 +660,6 @@ fn float_warnings_bounds_scope_clusters_and_strict_vanilla() {
     assert_eq!(rep.severity_for(wrong_scope.id), ValidationSeverity::Error);
     assert_eq!(rep.severity_for(invalid_tf.id), ValidationSeverity::Error);
 
-    // Opt-in strict_vanilla catches floating, wall-clipping, void-building, and unattached wall items as Error
-    let strict = validate_objects(
-        &all,
-        ZoneScope::Interior,
-        HouseSize::Small,
-        Some(&catalog),
-        Some(&shell),
-        ValidationOptions {
-            strict_vanilla: true,
-        },
-    );
-    assert_eq!(strict.severity_for(grounded.id), ValidationSeverity::Ok);
-    assert_eq!(strict.severity_for(tt_on_shelf.id), ValidationSeverity::Ok);
-    assert!(
-        strict
-            .issues_for(high_float.id)
-            .iter()
-            .any(|i| i.kind == ValidationIssueKind::VanillaSurfaceMissing)
-    );
-    assert!(
-        strict
-            .issues_for(wall_clip.id)
-            .iter()
-            .any(|i| i.kind == ValidationIssueKind::VanillaWallClearanceBlocked)
-    );
-    assert!(
-        strict
-            .issues_for(unattached_wall.id)
-            .iter()
-            .any(|i| i.kind == ValidationIssueKind::VanillaSurfaceMissing)
-    );
-    assert!(
-        strict
-            .issues_for(void_build.id)
-            .iter()
-            .any(|i| i.kind == ValidationIssueKind::VanillaSurfaceMissing)
-    );
-
-    // Exterior |y| > 7.0 -> OutOfBounds Error
     let ext_high = [make_placed(1, 4, [0.0, 7.5, 0.0], 0.0)];
     let ext_rep = validate_objects(
         &ext_high,
@@ -733,7 +667,6 @@ fn float_warnings_bounds_scope_clusters_and_strict_vanilla() {
         HouseSize::Large,
         Some(&catalog),
         None,
-        ValidationOptions::default(),
     );
     assert_eq!(
         ext_rep.severity_for(ext_high[0].id),
@@ -742,7 +675,7 @@ fn float_warnings_bounds_scope_clusters_and_strict_vanilla() {
 }
 
 #[test]
-fn parent_attachment_overload_and_single_candidate_validation() {
+fn dense_cluster_is_ok_and_single_candidate_checks_retail_errors() {
     let shell = make_room_shell();
     let catalog = HousingCatalog::from_furniture_and_pile_limits(
         vec![
@@ -752,7 +685,6 @@ fn parent_attachment_overload_and_single_candidate_validation() {
         Vec::new(),
     );
 
-    // ParentAttachmentOverload: 10 tabletop items in tight cluster -> Ok; 11th -> Warning
     let mut cluster: Vec<PlacedObject> = (1..=10u64)
         .map(|i| make_placed(i, 2, [2.0, 1.0, 0.0], 0.0))
         .collect();
@@ -762,9 +694,8 @@ fn parent_attachment_overload_and_single_candidate_validation() {
         HouseSize::Small,
         Some(&catalog),
         Some(&shell),
-        ValidationOptions::default(),
     );
-    assert_eq!(rep10.warning_object_count, 0);
+    assert!(!rep10.has_errors());
 
     let candidate_ok = make_placed(99, 1, [0.0, 1.5, 0.0], 0.0);
     let cand_ok_val = validate_single_candidate(
@@ -774,7 +705,6 @@ fn parent_attachment_overload_and_single_candidate_validation() {
         HouseSize::Small,
         Some(&catalog),
         Some(&shell),
-        ValidationOptions::default(),
     );
     assert!(cand_ok_val.is_ok());
 
@@ -786,7 +716,6 @@ fn parent_attachment_overload_and_single_candidate_validation() {
         HouseSize::Small,
         Some(&catalog),
         Some(&shell),
-        ValidationOptions::default(),
     );
     assert!(cand_err_val.has_error());
 
@@ -798,16 +727,8 @@ fn parent_attachment_overload_and_single_candidate_validation() {
         HouseSize::Small,
         Some(&catalog),
         Some(&shell),
-        ValidationOptions::default(),
     );
-    assert!(cand_val.has_warning());
-    assert!(cand_val.issues.iter().any(|i| matches!(
-        i.kind,
-        ValidationIssueKind::ParentAttachmentOverload {
-            count: 11,
-            limit: 10
-        }
-    )));
+    assert!(cand_val.is_ok());
 
     cluster.push(candidate_11);
     let rep11 = validate_objects(
@@ -816,9 +737,8 @@ fn parent_attachment_overload_and_single_candidate_validation() {
         HouseSize::Small,
         Some(&catalog),
         Some(&shell),
-        ValidationOptions::default(),
     );
-    assert_eq!(rep11.warning_object_count, 11);
+    assert!(!rep11.has_errors());
 }
 
 #[test]
@@ -853,7 +773,6 @@ fn exterior_bounds_and_yard_special_caps_match_retail() {
         HouseSize::Large,
         Some(&catalog),
         None,
-        ValidationOptions::default(),
     );
     assert_eq!(
         rep_l.severity_for(ObjectId::new(1).unwrap()),
@@ -878,7 +797,6 @@ fn exterior_bounds_and_yard_special_caps_match_retail() {
         HouseSize::Small,
         Some(&catalog),
         None,
-        ValidationOptions::default(),
     );
     assert_eq!(
         rep_s.severity_for(ObjectId::new(4).unwrap()),
@@ -896,7 +814,6 @@ fn exterior_bounds_and_yard_special_caps_match_retail() {
         HouseSize::Large,
         Some(&catalog),
         None,
-        ValidationOptions::default(),
     );
     assert_eq!(
         stable_rep.severity_for(ObjectId::new(10).unwrap()),
@@ -954,7 +871,7 @@ fn make_yard_shell() -> ShellCollisionData {
 }
 
 #[test]
-fn exterior_surface_float_and_strict_vanilla_rules() {
+fn exterior_retail_ox_allows_float_and_obstacle_clip_only_rejects_oob() {
     let yard_shell = make_yard_shell();
     let catalog = HousingCatalog::from_furniture_and_pile_limits(
         vec![make_entry(
@@ -985,48 +902,12 @@ fn exterior_surface_float_and_strict_vanilla_rules() {
         HouseSize::Large,
         Some(&catalog),
         Some(&yard_shell),
-        ValidationOptions::default(),
     );
     assert_eq!(rep.severity_for(objs[0].id), ValidationSeverity::Ok);
-    assert_eq!(rep.severity_for(objs[1].id), ValidationSeverity::Warning);
-    assert!(
-        rep.issues_for(objs[1].id)
-            .iter()
-            .any(|i| matches!(i.kind, ValidationIssueKind::LowFloatSnapRisk { .. }))
-    );
+    assert_eq!(rep.severity_for(objs[1].id), ValidationSeverity::Ok);
     assert_eq!(rep.severity_for(objs[2].id), ValidationSeverity::Ok);
     assert_eq!(rep.severity_for(objs[3].id), ValidationSeverity::Ok);
     assert_eq!(rep.severity_for(objs[4].id), ValidationSeverity::Error);
-
-    let strict = validate_objects(
-        &objs,
-        ZoneScope::Exterior,
-        HouseSize::Large,
-        Some(&catalog),
-        Some(&yard_shell),
-        ValidationOptions {
-            strict_vanilla: true,
-        },
-    );
-    assert_eq!(strict.severity_for(objs[0].id), ValidationSeverity::Ok);
-    assert!(
-        strict
-            .issues_for(objs[1].id)
-            .iter()
-            .any(|i| i.kind == ValidationIssueKind::VanillaSurfaceMissing)
-    );
-    assert!(
-        strict
-            .issues_for(objs[2].id)
-            .iter()
-            .any(|i| i.kind == ValidationIssueKind::VanillaSurfaceMissing)
-    );
-    assert!(
-        strict
-            .issues_for(objs[3].id)
-            .iter()
-            .any(|i| i.kind == ValidationIssueKind::VanillaWallClearanceBlocked)
-    );
 }
 
 #[test]
@@ -1050,7 +931,6 @@ fn stage2_old_preset_reports_ambiguous_catalog_number_with_conflicting_item_meta
         HouseSize::Small,
         Some(&cat),
         None,
-        ValidationOptions::default(),
     );
     assert!(issues.issues.iter().any(|issue| matches!(
         issue.kind,
@@ -1061,4 +941,77 @@ fn stage2_old_preset_reports_ambiguous_catalog_number_with_conflicting_item_meta
         }
     )));
     assert_eq!(obj.item_id, 6601);
+}
+
+#[test]
+fn external_rmp_preset_preserves_out_of_bounds_transforms_without_auto_snap() {
+    use crate::editor::document::PresetSource;
+    use crate::editor::makeplace::PresetInput;
+
+    let mut in_entry = make_entry(1, PlacementCategory::Floor, SpecialBehavior::None, 0);
+    in_entry.item_id = 6601;
+    let mut ext_entry = make_entry(
+        2,
+        PlacementCategory::OutdoorFurnishing,
+        SpecialBehavior::None,
+        0,
+    );
+    ext_entry.item_id = 6686;
+    let catalog = HousingCatalog::from_furniture_and_pile_limits(vec![in_entry, ext_entry], vec![]);
+
+    let raw = r#"{
+        "houseSize": "Large",
+        "interiorScale": 100.0,
+        "exteriorScale": 100.0,
+        "interiorFurniture": [
+            {
+                "itemId": 6601,
+                "name": "",
+                "transform": {
+                    "location": [6250.0, -350.0, 125.0],
+                    "rotation": [0.0, 0.0, 0.0, 1.0],
+                    "scale": [1.0, 1.0, 1.0]
+                }
+            }
+        ],
+        "exteriorFurniture": [
+            {
+                "itemId": 6686,
+                "name": "",
+                "transform": {
+                    "location": [0.0, 0.0, 950.0],
+                    "rotation": [0.0, 0.0, 0.0, 1.0],
+                    "scale": [1.0, 1.0, 1.0]
+                }
+            }
+        ]
+    }"#;
+    let input = PresetInput::parse(raw, Some("rmp_oob")).expect("parse RMP JSON");
+    let doc = input
+        .resolve(Some(&catalog))
+        .expect("resolve PresetDocument");
+    assert_eq!(doc.meta.source, Some(PresetSource::ImportedFile));
+
+    let in_obj = &doc.interior.furniture[0];
+    assert_eq!(in_obj.transform.pos, [62.5, 1.25, -3.5]);
+    let ext_obj = &doc.exterior.as_ref().expect("exterior section").furniture[0];
+    assert_eq!(ext_obj.transform.pos, [0.0, 9.5, 0.0]);
+
+    let int_rep = validate_preset(&doc, ZoneScope::Interior, Some(&catalog), None);
+    assert_eq!(int_rep.severity_for(in_obj.id), ValidationSeverity::Error);
+    assert!(
+        int_rep
+            .issues_for(in_obj.id)
+            .iter()
+            .any(|i| matches!(i.kind, ValidationIssueKind::OutOfBounds { .. }))
+    );
+
+    let ext_rep = validate_preset(&doc, ZoneScope::Exterior, Some(&catalog), None);
+    assert_eq!(ext_rep.severity_for(ext_obj.id), ValidationSeverity::Error);
+    assert!(
+        ext_rep
+            .issues_for(ext_obj.id)
+            .iter()
+            .any(|i| matches!(i.kind, ValidationIssueKind::OutOfBounds { .. }))
+    );
 }

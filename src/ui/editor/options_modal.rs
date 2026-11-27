@@ -1042,24 +1042,6 @@ fn draw_placement_validation_card(
             }
 
             ui.add_space(sp::M);
-            let mut strict_vanilla = data.strict_vanilla_validation;
-            if ui
-                .checkbox(
-                    &mut strict_vanilla,
-                    lang.pick(
-                        "바닐라 엄격 배치 규칙 포함 (부양·벽뚫기 제외)",
-                        "Strict vanilla placement rules (no floating/wall-clip)",
-                        "バニラ厳格配置ルールを含める (浮かせ・壁抜け除外)",
-                    ),
-                )
-                .changed()
-            {
-                actions
-                    .editor_commands
-                    .push(EditorUiCommand::SetStrictVanillaValidation(strict_vanilla));
-            }
-
-            ui.add_space(sp::M);
             let mut auto_attach = data.auto_attach_wall_mounted;
             if ui
                 .checkbox(
@@ -1083,9 +1065,9 @@ fn draw_placement_validation_card(
                 ui.add(
                     egui::Label::new(
                         RichText::new(lang.pick(
-                            "기본 모드에서는 부양 및 벽뚫기 배치를 유효한 배치로 허용합니다. 바닐라 엄격 규칙을 켜면 일반 배치 면이 없거나 벽 간섭이 있는 가구도 경고로 표시합니다.",
-                            "By default, floating and wall-clipping placements are treated as valid. Enable strict vanilla rules to also warn when items lack a standard placement surface or clip into walls.",
-                            "通常モードでは浮かせ・壁抜け配置を有効として扱います。バニラ厳格ルールを有効にすると、通常の配置面がない家具や壁干渉のある家具も警告表示されます。",
+                            "모든 배치 검증은 리테일 7.58 서버 기준(실내 반경 50m 구체, 실외 부지 MapRange·높이 ±7m, 겹침·상한)의 O/X로 판정합니다. RMP 등 외부 프리셋은 좌표를 자동 보정하지 않고 위반 항목만 표시합니다.",
+                            "All placement checks follow retail 7.58 server rules (50 m interior sphere, exterior plot MapRange with ±7 m height, pile and slot caps) as pass/fail. External presets (e.g. RMP) are loaded verbatim without auto-snapping; only violations are flagged.",
+                            "すべての配置検証はリテール 7.58 サーバー基準（室内半径 50m 球・庭 MapRange／高さ ±7m・重複／上限）の可否で判定します。RMP 等の外部プリセットは座標を自動補正せず違反のみ表示します。",
                         ))
                         .small()
                         .color(GLASS_MUTED),
