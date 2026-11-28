@@ -70,7 +70,7 @@ use crate::ui::icon_atlas::{ICON_ATLAS_USER_ID, IconAtlasCache};
 use crate::ui::panels::{RenderDrawerArgs, RenderDrawerFrame, SyncUiLocks, draw_render_drawer};
 use crate::ui::{UiActions, build_ui_font_definitions};
 use crate::window::arbitration::{EditTool, GhostState, WorkspaceMode};
-use crate::window::step_fly_speed_half;
+use crate::window::step_fly_speed;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -2988,17 +2988,28 @@ fn headless_full_hud_and_options_zero_clip_matrix() {
 }
 
 #[test]
-fn fly_speed_wheel_steps_cleanly_by_half() {
-    assert_eq!(step_fly_speed_half(5.0, 1.0), 5.5);
-    assert_eq!(step_fly_speed_half(5.5, 1.0), 6.0);
-    assert_eq!(step_fly_speed_half(5.3, 1.0), 6.0);
-    assert_eq!(step_fly_speed_half(5.3, -1.0), 5.0);
-    assert_eq!(step_fly_speed_half(5.0, 0.25), 5.5);
-    assert_eq!(step_fly_speed_half(5.0, -0.25), 4.5);
-    assert_eq!(step_fly_speed_half(5.0, 0.0), 5.0);
-    assert_eq!(step_fly_speed_half(0.5, -1.0), 0.5);
-    assert_eq!(step_fly_speed_half(40.0, 1.0), 40.0);
-    assert_eq!(step_fly_speed_half(39.5, 3.0), 40.0);
+fn fly_speed_wheel_steps_cleanly_by_one() {
+    assert_eq!(step_fly_speed(5.0, 1.0), 6.0);
+    assert_eq!(step_fly_speed(6.0, 1.0), 7.0);
+    assert_eq!(step_fly_speed(6.0, -1.0), 5.0);
+    assert_eq!(step_fly_speed(5.0, 2.0), 7.0);
+    assert_eq!(step_fly_speed(5.0, -2.0), 3.0);
+    assert_eq!(step_fly_speed(5.5, 1.0), 6.0);
+    assert_eq!(step_fly_speed(5.5, -1.0), 5.0);
+    assert_eq!(step_fly_speed(5.3, 1.0), 6.0);
+    assert_eq!(step_fly_speed(5.3, -1.0), 5.0);
+    assert_eq!(step_fly_speed(5.0, 0.25), 6.0);
+    assert_eq!(step_fly_speed(5.0, -0.25), 4.0);
+    assert_eq!(step_fly_speed(5.0, 0.0), 5.0);
+    assert_eq!(step_fly_speed(5.5, 0.0), 5.5);
+    assert_eq!(step_fly_speed(1.0, -1.0), 1.0);
+    assert_eq!(step_fly_speed(1.0, 1.0), 2.0);
+    assert_eq!(step_fly_speed(0.5, -1.0), 1.0);
+    assert_eq!(step_fly_speed(0.5, 1.0), 2.0);
+    assert_eq!(step_fly_speed(40.0, 1.0), 40.0);
+    assert_eq!(step_fly_speed(39.0, 3.0), 40.0);
+    assert_eq!(step_fly_speed(39.5, 1.0), 40.0);
+    assert_eq!(step_fly_speed(39.5, -1.0), 39.0);
 }
 
 fn collect_rendered_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, Rect, Rect)> {
@@ -7297,4 +7308,183 @@ fn quick_no_assets_options_modal_keybind_alignment_and_client_copy() {
             &mut atlas,
         );
     }
+}
+
+fn run_options_camera_frame(
+    ctx: &egui::Context,
+    ui_state: &mut EditorUiState,
+    camera: &mut Camera,
+    events: Vec<egui::Event>,
+    frame_index: u64,
+    session: &EditorSession,
+    repo: &PresetRepository,
+) -> Vec<egui::epaint::ClippedShape> {
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let mut options = RenderOptions::default();
+    let mut limit_inactive_fps = true;
+    let mut wheel_mode = WheelMode::FlySpeed;
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    ctx.run(
+        RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        },
+        |egui_ctx| {
+            let data = EditorUiContext {
+                session,
+                repo,
+                designs: &[],
+                placement_hint: None,
+                catalog: None,
+                catalog_state: &catalog_state,
+                icon_atlas: &mut atlas,
+                icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                frame_index,
+                mode: WorkspaceMode::Edit,
+                tool: EditTool::Select,
+                coord_space: CoordSpace::World,
+                snap: SnapSettings::default(),
+                active_ghost: None,
+                show_light_helpers: false,
+                show_snap_grid: false,
+                validation: None,
+                show_validation_highlights: true,
+                auto_attach_wall_mounted: true,
+                dpi_scale: 1.0,
+                status_toast: None,
+                gizmo_overlay: None,
+            };
+            crate::ui::apply_editor_visuals(egui_ctx);
+            apply_font_size_to_context(egui_ctx, ui_state.font_size_px);
+            let mut actions = UiActions::default();
+            let mut opt_args = OptionsModalArgs {
+                display: OptionsDisplayInfo {
+                    width: 1280,
+                    height: 720,
+                    is_borderless: true,
+                    effective_ppp: 1.0,
+                },
+                camera,
+                options: &mut options,
+                limit_inactive_fps: &mut limit_inactive_fps,
+                wheel_mode: &mut wheel_mode,
+                locks: SyncUiLocks::default(),
+                actions: &mut actions,
+            };
+            draw_options_modal(egui_ctx, ui_state, &data, &mut opt_args);
+        },
+    )
+    .shapes
+}
+
+#[test]
+fn quick_no_assets_camera_move_speed_slider_steps_by_one() {
+    let (_tmp, repo, session) = setup_test_session("options_move_speed_slider");
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+
+    let mut ui_state = EditorUiState::new();
+    ui_state.ui_lang = UiLanguage::En;
+    ui_state.options_modal_open = true;
+    ui_state.options_tab = OptionsTab::CameraControls;
+
+    let mut camera = Camera {
+        move_speed: 6.0,
+        ..Camera::default()
+    };
+    let mut frame_index = 1u64;
+    let mut step = |events: Vec<egui::Event>, cam: &mut Camera| {
+        let idx = frame_index;
+        frame_index += 1;
+        run_options_camera_frame(&ctx, &mut ui_state, cam, events, idx, &session, &repo)
+    };
+
+    let _ = step(Vec::new(), &mut camera);
+    let shapes = step(Vec::new(), &mut camera);
+    let texts = collect_rendered_texts(&shapes);
+    let label_rect = texts
+        .iter()
+        .find(|(t, _, _)| t == "Camera Move Speed")
+        .expect("Camera Move Speed label visible")
+        .1;
+    let value_rect = texts
+        .iter()
+        .find(|(t, r, _)| t == "6.0" && (r.center().y - label_rect.center().y).abs() < 6.0)
+        .expect("Camera Move Speed 6.0 readout visible")
+        .1;
+
+    let rail_rect = collect_filled_rects(&shapes)
+        .into_iter()
+        .filter(|(r, _)| {
+            r.top() >= label_rect.bottom()
+                && r.top() <= label_rect.bottom() + 40.0
+                && r.left() >= label_rect.left() - 4.0
+                && r.right() <= value_rect.right() + 4.0
+                && r.width() >= (value_rect.right() - label_rect.left()) * 0.8
+                && r.height() <= 16.0
+        })
+        .map(|(r, _)| r)
+        .next()
+        .expect("Camera Move Speed slider rail rect visible");
+
+    let slider_y = rail_rect.center().y;
+    let left_x = rail_rect.left() + 1.0;
+    let right_x = rail_rect.right() - 1.0;
+    let start_pos = Pos2::new(left_x, slider_y);
+    let _ = step(vec![egui::Event::PointerMoved(start_pos)], &mut camera);
+    let _ = step(
+        vec![egui::Event::PointerButton {
+            pos: start_pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        &mut camera,
+    );
+    assert_eq!(camera.move_speed, 1.0);
+
+    let mut visited = std::collections::BTreeSet::new();
+    visited.insert(camera.move_speed.round() as i32);
+    let mut prev = camera.move_speed;
+    const SAMPLES: usize = 80;
+    for i in 1..=SAMPLES {
+        let frac = i as f32 / SAMPLES as f32;
+        let x = left_x + (right_x - left_x) * frac;
+        let _ = step(
+            vec![egui::Event::PointerMoved(Pos2::new(x, slider_y))],
+            &mut camera,
+        );
+        let speed = camera.move_speed;
+        assert!(
+            (1.0..=40.0).contains(&speed),
+            "move_speed out of 1..=40 at step {i}: {speed}"
+        );
+        assert!(
+            (speed - speed.round()).abs() < 1e-6,
+            "move_speed must snap to 1.0 integers at step {i}, got {speed}"
+        );
+        assert!(
+            speed >= prev,
+            "move_speed must be non-decreasing during rightward drag: {prev} -> {speed}"
+        );
+        prev = speed;
+        visited.insert(speed.round() as i32);
+    }
+    let _ = step(
+        vec![egui::Event::PointerButton {
+            pos: Pos2::new(right_x, slider_y),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        &mut camera,
+    );
+    assert_eq!(camera.move_speed, 40.0);
+    let expected: std::collections::BTreeSet<i32> = (1..=40).collect();
+    assert_eq!(
+        visited, expected,
+        "dragging move speed slider must visit every 1.0 integer step from 1 to 40"
+    );
 }

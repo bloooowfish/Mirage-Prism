@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::assets::exd_fast::ExhLang;
 use crate::i18n::{UiLanguage, detect_system_ui_language};
 use crate::keybinds::KeyBindings;
-use crate::renderer::camera::{Camera, HFOV_MAX_DEG, HFOV_MIN_DEG};
+use crate::renderer::camera::{Camera, HFOV_MAX_DEG, HFOV_MIN_DEG, MOVE_SPEED_MAX, MOVE_SPEED_MIN};
 use crate::renderer::{GtaoQuality, RenderOptions, SsrQuality};
 use crate::ui::editor::ui_prefs::{
     FurnitureFavorites, UiPreferences, prefs_path, sanitize_favorite_stains,
@@ -30,8 +30,6 @@ const MIN_UI_SCALE: f32 = 0.75;
 const MAX_UI_SCALE: f32 = 2.5;
 const MIN_OS_DPI_SCALE: f32 = 0.75;
 const MAX_OS_DPI_SCALE: f32 = 4.0;
-const MIN_MOVE_SPEED: f32 = 0.5;
-const MAX_MOVE_SPEED: f32 = 40.0;
 const MIN_SGB_ANIM_SPEED: f32 = 0.0;
 const MAX_SGB_ANIM_SPEED: f32 = 3.0;
 
@@ -610,7 +608,7 @@ impl CameraSettings {
     fn sanitized(self) -> Self {
         let default_speed = Camera::default().move_speed;
         let move_speed = if self.move_speed.is_finite() {
-            self.move_speed.clamp(MIN_MOVE_SPEED, MAX_MOVE_SPEED)
+            self.move_speed.clamp(MOVE_SPEED_MIN, MOVE_SPEED_MAX)
         } else {
             default_speed
         };

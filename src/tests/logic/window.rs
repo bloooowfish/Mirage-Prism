@@ -443,6 +443,26 @@ fn app_settings_sanitizes_out_of_bounds_nan_and_duplicate_values() {
     assert!(!dirty.interface.show_validation_highlights);
     assert!((dirty.camera.move_speed - 6.0).abs() < 1e-6);
     assert_eq!(dirty.camera.hfov_deg, Some(120.0));
+
+    let low_speed = AppSettings {
+        camera: CameraSettings {
+            move_speed: 0.5,
+            ..CameraSettings::default()
+        },
+        ..AppSettings::default()
+    }
+    .sanitized();
+    assert_eq!(low_speed.camera.move_speed, 1.0);
+
+    let high_speed = AppSettings {
+        camera: CameraSettings {
+            move_speed: 99.0,
+            ..CameraSettings::default()
+        },
+        ..AppSettings::default()
+    }
+    .sanitized();
+    assert_eq!(high_speed.camera.move_speed, 40.0);
 }
 
 #[test]

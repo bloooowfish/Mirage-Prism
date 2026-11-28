@@ -5,7 +5,9 @@ use egui::{
 
 use crate::i18n::UiLanguage;
 use crate::keybinds::{KeyBindings, ShortcutAction, ShortcutGroup};
-use crate::renderer::camera::{Camera, HFOV_MAX_DEG, HFOV_MIN_DEG};
+use crate::renderer::camera::{
+    Camera, HFOV_MAX_DEG, HFOV_MIN_DEG, MOVE_SPEED_MAX, MOVE_SPEED_MIN, MOVE_SPEED_STEP,
+};
 use crate::renderer::{GtaoQuality, RenderOptions, SsrQuality};
 use crate::settings::{GraphicsPreset, WheelMode};
 use crate::ui::panels::SyncUiLocks;
@@ -48,9 +50,6 @@ const FOV_PRESETS: [(f32, &str); 5] = [
 ];
 
 const DEBUG_VIEW_IDS: [u32; 9] = [1, 2, 3, 4, 5, 6, 7, 8, 9];
-
-const MIN_MOVE_SPEED: f32 = 0.5;
-const MAX_MOVE_SPEED: f32 = 40.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct OptionsDisplayInfo {
@@ -1739,9 +1738,9 @@ fn draw_camera_settings_card(
                 SliderSpec {
                     label: lang.pick("카메라 이동 속도", "Camera Move Speed", "カメラ移動速度"),
                     value_text: move_speed_text,
-                    min: MIN_MOVE_SPEED,
-                    max: MAX_MOVE_SPEED,
-                    step: 0.5,
+                    min: MOVE_SPEED_MIN,
+                    max: MOVE_SPEED_MAX,
+                    step: f64::from(MOVE_SPEED_STEP),
                     enabled: true,
                     tooltip: "",
                 },

@@ -21,7 +21,7 @@ pub(super) use self::publication::restoring_scene_title;
 pub(super) use self::viewport::ViewportEnv;
 #[cfg(test)]
 pub(crate) use self::viewport::{
-    apply_shell_click_to_ui_state, classify_shell_click_hit, step_fly_speed_half,
+    apply_shell_click_to_ui_state, classify_shell_click_hit, step_fly_speed,
 };
 
 use super::arbitration::{

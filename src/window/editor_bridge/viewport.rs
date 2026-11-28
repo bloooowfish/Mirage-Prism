@@ -13,7 +13,7 @@ use crate::editor::picking::PickRay;
 use crate::editor::selection::SelectionMode;
 use crate::editor::transforms::{selection_centroid, snap_position, snap_yaw};
 use crate::i18n::UiLanguage;
-use crate::renderer::camera::Camera;
+use crate::renderer::camera::{Camera, MOVE_SPEED_MAX, MOVE_SPEED_MIN, MOVE_SPEED_STEP};
 use crate::renderer::{RenderOptions, Renderer};
 use crate::scene::ids::{
     ExteriorSurroundings, FixtureSlot, HouseSize, ObjectId, SceneOwner, ZoneScope,
@@ -266,7 +266,7 @@ impl EditorRuntime {
                 }
             }
             ArbitrationEffect::AdjustFlySpeed(delta) => {
-                ctx.camera.move_speed = step_fly_speed_half(ctx.camera.move_speed, delta);
+                ctx.camera.move_speed = step_fly_speed(ctx.camera.move_speed, delta);
             }
             ArbitrationEffect::AdjustGhostElevation(delta) => {
                 let step = self.session.snap.grid_step.unwrap_or(0.1);
@@ -806,16 +806,29 @@ impl EditorRuntime {
     }
 }
 
-pub(crate) fn step_fly_speed_half(current: f32, delta: f32) -> f32 {
+pub(crate) fn step_fly_speed(current: f32, delta: f32) -> f32 {
+    let base = if current.is_finite() {
+        current.clamp(MOVE_SPEED_MIN, MOVE_SPEED_MAX)
+    } else {
+        Camera::default().move_speed
+    };
     let ticks = if delta > 0.0 {
         delta.ceil().max(1.0)
     } else if delta < 0.0 {
         delta.floor().min(-1.0)
     } else {
-        0.0
+        return base;
     };
-    let half_steps = (current * 2.0).round() + ticks;
-    (half_steps * 0.5).clamp(0.5, 40.0)
+    let scaled = base / MOVE_SPEED_STEP;
+    let nearest = scaled.round();
+    let next_steps = if (scaled - nearest).abs() <= 1e-4 {
+        nearest + ticks
+    } else if ticks > 0.0 {
+        scaled.floor() + ticks
+    } else {
+        scaled.ceil() + ticks
+    };
+    (next_steps * MOVE_SPEED_STEP).clamp(MOVE_SPEED_MIN, MOVE_SPEED_MAX)
 }
 
 fn axis_dir_for_handle(basis: &GizmoBasis, handle: GizmoHandle) -> Option<Vec3> {
