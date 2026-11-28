@@ -15,8 +15,8 @@ use crate::renderer::character::resources::{CharaSystemResources, create_colorse
 use crate::renderer::gpu_cache::create_immutable_buffer;
 use crate::renderer::shaders::ShaderCache;
 use crate::scene::character::material_plan::{
-    CharaDrawStage, build_colorset_table_halfs, classify_chara_shader, mesh_has_flow_tangent,
-    select_chara_composite_pass, select_chara_pass_for_stage,
+    CharaDrawStage, build_colorset_table_halfs, classify_chara_shader, material_uses_alpha_clip,
+    mesh_has_flow_tangent, select_chara_composite_pass, select_chara_pass_for_stage,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -452,7 +452,7 @@ pub(super) fn prepare_chara_material(
     let shpk_path = shpk_full_path(&mtrl.shpk_name);
     shaders.load_shpk(assets, &shpk_path)?;
     let has_flow = mesh_has_flow_tangent(req.mesh_elements);
-    let alpha_test = (mtrl.material_flags & 0x10) != 0;
+    let alpha_test = material_uses_alpha_clip(&mtrl);
 
     let (pass, composite_pass, cb_bytes, shadow_normal_offset) = {
         let pkg = shaders
@@ -550,7 +550,11 @@ pub(super) fn prepare_chara_material(
 
     let shpk_lower = mtrl.shpk_name.to_ascii_lowercase();
     let is_hair = shpk_lower.ends_with("hair.shpk");
-    let is_alpha_card = stage == CharaDrawStage::OpaqueGBuffer && (mtrl.material_flags & 0x10) != 0;
+    // Keep `skin.shpk` out of `normal.b` shadow cutout: `skin.shpk` stores skin-tint weight
+    // (not alpha) in `fac_norm.b` while clipping facial gems/scars via `fac_base.a`.
+    let is_alpha_card = stage == CharaDrawStage::OpaqueGBuffer
+        && !shpk_lower.ends_with("skin.shpk")
+        && (mtrl.material_flags & 0x10) != 0;
     let shadow_cutout = if (is_hair || is_alpha_card)
         && let Some(srv) = primary_res.normal_srv
     {

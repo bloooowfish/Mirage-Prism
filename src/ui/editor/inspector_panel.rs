@@ -1337,18 +1337,6 @@ fn draw_npc_permit_editor(
         }
     });
 
-    if !resolved.resident_name.is_empty() {
-        ui.add_space(sp::XS);
-        ui.add(
-            egui::Label::new(
-                RichText::new(&resolved.resident_name)
-                    .small()
-                    .color(GLASS_MUTED),
-            )
-            .truncate(),
-        );
-    }
-
     if changed
         && let Some(cmd) =
             build_npc_permit_custom_data_cmd(obj, cat, npc_list_id, next_race, next_gender)

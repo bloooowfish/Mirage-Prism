@@ -105,12 +105,10 @@ fn mock_employment_catalog() -> HousingCatalog {
                 male: Some(EmploymentNpcVariantChoice {
                     gender: 0,
                     enpc_base_id: 1_008_837,
-                    resident_name: "material supplier".to_owned(),
                 }),
                 female: Some(EmploymentNpcVariantChoice {
                     gender: 1,
                     enpc_base_id: 1_008_838,
-                    resident_name: "material supplier".to_owned(),
                 }),
             },
             EmploymentNpcRaceOption {
@@ -120,12 +118,10 @@ fn mock_employment_catalog() -> HousingCatalog {
                 male: Some(EmploymentNpcVariantChoice {
                     gender: 0,
                     enpc_base_id: 1_013_117,
-                    resident_name: "material supplier".to_owned(),
                 }),
                 female: Some(EmploymentNpcVariantChoice {
                     gender: 1,
                     enpc_base_id: 1_013_118,
-                    resident_name: "material supplier".to_owned(),
                 }),
             },
         ],
@@ -141,7 +137,6 @@ fn mock_employment_catalog() -> HousingCatalog {
                 male: Some(EmploymentNpcVariantChoice {
                     gender: 0,
                     enpc_base_id: 1_025_717,
-                    resident_name: "Namazu material supplier".to_owned(),
                 }),
                 female: None,
             },
@@ -152,7 +147,6 @@ fn mock_employment_catalog() -> HousingCatalog {
                 male: Some(EmploymentNpcVariantChoice {
                     gender: 0,
                     enpc_base_id: 1_026_169,
-                    resident_name: "Namazu material supplier".to_owned(),
                 }),
                 female: None,
             },
@@ -168,7 +162,6 @@ fn mock_employment_catalog() -> HousingCatalog {
             male: Some(EmploymentNpcVariantChoice {
                 gender: 0,
                 enpc_base_id: 1_025_039,
-                resident_name: "Allagan resupply node".to_owned(),
             }),
             female: None,
         }],
@@ -375,12 +368,6 @@ fn quick_no_assets_employment_npc_deterministic_resolution_and_clamping() {
     table.lists.insert(21, namazu_subrows);
     assert_eq!(table.len(), 2);
     assert_eq!(
-        table.all_enpc_base_ids(),
-        vec![
-            1_008_837, 1_008_838, 1_013_117, 1_013_118, 1_025_717, 1_026_169
-        ]
-    );
-    assert_eq!(
         table
             .resolve(21, Some(10), Some(1), 0)
             .map(|r| r.enpc_base_id),
@@ -392,7 +379,73 @@ fn quick_no_assets_employment_npc_deterministic_resolution_and_clamping() {
         resolve_permit_variant_in_options(catalog.employment_npc_options(21), None).expect("opt");
     assert_eq!(resolved_opt.enpc_base_id, 1_025_717);
     assert_eq!(resolved_opt.race_name, "Namazu");
-    assert_eq!(resolved_opt.resident_name, "Namazu material supplier");
+}
+
+fn collect_shape_texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
+    match shape {
+        egui::epaint::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+        egui::epaint::Shape::Vec(children) => {
+            for child in children {
+                collect_shape_texts(child, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn render_employment_inspector_texts(
+    session: &EditorSession,
+    repo: &PresetRepository,
+    catalog: &HousingCatalog,
+    ui_state: &mut EditorUiState,
+) -> Vec<String> {
+    let cat_state = CatalogLoadState::Idle;
+    let mut icon_atlas = IconAtlasCache::new();
+    let egui_ctx = egui::Context::default();
+    let mut commands = Vec::new();
+    let raw_input = RawInput {
+        screen_rect: Some(Rect::from_min_size(
+            egui::Pos2::ZERO,
+            Vec2::new(360.0, 720.0),
+        )),
+        ..RawInput::default()
+    };
+    let output = egui_ctx.run(raw_input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let mut data = EditorUiContext {
+                session,
+                repo,
+                designs: &[],
+                placement_hint: None,
+                catalog: Some(catalog),
+                catalog_state: &cat_state,
+                icon_atlas: &mut icon_atlas,
+                icon_atlas_texture_id: TextureId::default(),
+                frame_index: 1,
+                mode: WorkspaceMode::Edit,
+                tool: EditTool::Select,
+                coord_space: CoordSpace::World,
+                snap: SnapSettings::default(),
+                active_ghost: None,
+                show_light_helpers: false,
+                show_snap_grid: false,
+                validation: None,
+                show_validation_highlights: false,
+                auto_attach_wall_mounted: true,
+                dpi_scale: 1.0,
+                status_toast: None,
+                gizmo_overlay: None,
+            };
+            draw_inspector_panel(ui, ui_state, &mut data, &mut commands);
+        });
+    });
+    assert!(commands.is_empty(), "idle draw must not emit commands");
+
+    let mut texts = Vec::new();
+    for clipped in &output.shapes {
+        collect_shape_texts(&clipped.shape, &mut texts);
+    }
+    texts
 }
 
 #[test]
@@ -478,54 +531,38 @@ fn quick_no_assets_employment_npc_inspector_vm_and_undo_redo() {
     // 3. Headless egui draw pass for all 3 permit archetypes (Human, Namazu, Allagan Node)
     let tmp = TempRepoDir::new("inspector");
     let repo = PresetRepository::open(tmp.0.clone()).expect("open repo");
-    let cat_state = CatalogLoadState::Idle;
-    let mut icon_atlas = IconAtlasCache::new();
     let mut ui_state = EditorUiState::new();
-    let egui_ctx = egui::Context::default();
+    ui_state.ui_lang = crate::i18n::UiLanguage::En;
 
-    for oid in [human_id, namazu_id, node_id] {
+    for (oid, expected_race, expect_gender_buttons) in [
+        (human_id, "Au Ra", true),
+        (namazu_id, "Namazu", false),
+        (node_id, "Allagan node", false),
+    ] {
         session.select(
             &[oid],
             crate::editor::selection::SelectionMode::Replace,
             false,
         );
-        let mut commands = Vec::new();
-        let raw_input = RawInput {
-            screen_rect: Some(Rect::from_min_size(
-                egui::Pos2::ZERO,
-                Vec2::new(360.0, 720.0),
-            )),
-            ..RawInput::default()
-        };
-        let _ = egui_ctx.run(raw_input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                let mut data = EditorUiContext {
-                    session: &session,
-                    repo: &repo,
-                    designs: &[],
-                    placement_hint: None,
-                    catalog: Some(&catalog),
-                    catalog_state: &cat_state,
-                    icon_atlas: &mut icon_atlas,
-                    icon_atlas_texture_id: TextureId::default(),
-                    frame_index: 1,
-                    mode: WorkspaceMode::Edit,
-                    tool: EditTool::Select,
-                    coord_space: CoordSpace::World,
-                    snap: SnapSettings::default(),
-                    active_ghost: None,
-                    show_light_helpers: false,
-                    show_snap_grid: false,
-                    validation: None,
-                    show_validation_highlights: false,
-                    auto_attach_wall_mounted: true,
-                    dpi_scale: 1.0,
-                    status_toast: None,
-                    gizmo_overlay: None,
-                };
-                draw_inspector_panel(ui, &mut ui_state, &mut data, &mut commands);
-            });
-        });
-        assert!(commands.is_empty(), "idle draw must not emit commands");
+        let texts = render_employment_inspector_texts(&session, &repo, &catalog, &mut ui_state);
+        assert!(
+            texts.iter().any(|t| t == expected_race),
+            "inspector must render active race '{expected_race}' (got {texts:?})"
+        );
+        assert_eq!(
+            texts.iter().any(|t| t == "Male") && texts.iter().any(|t| t == "Female"),
+            expect_gender_buttons,
+            "gender toggle visibility mismatch for '{expected_race}' (got {texts:?})"
+        );
+        for redundant_footer in [
+            "material supplier",
+            "Namazu material supplier",
+            "Allagan resupply node",
+        ] {
+            assert!(
+                !texts.iter().any(|t| t == redundant_footer),
+                "inspector must not render redundant resident footer '{redundant_footer}' (got {texts:?})"
+            );
+        }
     }
 }

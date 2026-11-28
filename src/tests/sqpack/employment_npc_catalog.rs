@@ -126,7 +126,6 @@ fn collect_37_permit_variations(
                     )
                     .expect("explicit race+gender resolves");
                 assert_eq!(resolved.enpc_base_id, choice.enpc_base_id);
-                assert!(!resolved.resident_name.is_empty());
                 unique_enpcs.entry(choice.enpc_base_id).or_insert_with(|| {
                     format!("{permit_name} / {} g={}", opt.race_name, choice.gender)
                 });

@@ -1,16 +1,15 @@
-//! Pure Global 7.58 `HousingEmploymentNpcList`, `HousingEmploymentNpcRace`, and paged
-//! `ENpcResident` loaders + deterministic variation resolution.
+//! Pure Global 7.58 `HousingEmploymentNpcList` and `HousingEmploymentNpcRace` loaders +
+//! deterministic variation resolution.
 //!
 //! Zero `scene`, `renderer`, `db`, `catalog`, `editor`, or UI imports so both `HousingCatalog`
 //! and `SceneBuilder` (including headless `--estate` CLI runs) share one source of truth.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 
 use anyhow::{Context, Result};
 
 use crate::assets::exd_fast::{
-    ExhLang, find_exd_page_row, find_page_for_row, iter_exd_page_subrows, parse_exh,
-    pick_sheet_lang, read_exh, read_sheet_rows, read_sheet_subrows,
+    ExhLang, iter_exd_page_subrows, parse_exh, pick_sheet_lang, read_sheet_rows, read_sheet_subrows,
 };
 use crate::assets::{FastSqPack, GameAssets, SqPackReaderPool};
 
@@ -77,23 +76,6 @@ impl EmploymentNpcListTable {
     ) -> Option<ResolvedEmploymentNpcEntry> {
         let subrows = self.get(npc_list_id)?;
         resolve_enpc_in_list(subrows, race_id, gender, explicit_enpc_id)
-    }
-
-    /// Returns all unique non-zero `ENpcBase` IDs referenced across every permit list, sorted.
-    #[must_use]
-    pub fn all_enpc_base_ids(&self) -> Vec<u32> {
-        let mut ids = BTreeSet::new();
-        for subrows in self.lists.values() {
-            for sub in subrows {
-                if sub.male_enpc != 0 {
-                    ids.insert(sub.male_enpc);
-                }
-                if sub.female_enpc != 0 {
-                    ids.insert(sub.female_enpc);
-                }
-            }
-        }
-        ids.into_iter().collect()
     }
 }
 
@@ -266,50 +248,4 @@ pub fn read_employment_npc_races_fast(
         }
     })?;
     Ok(races)
-}
-
-/// Reads localized `ENpcResident` `Singular` (`col[0]`) names ONLY for the requested `enpc_ids`
-/// using paged binary search (`find_exd_page_row`) without iterating all 59,851 rows.
-pub fn read_enpc_resident_names_fast(
-    fast: &FastSqPack,
-    pool: &mut SqPackReaderPool,
-    lang: ExhLang,
-    enpc_ids: &[u32],
-) -> Result<HashMap<u32, String>> {
-    if enpc_ids.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let exh = read_exh(fast, pool, "ENpcResident")?;
-    let active_lang = pick_sheet_lang(&exh, lang);
-
-    // Group requested IDs by EXD page start_id so each page is read at most once.
-    let mut by_page: HashMap<u32, Vec<u32>> = HashMap::new();
-    for &id in enpc_ids {
-        if id == 0 {
-            continue;
-        }
-        if let Some(page) = find_page_for_row(&exh, id) {
-            by_page.entry(page.start_id).or_default().push(id);
-        }
-    }
-
-    let mut names = HashMap::with_capacity(enpc_ids.len());
-    for (start_id, ids) in by_page {
-        let path = format!(
-            "exd/enpcresident_{start_id}{}.exd",
-            active_lang.exd_suffix()
-        );
-        let Ok(page_bytes) = fast.read_with_pool(&path, pool) else {
-            continue;
-        };
-        for id in ids {
-            if let Ok(Some(name)) =
-                find_exd_page_row(&exh, &page_bytes, id, |row| row.string(0).trim().to_owned())
-                && !name.is_empty()
-            {
-                names.insert(id, name);
-            }
-        }
-    }
-    Ok(names)
 }

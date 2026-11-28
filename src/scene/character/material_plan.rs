@@ -28,11 +28,40 @@ pub const SCENE_VAL_SKINNING_SKINNED: u32 = 0x9C14_C8E9;
 pub const SCENE_KEY_FLOW_TANGENT: u32 = 0xCD14_84E7;
 pub const SCENE_VAL_FLOW_TANGENT_ON: u32 = 0x2601_F093;
 
-/// Character `SceneKey` enabling PS alpha-test (`discard_nz` against `cb0[0].w`) when
-/// `(mtrl.material_flags & 0x10) != 0` (verified on `character.shpk` PS[28], `characterlegacy.shpk`
-/// PS[24], `skin.shpk` PS[30], and `hair.shpk` which requires it unconditionally).
+/// Retail `.mtrl` constant ID for `g_AlphaThreshold` (`ffxiv_crc("g_AlphaThreshold")`,
+/// verified in `Material::Create` at `0x140266998..0x1402669b4` via `0x142149260`).
+pub const MAT_PARAM_ALPHA_THRESHOLD: u32 = 0x29AC_0223;
+
+/// Character `SceneKey` (`ApplyAlphaClip`) enabling PS alpha-test (`discard_nz` against `cb0[0].w`)
+/// when [`material_uses_alpha_clip`] is true (verified in `ModelRenderer::Render` `0x140283018` on
+/// `character.shpk` PS[28], `characterlegacy.shpk` PS[24], `skin.shpk` PS[30], and `hair.shpk`).
 const SCENE_KEY_ALPHA_TEST: u32 = 0xDCFC_844E;
 const SCENE_VAL_ALPHA_TEST_ON: u32 = 0x59C4_E6DB;
+
+/// Returns `true` when retail Global 7.58 enables `ApplyAlphaClipOn` (`0xDCFC844E -> 0x59C4E6DB`)
+/// for `mtrl`, matching `Material::Create` (`0x140266998..0x1402669b4`) and
+/// `ModelRenderer::Render` (`0x140283018..0x140283069`):
+/// - Excludes `characterstockings.shpk` (`RenderManager+0x10A90`, index 48).
+/// - Enables alpha-clip iff the `.mtrl` declares `g_AlphaThreshold` (`0x29AC0223`) with a finite
+///   value strictly greater than `0.0` (e.g. `skin.shpk` face materials with `material_flags = 0x0D`
+///   and `g_AlphaThreshold = 0.5`, which clip forehead gems and facial scars via `fac_base.a`).
+#[must_use]
+pub fn material_uses_alpha_clip(mtrl: &MtrlFile) -> bool {
+    let shpk_lower = mtrl.shpk_name.to_ascii_lowercase();
+    if shpk_lower == "characterstockings.shpk" || shpk_lower.ends_with("/characterstockings.shpk") {
+        return false;
+    }
+    mtrl.constants.iter().any(|&(id, off, size)| {
+        id == MAT_PARAM_ALPHA_THRESHOLD
+            && size >= 4
+            && mtrl
+                .shader_values
+                .get(off..off + 4)
+                .and_then(|s| s.try_into().ok())
+                .map(f32::from_le_bytes)
+                .is_some_and(|v| v.is_finite() && v > 0.0)
+    })
+}
 
 /// Character `g_InstanceParameter` constant buffer (176 bytes, RDEF-verified across all 16
 /// `character*.shpk` packages). Note: both `iris_param[0]` (left eye) and `iris_param[1]` (right
@@ -285,9 +314,10 @@ fn select_chara_pass_with_ids(
 
 /// Selects the exact `PASS_G_OPAQUE` (`0x03AC862E`) or `PASS_BG_GLASS` (`0xC885BBD3`) `NodePass`
 /// for a character shader stage using `CHARA_SUBVIEW_MAIN` (`[0xB18FE63D, 0xF43B2F35]`).
-/// When `alpha_test` is true (`(mtrl.material_flags & 0x10) != 0`), prefers the alpha-test variant
-/// (`0xDCFC844E -> 0x59C4E6DB`) first so alpha-cutout layers (e.g. `m0966` eyelid shadow shell,
-/// fur/lace cards) discard cleanly instead of writing opaque black into the G-Buffer.
+/// When `alpha_test` is true ([`material_uses_alpha_clip`]), prefers the alpha-test variant
+/// (`0xDCFC844E -> 0x59C4E6DB`) first so alpha-cutout layers (e.g. `skin.shpk` forehead gems &
+/// facial scars, `m0966` eyelid shadow shell, fur/lace cards) discard cleanly instead of writing
+/// opaque boxes into the G-Buffer.
 #[must_use]
 pub fn select_chara_pass_for_stage(
     pkg: &ShpkPackage,
@@ -536,5 +566,66 @@ mod tests {
             .with_camera_light(ds_floor, rim_floor);
         assert_eq!(inst.diffuse_specular, ds_floor);
         assert_eq!(inst.rim, rim_floor);
+    }
+
+    fn mock_mtrl_with_alpha_threshold(
+        shpk_name: &str,
+        material_flags: u32,
+        threshold: Option<f32>,
+    ) -> MtrlFile {
+        let (constants, shader_values) = match threshold {
+            Some(v) => (
+                vec![(MAT_PARAM_ALPHA_THRESHOLD, 0, 4)],
+                v.to_le_bytes().to_vec(),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
+        MtrlFile {
+            shpk_name: shpk_name.to_owned(),
+            texture_paths: Vec::new(),
+            texture_flags: Vec::new(),
+            shader_keys: Vec::new(),
+            constants,
+            samplers: Vec::new(),
+            shader_values,
+            material_flags,
+            has_additional_data: false,
+            data_flags: 0,
+            data_set: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn quick_no_assets_chara_alpha_clip_matches_retail_rule() {
+        // Retail human faces (`mt_c0801f0001_fac_a.mtrl`): mflags=0x0D (& 0x10 == 0), g_AlphaThreshold=0.5 -> ON
+        let face_skin = mock_mtrl_with_alpha_threshold("skin.shpk", 0x0D, Some(0.5));
+        assert!(material_uses_alpha_clip(&face_skin));
+
+        // Retail human body (`mt_c0101b0001_a.mtrl`): mflags=0x0D, g_AlphaThreshold=0.0 -> OFF
+        let body_skin = mock_mtrl_with_alpha_threshold("skin.shpk", 0x0D, Some(0.0));
+        assert!(!material_uses_alpha_clip(&body_skin));
+
+        // Retail explicit exclusion (`RenderManager+0x10A90` index 48): characterstockings.shpk -> OFF even when > 0
+        let stockings_base =
+            mock_mtrl_with_alpha_threshold("characterstockings.shpk", 0x0D, Some(0.5));
+        assert!(!material_uses_alpha_clip(&stockings_base));
+        let stockings_full = mock_mtrl_with_alpha_threshold(
+            "shader/sm5/shpk/characterstockings.shpk",
+            0x1D,
+            Some(0.5),
+        );
+        assert!(!material_uses_alpha_clip(&stockings_full));
+
+        // Retail monster/equipment (`m0966` character.shpk & characterlegacy.shpk): g_AlphaThreshold=0.5 -> ON
+        let m0966_a = mock_mtrl_with_alpha_threshold("character.shpk", 0x11, Some(0.5));
+        assert!(material_uses_alpha_clip(&m0966_a));
+        let m0966_b = mock_mtrl_with_alpha_threshold("character.shpk", 0x00, Some(0.5));
+        assert!(material_uses_alpha_clip(&m0966_b));
+
+        // Absent or non-finite threshold -> OFF
+        let iris = mock_mtrl_with_alpha_threshold("iris.shpk", 0x0D, None);
+        assert!(!material_uses_alpha_clip(&iris));
+        let nan_mtrl = mock_mtrl_with_alpha_threshold("skin.shpk", 0x0D, Some(f32::NAN));
+        assert!(!material_uses_alpha_clip(&nan_mtrl));
     }
 }

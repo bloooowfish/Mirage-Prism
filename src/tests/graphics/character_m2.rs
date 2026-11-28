@@ -572,6 +572,70 @@ fn run_scene4_monsters(assets: &mut GameAssets, out_dir: &Path) {
     );
 }
 
+fn run_scene5_c0801_forehead_alpha_clip(assets: &mut GameAssets, out_dir: &Path) {
+    let options = default_m2_options();
+    let light = make_shadow_point_light(Vec3::new(0.25, 1.80, 0.95), 2.8, 7.5);
+    let scene = build_clean_mist_scene(assets, light);
+    let mut renderer =
+        Renderer::new(None, 512, 512, assets, &scene).expect("Renderer::new (c0801 forehead)");
+
+    // Permit 10 Junkmonger Permit A-3: ENpcBase 1024567 (c0801, Face=1, Hair=108, FacialFeature=2 -> atr_fv_b gem)
+    let spec = resolve_enpc_appearance_spec(assets, 1024567).expect("resolve ENpcBase 1024567");
+    let (handle, bounds) = renderer
+        .spawn_character(
+            assets,
+            &CharacterSpawnSpec {
+                appearance: spec,
+                anim: CharacterAnimSpec::BindPose,
+                world: Mat4::IDENTITY,
+                visible: true,
+                cast_shadows: true,
+                user_tag: 1024567,
+            },
+        )
+        .expect("spawn ENpcBase 1024567");
+    assert!(
+        renderer
+            .character_draw_diagnostics(handle)
+            .iter()
+            .any(|d| d.mtrl_path.contains("mt_c0801f0001_fac_a.mtrl")),
+        "expected ENpcBase 1024567 to draw mt_c0801f0001_fac_a.mtrl"
+    );
+
+    // Tight portrait framing centered on forehead / eyebrow bridge (`y ≈ top_y - 0.14m`).
+    let top_y = bounds.world_aabb.1.y;
+    let focus_y = top_y - 0.14;
+    let camera = Camera::look_at(
+        Vec3::new(0.0, focus_y + 0.015, 0.34),
+        Vec3::new(0.0, focus_y, 0.08),
+    );
+    let png_path = out_dir.join("m2_c0801_forehead_after.png");
+    let rgba = render_and_save(&mut renderer, &camera, options, &png_path);
+
+    let mut red_gem_px = 0usize;
+    for y in 160..210usize {
+        for x in 240..275usize {
+            let o = (y * 512 + x) * 4;
+            let (r, g, b) = (
+                i32::from(rgba[o]),
+                i32::from(rgba[o + 1]),
+                i32::from(rgba[o + 2]),
+            );
+            if r >= 70 && r > g + 28 && r > b + 28 {
+                red_gem_px += 1;
+            }
+        }
+    }
+    assert!(
+        red_gem_px >= 12,
+        "expected visible red center on c0801f0001 atr_fv_b forehead gem, got {red_gem_px} px"
+    );
+    eprintln!(
+        "M2-5 c0801 Forehead AlphaClip PASS: top_y={top_y:.3}m focus_y={focus_y:.3}m red_gem_px={red_gem_px}, PNG={}",
+        png_path.display()
+    );
+}
+
 #[test]
 fn character_m2_multispecies_eqp_glass_shadow_and_pbd_parity() {
     let game = game_dir();
@@ -591,4 +655,5 @@ fn character_m2_multispecies_eqp_glass_shadow_and_pbd_parity() {
     run_scene2_human_glasses_and_pbd(&mut assets, &out_dir);
     run_scene3_demihumans(&mut assets, &out_dir);
     run_scene4_monsters(&mut assets, &out_dir);
+    run_scene5_c0801_forehead_alpha_clip(&mut assets, &out_dir);
 }
