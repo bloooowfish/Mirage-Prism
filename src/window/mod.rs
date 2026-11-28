@@ -1,5 +1,6 @@
 mod actions;
 pub(crate) mod arbitration;
+pub(crate) mod autosave;
 pub(crate) mod clipboard;
 mod device_recovery;
 mod drag;
@@ -10,6 +11,7 @@ mod input;
 pub(crate) mod layout;
 mod native;
 pub(crate) mod onboarding;
+pub(crate) mod recovery_state;
 pub(crate) mod settings_writer;
 #[cfg(test)]
 mod stage2_capture_tests;
@@ -149,13 +151,33 @@ fn maybe_persist_settings(
 ) -> Result<()> {
     update_window_settings(state, window);
     let immediate = std::mem::take(&mut state.settings_save_now);
-    state.settings_writer.flush(
+    let retrying = state.settings_writer.retry_pending();
+    let result = state.settings_writer.flush(
         &state.settings,
         Instant::now(),
         immediate,
         force,
         |settings| save_settings(state.editor.repo.root(), settings),
-    )
+    );
+    if let Err(err) = &result {
+        if !retrying {
+            tracing::warn!(target: "mirage_prism::editor::io", error_kind = crate::logging::error_kind(err), "Settings save failed");
+        }
+    } else if retrying && !state.settings_writer.retry_pending() {
+        tracing::info!(target: "mirage_prism::editor::io", "Settings save recovered");
+    }
+    result
+}
+
+fn persist_frame_settings(state: &mut WindowState, window: &NativeWindow) {
+    if maybe_persist_settings(state, window, false).is_err() {
+        let msg = state.editor.ui_state.ui_lang.pick(
+            "설정을 저장하지 못했습니다.",
+            "Failed to save settings.",
+            "設定を保存できませんでした。",
+        );
+        state.editor.show_warning_toast(msg);
+    }
 }
 
 impl InteractiveLaunch {
@@ -179,7 +201,7 @@ impl InteractiveLaunch {
 }
 
 pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
-    let mut window = launch.create_window()?;
+    let mut window = crate::logging::operation("window_create", || launch.create_window())?;
     let InteractiveLaunch {
         size_explicit,
         active_game_dir,
@@ -201,8 +223,10 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
     let start_borderless = window.is_borderless();
     let hwnd = window.hwnd;
     let (init_w, init_h) = window.client_size();
-    let mut renderer = Renderer::new_interactive(Some(hwnd), init_w, init_h, &mut assets, &scene)
-        .context("Failed creating windowed D3D11 Renderer")?;
+    let mut renderer = crate::logging::operation("renderer_create", || {
+        Renderer::new_interactive(Some(hwnd), init_w, init_h, &mut assets, &scene)
+            .context("Failed creating windowed D3D11 Renderer")
+    })?;
     // Reclaim CPU scene memory immediately after GPU upload completes.
     drop(scene);
 
@@ -225,10 +249,9 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
     );
     editor.ui_state.effective_ui_scale = effective_ppp;
     let ui_lang = settings.resolved_ui_language();
-    println!(
-        "[mirage-prism] window: {init_w}x{init_h} (borderless={start_borderless}, ui_lang={}, scale={effective_ppp:.3}x)",
-        ui_lang.code(),
-    );
+    tracing::info!(target: "mirage_prism::window", width = init_w, height = init_h,
+        borderless = start_borderless, language = ui_lang.code(), scale = effective_ppp,
+        dpi_scale = window.dpi_scale(), "Opened editor window");
 
     let limit_inactive_fps = settings.display.limit_inactive_fps;
     let mut state = WindowState {
@@ -281,45 +304,43 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
             continue;
         }
         if let Some((w, h)) = window.messages.resize.take() {
-            let resized = renderer.resize(w, h);
-            if !device_recovery::check_frame_result(&mut state, &renderer, resized)? {
+            if !crate::logging::operation("frame_resize", || {
+                let resized = renderer.resize(w, h);
+                device_recovery::check_frame_result(&mut state, &renderer, resized)
+            })? {
                 continue;
             }
             state.editor.last_viewport_size = [w, h];
         }
         frame::update_input(&mut state, &window, &renderer, dt);
-        let result = frame::draw(
-            &mut state,
-            &mut renderer,
-            &mut assets,
-            &mut window,
-            frame::OverlayFrameTiming {
-                dt,
-                display_fps,
-                display_ms,
-            },
-            &screenshot_dir,
-        );
-        if !device_recovery::check_frame_result(&mut state, &renderer, result)? {
+        if !crate::logging::operation("frame_draw", || {
+            let result = frame::draw(
+                &mut state,
+                &mut renderer,
+                &mut assets,
+                &mut window,
+                frame::OverlayFrameTiming {
+                    dt,
+                    display_fps,
+                    display_ms,
+                },
+                &screenshot_dir,
+            );
+            device_recovery::check_frame_result(&mut state, &renderer, result)
+        })? {
             continue;
         }
-        if let Err(err) = maybe_persist_settings(&mut state, &window, false) {
-            eprintln!("[mirage-prism] settings save failed: {err:#}");
-            let msg = state.editor.ui_state.ui_lang.pick(
-                "설정을 저장하지 못했습니다.",
-                "Failed to save settings.",
-                "設定を保存できませんでした。",
-            );
-            state.editor.show_warning_toast(msg);
-        }
+        persist_frame_settings(&mut state, &window);
         if state.quit || window.messages.closing.get() {
             break;
         }
         if !state.editor.scene_ready() {
             continue;
         }
-        let presented = renderer.present(false);
-        if !device_recovery::check_frame_result(&mut state, &renderer, presented)? {
+        if !crate::logging::operation("frame_present", || {
+            let presented = renderer.present(false);
+            device_recovery::check_frame_result(&mut state, &renderer, presented)
+        })? {
             continue;
         }
         frame::pace(&state, frame_start);
@@ -329,7 +350,13 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
             window.title(title::format_title(&state, &renderer, fps, ms));
         }
     }
-    maybe_persist_settings(&mut state, &window, true).context("Saving changed preferences on exit")
+    persist_settings_on_exit(&mut state, &window)
+}
+
+fn persist_settings_on_exit(state: &mut WindowState, window: &NativeWindow) -> Result<()> {
+    crate::logging::operation("settings_save_on_exit", || {
+        maybe_persist_settings(state, window, true).context("Saving changed preferences on exit")
+    })
 }
 
 fn dispatch_input(

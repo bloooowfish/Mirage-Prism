@@ -76,6 +76,8 @@ impl EditorRuntime {
                     | EditorUiCommand::PickExtraGameDir
                     | EditorUiCommand::RemoveExtraGameDir(_)
                     | EditorUiCommand::RestartApp
+                    | EditorUiCommand::OpenLogsFolder
+                    | EditorUiCommand::SetVerboseLogging(_)
                     | EditorUiCommand::ResolveUnsaved {
                         action: PendingUnsavedAction::CloseApp,
                         ..
@@ -105,6 +107,8 @@ impl EditorRuntime {
             | EditorUiCommand::PickGameInstallDir
             | EditorUiCommand::PickExtraGameDir
             | EditorUiCommand::RemoveExtraGameDir(_)
+            | EditorUiCommand::OpenLogsFolder
+            | EditorUiCommand::SetVerboseLogging(_)
             | EditorUiCommand::RestartApp
             | EditorUiCommand::ResetAppSettings
             | EditorUiCommand::RequestExitApp
@@ -270,6 +274,12 @@ impl EditorRuntime {
             EditorUiCommand::PickGameInstallDir => self.pick_game_install_dir(env),
             EditorUiCommand::PickExtraGameDir => self.pick_extra_game_dir(env),
             EditorUiCommand::RemoveExtraGameDir(path) => self.remove_extra_game_dir(&path, env),
+            EditorUiCommand::OpenLogsFolder => self.open_logs_folder(env.hwnd),
+            EditorUiCommand::SetVerboseLogging(verbose) => {
+                self.ui_state.verbose_logging = verbose;
+                env.settings.interface.verbose_logging = verbose;
+                *env.settings_save_now = true;
+            }
             EditorUiCommand::RestartApp => self.restart_app(env),
             EditorUiCommand::ResetAppSettings => self.reset_app_settings(env),
             EditorUiCommand::RequestExitApp => self.prompt_exit_app(),
@@ -285,6 +295,7 @@ impl EditorRuntime {
             }
             EditorUiCommand::SetCatalogLanguage(lang) => {
                 self.reload_catalog(env.assets.fast_sqpack(), Some(lang));
+                tracing::info!(target: "mirage_prism::editor::commands", operation = "catalog_language", language = ?lang, "Catalog language changed");
                 env.settings.interface.game_language = Some(lang);
                 *env.settings_save_now = true;
             }
@@ -334,6 +345,7 @@ impl EditorRuntime {
 
         let resolved_lang = defaults.resolved_ui_language();
         self.ui_state.ui_lang = resolved_lang;
+        self.ui_state.verbose_logging = defaults.interface.verbose_logging;
         self.ui_state
             .set_font_size_px(defaults.interface.font_size_px);
         self.ui_state.ui_scale_override = defaults.interface.ui_scale_override;
@@ -507,6 +519,29 @@ impl EditorRuntime {
         ));
     }
 
+    fn open_logs_folder(&mut self, hwnd: HWND) {
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        use windows::core::{HSTRING, w};
+
+        let Some(directory) = crate::logging::log_dir() else {
+            return;
+        };
+        let path = HSTRING::from(directory.as_os_str());
+        let opened =
+            // SAFETY: hwnd belongs to this window; the verb and folder path live throughout the call.
+            unsafe { ShellExecuteW(Some(hwnd), w!("open"), &path, None, None, SW_SHOWNORMAL) };
+        if opened.0 as isize <= 32 {
+            tracing::warn!(target: "mirage_prism::editor::commands", operation = "open_log_folder",
+                shell_code = opened.0 as isize, "Could not open log folder");
+            self.show_warning_toast(self.ui_state.ui_lang.pick(
+                "로그 폴더를 열지 못했습니다.",
+                "Could not open the logs folder.",
+                "ログフォルダーを開けませんでした。",
+            ));
+        }
+    }
+
     fn restart_app(&mut self, env: &mut CommandDispatchEnv<'_>) {
         let lang = self.ui_state.ui_lang;
         if self.session.is_dirty() {
@@ -518,7 +553,7 @@ impl EditorRuntime {
             return;
         }
         if let Err(err) = crate::settings::save_settings(self.repo.root(), env.settings) {
-            eprintln!("[mirage-prism] failed to save settings before restart: {err:#}");
+            tracing::error!(target: "mirage_prism::editor::commands", operation = "settings_save_before_restart", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
             self.show_warning_toast(lang.pick(
                 "설정을 저장하지 못해 재시작을 취소했습니다.",
                 "Failed to save settings before restarting.",
@@ -535,7 +570,7 @@ impl EditorRuntime {
             return;
         };
         if let Err(err) = std::process::Command::new(exe).spawn() {
-            eprintln!("[mirage-prism] failed to spawn restart process: {err:#}");
+            tracing::error!(target: "mirage_prism::editor::commands", operation = "restart_spawn", os_error = err.raw_os_error(), "Editor operation failed");
             self.show_warning_toast(lang.pick(
                 "새 프로세스를 실행하지 못했습니다. 직접 다시 실행해 주세요.",
                 "Failed to relaunch application. Please reopen manually.",
@@ -543,6 +578,7 @@ impl EditorRuntime {
             ));
             return;
         }
+        tracing::info!(target: "mirage_prism::editor::commands", operation = "restart_spawn", "Application restarting");
         *env.quit = true;
     }
 
@@ -630,7 +666,7 @@ impl EditorRuntime {
             return;
         }
         if let Err(err) = self.validate_placement_row(scope, catalog_id, item_id, env.assets) {
-            eprintln!("[mirage-prism] placement validation failed: {err:#}");
+            tracing::error!(target: "mirage_prism::editor::commands", operation = "placement_validate", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
             self.show_warning_toast(lang.pick(
                 "선택한 가구를 배치할 수 없습니다.",
                 "Cannot place the selected furniture.",
@@ -857,7 +893,7 @@ impl EditorRuntime {
                         )
                     })
                 }) {
-                    eprintln!("[mirage-prism] design validation failed: {err:#}");
+                    tracing::error!(target: "mirage_prism::editor::commands", operation = "design_validate", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
                     self.show_warning_toast(design_zone_mismatch_toast(lang));
                     return;
                 }
@@ -1018,7 +1054,7 @@ impl EditorRuntime {
                 self.show_toast(format!("{lbl}: {}", dup.meta.name));
             }
             Err(err) => {
-                eprintln!("[mirage-prism] preset duplicate failed: {err:#}");
+                tracing::error!(target: "mirage_prism::editor::io", operation = "preset_duplicate", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
                 self.show_warning_toast(lang.pick(
                     "프리셋을 복제하지 못했습니다.",
                     "Failed to duplicate preset.",
@@ -1037,7 +1073,7 @@ impl EditorRuntime {
                 self.show_toast(format!("{lbl}: {}", entry.name));
             }
             Err(err) => {
-                eprintln!("[mirage-prism] preset soft-delete failed: {err:#}");
+                tracing::error!(target: "mirage_prism::editor::io", operation = "preset_delete", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
                 self.show_warning_toast(lang.pick(
                     "프리셋을 삭제하지 못했습니다.",
                     "Failed to delete preset.",
@@ -1061,7 +1097,7 @@ impl EditorRuntime {
                 self.show_toast(format!("{lbl}: {}", doc.meta.name));
             }
             Err(err) => {
-                eprintln!("[mirage-prism] restore from trash failed: {err:#}");
+                tracing::error!(target: "mirage_prism::editor::io", operation = "preset_restore", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
                 self.show_warning_toast(lang.pick(
                     "휴지통에서 복원하지 못했습니다.",
                     "Failed to restore from Trash.",
@@ -1083,7 +1119,7 @@ impl EditorRuntime {
                 ));
             }
             Err(err) => {
-                eprintln!("[mirage-prism] purge trash failed: {err:#}");
+                tracing::error!(target: "mirage_prism::editor::io", operation = "trash_purge", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
                 self.show_warning_toast(lang.pick(
                     "영구 삭제하지 못했습니다.",
                     "Failed to permanently delete.",
@@ -1101,7 +1137,7 @@ impl EditorRuntime {
                 self.show_toast(trash_emptied_toast(lang, n));
             }
             Err(err) => {
-                eprintln!("[mirage-prism] empty trash failed: {err:#}");
+                tracing::error!(target: "mirage_prism::editor::io", operation = "trash_empty", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
                 self.show_warning_toast(lang.pick(
                     "휴지통을 비우지 못했습니다.",
                     "Failed to empty Trash.",
@@ -1113,7 +1149,7 @@ impl EditorRuntime {
 
     fn discard_recovery_now(&mut self, id: &PresetId) {
         if let Err(err) = self.repo.discard_recovery(id) {
-            eprintln!("[mirage-prism] discard recovery failed: {err:#}");
+            tracing::error!(target: "mirage_prism::editor::io", operation = "recovery_discard", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
             self.show_warning_toast(self.ui_state.ui_lang.pick(
                 "복구본을 삭제하지 못했습니다.",
                 "Failed to discard recovery.",
@@ -1155,7 +1191,7 @@ impl EditorRuntime {
                 ));
             }
             Err(err) => {
-                eprintln!("[mirage-prism] rename preset failed: {err:#}");
+                tracing::error!(target: "mirage_prism::editor::io", operation = "preset_rename", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
                 self.show_warning_toast(lang.pick(
                     "프리셋 이름을 변경하지 못했습니다.",
                     "Failed to rename preset.",
@@ -1192,7 +1228,7 @@ impl EditorRuntime {
                 self.activate_preset(doc, true, None, env);
             }
             Err(err) => {
-                eprintln!("[mirage-prism] create blank preset failed: {err:#}");
+                tracing::error!(target: "mirage_prism::editor::io", operation = "preset_create", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
                 self.show_warning_toast(self.ui_state.ui_lang.pick(
                     "새 프리셋을 만들지 못했습니다.",
                     "Failed to create preset.",
@@ -1206,7 +1242,7 @@ impl EditorRuntime {
         match self.repo.resolve_existing_path(id) {
             Ok(path) => self.request_preset(&path, None, env),
             Err(err) => {
-                eprintln!("[mirage-prism] open preset failed: {err:#}");
+                crate::logging::report_input_error("preset_open", &err);
                 self.show_warning_toast(self.ui_state.ui_lang.pick(
                     "프리셋을 열지 못했습니다.",
                     "Failed to open preset.",
@@ -1244,7 +1280,7 @@ impl EditorRuntime {
                 match self.repo.load_with_catalog(id, self.catalog.as_deref()) {
                     Ok(d) => d,
                     Err(err) => {
-                        eprintln!("[mirage-prism] export preset load failed: {err:#}");
+                        crate::logging::report_input_error("preset_export_read", &err);
                         self.show_warning_toast(lang.pick(
                             "내보낼 프리셋을 불러오지 못했습니다.",
                             "Failed to load preset for export.",
@@ -1281,11 +1317,12 @@ impl EditorRuntime {
             .export_json_file_with_catalog(&doc, self.catalog.as_deref(), &dst)
         {
             Ok(()) => {
+                tracing::info!(target: "mirage_prism::editor::io", operation = "preset_export", "Preset exported");
                 let lbl = lang.pick("내보내기 완료", "Exported", "エクスポート完了");
                 self.show_toast(format!("{lbl}: {}", dst.display()));
             }
             Err(err) => {
-                eprintln!("[mirage-prism] export json failed: {err:#}");
+                crate::logging::report_input_error("preset_export", &err);
                 self.show_warning_toast(lang.pick(
                     "JSON을 내보내지 못했습니다.",
                     "Failed to export JSON.",
@@ -1351,7 +1388,7 @@ impl EditorRuntime {
                 self.show_toast(format!("{lbl}: {}", dst.display()));
             }
             Err(err) => {
-                eprintln!("[mirage-prism] shopping list write failed: {err:#}");
+                tracing::error!(target: "mirage_prism::editor::io", operation = "shopping_list_write", os_error = err.raw_os_error(), "Editor operation failed");
                 self.show_warning_toast(lang.pick(
                     "쇼핑 리스트를 저장하지 못했습니다.",
                     "Failed to save shopping list.",
@@ -2141,7 +2178,7 @@ impl EditorRuntime {
             }
             Ok(_) => {}
             Err(err) => {
-                eprintln!("[mirage-prism] discover_ward_plots({district:?}) failed: {err:#}");
+                tracing::error!(target: "mirage_prism::editor::commands", operation = "ward_plots_read", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
             }
         }
     }

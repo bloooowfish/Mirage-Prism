@@ -466,6 +466,7 @@ impl Default for InspectorPanelState {
 
 #[derive(Clone, Debug)]
 pub struct EditorUiState {
+    pub verbose_logging: bool,
     pub ui_lang: UiLanguage,
     pub effective_ui_scale: f32,
     pub wheel_mode: WheelMode,
@@ -525,6 +526,7 @@ impl EditorUiState {
     pub fn new() -> Self {
         let ui_lang = detect_system_ui_language();
         Self {
+            verbose_logging: false,
             ui_lang,
             effective_ui_scale: 1.0,
             wheel_mode: WheelMode::FlySpeed,
@@ -850,6 +852,8 @@ pub enum EditorUiCommand {
     PickGameInstallDir,
     PickExtraGameDir,
     RemoveExtraGameDir(std::path::PathBuf),
+    OpenLogsFolder,
+    SetVerboseLogging(bool),
     RestartApp,
     ResetAppSettings,
     RequestExitApp,

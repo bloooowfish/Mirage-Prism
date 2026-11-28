@@ -319,7 +319,8 @@ impl ColorResources {
             match load_output_lut_3d_srv(device, assets, path) {
                 Ok(srv) => srv,
                 Err(err) => {
-                    eprintln!("[posteffect] warning: failed to load 3D LUT {path}: {err:#}");
+                    tracing::warn!(target: "mirage_prism::renderer::d3d11",
+                        error_kind = crate::logging::error_kind(&err), "Using identity colour lookup table");
                     identity_lut.clone()
                 }
             }

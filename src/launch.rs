@@ -85,9 +85,8 @@ impl PreviewOverrides {
         let weather_id = match weather {
             Some(id) if catalog.supports(id) => id,
             Some(id) => {
-                eprintln!(
-                    "[mirage-prism] weather {id} unavailable in this territory; using zone default {default_weather}"
-                );
+                tracing::warn!(target: "mirage_prism::scene",
+                    weather = id, fallback_weather = default_weather, "Weather unavailable in this territory");
                 default_weather
             }
             None => default_weather,

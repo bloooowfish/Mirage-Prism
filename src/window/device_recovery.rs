@@ -1,10 +1,16 @@
-use super::{NativeWindow, WindowState, editor_bridge::SceneRecovery, wndproc::InputEvent};
+use super::editor_bridge::EditorRuntime;
+use super::recovery_state::DeviceIncident;
+use super::{
+    NativeWindow, WindowState,
+    recovery_state::{DeviceLoss, SceneRecovery},
+    wndproc::InputEvent,
+};
 use crate::assets::GameAssets;
 use crate::renderer::Renderer;
 use crate::scene::Scene;
 use crate::ui::UiOverlay;
 use anyhow::Result;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use windows::Win32::UI::WindowsAndMessaging::{IDYES, MB_ICONWARNING, MB_YESNOCANCEL, MessageBoxW};
 use windows::core::HSTRING;
 
@@ -19,26 +25,28 @@ pub(super) fn check_frame_result(
     use windows::Win32::Graphics::Dxgi::{
         DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
     };
-    if error
-        .downcast_ref::<windows::core::Error>()
-        .is_some_and(|e| {
-            matches!(
-                e.code(),
-                DXGI_ERROR_DEVICE_HUNG | DXGI_ERROR_DEVICE_REMOVED | DXGI_ERROR_DEVICE_RESET
-            )
-        })
-    {
-        state.editor.device_lost(error);
-        return Ok(false);
-    }
+    let trigger = crate::logging::hresult(&error);
     let device = renderer.present_ui_targets().0;
-    // SAFETY: The renderer retains the D3D11 device throughout this read-only status query.
-    if let Err(reason) = unsafe { device.GetDeviceRemovedReason() } {
-        state.editor.device_lost(error.context(reason));
-        Ok(false)
-    } else {
-        Err(error)
+    // SAFETY: The renderer retains the original D3D11 device throughout this read-only status query.
+    let removed = unsafe { device.GetDeviceRemovedReason() }
+        .err()
+        .map(|reason| reason.code());
+    if !matches!(
+        trigger,
+        Some(DXGI_ERROR_DEVICE_HUNG | DXGI_ERROR_DEVICE_REMOVED | DXGI_ERROR_DEVICE_RESET)
+    ) && removed.is_none()
+    {
+        return Err(error);
     }
+    state.editor.handle_device_loss(
+        error,
+        DeviceLoss {
+            source: "frame",
+            trigger_hresult: trigger.map(|hr| hr.0),
+            removed_reason: removed.map(|hr| hr.0),
+        },
+    );
+    Ok(false)
 }
 
 pub(super) fn retry(
@@ -57,28 +65,51 @@ pub(super) fn retry(
         .end(window.hwnd, super::drag::End::LostFocus);
     state.ui.cancel_input(false);
     state.editor.retry_scene_if_due(renderer, assets, now);
-    let Some(SceneRecovery::ReplaceDevice(due)) = state.editor.recovery else {
+    let Some(SceneRecovery::ReplaceDevice(mut incident)) = state.editor.recovery else {
         return;
     };
-    if now < due {
+    if !incident.attempt(now) {
         return;
     }
-    match replace_device(state, window, renderer, assets) {
+    let started = Instant::now();
+    let result = replace_device(state, window, renderer, assets);
+    finish_replacement(&mut state.editor, incident, now + started.elapsed(), result);
+}
+
+pub(super) fn finish_replacement(
+    editor: &mut EditorRuntime,
+    incident: DeviceIncident,
+    finished: Instant,
+    result: Result<()>,
+) {
+    let elapsed_ms = finished
+        .saturating_duration_since(incident.started)
+        .as_millis() as u64;
+    match result {
         Ok(()) => {
-            state.editor.recovery = None;
-            let lang = state.editor.ui_state.ui_lang;
-            state.editor.show_toast(lang.pick(
+            editor.recovery = None;
+            tracing::info!(target: "mirage_prism::renderer::recovery", incident_id = incident.id,
+                trigger_source = incident.source, attempt_count = incident.attempts,
+                elapsed_ms, scene_reloaded = true,
+                "Graphics device restored");
+            let lang = editor.ui_state.ui_lang;
+            editor.show_toast(lang.pick(
                 "그래픽 장치와 마지막 확정 씬을 복구했습니다.",
                 "Restored the graphics device and confirmed scene.",
                 "グラフィックスデバイスと確定済みシーンを復元しました。",
             ));
         }
         Err(error) => {
-            eprintln!("[mirage-prism] graphics device recovery failed: {error:#}");
-            state.editor.recovery =
-                Some(SceneRecovery::ReplaceDevice(now + Duration::from_secs(2)));
-            let lang = state.editor.ui_state.ui_lang;
-            state.editor.show_warning_toast(lang.pick(
+            if incident.log_failed_attempt() {
+                tracing::error!(target: "mirage_prism::renderer::recovery", incident_id = incident.id,
+                    trigger_source = incident.source, attempt_count = incident.attempts,
+                    elapsed_ms, error_kind = crate::logging::error_kind(&error),
+                    hresult = crate::logging::hresult(&error).map(|code| code.0),
+                    "Graphics device recovery failed");
+            }
+            editor.recovery = Some(SceneRecovery::ReplaceDevice(incident));
+            let lang = editor.ui_state.ui_lang;
+            editor.show_warning_toast(lang.pick(
                 "그래픽 장치 복구에 실패했습니다.",
                 "Graphics device recovery failed.",
                 "グラフィックスデバイスの復元に失敗しました。",

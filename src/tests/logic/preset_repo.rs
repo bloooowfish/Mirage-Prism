@@ -9,10 +9,10 @@ use crate::editor::repo::{
 };
 use crate::scene::ids::{HouseSize, HousingDistrict, ZoneScope};
 
-struct TempDir(PathBuf);
+pub(super) struct TempDir(PathBuf);
 
 impl TempDir {
-    fn new(prefix: &str) -> Self {
+    pub(super) fn new(prefix: &str) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let dir = loop {
             let seq = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -29,7 +29,7 @@ impl TempDir {
         Self(dir)
     }
 
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         &self.0
     }
 }

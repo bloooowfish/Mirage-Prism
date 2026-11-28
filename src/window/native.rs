@@ -3,9 +3,11 @@ use super::drag::End;
 use super::layout::fit_centered_aspect_rect;
 use super::layout::{ScreenRect, WindowDisplayMode, fit_windowed_client_rect};
 use super::wndproc::{Messages, wnd_proc};
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use egui::CursorIcon;
-use windows::Win32::Foundation::{HINSTANCE, HWND, POINT, RECT};
+use windows::Win32::Foundation::{
+    ERROR_SUCCESS, GetLastError, HINSTANCE, HWND, POINT, RECT, SetLastError, WIN32_ERROR,
+};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
     MonitorFromPoint, MonitorFromWindow,
@@ -281,6 +283,19 @@ fn resolve_initial_placement(
     })
 }
 
+fn window_state_error(code: WIN32_ERROR) -> anyhow::Error {
+    let fault = crate::logging::ClassifiedError::new(
+        "window_state_attach_failed",
+        "Could not attach window message state",
+    );
+    if code == ERROR_SUCCESS {
+        return fault.into();
+    }
+    fault
+        .with_hresult(windows::core::HRESULT::from_win32(code.0))
+        .into()
+}
+
 impl NativeWindow {
     pub(super) fn create_with_mode(
         width: u32,
@@ -328,9 +343,23 @@ impl NativeWindow {
         // SAFETY: The boxed Messages stays at a fixed address across moves of its owner. Drop or
         // WM_NCDESTROY clears the slot before the Box goes away, including later error returns.
         unsafe {
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr);
-            if GetWindowLongPtrW(hwnd, GWLP_USERDATA) != ptr {
-                return Err(anyhow!("Could not attach window message state"));
+            // A zero previous value is normal. Only a fresh last-error can distinguish failure.
+            SetLastError(ERROR_SUCCESS);
+            if SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr) == 0 {
+                let code = GetLastError();
+                if code != ERROR_SUCCESS {
+                    return Err(window_state_error(code));
+                }
+            }
+            SetLastError(ERROR_SUCCESS);
+            let attached = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+            if attached != ptr {
+                let code = if attached == 0 {
+                    GetLastError()
+                } else {
+                    ERROR_SUCCESS
+                };
+                return Err(window_state_error(code));
             }
             RegisterRawInputDevices(&[device], size_of::<RAWINPUTDEVICE>() as u32)
                 .context("RegisterRawInputDevices")?;

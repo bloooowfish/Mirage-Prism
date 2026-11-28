@@ -634,7 +634,11 @@ pub fn vertex_type_to_dxgi(vtype: u8) -> Result<DXGI_FORMAT> {
 
 pub fn parse_dxbc_isgn(dxbc: &[u8]) -> Result<Vec<DxbcInputElement>> {
     if dxbc.len() < 32 || &dxbc[0..4] != b"DXBC" {
-        bail!("Invalid DXBC bytecode");
+        return Err(crate::logging::ClassifiedError::new(
+            "invalid_dxbc_header",
+            "Invalid DXBC bytecode",
+        )
+        .into());
     }
     let chunk_count = read_u32(dxbc, 28)? as usize;
     for i in 0..chunk_count {
@@ -779,6 +783,8 @@ pub fn compile_hlsl(source: &str, entry: &str, target: &str) -> Result<Vec<u8>> 
         )
     };
     if let Err(err) = hr {
+        tracing::error!(target: "mirage_prism::renderer::d3d11",
+            operation = "shader_compile", hresult = err.code().0, "HLSL compilation failed");
         let msg = errors
             .as_ref()
             // SAFETY: The borrowed error blob owns its reported byte range while the diagnostic string is copied.
@@ -790,9 +796,16 @@ pub fn compile_hlsl(source: &str, entry: &str, target: &str) -> Result<Vec<u8>> 
                 String::from_utf8_lossy(slice).into_owned()
             })
             .unwrap_or_default();
-        bail!("D3DCompile {entry} ({target}) failed: {err:?}\n{msg}");
+        return Err(crate::logging::ClassifiedError::new(
+            "shader_compile_error",
+            format!("D3DCompile {entry} ({target}) failed: {err:?}\n{msg}"),
+        )
+        .with_hresult(err.code())
+        .into());
     }
-    let blob = code.ok_or_else(|| anyhow!("D3DCompile returned null blob"))?;
+    let blob = code.ok_or_else(|| {
+        crate::logging::ClassifiedError::new("missing_shader_blob", "D3DCompile returned null blob")
+    })?;
     // SAFETY: The owned shader blob keeps GetBufferPointer valid for GetBufferSize bytes until the copy completes.
     let bytes = unsafe {
         std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize())

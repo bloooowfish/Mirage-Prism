@@ -2,6 +2,19 @@
 
 Pure-Rust standalone Direct3D 11 housing prototype that loads **FFXIV 7.58 local SqPack archives**, **`Foundation/world.db`**, and **original `.shpk` / `.shcd` DXBC shaders** directly — with **zero dependency on `ffxiv_dx11.exe` or Unicorn emulation**.
 
+## Diagnostic logs
+
+Mirage Prism keeps its diagnostic files on your PC. By default, open `logs` next to
+the executable. If that directory is unwritable, look in
+`%LOCALAPPDATA%\Mirage Prism\logs`. To choose a different folder, set
+`MIRAGE_PRISM_LOG_DIR` before launching. Settings also shows the active log folder.
+
+For an error report, attach the `mirage-prism-fatal-…` or `mirage-prism-panic-…`
+file from that run. If earlier events are needed, include the numbered log segments
+with the same session ID. Detailed logging can be enabled in Settings for the next
+launch or with `MIRAGE_PRISM_LOG=warn,mirage_prism=debug`. If the environment
+value is invalid, Mirage Prism uses the saved setting.
+
 ## Architecture
 
 1. **Asset Layer (`src/assets/`)**

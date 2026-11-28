@@ -211,15 +211,16 @@ pub(in crate::scene) fn load_empty_plot_ground(
                                 eff_layer,
                             );
                             inherited.collect_collision = false;
-                            if let Err(err) = builder.instantiate_sgb(
-                                &raw_sgb,
-                                custom,
-                                inherited,
-                                member_overrides.get(&obj.instance_id),
-                            ) {
-                                eprintln!(
-                                    "[ward] warning: empty plot shared group {raw_sgb}: {err:#}"
-                                );
+                            if builder
+                                .instantiate_sgb(
+                                    &raw_sgb,
+                                    custom,
+                                    inherited,
+                                    member_overrides.get(&obj.instance_id),
+                                )
+                                .is_err()
+                            {
+                                builder.skipped_groups += 1;
                             }
                         }
                         _ => {}
@@ -745,10 +746,11 @@ fn instantiate_exterior_part(
         SceneOwner::Fixture(slot),
         spec.layer_name,
     );
-    if let Err(err) =
-        builder.instantiate_sgb(&target_sgb, custom, inherited, spec.overrides.as_ref())
+    if builder
+        .instantiate_sgb(&target_sgb, custom, inherited, spec.overrides.as_ref())
+        .is_err()
     {
-        eprintln!("[scene] warning: exterior part {target_sgb}: {err:#}");
+        builder.skipped_groups += 1;
     }
 }
 

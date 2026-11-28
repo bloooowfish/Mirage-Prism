@@ -1,5 +1,17 @@
 use super::*;
 use crate::catalog::types::{FurnitureEntry, MaterialChoiceEntry};
+use crate::logging::{InputContext, InputDiagnostic};
+
+struct FurnitureFailure {
+    error: anyhow::Error,
+    field: &'static str,
+}
+
+impl FurnitureFailure {
+    fn at(field: &'static str) -> impl FnOnce(anyhow::Error) -> Self {
+        move |error| Self { error, field }
+    }
+}
 
 pub(super) fn import_furniture_list(
     items: &[MpFurniture],
@@ -16,11 +28,21 @@ pub(super) fn import_furniture_list(
     };
     for (index, item) in items.iter().enumerate() {
         let object =
-            import_single(item, scope, inv_scale, catalog, next_id).with_context(|| {
-                format!(
-                    "{scope:?} furniture[{index}] itemId={} name={:?}",
-                    item.item_id, item.name
-                )
+            import_single(item, scope, inv_scale, catalog, next_id).map_err(|failure| {
+                let context = InputContext::new(
+                    format!(
+                        "{scope:?} furniture[{index}] itemId={} name={:?}",
+                        item.item_id, item.name
+                    ),
+                    InputDiagnostic {
+                        operation: "preset_resolve",
+                        kind: "invalid_furniture",
+                        field: Some(failure.field),
+                        index: Some(index),
+                        item_id: Some(item.item_id),
+                    },
+                );
+                failure.error.context(context)
             })?;
         out.push(object);
         if !item.attachments.is_empty() {
@@ -166,55 +188,63 @@ fn import_single(
     inv_scale: f32,
     catalog: Option<&HousingCatalog>,
     next_id: &mut u64,
-) -> Result<PlacedObject> {
+) -> Result<PlacedObject, FurnitureFailure> {
     let ext: Option<MiragePrismFurnitureExt> = item
         .properties
         .get(MIRAGE_PRISM_PROP_KEY)
         .map(|value| {
             serde_json::from_value(value.clone()).context("Invalid miragePrism furniture metadata")
         })
-        .transpose()?;
+        .transpose()
+        .map_err(FurnitureFailure::at("miragePrism"))?;
     let resolved_id = ext
         .as_ref()
         .filter(|e| e.catalog_id != 0)
         .map(|e| e.catalog_id);
     let mut preserved_label: Option<String> = None;
-    let (catalog_id, item_id, stain, material_item_key) =
-        if let (Some(id), Some(ext)) = (resolved_id, ext.as_ref()) {
-            (id, item.item_id, ext.stain, ext.material_item_key)
-        } else {
-            let cat = catalog.context("Housing catalog is required for MakePlace items")?;
-            if item.item_id != 0
-                && let Some(entry) = cat.furniture_by_item_id(scope, item.item_id)
-            {
-                (
-                    entry.catalog_id,
-                    entry.item_id,
-                    item_stain(item.properties.get("color"), cat)?,
-                    item_material(item.properties.get("material"), cat)?,
-                )
-            } else if item.item_id != 0 {
-                // Keep items missing from the active client (e.g. regional/newer patches) as placeholders.
-                let name = item.name.trim();
-                if !name.is_empty() {
-                    preserved_label = Some(name.to_owned());
-                }
-                (
-                    0,
-                    item.item_id,
-                    item_stain(item.properties.get("color"), cat).unwrap_or(0),
-                    item_material(item.properties.get("material"), cat).unwrap_or(0),
-                )
-            } else {
-                let entry = resolve_entry(item, scope, cat)?;
-                (
-                    entry.catalog_id,
-                    entry.item_id,
-                    item_stain(item.properties.get("color"), cat)?,
-                    item_material(item.properties.get("material"), cat)?,
-                )
+    let (catalog_id, item_id, stain, material_item_key) = if let (Some(id), Some(ext)) =
+        (resolved_id, ext.as_ref())
+    {
+        (id, item.item_id, ext.stain, ext.material_item_key)
+    } else {
+        let cat = catalog
+            .context("Housing catalog is required for MakePlace items")
+            .map_err(FurnitureFailure::at("catalog"))?;
+        if item.item_id != 0
+            && let Some(entry) = cat.furniture_by_item_id(scope, item.item_id)
+        {
+            (
+                entry.catalog_id,
+                entry.item_id,
+                item_stain(item.properties.get("color"), cat)
+                    .map_err(FurnitureFailure::at("color"))?,
+                item_material(item.properties.get("material"), cat)
+                    .map_err(FurnitureFailure::at("material"))?,
+            )
+        } else if item.item_id != 0 {
+            // Keep items missing from the active client (e.g. regional/newer patches) as placeholders.
+            let name = item.name.trim();
+            if !name.is_empty() {
+                preserved_label = Some(name.to_owned());
             }
-        };
+            (
+                0,
+                item.item_id,
+                item_stain(item.properties.get("color"), cat).unwrap_or(0),
+                item_material(item.properties.get("material"), cat).unwrap_or(0),
+            )
+        } else {
+            let entry = resolve_entry(item, scope, cat).map_err(FurnitureFailure::at("name"))?;
+            (
+                entry.catalog_id,
+                entry.item_id,
+                item_stain(item.properties.get("color"), cat)
+                    .map_err(FurnitureFailure::at("color"))?,
+                item_material(item.properties.get("material"), cat)
+                    .map_err(FurnitureFailure::at("material"))?,
+            )
+        }
+    };
     let ext = ext.unwrap_or_default();
     let label = if ext.label.trim().is_empty() {
         preserved_label.unwrap_or(ext.label)
@@ -222,7 +252,9 @@ fn import_single(
         ext.label
     };
     let raw_id = if ext.id == 0 { *next_id } else { ext.id };
-    let id = ObjectId::new(raw_id).context("Invalid zero object ID")?;
+    let id = ObjectId::new(raw_id)
+        .context("Invalid zero object ID")
+        .map_err(FurnitureFailure::at("id"))?;
     *next_id = (*next_id).max(raw_id.saturating_add(1));
     Ok(PlacedObject {
         id,

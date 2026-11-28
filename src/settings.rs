@@ -541,6 +541,7 @@ impl GraphicsSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InterfaceSettings {
+    pub verbose_logging: bool,
     pub ui_language: Option<UiLanguage>,
     #[serde(with = "opt_exh_lang_serde")]
     pub game_language: Option<ExhLang>,
@@ -555,6 +556,7 @@ pub struct InterfaceSettings {
 impl Default for InterfaceSettings {
     fn default() -> Self {
         Self {
+            verbose_logging: false,
             ui_language: None,
             game_language: None,
             font_size_px: DEFAULT_FONT_SIZE_PX,
@@ -570,6 +572,7 @@ impl Default for InterfaceSettings {
 impl InterfaceSettings {
     fn sanitized(self) -> Self {
         Self {
+            verbose_logging: self.verbose_logging,
             ui_language: self.ui_language,
             game_language: self.game_language.filter(|&lang| lang != ExhLang::None),
             font_size_px: clamp_font_size(self.font_size_px),
@@ -833,7 +836,7 @@ pub fn load_or_migrate_settings(presets_root: &Path) -> StartupSettings {
             migration_pending: loaded.migration_backup.is_some(),
         },
         Err(error) => {
-            eprintln!("[mirage-prism] settings unavailable: {error:#}");
+            tracing::warn!(target: "mirage_prism::startup", operation = "settings_read", error_kind = crate::logging::error_kind(&error), "Settings unavailable; using defaults");
             StartupSettings {
                 settings: AppSettings::default(),
                 migration_pending: false,

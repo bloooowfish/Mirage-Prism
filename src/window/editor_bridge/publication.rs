@@ -7,6 +7,7 @@ use crate::editor::document::Transform3D;
 use crate::i18n::UiLanguage;
 use crate::renderer::{RenderOptions, Renderer};
 use crate::scene::ids::ObjectId;
+use crate::window::recovery_state::DeviceLoss;
 use anyhow::Result;
 use std::time::{Duration, Instant};
 
@@ -53,7 +54,7 @@ impl EditorRuntime {
         let deltas = match edit(&mut proposed) {
             Ok(deltas) => deltas,
             Err(error) => {
-                eprintln!("[mirage-prism] edit rejected: {error:#}");
+                tracing::warn!(target: "mirage_prism::editor::commands", error_kind = crate::logging::error_kind(&error), "Edit rejected");
                 self.show_warning_toast(self.ui_state.ui_lang.pick(
                     "편집을 적용하지 못했습니다.",
                     "Could not apply edit.",
@@ -98,7 +99,7 @@ impl EditorRuntime {
         {
             let mut session = self.session.clone();
             if let Err(err) = session.set_atmosphere(next, merge, self.now_ms()) {
-                eprintln!("[mirage-prism] atmosphere edit failed: {err:#}");
+                tracing::warn!(target: "mirage_prism::editor::commands", error_kind = crate::logging::error_kind(&err), "Atmosphere edit failed");
                 self.show_warning_toast(self.ui_state.ui_lang.pick(
                     "환경 설정을 변경하지 못했습니다.",
                     "Atmosphere edit failed.",
@@ -135,7 +136,7 @@ impl EditorRuntime {
         if crate::renderer::live_edit::is_scene_state_uncertain(&error) {
             self.device_lost(error);
         } else {
-            eprintln!("[mirage-prism] scene update failed: {error:#}");
+            tracing::warn!(target: "mirage_prism::editor::commands", error_kind = crate::logging::error_kind(&error), "Scene update failed");
             self.show_warning_toast(self.ui_state.ui_lang.pick(
                 "씬 업데이트에 실패했습니다.",
                 "Scene update failed.",
@@ -153,16 +154,14 @@ impl EditorRuntime {
         let input = self.preview.scene_input(&self.session.document, true);
         let restored_immediately = match renderer.rebuild_shell(assets, &input) {
             Ok(()) => {
-                eprintln!(
-                    "[mirage-prism] scene update failed (restored confirmed scene): {error:#}"
-                );
+                tracing::warn!(target: "mirage_prism::renderer::recovery",
+                    error_kind = crate::logging::error_kind(&error), "Restored confirmed scene after edit failure");
                 self.recovery = None;
                 true
             }
             Err(restore) => {
-                eprintln!(
-                    "[mirage-prism] scene update failed: {error:#}; restore confirmed scene failed: {restore:#}"
-                );
+                tracing::warn!(target: "mirage_prism::scene", error_kind = crate::logging::error_kind(&error),
+                    "Failed to apply edited scene");
                 self.schedule_recovery(&restore, Instant::now() + Duration::from_millis(500));
                 false
             }
@@ -179,7 +178,7 @@ impl EditorRuntime {
         assets: &mut GameAssets,
         now: Instant,
     ) {
-        let Some(SceneRecovery::Rebuild(due)) = self.recovery else {
+        let Some(SceneRecovery::Rebuild { due, started }) = self.recovery else {
             return;
         };
         if now < due {
@@ -188,6 +187,7 @@ impl EditorRuntime {
         let input = self.preview.scene_input(&self.session.document, true);
         match renderer.rebuild_shell(assets, &input) {
             Ok(()) => {
+                tracing::info!(target: "mirage_prism::renderer::recovery", elapsed_ms = started.elapsed().as_millis() as u64, "Confirmed scene restored");
                 self.recovery = None;
                 self.show_toast(self.ui_state.ui_lang.pick(
                     "마지막 확정 씬을 복구했습니다.",
@@ -196,7 +196,6 @@ impl EditorRuntime {
                 ));
             }
             Err(err) => {
-                eprintln!("[mirage-prism] waiting to restore confirmed scene: {err:#}");
                 self.schedule_recovery(&err, now + Duration::from_secs(2));
                 self.show_warning_toast(self.ui_state.ui_lang.pick(
                     "마지막 확정 씬 복원을 다시 시도하는 중...",
@@ -207,20 +206,42 @@ impl EditorRuntime {
         }
     }
 
-    fn schedule_recovery(&mut self, error: &anyhow::Error, retry: Instant) {
-        self.recovery = Some(
-            if crate::renderer::live_edit::is_scene_state_uncertain(error) {
-                SceneRecovery::ReplaceDevice(retry)
-            } else {
-                SceneRecovery::Rebuild(retry)
-            },
-        );
+    pub(super) fn schedule_recovery(&mut self, error: &anyhow::Error, retry: Instant) {
+        let now = Instant::now();
+        if crate::renderer::live_edit::is_scene_state_uncertain(error) {
+            self.start_device_replacement(DeviceLoss::during("scene_rebuild"), error, now, retry);
+        } else if SceneRecovery::schedule_rebuild(&mut self.recovery, now, retry) {
+            tracing::warn!(target: "mirage_prism::renderer::recovery", trigger_source = "scene_rebuild",
+                error_kind = crate::logging::error_kind(error), "Scheduled confirmed scene rebuild");
+        }
+    }
+
+    fn start_device_replacement(
+        &mut self,
+        loss: DeviceLoss,
+        error: &anyhow::Error,
+        now: Instant,
+        due: Instant,
+    ) {
+        if let Some(incident) = SceneRecovery::schedule_device(&mut self.recovery, loss, now, due) {
+            let removed_reason = loss.removed_reason.or_else(|| {
+                crate::renderer::live_edit::scene_device_removed_reason(error).map(|hr| hr.0)
+            });
+            tracing::warn!(target: "mirage_prism::renderer::recovery", incident_id = incident.id,
+                trigger_source = incident.source, trigger_hresult = loss.trigger_hresult,
+                removed_reason, error_kind = crate::logging::error_kind(error),
+                "Graphics device unavailable");
+        }
     }
 
     pub(in crate::window) fn device_lost(&mut self, error: anyhow::Error) {
+        self.handle_device_loss(error, DeviceLoss::during("scene_edit"));
+    }
+
+    pub(in crate::window) fn handle_device_loss(&mut self, error: anyhow::Error, loss: DeviceLoss) {
         self.restore_gesture_checkpoint();
-        eprintln!("[mirage-prism] graphics device unavailable: {error:#}");
-        self.recovery = Some(SceneRecovery::ReplaceDevice(Instant::now()));
+        let now = Instant::now();
+        self.start_device_replacement(loss, &error, now, now);
         self.show_warning_toast(self.ui_state.ui_lang.pick(
             "그래픽 장치를 사용할 수 없습니다. 복구를 시도합니다.",
             "Graphics device unavailable. Attempting recovery.",
@@ -296,7 +317,7 @@ impl EditorRuntime {
         error: anyhow::Error,
     ) {
         if crate::renderer::live_edit::is_scene_state_uncertain(&error) {
-            self.device_lost(error);
+            self.handle_device_loss(error, DeviceLoss::during("gesture"));
         } else {
             self.restore_gesture_checkpoint();
             self.restore_confirmed_scene(renderer, assets, error);

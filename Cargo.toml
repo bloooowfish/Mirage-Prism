@@ -21,7 +21,10 @@ png = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+tracing = { version = "0.1", default-features = false, features = ["std", "release_max_level_debug"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "registry", "std"] }
 unicode-normalization = "0.1"
+windows-version = "0.1.7"
 
 [dependencies.windows]
 version = "0.62"
@@ -34,6 +37,7 @@ features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Storage_Xps",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_DataExchange",
     "Win32_System_Diagnostics_Debug",

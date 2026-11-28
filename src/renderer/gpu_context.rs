@@ -11,6 +11,42 @@ pub(super) struct GpuDeviceAndTargets {
     pub(super) frame_query: ID3D11Query,
 }
 
+fn log_device_created(device: &ID3D11Device, hwnd: Option<HWND>, width: u32, height: u32) {
+    crate::logging::mark_stage("device_ready");
+    if !tracing::enabled!(target: "mirage_prism::renderer::d3d11", tracing::Level::INFO) {
+        return;
+    }
+    // SAFETY: The device is live; DXGI returns owned COM references and a copied descriptor.
+    let desc = unsafe {
+        device
+            .cast::<IDXGIDevice>()
+            .and_then(|dxgi| dxgi.GetAdapter())
+            .and_then(|adapter| adapter.GetDesc())
+            .ok()
+    };
+    let name = desc.as_ref().map(|desc| {
+        let end = desc
+            .Description
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(desc.Description.len());
+        String::from_utf16_lossy(&desc.Description[..end])
+    });
+    let dpi = hwnd
+        .map(|hwnd| {
+            // SAFETY: The interactive window loop owns the HWND during device creation.
+            unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd) }
+        })
+        .filter(|&dpi| dpi != 0);
+    // SAFETY: The initialized device supplies its negotiated feature level by value.
+    let feature_level = unsafe { device.GetFeatureLevel() }.0;
+    tracing::info!(target: "mirage_prism::renderer::d3d11",
+        stage = "device_ready", adapter = name.as_deref(), feature_level,
+        vendor_id = desc.as_ref().map(|d| d.VendorId), device_id = desc.as_ref().map(|d| d.DeviceId),
+        vram_mib = desc.as_ref().map(|d| d.DedicatedVideoMemory / (1024 * 1024)),
+        width, height, dpi, "D3D11 device created");
+}
+
 impl GpuDeviceAndTargets {
     pub(super) fn new(hwnd: Option<HWND>, width: u32, height: u32) -> Result<Self> {
         let mut device = None;
@@ -31,8 +67,16 @@ impl GpuDeviceAndTargets {
             )
             .context("D3D11CreateDevice failed")?;
         }
-        let device = device.ok_or_else(|| anyhow!("D3D11 device was null"))?;
-        let ctx = ctx.ok_or_else(|| anyhow!("D3D11 immediate context was null"))?;
+        let device = device.ok_or_else(|| {
+            crate::logging::ClassifiedError::new("missing_d3d_device", "D3D11 device was null")
+        })?;
+        let ctx = ctx.ok_or_else(|| {
+            crate::logging::ClassifiedError::new(
+                "missing_d3d_context",
+                "D3D11 immediate context was null",
+            )
+        })?;
+        log_device_created(&device, hwnd, width, height);
 
         let swap_chain = if let Some(hwnd) = hwnd {
             let dxgi_dev: IDXGIDevice = device.cast()?;
@@ -68,7 +112,9 @@ impl GpuDeviceAndTargets {
                 // Disabling DXGI's exclusive Alt+Enter lets NativeWindow toggle per-monitor borderless fullscreen cleanly.
                 let _ = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
             }
-            Some(sc.ok_or_else(|| anyhow!("SwapChain returned null"))?)
+            Some(sc.ok_or_else(|| {
+                crate::logging::ClassifiedError::new("missing_swapchain", "SwapChain returned null")
+            })?)
         } else {
             None
         };
@@ -128,7 +174,12 @@ impl GpuDeviceAndTargets {
             unsafe {
                 let hr = sc.Present(if vsync { 1 } else { 0 }, Default::default());
                 if hr.is_err() {
-                    return Err(anyhow!("IDXGISwapChain::Present failed: {hr:?}"));
+                    return Err(crate::logging::ClassifiedError::new(
+                        "swapchain_present_failed",
+                        format!("IDXGISwapChain::Present failed: {hr:?}"),
+                    )
+                    .with_hresult(hr)
+                    .into());
                 }
             }
         }

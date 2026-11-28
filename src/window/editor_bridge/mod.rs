@@ -28,8 +28,10 @@ use super::arbitration::{
     ArbitrationEvent, EditTool, GhostState, GizmoHandle, InputArbitrator, InteractionState,
     WorkspaceMode,
 };
+use super::autosave::{AutosaveEvent, AutosaveTracker};
 use super::clipboard;
 use super::drag::{DragState, End};
+use super::recovery_state::SceneRecovery;
 use crate::assets::icon_loader::decode_icon_rgba8;
 use crate::assets::pcb::PCB_MAT_WALL;
 use crate::assets::tex::downscale_box_premul;
@@ -68,8 +70,6 @@ use crate::ui::icon_atlas::{ICON_SIZE, IconAtlasCache};
 
 const MAX_ICON_UPLOADS_PER_FRAME: usize = 6;
 const ICON_UPLOAD_BUDGET_US: u64 = 1_500;
-const AUTOSAVE_IDLE_SECS: u64 = 30;
-const AUTOSAVE_MAX_SECS: u64 = 60;
 const TOAST_TTL_SECS: u64 = 4;
 const TOAST_WARNING_TTL_SECS: u64 = 7;
 
@@ -90,72 +90,6 @@ pub(super) struct GizmoDragSession {
 pub(super) struct GhostHoverState {
     pub world_pos: Vec3,
     pub valid: bool,
-}
-
-#[derive(Default)]
-struct AutosaveTracker {
-    last_seen_rev: u64,
-    last_saved_rev: Option<u64>,
-    last_edit_at: Option<Instant>,
-    first_dirty_at: Option<Instant>,
-}
-
-impl AutosaveTracker {
-    fn reset(&mut self, rev: u64) {
-        self.last_seen_rev = rev;
-        self.last_saved_rev = Some(rev);
-        self.last_edit_at = None;
-        self.first_dirty_at = None;
-    }
-
-    fn tick(&mut self, session: &EditorSession, repo: &PresetRepository, has_offer: bool) {
-        if !session.is_dirty() {
-            self.reset(session.history.current_revision());
-            return;
-        }
-        if session.history.gesture_active() {
-            return;
-        }
-        let now = Instant::now();
-        let rev = session.history.current_revision();
-        if rev != self.last_seen_rev {
-            self.last_seen_rev = rev;
-            self.last_edit_at = Some(now);
-            if self.first_dirty_at.is_none() {
-                self.first_dirty_at = Some(now);
-            }
-        }
-        if self.last_saved_rev == Some(rev) {
-            return;
-        }
-        let idle_due = self
-            .last_edit_at
-            .is_some_and(|t| now.duration_since(t) >= Duration::from_secs(AUTOSAVE_IDLE_SECS));
-        let max_due = self
-            .first_dirty_at
-            .is_some_and(|t| now.duration_since(t) >= Duration::from_secs(AUTOSAVE_MAX_SECS));
-        if idle_due || max_due {
-            let write = || -> anyhow::Result<()> {
-                if has_offer {
-                    repo.hold_recovery(&session.document.meta.id)?;
-                }
-                repo.write_autosave(&session.document, current_unix_seconds())?;
-                Ok(())
-            };
-            if let Err(err) = write() {
-                eprintln!("[mirage-prism] autosave failed: {err:#}");
-            } else {
-                self.last_saved_rev = Some(rev);
-                self.first_dirty_at = None;
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(in crate::window) enum SceneRecovery {
-    Rebuild(Instant),
-    ReplaceDevice(Instant),
 }
 
 pub(super) struct EditorRuntime {
@@ -215,12 +149,17 @@ impl EditorRuntime {
     ) -> Self {
         let mut extra_sqpacks = Vec::new();
         let mut extra_ui = Vec::new();
-        for raw_dir in &settings.extra_game_dirs {
+        for (index, raw_dir) in settings.extra_game_dirs.iter().enumerate() {
             if let Ok(info) = crate::game_path::inspect_language_client_dir(raw_dir)
                 && let Some(pack) = crate::game_path::open_fast_sqpack(&info.game_dir)
             {
+                for lang in &info.languages {
+                    tracing::info!(target: "mirage_prism::catalog", client_index = index, language = lang.code(), "Opened extra language pack");
+                }
                 extra_ui.push((info.game_dir.clone(), info.languages));
                 extra_sqpacks.push((info.game_dir, pack));
+            } else {
+                tracing::warn!(target: "mirage_prism::catalog", client_index = index, "Skipped unavailable extra language pack");
             }
         }
         let extra_packs_only: Vec<_> = extra_sqpacks
@@ -239,6 +178,7 @@ impl EditorRuntime {
         ui_state.favorite_stains = settings.interface.favorite_stains.clone();
         ui_state.favorite_furniture = settings.interface.favorite_furniture.clone();
         ui_state.wheel_mode = settings.camera.wheel_mode;
+        ui_state.verbose_logging = settings.interface.verbose_logging;
         ui_state.keybinds = settings.keybinds.clone();
         ui_state.configured_game_dir = settings.game_dir.clone();
         ui_state.extra_game_dirs = extra_ui;
@@ -349,6 +289,37 @@ impl EditorRuntime {
         std::mem::take(&mut self.ghost_hover_dirty)
     }
 
+    fn tick_autosave(&mut self) {
+        let session = self.gesture_checkpoint.as_ref().unwrap_or(&self.session);
+        let revision = session.history.current_revision();
+        let event = self.autosave.tick(
+            Instant::now(),
+            revision,
+            session.is_dirty(),
+            session.history.gesture_active(),
+            || {
+                if self.ui_state.recovery_prompt.is_some() {
+                    self.repo.hold_recovery(&session.document.meta.id)?;
+                }
+                self.repo
+                    .write_autosave(&session.document, current_unix_seconds())?;
+                Ok(())
+            },
+        );
+        match event {
+            Some(AutosaveEvent::Failed(error_kind)) => {
+                tracing::warn!(target: "mirage_prism::editor::io", revision, error_kind, retry_secs = 5, "Autosave failed");
+            }
+            Some(AutosaveEvent::Recovered {
+                failures,
+                suppressed,
+            }) => {
+                tracing::info!(target: "mirage_prism::editor::io", revision, failures, suppressed, "Autosave recovered");
+            }
+            None => {}
+        }
+    }
+
     pub(super) fn tick(&mut self, assets: &mut GameAssets) {
         self.frame_index = self.frame_index.wrapping_add(1);
         if let CatalogLoadState::Ready(cat) = self.catalog_loader.poll()
@@ -366,11 +337,7 @@ impl EditorRuntime {
                 self.excel_dropped = true;
             }
         }
-        self.autosave.tick(
-            self.gesture_checkpoint.as_ref().unwrap_or(&self.session),
-            &self.repo,
-            self.ui_state.recovery_prompt.is_some(),
-        );
+        self.tick_autosave();
     }
 
     pub(super) fn pump_icon_atlas(
@@ -894,7 +861,7 @@ impl EditorRuntime {
         if self.ui_state.recovery_prompt.is_some()
             && let Err(err) = self.repo.hold_recovery(&self.session.document.meta.id)
         {
-            eprintln!("[mirage-prism] hold_recovery before save failed: {err:#}");
+            tracing::warn!(target: "mirage_prism::editor::io", error_kind = crate::logging::error_kind(&err), "Failed to preserve recovery before saving");
             self.show_warning_toast(lang.pick(
                 "기존 복구본을 보존할 수 없어 저장을 중단했습니다.",
                 "Save cancelled because the existing recovery file could not be preserved.",
@@ -933,7 +900,7 @@ impl EditorRuntime {
                 }
             }
             Err(err) => {
-                eprintln!("[mirage-prism] preset save failed: {err:#}");
+                tracing::warn!(target: "mirage_prism::editor::io", error_kind = crate::logging::error_kind(&err), "Preset save failed");
                 let lbl = lang.pick("저장 실패", "Save failed", "保存失敗");
                 self.show_warning_toast(format!("{lbl}: {err}"));
             }
@@ -1097,13 +1064,17 @@ impl EditorRuntime {
         let Ok(Some(text)) = clipboard::read_text(hwnd) else {
             return;
         };
-        let Ok(payload) = decode_clipboard_json(&text) else {
-            return;
+        let payload = match decode_clipboard_json(&text) {
+            Ok(payload) => payload,
+            Err(err) => {
+                crate::logging::report_input_error("clipboard_decode", &err);
+                return;
+            }
         };
         if let Err(err) = payload.objects.iter().try_for_each(|obj| {
             self.validate_placement_row(payload.source_scope, obj.catalog_id, obj.item_id, assets)
         }) {
-            eprintln!("[mirage-prism] clipboard paste validation failed: {err:#}");
+            crate::logging::report_input_error("clipboard_paste", &err);
             self.show_warning_toast(self.ui_state.ui_lang.pick(
                 "클립보드 항목을 붙여넣을 수 없습니다.",
                 "Cannot paste clipboard items.",

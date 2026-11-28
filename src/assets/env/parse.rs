@@ -18,6 +18,18 @@ use physis::lgb::Lgb;
 use physis::lvb::Lvb;
 use physis::{Platform, ReadableFile};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+macro_rules! report_parse_failure {
+    ($kind:literal) => {{
+        static OCCURRENCES: AtomicUsize = AtomicUsize::new(0);
+        let count = OCCURRENCES.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        if count.is_power_of_two() {
+            tracing::warn!(target: "mirage_prism::assets::sqpack", error_kind = $kind, count,
+                "Environment resource decode failed");
+        }
+    }};
+}
 
 fn sh_to_dot_vec(sh: &SecondOrderSphericalHarmonics) -> Option<[f32; 4]> {
     // Retail FFXIV `SH_Project` (`0x1400862C0`) & `g_AmbientParamArray` (`0x14026ED9D`)
@@ -42,11 +54,11 @@ impl ParsedAmbAll {
     }
 }
 
-fn parse_amb_all_bytes(amb_path: &str, amb_bytes: &[u8]) -> Option<ParsedAmbAll> {
+fn parse_amb_all_bytes(amb_bytes: &[u8]) -> Option<ParsedAmbAll> {
     let amb = match Amb::from_existing(Platform::Win32, amb_bytes) {
         Ok(a) => a,
-        Err(err) => {
-            eprintln!("[env] warning: failed parsing AMB {amb_path}: {err:?}");
+        Err(_) => {
+            report_parse_failure!("invalid_amb");
             return None;
         }
     };
@@ -117,7 +129,7 @@ fn load_amb_cached(
     }
     let parsed = assets
         .try_read_bytes(path)
-        .and_then(|bytes| parse_amb_all_bytes(path, &bytes));
+        .and_then(|bytes| parse_amb_all_bytes(&bytes));
     amb_cache.insert(path.to_string(), parsed.clone());
     parsed
 }
@@ -145,8 +157,8 @@ fn load_skylight_database(assets: &mut GameAssets) -> Option<HashMap<u16, Vec<[[
     let bytes = assets.try_read_bytes("bgcommon/nature/sky/ambient/skylight.amb")?;
     let parsed = match Amb::from_existing(Platform::Win32, &bytes) {
         Ok(a) => a,
-        Err(err) => {
-            eprintln!("[env] warning: failed parsing skylight.amb: {err:?}");
+        Err(_) => {
+            report_parse_failure!("invalid_skylight");
             return None;
         }
     };
@@ -190,8 +202,8 @@ fn populate_global_weather_presets(
         let bytes = assets.try_read_bytes(&path)?;
         match Envb::from_existing(Platform::Win32, &bytes) {
             Ok(parsed) => Some((parsed, bytes)),
-            Err(err) => {
-                eprintln!("[env] warning: failed parsing ENVB {path}: {err:?}");
+            Err(_) => {
+                report_parse_failure!("invalid_envb");
                 None
             }
         }
@@ -383,11 +395,8 @@ fn populate_env_spaces(
                                 candidates,
                                 active_weather_id,
                             )),
-                            Err(err) => {
-                                eprintln!(
-                                    "[env] warning: failed parsing sub-ENVB {}: {err:?}",
-                                    sp.envb_path
-                                );
+                            Err(_) => {
+                                report_parse_failure!("invalid_sub_envb");
                                 None
                             }
                         },
@@ -445,8 +454,8 @@ fn read_territory_lvb(assets: &mut GameAssets, bg_name: &str, env: &mut ZoneEnvi
                     }
                 }
             }
-            Err(err) => {
-                eprintln!("[env] warning: failed parsing LVB {lvb_path}: {err:?}");
+            Err(_) => {
+                report_parse_failure!("invalid_lvb");
             }
         }
     }

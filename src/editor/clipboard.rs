@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use crate::editor::document::{ObjectGroup, PlacedObject, PresetDocument};
@@ -73,7 +73,16 @@ pub fn build_clipboard_payload(
 pub fn decode_clipboard_json(raw: &str) -> Result<ClipboardPayload> {
     let payload: ClipboardPayload = serde_json::from_str(raw)?;
     if payload.format != CLIPBOARD_FORMAT {
-        bail!("Unsupported clipboard payload format '{}'", payload.format);
+        return Err(anyhow::Error::msg(crate::logging::InputContext::new(
+            format!("Unsupported clipboard payload format '{}'", payload.format),
+            crate::logging::InputDiagnostic {
+                operation: "clipboard_decode",
+                kind: "unsupported_format",
+                field: Some("format"),
+                index: None,
+                item_id: None,
+            },
+        )));
     }
     Ok(payload)
 }

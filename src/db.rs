@@ -3,6 +3,7 @@ use std::ffi::CString;
 use std::path::Path;
 use std::ptr;
 
+use crate::logging::ClassifiedError;
 use anyhow::{Context, Result, bail};
 use libsqlite3_sys as sqlite;
 use serde::{Deserialize, Serialize};
@@ -239,12 +240,39 @@ impl Drop for SqliteStmt<'_> {
     }
 }
 
+fn sqlite_cause(rc: i32, fallback: &'static str, display: String) -> anyhow::Error {
+    // Extended SQLite error codes use the low byte for the primary result.
+    let kind = match rc & 0xff {
+        sqlite::SQLITE_CANTOPEN => "sqlite_cannot_open",
+        sqlite::SQLITE_NOTADB => "sqlite_not_database",
+        sqlite::SQLITE_CORRUPT => "sqlite_corrupt",
+        sqlite::SQLITE_SCHEMA => "sqlite_schema_changed",
+        sqlite::SQLITE_BUSY => "sqlite_busy",
+        sqlite::SQLITE_LOCKED => "sqlite_locked",
+        sqlite::SQLITE_READONLY => "sqlite_read_only",
+        sqlite::SQLITE_IOERR => "sqlite_io_error",
+        sqlite::SQLITE_PERM | sqlite::SQLITE_AUTH => "sqlite_permission_denied",
+        sqlite::SQLITE_FULL => "sqlite_storage_full",
+        _ => fallback,
+    };
+    ClassifiedError::new(kind, display)
+        .with_sqlite_code(rc)
+        .into()
+}
+
 impl SqliteDb {
     fn error(&self, rc: i32, query: &str, operation: &str, land_ident: i64) -> anyhow::Error {
         // SAFETY: The connection is open, and the error text is copied before any subsequent SQLite call.
         let message = unsafe { cstr_to_string(sqlite::sqlite3_errmsg(self.0)) };
-        anyhow::anyhow!(
-            "{query} {operation} failed for land_ident={land_ident} (rc={rc}): {message}"
+        let fallback = match operation {
+            "prepare" => "sqlite_prepare_error",
+            "bind" => "sqlite_bind_error",
+            _ => "sqlite_step_error",
+        };
+        sqlite_cause(
+            rc,
+            fallback,
+            format!("{query} {operation} failed for land_ident={land_ident} (rc={rc}): {message}"),
         )
     }
 
@@ -301,10 +329,14 @@ fn open_readonly(db_path: &Path) -> Result<SqliteDb> {
     };
     let db = SqliteDb(raw_db);
     if rc != sqlite::SQLITE_OK {
-        bail!(
-            "Failed to open world.db read-only (rc={rc}): {}",
-            db_path.display()
-        );
+        return Err(sqlite_cause(
+            rc,
+            "sqlite_open_error",
+            format!(
+                "Failed to open world.db read-only (rc={rc}): {}",
+                db_path.display()
+            ),
+        ));
     }
     Ok(db)
 }

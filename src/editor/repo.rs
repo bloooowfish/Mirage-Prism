@@ -323,15 +323,13 @@ impl PresetRepository {
             if let Some(parent) = target.parent()
                 && let Err(mark_err) = fs::write(parent.join(INDEX_STALE), b"")
             {
-                eprintln!(
-                    "[mirage-prism] marking {} for index repair failed: {mark_err}",
-                    parent.display()
-                );
+                tracing::warn!(target: "mirage_prism::editor::io", operation = "preset_index_mark", os_error = mark_err.raw_os_error(), "Could not mark index for repair");
             }
             self.record_index_warning(err);
         } else {
             self.index_warning = None;
         }
+        tracing::info!(target: "mirage_prism::editor::io", operation = "preset_save", "Preset saved");
         Ok(target)
     }
 
@@ -341,7 +339,7 @@ impl PresetRepository {
 
     fn record_index_warning(&mut self, err: anyhow::Error) {
         let message = format!("{}: {err:#}", self.root.join(INDEX_FILE).display());
-        eprintln!("[mirage-prism] preset index update failed: {message}");
+        tracing::warn!(target: "mirage_prism::editor::io", operation = "preset_index_write", error_kind = crate::logging::error_kind(&err), "Could not update preset index");
         self.index_warning = Some(message);
     }
 
@@ -480,10 +478,7 @@ impl PresetRepository {
         fs::rename(&src, &dst)
             .with_context(|| format!("Moving preset {} to trash", src.display()))?;
         if let Err(err) = self.clear_all_recoveries(id) {
-            eprintln!(
-                "[mirage-prism] recovery cleanup for {} failed: {err:#}",
-                id.as_str()
-            );
+            tracing::warn!(target: "mirage_prism::editor::io", operation = "recovery_cleanup", error_kind = crate::logging::error_kind(&err), "Recovery cleanup failed");
         }
         self.entries.remove(id);
         self.write_index()?;

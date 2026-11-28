@@ -129,7 +129,7 @@ impl PresetRepository {
         match self.offered_recovery(id) {
             Ok(offered) => offered.map(|(_, entry)| entry),
             Err(err) => {
-                eprintln!("[mirage-prism] recovery {}: {err:#}", id.as_str());
+                crate::logging::report_input_error("recovery_read", &err);
                 None
             }
         }

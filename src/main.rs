@@ -23,6 +23,7 @@ mod game_path;
 mod i18n;
 mod keybinds;
 mod launch;
+mod logging;
 mod renderer;
 mod scene;
 mod settings;
@@ -48,35 +49,58 @@ use crate::renderer::{GtaoQuality, RenderOptions, Renderer};
 use crate::scene::ids::{HouseSize, HousingDistrict};
 use crate::scene::{InteriorOverrides, Scene, TableCustomOptions};
 
-fn resolve_headless_game_dir(args: &CliArgs) -> PathBuf {
+fn resolve_headless_game_dir(args: &CliArgs, settings: &settings::AppSettings) -> PathBuf {
     if args.game_dir_explicit || args.game_dir.is_dir() {
         return args.game_dir.clone();
     }
-    if let Ok(repo) = open_preset_repository(args)
-        && let Some(saved) = settings::load_or_migrate_settings(repo.root())
-            .settings
-            .game_dir
-        && game_path::inspect_game_dir(&saved).is_ok()
+    if let Some(saved) = &settings.game_dir
+        && game_path::inspect_game_dir(saved).is_ok()
     {
-        return saved;
+        return saved.clone();
     }
     args.game_dir.clone()
 }
 
 fn main() -> Result<()> {
     let args = parse_args(std::env::args().skip(1))?;
+    let mode = if args.benchmark.is_some() {
+        "benchmark"
+    } else if args.screenshot.is_some() {
+        "screenshot"
+    } else {
+        "interactive"
+    };
+    let guard = logging::init(mode);
+    let result = logging::operation("run", || run_main(args));
+    if let Err(error) = &result {
+        guard.record_fatal(error);
+    }
+    result.map_err(logging::cli_error)
+}
+
+fn open_game_assets(dir: &Path) -> Result<GameAssets> {
+    let mut assets = logging::operation_path("game_assets_open", dir, || {
+        GameAssets::open(dir).with_context(|| format!("Opening game assets at {}", dir.display()))
+    })?;
+    assets.log_opened(dir);
+    Ok(assets)
+}
+
+fn run_main(args: CliArgs) -> Result<()> {
     let t_start = Instant::now();
 
     if args.benchmark.is_some() || args.screenshot.is_some() {
-        let game_dir = resolve_headless_game_dir(&args);
-        let mut assets = GameAssets::open(&game_dir)
-            .with_context(|| format!("Opening game assets at {}", game_dir.display()))?;
+        let startup = settings::load_or_migrate_settings(&preset_root(&args));
+        logging::apply_saved_filter(startup.settings.interface.verbose_logging);
+        let game_dir = resolve_headless_game_dir(&args, &startup.settings);
+        let mut assets = open_game_assets(&game_dir)?;
         let t_assets = t_start.elapsed();
         return run_headless(&args, &mut assets, t_start, t_assets);
     }
 
-    let repo = open_preset_repository(&args)?;
+    let repo = logging::operation("preset_repository_open", || open_preset_repository(&args))?;
     let mut startup = settings::load_or_migrate_settings(repo.root());
+    logging::apply_saved_filter(startup.settings.interface.verbose_logging);
     let game_dir = if args.game_dir_explicit {
         args.game_dir.clone()
     } else if startup.settings.onboarding_completed
@@ -85,31 +109,36 @@ fn main() -> Result<()> {
     {
         info.game_dir
     } else {
-        match window::onboarding::run_onboarding(&mut startup.settings, repo.root())? {
+        tracing::info!(target: "mirage_prism::startup", operation = "onboarding", "Entering onboarding");
+        match logging::operation("onboarding", || {
+            window::onboarding::run_onboarding(&mut startup.settings, repo.root())
+        })? {
             Some(dir) => dir,
             None => return Ok(()),
         }
     };
 
-    let assets = GameAssets::open(&game_dir)
-        .with_context(|| format!("Opening game assets at {}", game_dir.display()))?;
+    let assets = open_game_assets(&game_dir)?;
     let t_assets = t_start.elapsed();
     run_interactive_launch(&args, assets, repo, startup, game_dir, t_start, t_assets)
 }
 
-fn open_preset_repository(args: &CliArgs) -> Result<PresetRepository> {
+fn preset_root(args: &CliArgs) -> PathBuf {
     let env_dir = std::env::var_os("MIRAGE_PRISM_PRESETS_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf));
-    let root = resolve_presets_root(
+    resolve_presets_root(
         args.presets_dir.as_deref(),
         env_dir.as_deref(),
         exe_dir.as_deref(),
-    );
-    PresetRepository::open(root)
+    )
+}
+
+fn open_preset_repository(args: &CliArgs) -> Result<PresetRepository> {
+    PresetRepository::open(preset_root(args))
 }
 
 fn load_preset_from_spec(
@@ -120,11 +149,12 @@ fn load_preset_from_spec(
 ) -> Result<PresetDocument> {
     let path = Path::new(spec);
     let source = if path.is_file() {
-        PresetInput::read(path)?
+        logging::operation_path("preset_read", path, || PresetInput::read(path))?
     } else {
         let id = PresetId::new(spec)
             .with_context(|| format!("Invalid preset ID or missing file '{spec}'"))?;
-        PresetInput::read(&repo.resolve_existing_path(&id)?)?
+        let path = repo.resolve_existing_path(&id)?;
+        logging::operation_path("preset_read", &path, || PresetInput::read(&path))?
     };
     let catalog = source
         .requires_catalog()
@@ -132,8 +162,7 @@ fn load_preset_from_spec(
             crate::catalog::HousingCatalog::build_from_sqpack(&assets.fast_sqpack(), requested_lang)
         })
         .transpose()?;
-    source
-        .resolve(catalog.as_ref())
+    logging::operation("preset_resolve", || source.resolve(catalog.as_ref()))
         .with_context(|| format!("Resolving preset {spec}"))
 }
 
@@ -146,10 +175,7 @@ fn resolve_db_path(args: &CliArgs) -> Option<&Path> {
         && args.preset.is_none()
         && let Some(dbp) = &args.db_path
     {
-        eprintln!(
-            "[mirage-prism] warning: world.db not found at {}, falling back to empty shell",
-            dbp.display()
-        );
+        tracing::warn!(target: "mirage_prism::startup", path = %dbp.display(), "World database unavailable; using empty shell");
     }
     db_ref
 }
@@ -183,10 +209,7 @@ fn initial_estate_or_blank(
             let id = repo.allocate_unique_id(&name);
             return Ok(preset_from_full_estate(&full, id, None, now_unix));
         }
-        eprintln!(
-            "[mirage-prism] warning: estate {estate_id} not found in {}; starting blank preset",
-            db_path.display()
-        );
+        tracing::warn!(target: "mirage_prism::startup", estate_id, "Estate missing; starting blank preset");
     }
     let id = repo.allocate_unique_id("Untitled Preset");
     Ok(PresetDocument::new_blank(
@@ -266,52 +289,62 @@ fn run_headless(
     t_start: Instant,
     t_assets: std::time::Duration,
 ) -> Result<()> {
-    let (scene, options) = prepare_headless_scene(args, assets)?;
+    let (scene, options) =
+        logging::operation("scene_build", || prepare_headless_scene(args, assets))?;
     let t_scene = t_start.elapsed();
     let camera = default_camera(args);
     let (assets_ms, scene_ms) = print_scene_summary(&scene, options.weather_id, t_assets, t_scene);
 
     if let Some(bench_frames) = args.benchmark {
         let frames = bench_frames.max(1);
-        let mut renderer = Renderer::new(None, args.width, args.height, assets, &scene)?;
+        let mut renderer = logging::operation("renderer_create", || {
+            Renderer::new(None, args.width, args.height, assets, &scene)
+        })?;
         let total_load_ms = t_start.elapsed().as_secs_f64() * 1000.0;
         print_renderer_stats(&renderer, total_load_ms);
 
-        return run_benchmark(
-            &mut renderer,
-            &camera,
-            options,
-            BenchmarkRun {
-                frames,
-                width: args.width,
-                height: args.height,
-                profile_passes: args.profile_passes,
-                assets_ms,
-                scene_ms,
-                total_load_ms,
-            },
-        );
+        return logging::operation("benchmark_frames", || {
+            run_benchmark(
+                &mut renderer,
+                &camera,
+                options,
+                BenchmarkRun {
+                    frames,
+                    width: args.width,
+                    height: args.height,
+                    profile_passes: args.profile_passes,
+                    assets_ms,
+                    scene_ms,
+                    total_load_ms,
+                },
+            )
+        });
     }
 
     if let Some(out_png) = &args.screenshot {
-        let mut renderer = Renderer::new(None, args.width, args.height, assets, &scene)?;
+        let mut renderer = logging::operation("renderer_create", || {
+            Renderer::new(None, args.width, args.height, assets, &scene)
+        })?;
         let total_load_ms = t_start.elapsed().as_secs_f64() * 1000.0;
         print_renderer_stats(&renderer, total_load_ms);
         if args.profile_passes {
             renderer.enable_pass_profiler()?;
         }
 
-        for fi in 0..args.frames.max(1) {
-            renderer.set_synthetic_elapsed(Some(args.anim_time + (fi as f32) / 30.0));
-            renderer.render(&camera, options)?;
-            // The next synthetic frame must observe this frame's exposure readback.
-            renderer
-                .finish_gpu()
-                .context("GPU screenshot frame completion")?;
-            renderer.resolve_profiler_frame()?;
-        }
+        logging::operation("screenshot_frames", || {
+            for fi in 0..args.frames.max(1) {
+                renderer.set_synthetic_elapsed(Some(args.anim_time + (fi as f32) / 30.0));
+                renderer.render(&camera, options)?;
+                // The next synthetic frame must observe this frame's exposure readback.
+                renderer
+                    .finish_gpu()
+                    .context("GPU screenshot frame completion")?;
+                renderer.resolve_profiler_frame()?;
+            }
+            Ok(())
+        })?;
         renderer.set_synthetic_elapsed(None);
-        renderer.save_png(out_png)?;
+        logging::operation_path("screenshot_write", out_png, || renderer.save_png(out_png))?;
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
         if let Some(adapted) = renderer.captured_adapt_lum(&options) {
             println!("[screenshot] adapt_lum_r={adapted:.7}");
@@ -373,15 +406,18 @@ fn run_interactive_launch(
         migration_pending,
     } = startup;
     let db_ref = resolve_db_path(args);
-    let initial_preset = load_initial_interactive_preset(
-        args,
-        &repo,
-        db_ref,
-        &assets,
-        app_settings.interface.game_language,
-    )?;
-    let (scene, options, preview) =
-        prepare_interactive_scene(args, &mut assets, &app_settings, &initial_preset)?;
+    let initial_preset = logging::operation("preset_load", || {
+        load_initial_interactive_preset(
+            args,
+            &repo,
+            db_ref,
+            &assets,
+            app_settings.interface.game_language,
+        )
+    })?;
+    let (scene, options, preview) = logging::operation("scene_build", || {
+        prepare_interactive_scene(args, &mut assets, &app_settings, &initial_preset)
+    })?;
     let t_scene = t_start.elapsed();
 
     let camera = interactive_camera(args, &app_settings.camera);

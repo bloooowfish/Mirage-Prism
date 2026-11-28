@@ -205,11 +205,45 @@ pub struct GpuCache {
     pub default_wrap_sampler: ID3D11SamplerState,
     pub total_tex_bytes: usize,
     pub skipped_materials: Vec<String>,
+    texture_fallbacks: TextureFallbacks,
     prefetched_mtrls: HashMap<String, MtrlFile>,
     use_gen: u64,
     model_last_used: HashMap<String, u64>,
     material_last_used: HashMap<(String, bool, bool), u64>,
     texture_meta: HashMap<String, (usize, u64)>,
+}
+
+#[derive(Default)]
+struct TextureFallbacks {
+    missing: usize,
+    unsupported: usize,
+    truncated: usize,
+}
+
+impl TextureFallbacks {
+    fn record(counter: &mut usize, reason: &'static str, format: Option<u32>) {
+        *counter = counter.saturating_add(1);
+        if counter.is_power_of_two() {
+            tracing::warn!(target: "mirage_prism::renderer::d3d11", error_kind = reason,
+                count = *counter, format, "Using fallback texture");
+        }
+    }
+
+    fn missing(&mut self) {
+        Self::record(&mut self.missing, "missing_texture", None);
+    }
+
+    fn unsupported(&mut self, format: u32) {
+        Self::record(
+            &mut self.unsupported,
+            "unsupported_texture_format",
+            Some(format),
+        );
+    }
+
+    fn truncated(&mut self) {
+        Self::record(&mut self.truncated, "truncated_texture", None);
+    }
 }
 
 type BuiltPassBinding = (
@@ -610,6 +644,7 @@ impl GpuCache {
             default_wrap_sampler,
             total_tex_bytes: 0,
             skipped_materials: Vec::new(),
+            texture_fallbacks: TextureFallbacks::default(),
             prefetched_mtrls: HashMap::new(),
             use_gen: 0,
             model_last_used: HashMap::new(),
@@ -811,19 +846,17 @@ impl GpuCache {
                     self.textures.insert(tex_path, srv);
                 }
                 Some(Decoded2dTex::UnsupportedFormat(raw_fmt)) => {
-                    eprintln!(
-                        "[gpu_cache] warning: unsupported TEX format 0x{raw_fmt:X} for {tex_path}"
-                    );
+                    self.texture_fallbacks.unsupported(raw_fmt);
                     self.texture_meta.insert(tex_path.clone(), (0, generation));
                     self.textures.insert(tex_path, self.white_srv.clone());
                 }
                 Some(Decoded2dTex::EmptyMip0) => {
-                    eprintln!("[gpu_cache] warning: empty/truncated mip0 for {tex_path}");
+                    self.texture_fallbacks.truncated();
                     self.texture_meta.insert(tex_path.clone(), (0, generation));
                     self.textures.insert(tex_path, self.white_srv.clone());
                 }
                 None => {
-                    eprintln!("[gpu_cache] warning: missing texture {tex_path}, using fallback");
+                    self.texture_fallbacks.missing();
                     self.texture_meta.insert(tex_path.clone(), (0, generation));
                     self.textures.insert(tex_path, self.white_srv.clone());
                 }
@@ -1378,7 +1411,7 @@ impl GpuCache {
         }
 
         let Some(bytes) = assets.try_read_uncached(tex_path) else {
-            eprintln!("[gpu_cache] warning: missing texture {tex_path}, using fallback");
+            self.texture_fallbacks.missing();
             self.texture_meta
                 .insert(tex_path.to_string(), (0, generation));
             self.textures
@@ -1394,9 +1427,7 @@ impl GpuCache {
                 Ok(srv)
             }
             Decoded2dTex::UnsupportedFormat(raw_fmt) => {
-                eprintln!(
-                    "[gpu_cache] warning: unsupported TEX format 0x{raw_fmt:X} for {tex_path}"
-                );
+                self.texture_fallbacks.unsupported(raw_fmt);
                 self.texture_meta
                     .insert(tex_path.to_string(), (0, generation));
                 self.textures
@@ -1404,7 +1435,7 @@ impl GpuCache {
                 Ok(self.white_srv.clone())
             }
             Decoded2dTex::EmptyMip0 => {
-                eprintln!("[gpu_cache] warning: empty/truncated mip0 for {tex_path}");
+                self.texture_fallbacks.truncated();
                 self.texture_meta
                     .insert(tex_path.to_string(), (0, generation));
                 self.textures

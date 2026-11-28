@@ -115,25 +115,28 @@ impl SceneBuilder<'_> {
             allow_transform: sg.initial_transform_state != TransformState::Stop,
             allow_color: sg.initial_color_state != ColourState::Stop,
         };
-        if let Err(err) = self.instantiate_sgb(
-            &target_sgb,
-            custom,
-            InheritanceContext {
-                parent_world: sg_world,
-                layout_key: ctx.inherited.layout_key_for(obj.instance_id),
-                stain_id: sg_stain_id,
-                default_stain_id: sg_default_stain_id,
-                owner: sg_owner,
-                tag_prefix: &child_tag,
-                depth: depth + 1,
-                parent_anim_chain: &child_chain_owned,
-                parent_root_world: eff_root_world,
-                ctrl_mask: child_ctrl_mask,
-                ..ctx.inherited
-            },
-            nested_overrides.as_ref(),
-        ) {
-            eprintln!("[scene] warning: missing/bad child SGB {target_sgb}: {err:#}");
+        if self
+            .instantiate_sgb(
+                &target_sgb,
+                custom,
+                InheritanceContext {
+                    parent_world: sg_world,
+                    layout_key: ctx.inherited.layout_key_for(obj.instance_id),
+                    stain_id: sg_stain_id,
+                    default_stain_id: sg_default_stain_id,
+                    owner: sg_owner,
+                    tag_prefix: &child_tag,
+                    depth: depth + 1,
+                    parent_anim_chain: &child_chain_owned,
+                    parent_root_world: eff_root_world,
+                    ctrl_mask: child_ctrl_mask,
+                    ..ctx.inherited
+                },
+                nested_overrides.as_ref(),
+            )
+            .is_err()
+        {
+            self.skipped_groups += 1;
         }
         Ok(())
     }

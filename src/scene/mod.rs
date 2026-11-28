@@ -14,7 +14,7 @@ pub use sgb as sgb_timeline;
 use std::collections::HashMap;
 use std::path::Path;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use physis::Platform;
 use physis::ReadableFile;
@@ -432,10 +432,12 @@ impl Scene {
     ) -> Result<Self> {
         let mut builder = SceneBuilder::new(assets);
         let (chosen_id, sgb_path) = if let Some(id) = catalog_id {
-            let p = builder
-                .assets
-                .furniture_sgb_path(id)
-                .ok_or_else(|| anyhow!("Furniture catalog_id {} has no SGB path", id))?;
+            let p = builder.assets.furniture_sgb_path(id).ok_or_else(|| {
+                crate::logging::ClassifiedError::new(
+                    "missing_furniture_sgb",
+                    format!("Furniture catalog_id {} has no SGB path", id),
+                )
+            })?;
             (id, p)
         } else if let Some((&id, _)) = builder
             .assets
@@ -449,9 +451,11 @@ impl Scene {
         } else {
             let fallback = "bgcommon/hou/indoor/general/0001/asset/fun_b0_m0001.sgb".to_string();
             if builder.assets.try_read_bytes(&fallback).is_none() {
-                return Err(anyhow!(
-                    "Could not locate default table SGB {fallback} in SqPack"
-                ));
+                return Err(crate::logging::ClassifiedError::new(
+                    "missing_furniture_sgb",
+                    format!("Could not locate default table SGB {fallback} in SqPack"),
+                )
+                .into());
             }
             (0, fallback)
         };
@@ -730,7 +734,12 @@ pub(super) fn load_territory_lgb_bytes(
         .territory_bg
         .get(&territory_id)
         .cloned()
-        .ok_or_else(|| anyhow!("Territory {territory_id} has no Bg entry"))?;
+        .ok_or_else(|| {
+            crate::logging::ClassifiedError::new(
+                "missing_territory_background",
+                format!("Territory {territory_id} has no Bg entry"),
+            )
+        })?;
 
     let lgb_path = format!(
         "bg/{}/bg.lgb",
@@ -742,7 +751,11 @@ pub(super) fn load_territory_lgb_bytes(
     let lgb_bytes = assets
         .read_bytes(&lgb_path)
         .with_context(|| format!("Failed reading territory LGB {lgb_path}"))?;
-    let lgb = Lgb::from_existing(Platform::Win32, &lgb_bytes)
-        .map_err(|e| anyhow!("Failed parsing LGB {lgb_path}: {e:?}"))?;
+    let lgb = Lgb::from_existing(Platform::Win32, &lgb_bytes).map_err(|e| {
+        crate::logging::ClassifiedError::new(
+            "invalid_territory_lgb",
+            format!("Failed parsing LGB {lgb_path}: {e:?}"),
+        )
+    })?;
     Ok((bg_name, lgb_path, lgb_bytes, lgb))
 }

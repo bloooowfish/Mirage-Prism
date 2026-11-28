@@ -20,6 +20,7 @@ mod picking;
 mod preset_repo;
 mod preset_schema;
 pub(crate) mod regressions;
+mod runtime_diagnostics;
 mod sgb;
 mod sgb_directory;
 mod sgb_events;

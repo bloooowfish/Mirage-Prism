@@ -374,10 +374,17 @@ pub enum CatalogLoadState {
     Failed(String),
 }
 
+struct LoadedCatalog {
+    catalog: Arc<HousingCatalog>,
+    elapsed: std::time::Duration,
+    extra_clients: usize,
+    requested_lang: Option<ExhLang>,
+}
+
 /// Asynchronous background loader for `HousingCatalog`, keeping startup and View mode zero-cost.
 pub struct CatalogLoader {
     state: CatalogLoadState,
-    rx: Option<Receiver<Result<Arc<HousingCatalog>, String>>>,
+    rx: Option<Receiver<Result<LoadedCatalog>>>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -426,10 +433,15 @@ impl CatalogLoader {
         let handle = std::thread::Builder::new()
             .name("catalog-loader".to_owned())
             .spawn(move || {
+                let started = std::time::Instant::now();
                 let res =
                     HousingCatalog::build_from_sqpack_with_extras(&fast, &extras, requested_lang)
-                        .map(Arc::new)
-                        .map_err(|err| format!("{err:#}"));
+                        .map(|catalog| LoadedCatalog {
+                            catalog: Arc::new(catalog),
+                            elapsed: started.elapsed(),
+                            extra_clients: extras.len(),
+                            requested_lang,
+                        });
                 let _ = tx.send(res);
             });
         match handle {
@@ -439,6 +451,7 @@ impl CatalogLoader {
                 self.state = CatalogLoadState::Loading { requested_lang };
             }
             Err(err) => {
+                tracing::error!(target: "mirage_prism::catalog", os_error = err.raw_os_error(), "Failed to start catalog worker");
                 self.rx = None;
                 self.worker = None;
                 self.state = CatalogLoadState::Failed(format!(
@@ -453,7 +466,17 @@ impl CatalogLoader {
             return &self.state;
         };
         match rx.try_recv() {
-            Ok(Ok(catalog)) => {
+            Ok(Ok(loaded)) => {
+                let catalog = loaded.catalog;
+                let requested_lang = loaded.requested_lang;
+                tracing::info!(target: "mirage_prism::catalog", language = catalog.language_code(),
+                    requested_language = requested_lang.map(ExhLang::code), extra_clients = loaded.extra_clients,
+                    furniture_count = catalog.furniture.len(), elapsed_ms = loaded.elapsed.as_millis() as u64,
+                    "Catalog loaded");
+                if requested_lang.is_some_and(|lang| lang != catalog.active_lang) {
+                    tracing::warn!(target: "mirage_prism::catalog", language = catalog.language_code(),
+                        requested_language = requested_lang.map(ExhLang::code), "Using fallback catalog language");
+                }
                 self.state = CatalogLoadState::Ready(catalog);
                 self.rx = None;
                 if let Some(handle) = self.worker.take() {
@@ -461,13 +484,15 @@ impl CatalogLoader {
                 }
             }
             Ok(Err(err)) => {
-                self.state = CatalogLoadState::Failed(err);
+                tracing::error!(target: "mirage_prism::catalog", error_kind = crate::logging::error_kind(&err), "Catalog load failed");
+                self.state = CatalogLoadState::Failed(format!("{err:#}"));
                 self.rx = None;
                 if let Some(handle) = self.worker.take() {
                     let _ = handle.join();
                 }
             }
             Err(TryRecvError::Disconnected) => {
+                tracing::error!(target: "mirage_prism::catalog", "Catalog worker disconnected");
                 self.state = CatalogLoadState::Failed(
                     "Catalog loader worker terminated unexpectedly".to_owned(),
                 );

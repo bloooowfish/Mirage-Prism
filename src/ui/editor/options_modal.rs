@@ -1177,6 +1177,67 @@ fn draw_interface_tab(
     draw_game_install_card(ui, state, args.actions, lang);
     draw_scale_and_font_card(ui, state, data, args, lang);
     draw_placement_validation_card(ui, data, args.actions, lang);
+    draw_diagnostics_card(ui, state, args.actions, lang);
+}
+
+fn draw_diagnostics_card(
+    ui: &mut egui::Ui,
+    state: &EditorUiState,
+    actions: &mut UiActions,
+    lang: UiLanguage,
+) {
+    draw_options_section(
+        ui,
+        lang.pick("진단 로그", "Diagnostic logs", "診断ログ"),
+        None,
+        |ui| {
+            let directory = crate::logging::log_dir();
+            let button = theme::toned_button(
+                ui,
+                lang.pick("로그 폴더 열기", "Open logs folder", "ログフォルダーを開く"),
+                ButtonTone::Secondary,
+                false,
+                directory.is_some(),
+            );
+            if let Some(path) = directory {
+                if button.on_hover_text(path.display().to_string()).clicked() {
+                    actions
+                        .editor_commands
+                        .push(EditorUiCommand::OpenLogsFolder);
+                }
+            } else {
+                ui.label(lang.pick(
+                    "이번 실행에서는 로그 파일을 저장할 수 없습니다.",
+                    "File logging is unavailable for this session.",
+                    "このセッションではログファイルを保存できません。",
+                ));
+            }
+
+            let mut verbose = state.verbose_logging;
+            if ui
+                .checkbox(
+                    &mut verbose,
+                    lang.pick(
+                        "상세 로그 (다음 실행부터)",
+                        "Verbose logs (next launch)",
+                        "詳細ログ（次回起動時から）",
+                    ),
+                )
+                .changed()
+            {
+                actions
+                    .editor_commands
+                    .push(EditorUiCommand::SetVerboseLogging(verbose));
+            }
+            if crate::logging::env_filter_active() {
+                ui.label(lang.pick(
+                    "MIRAGE_PRISM_LOG 환경 변수로 로그 수준을 지정했습니다.",
+                    "MIRAGE_PRISM_LOG overrides the saved log level.",
+                    "ログレベルは環境変数 MIRAGE_PRISM_LOG の指定が優先されます。",
+                ));
+            }
+        },
+    );
 }
 
 fn draw_game_install_card(

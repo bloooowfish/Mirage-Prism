@@ -120,7 +120,11 @@ fn le_u16(b: &[u8], off: usize) -> Result<u16> {
 
 pub fn parse_exh(bytes: &[u8]) -> Result<ExhHeaderInfo> {
     if bytes.len() < 0x20 || &bytes[0..4] != b"EXHF" {
-        bail!("Invalid EXHF header");
+        return Err(crate::logging::ClassifiedError::new(
+            "invalid_exh_header",
+            "Invalid EXHF header",
+        )
+        .into());
     }
     let row_size = be_u16(bytes, 0x06)?;
     let col_cnt = usize::from(be_u16(bytes, 0x08)?);
@@ -343,7 +347,9 @@ pub fn iter_exd_page_rows(
         );
     }
     if page.len() < 0x20 || &page[0..4] != b"EXDF" {
-        bail!("Invalid EXDF page");
+        return Err(
+            crate::logging::ClassifiedError::new("invalid_exd_page", "Invalid EXDF page").into(),
+        );
     }
     let offset_table_bytes = usize::try_from(be_u32(page, 0x08)?)?;
     let mut off = 0x20usize;

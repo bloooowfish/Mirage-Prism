@@ -71,6 +71,28 @@ fn estate_json_fixture(changes: &str) -> Fixture {
 }
 
 #[test]
+fn sqlite_diagnostics_distinguish_invalid_file_schema_and_missing_database() {
+    let fixture = Fixture::from_sql("CREATE TABLE unrelated(value TEXT)");
+    let err = load_estate(&fixture.0, 42).unwrap_err();
+    assert_eq!(crate::logging::error_kind(&err), "sqlite_prepare_error");
+    assert!(err.to_string().contains("no such table"));
+    std::fs::write(&fixture.0, b"this is not a SQLite database").unwrap();
+    let err = load_estate(&fixture.0, 42).unwrap_err();
+    assert_eq!(crate::logging::error_kind(&err), "sqlite_not_database");
+    assert!(err.to_string().contains("rc=26"));
+    std::fs::remove_file(&fixture.0).unwrap();
+    let err = load_estate(&fixture.0, 42).unwrap_err();
+    assert_eq!(crate::logging::error_kind(&err), "sqlite_cannot_open");
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "Failed to open world.db read-only (rc=14): {}",
+            fixture.0.display()
+        )
+    );
+}
+
+#[test]
 fn estate_json_empty_forms_preserve_field_defaults() {
     for value in [
         "NULL", "''", "' \t '", "'null'", "'{}'", "' { } '", "'\"\"'",

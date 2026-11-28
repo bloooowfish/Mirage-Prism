@@ -722,7 +722,7 @@ impl EditorRuntime {
         let applied = match &target {
             PlacementTarget::Design(design) => {
                 if let Err(err) = design.require_scope(scope) {
-                    eprintln!("[mirage-prism] design scope check failed: {err:#}");
+                    tracing::warn!(target: "mirage_prism::editor::commands", operation = "design_scope", error_kind = crate::logging::error_kind(&err), "Design scope rejected");
                     self.show_warning_toast(super::commands::design_zone_mismatch_toast(
                         self.ui_state.ui_lang,
                     ));

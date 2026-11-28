@@ -1492,7 +1492,9 @@ impl NativeApricotShaders {
             Ok(pair) => Some(pair),
             Err(err) => {
                 self.runtime_failures.insert((kind, request));
-                eprintln!("[mirage-prism] skipping {kind:?} VFX variant {request:?}: {err:#}");
+                tracing::warn!(target: "mirage_prism::renderer::d3d11",
+                    count = self.runtime_failures.len(), error_kind = crate::logging::error_kind(&err),
+                    "Skipping unavailable VFX shader variant");
                 None
             }
         }

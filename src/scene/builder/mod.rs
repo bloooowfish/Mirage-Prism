@@ -34,6 +34,7 @@ use physis::lgb::Lgb;
 use physis::sgb::Sgb;
 use physis::{Platform, ReadableFile};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::time::Instant;
 
 struct CachedSgb {
     sgb: Sgb,
@@ -95,6 +96,11 @@ impl MetaCacheRef<'_> {
 }
 
 pub(super) struct SceneBuilder<'a> {
+    started: Instant,
+    pub(super) skipped_groups: usize,
+    missing_models: usize,
+    missing_furniture: usize,
+    invalid_transforms: usize,
     pub assets: &'a mut GameAssets,
     pub draw_items: Vec<DrawItem>,
     pub point_lights: Vec<SceneLight>,
@@ -119,6 +125,11 @@ pub(super) struct SceneBuilder<'a> {
 impl<'a> SceneBuilder<'a> {
     pub(super) fn new(assets: &'a mut GameAssets) -> Self {
         Self {
+            started: Instant::now(),
+            skipped_groups: 0,
+            missing_models: 0,
+            missing_furniture: 0,
+            invalid_transforms: 0,
             assets,
             draw_items: Vec::new(),
             point_lights: Vec::new(),
@@ -147,6 +158,11 @@ impl<'a> SceneBuilder<'a> {
         mdl_meta_cache: &'a mut HashMap<String, MdlQuickMeta>,
     ) -> Self {
         Self {
+            started: Instant::now(),
+            skipped_groups: 0,
+            missing_models: 0,
+            missing_furniture: 0,
+            invalid_transforms: 0,
             assets,
             draw_items: Vec::new(),
             point_lights: Vec::new(),
@@ -169,7 +185,23 @@ impl<'a> SceneBuilder<'a> {
         }
     }
 
+    fn report_omissions(&self) {
+        if self.skipped_groups
+            + self.missing_models
+            + self.missing_furniture
+            + self.invalid_transforms
+            + self.missing_owners.len()
+            > 0
+        {
+            tracing::warn!(target: "mirage_prism::scene",
+                skipped_groups = self.skipped_groups, missing_models = self.missing_models,
+                missing_furniture = self.missing_furniture, placeholders = self.missing_owners.len(),
+                invalid_transforms = self.invalid_transforms, "Scene built with missing components");
+        }
+    }
+
     fn finish_single(self) -> SingleObjectScene {
+        self.report_omissions();
         let (bounds_min, bounds_max) = if self.bounds_min.x.is_finite() {
             (self.bounds_min, self.bounds_max)
         } else {
@@ -250,6 +282,12 @@ impl<'a> SceneBuilder<'a> {
             unique_mdls.into_iter().collect(),
             unique_mtrl_variants.into_iter().collect(),
         );
+        self.report_omissions();
+        tracing::info!(target: "mirage_prism::scene",
+            territory = territory_id, objects = self.owner_worlds.len(),
+            draws = self.draw_items.len(), lights = self.point_lights.len(),
+            effects = self.vfx_instances.len(), elapsed_ms = self.started.elapsed().as_millis() as u64,
+            "Scene build completed");
         let mut shell_collision = self.shell_collision;
         shell_collision.refresh_bounds();
         Scene {
@@ -432,10 +470,7 @@ impl<'a> SceneBuilder<'a> {
     pub(super) fn load_furniture(&mut self, rows: &[FurnitureRow], sgb_state: u8) -> Result<()> {
         for (idx, row) in rows.iter().enumerate() {
             let Some(entry) = self.assets.furniture.get(&row.catalog_id) else {
-                eprintln!(
-                    "[scene] warning: furniture slot={} item={} catalog={} has no SGB path",
-                    row.slot, row.item_id, row.catalog_id
-                );
+                self.missing_furniture += 1;
                 continue;
             };
             // The permit SGB is a placement proxy. Its employment NPC is a separate actor.
@@ -453,11 +488,11 @@ impl<'a> SceneBuilder<'a> {
             root_ctx.owner = owner;
             self.owner_worlds.insert(owner, world);
 
-            if let Err(err) = self.instantiate_sgb(&sgb_path, &mut custom, root_ctx, None) {
-                eprintln!(
-                    "[scene] warning: failed furniture {} ({sgb_path}): {err:#}",
-                    row.item_id
-                );
+            if self
+                .instantiate_sgb(&sgb_path, &mut custom, root_ctx, None)
+                .is_err()
+            {
+                self.skipped_groups += 1;
             }
         }
         Ok(())

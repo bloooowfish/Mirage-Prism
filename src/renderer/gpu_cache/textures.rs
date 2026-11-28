@@ -298,13 +298,7 @@ pub fn load_multi_cubemap_array_srv(
     let loaded: Vec<Option<CubeViews>> = if paths.len() <= 1 {
         paths
             .iter()
-            .map(|path| match load_cubemap_array_srv(device, assets, path) {
-                Ok(views) => Some(views),
-                Err(err) => {
-                    eprintln!("[renderer] warning: skipping cubemap {path}: {err:#}");
-                    None
-                }
-            })
+            .map(|path| load_cubemap_array_srv(device, assets, path).ok())
             .collect()
     } else {
         let fast = assets.fast_sqpack();
@@ -331,18 +325,13 @@ pub fn load_multi_cubemap_array_srv(
                 })
                 .collect()
         });
-        paths
-            .iter()
-            .zip(results)
-            .map(|(path, res)| match res {
-                Ok(views) => Some(views),
-                Err(err) => {
-                    eprintln!("[renderer] warning: skipping cubemap {path}: {err:#}");
-                    None
-                }
-            })
-            .collect()
+        results.into_iter().map(Result::ok).collect()
     };
+    let missing = loaded.iter().filter(|views| views.is_none()).count();
+    if missing > 0 {
+        tracing::warn!(target: "mirage_prism::renderer::d3d11",
+            missing, total = paths.len(), "Scene cubemaps could not be loaded");
+    }
     assemble_cube_views(device, ctx, assets, linear_clamp, loaded)
 }
 
@@ -375,7 +364,8 @@ fn assemble_cube_views(
     match pack_cube_array(device, ctx, assets, linear_clamp, &cubes) {
         Ok(array) => Ok((array, primary_cube, plan)),
         Err(err) => {
-            eprintln!("[renderer] warning: cubemap array unavailable, using primary map: {err:#}");
+            tracing::warn!(target: "mirage_prism::renderer::d3d11",
+                error_kind = crate::logging::error_kind(&err), "Using primary cubemap after array failure");
             let primary_plan =
                 EnvSlicePlan::from_loaded((0..path_count).map(|i| Some(i) == first_index));
             Ok((primary_array, primary_cube, primary_plan))

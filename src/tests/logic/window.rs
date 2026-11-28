@@ -292,6 +292,9 @@ fn app_settings_defaults_and_json_roundtrip() {
     assert_eq!(defaults.interface.game_language, None);
     assert_eq!(defaults.interface.ui_scale_override, None);
     assert!(defaults.interface.show_validation_highlights);
+    assert!(!defaults.interface.verbose_logging);
+    let old: InterfaceSettings = serde_json::from_str(r#"{"font_size_px":14.0}"#).unwrap();
+    assert!(!old.verbose_logging);
     assert_eq!(defaults.camera.wheel_mode, WheelMode::FlySpeed);
     assert_eq!(defaults.camera.hfov_deg, None);
     assert_eq!(
@@ -340,6 +343,7 @@ fn app_settings_defaults_and_json_roundtrip() {
             favorite_furniture: FurnitureFavorites::from_legacy(vec![101, 202]),
             show_validation_highlights: false,
             auto_attach_wall_mounted: false,
+            verbose_logging: true,
         },
         camera: CameraSettings {
             move_speed: 12.5,
@@ -412,6 +416,7 @@ fn app_settings_sanitizes_out_of_bounds_nan_and_duplicate_values() {
             },
             show_validation_highlights: false,
             auto_attach_wall_mounted: true,
+            verbose_logging: true,
         },
         camera: CameraSettings {
             move_speed: f32::NAN,

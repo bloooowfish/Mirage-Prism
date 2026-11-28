@@ -16,7 +16,7 @@ pub(super) struct PendingPreset {
 #[derive(Debug)]
 enum TakeReadyError {
     OriginChanged,
-    CatalogFailed(String),
+    CatalogFailed,
 }
 
 fn pending_error_toast(lang: UiLanguage, err: &TakeReadyError) -> &'static str {
@@ -26,7 +26,7 @@ fn pending_error_toast(lang: UiLanguage, err: &TakeReadyError) -> &'static str {
             "Cancelled loading because the active preset changed.",
             "編集中のプリセットが変更されたため、読み込みを中止しました。",
         ),
-        TakeReadyError::CatalogFailed(_) => lang.pick(
+        TakeReadyError::CatalogFailed => lang.pick(
             "카탈로그를 불러올 수 없어 프리셋을 열지 못했습니다.",
             "Could not open the preset because the catalog failed to load.",
             "カタログを読み込めないため、プリセットを開けませんでした。",
@@ -52,10 +52,9 @@ fn take_ready(
         CatalogLoadState::Ready(ready) if installed.is_some_and(|cat| Arc::ptr_eq(ready, cat)) => {
             Ok(slot.take())
         }
-        CatalogLoadState::Failed(reason) => {
-            let reason = reason.clone();
+        CatalogLoadState::Failed(_) => {
             *slot = None;
-            Err(TakeReadyError::CatalogFailed(reason))
+            Err(TakeReadyError::CatalogFailed)
         }
         _ => Ok(None),
     }
@@ -87,7 +86,7 @@ impl EditorRuntime {
         self.pending_preset = None;
         match PresetInput::read(path) {
             Err(err) => {
-                eprintln!("[mirage-prism] preset read failed: {err:#}");
+                crate::logging::report_input_error("preset_read", &err);
                 self.show_warning_toast(self.ui_state.ui_lang.pick(
                     "프리셋 파일을 읽지 못했습니다.",
                     "Failed to read preset file.",
@@ -125,8 +124,8 @@ impl EditorRuntime {
             Ok(Some(request)) => self.finish_preset(request.source, request.import_at, env),
             Ok(None) => {}
             Err(err) => {
-                if let TakeReadyError::CatalogFailed(reason) = &err {
-                    eprintln!("[mirage-prism] catalog load failed while opening preset: {reason}");
+                if matches!(err, TakeReadyError::CatalogFailed) {
+                    tracing::warn!(target: "mirage_prism::editor::io", operation = "preset_resolve", error_kind = "catalog_unavailable", "Unable to load preset");
                 }
                 self.show_warning_toast(pending_error_toast(self.ui_state.ui_lang, &err));
             }
@@ -141,10 +140,11 @@ impl EditorRuntime {
     ) {
         match source.resolve(self.catalog.as_deref()) {
             Ok(doc) => {
+                tracing::info!(target: "mirage_prism::editor::io", operation = "preset_resolve", "Preset decoded");
                 self.activate_preset(doc, true, import_at, env);
             }
             Err(err) => {
-                eprintln!("[mirage-prism] preset resolve failed: {err:#}");
+                crate::logging::report_input_error("preset_resolve", &err);
                 self.show_warning_toast(self.ui_state.ui_lang.pick(
                     "프리셋을 불러오지 못했습니다.",
                     "Failed to load preset.",
@@ -231,7 +231,7 @@ mod tests {
     #[test]
     fn pending_error_toast_localizes_all_variants_without_leaking_internal_reason() {
         let origin_err = TakeReadyError::OriginChanged;
-        let catalog_err = TakeReadyError::CatalogFailed("raw internal sqpack trace".into());
+        let catalog_err = TakeReadyError::CatalogFailed;
         for lang in UiLanguage::ALL {
             let origin_msg = pending_error_toast(lang, &origin_err);
             let catalog_msg = pending_error_toast(lang, &catalog_err);

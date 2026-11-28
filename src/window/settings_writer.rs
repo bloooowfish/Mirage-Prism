@@ -21,6 +21,10 @@ impl SettingsWriter {
         }
     }
 
+    pub(super) fn retry_pending(&self) -> bool {
+        self.retry_after.is_some()
+    }
+
     pub(crate) fn flush(
         &mut self,
         settings: &AppSettings,

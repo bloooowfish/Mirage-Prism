@@ -86,7 +86,7 @@ pub use types::{RETAIL_SHADOW_BIAS_PARAM, env_light_level_scale};
 
 use std::time::Instant;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use bytemuck::cast_slice;
 use glam::{Mat4, Vec3};
 use windows::Win32::Foundation::{HMODULE, HWND};
@@ -216,7 +216,9 @@ fn load_scene_cubemaps(
     match load_multi_cubemap_array_srv(device, ctx, assets, linear_clamp, cube_paths) {
         Ok(result) => Ok(result),
         Err(err) => {
-            eprintln!("[renderer] warning: cubemap load failed ({cube_paths:?}): {err:#}");
+            tracing::warn!(target: "mirage_prism::renderer::d3d11",
+                error_kind = crate::logging::error_kind(&err), probes = cube_paths.len(),
+                "Falling back to black scene cubemap");
             let (arr_srv, cube_srv) = create_black_cube_array_srv(device)?;
             Ok((arr_srv, cube_srv, gpu_cache::EnvSlicePlan::default()))
         }
@@ -271,11 +273,14 @@ impl Renderer {
         let height = height.max(64);
         let mut load_timer = LoadTimer::start();
 
-        let gpu_targets = GpuDeviceAndTargets::new(hwnd, width, height)?;
+        let gpu_targets = crate::logging::operation("device_create", || {
+            GpuDeviceAndTargets::new(hwnd, width, height)
+        })?;
         load_timer.profile_mut().gpu_device_ms = load_timer.lap();
         let device = gpu_targets.device.clone();
         let ctx = gpu_targets.ctx.clone();
-        let mut shaders = ShaderCache::new(&device)?;
+        let mut shaders =
+            crate::logging::operation("shader_initialize", || ShaderCache::new(&device))?;
         load_timer.profile_mut().shaders_hlsl_ms = load_timer.lap();
         let mut gpu = GpuCache::new(&device)?;
         load_timer.profile_mut().gpu_cache_ms = load_timer.lap();
@@ -371,6 +376,7 @@ impl Renderer {
         let gpu_sync = gpu_wait::FrameGpuSync::new(&device, &ctx);
         load_timer.profile_mut().hiz_scratch_ms = load_timer.lap();
         let load_profile = load_timer.finish();
+        load_profile.log_initialization(&stats);
         Ok(Self {
             gpu: gpu_targets,
             states,

@@ -201,12 +201,15 @@ fn prefetch_avfx_assets(
     results.sort_by_key(|(idx, _, _)| *idx);
 
     let mut avfx_cache = HashMap::with_capacity(results.len());
+    let mut link_warning_count = 0;
     for (_, path, res) in results {
         let cached = res?;
-        for warning in &cached.parsed.link_warnings {
-            eprintln!("[avfx] {path}: {warning}");
-        }
+        link_warning_count += cached.parsed.link_warnings.len();
         avfx_cache.insert(path, cached);
+    }
+    if link_warning_count > 0 {
+        tracing::warn!(target: "mirage_prism::renderer::d3d11",
+            count = link_warning_count, "AVFX resources have unresolved links");
     }
     Ok(avfx_cache)
 }

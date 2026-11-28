@@ -350,11 +350,7 @@ fn load_ward_lgb_props(
                             ) {
                                 Ok(draws) if draws > 0 => empty_neighbor_plots_loaded += 1,
                                 Ok(_) => {}
-                                Err(err) => {
-                                    eprintln!(
-                                        "[ward] warning: empty plot ground {raw_sgb}: {err:#}"
-                                    );
-                                }
+                                Err(_) => builder.skipped_groups += 1,
                             }
                         }
                         continue;
@@ -366,13 +362,16 @@ fn load_ward_lgb_props(
                     let mut inherited =
                         InheritanceContext::exterior_part(world, 0, SceneOwner::Shell, layer_name);
                     inherited.collect_collision = false;
-                    if let Err(err) = builder.instantiate_sgb(
-                        &raw_sgb,
-                        custom,
-                        inherited,
-                        sg_overrides.get(&obj.instance_id),
-                    ) {
-                        eprintln!("[ward] warning: shared group {raw_sgb}: {err:#}");
+                    if builder
+                        .instantiate_sgb(
+                            &raw_sgb,
+                            custom,
+                            inherited,
+                            sg_overrides.get(&obj.instance_id),
+                        )
+                        .is_err()
+                    {
+                        builder.skipped_groups += 1;
                     }
                     continue;
                 }

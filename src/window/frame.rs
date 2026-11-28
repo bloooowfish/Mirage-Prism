@@ -85,7 +85,9 @@ pub(super) fn save_requested(state: &mut WindowState, renderer: &Renderer, scree
                 .debug_compare
                 .capture_ab_pair(dev, renderer, &state.camera, &state.options)
         {
-            eprintln!("[debug-compare] A/B pair capture failed: {err:#}");
+            tracing::error!(target: "mirage_prism::window",
+                operation = "comparison_capture", error_kind = crate::logging::error_kind(&err),
+                "Comparison capture failed");
         }
     }
     if state.screenshot_requested {
@@ -103,7 +105,9 @@ pub(super) fn save_requested(state: &mut WindowState, renderer: &Renderer, scree
         #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
         let out_file = screenshot_dir.join(format!("shot-{ts}.png"));
         if let Err(err) = renderer.save_png(&out_file) {
-            eprintln!("[mirage-prism] screenshot failed: {err:#}");
+            tracing::error!(target: "mirage_prism::window",
+                operation = "screenshot_write", error_kind = crate::logging::error_kind(&err),
+                "Screenshot write failed");
         } else {
             println!("[mirage-prism] saved screenshot: {}", out_file.display());
             #[cfg(any(debug_assertions, feature = "debug-compare"))]

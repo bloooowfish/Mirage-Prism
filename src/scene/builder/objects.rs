@@ -16,25 +16,17 @@ use physis::layer::{
 };
 use std::collections::HashMap;
 
-fn checked_effect_root(
-    ctx: &LayerContext<'_>,
-    obj: &InstanceObject,
-    world: Mat4,
-    root: Option<Mat4>,
-) -> Option<Mat4> {
-    let root = root.unwrap_or(world);
-    if world.is_finite() && root.is_finite() {
-        Some(root)
-    } else {
-        eprintln!(
-            "[scene] non-finite effect transform in {} (instance {}, owner {:?})",
-            ctx.inherited.tag_prefix, obj.instance_id, ctx.inherited.owner
-        );
-        None
-    }
-}
-
 impl SceneBuilder<'_> {
+    fn checked_effect_root(&mut self, world: Mat4, root: Option<Mat4>) -> Option<Mat4> {
+        let root = root.unwrap_or(world);
+        if world.is_finite() && root.is_finite() {
+            Some(root)
+        } else {
+            self.invalid_transforms += 1;
+            None
+        }
+    }
+
     pub(super) fn process_instance(
         &mut self,
         obj: &InstanceObject,
@@ -155,7 +147,7 @@ impl SceneBuilder<'_> {
         }
 
         let Some(meta) = self.ensure_mdl_meta(&mdl_path)? else {
-            eprintln!("[scene] warning: missing MDL {mdl_path}");
+            self.missing_models += 1;
             return Ok(());
         };
 
@@ -477,7 +469,7 @@ impl SceneBuilder<'_> {
             .get(&obj.instance_id)
             .copied()
             .unwrap_or([0; 4]);
-        let Some(root) = checked_effect_root(ctx, obj, eval_world, eff_root_world) else {
+        let Some(root) = self.checked_effect_root(eval_world, eff_root_world) else {
             return Ok(());
         };
         if let Some(mut sl) = convert_light(
@@ -569,7 +561,7 @@ impl SceneBuilder<'_> {
         }
         let raw_path = vfx.asset_path.value.as_str();
         if !raw_path.is_empty() {
-            let Some(root) = checked_effect_root(ctx, obj, eval_world, eff_root_world) else {
+            let Some(root) = self.checked_effect_root(eval_world, eff_root_world) else {
                 return Ok(());
             };
             let pos = (eval_world * Vec4::W).truncate();

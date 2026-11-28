@@ -5,7 +5,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use physis::excel::{Field, Sheet};
 use physis::repository::{Category, Repository};
 use physis::resource::{Resource, SqPackResource};
@@ -759,9 +759,12 @@ impl FastSqPack {
     }
 
     pub fn read_with_pool(&self, path: &str, pool: &mut SqPackReaderPool) -> Result<Vec<u8>> {
-        let loc = self
-            .locate(path)
-            .with_context(|| format!("Failed to locate SqPack file: {path}"))?;
+        let loc = self.locate(path).ok_or_else(|| {
+            crate::logging::ClassifiedError::new(
+                "sqpack_file_not_found",
+                format!("Failed to locate SqPack file: {path}"),
+            )
+        })?;
         self.read_location(&loc, pool)
             .with_context(|| format!("Failed to read SqPack file: {path}"))
     }
@@ -819,8 +822,22 @@ impl GameAssets {
             &resource.repositories,
             resource.platform(),
         ));
-        if !fast.exists("exd/root.exl") {
-            bail!("Invalid FF14 game directory (missing exd/root.exl): {dir_str}");
+        let has_root_excel = fast.exists("exd/root.exl");
+        tracing::debug!(target: "mirage_prism::assets::sqpack",
+            operation = "sqpack_discovery", repositories = resource.repositories.len(),
+            index_buckets = fast.discovered.len(), has_root_excel, "Checked game data indexes");
+        if !has_root_excel {
+            let detail = crate::logging::InputDiagnostic {
+                operation: "game_assets_open",
+                kind: "missing_game_index",
+                field: None,
+                index: None,
+                item_id: None,
+            };
+            return Err(anyhow::Error::msg(crate::logging::InputContext::new(
+                format!("Invalid FF14 game directory (missing exd/root.exl): {dir_str}"),
+                detail,
+            )));
         }
 
         let mut assets = Self {
@@ -848,6 +865,30 @@ impl GameAssets {
 
     pub fn fast_sqpack(&self) -> Arc<FastSqPack> {
         Arc::clone(&self.fast)
+    }
+
+    pub fn log_opened(&mut self, game_dir: &Path) {
+        crate::logging::mark_stage("assets_ready");
+        if !tracing::enabled!(target: "mirage_prism::assets::sqpack", tracing::Level::INFO) {
+            return;
+        }
+        let languages = exd_fast::detect_available_languages(&self.fast, &mut self.reader_pool);
+        let mut version = String::new();
+        let valid_version = File::open(game_dir.join("ffxivgame.ver"))
+            .and_then(|file| file.take(65).read_to_string(&mut version))
+            .is_ok_and(|bytes| bytes < 65)
+            && !version.trim().is_empty()
+            && version
+                .trim()
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b == b'.');
+        tracing::info!(
+            target: "mirage_prism::assets::sqpack",
+            stage = "assets_ready", path = %game_dir.display(),
+            game_version = valid_version.then(|| version.trim()),
+            languages = (!languages.is_empty()).then(|| crate::game_path::format_languages_summary(&languages)).as_deref(),
+            "Primary game assets opened"
+        );
     }
 
     /// Drops the `physis::SqPackResource` Excel reader after startup tables finish loading,
@@ -1017,7 +1058,11 @@ impl GameAssets {
                 .read_excel_sheet(&exh, name, lang)
                 .with_context(|| format!("Failed reading Excel sheet {name}"));
         }
-        bail!("No language pages in Excel sheet {name}")
+        Err(crate::logging::ClassifiedError::new(
+            "missing_sheet_languages",
+            format!("No language pages in Excel sheet {name}"),
+        )
+        .into())
     }
 
     fn load_excel_tables(&mut self) -> Result<()> {

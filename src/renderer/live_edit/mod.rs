@@ -21,6 +21,12 @@ pub(crate) mod test_failures {
     pub(crate) fn fail_next(point: FailurePoint) {
         NEXT.set(Some(point));
     }
+    pub(crate) fn device_lost_error() -> anyhow::Error {
+        super::SceneStateUncertain(windows::core::Error::from_hresult(
+            windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED,
+        ))
+        .into()
+    }
     pub(super) fn check(point: FailurePoint) -> anyhow::Result<()> {
         if NEXT.get() == Some(point) {
             NEXT.set(None);
@@ -79,7 +85,13 @@ impl std::fmt::Display for SceneStateUncertain {
 }
 
 pub(crate) fn is_scene_state_uncertain(error: &anyhow::Error) -> bool {
-    error.is::<SceneStateUncertain>()
+    scene_device_removed_reason(error).is_some()
+}
+
+pub(crate) fn scene_device_removed_reason(error: &anyhow::Error) -> Option<windows::core::HRESULT> {
+    crate::logging::original_error(error)
+        .downcast_ref::<SceneStateUncertain>()
+        .map(|err| err.0.code())
 }
 
 enum PreparedDelta<'a> {

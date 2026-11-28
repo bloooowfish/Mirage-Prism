@@ -30,6 +30,14 @@ pub struct LoadProfile {
 }
 
 impl LoadProfile {
+    pub(super) fn log_initialization(&self, stats: &super::types::RenderStats) {
+        tracing::debug!(target: "mirage_prism::renderer::d3d11", operation = "renderer_initialize",
+            device_ms = self.gpu_device_ms, shader_ms = self.shaders_hlsl_ms,
+            postprocess_ms = self.post_init_ms, vertex_shaders = stats.vs_count,
+            pixel_shaders = stats.ps_count, draw_calls = stats.draw_calls,
+            "Renderer initialization timings");
+    }
+
     pub fn print_report(
         &self,
         assets_ms: f64,

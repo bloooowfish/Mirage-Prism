@@ -371,7 +371,7 @@ fn stage3_failed_atmosphere_edit_keeps_launch_override_and_authored_weather() ->
 #[test]
 fn stage3_device_recovery_builds_new_renderer_and_ui_for_the_same_window_and_revision() -> Result<()>
 {
-    use crate::window::{NativeWindow, SettingsWriter, WindowState, device_recovery};
+    use crate::window::{NativeWindow, SettingsWriter, WindowState};
     assert!(
         game_dir().is_dir(),
         "Missing SqPack fixture: {}",
@@ -419,22 +419,12 @@ fn stage3_device_recovery_builds_new_renderer_and_ui_for_the_same_window_and_rev
             Default::default(),
         )?,
     };
-    let removed = windows::core::Error::from_hresult(
-        windows::Win32::Graphics::Dxgi::DXGI_ERROR_DEVICE_REMOVED,
-    );
-    assert!(!device_recovery::check_frame_result(
-        &mut state,
-        &f.renderer,
-        Err(removed.into())
-    )?);
-    assert!(!state.editor.scene_ready());
-    device_recovery::retry(
+    recovery_diagnostics::exercise_frame_recovery(
         &mut state,
         &window,
         &mut f.renderer,
         &mut f.assets,
-        Instant::now(),
-    );
+    )?;
     assert!(state.editor.scene_ready());
     assert_ne!(&old_device, f.renderer.present_ui_targets().0);
     assert_eq!(state.settings, old_settings);
@@ -459,6 +449,7 @@ fn stage3_device_recovery_builds_new_renderer_and_ui_for_the_same_window_and_rev
     )?;
     f.renderer.present(false)?;
     f.renderer.finish_gpu()?;
+    recovery_diagnostics::check_exit_settings_failure(&mut state, &window)?;
     Ok(())
 }
 
@@ -992,3 +983,6 @@ fn dispatch_routes_keybinds_and_extra_game_dir_commands() -> Result<()> {
     f.renderer.finish_gpu()?;
     Ok(())
 }
+
+#[path = "recovery_diagnostics.rs"]
+mod recovery_diagnostics;
