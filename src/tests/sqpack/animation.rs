@@ -4,10 +4,14 @@ use crate::assets::GameAssets;
 use crate::assets::anim::pap::{BlendHint, PapFile, PapModelType};
 use crate::assets::anim::plt::{PAPLOADTABLE_PATH, PapLoadTable};
 use crate::assets::anim::sklb::{SkeletonAsset, compute_model_matrices};
+use crate::assets::chara::excel::resolve_enpc_appearance;
 use crate::assets::mdl::RawMdl;
 use crate::assets::skeleton::MAX_SKIN_JOINTS;
-use crate::scene::character::pose::{PoseScratch, evaluate_clip_pose};
+use crate::scene::character::pose::{
+    PoseScratch, base_sklb_path_for_char_id, evaluate_clip_pose, resolve_anim_candidates,
+};
 use crate::scene::character::rig::CharacterRig;
+use crate::scene::character::spec::{CharacterAppearanceSpec, HumanAppearanceSpec};
 use crate::tests::fixtures::game_dir;
 
 struct LiveRigCase {
@@ -130,16 +134,35 @@ fn quat_angle_deg(a: Quat, b: Quat) -> f32 {
 fn eval_model_positions(
     rig: &CharacterRig,
     pap_char_id: u32,
+    src_skeleton: Option<&SkeletonAsset>,
     clip: &crate::assets::anim::pap::BoundPapClip,
     time_sec: f32,
     scratch: &mut PoseScratch,
 ) -> (Vec<Vec3>, Vec<Quat>) {
-    evaluate_clip_pose(rig, pap_char_id, clip, time_sec, scratch);
+    evaluate_clip_pose(rig, pap_char_id, src_skeleton, clip, time_sec, scratch);
     let parents: Vec<i16> = rig.base.bones.iter().map(|b| b.parent_index).collect();
     let models = compute_model_matrices(&parents, &scratch.local_mats);
     let positions = models.iter().map(|m| m.w_axis.truncate()).collect();
     let rots = scratch.local_trs.iter().map(|t| t.rotation).collect();
     (positions, rots)
+}
+
+fn load_retarget_source_skel(
+    assets: &mut GameAssets,
+    rig: &CharacterRig,
+    pap_char_id: u32,
+) -> Option<SkeletonAsset> {
+    if pap_char_id == rig.base.character_id {
+        return None;
+    }
+    let src_path = base_sklb_path_for_char_id(pap_char_id)?;
+    let bytes = assets
+        .read_bytes(&src_path)
+        .unwrap_or_else(|e| panic!("read retarget source sklb {src_path}: {e}"));
+    Some(
+        SkeletonAsset::parse_sklb(&bytes)
+            .unwrap_or_else(|e| panic!("parse retarget source sklb {src_path}: {e}")),
+    )
 }
 
 fn resolve_first_existing_pap(assets: &mut GameAssets, candidates: &[String]) -> (String, PapFile) {
@@ -197,6 +220,8 @@ fn verify_live_rig_case(
         );
     }
 
+    let src_skel = load_retarget_source_skel(assets, &rig, pap.source_char_id());
+
     let clip = pap
         .select_resident_idle_clip(None)
         .unwrap_or_else(|| panic!("{}: missing resident idle clip", case.label));
@@ -204,10 +229,18 @@ fn verify_live_rig_case(
     assert_eq!(clip.blend_hint, BlendHint::Normal, "{}", case.label);
     assert!(clip.spline.duration > 0.0, "{}", case.label);
 
-    let (p0, r0) = eval_model_positions(&rig, pap.source_char_id(), clip, 0.0, scratch);
+    let (p0, r0) = eval_model_positions(
+        &rig,
+        pap.source_char_id(),
+        src_skel.as_ref(),
+        clip,
+        0.0,
+        scratch,
+    );
     let (pm, rm) = eval_model_positions(
         &rig,
         pap.source_char_id(),
+        src_skel.as_ref(),
         clip,
         clip.spline.duration * 0.5,
         scratch,
@@ -215,6 +248,7 @@ fn verify_live_rig_case(
     let (pe, re) = eval_model_positions(
         &rig,
         pap.source_char_id(),
+        src_skel.as_ref(),
         clip,
         clip.spline.duration,
         scratch,
@@ -265,7 +299,7 @@ fn verify_live_rig_case(
         assets,
         case,
         &rig,
-        pap.source_char_id(),
+        (pap.source_char_id(), src_skel.as_ref()),
         clip,
         (&p0, &pm),
         scratch,
@@ -277,7 +311,7 @@ fn verify_rig_semantic_invariants(
     assets: &mut GameAssets,
     case: &LiveRigCase,
     rig: &CharacterRig,
-    pap_char_id: u32,
+    (pap_char_id, src_skeleton): (u32, Option<&SkeletonAsset>),
     clip: &crate::assets::anim::pap::BoundPapClip,
     (p0, pm): (&[Vec3], &[Vec3]),
     scratch: &mut PoseScratch,
@@ -331,11 +365,18 @@ fn verify_rig_semantic_invariants(
             );
             let spb = (clip.spline.max_frames_per_block - 1) as f32;
             let seam_t = (spb / (clip.spline.num_frames - 1) as f32) * clip.spline.duration;
-            let (ps_lo, _) =
-                eval_model_positions(rig, pap_char_id, clip, (seam_t - 1e-4).max(0.0), scratch);
+            let (ps_lo, _) = eval_model_positions(
+                rig,
+                pap_char_id,
+                src_skeleton,
+                clip,
+                (seam_t - 1e-4).max(0.0),
+                scratch,
+            );
             let (ps_hi, _) = eval_model_positions(
                 rig,
                 pap_char_id,
+                src_skeleton,
                 clip,
                 (seam_t + 1e-4).min(clip.spline.duration),
                 scratch,
@@ -468,6 +509,7 @@ fn retail_havok_c0101_merged_face_and_hair_extra_sklb_animation() {
     evaluate_clip_pose(
         &rig,
         pap.source_char_id(),
+        None,
         clip,
         clip.spline.duration * 0.5,
         &mut scratch,
@@ -521,4 +563,163 @@ fn retail_havok_c0101_merged_face_and_hair_extra_sklb_animation() {
         diff < 1e-4,
         "Extra face child bone '{face_child}' drifted from j_kao skin transform by {diff}"
     );
+}
+
+struct WaiterPoseCase {
+    label: &'static str,
+    skeleton_id: u16,
+    expected_pap_path: &'static str,
+    min_kao_y: f32,
+    min_hand_dz: f32,
+    hand_y_range: (f32, f32),
+}
+
+fn verify_waiter_pose_case(
+    assets: &mut GameAssets,
+    plt: &PapLoadTable,
+    case: &WaiterPoseCase,
+    scratch: &mut PoseScratch,
+) {
+    let appearance = CharacterAppearanceSpec::Human(HumanAppearanceSpec {
+        skeleton_id: case.skeleton_id,
+        ..HumanAppearanceSpec::default()
+    });
+    let candidates =
+        resolve_anim_candidates(&appearance, Some("event_base/event_base_waiter"), plt);
+    let (resolved_path, pap) = resolve_first_existing_pap(assets, &candidates);
+    assert_eq!(
+        resolved_path, case.expected_pap_path,
+        "{}: unexpected waiter PAP path (candidates={candidates:?})",
+        case.label
+    );
+
+    let sklb_path = base_sklb_path_for_char_id(u32::from(case.skeleton_id)).expect("sklb path");
+    let skel = SkeletonAsset::parse_sklb(
+        &assets
+            .read_bytes(&sklb_path)
+            .unwrap_or_else(|e| panic!("{}: read {sklb_path}: {e}", case.label)),
+    )
+    .unwrap_or_else(|e| panic!("{}: parse {sklb_path}: {e}", case.label));
+    let rig = CharacterRig::new(skel);
+    let src_skel = load_retarget_source_skel(assets, &rig, pap.source_char_id());
+
+    let clip = pap
+        .select_resident_idle_clip(None)
+        .unwrap_or_else(|| panic!("{}: missing waiter clip", case.label));
+    assert_eq!(clip.name, "cbfm_base_waiter", "{}", case.label);
+    assert_eq!(clip.blend_hint, BlendHint::Normal, "{}", case.label);
+
+    let (pos, _) = eval_model_positions(
+        &rig,
+        pap.source_char_id(),
+        src_skel.as_ref(),
+        clip,
+        0.0,
+        scratch,
+    );
+    let hara = bone_pos_by_name(&rig, &pos, "n_hara");
+    let kao = bone_pos_by_name(&rig, &pos, "j_kao");
+    let finger_l = bone_pos_by_name(&rig, &pos, "j_naka_a_l");
+    let finger_r = bone_pos_by_name(&rig, &pos, "j_naka_a_r");
+    let hand_l = bone_pos_by_name(&rig, &pos, "j_te_l");
+    let hand_r = bone_pos_by_name(&rig, &pos, "j_te_r");
+    let foot_l = bone_pos_by_name(&rig, &pos, "j_asi_d_l");
+    let bind_foot_y = rig.base.bones[rig.base.bone_name_to_index["j_asi_d_l"]]
+        .model_bind
+        .w_axis
+        .y;
+
+    let finger_dist = finger_l.distance(finger_r);
+    let mid_hand = (hand_l + hand_r) * 0.5;
+    let hand_dz = mid_hand.z - hara.z;
+    assert!(
+        kao.y >= case.min_kao_y,
+        "{}: height crushed (j_kao.y={:.4}m < {:.4}m)",
+        case.label,
+        kao.y,
+        case.min_kao_y
+    );
+    assert!(
+        finger_dist < 0.08,
+        "{}: hands not clasped in waiter pose (finger_dist={finger_dist:.4}m)",
+        case.label
+    );
+    assert!(
+        hand_dz >= case.min_hand_dz,
+        "{}: clasped hands not in front of torso (dz={hand_dz:.4}m < {:.4}m)",
+        case.label,
+        case.min_hand_dz
+    );
+    assert!(
+        mid_hand.y >= case.hand_y_range.0 && mid_hand.y <= case.hand_y_range.1,
+        "{}: clasped hands outside waist band (y={:.4}m, expected {:?})",
+        case.label,
+        mid_hand.y,
+        case.hand_y_range
+    );
+    assert!(
+        (foot_l.y - bind_foot_y).abs() < 0.03,
+        "{}: foot drifted from ground (anim={:.4}m, bind={:.4}m)",
+        case.label,
+        foot_l.y,
+        bind_foot_y
+    );
+}
+
+#[test]
+fn retail_havok_employment_npc_waiter_pose_and_cross_race_retargeting() {
+    assert!(
+        game_dir().exists(),
+        "Required fixture missing: {}",
+        game_dir().display()
+    );
+    let mut assets = GameAssets::open(game_dir()).expect("open GameAssets");
+
+    // Verify ENpcBase.col[0] (+0xBC) resolves AT[1072] ("event_base/event_base_waiter")
+    for enpc_id in [1_024_567u32, 1_025_034u32] {
+        let resolved = resolve_enpc_appearance(&mut assets, enpc_id)
+            .unwrap_or_else(|e| panic!("resolve ENpcBase {enpc_id}: {e:#}"));
+        assert_eq!(resolved.default_action_timeline, 1072, "ENpcBase {enpc_id}");
+        assert_eq!(
+            resolved.default_idle_timeline_key.as_deref(),
+            Some("event_base/event_base_waiter"),
+            "ENpcBase {enpc_id}"
+        );
+    }
+
+    let plt_bytes = assets
+        .read_bytes(PAPLOADTABLE_PATH)
+        .expect("read paploadtable.plt");
+    let plt = PapLoadTable::parse(&plt_bytes).expect("parse paploadtable.plt");
+    let mut scratch = PoseScratch::new();
+
+    let cases = [
+        WaiterPoseCase {
+            label: "c0801 Miqo'te F direct AT[1072]",
+            skeleton_id: 801,
+            expected_pap_path: "chara/human/c0801/animation/a0001/bt_common/event_base/event_base_waiter.pap",
+            min_kao_y: 1.35,
+            min_hand_dz: 0.12,
+            hand_y_range: (0.95, 1.15),
+        },
+        WaiterPoseCase {
+            label: "c1001 Roegadyn F retargeted <- c0801",
+            skeleton_id: 1001,
+            expected_pap_path: "chara/human/c0801/animation/a0001/bt_common/event_base/event_base_waiter.pap",
+            min_kao_y: 1.70,
+            min_hand_dz: 0.14,
+            hand_y_range: (1.15, 1.45),
+        },
+        WaiterPoseCase {
+            label: "c0501 Elezen M retargeted <- c0101",
+            skeleton_id: 501,
+            expected_pap_path: "chara/human/c0101/animation/a0001/bt_common/event_base/event_base_waiter.pap",
+            min_kao_y: 1.80,
+            min_hand_dz: 0.14,
+            hand_y_range: (1.15, 1.45),
+        },
+    ];
+    for case in &cases {
+        verify_waiter_pose_case(&mut assets, &plt, case, &mut scratch);
+    }
 }

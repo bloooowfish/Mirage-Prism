@@ -1,25 +1,37 @@
-//! Opaque 5-MRT Character G-Buffer submission (`Stencil Ref 0x20`, view-space skinning palette,
-//! `g_ShaderTypeParameter` SPM binding, and dynamic `has_chara_stencil` maintenance).
+//! Opaque 5-MRT Character G-Buffer (`Stencil Ref 0x20`) and retail per-material Character
+//! `PASS_COMPOSITE` (`0x955C0B73`) submission with view-space skinning palettes,
+//! `g_ShaderTypeParameter` SPM binding, and retail `m_CameraLight`.
 
 use anyhow::Result;
 use bytemuck::{bytes_of, cast_slice};
 use glam::{Mat4, Vec3};
+use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
     ID3D11Buffer, ID3D11DepthStencilView, ID3D11DeviceContext, ID3D11RasterizerState,
     ID3D11RenderTargetView, ID3D11ShaderResourceView,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
 
-use super::materials::{CharaCbRole, CharaPsSysSrvRole, CharaVsSrvRole, PreparedCharaMaterial};
+use super::materials::{CharaCbRole, CharaPsSysSrvRole, CharaVsSrvRole, PreparedCharaPassBindings};
 use super::overlay::draw_character_gbuffer_overlays;
 use super::resources::CharaSystemResources;
 use super::{CharacterGpuRuntime, PreparedCharaMeshDraw};
 use crate::renderer::Renderer;
-use crate::renderer::d3d_helpers::update_dynamic_buffer;
+use crate::renderer::d3d_helpers::{unbind_ps_srvs, update_dynamic_buffer};
 use crate::renderer::frame_state::FrameInputs;
+use crate::renderer::params::pack_ambient_param_single;
 use crate::scene::character::material_plan::{
-    CharaDrawStage, InstanceParameterBytes, WorldViewMatrixBytes,
+    CharaDrawStage, DEFAULT_CHARA_LIGHT, InstanceParameterBytes, WorldViewMatrixBytes,
+    compute_camera_light,
 };
+
+/// Screen-space G-Buffer & GTAO SRVs bound only during `PASS_COMPOSITE` (`0x955C0B73`).
+struct CharaCompositeSrvs<'a> {
+    gbuf0: &'a ID3D11ShaderResourceView,
+    gbuf1: &'a ID3D11ShaderResourceView,
+    gbuf2: &'a ID3D11ShaderResourceView,
+    occlusion: &'a ID3D11ShaderResourceView,
+}
 
 /// Borrowed non-character renderer resources needed during character G-Buffer & Forward submission.
 pub(super) struct CharaPassCtx<'a> {
@@ -82,6 +94,7 @@ fn resolve_cb<'a>(
         CharaCbRole::ModelParam => &res.cb_model_param,
         CharaCbRole::ConnectionVertex => &res.cb_conn_vertex,
         CharaCbRole::WorldViewMatrix => &res.cb_world_view,
+        CharaCbRole::SphereMapUnrotateMatrix => &res.cb_sphere_unrotate,
         CharaCbRole::Zero => &res.cb_zero,
     }
 }
@@ -89,10 +102,15 @@ fn resolve_cb<'a>(
 fn bind_stage_cbs(
     pctx: &CharaPassCtx<'_>,
     res: &CharaSystemResources,
-    mat: &PreparedCharaMaterial,
+    mat_cb: &ID3D11Buffer,
+    bindings: &PreparedCharaPassBindings,
     is_vs: bool,
 ) {
-    let entries = if is_vs { &mat.vs_cbs } else { &mat.ps_cbs };
+    let entries = if is_vs {
+        &bindings.vs_cbs
+    } else {
+        &bindings.ps_cbs
+    };
     if entries.is_empty() {
         return;
     }
@@ -101,7 +119,7 @@ fn bind_stage_cbs(
     for &(slot, role) in entries {
         let s = slot as usize;
         if s < slots.len() {
-            slots[s] = Some(resolve_cb(role, pctx, res, &mat.material_cb).clone());
+            slots[s] = Some(resolve_cb(role, pctx, res, mat_cb).clone());
             max_slot = max_slot.max(s + 1);
         }
     }
@@ -121,14 +139,14 @@ fn bind_stage_cbs(
 fn bind_vs_srvs(
     ctx: &ID3D11DeviceContext,
     res: &CharaSystemResources,
-    mat: &PreparedCharaMaterial,
+    bindings: &PreparedCharaPassBindings,
 ) {
-    if mat.vs_srvs.is_empty() {
+    if bindings.vs_srvs.is_empty() {
         return;
     }
     let mut srvs: [Option<ID3D11ShaderResourceView>; 4] = Default::default();
     let mut max_slot = 0usize;
-    for &(slot, role) in &mat.vs_srvs {
+    for &(slot, role) in &bindings.vs_srvs {
         let s = slot as usize;
         if s < srvs.len() {
             let srv = match role {
@@ -148,10 +166,15 @@ fn bind_vs_srvs(
     }
 }
 
-fn bind_ps_srvs_and_samplers(pctx: &CharaPassCtx<'_>, mat: &PreparedCharaMaterial) {
-    if mat.max_srv_slot > 0 {
-        let mut srvs = mat.ps_srvs.clone();
-        for &(slot, role) in &mat.ps_sys_srvs {
+fn bind_ps_srvs_and_samplers(
+    pctx: &CharaPassCtx<'_>,
+    res: &CharaSystemResources,
+    comp_srvs: Option<&CharaCompositeSrvs<'_>>,
+    bindings: &PreparedCharaPassBindings,
+) {
+    if bindings.max_srv_slot > 0 {
+        let mut srvs = bindings.ps_srvs.clone();
+        for &(slot, role) in &bindings.ps_sys_srvs {
             let s = slot as usize;
             if s < srvs.len() {
                 let srv = match role {
@@ -163,26 +186,36 @@ fn bind_ps_srvs_and_samplers(pctx: &CharaPassCtx<'_>, mat: &PreparedCharaMateria
                     CharaPsSysSrvRole::ViewPosition => pctx.view_pos_srv,
                     CharaPsSysSrvRole::LightDiffuse => pctx.light_diff_srv,
                     CharaPsSysSrvRole::LightSpecular => pctx.light_spec_srv,
+                    CharaPsSysSrvRole::GBuffer0 => comp_srvs.map_or(&res.white_srv, |c| c.gbuf0),
+                    CharaPsSysSrvRole::GBuffer1 => comp_srvs.map_or(&res.white_srv, |c| c.gbuf1),
+                    CharaPsSysSrvRole::GBuffer2 => comp_srvs.map_or(&res.white_srv, |c| c.gbuf2),
+                    CharaPsSysSrvRole::Occlusion => {
+                        comp_srvs.map_or(&res.white_srv, |c| c.occlusion)
+                    }
                 };
                 srvs[s] = Some(srv.clone());
             }
         }
-        let n = (mat.max_srv_slot as usize).min(srvs.len());
+        let n = (bindings.max_srv_slot as usize).min(srvs.len());
         // SAFETY: All SRVs in `srvs[..n]` are live COM shader resource views on this device.
         unsafe {
             pctx.ctx.PSSetShaderResources(0, Some(&srvs[..n]));
         }
     }
-    if mat.max_sampler_slot > 0 {
-        let n = (mat.max_sampler_slot as usize).min(mat.ps_samplers.len());
+    if bindings.max_sampler_slot > 0 {
+        let n = (bindings.max_sampler_slot as usize).min(bindings.ps_samplers.len());
         // SAFETY: All samplers in `ps_samplers[..n]` are live COM sampler states on this device.
         unsafe {
-            pctx.ctx.PSSetSamplers(0, Some(&mat.ps_samplers[..n]));
+            pctx.ctx.PSSetSamplers(0, Some(&bindings.ps_samplers[..n]));
         }
     }
 }
 
-fn bind_mesh_streams(ctx: &ID3D11DeviceContext, draw: &PreparedCharaMeshDraw) {
+fn bind_mesh_streams(
+    ctx: &ID3D11DeviceContext,
+    draw: &PreparedCharaMeshDraw,
+    bindings: &PreparedCharaPassBindings,
+) {
     let stream_count = usize::from(draw.vertex_stream_count).clamp(1, 3);
     let mut bufs: [Option<ID3D11Buffer>; 3] = Default::default();
     let mut strides = [0u32; 3];
@@ -195,7 +228,7 @@ fn bind_mesh_streams(ctx: &ID3D11DeviceContext, draw: &PreparedCharaMeshDraw) {
     // SAFETY: `bufs`, `strides`, and `offsets` each have `stream_count` initialized entries and
     // reference the immutable vertex/index buffers retained on `draw`.
     unsafe {
-        ctx.IASetInputLayout(&draw.mat.input_layout);
+        ctx.IASetInputLayout(&bindings.input_layout);
         ctx.IASetVertexBuffers(
             0,
             stream_count as u32,
@@ -212,10 +245,14 @@ fn upload_actor_cbs(
     rt: &CharacterGpuRuntime,
     actor_idx: usize,
     view: Mat4,
+    camera_light: Option<([f32; 4], [f32; 4])>,
 ) -> Result<()> {
     let actor = &rt.actors[actor_idx];
     let view_up = view.transform_vector3(Vec3::Y);
-    let inst = InstanceParameterBytes::default_with_view_up(view_up);
+    let mut inst = InstanceParameterBytes::default_with_view_up(view_up);
+    if let Some((diff_spec, rim)) = camera_light {
+        inst = inst.with_camera_light(diff_spec, rim);
+    }
     update_dynamic_buffer(ctx, &rt.res.cb_instance, bytes_of(&inst))?;
     update_dynamic_buffer(
         ctx,
@@ -245,6 +282,42 @@ fn upload_actor_cbs(
     Ok(())
 }
 
+fn submit_mesh_bindings(
+    pctx: &CharaPassCtx<'_>,
+    res: &CharaSystemResources,
+    comp_srvs: Option<&CharaCompositeSrvs<'_>>,
+    draw: &PreparedCharaMeshDraw,
+    bindings: &PreparedCharaPassBindings,
+    debug_wireframe: bool,
+) -> usize {
+    let rs = if debug_wireframe {
+        pctx.rs_wireframe
+    } else if draw.mat.two_sided {
+        pctx.rs_cull_none
+    } else {
+        pctx.rs_cull_back
+    };
+    bind_mesh_streams(pctx.ctx, draw, bindings);
+    bind_stage_cbs(pctx, res, &draw.mat.material_cb, bindings, true);
+    bind_stage_cbs(pctx, res, &draw.mat.material_cb, bindings, false);
+    bind_vs_srvs(pctx.ctx, res, bindings);
+    bind_ps_srvs_and_samplers(pctx, res, comp_srvs, bindings);
+
+    let mut submitted = 0usize;
+    // SAFETY: Vertex/index buffers, input layout, shaders, CBs, SRVs, samplers, and render targets
+    // are all validly bound above; every index span was validated against the mesh index buffer.
+    unsafe {
+        pctx.ctx.RSSetState(rs);
+        pctx.ctx.VSSetShader(&bindings.vs, None);
+        pctx.ctx.PSSetShader(&bindings.ps, None);
+        for &(start_index, index_count) in &draw.index_spans {
+            pctx.ctx.DrawIndexed(index_count, start_index, 0);
+            submitted += 1;
+        }
+    }
+    submitted
+}
+
 /// Uploads per-actor CBs & per-mesh view-space joint palettes, and submits all draws of `stage`.
 pub(super) fn draw_actor_stage(
     pctx: &CharaPassCtx<'_>,
@@ -255,7 +328,7 @@ pub(super) fn draw_actor_stage(
     prev_view: Mat4,
     debug_wireframe: bool,
 ) -> Result<usize> {
-    upload_actor_cbs(pctx.ctx, rt, actor_idx, view)?;
+    upload_actor_cbs(pctx.ctx, rt, actor_idx, view, None)?;
     let (actor_world, prev_actor_world, draw_count) = {
         let actor = &rt.actors[actor_idx];
         (
@@ -285,29 +358,55 @@ pub(super) fn draw_actor_stage(
         }
 
         let draw = &rt.actors[actor_idx].draws[draw_idx];
-        let rs = if debug_wireframe {
-            pctx.rs_wireframe
-        } else if draw.mat.two_sided {
-            pctx.rs_cull_none
-        } else {
-            pctx.rs_cull_back
-        };
-        bind_mesh_streams(pctx.ctx, draw);
-        bind_stage_cbs(pctx, &rt.res, &draw.mat, true);
-        bind_stage_cbs(pctx, &rt.res, &draw.mat, false);
-        bind_vs_srvs(pctx.ctx, &rt.res, &draw.mat);
-        bind_ps_srvs_and_samplers(pctx, &draw.mat);
+        submitted += submit_mesh_bindings(
+            pctx,
+            &rt.res,
+            None,
+            draw,
+            &draw.mat.primary,
+            debug_wireframe,
+        );
+    }
+    Ok(submitted)
+}
 
-        // SAFETY: Vertex/index buffers, input layout, shaders, CBs, SRVs, samplers, and render targets
-        // are all validly bound above; every index span was validated against the mesh index buffer.
-        unsafe {
-            pctx.ctx.RSSetState(rs);
-            pctx.ctx.VSSetShader(&draw.mat.vs, None);
-            pctx.ctx.PSSetShader(&draw.mat.ps, None);
-            for &(start_index, index_count) in &draw.index_spans {
-                pctx.ctx.DrawIndexed(index_count, start_index, 0);
-                submitted += 1;
-            }
+fn draw_actor_composite(
+    pctx: &CharaPassCtx<'_>,
+    comp_srvs: &CharaCompositeSrvs<'_>,
+    rt: &mut CharacterGpuRuntime,
+    actor_idx: usize,
+    view: Mat4,
+    camera_light: ([f32; 4], [f32; 4]),
+    debug_wireframe: bool,
+) -> Result<usize> {
+    upload_actor_cbs(pctx.ctx, rt, actor_idx, view, Some(camera_light))?;
+    let (actor_world, draw_count) = {
+        let actor = &rt.actors[actor_idx];
+        (actor.scaled_world(), actor.draws.len())
+    };
+    let curr_wv = view * actor_world;
+
+    let mut submitted = 0usize;
+    for draw_idx in 0..draw_count {
+        let draw_meta = &rt.actors[actor_idx].draws[draw_idx];
+        if draw_meta.mat.stage != CharaDrawStage::OpaqueGBuffer || draw_meta.mat.composite.is_none()
+        {
+            continue;
+        }
+        let skinned = draw_meta.skinned;
+        if skinned {
+            rt.pack_draw_joints_single(actor_idx, draw_idx, curr_wv);
+            let curr_bytes: &[u8] = cast_slice(&rt.joint_scratch_curr);
+            update_dynamic_buffer(pctx.ctx, &rt.res.joint_buf_curr, curr_bytes)?;
+        } else {
+            let wv = WorldViewMatrixBytes::from_mats(curr_wv, curr_wv);
+            update_dynamic_buffer(pctx.ctx, &rt.res.cb_world_view, bytes_of(&wv))?;
+        }
+
+        let draw = &rt.actors[actor_idx].draws[draw_idx];
+        if let Some(comp) = &draw.mat.composite {
+            submitted +=
+                submit_mesh_bindings(pctx, &rt.res, Some(comp_srvs), draw, comp, debug_wireframe);
         }
     }
     Ok(submitted)
@@ -417,5 +516,130 @@ impl Renderer {
                 .OMSetDepthStencilState(&self.states.ds_gbuffer, 0x10);
         }
         Ok(opaque_draws + overlay_draws)
+    }
+
+    /// Runs retail per-material Character `PASS_COMPOSITE` (`0x955C0B73`) directly into `hdr_rtv`
+    /// with `DepthFunc = EQUAL` and `Stencil EQUAL 0x20`, replacing `bg_composite` Pass 2 so
+    /// characters receive full Ambient SH, indoor cubemap IBL, GTAO, SphereMap, eye catchlights,
+    /// and retail `m_CameraLight`.
+    pub(in crate::renderer) fn render_character_composite_passes(
+        &mut self,
+        frame: &FrameInputs<'_>,
+        active_occlusion_srv: &ID3D11ShaderResourceView,
+    ) -> Result<usize> {
+        let Some(mut rt) = self.scene_gpu.characters.take() else {
+            return Ok(0);
+        };
+        let res = self.run_character_composite_with_runtime(&mut rt, frame, active_occlusion_srv);
+        self.scene_gpu.characters = Some(rt);
+        res
+    }
+
+    fn run_character_composite_with_runtime(
+        &mut self,
+        rt: &mut CharacterGpuRuntime,
+        frame: &FrameInputs<'_>,
+        active_occlusion_srv: &ID3D11ShaderResourceView,
+    ) -> Result<usize> {
+        let fixed_ambient = self.scene_gpu.env.lvb_environment.map_or(
+            self.scene_gpu.env.is_indoor_housing && frame.eval_env.extra_ambient_intensity > 1e-4,
+            |g| g.fixed_ambient,
+        );
+        let debug_wireframe = frame.options.debug_mode == 7;
+        let comp_srvs = CharaCompositeSrvs {
+            gbuf0: &self.gpu.targets.gbuf_srv[0],
+            gbuf1: &self.gpu.targets.gbuf_srv[1],
+            gbuf2: &self.gpu.targets.gbuf_srv[2],
+            occlusion: active_occlusion_srv,
+        };
+
+        // SAFETY: `hdr_rtv` and `depth_dsv` match in dimensions; `ds_chara_composite` performs
+        // read-only `DepthFunc = EQUAL` and `Stencil EQUAL 0x20` without writing depth or stencil.
+        unsafe {
+            self.gpu.ctx.OMSetRenderTargets(
+                Some(&[Some(self.gpu.targets.hdr_rtv.clone())]),
+                Some(&self.gpu.targets.depth_dsv),
+            );
+            self.gpu
+                .ctx
+                .OMSetBlendState(&self.states.bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
+            self.gpu
+                .ctx
+                .OMSetDepthStencilState(&rt.res.ds_chara_composite, 0x20);
+            self.gpu
+                .ctx
+                .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        }
+        bind_chara_dummy_vbs(
+            &self.gpu.ctx,
+            &self.states.dummy_vb_white,
+            &self.states.dummy_vb_zero,
+        );
+
+        let cb_ambient_actor = rt.res.cb_ambient_actor.clone();
+        let pctx = CharaPassCtx {
+            ctx: &self.gpu.ctx,
+            depth_dsv: &self.gpu.targets.depth_dsv,
+            cb_camera: &self.scratch.cb_camera,
+            cb_common: &self.scratch.cb_common,
+            cb_pbr_common: &self.scratch.cb_pbr_common,
+            cb_ambient_single: &cb_ambient_actor,
+            spm_srv: &self.states.spm_srv,
+            dither_srv: &self.states.sys_tex.dither,
+            reflection_srv: &self.scene_gpu.reflection_srv,
+            reflection_cube_srv: &self.scene_gpu.reflection_cube_srv,
+            hdr_copy_srv: &self.gpu.targets.hdr_copy_srv,
+            view_pos_srv: &self.gpu.targets.view_pos_srv,
+            light_diff_srv: &self.gpu.targets.light_diff_srv,
+            light_spec_srv: &self.gpu.targets.light_spec_srv,
+            rs_cull_back: &self.states.raster.cull_back,
+            rs_cull_none: &self.states.raster.cull_none,
+            rs_wireframe: &self.states.raster.wireframe,
+        };
+
+        let mut total_draws = 0usize;
+        for actor_idx in 0..rt.actors.len() {
+            if !rt.actors[actor_idx].visible {
+                continue;
+            }
+            let actor_pos = rt.actors[actor_idx].world.w_axis.truncate();
+            let env_loc_idx = self.scene_gpu.env.select_env_location_slice(actor_pos) as u32;
+            let phys_slice = self.scene_gpu.reflection_mapping.physical(env_loc_idx);
+            let single_amb = pack_ambient_param_single(
+                &self.scene_gpu.env,
+                frame.eval_env,
+                frame.view,
+                frame.level_scale,
+                self.scene_gpu.has_cubemap,
+                phys_slice,
+            );
+            update_dynamic_buffer(&self.gpu.ctx, &cb_ambient_actor, &single_amb)?;
+            let amb_f32: &[f32] = cast_slice(&single_amb);
+            let amb_color = [amb_f32[12], amb_f32[13], amb_f32[14]];
+            let camera_light = compute_camera_light(
+                DEFAULT_CHARA_LIGHT,
+                amb_color,
+                fixed_ambient,
+                frame.sky_vis,
+                frame.eval_env.ambient_scale.max(0.0),
+            );
+            total_draws += draw_actor_composite(
+                &pctx,
+                &comp_srvs,
+                rt,
+                actor_idx,
+                frame.view,
+                camera_light,
+                debug_wireframe,
+            )?;
+        }
+
+        let empty_vs_srvs: [Option<ID3D11ShaderResourceView>; 4] = Default::default();
+        // SAFETY: Clearing VS SRVs 0..4 and unbinding PS SRVs prevents G-Buffer/AO hazards downstream.
+        unsafe {
+            self.gpu.ctx.VSSetShaderResources(0, Some(&empty_vs_srvs));
+        }
+        unbind_ps_srvs(&self.gpu.ctx);
+        Ok(total_draws)
     }
 }

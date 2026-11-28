@@ -237,6 +237,7 @@ fn run_scene1_c0101_idle_and_shadow(assets: &mut GameAssets, out_dir: &Path) {
             h_c0101,
             &CharacterAnimSpec::LoopClip {
                 pap_path: None,
+                timeline_key: None,
                 clip_name: None,
                 speed: 1.0,
                 phase_offset_sec: 0.0,
@@ -302,6 +303,7 @@ fn run_scene2_nonhuman_idle_trio(assets: &mut GameAssets, out_dir: &Path) {
 
     let idle_anim = CharacterAnimSpec::LoopClip {
         pap_path: None,
+        timeline_key: None,
         clip_name: None,
         speed: 1.0,
         phase_offset_sec: 0.0,

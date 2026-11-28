@@ -93,12 +93,15 @@ pub(super) struct CharaSystemResources {
     pub(super) cb_conn_vertex: ID3D11Buffer,
     pub(super) cb_world_view: ID3D11Buffer,
     pub(super) cb_screen_param: ID3D11Buffer,
+    pub(super) cb_sphere_unrotate: ID3D11Buffer,
+    pub(super) cb_ambient_actor: ID3D11Buffer,
     pub(super) cb_zero: ID3D11Buffer,
     pub(super) joint_buf_curr: ID3D11Buffer,
     pub(super) joint_srv_curr: ID3D11ShaderResourceView,
     pub(super) joint_buf_prev: ID3D11Buffer,
     pub(super) joint_srv_prev: ID3D11ShaderResourceView,
     pub(super) ds_overlay: ID3D11DepthStencilState,
+    pub(super) ds_chara_composite: ID3D11DepthStencilState,
     pub(super) bs_overlay_tattoo: ID3D11BlendState,
     pub(super) bs_overlay_occlusion: ID3D11BlendState,
     pub(super) shadow: CharaShadowShaders,
@@ -388,6 +391,33 @@ fn create_overlay_ds(device: &ID3D11Device) -> Result<ID3D11DepthStencilState> {
     ds.ok_or_else(|| anyhow!("CreateDepthStencilState (chara overlay) null"))
 }
 
+/// Retail per-material `PASS_COMPOSITE` (`0x955C0B73`) depth/stencil state: matches the exact
+/// `PASS_G_OPAQUE` depth (`DepthFunc = EQUAL`, `DepthWrite = ZERO`) and character stencil `0x20`.
+fn create_chara_composite_ds(device: &ID3D11Device) -> Result<ID3D11DepthStencilState> {
+    let op = D3D11_DEPTH_STENCILOP_DESC {
+        StencilFailOp: D3D11_STENCIL_OP_KEEP,
+        StencilDepthFailOp: D3D11_STENCIL_OP_KEEP,
+        StencilPassOp: D3D11_STENCIL_OP_KEEP,
+        StencilFunc: D3D11_COMPARISON_EQUAL,
+    };
+    let desc = D3D11_DEPTH_STENCIL_DESC {
+        DepthEnable: true.into(),
+        DepthWriteMask: D3D11_DEPTH_WRITE_MASK_ZERO,
+        DepthFunc: D3D11_COMPARISON_EQUAL,
+        StencilEnable: true.into(),
+        StencilReadMask: 0xF0,
+        StencilWriteMask: 0xF0,
+        FrontFace: op,
+        BackFace: op,
+    };
+    let mut ds = None;
+    // SAFETY: Descriptor and output slot remain live throughout CreateDepthStencilState.
+    unsafe {
+        device.CreateDepthStencilState(&desc, Some(&mut ds))?;
+    }
+    ds.ok_or_else(|| anyhow!("CreateDepthStencilState (chara composite) null"))
+}
+
 fn create_overlay_tattoo_bs(device: &ID3D11Device) -> Result<ID3D11BlendState> {
     let mut desc = D3D11_BLEND_DESC {
         IndependentBlendEnable: true.into(),
@@ -563,13 +593,15 @@ impl CharaSystemResources {
             .and_then(|b| PapLoadTable::parse(&b).ok());
         let est_tables = CharaAssemblyTables::load(assets);
 
-        let cb_zero = create_immutable_buffer(
-            device,
-            &[0u8; 512],
-            windows::Win32::Graphics::Direct3D11::D3D11_BIND_CONSTANT_BUFFER.0 as u32,
-            0,
-            0,
-        )?;
+        let cb_bind = windows::Win32::Graphics::Direct3D11::D3D11_BIND_CONSTANT_BUFFER.0 as u32;
+        let sphere_unrotate_ident: [[f32; 4]; 3] = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ];
+        let cb_sphere_unrotate =
+            create_immutable_buffer(device, cast_slice(&sphere_unrotate_ident), cb_bind, 0, 0)?;
+        let cb_zero = create_immutable_buffer(device, &[0u8; 512], cb_bind, 0, 0)?;
 
         Ok(Self {
             tile_orb_array,
@@ -590,12 +622,15 @@ impl CharaSystemResources {
             cb_conn_vertex: create_dynamic_cb(device, 16)?,
             cb_world_view: create_dynamic_cb(device, 96)?,
             cb_screen_param: create_dynamic_cb(device, 48)?,
+            cb_sphere_unrotate,
+            cb_ambient_actor: create_dynamic_cb(device, 160)?,
             cb_zero,
             joint_buf_curr,
             joint_srv_curr,
             joint_buf_prev,
             joint_srv_prev,
             ds_overlay: create_overlay_ds(device)?,
+            ds_chara_composite: create_chara_composite_ds(device)?,
             bs_overlay_tattoo: create_overlay_tattoo_bs(device)?,
             bs_overlay_occlusion: create_overlay_occlusion_bs(device)?,
             shadow: CharaShadowShaders::new(device)?,

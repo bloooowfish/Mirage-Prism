@@ -54,11 +54,20 @@ pub struct SkeletonBone {
     pub inv_bind: Mat4,
 }
 
-/// Embedded `hkaSkeletonMapper` simple bone-index mapping (`source_bone -> target_bone`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Single bone-to-bone mapping entry from an embedded Havok `hkaSkeletonMapper`
+/// (`source_bone -> target_bone` plus model-space `aFromBTransform` rotation offset).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SimpleBoneMapping {
+    pub bone_a: u16,
+    pub bone_b: u16,
+    pub a_from_b_rot: Quat,
+}
+
+/// Embedded `hkaSkeletonMapper` simple bone mapping (`source_char_id -> target`).
+#[derive(Clone, Debug, PartialEq)]
 pub struct SkeletonMapper {
     pub source_char_id: u32,
-    pub simple_mappings: Vec<(u16, u16)>,
+    pub simple_mappings: Vec<SimpleBoneMapping>,
 }
 
 /// Parsed `.sklb` skeleton preserving V1/V2/V2.1 connect metadata and embedded `hkaSkeletonMapper`s.
@@ -384,7 +393,23 @@ fn extract_mappers(tagfile: &Tagfile, hdr_mapper_ids: &[u32; 4]) -> Vec<Skeleton
             else {
                 continue;
             };
-            simple_mappings.push((a, b));
+            let a_from_b_rot = entry_obj
+                .get("aFromBTransform")
+                .and_then(HkValue::as_vec_f32)
+                .filter(|v| v.len() >= 8)
+                .map_or(Quat::IDENTITY, |v| {
+                    let q = Quat::from_xyzw(v[4], v[5], v[6], v[7]);
+                    if q.length_squared() > 1e-12 {
+                        q.normalize()
+                    } else {
+                        Quat::IDENTITY
+                    }
+                });
+            simple_mappings.push(SimpleBoneMapping {
+                bone_a: a,
+                bone_b: b,
+                a_from_b_rot,
+            });
         }
         out.push(SkeletonMapper {
             source_char_id,
@@ -624,7 +649,14 @@ mod tests {
         assert_eq!(s2.mappers.len(), 1);
         let mapper = s2.mapper_for_source(101).expect("source 101 mapper");
         assert_eq!(mapper.source_char_id, 101);
-        assert_eq!(mapper.simple_mappings, vec![(0, 1)]);
+        assert_eq!(
+            mapper.simple_mappings,
+            vec![SimpleBoneMapping {
+                bone_a: 0,
+                bone_b: 1,
+                a_from_b_rot: Quat::IDENTITY,
+            }]
+        );
 
         // V2.1 (1031) with multi-anchor connect_bone_ids = [46, 51, 0xFFFF, 0xFFFF]
         let mut v21 = v2.clone();

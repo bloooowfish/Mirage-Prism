@@ -1,4 +1,4 @@
-//! Per-frame character pose evaluation and `.pap` resident idle clip resolution.
+//! Per-frame character pose evaluation and `.pap` resident / `ActionTimeline` clip resolution.
 //! Kept separate from `character/mod.rs` to keep runtime lifecycle and animation evaluation compact.
 
 use std::collections::HashMap;
@@ -10,9 +10,11 @@ use super::LiveCharacterActor;
 use super::resources::CharaSystemResources;
 use crate::assets::GameAssets;
 use crate::assets::anim::pap::PapFile;
+use crate::assets::anim::sklb::SkeletonAsset;
 use crate::renderer::Renderer;
 use crate::scene::character::pose::{
-    PoseScratch, evaluate_clip_pose, resolve_default_idle_candidates, wrap_loop_time,
+    PoseScratch, appearance_base_char_id, base_sklb_path_for_char_id, evaluate_clip_pose,
+    resolve_anim_candidates, wrap_loop_time,
 };
 use crate::scene::character::rig::CharacterRig;
 use crate::scene::character::spec::{CharacterAnimSpec, CharacterAppearanceSpec, CharacterBounds};
@@ -22,6 +24,7 @@ pub(in crate::renderer::character) struct ResolvedCharaClip {
     pub(in crate::renderer::character) pap: Arc<PapFile>,
     pub(in crate::renderer::character) clip_index: usize,
     pub(in crate::renderer::character) pap_char_id: u32,
+    pub(in crate::renderer::character) src_skeleton: Option<SkeletonAsset>,
 }
 
 fn select_clip_index(pap: &PapFile, clip_name: Option<&str>) -> Option<usize> {
@@ -30,39 +33,60 @@ fn select_clip_index(pap: &PapFile, clip_name: Option<&str>) -> Option<usize> {
     pap.clips.iter().position(|c| std::ptr::eq(c, ptr))
 }
 
+fn load_retarget_source_skeleton(
+    assets: &mut GameAssets,
+    res: &mut CharaSystemResources,
+    appearance: &CharacterAppearanceSpec,
+    pap_char_id: u32,
+) -> Option<SkeletonAsset> {
+    if pap_char_id == appearance_base_char_id(appearance) {
+        return None;
+    }
+    let sklb_path = base_sklb_path_for_char_id(pap_char_id)?;
+    res.get_or_load_skeleton(assets, &sklb_path).ok()
+}
+
 pub(in crate::renderer::character) fn resolve_actor_clip(
     assets: &mut GameAssets,
     res: &mut CharaSystemResources,
     appearance: &CharacterAppearanceSpec,
     anim: &CharacterAnimSpec,
 ) -> Option<ResolvedCharaClip> {
-    let (explicit_path, clip_name) = match anim {
+    let (explicit_path, timeline_key, clip_name) = match anim {
         CharacterAnimSpec::BindPose => return None,
         CharacterAnimSpec::LoopClip {
             pap_path,
+            timeline_key,
             clip_name,
             ..
         }
         | CharacterAnimSpec::SampleAt {
             pap_path,
+            timeline_key,
             clip_name,
             ..
-        } => (pap_path.as_deref(), clip_name.as_deref()),
+        } => (
+            pap_path.as_deref(),
+            timeline_key.as_deref(),
+            clip_name.as_deref(),
+        ),
     };
     if let Some(path) = explicit_path.filter(|s| !s.is_empty()) {
         let pap = res.get_or_load_pap(assets, path)?;
         let clip_index = select_clip_index(&pap, clip_name)?;
         let pap_char_id = pap.source_char_id();
+        let src_skeleton = load_retarget_source_skeleton(assets, res, appearance, pap_char_id);
         return Some(ResolvedCharaClip {
             pap,
             clip_index,
             pap_char_id,
+            src_skeleton,
         });
     }
     let candidates = res
         .plt
         .as_ref()
-        .map(|plt| resolve_default_idle_candidates(appearance, plt))
+        .map(|plt| resolve_anim_candidates(appearance, timeline_key, plt))
         .unwrap_or_default();
     for cand in candidates {
         let Some(pap) = res.get_or_load_pap(assets, &cand) else {
@@ -70,10 +94,12 @@ pub(in crate::renderer::character) fn resolve_actor_clip(
         };
         if let Some(clip_index) = select_clip_index(&pap, clip_name) {
             let pap_char_id = pap.source_char_id();
+            let src_skeleton = load_retarget_source_skeleton(assets, res, appearance, pap_char_id);
             return Some(ResolvedCharaClip {
                 pap,
                 clip_index,
                 pap_char_id,
+                src_skeleton,
             });
         }
     }
@@ -157,7 +183,14 @@ fn evaluate_actor_pose(
     if !snap_prev {
         std::mem::swap(&mut actor.prev_bone_skin_map, &mut actor.bone_skin_map);
     }
-    evaluate_clip_pose(&actor.rig, resolved.pap_char_id, clip, sample_t, scratch);
+    evaluate_clip_pose(
+        &actor.rig,
+        resolved.pap_char_id,
+        resolved.src_skeleton.as_ref(),
+        clip,
+        sample_t,
+        scratch,
+    );
     sync_skin_map_no_alloc(&mut actor.bone_skin_map, &scratch.skin_map);
     if snap_prev {
         sync_skin_map_no_alloc(&mut actor.prev_bone_skin_map, &actor.bone_skin_map);

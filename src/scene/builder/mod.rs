@@ -12,7 +12,7 @@ use crate::assets::{GameAssets, normalize_path, yard_sgb_path};
 use crate::db::{FurnitureRow, StoredHouseInterior};
 use crate::editor::delta::ObjectBuildSpec;
 use crate::editor::scene_adapter::SceneInputObject;
-use crate::scene::character::assemble::resolve_enpc_appearance_spec;
+use crate::scene::character::assemble::resolve_enpc_appearance_and_timeline;
 use crate::scene::character::spec::{CharacterAnimSpec, CharacterSpawnSpec};
 use crate::scene::collision::ShellCollisionData;
 use crate::scene::ids::{FixtureSlot, ObjectId, SceneOwner, ZoneScope};
@@ -214,11 +214,13 @@ impl<'a> SceneBuilder<'a> {
             None => (None, None, 0),
         };
         let resolved = lists.resolve(npc_list_id, race_id, gender, explicit_id)?;
-        let appearance = resolve_enpc_appearance_spec(assets, resolved.enpc_base_id).ok()?;
+        let (appearance, timeline_key) =
+            resolve_enpc_appearance_and_timeline(assets, resolved.enpc_base_id).ok()?;
         Some(CharacterSpawnSpec {
             appearance,
             anim: CharacterAnimSpec::LoopClip {
                 pap_path: None,
+                timeline_key,
                 clip_name: None,
                 speed: 1.0,
                 phase_offset_sec: deterministic_idle_phase(user_tag),

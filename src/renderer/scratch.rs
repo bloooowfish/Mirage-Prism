@@ -345,10 +345,14 @@ impl PassFrameScratch {
         ctx: &ID3D11DeviceContext,
         elapsed_sec: f32,
         previous_sec: f32,
+        options: types::RenderOptions,
     ) -> Result<()> {
+        let gtao_enabled = options.enable_gtao && options.gtao_quality != types::GtaoQuality::Off;
         let mut pbr_floats = [0.0f32; 20];
         pbr_floats[0] = elapsed_sec;
         pbr_floats[1] = previous_sec;
+        // Retail `0x1402794CE`: `m_SubSurfaceSSAOMaskMaxRate` = 1.0 under GTAO, 0.0 otherwise.
+        pbr_floats[2] = if gtao_enabled { 1.0 } else { 0.0 };
         update_dynamic_buffer(ctx, &self.cb_pbr_common, cast_slice(&pbr_floats))
     }
 

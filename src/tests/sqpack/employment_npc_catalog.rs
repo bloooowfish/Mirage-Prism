@@ -5,6 +5,7 @@ use glam::Mat4;
 use crate::assets::GameAssets;
 use crate::assets::anim::pap::{BlendHint, PapFile};
 use crate::assets::anim::plt::{PAPLOADTABLE_PATH, PapLoadTable};
+use crate::assets::anim::sklb::SkeletonAsset;
 use crate::assets::chara::cmp::HumanCmp;
 use crate::assets::chara::paths::dx11_prefixed_texture_path;
 use crate::assets::exd_fast::ExhLang;
@@ -19,13 +20,14 @@ use crate::scene::character::assemble::{
     AssembledCharacterPlan, AssembledPartPlan, CharaAssemblyTables, assemble_character,
     resolve_part_material_paths,
 };
-use crate::scene::character::pose::resolve_default_idle_candidates;
-use crate::scene::character::spec::CharacterAppearanceSpec;
+use crate::scene::character::pose::{base_sklb_path_for_char_id, resolve_anim_candidates};
+use crate::scene::character::spec::{CharacterAnimSpec, CharacterAppearanceSpec};
 use crate::scene::ids::ZoneScope;
 use crate::tests::fixtures::game_dir;
 
 struct AuditCaches {
-    pap_cache: HashMap<String, Option<String>>,
+    pap_cache: HashMap<String, Option<(String, u32)>>,
+    sklb_meta_cache: HashMap<String, (u32, HashSet<u32>)>,
     mdl_mat_cache: HashMap<String, Vec<String>>,
     verified_mtrls: HashSet<String>,
 }
@@ -34,6 +36,7 @@ impl AuditCaches {
     fn new() -> Self {
         Self {
             pap_cache: HashMap::new(),
+            sklb_meta_cache: HashMap::new(),
             mdl_mat_cache: HashMap::new(),
             verified_mtrls: HashSet::new(),
         }
@@ -46,6 +49,7 @@ struct AuditEnv<'a> {
     cmp: Option<&'a HumanCmp>,
     plt: &'a PapLoadTable,
     caches: &'a mut AuditCaches,
+    clip_counts: &'a mut BTreeMap<String, usize>,
     missing: &'a mut Vec<String>,
 }
 
@@ -191,43 +195,92 @@ fn audit_part_assets(
     }
 }
 
+fn get_sklb_meta(env: &mut AuditEnv<'_>, sklb_path: &str) -> Option<(u32, HashSet<u32>)> {
+    if let Some(cached) = env.caches.sklb_meta_cache.get(sklb_path) {
+        return Some(cached.clone());
+    }
+    let bytes = env.assets.try_read_uncached(sklb_path)?;
+    let skel = SkeletonAsset::parse_sklb(&bytes).ok()?;
+    let meta = (
+        skel.character_id,
+        skel.mappers.iter().map(|m| m.source_char_id).collect(),
+    );
+    env.caches
+        .sklb_meta_cache
+        .insert(sklb_path.to_owned(), meta.clone());
+    Some(meta)
+}
+
 fn audit_idle_pap(
     env: &mut AuditEnv<'_>,
-    appearance: &CharacterAppearanceSpec,
+    spawn: &crate::scene::character::spec::CharacterSpawnSpec,
+    base_sklb_path: &str,
     enpc_id: u32,
     label: &str,
 ) {
-    let candidates = resolve_default_idle_candidates(appearance, env.plt);
+    let timeline_key = match &spawn.anim {
+        CharacterAnimSpec::LoopClip { timeline_key, .. }
+        | CharacterAnimSpec::SampleAt { timeline_key, .. } => timeline_key.as_deref(),
+        CharacterAnimSpec::BindPose => None,
+    };
+    let candidates = resolve_anim_candidates(&spawn.appearance, timeline_key, env.plt);
     if candidates.is_empty() {
         env.missing
             .push(format!("NO_PAP_CANDIDATES (enpc={enpc_id}, {label})"));
         return;
     }
+    let mut resolved_clip: Option<(String, u32)> = None;
     for cand in &candidates {
         if let Some(cached) = env.caches.pap_cache.get(cand) {
-            if cached.is_some() {
-                return;
+            if let Some(hit) = cached {
+                resolved_clip = Some(hit.clone());
+                break;
             }
             continue;
         }
-        let parsed_clip = env
+        let parsed = env
             .assets
             .try_read_uncached(cand)
             .and_then(|bytes| PapFile::parse(&bytes).ok())
             .and_then(|pap| {
+                let src_id = pap.source_char_id();
                 pap.select_resident_idle_clip(None)
                     .filter(|clip| clip.blend_hint == BlendHint::Normal)
-                    .map(|clip| clip.name.clone())
+                    .map(|clip| (clip.name.clone(), src_id))
             });
-        let found = parsed_clip.is_some();
-        env.caches.pap_cache.insert(cand.clone(), parsed_clip);
-        if found {
-            return;
+        env.caches.pap_cache.insert(cand.clone(), parsed.clone());
+        if let Some(hit) = parsed {
+            resolved_clip = Some(hit);
+            break;
         }
     }
-    env.missing.push(format!(
-        "NO_NORMAL_PAP_CLIP in {candidates:?} (enpc={enpc_id}, {label})"
-    ));
+    let Some((clip_name, pap_src_id)) = resolved_clip else {
+        env.missing.push(format!(
+            "NO_NORMAL_PAP_CLIP in {candidates:?} (enpc={enpc_id}, {label})"
+        ));
+        return;
+    };
+    *env.clip_counts.entry(clip_name).or_insert(0) += 1;
+
+    let Some((base_char_id, mapper_sources)) = get_sklb_meta(env, base_sklb_path) else {
+        env.missing.push(format!(
+            "INVALID_SKLB {base_sklb_path} (enpc={enpc_id}, {label})"
+        ));
+        return;
+    };
+    if pap_src_id != base_char_id {
+        if !mapper_sources.contains(&pap_src_id) {
+            env.missing.push(format!(
+                "MISSING_MAPPER 0x{pap_src_id:08X} in {base_sklb_path} (enpc={enpc_id}, {label})"
+            ));
+        }
+        let src_sklb = base_sklb_path_for_char_id(pap_src_id);
+        if src_sklb.as_deref().is_none_or(|p| !env.assets.exists(p)) {
+            env.missing.push(format!(
+                "MISSING_SRC_SKLB {src_sklb:?} for 0x{pap_src_id:08X} (enpc={enpc_id}, {label})"
+            ));
+        }
+    }
 }
 
 fn audit_single_enpc_variation(env: &mut AuditEnv<'_>, enpc_id: u32, label: &str) -> u8 {
@@ -264,7 +317,7 @@ fn audit_single_enpc_variation(env: &mut AuditEnv<'_>, enpc_id: u32, label: &str
     for part in &plan.parts {
         audit_part_assets(env, &plan, part, enpc_id, label);
     }
-    audit_idle_pap(env, &spawn.appearance, enpc_id, label);
+    audit_idle_pap(env, &spawn, &plan.base_sklb_path, enpc_id, label);
     kind_bucket
 }
 
@@ -313,6 +366,7 @@ fn retail_exhaustive_37_permits_192_variations_assets_and_idle_paps() {
     let plt = PapLoadTable::parse(&plt_bytes).expect("parse paploadtable.plt");
 
     let mut caches = AuditCaches::new();
+    let mut clip_counts = BTreeMap::new();
     let mut missing = Vec::new();
     let mut counts = [0usize; 3];
     let mut env = AuditEnv {
@@ -321,6 +375,7 @@ fn retail_exhaustive_37_permits_192_variations_assets_and_idle_paps() {
         cmp: cmp.as_ref(),
         plt: &plt,
         caches: &mut caches,
+        clip_counts: &mut clip_counts,
         missing: &mut missing,
     };
     for (&enpc_id, label) in &unique_enpcs {
@@ -338,4 +393,25 @@ fn retail_exhaustive_37_permits_192_variations_assets_and_idle_paps() {
         [156, 16, 20],
         "Expected 156 Human + 16 Demihuman + 20 Monster variations across all 37 permits"
     );
+    assert_eq!(
+        clip_counts.get("cbfm_base_waiter").copied(),
+        Some(60),
+        "Expected 60 employment NPCs on AT[1072] cbfm_base_waiter (got {clip_counts:?})"
+    );
+    assert_eq!(
+        clip_counts.get("cbfm_base_id2").copied(),
+        Some(72),
+        "Expected 72 employment NPCs on AT[785] cbfm_base_id2 (got {clip_counts:?})"
+    );
+    assert_eq!(
+        clip_counts.get("cbfm_base_id1").copied(),
+        Some(12),
+        "Expected 12 employment NPCs on AT[784] cbfm_base_id1 (got {clip_counts:?})"
+    );
+    assert_eq!(
+        clip_counts.get("cbnm_id0").copied(),
+        Some(48),
+        "Expected 48 employment NPCs on AT[783]/default cbnm_id0 (got {clip_counts:?})"
+    );
+    assert_eq!(clip_counts.values().sum::<usize>(), 192);
 }

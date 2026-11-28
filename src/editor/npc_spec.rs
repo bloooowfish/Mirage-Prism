@@ -7,13 +7,14 @@ use glam::Mat4;
 use crate::assets::GameAssets;
 use crate::assets::housing_npc::EmploymentNpcListTable;
 use crate::db::EmploymentNpcVariant;
-use crate::scene::character::assemble::resolve_enpc_appearance_spec;
+use crate::scene::character::assemble::resolve_enpc_appearance_and_timeline;
 use crate::scene::character::spec::{CharacterAnimSpec, CharacterSpawnSpec};
 
 pub use crate::assets::housing_npc::deterministic_idle_phase;
 
-/// Builds a generic live-idle `CharacterSpawnSpec` for an `ENpcBase` row ID with a
-/// deterministic per-actor idle phase offset in `[0.0, 2.5)` seconds.
+/// Builds a generic live-idle `CharacterSpawnSpec` for an `ENpcBase` row ID with its retail
+/// `ENpcBase.col[0]` (`+0xBC`) standing idle `ActionTimeline` and a deterministic per-actor idle
+/// phase offset in `[0.0, 2.5)` seconds.
 pub fn build_character_spawn_for_enpc(
     assets: &mut GameAssets,
     enpc_base_id: u32,
@@ -21,11 +22,12 @@ pub fn build_character_spawn_for_enpc(
     visible: bool,
     user_tag: u64,
 ) -> Result<CharacterSpawnSpec> {
-    let appearance = resolve_enpc_appearance_spec(assets, enpc_base_id)?;
+    let (appearance, timeline_key) = resolve_enpc_appearance_and_timeline(assets, enpc_base_id)?;
     Ok(CharacterSpawnSpec {
         appearance,
         anim: CharacterAnimSpec::LoopClip {
             pap_path: None,
+            timeline_key,
             clip_name: None,
             speed: 1.0,
             phase_offset_sec: deterministic_idle_phase(user_tag),

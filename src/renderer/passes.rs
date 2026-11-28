@@ -778,21 +778,10 @@ impl Renderer {
                 .ctx
                 .OMSetDepthStencilState(&self.states.ds_composite_bg, 0x00);
             self.gpu.ctx.Draw(3, 0);
-            // Pass 2 (`0x140294766`): Chara/Model (0x20), Ref=0x20 EQUAL, clear upper nibble.
-            // Character G-Buffer shaders write world-space normal into RT4 (`o4.xyz`) with
-            // `o4.w ≈ 0`, whereas `bg_composite` treats `t9` (`g_SamplerGBuffer4`) as BG
-            // colored specular when `o1.x >= 1.0` (`characterlegacy.shpk` no-mask / bright-mask
-            // materials). Rebind `t9` to neutral white with `A = 0` so Pass 2 preserves white
-            // specular and zero BG emissive without altering Pass 1.
-            if self.scene_gpu.has_chara_stencil {
-                self.gpu
-                    .ctx
-                    .PSSetShaderResources(9, Some(&[Some(self.states.white_a0_1x1_srv.clone())]));
-                self.gpu
-                    .ctx
-                    .OMSetDepthStencilState(&self.states.ds_composite_chara, 0x20);
-                self.gpu.ctx.Draw(3, 0);
-            }
+        }
+        if self.scene_gpu.has_chara_stencil && self.scene_gpu.characters.is_some() {
+            self.scratch.last_draw_calls +=
+                self.render_character_composite_passes(frame, active_occlusion_srv)?;
         }
         self.profile_end(ProfilePass::Composite);
 

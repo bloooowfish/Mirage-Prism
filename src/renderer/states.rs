@@ -10,7 +10,6 @@ pub(super) struct RenderPipelineStates {
     pub(super) sys_tex: SystemTextures,
     pub(super) attenuation_lut_srv: ID3D11ShaderResourceView,
     pub(super) white_1x1_srv: ID3D11ShaderResourceView,
-    pub(super) white_a0_1x1_srv: ID3D11ShaderResourceView,
     pub(super) dummy_vb_white: ID3D11Buffer,
     pub(super) dummy_vb_zero: ID3D11Buffer,
     pub(super) shadow_cmp_sampler: ID3D11SamplerState,
@@ -34,7 +33,6 @@ pub(super) struct RenderPipelineStates {
     pub(super) ds_local_light_front: ID3D11DepthStencilState,
     pub(super) ds_local_light_back: ID3D11DepthStencilState,
     pub(super) ds_composite_bg: ID3D11DepthStencilState,
-    pub(super) ds_composite_chara: ID3D11DepthStencilState,
     pub(super) ds_depth_read_only: ID3D11DepthStencilState,
     pub(super) ds_water_surface: ID3D11DepthStencilState,
 }
@@ -216,10 +214,6 @@ impl RenderPipelineStates {
         )?;
 
         let white_1x1_srv = create_1x1_rgba8_srv(device, [255, 255, 255, 255])?;
-        // Neutral specular (RGB = 1.0) with zero emissive/glare (A = 0.0) for `bg_composite`
-        // Pass 2 (Chara/Model): character G-Buffer shaders write world normal to `o4` instead
-        // of BG emissive/specular RGB, which would otherwise bleed into `o1.x == 1.0` pixels.
-        let white_a0_1x1_srv = create_1x1_rgba8_srv(device, [255, 255, 255, 0])?;
 
         let point_clamp = create_simple_sampler(
             device,
@@ -290,7 +284,6 @@ impl RenderPipelineStates {
             create_local_light_depth_ds(device, D3D11_COMPARISON_GREATER_EQUAL)?;
         let ds_local_light_back = create_local_light_depth_ds(device, D3D11_COMPARISON_LESS_EQUAL)?;
         let ds_composite_bg = create_composite_bg_ds(device)?;
-        let ds_composite_chara = create_composite_chara_ds(device)?;
         let ds_depth_read_only = create_depth_read_only_ds(device)?;
         let ds_water_surface = create_water_surface_ds(device)?;
         Ok(Self {
@@ -302,7 +295,6 @@ impl RenderPipelineStates {
             sys_tex,
             attenuation_lut_srv,
             white_1x1_srv,
-            white_a0_1x1_srv,
             dummy_vb_white,
             dummy_vb_zero,
             shadow_cmp_sampler,
@@ -327,7 +319,6 @@ impl RenderPipelineStates {
             ds_local_light_front,
             ds_local_light_back,
             ds_composite_bg,
-            ds_composite_chara,
             ds_depth_read_only,
             ds_water_surface,
         })

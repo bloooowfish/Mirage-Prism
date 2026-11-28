@@ -136,6 +136,11 @@ pub struct ResolvedEnpcAppearance {
     pub equipment: EnpcEquipmentSet,
     pub main_hand: Option<EnpcWeaponSlot>,
     pub off_hand: Option<EnpcWeaponSlot>,
+    /// Default standing idle `ActionTimeline` row ID (`ENpcBase.col[0]` at `+0xBC`; `0` falls back
+    /// to `ActionTimeline[3]` `"normal/idle"` in retail 7.58 `ffxiv_dx11.exe`).
+    pub default_action_timeline: u16,
+    /// Resolved `ActionTimeline.Key` (`col[6]` at `+0x00`) for `default_action_timeline` when non-zero.
+    pub default_idle_timeline_key: Option<String>,
     pub behavior: u16,
     pub not_rewrite_height: bool,
 }
@@ -159,6 +164,9 @@ pub struct RawWeaponSlot {
 /// Raw decoded `ENpcBase` columns before `NpcEquip` / `ModelChara` resolution.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RawEnpcBaseRow {
+    /// Retail `ENpcBase.col[0]` (`+0xBC`, misnamed `EventHandler` in EXDSchema): default standing
+    /// idle `ActionTimeline` row ID.
+    pub default_action_timeline: u16,
     pub scale: f32,
     pub model_chara_id: u16,
     pub customize: [u8; 26],
@@ -386,6 +394,8 @@ pub fn merge_enpc_appearance(
         equipment,
         main_hand,
         off_hand,
+        default_action_timeline: base.default_action_timeline,
+        default_idle_timeline_key: None,
         behavior: base.behavior,
         not_rewrite_height: base.not_rewrite_height,
     }
@@ -413,6 +423,7 @@ fn decode_enpc_base_row(row: &ExdRowView<'_>) -> RawEnpcBaseRow {
         *slot = row.u8(36 + i);
     }
     RawEnpcBaseRow {
+        default_action_timeline: row.u16(0),
         scale: row.f32(34),
         model_chara_id: row.u16(35),
         customize,
@@ -528,12 +539,17 @@ pub fn resolve_enpc_appearance(
         );
     }
 
-    Ok(merge_enpc_appearance(
-        enpc_base_id,
-        &base,
-        npc_equip.as_ref(),
-        model_chara,
-    ))
+    let mut resolved = merge_enpc_appearance(enpc_base_id, &base, npc_equip.as_ref(), model_chara);
+    if base.default_action_timeline != 0 {
+        resolved.default_idle_timeline_key = read_single_sheet_row(
+            assets,
+            "ActionTimeline",
+            u32::from(base.default_action_timeline),
+            |row| row.string(6).trim().to_owned(),
+        )?
+        .filter(|k| !k.is_empty());
+    }
+    Ok(resolved)
 }
 
 /// Helper using `&exd_fast` directly when callers already hold `FastSqPack` + `SqPackReaderPool`.
@@ -575,10 +591,17 @@ pub fn resolve_enpc_appearance_fast(
         ..EnpcModelChara::default()
     });
 
-    Ok(merge_enpc_appearance(
-        enpc_base_id,
-        &base,
-        npc_equip.as_ref(),
-        model_chara,
-    ))
+    let mut resolved = merge_enpc_appearance(enpc_base_id, &base, npc_equip.as_ref(), model_chara);
+    if base.default_action_timeline != 0 {
+        resolved.default_idle_timeline_key = exd_fast::read_sheet_row(
+            fast,
+            pool,
+            "ActionTimeline",
+            ExhLang::None,
+            u32::from(base.default_action_timeline),
+            |r| r.string(6).trim().to_owned(),
+        )?
+        .filter(|k| !k.is_empty());
+    }
+    Ok(resolved)
 }

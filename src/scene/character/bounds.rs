@@ -486,6 +486,7 @@ mod tests {
             appearance: human.clone(),
             anim: CharacterAnimSpec::LoopClip {
                 pap_path: None,
+                timeline_key: None,
                 clip_name: Some("cbnm_id0".to_owned()),
                 speed: 1.0,
                 phase_offset_sec: 0.25,
@@ -501,6 +502,7 @@ mod tests {
         assert_eq!(CharacterAnimSpec::default(), CharacterAnimSpec::BindPose);
         let sampled = CharacterAnimSpec::SampleAt {
             pap_path: Some("idle.pap".to_owned()),
+            timeline_key: None,
             clip_name: None,
             time_sec: 0.5,
         };

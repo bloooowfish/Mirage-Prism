@@ -10,8 +10,11 @@ use crate::assets::chara::stm::StmFile;
 use crate::assets::mdl::RawVertexElement;
 use crate::assets::mtrl::MtrlFile;
 use crate::assets::shpk::{
-    NodePass, PASS_BG_GLASS, PASS_G_OPAQUE, PASS_SEMITRANSPARENCY, ShpkPackage,
+    NodePass, PASS_BG_GLASS, PASS_COMPOSITE, PASS_G_OPAQUE, PASS_SEMITRANSPARENCY, ShpkPackage,
 };
+
+/// Default retail FFXIV `CharaLight` GraphicsSettings slider (`0..=100`, SystemConfig `0x20` = `100`).
+pub const DEFAULT_CHARA_LIGHT: f32 = 100.0;
 
 /// Standard character G-Buffer / Forward subview tuple `[xiv_crc("Default"), xiv_crc("SUB_VIEW_MAIN")]`.
 pub const CHARA_SUBVIEW_MAIN: [u32; 2] = [0xB18F_E63D, 0xF43B_2F35];
@@ -32,8 +35,8 @@ const SCENE_KEY_ALPHA_TEST: u32 = 0xDCFC_844E;
 const SCENE_VAL_ALPHA_TEST_ON: u32 = 0x59C4_E6DB;
 
 /// Character `g_InstanceParameter` constant buffer (176 bytes, RDEF-verified across all 16
-/// `character*.shpk` packages). Note: `iris_param[0]` MUST be non-zero `[1, 1, 1, 0]` or
-/// `iris.shpk` collapses iris UVs.
+/// `character*.shpk` packages). Note: both `iris_param[0]` (left eye) and `iris_param[1]` (right
+/// eye) MUST default to `[1, 1, 1, 0]` or `iris.shpk` collapses right-eye iris UVs to `NaN`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct InstanceParameterBytes {
@@ -57,16 +60,65 @@ impl InstanceParameterBytes {
         let up = view_up.normalize_or(Vec3::Y);
         Self {
             mul_color: [1.0, 1.0, 1.0, 1.0],
-            env_parameter: [1.0, 1.0, 1.0, 1.0],
+            env_parameter: [0.0, 0.0, 0.0, 1.0],
             diffuse_specular: [0.0; 4],
             rim: [0.0; 4],
             wetness: [0.0; 4],
             wind: [0.0; 4],
             prev_wind: [0.0; 4],
-            iris_param: [[1.0, 1.0, 1.0, 0.0], [0.0; 4]],
+            iris_param: [[1.0, 1.0, 1.0, 0.0]; 2],
             param: [0.0; 4],
             head_up_vector: [up.x, up.y, up.z, 0.0],
         }
+    }
+
+    #[must_use]
+    pub fn with_camera_light(mut self, diffuse_specular: [f32; 4], rim: [f32; 4]) -> Self {
+        self.diffuse_specular = diffuse_specular;
+        self.rim = rim;
+        self
+    }
+}
+
+/// Computes retail Global 7.58 `g_InstanceParameter.m_CameraLight` (`m_DiffuseSpecular`, `m_Rim`),
+/// matching `ffxiv_dx11.exe` `0x14025F040` (`CharaLight 0..=100` -> `ModelRenderer+0x568/+0x56C`)
+/// and `ComputeCameraLight` (`0x14042C2C0..0x14042C5F3`, defaults `0x140424BB0..0x140424F60`).
+#[must_use]
+pub fn compute_camera_light(
+    chara_light_0_to_100: f32,
+    amb_color: [f32; 3],
+    fixed_ambient: bool,
+    sky_vis: f32,
+    env_dir_scale: f32,
+) -> ([f32; 4], [f32; 4]) {
+    let slider = (chara_light_0_to_100.clamp(0.0, 100.0) / 100.0) * 0.8 + 0.2;
+    let u = if slider > 0.2 {
+        0.2 + (slider - 0.2) * 0.5
+    } else {
+        slider
+    };
+    let amb_luma =
+        (0.29891 * amb_color[0] + 0.58661 * amb_color[1] + 0.11448 * amb_color[2]).max(0.0);
+    if fixed_ambient {
+        let scale = (40.0 * amb_luma).clamp(0.60, 1.0);
+        let su = scale * u;
+        let rim_xy = su * 0.3 * 0.14;
+        (
+            [0.15 * su, 0.15 * su, 0.15 * su, 0.17 * su],
+            [rim_xy, 0.9, rim_xy, scale * 0.8],
+        )
+    } else {
+        let sv = sky_vis.clamp(0.0, 1.0);
+        let v = 1.0 - (1.0 - sv) * (1.0 - sv);
+        let s_dir = v * env_dir_scale.max(0.0) + (1.0 - v);
+        let k = 20.0 * v + 40.0 * (1.0 - v);
+        let scale = (k * s_dir * amb_luma).clamp(0.10, 1.0);
+        let su = scale * u;
+        let rim_xy = su * 0.3 * 0.264;
+        (
+            [0.75 * su, 0.75 * su, 0.75 * su, 0.85 * su],
+            [rim_xy, 0.9, rim_xy, scale * 0.8],
+        )
     }
 }
 
@@ -197,15 +249,9 @@ pub fn build_chara_scene_overrides(skinned: bool, has_flow_tangent: bool) -> Vec
     ov
 }
 
-/// Selects the exact `PASS_G_OPAQUE` (`0x03AC862E`) or `PASS_BG_GLASS` (`0xC885BBD3`) `NodePass`
-/// for a character shader stage using `CHARA_SUBVIEW_MAIN` (`[0xB18FE63D, 0xF43B2F35]`).
-/// When `alpha_test` is true (`(mtrl.material_flags & 0x10) != 0`), prefers the alpha-test variant
-/// (`0xDCFC844E -> 0x59C4E6DB`) first so alpha-cutout layers (e.g. `m0966` eyelid shadow shell,
-/// fur/lace cards) discard cleanly instead of writing opaque black into the G-Buffer.
-#[must_use]
-pub fn select_chara_pass_for_stage(
+fn select_chara_pass_with_ids(
     pkg: &ShpkPackage,
-    stage: CharaDrawStage,
+    pass_ids: &[u32],
     skinned: bool,
     has_flow_tangent: bool,
     alpha_test: bool,
@@ -224,12 +270,6 @@ pub fn select_chara_pass_for_stage(
         // Keep `with_alpha` fallback for `hair.shpk`, whose nodes only exist with ALPHA_TEST_ON.
         [base, with_alpha, no_flow, no_flow_alpha]
     };
-    let pass_ids: &[u32] = match stage {
-        CharaDrawStage::ForwardGlass => &[PASS_BG_GLASS, PASS_SEMITRANSPARENCY],
-        CharaDrawStage::OpaqueGBuffer
-        | CharaDrawStage::OverlayTattoo
-        | CharaDrawStage::OverlayOcclusion => &[PASS_G_OPAQUE],
-    };
     for &pass_id in pass_ids {
         for ov in &attempts {
             if let Some(pass) = pkg.select_pass_by_id(ov, mtrl_keys, pass_id) {
@@ -241,6 +281,56 @@ pub fn select_chara_pass_for_stage(
         }
     }
     None
+}
+
+/// Selects the exact `PASS_G_OPAQUE` (`0x03AC862E`) or `PASS_BG_GLASS` (`0xC885BBD3`) `NodePass`
+/// for a character shader stage using `CHARA_SUBVIEW_MAIN` (`[0xB18FE63D, 0xF43B2F35]`).
+/// When `alpha_test` is true (`(mtrl.material_flags & 0x10) != 0`), prefers the alpha-test variant
+/// (`0xDCFC844E -> 0x59C4E6DB`) first so alpha-cutout layers (e.g. `m0966` eyelid shadow shell,
+/// fur/lace cards) discard cleanly instead of writing opaque black into the G-Buffer.
+#[must_use]
+pub fn select_chara_pass_for_stage(
+    pkg: &ShpkPackage,
+    stage: CharaDrawStage,
+    skinned: bool,
+    has_flow_tangent: bool,
+    alpha_test: bool,
+    mtrl_keys: &[(u32, u32)],
+) -> Option<NodePass> {
+    let pass_ids: &[u32] = match stage {
+        CharaDrawStage::ForwardGlass => &[PASS_BG_GLASS, PASS_SEMITRANSPARENCY],
+        CharaDrawStage::OpaqueGBuffer
+        | CharaDrawStage::OverlayTattoo
+        | CharaDrawStage::OverlayOcclusion => &[PASS_G_OPAQUE],
+    };
+    select_chara_pass_with_ids(
+        pkg,
+        pass_ids,
+        skinned,
+        has_flow_tangent,
+        alpha_test,
+        mtrl_keys,
+    )
+}
+
+/// Selects the per-material retail `PASS_COMPOSITE` (`0x955C0B73`) `NodePass` for opaque character
+/// shaders (`skin`, `character`, `characterlegacy`, `hair`, `iris`, etc.) using `CHARA_SUBVIEW_MAIN`.
+#[must_use]
+pub fn select_chara_composite_pass(
+    pkg: &ShpkPackage,
+    skinned: bool,
+    has_flow_tangent: bool,
+    alpha_test: bool,
+    mtrl_keys: &[(u32, u32)],
+) -> Option<NodePass> {
+    select_chara_pass_with_ids(
+        pkg,
+        &[PASS_COMPOSITE],
+        skinned,
+        has_flow_tangent,
+        alpha_test,
+        mtrl_keys,
+    )
 }
 
 /// Builds the 8×32 `RGBA16F` (`[u16; 1024]`) colorset payload for `g_SamplerTable` from an `.mtrl`,
@@ -326,8 +416,8 @@ mod tests {
         );
         let inst = InstanceParameterBytes::default_with_view_up(Vec3::Y);
         assert_eq!(inst.mul_color, [1.0; 4]);
-        assert_eq!(inst.env_parameter, [1.0; 4]);
-        assert_eq!(inst.iris_param[0], [1.0, 1.0, 1.0, 0.0]);
+        assert_eq!(inst.env_parameter, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(inst.iris_param, [[1.0, 1.0, 1.0, 0.0]; 2]);
         assert_eq!(inst.head_up_vector, [0.0, 1.0, 0.0, 0.0]);
         assert_eq!(
             MaterialParameterDynamicBytes::default().params,
@@ -389,5 +479,62 @@ mod tests {
         assert_eq!(wv.current[0], [1.0, 0.0, 0.0, 0.0]);
         assert_eq!(wv.current[1], [0.0, 1.0, 0.0, 0.0]);
         assert_eq!(wv.current[2], [0.0, 0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn quick_no_assets_chara_camera_light_fixed_and_outdoor() {
+        let eps = 1e-5;
+        let assert_arr4 = |actual: [f32; 4], expected: [f32; 4]| {
+            for i in 0..4 {
+                assert!(
+                    (actual[i] - expected[i]).abs() < eps,
+                    "lane {i}: actual={} expected={}",
+                    actual[i],
+                    expected[i]
+                );
+            }
+        };
+
+        // Fixed-ambient indoor room (e.g. Estate 34000003, amb_luma >= 0.025 -> scale = 1.0).
+        let bright_amb = [0.10, 0.08, 0.06];
+        for (slider, u) in [(0.0f32, 0.20f32), (50.0, 0.40), (DEFAULT_CHARA_LIGHT, 0.60)] {
+            let (ds, rim) = compute_camera_light(slider, bright_amb, true, 0.0, 1.0);
+            assert_arr4(ds, [0.15 * u, 0.15 * u, 0.15 * u, 0.17 * u]);
+            let r = 0.3 * 0.14 * u;
+            assert_arr4(rim, [r, 0.9, r, 0.8]);
+        }
+        // Pitch-black fixed-ambient room hits the 0.60 floor (`ModelRenderer+0x4e4`).
+        let (ds_floor, rim_floor) = compute_camera_light(100.0, [0.0; 3], true, 0.0, 1.0);
+        assert_arr4(
+            ds_floor,
+            [0.15 * 0.36, 0.15 * 0.36, 0.15 * 0.36, 0.17 * 0.36],
+        );
+        assert_arr4(
+            rim_floor,
+            [0.3 * 0.14 * 0.36, 0.9, 0.3 * 0.14 * 0.36, 0.8 * 0.60],
+        );
+
+        // Outdoor non-fixed ambient (`fixed_ambient == false`, `sky_vis = 1.0`, `amb_luma >= 0.05` -> scale = 1.0).
+        for (slider, u) in [(0.0f32, 0.20f32), (50.0, 0.40), (100.0, 0.60)] {
+            let (ds, rim) = compute_camera_light(slider, [0.2, 0.2, 0.2], false, 1.0, 1.0);
+            assert_arr4(ds, [0.75 * u, 0.75 * u, 0.75 * u, 0.85 * u]);
+            let r = 0.3 * 0.264 * u;
+            assert_arr4(rim, [r, 0.9, r, 0.8]);
+        }
+        // Dark non-fixed zone hits the 0.10 floor (`ModelRenderer+0x4e0`).
+        let (ds_dark, rim_dark) = compute_camera_light(100.0, [0.0; 3], false, 1.0, 1.0);
+        assert_arr4(
+            ds_dark,
+            [0.75 * 0.06, 0.75 * 0.06, 0.75 * 0.06, 0.85 * 0.06],
+        );
+        assert_arr4(
+            rim_dark,
+            [0.3 * 0.264 * 0.06, 0.9, 0.3 * 0.264 * 0.06, 0.8 * 0.10],
+        );
+
+        let inst = InstanceParameterBytes::default_with_view_up(Vec3::Y)
+            .with_camera_light(ds_floor, rim_floor);
+        assert_eq!(inst.diffuse_specular, ds_floor);
+        assert_eq!(inst.rim, rim_floor);
     }
 }

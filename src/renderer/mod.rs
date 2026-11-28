@@ -121,12 +121,12 @@ use self::culling::{Frustum, HiZOcclusion, transform_aabb};
 use self::d3d_helpers::{
     Bank1Targets, FrameTargets, create_additive_blend_state_hdr, create_alpha_blend_state,
     create_alpha_blend_state_hdr, create_bank1_targets, create_black_cube_array_srv,
-    create_blend_state, create_composite_bg_ds, create_composite_chara_ds,
-    create_depth_read_only_ds, create_dir_light_ds, create_disabled_ds, create_dynamic_cb,
-    create_frame_targets, create_gbuffer_ds, create_gbuffer_equal_ds, create_local_light_depth_ds,
-    create_local_light_ds, create_rasterizer_state, create_shadow_cmp_sampler,
-    create_shadow_depth_ds, create_shadow_depth_target, create_simple_sampler,
-    create_ssr_merge_blend_state, create_water_surface_ds, update_dynamic_buffer,
+    create_blend_state, create_composite_bg_ds, create_depth_read_only_ds, create_dir_light_ds,
+    create_disabled_ds, create_dynamic_cb, create_frame_targets, create_gbuffer_ds,
+    create_gbuffer_equal_ds, create_local_light_depth_ds, create_local_light_ds,
+    create_rasterizer_state, create_shadow_cmp_sampler, create_shadow_depth_ds,
+    create_shadow_depth_target, create_simple_sampler, create_ssr_merge_blend_state,
+    create_water_surface_ds, update_dynamic_buffer,
 };
 use self::native_passes::{NativePasses, create_native_passes};
 pub use self::profiler::LoadProfile;
@@ -754,8 +754,9 @@ impl Renderer {
             self.evaluate_character_poses(anim_t, anim_reset_vel);
         }
         let dt_sec = (elapsed_sec - self.history.prev_elapsed_sec).clamp(0.001, 0.1);
+        let prev_t = self.history.prev_elapsed_sec;
         self.scratch
-            .update_pbr_time(&self.gpu.ctx, elapsed_sec, self.history.prev_elapsed_sec)?;
+            .update_pbr_time(&self.gpu.ctx, elapsed_sec, prev_t, options)?;
 
         let is_indoor_housing = self.scene_gpu.env.is_indoor_housing;
         let options = RenderOptions {

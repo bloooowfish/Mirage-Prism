@@ -856,33 +856,6 @@ pub(super) fn create_composite_bg_ds(device: &ID3D11Device) -> Result<ID3D11Dept
     Ok(ds.unwrap())
 }
 
-/// Retail `bg_composite` Pass 2 (`0x140294766`): `ReadMask = 0xF0`, `EQUAL` Ref `0x20`
-/// (Character/Model `0x20`), `WriteMask = 0xF0`, `StencilPassOp = ZERO`.
-pub(super) fn create_composite_chara_ds(device: &ID3D11Device) -> Result<ID3D11DepthStencilState> {
-    let op = D3D11_DEPTH_STENCILOP_DESC {
-        StencilFailOp: D3D11_STENCIL_OP_KEEP,
-        StencilDepthFailOp: D3D11_STENCIL_OP_KEEP,
-        StencilPassOp: D3D11_STENCIL_OP_ZERO,
-        StencilFunc: D3D11_COMPARISON_EQUAL,
-    };
-    let desc = D3D11_DEPTH_STENCIL_DESC {
-        DepthEnable: false.into(),
-        DepthWriteMask: D3D11_DEPTH_WRITE_MASK_ZERO,
-        DepthFunc: D3D11_COMPARISON_ALWAYS,
-        StencilEnable: true.into(),
-        StencilReadMask: 0xF0,
-        StencilWriteMask: 0xF0,
-        FrontFace: op,
-        BackFace: op,
-    };
-    let mut ds = None;
-    // SAFETY: The initialized state descriptor and mutable output slot remain live for the device call.
-    unsafe {
-        device.CreateDepthStencilState(&desc, Some(&mut ds))?;
-    }
-    Ok(ds.unwrap())
-}
-
 pub(super) struct Bank1Targets {
     pub gbuf_rtv: [ID3D11RenderTargetView; 4],
     pub gbuf_srv: [ID3D11ShaderResourceView; 4],

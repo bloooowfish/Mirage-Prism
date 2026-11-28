@@ -46,6 +46,7 @@ pub struct PltResolvedPath {
 #[derive(Clone, Debug)]
 pub struct PapLoadTable {
     anims: Vec<PltAnimEntry>,
+    anim_lookup: HashMap<(String, String), usize>,
     models: HashMap<(u16, u16, u16), PltModelEntry>,
     redirects: Vec<u8>,
     folder_strings: Vec<u8>,
@@ -87,15 +88,18 @@ impl PapLoadTable {
         let name_slice = &data[name_off..];
 
         let mut anims = Vec::with_capacity(anim_cnt);
+        let mut anim_lookup = HashMap::with_capacity(anim_cnt);
         for i in 0..anim_cnt {
             let off = PLT_HEADER_SIZE + i * PLT_ANIM_ENTRY_SIZE;
             let _flags = read_u32(data, off)?;
             let fo = read_u32(data, off + 4)? as usize;
             let no = read_u32(data, off + 8)? as usize;
-            anims.push(PltAnimEntry {
-                folder: read_cstr(folder_slice, fo),
-                name: read_cstr(name_slice, no),
-            });
+            let folder = read_cstr(folder_slice, fo);
+            let name = read_cstr(name_slice, no);
+            anim_lookup
+                .entry((folder.to_ascii_lowercase(), name.to_ascii_lowercase()))
+                .or_insert(i);
+            anims.push(PltAnimEntry { folder, name });
         }
 
         let mut models = HashMap::with_capacity(model_cnt);
@@ -118,10 +122,19 @@ impl PapLoadTable {
 
         Ok(Self {
             anims,
+            anim_lookup,
             models,
             redirects: data[model_end..folder_off].to_vec(),
             folder_strings: folder_slice.to_vec(),
         })
+    }
+
+    /// Looks up the `paploadtable.plt` animation index for `(folder, name)` case-insensitively
+    /// (e.g. `("bt_common", "event_base/event_base_waiter") -> Some(3215)`).
+    #[must_use]
+    pub fn anim_index_for(&self, folder: &str, name: &str) -> Option<usize> {
+        let key = (folder.to_ascii_lowercase(), name.to_ascii_lowercase());
+        self.anim_lookup.get(&key).copied()
     }
 
     #[must_use]
@@ -240,6 +253,51 @@ impl PapLoadTable {
             push_unique(
                 &mut candidates,
                 format_pap_path(char_type, model_id, 1, "bt_common", default_name),
+            );
+        }
+        candidates
+    }
+
+    /// Returns ordered, deduplicated `.pap` candidate paths for an arbitrary `(folder, timeline_key)`
+    /// (e.g. `("bt_common", "event_base/event_base_waiter")`):
+    /// 1. PLT redirected path for `base_variant` (when `(folder, timeline_key)` is indexed in PLT)
+    /// 2. PLT redirected path for `a0001` (if `base_variant != 1`)
+    /// 3. Direct un-redirected fallback for `base_variant`
+    /// 4. Direct un-redirected fallback for `a0001` (if `base_variant != 1`)
+    #[must_use]
+    pub fn resolve_timeline_pap_paths(
+        &self,
+        char_type: PapModelType,
+        model_id: u16,
+        base_variant: u16,
+        folder: &str,
+        timeline_key: &str,
+    ) -> Vec<String> {
+        let folder = folder.trim();
+        let key = timeline_key.trim();
+        if folder.is_empty() || key.is_empty() {
+            return Vec::new();
+        }
+        let primary_var = base_variant.max(1);
+        let mut candidates = Vec::with_capacity(4);
+        if let Some(anim_idx) = self.anim_index_for(folder, key) {
+            if let Some(resolved) = self.resolve_anim(char_type, model_id, primary_var, anim_idx) {
+                push_unique(&mut candidates, resolved.path);
+            }
+            if primary_var != 1
+                && let Some(resolved) = self.resolve_anim(char_type, model_id, 1, anim_idx)
+            {
+                push_unique(&mut candidates, resolved.path);
+            }
+        }
+        push_unique(
+            &mut candidates,
+            format_pap_path(char_type, model_id, primary_var, folder, key),
+        );
+        if primary_var != 1 {
+            push_unique(
+                &mut candidates,
+                format_pap_path(char_type, model_id, 1, folder, key),
             );
         }
         candidates

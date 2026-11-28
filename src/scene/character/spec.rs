@@ -151,9 +151,13 @@ pub enum CharacterAnimSpec {
     /// Static bind pose (M1 spike & deterministic visual parity tests).
     #[default]
     BindPose,
-    /// Loop a single animation clip (`None` resolves canonical resident idle via `paploadtable.plt`).
+    /// Loop a single animation clip (`pap_path: None` resolves `timeline_key` or canonical
+    /// resident idle via `paploadtable.plt`).
     LoopClip {
         pap_path: Option<String>,
+        /// Optional `ActionTimeline.Key` (e.g. `"event_base/event_base_waiter"`, resolved under
+        /// `"bt_common"` via `paploadtable.plt` with resident-idle fallback).
+        timeline_key: Option<String>,
         clip_name: Option<String>,
         speed: f32,
         phase_offset_sec: f32,
@@ -161,6 +165,8 @@ pub enum CharacterAnimSpec {
     /// Deterministic frozen sample at `time_sec` (headless PNG regression tests).
     SampleAt {
         pap_path: Option<String>,
+        /// Optional `ActionTimeline.Key` resolved under `"bt_common"` via `paploadtable.plt`.
+        timeline_key: Option<String>,
         clip_name: Option<String>,
         time_sec: f32,
     },

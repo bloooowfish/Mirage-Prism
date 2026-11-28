@@ -234,14 +234,32 @@ pub fn appearance_from_resolved_enpc(resolved: &ResolvedEnpcAppearance) -> Chara
     }
 }
 
-/// Resolves an `ENpcBase` row ID directly from Global 7.58 SqPack into a generic
-/// `CharacterAppearanceSpec`.
+/// Returns the non-default `ENpcBase.col[0]` idle `ActionTimeline.Key` (or `None` for `"normal/idle"`).
+#[must_use]
+pub fn default_idle_timeline_key(resolved: &ResolvedEnpcAppearance) -> Option<String> {
+    let key = resolved.default_idle_timeline_key.as_deref()?.trim();
+    (!key.is_empty() && !key.eq_ignore_ascii_case("normal/idle")).then(|| key.to_owned())
+}
+
+/// Resolves an `ENpcBase` row ID into a generic `CharacterAppearanceSpec`.
 pub fn resolve_enpc_appearance_spec(
     assets: &mut GameAssets,
     enpc_base_id: u32,
 ) -> Result<CharacterAppearanceSpec> {
     let resolved = resolve_enpc_appearance(assets, enpc_base_id)?;
     Ok(appearance_from_resolved_enpc(&resolved))
+}
+
+/// Resolves an `ENpcBase` row ID into both its appearance and retail `ENpcBase.col[0]` idle key.
+pub fn resolve_enpc_appearance_and_timeline(
+    assets: &mut GameAssets,
+    enpc_base_id: u32,
+) -> Result<(CharacterAppearanceSpec, Option<String>)> {
+    let resolved = resolve_enpc_appearance(assets, enpc_base_id)?;
+    Ok((
+        appearance_from_resolved_enpc(&resolved),
+        default_idle_timeline_key(&resolved),
+    ))
 }
 
 /// Resolves all material paths declared inside a part `.mdl` using verified Global 7.58

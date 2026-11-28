@@ -6,11 +6,12 @@ use glam::{Mat4, Quat, Vec3};
 use crate::assets::anim::pap::{BlendHint, BoundPapClip, PapFile, PapModelType};
 use crate::assets::anim::plt::PapLoadTable;
 use crate::assets::anim::sklb::{
-    BoneTrs, SkeletonAsset, SkeletonBone, SkeletonMapper, SklbVersion,
+    BoneTrs, SimpleBoneMapping, SkeletonAsset, SkeletonBone, SkeletonMapper, SklbVersion,
 };
 use crate::assets::anim::spline::{RotationQuantization, SplineCompressedClip, align_up};
 use crate::scene::character::pose::{
-    PoseScratch, evaluate_clip_pose, resolve_default_idle_candidates, wrap_loop_time,
+    PoseScratch, evaluate_clip_pose, resolve_anim_candidates, resolve_default_idle_candidates,
+    wrap_loop_time,
 };
 use crate::scene::character::rig::CharacterRig;
 use crate::scene::character::spec::{
@@ -418,16 +419,16 @@ fn quick_no_assets_havok_pap_empty_stub_selection_additive_and_mapper() {
     let dst_char_id = (1u32 << 16) | 494;
     let rig_same = make_test_rig(src_char_id, Vec::new());
     let mut scratch = PoseScratch::new();
-    evaluate_clip_pose(&rig_same, src_char_id, &idle, 0.0, &mut scratch);
+    evaluate_clip_pose(&rig_same, src_char_id, None, &idle, 0.0, &mut scratch);
     // Normal replaces n_hara (bone 1) bind y=1.0 with animated y=1.65 (preserved!)
     assert!((scratch.local_trs[1].translation.y - 1.65).abs() < 1e-4);
     assert!((scratch.local_trs[1].translation.x - 0.5).abs() < 1e-3);
 
-    evaluate_clip_pose(&rig_same, src_char_id, &flinch, 0.0, &mut scratch);
+    evaluate_clip_pose(&rig_same, src_char_id, None, &flinch, 0.0, &mut scratch);
     // Additive composes onto n_hara bind y=1.0 -> 1.0 + 1.65 = 2.65
     assert!((scratch.local_trs[1].translation.y - 2.65).abs() < 1e-4);
 
-    // 4. hkaSkeletonMapper remapping (m0405 source bone 2 -> m0494 target bone 3, skipping inserted eye at 2)
+    // 4. hkaSkeletonMapper index fallback (m0405 source bone 2 -> m0494 target bone 3, skipping inserted eye at 2)
     let shifted_clip = BoundPapClip {
         name: "cbnm_id0".to_owned(),
         anim_type: 0,
@@ -441,10 +442,33 @@ fn quick_no_assets_havok_pap_empty_stub_selection_additive_and_mapper() {
         dst_char_id,
         vec![SkeletonMapper {
             source_char_id: src_char_id,
-            simple_mappings: vec![(0, 0), (1, 1), (2, 3)],
+            simple_mappings: vec![
+                SimpleBoneMapping {
+                    bone_a: 0,
+                    bone_b: 0,
+                    a_from_b_rot: Quat::IDENTITY,
+                },
+                SimpleBoneMapping {
+                    bone_a: 1,
+                    bone_b: 1,
+                    a_from_b_rot: Quat::IDENTITY,
+                },
+                SimpleBoneMapping {
+                    bone_a: 2,
+                    bone_b: 3,
+                    a_from_b_rot: Quat::IDENTITY,
+                },
+            ],
         }],
     );
-    evaluate_clip_pose(&rig_mapped, src_char_id, &shifted_clip, 0.0, &mut scratch);
+    evaluate_clip_pose(
+        &rig_mapped,
+        src_char_id,
+        None,
+        &shifted_clip,
+        0.0,
+        &mut scratch,
+    );
     // Bone 2 (j_extra_eye) stays untouched at bind y=0.4; bone 3 (j_arm_l) receives mapped track y=1.65!
     assert!((scratch.local_trs[2].translation.y - 0.4).abs() < 1e-5);
     assert!((scratch.local_trs[3].translation.y - 1.65).abs() < 1e-4);
@@ -452,19 +476,198 @@ fn quick_no_assets_havok_pap_empty_stub_selection_additive_and_mapper() {
     assert_ne!(scratch.skin_map["j_arm_l"], Mat4::IDENTITY);
 }
 
+fn build_static_tracks_spline_clip(tracks: &[(Vec3, Quat)]) -> SplineCompressedClip {
+    let mut data = Vec::new();
+    // 4-byte track masks: static XYZ translation (0x07), static THREECOMP48 rotation (0x01), default scale (0x00)
+    let qb = 1u8 | (2u8 << 2);
+    for _ in tracks {
+        data.extend_from_slice(&[qb, 0x07, 0x01, 0x00]);
+    }
+    let mask_size = data.len();
+    for &(t, r) in tracks {
+        push_align(&mut data, 4);
+        data.extend_from_slice(&t.x.to_le_bytes());
+        data.extend_from_slice(&t.y.to_le_bytes());
+        data.extend_from_slice(&t.z.to_le_bytes());
+        push_align(&mut data, 2);
+        data.extend_from_slice(&encode_threecomp48(r));
+        push_align(&mut data, 4);
+    }
+    push_align(&mut data, 16);
+    let clip = SplineCompressedClip {
+        duration: 1.0,
+        num_tracks: tracks.len(),
+        num_frames: 2,
+        num_blocks: 1,
+        max_frames_per_block: 2,
+        mask_and_quantization_size: mask_size,
+        block_duration: 1.0,
+        frame_duration: 1.0,
+        block_offsets: vec![0],
+        data,
+    };
+    clip.validate().expect("synthetic multi-track clip valid");
+    clip
+}
+
+fn make_custom_skeleton(
+    character_id: u32,
+    spec: &[(&str, i16, Vec3)],
+    mappers: Vec<SkeletonMapper>,
+) -> SkeletonAsset {
+    let mut bones = Vec::with_capacity(spec.len());
+    let mut model_binds = Vec::with_capacity(spec.len());
+    let mut map = HashMap::new();
+    for (i, &(name, parent, t)) in spec.iter().enumerate() {
+        let trs = BoneTrs {
+            translation: t,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        };
+        let local = trs.to_mat4();
+        let model = if parent >= 0 {
+            model_binds[parent as usize] * local
+        } else {
+            local
+        };
+        model_binds.push(model);
+        map.insert(name.to_owned(), i);
+        bones.push(SkeletonBone {
+            name: name.to_owned(),
+            parent_index: parent,
+            local_bind_trs: trs,
+            local_bind: local,
+            model_bind: model,
+            inv_bind: model.inverse(),
+        });
+    }
+    SkeletonAsset {
+        version: SklbVersion::V2_0031,
+        character_id,
+        connect_bone_index: None,
+        connect_bone_ids: [u16::MAX; 4],
+        skeleton_mapper_ids: [u32::MAX; 4],
+        bones,
+        bone_name_to_index: map,
+        mappers,
+    }
+}
+
+#[test]
+fn quick_no_assets_havok_retarget_preserves_limb_lengths_scales_hara_and_applies_a_from_b() {
+    let src_char_id = 801u32;
+    let dst_char_id = 1001u32;
+    let src_skel = make_custom_skeleton(
+        src_char_id,
+        &[
+            ("n_root", -1, Vec3::ZERO),
+            ("n_hara", 0, Vec3::new(0.0, 0.80, 0.0)),
+            ("j_spine", 1, Vec3::new(0.0, 0.40, 0.0)),
+            ("j_arm", 2, Vec3::new(0.20, 0.10, 0.0)),
+        ],
+        Vec::new(),
+    );
+    let a_from_b_arm = Quat::from_rotation_z(FRAC_PI_4);
+    let dst_skel = make_custom_skeleton(
+        dst_char_id,
+        &[
+            ("n_root", -1, Vec3::ZERO),
+            ("n_hara", 0, Vec3::new(0.0, 1.20, 0.0)),
+            ("j_extra_tail", 1, Vec3::new(0.0, -0.10, -0.20)),
+            ("j_spine", 1, Vec3::new(0.0, 0.60, 0.0)),
+            ("j_arm", 3, Vec3::new(0.30, 0.15, 0.0)),
+        ],
+        vec![SkeletonMapper {
+            source_char_id: src_char_id,
+            simple_mappings: vec![
+                SimpleBoneMapping {
+                    bone_a: 0,
+                    bone_b: 0,
+                    a_from_b_rot: Quat::IDENTITY,
+                },
+                SimpleBoneMapping {
+                    bone_a: 1,
+                    bone_b: 1,
+                    a_from_b_rot: Quat::IDENTITY,
+                },
+                SimpleBoneMapping {
+                    bone_a: 2,
+                    bone_b: 3,
+                    a_from_b_rot: Quat::IDENTITY,
+                },
+                SimpleBoneMapping {
+                    bone_a: 3,
+                    bone_b: 4,
+                    a_from_b_rot: a_from_b_arm,
+                },
+            ],
+        }],
+    );
+    let dst_rig = CharacterRig::new(dst_skel);
+
+    let hara_rot = Quat::from_rotation_y(FRAC_PI_2);
+    let spine_rot = Quat::from_rotation_x(0.2);
+    let arm_rot = Quat::from_rotation_z(-0.3);
+    // Source n_hara lifts +0.04m (0.80 -> 0.84); j_spine & j_arm keep source bind translations.
+    let clip = BoundPapClip {
+        name: "cbfm_base_waiter".to_owned(),
+        anim_type: 0,
+        havok_index: 0,
+        flags: 0,
+        blend_hint: BlendHint::Normal,
+        transform_track_to_bone_indices: vec![1, 2, 3],
+        spline: build_static_tracks_spline_clip(&[
+            (Vec3::new(0.0, 0.84, 0.0), hara_rot),
+            (Vec3::new(0.0, 0.40, 0.0), spine_rot),
+            (Vec3::new(0.20, 0.10, 0.0), arm_rot),
+        ]),
+    };
+
+    let mut scratch = PoseScratch::new();
+    evaluate_clip_pose(
+        &dst_rig,
+        src_char_id,
+        Some(&src_skel),
+        &clip,
+        0.0,
+        &mut scratch,
+    );
+
+    // 1. n_hara scales by dst_hara_y / src_hara_y = 1.20 / 0.80 = 1.50 => 1.20 + 0.04 * 1.5 = 1.26m!
+    assert!((scratch.local_trs[1].translation.y - 1.26).abs() < 1e-4);
+    // 2. Unmapped j_extra_tail stays untouched at bind TRS.
+    assert!((scratch.local_trs[2].translation - Vec3::new(0.0, -0.10, -0.20)).length() < 1e-5);
+    assert!(quat_angle_rad(scratch.local_trs[2].rotation, Quat::IDENTITY) < 1e-5);
+    // 3. Rigid limb bones keep target bind lengths (not crushed to source 0.40 / 0.20!).
+    assert!((scratch.local_trs[3].translation - Vec3::new(0.0, 0.60, 0.0)).length() < 1e-4);
+    assert!((scratch.local_trs[4].translation - Vec3::new(0.30, 0.15, 0.0)).length() < 1e-4);
+    // 4. Target model-space rotation on j_arm equals src_ms_rot[j_arm] * a_from_b_arm!
+    let expected_src_arm_ms = (hara_rot * spine_rot * arm_rot).normalize();
+    let expected_dst_arm_ms = (expected_src_arm_ms * a_from_b_arm).normalize();
+    let actual_dst_arm_ms = (scratch.local_trs[0].rotation
+        * scratch.local_trs[1].rotation
+        * scratch.local_trs[3].rotation
+        * scratch.local_trs[4].rotation)
+        .normalize();
+    assert!(
+        quat_angle_rad(actual_dst_arm_ms, expected_dst_arm_ms) < 2e-3,
+        "aFromBTransform rotation mismatch: got {actual_dst_arm_ms:?}, expected {expected_dst_arm_ms:?}"
+    );
+}
+
 #[test]
 fn quick_no_assets_havok_plt_synthetic_redirect_and_candidates() {
-    // Build minimal synthetic .plt with 18 anim entries (idx 0 = idle, idx 17 = monster)
-    // and 2 redirected models: c0301 -> c0101 (idx 0), m0494 a0001 -> m0405 a0001 (idx 17).
-    let anim_cnt = 18u16;
+    // Build minimal synthetic .plt with 19 anim entries (0 = resident/idle, 17 = resident/monster,
+    // 18 = event_base/event_base_waiter) and 2 redirected models: c0301 -> c0101 (0 & 18), m0494 -> m0405 (17).
+    let anim_cnt = 19u16;
     let model_cnt = 2u16;
     let anim_end = 0x10 + usize::from(anim_cnt) * 12;
     let model_end = anim_end + usize::from(model_cnt) * 0xA8;
-    // 2 redirect groups (1 per model) * 32B = 64B
-    let folder_off = model_end + 64;
+    // 3 redirect groups (2 for c0301: groups 0 and 4; 1 for m0494: group 4) * 32B = 96B
+    let folder_off = model_end + 96;
     let folder_bytes = b"bt_common\0";
     let name_off = folder_off + folder_bytes.len();
-    let name_bytes = b"resident/idle\0resident/monster\0";
+    let name_bytes = b"resident/idle\0resident/monster\0event_base/event_base_waiter\0";
     let total_len = name_off + name_bytes.len();
     let mut raw = vec![0u8; total_len];
 
@@ -478,29 +681,37 @@ fn quick_no_assets_havok_plt_synthetic_redirect_and_candidates() {
     // Anim 17: bt_common / resident/monster (name_off 14)
     let a17 = 0x10 + 17 * 12;
     raw[a17 + 8..a17 + 12].copy_from_slice(&14u32.to_le_bytes());
+    // Anim 18: bt_common / event_base/event_base_waiter (name_off 31)
+    let a18 = 0x10 + 18 * 12;
+    raw[a18 + 8..a18 + 12].copy_from_slice(&31u32.to_le_bytes());
 
-    // Model 0: Human c0301 a0001, rstart=0, bit 0 set (group 0 = anims 0..3)
+    // Model 0: Human c0301 a0001, rstart=0, bits 0 & 4 set (group 0 = anims 0..3, group 4 = anims 16..19)
     let m0 = anim_end;
     raw[m0..m0 + 2].copy_from_slice(&301u16.to_le_bytes());
     raw[m0 + 2..m0 + 4].copy_from_slice(&0u16.to_le_bytes());
     raw[m0 + 4..m0 + 6].copy_from_slice(&1u16.to_le_bytes());
     raw[m0 + 6..m0 + 8].copy_from_slice(&0u16.to_le_bytes());
-    raw[m0 + 8] = 0b0000_0001;
+    raw[m0 + 8] = 0b0001_0001;
 
-    // Model 1: Monster m0494 a0001, rstart=1, group 4 = anims 16..19 => byte 0 bit 4 (0x10)
+    // Model 1: Monster m0494 a0001, rstart=2, group 4 = anims 16..19 => byte 0 bit 4 (0x10)
     let m1 = anim_end + 0xA8;
     raw[m1..m1 + 2].copy_from_slice(&494u16.to_le_bytes());
     raw[m1 + 2..m1 + 4].copy_from_slice(&1u16.to_le_bytes());
     raw[m1 + 4..m1 + 6].copy_from_slice(&1u16.to_le_bytes());
-    raw[m1 + 6..m1 + 8].copy_from_slice(&1u16.to_le_bytes());
+    raw[m1 + 6..m1 + 8].copy_from_slice(&2u16.to_le_bytes());
     raw[m1 + 8] = 0b0001_0000;
 
     // Redirect group 0, slot 0 (anim 0): c0101 a0001
     raw[model_end..model_end + 2].copy_from_slice(&101u16.to_le_bytes());
     raw[model_end + 2..model_end + 4].copy_from_slice(&0u16.to_le_bytes());
     raw[model_end + 4..model_end + 6].copy_from_slice(&1u16.to_le_bytes());
-    // Redirect group 1, slot 1 (anim 17 % 4 == 1): m0405 a0001
-    let r1 = model_end + 32 + 8;
+    // Redirect group 1, slot 2 (anim 18 % 4 == 2): c0101 a0001
+    let r_waiter = model_end + 32 + 16;
+    raw[r_waiter..r_waiter + 2].copy_from_slice(&101u16.to_le_bytes());
+    raw[r_waiter + 2..r_waiter + 4].copy_from_slice(&0u16.to_le_bytes());
+    raw[r_waiter + 4..r_waiter + 6].copy_from_slice(&1u16.to_le_bytes());
+    // Redirect group 2, slot 1 (anim 17 % 4 == 1): m0405 a0001
+    let r1 = model_end + 64 + 8;
     raw[r1..r1 + 2].copy_from_slice(&405u16.to_le_bytes());
     raw[r1 + 2..r1 + 4].copy_from_slice(&1u16.to_le_bytes());
     raw[r1 + 4..r1 + 6].copy_from_slice(&1u16.to_le_bytes());
@@ -509,16 +720,18 @@ fn quick_no_assets_havok_plt_synthetic_redirect_and_candidates() {
     raw[name_off..].copy_from_slice(name_bytes);
 
     let plt = PapLoadTable::parse(&raw).expect("parse synthetic PLT");
-    assert_eq!(plt.anim_count(), 18);
+    assert_eq!(plt.anim_count(), 19);
     assert_eq!(plt.model_count(), 2);
-
-    let c301 = resolve_default_idle_candidates(
-        &CharacterAppearanceSpec::Human(HumanAppearanceSpec {
-            skeleton_id: 301,
-            ..HumanAppearanceSpec::default()
-        }),
-        &plt,
+    assert_eq!(
+        plt.anim_index_for("bt_common", "event_base/event_base_waiter"),
+        Some(18)
     );
+
+    let c301_spec = CharacterAppearanceSpec::Human(HumanAppearanceSpec {
+        skeleton_id: 301,
+        ..HumanAppearanceSpec::default()
+    });
+    let c301 = resolve_default_idle_candidates(&c301_spec, &plt);
     assert_eq!(
         c301[0],
         "chara/human/c0101/animation/a0001/bt_common/resident/idle.pap"
@@ -526,6 +739,21 @@ fn quick_no_assets_havok_plt_synthetic_redirect_and_candidates() {
     assert_eq!(
         c301[1],
         "chara/human/c0301/animation/a0001/bt_common/resident/idle.pap"
+    );
+
+    let c301_waiter =
+        resolve_anim_candidates(&c301_spec, Some("event_base/event_base_waiter"), &plt);
+    assert_eq!(
+        c301_waiter[0],
+        "chara/human/c0101/animation/a0001/bt_common/event_base/event_base_waiter.pap"
+    );
+    assert_eq!(
+        c301_waiter[1],
+        "chara/human/c0301/animation/a0001/bt_common/event_base/event_base_waiter.pap"
+    );
+    assert_eq!(
+        c301_waiter[2],
+        "chara/human/c0101/animation/a0001/bt_common/resident/idle.pap"
     );
 
     // Monster m0494 base=2 must include a0001 PLT redirect -> m0405!
