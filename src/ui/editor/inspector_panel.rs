@@ -372,6 +372,12 @@ fn draw_transform_stepper_table(
     };
     let axis_colors = [AXIS_X, AXIS_Y, AXIS_Z];
 
+    let step_space = if spec.is_relative {
+        data.coord_space
+    } else {
+        CoordSpace::World
+    };
+
     theme::apply_recessed_input_visuals(ui);
     egui::Grid::new(spec.grid_id)
         .num_columns(4)
@@ -391,7 +397,7 @@ fn draw_transform_stepper_table(
                     delta[idx] = -step;
                     commands.push(EditorUiCommand::TranslateSelected {
                         delta,
-                        space: data.coord_space,
+                        space: step_space,
                         merge: true,
                     });
                 }
@@ -408,7 +414,7 @@ fn draw_transform_stepper_table(
                     delta[idx] = step;
                     commands.push(EditorUiCommand::TranslateSelected {
                         delta,
-                        space: data.coord_space,
+                        space: step_space,
                         merge: true,
                     });
                 }

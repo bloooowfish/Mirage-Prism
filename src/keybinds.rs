@@ -415,9 +415,11 @@ impl ShortcutAction {
             }
             Self::ToolMove => lang.pick("이동 기즈모", "Move Gizmo", "移動ギズモ"),
             Self::ToolRotate => lang.pick("회전 기즈모", "Rotate Gizmo", "回転ギズモ"),
-            Self::ToggleCoordSpace => {
-                lang.pick("월드/로컬 전환", "World/Local Space", "ワールド/ローカル")
-            }
+            Self::ToggleCoordSpace => lang.pick(
+                "기즈모 이동 축 전환",
+                "Gizmo Axis (World/Item)",
+                "ギズモ移動軸切替",
+            ),
             Self::ToggleGridSnap => lang.pick("격자 스냅 전환", "Toggle Grid Snap", "グリッド切替"),
             Self::ToggleAngleSnap => {
                 lang.pick("각도 스냅 전환", "Toggle Angle Snap", "角度スナップ")

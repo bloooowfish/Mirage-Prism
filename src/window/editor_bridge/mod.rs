@@ -49,7 +49,8 @@ use crate::editor::gizmo::GizmoBasis;
 use crate::editor::picking::PickRay;
 use crate::editor::repo::{PresetRepository, current_unix_seconds};
 use crate::editor::transforms::{
-    CoordSpace, WALL_AUTO_ATTACH_MAX_DIST, compute_nearby_wall_snap, selection_centroid,
+    CoordSpace, SnapToggleMemory, WALL_AUTO_ATTACH_MAX_DIST, compute_nearby_wall_snap,
+    selection_centroid,
 };
 use crate::editor::validation::{
     ValidationIssueKind, ValidationReport, ValidationSeverity, validate_preset,
@@ -111,6 +112,7 @@ pub(super) struct EditorRuntime {
     pub icon_atlas: IconAtlasCache,
     icon_reader_pool: SqPackReaderPool,
     pub coord_space: CoordSpace,
+    pub snap_memory: SnapToggleMemory,
     pub show_light_helpers: bool,
     pub show_snap_grid: bool,
     pub show_validation_highlights: bool,
@@ -210,6 +212,7 @@ impl EditorRuntime {
             icon_atlas: IconAtlasCache::new(),
             icon_reader_pool: SqPackReaderPool::default(),
             coord_space: CoordSpace::World,
+            snap_memory: SnapToggleMemory::default(),
             show_light_helpers: false,
             show_snap_grid: false,
             show_validation_highlights: settings.interface.show_validation_highlights,
@@ -697,7 +700,7 @@ impl EditorRuntime {
 
     pub(super) fn set_workspace_mode(&mut self, next: WorkspaceMode, ctx: &mut ViewportEnv<'_>) {
         self.handle_arbitration_event(ArbitrationEvent::SetMode(next), None, None, ctx);
-        ctx.ui.visible = next == WorkspaceMode::Edit;
+        ctx.ui.visible = true;
         if next == WorkspaceMode::View {
             if ctx.ui.cancel_input(false) {
                 self.cancel_inspector_drag(ctx.renderer, ctx.assets, ctx.options);
@@ -708,6 +711,28 @@ impl EditorRuntime {
             self.ghost_hover = None;
             self.ghost_hover_dirty = false;
             self.placement_target = None;
+            let lang = self.ui_state.ui_lang;
+            let ui_key = self
+                .ui_state
+                .keybinds
+                .label(crate::keybinds::ShortcutAction::ToggleUiMode);
+            let msg = if ui_key.is_empty() {
+                lang.pick(
+                    "HUD 숨김 · Esc로 복귀",
+                    "HUD hidden · Press Esc to restore",
+                    "HUD非表示 · Escで復帰",
+                )
+                .to_owned()
+            } else {
+                match lang {
+                    UiLanguage::Ko => format!("HUD 숨김 · {ui_key} 또는 Esc로 복귀"),
+                    UiLanguage::En => format!("HUD hidden · Press {ui_key} or Esc to restore"),
+                    UiLanguage::Ja => format!("HUD非表示 · {ui_key}またはEscで復帰"),
+                }
+            };
+            self.show_toast(msg);
+        } else {
+            self.status_toast = None;
         }
     }
 

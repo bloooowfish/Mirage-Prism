@@ -119,6 +119,26 @@ impl Timelines {
             .map(|entry| entry.edit.label.as_str())
     }
 
+    pub fn labels(&self, scope: ZoneScope, direction: Direction, max: usize) -> Vec<&str> {
+        let lane = &self.lanes[index(scope)];
+        match direction {
+            Direction::Undo => lane
+                .undo
+                .iter()
+                .rev()
+                .take(max)
+                .map(|entry| entry.edit.label.as_str())
+                .collect(),
+            Direction::Redo => lane
+                .redo
+                .iter()
+                .rev()
+                .take(max)
+                .map(|entry| entry.edit.label.as_str())
+                .collect(),
+        }
+    }
+
     pub fn next(&self, scope: ZoneScope, direction: Direction) -> Result<Option<Arc<Recorded>>> {
         let Some(entry) = self.lanes[index(scope)].top(direction) else {
             return Ok(None);

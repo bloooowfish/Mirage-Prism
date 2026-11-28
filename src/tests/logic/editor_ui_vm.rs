@@ -6390,3 +6390,265 @@ fn vscroll_handle_stays_clamped_inside_track_at_extremes() {
     crate::ui::apply_editor_visuals(&ctx);
     assert!(!ctx.style().spacing.scroll.floating);
 }
+
+struct WorkspaceTestFrame<'a> {
+    screen: Rect,
+    events: Vec<egui::Event>,
+    frame_index: u64,
+    mode: WorkspaceMode,
+    tool: EditTool,
+    coord_space: CoordSpace,
+    status_toast: Option<crate::ui::editor::StatusToast<'a>>,
+    session: &'a EditorSession,
+    repo: &'a PresetRepository,
+    catalog_state: &'a CatalogLoadState,
+}
+
+fn run_workspace_test_frame(
+    egui_ctx: &egui::Context,
+    frame: WorkspaceTestFrame<'_>,
+    atlas: &mut IconAtlasCache,
+    ui_state: &mut EditorUiState,
+) -> (Vec<egui::epaint::ClippedShape>, Vec<EditorUiCommand>) {
+    let mut cmds = Vec::new();
+    let out = egui_ctx.run(
+        RawInput {
+            screen_rect: Some(frame.screen),
+            events: frame.events,
+            ..Default::default()
+        },
+        |ctx| {
+            let mut data = EditorUiContext {
+                session: frame.session,
+                repo: frame.repo,
+                designs: &[],
+                placement_hint: None,
+                catalog: None,
+                catalog_state: frame.catalog_state,
+                icon_atlas: atlas,
+                icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                frame_index: frame.frame_index,
+                mode: frame.mode,
+                tool: frame.tool,
+                coord_space: frame.coord_space,
+                snap: SnapSettings::default(),
+                active_ghost: None,
+                show_light_helpers: false,
+                show_snap_grid: false,
+                validation: None,
+                show_validation_highlights: true,
+                auto_attach_wall_mounted: true,
+                dpi_scale: 1.0,
+                status_toast: frame.status_toast,
+                gizmo_overlay: None,
+            };
+            cmds = draw_editor_workspace(ctx, ui_state, &mut data, |_| {}, None).commands;
+        },
+    );
+    (out.shapes, cmds)
+}
+
+#[test]
+fn view_mode_shows_restore_toast_and_hover_pill() {
+    let (_tmp, repo, session) = setup_test_session("view_mode_overlay");
+    let egui_ctx = egui::Context::default();
+    egui_ctx.set_fonts(build_ui_font_definitions());
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+    ui_state.ui_lang = UiLanguage::Ko;
+
+    let toast = crate::ui::editor::StatusToast {
+        message: "HUD 숨김 · Tab 또는 Esc로 복귀",
+        is_warning: false,
+    };
+    let mut toast_shapes = Vec::new();
+    let mut toast_cmds = Vec::new();
+    for pass in 0..2 {
+        (toast_shapes, toast_cmds) = run_workspace_test_frame(
+            &egui_ctx,
+            WorkspaceTestFrame {
+                screen,
+                events: Vec::new(),
+                frame_index: 1 + pass,
+                mode: WorkspaceMode::View,
+                tool: EditTool::Select,
+                coord_space: CoordSpace::World,
+                status_toast: Some(toast),
+                session: &session,
+                repo: &repo,
+                catalog_state: &catalog_state,
+            },
+            &mut atlas,
+            &mut ui_state,
+        );
+    }
+    assert!(toast_cmds.is_empty());
+    assert!(
+        collect_rendered_texts(&toast_shapes)
+            .iter()
+            .any(|(t, _, _)| t.contains("HUD 숨김"))
+    );
+
+    let corner = Pos2::new(screen.right() - 40.0, screen.top() + 20.0);
+    let mut hover_shapes = Vec::new();
+    for pass in 0..2 {
+        (hover_shapes, _) = run_workspace_test_frame(
+            &egui_ctx,
+            WorkspaceTestFrame {
+                screen,
+                events: vec![egui::Event::PointerMoved(corner)],
+                frame_index: 2 + pass,
+                mode: WorkspaceMode::View,
+                tool: EditTool::Select,
+                coord_space: CoordSpace::World,
+                status_toast: None,
+                session: &session,
+                repo: &repo,
+                catalog_state: &catalog_state,
+            },
+            &mut atlas,
+            &mut ui_state,
+        );
+    }
+    let click_pos = collect_rendered_texts(&hover_shapes)
+        .into_iter()
+        .find(|(t, _, _)| t == "HUD 표시")
+        .expect("hovering corner reveals Show HUD pill")
+        .1
+        .center();
+    let (_, restore_cmds) = run_workspace_test_frame(
+        &egui_ctx,
+        WorkspaceTestFrame {
+            screen,
+            events: vec![
+                egui::Event::PointerMoved(click_pos),
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            frame_index: 4,
+            mode: WorkspaceMode::View,
+            tool: EditTool::Select,
+            coord_space: CoordSpace::World,
+            status_toast: None,
+            session: &session,
+            repo: &repo,
+            catalog_state: &catalog_state,
+        },
+        &mut atlas,
+        &mut ui_state,
+    );
+    assert!(
+        restore_cmds
+            .iter()
+            .any(|c| matches!(c, EditorUiCommand::SetWorkspaceMode(WorkspaceMode::Edit))),
+        "clicking Show HUD must emit SetWorkspaceMode(Edit): {restore_cmds:?}"
+    );
+}
+
+#[test]
+fn top_bar_shows_rotate_and_axis_labels_and_single_stepper_stays_world() {
+    let (_tmp, repo, mut session) = setup_test_session("top_bar_and_stepper");
+    let (id1, _) = session
+        .spawn_object(
+            1,
+            1001,
+            Transform3D {
+                pos: [0.0, 0.0, 0.0],
+                rotation_rad: std::f32::consts::FRAC_PI_4,
+            },
+            100,
+        )
+        .unwrap();
+    session.select(&[id1], SelectionMode::Replace, true);
+
+    let egui_ctx = egui::Context::default();
+    egui_ctx.set_fonts(build_ui_font_definitions());
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+    ui_state.ui_lang = UiLanguage::Ko;
+
+    let mut edit_shapes = Vec::new();
+    for pass in 0..2 {
+        (edit_shapes, _) = run_workspace_test_frame(
+            &egui_ctx,
+            WorkspaceTestFrame {
+                screen,
+                events: vec![egui::Event::PointerMoved(Pos2::new(10.0, 400.0))],
+                frame_index: 1 + pass,
+                mode: WorkspaceMode::Edit,
+                tool: EditTool::Rotate,
+                coord_space: CoordSpace::Local,
+                status_toast: None,
+                session: &session,
+                repo: &repo,
+                catalog_state: &catalog_state,
+            },
+            &mut atlas,
+            &mut ui_state,
+        );
+    }
+    let edit_texts = collect_rendered_texts(&edit_shapes);
+    assert!(edit_texts.iter().any(|(t, _, _)| t == "회전 기즈모"));
+    assert!(edit_texts.iter().any(|(t, _, _)| t == "가구 축"));
+    let plus_pos = edit_texts
+        .iter()
+        .find(|(t, rect, _)| t == "+" && rect.left() > screen.width() * 0.7)
+        .expect("single-object inspector X + button")
+        .1
+        .center();
+    let (_, step_cmds) = run_workspace_test_frame(
+        &egui_ctx,
+        WorkspaceTestFrame {
+            screen,
+            events: vec![
+                egui::Event::PointerMoved(plus_pos),
+                egui::Event::PointerButton {
+                    pos: plus_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos: plus_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            frame_index: 3,
+            mode: WorkspaceMode::Edit,
+            tool: EditTool::Rotate,
+            coord_space: CoordSpace::Local,
+            status_toast: None,
+            session: &session,
+            repo: &repo,
+            catalog_state: &catalog_state,
+        },
+        &mut atlas,
+        &mut ui_state,
+    );
+    assert!(
+        step_cmds.iter().any(|c| matches!(
+            c,
+            EditorUiCommand::TranslateSelected {
+                space: CoordSpace::World,
+                ..
+            }
+        )),
+        "single-object +/- stepper must use CoordSpace::World even in Item Axis mode: {step_cmds:?}"
+    );
+}

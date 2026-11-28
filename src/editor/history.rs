@@ -77,6 +77,14 @@ impl UndoHistory {
     pub fn redo_label(&self) -> Option<&str> {
         self.timelines.label(self.active_scope, Direction::Redo)
     }
+    pub fn undo_labels(&self, max: usize) -> Vec<&str> {
+        self.timelines
+            .labels(self.active_scope, Direction::Undo, max)
+    }
+    pub fn redo_labels(&self, max: usize) -> Vec<&str> {
+        self.timelines
+            .labels(self.active_scope, Direction::Redo, max)
+    }
     pub fn gesture_active(&self) -> bool {
         self.gesture.is_some()
     }

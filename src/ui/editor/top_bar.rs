@@ -35,9 +35,9 @@ pub fn draw_floating_top_left_bar(
         state.font_size_px
     };
     let title_max_w = if compact {
-        (clamped_w - 720.0).clamp(64.0, 124.0)
+        (clamped_w - 738.0).clamp(58.0, 118.0)
     } else {
-        (clamped_w - 640.0).clamp(88.0, 172.0)
+        (clamped_w - 658.0).clamp(80.0, 166.0)
     };
 
     ui.scope(|ui| {
@@ -473,29 +473,123 @@ fn draw_history_buttons(
     let btn_h = (font_size_px + 6.0).round().clamp(22.0, 28.0);
     let btn_size = Vec2::new((btn_h + 2.0).clamp(24.0, 30.0), btn_h);
 
-    if icon_button(
+    let undo_resp = icon_button(
         ui,
         IconKind::Undo,
         btn_size,
         GLASS_TEXT,
         hist.can_undo(),
         &undo_tip,
-    )
-    .clicked()
-    {
+    );
+    if undo_resp.clicked() {
         commands.push(EditorUiCommand::Undo);
     }
-    if icon_button(
+    let redo_resp = icon_button(
         ui,
         IconKind::Redo,
         btn_size,
         GLASS_TEXT,
         hist.can_redo(),
         &redo_tip,
-    )
-    .clicked()
-    {
+    );
+    if redo_resp.clicked() {
         commands.push(EditorUiCommand::Redo);
+    }
+
+    let popup_id = ui.make_persistent_id("mp_history_popup");
+    let has_history = hist.can_undo() || hist.can_redo();
+    let hist_tip = lang.pick(
+        "작업 기록 목록 (여러 단계 이동)",
+        "Edit history list (jump multiple steps)",
+        "編集履歴一覧（複数ステップ移動）",
+    );
+    let chevron_size = Vec2::new(16.0, btn_h);
+    let chevron_resp = icon_button(
+        ui,
+        IconKind::ChevronDown,
+        chevron_size,
+        GLASS_MUTED,
+        has_history,
+        hist_tip,
+    );
+    if chevron_resp.clicked()
+        || (has_history && (undo_resp.secondary_clicked() || redo_resp.secondary_clicked()))
+    {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+
+    egui::popup_below_widget(
+        ui,
+        popup_id,
+        &below_pill_anchor(ui, &chevron_resp),
+        PopupCloseBehavior::CloseOnClickOutside,
+        |ui| draw_history_popup(ui, lang, hist, commands),
+    );
+}
+
+fn draw_history_popup(
+    ui: &mut egui::Ui,
+    lang: UiLanguage,
+    hist: &crate::editor::history::UndoHistory,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    const MAX_HISTORY_POPUP_ITEMS: usize = 12;
+    let redo_items = hist.redo_labels(MAX_HISTORY_POPUP_ITEMS);
+    let undo_items = hist.undo_labels(MAX_HISTORY_POPUP_ITEMS);
+    ui.set_min_width(180.0);
+
+    if redo_items.is_empty() && undo_items.is_empty() {
+        ui.label(
+            RichText::new(lang.pick(
+                "기록된 작업이 없습니다.",
+                "No recorded edits.",
+                "記録された操作はありません。",
+            ))
+            .small()
+            .color(GLASS_MUTED),
+        );
+        return;
+    }
+
+    for (idx, raw) in redo_items.iter().enumerate().rev() {
+        let steps = idx + 1;
+        let localized = crate::i18n::localize_history_label(lang, raw);
+        let text = match lang {
+            UiLanguage::Ko => format!("↻ {localized} (+{steps})"),
+            UiLanguage::En => format!("↻ {localized} (+{steps})"),
+            UiLanguage::Ja => format!("↻ {localized} (+{steps})"),
+        };
+        if ui
+            .selectable_label(false, RichText::new(text).color(GLASS_MUTED))
+            .clicked()
+        {
+            commands.push(EditorUiCommand::RedoSteps(steps));
+            ui.memory_mut(|m| m.close_popup());
+        }
+    }
+
+    ui.separator();
+    ui.label(
+        RichText::new(lang.pick("● 현재 상태", "● Current state", "● 現在の状態"))
+            .small()
+            .strong()
+            .color(GLASS_AMBER),
+    );
+    if !undo_items.is_empty() {
+        ui.separator();
+    }
+
+    for (idx, raw) in undo_items.iter().enumerate() {
+        let steps = idx + 1;
+        let localized = crate::i18n::localize_history_label(lang, raw);
+        let text = format!("↶ {localized} (-{steps})");
+        if ui
+            .selectable_label(idx == 0, RichText::new(text).color(GLASS_TEXT))
+            .clicked()
+        {
+            commands.push(EditorUiCommand::UndoSteps(steps));
+            ui.memory_mut(|m| m.close_popup());
+        }
     }
 }
 
@@ -508,7 +602,10 @@ fn draw_tool_and_snap_controls(
     let lang = state.ui_lang;
     let kb = &state.keybinds;
     let gizmo_on = data.tool != EditTool::Select;
-    let gizmo_label = lang.pick("기즈모", "Gizmo", "ギズモ");
+    let gizmo_label = match data.tool {
+        EditTool::Rotate => lang.pick("회전 기즈모", "Rotate Gizmo", "回転ギズモ"),
+        EditTool::Move | EditTool::Select => lang.pick("기즈모", "Gizmo", "ギズモ"),
+    };
     let gizmo_tip = kb.hint_suffix(
         ShortcutAction::ToolToggleGizmo,
         lang.pick(
@@ -532,17 +629,17 @@ fn draw_tool_and_snap_controls(
 
     draw_pill_divider(ui, ui.text_style_height(&egui::TextStyle::Body));
     let space_label = match data.coord_space {
-        CoordSpace::World => lang.pick("월드", "World", "ワールド"),
-        CoordSpace::Local => lang.pick("로컬", "Local", "ローカル"),
+        CoordSpace::World => lang.pick("월드 축", "World Axis", "ワールド軸"),
+        CoordSpace::Local => lang.pick("가구 축", "Item Axis", "家具軸"),
     };
     if ui
         .selectable_label(data.coord_space == CoordSpace::Local, space_label)
         .on_hover_text(kb.hint_suffix(
             ShortcutAction::ToggleCoordSpace,
             lang.pick(
-                "좌표계 전환: 월드 <-> 로컬",
-                "Toggle coordinate space: World <-> Local",
-                "座標系切替: ワールド <-> ローカル",
+                "기즈모 이동 축 전환: 월드(방 기준) <-> 가구 기준",
+                "Toggle gizmo move axes: World <-> Item",
+                "ギズモ移動軸の切替: ワールド <-> 家具基準",
             ),
         ))
         .clicked()

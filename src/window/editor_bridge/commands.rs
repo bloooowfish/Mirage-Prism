@@ -115,6 +115,8 @@ impl EditorRuntime {
             | EditorUiCommand::ConfirmQuitApp
             | EditorUiCommand::Undo
             | EditorUiCommand::Redo
+            | EditorUiCommand::UndoSteps(_)
+            | EditorUiCommand::RedoSteps(_)
             | EditorUiCommand::SetCatalogLanguage(_)
             | EditorUiCommand::RetryCatalogLoad
             | EditorUiCommand::ArmPlacementGhost { .. }
@@ -197,6 +199,7 @@ impl EditorRuntime {
             }
             EditorUiCommand::SetCoordSpace(space) => self.coord_space = space,
             EditorUiCommand::SetSnapSettings(snap) => {
+                self.snap_memory.remember(snap);
                 self.session.snap = snap;
                 if let Some(mut g) = self.active_ghost() {
                     g.surface_snap = !snap.free_float;
@@ -287,12 +290,10 @@ impl EditorRuntime {
                 self.ui_state.quit_confirm_open = false;
                 *env.quit = true;
             }
-            EditorUiCommand::Undo => {
-                self.transition_session(env, EditorSession::undo);
-            }
-            EditorUiCommand::Redo => {
-                self.transition_session(env, EditorSession::redo);
-            }
+            EditorUiCommand::Undo => self.step_history(true, 1, env),
+            EditorUiCommand::Redo => self.step_history(false, 1, env),
+            EditorUiCommand::UndoSteps(steps) => self.step_history(true, steps, env),
+            EditorUiCommand::RedoSteps(steps) => self.step_history(false, steps, env),
             EditorUiCommand::SetCatalogLanguage(lang) => {
                 self.reload_catalog(env.assets.fast_sqpack(), Some(lang));
                 tracing::info!(target: "mirage_prism::editor::commands", operation = "catalog_language", language = ?lang, "Catalog language changed");
@@ -312,6 +313,27 @@ impl EditorRuntime {
             } => self.arm_placement_ghost(scope, catalog_id, item_id, env),
             EditorUiCommand::CancelPlacementGhost => self.cancel_placement_ghost(env),
             _ => {}
+        }
+    }
+
+    fn step_history(&mut self, undo: bool, steps: usize, env: &mut CommandDispatchEnv<'_>) {
+        for _ in 0..steps {
+            let can_step = if undo {
+                self.session.history.can_undo()
+            } else {
+                self.session.history.can_redo()
+            };
+            if !can_step {
+                break;
+            }
+            let ok = if undo {
+                self.transition_session(env, EditorSession::undo)
+            } else {
+                self.transition_session(env, EditorSession::redo)
+            };
+            if !ok {
+                break;
+            }
         }
     }
 

@@ -862,6 +862,8 @@ pub enum EditorUiCommand {
     // History
     Undo,
     Redo,
+    UndoSteps(usize),
+    RedoSteps(usize),
 
     // Preset Document & CRUD
     CreateBlankPreset {
@@ -1066,8 +1068,10 @@ pub fn draw_editor_workspace(
 ) -> EditorUiOutput {
     let viewport_rect = ctx.screen_rect();
     if data.mode == WorkspaceMode::View {
+        let mut commands = Vec::new();
+        draw_view_mode_overlay(ctx, viewport_rect, state, data, &mut commands);
         return EditorUiOutput {
-            commands: Vec::new(),
+            commands,
             viewport_rect,
         };
     }
@@ -1313,6 +1317,88 @@ fn draw_ghost_hint_pill(
                 });
             });
         });
+}
+
+fn draw_view_mode_overlay(
+    ctx: &egui::Context,
+    viewport_rect: Rect,
+    state: &EditorUiState,
+    data: &EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let has_toast = data
+        .status_toast
+        .is_some_and(|toast| !toast.message.is_empty());
+    let hot_zone = Rect::from_min_size(
+        Pos2::new(
+            (viewport_rect.right() - 140.0).max(viewport_rect.left()),
+            viewport_rect.top(),
+        ),
+        Vec2::new(140.0, 52.0),
+    );
+    let hover_corner = ctx
+        .input(|i| i.pointer.hover_pos())
+        .is_some_and(|pos| hot_zone.contains(pos));
+    if !has_toast && !hover_corner {
+        return;
+    }
+
+    crate::ui::ensure_editor_visuals(ctx);
+    apply_font_size_to_context(ctx, state.font_size_px);
+
+    if let Some(toast) = data.status_toast
+        && !toast.message.is_empty()
+    {
+        draw_status_toast(
+            ctx,
+            viewport_rect,
+            &floating_hud::FloatingHudRects::default(),
+            toast,
+        );
+    }
+
+    if hover_corner {
+        let lang = state.ui_lang;
+        let label = lang.pick("HUD 표시", "Show HUD", "HUD表示");
+        let ui_key = state
+            .keybinds
+            .label(crate::keybinds::ShortcutAction::ToggleUiMode);
+        let tip = if ui_key.is_empty() {
+            lang.pick("HUD 복귀 (Esc)", "Restore HUD (Esc)", "HUDを表示 (Esc)")
+                .to_owned()
+        } else {
+            match lang {
+                UiLanguage::Ko => format!("HUD 복귀 ({ui_key} 또는 Esc)"),
+                UiLanguage::En => format!("Restore HUD ({ui_key} or Esc)"),
+                UiLanguage::Ja => format!("HUDを表示 ({ui_key} または Esc)"),
+            }
+        };
+        let pos = Pos2::new(viewport_rect.right() - 10.0, viewport_rect.top() + 10.0);
+        egui::Area::new(egui::Id::new("mp_view_restore_hud"))
+            .pivot(egui::Align2::RIGHT_TOP)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                pill_frame(GLASS_BORDER).show(ui, |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new(label)
+                                    .small()
+                                    .strong()
+                                    .color(GLASS_TEXT),
+                            )
+                            .fill(GLASS_BTN_BG)
+                            .stroke(Stroke::new(1.0, GLASS_BTN_STROKE))
+                            .corner_radius(CornerRadius::same(theme::radius::CTRL)),
+                        )
+                        .on_hover_text(tip)
+                        .clicked()
+                    {
+                        commands.push(EditorUiCommand::SetWorkspaceMode(WorkspaceMode::Edit));
+                    }
+                });
+            });
+    }
 }
 
 fn draw_status_toast(

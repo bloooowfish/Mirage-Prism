@@ -794,19 +794,16 @@ fn apply_edit_tool_action(
             };
         }
         ShortcutAction::ToggleGridSnap => {
-            state.editor.session.snap.grid_step = if state.editor.session.snap.grid_step.is_some() {
-                None
-            } else {
-                Some(0.25)
-            };
+            state
+                .editor
+                .snap_memory
+                .toggle_grid(&mut state.editor.session.snap);
         }
         ShortcutAction::ToggleAngleSnap => {
-            state.editor.session.snap.angle_step_deg =
-                if state.editor.session.snap.angle_step_deg.is_some() {
-                    None
-                } else {
-                    Some(15.0)
-                };
+            state
+                .editor
+                .snap_memory
+                .toggle_angle(&mut state.editor.session.snap);
         }
         ShortcutAction::ToggleFreeFloat => {
             state.editor.session.snap.free_float = !state.editor.session.snap.free_float;
@@ -821,6 +818,22 @@ fn apply_edit_tool_action(
                     None,
                     &mut env.ctx,
                 );
+            } else {
+                let lang = state.editor.ui_state.ui_lang;
+                let msg = if state.editor.session.snap.free_float {
+                    lang.pick(
+                        "자유부양 켜짐 (배치 시 적용)",
+                        "Free Float enabled (applies when placing)",
+                        "自由配置オン（配置時に適用）",
+                    )
+                } else {
+                    lang.pick(
+                        "표면스냅 켜짐 (배치 시 적용)",
+                        "Surface Snap enabled (applies when placing)",
+                        "表面スナップオン（配置時に適用）",
+                    )
+                };
+                state.editor.show_toast(msg);
             }
         }
         ShortcutAction::RotateCw => {

@@ -43,6 +43,51 @@ pub struct SnapSettings {
     pub free_float: bool,
 }
 
+/// Remembers the user's most recent non-zero grid and angle snap intervals across shortcut toggles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SnapToggleMemory {
+    last_grid_step: f32,
+    last_angle_step_deg: f32,
+}
+
+impl Default for SnapToggleMemory {
+    fn default() -> Self {
+        Self {
+            last_grid_step: 0.25,
+            last_angle_step_deg: 15.0,
+        }
+    }
+}
+
+impl SnapToggleMemory {
+    pub fn remember(&mut self, snap: SnapSettings) {
+        if let Some(step) = snap.grid_step.filter(|s| s.is_finite() && *s > 1e-6) {
+            self.last_grid_step = step;
+        }
+        if let Some(deg) = snap.angle_step_deg.filter(|d| d.is_finite() && *d > 1e-4) {
+            self.last_angle_step_deg = deg;
+        }
+    }
+
+    pub fn toggle_grid(&mut self, snap: &mut SnapSettings) {
+        if let Some(step) = snap.grid_step.filter(|s| s.is_finite() && *s > 1e-6) {
+            self.last_grid_step = step;
+            snap.grid_step = None;
+        } else {
+            snap.grid_step = Some(self.last_grid_step);
+        }
+    }
+
+    pub fn toggle_angle(&mut self, snap: &mut SnapSettings) {
+        if let Some(deg) = snap.angle_step_deg.filter(|d| d.is_finite() && *d > 1e-4) {
+            self.last_angle_step_deg = deg;
+            snap.angle_step_deg = None;
+        } else {
+            snap.angle_step_deg = Some(self.last_angle_step_deg);
+        }
+    }
+}
+
 pub fn snap_scalar(v: f32, step: f32) -> f32 {
     if !v.is_finite() || !step.is_finite() || step <= 1e-6 {
         return v;

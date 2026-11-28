@@ -24,7 +24,7 @@ use crate::editor::interchange::{
 };
 use crate::editor::selection::SelectionMode;
 use crate::editor::transforms::{
-    AlignMode, Axis, CoordSpace, RotationPivot, SnapSettings, selection_centroid,
+    AlignMode, Axis, CoordSpace, RotationPivot, SnapSettings, SnapToggleMemory, selection_centroid,
 };
 use crate::editor::{BudgetPolicy, EditorSession, HARD_SAFETY_MAX_OBJECTS};
 use crate::scene::ids::{FixtureSlot, GroupId, HouseSize, HousingDistrict, ZoneScope};
@@ -2318,4 +2318,45 @@ fn stage2_design_repository_rejects_mismatched_file_identity_without_modifying_s
     std::fs::remove_dir_all(&temp).unwrap();
     assert!(result.is_err(), "filename and decoded design id differ");
     assert_eq!(raw, after);
+}
+
+#[test]
+fn snap_toggle_memory_preserves_custom_steps_and_history_lists_recent_labels() {
+    let mut mem = SnapToggleMemory::default();
+    let mut snap = SnapSettings {
+        grid_step: Some(0.05),
+        angle_step_deg: Some(45.0),
+        free_float: false,
+    };
+    mem.remember(snap);
+    mem.toggle_grid(&mut snap);
+    mem.toggle_angle(&mut snap);
+    assert_eq!(snap.grid_step, None);
+    assert_eq!(snap.angle_step_deg, None);
+    mem.toggle_grid(&mut snap);
+    mem.toggle_angle(&mut snap);
+    assert_eq!(snap.grid_step, Some(0.05));
+    assert_eq!(snap.angle_step_deg, Some(45.0));
+
+    let mut session = blank_session(HouseSize::Small);
+    let (id1, _) = session
+        .spawn_object(1, 6601, Transform3D::default(), 100)
+        .unwrap();
+    let (id2, _) = session
+        .spawn_object(1, 6602, Transform3D::default(), 200)
+        .unwrap();
+    session.select(&[id1, id2], SelectionMode::Replace, true);
+    session.delete_selected(300).unwrap();
+
+    assert_eq!(session.history.undo_labels(5).len(), 3);
+    assert_eq!(session.history.undo_labels(2).len(), 2);
+    assert!(session.history.redo_labels(5).is_empty());
+    session.undo().unwrap();
+    session.undo().unwrap();
+    assert_eq!(session.history.undo_labels(5).len(), 1);
+    assert_eq!(session.history.redo_labels(5).len(), 2);
+    assert_eq!(
+        session.history.redo_labels(1)[0],
+        session.history.redo_label().unwrap()
+    );
 }

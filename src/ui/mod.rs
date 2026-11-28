@@ -27,7 +27,6 @@ use crate::renderer::RenderOptions;
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 use crate::renderer::RenderStats;
 use crate::renderer::camera::Camera;
-use crate::window::arbitration::WorkspaceMode;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WindowCommand {
@@ -403,8 +402,7 @@ impl UiOverlay {
         let logical_h = frame.height.max(1) as f32 / ppp;
         let full_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(logical_w, logical_h));
 
-        let show_edit_ui = self.visible && editor_ctx.mode == WorkspaceMode::Edit;
-        if !show_edit_ui {
+        if !self.visible {
             self.input.events.clear();
             return Ok(UiActions {
                 viewport_rect: full_rect,
