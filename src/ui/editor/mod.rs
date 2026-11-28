@@ -214,18 +214,19 @@ impl OutlinerSort {
         Self::HeightAsc,
     ];
 
-    pub const fn label_for(self, lang: UiLanguage) -> &'static str {
-        match self {
-            Self::PlacementOrder => lang.pick("배치순", "Placed", "配置順"),
-            Self::Kind => lang.pick("종류순", "Kind", "種類順"),
-            Self::Category => lang.pick("카테고리순", "Category", "カテゴリ順"),
-            Self::HeightDesc => lang.pick("높은순", "High-Low", "高い順"),
-            Self::HeightAsc => lang.pick("낮은순", "Low-High", "低い順"),
-        }
+    pub fn label_for(self, lang: UiLanguage) -> &'static str {
+        let key = match self {
+            Self::PlacementOrder => "editor_ui.outliner_sort.placement_order",
+            Self::Kind => "editor_ui.outliner_sort.kind",
+            Self::Category => "editor_ui.outliner_sort.category",
+            Self::HeightDesc => "editor_ui.outliner_sort.height_desc",
+            Self::HeightAsc => "editor_ui.outliner_sort.height_asc",
+        };
+        lang.t(key)
     }
 
     #[cfg(test)]
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         self.label_for(UiLanguage::Ko)
     }
 }
@@ -247,17 +248,18 @@ impl OptionsTab {
         Self::CameraControls,
     ];
 
-    pub const fn label_for(self, lang: UiLanguage) -> &'static str {
-        match self {
-            Self::Display => lang.pick("화면 설정", "Display", "画面設定"),
-            Self::Graphics => lang.pick("그래픽 설정", "Graphics", "グラフィック設定"),
-            Self::Interface => lang.pick("인터페이스", "Interface", "インターフェース"),
-            Self::CameraControls => lang.pick("카메라 · 조작", "Controls", "カメラ・操作"),
-        }
+    pub fn label_for(self, lang: UiLanguage) -> &'static str {
+        let key = match self {
+            Self::Display => "editor_ui.options_tab.display",
+            Self::Graphics => "editor_ui.options_tab.graphics",
+            Self::Interface => "editor_ui.options_tab.interface",
+            Self::CameraControls => "editor_ui.options_tab.camera_controls",
+        };
+        lang.t(key)
     }
 
     #[cfg(test)]
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         self.label_for(UiLanguage::Ko)
     }
 }
@@ -320,9 +322,7 @@ impl NewPresetModalState {
     pub fn for_lang(lang: UiLanguage) -> Self {
         Self {
             open: false,
-            name: lang
-                .pick("새 프리셋", "New Preset", "新規プリセット")
-                .to_owned(),
+            name: lang.t("editor_ui.default_new_preset_name").to_owned(),
             size: HouseSize::Large,
             district: HousingDistrict::LavenderBeds,
             renovation_row_id: 0,
@@ -711,7 +711,7 @@ impl EditorUiState {
             open: true,
             name: self
                 .ui_lang
-                .pick("새 프리셋", "New Preset", "新規プリセット")
+                .t("editor_ui.default_new_preset_name")
                 .to_owned(),
             size,
             district,
@@ -720,10 +720,11 @@ impl EditorUiState {
     }
 
     pub fn open_save_as_modal(&mut self, current_name: &str) {
-        let suffix = self.ui_lang.pick("사본", "Copy", "コピー");
         self.save_as_modal = SaveAsModalState {
             open: true,
-            name: format!("{current_name} ({suffix})"),
+            name: self
+                .ui_lang
+                .tf("editor_ui.save_as_copy_name", &[("name", current_name)]),
         };
     }
 
@@ -1140,20 +1141,11 @@ fn draw_recovery_banner(
         .top_left_pill
         .map_or(strip_clear, |r| (r.bottom() + 6.0).max(strip_clear));
     let pos = Pos2::new(viewport_rect.center().x, pill_clear);
-    let banner_text = match lang {
-        UiLanguage::Ko => format!(
-            "자동 저장 복구본 발견: '{}' ({}개 가구)",
-            recovery.preset_name, recovery.object_count
-        ),
-        UiLanguage::En => format!(
-            "Autosave recovery found: '{}' ({} items)",
-            recovery.preset_name, recovery.object_count
-        ),
-        UiLanguage::Ja => format!(
-            "自動保存の復旧データ: '{}' ({}個)",
-            recovery.preset_name, recovery.object_count
-        ),
-    };
+    let count_str = recovery.object_count.to_string();
+    let banner_text = lang.tf(
+        "editor_ui.recovery.banner",
+        &[("name", &recovery.preset_name), ("count", &count_str)],
+    );
     egui::Area::new(egui::Id::new("mp_recovery_banner"))
         .pivot(egui::Align2::CENTER_TOP)
         .fixed_pos(pos)
@@ -1162,13 +1154,13 @@ fn draw_recovery_banner(
                 ui.horizontal(|ui| {
                     ui.colored_label(GLASS_AMBER, banner_text);
                     if ui
-                        .small_button(lang.pick("복구", "Restore", "復元"))
+                        .small_button(lang.t("editor_ui.recovery.restore"))
                         .clicked()
                     {
                         commands.push(EditorUiCommand::RestoreRecovery(recovery.preset_id.clone()));
                     }
                     if ui
-                        .small_button(lang.pick("무시", "Discard", "破棄"))
+                        .small_button(lang.t("editor_ui.recovery.discard"))
                         .clicked()
                     {
                         commands.push(EditorUiCommand::DiscardRecovery(recovery.preset_id.clone()));
@@ -1191,11 +1183,11 @@ fn draw_ghost_hint_pill(
     let kb = &state.keybinds;
     let placing_text = if let Some(PlacementHint::Design { name, count, .. }) = data.placement_hint
     {
-        match lang {
-            UiLanguage::Ko => format!("배치 중: {name} ({count}개 · 그룹)"),
-            UiLanguage::En => format!("Placing: {name} ({count} items · Group)"),
-            UiLanguage::Ja => format!("配置中: {name} ({count}個・グループ)"),
-        }
+        let count_str = count.to_string();
+        lang.tf(
+            "editor_ui.ghost.placing_design",
+            &[("name", name), ("count", &count_str)],
+        )
     } else {
         let item_name = data
             .placement_hint
@@ -1206,69 +1198,32 @@ fn draw_ghost_hint_pill(
                 data.catalog?.furniture_by_catalog(scope, catalog_id)
             })
             .map(|e| e.name.as_str())
-            .unwrap_or_else(|| lang.pick("가구", "Item", "家具"));
-        match lang {
-            UiLanguage::Ko => format!("배치 중: {item_name}"),
-            UiLanguage::En => format!("Placing: {item_name}"),
-            UiLanguage::Ja => format!("配置中: {item_name}"),
-        }
+            .unwrap_or_else(|| lang.t("editor_ui.item_fallback"));
+        lang.tf("editor_ui.ghost.placing_item", &[("name", item_name)])
     };
     let surface_snap_on = !data.snap.free_float;
     let snap_btn_label = if surface_snap_on {
-        lang.pick("표면스냅", "Surface Snap", "表面スナップ")
+        lang.t("editor_ui.ghost.surface_snap")
     } else {
-        lang.pick("자유부양", "Free Float", "自由配置")
+        lang.t("editor_ui.ghost.free_float")
     };
     let float_key = kb.label(crate::keybinds::ShortcutAction::ToggleFreeFloat);
-    let snap_btn_tip = match lang {
-        UiLanguage::Ko => {
-            if float_key.is_empty() {
-                "표면스냅: 바닥·테이블·가구 표면에 자동 부착\n자유부양: Alt+휠로 고정한 높이에 자유 배치".to_string()
-            } else {
-                format!(
-                    "표면스냅: 바닥·테이블·가구 표면에 자동 부착\n자유부양: Alt+휠로 고정한 높이에 자유 배치 ({float_key})"
-                )
-            }
-        }
-        UiLanguage::En => {
-            if float_key.is_empty() {
-                "Surface Snap: raycast onto floors, tables, and furniture\nFree Float: place at fixed Alt+Wheel elevation plane".to_string()
-            } else {
-                format!(
-                    "Surface Snap: raycast onto floors, tables, and furniture\nFree Float: place at fixed Alt+Wheel elevation plane ({float_key})"
-                )
-            }
-        }
-        UiLanguage::Ja => {
-            if float_key.is_empty() {
-                "表面スナップ: 床・テーブル・家具表面に自動吸着\n自由配置: Alt+ホイールで固定した高さに配置".to_string()
-            } else {
-                format!(
-                    "表面スナップ: 床・テーブル・家具表面に自動吸着\n自由配置: Alt+ホイールで固定した高さに配置 ({float_key})"
-                )
-            }
-        }
-    };
-    let yaw_deg = ghost.yaw_rad.to_degrees();
-    let metrics_text = match lang {
-        UiLanguage::Ko => format!("각도 {yaw_deg:.0}° · 높이 {:.2}", ghost.elev_y),
-        UiLanguage::En => format!("Yaw {yaw_deg:.0}° · Height {:.2}", ghost.elev_y),
-        UiLanguage::Ja => format!("角度 {yaw_deg:.0}° · 高さ {:.2}", ghost.elev_y),
-    };
-    let rot_key = kb.label(crate::keybinds::ShortcutAction::RotateCw);
-    let rot_prefix = if rot_key.is_empty() {
-        String::new()
+    let snap_btn_tip = if float_key.is_empty() {
+        lang.t("editor_ui.ghost.snap_mode_tip").to_owned()
     } else {
-        format!("{rot_key} ")
+        lang.tf("editor_ui.ghost.snap_mode_tip_key", &[("key", &float_key)])
     };
-    let controls_hint = match lang {
-        UiLanguage::Ko => format!("{rot_prefix}회전 · Shift 연속배치 · Alt+휠 높이 · Esc 취소"),
-        UiLanguage::En => {
-            format!("{rot_prefix}Rotate · Shift Multi-place · Alt+Wheel Height · Esc Cancel")
-        }
-        UiLanguage::Ja => {
-            format!("{rot_prefix}回転 · Shift 連続配置 · Alt+ホイール 高さ · Esc キャンセル")
-        }
+    let yaw_str = format!("{:.0}", ghost.yaw_rad.to_degrees());
+    let height_str = format!("{:.2}", ghost.elev_y);
+    let metrics_text = lang.tf(
+        "editor_ui.ghost.metrics",
+        &[("yaw", &yaw_str), ("height", &height_str)],
+    );
+    let rot_key = kb.label(crate::keybinds::ShortcutAction::RotateCw);
+    let controls_hint = if rot_key.is_empty() {
+        lang.t("editor_ui.ghost.controls_hint").to_owned()
+    } else {
+        lang.tf("editor_ui.ghost.controls_hint_key", &[("key", &rot_key)])
     };
     let bottom_y = hud
         .bottom_overlay
@@ -1308,10 +1263,7 @@ fn draw_ghost_hint_pill(
                     ui.small(metrics_text);
                     ui.separator();
                     ui.small(controls_hint);
-                    if ui
-                        .small_button(lang.pick("취소", "Cancel", "キャンセル"))
-                        .clicked()
-                    {
+                    if ui.small_button(lang.t("editor_ui.cancel")).clicked() {
                         commands.push(EditorUiCommand::CancelPlacementGhost);
                     }
                 });
@@ -1359,19 +1311,17 @@ fn draw_view_mode_overlay(
 
     if hover_corner {
         let lang = state.ui_lang;
-        let label = lang.pick("HUD 표시", "Show HUD", "HUD表示");
+        let label = lang.t("editor_ui.view_mode.show_hud");
         let ui_key = state
             .keybinds
             .label(crate::keybinds::ShortcutAction::ToggleUiMode);
         let tip = if ui_key.is_empty() {
-            lang.pick("HUD 복귀 (Esc)", "Restore HUD (Esc)", "HUDを表示 (Esc)")
-                .to_owned()
+            lang.t("editor_ui.view_mode.restore_hud_tip").to_owned()
         } else {
-            match lang {
-                UiLanguage::Ko => format!("HUD 복귀 ({ui_key} 또는 Esc)"),
-                UiLanguage::En => format!("Restore HUD ({ui_key} or Esc)"),
-                UiLanguage::Ja => format!("HUDを表示 ({ui_key} または Esc)"),
-            }
+            lang.tf(
+                "editor_ui.view_mode.restore_hud_tip_key",
+                &[("key", &ui_key)],
+            )
         };
         let pos = Pos2::new(viewport_rect.right() - 10.0, viewport_rect.top() + 10.0);
         egui::Area::new(egui::Id::new("mp_view_restore_hud"))
@@ -1523,7 +1473,7 @@ pub(crate) fn resolve_object_name(
                 return entry.name.clone();
             }
         } else {
-            let tag = lang.pick("[미지원]", "[Missing]", "[未収録]");
+            let tag = lang.t("editor_ui.missing_tag");
             let trimmed = obj.label.trim();
             if !trimmed.is_empty() {
                 return format!("{tag} {trimmed}");
@@ -1537,7 +1487,7 @@ pub(crate) fn resolve_object_name(
     if !obj.label.trim().is_empty() {
         return obj.label.clone();
     }
-    format!("{} #{}", lang.pick("가구", "Item", "家具"), obj.catalog_id)
+    format!("{} #{}", lang.t("editor_ui.item_fallback"), obj.catalog_id)
 }
 
 pub(crate) fn house_size_short(size: HouseSize) -> &'static str {
@@ -1562,22 +1512,17 @@ pub(crate) fn exterior_entrance_label(
     lang: UiLanguage,
     entrance: ExteriorEntrance,
 ) -> &'static str {
-    match entrance {
-        ExteriorEntrance::FrontCenter => lang.pick("정면 중앙", "Front Center", "正面中央"),
-        ExteriorEntrance::FrontLeft => lang.pick("정면 좌측", "Front Left", "正面左"),
-        ExteriorEntrance::FrontRight => lang.pick("정면 우측", "Front Right", "正面右"),
-        ExteriorEntrance::FrontFarRight => lang.pick("정면 우측 끝", "Front Far Right", "正面右端"),
-        ExteriorEntrance::RightSideFront => {
-            lang.pick("우측면 앞", "Right Side Front", "右側面手前")
-        }
-        ExteriorEntrance::RightSideCenter => {
-            lang.pick("우측면 중앙", "Right Side Center", "右側面中央")
-        }
-        ExteriorEntrance::LeftSideCenter => {
-            lang.pick("좌측면 중앙", "Left Side Center", "左側面中央")
-        }
-        ExteriorEntrance::LeftSideFront => lang.pick("좌측면 앞", "Left Side Front", "左側面手前"),
-    }
+    let key = match entrance {
+        ExteriorEntrance::FrontCenter => "editor_ui.entrance.front_center",
+        ExteriorEntrance::FrontLeft => "editor_ui.entrance.front_left",
+        ExteriorEntrance::FrontRight => "editor_ui.entrance.front_right",
+        ExteriorEntrance::FrontFarRight => "editor_ui.entrance.front_far_right",
+        ExteriorEntrance::RightSideFront => "editor_ui.entrance.right_side_front",
+        ExteriorEntrance::RightSideCenter => "editor_ui.entrance.right_side_center",
+        ExteriorEntrance::LeftSideCenter => "editor_ui.entrance.left_side_center",
+        ExteriorEntrance::LeftSideFront => "editor_ui.entrance.left_side_front",
+    };
+    lang.t(key)
 }
 
 pub(crate) fn exterior_entrance_ward_hint(
@@ -1585,75 +1530,32 @@ pub(crate) fn exterior_entrance_ward_hint(
     size: HouseSize,
     entrance: ExteriorEntrance,
 ) -> &'static str {
-    match (size, entrance.clamp_for_size(size)) {
-        (HouseSize::Small, ExteriorEntrance::FrontCenter) => lang.pick(
-            "실제 해당 지역: 모든 주거구",
-            "In-game wards: All 5 districts",
-            "該当エリア: 全ハウジングエリア",
-        ),
-        (HouseSize::Small, ExteriorEntrance::FrontLeft) => lang.pick(
-            "실제 해당 지역: 안개빛 · 하늘잔",
-            "In-game wards: Mist, Goblet",
-            "該当エリア: ミスト・ゴブレット",
-        ),
-        (HouseSize::Small, ExteriorEntrance::FrontRight) => lang.pick(
-            "실제 해당 지역: 안개빛 · 하늘잔",
-            "In-game wards: Mist, Goblet",
-            "該当エリア: ミスト・ゴブレット",
-        ),
-        (HouseSize::Small, ExteriorEntrance::RightSideFront)
-        | (HouseSize::Small, ExteriorEntrance::RightSideCenter) => lang.pick(
-            "실제 해당 지역: 안개빛 마을",
-            "In-game ward: Mist",
-            "該当エリア: ミスト・ヴィレッジ",
-        ),
-        (HouseSize::Medium, ExteriorEntrance::FrontCenter) => lang.pick(
-            "실제 해당 지역: 안개빛 · 라벤더 · 시로가네 · 엠피리엄 · 하늘잔",
-            "In-game wards: All 5 districts",
-            "該当エリア: 全ハウジングエリア",
-        ),
-        (HouseSize::Medium, ExteriorEntrance::FrontLeft) => lang.pick(
-            "실제 해당 지역: 하늘잔 골짜기",
-            "In-game ward: Goblet",
-            "該当エリア: ゴブレットビュート",
-        ),
-        (HouseSize::Medium, ExteriorEntrance::FrontRight) => lang.pick(
-            "실제 해당 지역: 안개빛 · 하늘잔",
-            "In-game wards: Mist, Goblet",
-            "該当エリア: ミスト・ゴブレット",
-        ),
-        (HouseSize::Medium, ExteriorEntrance::FrontFarRight) => lang.pick(
-            "실제 해당 지역: 안개빛 마을",
-            "In-game ward: Mist",
-            "該当エリア: ミスト・ヴィレッジ",
-        ),
-        (HouseSize::Large, ExteriorEntrance::FrontCenter) => lang.pick(
-            "실제 해당 지역: 안개빛 · 시로가네 · 엠피리엄",
-            "In-game wards: Mist, Shirogane, Empyreum",
-            "該当エリア: ミスト・シロガネ・エンピレアム",
-        ),
-        (HouseSize::Large, ExteriorEntrance::RightSideFront) => lang.pick(
-            "실제 해당 지역: 라벤더 · 하늘잔",
-            "In-game wards: Lavender Beds, Goblet",
-            "該当エリア: ラベンダー・ゴブレット",
-        ),
-        (HouseSize::Large, ExteriorEntrance::RightSideCenter) => lang.pick(
-            "실제 해당 지역: 하늘잔 골짜기",
-            "In-game ward: Goblet",
-            "該当エリア: ゴブレットビュート",
-        ),
-        (HouseSize::Large, ExteriorEntrance::LeftSideCenter) => lang.pick(
-            "실제 해당 지역: 라벤더 안식처",
-            "In-game ward: Lavender Beds",
-            "該当エリア: ラベンダーベッド",
-        ),
-        (HouseSize::Large, ExteriorEntrance::LeftSideFront) => lang.pick(
-            "실제 해당 지역: 하늘잔 골짜기",
-            "In-game ward: Goblet",
-            "該当エリア: ゴブレットビュート",
-        ),
-        _ => "",
-    }
+    let key = match (size, entrance.clamp_for_size(size)) {
+        (HouseSize::Small, ExteriorEntrance::FrontCenter) => "editor_ui.ward_hint.all_districts",
+        (HouseSize::Small, ExteriorEntrance::FrontLeft | ExteriorEntrance::FrontRight)
+        | (HouseSize::Medium, ExteriorEntrance::FrontRight) => "editor_ui.ward_hint.mist_goblet",
+        (
+            HouseSize::Small,
+            ExteriorEntrance::RightSideFront | ExteriorEntrance::RightSideCenter,
+        )
+        | (HouseSize::Medium, ExteriorEntrance::FrontFarRight) => "editor_ui.ward_hint.mist",
+        (HouseSize::Medium, ExteriorEntrance::FrontCenter) => {
+            "editor_ui.ward_hint.medium_all_districts"
+        }
+        (HouseSize::Medium, ExteriorEntrance::FrontLeft)
+        | (HouseSize::Large, ExteriorEntrance::RightSideCenter | ExteriorEntrance::LeftSideFront) => {
+            "editor_ui.ward_hint.goblet"
+        }
+        (HouseSize::Large, ExteriorEntrance::FrontCenter) => {
+            "editor_ui.ward_hint.mist_shirogane_empyreum"
+        }
+        (HouseSize::Large, ExteriorEntrance::RightSideFront) => {
+            "editor_ui.ward_hint.lavender_goblet"
+        }
+        (HouseSize::Large, ExteriorEntrance::LeftSideCenter) => "editor_ui.ward_hint.lavender_beds",
+        _ => return "",
+    };
+    lang.t(key)
 }
 
 pub(crate) const ALL_DISTRICTS: [HousingDistrict; 5] = [

@@ -145,13 +145,9 @@ pub fn export_shopping_csv_for_lang(
     resolve_item_name: impl Fn(u16, u32) -> String,
     resolve_stain_name: impl Fn(u8) -> String,
 ) -> String {
-    let header = lang.pick(
-        "구분,카탈로그_ID,아이템_ID,염색_ID,이름,염색명,수량\n",
-        "kind,id,item_id,stain_id,name,stain_name,count\n",
-        "種別,カタログID,アイテムID,染色ID,名前,染色名,数量\n",
-    );
-    let furniture_kind = lang.pick("가구", "furniture", "家具");
-    let dye_kind = lang.pick("염료", "dye", "カララント");
+    let header = lang.t("interchange.shopping_csv_header");
+    let furniture_kind = lang.t("interchange.shopping_kind_furniture");
+    let dye_kind = lang.t("interchange.shopping_kind_dye");
     let mut out = String::from(header);
     for row in &list.items {
         let name = csv_escape(&resolve_item_name(row.catalog_id, row.item_id));
@@ -186,17 +182,13 @@ pub fn export_shopping_markdown_for_lang(
     resolve_item_name: impl Fn(u16, u32) -> String,
     resolve_stain_name: impl Fn(u8) -> String,
 ) -> String {
-    let title_label = lang.pick("쇼핑 리스트", "Shopping List", "買物リスト");
+    let title_label = lang.t("interchange.shopping_title");
     let scope_label = match list.scope {
-        ZoneScope::Interior => lang.pick("실내", "Interior", "室内"),
-        ZoneScope::Exterior => lang.pick("실외", "Exterior", "庭"),
+        ZoneScope::Interior => lang.t("interchange.shopping_scope_interior"),
+        ZoneScope::Exterior => lang.t("interchange.shopping_scope_exterior"),
     };
     let mut out = format!("# {} — {title_label} ({scope_label})\n\n", list.preset_name);
-    out.push_str(lang.pick(
-        "## 가구\n| 가구 | 염색 | 수량 |\n|---|---|---:|\n",
-        "## Furniture\n| Item | Stain | Count |\n|---|---|---:|\n",
-        "## 家具\n| 家具 | 染色 | 数量 |\n|---|---|---:|\n",
-    ));
+    out.push_str(lang.t("interchange.shopping_md_furniture_header"));
     for row in &list.items {
         let name = resolve_item_name(row.catalog_id, row.item_id);
         let stain = if row.stain == 0 {
@@ -207,11 +199,7 @@ pub fn export_shopping_markdown_for_lang(
         let _ = writeln!(out, "| {name} | {stain} | {} |", row.count);
     }
     if !list.stains.is_empty() {
-        out.push_str(lang.pick(
-            "\n## 염료\n| 염료 | 수량 |\n|---|---:|\n",
-            "\n## Dyes\n| Dye | Count |\n|---|---:|\n",
-            "\n## カララント\n| カララント | 数量 |\n|---|---:|\n",
-        ));
+        out.push_str(lang.t("interchange.shopping_md_dyes_header"));
         for (&stain, &count) in &list.stains {
             let _ = writeln!(out, "| {} | {count} |", resolve_stain_name(stain));
         }

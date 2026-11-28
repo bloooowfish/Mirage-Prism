@@ -270,8 +270,8 @@ fn stage4_outliner_zone_pill_has_two_visible_states_and_dispatches_one_scope_cha
                 let case = format!("{lang:?} {font}pt {width}pt outliner");
                 let mut harness =
                     MatrixDrawer::new(&repo, Drawer::Scene, lang, font, width, &fonts);
-                let inside = lang.pick("실내", "Indoor", "室内");
-                let outside = lang.pick("실외", "Outdoor", "庭");
+                let inside = expect_ui_text(lang, "실내", "Indoor", "室内");
+                let outside = expect_ui_text(lang, "실외", "Outdoor", "庭");
                 for (selected, other, next) in [
                     (outside, inside, ZoneScope::Interior),
                     (inside, outside, ZoneScope::Exterior),
@@ -309,10 +309,23 @@ fn stage4_outliner_zone_pill_has_two_visible_states_and_dispatches_one_scope_cha
     }
 }
 
+const fn expect_ui_text(
+    lang: UiLanguage,
+    ko: &'static str,
+    en: &'static str,
+    ja: &'static str,
+) -> &'static str {
+    match lang {
+        UiLanguage::Ko => ko,
+        UiLanguage::En | UiLanguage::External(_) => en,
+        UiLanguage::Ja => ja,
+    }
+}
+
 fn plot_label(lang: UiLanguage, number: u8, cached: bool) -> String {
     let text = match lang {
         UiLanguage::Ko => format!("{number}번지"),
-        UiLanguage::En => format!("Plot #{number}"),
+        UiLanguage::En | UiLanguage::External(_) => format!("Plot #{number}"),
         UiLanguage::Ja => format!("{number}番地"),
     };
     if cached { format!("{text} (L)") } else { text }
@@ -326,14 +339,16 @@ fn check_exterior_case(
     case: &str,
 ) {
     let lang = h.ui.ui_lang;
-    let heading = lang.pick(
+    let heading = expect_ui_text(
+        lang,
         "부지 · 입구 · 주변 환경",
         "Plot, Entrance & Surroundings",
         "土地・入り口・周辺環境",
     );
-    let roof = lang.pick("지붕", "Roof", "屋根");
-    let fence = lang.pick("담장", "Fence", "塀");
-    let united = lang.pick(
+    let roof = expect_ui_text(lang, "지붕", "Roof", "屋根");
+    let fence = expect_ui_text(lang, "담장", "Fence", "塀");
+    let united = expect_ui_text(
+        lang,
         "일체형 외벽 선택 적용...",
         "Apply united exterior set...",
         "一体型外装を選択適用...",
@@ -402,7 +417,8 @@ fn check_exterior_case(
         assert_eq!(**fixtures, expected);
     } else {
         menu.require(
-            lang.pick(
+            expect_ui_text(
+                lang,
                 "카탈로그 로딩 중...",
                 "Loading catalog...",
                 "カタログ読込中...",
@@ -420,19 +436,19 @@ fn check_exterior_case(
     }
     h.reach(session, heading, 1., case);
     let mut required = vec![
-        lang.pick("크기", "Size", "サイズ"),
-        lang.pick("입구 위치", "Entrance", "入り口位置"),
-        lang.pick("구역", "District", "エリア"),
-        lang.pick("번지", "Plot", "番地"),
-        lang.pick("기본 요소", "Basic Fixtures", "基本パーツ"),
-        lang.pick("추가 요소", "Optional Fixtures", "追加パーツ"),
+        expect_ui_text(lang, "크기", "Size", "サイズ"),
+        expect_ui_text(lang, "입구 위치", "Entrance", "入り口位置"),
+        expect_ui_text(lang, "구역", "District", "エリア"),
+        expect_ui_text(lang, "번지", "Plot", "番地"),
+        expect_ui_text(lang, "기본 요소", "Basic Fixtures", "基本パーツ"),
+        expect_ui_text(lang, "추가 요소", "Optional Fixtures", "追加パーツ"),
         roof,
-        lang.pick("외벽", "Exterior Wall", "外壁"),
-        lang.pick("창문", "Window", "窓"),
-        lang.pick("문", "Door", "扉"),
-        lang.pick("지붕 장식", "Roof Decoration", "屋根装飾"),
-        lang.pick("외벽 장식", "Wall Decor", "外壁装飾"),
-        lang.pick("간판", "Placard", "看板"),
+        expect_ui_text(lang, "외벽", "Exterior Wall", "外壁"),
+        expect_ui_text(lang, "창문", "Window", "窓"),
+        expect_ui_text(lang, "문", "Door", "扉"),
+        expect_ui_text(lang, "지붕 장식", "Roof Decoration", "屋根装飾"),
+        expect_ui_text(lang, "외벽 장식", "Wall Decor", "外壁装飾"),
+        expect_ui_text(lang, "간판", "Placard", "看板"),
         fence,
     ];
     let mut frame = h.idle(session);

@@ -111,7 +111,7 @@ fn draw_preset_menu(
         &title,
         title_color,
         title_max_w,
-        lang.pick("프리셋 파일 메뉴", "Preset file menu", "プリセットメニュー"),
+        lang.t("topbar.preset_menu_tip"),
     );
     if resp.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup_id));
@@ -127,25 +127,15 @@ fn draw_preset_menu(
         },
     );
 
-    if save_text_button(ui, lang.pick("저장", "Save", "保存"), dirty)
+    if save_text_button(ui, lang.t("topbar.save"), dirty)
         .on_hover_text(if dirty {
-            state.keybinds.hint_suffix(
-                ShortcutAction::SavePreset,
-                lang.pick(
-                    "저장되지 않은 변경 사항 있음 · 저장",
-                    "Unsaved changes · Save",
-                    "未保存の変更あり · 保存",
-                ),
-            )
+            state
+                .keybinds
+                .hint_suffix(ShortcutAction::SavePreset, lang.t("topbar.save_dirty_tip"))
         } else {
-            state.keybinds.hint_suffix(
-                ShortcutAction::SavePreset,
-                lang.pick(
-                    "현재 프리셋 저장",
-                    "Save current preset",
-                    "現在のプリセットを保存",
-                ),
-            )
+            state
+                .keybinds
+                .hint_suffix(ShortcutAction::SavePreset, lang.t("topbar.save_clean_tip"))
         })
         .clicked()
     {
@@ -221,71 +211,59 @@ pub(crate) fn preset_menu_entries(
     [
         Some((
             A::New,
-            lang.pick("새 프리셋...", "New Preset...", "新規プリセット..."),
+            lang.t("topbar.menu.new_preset"),
             keybinds.label(ShortcutAction::NewPreset),
         )),
         Some((
             A::Open,
-            lang.pick("프리셋 열기...", "Open Preset...", "プリセットを開く..."),
+            lang.t("topbar.menu.open_preset"),
             keybinds.label(ShortcutAction::OpenPresets),
         )),
         None,
         Some((
             A::Save,
-            lang.pick("저장", "Save", "保存"),
+            lang.t("topbar.save"),
             keybinds.label(ShortcutAction::SavePreset),
         )),
         Some((
             A::SaveAs,
-            lang.pick("다른 이름으로 저장...", "Save As...", "名前を付けて保存..."),
+            lang.t("topbar.menu.save_as"),
             keybinds.label(ShortcutAction::SavePresetAs),
         )),
         Some((
             A::Duplicate,
-            lang.pick(
-                "현재 프리셋 복제",
-                "Duplicate Preset",
-                "現在のプリセットを複製",
-            ),
+            lang.t("topbar.menu.duplicate_preset"),
             String::new(),
         )),
         None,
         Some((
             A::ImportJson,
-            lang.pick("JSON 가져오기...", "Import JSON...", "JSON インポート..."),
+            lang.t("topbar.menu.import_json"),
             String::new(),
         )),
         Some((
             A::ExportJson,
-            lang.pick("JSON 내보내기...", "Export JSON...", "JSON エクスポート..."),
+            lang.t("topbar.menu.export_json"),
             String::new(),
         )),
         None,
         Some((
             A::ShoppingCsv,
-            lang.pick(
-                "쇼핑 리스트 (CSV)...",
-                "Shopping List (CSV)...",
-                "買物リスト (CSV)...",
-            ),
+            lang.t("topbar.menu.shopping_csv"),
             String::new(),
         )),
         Some((
             A::ShoppingMarkdown,
-            lang.pick(
-                "쇼핑 리스트 (Markdown)...",
-                "Shopping List (Markdown)...",
-                "買物リスト (Markdown)...",
-            ),
+            lang.t("topbar.menu.shopping_markdown"),
             String::new(),
         )),
         None,
         Some((
             A::Settings,
-            lang.pick("설정...", "Settings...", "設定..."),
+            lang.t("topbar.menu.settings"),
             keybinds.label(ShortcutAction::OpenSettings),
         )),
-        Some((A::Exit, lang.pick("종료", "Exit", "終了"), String::new())),
+        Some((A::Exit, lang.t("topbar.menu.exit"), String::new())),
     ]
 }
 
@@ -438,24 +416,10 @@ fn draw_history_buttons(
     let lang = state.ui_lang;
     let kb = &state.keybinds;
     let hist = &data.session.history;
-    let undo_prefix = lang.pick("실행 취소", "Undo", "元に戻す");
-    let undo_empty = kb.hint_suffix(
-        ShortcutAction::Undo,
-        lang.pick(
-            "실행 취소할 작업 없음",
-            "Nothing to undo",
-            "元に戻す操作なし",
-        ),
-    );
-    let redo_prefix = lang.pick("다시 실행", "Redo", "やり直し");
-    let redo_empty = kb.hint_suffix(
-        ShortcutAction::Redo,
-        lang.pick(
-            "다시 실행할 작업 없음",
-            "Nothing to redo",
-            "やり直す操作なし",
-        ),
-    );
+    let undo_prefix = lang.t("topbar.history.undo");
+    let undo_empty = kb.hint_suffix(ShortcutAction::Undo, lang.t("topbar.history.undo_empty"));
+    let redo_prefix = lang.t("topbar.history.redo");
+    let redo_empty = kb.hint_suffix(ShortcutAction::Redo, lang.t("topbar.history.redo_empty"));
     let undo_tip = hist
         .undo_label()
         .map(|l| {
@@ -498,11 +462,7 @@ fn draw_history_buttons(
 
     let popup_id = ui.make_persistent_id("mp_history_popup");
     let has_history = hist.can_undo() || hist.can_redo();
-    let hist_tip = lang.pick(
-        "작업 기록 목록 (여러 단계 이동)",
-        "Edit history list (jump multiple steps)",
-        "編集履歴一覧（複数ステップ移動）",
-    );
+    let hist_tip = lang.t("topbar.history.list_tip");
     let chevron_size = Vec2::new(16.0, btn_h);
     let chevron_resp = icon_button(
         ui,
@@ -540,13 +500,9 @@ fn draw_history_popup(
 
     if redo_items.is_empty() && undo_items.is_empty() {
         ui.label(
-            RichText::new(lang.pick(
-                "기록된 작업이 없습니다.",
-                "No recorded edits.",
-                "記録された操作はありません。",
-            ))
-            .small()
-            .color(GLASS_MUTED),
+            RichText::new(lang.t("topbar.history.no_edits"))
+                .small()
+                .color(GLASS_MUTED),
         );
         return;
     }
@@ -554,11 +510,7 @@ fn draw_history_popup(
     for (idx, raw) in redo_items.iter().enumerate().rev() {
         let steps = idx + 1;
         let localized = crate::i18n::localize_history_label(lang, raw);
-        let text = match lang {
-            UiLanguage::Ko => format!("↻ {localized} (+{steps})"),
-            UiLanguage::En => format!("↻ {localized} (+{steps})"),
-            UiLanguage::Ja => format!("↻ {localized} (+{steps})"),
-        };
+        let text = format!("↻ {localized} (+{steps})");
         if ui
             .selectable_label(false, RichText::new(text).color(GLASS_MUTED))
             .clicked()
@@ -570,7 +522,7 @@ fn draw_history_popup(
 
     ui.separator();
     ui.label(
-        RichText::new(lang.pick("● 현재 상태", "● Current state", "● 現在の状態"))
+        RichText::new(lang.t("topbar.history.current_state"))
             .small()
             .strong()
             .color(GLASS_AMBER),
@@ -603,16 +555,12 @@ fn draw_tool_and_snap_controls(
     let kb = &state.keybinds;
     let gizmo_on = data.tool != EditTool::Select;
     let gizmo_label = match data.tool {
-        EditTool::Rotate => lang.pick("회전 기즈모", "Rotate Gizmo", "回転ギズモ"),
-        EditTool::Move | EditTool::Select => lang.pick("기즈모", "Gizmo", "ギズモ"),
+        EditTool::Rotate => lang.t("topbar.tool.rotate_gizmo"),
+        EditTool::Move | EditTool::Select => lang.t("topbar.tool.gizmo"),
     };
     let gizmo_tip = kb.hint_suffix(
         ShortcutAction::ToolToggleGizmo,
-        lang.pick(
-            "이동·회전 기즈모 표시/숨기기",
-            "Toggle move/rotate gizmo",
-            "移動・回転ギズモの表示切替",
-        ),
+        lang.t("topbar.tool.gizmo_tip"),
     );
     if ui
         .selectable_label(gizmo_on, gizmo_label)
@@ -629,18 +577,14 @@ fn draw_tool_and_snap_controls(
 
     draw_pill_divider(ui, ui.text_style_height(&egui::TextStyle::Body));
     let space_label = match data.coord_space {
-        CoordSpace::World => lang.pick("월드 축", "World Axis", "ワールド軸"),
-        CoordSpace::Local => lang.pick("가구 축", "Item Axis", "家具軸"),
+        CoordSpace::World => lang.t("topbar.coord.world"),
+        CoordSpace::Local => lang.t("topbar.coord.local"),
     };
     if ui
         .selectable_label(data.coord_space == CoordSpace::Local, space_label)
         .on_hover_text(kb.hint_suffix(
             ShortcutAction::ToggleCoordSpace,
-            lang.pick(
-                "기즈모 이동 축 전환: 월드(방 기준) <-> 가구 기준",
-                "Toggle gizmo move axes: World <-> Item",
-                "ギズモ移動軸の切替: ワールド <-> 家具基準",
-            ),
+            lang.t("topbar.coord.toggle_tip"),
         ))
         .clicked()
     {
@@ -663,8 +607,8 @@ fn draw_grid_snap_popover(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.ui_lang;
-    let prefix = lang.pick("그리드", "Grid", "グリッド");
-    let off = lang.pick("끔", "Off", "オフ");
+    let prefix = lang.t("topbar.snap.grid");
+    let off = lang.t("topbar.snap.off");
     let label = match snap.grid_step {
         Some(step) => format!("{prefix} {step}"),
         None => format!("{prefix} {off}"),
@@ -676,11 +620,7 @@ fn draw_grid_snap_popover(
         &label,
         &state.keybinds.hint_suffix(
             ShortcutAction::ToggleGridSnap,
-            lang.pick(
-                "이동 그리드 스냅 간격 설정",
-                "Grid snap interval",
-                "移動グリッドスナップ間隔",
-            ),
+            lang.t("topbar.snap.grid_tip"),
         ),
     );
     if resp.clicked() {
@@ -694,10 +634,7 @@ fn draw_grid_snap_popover(
         |ui| {
             ui.set_min_width(148.0);
             if ui
-                .selectable_label(
-                    snap.grid_step.is_none(),
-                    lang.pick("끔 (자유 이동)", "Off (Free move)", "オフ (自由移動)"),
-                )
+                .selectable_label(snap.grid_step.is_none(), lang.t("topbar.snap.grid_off"))
                 .clicked()
             {
                 commands.push(EditorUiCommand::SetSnapSettings(SnapSettings {
@@ -719,14 +656,7 @@ fn draw_grid_snap_popover(
             ui.separator();
             let mut show = show_snap_grid;
             if ui
-                .checkbox(
-                    &mut show,
-                    lang.pick(
-                        "스냅 그리드 표시",
-                        "Show snap grid",
-                        "スナップグリッドを表示",
-                    ),
-                )
+                .checkbox(&mut show, lang.t("topbar.snap.show_grid"))
                 .changed()
             {
                 commands.push(EditorUiCommand::SetShowSnapGrid(show));
@@ -742,8 +672,8 @@ fn draw_angle_snap_popover(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.ui_lang;
-    let prefix = lang.pick("각도", "Angle", "角度");
-    let off = lang.pick("끔", "Off", "オフ");
+    let prefix = lang.t("topbar.snap.angle");
+    let off = lang.t("topbar.snap.off");
     let label = match snap.angle_step_deg {
         Some(deg) => format!("{prefix} {deg}°"),
         None => format!("{prefix} {off}"),
@@ -755,11 +685,7 @@ fn draw_angle_snap_popover(
         &label,
         &state.keybinds.hint_suffix(
             ShortcutAction::ToggleAngleSnap,
-            lang.pick(
-                "회전 각도 스냅 설정",
-                "Rotation angle snap",
-                "回転角度スナップ",
-            ),
+            lang.t("topbar.snap.angle_tip"),
         ),
     );
     if resp.clicked() {
@@ -775,7 +701,7 @@ fn draw_angle_snap_popover(
             if ui
                 .selectable_label(
                     snap.angle_step_deg.is_none(),
-                    lang.pick("끔 (자유 회전)", "Off (Free rotate)", "オフ (自由回転)"),
+                    lang.t("topbar.snap.angle_off"),
                 )
                 .clicked()
             {
@@ -809,8 +735,8 @@ pub(crate) fn draw_zone_pill(
     let single_room = data.session.document.shell.size.is_single_room();
     let interior_active = scope == ZoneScope::Interior;
     let exterior_active = scope == ZoneScope::Exterior;
-    let outdoor_lbl = lang.pick("실외", "Outdoor", "庭");
-    let indoor_lbl = lang.pick("실내", "Indoor", "室内");
+    let outdoor_lbl = lang.t("topbar.zone.outdoor");
+    let indoor_lbl = lang.t("topbar.zone.indoor");
     ui.scope(|ui| {
         ui.spacing_mut().button_padding = Vec2::new(7.0, 2.0);
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -836,17 +762,9 @@ pub(crate) fn draw_zone_pill(
             .corner_radius(CornerRadius::same(theme::radius::CTRL))
             .small();
         let outdoor_tip = if single_room {
-            lang.pick(
-                "아파트 / 부대 개인실에는 실외 마당이 없습니다.",
-                "Apartments and FC rooms do not have an outdoor yard.",
-                "アパルトメント・個室には庭がありません。",
-            )
+            lang.t("topbar.zone.outdoor_unavailable_tip")
         } else {
-            lang.pick(
-                "실외 마당 편집 구역",
-                "Outdoor yard editing zone",
-                "庭編集エリア",
-            )
+            lang.t("topbar.zone.outdoor_tip")
         };
         if ui
             .add_enabled(!single_room, outdoor_btn)
@@ -877,7 +795,7 @@ pub(crate) fn draw_zone_pill(
             .small();
         if ui
             .add(interior_btn)
-            .on_hover_text(lang.pick("실내 편집 구역", "Interior editing zone", "室内編集エリア"))
+            .on_hover_text(lang.t("topbar.zone.indoor_tip"))
             .clicked()
             && !interior_active
         {
@@ -898,54 +816,29 @@ pub(crate) fn draw_slot_counter(ui: &mut egui::Ui, lang: UiLanguage, data: &Edit
     };
     let text = format!("{} / {}", status.used, status.limit);
     let size_name = house_size_label(lang, data.session.document.shell.size);
-    let mut tip = match (lang, scope) {
-        (UiLanguage::Ko, ZoneScope::Interior) => format!(
-            "{size_name} 실내 배치 상한: {}개 (현재 {}개)\n시뮬레이터에서는 상한 초과 시에도 배치를 차단하지 않습니다.",
-            status.limit, status.used
-        ),
-        (UiLanguage::Ko, ZoneScope::Exterior) => format!(
-            "{size_name} 실외 배치 상한: {}개 (현재 {}개)\n시뮬레이터에서는 상한 초과 시에도 배치를 차단하지 않습니다.",
-            status.limit, status.used
-        ),
-        (UiLanguage::En, ZoneScope::Interior) => format!(
-            "{size_name} interior limit: {} (current {})\nPlacement is not blocked when over limit in simulator.",
-            status.limit, status.used
-        ),
-        (UiLanguage::En, ZoneScope::Exterior) => format!(
-            "{size_name} exterior limit: {} (current {})\nPlacement is not blocked when over limit in simulator.",
-            status.limit, status.used
-        ),
-        (UiLanguage::Ja, ZoneScope::Interior) => format!(
-            "{size_name} 室内設置上限: {}個 (現在 {}個)\nシミュレーターでは上限超過時も配置を制限しません。",
-            status.limit, status.used
-        ),
-        (UiLanguage::Ja, ZoneScope::Exterior) => format!(
-            "{size_name} 庭設置上限: {}個 (現在 {}個)\nシミュレーターでは上限超過時も配置を制限しません。",
-            status.limit, status.used
-        ),
+    let limit_str = status.limit.to_string();
+    let used_str = status.used.to_string();
+    let limit_key = match scope {
+        ZoneScope::Interior => "topbar.slots.interior_tip",
+        ZoneScope::Exterior => "topbar.slots.exterior_tip",
     };
+    let mut tip = lang.tf(
+        limit_key,
+        &[
+            ("size", size_name),
+            ("limit", &limit_str),
+            ("used", &used_str),
+        ],
+    );
     if status.over_limit {
-        let over = status.used.saturating_sub(status.limit);
-        let warn_line = match lang {
-            UiLanguage::Ko => format!(
-                "\n경고: 배치 상한을 {over}개 초과했습니다! 인게임 적용 전 상한 이내로 줄여야 합니다."
-            ),
-            UiLanguage::En => format!(
-                "\nWarning: Over placement limit by {over} item(s). Reduce within limit before applying in-game."
-            ),
-            UiLanguage::Ja => format!(
-                "\n警告: 設置上限を{over}個超過しています。ゲーム内適用前に上限以内へ減らす必要があります。"
-            ),
-        };
-        tip.push_str(&warn_line);
+        let over = status.used.saturating_sub(status.limit).to_string();
+        tip.push('\n');
+        tip.push_str(&lang.tf("topbar.slots.over_limit_warning", &[("over", &over)]));
     }
     if status.hidden_count > 0 {
-        let hidden_line = match lang {
-            UiLanguage::Ko => format!("\n숨김 처리된 가구: {}개", status.hidden_count),
-            UiLanguage::En => format!("\nHidden items: {}", status.hidden_count),
-            UiLanguage::Ja => format!("\n非表示の家具: {}個", status.hidden_count),
-        };
-        tip.push_str(&hidden_line);
+        let hidden = status.hidden_count.to_string();
+        tip.push('\n');
+        tip.push_str(&lang.tf("topbar.slots.hidden_count", &[("count", &hidden)]));
     }
     ui.label(RichText::new(text).small().strong().color(color))
         .on_hover_text(tip);

@@ -30,7 +30,7 @@ pub fn draw_presets_drawer(
         draw_wide_presets_toolbar(ui, state, data, commands);
     } else {
         ui.label(
-            RichText::new(lang.pick("프리셋 관리", "Presets", "プリセット管理"))
+            RichText::new(lang.t("presets.title"))
                 .strong()
                 .color(theme::GLASS_TEXT),
         );
@@ -110,23 +110,11 @@ fn draw_presets_empty_state(
     let (icon, msg, action) = if has_filter {
         (
             IconKind::Search,
-            lang.pick(
-                "조건에 일치하는 프리셋이 없습니다.",
-                "No presets match your filter.",
-                "条件に一致するプリセットがありません。",
-            ),
-            Some(lang.pick("필터 해제", "Clear Filter", "フィルター解除")),
+            lang.t("presets.empty_filtered"),
+            Some(lang.t("presets.clear_filter")),
         )
     } else {
-        (
-            IconKind::Presets,
-            lang.pick(
-                "저장된 프리셋이 없습니다.\n'+ 새 프리셋'으로 시작하세요.",
-                "No saved presets.\nUse '+ New' above to start.",
-                "プリセットがありません。\n「+ 新規」から始めてください。",
-            ),
-            None,
-        )
+        (IconKind::Presets, lang.t("presets.empty_none"), None)
     };
     let avail_w = ui.available_width();
     let mut clear_clicked = false;
@@ -162,7 +150,7 @@ fn draw_preset_action_buttons_inline(
     let lang = state.ui_lang;
     if theme::toned_button(
         ui,
-        lang.pick("+ 새 프리셋", "+ New", "+ 新規"),
+        lang.t("presets.new_btn"),
         ButtonTone::Primary,
         false,
         true,
@@ -178,12 +166,8 @@ fn draw_preset_action_buttons_inline(
 }
 
 fn draw_import_json_button(ui: &mut egui::Ui, lang: UiLanguage) -> egui::Response {
-    let label = lang.pick("가져오기", "Import", "インポート");
-    let tip = lang.pick(
-        "MakePlace / ReMakePlace / 프리셋 JSON 가져오기",
-        "Import MakePlace / ReMakePlace / Preset JSON file",
-        "MakePlace / ReMakePlace / プリセット JSON をインポート",
-    );
+    let label = lang.t("presets.import_btn");
+    let tip = lang.t("presets.import_tip");
     let h = theme::control_h(ui);
     let font = ui
         .style()
@@ -268,11 +252,7 @@ fn draw_wide_presets_toolbar(
                 ui.add(
                     egui::TextEdit::singleline(&mut state.presets.search)
                         .desired_width(search_w)
-                        .hint_text(lang.pick(
-                            "프리셋 검색...",
-                            "Search presets...",
-                            "プリセット検索...",
-                        )),
+                        .hint_text(lang.t("presets.search_hint")),
                 );
             });
             draw_preset_sort_combo(ui, state, sort_w);
@@ -350,11 +330,7 @@ fn draw_preset_filters(ui: &mut egui::Ui, state: &mut EditorUiState) {
             ui.add(
                 egui::TextEdit::singleline(&mut state.presets.search)
                     .desired_width(search_w)
-                    .hint_text(lang.pick(
-                        "프리셋 검색...",
-                        "Search presets...",
-                        "プリセット検索...",
-                    )),
+                    .hint_text(lang.t("presets.search_hint")),
             );
         });
         draw_preset_sort_combo(ui, state, sort_w);
@@ -386,7 +362,7 @@ fn draw_preset_sort_combo(ui: &mut egui::Ui, state: &mut EditorUiState, sort_w: 
 
 fn draw_size_filter_chips(ui: &mut egui::Ui, state: &mut EditorUiState) {
     let lang = state.ui_lang;
-    let all_lbl = lang.pick("전체", "All", "全て");
+    let all_lbl = lang.t("presets.filter_all");
     let items: [(Option<HouseSize>, &str, &str); 6] = [
         (None, all_lbl, ""),
         (
@@ -420,10 +396,10 @@ fn draw_size_filter_chips(ui: &mut egui::Ui, state: &mut EditorUiState) {
 
 fn preset_sort_label(lang: UiLanguage, sort: PresetSort) -> &'static str {
     match sort {
-        PresetSort::UpdatedDesc => lang.pick("최신순", "Recent", "更新順"),
-        PresetSort::NameAsc => lang.pick("이름순", "Name", "名前順"),
-        PresetSort::SizeAsc => lang.pick("크기순", "Size", "サイズ順"),
-        PresetSort::ObjectCountDesc => lang.pick("가구수", "Items", "家具数"),
+        PresetSort::UpdatedDesc => lang.t("presets.sort_recent"),
+        PresetSort::NameAsc => lang.t("presets.sort_name"),
+        PresetSort::SizeAsc => lang.t("presets.sort_size"),
+        PresetSort::ObjectCountDesc => lang.t("presets.sort_items"),
     }
 }
 
@@ -483,7 +459,7 @@ fn draw_preset_card(
                 ui.spacing_mut().item_spacing.x = theme::sp::S;
                 if theme::toned_button(
                     ui,
-                    lang.pick("삭제 확인", "Confirm Delete", "削除確認"),
+                    lang.t("presets.confirm_delete"),
                     ButtonTone::Danger,
                     false,
                     true,
@@ -496,7 +472,7 @@ fn draw_preset_card(
                 }
                 if theme::toned_button(
                     ui,
-                    lang.pick("취소", "Cancel", "キャンセル"),
+                    lang.t("presets.cancel"),
                     ButtonTone::Secondary,
                     false,
                     true,
@@ -507,26 +483,15 @@ fn draw_preset_card(
                 }
             });
         } else {
-            let meta_line = match lang {
-                UiLanguage::Ko => format!(
-                    "{} · {} · {}개",
-                    house_size_short(summary.size),
-                    district_label(lang, summary.district),
-                    summary.interior_count
-                ),
-                UiLanguage::En => format!(
-                    "{} · {} · {} items",
-                    house_size_short(summary.size),
-                    district_label(lang, summary.district),
-                    summary.interior_count
-                ),
-                UiLanguage::Ja => format!(
-                    "{} · {} · {}個",
-                    house_size_short(summary.size),
-                    district_label(lang, summary.district),
-                    summary.interior_count
-                ),
-            };
+            let count_str = summary.interior_count.to_string();
+            let meta_line = lang.tf(
+                "presets.card_meta",
+                &[
+                    ("size", house_size_short(summary.size)),
+                    ("district", district_label(lang, summary.district)),
+                    ("count", &count_str),
+                ],
+            );
             ui.add(
                 egui::Label::new(RichText::new(meta_line).small().color(theme::GLASS_MUTED))
                     .truncate(),
@@ -601,7 +566,7 @@ fn draw_preset_title_and_actions(
                         IconKind::Trash,
                         ButtonTone::Danger,
                         true,
-                        lang.pick("삭제", "Delete", "削除"),
+                        lang.t("presets.delete"),
                     )
                     .clicked()
                     {
@@ -614,7 +579,7 @@ fn draw_preset_title_and_actions(
                         IconKind::Export,
                         ButtonTone::Ghost,
                         true,
-                        lang.pick("JSON 내보내기", "Export JSON", "JSON エクスポート"),
+                        lang.t("presets.export_json"),
                     )
                     .clicked()
                     {
@@ -628,7 +593,7 @@ fn draw_preset_title_and_actions(
                         IconKind::Duplicate,
                         ButtonTone::Ghost,
                         true,
-                        lang.pick("복제", "Duplicate", "複製"),
+                        lang.t("presets.duplicate"),
                     )
                     .clicked()
                     {
@@ -685,11 +650,7 @@ fn draw_clickable_preset_title(
         let (dot_rect, dot_resp) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
         ui.painter()
             .circle_filled(dot_rect.center(), 3.0, theme::GLASS_AMBER);
-        dot_resp.on_hover_text(lang.pick(
-            "저장되지 않은 변경 사항",
-            "Unsaved changes",
-            "未保存の変更",
-        ));
+        dot_resp.on_hover_text(lang.t("presets.unsaved_dot_tip"));
     }
 
     let clicked = resp.clicked();
@@ -697,10 +658,7 @@ fn draw_clickable_preset_title(
         if is_active {
             ui.label(name);
         } else {
-            ui.label(format!(
-                "{name} — {}",
-                lang.pick("클릭하여 열기", "Click to open", "クリックで開く")
-            ));
+            ui.label(lang.tf("presets.click_to_open_tip", &[("name", name)]));
         }
     });
     clicked
@@ -718,7 +676,7 @@ fn draw_preset_more_menu(
         IconKind::MoreHoriz,
         ButtonTone::Ghost,
         true,
-        lang.pick("더 보기", "More actions", "その他"),
+        lang.t("presets.more_actions"),
     );
     if more_resp.clicked() {
         ui.memory_mut(|m| m.toggle_popup(more_menu_id));
@@ -730,13 +688,7 @@ fn draw_preset_more_menu(
         PopupCloseBehavior::CloseOnClickOutside,
         |ui| {
             ui.set_min_width(136.0);
-            if draw_popup_menu_row(
-                ui,
-                IconKind::Presets,
-                lang.pick("이름 변경", "Rename", "改名"),
-            )
-            .clicked()
-            {
+            if draw_popup_menu_row(ui, IconKind::Presets, lang.t("presets.rename")).clicked() {
                 state.presets.renaming_id = Some(summary.id.clone());
                 state.presets.rename_buffer = summary.name.clone();
                 state.presets.confirm_delete_id = None;
@@ -819,7 +771,7 @@ fn draw_inline_rename_row(
                 IconKind::Check,
                 ButtonTone::Primary,
                 true,
-                lang.pick("이름 변경 적용", "Apply rename", "名前変更を適用"),
+                lang.t("presets.apply_rename_tip"),
             )
             .clicked();
         if commit {
@@ -837,7 +789,7 @@ fn draw_inline_rename_row(
             IconKind::Close,
             ButtonTone::Secondary,
             true,
-            lang.pick("취소", "Cancel", "キャンセル"),
+            lang.t("presets.cancel"),
         )
         .clicked()
             || ui.input(|i| i.key_pressed(egui::Key::Escape))
@@ -855,11 +807,11 @@ fn draw_trash_section(
 ) {
     let lang = state.ui_lang;
     let was_open = state.presets.trash_open;
-    let trash_lbl = lang.pick("휴지통", "Trash", "ゴミ箱");
     let header_label = if state.presets.trash_cache.is_empty() {
-        trash_lbl.to_owned()
+        lang.t("presets.trash").to_owned()
     } else {
-        format!("{trash_lbl} ({})", state.presets.trash_cache.len())
+        let count_str = state.presets.trash_cache.len().to_string();
+        lang.tf("presets.trash_count", &[("count", &count_str)])
     };
 
     let bar_h = theme::control_h(ui);
@@ -938,7 +890,7 @@ fn draw_trash_body(
         ui.spacing_mut().item_spacing.x = theme::sp::S;
         if theme::toned_button(
             ui,
-            lang.pick("새로고침", "Refresh", "更新"),
+            lang.t("presets.trash_refresh"),
             ButtonTone::Secondary,
             false,
             true,
@@ -951,7 +903,7 @@ fn draw_trash_body(
             if state.presets.confirm_empty_trash {
                 if theme::toned_button(
                     ui,
-                    lang.pick("비우기 확인", "Confirm Empty", "空にする"),
+                    lang.t("presets.trash_confirm_empty"),
                     ButtonTone::Danger,
                     false,
                     true,
@@ -964,7 +916,7 @@ fn draw_trash_body(
                 }
                 if theme::toned_button(
                     ui,
-                    lang.pick("취소", "Cancel", "キャンセル"),
+                    lang.t("presets.cancel"),
                     ButtonTone::Secondary,
                     false,
                     true,
@@ -975,7 +927,7 @@ fn draw_trash_body(
                 }
             } else if theme::toned_button(
                 ui,
-                lang.pick("비우기", "Empty Trash", "ゴミ箱を空にする"),
+                lang.t("presets.trash_empty_btn"),
                 ButtonTone::Secondary,
                 false,
                 true,
@@ -989,14 +941,7 @@ fn draw_trash_body(
 
     if state.presets.trash_cache.is_empty() {
         ui.add_space(theme::sp::S);
-        ui.colored_label(
-            theme::GLASS_MUTED,
-            lang.pick(
-                "휴지통이 비어 있습니다.",
-                "Trash is empty.",
-                "ゴミ箱は空です。",
-            ),
-        );
+        ui.colored_label(theme::GLASS_MUTED, lang.t("presets.trash_empty_msg"));
         return;
     }
 
@@ -1032,7 +977,7 @@ fn draw_trash_body(
                         ui.spacing_mut().item_spacing.x = theme::sp::S;
                         if theme::toned_button(
                             ui,
-                            lang.pick("삭제", "Purge", "完全削除"),
+                            lang.t("presets.trash_purge"),
                             ButtonTone::Danger,
                             false,
                             true,
@@ -1047,7 +992,7 @@ fn draw_trash_body(
                         }
                         if theme::toned_button(
                             ui,
-                            lang.pick("복원", "Restore", "復元"),
+                            lang.t("presets.trash_restore"),
                             ButtonTone::Secondary,
                             false,
                             true,
@@ -1129,137 +1074,129 @@ fn draw_new_preset_modal(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.ui_lang;
-    egui::Window::new(lang.pick(
-        "새 프리셋 만들기",
-        "Create New Preset",
-        "新規プリセット作成",
-    ))
-    .id(egui::Id::new("mp_modal_new_preset"))
-    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-    .collapsible(false)
-    .resizable(false)
-    .frame(theme::modal_frame())
-    .show(ctx, |ui| {
-        super::apply_panel_compact_style(ui.style_mut(), state.font_size_px);
-        theme::apply_recessed_input_visuals(ui);
-        ui.set_min_width(340.0);
-        egui::Grid::new("mp_new_preset_grid")
-            .num_columns(2)
-            .spacing([theme::sp::L, theme::sp::L])
-            .show(ui, |ui| {
-                ui.label(lang.pick("프리셋 이름", "Preset Name", "プリセット名"));
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.new_preset_modal.name)
-                        .desired_width(210.0),
-                );
-                ui.end_row();
+    egui::Window::new(lang.t("presets.new_modal_title"))
+        .id(egui::Id::new("mp_modal_new_preset"))
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .collapsible(false)
+        .resizable(false)
+        .frame(theme::modal_frame())
+        .show(ctx, |ui| {
+            super::apply_panel_compact_style(ui.style_mut(), state.font_size_px);
+            theme::apply_recessed_input_visuals(ui);
+            ui.set_min_width(340.0);
+            egui::Grid::new("mp_new_preset_grid")
+                .num_columns(2)
+                .spacing([theme::sp::L, theme::sp::L])
+                .show(ui, |ui| {
+                    ui.label(lang.t("presets.new_modal_name"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.new_preset_modal.name)
+                            .desired_width(210.0),
+                    );
+                    ui.end_row();
 
-                ui.label(lang.pick("하우징 크기", "House Size", "ハウスサイズ"));
-                egui::ComboBox::from_id_salt("mp_new_size")
-                    .width(210.0)
-                    .truncate()
-                    .selected_text(house_size_label(lang, state.new_preset_modal.size))
-                    .show_ui(ui, |ui| {
-                        for size in HouseSize::ALL {
-                            ui.selectable_value(
-                                &mut state.new_preset_modal.size,
-                                size,
-                                house_size_label(lang, size),
+                    ui.label(lang.t("presets.new_modal_size"));
+                    egui::ComboBox::from_id_salt("mp_new_size")
+                        .width(210.0)
+                        .truncate()
+                        .selected_text(house_size_label(lang, state.new_preset_modal.size))
+                        .show_ui(ui, |ui| {
+                            for size in HouseSize::ALL {
+                                ui.selectable_value(
+                                    &mut state.new_preset_modal.size,
+                                    size,
+                                    house_size_label(lang, size),
+                                );
+                            }
+                        });
+                    let modal_size = state.new_preset_modal.size;
+                    let reno_id = state.new_preset_modal.renovation_row_id;
+                    if reno_id != 0 {
+                        let valid = data
+                            .catalog
+                            .and_then(|c| c.renovations.iter().find(|r| r.row_id == reno_id))
+                            .map_or_else(
+                                || renovation_row_size(reno_id) == Some(modal_size),
+                                |r| r.matches_size(modal_size),
                             );
+                        if !valid {
+                            state.new_preset_modal.renovation_row_id = 0;
                         }
-                    });
-                let modal_size = state.new_preset_modal.size;
-                let reno_id = state.new_preset_modal.renovation_row_id;
-                if reno_id != 0 {
-                    let valid = data
-                        .catalog
-                        .and_then(|c| c.renovations.iter().find(|r| r.row_id == reno_id))
-                        .map_or_else(
-                            || renovation_row_size(reno_id) == Some(modal_size),
-                            |r| r.matches_size(modal_size),
-                        );
-                    if !valid {
-                        state.new_preset_modal.renovation_row_id = 0;
                     }
-                }
-                ui.end_row();
+                    ui.end_row();
 
-                ui.label(lang.pick("거주 구역", "District", "ハウジングエリア"));
-                egui::ComboBox::from_id_salt("mp_new_district")
-                    .width(210.0)
-                    .truncate()
-                    .selected_text(district_label(lang, state.new_preset_modal.district))
-                    .show_ui(ui, |ui| {
-                        for dist in ALL_DISTRICTS {
-                            ui.selectable_value(
-                                &mut state.new_preset_modal.district,
-                                dist,
-                                district_label(lang, dist),
-                            );
-                        }
-                    });
-                ui.end_row();
+                    ui.label(lang.t("presets.new_modal_district"));
+                    egui::ComboBox::from_id_salt("mp_new_district")
+                        .width(210.0)
+                        .truncate()
+                        .selected_text(district_label(lang, state.new_preset_modal.district))
+                        .show_ui(ui, |ui| {
+                            for dist in ALL_DISTRICTS {
+                                ui.selectable_value(
+                                    &mut state.new_preset_modal.district,
+                                    dist,
+                                    district_label(lang, dist),
+                                );
+                            }
+                        });
+                    ui.end_row();
 
-                ui.label(lang.pick("내장 스타일", "Interior Design", "内装のリフォーム"));
-                if state.new_preset_modal.size.is_single_room() {
-                    state.new_preset_modal.renovation_row_id = 0;
-                    ui.colored_label(
-                        theme::GLASS_MUTED,
-                        lang.pick(
-                            "단일 실내 (기본값 고정)",
-                            "Single room (Default fixed)",
-                            "単一室 (標準固定)",
-                        ),
-                    );
-                } else {
-                    draw_renovation_combo(
+                    ui.label(lang.t("presets.new_modal_renovation"));
+                    if state.new_preset_modal.size.is_single_room() {
+                        state.new_preset_modal.renovation_row_id = 0;
+                        ui.colored_label(
+                            theme::GLASS_MUTED,
+                            lang.t("presets.new_modal_single_room"),
+                        );
+                    } else {
+                        draw_renovation_combo(
+                            ui,
+                            "mp_new_reno",
+                            state.new_preset_modal.size,
+                            &mut state.new_preset_modal.renovation_row_id,
+                            data.catalog,
+                            lang,
+                        );
+                    }
+                    ui.end_row();
+                });
+
+            ui.add_space(theme::sp::L);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = theme::sp::M;
+                    let valid = !state.new_preset_modal.name.trim().is_empty();
+                    if theme::toned_button(
                         ui,
-                        "mp_new_reno",
-                        state.new_preset_modal.size,
-                        &mut state.new_preset_modal.renovation_row_id,
-                        data.catalog,
-                        lang,
-                    );
-                }
-                ui.end_row();
-            });
-
-        ui.add_space(theme::sp::L);
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = theme::sp::M;
-                let valid = !state.new_preset_modal.name.trim().is_empty();
-                if theme::toned_button(
-                    ui,
-                    lang.pick("생성", "Create", "作成"),
-                    ButtonTone::Primary,
-                    false,
-                    valid,
-                )
-                .clicked()
-                {
-                    commands.push(EditorUiCommand::CreateBlankPreset {
-                        name: state.new_preset_modal.name.trim().to_owned(),
-                        size: state.new_preset_modal.size,
-                        district: state.new_preset_modal.district,
-                        renovation_row_id: state.new_preset_modal.renovation_row_id,
-                    });
-                    state.new_preset_modal.open = false;
-                }
-                if theme::toned_button(
-                    ui,
-                    lang.pick("취소", "Cancel", "キャンセル"),
-                    ButtonTone::Secondary,
-                    false,
-                    true,
-                )
-                .clicked()
-                {
-                    state.new_preset_modal.open = false;
-                }
+                        lang.t("presets.create"),
+                        ButtonTone::Primary,
+                        false,
+                        valid,
+                    )
+                    .clicked()
+                    {
+                        commands.push(EditorUiCommand::CreateBlankPreset {
+                            name: state.new_preset_modal.name.trim().to_owned(),
+                            size: state.new_preset_modal.size,
+                            district: state.new_preset_modal.district,
+                            renovation_row_id: state.new_preset_modal.renovation_row_id,
+                        });
+                        state.new_preset_modal.open = false;
+                    }
+                    if theme::toned_button(
+                        ui,
+                        lang.t("presets.cancel"),
+                        ButtonTone::Secondary,
+                        false,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        state.new_preset_modal.open = false;
+                    }
+                });
             });
         });
-    });
 }
 
 fn draw_renovation_combo(
@@ -1270,19 +1207,17 @@ fn draw_renovation_combo(
     catalog: Option<&crate::catalog::HousingCatalog>,
     lang: UiLanguage,
 ) {
-    let default_lbl = lang.pick(
-        "구역 기본 구조 (0)",
-        "District Default (0)",
-        "エリア標準構造 (0)",
-    );
-    let fallback_prefix = lang.pick("내장 스타일", "Interior Design", "内装スタイル");
+    let default_lbl = lang.t("presets.renovation_default");
     let selected_text = if *row_id == 0 {
         default_lbl.to_owned()
     } else {
         catalog
             .and_then(|c| c.renovations.iter().find(|r| r.row_id == *row_id))
             .map(|r| format!("#{}: {}", r.row_id, r.name))
-            .unwrap_or_else(|| format!("{fallback_prefix} #{row_id}"))
+            .unwrap_or_else(|| {
+                let id_str = row_id.to_string();
+                lang.tf("presets.renovation_fallback", &[("id", &id_str)])
+            })
     };
     egui::ComboBox::from_id_salt(id_salt)
         .width(210.0)
@@ -1296,7 +1231,12 @@ fn draw_renovation_combo(
                 }
             } else {
                 for id in (1..=21u16).filter(|&id| renovation_row_size(id) == Some(size)) {
-                    ui.selectable_value(row_id, id, format!("{fallback_prefix} #{id}"));
+                    let id_str = id.to_string();
+                    ui.selectable_value(
+                        row_id,
+                        id,
+                        lang.tf("presets.renovation_fallback", &[("id", &id_str)]),
+                    );
                 }
             }
         });
@@ -1308,7 +1248,7 @@ fn draw_save_as_modal(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.ui_lang;
-    egui::Window::new(lang.pick("다른 이름으로 저장", "Save Preset As", "名前を付けて保存"))
+    egui::Window::new(lang.t("presets.save_as_title"))
         .id(egui::Id::new("mp_modal_save_as"))
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .collapsible(false)
@@ -1318,7 +1258,7 @@ fn draw_save_as_modal(
             super::apply_panel_compact_style(ui.style_mut(), state.font_size_px);
             theme::apply_recessed_input_visuals(ui);
             ui.set_min_width(300.0);
-            ui.label(lang.pick("새 프리셋 이름:", "New preset name:", "新しいプリセット名:"));
+            ui.label(lang.t("presets.save_as_name_label"));
             ui.add(egui::TextEdit::singleline(&mut state.save_as_modal.name).desired_width(280.0));
             ui.add_space(theme::sp::L);
             ui.horizontal(|ui| {
@@ -1327,7 +1267,7 @@ fn draw_save_as_modal(
                     let valid = !state.save_as_modal.name.trim().is_empty();
                     if theme::toned_button(
                         ui,
-                        lang.pick("저장", "Save", "保存"),
+                        lang.t("presets.save"),
                         ButtonTone::Primary,
                         false,
                         valid,
@@ -1341,7 +1281,7 @@ fn draw_save_as_modal(
                     }
                     if theme::toned_button(
                         ui,
-                        lang.pick("취소", "Cancel", "キャンセル"),
+                        lang.t("presets.cancel"),
                         ButtonTone::Secondary,
                         false,
                         true,
@@ -1366,22 +1306,12 @@ fn draw_unsaved_modal(
     };
     let lang = state.ui_lang;
     let prompt_line = unsaved_prompt_line(lang, &pending);
-    let dirty_msg = match lang {
-        UiLanguage::Ko => format!(
-            "'{}' 프리셋에 저장되지 않은 편집 내용이 있습니다.",
-            data.session.document.meta.name
-        ),
-        UiLanguage::En => format!(
-            "Preset '{}' has unsaved changes.",
-            data.session.document.meta.name
-        ),
-        UiLanguage::Ja => format!(
-            "プリセット「{}」に未保存の変更があります。",
-            data.session.document.meta.name
-        ),
-    };
+    let dirty_msg = lang.tf(
+        "presets.unsaved_dirty_msg",
+        &[("name", data.session.document.meta.name.as_str())],
+    );
 
-    egui::Window::new(lang.pick("저장하지 않은 변경 사항", "Unsaved Changes", "未保存の変更"))
+    egui::Window::new(lang.t("presets.unsaved_modal_title"))
         .id(egui::Id::new("mp_modal_unsaved"))
         .order(egui::Order::Foreground)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
@@ -1399,7 +1329,7 @@ fn draw_unsaved_modal(
                     ui.spacing_mut().item_spacing.x = theme::sp::M;
                     if theme::toned_button(
                         ui,
-                        lang.pick("저장 후 계속", "Save & Continue", "保存して続行"),
+                        lang.t("presets.save_and_continue"),
                         ButtonTone::Primary,
                         false,
                         true,
@@ -1413,8 +1343,7 @@ fn draw_unsaved_modal(
                         state.unsaved_prompt = None;
                     }
                     let dont_save_btn = egui::Button::new(
-                        RichText::new(lang.pick("저장 안 함", "Don't Save", "保存しない"))
-                            .color(theme::GLASS_WARN_TEXT),
+                        RichText::new(lang.t("presets.dont_save")).color(theme::GLASS_WARN_TEXT),
                     )
                     .fill(theme::GLASS_FILL_SUBTLE)
                     .stroke(Stroke::NONE)
@@ -1429,7 +1358,7 @@ fn draw_unsaved_modal(
                     }
                     if theme::toned_button(
                         ui,
-                        lang.pick("취소", "Cancel", "キャンセル"),
+                        lang.t("presets.cancel"),
                         ButtonTone::Secondary,
                         false,
                         true,
@@ -1443,38 +1372,15 @@ fn draw_unsaved_modal(
         });
 }
 
-fn unsaved_prompt_line(lang: UiLanguage, pending: &PendingUnsavedAction) -> String {
-    match lang {
-        UiLanguage::Ko => {
-            let action_desc = match pending {
-                PendingUnsavedAction::CloseApp => "프로그램을 종료하기 전에",
-                PendingUnsavedAction::RestoreRecovery(_) => "복구본을 열기 전에",
-                PendingUnsavedAction::NewPreset => "새 프리셋을 만들기 전에",
-                PendingUnsavedAction::OpenPreset(_) => "다른 프리셋을 열기 전에",
-                PendingUnsavedAction::ImportJson => "JSON을 가져오기 전에",
-            };
-            format!("{action_desc} 변경 사항을 저장하시겠습니까?")
+fn unsaved_prompt_line(lang: UiLanguage, pending: &PendingUnsavedAction) -> &'static str {
+    match pending {
+        PendingUnsavedAction::CloseApp => lang.t("presets.unsaved_prompt_close"),
+        PendingUnsavedAction::RestoreRecovery(_) => {
+            lang.t("presets.unsaved_prompt_restore_recovery")
         }
-        UiLanguage::En => {
-            let action_desc = match pending {
-                PendingUnsavedAction::CloseApp => "exiting",
-                PendingUnsavedAction::RestoreRecovery(_) => "restoring the autosave",
-                PendingUnsavedAction::NewPreset => "creating a new preset",
-                PendingUnsavedAction::OpenPreset(_) => "opening another preset",
-                PendingUnsavedAction::ImportJson => "importing JSON",
-            };
-            format!("Save changes before {action_desc}?")
-        }
-        UiLanguage::Ja => {
-            let action_desc = match pending {
-                PendingUnsavedAction::CloseApp => "終了する前に",
-                PendingUnsavedAction::RestoreRecovery(_) => "自動保存を復元する前に",
-                PendingUnsavedAction::NewPreset => "新規プリセット作成前に",
-                PendingUnsavedAction::OpenPreset(_) => "別のプリセットを開く前に",
-                PendingUnsavedAction::ImportJson => "JSON インポート前に",
-            };
-            format!("{action_desc}変更を保存しますか？")
-        }
+        PendingUnsavedAction::NewPreset => lang.t("presets.unsaved_prompt_new_preset"),
+        PendingUnsavedAction::OpenPreset(_) => lang.t("presets.unsaved_prompt_open_preset"),
+        PendingUnsavedAction::ImportJson => lang.t("presets.unsaved_prompt_import_json"),
     }
 }
 
@@ -1484,55 +1390,47 @@ fn draw_quit_confirm_modal(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.ui_lang;
-    egui::Window::new(lang.pick(
-        "Mirage Prism 종료",
-        "Exit Mirage Prism",
-        "Mirage Prism を終了",
-    ))
-    .id(egui::Id::new("mp_modal_quit_confirm"))
-    .order(egui::Order::Foreground)
-    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-    .collapsible(false)
-    .resizable(false)
-    .frame(theme::modal_frame())
-    .show(ctx, |ui| {
-        super::apply_panel_compact_style(ui.style_mut(), state.font_size_px);
-        ui.set_min_width(300.0);
-        ui.label(lang.pick(
-            "프로그램을 종료하시겠습니까?",
-            "Are you sure you want to exit?",
-            "アプリケーションを終了しますか？",
-        ));
-        ui.add_space(theme::sp::XL);
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = theme::sp::M;
-                if theme::toned_button(
-                    ui,
-                    lang.pick("종료", "Exit", "終了"),
-                    ButtonTone::Danger,
-                    false,
-                    true,
-                )
-                .clicked()
-                {
-                    commands.push(EditorUiCommand::ConfirmQuitApp);
-                    state.quit_confirm_open = false;
-                }
-                if theme::toned_button(
-                    ui,
-                    lang.pick("취소", "Cancel", "キャンセル"),
-                    ButtonTone::Secondary,
-                    false,
-                    true,
-                )
-                .clicked()
-                {
-                    state.quit_confirm_open = false;
-                }
+    egui::Window::new(lang.t("presets.quit_modal_title"))
+        .id(egui::Id::new("mp_modal_quit_confirm"))
+        .order(egui::Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .collapsible(false)
+        .resizable(false)
+        .frame(theme::modal_frame())
+        .show(ctx, |ui| {
+            super::apply_panel_compact_style(ui.style_mut(), state.font_size_px);
+            ui.set_min_width(300.0);
+            ui.label(lang.t("presets.quit_modal_body"));
+            ui.add_space(theme::sp::XL);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = theme::sp::M;
+                    if theme::toned_button(
+                        ui,
+                        lang.t("presets.quit_confirm"),
+                        ButtonTone::Danger,
+                        false,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        commands.push(EditorUiCommand::ConfirmQuitApp);
+                        state.quit_confirm_open = false;
+                    }
+                    if theme::toned_button(
+                        ui,
+                        lang.t("presets.cancel"),
+                        ButtonTone::Secondary,
+                        false,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        state.quit_confirm_open = false;
+                    }
+                });
             });
         });
-    });
 }
 
 fn draw_size_change_confirm_modal(
@@ -1552,93 +1450,61 @@ fn draw_size_change_confirm_modal(
         house_size_label(lang, next_size)
     );
     let undo_key = state.keybinds.label(crate::keybinds::ShortcutAction::Undo);
-    let warn_body = match lang {
-        UiLanguage::Ko => {
-            if undo_key.is_empty() {
-                "하우징 크기를 변경하면 실내와 실외에 배치된 모든 가구, 그룹, 내·외장재가 초기화됩니다.\n(변경 후 실행 취소로 복구할 수 있습니다.)".to_owned()
-            } else {
-                format!(
-                    "하우징 크기를 변경하면 실내와 실외에 배치된 모든 가구, 그룹, 내·외장재가 초기화됩니다.\n(변경 후 {undo_key} 실행 취소로 복구할 수 있습니다.)"
-                )
-            }
-        }
-        UiLanguage::En => {
-            if undo_key.is_empty() {
-                "Changing house size will wipe all placed interior and exterior furniture, groups, and fixtures.\n(You can restore everything with Undo.)".to_owned()
-            } else {
-                format!(
-                    "Changing house size will wipe all placed interior and exterior furniture, groups, and fixtures.\n(You can restore everything with {undo_key} Undo.)"
-                )
-            }
-        }
-        UiLanguage::Ja => {
-            if undo_key.is_empty() {
-                "ハウスサイズを変更すると、室内・庭に配置された全ての家具・グループ・内装・外装が初期化されます。\n(変更後、元に戻すで復旧できます。)".to_owned()
-            } else {
-                format!(
-                    "ハウスサイズを変更すると、室内・庭に配置された全ての家具・グループ・内装・外装が初期化されます。\n(変更後 {undo_key} で元に戻せます。)"
-                )
-            }
-        }
+    let warn_body = if undo_key.is_empty() {
+        lang.t("presets.size_change_warn_no_key").to_owned()
+    } else {
+        lang.tf("presets.size_change_warn", &[("key", &undo_key)])
     };
 
-    egui::Window::new(lang.pick(
-        "하우징 크기 변경 확인",
-        "Confirm House Size Change",
-        "ハウスサイズ変更の確認",
-    ))
-    .id(egui::Id::new("mp_modal_size_change_confirm"))
-    .order(egui::Order::Foreground)
-    .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-    .collapsible(false)
-    .resizable(false)
-    .frame(theme::modal_frame())
-    .show(ctx, |ui| {
-        super::apply_panel_compact_style(ui.style_mut(), state.font_size_px);
-        ui.set_min_width(340.0);
-        ui.set_max_width(420.0);
-        ui.label(
-            RichText::new(transition)
-                .strong()
-                .color(theme::GLASS_ACCENT),
-        );
-        ui.add_space(theme::sp::M);
-        ui.add(egui::Label::new(RichText::new(warn_body).color(theme::GLASS_AMBER)).wrap());
-        ui.add_space(theme::sp::XL);
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = theme::sp::M;
-                if theme::toned_button(
-                    ui,
-                    lang.pick(
-                        "크기 변경 및 초기화",
-                        "Change Size & Reset",
-                        "サイズ変更して初期化",
-                    ),
-                    ButtonTone::Danger,
-                    false,
-                    true,
-                )
-                .clicked()
-                {
-                    commands.push(EditorUiCommand::ConfirmHouseSizeReset {
-                        size: next_size,
-                        district,
-                    });
-                    state.pending_size_change = None;
-                }
-                if theme::toned_button(
-                    ui,
-                    lang.pick("취소", "Cancel", "キャンセル"),
-                    ButtonTone::Secondary,
-                    false,
-                    true,
-                )
-                .clicked()
-                {
-                    state.pending_size_change = None;
-                }
+    egui::Window::new(lang.t("presets.size_change_modal_title"))
+        .id(egui::Id::new("mp_modal_size_change_confirm"))
+        .order(egui::Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .collapsible(false)
+        .resizable(false)
+        .frame(theme::modal_frame())
+        .show(ctx, |ui| {
+            super::apply_panel_compact_style(ui.style_mut(), state.font_size_px);
+            ui.set_min_width(340.0);
+            ui.set_max_width(420.0);
+            ui.label(
+                RichText::new(transition)
+                    .strong()
+                    .color(theme::GLASS_ACCENT),
+            );
+            ui.add_space(theme::sp::M);
+            ui.add(egui::Label::new(RichText::new(warn_body).color(theme::GLASS_AMBER)).wrap());
+            ui.add_space(theme::sp::XL);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = theme::sp::M;
+                    if theme::toned_button(
+                        ui,
+                        lang.t("presets.size_change_confirm"),
+                        ButtonTone::Danger,
+                        false,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        commands.push(EditorUiCommand::ConfirmHouseSizeReset {
+                            size: next_size,
+                            district,
+                        });
+                        state.pending_size_change = None;
+                    }
+                    if theme::toned_button(
+                        ui,
+                        lang.t("presets.cancel"),
+                        ButtonTone::Secondary,
+                        false,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        state.pending_size_change = None;
+                    }
+                });
             });
         });
-    });
 }

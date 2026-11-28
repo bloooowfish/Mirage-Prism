@@ -237,49 +237,25 @@ fn draw_outliner_empty_state(
     let (icon, msg, action) = match state.outliner.filter {
         OutlinerFilter::Hidden => (
             IconKind::EyeOff,
-            lang.pick(
-                "숨긴 가구가 없습니다.",
-                "No hidden items.",
-                "非表示の家具はありません。",
-            ),
-            Some(lang.pick("필터 해제", "Clear Filter", "フィルター解除")),
+            lang.t("outliner.empty_hidden"),
+            Some(lang.t("outliner.clear_filter")),
         ),
         OutlinerFilter::Locked => (
             IconKind::Lock,
-            lang.pick(
-                "잠긴 가구가 없습니다.",
-                "No locked items.",
-                "固定中の家具はありません。",
-            ),
-            Some(lang.pick("필터 해제", "Clear Filter", "フィルター解除")),
+            lang.t("outliner.empty_locked"),
+            Some(lang.t("outliner.clear_filter")),
         ),
         OutlinerFilter::Issues => (
             IconKind::Warning,
-            lang.pick(
-                "배치 규칙 이슈가 없습니다.",
-                "No placement issues.",
-                "配置ルールの問題はありません。",
-            ),
-            Some(lang.pick("필터 해제", "Clear Filter", "フィルター解除")),
+            lang.t("outliner.empty_issues"),
+            Some(lang.t("outliner.clear_filter")),
         ),
         OutlinerFilter::All if has_search => (
             IconKind::Search,
-            lang.pick(
-                "검색 결과가 없습니다.",
-                "No matching items.",
-                "一致する家具がありません。",
-            ),
-            Some(lang.pick("필터 해제", "Clear Search", "フィルター解除")),
+            lang.t("outliner.empty_search"),
+            Some(lang.t("outliner.clear_search_action")),
         ),
-        OutlinerFilter::All => (
-            IconKind::Outliner,
-            lang.pick(
-                "표시할 배치 가구가 없습니다.",
-                "No placed items to show.",
-                "表示する配置家具がありません。",
-            ),
-            None,
-        ),
+        OutlinerFilter::All => (IconKind::Outliner, lang.t("outliner.empty_none"), None),
     };
     let mut clear_clicked = false;
     let rect = ui
@@ -414,21 +390,23 @@ fn draw_outliner_header(
     row_h: f32,
     commands: &mut Vec<EditorUiCommand>,
 ) -> Rect {
-    let clear_lbl = lang.pick("선택해제", "Clear", "解除");
-    let unhide_lbl = lang.pick("모두표시", "Show", "全表示");
+    let clear_lbl = lang.t("outliner.clear_btn");
+    let unhide_lbl = lang.t("outliner.show_all_btn");
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), row_h),
         egui::Layout::left_to_right(egui::Align::Center),
         |ui| {
             ui.spacing_mut().item_spacing.x = theme::sp::S;
-            ui.strong(lang.pick("배치 목록", "Outliner", "配置リスト"));
-            let summary = match lang {
-                UiLanguage::Ko if selected > 0 => format!("{total}개 · 선택 {selected}"),
-                UiLanguage::Ko => format!("{total}개"),
-                UiLanguage::En if selected > 0 => format!("{total} · {selected} sel"),
-                UiLanguage::En => format!("{total}"),
-                UiLanguage::Ja if selected > 0 => format!("{total}個 · 選択 {selected}"),
-                UiLanguage::Ja => format!("{total}個"),
+            ui.strong(lang.t("outliner.title"));
+            let total_str = total.to_string();
+            let summary = if selected > 0 {
+                let selected_str = selected.to_string();
+                lang.tf(
+                    "outliner.header_summary_selected",
+                    &[("total", &total_str), ("selected", &selected_str)],
+                )
+            } else {
+                lang.tf("outliner.header_summary", &[("total", &total_str)])
             };
             let right_reserve =
                 estimate_header_actions_width(ui, clear_lbl, unhide_lbl, selected > 0, hidden > 0);
@@ -448,18 +426,14 @@ fn draw_outliner_header(
                     ui.spacing_mut().item_spacing.x = 3.0;
                     if selected > 0
                         && theme::toned_button(ui, clear_lbl, ButtonTone::Ghost, false, true)
-                            .on_hover_text(lang.pick("선택 해제", "Clear selection", "選択解除"))
+                            .on_hover_text(lang.t("outliner.clear_selection_tip"))
                             .clicked()
                     {
                         commands.push(EditorUiCommand::ClearSelection);
                     }
                     if hidden > 0
                         && theme::toned_button(ui, unhide_lbl, ButtonTone::Ghost, false, true)
-                            .on_hover_text(lang.pick(
-                                "숨겨진 가구 모두 표시",
-                                "Show all hidden items",
-                                "非表示の家具をすべて表示",
-                            ))
+                            .on_hover_text(lang.t("outliner.unhide_all_tip"))
                             .clicked()
                     {
                         commands.push(EditorUiCommand::UnhideAll);
@@ -682,11 +656,7 @@ fn draw_outliner_search_and_filter(
             ui.add(
                 egui::TextEdit::singleline(&mut state.outliner.search)
                     .desired_width(w)
-                    .hint_text(lang.pick(
-                        "배치 가구 · 그룹 검색...",
-                        "Search items or groups...",
-                        "配置家具・グループを検索...",
-                    )),
+                    .hint_text(lang.t("outliner.search_hint")),
             );
         });
         if !state.outliner.search.is_empty()
@@ -695,7 +665,7 @@ fn draw_outliner_search_and_filter(
                 IconKind::Close,
                 ButtonTone::Ghost,
                 true,
-                lang.pick("검색어 지우기", "Clear search", "検索をクリア"),
+                lang.t("outliner.clear_search"),
             )
             .clicked()
         {
@@ -734,56 +704,32 @@ fn draw_filter_segments(
     counts: OutlinerFilterCounts,
 ) {
     let issue_objs = counts.err_objs;
-    let issues_tip = match lang {
-        UiLanguage::Ko => {
-            format!("리테일 배치 규칙 위반 가구만 표시 ({}개)", counts.err_objs)
-        }
-        UiLanguage::En => {
-            format!(
-                "Show only items violating retail placement rules ({})",
-                counts.err_objs
-            )
-        }
-        UiLanguage::Ja => {
-            format!(
-                "リテール配置ルール違反の家具のみ表示 ({}件)",
-                counts.err_objs
-            )
-        }
-    };
+    let total_str = counts.total.to_string();
+    let hidden_str = counts.hidden.to_string();
+    let locked_str = counts.locked.to_string();
+    let err_str = counts.err_objs.to_string();
+    let issues_tip = lang.tf("outliner.filter_issues_tip", &[("count", &err_str)]);
     let segments = [
         (
             OutlinerFilter::All,
             IconKind::Outliner,
             counts.total,
             None,
-            format!(
-                "{} ({})",
-                lang.pick("전체 가구", "All items", "すべての家具"),
-                counts.total
-            ),
+            lang.tf("outliner.filter_all_tip", &[("count", &total_str)]),
         ),
         (
             OutlinerFilter::Hidden,
             IconKind::EyeOff,
             counts.hidden,
             None,
-            format!(
-                "{} ({})",
-                lang.pick("숨긴 가구", "Hidden items", "非表示の家具"),
-                counts.hidden
-            ),
+            lang.tf("outliner.filter_hidden_tip", &[("count", &hidden_str)]),
         ),
         (
             OutlinerFilter::Locked,
             IconKind::Lock,
             counts.locked,
             None,
-            format!(
-                "{} ({})",
-                lang.pick("잠긴 가구", "Locked items", "固定中の家具"),
-                counts.locked
-            ),
+            lang.tf("outliner.filter_locked_tip", &[("count", &locked_str)]),
         ),
         (
             OutlinerFilter::Issues,
@@ -881,10 +827,9 @@ fn draw_sort_dropdown_button(ui: &mut egui::Ui, current: &mut OutlinerSort, lang
     } else {
         ButtonTone::Primary
     };
-    let tip = format!(
-        "{}: {}",
-        lang.pick("배치 목록 정렬", "Sort outliner", "配置リストの並び順"),
-        current.label_for(lang)
+    let tip = lang.tf(
+        "outliner.sort_button_tip",
+        &[("sort", current.label_for(lang))],
     );
     let resp = theme::icon_btn(ui, IconKind::Sort, tone, true, &tip);
     if resp.clicked() {
@@ -1214,9 +1159,9 @@ pub(crate) fn draw_group_row(
                 IconKind::ChevronDown
             };
             let collapse_tip = if group.collapsed {
-                lang.pick("그룹 펼치기", "Expand group", "グループを展開")
+                lang.t("outliner.group_expand_tip")
             } else {
-                lang.pick("그룹 접기", "Collapse group", "グループを折りたたむ")
+                lang.t("outliner.group_collapse_tip")
             };
             if theme::icon_btn(ui, chevron, ButtonTone::Ghost, true, collapse_tip).clicked() {
                 commands.push(EditorUiCommand::ToggleGroupCollapsed {
@@ -1295,11 +1240,7 @@ fn draw_group_row_trailing(
                 IconKind::Ungroup,
                 ButtonTone::Ghost,
                 true,
-                lang.pick(
-                    "그룹 해제 (멤버 유지)",
-                    "Ungroup (keep items)",
-                    "グループ解除 (家具を残す)",
-                ),
+                lang.t("outliner.group_ungroup_tip"),
             )
             .clicked()
             {
@@ -1315,9 +1256,9 @@ fn draw_group_row_trailing(
                 ButtonTone::Ghost,
                 true,
                 if group.locked {
-                    lang.pick("그룹 잠금 해제", "Unlock group", "グループ固定解除")
+                    lang.t("outliner.group_unlock_tip")
                 } else {
-                    lang.pick("그룹 잠금", "Lock group", "グループ固定")
+                    lang.t("outliner.group_lock_tip")
                 },
             )
             .clicked()
@@ -1337,9 +1278,9 @@ fn draw_group_row_trailing(
                 ButtonTone::Ghost,
                 true,
                 if group.hidden {
-                    lang.pick("그룹 표시", "Show group", "グループ表示")
+                    lang.t("outliner.group_show_tip")
                 } else {
-                    lang.pick("그룹 숨기기", "Hide group", "グループ非表示")
+                    lang.t("outliner.group_hide_tip")
                 },
             )
             .clicked()
@@ -1630,15 +1571,17 @@ fn batch_or_single_hide_tip(
     currently_hidden: bool,
     lang: UiLanguage,
 ) -> String {
-    match (batch_count, currently_hidden, lang) {
-        (Some(n), true, UiLanguage::Ko) => format!("선택한 {n}개 표시"),
-        (Some(n), true, UiLanguage::En) => format!("Show {n} selected"),
-        (Some(n), true, UiLanguage::Ja) => format!("選択した{n}個を表示"),
-        (Some(n), false, UiLanguage::Ko) => format!("선택한 {n}개 숨기기"),
-        (Some(n), false, UiLanguage::En) => format!("Hide {n} selected"),
-        (Some(n), false, UiLanguage::Ja) => format!("選択した{n}個を非表示"),
-        (None, true, _) => lang.pick("표시", "Show", "表示").to_owned(),
-        (None, false, _) => lang.pick("숨기기", "Hide", "非表示").to_owned(),
+    match (batch_count, currently_hidden) {
+        (Some(n), true) => {
+            let count = n.to_string();
+            lang.tf("outliner.show_selected_tip", &[("count", &count)])
+        }
+        (Some(n), false) => {
+            let count = n.to_string();
+            lang.tf("outliner.hide_selected_tip", &[("count", &count)])
+        }
+        (None, true) => lang.t("outliner.show_item_tip").to_owned(),
+        (None, false) => lang.t("outliner.hide_item_tip").to_owned(),
     }
 }
 
@@ -1647,15 +1590,17 @@ fn batch_or_single_lock_tip(
     currently_locked: bool,
     lang: UiLanguage,
 ) -> String {
-    match (batch_count, currently_locked, lang) {
-        (Some(n), true, UiLanguage::Ko) => format!("선택한 {n}개 잠금 해제"),
-        (Some(n), true, UiLanguage::En) => format!("Unlock {n} selected"),
-        (Some(n), true, UiLanguage::Ja) => format!("選択した{n}個の固定解除"),
-        (Some(n), false, UiLanguage::Ko) => format!("선택한 {n}개 잠금"),
-        (Some(n), false, UiLanguage::En) => format!("Lock {n} selected"),
-        (Some(n), false, UiLanguage::Ja) => format!("選択した{n}個を固定"),
-        (None, true, _) => lang.pick("잠금 해제", "Unlock", "固定解除").to_owned(),
-        (None, false, _) => lang.pick("잠금", "Lock", "固定").to_owned(),
+    match (batch_count, currently_locked) {
+        (Some(n), true) => {
+            let count = n.to_string();
+            lang.tf("outliner.unlock_selected_tip", &[("count", &count)])
+        }
+        (Some(n), false) => {
+            let count = n.to_string();
+            lang.tf("outliner.lock_selected_tip", &[("count", &count)])
+        }
+        (None, true) => lang.t("outliner.unlock_item_tip").to_owned(),
+        (None, false) => lang.t("outliner.lock_item_tip").to_owned(),
     }
 }
 
@@ -1683,17 +1628,14 @@ fn draw_object_row_trailing(
         }
 
         let delete_clicked = if let Some(n) = target.batch_count {
-            let base = match lang {
-                UiLanguage::Ko => format!("선택한 {n}개 삭제"),
-                UiLanguage::En => format!("Delete {n} selected"),
-                UiLanguage::Ja => format!("選択した{n}個を削除"),
-            };
+            let count_str = n.to_string();
+            let base = lang.tf("outliner.delete_selected_tip", &[("count", &count_str)]);
             let tip = state
                 .keybinds
                 .hint_suffix(crate::keybinds::ShortcutAction::DeleteSelection, &base);
             draw_trash_badge_button(ui, n, btn_side, target.can_delete, &tip).clicked()
         } else {
-            let tip = lang.pick("이 항목 삭제", "Delete item", "この項目を削除");
+            let tip = lang.t("outliner.delete_item_tip");
             theme::icon_btn(
                 ui,
                 IconKind::Trash,

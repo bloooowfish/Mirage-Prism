@@ -74,31 +74,23 @@ pub(crate) fn draw_render_drawer(ui: &mut egui::Ui, args: &mut RenderDrawerArgs<
         draw_header_stats(ui, args.frame, args.camera, lang);
         theme::hairline(ui);
     }
-    egui::CollapsingHeader::new(lang.pick(
-        "조명 · 시간 · 날씨",
-        "Lighting, Time & Weather",
-        "照明・時間・天候",
-    ))
-    .id_salt("mp_render_lighting_hdr")
-    .default_open(true)
-    .show(ui, |ui| {
-        draw_lighting_time_weather(
-            ui,
-            args.options,
-            args.active_scope,
-            args.frame.weather_catalog,
-            args.locks,
-            lang,
-        );
-    });
-    egui::CollapsingHeader::new(lang.pick(
-        "카메라 효과 · 색각 보정 설정",
-        "Camera FX & Color Filtering",
-        "カメラ効果・色覚多様性設定",
-    ))
-    .id_salt("mp_render_fx_hdr")
-    .default_open(false)
-    .show(ui, |ui| draw_cinematic_and_lut(ui, args.options, lang));
+    egui::CollapsingHeader::new(lang.t("panels.render.lighting_time_weather"))
+        .id_salt("mp_render_lighting_hdr")
+        .default_open(true)
+        .show(ui, |ui| {
+            draw_lighting_time_weather(
+                ui,
+                args.options,
+                args.active_scope,
+                args.frame.weather_catalog,
+                args.locks,
+                lang,
+            );
+        });
+    egui::CollapsingHeader::new(lang.t("panels.render.camera_fx_color_filtering"))
+        .id_salt("mp_render_fx_hdr")
+        .default_open(false)
+        .show(ui, |ui| draw_cinematic_and_lut(ui, args.options, lang));
 }
 
 fn paint_truncated_label(
@@ -196,9 +188,9 @@ fn draw_header_stats(
     lang: UiLanguage,
 ) {
     let sprint_short = if frame.sprint_active {
-        lang.pick(" · 스프린트", " · Sprint", " · スプリント")
+        format!(" · {}", lang.t("panels.debug.sprint"))
     } else {
-        ""
+        String::new()
     };
     let summary = format!(
         "{:.0} FPS · {}d · {:.2}M · ({:.1}, {:.1}, {:.1}){sprint_short}",
@@ -229,9 +221,9 @@ fn draw_header_stats(
             .small(),
         );
         let sprint_suffix = if frame.sprint_active {
-            lang.pick(" · 스프린트 ON", " · Sprint ON", " · スプリント ON")
+            format!(" · {}", lang.t("panels.debug.sprint_on"))
         } else {
-            ""
+            String::new()
         };
         ui.label(
             egui::RichText::new(format!(
@@ -244,16 +236,8 @@ fn draw_header_stats(
 }
 
 fn draw_live_sync_badge(ui: &mut egui::Ui, lang: UiLanguage) {
-    let text = lang.pick(
-        "실시간 · 앱 → FFXIV 제어 중",
-        "Live · App → FFXIV control",
-        "リアルタイム · アプリ → FFXIV制御中",
-    );
-    let tip = lang.pick(
-        "변경 사항이 즉시 인게임에 반영됩니다.",
-        "Changes apply immediately in-game.",
-        "変更は即座にゲーム内へ反映されます。",
-    );
+    let text = lang.t("panels.sync.live_badge");
+    let tip = lang.t("panels.sync.live_tip");
     let resp = theme::banner_frame(theme::GLASS_OK.gamma_multiply(0.65))
         .inner_margin(egui::Margin::symmetric(
             theme::sp::M as i8,
@@ -291,13 +275,9 @@ fn draw_lighting_time_weather(
     } else if locks.eorzea_time || (active_scope == ZoneScope::Interior && locks.light_level) {
         ui.add(
             egui::Label::new(
-                egui::RichText::new(lang.pick(
-                    "FFXIV 읽기 동기화 중 - 상단 '앱 -> 게임 제어'로 전환하세요.",
-                    "FFXIV read sync active — switch to App -> Game control above.",
-                    "FFXIV 読取同期中 — 上部で「アプリ -> ゲーム制御」へ切替してください。",
-                ))
-                .small()
-                .color(theme::GLASS_MUTED),
+                egui::RichText::new(lang.t("panels.sync.read_only_hint"))
+                    .small()
+                    .color(theme::GLASS_MUTED),
             )
             .wrap(),
         );
@@ -317,35 +297,35 @@ fn draw_lighting_time_weather(
 
     draw_labeled_slider(
         ui,
-        lang.pick("노출", "Exposure", "露出"),
+        lang.t("panels.render.exposure"),
         egui::Slider::new(&mut options.exposure, 0.2..=3.0)
             .step_by(0.05)
             .fixed_decimals(2),
     );
     draw_labeled_slider(
         ui,
-        lang.pick("감마값 보정", "Gamma Correction", "ガンマ補正"),
+        lang.t("panels.render.gamma"),
         egui::Slider::new(&mut options.gamma, 0.5..=2.0)
             .step_by(0.05)
             .fixed_decimals(2),
     );
     draw_labeled_slider(
         ui,
-        lang.pick("연초점", "Soft Focus", "ソフトフォーカス"),
+        lang.t("panels.render.soft_focus"),
         egui::Slider::new(&mut options.soft_focus, 0.0..=1.0)
             .step_by(0.05)
             .fixed_decimals(2),
     );
     draw_labeled_slider(
         ui,
-        lang.pick("색수차", "Chromatic Aberration", "色収差"),
+        lang.t("panels.render.chromatic_aberration"),
         egui::Slider::new(&mut options.chromatic_aberration, 0.0..=1.0)
             .step_by(0.05)
             .fixed_decimals(2),
     );
     ui.checkbox(
         &mut options.enable_auto_exposure,
-        lang.pick("자동 노출", "Auto Exposure", "自動露出"),
+        lang.t("panels.render.auto_exposure"),
     );
 }
 
@@ -359,7 +339,7 @@ fn draw_indoor_brightness_controls(
         let mut ui_bright = 5u8.saturating_sub(options.light_level.min(5)) as i32;
         if draw_labeled_slider(
             ui,
-            lang.pick("조명 밝기", "Indoor Lighting", "室内の明るさ"),
+            lang.t("panels.render.indoor_lighting"),
             egui::Slider::new(&mut ui_bright, 0..=5).suffix(" / 5"),
         )
         .changed()
@@ -372,7 +352,7 @@ fn draw_indoor_brightness_controls(
             let is_dark = options.light_level >= 5;
             if theme::toned_button(
                 ui,
-                lang.pick("최대 밝기", "Full Bright", "最大照度"),
+                lang.t("panels.render.full_bright"),
                 theme::ButtonTone::Secondary,
                 is_full_bright,
                 !locked,
@@ -383,7 +363,7 @@ fn draw_indoor_brightness_controls(
             }
             if theme::toned_button(
                 ui,
-                lang.pick("소등", "Lights Off", "消灯"),
+                lang.t("panels.render.lights_off"),
                 theme::ButtonTone::Secondary,
                 is_dark,
                 !locked,
@@ -431,7 +411,7 @@ fn draw_eorzea_time_controls(
     ui.add_enabled_ui(!locked, |ui| {
         draw_labeled_slider(
             ui,
-            lang.pick("에오르제아 시간", "Eorzea Time", "エオルゼア時間"),
+            lang.t("panels.render.eorzea_time"),
             egui::Slider::new(&mut options.eorzea_hour, 0.0..=24.0)
                 .step_by(0.25)
                 .custom_formatter(|v, _| {
@@ -445,22 +425,22 @@ fn draw_eorzea_time_controls(
             (
                 TimePreset::Dawn,
                 "07:00",
-                lang.pick("아침 (07:00)", "Morning (07:00)", "朝 (07:00)"),
+                lang.t("panels.render.time_dawn_tip"),
             ),
             (
                 TimePreset::Noon,
                 "12:00",
-                lang.pick("정오 (12:00)", "Noon (12:00)", "正午 (12:00)"),
+                lang.t("panels.render.time_noon_tip"),
             ),
             (
                 TimePreset::Dusk,
                 "17:30",
-                lang.pick("노을 (17:30)", "Sunset (17:30)", "夕暮れ (17:30)"),
+                lang.t("panels.render.time_dusk_tip"),
             ),
             (
                 TimePreset::Midnight,
                 "00:00",
-                lang.pick("자정 (00:00)", "Midnight (00:00)", "深夜 (00:00)"),
+                lang.t("panels.render.time_midnight_tip"),
             ),
         ];
         if theme::segmented(ui, &mut preset, &items) {
@@ -481,7 +461,7 @@ fn draw_weather_selector(
     locked: bool,
     lang: UiLanguage,
 ) {
-    let weather_lbl = lang.pick("날씨", "Weather", "天候");
+    let weather_lbl = lang.t("panels.render.weather");
     if catalog.zone_weathers.len() > 1 {
         let avail_w = ui.available_width().max(80.0);
         ui.add_enabled_ui(!locked, |ui| {
@@ -499,11 +479,7 @@ fn draw_weather_selector(
             });
         });
     } else {
-        let single_suffix = lang.pick(
-            "(단일 날씨 구역)",
-            "(Single weather zone)",
-            "(単一天候エリア)",
-        );
+        let single_suffix = lang.t("panels.render.single_weather_zone");
         ui.add(
             egui::Label::new(
                 egui::RichText::new(format!(
@@ -519,28 +495,17 @@ fn draw_weather_selector(
 }
 
 fn color_filter_label(mode: OutputLutMode, lang: UiLanguage) -> &'static str {
-    match mode {
-        OutputLutMode::Off => lang.pick("미설정", "None", "未設定"),
-        OutputLutMode::Protanopia => lang.pick(
-            "제1색각이상(적색약)",
-            "Type 1 (Protanopia)",
-            "1型色覚（P型）",
-        ),
-        OutputLutMode::Deuteranopia => lang.pick(
-            "제2색각이상(녹색약)",
-            "Type 2 (Deuteranopia)",
-            "2型色覚（D型）",
-        ),
-        OutputLutMode::Tritanopia => lang.pick(
-            "제3색각이상(청색약)",
-            "Type 3 (Tritanopia)",
-            "3型色覚（T型）",
-        ),
-    }
+    let key = match mode {
+        OutputLutMode::Off => "panels.color_filter.off",
+        OutputLutMode::Protanopia => "panels.color_filter.protanopia",
+        OutputLutMode::Deuteranopia => "panels.color_filter.deuteranopia",
+        OutputLutMode::Tritanopia => "panels.color_filter.tritanopia",
+    };
+    lang.t(key)
 }
 
 fn draw_color_filter_selector(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLanguage) {
-    let label = lang.pick("색각 보정", "Color Filtering", "色覚多様性");
+    let label = lang.t("panels.color_filter.label");
     let avail_w = ui.available_width().max(80.0);
     let label_w = (avail_w * 0.34).clamp(44.0, 96.0);
     theme::labeled_row(ui, label, label_w, |ui, ctrl_w| {
@@ -566,7 +531,7 @@ fn draw_color_filter_selector(ui: &mut egui::Ui, options: &mut RenderOptions, la
     if options.output_lut_mode != OutputLutMode::Off {
         draw_labeled_slider(
             ui,
-            lang.pick("보정 강도", "Range", "補正強度"),
+            lang.t("panels.color_filter.range"),
             egui::Slider::new(&mut options.output_lut_strength, 0.0..=1.0)
                 .step_by(0.05)
                 .fixed_decimals(2),
@@ -575,23 +540,12 @@ fn draw_color_filter_selector(ui: &mut egui::Ui, options: &mut RenderOptions, la
 }
 
 fn draw_cinematic_and_lut(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLanguage) {
-    ui.checkbox(
-        &mut options.enable_dof,
-        lang.pick(
-            "피사계 심도 표현(DOF)",
-            "Depth of Field",
-            "被写界深度表現（DOF）",
-        ),
-    )
-    .on_hover_text(lang.pick(
-        "초점이 맞지 않는 부분을 흐리게 표현합니다.",
-        "Creates a blurred effect for objects and scenery beyond the camera's point of focus.",
-        "ピントが合わない部分をぼかして表現します。",
-    ));
+    ui.checkbox(&mut options.enable_dof, lang.t("panels.fx.dof"))
+        .on_hover_text(lang.t("panels.fx.dof_tip"));
     if options.enable_dof {
         draw_labeled_slider(
             ui,
-            lang.pick("초점 거리", "Focus Distance", "焦点距離"),
+            lang.t("panels.fx.focus_distance"),
             egui::Slider::new(&mut options.dof_focus_dist, 0.3..=50.0)
                 .step_by(0.1)
                 .fixed_decimals(1)
@@ -599,7 +553,7 @@ fn draw_cinematic_and_lut(ui: &mut egui::Ui, options: &mut RenderOptions, lang: 
         );
         draw_labeled_slider(
             ui,
-            lang.pick("조리개값", "Aperture", "絞り値"),
+            lang.t("panels.fx.aperture"),
             egui::Slider::new(&mut options.dof_aperture, 1.0..=16.0)
                 .step_by(0.1)
                 .fixed_decimals(1)
@@ -608,20 +562,17 @@ fn draw_cinematic_and_lut(ui: &mut egui::Ui, options: &mut RenderOptions, lang: 
     }
     ui.checkbox(
         &mut options.enable_motion_blur,
-        lang.pick("모션 블러", "Motion Blur", "モーションブラー"),
+        lang.t("panels.fx.motion_blur"),
     );
     if options.enable_motion_blur {
         draw_labeled_slider(
             ui,
-            lang.pick("블러 강도", "Blur Strength", "ブラー強度"),
+            lang.t("panels.fx.blur_strength"),
             egui::Slider::new(&mut options.motion_blur_strength, 0.0..=2.0)
                 .step_by(0.05)
                 .fixed_decimals(2),
         );
     }
-    ui.checkbox(
-        &mut options.enable_godrays,
-        lang.pick("화면 빛번짐", "Screen Light Glare", "画面ライトグレア"),
-    );
+    ui.checkbox(&mut options.enable_godrays, lang.t("panels.fx.godrays"));
     draw_color_filter_selector(ui, options, lang);
 }

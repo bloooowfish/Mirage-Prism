@@ -384,11 +384,7 @@ fn draw_category_launcher_rail(
                     GLASS_TEXT,
                     &state.keybinds.hint_suffix(
                         crate::keybinds::ShortcutAction::FocusCatalogSearch,
-                        lang.pick(
-                            "가구 카탈로그 검색",
-                            "Search Furniture Catalog",
-                            "家具カタログ検索",
-                        ),
+                        lang.t("hud.rail.search_catalog"),
                     ),
                 )
                 .clicked()
@@ -404,7 +400,7 @@ fn draw_category_launcher_rail(
                     IconKind::Star,
                     btn_size,
                     fav_color,
-                    lang.pick("즐겨찾기 가구", "Favorite Furniture", "お気に入り家具"),
+                    lang.t("hud.rail.favorites"),
                 )
                 .clicked()
                 {
@@ -417,11 +413,7 @@ fn draw_category_launcher_rail(
                     IconKind::Designs,
                     btn_size,
                     GLASS_TEXT,
-                    lang.pick(
-                        "조합 가구 디자인",
-                        "Custom Furniture Designs",
-                        "カスタム家具デザイン",
-                    ),
+                    lang.t("hud.rail.designs"),
                 )
                 .clicked()
                 {
@@ -543,7 +535,7 @@ fn draw_utility_right_group(
         GLASS_TEXT,
         &state.keybinds.hint_suffix(
             crate::keybinds::ShortcutAction::ToggleOutlinerDrawer,
-            lang.pick("배치 목록", "Outliner", "配置リスト"),
+            lang.t("hud.outliner"),
         ),
     );
     if out_resp.clicked() {
@@ -559,11 +551,7 @@ fn draw_utility_right_group(
         if atmo_active { GLASS_AMBER } else { GLASS_TEXT },
         &state.keybinds.hint_suffix(
             crate::keybinds::ShortcutAction::ToggleRenderDrawer,
-            lang.pick(
-                "씬 환경 · 조명",
-                "Scene Atmosphere & Lighting",
-                "シーン環境・照明",
-            ),
+            lang.t("hud.utility.atmosphere_tip"),
         ),
     );
     if atmo_resp.clicked() {
@@ -595,11 +583,7 @@ fn draw_utility_bottom_group(ui: &mut egui::Ui, state: &mut EditorUiState) -> (R
         GLASS_TEXT,
         &state.keybinds.hint_suffix(
             crate::keybinds::ShortcutAction::ToggleFixturesDrawer,
-            lang.pick(
-                "내장재 · 리노베이션",
-                "Fixtures & Renovation",
-                "内装・リフォーム",
-            ),
+            lang.t("hud.fixtures_renovation"),
         ),
     );
     if fix_resp.clicked() {
@@ -615,7 +599,7 @@ fn draw_utility_bottom_group(ui: &mut egui::Ui, state: &mut EditorUiState) -> (R
         GLASS_TEXT,
         &state.keybinds.hint_suffix(
             crate::keybinds::ShortcutAction::TogglePresetsDrawer,
-            lang.pick("프리셋 관리", "Presets", "プリセット管理"),
+            lang.t("hud.utility.presets_tip"),
         ),
     );
     if pre_resp.clicked() {
@@ -633,28 +617,10 @@ fn draw_utility_app_group(
     let btn_size = Vec2::splat(STRIP_BTN_SIDE);
     let kb = &state.keybinds;
     let ui_key = kb.label(crate::keybinds::ShortcutAction::ToggleUiMode);
-    let hide_tip = match lang {
-        UiLanguage::Ko => {
-            if ui_key.is_empty() {
-                "HUD 숨기기 / 3D 보기 (Esc로 복귀)".to_owned()
-            } else {
-                format!("HUD 숨기기 / 3D 보기 ({ui_key} · Esc로 복귀)")
-            }
-        }
-        UiLanguage::En => {
-            if ui_key.is_empty() {
-                "Hide HUD / 3D View (Esc to restore)".to_owned()
-            } else {
-                format!("Hide HUD / 3D View ({ui_key} · Esc to restore)")
-            }
-        }
-        UiLanguage::Ja => {
-            if ui_key.is_empty() {
-                "HUD非表示 / 3D表示 (Escで復帰)".to_owned()
-            } else {
-                format!("HUD非表示 / 3D表示 ({ui_key}・Escで復帰)")
-            }
-        }
+    let hide_tip = if ui_key.is_empty() {
+        lang.t("hud.utility.hide_hud_tip").to_owned()
+    } else {
+        lang.tf("hud.utility.hide_hud_tip_key", &[("key", &ui_key)])
     };
     let hide_resp = selectable_icon_button(
         ui,
@@ -676,11 +642,7 @@ fn draw_utility_app_group(
         GLASS_TEXT,
         &kb.hint_suffix(
             crate::keybinds::ShortcutAction::OpenSettings,
-            lang.pick(
-                "설정 (화면 · 그래픽 · 인터페이스 · 카메라)",
-                "Settings (Display, Graphics, Interface, Controls)",
-                "設定 (画面・グラフィック・UI・操作)",
-            ),
+            lang.t("hud.utility.settings_tip"),
         ),
     );
     if gear_resp.clicked() {
@@ -721,7 +683,7 @@ fn draw_debug_compare_strip_button(
         egui::FontId::proportional(10.5),
         if active { GLASS_AMBER } else { GLASS_MUTED },
     );
-    resp.on_hover_text(lang.pick("A/B 비교 도구", "A/B Compare Tool", "A/B 比較ツール"))
+    resp.on_hover_text(lang.t("hud.utility.debug_compare_tip"))
 }
 
 fn draw_right_scene_cards(
@@ -759,17 +721,9 @@ fn draw_right_scene_cards(
                         ui,
                         false,
                         IconKind::ChevronLeft,
-                        lang.pick(
-                            "배치 목록 함께 보기",
-                            "Show Outliner & Inspector",
-                            "配置リストと一緒に表示",
-                        ),
+                        lang.t("hud.inspector.show_outliner"),
                         GLASS_ACCENT,
-                        lang.pick(
-                            "배치 목록과 선택 속성 분할 보기로 돌아가기",
-                            "Return to split Outliner + Inspector view",
-                            "配置リストとインスペクタの分割表示に戻る",
-                        ),
+                        lang.t("hud.inspector.show_outliner_tip"),
                     )
                     .clicked()
                     {
@@ -806,13 +760,9 @@ fn draw_right_auxiliary_panel(
     let lang = state.ui_lang;
     let font_size_px = state.font_size_px;
     let title = match active_right_tab {
-        RightDockTab::Atmosphere => lang.pick(
-            "씬 환경 · 조명",
-            "Atmosphere & Lighting",
-            "シーン環境・照明",
-        ),
-        RightDockTab::DebugCompare => lang.pick("A/B 비교 도구", "A/B Compare", "A/B 比較ツール"),
-        RightDockTab::Scene => lang.pick("배치 목록", "Outliner", "配置リスト"),
+        RightDockTab::Atmosphere => lang.t("hud.right_panel.atmosphere"),
+        RightDockTab::DebugCompare => lang.t("hud.right_panel.debug_compare"),
+        RightDockTab::Scene => lang.t("hud.outliner"),
     };
     let rendered = draw_auto_height_glass_card(
         ctx,
@@ -861,7 +811,7 @@ fn draw_atmosphere_quick_helpers(
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    egui::CollapsingHeader::new(lang.pick("화면 표시 보조", "Display Helpers", "表示補助"))
+    egui::CollapsingHeader::new(lang.t("hud.atmosphere.display_helpers"))
         .id_salt("mp_atmo_quick_helpers_hdr")
         .default_open(true)
         .show(ui, |ui| {
@@ -869,7 +819,7 @@ fn draw_atmosphere_quick_helpers(
             if ui
                 .checkbox(
                     &mut light_helpers,
-                    lang.pick("광원 헬퍼 표시", "Show Light Helpers", "光源ヘルパーを表示"),
+                    lang.t("hud.atmosphere.show_light_helpers"),
                 )
                 .changed()
             {
@@ -884,7 +834,7 @@ fn draw_hud_header_shell(
     add_left: impl FnOnce(&mut egui::Ui),
 ) -> bool {
     let mut close_clicked = false;
-    let close_tip = lang.pick("닫기 (Esc)", "Close (Esc)", "閉じる (Esc)");
+    let close_tip = lang.t("hud.close_esc");
     egui::Sides::new().show(ui, add_left, |ui| {
         if theme::icon_btn(ui, IconKind::Close, ButtonTone::Ghost, true, close_tip).clicked() {
             close_clicked = true;
@@ -998,22 +948,14 @@ fn draw_bottom_overlay_header(ui: &mut egui::Ui, state: &mut EditorUiState, scop
     let lang = state.ui_lang;
     let row_h = theme::control_h(ui);
     let fixtures_label = if scope == ZoneScope::Exterior {
-        lang.pick("외장재", "Exterior", "外装")
+        lang.t("hud.tab.exterior")
     } else {
-        lang.pick("내장재", "Fixtures", "内装")
+        lang.t("hud.tab.fixtures")
     };
     let fixtures_base = if scope == ZoneScope::Exterior {
-        lang.pick(
-            "외장재 · 마당 입구",
-            "Exterior Fixtures & Entrance",
-            "外装・入り口",
-        )
+        lang.t("hud.tab.exterior_tip")
     } else {
-        lang.pick(
-            "내장재 · 리노베이션",
-            "Fixtures & Renovation",
-            "内装・リフォーム",
-        )
+        lang.t("hud.fixtures_renovation")
     };
     let fixtures_tip = state.keybinds.hint_suffix(
         crate::keybinds::ShortcutAction::ToggleFixturesDrawer,
@@ -1023,7 +965,7 @@ fn draw_bottom_overlay_header(ui: &mut egui::Ui, state: &mut EditorUiState, scop
         crate::keybinds::ShortcutAction::ToggleCatalogDrawer,
         crate::keybinds::ShortcutAction::FocusCatalogSearch,
     );
-    let cat_base = lang.pick("가구 카탈로그", "Furniture Catalog", "家具カタログ");
+    let cat_base = lang.t("hud.tab.catalog_tip");
     let cat_tip = if cat_keys.is_empty() {
         cat_base.to_owned()
     } else {
@@ -1031,28 +973,19 @@ fn draw_bottom_overlay_header(ui: &mut egui::Ui, state: &mut EditorUiState, scop
     };
     let presets_tip = state.keybinds.hint_suffix(
         crate::keybinds::ShortcutAction::TogglePresetsDrawer,
-        lang.pick("프리셋 관리", "Presets Manager", "プリセット管理"),
+        lang.t("hud.tab.presets_tip"),
     );
     let tabs = [
-        (
-            BottomDockTab::Catalog,
-            lang.pick("카탈로그", "Catalog", "カタログ"),
-            cat_tip,
-        ),
+        (BottomDockTab::Catalog, lang.t("hud.tab.catalog"), cat_tip),
         (
             BottomDockTab::Designs,
-            lang.pick("디자인", "Designs", "デザイン"),
-            lang.pick(
-                "조합 가구 디자인 저장 및 배치",
-                "Save and place custom furniture designs",
-                "組み合わせ家具デザインの保存・配置",
-            )
-            .to_owned(),
+            lang.t("hud.tab.designs"),
+            lang.t("hud.tab.designs_tip").to_owned(),
         ),
         (BottomDockTab::Fixtures, fixtures_label, fixtures_tip),
         (
             BottomDockTab::Presets,
-            lang.pick("프리셋", "Presets", "プリセット"),
+            lang.t("hud.tab.presets"),
             presets_tip,
         ),
     ];
@@ -1097,22 +1030,18 @@ fn draw_active_catalog_filter_badge(
     scope: ZoneScope,
 ) -> (bool, bool) {
     let lang = state.ui_lang;
-    let all_lbl = lang.pick("전체", "All", "すべて");
+    let all_lbl = lang.t("hud.filter.all");
     let effective_role = state.catalog.role.filter(|r| r.scope() == scope);
     if state.catalog.favorites_only {
         ui.label(
-            RichText::new(lang.pick("즐겨찾기", "Favorites", "お気に入り"))
+            RichText::new(lang.t("hud.filter.favorites"))
                 .small()
                 .strong()
                 .color(GLASS_AMBER),
         );
         let cleared = ui
             .small_button(all_lbl)
-            .on_hover_text(lang.pick(
-                "카테고리 · 즐겨찾기 필터 해제",
-                "Clear category and favorites filter",
-                "カテゴリ・お気に入りフィルタを解除",
-            ))
+            .on_hover_text(lang.t("hud.filter.clear_favorites_tip"))
             .clicked();
         (cleared, false)
     } else if let Some(role) = effective_role {
@@ -1124,11 +1053,7 @@ fn draw_active_catalog_filter_badge(
         );
         let cleared = ui
             .small_button(all_lbl)
-            .on_hover_text(lang.pick(
-                "전체 카테고리 보기",
-                "Show all categories",
-                "すべてのカテゴリを表示",
-            ))
+            .on_hover_text(lang.t("hud.filter.show_all_categories_tip"))
             .clicked();
         (false, cleared)
     } else {

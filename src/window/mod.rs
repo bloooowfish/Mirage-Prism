@@ -171,11 +171,11 @@ fn maybe_persist_settings(
 
 fn persist_frame_settings(state: &mut WindowState, window: &NativeWindow) {
     if maybe_persist_settings(state, window, false).is_err() {
-        let msg = state.editor.ui_state.ui_lang.pick(
-            "설정을 저장하지 못했습니다.",
-            "Failed to save settings.",
-            "設定を保存できませんでした。",
-        );
+        let msg = state
+            .editor
+            .ui_state
+            .ui_lang
+            .t("window.settings_save_failed");
         state.editor.show_warning_toast(msg);
     }
 }

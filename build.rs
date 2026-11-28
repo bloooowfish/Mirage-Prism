@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::Command;
 
 // Watch and check the same inputs. An untracked Rust module can be part of the binary.
-const SOURCE_INPUTS: &[&str] = &["build.rs", "Cargo.toml", "Cargo.lock", "src"];
+const SOURCE_INPUTS: &[&str] = &["build.rs", "Cargo.toml", "Cargo.lock", "locales", "src"];
 
 fn git(args: &[&str]) -> Option<Vec<u8>> {
     let result = Command::new("git")

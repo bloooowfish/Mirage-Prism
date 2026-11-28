@@ -21,16 +21,8 @@ enum TakeReadyError {
 
 fn pending_error_toast(lang: UiLanguage, err: &TakeReadyError) -> &'static str {
     match err {
-        TakeReadyError::OriginChanged => lang.pick(
-            "편집 중인 프리셋이 바뀌어 불러오기를 취소했습니다.",
-            "Cancelled loading because the active preset changed.",
-            "編集中のプリセットが変更されたため、読み込みを中止しました。",
-        ),
-        TakeReadyError::CatalogFailed => lang.pick(
-            "카탈로그를 불러올 수 없어 프리셋을 열지 못했습니다.",
-            "Could not open the preset because the catalog failed to load.",
-            "カタログを読み込めないため、プリセットを開けませんでした。",
-        ),
+        TakeReadyError::OriginChanged => lang.t("import.cancelled_preset_changed"),
+        TakeReadyError::CatalogFailed => lang.t("import.failed_catalog_unavailable"),
     }
 }
 
@@ -67,11 +59,7 @@ impl EditorRuntime {
 
     pub(in crate::window) fn cancel_pending_preset(&mut self) -> bool {
         if self.pending_preset.take().is_some() {
-            self.show_toast(self.ui_state.ui_lang.pick(
-                "프리셋 불러오기를 취소했습니다.",
-                "Cancelled preset loading.",
-                "プリセットの読み込みを中止しました。",
-            ));
+            self.show_toast(self.ui_state.ui_lang.t("import.cancelled"));
             return true;
         }
         false
@@ -87,11 +75,7 @@ impl EditorRuntime {
         match PresetInput::read(path) {
             Err(err) => {
                 crate::logging::report_input_error("preset_read", &err);
-                self.show_warning_toast(self.ui_state.ui_lang.pick(
-                    "프리셋 파일을 읽지 못했습니다.",
-                    "Failed to read preset file.",
-                    "プリセットファイルを読み込めませんでした。",
-                ));
+                self.show_warning_toast(self.ui_state.ui_lang.t("import.read_failed"));
             }
             Ok(source) if !source.requires_catalog() => self.finish_preset(source, import_at, env),
             Ok(source) => {
@@ -103,11 +87,7 @@ impl EditorRuntime {
                 });
                 self.poll_pending_preset(env);
                 if self.has_pending_preset() {
-                    self.show_toast(self.ui_state.ui_lang.pick(
-                        "가구 카탈로그를 기다리는 중입니다. Esc 키로 취소할 수 있습니다.",
-                        "Waiting for the furniture catalog... Press Esc to cancel.",
-                        "家具カタログの読み込みを待っています。Escキーで中止できます。",
-                    ));
+                    self.show_toast(self.ui_state.ui_lang.t("import.waiting_for_catalog"));
                 }
             }
         }
@@ -145,11 +125,7 @@ impl EditorRuntime {
             }
             Err(err) => {
                 crate::logging::report_input_error("preset_resolve", &err);
-                self.show_warning_toast(self.ui_state.ui_lang.pick(
-                    "프리셋을 불러오지 못했습니다.",
-                    "Failed to load preset.",
-                    "プリセットを読み込めませんでした。",
-                ));
+                self.show_warning_toast(self.ui_state.ui_lang.t("import.load_failed"));
             }
         }
     }

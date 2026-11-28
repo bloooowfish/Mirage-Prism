@@ -717,18 +717,9 @@ impl EditorRuntime {
                 .keybinds
                 .label(crate::keybinds::ShortcutAction::ToggleUiMode);
             let msg = if ui_key.is_empty() {
-                lang.pick(
-                    "HUD 숨김 · Esc로 복귀",
-                    "HUD hidden · Press Esc to restore",
-                    "HUD非表示 · Escで復帰",
-                )
-                .to_owned()
+                lang.t("bridge.hud_hidden_esc").to_owned()
             } else {
-                match lang {
-                    UiLanguage::Ko => format!("HUD 숨김 · {ui_key} 또는 Esc로 복귀"),
-                    UiLanguage::En => format!("HUD hidden · Press {ui_key} or Esc to restore"),
-                    UiLanguage::Ja => format!("HUD非表示 · {ui_key}またはEscで復帰"),
-                }
+                lang.tf("bridge.hud_hidden_key_or_esc", &[("key", &ui_key)])
             };
             self.show_toast(msg);
         } else {
@@ -887,11 +878,7 @@ impl EditorRuntime {
             && let Err(err) = self.repo.hold_recovery(&self.session.document.meta.id)
         {
             tracing::warn!(target: "mirage_prism::editor::io", error_kind = crate::logging::error_kind(&err), "Failed to preserve recovery before saving");
-            self.show_warning_toast(lang.pick(
-                "기존 복구본을 보존할 수 없어 저장을 중단했습니다.",
-                "Save cancelled because the existing recovery file could not be preserved.",
-                "既存の復旧データを保持できないため、保存を中止しました。",
-            ));
+            self.show_warning_toast(lang.t("bridge.save_cancelled_recovery_preserve"));
             return;
         }
         let now_unix = current_unix_seconds();
@@ -926,8 +913,9 @@ impl EditorRuntime {
             }
             Err(err) => {
                 tracing::warn!(target: "mirage_prism::editor::io", error_kind = crate::logging::error_kind(&err), "Preset save failed");
-                let lbl = lang.pick("저장 실패", "Save failed", "保存失敗");
-                self.show_warning_toast(format!("{lbl}: {err}"));
+                self.show_warning_toast(
+                    lang.tf("bridge.save_failed", &[("error", &err.to_string())]),
+                );
             }
         }
     }
@@ -1039,12 +1027,21 @@ impl EditorRuntime {
             }
             self.show_warning_toast(msg);
         } else if missing_count > 0 {
-            let opened_lbl = self.ui_state.ui_lang.pick("열림", "Opened", "開きました");
-            let note = format_missing_items_note(self.ui_state.ui_lang, missing_count);
-            self.show_warning_toast(format!("{opened_lbl}: {name}{note}"));
+            let mut msg = self
+                .ui_state
+                .ui_lang
+                .tf("bridge.preset_opened", &[("name", &name)]);
+            msg.push_str(&format_missing_items_note(
+                self.ui_state.ui_lang,
+                missing_count,
+            ));
+            self.show_warning_toast(msg);
         } else {
-            let opened_lbl = self.ui_state.ui_lang.pick("열림", "Opened", "開きました");
-            self.show_toast(format!("{opened_lbl}: {name}"));
+            self.show_toast(
+                self.ui_state
+                    .ui_lang
+                    .tf("bridge.preset_opened", &[("name", &name)]),
+            );
         }
         true
     }
@@ -1069,12 +1066,11 @@ impl EditorRuntime {
         if let Ok(json) = serde_json::to_string(&payload)
             && clipboard::copy_text(hwnd, &json).is_ok()
         {
-            let count = payload.objects.len();
-            let msg = match self.ui_state.ui_lang {
-                crate::i18n::UiLanguage::Ko => format!("{count}개 복사됨"),
-                crate::i18n::UiLanguage::En => format!("Copied {count} item(s)"),
-                crate::i18n::UiLanguage::Ja => format!("{count}個コピーしました"),
-            };
+            let count = payload.objects.len().to_string();
+            let msg = self
+                .ui_state
+                .ui_lang
+                .tf("bridge.clipboard_copied", &[("count", &count)]);
             self.show_toast(msg);
         }
     }
@@ -1100,11 +1096,7 @@ impl EditorRuntime {
             self.validate_placement_row(payload.source_scope, obj.catalog_id, obj.item_id, assets)
         }) {
             crate::logging::report_input_error("clipboard_paste", &err);
-            self.show_warning_toast(self.ui_state.ui_lang.pick(
-                "클립보드 항목을 붙여넣을 수 없습니다.",
-                "Cannot paste clipboard items.",
-                "クリップボードの項目を貼り付けできません。",
-            ));
+            self.show_warning_toast(self.ui_state.ui_lang.t("bridge.clipboard_paste_invalid"));
             return;
         }
         let now_ms = self.now_ms();
@@ -1112,12 +1104,8 @@ impl EditorRuntime {
         if self.edit_scene(renderer, assets, options, |session| {
             session.paste_payload(&payload, [0.25, 0.0, 0.25], now_ms)
         }) {
-            let count = payload.objects.len();
-            let msg = match lang {
-                crate::i18n::UiLanguage::Ko => format!("{count}개 붙여넣기 완료"),
-                crate::i18n::UiLanguage::En => format!("Pasted {count} item(s)"),
-                crate::i18n::UiLanguage::Ja => format!("{count}個貼り付けました"),
-            };
+            let count = payload.objects.len().to_string();
+            let msg = lang.tf("bridge.clipboard_pasted", &[("count", &count)]);
             self.show_toast(msg);
         }
     }
@@ -1188,13 +1176,11 @@ fn ghost_status_from_validation(
 }
 
 pub(crate) fn format_missing_items_note(lang: UiLanguage, count: usize) -> String {
-    match lang {
-        UiLanguage::Ko => format!(" (클라이언트 미지원 가구 {count}개 — 플레이스홀더 표시)"),
-        UiLanguage::En => {
-            format!(" ({count} item(s) missing in active client — placeholder shown)")
-        }
-        UiLanguage::Ja => format!(" (クライアント未収録家具 {count}件 — プレースホルダー表示)"),
-    }
+    let count = count.to_string();
+    format!(
+        " {}",
+        lang.tf("bridge.missing_items_note", &[("count", &count)])
+    )
 }
 
 pub(crate) fn format_opened_with_violations_toast(
@@ -1203,29 +1189,13 @@ pub(crate) fn format_opened_with_violations_toast(
     count: usize,
     is_external: bool,
 ) -> String {
-    if is_external {
-        match lang {
-            UiLanguage::Ko => {
-                format!("열림: {name} (외부 프리셋 · 리테일 배치 위반 {count}개 — 자동 보정 없음)")
-            }
-            UiLanguage::En => {
-                format!(
-                    "Opened: {name} (External preset: {count} retail rule violation(s) — no auto-snap)"
-                )
-            }
-            UiLanguage::Ja => {
-                format!(
-                    "開きました: {name} (外部プリセット・リテール配置違反 {count}件 — 自動補正なし)"
-                )
-            }
-        }
+    let count = count.to_string();
+    let key = if is_external {
+        "bridge.opened_external_violations"
     } else {
-        match lang {
-            UiLanguage::Ko => format!("열림: {name} (리테일 배치 위반 {count}개)"),
-            UiLanguage::En => format!("Opened: {name} ({count} retail rule violation(s))"),
-            UiLanguage::Ja => format!("開きました: {name} (リテール配置違反 {count}件)"),
-        }
-    }
+        "bridge.opened_violations"
+    };
+    lang.tf(key, &[("name", name), ("count", &count)])
 }
 
 pub(crate) fn format_save_toast(
@@ -1235,43 +1205,38 @@ pub(crate) fn format_save_toast(
     interior: BudgetStatus,
     exterior: BudgetStatus,
 ) -> (String, bool) {
-    let base_lbl = if is_save_as {
-        lang.pick(
-            "다른 이름으로 저장 완료",
-            "Saved as",
-            "名前を付けて保存完了",
-        )
+    let base_key = if is_save_as {
+        "bridge.saved_as"
     } else {
-        lang.pick("저장 완료", "Saved", "保存完了")
+        "bridge.saved"
     };
+    let base = lang.tf(base_key, &[("name", name)]);
     let mut parts: Vec<String> = Vec::new();
     if interior.over_limit {
-        let part = match lang {
-            UiLanguage::Ko => format!("실내 {} / {}", interior.used, interior.limit),
-            UiLanguage::En => format!("Interior {} / {}", interior.used, interior.limit),
-            UiLanguage::Ja => format!("室内 {} / {}", interior.used, interior.limit),
-        };
-        parts.push(part);
+        let used = interior.used.to_string();
+        let limit = interior.limit.to_string();
+        parts.push(lang.tf(
+            "bridge.budget_interior_usage",
+            &[("used", &used), ("limit", &limit)],
+        ));
     }
     if exterior.over_limit {
-        let part = match lang {
-            UiLanguage::Ko => format!("실외 {} / {}", exterior.used, exterior.limit),
-            UiLanguage::En => format!("Exterior {} / {}", exterior.used, exterior.limit),
-            UiLanguage::Ja => format!("庭 {} / {}", exterior.used, exterior.limit),
-        };
-        parts.push(part);
+        let used = exterior.used.to_string();
+        let limit = exterior.limit.to_string();
+        parts.push(lang.tf(
+            "bridge.budget_exterior_usage",
+            &[("used", &used), ("limit", &limit)],
+        ));
     }
     if parts.is_empty() {
-        (format!("{base_lbl}: {name}"), false)
+        (base, false)
     } else {
-        let warn_prefix = lang.pick(
-            "주의: 가구 수 제한 초과",
-            "Warning: Slot limit exceeded",
-            "注意: 設置上限超過",
-        );
         let joined = parts.join(", ");
         (
-            format!("{base_lbl}: {name} · {warn_prefix} ({joined})"),
+            lang.tf(
+                "bridge.saved_over_limit_warning",
+                &[("base", &base), ("details", &joined)],
+            ),
             true,
         )
     }

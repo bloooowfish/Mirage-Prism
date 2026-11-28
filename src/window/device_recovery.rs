@@ -93,11 +93,7 @@ pub(super) fn finish_replacement(
                 elapsed_ms, scene_reloaded = true,
                 "Graphics device restored");
             let lang = editor.ui_state.ui_lang;
-            editor.show_toast(lang.pick(
-                "그래픽 장치와 마지막 확정 씬을 복구했습니다.",
-                "Restored the graphics device and confirmed scene.",
-                "グラフィックスデバイスと確定済みシーンを復元しました。",
-            ));
+            editor.show_toast(lang.t("device_recovery.restored"));
         }
         Err(error) => {
             if incident.log_failed_attempt() {
@@ -109,11 +105,7 @@ pub(super) fn finish_replacement(
             }
             editor.recovery = Some(SceneRecovery::ReplaceDevice(incident));
             let lang = editor.ui_state.ui_lang;
-            editor.show_warning_toast(lang.pick(
-                "그래픽 장치 복구에 실패했습니다.",
-                "Graphics device recovery failed.",
-                "グラフィックスデバイスの復元に失敗しました。",
-            ));
+            editor.show_warning_toast(lang.t("device_recovery.failed"));
         }
     }
 }
@@ -157,11 +149,7 @@ pub(super) fn input(state: &mut WindowState, window: &NativeWindow, event: Input
     match event {
         InputEvent::CloseRequested if state.editor.session.is_dirty() => {
             let lang = state.editor.ui_state.ui_lang;
-            let text = lang.pick(
-                "종료하기 전에 마지막 편집 내용을 저장할까요?",
-                "Save the last confirmed edits before closing?",
-                "終了する前に確定済みの編集を保存しますか？",
-            );
+            let text = lang.t("device_recovery.close_save_prompt");
             // SAFETY: The HWND belongs to the UI thread and the UTF-16 strings live through the synchronous dialog.
             let choice = unsafe {
                 MessageBoxW(

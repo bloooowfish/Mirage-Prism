@@ -13,6 +13,7 @@ mod fixture_inputs;
 mod fixtures;
 mod gizmo;
 mod havok_anim;
+mod i18n_locales;
 mod icon_atlas;
 mod input_arbitration;
 mod launch_preferences;

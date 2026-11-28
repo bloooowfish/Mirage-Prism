@@ -191,7 +191,7 @@ fn draw_modal_header(ui: &mut egui::Ui, rect: Rect, state: &mut EditorUiState, l
         IconKind::Close,
         ButtonTone::Ghost,
         true,
-        lang.pick("닫기 (Esc)", "Close (Esc)", "閉じる (Esc)"),
+        lang.t("options.close_esc"),
     )
     .clicked()
     {
@@ -222,7 +222,7 @@ fn draw_modal_header(ui: &mut egui::Ui, rect: Rect, state: &mut EditorUiState, l
         Pos2::new(text_right, rect.bottom()),
     );
     let title_font = FontId::proportional((font_px + 1.5).round());
-    let title_text = lang.pick("설정", "Settings", "設定");
+    let title_text = lang.t("options.title");
     let title_galley = painter.layout_no_wrap(title_text.to_owned(), title_font, GLASS_TEXT);
     let title_pos = Pos2::new(text_left, rect.center().y - title_galley.size().y * 0.5);
     painter
@@ -452,14 +452,10 @@ fn draw_modal_footer(
         Stroke::new(1.0, GLASS_HAIRLINE),
     );
 
-    let reset_text = lang.pick("기본값 복원", "Reset Defaults", "デフォルトに戻す");
-    let autosave_text = lang.pick(
-        "설정은 자동 저장됩니다",
-        "Settings auto-save",
-        "設定は自動保存されます",
-    );
-    let exit_text = lang.pick("앱 종료", "Exit App", "アプリ終了");
-    let close_text = lang.pick("닫기", "Close", "閉じる");
+    let reset_text = lang.t("options.footer.reset_defaults");
+    let autosave_text = lang.t("options.footer.autosave_note");
+    let exit_text = lang.t("options.footer.exit_app");
+    let close_text = lang.t("options.footer.close");
 
     let inner = rect.shrink2(Vec2::new(sp::XL, 0.0));
     let mut footer_ui = ui.new_child(
@@ -492,11 +488,7 @@ fn draw_modal_footer(
         footer_ui.add_space(sp::L);
     }
 
-    let reset_tip = lang.pick(
-        "즐겨찾기를 제외한 모든 설정을 기본값으로 되돌립니다",
-        "Restore all settings to defaults (keeps favorites)",
-        "お気に入り以外の全設定を初期値に戻します",
-    );
+    let reset_tip = lang.t("options.footer.reset_defaults_tip");
     if theme::toned_button(
         &mut footer_ui,
         reset_text,
@@ -538,7 +530,7 @@ fn draw_display_status_banner(ui: &mut egui::Ui, display: OptionsDisplayInfo, la
         windowed_label(lang)
     };
     let res_text = format!("{} × {}", display.width, display.height);
-    let caption = lang.pick("현재 해상도", "Current Resolution", "現在の解像度");
+    let caption = lang.t("options.display.current_resolution");
 
     theme::banner_frame(GLASS_ACCENT.gamma_multiply(0.22)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -593,11 +585,7 @@ fn draw_display_mode_card(
 ) {
     draw_options_section(
         ui,
-        lang.pick(
-            "화면 모드 · 해상도 설정",
-            "Screen Mode & Resolution",
-            "スクリーンモード・解像度設定",
-        ),
+        lang.t("options.display.screen_mode_section"),
         None,
         |ui| {
             let mut borderless = display.is_borderless;
@@ -612,26 +600,18 @@ fn draw_display_mode_card(
 
             ui.add_space(sp::L);
             ui.label(
-                RichText::new(lang.pick(
-                    "해상도 선택 (창 모드)",
-                    "Presets (Windowed)",
-                    "画面解像度プリセット (ウィンドウモード)",
-                ))
-                .small()
-                .color(GLASS_MUTED),
+                RichText::new(lang.t("options.display.resolution_presets"))
+                    .small()
+                    .color(GLASS_MUTED),
             );
             ui.add_space(sp::S);
             draw_resolution_preset_grid(ui, display, actions);
 
             ui.add_space(sp::L);
             ui.label(
-                RichText::new(lang.pick(
-                    "창 비율 맞춤",
-                    "Fit Window Aspect",
-                    "ウィンドウ比率に合わせる",
-                ))
-                .small()
-                .color(GLASS_MUTED),
+                RichText::new(lang.t("options.display.fit_aspect"))
+                    .small()
+                    .color(GLASS_MUTED),
             );
             ui.add_space(sp::S);
             ui.horizontal_wrapped(|ui| {
@@ -664,7 +644,7 @@ fn draw_resolution_preset_grid(
 }
 
 fn draw_framerate_card(ui: &mut egui::Ui, args: &mut OptionsModalArgs<'_>, lang: UiLanguage) {
-    let unlimited = lang.pick("무제한", "Unlimited", "無制限");
+    let unlimited = lang.t("options.display.unlimited");
     let current_badge = if args.options.max_fps == 0 {
         unlimited.to_owned()
     } else {
@@ -672,7 +652,7 @@ fn draw_framerate_card(ui: &mut egui::Ui, args: &mut OptionsModalArgs<'_>, lang:
     };
     draw_options_section(
         ui,
-        lang.pick("프레임 속도 제한", "Frame Rate", "描画制限"),
+        lang.t("options.display.frame_rate_section"),
         Some(&current_badge),
         |ui| {
             let presets = [
@@ -688,13 +668,9 @@ fn draw_framerate_card(ui: &mut egui::Ui, args: &mut OptionsModalArgs<'_>, lang:
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(sp::L, sp::S);
                 ui.label(
-                    RichText::new(lang.pick(
-                        "사용자 지정 FPS (0 = 무제한)",
-                        "Custom FPS (0 = Unlimited)",
-                        "カスタムFPS (0 = 無制限)",
-                    ))
-                    .small()
-                    .color(GLASS_MUTED),
+                    RichText::new(lang.t("options.display.custom_fps"))
+                        .small()
+                        .color(GLASS_MUTED),
                 );
                 ui.scope(|ui| {
                     theme::apply_recessed_input_visuals(ui);
@@ -703,27 +679,15 @@ fn draw_framerate_card(ui: &mut egui::Ui, args: &mut OptionsModalArgs<'_>, lang:
                             .range(0..=1000)
                             .speed(1),
                     )
-                    .on_hover_text(lang.pick(
-                        "임의 FPS 직접 입력 또는 드래그 (0 = 무제한)",
-                        "Type or drag any custom FPS cap (0 = Unlimited)",
-                        "任意のFPSを入力またはドラッグ (0 = 無制限)",
-                    ));
+                    .on_hover_text(lang.t("options.display.custom_fps_tip"));
                 });
             });
             ui.add_space(sp::S);
             ui.checkbox(
                 args.limit_inactive_fps,
-                lang.pick(
-                    "클라이언트 비활성 시 프레임 속도 제한 (15 FPS)",
-                    "Limit frame rate when client is inactive (15 FPS)",
-                    "アプリケーションが非アクティブ時にfps設定を制限する (15 FPS)",
-                ),
+                lang.t("options.display.limit_inactive_fps"),
             )
-            .on_hover_text(lang.pick(
-                "다른 창을 조작할 때 프레임 속도를 15 FPS로 제한하여 부하를 줄입니다.",
-                "Limits the frame rate to 15 FPS when using another application while inactive.",
-                "非アクティブ時にフレームレートを15 FPSに制限して処理負荷を軽減します。",
-            ));
+            .on_hover_text(lang.t("options.display.limit_inactive_fps_tip"));
         },
     );
 }
@@ -747,37 +711,28 @@ fn draw_graphics_preset_card(
         || GraphicsPreset::custom_label(lang),
         |preset| preset.label(lang),
     );
-    draw_options_section(
-        ui,
-        lang.pick(
-            "그래픽 간단 설정",
-            "Graphics Presets",
-            "グラフィック設定プリセット",
-        ),
-        None,
-        |ui| {
-            let combo_w = ui.available_width().clamp(180.0, 320.0);
-            egui::ComboBox::from_id_salt("mp_opt_graphics_preset")
-                .width(combo_w)
-                .selected_text(badge_text)
-                .show_ui(ui, |ui| {
-                    for preset in GraphicsPreset::ALL {
-                        if ui
-                            .selectable_label(active == Some(preset), preset.label(lang))
-                            .clicked()
-                        {
-                            preset.apply_to_render_options(options, locks.housing_ssao);
-                        }
+    draw_options_section(ui, lang.t("options.graphics.presets_section"), None, |ui| {
+        let combo_w = ui.available_width().clamp(180.0, 320.0);
+        egui::ComboBox::from_id_salt("mp_opt_graphics_preset")
+            .width(combo_w)
+            .selected_text(badge_text)
+            .show_ui(ui, |ui| {
+                for preset in GraphicsPreset::ALL {
+                    if ui
+                        .selectable_label(active == Some(preset), preset.label(lang))
+                        .clicked()
+                    {
+                        preset.apply_to_render_options(options, locks.housing_ssao);
                     }
-                });
-            ui.add_space(sp::S);
-            let desc = active.map_or_else(
-                || GraphicsPreset::custom_description(lang),
-                |preset| preset.description(lang),
-            );
-            ui.add(egui::Label::new(RichText::new(desc).small().color(GLASS_MUTED)).wrap());
-        },
-    );
+                }
+            });
+        ui.add_space(sp::S);
+        let desc = active.map_or_else(
+            || GraphicsPreset::custom_description(lang),
+            |preset| preset.description(lang),
+        );
+        ui.add(egui::Label::new(RichText::new(desc).small().color(GLASS_MUTED)).wrap());
+    });
 }
 
 fn render_pass_checkbox(ui: &mut egui::Ui, value: &mut bool, label: &str, tip: &str) {
@@ -796,32 +751,16 @@ fn draw_render_pass_aa_and_effects(
             render_pass_checkbox(
                 ui,
                 &mut options.enable_gtao,
-                lang.pick(
-                    "입체감 강조(SSAO)",
-                    "Screen Space Ambient Occlusion",
-                    "SSAO（立体感を強調する効果）",
-                ),
-                lang.pick(
-                    "사물에 다가갔을 때 자연스러운 그림자를 만들어 입체감을 표현합니다.",
-                    "Renders natural shadows for objects in close proximity to create more realistic visuals.",
-                    "オブジェクトが近づいた際に自然な影を作り出し、立体感を表現します。",
-                ),
+                lang.t("options.graphics.ssao"),
+                lang.t("options.graphics.ssao_tip"),
             );
         },
         |ui| {
             render_pass_checkbox(
                 ui,
                 &mut options.enable_taa,
-                lang.pick(
-                    "부드러운 외곽선 (TAA)",
-                    "Edge Smoothing (TAA)",
-                    "アンチエイリアス (TAA)",
-                ),
-                lang.pick(
-                    "사물의 윤곽과 배경을 부드럽게 처리해 계단 현상을 줄입니다 (시간적 안티에일리어싱).",
-                    "Smooths jagged edges along object outlines using temporal anti-aliasing.",
-                    "オブジェクトの輪郭のギザギザを滑らかに軽減します（時間軸アンチエイリアス）。",
-                ),
+                lang.t("options.graphics.taa"),
+                lang.t("options.graphics.taa_tip"),
             );
         },
     );
@@ -831,32 +770,16 @@ fn draw_render_pass_aa_and_effects(
             render_pass_checkbox(
                 ui,
                 &mut options.enable_fxaa,
-                lang.pick(
-                    "부드러운 외곽선 (FXAA)",
-                    "Edge Smoothing (FXAA)",
-                    "アンチエイリアス (FXAA)",
-                ),
-                lang.pick(
-                    "가벼운 후처리로 사물 윤곽의 계단 현상을 부드럽게 줄입니다.",
-                    "Fast post-process edge smoothing to reduce jagged outlines.",
-                    "軽量なポストプロセスで輪郭のギザギザを軽減します。",
-                ),
+                lang.t("options.graphics.fxaa"),
+                lang.t("options.graphics.fxaa_tip"),
             );
         },
         |ui| {
             render_pass_checkbox(
                 ui,
                 &mut options.enable_bloom,
-                lang.pick(
-                    "눈부신 빛 표현(글레어)",
-                    "Glare",
-                    "グレア（光があふれる表現）",
-                ),
-                lang.pick(
-                    "조명이나 반사광이 주위에 퍼지는 효과를 표현합니다.",
-                    "Light refracting or reflecting off bright surfaces spreads softly.",
-                    "ライトや反射光が周囲に広がる効果を表現します。",
-                ),
+                lang.t("options.graphics.bloom"),
+                lang.t("options.graphics.bloom_tip"),
             );
         },
     );
@@ -867,16 +790,8 @@ fn draw_render_pass_aa_and_effects(
                 render_pass_checkbox(
                     ui,
                     &mut options.enable_housing_ssao,
-                    lang.pick(
-                        "가구의 입체감을 강조하는 효과",
-                        "Furnishing Render Enhancement",
-                        "調度品の立体感を強調する効果",
-                    ),
-                    lang.pick(
-                        "실내에 배치된 가구에만 입체감 강조(SSAO) 음영을 적용합니다. (방·벽 구조의 일반 SSAO와 별개로 동작)",
-                        "Applies Screen-Space Ambient Occlusion shading only to placed indoor furnishings (separate from room SSAO).",
-                        "室内に配置された調度品のみに立体感強調(SSAO)を適用します。（部屋全体のSSAOとは独立して動作）",
-                    ),
+                    lang.t("options.graphics.housing_ssao"),
+                    lang.t("options.graphics.housing_ssao_tip"),
                 );
             });
         },
@@ -884,12 +799,8 @@ fn draw_render_pass_aa_and_effects(
             render_pass_checkbox(
                 ui,
                 &mut options.enable_vignette,
-                lang.pick("주변 광량 감소 효과", "Limb Darkening", "周辺減光"),
-                lang.pick(
-                    "화면 중심에서 바깥을 향해 밝기가 감소하는 시각 효과를 표현합니다.",
-                    "Darkens the edges of the screen, drawing focus toward the center.",
-                    "画面の中心から外側に向かって明るさが減少する視覚効果を表現します。",
-                ),
+                lang.t("options.graphics.vignette"),
+                lang.t("options.graphics.vignette_tip"),
             );
         },
     );
@@ -901,91 +812,62 @@ fn draw_render_passes_card(
     locks: SyncUiLocks,
     lang: UiLanguage,
 ) {
-    draw_options_section(
-        ui,
-        lang.pick("렌더링 설정", "General", "描画設定"),
-        None,
-        |ui| {
-            draw_two_col_row(
-                ui,
-                |ui| {
-                    render_pass_checkbox(
-                        ui,
-                        &mut options.show_furniture,
-                        lang.pick("가구", "Furnishings", "調度品"),
-                        lang.pick(
-                            "배치된 가구 표시 여부",
-                            "Toggle visibility of placed furnishings",
-                            "配置済み調度品の表示を切り替えます",
-                        ),
-                    );
-                },
-                |ui| {
-                    render_pass_checkbox(
-                        ui,
-                        &mut options.enable_point_lights,
-                        lang.pick("로컬 광원", "Local Lights", "ローカル光源"),
-                        lang.pick(
-                            "가구 조명 등 점광원 효과를 활성화합니다.",
-                            "Enable point lights cast by furnishings.",
-                            "調度品のライトなど点光源を有効にします。",
-                        ),
-                    );
-                },
-            );
-            draw_two_col_row(
-                ui,
-                |ui| {
-                    render_pass_checkbox(
-                        ui,
-                        &mut options.enable_omni_shadows,
-                        lang.pick("로컬 그림자", "Local Shadows", "ローカル影"),
-                        lang.pick(
-                            "가구 등 로컬 광원에서 생기는 그림자를 표현합니다.",
-                            "Enable shadows cast by local lights.",
-                            "ローカル光源による影を表現します。",
-                        ),
-                    );
-                },
-                |ui| {
-                    render_pass_checkbox(
-                        ui,
-                        &mut options.enable_shadows,
-                        lang.pick("그림자 표현", "Shadows", "影の表現"),
-                        lang.pick(
-                            "태양·달 등 방향성 광원의 그림자를 표현합니다.",
-                            "Enable directional shadows from sun and moon.",
-                            "太陽・月などの平行光源による影を表現します。",
-                        ),
-                    );
-                },
-            );
-            draw_render_pass_aa_and_effects(ui, options, locks, lang);
-        },
-    );
+    draw_options_section(ui, lang.t("options.graphics.general_section"), None, |ui| {
+        draw_two_col_row(
+            ui,
+            |ui| {
+                render_pass_checkbox(
+                    ui,
+                    &mut options.show_furniture,
+                    lang.t("options.graphics.show_furniture"),
+                    lang.t("options.graphics.show_furniture_tip"),
+                );
+            },
+            |ui| {
+                render_pass_checkbox(
+                    ui,
+                    &mut options.enable_point_lights,
+                    lang.t("options.graphics.local_lights"),
+                    lang.t("options.graphics.local_lights_tip"),
+                );
+            },
+        );
+        draw_two_col_row(
+            ui,
+            |ui| {
+                render_pass_checkbox(
+                    ui,
+                    &mut options.enable_omni_shadows,
+                    lang.t("options.graphics.local_shadows"),
+                    lang.t("options.graphics.local_shadows_tip"),
+                );
+            },
+            |ui| {
+                render_pass_checkbox(
+                    ui,
+                    &mut options.enable_shadows,
+                    lang.t("options.graphics.shadows"),
+                    lang.t("options.graphics.shadows_tip"),
+                );
+            },
+        );
+        draw_render_pass_aa_and_effects(ui, options, locks, lang);
+    });
 }
 
 fn draw_quality_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLanguage) {
-    draw_options_section(ui, lang.pick("품질", "Quality", "品質"), None, |ui| {
+    draw_options_section(ui, lang.t("options.graphics.quality_section"), None, |ui| {
         ui.label(
-            RichText::new(lang.pick(
-                "입체감 강조(SSAO) 품질",
-                "Screen Space Ambient Occlusion",
-                "SSAO品質",
-            ))
-            .small()
-            .color(GLASS_MUTED),
+            RichText::new(lang.t("options.graphics.ssao_quality"))
+                .small()
+                .color(GLASS_MUTED),
         );
         ui.add_space(sp::S);
         let gtao_items = [
-            (
-                GtaoQuality::High,
-                lang.pick("GTAO(고품질)", "GTAO: Quality", "GTAO：高品質"),
-                "",
-            ),
+            (GtaoQuality::High, lang.t("options.graphics.gtao_high"), ""),
             (
                 GtaoQuality::Medium,
-                lang.pick("GTAO(표준품질)", "GTAO: Standard", "GTAO：標準品質"),
+                lang.t("options.graphics.gtao_medium"),
                 "",
             ),
         ];
@@ -995,120 +877,83 @@ fn draw_quality_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLan
 
         ui.add_space(sp::L);
         ui.label(
-            RichText::new(lang.pick(
-                "실시간 반사",
-                "Real-time Reflections",
-                "リアルタイムリフレクション",
-            ))
-            .small()
-            .color(GLASS_MUTED),
+            RichText::new(lang.t("options.graphics.ssr"))
+                .small()
+                .color(GLASS_MUTED),
         )
-        .on_hover_text(lang.pick(
-            "수면이나 바닥에 반사되어 비치는 빛이나 사물을 표현하는 기능입니다.",
-            "Enable or disable the reflection of light and objects on water, floors, and other surfaces.",
-            "水面や床に光やオブジェクトが反射して映り込む表現を行う機能です。",
-        ));
+        .on_hover_text(lang.t("options.graphics.ssr_tip"));
         ui.add_space(sp::S);
         let ssr_items = [
-            (
-                SsrQuality::Off,
-                lang.pick("적용 안 함", "Off", "適用しない"),
-                "",
-            ),
-            (
-                SsrQuality::Low,
-                lang.pick("표준품질", "Standard", "標準品質"),
-                "",
-            ),
-            (SsrQuality::High, lang.pick("고품질", "High", "高品質"), ""),
+            (SsrQuality::Off, lang.t("options.graphics.ssr_off"), ""),
+            (SsrQuality::Low, lang.t("options.graphics.ssr_low"), ""),
+            (SsrQuality::High, lang.t("options.graphics.ssr_high"), ""),
         ];
         theme::segmented(ui, &mut options.ssr_quality, &ssr_items);
     });
 }
 
 fn draw_effects_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLanguage) {
-    draw_options_section(
-        ui,
-        lang.pick(
-            "이펙트 · 애니메이션",
-            "Effects & Animation",
-            "エフェクト・アニメーション",
-        ),
-        None,
-        |ui| {
-            draw_two_col_row(
-                ui,
-                |ui| {
-                    ui.checkbox(
-                        &mut options.enable_vfx,
-                        lang.pick("가구 이펙트", "Furnishing Effects", "調度品エフェクト"),
-                    );
-                },
-                |ui| {
-                    ui.checkbox(
-                        &mut options.enable_lightshafts,
-                        lang.pick("창문 빛줄기", "Window Lightshafts", "窓の光条"),
-                    );
-                },
-            );
-            draw_two_col_row(
-                ui,
-                |ui| {
-                    ui.checkbox(
-                        &mut options.enable_sgb_anim,
-                        lang.pick(
-                            "가구 애니메이션",
-                            "Furniture Animation",
-                            "家具アニメーション",
-                        ),
-                    );
-                },
-                |ui| {
-                    ui.add_enabled(
-                        options.enable_vfx,
-                        egui::Checkbox::new(
-                            &mut options.enable_light_flicker,
-                            lang.pick(
-                                "촛불 · 화염 일렁임",
-                                "Candle & Flame Flicker",
-                                "炎のゆらぎ効果",
-                            ),
-                        ),
-                    );
-                },
-            );
+    draw_options_section(ui, lang.t("options.graphics.effects_section"), None, |ui| {
+        draw_two_col_row(
+            ui,
+            |ui| {
+                ui.checkbox(
+                    &mut options.enable_vfx,
+                    lang.t("options.graphics.furnishing_effects"),
+                );
+            },
+            |ui| {
+                ui.checkbox(
+                    &mut options.enable_lightshafts,
+                    lang.t("options.graphics.lightshafts"),
+                );
+            },
+        );
+        draw_two_col_row(
+            ui,
+            |ui| {
+                ui.checkbox(
+                    &mut options.enable_sgb_anim,
+                    lang.t("options.graphics.furniture_anim"),
+                );
+            },
+            |ui| {
+                ui.add_enabled(
+                    options.enable_vfx,
+                    egui::Checkbox::new(
+                        &mut options.enable_light_flicker,
+                        lang.t("options.graphics.light_flicker"),
+                    ),
+                );
+            },
+        );
 
-            ui.add_space(6.0);
-            let anim_speed_text = format!("{:.1}×", options.sgb_anim_speed);
-            draw_stacked_slider(
-                ui,
-                &mut options.sgb_anim_speed,
-                SliderSpec {
-                    label: lang.pick("애니메이션 속도", "Animation Speed", "アニメーション速度"),
-                    value_text: anim_speed_text,
-                    min: 0.0,
-                    max: 3.0,
-                    step: 0.1,
-                    enabled: options.enable_sgb_anim,
-                    tooltip: "",
-                },
-            );
-        },
-    );
+        ui.add_space(6.0);
+        let anim_speed_text = format!("{:.1}×", options.sgb_anim_speed);
+        draw_stacked_slider(
+            ui,
+            &mut options.sgb_anim_speed,
+            SliderSpec {
+                label: lang.t("options.graphics.anim_speed"),
+                value_text: anim_speed_text,
+                min: 0.0,
+                max: 3.0,
+                step: 0.1,
+                enabled: options.enable_sgb_anim,
+                tooltip: "",
+            },
+        );
+    });
 }
 
 fn draw_advanced_graphics_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLanguage) {
     theme::section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         egui::CollapsingHeader::new(
-            RichText::new(lang.pick(
-                "고급 표시 옵션",
-                "Advanced Display Options",
-                "高度な表示オプション",
-            ))
-            .small()
-            .strong()
-            .color(GLASS_MUTED),
+            RichText::new(lang.t("options.graphics.advanced_section"))
+                .small()
+                .strong()
+                .color(GLASS_MUTED),
         )
         .id_salt("mp_opt_advanced_graphics")
         .default_open(false)
@@ -1116,20 +961,13 @@ fn draw_advanced_graphics_card(ui: &mut egui::Ui, options: &mut RenderOptions, l
             ui.add_space(sp::S);
             let mut use_native = !options.legacy_vfx_hlsl;
             if ui
-                .checkbox(
-                    &mut use_native,
-                    lang.pick(
-                        "고급 파티클 렌더링",
-                        "Native Particle Rendering",
-                        "高度なパーティクル描画",
-                    ),
-                )
+                .checkbox(&mut use_native, lang.t("options.graphics.native_particles"))
                 .changed()
             {
                 options.legacy_vfx_hlsl = !use_native;
             }
             ui.add_space(sp::M);
-            let label = lang.pick("렌더 확인 뷰", "Render Debug View", "レンダー確認ビュー");
+            let label = lang.t("options.graphics.debug_view");
             let label_w = measure_max_label_w(ui, &[label]);
             theme::labeled_row(ui, label, label_w, |ui, combo_w| {
                 let current = debug_view_label(options.debug_mode, lang);
@@ -1151,18 +989,19 @@ fn draw_advanced_graphics_card(ui: &mut egui::Ui, options: &mut RenderOptions, l
     ui.add_space(sp::M);
 }
 
-const fn debug_view_label(id: u32, lang: UiLanguage) -> &'static str {
-    match id {
-        2 => lang.pick("알베도(색상)", "Albedo", "アルベド(色)"),
-        3 => lang.pick("노멀", "Normals", "法線"),
-        4 => lang.pick("반사/거칠기", "Specular / Roughness", "反射・粗さ"),
-        5 => lang.pick("조명", "Lighting", "ライティング"),
-        6 => lang.pick("깊이", "Depth", "深度"),
-        7 => lang.pick("와이어프레임", "Wireframe", "ワイヤーフレーム"),
-        8 => lang.pick("주변광 차폐", "Ambient Occlusion", "環境遮蔽"),
-        9 => lang.pick("그림자 마스크", "Shadow Mask", "シャドウマスク"),
-        _ => lang.pick("기본 렌더링", "Default Shading", "通常レンダリング"),
-    }
+fn debug_view_label(id: u32, lang: UiLanguage) -> &'static str {
+    let key = match id {
+        2 => "options.debug_view.albedo",
+        3 => "options.debug_view.normals",
+        4 => "options.debug_view.specular_roughness",
+        5 => "options.debug_view.lighting",
+        6 => "options.debug_view.depth",
+        7 => "options.debug_view.wireframe",
+        8 => "options.debug_view.ambient_occlusion",
+        9 => "options.debug_view.shadow_mask",
+        _ => "options.debug_view.default",
+    };
+    lang.t(key)
 }
 
 fn draw_interface_tab(
@@ -1185,58 +1024,38 @@ fn draw_diagnostics_card(
     actions: &mut UiActions,
     lang: UiLanguage,
 ) {
-    draw_options_section(
-        ui,
-        lang.pick("진단 로그", "Diagnostic logs", "診断ログ"),
-        None,
-        |ui| {
-            let directory = crate::logging::log_dir();
-            let button = theme::toned_button(
-                ui,
-                lang.pick("로그 폴더 열기", "Open logs folder", "ログフォルダーを開く"),
-                ButtonTone::Secondary,
-                false,
-                directory.is_some(),
-            );
-            if let Some(path) = directory {
-                if button.on_hover_text(path.display().to_string()).clicked() {
-                    actions
-                        .editor_commands
-                        .push(EditorUiCommand::OpenLogsFolder);
-                }
-            } else {
-                ui.label(lang.pick(
-                    "이번 실행에서는 로그 파일을 저장할 수 없습니다.",
-                    "File logging is unavailable for this session.",
-                    "このセッションではログファイルを保存できません。",
-                ));
-            }
-
-            let mut verbose = state.verbose_logging;
-            if ui
-                .checkbox(
-                    &mut verbose,
-                    lang.pick(
-                        "상세 로그 (다음 실행부터)",
-                        "Verbose logs (next launch)",
-                        "詳細ログ（次回起動時から）",
-                    ),
-                )
-                .changed()
-            {
+    draw_options_section(ui, lang.t("options.diagnostics.section"), None, |ui| {
+        let directory = crate::logging::log_dir();
+        let button = theme::toned_button(
+            ui,
+            lang.t("options.diagnostics.open_logs_folder"),
+            ButtonTone::Secondary,
+            false,
+            directory.is_some(),
+        );
+        if let Some(path) = directory {
+            if button.on_hover_text(path.display().to_string()).clicked() {
                 actions
                     .editor_commands
-                    .push(EditorUiCommand::SetVerboseLogging(verbose));
+                    .push(EditorUiCommand::OpenLogsFolder);
             }
-            if crate::logging::env_filter_active() {
-                ui.label(lang.pick(
-                    "MIRAGE_PRISM_LOG 환경 변수로 로그 수준을 지정했습니다.",
-                    "MIRAGE_PRISM_LOG overrides the saved log level.",
-                    "ログレベルは環境変数 MIRAGE_PRISM_LOG の指定が優先されます。",
-                ));
-            }
-        },
-    );
+        } else {
+            ui.label(lang.t("options.diagnostics.file_logging_unavailable"));
+        }
+
+        let mut verbose = state.verbose_logging;
+        if ui
+            .checkbox(&mut verbose, lang.t("options.diagnostics.verbose_logs"))
+            .changed()
+        {
+            actions
+                .editor_commands
+                .push(EditorUiCommand::SetVerboseLogging(verbose));
+        }
+        if crate::logging::env_filter_active() {
+            ui.label(lang.t("options.diagnostics.env_override_note"));
+        }
+    });
 }
 
 fn draw_game_install_card(
@@ -1245,110 +1064,91 @@ fn draw_game_install_card(
     actions: &mut UiActions,
     lang: UiLanguage,
 ) {
-    draw_options_section(
-        ui,
-        lang.pick(
-            "FFXIV 클라이언트 경로",
-            "FFXIV Installation",
-            "FFXIV クライアント",
-        ),
-        None,
-        |ui| {
-            let shown_path = state
-                .configured_game_dir
-                .as_deref()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(&state.active_game_dir);
-            let path_str = shown_path.to_string_lossy();
-            let path_display = if path_str.is_empty() {
-                lang.pick("(미지정)", "(Not set)", "(未設定)").to_owned()
-            } else {
-                path_str.into_owned()
-            };
-            let btn_lbl = lang.pick("경로 변경...", "Change Path...", "パス変更...");
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = sp::M;
-                let btn_w = 104.0;
-                let text_w = (ui.available_width() - btn_w - sp::M).max(80.0);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(text_w, 0.0),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.set_max_width(text_w);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&path_display)
-                                    .monospace()
-                                    .small()
-                                    .color(GLASS_TEXT),
-                            )
-                            .truncate(),
+    draw_options_section(ui, lang.t("options.install.section"), None, |ui| {
+        let shown_path = state
+            .configured_game_dir
+            .as_deref()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(&state.active_game_dir);
+        let path_str = shown_path.to_string_lossy();
+        let path_display = if path_str.is_empty() {
+            lang.t("options.install.not_set").to_owned()
+        } else {
+            path_str.into_owned()
+        };
+        let btn_lbl = lang.t("options.install.change_path");
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = sp::M;
+            let btn_w = 104.0;
+            let text_w = (ui.available_width() - btn_w - sp::M).max(80.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(text_w, 0.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_max_width(text_w);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(&path_display)
+                                .monospace()
+                                .small()
+                                .color(GLASS_TEXT),
                         )
-                        .on_hover_text(&path_display);
-                    },
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::toned_button(ui, btn_lbl, ButtonTone::Secondary, false, true)
-                        .clicked()
-                    {
-                        actions
-                            .editor_commands
-                            .push(EditorUiCommand::PickGameInstallDir);
-                    }
-                });
+                        .truncate(),
+                    )
+                    .on_hover_text(&path_display);
+                },
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if theme::toned_button(ui, btn_lbl, ButtonTone::Secondary, false, true).clicked() {
+                    actions
+                        .editor_commands
+                        .push(EditorUiCommand::PickGameInstallDir);
+                }
             });
+        });
 
-            let pending_restart = state
-                .configured_game_dir
-                .as_ref()
-                .is_some_and(|cfg| !cfg.as_os_str().is_empty() && cfg != &state.active_game_dir);
-            if pending_restart {
-                ui.add_space(sp::S);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::splat(sp::M);
-                    ui.label(
-                        RichText::new(lang.pick(
-                            "변경된 클라이언트 경로는 재시작 후 적용됩니다.",
-                            "Restart Mirage Prism to apply the new client folder.",
-                            "変更したクライアントは再起動後に適用されます。",
-                        ))
+        let pending_restart = state
+            .configured_game_dir
+            .as_ref()
+            .is_some_and(|cfg| !cfg.as_os_str().is_empty() && cfg != &state.active_game_dir);
+        if pending_restart {
+            ui.add_space(sp::S);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(sp::M);
+                ui.label(
+                    RichText::new(lang.t("options.install.restart_required"))
                         .small()
                         .color(super::theme::GLASS_WARN_TEXT),
-                    );
-                    if theme::toned_button(
-                        ui,
-                        lang.pick("지금 재시작", "Restart Now", "今すぐ再起動"),
-                        ButtonTone::Primary,
-                        false,
-                        true,
-                    )
-                    .clicked()
-                    {
-                        actions.editor_commands.push(EditorUiCommand::RestartApp);
-                    }
-                });
-            }
+                );
+                if theme::toned_button(
+                    ui,
+                    lang.t("options.install.restart_now"),
+                    ButtonTone::Primary,
+                    false,
+                    true,
+                )
+                .clicked()
+                {
+                    actions.editor_commands.push(EditorUiCommand::RestartApp);
+                }
+            });
+        }
 
-            ui.add_space(sp::M);
-            theme::hairline(ui);
-            ui.add_space(sp::S);
-            draw_extra_game_dirs_list(ui, state, actions, lang);
+        ui.add_space(sp::M);
+        theme::hairline(ui);
+        ui.add_space(sp::S);
+        draw_extra_game_dirs_list(ui, state, actions, lang);
 
-            ui.add_space(sp::S);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(lang.pick(
-                        "클라이언트 차이에 따라 누락된 가구 등은 플레이스홀더로 표시됩니다.",
-                        "Furnishings missing due to client differences are displayed as placeholders.",
-                        "クライアントの違いにより存在しない調度品などはプレースホルダーとして表示されます。",
-                    ))
+        ui.add_space(sp::S);
+        ui.add(
+            egui::Label::new(
+                RichText::new(lang.t("options.install.placeholder_note"))
                     .small()
                     .color(GLASS_MUTED),
-                )
-                .wrap(),
-            );
-        },
-    );
+            )
+            .wrap(),
+        );
+    });
 }
 
 fn draw_extra_game_dirs_list(
@@ -1357,12 +1157,8 @@ fn draw_extra_game_dirs_list(
     actions: &mut UiActions,
     lang: UiLanguage,
 ) {
-    let add_lbl = lang.pick("경로 추가...", "Add Path...", "パス追加...");
-    let title_lbl = lang.pick(
-        "추가 언어 데이터 클라이언트",
-        "Additional Language Clients",
-        "追加言語データクライアント",
-    );
+    let add_lbl = lang.t("options.install.add_extra_path");
+    let title_lbl = lang.t("options.install.extra_clients_title");
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = sp::M;
         let btn_w = measure_toned_btn_width(ui, add_lbl);
@@ -1390,20 +1186,16 @@ fn draw_extra_game_dirs_list(
         ui.add_space(sp::XS);
         ui.add(
             egui::Label::new(
-                RichText::new(lang.pick(
-                    "다른 국가 클라이언트를 추가하면 재시작 없이 해당 언어의 가구·염료 이름을 불러올 수 있습니다.",
-                    "Add another regional FFXIV client to unlock its item/dye languages live without restarting.",
-                    "他リージョンのクライアントを追加すると、再起動なしで家具・カララント名を読み込めます。",
-                ))
-                .small()
-                .color(GLASS_MUTED),
+                RichText::new(lang.t("options.install.extra_clients_empty_note"))
+                    .small()
+                    .color(GLASS_MUTED),
             )
             .wrap(),
         );
         return;
     }
 
-    let remove_lbl = lang.pick("제거", "Remove", "削除");
+    let remove_lbl = lang.t("options.install.remove_extra_path");
     for (dir, langs) in &state.extra_game_dirs {
         ui.add_space(sp::XS);
         let lang_tag = crate::game_path::format_languages_summary(langs);
@@ -1444,49 +1236,36 @@ fn draw_placement_validation_card(
     actions: &mut UiActions,
     lang: UiLanguage,
 ) {
-    draw_options_section(
-        ui,
-        lang.pick("배치 검증", "Placement Rules", "配置ルール検証"),
-        None,
-        |ui| {
-            let mut show_highlights = data.show_validation_highlights;
-            if ui
-                .checkbox(
-                    &mut show_highlights,
-                    lang.pick(
-                        "화면에서 배치 규칙 위반 강조",
-                        "Highlight placement violations on screen",
-                        "画面上で配置ルール違反を強調表示",
-                    ),
-                )
-                .changed()
-            {
-                actions
-                    .editor_commands
-                    .push(EditorUiCommand::SetShowValidationHighlights(
-                        show_highlights,
-                    ));
-            }
+    draw_options_section(ui, lang.t("options.validation.section"), None, |ui| {
+        let mut show_highlights = data.show_validation_highlights;
+        if ui
+            .checkbox(
+                &mut show_highlights,
+                lang.t("options.validation.highlight_violations"),
+            )
+            .changed()
+        {
+            actions
+                .editor_commands
+                .push(EditorUiCommand::SetShowValidationHighlights(
+                    show_highlights,
+                ));
+        }
 
-            ui.add_space(sp::M);
-            let mut auto_attach = data.auto_attach_wall_mounted;
-            if ui
-                .checkbox(
-                    &mut auto_attach,
-                    lang.pick(
-                        "벽걸이 가구 근접 시 벽면 자동 부착 (선택 해제 시)",
-                        "Auto-attach wall-mounted items to nearby walls (on deselect)",
-                        "壁掛家具の近接時に壁面へ自動吸着 (選択解除時)",
-                    ),
-                )
-                .changed()
-            {
-                actions
-                    .editor_commands
-                    .push(EditorUiCommand::SetAutoAttachWallMounted(auto_attach));
-            }
-        },
-    );
+        ui.add_space(sp::M);
+        let mut auto_attach = data.auto_attach_wall_mounted;
+        if ui
+            .checkbox(
+                &mut auto_attach,
+                lang.t("options.validation.auto_attach_wall"),
+            )
+            .changed()
+        {
+            actions
+                .editor_commands
+                .push(EditorUiCommand::SetAutoAttachWallMounted(auto_attach));
+        }
+    });
 }
 
 fn draw_language_card(
@@ -1496,14 +1275,9 @@ fn draw_language_card(
     actions: &mut UiActions,
     lang: UiLanguage,
 ) {
-    draw_options_section(ui, lang.pick("언어", "Language", "言語"), None, |ui| {
-        let ui_lang_label = lang.pick(
-            "인터페이스 언어",
-            "Interface Language",
-            "インターフェース言語",
-        );
-        let game_lang_label =
-            lang.pick("게임 데이터 언어", "Game Data Language", "ゲームデータ言語");
+    draw_options_section(ui, lang.t("options.language.section"), None, |ui| {
+        let ui_lang_label = lang.t("options.language.ui_language");
+        let game_lang_label = lang.t("options.language.game_language");
         let label_w = measure_max_label_w(ui, &[ui_lang_label, game_lang_label]);
 
         theme::labeled_row(ui, ui_lang_label, label_w, |ui, combo_w| {
@@ -1513,7 +1287,7 @@ fn draw_language_card(
                 .width(combo_w.min(230.0))
                 .selected_text(selected_ui.display_label())
                 .show_ui(ui, |ui| {
-                    for candidate in UiLanguage::ALL {
+                    for candidate in UiLanguage::available_languages() {
                         if ui
                             .selectable_value(
                                 &mut selected_ui,
@@ -1564,11 +1338,7 @@ fn draw_language_card(
                         .push(EditorUiCommand::SetCatalogLanguage(selected_game));
                 }
             } else {
-                let loading_msg = lang.pick(
-                    "클라이언트 언어 목록을 불러오는 중...",
-                    "Loading client languages...",
-                    "クライアント言語を読み込み中...",
-                );
+                let loading_msg = lang.t("options.language.loading_client_langs");
                 ui.add(
                     egui::Label::new(RichText::new(loading_msg).small().color(GLASS_MUTED))
                         .truncate(),
@@ -1589,125 +1359,110 @@ fn draw_scale_and_font_card(
     let effective_ppp = sanitize_scale(args.display.effective_ppp);
     let dpi_scale = sanitize_scale(data.dpi_scale);
 
-    draw_options_section(
-        ui,
-        lang.pick("글꼴 · 화면 배율", "Font & UI Scale", "フォント・UI倍率"),
-        None,
-        |ui| {
-            let mut next_px = clamp_font_size(state.font_size_px);
-            let font_px_text = format!("{next_px:.0}px");
-            let mut font_changed = draw_stacked_slider(
-                ui,
-                &mut next_px,
-                SliderSpec {
-                    label: lang.pick("글꼴 크기", "Font Size", "フォントサイズ"),
-                    value_text: font_px_text,
-                    min: MIN_FONT_SIZE_PX,
-                    max: MAX_FONT_SIZE_PX,
-                    step: 1.0,
-                    enabled: true,
-                    tooltip: "",
-                },
-            );
+    draw_options_section(ui, lang.t("options.scale.section"), None, |ui| {
+        let mut next_px = clamp_font_size(state.font_size_px);
+        let font_px_text = format!("{next_px:.0}px");
+        let mut font_changed = draw_stacked_slider(
+            ui,
+            &mut next_px,
+            SliderSpec {
+                label: lang.t("options.scale.font_size"),
+                value_text: font_px_text,
+                min: MIN_FONT_SIZE_PX,
+                max: MAX_FONT_SIZE_PX,
+                step: 1.0,
+                enabled: true,
+                tooltip: "",
+            },
+        );
 
-            ui.add_space(sp::M);
-            let font_labels: Vec<(f32, String)> = FONT_SIZE_PRESETS
-                .iter()
-                .map(|&p| (p, format!("{p:.0}px")))
-                .collect();
-            let font_items: Vec<(f32, &str, &str)> = font_labels
-                .iter()
-                .map(|(v, l)| (*v, l.as_str(), ""))
-                .collect();
-            // Snap the live value onto a preset so the matching segment highlights; a custom
-            // (slider) value matches nothing.
-            let mut font_pick = FONT_SIZE_PRESETS
-                .iter()
-                .copied()
-                .find(|p| (next_px - p).abs() < 0.25)
-                .unwrap_or(f32::NAN);
-            if theme::segmented(ui, &mut font_pick, &font_items) {
-                next_px = font_pick;
-                font_changed = true;
-            }
-            if font_changed {
-                state.set_font_size_px(next_px);
-                apply_font_size_to_context(ui.ctx(), state.font_size_px);
-            }
+        ui.add_space(sp::M);
+        let font_labels: Vec<(f32, String)> = FONT_SIZE_PRESETS
+            .iter()
+            .map(|&p| (p, format!("{p:.0}px")))
+            .collect();
+        let font_items: Vec<(f32, &str, &str)> = font_labels
+            .iter()
+            .map(|(v, l)| (*v, l.as_str(), ""))
+            .collect();
+        // Snap the live value onto a preset so the matching segment highlights; a custom
+        // (slider) value matches nothing.
+        let mut font_pick = FONT_SIZE_PRESETS
+            .iter()
+            .copied()
+            .find(|p| (next_px - p).abs() < 0.25)
+            .unwrap_or(f32::NAN);
+        if theme::segmented(ui, &mut font_pick, &font_items) {
+            next_px = font_pick;
+            font_changed = true;
+        }
+        if font_changed {
+            state.set_font_size_px(next_px);
+            apply_font_size_to_context(ui.ctx(), state.font_size_px);
+        }
 
-            theme::hairline(ui);
-            draw_row_header(
-                ui,
-                lang.pick("UI 배율", "UI Scale", "UI倍率"),
-                &format!("{:.0}%", effective_ppp * 100.0),
-                true,
-            );
-            ui.add_space(sp::S);
-            let auto_lbl = lang.pick("자동", "Auto", "自動");
-            // "Auto (N%)" must show what Auto *would* resolve to, not the current override.
-            let auto_ppp = crate::settings::compute_effective_ppp(
-                args.display.width,
-                args.display.height,
-                dpi_scale,
-                None,
-            );
-            let auto_label = format!("{auto_lbl} ({:.0}%)", auto_ppp * 100.0);
-            let scale_items: Vec<(Option<f32>, &str, &str)> = UI_SCALE_PRESETS
+        theme::hairline(ui);
+        draw_row_header(
+            ui,
+            lang.t("options.scale.ui_scale"),
+            &format!("{:.0}%", effective_ppp * 100.0),
+            true,
+        );
+        ui.add_space(sp::S);
+        let auto_lbl = lang.t("options.scale.auto");
+        // "Auto (N%)" must show what Auto *would* resolve to, not the current override.
+        let auto_ppp = crate::settings::compute_effective_ppp(
+            args.display.width,
+            args.display.height,
+            dpi_scale,
+            None,
+        );
+        let auto_label = format!("{auto_lbl} ({:.0}%)", auto_ppp * 100.0);
+        let scale_items: Vec<(Option<f32>, &str, &str)> = UI_SCALE_PRESETS
+            .iter()
+            .map(|&(val, label)| {
+                (
+                    val,
+                    if val.is_none() {
+                        auto_label.as_str()
+                    } else {
+                        label
+                    },
+                    "",
+                )
+            })
+            .collect();
+        let mut scale_pick = match state.ui_scale_override {
+            None => None,
+            Some(cur) => UI_SCALE_PRESETS
                 .iter()
-                .map(|&(val, label)| {
-                    (
-                        val,
-                        if val.is_none() {
-                            auto_label.as_str()
-                        } else {
-                            label
-                        },
-                        "",
-                    )
-                })
-                .collect();
-            let mut scale_pick = match state.ui_scale_override {
-                None => None,
-                Some(cur) => UI_SCALE_PRESETS
-                    .iter()
-                    .filter_map(|(v, _)| *v)
-                    .find(|v| (v - cur).abs() < 0.01)
-                    .map_or(Some(cur), Some),
-            };
-            if theme::segmented(ui, &mut scale_pick, &scale_items) {
-                state.ui_scale_override = scale_pick;
-                args.actions
-                    .editor_commands
-                    .push(EditorUiCommand::SetUiScale(scale_pick));
-            }
+                .filter_map(|(v, _)| *v)
+                .find(|v| (v - cur).abs() < 0.01)
+                .map_or(Some(cur), Some),
+        };
+        if theme::segmented(ui, &mut scale_pick, &scale_items) {
+            state.ui_scale_override = scale_pick;
+            args.actions
+                .editor_commands
+                .push(EditorUiCommand::SetUiScale(scale_pick));
+        }
 
-            ui.add_space(sp::M);
-            let info_text = match lang {
-                UiLanguage::Ko => format!(
-                    "{}×{} · OS {:.0}% · 적용 배율 {:.0}%",
-                    args.display.width,
-                    args.display.height,
-                    dpi_scale * 100.0,
-                    effective_ppp * 100.0
-                ),
-                UiLanguage::En => format!(
-                    "{}×{} · OS {:.0}% · Effective Scale {:.0}%",
-                    args.display.width,
-                    args.display.height,
-                    dpi_scale * 100.0,
-                    effective_ppp * 100.0
-                ),
-                UiLanguage::Ja => format!(
-                    "{}×{} · OS {:.0}% · 適用倍率 {:.0}%",
-                    args.display.width,
-                    args.display.height,
-                    dpi_scale * 100.0,
-                    effective_ppp * 100.0
-                ),
-            };
-            ui.add(egui::Label::new(RichText::new(info_text).small().color(GLASS_MUTED)).wrap());
-        },
-    );
+        ui.add_space(sp::M);
+        let width_str = args.display.width.to_string();
+        let height_str = args.display.height.to_string();
+        let os_pct = format!("{:.0}", dpi_scale * 100.0);
+        let effective_pct = format!("{:.0}", effective_ppp * 100.0);
+        let info_text = lang.tf(
+            "options.scale.info_summary",
+            &[
+                ("width", &width_str),
+                ("height", &height_str),
+                ("os_pct", &os_pct),
+                ("effective_pct", &effective_pct),
+            ],
+        );
+        ui.add(egui::Label::new(RichText::new(info_text).small().color(GLASS_MUTED)).wrap());
+    });
 }
 
 fn draw_camera_controls_tab(
@@ -1726,81 +1481,58 @@ fn draw_camera_settings_card(
     args: &mut OptionsModalArgs<'_>,
     lang: UiLanguage,
 ) {
-    draw_options_section(
-        ui,
-        lang.pick("카메라", "Camera", "カメラ"),
-        None,
-        |ui| {
-            let move_speed_text = format!("{:.1}", args.camera.move_speed);
-            draw_stacked_slider(
-                ui,
-                &mut args.camera.move_speed,
-                SliderSpec {
-                    label: lang.pick("카메라 이동 속도", "Camera Move Speed", "カメラ移動速度"),
-                    value_text: move_speed_text,
-                    min: MOVE_SPEED_MIN,
-                    max: MOVE_SPEED_MAX,
-                    step: f64::from(MOVE_SPEED_STEP),
-                    enabled: true,
-                    tooltip: "",
-                },
-            );
+    draw_options_section(ui, lang.t("options.camera.section"), None, |ui| {
+        let move_speed_text = format!("{:.1}", args.camera.move_speed);
+        draw_stacked_slider(
+            ui,
+            &mut args.camera.move_speed,
+            SliderSpec {
+                label: lang.t("options.camera.move_speed"),
+                value_text: move_speed_text,
+                min: MOVE_SPEED_MIN,
+                max: MOVE_SPEED_MAX,
+                step: f64::from(MOVE_SPEED_STEP),
+                enabled: true,
+                tooltip: "",
+            },
+        );
 
-            ui.add_space(sp::L);
-            ui.label(
-                RichText::new(lang.pick(
-                    "마우스 휠 동작",
-                    "Mouse Wheel Action",
-                    "マウスホイール動作",
-                ))
+        ui.add_space(sp::L);
+        ui.label(
+            RichText::new(lang.t("options.camera.wheel_action"))
                 .small()
                 .color(GLASS_MUTED),
-            );
-            ui.add_space(sp::S);
-            let mut next_wheel = *args.wheel_mode;
-            let wheel_choices = [
-                (
-                    WheelMode::FlySpeed,
-                    lang.pick("이동 속도 조절", "Adjust Move Speed", "移動速度を調整"),
-                    "",
-                ),
-                (
-                    WheelMode::Dolly,
-                    lang.pick(
-                        "카메라 앞뒤 이동",
-                        "Move Camera Forward/Back",
-                        "カメラ前後移動",
-                    ),
-                    "",
-                ),
-            ];
-            if theme::segmented(ui, &mut next_wheel, &wheel_choices)
-                && next_wheel != *args.wheel_mode
-            {
-                *args.wheel_mode = next_wheel;
-                state.wheel_mode = next_wheel;
-                args.actions
-                    .editor_commands
-                    .push(EditorUiCommand::SetWheelMode(next_wheel));
-            }
-            ui.add_space(sp::S);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(lang.pick(
-                        "Alt + 휠은 항상 카메라 앞뒤 이동(배치 중에는 높이 조절)으로 동작합니다.",
-                        "Alt + Wheel always moves the camera forward/back (or adjusts height while placing).",
-                        "Alt + ホイールは常にカメラ前後移動（配置中は高さ調整）として動作します。",
-                    ))
+        );
+        ui.add_space(sp::S);
+        let mut next_wheel = *args.wheel_mode;
+        let wheel_choices = [
+            (
+                WheelMode::FlySpeed,
+                lang.t("options.camera.wheel_fly_speed"),
+                "",
+            ),
+            (WheelMode::Dolly, lang.t("options.camera.wheel_dolly"), ""),
+        ];
+        if theme::segmented(ui, &mut next_wheel, &wheel_choices) && next_wheel != *args.wheel_mode {
+            *args.wheel_mode = next_wheel;
+            state.wheel_mode = next_wheel;
+            args.actions
+                .editor_commands
+                .push(EditorUiCommand::SetWheelMode(next_wheel));
+        }
+        ui.add_space(sp::S);
+        ui.add(
+            egui::Label::new(
+                RichText::new(lang.t("options.camera.alt_wheel_note"))
                     .small()
                     .color(GLASS_MUTED),
-                )
-                .wrap(),
-            );
+            )
+            .wrap(),
+        );
 
-            theme::hairline(ui);
-            draw_camera_fov_controls(ui, args.camera, !args.locks.camera, lang);
-        },
-    );
+        theme::hairline(ui);
+        draw_camera_fov_controls(ui, args.camera, !args.locks.camera, lang);
+    });
 }
 
 fn draw_camera_fov_controls(
@@ -1811,29 +1543,18 @@ fn draw_camera_fov_controls(
 ) {
     let mut hfov_deg = camera.hfov_deg();
     let retail_default_fov = camera.is_retail_default_fov();
-    let fov_tip = match lang {
-        UiLanguage::Ko => format!(
-            "16:9 기준 수평 FOV (50°..120°) | 현재 수직 {:.2}° ({:.4} rad)",
-            camera.fov_y_deg(),
-            camera.fov_y_rad
-        ),
-        UiLanguage::En => format!(
-            "16:9 Horizontal FOV (50°..120°) | Vertical {:.2}° ({:.4} rad)",
-            camera.fov_y_deg(),
-            camera.fov_y_rad
-        ),
-        UiLanguage::Ja => format!(
-            "16:9 水平FOV (50°..120°) | 垂直 {:.2}° ({:.4} rad)",
-            camera.fov_y_deg(),
-            camera.fov_y_rad
-        ),
-    };
+    let vfov_deg = format!("{:.2}", camera.fov_y_deg());
+    let vfov_rad = format!("{:.4}", camera.fov_y_rad);
+    let fov_tip = lang.tf(
+        "options.camera.fov_tip",
+        &[("vfov_deg", &vfov_deg), ("vfov_rad", &vfov_rad)],
+    );
     let hfov_text = format!("{hfov_deg:.1}°");
     if draw_stacked_slider(
         ui,
         &mut hfov_deg,
         SliderSpec {
-            label: lang.pick("수평 FOV (16:9)", "Horizontal FOV (16:9)", "水平FOV (16:9)"),
+            label: lang.t("options.camera.hfov_label"),
             value_text: hfov_text,
             min: HFOV_MIN_DEG,
             max: HFOV_MAX_DEG,
@@ -1846,11 +1567,7 @@ fn draw_camera_fov_controls(
     }
 
     ui.add_space(sp::M);
-    let retail_tip = lang.pick(
-        "FFXIV 기본 시야각 (16:9 수평 72.3°)",
-        "FFXIV default FOV (72.3° horizontal 16:9)",
-        "FFXIV標準視野角 (16:9水平 72.3°)",
-    );
+    let retail_tip = lang.t("options.camera.retail_fov_tip");
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(sp::M, sp::S);
         let ffxiv_resp = theme::toned_button(
@@ -1888,36 +1605,23 @@ fn draw_keybind_editor_card(
     let any_modified = state.keybinds != KeyBindings::default();
     theme::section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        theme::section_header(
-            ui,
-            None,
-            lang.pick("단축키 설정", "Shortcuts", "操作ショートカット"),
-            |ui| {
-                let reset_all_lbl = lang.pick("전체 초기화", "Reset All", "すべてリセット");
-                if theme::toned_button(ui, reset_all_lbl, ButtonTone::Ghost, false, any_modified)
-                    .clicked()
-                {
-                    state.capturing_keybind = None;
-                    actions
-                        .editor_commands
-                        .push(EditorUiCommand::ResetAllKeyBindings);
-                }
-            },
-        );
+        theme::section_header(ui, None, lang.t("options.keybinds.section"), |ui| {
+            let reset_all_lbl = lang.t("options.keybinds.reset_all");
+            if theme::toned_button(ui, reset_all_lbl, ButtonTone::Ghost, false, any_modified)
+                .clicked()
+            {
+                state.capturing_keybind = None;
+                actions
+                    .editor_commands
+                    .push(EditorUiCommand::ResetAllKeyBindings);
+            }
+        });
         ui.add_space(sp::S);
 
         let help = if state.capturing_keybind.is_some() {
-            lang.pick(
-                "원하는 키 또는 조합(Ctrl / Alt / Shift + 키)을 누르세요. Esc로 취소합니다.",
-                "Press the desired key or chord (Ctrl / Alt / Shift + Key). Press Esc to cancel.",
-                "割り当てるキーまたは組み合わせを入力してください。Escでキャンセルします。",
-            )
+            lang.t("options.keybinds.help_capturing")
         } else {
-            lang.pick(
-                "단축키 버튼을 클릭해 변경할 수 있습니다. 우클릭으로 할당을 해제합니다.",
-                "Click a keycap to rebind it, or right-click to unbind.",
-                "キーボタンをクリックして変更、右クリックで割り当てを解除します。",
-            )
+            lang.t("options.keybinds.help_idle")
         };
         ui.add(egui::Label::new(RichText::new(help).small().color(GLASS_MUTED)).wrap());
 
@@ -1943,14 +1647,8 @@ fn draw_keybind_editor_card(
 
         ui.add_space(sp::M);
         theme::hairline(ui);
-        let mouse_note = lang.pick(
-            "고정 마우스·보조 조작: 우클릭 드래그 시점 회전 · Alt+좌클릭 궤도 · 중클릭 패닝 · Shift 카메라 3× 가속 · Alt+휠 앞뒤/높이 · Ctrl+Shift+Z 다시 실행 · Esc 취소",
-            "Fixed mouse & modifier controls: Right-drag Look · Alt+LMB Orbit · MMB Pan · Hold Shift 3× Speed · Alt+Wheel Dolly/Height · Ctrl+Shift+Z Redo · Esc Cancel",
-            "固定操作: 右ドラッグ視点回転・Alt+左ドラッグ旋回・中ドラッグ移動・Shift長押し3倍加速・Alt+ホイール前後/高さ・Ctrl+Shift+Zやり直し・Escキャンセル",
-        );
-        ui.add(
-            egui::Label::new(RichText::new(mouse_note).small().color(GLASS_MUTED)).wrap(),
-        );
+        let mouse_note = lang.t("options.keybinds.fixed_mouse_note");
+        ui.add(egui::Label::new(RichText::new(mouse_note).small().color(GLASS_MUTED)).wrap());
     });
 }
 
@@ -1972,8 +1670,7 @@ fn prepare_keycap_layout(
     let current = state.keybinds.combo(action);
     let is_default = current == Some(action.default_combo());
     let key_text = if is_capturing {
-        lang.pick("키 입력...", "Press key...", "キー入力...")
-            .to_owned()
+        lang.t("options.keybinds.press_key").to_owned()
     } else {
         current.map_or_else(|| "-".to_owned(), |c| c.display_label())
     };
@@ -2119,7 +1816,7 @@ fn draw_keybind_row_controls(
             IconKind::Undo,
             ButtonTone::Ghost,
             true,
-            lang.pick("기본값으로 복원", "Reset to default", "初期値に戻す"),
+            lang.t("options.keybinds.reset_one_tip"),
         )
         .clicked()
     {
@@ -2296,14 +1993,10 @@ fn sanitize_scale(val: f32) -> f32 {
     }
 }
 
-const fn windowed_label(lang: UiLanguage) -> &'static str {
-    lang.pick("창 모드", "Windowed", "ウィンドウモード")
+fn windowed_label(lang: UiLanguage) -> &'static str {
+    lang.t("options.display.windowed")
 }
 
-const fn borderless_label(lang: UiLanguage) -> &'static str {
-    lang.pick(
-        "가상 전체 화면 모드",
-        "Borderless Windowed",
-        "仮想フルスクリーンモード",
-    )
+fn borderless_label(lang: UiLanguage) -> &'static str {
+    lang.t("options.display.borderless")
 }

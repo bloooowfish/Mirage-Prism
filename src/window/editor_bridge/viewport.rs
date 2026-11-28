@@ -12,7 +12,6 @@ use crate::editor::gizmo::{
 use crate::editor::picking::PickRay;
 use crate::editor::selection::SelectionMode;
 use crate::editor::transforms::{selection_centroid, snap_position, snap_yaw};
-use crate::i18n::UiLanguage;
 use crate::renderer::camera::{Camera, MOVE_SPEED_MAX, MOVE_SPEED_MIN, MOVE_SPEED_STEP};
 use crate::renderer::{RenderOptions, Renderer};
 use crate::scene::ids::{
@@ -780,13 +779,11 @@ impl EditorRuntime {
         };
         if applied {
             if let PlacementTarget::Design(design) = target {
-                let name = design.name;
-                let n = design.items.len();
-                let msg = match self.ui_state.ui_lang {
-                    UiLanguage::Ko => format!("디자인 '{name}' 배치됨 ({n}개 · 그룹)"),
-                    UiLanguage::En => format!("Placed design '{name}' ({n} items · Group)"),
-                    UiLanguage::Ja => format!("デザイン「{name}」を配置 ({n}個・グループ)"),
-                };
+                let count = design.items.len().to_string();
+                let msg = self.ui_state.ui_lang.tf(
+                    "viewport.design_placed",
+                    &[("name", &design.name), ("count", &count)],
+                );
                 self.show_toast(msg);
             }
             if !keep_placing {

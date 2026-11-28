@@ -43,17 +43,9 @@ impl EditorRuntime {
         }
         let lang = self.ui_state.ui_lang;
         let message = if just_saved {
-            lang.pick(
-                "프리셋을 저장했지만 목록 색인을 갱신하지 못했습니다",
-                "Preset saved, but its list index could not be updated",
-                "プリセットは保存されましたが、一覧の更新に失敗しました",
-            )
+            lang.t("recovery.index_warning_after_save")
         } else {
-            lang.pick(
-                "프리셋 목록 색인을 갱신하지 못했습니다",
-                "Could not update the preset list index",
-                "プリセット一覧の更新に失敗しました",
-            )
+            lang.t("recovery.index_warning")
         };
         self.show_warning_toast(message);
         true
@@ -62,11 +54,7 @@ impl EditorRuntime {
     pub(super) fn restore_recovery(&mut self, id: &PresetId, env: &mut CommandDispatchEnv<'_>) {
         if let Err(err) = self.try_restore_recovery(id, env) {
             crate::logging::report_input_error("recovery_restore", &err);
-            self.show_warning_toast(self.ui_state.ui_lang.pick(
-                "복구본을 불러오지 못했습니다.",
-                "Failed to restore recovery.",
-                "復旧データを読み込めませんでした。",
-            ));
+            self.show_warning_toast(self.ui_state.ui_lang.t("recovery.restore_failed"));
         }
     }
 

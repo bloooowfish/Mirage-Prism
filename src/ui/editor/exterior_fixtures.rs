@@ -170,26 +170,15 @@ fn draw_united_active_card(
     let lang = state.ui_lang;
     let card_resp = theme::section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        theme::section_header(
-            ui,
-            None,
-            lang.pick(
-                "적용 중인 일체형 외벽",
-                "Equipped United Exterior",
-                "適用中の一体型外装",
-            ),
-            |ui| draw_united_lock_badge(ui, lang),
-        );
+        theme::section_header(ui, None, lang.t("exterior.united_active_title"), |ui| {
+            draw_united_lock_badge(ui, lang)
+        });
         ui.add_space(theme::sp::S);
 
         let ctrl_h = theme::control_h(ui);
         let gap = theme::sp::S;
-        let type_lbl = lang.pick("일체형", "United", "一体型");
-        let unequip_lbl = lang.pick(
-            "해제 / 개별 외장 사용",
-            "Unequip United Exterior",
-            "解除 / 個別外装を使用",
-        );
+        let type_lbl = lang.t("exterior.united_label");
+        let unequip_lbl = lang.t("exterior.united_unequip");
         let avail_w = ui.available_width();
         let type_w = measure_max_label_width(ui, &[type_lbl]) + theme::sp::XS;
         let unequip_w = measure_max_label_width(ui, &[unequip_lbl]) + theme::sp::L * 2.0;
@@ -351,7 +340,7 @@ fn draw_plot_and_united_card(
 
         theme::hairline(ui);
         ui.label(
-            RichText::new(lang.pick("일체형 외벽 프리셋", "United Exterior Wall", "一体型外装"))
+            RichText::new(lang.t("exterior.united_preset_label"))
                 .small()
                 .color(GLASS_MUTED),
         );
@@ -400,29 +389,16 @@ fn draw_plot_and_surroundings_contents(
     let lang = state.ui_lang;
     let size = bag.shell.size;
     let mut reset_clicked = false;
-    let reset_tip = lang.pick(
-        "기본 외장 초기화",
-        "Reset All Exterior Parts",
-        "外装を初期設定にリセット",
-    );
-    theme::section_header(
-        ui,
-        None,
-        lang.pick(
-            "부지 · 입구 · 주변 환경",
-            "Plot, Entrance & Surroundings",
-            "土地・入り口・周辺環境",
-        ),
-        |ui| {
-            if theme::icon_btn(ui, IconKind::Reset, ButtonTone::Ghost, true, reset_tip).clicked() {
-                reset_clicked = true;
-            }
-        },
-    );
+    let reset_tip = lang.t("exterior.reset_all_tip");
+    theme::section_header(ui, None, lang.t("exterior.plot_section_title"), |ui| {
+        if theme::icon_btn(ui, IconKind::Reset, ButtonTone::Ghost, true, reset_tip).clicked() {
+            reset_clicked = true;
+        }
+    });
     ui.add_space(theme::sp::XS + 1.0);
 
-    let size_lbl = lang.pick("크기", "Size", "サイズ");
-    let gate_lbl = lang.pick("입구 위치", "Entrance", "入り口位置");
+    let size_lbl = lang.t("exterior.size_label");
+    let gate_lbl = lang.t("exterior.entrance_label");
     let avail_w = ui.available_width();
     let measured_lbl_w = measure_max_label_width(ui, &[size_lbl, gate_lbl]) + 4.0;
     let stacked = avail_w < measured_lbl_w + 8.0 + 120.0;
@@ -473,14 +449,7 @@ fn draw_plot_and_surroundings_contents(
 
     ui.add_space(theme::sp::XS);
     if is_ward {
-        draw_single_line_info_hint(
-            ui,
-            lang.pick(
-                "실제 주거 구역 모드에서는 선택 번지의 고유 입구가 적용됩니다.",
-                "In Residential Ward mode, the chosen plot's native entrance is used.",
-                "ハウジングエリアでは選択した番地固有の入り口が適用されます。",
-            ),
-        );
+        draw_single_line_info_hint(ui, lang.t("exterior.ward_entrance_hint"));
     } else {
         draw_single_line_info_hint(ui, exterior_entrance_ward_hint(lang, size, bag.entrance));
     }
@@ -502,11 +471,8 @@ fn default_ward_plot_for_size(
 }
 
 fn ward_plot_option_label(lang: UiLanguage, plot_number: u8, meta: Option<WardPlotMeta>) -> String {
-    let base = match lang {
-        UiLanguage::Ko => format!("{plot_number}번지"),
-        UiLanguage::En => format!("Plot #{plot_number}"),
-        UiLanguage::Ja => format!("{plot_number}番地"),
-    };
+    let plot_str = plot_number.to_string();
+    let base = lang.tf("exterior.ward_plot_number", &[("plot", &plot_str)]);
     match meta {
         Some(m) => format!("{base} ({})", house_size_short(m.size)),
         None => base,
@@ -596,19 +562,15 @@ fn draw_surroundings_section(
 ) {
     let lang = state.ui_lang;
     ui.label(
-        RichText::new(lang.pick("주변 환경", "Surroundings", "周辺環境"))
+        RichText::new(lang.t("exterior.surroundings_label"))
             .small()
             .color(GLASS_MUTED),
     );
     ui.add_space(theme::sp::XS);
-    let meadow_lbl = lang.pick("초원 스튜디오", "Meadow Studio", "草原スタジオ");
-    let meadow_full = lang.pick(
-        "초원 스튜디오 (기본)",
-        "Meadow Studio (Default)",
-        "草原スタジオ (標準)",
-    );
-    let flat_full = lang.pick("평지 스튜디오", "Flat Studio", "フラットスタジオ");
-    let ward_full = lang.pick("실제 주거 구역", "Residential Ward", "ハウジングエリア");
+    let meadow_lbl = lang.t("exterior.surroundings_meadow");
+    let meadow_full = lang.t("exterior.surroundings_meadow_default");
+    let flat_full = lang.t("exterior.surroundings_flat");
+    let ward_full = lang.t("exterior.surroundings_ward");
 
     let mut mode = match bag.surroundings {
         ExteriorSurroundings::MeadowStudio => SurroundingsMode::MeadowStudio,
@@ -654,17 +616,17 @@ fn draw_surroundings_section(
         let short_items = [
             (
                 SurroundingsMode::MeadowStudio,
-                lang.pick("초원", "Meadow", "草原"),
+                lang.t("exterior.surroundings_meadow_short"),
                 meadow_full,
             ),
             (
                 SurroundingsMode::FlatStudio,
-                lang.pick("평지", "Flat", "フラット"),
+                lang.t("exterior.surroundings_flat_short"),
                 flat_full,
             ),
             (
                 SurroundingsMode::Ward,
-                lang.pick("주거구", "Ward", "エリア"),
+                lang.t("exterior.surroundings_ward_short"),
                 ward_full,
             ),
         ];
@@ -707,8 +669,8 @@ fn draw_ward_plot_controls(
     plot_number: u8,
 ) {
     let lang = state.ui_lang;
-    let dist_lbl = lang.pick("구역", "District", "エリア");
-    let plot_lbl = lang.pick("번지", "Plot", "番地");
+    let dist_lbl = lang.t("exterior.district_label");
+    let plot_lbl = lang.t("exterior.plot_label");
     let avail_w = ui.available_width();
     let measured_lbl_w = measure_max_label_width(ui, &[dist_lbl, plot_lbl]) + 4.0;
     let stacked = avail_w < measured_lbl_w + 8.0 + 120.0;
@@ -812,11 +774,7 @@ fn draw_ward_plot_controls(
 }
 
 fn united_lock_tooltip(lang: UiLanguage) -> &'static str {
-    lang.pick(
-        "일체형 외벽이 적용 중일 때는 개별 외장 부품과 염색을 편집할 수 없습니다. '해제 / 개별 외장 사용'으로 해제하세요.",
-        "Individual exterior parts and dyes are locked while a United Exterior is equipped. Click 'Unequip United Exterior' to edit parts separately.",
-        "一体型外装の適用中は個別の外装パーツおよび染色を編集できません。「解除 / 個別外装を使用」で解除してください。",
-    )
+    lang.t("exterior.united_lock_tip")
 }
 
 fn draw_united_lock_badge(ui: &mut egui::Ui, lang: UiLanguage) {
@@ -832,7 +790,7 @@ fn draw_united_lock_badge(ui: &mut egui::Ui, lang: UiLanguage) {
                 theme::GLASS_TEXT_DIM,
             );
             ui.label(
-                RichText::new(lang.pick("일체형 외벽 잠금", "United Locked", "一体型ロック"))
+                RichText::new(lang.t("exterior.united_locked_badge"))
                     .small()
                     .color(theme::GLASS_TEXT_DIM),
             );
@@ -855,45 +813,44 @@ fn draw_main_structure_card(
     let plot_size = ExteriorEntrance::plot_size_index(size);
     theme::section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        theme::section_header(
-            ui,
-            None,
-            lang.pick("기본 요소", "Basic Fixtures", "基本パーツ"),
-            |_| {},
-        );
+        theme::section_header(ui, None, lang.t("exterior.basic_fixtures_title"), |_| {});
         ui.add_space(theme::sp::XS + 1.0);
 
+        let roof_lbl = lang.t("exterior.part_roof");
+        let wall_lbl = lang.t("exterior.part_wall");
+        let win_lbl = lang.t("exterior.part_window");
+        let door_lbl = lang.t("exterior.part_door");
         let parts = [
             ExteriorPartRowSpec {
                 ext_kind: ExteriorFixtureKind::Roof,
                 slot_kind: FixtureSlotKind::Roof,
                 plot_size_filter: plot_size,
-                label: lang.pick("지붕", "Roof", "屋根"),
-                tooltip: lang.pick("지붕", "Roof", "屋根"),
+                label: roof_lbl,
+                tooltip: roof_lbl,
                 id_salt: "mp_ext_roof",
             },
             ExteriorPartRowSpec {
                 ext_kind: ExteriorFixtureKind::Wall,
                 slot_kind: FixtureSlotKind::ExteriorWall,
                 plot_size_filter: plot_size,
-                label: lang.pick("외벽", "Exterior Wall", "外壁"),
-                tooltip: lang.pick("외벽", "Exterior Wall", "外壁"),
+                label: wall_lbl,
+                tooltip: wall_lbl,
                 id_salt: "mp_ext_wall",
             },
             ExteriorPartRowSpec {
                 ext_kind: ExteriorFixtureKind::Window,
                 slot_kind: FixtureSlotKind::ExteriorWindow,
                 plot_size_filter: None,
-                label: lang.pick("창문", "Window", "窓"),
-                tooltip: lang.pick("창문", "Window", "窓"),
+                label: win_lbl,
+                tooltip: win_lbl,
                 id_salt: "mp_ext_window",
             },
             ExteriorPartRowSpec {
                 ext_kind: ExteriorFixtureKind::Door,
                 slot_kind: FixtureSlotKind::ExteriorDoor,
                 plot_size_filter: None,
-                label: lang.pick("문", "Door", "扉"),
-                tooltip: lang.pick("문", "Door", "扉"),
+                label: door_lbl,
+                tooltip: door_lbl,
                 id_salt: "mp_ext_door",
             },
         ];
@@ -923,45 +880,43 @@ fn draw_decor_and_fence_card(
     let lang = state.ui_lang;
     theme::section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        theme::section_header(
-            ui,
-            None,
-            lang.pick("추가 요소", "Optional Fixtures", "追加パーツ"),
-            |_| {},
-        );
+        theme::section_header(ui, None, lang.t("exterior.optional_fixtures_title"), |_| {});
         ui.add_space(theme::sp::XS + 1.0);
 
+        let roof_deco_lbl = lang.t("exterior.part_roof_decor");
+        let placard_lbl = lang.t("exterior.part_placard");
+        let fence_lbl = lang.t("exterior.part_fence");
         let parts = [
             ExteriorPartRowSpec {
                 ext_kind: ExteriorFixtureKind::RoofDecor,
                 slot_kind: FixtureSlotKind::RoofDeco,
                 plot_size_filter: None,
-                label: lang.pick("지붕 장식", "Roof Decoration", "屋根装飾"),
-                tooltip: lang.pick("지붕 장식", "Roof Decoration", "屋根装飾"),
+                label: roof_deco_lbl,
+                tooltip: roof_deco_lbl,
                 id_salt: "mp_ext_roof_deco",
             },
             ExteriorPartRowSpec {
                 ext_kind: ExteriorFixtureKind::WallDecor,
                 slot_kind: FixtureSlotKind::WallDeco,
                 plot_size_filter: None,
-                label: lang.pick("외벽 장식", "Wall Decor", "外壁装飾"),
-                tooltip: lang.pick("외벽 장식", "Exterior Wall Decoration", "外壁装飾"),
+                label: lang.t("exterior.part_wall_decor"),
+                tooltip: lang.t("exterior.part_wall_decor_tip"),
                 id_salt: "mp_ext_wall_deco",
             },
             ExteriorPartRowSpec {
                 ext_kind: ExteriorFixtureKind::Signboard,
                 slot_kind: FixtureSlotKind::Placard,
                 plot_size_filter: None,
-                label: lang.pick("간판", "Placard", "看板"),
-                tooltip: lang.pick("간판", "Placard", "看板"),
+                label: placard_lbl,
+                tooltip: placard_lbl,
                 id_salt: "mp_ext_signboard",
             },
             ExteriorPartRowSpec {
                 ext_kind: ExteriorFixtureKind::Fence,
                 slot_kind: FixtureSlotKind::Fence,
                 plot_size_filter: None,
-                label: lang.pick("담장", "Fence", "塀"),
-                tooltip: lang.pick("담장", "Fence", "塀"),
+                label: fence_lbl,
+                tooltip: fence_lbl,
                 id_salt: "mp_ext_fence",
             },
         ];
@@ -1093,11 +1048,7 @@ fn draw_united_exterior_picker_sized(
     let lang = state.ui_lang;
     let popup_id = ui.make_persistent_id(id_salt);
     let plot_size = ExteriorEntrance::plot_size_index(size);
-    let prompt_text = lang.pick(
-        "일체형 외벽 선택 적용...",
-        "Apply united exterior set...",
-        "一体型外装を選択適用...",
-    );
+    let prompt_text = lang.t("exterior.united_picker_prompt");
 
     let ctrl_h = theme::control_h(ui);
     let row_h = theme::row_h(ui);
@@ -1161,22 +1112,11 @@ fn show_united_popup_contents(
     ui.add(
         egui::TextEdit::singleline(search)
             .desired_width(230.0)
-            .hint_text(lang.pick(
-                "일체형 외벽 검색...",
-                "Search united exteriors...",
-                "一体型外装を検索...",
-            )),
+            .hint_text(lang.t("exterior.united_search_hint")),
     );
     ui.add_space(theme::sp::S);
     if ui
-        .selectable_label(
-            !has_active_united,
-            lang.pick(
-                "사용 안 함 (개별 외장)",
-                "None (Individual Parts)",
-                "解除 (個別外装)",
-            ),
-        )
+        .selectable_label(!has_active_united, lang.t("exterior.united_none_option"))
         .clicked()
     {
         ui.memory_mut(|m| m.close_popup());
@@ -1184,14 +1124,7 @@ fn show_united_popup_contents(
     }
 
     let Some(cat) = data.catalog else {
-        ui.colored_label(
-            GLASS_MUTED,
-            lang.pick(
-                "카탈로그 로딩 중...",
-                "Loading catalog...",
-                "カタログ読込中...",
-            ),
-        );
+        ui.colored_label(GLASS_MUTED, lang.t("exterior.loading_catalog"));
         return None;
     };
     let filtered = cached_filtered_fixture_indices(

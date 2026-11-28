@@ -246,11 +246,7 @@ impl EditorRuntime {
                 let lang = self.ui_state.ui_lang;
                 let name = action.label(lang);
                 let key = restored.display_label();
-                self.show_toast(match lang {
-                    UiLanguage::Ko => format!("'{name}' 단축키를 {key}(으)로 초기화했습니다."),
-                    UiLanguage::En => format!("Reset '{name}' shortcut to {key}."),
-                    UiLanguage::Ja => format!("「{name}」を {key} にリセットしました。"),
-                });
+                self.show_toast(lang.tf("cmd.keybind_reset", &[("name", name), ("key", &key)]));
             }
             EditorUiCommand::ClearKeyBinding(action) => {
                 env.settings.keybinds.clear_action(action);
@@ -258,21 +254,13 @@ impl EditorRuntime {
                 *env.settings_save_now = true;
                 let lang = self.ui_state.ui_lang;
                 let name = action.label(lang);
-                self.show_toast(match lang {
-                    UiLanguage::Ko => format!("'{name}' 단축키 할당을 해제했습니다."),
-                    UiLanguage::En => format!("Cleared shortcut for '{name}'."),
-                    UiLanguage::Ja => format!("「{name}」の割り当てを解除しました。"),
-                });
+                self.show_toast(lang.tf("cmd.keybind_cleared", &[("name", name)]));
             }
             EditorUiCommand::ResetAllKeyBindings => {
                 env.settings.keybinds.reset_all();
                 self.ui_state.keybinds = env.settings.keybinds.clone();
                 *env.settings_save_now = true;
-                self.show_toast(self.ui_state.ui_lang.pick(
-                    "모든 단축키를 기본값으로 복원했습니다.",
-                    "All shortcuts restored to defaults.",
-                    "すべてのショートカットを初期値に戻しました。",
-                ));
+                self.show_toast(self.ui_state.ui_lang.t("cmd.keybind_reset_all"));
             }
             EditorUiCommand::PickGameInstallDir => self.pick_game_install_dir(env),
             EditorUiCommand::PickExtraGameDir => self.pick_extra_game_dir(env),
@@ -385,11 +373,7 @@ impl EditorRuntime {
         ));
         *env.settings = defaults;
         *env.settings_save_now = true;
-        self.show_toast(resolved_lang.pick(
-            "설정이 기본값으로 복원되었습니다.",
-            "Settings restored to defaults.",
-            "設定を初期値に戻しました。",
-        ));
+        self.show_toast(resolved_lang.t("cmd.settings_reset"));
     }
 
     fn pick_game_install_dir(&mut self, env: &mut CommandDispatchEnv<'_>) {
@@ -404,11 +388,7 @@ impl EditorRuntime {
                     && self.ui_state.active_game_dir.is_dir())
                 .then_some(self.ui_state.active_game_dir.as_path())
             });
-        let title = lang.pick(
-            "FFXIV 게임 설치 폴더 선택 (game 또는 설치 루트)",
-            "Select FFXIV installation folder",
-            "FFXIV インストールフォルダーを選択",
-        );
+        let title = lang.t("cmd.game_dir_dialog_title");
         let Some(picked) = pick_folder_dialog(Some(env.hwnd), title, initial) else {
             return;
         };
@@ -418,63 +398,33 @@ impl EditorRuntime {
                 env.settings.onboarding_completed = true;
                 self.ui_state.configured_game_dir = Some(info.game_dir);
                 *env.settings_save_now = true;
-                self.show_toast(lang.pick(
-                    "게임 설치 경로가 저장되었습니다. 재시작 시 적용됩니다.",
-                    "Game installation path saved. Restart to apply.",
-                    "インストールフォルダーを保存しました。再起動後に適用されます。",
-                ));
+                self.show_toast(lang.t("cmd.game_dir_saved"));
             }
             Err(crate::game_path::GameDirError::PreDawntrail { version }) => {
                 let ver = version.as_deref().unwrap_or("unknown");
-                self.show_warning_toast(match lang {
-                    UiLanguage::Ko => {
-                        format!("7.x(황금의 유산) 이후 클라이언트만 지원합니다 (감지: {ver}).")
-                    }
-                    UiLanguage::En => {
-                        format!("FFXIV 7.x (Dawntrail) or newer is required (detected: {ver}).")
-                    }
-                    UiLanguage::Ja => {
-                        format!("FFXIV 7.x以降のみ対応しています（検出: {ver}）。")
-                    }
-                });
+                self.show_warning_toast(lang.tf("cmd.game_dir_pre_dawntrail", &[("ver", ver)]));
             }
             Err(_) => {
-                self.show_warning_toast(lang.pick(
-                    "sqpack 데이터를 찾을 수 없는 폴더입니다.",
-                    "Could not find FFXIV sqpack data in the selected folder.",
-                    "選択したフォルダーに sqpack データが見つかりません。",
-                ));
+                self.show_warning_toast(lang.t("cmd.game_dir_sqpack_missing"));
             }
         }
     }
 
     fn pick_extra_game_dir(&mut self, env: &mut CommandDispatchEnv<'_>) {
         let lang = self.ui_state.ui_lang;
-        let title = lang.pick(
-            "추가 언어 데이터를 불러올 FFXIV 클라이언트 폴더 선택",
-            "Select additional FFXIV client folder for language data",
-            "言語データを読み込むFFXIVクライアントを選択",
-        );
+        let title = lang.t("cmd.extra_game_dir_dialog_title");
         let Some(picked) = pick_folder_dialog(Some(env.hwnd), title, None) else {
             return;
         };
         let info = match crate::game_path::inspect_language_client_dir(&picked) {
             Ok(info) => info,
             Err(_) => {
-                self.show_warning_toast(lang.pick(
-                    "sqpack 데이터를 찾을 수 없는 폴더입니다.",
-                    "Could not find FFXIV sqpack data in the selected folder.",
-                    "選択したフォルダーに sqpack データが見つかりません。",
-                ));
+                self.show_warning_toast(lang.t("cmd.game_dir_sqpack_missing"));
                 return;
             }
         };
         if info.languages.is_empty() {
-            self.show_warning_toast(lang.pick(
-                "선택한 클라이언트에서 EXD 언어 데이터를 찾지 못했습니다.",
-                "No EXD language tables found in the selected client.",
-                "選択したクライアントにEXD言語データが見つかりません。",
-            ));
+            self.show_warning_toast(lang.t("cmd.extra_game_dir_no_exd"));
             return;
         }
         let same_as_primary = !self.ui_state.active_game_dir.as_os_str().is_empty()
@@ -485,19 +435,11 @@ impl EditorRuntime {
                 .iter()
                 .any(|(p, _)| crate::game_path::paths_same(p, &info.game_dir))
         {
-            self.show_warning_toast(lang.pick(
-                "이미 등록된 클라이언트 경로입니다.",
-                "That client folder is already registered.",
-                "すでに登録されているクライアントパスです。",
-            ));
+            self.show_warning_toast(lang.t("cmd.extra_game_dir_duplicate"));
             return;
         }
         let Some(pack) = crate::game_path::open_fast_sqpack(&info.game_dir) else {
-            self.show_warning_toast(lang.pick(
-                "언어 데이터 팩을 열지 못했습니다.",
-                "Failed to open language pack in that folder.",
-                "言語データパックを開けませんでした。",
-            ));
+            self.show_warning_toast(lang.t("cmd.extra_game_dir_open_failed"));
             return;
         };
         let langs_summary = crate::game_path::format_languages_summary(&info.languages);
@@ -511,13 +453,7 @@ impl EditorRuntime {
             env.assets.fast_sqpack(),
             env.settings.interface.game_language,
         );
-        self.show_toast(match lang {
-            UiLanguage::Ko => format!("추가 언어 클라이언트 등록 ({langs_summary}) · 목록 갱신 중"),
-            UiLanguage::En => {
-                format!("Added language client ({langs_summary}) · reloading catalog")
-            }
-            UiLanguage::Ja => format!("追加言語クライアントを登録 ({langs_summary}) ・再読込中"),
-        });
+        self.show_toast(lang.tf("cmd.extra_game_dir_added", &[("langs", &langs_summary)]));
     }
 
     fn remove_extra_game_dir(&mut self, path: &std::path::Path, env: &mut CommandDispatchEnv<'_>) {
@@ -534,11 +470,7 @@ impl EditorRuntime {
             env.assets.fast_sqpack(),
             env.settings.interface.game_language,
         );
-        self.show_toast(self.ui_state.ui_lang.pick(
-            "추가 언어 클라이언트를 제거했습니다.",
-            "Removed additional language client.",
-            "追加言語クライアントを削除しました。",
-        ));
+        self.show_toast(self.ui_state.ui_lang.t("cmd.extra_game_dir_removed"));
     }
 
     fn open_logs_folder(&mut self, hwnd: HWND) {
@@ -556,48 +488,28 @@ impl EditorRuntime {
         if opened.0 as isize <= 32 {
             tracing::warn!(target: "mirage_prism::editor::commands", operation = "open_log_folder",
                 shell_code = opened.0 as isize, "Could not open log folder");
-            self.show_warning_toast(self.ui_state.ui_lang.pick(
-                "로그 폴더를 열지 못했습니다.",
-                "Could not open the logs folder.",
-                "ログフォルダーを開けませんでした。",
-            ));
+            self.show_warning_toast(self.ui_state.ui_lang.t("cmd.open_logs_failed"));
         }
     }
 
     fn restart_app(&mut self, env: &mut CommandDispatchEnv<'_>) {
         let lang = self.ui_state.ui_lang;
         if self.session.is_dirty() {
-            self.show_warning_toast(lang.pick(
-                "저장되지 않은 변경 사항이 있습니다. 먼저 저장한 뒤 재시작해 주세요.",
-                "You have unsaved changes. Save your preset before restarting.",
-                "未保存の変更があります。保存してから再起動してください。",
-            ));
+            self.show_warning_toast(lang.t("cmd.restart_unsaved"));
             return;
         }
         if let Err(err) = crate::settings::save_settings(self.repo.root(), env.settings) {
             tracing::error!(target: "mirage_prism::editor::commands", operation = "settings_save_before_restart", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
-            self.show_warning_toast(lang.pick(
-                "설정을 저장하지 못해 재시작을 취소했습니다.",
-                "Failed to save settings before restarting.",
-                "設定の保存に失敗したため再起動を中止しました。",
-            ));
+            self.show_warning_toast(lang.t("cmd.restart_save_settings_failed"));
             return;
         }
         let Ok(exe) = std::env::current_exe() else {
-            self.show_warning_toast(lang.pick(
-                "실행 파일 경로를 확인하지 못했습니다.",
-                "Could not locate current executable to restart.",
-                "実行ファイルのパスを取得できませんでした。",
-            ));
+            self.show_warning_toast(lang.t("cmd.restart_exe_not_found"));
             return;
         };
         if let Err(err) = std::process::Command::new(exe).spawn() {
             tracing::error!(target: "mirage_prism::editor::commands", operation = "restart_spawn", os_error = err.raw_os_error(), "Editor operation failed");
-            self.show_warning_toast(lang.pick(
-                "새 프로세스를 실행하지 못했습니다. 직접 다시 실행해 주세요.",
-                "Failed to relaunch application. Please reopen manually.",
-                "再起動に失敗しました。手動で開き直してください。",
-            ));
+            self.show_warning_toast(lang.t("cmd.restart_spawn_failed"));
             return;
         }
         tracing::info!(target: "mirage_prism::editor::commands", operation = "restart_spawn", "Application restarting");
@@ -613,18 +525,10 @@ impl EditorRuntime {
         let lang = self.ui_state.ui_lang;
         match env.settings.keybinds.assign(action, combo) {
             crate::keybinds::RebindOutcome::RejectedModifierRequired => {
-                self.show_warning_toast(lang.pick(
-                    "카메라 이동은 보조 키 없이 단일 키만 지정할 수 있습니다.",
-                    "Camera movement must use a single key without modifiers.",
-                    "カメラ移動は修飾キーなしの単一キーのみ指定できます。",
-                ));
+                self.show_warning_toast(lang.t("cmd.keybind_camera_single_key"));
             }
             crate::keybinds::RebindOutcome::RejectedReserved => {
-                self.show_warning_toast(lang.pick(
-                    "이 키 조합은 시스템 예약 키라 지정할 수 없습니다.",
-                    "That key combination is reserved by the system.",
-                    "このキーはシステム予約のため指定できません。",
-                ));
+                self.show_warning_toast(lang.t("cmd.keybind_reserved"));
             }
             crate::keybinds::RebindOutcome::Bound {
                 combo: bound,
@@ -638,37 +542,24 @@ impl EditorRuntime {
                 let msg = match moved_from {
                     Some(other) => {
                         let other_name = other.label(lang);
-                        if swapped {
-                            match lang {
-                                UiLanguage::Ko => format!(
-                                    "'{target_name}' → {key} ('{other_name}'와 서로 교체됨)"
-                                ),
-                                UiLanguage::En => {
-                                    format!("'{target_name}' → {key} (swapped with '{other_name}')")
-                                }
-                                UiLanguage::Ja => format!(
-                                    "「{target_name}」→ {key}（「{other_name}」と入れ替え）"
-                                ),
-                            }
+                        let template = if swapped {
+                            "cmd.keybind_bound_swapped"
                         } else {
-                            match lang {
-                                UiLanguage::Ko => {
-                                    format!("'{target_name}' → {key} ('{other_name}' 할당 해제됨)")
-                                }
-                                UiLanguage::En => {
-                                    format!("'{target_name}' → {key} (unbound '{other_name}')")
-                                }
-                                UiLanguage::Ja => {
-                                    format!("「{target_name}」→ {key}（「{other_name}」を解除）")
-                                }
-                            }
-                        }
+                            "cmd.keybind_bound_unbound"
+                        };
+                        lang.tf(
+                            template,
+                            &[
+                                ("target", target_name),
+                                ("key", &key),
+                                ("other", other_name),
+                            ],
+                        )
                     }
-                    None => match lang {
-                        UiLanguage::Ko => format!("'{target_name}' → {key}"),
-                        UiLanguage::En => format!("'{target_name}' → {key}"),
-                        UiLanguage::Ja => format!("「{target_name}」→ {key}"),
-                    },
+                    None => lang.tf(
+                        "cmd.keybind_bound",
+                        &[("target", target_name), ("key", &key)],
+                    ),
                 };
                 self.show_toast(msg);
             }
@@ -689,11 +580,7 @@ impl EditorRuntime {
         }
         if let Err(err) = self.validate_placement_row(scope, catalog_id, item_id, env.assets) {
             tracing::error!(target: "mirage_prism::editor::commands", operation = "placement_validate", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
-            self.show_warning_toast(lang.pick(
-                "선택한 가구를 배치할 수 없습니다.",
-                "Cannot place the selected furniture.",
-                "選択した家具を配置できません。",
-            ));
+            self.show_warning_toast(lang.t("cmd.placement_invalid_furniture"));
             return;
         }
         self.placement_target = Some(PlacementTarget::Furniture {
@@ -778,17 +665,12 @@ impl EditorRuntime {
                             armed.name = updated.name.clone();
                         }
                         self.refresh_designs();
-                        let dn = &updated.name;
-                        let msg = match lang {
-                            UiLanguage::Ko => format!("디자인 이름 변경됨: '{dn}'"),
-                            UiLanguage::En => format!("Renamed design: '{dn}'"),
-                            UiLanguage::Ja => format!("デザイン名を変更: 「{dn}」"),
-                        };
-                        self.show_toast(msg);
+                        self.show_toast(lang.tf("cmd.design_renamed", &[("name", &updated.name)]));
                     }
                     Err(err) => {
-                        let lbl = lang.pick("이름 변경 실패", "Rename failed", "名前変更失敗");
-                        self.show_toast(format!("{lbl}: {err}"));
+                        self.show_toast(
+                            lang.tf("cmd.design_rename_failed", &[("error", &err.to_string())]),
+                        );
                     }
                 }
             }
@@ -802,15 +684,12 @@ impl EditorRuntime {
                         self.cancel_placement_ghost(env);
                     }
                     self.refresh_designs();
-                    self.show_toast(lang.pick(
-                        "디자인이 삭제되었습니다.",
-                        "Custom design deleted.",
-                        "デザインを削除しました。",
-                    ));
+                    self.show_toast(lang.t("cmd.design_deleted"));
                 }
                 Err(err) => {
-                    let lbl = lang.pick("삭제 실패", "Delete failed", "削除失敗");
-                    self.show_toast(format!("{lbl}: {err}"));
+                    self.show_toast(
+                        lang.tf("cmd.design_delete_failed", &[("error", &err.to_string())]),
+                    );
                 }
             },
             EditorUiCommand::ArmDesignGhost(id) => self.arm_design_ghost(id, env),
@@ -822,17 +701,12 @@ impl EditorRuntime {
         let lang = self.ui_state.ui_lang;
         let objects = self.selected_objects_in_scope();
         if objects.is_empty() {
-            self.show_toast(lang.pick(
-                "저장할 가구를 먼저 선택하세요.",
-                "Select furniture to save first.",
-                "保存する家具を先に選択してください。",
-            ));
+            self.show_toast(lang.t("cmd.design_select_to_save"));
             return;
         }
         let trimmed = name.trim();
         let clean_name = if trimmed.is_empty() {
-            lang.pick("조합 가구", "Custom Design", "カスタムデザイン")
-                .to_owned()
+            lang.t("cmd.design_default_name").to_owned()
         } else {
             trimmed.to_owned()
         };
@@ -843,18 +717,14 @@ impl EditorRuntime {
         {
             Ok(saved) => {
                 self.refresh_designs();
-                let n = saved.items.len();
-                let dn = &saved.name;
-                let msg = match lang {
-                    UiLanguage::Ko => format!("디자인 '{dn}' 저장됨 ({n}개)"),
-                    UiLanguage::En => format!("Saved design '{dn}' ({n} items)"),
-                    UiLanguage::Ja => format!("デザイン「{dn}」を保存 ({n}個)"),
-                };
-                self.show_toast(msg);
+                let count = saved.items.len().to_string();
+                self.show_toast(lang.tf(
+                    "cmd.design_saved",
+                    &[("name", &saved.name), ("count", &count)],
+                ));
             }
             Err(err) => {
-                let lbl = lang.pick("디자인 저장 실패", "Design save failed", "デザイン保存失敗");
-                self.show_toast(format!("{lbl}: {err}"));
+                self.show_toast(lang.tf("cmd.design_save_failed", &[("error", &err.to_string())]));
             }
         }
     }
@@ -863,11 +733,7 @@ impl EditorRuntime {
         let lang = self.ui_state.ui_lang;
         let objects = self.selected_objects_in_scope();
         if objects.is_empty() {
-            self.show_toast(lang.pick(
-                "덮어쓸 가구를 먼저 선택하세요.",
-                "Select furniture to overwrite first.",
-                "上書きする家具を先に選択してください。",
-            ));
+            self.show_toast(lang.t("cmd.design_select_to_overwrite"));
             return;
         }
         match self
@@ -884,18 +750,17 @@ impl EditorRuntime {
                         Some(PlacementTarget::Design(Box::new(updated.clone())));
                 }
                 self.refresh_designs();
-                let n = updated.items.len();
-                let dn = &updated.name;
-                let msg = match lang {
-                    UiLanguage::Ko => format!("디자인 '{dn}' 덮어쓰기 완료 ({n}개)"),
-                    UiLanguage::En => format!("Overwrote design '{dn}' ({n} items)"),
-                    UiLanguage::Ja => format!("デザイン「{dn}」を上書き ({n}個)"),
-                };
-                self.show_toast(msg);
+                let count = updated.items.len().to_string();
+                self.show_toast(lang.tf(
+                    "cmd.design_overwritten",
+                    &[("name", &updated.name), ("count", &count)],
+                ));
             }
             Err(err) => {
-                let lbl = lang.pick("덮어쓰기 실패", "Overwrite failed", "上書き失敗");
-                self.show_toast(format!("{lbl}: {err}"));
+                self.show_toast(lang.tf(
+                    "cmd.design_overwrite_failed",
+                    &[("error", &err.to_string())],
+                ));
             }
         }
     }
@@ -945,12 +810,7 @@ impl EditorRuntime {
                 );
             }
             Err(err) => {
-                let lbl = lang.pick(
-                    "디자인 불러오기 실패",
-                    "Design load failed",
-                    "デザイン読込失敗",
-                );
-                self.show_toast(format!("{lbl}: {err}"));
+                self.show_toast(lang.tf("cmd.design_load_failed", &[("error", &err.to_string())]));
             }
         }
     }
@@ -1059,8 +919,9 @@ impl EditorRuntime {
                 }
             }
             Err(err) => {
-                let lbl = lang.pick("저장 실패", "Save failed", "保存失敗");
-                self.show_warning_toast(format!("{lbl}: {err}"));
+                self.show_warning_toast(
+                    lang.tf("cmd.preset_save_failed", &[("error", &err.to_string())]),
+                );
             }
         }
     }
@@ -1072,16 +933,11 @@ impl EditorRuntime {
             .duplicate_with_catalog(id, None, self.catalog.as_deref(), now_unix)
         {
             Ok(dup) => {
-                let lbl = lang.pick("복제 완료", "Duplicated", "複製完了");
-                self.show_toast(format!("{lbl}: {}", dup.meta.name));
+                self.show_toast(lang.tf("cmd.preset_duplicated", &[("name", &dup.meta.name)]));
             }
             Err(err) => {
                 tracing::error!(target: "mirage_prism::editor::io", operation = "preset_duplicate", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
-                self.show_warning_toast(lang.pick(
-                    "프리셋을 복제하지 못했습니다.",
-                    "Failed to duplicate preset.",
-                    "プリセットを複製できませんでした。",
-                ));
+                self.show_warning_toast(lang.t("cmd.preset_duplicate_failed"));
             }
         }
     }
@@ -1091,16 +947,11 @@ impl EditorRuntime {
         match self.repo.soft_delete(id, now_unix) {
             Ok(entry) => {
                 self.ui_state.invalidate_trash_cache();
-                let lbl = lang.pick("휴지통으로 이동", "Moved to Trash", "ゴミ箱へ移動");
-                self.show_toast(format!("{lbl}: {}", entry.name));
+                self.show_toast(lang.tf("cmd.preset_moved_to_trash", &[("name", &entry.name)]));
             }
             Err(err) => {
                 tracing::error!(target: "mirage_prism::editor::io", operation = "preset_delete", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
-                self.show_warning_toast(lang.pick(
-                    "프리셋을 삭제하지 못했습니다.",
-                    "Failed to delete preset.",
-                    "プリセットを削除できませんでした。",
-                ));
+                self.show_warning_toast(lang.t("cmd.preset_delete_failed"));
             }
         }
     }
@@ -1115,16 +966,11 @@ impl EditorRuntime {
         ) {
             Ok(doc) => {
                 self.ui_state.invalidate_trash_cache();
-                let lbl = lang.pick("복원 완료", "Restored", "復元完了");
-                self.show_toast(format!("{lbl}: {}", doc.meta.name));
+                self.show_toast(lang.tf("cmd.trash_restored", &[("name", &doc.meta.name)]));
             }
             Err(err) => {
                 tracing::error!(target: "mirage_prism::editor::io", operation = "preset_restore", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
-                self.show_warning_toast(lang.pick(
-                    "휴지통에서 복원하지 못했습니다.",
-                    "Failed to restore from Trash.",
-                    "ゴミ箱から復元できませんでした。",
-                ));
+                self.show_warning_toast(lang.t("cmd.trash_restore_failed"));
             }
         }
     }
@@ -1134,19 +980,11 @@ impl EditorRuntime {
         match self.repo.purge_trash(size, file_name) {
             Ok(()) => {
                 self.ui_state.invalidate_trash_cache();
-                self.show_toast(lang.pick(
-                    "영구 삭제 완료",
-                    "Permanently deleted.",
-                    "完全に削除しました。",
-                ));
+                self.show_toast(lang.t("cmd.trash_purged"));
             }
             Err(err) => {
                 tracing::error!(target: "mirage_prism::editor::io", operation = "trash_purge", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
-                self.show_warning_toast(lang.pick(
-                    "영구 삭제하지 못했습니다.",
-                    "Failed to permanently delete.",
-                    "完全に削除できませんでした。",
-                ));
+                self.show_warning_toast(lang.t("cmd.trash_purge_failed"));
             }
         }
     }
@@ -1160,11 +998,7 @@ impl EditorRuntime {
             }
             Err(err) => {
                 tracing::error!(target: "mirage_prism::editor::io", operation = "trash_empty", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
-                self.show_warning_toast(lang.pick(
-                    "휴지통을 비우지 못했습니다.",
-                    "Failed to empty Trash.",
-                    "ゴミ箱を空にできませんでした。",
-                ));
+                self.show_warning_toast(lang.t("cmd.trash_empty_failed"));
             }
         }
     }
@@ -1172,11 +1006,7 @@ impl EditorRuntime {
     fn discard_recovery_now(&mut self, id: &PresetId) {
         if let Err(err) = self.repo.discard_recovery(id) {
             tracing::error!(target: "mirage_prism::editor::io", operation = "recovery_discard", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
-            self.show_warning_toast(self.ui_state.ui_lang.pick(
-                "복구본을 삭제하지 못했습니다.",
-                "Failed to discard recovery.",
-                "復旧データを破棄できませんでした。",
-            ));
+            self.show_warning_toast(self.ui_state.ui_lang.t("cmd.recovery_discard_failed"));
         } else {
             self.ui_state
                 .set_recovery_prompt(super::recovery::pending_prompt(&self.repo, id));
@@ -1206,19 +1036,11 @@ impl EditorRuntime {
                 if self.session.document.meta.id == *id {
                     self.session.document.meta.name = new_name;
                 }
-                self.show_toast(lang.pick(
-                    "프리셋 이름이 변경되었습니다.",
-                    "Preset renamed.",
-                    "プリセット名を変更しました。",
-                ));
+                self.show_toast(lang.t("cmd.preset_renamed"));
             }
             Err(err) => {
                 tracing::error!(target: "mirage_prism::editor::io", operation = "preset_rename", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
-                self.show_warning_toast(lang.pick(
-                    "프리셋 이름을 변경하지 못했습니다.",
-                    "Failed to rename preset.",
-                    "プリセット名を変更できませんでした。",
-                ));
+                self.show_warning_toast(lang.t("cmd.preset_rename_failed"));
             }
         }
     }
@@ -1251,11 +1073,7 @@ impl EditorRuntime {
             }
             Err(err) => {
                 tracing::error!(target: "mirage_prism::editor::io", operation = "preset_create", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
-                self.show_warning_toast(self.ui_state.ui_lang.pick(
-                    "새 프리셋을 만들지 못했습니다.",
-                    "Failed to create preset.",
-                    "プリセットを作成できませんでした。",
-                ));
+                self.show_warning_toast(self.ui_state.ui_lang.t("cmd.preset_create_failed"));
             }
         }
     }
@@ -1265,11 +1083,7 @@ impl EditorRuntime {
             Ok(path) => self.request_preset(&path, None, env),
             Err(err) => {
                 crate::logging::report_input_error("preset_open", &err);
-                self.show_warning_toast(self.ui_state.ui_lang.pick(
-                    "프리셋을 열지 못했습니다.",
-                    "Failed to open preset.",
-                    "プリセットを開けませんでした。",
-                ));
+                self.show_warning_toast(self.ui_state.ui_lang.t("cmd.preset_open_failed"));
             }
         }
     }
@@ -1277,18 +1091,10 @@ impl EditorRuntime {
     fn import_json_now(&mut self, now_unix: u64, env: &mut CommandDispatchEnv<'_>) {
         let lang = self.ui_state.ui_lang;
         let filters = [FileFilter {
-            label: lang.pick(
-                "하우징 레이아웃 JSON (*.json)",
-                "Housing Layout JSON (*.json)",
-                "ハウジングレイアウト JSON (*.json)",
-            ),
+            label: lang.t("cmd.import_json_filter"),
             pattern: "*.json;*.mprism.json",
         }];
-        let title = lang.pick(
-            "프리셋 / MakePlace JSON 가져오기",
-            "Import Preset / MakePlace JSON",
-            "プリセット / MakePlace JSON をインポート",
-        );
+        let title = lang.t("cmd.import_json_title");
         let Some(path) = open_file_dialog(Some(env.hwnd), title, &filters, None) else {
             return;
         };
@@ -1303,11 +1109,7 @@ impl EditorRuntime {
                     Ok(d) => d,
                     Err(err) => {
                         crate::logging::report_input_error("preset_export_read", &err);
-                        self.show_warning_toast(lang.pick(
-                            "내보낼 프리셋을 불러오지 못했습니다.",
-                            "Failed to load preset for export.",
-                            "エクスポートするプリセットを読み込めませんでした。",
-                        ));
+                        self.show_warning_toast(lang.t("cmd.export_json_load_failed"));
                         return;
                     }
                 }
@@ -1319,11 +1121,7 @@ impl EditorRuntime {
             label: "MakePlace / Mirage Prism JSON (*.json)",
             pattern: "*.json",
         }];
-        let title = lang.pick(
-            "프리셋 / MakePlace JSON 내보내기",
-            "Export Preset / MakePlace JSON",
-            "プリセット / MakePlace JSON をエクスポート",
-        );
+        let title = lang.t("cmd.export_json_title");
         let Some(dst) = save_file_dialog(
             Some(hwnd),
             title,
@@ -1340,16 +1138,12 @@ impl EditorRuntime {
         {
             Ok(()) => {
                 tracing::info!(target: "mirage_prism::editor::io", operation = "preset_export", "Preset exported");
-                let lbl = lang.pick("내보내기 완료", "Exported", "エクスポート完了");
-                self.show_toast(format!("{lbl}: {}", dst.display()));
+                let path = dst.display().to_string();
+                self.show_toast(lang.tf("cmd.export_json_done", &[("path", &path)]));
             }
             Err(err) => {
                 crate::logging::report_input_error("preset_export", &err);
-                self.show_warning_toast(lang.pick(
-                    "JSON을 내보내지 못했습니다.",
-                    "Failed to export JSON.",
-                    "JSON をエクスポートできませんでした。",
-                ));
+                self.show_warning_toast(lang.t("cmd.export_json_failed"));
             }
         }
     }
@@ -1368,7 +1162,7 @@ impl EditorRuntime {
         };
         let resolve_stain = |stain_id: u8| -> String {
             if stain_id == 0 {
-                return lang.pick("염색 없음", "None", "染色なし").to_owned();
+                return lang.t("cmd.shopping_stain_none").to_owned();
             }
             catalog
                 .as_deref()
@@ -1402,20 +1196,12 @@ impl EditorRuntime {
         };
         match std::fs::write(&dst, text) {
             Ok(()) => {
-                let lbl = lang.pick(
-                    "쇼핑 리스트 저장",
-                    "Saved shopping list",
-                    "買物リストを保存",
-                );
-                self.show_toast(format!("{lbl}: {}", dst.display()));
+                let path = dst.display().to_string();
+                self.show_toast(lang.tf("cmd.shopping_list_saved", &[("path", &path)]));
             }
             Err(err) => {
                 tracing::error!(target: "mirage_prism::editor::io", operation = "shopping_list_write", os_error = err.raw_os_error(), "Editor operation failed");
-                self.show_warning_toast(lang.pick(
-                    "쇼핑 리스트를 저장하지 못했습니다.",
-                    "Failed to save shopping list.",
-                    "買物リストを保存できませんでした。",
-                ));
+                self.show_warning_toast(lang.t("cmd.shopping_list_save_failed"));
             }
         }
     }
@@ -2208,11 +1994,11 @@ impl EditorRuntime {
     fn switch_active_scope(&mut self, scope: ZoneScope, env: &mut CommandDispatchEnv<'_>) {
         let size = self.session.document.shell.size;
         if scope == ZoneScope::Exterior && size.is_single_room() {
-            self.show_warning_toast(self.ui_state.ui_lang.pick(
-                "아파트 / 개인실에는 실외 마당이 없습니다.",
-                "Apartments and FC rooms have no outdoor yard.",
-                "アパルトメント・個室には庭がありません。",
-            ));
+            self.show_warning_toast(
+                self.ui_state
+                    .ui_lang
+                    .t("cmd.exterior_unavailable_single_room"),
+            );
             return;
         }
         if self.session.document.shell.active_scope == scope {
@@ -2440,120 +2226,69 @@ fn format_delete_toast(
     skipped: usize,
 ) -> Option<(String, bool)> {
     if deleted > 0 {
-        let mut msg = match lang {
-            UiLanguage::Ko => {
-                if undo_key.is_empty() {
-                    format!("{deleted}개 삭제됨")
-                } else {
-                    format!("{deleted}개 삭제됨 · {undo_key} 되돌리기")
-                }
-            }
-            UiLanguage::En => {
-                if undo_key.is_empty() {
-                    format!("Deleted {deleted} item(s)")
-                } else {
-                    format!("Deleted {deleted} item(s) · {undo_key} to undo")
-                }
-            }
-            UiLanguage::Ja => {
-                if undo_key.is_empty() {
-                    format!("{deleted}個削除")
-                } else {
-                    format!("{deleted}個削除 · {undo_key}で元に戻す")
-                }
-            }
+        let deleted_str = deleted.to_string();
+        let mut msg = if undo_key.is_empty() {
+            lang.tf("cmd.delete_done", &[("deleted", &deleted_str)])
+        } else {
+            lang.tf(
+                "cmd.delete_done_undo",
+                &[("deleted", &deleted_str), ("undo_key", undo_key)],
+            )
         };
         if skipped > 0 {
-            let suffix = match lang {
-                UiLanguage::Ko => format!(" (잠긴 {skipped}개 제외)"),
-                UiLanguage::En => format!(" ({skipped} locked skipped)"),
-                UiLanguage::Ja => format!(" (固定{skipped}個除外)"),
-            };
-            msg.push_str(&suffix);
+            let skipped_str = skipped.to_string();
+            msg.push(' ');
+            msg.push_str(&lang.tf("cmd.delete_skipped_suffix", &[("skipped", &skipped_str)]));
         }
         Some((msg, false))
     } else if skipped > 0 {
-        let msg = match lang {
-            UiLanguage::Ko => format!("잠긴 항목 {skipped}개는 삭제되지 않았습니다."),
-            UiLanguage::En => format!("{skipped} locked item(s) were not deleted."),
-            UiLanguage::Ja => format!("固定中の{skipped}件は削除されませんでした。"),
-        };
-        Some((msg, true))
+        let skipped_str = skipped.to_string();
+        Some((
+            lang.tf("cmd.delete_only_locked", &[("skipped", &skipped_str)]),
+            true,
+        ))
     } else {
         None
     }
 }
 
 pub(super) fn furniture_zone_changed_toast(lang: UiLanguage) -> &'static str {
-    lang.pick(
-        "가구를 선택한 영역이 바뀌었습니다.",
-        "Active zone changed; cannot place this furniture.",
-        "編集エリアが変更されたため、この家具を配置できません。",
-    )
+    lang.t("cmd.furniture_zone_changed")
 }
 
 pub(super) fn design_zone_mismatch_toast(lang: UiLanguage) -> &'static str {
-    lang.pick(
-        "현재 영역에서 이 디자인을 배치할 수 없습니다.",
-        "Cannot place this design in the current zone.",
-        "現在のエリアではこのデザインを配置できません。",
-    )
+    lang.t("cmd.design_zone_mismatch")
 }
 
 fn trash_emptied_toast(lang: UiLanguage, count: usize) -> String {
-    match lang {
-        UiLanguage::Ko => format!("휴지통 비움 ({count}개 삭제)"),
-        UiLanguage::En => format!("Emptied Trash ({count} deleted)"),
-        UiLanguage::Ja => format!("ゴミ箱を空にしました ({count}件削除)"),
-    }
+    let count = count.to_string();
+    lang.tf("cmd.trash_emptied", &[("count", &count)])
 }
 
 fn shopping_fallback_item_name(lang: UiLanguage, catalog_id: u16, item_id: u32) -> String {
-    match lang {
-        UiLanguage::Ko => format!("카탈로그 #{catalog_id} (아이템 {item_id})"),
-        UiLanguage::En => format!("Catalog #{catalog_id} (Item {item_id})"),
-        UiLanguage::Ja => format!("カタログ #{catalog_id} (アイテム {item_id})"),
-    }
+    let catalog_id = catalog_id.to_string();
+    let item_id = item_id.to_string();
+    lang.tf(
+        "cmd.shopping_fallback_item",
+        &[("catalog_id", &catalog_id), ("item_id", &item_id)],
+    )
 }
 
 fn shopping_fallback_stain_name(lang: UiLanguage, stain_id: u8) -> String {
-    match lang {
-        UiLanguage::Ko => format!("염료 #{stain_id}"),
-        UiLanguage::En => format!("Stain #{stain_id}"),
-        UiLanguage::Ja => format!("カララント #{stain_id}"),
-    }
+    let stain_id = stain_id.to_string();
+    lang.tf("cmd.shopping_fallback_stain", &[("stain_id", &stain_id)])
 }
 
 fn shopping_dialog_meta(
     lang: UiLanguage,
     format: ShoppingListFormat,
 ) -> (&'static str, &'static str, &'static str, &'static str) {
-    let title = lang.pick(
-        "쇼핑 리스트 내보내기",
-        "Export Shopping List",
-        "買物リストをエクスポート",
-    );
+    let title = lang.t("cmd.shopping_export_title");
     match format {
-        ShoppingListFormat::Csv => (
-            "csv",
-            lang.pick(
-                "CSV 쇼핑 리스트 (*.csv)",
-                "CSV Shopping List (*.csv)",
-                "CSV 買物リスト (*.csv)",
-            ),
-            "*.csv",
-            title,
-        ),
-        ShoppingListFormat::Markdown => (
-            "md",
-            lang.pick(
-                "Markdown 쇼핑 리스트 (*.md)",
-                "Markdown Shopping List (*.md)",
-                "Markdown 買物リスト (*.md)",
-            ),
-            "*.md",
-            title,
-        ),
+        ShoppingListFormat::Csv => ("csv", lang.t("cmd.shopping_filter_csv"), "*.csv", title),
+        ShoppingListFormat::Markdown => {
+            ("md", lang.t("cmd.shopping_filter_markdown"), "*.md", title)
+        }
     }
 }
 

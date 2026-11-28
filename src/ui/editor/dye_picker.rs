@@ -104,13 +104,13 @@ fn stain_display_name_cow(
         if let Some(entry) = catalog.and_then(|c| c.stain_by_id(0)) {
             return Cow::Borrowed(&entry.name);
         }
-        return Cow::Borrowed(lang.pick("염색 없음", "No Dye", "染色なし"));
+        return Cow::Borrowed(lang.t("dye.no_dye"));
     }
     if let Some(entry) = catalog.and_then(|c| c.stain_by_id(stain_id)) {
         return Cow::Borrowed(&entry.name);
     }
-    let fallback = lang.pick("염료", "Dye", "カララント");
-    Cow::Owned(format!("{fallback} #{stain_id}"))
+    let id_str = stain_id.to_string();
+    Cow::Owned(lang.tf("dye.fallback_id", &[("id", &id_str)]))
 }
 
 pub fn stain_display_name_for(
@@ -145,18 +145,10 @@ struct StainPopoverSpec<'a> {
 
 fn stain_trigger_tooltip(lang: UiLanguage, stain_id: u8, name: &str) -> String {
     if stain_id != 0 {
-        let hint = lang.pick(
-            "좌클릭: 염색 선택 · 우클릭: 염색 해제",
-            "Left-click: Pick dye · Right-click: Clear dye",
-            "左クリック: 染色選択 · 右クリック: 染色解除",
-        );
+        let hint = lang.t("dye.trigger_hint_clear");
         format!("{name} (#{stain_id}) — {hint}")
     } else {
-        let hint = lang.pick(
-            "좌클릭: 염색 선택",
-            "Left-click: Pick dye",
-            "左クリック: 染色選択",
-        );
+        let hint = lang.t("dye.trigger_hint_pick");
         format!("{name} — {hint}")
     }
 }
@@ -367,13 +359,13 @@ fn draw_dye_fav_context_menu(
                 let (icon, label, color) = if is_fav {
                     (
                         IconKind::Close,
-                        lang.pick("즐겨찾기에서 제거", "Remove Favorite", "お気に入り解除"),
+                        lang.t("dye.remove_favorite"),
                         theme::GLASS_MUTED,
                     )
                 } else {
                     (
                         IconKind::Star,
-                        lang.pick("즐겨찾기에 추가", "Add to Favorites", "お気に入り追加"),
+                        lang.t("dye.add_favorite"),
                         theme::GLASS_AMBER,
                     )
                 };
@@ -531,11 +523,7 @@ fn draw_dye_palette_contents(
             theme::apply_recessed_input_visuals(ui);
             ui.add(
                 egui::TextEdit::singleline(search)
-                    .hint_text(lang.pick(
-                        "염료 검색 (한글/영문/초성)",
-                        "Search dyes...",
-                        "カララントを検索...",
-                    ))
+                    .hint_text(lang.t("dye.search_hint"))
                     .desired_width(search_w),
             );
         });
@@ -545,7 +533,7 @@ fn draw_dye_palette_contents(
                 IconKind::Close,
                 ButtonTone::Ghost,
                 true,
-                lang.pick("검색어 지우기", "Clear search", "検索をクリア"),
+                lang.t("dye.clear_search"),
             )
             .clicked()
         {
@@ -561,7 +549,7 @@ fn draw_dye_palette_contents(
         IconKind::NoDye,
         &format!("{no_color_name} (0)"),
         theme::GLASS_MUTED,
-        lang.pick("염색 없음으로 초기화", "Reset to no dye", "染色なしに戻す"),
+        lang.t("dye.reset_no_dye_tip"),
     )
     .clicked()
     {
@@ -571,14 +559,7 @@ fn draw_dye_palette_contents(
 
     let Some(cat) = catalog else {
         ui.add_space(theme::sp::S);
-        ui.colored_label(
-            theme::GLASS_MUTED,
-            lang.pick(
-                "카탈로그 로딩 중...",
-                "Loading catalog...",
-                "カタログ読込中...",
-            ),
-        );
+        ui.colored_label(theme::GLASS_MUTED, lang.t("dye.loading_catalog"));
         return outcome;
     };
 
@@ -640,14 +621,7 @@ fn draw_palette_scroll_body(
         outcome.merge(draw_swatch_grid(ui, cat, &groups.others, true, grid_ctx));
     }
     if !any_shown {
-        ui.colored_label(
-            theme::GLASS_MUTED,
-            grid_ctx.lang.pick(
-                "일치하는 염료가 없습니다.",
-                "No matching dyes found.",
-                "一致するカララントがありません。",
-            ),
-        );
+        ui.colored_label(theme::GLASS_MUTED, grid_ctx.lang.t("dye.no_matches"));
     }
     outcome
 }
@@ -658,7 +632,7 @@ fn draw_favorites_header(ui: &mut egui::Ui, count: usize, lang: UiLanguage) {
         let icon_side = (active_body_font_size(ui) * 0.78).clamp(10.0, 14.0);
         let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(icon_side), egui::Sense::hover());
         paint_icon(ui.painter(), icon_rect, IconKind::Star, theme::GLASS_AMBER);
-        let fav_lbl = lang.pick("즐겨찾기", "Favorites", "お気に入り");
+        let fav_lbl = lang.t("dye.favorites");
         ui.label(
             RichText::new(format!("{fav_lbl} ({count})"))
                 .small()
@@ -858,13 +832,9 @@ fn show_instant_stain_tooltip(ui: &egui::Ui, stain: &StainEntry, is_fav: bool, l
                 );
             }
             ui.label(
-                RichText::new(lang.pick(
-                    "우클릭: 즐겨찾기",
-                    "Right-click: Favorite",
-                    "右クリック: お気に入り",
-                ))
-                .small()
-                .color(theme::GLASS_MUTED),
+                RichText::new(lang.t("dye.right_click_favorite"))
+                    .small()
+                    .color(theme::GLASS_MUTED),
             );
         });
     });

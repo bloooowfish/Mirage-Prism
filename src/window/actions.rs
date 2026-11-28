@@ -145,23 +145,17 @@ pub(super) fn apply(
                 let lang = state.editor.ui_state.ui_lang;
                 let is_exterior =
                     state.editor.session.active_scope() == crate::scene::ids::ZoneScope::Exterior;
+                let speed_str = format!("{speed_after:.1}");
                 let msg = if is_exterior {
                     let eff =
                         crate::renderer::camera::effective_camera_move_speed(speed_after, true);
-                    match lang {
-                        crate::i18n::UiLanguage::Ko => {
-                            format!("이동 속도 {speed_after:.1} (실외 {eff:.1})")
-                        }
-                        crate::i18n::UiLanguage::En => {
-                            format!("Move Speed {speed_after:.1} (Exterior {eff:.1})")
-                        }
-                        crate::i18n::UiLanguage::Ja => {
-                            format!("移動速度 {speed_after:.1} (屋外 {eff:.1})")
-                        }
-                    }
+                    let eff_str = format!("{eff:.1}");
+                    lang.tf(
+                        "actions.move_speed_exterior",
+                        &[("speed", &speed_str), ("effective", &eff_str)],
+                    )
                 } else {
-                    let lbl = lang.pick("이동 속도", "Move Speed", "移動速度");
-                    format!("{lbl} {speed_after:.1}")
+                    lang.tf("actions.move_speed", &[("speed", &speed_str)])
                 };
                 state.editor.show_toast(msg);
             }
@@ -821,17 +815,9 @@ fn apply_edit_tool_action(
             } else {
                 let lang = state.editor.ui_state.ui_lang;
                 let msg = if state.editor.session.snap.free_float {
-                    lang.pick(
-                        "자유부양 켜짐 (배치 시 적용)",
-                        "Free Float enabled (applies when placing)",
-                        "自由配置オン（配置時に適用）",
-                    )
+                    lang.t("actions.free_float_enabled")
                 } else {
-                    lang.pick(
-                        "표면스냅 켜짐 (배치 시 적용)",
-                        "Surface Snap enabled (applies when placing)",
-                        "表面スナップオン（配置時に適用）",
-                    )
+                    lang.t("actions.surface_snap_enabled")
                 };
                 state.editor.show_toast(msg);
             }

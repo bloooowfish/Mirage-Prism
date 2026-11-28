@@ -164,14 +164,15 @@ impl ShortcutGroup {
         Self::ViewSystem,
     ];
 
-    pub const fn label(self, lang: UiLanguage) -> &'static str {
-        match self {
-            Self::Camera => lang.pick("카메라 이동", "Camera Movement", "カメラ移動"),
-            Self::FileHistory => lang.pick("파일 · 작업", "File & History", "ファイル・履歴"),
-            Self::Panels => lang.pick("패널 열기/닫기", "Panels & Drawers", "パネル切替"),
-            Self::ToolsSnap => lang.pick("편집 · 스냅", "Tools & Snap", "編集・スナップ"),
-            Self::ViewSystem => lang.pick("보기 · 환경", "View & Atmosphere", "表示・環境"),
-        }
+    pub fn label(self, lang: UiLanguage) -> &'static str {
+        let key = match self {
+            Self::Camera => "shortcut.group.camera",
+            Self::FileHistory => "shortcut.group.file_history",
+            Self::Panels => "shortcut.group.panels",
+            Self::ToolsSnap => "shortcut.group.tools_snap",
+            Self::ViewSystem => "shortcut.group.view_system",
+        };
+        lang.t(key)
     }
 }
 
@@ -376,77 +377,52 @@ impl ShortcutAction {
         }
     }
 
-    pub const fn label(self, lang: UiLanguage) -> &'static str {
-        match self {
-            Self::CameraForward => lang.pick("앞으로 이동", "Move Forward", "前進"),
-            Self::CameraBackward => lang.pick("뒤로 이동", "Move Backward", "後退"),
-            Self::CameraLeft => lang.pick("왼쪽 이동", "Move Left", "左移動"),
-            Self::CameraRight => lang.pick("오른쪽 이동", "Move Right", "右移動"),
-            Self::CameraUp => lang.pick("위로 상승", "Move Up", "上昇"),
-            Self::CameraDown => lang.pick("아래로 하강", "Move Down", "下降"),
-            Self::NewPreset => lang.pick("새 프리셋", "New Preset", "新規プリセット"),
-            Self::OpenPresets => lang.pick("프리셋 열기", "Open Presets", "プリセットを開く"),
-            Self::SavePreset => lang.pick("프리셋 저장", "Save Preset", "プリセット保存"),
-            Self::SavePresetAs => lang.pick("다른 이름으로 저장", "Save Preset As", "別名で保存"),
-            Self::Undo => lang.pick("실행 취소", "Undo", "元に戻す"),
-            Self::Redo => lang.pick("다시 실행", "Redo", "やり直す"),
-            Self::CopySelection => lang.pick("선택 복사", "Copy Selection", "選択をコピー"),
-            Self::PasteSelection => lang.pick("붙여넣기", "Paste", "貼り付け"),
-            Self::SelectAll => lang.pick("전체 선택", "Select All", "すべて選択"),
-            Self::OpenSettings => lang.pick("설정 열기", "Open Settings", "設定を開く"),
-            Self::TogglePresetsDrawer => {
-                lang.pick("프리셋 서랍", "Presets Drawer", "プリセット管理")
-            }
-            Self::ToggleCatalogDrawer => {
-                lang.pick("가구 카탈로그", "Furniture Catalog", "家具カタログ")
-            }
-            Self::FocusCatalogSearch => lang.pick("카탈로그 검색", "Search Catalog", "家具検索"),
-            Self::ToggleOutlinerDrawer => lang.pick("배치 목록", "Outliner", "配置リスト"),
-            Self::ToggleFixturesDrawer => {
-                lang.pick("내·외장재", "Fixtures & Renovation", "内装・外装")
-            }
-            Self::ToggleRenderDrawer => lang.pick(
-                "씬 환경 · 조명",
-                "Atmosphere & Lighting",
-                "シーン環境・照明",
-            ),
-            Self::ToolToggleGizmo => {
-                lang.pick("기즈모 표시/숨기기", "Toggle Gizmo", "ギズモ表示切替")
-            }
-            Self::ToolMove => lang.pick("이동 기즈모", "Move Gizmo", "移動ギズモ"),
-            Self::ToolRotate => lang.pick("회전 기즈모", "Rotate Gizmo", "回転ギズモ"),
-            Self::ToggleCoordSpace => lang.pick(
-                "기즈모 이동 축 전환",
-                "Gizmo Axis (World/Item)",
-                "ギズモ移動軸切替",
-            ),
-            Self::ToggleGridSnap => lang.pick("격자 스냅 전환", "Toggle Grid Snap", "グリッド切替"),
-            Self::ToggleAngleSnap => {
-                lang.pick("각도 스냅 전환", "Toggle Angle Snap", "角度スナップ")
-            }
-            Self::ToggleFreeFloat => {
-                lang.pick("표면스냅/자유부양", "Surface/Free Float", "表面/自由配置")
-            }
-            Self::RotateCw => lang.pick("각도 회전 스텝", "Rotate Step", "回転ステップ"),
-            Self::FocusSelection => lang.pick("선택 가구 포커스", "Focus Selection", "選択へ移動"),
-            Self::DuplicateSelection => lang.pick("선택 복제", "Duplicate Selection", "選択を複製"),
-            Self::GroupSelection => lang.pick("그룹화", "Group Selection", "グループ化"),
-            Self::UngroupSelection => lang.pick("그룹 해제", "Ungroup", "グループ解除"),
-            Self::DeleteSelection => lang.pick("선택 삭제", "Delete Selection", "選択を削除"),
-            Self::ToggleUiMode => lang.pick("UI 숨기기/편집", "Toggle Edit HUD", "UI表示切替"),
-            Self::ToggleFullscreen => {
-                lang.pick("전체화면 전환", "Toggle Fullscreen", "フルスクリーン")
-            }
-            Self::CaptureScreenshot => {
-                lang.pick("스크린샷 촬영", "Take Screenshot", "スクリーンショット")
-            }
-            Self::ToggleAtmosphereLights => {
-                lang.pick("실내 창문/조명 전환", "Toggle Room Lights", "室内照明切替")
-            }
-            Self::CycleTimePreset => lang.pick("시간대 전환", "Cycle Time of Day", "時間帯切替"),
-            Self::TimeEarlier => lang.pick("시간 앞당기기", "Time Earlier", "時間を戻す"),
-            Self::TimeLater => lang.pick("시간 늦추기", "Time Later", "時間を進める"),
-        }
+    pub fn label(self, lang: UiLanguage) -> &'static str {
+        let key = match self {
+            Self::CameraForward => "shortcut.action.camera_forward",
+            Self::CameraBackward => "shortcut.action.camera_backward",
+            Self::CameraLeft => "shortcut.action.camera_left",
+            Self::CameraRight => "shortcut.action.camera_right",
+            Self::CameraUp => "shortcut.action.camera_up",
+            Self::CameraDown => "shortcut.action.camera_down",
+            Self::NewPreset => "shortcut.action.new_preset",
+            Self::OpenPresets => "shortcut.action.open_presets",
+            Self::SavePreset => "shortcut.action.save_preset",
+            Self::SavePresetAs => "shortcut.action.save_preset_as",
+            Self::Undo => "shortcut.action.undo",
+            Self::Redo => "shortcut.action.redo",
+            Self::CopySelection => "shortcut.action.copy_selection",
+            Self::PasteSelection => "shortcut.action.paste_selection",
+            Self::SelectAll => "shortcut.action.select_all",
+            Self::OpenSettings => "shortcut.action.open_settings",
+            Self::TogglePresetsDrawer => "shortcut.action.toggle_presets_drawer",
+            Self::ToggleCatalogDrawer => "shortcut.action.toggle_catalog_drawer",
+            Self::FocusCatalogSearch => "shortcut.action.focus_catalog_search",
+            Self::ToggleOutlinerDrawer => "shortcut.action.toggle_outliner_drawer",
+            Self::ToggleFixturesDrawer => "shortcut.action.toggle_fixtures_drawer",
+            Self::ToggleRenderDrawer => "shortcut.action.toggle_render_drawer",
+            Self::ToolToggleGizmo => "shortcut.action.tool_toggle_gizmo",
+            Self::ToolMove => "shortcut.action.tool_move",
+            Self::ToolRotate => "shortcut.action.tool_rotate",
+            Self::ToggleCoordSpace => "shortcut.action.toggle_coord_space",
+            Self::ToggleGridSnap => "shortcut.action.toggle_grid_snap",
+            Self::ToggleAngleSnap => "shortcut.action.toggle_angle_snap",
+            Self::ToggleFreeFloat => "shortcut.action.toggle_free_float",
+            Self::RotateCw => "shortcut.action.rotate_cw",
+            Self::FocusSelection => "shortcut.action.focus_selection",
+            Self::DuplicateSelection => "shortcut.action.duplicate_selection",
+            Self::GroupSelection => "shortcut.action.group_selection",
+            Self::UngroupSelection => "shortcut.action.ungroup_selection",
+            Self::DeleteSelection => "shortcut.action.delete_selection",
+            Self::ToggleUiMode => "shortcut.action.toggle_ui_mode",
+            Self::ToggleFullscreen => "shortcut.action.toggle_fullscreen",
+            Self::CaptureScreenshot => "shortcut.action.capture_screenshot",
+            Self::ToggleAtmosphereLights => "shortcut.action.toggle_atmosphere_lights",
+            Self::CycleTimePreset => "shortcut.action.cycle_time_preset",
+            Self::TimeEarlier => "shortcut.action.time_earlier",
+            Self::TimeLater => "shortcut.action.time_later",
+        };
+        lang.t(key)
     }
 }
 

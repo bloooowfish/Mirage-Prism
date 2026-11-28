@@ -275,11 +275,7 @@ pub fn run_onboarding(settings: &mut AppSettings, presets_root: &Path) -> Result
         if state.browse_requested {
             state.browse_requested = false;
             let initial = PathBuf::from(state.path_text.trim());
-            let title = state.ui_lang.pick(
-                "FFXIV 게임 설치 폴더 선택 (game 또는 설치 루트)",
-                "Select FFXIV installation folder",
-                "FFXIV インストールフォルダーを選択",
-            );
+            let title = state.ui_lang.t("onboarding.browse_game_dir_title");
             if let Some(picked) = pick_folder_dialog(
                 Some(window.hwnd),
                 title,
@@ -293,11 +289,7 @@ pub fn run_onboarding(settings: &mut AppSettings, presets_root: &Path) -> Result
         }
         if state.add_extra_requested {
             state.add_extra_requested = false;
-            let title = state.ui_lang.pick(
-                "추가 언어 데이터를 불러올 FFXIV 클라이언트 폴더 선택",
-                "Select additional FFXIV client folder for language data",
-                "言語データを読み込むFFXIVクライアントを選択",
-            );
+            let title = state.ui_lang.t("onboarding.browse_extra_dir_title");
             if let Some(picked) = pick_folder_dialog(Some(window.hwnd), title, None)
                 && let Ok(info) = inspect_language_client_dir(&picked)
             {
@@ -458,25 +450,17 @@ fn draw_onboarding_ui(ctx: &egui::Context, state: &mut OnboardingState) {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.label(
-                        RichText::new(lang.pick(
-                            "Mirage Prism 초기 설정",
-                            "Mirage Prism Setup",
-                            "Mirage Prism 初期設定",
-                        ))
-                        .font(FontId::proportional(20.0))
-                        .strong()
-                        .color(GLASS_TEXT),
+                        RichText::new(lang.t("onboarding.title"))
+                            .font(FontId::proportional(20.0))
+                            .strong()
+                            .color(GLASS_TEXT),
                     );
                     ui.add_space(sp::XS);
                     ui.add(
                         egui::Label::new(
-                            RichText::new(lang.pick(
-                                "사용할 언어와 FFXIV 클라이언트 설치 경로, 기본 그래픽 품질을 선택해 주세요.",
-                                "Choose your interface language, FFXIV installation path, and default graphics preset.",
-                                "表示言語、FFXIVクライアントのインストール先、および画質プリセットを設定します。",
-                            ))
-                            .small()
-                            .color(GLASS_MUTED),
+                            RichText::new(lang.t("onboarding.subtitle"))
+                                .small()
+                                .color(GLASS_MUTED),
                         )
                         .wrap(),
                     );
@@ -496,7 +480,7 @@ fn draw_onboarding_ui(ctx: &egui::Context, state: &mut OnboardingState) {
                 let can_start = state.validation.is_ok();
                 if theme::toned_button(
                     ui,
-                    lang.pick("시작하기", "Start", "始める"),
+                    lang.t("onboarding.start"),
                     ButtonTone::Primary,
                     false,
                     can_start,
@@ -507,7 +491,7 @@ fn draw_onboarding_ui(ctx: &egui::Context, state: &mut OnboardingState) {
                 }
                 if theme::toned_button(
                     ui,
-                    lang.pick("종료", "Exit", "終了"),
+                    lang.t("onboarding.exit"),
                     ButtonTone::Ghost,
                     false,
                     true,
@@ -524,23 +508,30 @@ fn draw_language_section(ui: &mut egui::Ui, state: &mut OnboardingState) {
     let lang = state.ui_lang;
     theme::section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        theme::section_header(
-            ui,
-            None,
-            lang.pick(
-                "인터페이스 언어",
-                "Interface Language",
-                "インターフェース言語",
-            ),
-            |_| {},
-        );
+        theme::section_header(ui, None, lang.t("onboarding.section_language"), |_| {});
         ui.add_space(sp::S);
-        let choices = [
-            (UiLanguage::Ko, UiLanguage::Ko.display_label(), ""),
-            (UiLanguage::En, UiLanguage::En.display_label(), ""),
-            (UiLanguage::Ja, UiLanguage::Ja.display_label(), ""),
-        ];
-        theme::segmented(ui, &mut state.ui_lang, &choices);
+        let langs = UiLanguage::available_languages();
+        if langs.len() <= 5 {
+            let choices: Vec<(UiLanguage, &str, &str)> = langs
+                .into_iter()
+                .map(|candidate| (candidate, candidate.display_label(), ""))
+                .collect();
+            theme::segmented(ui, &mut state.ui_lang, &choices);
+        } else {
+            let combo_w = ui.available_width().clamp(200.0, 320.0);
+            egui::ComboBox::from_id_salt("mp_onboard_ui_lang")
+                .width(combo_w)
+                .selected_text(state.ui_lang.display_label())
+                .show_ui(ui, |ui| {
+                    for candidate in langs {
+                        ui.selectable_value(
+                            &mut state.ui_lang,
+                            candidate,
+                            candidate.display_label(),
+                        );
+                    }
+                });
+        }
     });
 }
 
@@ -548,27 +539,14 @@ fn draw_path_section(ui: &mut egui::Ui, state: &mut OnboardingState) {
     let lang = state.ui_lang;
     theme::section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        theme::section_header(
-            ui,
-            None,
-            lang.pick(
-                "FFXIV 게임 설치 경로",
-                "FFXIV Installation Folder",
-                "FFXIV インストールフォルダー",
-            ),
-            |_| {},
-        );
+        theme::section_header(ui, None, lang.t("onboarding.section_game_path"), |_| {});
         ui.add_space(sp::S);
 
         if !state.detected.is_empty() {
             ui.label(
-                RichText::new(lang.pick(
-                    "자동 감지된 클라이언트:",
-                    "Detected installations:",
-                    "検出されたクライアント:",
-                ))
-                .small()
-                .color(GLASS_MUTED),
+                RichText::new(lang.t("onboarding.detected_clients"))
+                    .small()
+                    .color(GLASS_MUTED),
             );
             ui.add_space(sp::XS);
             for info in state.detected.clone() {
@@ -588,7 +566,7 @@ fn draw_path_section(ui: &mut egui::Ui, state: &mut OnboardingState) {
 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = sp::S;
-            let btn_lbl = lang.pick("폴더 찾아보기...", "Browse...", "参照...");
+            let btn_lbl = lang.t("onboarding.browse");
             let btn_w = 112.0;
             let edit_w = (ui.available_width() - btn_w - sp::S).max(120.0);
             let resp = ui
@@ -614,13 +592,10 @@ fn draw_path_section(ui: &mut egui::Ui, state: &mut OnboardingState) {
             Ok(info) => {
                 let ver = info.version.as_deref().unwrap_or("7.x");
                 let langs = format_languages_summary(&info.languages);
-                let msg = match lang {
-                    UiLanguage::Ko => {
-                        format!("확인됨 · 버전 {ver} · 지원 데이터 언어: {langs}")
-                    }
-                    UiLanguage::En => format!("Verified · Version {ver} · Client languages: {langs}"),
-                    UiLanguage::Ja => format!("確認済み · バージョン {ver} · 対応言語: {langs}"),
-                };
+                let msg = lang.tf(
+                    "onboarding.path_verified",
+                    &[("version", ver), ("langs", &langs)],
+                );
                 ui.add(
                     egui::Label::new(RichText::new(msg).small().color(GLASS_OK)).wrap(),
                 );
@@ -628,13 +603,9 @@ fn draw_path_section(ui: &mut egui::Ui, state: &mut OnboardingState) {
             Err(GameDirError::MissingDirectory) => {
                 ui.add(
                     egui::Label::new(
-                        RichText::new(lang.pick(
-                            "유효한 폴더를 선택해 주세요.",
-                            "Please select an existing FFXIV folder.",
-                            "存在するFFXIVフォルダーを選択してください。",
-                        ))
-                        .small()
-                        .color(GLASS_DANGER_TEXT),
+                        RichText::new(lang.t("onboarding.error_missing_dir"))
+                            .small()
+                            .color(GLASS_DANGER_TEXT),
                     )
                     .wrap(),
                 );
@@ -642,30 +613,16 @@ fn draw_path_section(ui: &mut egui::Ui, state: &mut OnboardingState) {
             Err(GameDirError::MissingSqPack) => {
                 ui.add(
                     egui::Label::new(
-                        RichText::new(lang.pick(
-                            "sqpack 데이터를 찾을 수 없습니다. `game` 폴더 또는 상위 설치 폴더를 지정해 주세요.",
-                            "Could not find sqpack data. Select the `game` folder or the installation root folder.",
-                            "sqpackデータが見つかりません。`game`フォルダーまたはインストール先を選択してください。",
-                        ))
-                        .small()
-                        .color(GLASS_DANGER_TEXT),
+                        RichText::new(lang.t("onboarding.error_missing_sqpack"))
+                            .small()
+                            .color(GLASS_DANGER_TEXT),
                     )
                     .wrap(),
                 );
             }
             Err(GameDirError::PreDawntrail { version }) => {
                 let ver_str = version.as_deref().unwrap_or("unknown");
-                let msg = match lang {
-                    UiLanguage::Ko => format!(
-                        "7.x(황금의 유산) 이후 클라이언트만 지원합니다 (감지된 버전: {ver_str})."
-                    ),
-                    UiLanguage::En => {
-                        format!("FFXIV 7.x (Dawntrail) or newer is required (detected: {ver_str}).")
-                    }
-                    UiLanguage::Ja => {
-                        format!("FFXIV 7.x（黄金のレガシー）以降のみ対応しています（検出: {ver_str}）。")
-                    }
-                };
+                let msg = lang.tf("onboarding.error_pre_dawntrail", &[("version", ver_str)]);
                 ui.add(
                     egui::Label::new(RichText::new(msg).small().color(GLASS_DANGER_TEXT)).wrap(),
                 );
@@ -676,11 +633,7 @@ fn draw_path_section(ui: &mut egui::Ui, state: &mut OnboardingState) {
         draw_extra_paths_section(ui, state, lang);
 
         ui.add_space(sp::S);
-        let baseline_note = lang.pick(
-            "클라이언트 차이에 따라 누락된 가구 등은 플레이스홀더로 표시됩니다.",
-            "Furnishings missing due to client differences are displayed as placeholders.",
-            "クライアントの違いにより存在しない調度品などはプレースホルダーとして表示されます。",
-        );
+        let baseline_note = lang.t("onboarding.placeholder_note");
         ui.add(
             egui::Label::new(RichText::new(baseline_note).small().color(GLASS_MUTED)).wrap(),
         );
@@ -692,18 +645,14 @@ fn draw_extra_paths_section(ui: &mut egui::Ui, state: &mut OnboardingState, lang
     ui.add_space(sp::S);
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(lang.pick(
-                "추가 언어 데이터 클라이언트 (선택)",
-                "Additional Language Clients (Optional)",
-                "追加言語データクライアント（任意）",
-            ))
-            .small()
-            .color(GLASS_TEXT),
+            RichText::new(lang.t("onboarding.extra_clients_title"))
+                .small()
+                .color(GLASS_TEXT),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if theme::toned_button(
                 ui,
-                lang.pick("경로 추가...", "Add...", "パス追加..."),
+                lang.t("onboarding.extra_clients_add"),
                 ButtonTone::Secondary,
                 false,
                 true,
@@ -747,7 +696,7 @@ fn draw_extra_paths_section(ui: &mut egui::Ui, state: &mut OnboardingState, lang
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if theme::toned_button(
                     ui,
-                    lang.pick("제거", "Remove", "削除"),
+                    lang.t("onboarding.extra_clients_remove"),
                     ButtonTone::Ghost,
                     false,
                     true,
@@ -768,11 +717,7 @@ fn draw_preset_section(ui: &mut egui::Ui, state: &mut OnboardingState) {
         theme::section_header(
             ui,
             None,
-            lang.pick(
-                "그래픽 간단 설정",
-                "Graphics Presets",
-                "グラフィック設定プリセット",
-            ),
+            lang.t("onboarding.section_graphics_presets"),
             |_| {},
         );
         ui.add_space(sp::S);

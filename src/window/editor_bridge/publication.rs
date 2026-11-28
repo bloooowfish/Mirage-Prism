@@ -12,26 +12,14 @@ use anyhow::Result;
 use std::time::{Duration, Instant};
 
 pub(in crate::window) fn restoring_scene_title(lang: UiLanguage) -> &'static str {
-    lang.pick(
-        "Mirage Prism — 마지막 확정 씬 복구 중",
-        "Mirage Prism — restoring the last confirmed scene",
-        "Mirage Prism — 最後に確定したシーンを復元中",
-    )
+    lang.t("publish.restoring_scene_title")
 }
 
 fn restore_confirmed_scene_toast(lang: UiLanguage, restored_immediately: bool) -> &'static str {
     if restored_immediately {
-        lang.pick(
-            "씬 업데이트에 실패하여 마지막 확정 씬으로 되돌렸습니다.",
-            "Scene update failed; restored the last confirmed scene.",
-            "シーンの更新に失敗したため、最後に確定したシーンに戻しました。",
-        )
+        lang.t("publish.scene_update_failed_restored")
     } else {
-        lang.pick(
-            "씬 업데이트에 실패했습니다. 마지막 확정 씬을 복원하는 중...",
-            "Scene update failed. Restoring the last confirmed scene...",
-            "シーンの更新に失敗しました。最後に確定したシーンを復元中...",
-        )
+        lang.t("publish.scene_update_failed_restoring")
     }
 }
 
@@ -55,11 +43,7 @@ impl EditorRuntime {
             Ok(deltas) => deltas,
             Err(error) => {
                 tracing::warn!(target: "mirage_prism::editor::commands", error_kind = crate::logging::error_kind(&error), "Edit rejected");
-                self.show_warning_toast(self.ui_state.ui_lang.pick(
-                    "편집을 적용하지 못했습니다.",
-                    "Could not apply edit.",
-                    "編集を適用できませんでした。",
-                ));
+                self.show_warning_toast(self.ui_state.ui_lang.t("publish.edit_apply_failed"));
                 return false;
             }
         };
@@ -100,11 +84,7 @@ impl EditorRuntime {
             let mut session = self.session.clone();
             if let Err(err) = session.set_atmosphere(next, merge, self.now_ms()) {
                 tracing::warn!(target: "mirage_prism::editor::commands", error_kind = crate::logging::error_kind(&err), "Atmosphere edit failed");
-                self.show_warning_toast(self.ui_state.ui_lang.pick(
-                    "환경 설정을 변경하지 못했습니다.",
-                    "Atmosphere edit failed.",
-                    "環境設定を変更できませんでした。",
-                ));
+                self.show_warning_toast(self.ui_state.ui_lang.t("publish.atmosphere_edit_failed"));
                 return false;
             }
             proposed = Some(session);
@@ -137,11 +117,7 @@ impl EditorRuntime {
             self.device_lost(error);
         } else {
             tracing::warn!(target: "mirage_prism::editor::commands", error_kind = crate::logging::error_kind(&error), "Scene update failed");
-            self.show_warning_toast(self.ui_state.ui_lang.pick(
-                "씬 업데이트에 실패했습니다.",
-                "Scene update failed.",
-                "シーンの更新に失敗しました。",
-            ));
+            self.show_warning_toast(self.ui_state.ui_lang.t("publish.scene_update_failed"));
         }
     }
 
@@ -189,19 +165,13 @@ impl EditorRuntime {
             Ok(()) => {
                 tracing::info!(target: "mirage_prism::renderer::recovery", elapsed_ms = started.elapsed().as_millis() as u64, "Confirmed scene restored");
                 self.recovery = None;
-                self.show_toast(self.ui_state.ui_lang.pick(
-                    "마지막 확정 씬을 복구했습니다.",
-                    "Restored the last confirmed scene.",
-                    "最後に確定したシーンを復元しました。",
-                ));
+                self.show_toast(self.ui_state.ui_lang.t("publish.confirmed_scene_restored"));
             }
             Err(err) => {
                 self.schedule_recovery(&err, now + Duration::from_secs(2));
-                self.show_warning_toast(self.ui_state.ui_lang.pick(
-                    "마지막 확정 씬 복원을 다시 시도하는 중...",
-                    "Waiting to restore the confirmed scene...",
-                    "確定済みシーンの復元を再試行しています...",
-                ));
+                self.show_warning_toast(
+                    self.ui_state.ui_lang.t("publish.confirmed_scene_retrying"),
+                );
             }
         }
     }
@@ -242,11 +212,11 @@ impl EditorRuntime {
         self.restore_gesture_checkpoint();
         let now = Instant::now();
         self.start_device_replacement(loss, &error, now, now);
-        self.show_warning_toast(self.ui_state.ui_lang.pick(
-            "그래픽 장치를 사용할 수 없습니다. 복구를 시도합니다.",
-            "Graphics device unavailable. Attempting recovery.",
-            "グラフィックスデバイスを利用できません。復元を試行します。",
-        ));
+        self.show_warning_toast(
+            self.ui_state
+                .ui_lang
+                .t("publish.device_unavailable_recovering"),
+        );
     }
 
     pub(super) fn begin_transform(

@@ -284,14 +284,14 @@ fn ui_and_game_language_win32_lang_id_mapping() {
         [UiLanguage::Ko, UiLanguage::En, UiLanguage::Ja]
     );
     let meta = [
-        (UiLanguage::Ko, "ko", "한국어", "한"),
-        (UiLanguage::En, "en", "English", "en"),
-        (UiLanguage::Ja, "ja", "日本語", "日"),
+        (UiLanguage::Ko, "ko", "한국어", "안개빛 마을"),
+        (UiLanguage::En, "en", "English", "Mist"),
+        (UiLanguage::Ja, "ja", "日本語", "ミスト・ヴィレッジ"),
     ];
-    for (lang, code, label, picked) in meta {
+    for (lang, code, label, expected_mist) in meta {
         assert_eq!(lang.code(), code);
         assert_eq!(lang.display_label(), label);
-        assert_eq!(lang.pick("한", "en", "日"), picked);
+        assert_eq!(lang.t("district.mist"), expected_mist);
         let json = serde_json::to_string(&lang).expect("serialize UiLanguage");
         let back: UiLanguage = serde_json::from_str(&json).expect("deserialize UiLanguage");
         assert_eq!(back, lang);

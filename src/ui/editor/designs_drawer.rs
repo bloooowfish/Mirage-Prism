@@ -59,18 +59,14 @@ pub fn draw_designs_drawer(
         theme::VScroll::new("mp_designs_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let clear_lbl = lang.pick("검색 초기화", "Clear Search", "検索をクリア");
+                let clear_lbl = lang.t("designs.clear_search");
                 let clicked = ui
                     .scope(|ui| {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
                         theme::empty_state(
                             ui,
                             IconKind::Search,
-                            lang.pick(
-                                "검색 조건과 일치하는 디자인이 없습니다.",
-                                "No custom designs match your search.",
-                                "検索条件に一致するデザインがありません。",
-                            ),
+                            lang.t("designs.empty_search"),
                             Some(clear_lbl),
                         )
                     })
@@ -143,17 +139,10 @@ fn draw_designs_toolbar(
 ) {
     let lang = state.ui_lang;
     let avail_w = ui.available_width().max(200.0);
-    let save_lbl = match lang {
-        UiLanguage::Ko => format!("선택 저장 ({sel_count}개)"),
-        UiLanguage::En => format!("Save Selection ({sel_count})"),
-        UiLanguage::Ja => format!("選択を保存 ({sel_count}個)"),
-    };
-    let name_hint = lang.pick(
-        "디자인 이름 입력...",
-        "Design name...",
-        "デザイン名を入力...",
-    );
-    let search_hint = lang.pick("디자인 검색...", "Search designs...", "デザイン検索...");
+    let sel_count_str = sel_count.to_string();
+    let save_lbl = lang.tf("designs.save_selection", &[("count", &sel_count_str)]);
+    let name_hint = lang.t("designs.name_hint");
+    let search_hint = lang.t("designs.search_hint");
     let ctrl_h = theme::control_h(ui);
     let btn_font = ui
         .style()
@@ -254,17 +243,9 @@ fn draw_save_selection_button(
     lang: UiLanguage,
 ) -> egui::Response {
     let tip = if enabled {
-        lang.pick(
-            "현재 씬에서 선택한 가구 조합을 새 디자인으로 저장",
-            "Save currently selected furniture as a reusable custom design",
-            "現在選択中の家具の組み合わせを新しいデザインとして保存",
-        )
+        lang.t("designs.save_selection_tip")
     } else {
-        lang.pick(
-            "씬에서 가구를 1개 이상 선택하면 저장할 수 있습니다.",
-            "Select at least 1 furniture item in the scene to save.",
-            "シーンで家具を1つ以上選択すると保存できます。",
-        )
+        lang.t("designs.save_selection_disabled_tip")
     };
     let resp = theme::toned_button(ui, label, ButtonTone::Primary, false, enabled);
     if enabled {
@@ -275,11 +256,7 @@ fn draw_save_selection_button(
 }
 
 fn draw_designs_empty_state(ui: &mut egui::Ui, lang: UiLanguage) {
-    let msg = lang.pick(
-        "저장된 디자인이 없습니다.\n가구를 선택한 뒤 저장하세요.",
-        "No custom designs yet.\nSelect furniture to save.",
-        "デザインがありません。\n家具を選択して保存できます。",
-    );
+    let msg = lang.t("designs.empty_none");
     ui.scope(|ui| {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
         theme::empty_state(ui, IconKind::Designs, msg, None);
@@ -357,11 +334,8 @@ fn draw_design_preview_row(
     lang: UiLanguage,
     data: &mut EditorUiContext<'_>,
 ) {
-    let badge = match lang {
-        UiLanguage::Ko => format!("{}개 · 그룹", summary.item_count),
-        UiLanguage::En => format!("{} · Group", summary.item_count),
-        UiLanguage::Ja => format!("{}個・グループ", summary.item_count),
-    };
+    let count_str = summary.item_count.to_string();
+    let badge = lang.tf("designs.card_group_badge", &[("count", &count_str)]);
     ui.allocate_ui_with_layout(
         Vec2::new(inner_w, PREVIEW_ICON_SIDE),
         egui::Layout::left_to_right(egui::Align::Center),
@@ -434,7 +408,7 @@ fn draw_design_middle_row(
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut state.designs.rename_buffer)
                     .desired_width((inner_w - theme::sp::L).max(60.0))
-                    .hint_text(lang.pick("새 이름...", "New name...", "新しい名前...")),
+                    .hint_text(lang.t("designs.rename_hint")),
             );
             if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 submit = true;
@@ -449,13 +423,9 @@ fn draw_design_middle_row(
     if is_confirming_delete {
         ui.add(
             egui::Label::new(
-                RichText::new(lang.pick(
-                    "이 디자인을 삭제할까요?",
-                    "Delete this design?",
-                    "このデザインを削除しますか？",
-                ))
-                .small()
-                .color(theme::GLASS_DANGER),
+                RichText::new(lang.t("designs.confirm_delete_prompt"))
+                    .small()
+                    .color(theme::GLASS_DANGER),
             )
             .truncate(),
         );
@@ -490,20 +460,14 @@ fn draw_design_card_actions(
         } => {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::sp::S;
-                if theme::toned_button(
-                    ui,
-                    lang.pick("저장", "Save", "保存"),
-                    ButtonTone::Primary,
-                    false,
-                    true,
-                )
-                .clicked()
+                if theme::toned_button(ui, lang.t("designs.save"), ButtonTone::Primary, false, true)
+                    .clicked()
                 {
                     submit = true;
                 }
                 if theme::toned_button(
                     ui,
-                    lang.pick("취소", "Cancel", "キャンセル"),
+                    lang.t("designs.cancel"),
                     ButtonTone::Secondary,
                     false,
                     true,
@@ -532,7 +496,7 @@ fn draw_design_card_actions(
                 ui.spacing_mut().item_spacing.x = theme::sp::S;
                 if theme::toned_button(
                     ui,
-                    lang.pick("확인", "Confirm", "確認"),
+                    lang.t("designs.confirm"),
                     ButtonTone::Danger,
                     false,
                     true,
@@ -544,7 +508,7 @@ fn draw_design_card_actions(
                 }
                 if theme::toned_button(
                     ui,
-                    lang.pick("취소", "Cancel", "キャンセル"),
+                    lang.t("designs.cancel"),
                     ButtonTone::Secondary,
                     false,
                     true,
@@ -565,16 +529,12 @@ fn draw_design_card_actions(
         |ui| {
             let place_resp = theme::toned_button(
                 ui,
-                lang.pick("배치", "Place", "配置"),
+                lang.t("designs.place"),
                 ButtonTone::Primary,
                 is_armed,
                 true,
             )
-            .on_hover_text(lang.pick(
-                "배치 미리보기로 이 디자인 배치 (그룹 유지)",
-                "Place this design with preview (keeps group)",
-                "プレビューでこのデザインを配置 (グループ維持)",
-            ));
+            .on_hover_text(lang.t("designs.place_tip"));
             place_clicked = place_resp.clicked();
         },
         |ui| {
@@ -602,7 +562,7 @@ fn draw_design_overflow_menu(
         IconKind::MoreHoriz,
         ButtonTone::Ghost,
         true,
-        lang.pick("디자인 작업", "Design actions", "デザイン操作"),
+        lang.t("designs.actions_tip"),
     );
     if more_resp.clicked() {
         ui.memory_mut(|m| m.toggle_popup(menu_id));
@@ -620,33 +580,19 @@ fn draw_design_overflow_menu(
             let ow_resp = draw_popup_action_item(
                 ui,
                 IconKind::Export,
-                lang.pick("덮어쓰기", "Overwrite", "上書き"),
+                lang.t("designs.overwrite"),
                 ow_enabled,
                 false,
             )
-            .on_hover_text(lang.pick(
-                "현재 선택한 가구 조합으로 이 디자인 덮어쓰기",
-                "Overwrite this design with current selection",
-                "現在の選択内容でこのデザインを上書き",
-            ))
-            .on_disabled_hover_text(lang.pick(
-                "씬에서 가구를 1개 이상 선택해야 덮어쓸 수 있습니다.",
-                "Select at least 1 furniture item to overwrite.",
-                "上書きするにはシーンで家具を1つ以上選択してください。",
-            ));
+            .on_hover_text(lang.t("designs.overwrite_tip"))
+            .on_disabled_hover_text(lang.t("designs.overwrite_disabled_tip"));
             if ow_resp.clicked() {
                 commands.push(EditorUiCommand::OverwriteCustomDesign(summary.id.clone()));
                 ui.memory_mut(|m| m.close_popup());
             }
 
-            if draw_popup_action_item(
-                ui,
-                IconKind::Designs,
-                lang.pick("이름 변경", "Rename", "名前変更"),
-                true,
-                false,
-            )
-            .clicked()
+            if draw_popup_action_item(ui, IconKind::Designs, lang.t("designs.rename"), true, false)
+                .clicked()
             {
                 state.designs.rename_id = Some(summary.id.clone());
                 state.designs.rename_buffer = summary.name.clone();
@@ -656,14 +602,8 @@ fn draw_design_overflow_menu(
 
             theme::hairline(ui);
 
-            if draw_popup_action_item(
-                ui,
-                IconKind::Trash,
-                lang.pick("삭제", "Delete", "削除"),
-                true,
-                true,
-            )
-            .clicked()
+            if draw_popup_action_item(ui, IconKind::Trash, lang.t("designs.delete"), true, true)
+                .clicked()
             {
                 state.designs.confirm_delete_id = Some(summary.id.clone());
                 state.designs.rename_id = None;

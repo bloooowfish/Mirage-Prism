@@ -3106,12 +3106,12 @@ fn fixtures_overlay_auto_height_zero_vertical_and_horizontal_clip() {
                 let overlay = hud.bottom_overlay.expect("fixtures overlay visible");
                 let default_fixture_label = match lang {
                     UiLanguage::Ko => "기본값 (0)",
-                    UiLanguage::En => "Default (0)",
+                    UiLanguage::En | UiLanguage::External(_) => "Default (0)",
                     UiLanguage::Ja => "初期設定 (0)",
                 };
                 let no_dye_label = match lang {
                     UiLanguage::Ko => "염색 없음",
-                    UiLanguage::En => "No Dye",
+                    UiLanguage::En | UiLanguage::External(_) => "No Dye",
                     UiLanguage::Ja => "染色なし",
                 };
                 let texts = collect_rendered_texts(&last_shapes);
@@ -3271,6 +3271,19 @@ fn designs_drawer_crud_ui_zero_clip() {
     }
 }
 
+const fn expect_ui_text(
+    lang: UiLanguage,
+    ko: &'static str,
+    en: &'static str,
+    ja: &'static str,
+) -> &'static str {
+    match lang {
+        UiLanguage::Ko => ko,
+        UiLanguage::En | UiLanguage::External(_) => en,
+        UiLanguage::Ja => ja,
+    }
+}
+
 fn run_gizmo_bar_and_ghost_snap_toggle_for_lang(
     lang: UiLanguage,
     session: &EditorSession,
@@ -3338,8 +3351,8 @@ fn run_gizmo_bar_and_ghost_snap_toggle_for_lang(
         last_shapes = out.shapes;
     }
     let texts = collect_rendered_texts(&last_shapes);
-    let gizmo_word = lang.pick("기즈모", "Gizmo", "ギズモ");
-    let snap_word = lang.pick("표면스냅", "Surface Snap", "表面スナップ");
+    let gizmo_word = expect_ui_text(lang, "기즈모", "Gizmo", "ギズモ");
+    let snap_word = expect_ui_text(lang, "표면스냅", "Surface Snap", "表面スナップ");
     assert!(
         texts.iter().any(|(t, _, _)| t == gizmo_word),
         "{lang:?}: missing '{gizmo_word}' in {:?}",
@@ -3674,11 +3687,11 @@ fn check_validation_hud_case(
     check_clipped_shapes_for_overflow(&last_shapes, screen, &tag);
 
     let texts = collect_rendered_texts(&last_shapes);
-    let alert_title = case.lang.pick(
-        "배치 규칙 위반",
-        "Placement Rule Violation",
-        "配置ルール違反",
-    );
+    let alert_title = match case.lang {
+        UiLanguage::Ko => "배치 규칙 위반",
+        UiLanguage::En | UiLanguage::External(_) => "Placement Rule Violation",
+        UiLanguage::Ja => "配置ルール違反",
+    };
     assert!(
         texts.iter().any(|(t, _, _)| t.contains(alert_title)),
         "{tag}: missing inspector validation alert title '{alert_title}'"

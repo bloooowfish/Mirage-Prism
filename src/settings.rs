@@ -218,70 +218,34 @@ impl GraphicsPreset {
         Self::StandardLaptop,
     ];
 
-    pub const fn label(self, lang: UiLanguage) -> &'static str {
-        match self {
-            Self::Maximum => lang.pick("최고 품질", "Maximum", "最高品質"),
-            Self::HighDesktop => lang.pick(
-                "고품질(데스크톱 PC)",
-                "High (Desktop)",
-                "高品質（デスクトップPC）",
-            ),
-            Self::HighLaptop => {
-                lang.pick("고품질(노트북 PC)", "High (Laptop)", "高品質（ノートPC）")
-            }
-            Self::StandardDesktop => lang.pick(
-                "표준품질(데스크톱 PC)",
-                "Standard (Desktop)",
-                "標準品質（デスクトップPC）",
-            ),
-            Self::StandardLaptop => lang.pick(
-                "표준품질(노트북 PC)",
-                "Standard (Laptop)",
-                "標準品質（ノートPC）",
-            ),
-        }
+    pub fn label(self, lang: UiLanguage) -> &'static str {
+        let key = match self {
+            Self::Maximum => "settings.graphics_preset.maximum",
+            Self::HighDesktop => "settings.graphics_preset.high_desktop",
+            Self::HighLaptop => "settings.graphics_preset.high_laptop",
+            Self::StandardDesktop => "settings.graphics_preset.standard_desktop",
+            Self::StandardLaptop => "settings.graphics_preset.standard_laptop",
+        };
+        lang.t(key)
     }
 
-    pub const fn description(self, lang: UiLanguage) -> &'static str {
-        match self {
-            Self::Maximum => lang.pick(
-                "최고 한도의 품질로 영상을 표현합니다. (높은 시스템 사양 필요)",
-                "The highest possible graphical settings. Recommended for high-end PCs.",
-                "本作で設定できる最高の映像表現が可能になる設定です。（高いスペックの環境が必要）",
-            ),
-            Self::HighDesktop => lang.pick(
-                "권장 사양 데스크톱 PC에서 고품질로 영상을 표현합니다.",
-                "Settings optimized for desktop PCs meeting recommended specifications.",
-                "推奨環境のデスクトップPCで、快適に美しい映像になる設定です。",
-            ),
-            Self::HighLaptop => lang.pick(
-                "권장 사양 노트북 PC에서 균형 잡힌 고품질로 표현합니다.",
-                "Settings optimized for laptop PCs meeting recommended specifications.",
-                "推奨環境のノートPCで、快適に美しい映像になる設定です。",
-            ),
-            Self::StandardDesktop => lang.pick(
-                "최소 사양 데스크톱 PC에서 안정적인 성능으로 표현합니다.",
-                "Settings ensuring optimal performance on desktop PCs.",
-                "動作を保証するデスクトップPC環境でバランスの良い設定です。",
-            ),
-            Self::StandardLaptop => lang.pick(
-                "최소 사양 노트북 PC에서 쾌적하게 동작하도록 최적화합니다.",
-                "Settings ensuring balanced performance on laptop PCs.",
-                "動作を保証するノートPC環境で快適に動作する設定です。",
-            ),
-        }
+    pub fn description(self, lang: UiLanguage) -> &'static str {
+        let key = match self {
+            Self::Maximum => "settings.graphics_preset.maximum_desc",
+            Self::HighDesktop => "settings.graphics_preset.high_desktop_desc",
+            Self::HighLaptop => "settings.graphics_preset.high_laptop_desc",
+            Self::StandardDesktop => "settings.graphics_preset.standard_desktop_desc",
+            Self::StandardLaptop => "settings.graphics_preset.standard_laptop_desc",
+        };
+        lang.t(key)
     }
 
-    pub const fn custom_label(lang: UiLanguage) -> &'static str {
-        lang.pick("사용자 정의", "Custom", "カスタム")
+    pub fn custom_label(lang: UiLanguage) -> &'static str {
+        lang.t("settings.graphics_preset.custom")
     }
 
-    pub const fn custom_description(lang: UiLanguage) -> &'static str {
-        lang.pick(
-            "사용자가 정의한 설정입니다.",
-            "Settings have been customized.",
-            "プレイヤーによって設定がカスタマイズされています。",
-        )
+    pub fn custom_description(lang: UiLanguage) -> &'static str {
+        lang.t("settings.graphics_preset.custom_desc")
     }
 
     /// Exact retail `SystemGraphicPreset` Row 2 (`ClientPlatform == 3` Windows DX11) mapping.

@@ -248,11 +248,11 @@ impl EditorRuntime {
     }
 
     pub(super) fn show_placement_failure(&mut self) {
-        self.show_warning_toast(self.ui_state.ui_lang.pick(
-            "배치 가능 범위를 벗어나 위치를 확정할 수 없습니다.",
-            "Could not find a valid placement within the estate bounds.",
-            "配置可能範囲内に有効な位置が見つかりません。",
-        ));
+        self.show_warning_toast(
+            self.ui_state
+                .ui_lang
+                .t("shell_snap.placement_out_of_bounds"),
+        );
     }
 
     pub(super) fn execute_snapped_transforms(

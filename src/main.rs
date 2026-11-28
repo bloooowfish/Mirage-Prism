@@ -71,6 +71,7 @@ fn main() -> Result<()> {
         "interactive"
     };
     let guard = logging::init(mode);
+    i18n::init_locales_from_exe_dir();
     let result = logging::operation("run", || run_main(args));
     if let Err(error) = &result {
         guard.record_fatal(error);
