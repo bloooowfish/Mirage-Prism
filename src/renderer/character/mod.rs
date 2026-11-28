@@ -8,44 +8,59 @@ mod glass;
 mod materials;
 mod overlay;
 mod passes;
+mod pose_runtime;
 mod resources;
 mod shadow;
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU64;
-use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
 use glam::{Mat4, Vec3};
 use windows::Win32::Graphics::Direct3D11::ID3D11Buffer;
 
 use self::materials::{CharaMaterialRequest, PreparedCharaMaterial, prepare_chara_material};
+use self::pose_runtime::{ResolvedCharaClip, resolve_actor_clip, sync_skin_map_no_alloc};
 use self::resources::CharaSystemResources;
 pub(in crate::renderer) use self::shadow::CharaShadowFaceParams;
 use crate::assets::GameAssets;
-use crate::assets::anim::pap::PapFile;
-use crate::assets::mdl::{RawMesh, RawSubmesh, RawVertexElement};
+use crate::assets::mdl::RawVertexElement;
 use crate::assets::skeleton::{JointMatrix3x4, MAX_SKIN_JOINTS};
 use crate::renderer::Renderer;
 use crate::scene::character::assemble::{
     AssembledCharacterPlan, assemble_character, resolve_part_material_paths,
 };
 use crate::scene::character::bounds::ray_character_bounds;
+use crate::scene::character::ghost_mesh::{compute_hidden_attr_bits, visible_mesh_index_spans};
 use crate::scene::character::material_plan::CharacterActorCbPlan;
-use crate::scene::character::pose::{
-    PoseScratch, evaluate_clip_pose, resolve_default_idle_candidates, wrap_loop_time,
-};
+use crate::scene::character::pose::PoseScratch;
 use crate::scene::character::rig::CharacterRig;
 use crate::scene::character::spec::{
     CharacterActorHandle, CharacterAnimSpec, CharacterAppearanceSpec, CharacterBounds,
     CharacterRayHit, CharacterSpawnSpec,
 };
 
-#[derive(Clone)]
-pub(in crate::renderer::character) struct ResolvedCharaClip {
-    pub(in crate::renderer::character) pap: Arc<PapFile>,
-    pub(in crate::renderer::character) clip_index: usize,
-    pub(in crate::renderer::character) pap_char_id: u32,
+/// Off-line prepared live character actor ready for infallible publication into
+/// `SceneGpuData::characters` (preserves atomic rollback when a live-edit delta fails).
+pub(in crate::renderer) struct PreparedLiveCharacterActor {
+    actor: LiveCharacterActor,
+    replacing: Option<CharacterActorHandle>,
+}
+
+impl PreparedLiveCharacterActor {
+    pub(in crate::renderer) fn is_replacing(&self) -> bool {
+        self.replacing.is_some()
+    }
+}
+
+/// Summary metadata for a published character actor, used by `live_edit` to sync handle bounds.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::renderer) struct PublishedCharacterMeta {
+    pub(in crate::renderer) user_tag: u64,
+    pub(in crate::renderer) handle: CharacterActorHandle,
+    pub(in crate::renderer) bounds: CharacterBounds,
+    pub(in crate::renderer) world: Mat4,
+    pub(in crate::renderer) hidden: bool,
 }
 
 pub(in crate::renderer::character) struct PreparedCharaMeshDraw {
@@ -196,67 +211,6 @@ impl CharacterGpuRuntime {
     }
 }
 
-/// Computes the bitmask of `.mdl` attributes hidden by either an IMC `attribute_mask`
-/// (`atr_*v_a..j` variant flags) or cross-slot `.eqp` hidden attribute names (`atr_hiz`, `atr_sne`,
-/// `atr_ude`, `atr_hij`, `atr_kam`, `atr_mim`, etc.).
-fn compute_hidden_attr_bits(
-    attributes: &[String],
-    imc_attr_mask: u16,
-    eqp_hidden_attrs: &[String],
-) -> u32 {
-    let mut hidden = 0u32;
-    for (idx, name) in attributes.iter().enumerate() {
-        if idx >= 32 {
-            break;
-        }
-        if eqp_hidden_attrs.iter().any(|h| h == name) {
-            hidden |= 1u32 << idx;
-            continue;
-        }
-        let bytes = name.as_bytes();
-        if bytes.len() >= 4
-            && bytes[bytes.len() - 3] == b'v'
-            && bytes[bytes.len() - 2] == b'_'
-            && (b'a'..=b'j').contains(&bytes[bytes.len() - 1])
-        {
-            let bit = u16::from(bytes[bytes.len() - 1] - b'a');
-            if (imc_attr_mask & (1u16 << bit)) == 0 {
-                hidden |= 1u32 << idx;
-            }
-        }
-    }
-    hidden
-}
-
-fn visible_mesh_index_spans(
-    mesh: &RawMesh,
-    submeshes: &[RawSubmesh],
-    hidden_attr_bits: u32,
-) -> Vec<(u32, u32)> {
-    if mesh.index_count == 0 {
-        return Vec::new();
-    }
-    let start = usize::from(mesh.submesh_index);
-    let count = usize::from(mesh.submesh_count);
-    if hidden_attr_bits == 0 || count == 0 || start + count > submeshes.len() {
-        return vec![(mesh.start_index, mesh.index_count)];
-    }
-    let slice = &submeshes[start..start + count];
-    if slice
-        .iter()
-        .all(|s| (s.attribute_index_mask & hidden_attr_bits) == 0)
-    {
-        return vec![(mesh.start_index, mesh.index_count)];
-    }
-    let mut spans = Vec::with_capacity(slice.len());
-    for sub in slice {
-        if sub.index_count > 0 && (sub.attribute_index_mask & hidden_attr_bits) == 0 {
-            spans.push((sub.index_offset, sub.index_count));
-        }
-    }
-    spans
-}
-
 fn prepare_actor_parts(
     device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
     assets: &mut GameAssets,
@@ -364,185 +318,7 @@ fn prepare_actor_parts(
     Ok((draws, min_b, max_b))
 }
 
-fn select_clip_index(pap: &PapFile, clip_name: Option<&str>) -> Option<usize> {
-    let chosen = pap.select_resident_idle_clip(clip_name)?;
-    let ptr = std::ptr::from_ref(chosen);
-    pap.clips.iter().position(|c| std::ptr::eq(c, ptr))
-}
-
-fn resolve_actor_clip(
-    assets: &mut GameAssets,
-    res: &mut CharaSystemResources,
-    appearance: &CharacterAppearanceSpec,
-    anim: &CharacterAnimSpec,
-) -> Option<ResolvedCharaClip> {
-    let (explicit_path, clip_name) = match anim {
-        CharacterAnimSpec::BindPose => return None,
-        CharacterAnimSpec::LoopClip {
-            pap_path,
-            clip_name,
-            ..
-        }
-        | CharacterAnimSpec::SampleAt {
-            pap_path,
-            clip_name,
-            ..
-        } => (pap_path.as_deref(), clip_name.as_deref()),
-    };
-    if let Some(path) = explicit_path.filter(|s| !s.is_empty()) {
-        let pap = res.get_or_load_pap(assets, path)?;
-        let clip_index = select_clip_index(&pap, clip_name)?;
-        let pap_char_id = pap.source_char_id();
-        return Some(ResolvedCharaClip {
-            pap,
-            clip_index,
-            pap_char_id,
-        });
-    }
-    let candidates = res
-        .plt
-        .as_ref()
-        .map(|plt| resolve_default_idle_candidates(appearance, plt))
-        .unwrap_or_default();
-    for cand in candidates {
-        let Some(pap) = res.get_or_load_pap(assets, &cand) else {
-            continue;
-        };
-        if let Some(clip_index) = select_clip_index(&pap, clip_name) {
-            let pap_char_id = pap.source_char_id();
-            return Some(ResolvedCharaClip {
-                pap,
-                clip_index,
-                pap_char_id,
-            });
-        }
-    }
-    None
-}
-
-fn sync_skin_map_no_alloc(dst: &mut HashMap<String, Mat4>, src: &HashMap<String, Mat4>) {
-    if dst.len() == src.len() && dst.keys().all(|k| src.contains_key(k)) {
-        for (k, v) in dst.iter_mut() {
-            if let Some(&m) = src.get(k) {
-                *v = m;
-            }
-        }
-    } else {
-        dst.clear();
-        dst.reserve(src.len());
-        for (k, &m) in src {
-            dst.insert(k.clone(), m);
-        }
-    }
-}
-
-fn n_hara_model_shift(rig: &CharacterRig, skin_map: &HashMap<String, Mat4>) -> Vec3 {
-    let Some(&idx) = rig.base.bone_name_to_index.get("n_hara") else {
-        return Vec3::ZERO;
-    };
-    let Some(skin) = skin_map.get("n_hara") else {
-        return Vec3::ZERO;
-    };
-    let bind_pos = rig.base.bones[idx].model_bind.w_axis.truncate();
-    let shift = skin.transform_point3(bind_pos) - bind_pos;
-    if shift.is_finite() { shift } else { Vec3::ZERO }
-}
-
-fn evaluate_actor_pose(
-    actor: &mut LiveCharacterActor,
-    anim_time_sec: f32,
-    reset_vel: bool,
-    scratch: &mut PoseScratch,
-) -> Option<((Vec3, Vec3), (Vec3, Vec3))> {
-    let snap_prev = !actor.pose_initialized || reset_vel || actor.teleported_this_frame;
-    let Some(resolved) = actor.resolved_clip.as_ref() else {
-        if snap_prev {
-            sync_skin_map_no_alloc(&mut actor.prev_bone_skin_map, &actor.bone_skin_map);
-            actor.pose_initialized = true;
-            actor.teleported_this_frame = false;
-        }
-        return None;
-    };
-    let clip = resolved.pap.clips.get(resolved.clip_index)?;
-    let sample_t = match actor.anim {
-        CharacterAnimSpec::BindPose => return None,
-        CharacterAnimSpec::LoopClip {
-            speed,
-            phase_offset_sec,
-            ..
-        } => wrap_loop_time(anim_time_sec, speed, phase_offset_sec, clip.spline.duration),
-        CharacterAnimSpec::SampleAt { time_sec, .. } => {
-            if time_sec.is_finite() {
-                time_sec.clamp(0.0, clip.spline.duration.max(0.0))
-            } else {
-                0.0
-            }
-        }
-    };
-
-    if actor.pose_initialized
-        && actor
-            .last_eval_sample_time
-            .is_some_and(|prev| (prev - sample_t).abs() < 1e-6)
-    {
-        sync_skin_map_no_alloc(&mut actor.prev_bone_skin_map, &actor.bone_skin_map);
-        actor.teleported_this_frame = false;
-        return None;
-    }
-
-    let prev_world_aabb = actor.bounds.world_aabb;
-    if !snap_prev {
-        std::mem::swap(&mut actor.prev_bone_skin_map, &mut actor.bone_skin_map);
-    }
-    evaluate_clip_pose(&actor.rig, resolved.pap_char_id, clip, sample_t, scratch);
-    sync_skin_map_no_alloc(&mut actor.bone_skin_map, &scratch.skin_map);
-    if snap_prev {
-        sync_skin_map_no_alloc(&mut actor.prev_bone_skin_map, &actor.bone_skin_map);
-    }
-
-    let shift = n_hara_model_shift(&actor.rig, &actor.bone_skin_map);
-    let (bmin, bmax) = actor.bind_local_aabb;
-    let anim_min = bmin.min(bmin + shift);
-    let anim_max = bmax.max(bmax + shift);
-    actor.bounds = CharacterBounds::from_local_aabb(anim_min, anim_max, actor.scaled_world());
-    actor.last_eval_sample_time = Some(sample_t);
-    actor.pose_initialized = true;
-    actor.teleported_this_frame = false;
-    Some((prev_world_aabb, actor.bounds.world_aabb))
-}
-
 impl Renderer {
-    /// Evaluates active animated characters once per frame using a shared zero-alloc `PoseScratch`
-    /// before local shadow baking, G-Buffer, directional shadow, and glass passes.
-    /// Zero work when `self.scene_gpu.characters` is `None`.
-    pub(in crate::renderer) fn evaluate_character_poses(
-        &mut self,
-        anim_time_sec: f32,
-        reset_vel: bool,
-    ) {
-        let Some(rt) = self.scene_gpu.characters.as_mut() else {
-            return;
-        };
-        let mut any_shadow_pose_changed = false;
-        for actor in &mut rt.actors {
-            if !actor.visible {
-                continue;
-            }
-            if let Some((prev_aabb, next_aabb)) =
-                evaluate_actor_pose(actor, anim_time_sec, reset_vel, &mut rt.pose_scratch)
-                && actor.cast_shadows
-            {
-                self.scene_gpu
-                    .shadow_changes
-                    .caster(None, Some(prev_aabb), Some(next_aabb));
-                any_shadow_pose_changed = true;
-            }
-        }
-        if any_shadow_pose_changed {
-            self.scene_gpu.anim_motion_epoch = self.scene_gpu.anim_motion_epoch.wrapping_add(1);
-        }
-    }
-
     fn ensure_character_runtime(
         &mut self,
         assets: &mut GameAssets,
@@ -649,6 +425,126 @@ impl Renderer {
         Ok(self)
     }
 
+    pub(in crate::renderer) fn initial_character_handles(&self) -> Vec<PublishedCharacterMeta> {
+        let Some(rt) = self.scene_gpu.characters.as_ref() else {
+            return Vec::new();
+        };
+        rt.actors
+            .iter()
+            .map(|a| PublishedCharacterMeta {
+                user_tag: a.user_tag,
+                handle: a.handle,
+                bounds: a.bounds,
+                world: a.world,
+                hidden: !a.visible,
+            })
+            .collect()
+    }
+
+    /// Prepares a live character actor without mutating `SceneGpuData::characters` so callers
+    /// can roll back atomically if another delta in the same batch fails.
+    pub(in crate::renderer) fn prepare_character_actor(
+        &mut self,
+        assets: &mut GameAssets,
+        existing_handle: Option<CharacterActorHandle>,
+        spec: &CharacterSpawnSpec,
+    ) -> Result<PreparedLiveCharacterActor> {
+        let placeholder = existing_handle.unwrap_or(CharacterActorHandle(NonZeroU64::MIN));
+        let actor = self.build_live_actor(assets, placeholder, spec)?;
+        Ok(PreparedLiveCharacterActor {
+            actor,
+            replacing: existing_handle,
+        })
+    }
+
+    /// Publishes an off-line prepared character actor, swapping in place when `replacing` matches
+    /// a live actor handle or allocating a new handle otherwise.
+    pub(in crate::renderer) fn publish_prepared_character(
+        &mut self,
+        mut prepared: PreparedLiveCharacterActor,
+    ) -> (CharacterActorHandle, CharacterBounds) {
+        let bounds = prepared.actor.bounds;
+        let next_cast =
+            (prepared.actor.visible && prepared.actor.cast_shadows).then_some(bounds.world_aabb);
+        let (handle, prev_cast) = {
+            let rt = self
+                .scene_gpu
+                .characters
+                .as_mut()
+                .expect("character runtime initialized during prepare_character_actor");
+            if let Some(existing_h) = prepared.replacing
+                && let Some(slot) = rt.actors.iter_mut().find(|a| a.handle == existing_h)
+            {
+                let prev = (slot.visible && slot.cast_shadows).then_some(slot.bounds.world_aabb);
+                prepared.actor.handle = existing_h;
+                *slot = prepared.actor;
+                (existing_h, prev)
+            } else {
+                let handle = rt.alloc_handle();
+                prepared.actor.handle = handle;
+                rt.actors.push(prepared.actor);
+                (handle, None)
+            }
+        };
+        if prev_cast.is_some() || next_cast.is_some() {
+            self.scene_gpu.cached_dir_shadow = None;
+            self.scene_gpu
+                .shadow_changes
+                .caster(None, prev_cast, next_cast);
+        }
+        (handle, bounds)
+    }
+
+    /// Prepares all character actors for a full shell rebuild without mutating live actors.
+    pub(in crate::renderer) fn prepare_all_characters(
+        &mut self,
+        assets: &mut GameAssets,
+        specs: &[CharacterSpawnSpec],
+    ) -> Result<Vec<PreparedLiveCharacterActor>> {
+        if specs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::with_capacity(specs.len());
+        for spec in specs {
+            out.push(self.prepare_character_actor(assets, None, spec)?);
+        }
+        Ok(out)
+    }
+
+    /// Atomically replaces all live character actors after a shell rebuild succeeds.
+    pub(in crate::renderer) fn publish_all_characters(
+        &mut self,
+        prepared: Vec<PreparedLiveCharacterActor>,
+    ) -> Vec<PublishedCharacterMeta> {
+        if prepared.is_empty() {
+            if let Some(rt) = self.scene_gpu.characters.as_mut() {
+                rt.actors.clear();
+            }
+            self.scene_gpu.has_chara_stencil = false;
+            return Vec::new();
+        }
+        let rt = self
+            .scene_gpu
+            .characters
+            .as_mut()
+            .expect("character runtime initialized during prepare_all_characters");
+        rt.actors.clear();
+        let mut published = Vec::with_capacity(prepared.len());
+        for mut item in prepared {
+            let handle = rt.alloc_handle();
+            item.actor.handle = handle;
+            published.push(PublishedCharacterMeta {
+                user_tag: item.actor.user_tag,
+                handle,
+                bounds: item.actor.bounds,
+                world: item.actor.world,
+                hidden: !item.actor.visible,
+            });
+            rt.actors.push(item.actor);
+        }
+        published
+    }
+
     pub fn spawn_character(
         &mut self,
         assets: &mut GameAssets,
@@ -729,10 +625,6 @@ impl Renderer {
         Ok(bounds)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Public core character lifecycle API wired in M4")
-    )]
     pub fn remove_character(&mut self, handle: CharacterActorHandle) -> bool {
         let Some(rt) = self.scene_gpu.characters.as_mut() else {
             return false;
@@ -757,10 +649,6 @@ impl Renderer {
         removed
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Public core character lifecycle API wired in M4")
-    )]
     pub fn set_character_transform(
         &mut self,
         handle: CharacterActorHandle,
@@ -792,10 +680,6 @@ impl Renderer {
         Some(bounds)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Public core character lifecycle API wired in M4")
-    )]
     pub fn set_character_visible(&mut self, handle: CharacterActorHandle, visible: bool) {
         let shadow_change = self.scene_gpu.characters.as_mut().and_then(|rt| {
             let actor = rt.actors.iter_mut().find(|a| a.handle == handle)?;
@@ -871,10 +755,6 @@ impl Renderer {
             .map(|a| a.bounds)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Public core character lifecycle API wired in M4")
-    )]
     pub fn raycast_characters(&self, origin: Vec3, dir: Vec3) -> Vec<CharacterRayHit> {
         let Some(rt) = self.scene_gpu.characters.as_ref() else {
             return Vec::new();

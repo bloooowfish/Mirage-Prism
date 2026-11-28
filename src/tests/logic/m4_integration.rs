@@ -108,6 +108,7 @@ fn populate_rich_exterior(doc: &mut PresetDocument) {
                 sgb_state: 1,
                 object_data: FurnitureObjectData {
                     aquarium: None,
+                    npc_variant: None,
                     values: vec![7],
                     param_a: vec![9],
                     param_b: Vec::new(),
@@ -229,6 +230,7 @@ fn build_rich_dual_scope_document(id: PresetId, now_unix: u64) -> PresetDocument
                 fish_item_ids: [4001, 4002, 0, 0],
                 fish_params: [1, 2, 0, 0],
             }),
+            npc_variant: None,
             values: vec![10, 20],
             param_a: vec![1],
             param_b: vec![2],

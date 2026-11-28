@@ -4,6 +4,7 @@ use glam::{Mat4, Vec3};
 
 use crate::renderer::culling::transform_aabb;
 use crate::renderer::types::{BatchInstance, PreparedBatch};
+use crate::scene::character::CharacterActorHandle;
 use crate::scene::ids::{FixtureSlot, SceneOwner};
 
 /// Canonical batch lookup key for live splicing without mutating existing batch shaders.
@@ -49,6 +50,7 @@ pub(crate) struct ObjectGpuHandle {
     pub(crate) owner_world: Mat4,
     pub(crate) instances: Vec<InstanceRef>,
     pub(crate) lights: Vec<LightRef>,
+    pub(crate) character_handle: Option<CharacterActorHandle>,
     pub(crate) has_vfx: bool,
     pub(crate) world_aabb: (Vec3, Vec3),
     pub(crate) editor_hidden: bool,
@@ -64,6 +66,7 @@ impl ObjectGpuHandle {
             owner_world,
             instances: Vec::new(),
             lights: Vec::new(),
+            character_handle: None,
             has_vfx: false,
             world_aabb: (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
             editor_hidden: false,
@@ -136,6 +139,9 @@ pub(crate) fn recompute_handle_aabb(handle: &mut ObjectGpuHandle, batches: &[Pre
             handle.owner_world,
             0.0,
         );
+        return;
+    }
+    if handle.character_handle.is_some() && handle.instances.is_empty() {
         return;
     }
     let mut bmin = Vec3::splat(f32::INFINITY);

@@ -10,6 +10,7 @@ pub(super) struct RenderPipelineStates {
     pub(super) sys_tex: SystemTextures,
     pub(super) attenuation_lut_srv: ID3D11ShaderResourceView,
     pub(super) white_1x1_srv: ID3D11ShaderResourceView,
+    pub(super) white_a0_1x1_srv: ID3D11ShaderResourceView,
     pub(super) dummy_vb_white: ID3D11Buffer,
     pub(super) dummy_vb_zero: ID3D11Buffer,
     pub(super) shadow_cmp_sampler: ID3D11SamplerState,
@@ -166,6 +167,20 @@ impl RasterizerStates {
         })
     }
 }
+fn create_1x1_rgba8_srv(device: &ID3D11Device, rgba: [u8; 4]) -> Result<ID3D11ShaderResourceView> {
+    create_2d_srv(
+        device,
+        DXGI_FORMAT_R8G8B8A8_UNORM,
+        1,
+        1,
+        &[D3D11_SUBRESOURCE_DATA {
+            pSysMem: rgba.as_ptr().cast(),
+            SysMemPitch: 4,
+            SysMemSlicePitch: 0,
+        }],
+    )
+}
+
 impl RenderPipelineStates {
     pub(super) fn new(
         device: &ID3D11Device,
@@ -200,18 +215,11 @@ impl RenderPipelineStates {
             }],
         )?;
 
-        let white_bytes = [255u8; 4];
-        let white_1x1_srv = create_2d_srv(
-            device,
-            DXGI_FORMAT_R8G8B8A8_UNORM,
-            1,
-            1,
-            &[D3D11_SUBRESOURCE_DATA {
-                pSysMem: white_bytes.as_ptr().cast(),
-                SysMemPitch: 4,
-                SysMemSlicePitch: 0,
-            }],
-        )?;
+        let white_1x1_srv = create_1x1_rgba8_srv(device, [255, 255, 255, 255])?;
+        // Neutral specular (RGB = 1.0) with zero emissive/glare (A = 0.0) for `bg_composite`
+        // Pass 2 (Chara/Model): character G-Buffer shaders write world normal to `o4` instead
+        // of BG emissive/specular RGB, which would otherwise bleed into `o1.x == 1.0` pixels.
+        let white_a0_1x1_srv = create_1x1_rgba8_srv(device, [255, 255, 255, 0])?;
 
         let point_clamp = create_simple_sampler(
             device,
@@ -294,6 +302,7 @@ impl RenderPipelineStates {
             sys_tex,
             attenuation_lut_srv,
             white_1x1_srv,
+            white_a0_1x1_srv,
             dummy_vb_white,
             dummy_vb_zero,
             shadow_cmp_sampler,

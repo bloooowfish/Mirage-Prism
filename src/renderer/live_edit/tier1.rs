@@ -101,90 +101,111 @@ pub(super) fn apply_set_transform(
     teleport: bool,
 ) {
     let owner = SceneOwner::Placed(id);
-    let scene_gpu = &mut renderer.scene_gpu;
-    let Some(rt) = scene_gpu.live_edit.as_mut() else {
-        return;
-    };
-    let Some(handle) = rt.index.handles.get_mut(&owner) else {
-        return;
-    };
-    handle.owner_world = new_world;
-    let dragging = handle.dragging;
-    let owner_furn_id = handle.owner_furniture_id;
-    let mut touched_batches: Vec<usize> = Vec::with_capacity(handle.instances.len());
-    let mut any_animated = false;
+    let (character_handle, has_instances) = {
+        let scene_gpu = &mut renderer.scene_gpu;
+        let Some(rt) = scene_gpu.live_edit.as_mut() else {
+            return;
+        };
+        let Some(handle) = rt.index.handles.get_mut(&owner) else {
+            return;
+        };
+        handle.owner_world = new_world;
+        let dragging = handle.dragging;
+        let owner_furn_id = handle.owner_furniture_id;
+        let character_handle = handle.character_handle;
+        let has_instances = !handle.instances.is_empty();
+        let mut touched_batches: Vec<usize> = Vec::with_capacity(handle.instances.len());
+        let mut any_animated = false;
 
-    for iref in &handle.instances {
-        let Some(batch) = scene_gpu.batches.get_mut(iref.batch_idx) else {
-            continue;
-        };
-        let is_lightshaft = batch.is_lightshaft;
-        let is_transparent = batch.is_transparent;
-        let Some(inst) = batch.instances.get_mut(iref.inst_idx) else {
-            continue;
-        };
-        let old_bounds = (inst.aabb_min, inst.aabb_max);
-        let inst_world = new_world * iref.local_in_owner;
-        if inst.is_animated {
-            inst.root_world = new_world * iref.local_root_in_owner;
-            if teleport {
-                inst.prev_world = inst_world;
+        for iref in &handle.instances {
+            let Some(batch) = scene_gpu.batches.get_mut(iref.batch_idx) else {
+                continue;
+            };
+            let is_lightshaft = batch.is_lightshaft;
+            let is_transparent = batch.is_transparent;
+            let Some(inst) = batch.instances.get_mut(iref.inst_idx) else {
+                continue;
+            };
+            let old_bounds = (inst.aabb_min, inst.aabb_max);
+            let inst_world = new_world * iref.local_in_owner;
+            if inst.is_animated {
+                inst.root_world = new_world * iref.local_root_in_owner;
+                if teleport {
+                    inst.prev_world = inst_world;
+                    inst.world = inst_world;
+                }
+                any_animated = true;
+            } else {
+                inst.prev_world = if teleport { inst_world } else { inst.world };
                 inst.world = inst_world;
             }
-            any_animated = true;
-        } else {
-            inst.prev_world = if teleport { inst_world } else { inst.world };
-            inst.world = inst_world;
-        }
-        recompute_instance_aabb(inst, is_lightshaft);
-        if !touched_batches.contains(&iref.batch_idx) {
-            touched_batches.push(iref.batch_idx);
-        }
-        if inst.visible && inst.cast_omni_shadow && !inst.is_chandelier && !is_transparent {
-            let new_bounds = (inst.aabb_min, inst.aabb_max);
-            if dragging || inst.is_animated {
-                scene_gpu
-                    .shadow_changes
-                    .caster(owner_furn_id, Some(old_bounds), Some(new_bounds));
-            } else {
-                scene_gpu
-                    .shadow_changes
-                    .retire_static_caster(owner_furn_id, old_bounds);
-                scene_gpu
-                    .shadow_changes
-                    .retire_static_caster(owner_furn_id, new_bounds);
+            recompute_instance_aabb(inst, is_lightshaft);
+            if !touched_batches.contains(&iref.batch_idx) {
+                touched_batches.push(iref.batch_idx);
+            }
+            if inst.visible && inst.cast_omni_shadow && !inst.is_chandelier && !is_transparent {
+                let new_bounds = (inst.aabb_min, inst.aabb_max);
+                if dragging || inst.is_animated {
+                    scene_gpu.shadow_changes.caster(
+                        owner_furn_id,
+                        Some(old_bounds),
+                        Some(new_bounds),
+                    );
+                } else {
+                    scene_gpu
+                        .shadow_changes
+                        .retire_static_caster(owner_furn_id, old_bounds);
+                    scene_gpu
+                        .shadow_changes
+                        .retire_static_caster(owner_furn_id, new_bounds);
+                }
             }
         }
-    }
 
-    for bi in touched_batches {
-        if let Some(batch) = scene_gpu.batches.get_mut(bi) {
-            recompute_batch_bounds(batch);
+        for bi in touched_batches {
+            if let Some(batch) = scene_gpu.batches.get_mut(bi) {
+                recompute_batch_bounds(batch);
+            }
+        }
+        recompute_handle_aabb(handle, &scene_gpu.batches);
+
+        for lref in &handle.lights {
+            let Some(light) = scene_gpu.scene_lights.get_mut(lref.light_idx) else {
+                continue;
+            };
+            if !light.anim_chain.is_empty() {
+                light.root_world = new_world * lref.local_root_in_owner;
+                any_animated = true;
+            }
+            apply_light_world(light, new_world * lref.local_in_owner);
+            scene_gpu.shadow_changes.lights.push(lref.light_idx);
+            renderer.omni_shadows.light_cache.mark_dirty(lref.light_idx);
+        }
+
+        if handle.has_vfx {
+            renderer.vfx.set_owner_transform(owner, new_world);
+        }
+        if any_animated {
+            scene_gpu.last_sgb_anim_eval = None;
+        }
+        scene_gpu.hiz.invalidate();
+        scene_gpu.anim_motion_epoch = scene_gpu.anim_motion_epoch.wrapping_add(1);
+        (character_handle, has_instances)
+    };
+    if let Some(ch) = character_handle
+        && let Some(bounds) = renderer.set_character_transform(ch, new_world, teleport)
+        && let Some(rt) = renderer.scene_gpu.live_edit.as_mut()
+        && let Some(handle) = rt.index.handles.get_mut(&owner)
+    {
+        if has_instances && handle.has_valid_bounds() {
+            handle.world_aabb = (
+                handle.world_aabb.0.min(bounds.world_aabb.0),
+                handle.world_aabb.1.max(bounds.world_aabb.1),
+            );
+        } else {
+            handle.world_aabb = bounds.world_aabb;
         }
     }
-    recompute_handle_aabb(handle, &scene_gpu.batches);
-
-    for lref in &handle.lights {
-        let Some(light) = scene_gpu.scene_lights.get_mut(lref.light_idx) else {
-            continue;
-        };
-        if !light.anim_chain.is_empty() {
-            light.root_world = new_world * lref.local_root_in_owner;
-            any_animated = true;
-        }
-        apply_light_world(light, new_world * lref.local_in_owner);
-        scene_gpu.shadow_changes.lights.push(lref.light_idx);
-        renderer.omni_shadows.light_cache.mark_dirty(lref.light_idx);
-    }
-
-    if handle.has_vfx {
-        renderer.vfx.set_owner_transform(owner, new_world);
-    }
-    if any_animated {
-        scene_gpu.last_sgb_anim_eval = None;
-    }
-    scene_gpu.hiz.invalidate();
-    scene_gpu.anim_motion_epoch = scene_gpu.anim_motion_epoch.wrapping_add(1);
     if teleport {
         renderer.post.reset_history();
         renderer.gtao.reset_history();
@@ -193,58 +214,65 @@ pub(super) fn apply_set_transform(
 
 pub(super) fn apply_set_hidden(renderer: &mut Renderer, id: ObjectId, hidden: bool) {
     let owner = SceneOwner::Placed(id);
-    let scene_gpu = &mut renderer.scene_gpu;
-    let Some(rt) = scene_gpu.live_edit.as_mut() else {
-        return;
-    };
-    let Some(handle) = rt.index.handles.get_mut(&owner) else {
-        return;
-    };
-    if handle.editor_hidden == hidden {
-        return;
-    }
-    handle.editor_hidden = hidden;
-    let mut any_animated = false;
+    let character_handle = {
+        let scene_gpu = &mut renderer.scene_gpu;
+        let Some(rt) = scene_gpu.live_edit.as_mut() else {
+            return;
+        };
+        let Some(handle) = rt.index.handles.get_mut(&owner) else {
+            return;
+        };
+        if handle.editor_hidden == hidden {
+            return;
+        }
+        handle.editor_hidden = hidden;
+        let character_handle = handle.character_handle;
+        let mut any_animated = false;
 
-    for iref in &handle.instances {
-        if let Some(inst) = scene_gpu
-            .batches
-            .get_mut(iref.batch_idx)
-            .and_then(|b| b.instances.get_mut(iref.inst_idx))
-        {
-            inst.editor_hidden = hidden;
-            inst.visible = inst.base_visible && !hidden;
-            if inst.is_animated || inst.object_behavior.is_some() {
-                any_animated = true;
+        for iref in &handle.instances {
+            if let Some(inst) = scene_gpu
+                .batches
+                .get_mut(iref.batch_idx)
+                .and_then(|b| b.instances.get_mut(iref.inst_idx))
+            {
+                inst.editor_hidden = hidden;
+                inst.visible = inst.base_visible && !hidden;
+                if inst.is_animated || inst.object_behavior.is_some() {
+                    any_animated = true;
+                }
             }
         }
-    }
-    if handle.has_valid_bounds() {
-        scene_gpu
-            .shadow_changes
-            .retire_static_caster(handle.owner_furniture_id, handle.world_aabb);
-    }
-    for lref in &handle.lights {
-        if let Some(light) = scene_gpu.scene_lights.get_mut(lref.light_idx) {
-            light.editor_hidden = hidden;
-            light.visible = light.base_visible && light.base_light_active && !hidden;
-            if !light.anim_chain.is_empty() {
-                any_animated = true;
-            }
-            scene_gpu.shadow_changes.lights.push(lref.light_idx);
-            renderer.omni_shadows.light_cache.mark_dirty(lref.light_idx);
+        if handle.has_valid_bounds() {
+            scene_gpu
+                .shadow_changes
+                .retire_static_caster(handle.owner_furniture_id, handle.world_aabb);
         }
+        for lref in &handle.lights {
+            if let Some(light) = scene_gpu.scene_lights.get_mut(lref.light_idx) {
+                light.editor_hidden = hidden;
+                light.visible = light.base_visible && light.base_light_active && !hidden;
+                if !light.anim_chain.is_empty() {
+                    any_animated = true;
+                }
+                scene_gpu.shadow_changes.lights.push(lref.light_idx);
+                renderer.omni_shadows.light_cache.mark_dirty(lref.light_idx);
+            }
+        }
+        if handle.has_vfx {
+            renderer
+                .vfx
+                .set_owner_hidden(owner, hidden || handle.vfx_disabled);
+        }
+        if any_animated {
+            scene_gpu.last_sgb_anim_eval = None;
+        }
+        scene_gpu.hiz.invalidate();
+        scene_gpu.anim_motion_epoch = scene_gpu.anim_motion_epoch.wrapping_add(1);
+        character_handle
+    };
+    if let Some(ch) = character_handle {
+        renderer.set_character_visible(ch, !hidden);
     }
-    if handle.has_vfx {
-        renderer
-            .vfx
-            .set_owner_hidden(owner, hidden || handle.vfx_disabled);
-    }
-    if any_animated {
-        scene_gpu.last_sgb_anim_eval = None;
-    }
-    scene_gpu.hiz.invalidate();
-    scene_gpu.anim_motion_epoch = scene_gpu.anim_motion_epoch.wrapping_add(1);
 }
 
 pub(super) fn apply_set_vfx_disabled(renderer: &mut Renderer, id: ObjectId, vfx_disabled: bool) {

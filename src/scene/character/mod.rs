@@ -1,5 +1,6 @@
 pub mod assemble;
 pub mod bounds;
+pub mod ghost_mesh;
 pub mod material_plan;
 pub mod pose;
 pub mod rig;

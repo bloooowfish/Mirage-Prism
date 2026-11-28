@@ -7,6 +7,7 @@ mod chara_m2_parse;
 mod dxbc;
 mod editor_kernel;
 mod editor_ui_vm;
+mod employment_npc;
 mod environment;
 mod fixture_inputs;
 mod fixtures;

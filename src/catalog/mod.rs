@@ -1,4 +1,5 @@
 pub mod builder;
+pub mod employment_npc;
 pub mod search;
 pub mod sgb_scan;
 pub mod taxonomy;
@@ -13,13 +14,16 @@ use anyhow::Result;
 
 use crate::assets::FastSqPack;
 use crate::assets::exd_fast::ExhLang;
+use crate::catalog::employment_npc::{
+    EmploymentNpcRaceOption, ResolvedEmploymentNpcOption, resolve_permit_variant_in_options,
+};
 use crate::catalog::search::{CatalogQuery, search_furniture, slice_vase_range};
 use crate::catalog::types::{
     AquariumFishCatalogEntry, AquariumTrimEntry, DistrictDefaultPreset, FixtureEntry,
     FixtureSlotKind, FurnitureEntry, HousingPileLimitRow, MaterialChoiceEntry, RenovationEntry,
     StainEntry,
 };
-use crate::db::StoredHouseExterior;
+use crate::db::{EmploymentNpcVariant, StoredHouseExterior};
 use crate::scene::ids::{ExteriorEntrance, HouseSize, HousingDistrict, ZoneScope};
 
 /// Selects the initial game-data language by matching the detected OS language against
@@ -70,6 +74,7 @@ pub struct HousingCatalog {
     pub renovations: Vec<RenovationEntry>,
     pub presets: Vec<DistrictDefaultPreset>,
     pub pile_limits: Vec<HousingPileLimitRow>,
+    pub employment_npc_lists: HashMap<u32, Vec<EmploymentNpcRaceOption>>,
     furniture_index: HashMap<(ZoneScope, u16), usize>,
     stain_index: [Option<u16>; 256],
     vase_ranges: HashMap<u8, (u16, u16)>,
@@ -113,10 +118,26 @@ impl HousingCatalog {
             renovations: Vec::new(),
             presets: Vec::new(),
             pile_limits,
+            employment_npc_lists: HashMap::new(),
             furniture_index,
             stain_index: [None; 256],
             vase_ranges: HashMap::new(),
         }
+    }
+
+    pub fn employment_npc_options(&self, npc_list_id: u32) -> &[EmploymentNpcRaceOption] {
+        self.employment_npc_lists
+            .get(&npc_list_id)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub fn resolve_permit_variant(
+        &self,
+        npc_list_id: u32,
+        opt: Option<EmploymentNpcVariant>,
+    ) -> Option<ResolvedEmploymentNpcOption> {
+        let options = self.employment_npc_lists.get(&npc_list_id)?;
+        resolve_permit_variant_in_options(options, opt)
     }
 
     pub fn pile_limit(&self, id: u8) -> Option<&HousingPileLimitRow> {

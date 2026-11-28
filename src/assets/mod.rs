@@ -19,6 +19,7 @@ pub mod avfx;
 pub mod chara;
 pub mod env;
 pub mod exd_fast;
+pub mod housing_npc;
 pub mod icon_loader;
 pub mod light_clip;
 pub mod mdl;

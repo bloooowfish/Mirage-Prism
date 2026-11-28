@@ -292,6 +292,7 @@ pub(super) fn rebuild_shell(
             .vfx
             .prepare_instances(&mut vfx_io, &scene.vfx_instances, 0)?
     };
+    let prepared_characters = renderer.prepare_all_characters(assets, &scene.characters)?;
 
     let scene_diag = if scene.bounds_min.is_finite() && scene.bounds_max.is_finite() {
         (scene.bounds_max - scene.bounds_min).length()
@@ -317,6 +318,7 @@ pub(super) fn rebuild_shell(
     renderer
         .vfx
         .publish_all_instances(prepared_vfx, &owner_worlds);
+    let published_characters = renderer.publish_all_characters(prepared_characters);
     if let Some((reflection_srv, reflection_cube_srv, mapping)) = cubemaps {
         renderer.scene_gpu.has_cubemap = mapping.has_cubemap();
         renderer.scene_gpu.reflection_srv = reflection_srv;
@@ -343,29 +345,16 @@ pub(super) fn rebuild_shell(
     renderer.scene_gpu.shadow_changes.clear();
     renderer.scene_gpu.anim_motion_epoch = renderer.scene_gpu.anim_motion_epoch.wrapping_add(1);
 
+    sync_rebuilt_live_index(
+        renderer,
+        input,
+        scene_diag,
+        batch_metas,
+        &default_stains,
+        &owner_worlds,
+        &published_characters,
+    );
     if let Some(rt) = renderer.scene_gpu.live_edit.as_mut() {
-        rt.index.scene_diag = scene_diag;
-        rt.index.populate_initial(
-            &renderer.scene_gpu.batches,
-            batch_metas,
-            &default_stains,
-            &renderer.scene_gpu.scene_lights,
-            &owner_worlds,
-        );
-        for (&owner, handle) in &mut rt.index.handles {
-            handle.has_vfx = renderer.vfx.has_owner(owner);
-        }
-        for o in &input.objects {
-            if o.vfx_disabled {
-                let owner = SceneOwner::Placed(o.id);
-                if let Some(handle) = rt.index.handles.get_mut(&owner) {
-                    handle.vfx_disabled = true;
-                    if handle.has_vfx {
-                        renderer.vfx.set_owner_hidden(owner, true);
-                    }
-                }
-            }
-        }
         rt.mdl_meta_cache = scene.mdl_meta_cache;
         rt.light_clips = scene.light_clips;
         rt.fixture_mounts = scene.fixture_mounts;
@@ -384,4 +373,41 @@ pub(super) fn rebuild_shell(
     gc_gpu_cache_if_needed(renderer, GPU_CACHE_SOFT_CAP_TEX_BYTES);
     refresh_stats(renderer);
     Ok(())
+}
+
+fn sync_rebuilt_live_index(
+    renderer: &mut Renderer,
+    input: &SceneInput,
+    scene_diag: f32,
+    batch_metas: Vec<BatchMeta>,
+    default_stains: &[Vec<[f32; 3]>],
+    owner_worlds: &HashMap<SceneOwner, Mat4>,
+    published_characters: &[crate::renderer::character::PublishedCharacterMeta],
+) {
+    let Some(rt) = renderer.scene_gpu.live_edit.as_mut() else {
+        return;
+    };
+    rt.index.scene_diag = scene_diag;
+    rt.index.populate_initial(
+        &renderer.scene_gpu.batches,
+        batch_metas,
+        default_stains,
+        &renderer.scene_gpu.scene_lights,
+        owner_worlds,
+    );
+    super::register_character_handles(&mut rt.index, published_characters);
+    for (&owner, handle) in &mut rt.index.handles {
+        handle.has_vfx = renderer.vfx.has_owner(owner);
+    }
+    for o in &input.objects {
+        if o.vfx_disabled {
+            let owner = SceneOwner::Placed(o.id);
+            if let Some(handle) = rt.index.handles.get_mut(&owner) {
+                handle.vfx_disabled = true;
+                if handle.has_vfx {
+                    renderer.vfx.set_owner_hidden(owner, true);
+                }
+            }
+        }
+    }
 }

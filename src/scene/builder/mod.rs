@@ -3,12 +3,17 @@ mod context;
 mod objects;
 mod shared_group;
 use crate::assets::env::{WeatherCatalog, ZoneEnvironment};
+use crate::assets::housing_npc::{
+    EmploymentNpcListTable, deterministic_idle_phase, load_employment_npc_lists,
+};
 use crate::assets::light_clip::{LayoutLightKey, LightClipTable};
 use crate::assets::mdl::RawMdl;
 use crate::assets::{GameAssets, normalize_path, yard_sgb_path};
 use crate::db::{FurnitureRow, StoredHouseInterior};
 use crate::editor::delta::ObjectBuildSpec;
 use crate::editor::scene_adapter::SceneInputObject;
+use crate::scene::character::assemble::resolve_enpc_appearance_spec;
+use crate::scene::character::spec::{CharacterAnimSpec, CharacterSpawnSpec};
 use crate::scene::collision::ShellCollisionData;
 use crate::scene::ids::{FixtureSlot, ObjectId, SceneOwner, ZoneScope};
 use crate::scene::lighting::{
@@ -103,6 +108,7 @@ pub(super) struct SceneBuilder<'a> {
     invalid_transforms: usize,
     pub assets: &'a mut GameAssets,
     pub draw_items: Vec<DrawItem>,
+    pub characters: Vec<CharacterSpawnSpec>,
     pub point_lights: Vec<SceneLight>,
     vfx_instances: Vec<VfxInstance>,
     pub(super) fixture_mounts: Vec<FixtureMount>,
@@ -111,6 +117,7 @@ pub(super) struct SceneBuilder<'a> {
     missing_owners: std::collections::HashSet<SceneOwner>,
     missing_hidden_owners: std::collections::HashSet<SceneOwner>,
     behavior_cache: crate::scene::obsb::BehaviorCache,
+    employment_npc_lists: Option<EmploymentNpcListTable>,
     mdl_meta_cache: MetaCacheRef<'a>,
     mdl_mesh_materials: HashMap<String, Vec<u16>>,
     procedural_models: HashMap<String, RawMdl>,
@@ -132,6 +139,7 @@ impl<'a> SceneBuilder<'a> {
             invalid_transforms: 0,
             assets,
             draw_items: Vec::new(),
+            characters: Vec::new(),
             point_lights: Vec::new(),
             vfx_instances: Vec::new(),
             fixture_mounts: Vec::new(),
@@ -140,6 +148,7 @@ impl<'a> SceneBuilder<'a> {
             missing_owners: std::collections::HashSet::new(),
             missing_hidden_owners: std::collections::HashSet::new(),
             behavior_cache: Default::default(),
+            employment_npc_lists: None,
             mdl_meta_cache: MetaCacheRef::Owned(HashMap::new()),
             mdl_mesh_materials: HashMap::new(),
             procedural_models: HashMap::new(),
@@ -165,6 +174,7 @@ impl<'a> SceneBuilder<'a> {
             invalid_transforms: 0,
             assets,
             draw_items: Vec::new(),
+            characters: Vec::new(),
             point_lights: Vec::new(),
             vfx_instances: Vec::new(),
             fixture_mounts: Vec::new(),
@@ -173,6 +183,7 @@ impl<'a> SceneBuilder<'a> {
             missing_owners: std::collections::HashSet::new(),
             missing_hidden_owners: std::collections::HashSet::new(),
             behavior_cache: Default::default(),
+            employment_npc_lists: None,
             mdl_meta_cache: MetaCacheRef::Borrowed(mdl_meta_cache),
             mdl_mesh_materials: HashMap::new(),
             procedural_models: HashMap::new(),
@@ -183,6 +194,40 @@ impl<'a> SceneBuilder<'a> {
             invisible_bg_parts: 0,
             light_clips: LightClipsRef::Borrowed(light_clips),
         }
+    }
+
+    fn build_employment_npc_spec(
+        assets: &mut GameAssets,
+        lists_cache: &mut Option<EmploymentNpcListTable>,
+        npc_list_id: u32,
+        variant: Option<(u8, u8, u32)>,
+        world: Mat4,
+        visible: bool,
+        user_tag: u64,
+    ) -> Option<CharacterSpawnSpec> {
+        let lists = match lists_cache {
+            Some(table) => table,
+            None => lists_cache.insert(load_employment_npc_lists(assets).ok()?),
+        };
+        let (race_id, gender, explicit_id) = match variant {
+            Some((r, g, e)) => (Some(r), Some(g), e),
+            None => (None, None, 0),
+        };
+        let resolved = lists.resolve(npc_list_id, race_id, gender, explicit_id)?;
+        let appearance = resolve_enpc_appearance_spec(assets, resolved.enpc_base_id).ok()?;
+        Some(CharacterSpawnSpec {
+            appearance,
+            anim: CharacterAnimSpec::LoopClip {
+                pap_path: None,
+                clip_name: None,
+                speed: 1.0,
+                phase_offset_sec: deterministic_idle_phase(user_tag),
+            },
+            world,
+            visible,
+            cast_shadows: true,
+            user_tag,
+        })
     }
 
     fn report_omissions(&self) {
@@ -209,6 +254,7 @@ impl<'a> SceneBuilder<'a> {
         };
         SingleObjectScene {
             draw_items: self.draw_items,
+            character: None,
             point_lights: self.point_lights,
             vfx_instances: self.vfx_instances,
             bounds_min,
@@ -292,7 +338,7 @@ impl<'a> SceneBuilder<'a> {
         shell_collision.refresh_bounds();
         Scene {
             draw_items: self.draw_items,
-            characters: Vec::new(),
+            characters: self.characters,
             point_lights: self.point_lights,
             vfx_instances: self.vfx_instances,
             fixture_mounts: self.fixture_mounts,
@@ -474,16 +520,32 @@ impl<'a> SceneBuilder<'a> {
                 self.missing_furniture += 1;
                 continue;
             };
-            // The permit SGB is a placement proxy. Its employment NPC is a separate actor.
-            if entry.employment_npc_list_id().is_some() {
+            let world = Mat4::from_translation(Vec3::from_array(row.pos))
+                * Mat4::from_rotation_y(row.rotation);
+            let obj_id = ObjectId::new((idx as u64) + 1).expect("1-based furniture id is non-zero");
+            let owner = SceneOwner::Placed(obj_id);
+            // The permit SGB is a placement proxy. Its employment NPC is spawned as a live actor.
+            if let Some(npc_list_id) = entry.employment_npc_list_id() {
+                self.owner_worlds.insert(owner, world);
+                let variant = row
+                    .object_data
+                    .npc_variant
+                    .map(|v| (v.race_id, v.gender, v.enpc_base_id));
+                if let Some(spec) = Self::build_employment_npc_spec(
+                    self.assets,
+                    &mut self.employment_npc_lists,
+                    npc_list_id,
+                    variant,
+                    world,
+                    true,
+                    obj_id.0.get(),
+                ) {
+                    self.characters.push(spec);
+                }
                 continue;
             }
             let sgb_path = entry.sgb_path();
-            let world = Mat4::from_translation(Vec3::from_array(row.pos))
-                * Mat4::from_rotation_y(row.rotation);
             let mut custom = ItemCustomContext::from_furniture_row(self.assets, row, sgb_state);
-            let obj_id = ObjectId::new((idx as u64) + 1).expect("1-based furniture id is non-zero");
-            let owner = SceneOwner::Placed(obj_id);
             let tag = format!("furn:{}:{}", row.slot, row.item_id);
             let mut root_ctx = InheritanceContext::root(world, row.stain, Some(idx as u32), &tag);
             root_ctx.owner = owner;
@@ -509,7 +571,25 @@ impl<'a> SceneBuilder<'a> {
             let owner = SceneOwner::Placed(obj.id);
             let sgb_path = match resolve_object_sgb_path(self.assets, scope, obj.catalog_id) {
                 ResolvedObjectSgb::Sgb(path) => path,
-                ResolvedObjectSgb::EmploymentPermit => continue,
+                ResolvedObjectSgb::EmploymentPermit(npc_list_id) => {
+                    self.owner_worlds.insert(owner, world);
+                    let variant = obj
+                        .object_data
+                        .npc_variant
+                        .map(|v| (v.race_id, v.gender, v.enpc_base_id));
+                    if let Some(spec) = Self::build_employment_npc_spec(
+                        self.assets,
+                        &mut self.employment_npc_lists,
+                        npc_list_id,
+                        variant,
+                        world,
+                        !obj.hidden,
+                        obj.id.0.get(),
+                    ) {
+                        self.characters.push(spec);
+                    }
+                    continue;
+                }
                 ResolvedObjectSgb::MissingAsset => {
                     self.owner_worlds.insert(owner, world);
                     self.missing_owners.insert(owner);
@@ -559,7 +639,26 @@ impl<'a> SceneBuilder<'a> {
     ) -> Result<SingleObjectScene> {
         let sgb_path = match resolve_object_sgb_path(assets, spec.scope, spec.catalog_id) {
             ResolvedObjectSgb::Sgb(path) => path,
-            ResolvedObjectSgb::EmploymentPermit => return Ok(SingleObjectScene::empty()),
+            ResolvedObjectSgb::EmploymentPermit(npc_list_id) => {
+                let mut lists_cache = None;
+                let variant = spec
+                    .object_data
+                    .npc_variant
+                    .map(|v| (v.race_id, v.gender, v.enpc_base_id));
+                let character = Self::build_employment_npc_spec(
+                    assets,
+                    &mut lists_cache,
+                    npc_list_id,
+                    variant,
+                    spec.world,
+                    !spec.hidden,
+                    spec.id.0.get(),
+                );
+                return Ok(SingleObjectScene {
+                    character,
+                    ..SingleObjectScene::empty()
+                });
+            }
             ResolvedObjectSgb::MissingAsset => {
                 return Ok(SingleObjectScene {
                     missing_placeholder: true,
@@ -912,7 +1011,7 @@ impl<'a> SceneBuilder<'a> {
 
 enum ResolvedObjectSgb {
     Sgb(String),
-    EmploymentPermit,
+    EmploymentPermit(u32),
     MissingAsset,
 }
 
@@ -929,8 +1028,8 @@ fn resolve_object_sgb_path(
             let Some(entry) = assets.furniture.get(&catalog_id) else {
                 return ResolvedObjectSgb::MissingAsset;
             };
-            if entry.employment_npc_list_id().is_some() {
-                ResolvedObjectSgb::EmploymentPermit
+            if let Some(npc_list_id) = entry.employment_npc_list_id() {
+                ResolvedObjectSgb::EmploymentPermit(npc_list_id)
             } else {
                 ResolvedObjectSgb::Sgb(entry.sgb_path())
             }

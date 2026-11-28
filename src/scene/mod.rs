@@ -364,6 +364,7 @@ pub struct FixtureMount {
 #[derive(Clone, Debug)]
 pub struct SingleObjectScene {
     pub draw_items: Vec<DrawItem>,
+    pub character: Option<character::CharacterSpawnSpec>,
     pub point_lights: Vec<SceneLight>,
     pub vfx_instances: Vec<VfxInstance>,
     pub bounds_min: Vec3,
@@ -376,6 +377,7 @@ impl SingleObjectScene {
     pub fn empty() -> Self {
         Self {
             draw_items: Vec::new(),
+            character: None,
             point_lights: Vec::new(),
             vfx_instances: Vec::new(),
             bounds_min: Vec3::ZERO,

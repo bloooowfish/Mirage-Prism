@@ -137,10 +137,30 @@ pub struct AquariumObjectState {
     pub fish_params: [u16; 4],
 }
 
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+/// Persisted race/style & gender selection for an indoor housing employment NPC permit
+/// (`UsageType == 3`, `HousingEmploymentNpcList`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EmploymentNpcVariant {
+    /// `HousingEmploymentNpcRace` row ID (`0..=15`).
+    pub race_id: u8,
+    /// `0` = Male / Unisex, `1` = Female.
+    pub gender: u8,
+    /// Optional explicit `ENpcBase` row ID pin (`0` omitted from JSON).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub enpc_base_id: u32,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FurnitureObjectData {
     pub aquarium: Option<AquariumObjectState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub npc_variant: Option<EmploymentNpcVariant>,
     pub values: Vec<u16>,
     pub param_a: Vec<u8>,
     pub param_b: Vec<u8>,
@@ -150,6 +170,7 @@ pub struct FurnitureObjectData {
 impl FurnitureObjectData {
     pub fn is_empty(&self) -> bool {
         self.aquarium.is_none()
+            && self.npc_variant.is_none()
             && self.values.is_empty()
             && self.param_a.is_empty()
             && self.param_b.is_empty()

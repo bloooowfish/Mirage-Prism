@@ -52,8 +52,11 @@ use crate::editor::picking::{
 use crate::editor::scene_adapter::SceneInput;
 use crate::renderer::Renderer;
 use crate::renderer::batches::InitialBatchMeta;
+use crate::renderer::character::PublishedCharacterMeta;
 use crate::renderer::gpu_cache::GpuCache;
-use crate::renderer::live_edit::handles::{BatchMeta, LiveHandleIndex, safe_inverse};
+use crate::renderer::live_edit::handles::{
+    BatchMeta, LiveHandleIndex, ObjectGpuHandle, safe_inverse,
+};
 use crate::renderer::live_edit::pick_cache::PickMeshCache;
 use crate::renderer::types::PreparedBatch;
 use crate::renderer::vfx::VfxRenderer;
@@ -258,7 +261,98 @@ fn collect_ray_pick_candidates(
     candidates
 }
 
+pub(super) fn register_character_handles(
+    index: &mut LiveHandleIndex,
+    characters: &[PublishedCharacterMeta],
+) {
+    for meta in characters {
+        let Some(id) = ObjectId::new(meta.user_tag) else {
+            continue;
+        };
+        let owner = SceneOwner::Placed(id);
+        let handle = index
+            .handles
+            .entry(owner)
+            .or_insert_with(|| ObjectGpuHandle::new(meta.world, Some(meta.user_tag as u32)));
+        handle.owner_world = meta.world;
+        handle.character_handle = Some(meta.handle);
+        handle.editor_hidden = meta.hidden;
+        if handle.instances.is_empty() || !handle.has_valid_bounds() {
+            handle.world_aabb = meta.bounds.world_aabb;
+        } else {
+            handle.world_aabb = (
+                handle.world_aabb.0.min(meta.bounds.world_aabb.0),
+                handle.world_aabb.1.max(meta.bounds.world_aabb.1),
+            );
+        }
+    }
+}
+
+fn merge_character_pick_hits(
+    renderer: &Renderer,
+    ray: &PickRay,
+    max_t: Option<f32>,
+    hits: &mut Vec<PickHit>,
+) {
+    let char_hits = renderer.raycast_characters(ray.origin, ray.dir);
+    if char_hits.is_empty() {
+        return;
+    }
+    let mut changed = false;
+    for ch in char_hits {
+        if let Some(limit) = max_t
+            && ch.distance > limit
+        {
+            continue;
+        }
+        let Some(id) = ObjectId::new(ch.user_tag) else {
+            continue;
+        };
+        let owner = SceneOwner::Placed(id);
+        let pick_hit = PickHit {
+            owner,
+            t: ch.distance,
+            world_pos: ch.world_pos,
+            world_normal: ch.world_normal,
+        };
+        if let Some(existing) = hits.iter_mut().find(|h| h.owner == owner) {
+            if pick_hit.t < existing.t {
+                *existing = pick_hit;
+                changed = true;
+            }
+        } else {
+            hits.push(pick_hit);
+            changed = true;
+        }
+    }
+    if changed {
+        hits.sort_by(|a, b| a.t.total_cmp(&b.t));
+    }
+}
+
 impl Renderer {
+    pub(in crate::renderer) fn sync_live_edit_initial_characters(&mut self) {
+        if self.scene_gpu.live_edit.is_none() {
+            return;
+        }
+        let chars = self.initial_character_handles();
+        if chars.is_empty() {
+            return;
+        }
+        if let Some(rt) = self.scene_gpu.live_edit.as_mut() {
+            register_character_handles(&mut rt.index, &chars);
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn bg_batch_instance_counts(&self) -> Vec<(usize, usize)> {
+        self.scene_gpu
+            .batches
+            .iter()
+            .enumerate()
+            .map(|(i, b)| (i, b.instances.len()))
+            .collect()
+    }
+
     #[cfg(test)]
     pub(crate) fn pick_cache_bytes(&self) -> usize {
         self.scene_gpu
@@ -332,12 +426,22 @@ impl Renderer {
         if let Some(&r) = rt.catalog_radius_cache.get(&key) {
             return r;
         }
-        let r = if let Some(retail_r) = Scene::resolve_retail_collision_radius(
-            assets,
-            &mut rt.mdl_meta_cache,
-            scope,
-            catalog_id,
-        ) {
+        let is_employment_permit = scope == ZoneScope::Interior
+            && assets
+                .furniture
+                .get(&catalog_id)
+                .is_some_and(|entry| entry.employment_npc_list_id().is_some());
+        let retail_r = if is_employment_permit {
+            None
+        } else {
+            Scene::resolve_retail_collision_radius(
+                assets,
+                &mut rt.mdl_meta_cache,
+                scope,
+                catalog_id,
+            )
+        };
+        let r = if let Some(retail_r) = retail_r {
             retail_r
         } else {
             let synth_id = ObjectId::new(1).expect("non-zero synthetic id");
@@ -360,7 +464,22 @@ impl Renderer {
                 SceneOwner::Placed(synth_id),
                 &spec,
             )
-            .map(|built| compute_item_collision_radius(built.bounds_min, built.bounds_max))
+            .ok()
+            .and_then(|built| {
+                if let Some(chara) = built.character {
+                    crate::scene::character::ghost_mesh::bake_character_ghost_mesh(
+                        assets,
+                        &chara.appearance,
+                    )
+                    .ok()
+                    .map(|baked| baked.bounds.xz_footprint_radius())
+                } else {
+                    Some(compute_item_collision_radius(
+                        built.bounds_min,
+                        built.bounds_max,
+                    ))
+                }
+            })
             .unwrap_or(DEFAULT_ITEM_COLLISION_RADIUS)
         };
         if rt.catalog_radius_cache.len() >= 512 {
@@ -542,13 +661,15 @@ impl Renderer {
         include_shell: bool,
     ) -> Vec<PickHit> {
         let candidates = collect_ray_pick_candidates(self, assets, ray, include_shell, true);
-        if candidates.is_empty() {
-            return Vec::new();
-        }
-        let Some(rt) = self.scene_gpu.live_edit.as_ref() else {
+        let mut hits = if candidates.is_empty() {
+            Vec::new()
+        } else if let Some(rt) = self.scene_gpu.live_edit.as_ref() {
+            crate::editor::picking::pick_sorted(ray, &candidates, rt.pick_cache.meshes())
+        } else {
             return Vec::new();
         };
-        crate::editor::picking::pick_sorted(ray, &candidates, rt.pick_cache.meshes())
+        merge_character_pick_hits(self, ray, None, &mut hits);
+        hits
     }
 
     /// Viewport raycast returning unoccluded `Placed` hits (closest-first) and the closest
@@ -560,13 +681,20 @@ impl Renderer {
         show_furniture: bool,
     ) -> ViewportPickResult {
         let candidates = collect_ray_pick_candidates(self, assets, ray, true, show_furniture);
-        if candidates.is_empty() {
-            return ViewportPickResult::default();
-        }
-        let Some(rt) = self.scene_gpu.live_edit.as_ref() else {
+        let mut res = if candidates.is_empty() {
+            ViewportPickResult::default()
+        } else if let Some(rt) = self.scene_gpu.live_edit.as_ref() {
+            pick_viewport_sorted(ray, &candidates, rt.pick_cache.meshes())
+        } else {
             return ViewportPickResult::default();
         };
-        pick_viewport_sorted(ray, &candidates, rt.pick_cache.meshes())
+        if show_furniture {
+            // Match `editor::picking::OCCLUSION_DEPTH_EPS` (1 mm) so characters standing flush
+            // against a floor or wall are not occluded by it.
+            let max_t = res.first_shell_hit.map(|h| h.t + 1e-3);
+            merge_character_pick_hits(self, ray, max_t, &mut res.placed_hits);
+        }
+        res
     }
 
     /// Two-phase CPU raycast returning the closest surface hit + unit normal for placement snapping.

@@ -7,6 +7,11 @@ pub mod gizmo;
 pub mod history;
 pub mod interchange;
 pub mod makeplace;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Consumed by M4-B permit spawning and tests")
+)]
+pub mod npc_spec;
 pub mod picking;
 mod placement_bounds;
 mod placement_snap;

@@ -429,7 +429,17 @@ impl Renderer {
             load_profile,
             stats,
         }
-        .spawn_initial_characters(assets, &scene.characters)
+        .finish_initial_characters(assets, &scene.characters)
+    }
+
+    fn finish_initial_characters(
+        self,
+        assets: &mut GameAssets,
+        specs: &[crate::scene::character::CharacterSpawnSpec],
+    ) -> Result<Self> {
+        let mut renderer = self.spawn_initial_characters(assets, specs)?;
+        renderer.sync_live_edit_initial_characters();
+        Ok(renderer)
     }
 
     pub fn transparent_draws(&self) -> usize {

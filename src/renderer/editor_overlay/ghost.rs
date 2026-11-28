@@ -5,12 +5,18 @@ use bytemuck::{Pod, Zeroable, cast_slice};
 use glam::{Mat4, Vec3};
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_CULL_NONE, D3D11_FILL_SOLID, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext,
+    D3D11_BIND_FLAG, D3D11_BIND_INDEX_BUFFER, D3D11_BIND_VERTEX_BUFFER, D3D11_BUFFER_DESC,
+    D3D11_CULL_NONE, D3D11_FILL_SOLID, D3D11_INPUT_ELEMENT_DESC, D3D11_INPUT_PER_VERTEX_DATA,
+    D3D11_SUBRESOURCE_DATA, D3D11_USAGE_IMMUTABLE, ID3D11Buffer, ID3D11Device, ID3D11DeviceContext,
     ID3D11InputLayout, ID3D11PixelShader, ID3D11RasterizerState, ID3D11VertexShader,
 };
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R32G32B32_FLOAT,
+};
+use windows::core::PCSTR;
 
 use crate::assets::GameAssets;
+use crate::assets::chara::cmp::HumanCmp;
 use crate::assets::light_clip::LightClipTable;
 use crate::assets::mdl::MeshCategory;
 use crate::db::FurnitureObjectData;
@@ -21,6 +27,8 @@ use crate::renderer::d3d_helpers::{
 use crate::renderer::editor_overlay::{GhostPreviewSpec, GhostVisualStatus};
 use crate::renderer::gpu_cache::GpuCache;
 use crate::renderer::shaders::{ShaderCache, compile_hlsl};
+use crate::scene::character::assemble::CharaAssemblyTables;
+use crate::scene::character::ghost_mesh::{HUMAN_CMP_PATH, bake_character_ghost_mesh_with_tables};
 use crate::scene::ids::{ObjectId, SceneOwner, ZoneScope};
 use crate::scene::{MdlQuickMeta, Scene};
 
@@ -39,6 +47,49 @@ struct GhostCbData {
 struct GhostModelPart {
     mdl_path: String,
     local_world: Mat4,
+}
+
+struct BakedGhostGpuMesh {
+    vb: ID3D11Buffer,
+    ib: ID3D11Buffer,
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "verified by M4 placement ghost stats tests")
+    )]
+    vertex_count: u32,
+    index_count: u32,
+}
+
+enum CachedGhostGeometry {
+    BgParts(Vec<GhostModelPart>),
+    BakedMesh(BakedGhostGpuMesh),
+    Empty,
+}
+
+fn create_immutable_buffer(
+    device: &ID3D11Device,
+    bind_flag: D3D11_BIND_FLAG,
+    data: &[u8],
+) -> Result<ID3D11Buffer> {
+    let desc = D3D11_BUFFER_DESC {
+        ByteWidth: u32::try_from(data.len())?,
+        Usage: D3D11_USAGE_IMMUTABLE,
+        BindFlags: bind_flag.0 as u32,
+        CPUAccessFlags: 0,
+        MiscFlags: 0,
+        StructureByteStride: 0,
+    };
+    let init = D3D11_SUBRESOURCE_DATA {
+        pSysMem: data.as_ptr().cast(),
+        SysMemPitch: 0,
+        SysMemSlicePitch: 0,
+    };
+    let mut buf = None;
+    // SAFETY: `desc` and `init.pSysMem` point to the live `data` slice during immutable buffer creation.
+    unsafe {
+        device.CreateBuffer(&desc, Some(&init), Some(&mut buf))?;
+    }
+    buf.ok_or_else(|| anyhow!("CreateBuffer (ghost baked mesh) returned null"))
 }
 
 pub(crate) struct GhostMeshDraw<'a> {
@@ -66,8 +117,11 @@ pub(crate) struct GhostPass {
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
     cb_param: ID3D11Buffer,
+    baked_layout: ID3D11InputLayout,
     pub(crate) rs_bias_none: ID3D11RasterizerState,
-    resolved_cache: HashMap<(ZoneScope, u16), Vec<GhostModelPart>>,
+    resolved_cache: HashMap<(ZoneScope, u16), CachedGhostGeometry>,
+    chara_tables: Option<CharaAssemblyTables>,
+    chara_cmp: Option<HumanCmp>,
 }
 
 pub(crate) fn status_color(status: GhostVisualStatus) -> [f32; 4] {
@@ -83,12 +137,23 @@ impl GhostPass {
         let vs_bc = compile_hlsl(GHOST_HLSL, "VSMain", "vs_5_0")?;
         let ps_bc = compile_hlsl(GHOST_HLSL, "PSMain", "ps_5_0")?;
 
+        let baked_desc = D3D11_INPUT_ELEMENT_DESC {
+            SemanticName: PCSTR(c"POSITION".as_ptr().cast()),
+            SemanticIndex: 0,
+            Format: DXGI_FORMAT_R32G32B32_FLOAT,
+            InputSlot: 0,
+            AlignedByteOffset: 0,
+            InputSlotClass: D3D11_INPUT_PER_VERTEX_DATA,
+            InstanceDataStepRate: 0,
+        };
         let mut vs = None;
         let mut ps = None;
-        // SAFETY: Compiled DXBC bytecodes and output COM slots remain live during shader creation.
+        let mut baked_layout = None;
+        // SAFETY: Compiled DXBC bytecodes, semantic literal, and output COM slots remain live during creation.
         unsafe {
             device.CreateVertexShader(&vs_bc, None, Some(&mut vs))?;
             device.CreatePixelShader(&ps_bc, None, Some(&mut ps))?;
+            device.CreateInputLayout(&[baked_desc], &vs_bc, Some(&mut baked_layout))?;
         }
         let cb_param = create_dynamic_cb(device, std::mem::size_of::<GhostCbData>() as u32)?;
         let rs_bias_none = create_rasterizer_state(
@@ -106,16 +171,18 @@ impl GhostPass {
             vs: vs.ok_or_else(|| anyhow!("CreateVertexShader (overlay ghost) returned null"))?,
             ps: ps.ok_or_else(|| anyhow!("CreatePixelShader (overlay ghost) returned null"))?,
             cb_param,
+            baked_layout: baked_layout
+                .ok_or_else(|| anyhow!("CreateInputLayout (ghost baked mesh) returned null"))?,
             rs_bias_none,
             resolved_cache: HashMap::new(),
+            chara_tables: None,
+            chara_cmp: None,
         })
     }
 
     fn ensure_parts_cached(
         &mut self,
-        assets: &mut GameAssets,
-        light_clips: &LightClipTable,
-        mdl_meta_cache: &mut HashMap<String, MdlQuickMeta>,
+        io: &mut GhostResolveCtx<'_>,
         scope: ZoneScope,
         catalog_id: u16,
     ) {
@@ -138,26 +205,95 @@ impl GhostPass {
             hidden: false,
             vfx_disabled: false,
         };
-        let parts = Scene::build_single_object(
-            assets,
-            light_clips,
-            mdl_meta_cache,
+        let entry = match Scene::build_single_object(
+            io.assets,
+            io.light_clips,
+            io.mdl_meta_cache,
             SceneOwner::Shell,
             &spec,
-        )
-        .map(|built| {
-            built
-                .draw_items
-                .into_iter()
-                .filter(|item| item.base_visible && !item.mdl_path.is_empty())
-                .map(|item| GhostModelPart {
-                    mdl_path: item.mdl_path,
-                    local_world: item.world,
-                })
-                .collect::<Vec<_>>()
+        ) {
+            Ok(built) if built.character.is_some() => {
+                let chara = built.character.expect("checked above");
+                self.bake_character_entry(io.device, io.assets, &chara.appearance)
+            }
+            Ok(built) => {
+                let parts: Vec<GhostModelPart> = built
+                    .draw_items
+                    .into_iter()
+                    .filter(|item| item.base_visible && !item.mdl_path.is_empty())
+                    .map(|item| GhostModelPart {
+                        mdl_path: item.mdl_path,
+                        local_world: item.world,
+                    })
+                    .collect();
+                if parts.is_empty() {
+                    CachedGhostGeometry::Empty
+                } else {
+                    CachedGhostGeometry::BgParts(parts)
+                }
+            }
+            Err(_) => CachedGhostGeometry::Empty,
+        };
+        self.resolved_cache.insert(key, entry);
+    }
+
+    fn bake_character_entry(
+        &mut self,
+        device: &ID3D11Device,
+        assets: &mut GameAssets,
+        appearance: &crate::scene::character::CharacterAppearanceSpec,
+    ) -> CachedGhostGeometry {
+        let tables = self
+            .chara_tables
+            .get_or_insert_with(|| CharaAssemblyTables::load(assets));
+        if self.chara_cmp.is_none() {
+            self.chara_cmp = assets
+                .try_read_bytes(HUMAN_CMP_PATH)
+                .and_then(|b| HumanCmp::parse(&b).ok());
+        }
+        let Ok(baked) = bake_character_ghost_mesh_with_tables(
+            assets,
+            tables,
+            self.chara_cmp.as_ref(),
+            appearance,
+        ) else {
+            return CachedGhostGeometry::Empty;
+        };
+        if baked.positions.is_empty() || baked.indices.len() < 3 {
+            return CachedGhostGeometry::Empty;
+        }
+        let (Ok(vb), Ok(ib)) = (
+            create_immutable_buffer(
+                device,
+                D3D11_BIND_VERTEX_BUFFER,
+                cast_slice(&baked.positions),
+            ),
+            create_immutable_buffer(device, D3D11_BIND_INDEX_BUFFER, cast_slice(&baked.indices)),
+        ) else {
+            return CachedGhostGeometry::Empty;
+        };
+        CachedGhostGeometry::BakedMesh(BakedGhostGpuMesh {
+            vb,
+            ib,
+            vertex_count: baked.positions.len() as u32,
+            index_count: baked.indices.len() as u32,
         })
-        .unwrap_or_default();
-        self.resolved_cache.insert(key, parts);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_baked_mesh_counts(
+        &mut self,
+        io: &mut GhostResolveCtx<'_>,
+        scope: ZoneScope,
+        catalog_id: u16,
+    ) -> Option<(u32, u32)> {
+        self.ensure_parts_cached(io, scope, catalog_id);
+        match self.resolved_cache.get(&(scope, catalog_id)) {
+            Some(CachedGhostGeometry::BakedMesh(mesh)) => {
+                Some((mesh.vertex_count, mesh.index_count))
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn render_live_batch(
@@ -182,60 +318,96 @@ impl GhostPass {
             return Ok(());
         }
         for spec in specs {
-            self.ensure_parts_cached(
-                io.assets,
-                io.light_clips,
-                io.mdl_meta_cache,
-                spec.scope,
-                spec.catalog_id,
-            );
+            self.ensure_parts_cached(io, spec.scope, spec.catalog_id);
         }
 
         let mut pipeline_bound = false;
         for spec in specs {
-            let Some(parts) = self
-                .resolved_cache
-                .get(&(spec.scope, spec.catalog_id))
-                .filter(|p| !p.is_empty())
-            else {
+            let Some(cached) = self.resolved_cache.get(&(spec.scope, spec.catalog_id)) else {
                 continue;
             };
+            if matches!(cached, CachedGhostGeometry::Empty) {
+                continue;
+            }
             if !pipeline_bound {
                 self.bind_pipeline(io.ctx);
                 pipeline_bound = true;
             }
             let color = color_override.unwrap_or_else(|| status_color(spec.status));
-            for part in parts {
-                let Ok(model) = io
-                    .gpu
-                    .get_or_load_model(io.device, io.assets, &part.mdl_path)
-                else {
-                    continue;
-                };
-                let world = spec.world * part.local_world;
-                for mesh in &model.meshes {
-                    if mesh.index_count == 0 || mesh.category == MeshCategory::LightShaft {
-                        continue;
+            match cached {
+                CachedGhostGeometry::Empty => {}
+                CachedGhostGeometry::BakedMesh(mesh) => {
+                    self.submit_baked_mesh(io.ctx, vp, camera_pos, color, spec.world, mesh)?;
+                }
+                CachedGhostGeometry::BgParts(parts) => {
+                    for part in parts {
+                        let Ok(model) =
+                            io.gpu
+                                .get_or_load_model(io.device, io.assets, &part.mdl_path)
+                        else {
+                            continue;
+                        };
+                        let world = spec.world * part.local_world;
+                        for mesh in &model.meshes {
+                            if mesh.index_count == 0 || mesh.category == MeshCategory::LightShaft {
+                                continue;
+                            }
+                            let Ok(layout) = io
+                                .shaders
+                                .get_or_create_shadow_input_layout(io.device, &mesh.elements)
+                            else {
+                                continue;
+                            };
+                            let draw = GhostMeshDraw {
+                                vb: &model.vb,
+                                ib: &model.ib,
+                                layout: &layout,
+                                vb_strides: mesh.vertex_buffer_strides.map(u32::from),
+                                vb_offsets: mesh.vertex_buffer_offsets,
+                                start_index: mesh.start_index,
+                                index_count: mesh.index_count,
+                                world,
+                            };
+                            self.submit_mesh(io.ctx, vp, camera_pos, color, &draw)?;
+                        }
                     }
-                    let Ok(layout) = io
-                        .shaders
-                        .get_or_create_shadow_input_layout(io.device, &mesh.elements)
-                    else {
-                        continue;
-                    };
-                    let draw = GhostMeshDraw {
-                        vb: &model.vb,
-                        ib: &model.ib,
-                        layout: &layout,
-                        vb_strides: mesh.vertex_buffer_strides.map(u32::from),
-                        vb_offsets: mesh.vertex_buffer_offsets,
-                        start_index: mesh.start_index,
-                        index_count: mesh.index_count,
-                        world,
-                    };
-                    self.submit_mesh(io.ctx, vp, camera_pos, color, &draw)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn submit_baked_mesh(
+        &self,
+        ctx: &ID3D11DeviceContext,
+        vp_jittered: Mat4,
+        camera_pos: Vec3,
+        color: [f32; 4],
+        world: Mat4,
+        mesh: &BakedGhostGpuMesh,
+    ) -> Result<()> {
+        let cb = GhostCbData {
+            world: world.transpose().to_cols_array(),
+            view_proj: vp_jittered.transpose().to_cols_array(),
+            camera_pos: [camera_pos.x, camera_pos.y, camera_pos.z, 1.0],
+            color,
+        };
+        update_dynamic_buffer(ctx, &self.cb_param, cast_slice(std::slice::from_ref(&cb)))?;
+        let vb_ref = [Some(mesh.vb.clone())];
+        let stride = [12u32];
+        let offset = [0u32];
+        // SAFETY: Baked VB (`R32G32B32_FLOAT`), IB (`R32_UINT`), and `baked_layout` match `GHOST_HLSL` `VSMain`.
+        unsafe {
+            ctx.IASetInputLayout(&self.baked_layout);
+            ctx.IASetVertexBuffers(
+                0,
+                1,
+                Some(vb_ref.as_ptr()),
+                Some(stride.as_ptr()),
+                Some(offset.as_ptr()),
+            );
+            ctx.IASetIndexBuffer(&mesh.ib, DXGI_FORMAT_R32_UINT, 0);
+            ctx.DrawIndexed(mesh.index_count, 0, 0);
         }
         Ok(())
     }

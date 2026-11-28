@@ -218,6 +218,23 @@ pub fn human_body_mtrl_dir(race_code: u16, body_id: u16) -> String {
     format!("chara/human/c{race_code:04}/obj/body/b{body_id:04}/material/v0001")
 }
 
+/// Maps human `cXXXX` race codes that do not ship their own `b0001` skin material in
+/// Global 7.58 SqPack to their retail shared body-skin parent race code:
+/// - `c0501` (Elezen M), `c0701` (Miqo'te M) -> `c0101` (Midlander M)
+/// - `c0601` (Elezen F), `c0801` (Miqo'te F), `c1001` (Roegadyn F) -> `c0201` (Midlander F)
+/// - `c1201` (Lalafell F) -> `c1101` (Lalafell M)
+/// - `c0204`, `c0504`, `c0604`, `c0704` (child variants) -> `c0104`
+#[must_use]
+pub fn human_skin_race_code(race_code: u16) -> u16 {
+    match race_code {
+        501 | 701 => 101,
+        601 | 801 | 1001 => 201,
+        1201 => 1101,
+        204 | 504 | 604 | 704 => 104,
+        _ => race_code,
+    }
+}
+
 #[must_use]
 pub fn human_face_mdl(race_code: u16, face_id: u16) -> String {
     format!(
@@ -374,20 +391,22 @@ pub fn resolve_mdl_material_path(
     {
         let suffix = &after_mt[10..];
         if kind_char == b'b' {
+            let skin_race = human_skin_race_code(owner_race);
             return format!(
-                "{}/mt_c{owner_race:04}b{owner_body:04}_{suffix}",
-                human_body_mtrl_dir(owner_race, owner_body)
+                "{}/mt_c{skin_race:04}b{owner_body:04}_{suffix}",
+                human_body_mtrl_dir(skin_race, owner_body)
             );
         }
         if kind_char == b'h' {
             return format!("{}/{trimmed}", human_hair_mtrl_dir(mat_race, part_id));
         }
-        if kind_char == b'f'
-            && let Some(target_face) = mtrl_face_override
-            && target_face != part_id
+        if (kind_char == b'f' || kind_char == b't')
+            && let Some(target_part) = mtrl_face_override
+            && target_part != part_id
         {
             let dir = default_dir.trim_end_matches('/');
-            return format!("{dir}/mt_c{mat_race:04}f{target_face:04}_{suffix}");
+            let kind = char::from(kind_char);
+            return format!("{dir}/mt_c{mat_race:04}{kind}{target_part:04}_{suffix}");
         }
     }
     let dir = default_dir.trim_end_matches('/');

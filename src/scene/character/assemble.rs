@@ -21,9 +21,9 @@ use crate::assets::chara::paths::{
     demihuman_equip_mtrl_dir, demihuman_sklb, human_acc_imc, human_acc_mdl, human_acc_mtrl_dir,
     human_base_sklb, human_body_mdl, human_body_mtrl_dir, human_equip_imc, human_equip_mdl,
     human_equip_mtrl_dir, human_extra_sklb, human_face_mdl, human_face_mtrl_dir, human_hair_mdl,
-    human_hair_mtrl_dir, human_has_tail, human_has_zear, human_race_code, human_tail_mdl,
-    human_zear_mdl, monster_body_imc, monster_body_mdl, monster_body_mtrl_dir, monster_sklb,
-    resolve_face_ids, resolve_mdl_material_path,
+    human_hair_mtrl_dir, human_has_tail, human_has_zear, human_race_code, human_skin_race_code,
+    human_tail_mdl, human_zear_mdl, monster_body_imc, monster_body_mdl, monster_body_mtrl_dir,
+    monster_sklb, resolve_face_ids, resolve_mdl_material_path,
 };
 use crate::assets::chara::pbd::{HUMAN_PBD_PATH, HumanPbd};
 use crate::assets::exd_fast::{
@@ -236,10 +236,6 @@ pub fn appearance_from_resolved_enpc(resolved: &ResolvedEnpcAppearance) -> Chara
 
 /// Resolves an `ENpcBase` row ID directly from Global 7.58 SqPack into a generic
 /// `CharacterAppearanceSpec`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Consumed by M2/M4 NPC spawning and parity tests")
-)]
 pub fn resolve_enpc_appearance_spec(
     assets: &mut GameAssets,
     enpc_base_id: u32,
@@ -517,7 +513,7 @@ fn push_human_equip_part(
             out.parts.push(AssembledPartPlan {
                 slot: PartSlotKind::BodyOrEquip(slot),
                 mdl_path: body_mdl,
-                material_dir: human_body_mtrl_dir(race_code, 1),
+                material_dir: human_body_mtrl_dir(human_skin_race_code(race_code), 1),
                 material_id: 1,
                 attribute_mask: 0x03FF,
                 hidden_attrs,
@@ -669,20 +665,31 @@ fn push_human_head_and_racial_parts(
     // 3. Racial tail / Viera ears (respects EQP tail/zear hide)
     let tail_or_ear_id = u16::from(cust[0x16]).max(1);
     if human_has_tail(race_code) && !merged_eqp.is_tail_hidden() {
-        let tail_mdl = human_tail_mdl(race_code, tail_or_ear_id);
+        let is_xaela = cust[0x04] == 12 && matches!(race_code, 1301 | 1304 | 1401 | 1404);
+        let tail_mdl_id = if is_xaela && (101..=104).contains(&tail_or_ear_id) {
+            tail_or_ear_id - 100
+        } else {
+            tail_or_ear_id
+        };
+        let tail_mtrl_id = if is_xaela && (1..=4).contains(&tail_mdl_id) {
+            tail_mdl_id + 100
+        } else {
+            tail_mdl_id
+        };
+        let tail_mdl = human_tail_mdl(race_code, tail_mdl_id);
         if assets.try_read_bytes(&tail_mdl).is_some() {
             parts.push(AssembledPartPlan {
                 slot: PartSlotKind::Tail,
                 mdl_path: tail_mdl,
                 material_dir: format!(
-                    "chara/human/c{race_code:04}/obj/tail/t{tail_or_ear_id:04}/material/v0001"
+                    "chara/human/c{race_code:04}/obj/tail/t{tail_mtrl_id:04}/material/v0001"
                 ),
                 material_id: 1,
                 attribute_mask: 0x03FF,
                 hidden_attrs: Vec::new(),
                 stain0: 0,
                 stain1: 0,
-                face_mtrl_id_override: None,
+                face_mtrl_id_override: (tail_mtrl_id != tail_mdl_id).then_some(tail_mtrl_id),
                 source_race_code: None,
                 mat_race_override: None,
             });
@@ -829,9 +836,15 @@ fn assemble_human(
         }
     }
 
+    let body_id = if cust[0x04] == 12 && matches!(race_code, 1301 | 1304 | 1401 | 1404) {
+        101
+    } else {
+        1
+    };
+
     AssembledCharacterPlan {
         race_code,
-        body_id: 1,
+        body_id,
         customize: cust,
         effective_scale: base_scale * height_mul,
         base_sklb_path: human_base_sklb(race_code),

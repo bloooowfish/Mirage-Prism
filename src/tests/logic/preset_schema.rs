@@ -33,6 +33,7 @@ fn sample_placed_object(id: u64, group_id: Option<GroupId>) -> PlacedObject {
                 fish_item_ids: [4912, 4913, 0, 0],
                 fish_params: [1, 2, 0, 0],
             }),
+            npc_variant: None,
             values: vec![1, 7],
             param_a: vec![2],
             param_b: vec![3],

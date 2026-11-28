@@ -468,10 +468,6 @@ pub fn iter_exd_page_subrows(
 }
 
 /// Reads all pages of a subrow Excel sheet (`exh.row_kind == 2`), invoking `visit(row_id, subrow_id, view)`.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "Consumed by M2-B/M3 EXD readers")
-)]
 pub fn read_sheet_subrows(
     fast: &FastSqPack,
     pool: &mut SqPackReaderPool,

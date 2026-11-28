@@ -8,6 +8,7 @@ use crate::assets::GameAssets;
 use crate::editor::delta::ObjectBuildSpec;
 use crate::renderer::Renderer;
 use crate::renderer::batches::{build_prepared_subpass, compute_enable_dither};
+use crate::renderer::character::PreparedLiveCharacterActor;
 use crate::renderer::culling::transform_aabb;
 use crate::renderer::d3d_helpers::{dxbc_ps_output_count, dxbc_ps_uses_discard};
 use crate::renderer::gpu_cache::{CbRole, GpuMaterial, GpuModel};
@@ -243,6 +244,14 @@ pub(super) fn gc_gpu_cache_if_needed(renderer: &mut Renderer, max_tex_bytes: usi
 }
 
 pub(super) fn remove_owner(renderer: &mut Renderer, owner: SceneOwner) -> bool {
+    remove_owner_inner(renderer, owner, false)
+}
+
+fn remove_owner_inner(
+    renderer: &mut Renderer,
+    owner: SceneOwner,
+    keep_character_actor: bool,
+) -> bool {
     let Some(mut handle) = renderer
         .scene_gpu
         .live_edit
@@ -251,6 +260,10 @@ pub(super) fn remove_owner(renderer: &mut Renderer, owner: SceneOwner) -> bool {
     else {
         return false;
     };
+
+    if !keep_character_actor && let Some(ch) = handle.character_handle {
+        renderer.remove_character(ch);
+    }
 
     if !handle.editor_hidden && handle.has_valid_bounds() {
         renderer
@@ -733,6 +746,7 @@ pub(super) struct PreparedObject {
     meshes: Vec<PreparedMesh>,
     gobos: Vec<Option<ID3D11ShaderResourceView>>,
     vfx: Option<PreparedVfxInstances>,
+    character: Option<PreparedLiveCharacterActor>,
 }
 
 pub(super) struct ResourcePlan {
@@ -758,35 +772,52 @@ impl ResourcePlan {
         flags: (bool, bool),
     ) -> Result<PreparedObject> {
         let meshes = prepare_meshes(renderer, assets, &built.draw_items, &mut self.batches)?;
-        let rt = renderer
-            .scene_gpu
-            .live_edit
-            .as_mut()
-            .expect("live editing enabled");
-        let device = &renderer.gpu.device;
-        let gobos = built
-            .point_lights
-            .iter()
-            .map(|l| {
-                l.texture_path
-                    .as_deref()
-                    .and_then(|p| rt.gpu.get_or_load_texture(device, assets, p).ok())
-            })
-            .collect();
-        let vfx = if built.vfx_instances.is_empty() {
-            None
-        } else {
-            let mut io = VfxLiveIo {
-                device,
-                assets,
-                gpu: &mut rt.gpu,
+        let (gobos, vfx) = {
+            let rt = renderer
+                .scene_gpu
+                .live_edit
+                .as_mut()
+                .expect("live editing enabled");
+            let device = &renderer.gpu.device;
+            let gobos = built
+                .point_lights
+                .iter()
+                .map(|l| {
+                    l.texture_path
+                        .as_deref()
+                        .and_then(|p| rt.gpu.get_or_load_texture(device, assets, p).ok())
+                })
+                .collect();
+            let vfx = if built.vfx_instances.is_empty() {
+                None
+            } else {
+                let mut io = VfxLiveIo {
+                    device,
+                    assets,
+                    gpu: &mut rt.gpu,
+                };
+                let vfx = renderer.vfx.prepare_instances(
+                    &mut io,
+                    &built.vfx_instances,
+                    self.next_seed,
+                )?;
+                self.next_seed = vfx.next_seed_index();
+                Some(vfx)
             };
-            let vfx =
-                renderer
-                    .vfx
-                    .prepare_instances(&mut io, &built.vfx_instances, self.next_seed)?;
-            self.next_seed = vfx.next_seed_index();
-            Some(vfx)
+            (gobos, vfx)
+        };
+        let character = if let Some(mut spec) = built.character.clone() {
+            spec.world = world;
+            spec.visible = !flags.0;
+            let existing_handle = renderer
+                .scene_gpu
+                .live_edit
+                .as_ref()
+                .and_then(|rt| rt.index.handles.get(&owner))
+                .and_then(|h| h.character_handle);
+            Some(renderer.prepare_character_actor(assets, existing_handle, &spec)?)
+        } else {
+            None
         };
         Ok(PreparedObject {
             owner,
@@ -797,6 +828,7 @@ impl ResourcePlan {
             meshes,
             gobos,
             vfx,
+            character,
         })
     }
 }
@@ -815,8 +847,12 @@ pub(super) fn publish_object(
         meshes,
         gobos,
         vfx,
+        character,
     } = obj;
-    remove_owner(renderer, owner);
+    let keep_character = character
+        .as_ref()
+        .is_some_and(PreparedLiveCharacterActor::is_replacing);
+    remove_owner_inner(renderer, owner, keep_character);
     if matches!(owner, SceneOwner::Fixture(_)) {
         renderer
             .scene_gpu
@@ -878,6 +914,18 @@ pub(super) fn publish_object(
         }
     }
     recompute_handle_aabb(&mut handle, &renderer.scene_gpu.batches);
+    if let Some(prepared_char) = character {
+        let (ch, bounds) = renderer.publish_prepared_character(prepared_char);
+        handle.character_handle = Some(ch);
+        if handle.instances.is_empty() || !handle.has_valid_bounds() {
+            handle.world_aabb = bounds.world_aabb;
+        } else {
+            handle.world_aabb = (
+                handle.world_aabb.0.min(bounds.world_aabb.0),
+                handle.world_aabb.1.max(bounds.world_aabb.1),
+            );
+        }
+    }
     if !handle.has_valid_bounds()
         && built.bounds_min.is_finite()
         && built.bounds_max.is_finite()

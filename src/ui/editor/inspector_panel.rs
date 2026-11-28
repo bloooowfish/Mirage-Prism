@@ -8,6 +8,7 @@ use crate::catalog::search::fold_text;
 use crate::catalog::types::{
     AquariumFishCatalogEntry, FurnitureEntry, MaterialChoiceEntry, SpecialBehavior,
 };
+use crate::db::EmploymentNpcVariant;
 use crate::editor::document::{PlacedObject, Transform3D, normalize_yaw};
 use crate::editor::transforms::{AlignMode, Axis, CoordSpace, RotationPivot};
 use crate::editor::validation::ValidationIssue;
@@ -1072,6 +1073,7 @@ fn draw_single_special_card(
         SpecialBehavior::Aquarium { .. }
             | SpecialBehavior::MaterialSlot { .. }
             | SpecialBehavior::InteractiveSwitch
+            | SpecialBehavior::NpcPermit { .. }
     );
 
     if has_specific {
@@ -1086,6 +1088,9 @@ fn draw_single_special_card(
                 }
                 SpecialBehavior::InteractiveSwitch => {
                     draw_interactive_switch_editor(ui, obj, lang, commands);
+                }
+                SpecialBehavior::NpcPermit { npc_list_id } => {
+                    draw_npc_permit_editor(ui, obj, npc_list_id, state, data, commands);
                 }
                 _ => {}
             });
@@ -1170,6 +1175,185 @@ fn draw_interactive_switch_editor(
             sgb_state: next_state,
             object_data: Box::new(obj.object_data.clone()),
         });
+    }
+}
+
+/// Builds a `SetObjectCustomData` command updating `npc_variant` when the requested `(race_id, gender)`
+/// resolves to a concrete employment NPC entry different from the current selection.
+pub(crate) fn build_npc_permit_custom_data_cmd(
+    obj: &PlacedObject,
+    catalog: &HousingCatalog,
+    npc_list_id: u32,
+    target_race_id: u8,
+    target_gender: u8,
+) -> Option<EditorUiCommand> {
+    let resolved = catalog.resolve_permit_variant(
+        npc_list_id,
+        Some(EmploymentNpcVariant {
+            race_id: target_race_id,
+            gender: target_gender,
+            enpc_base_id: 0,
+        }),
+    )?;
+    let next_variant = EmploymentNpcVariant {
+        race_id: resolved.race_id,
+        gender: resolved.gender,
+        enpc_base_id: resolved.enpc_base_id,
+    };
+    if obj.object_data.npc_variant == Some(next_variant) {
+        return None;
+    }
+    let mut next_data = obj.object_data.clone();
+    next_data.npc_variant = Some(next_variant);
+    Some(EditorUiCommand::SetObjectCustomData {
+        id: obj.id,
+        material_item_key: obj.material_item_key,
+        sgb_state: obj.sgb_state,
+        object_data: Box::new(next_data),
+    })
+}
+
+fn draw_npc_permit_editor(
+    ui: &mut egui::Ui,
+    obj: &PlacedObject,
+    npc_list_id: u32,
+    state: &EditorUiState,
+    data: &EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let lang = state.ui_lang;
+    theme::section_header(
+        ui,
+        None,
+        lang.pick("고용 NPC 외형", "Employment NPC", "雇用NPC外見"),
+        |_| {},
+    );
+    ui.add_space(sp::XS + 1.0);
+
+    let Some(cat) = data.catalog else {
+        ui.colored_label(
+            GLASS_MUTED,
+            lang.pick(
+                "카탈로그 로딩 중...",
+                "Loading catalog...",
+                "カタログ読込中...",
+            ),
+        );
+        return;
+    };
+    let options = cat.employment_npc_options(npc_list_id);
+    let Some(resolved) = cat.resolve_permit_variant(npc_list_id, obj.object_data.npc_variant)
+    else {
+        ui.colored_label(
+            GLASS_MUTED,
+            lang.pick(
+                "선택 가능한 외형이 없습니다.",
+                "No appearance variants available.",
+                "選択可能な外見がありません。",
+            ),
+        );
+        return;
+    };
+
+    let mut next_race = resolved.race_id;
+    let mut next_gender = resolved.gender;
+    let mut changed = false;
+
+    let font_sz = text_style_font(ui, TextStyle::Body).size;
+    let label_size = Vec2::new(
+        (font_sz * 3.6).round().clamp(44.0, 68.0),
+        theme::control_h(ui),
+    );
+
+    ui.scope(|ui| {
+        apply_combo_button_visuals(ui);
+        ui.spacing_mut().item_spacing.y = sp::S;
+
+        // Race / Style row
+        ui.horizontal(|ui| {
+            draw_fixed_label(
+                ui,
+                label_size,
+                lang.pick("종족", "Race", "種族"),
+                GLASS_MUTED,
+            );
+            if options.len() > 1 {
+                let combo_w = (ui.available_width() - sp::S).max(60.0);
+                egui::ComboBox::from_id_salt(("mp_npc_race", obj.id.0.get()))
+                    .width(combo_w)
+                    .truncate()
+                    .selected_text(&resolved.race_name)
+                    .show_ui(ui, |ui| {
+                        for opt in options {
+                            if ui
+                                .selectable_value(&mut next_race, opt.race_id, &opt.race_name)
+                                .changed()
+                            {
+                                changed = true;
+                            }
+                        }
+                    });
+            } else {
+                ui.add(
+                    egui::Label::new(RichText::new(&resolved.race_name).color(GLASS_TEXT))
+                        .truncate(),
+                );
+            }
+        });
+
+        // Male / Female segmented row ONLY when the active race has both gender slots
+        let active_race_opt = options.iter().find(|o| o.race_id == next_race);
+        if active_race_opt.is_some_and(|o| o.has_both_genders()) {
+            ui.horizontal(|ui| {
+                draw_fixed_label(
+                    ui,
+                    label_size,
+                    lang.pick("성별", "Gender", "性別"),
+                    GLASS_MUTED,
+                );
+                let male_lbl = lang.pick("남성", "Male", "男性");
+                let female_lbl = lang.pick("여성", "Female", "女性");
+                if theme::toned_button(ui, male_lbl, ButtonTone::Secondary, next_gender == 0, true)
+                    .clicked()
+                    && next_gender != 0
+                {
+                    next_gender = 0;
+                    changed = true;
+                }
+                if theme::toned_button(
+                    ui,
+                    female_lbl,
+                    ButtonTone::Secondary,
+                    next_gender == 1,
+                    true,
+                )
+                .clicked()
+                    && next_gender != 1
+                {
+                    next_gender = 1;
+                    changed = true;
+                }
+            });
+        }
+    });
+
+    if !resolved.resident_name.is_empty() {
+        ui.add_space(sp::XS);
+        ui.add(
+            egui::Label::new(
+                RichText::new(&resolved.resident_name)
+                    .small()
+                    .color(GLASS_MUTED),
+            )
+            .truncate(),
+        );
+    }
+
+    if changed
+        && let Some(cmd) =
+            build_npc_permit_custom_data_cmd(obj, cat, npc_list_id, next_race, next_gender)
+    {
+        commands.push(cmd);
     }
 }
 

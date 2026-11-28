@@ -642,3 +642,53 @@ pub(super) fn render_editor_overlay(
     }
     result
 }
+
+#[cfg(test)]
+impl Renderer {
+    /// Builds/caches the placement ghost geometry for `(scope, catalog_id)` on `GhostPass`
+    /// and returns `(vertex_count, index_count)` if it produced a baked static mesh.
+    pub(crate) fn inspect_ghost_baked_mesh_counts(
+        &mut self,
+        assets: &mut GameAssets,
+        scope: ZoneScope,
+        catalog_id: u16,
+    ) -> Result<Option<(u32, u32)>> {
+        let width = self.gpu.targets.width;
+        let height = self.gpu.targets.height;
+        let mut overlay = {
+            let rt = self
+                .scene_gpu
+                .live_edit
+                .as_mut()
+                .ok_or_else(|| anyhow::anyhow!("live_edit inactive"))?;
+            if rt.overlay.is_none() {
+                rt.overlay = Some(EditorOverlayRenderer::new(&self.gpu.device, width, height)?);
+            }
+            rt.overlay.take().expect("overlay initialized")
+        };
+        let counts = {
+            let LiveEditRuntime {
+                gpu,
+                mdl_meta_cache,
+                light_clips,
+                ..
+            } = self.scene_gpu.live_edit.as_mut().expect("live_edit active");
+            let mut ghost_io = GhostResolveCtx {
+                device: &self.gpu.device,
+                ctx: &self.gpu.ctx,
+                assets,
+                gpu,
+                shaders: &mut self.shaders,
+                light_clips,
+                mdl_meta_cache,
+            };
+            overlay
+                .ghost
+                .cached_baked_mesh_counts(&mut ghost_io, scope, catalog_id)
+        };
+        if let Some(rt) = self.scene_gpu.live_edit.as_mut() {
+            rt.overlay = Some(overlay);
+        }
+        Ok(counts)
+    }
+}

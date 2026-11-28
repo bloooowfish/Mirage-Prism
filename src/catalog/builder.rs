@@ -7,6 +7,7 @@ use crate::assets::exd_fast::{
     ExhLang, RawItemRow, detect_available_languages, read_housing_items_parallel, read_sheet_rows,
 };
 use crate::assets::{FastSqPack, SqPackReaderPool};
+use crate::catalog::employment_npc::{EmploymentNpcRaceOption, load_employment_npc_catalog};
 use crate::catalog::search::{
     extract_hangul_chosung, fold_text, infer_furniture_sub_tags_for_langs, sort_stains,
 };
@@ -117,6 +118,7 @@ struct RawSheets {
     stains: Vec<RawStain>,
     alias_stain_names: HashMap<u8, String>,
     pile_limits: Vec<HousingPileLimitRow>,
+    employment_npc_lists: HashMap<u32, Vec<EmploymentNpcRaceOption>>,
 }
 
 struct ItemLookup<'a> {
@@ -335,6 +337,7 @@ pub(crate) fn build_catalog_from_sqpack_with_extras(
         renovations: raw.renovations,
         presets,
         pile_limits: raw.pile_limits,
+        employment_npc_lists: raw.employment_npc_lists,
         furniture_index,
         stain_index,
         vase_ranges: raw.vase_ranges,
@@ -379,6 +382,9 @@ fn read_raw_sheets(
         alias_lang,
     )?;
     let pile_limits = read_pile_limit_sheet(fast, pool)?;
+    let employment_npc_lists =
+        load_employment_npc_catalog(fast, pool, ext_source, primary_text_lang, active_lang)
+            .unwrap_or_default();
 
     Ok(RawSheets {
         furniture,
@@ -396,6 +402,7 @@ fn read_raw_sheets(
         stains,
         alias_stain_names,
         pile_limits,
+        employment_npc_lists,
     })
 }
 
