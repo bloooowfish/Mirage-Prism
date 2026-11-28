@@ -21,20 +21,45 @@ use crate::scene::character::material_plan::{
     CharaDrawStage, InstanceParameterBytes, WorldViewMatrixBytes,
 };
 
-/// Borrowed non-character renderer resources needed during character G-Buffer submission.
+/// Borrowed non-character renderer resources needed during character G-Buffer & Forward submission.
 pub(super) struct CharaPassCtx<'a> {
     pub(super) ctx: &'a ID3D11DeviceContext,
     pub(super) depth_dsv: &'a ID3D11DepthStencilView,
     pub(super) cb_camera: &'a ID3D11Buffer,
     pub(super) cb_common: &'a ID3D11Buffer,
     pub(super) cb_pbr_common: &'a ID3D11Buffer,
+    pub(super) cb_ambient_single: &'a ID3D11Buffer,
     pub(super) spm_srv: &'a ID3D11ShaderResourceView,
     pub(super) dither_srv: &'a ID3D11ShaderResourceView,
     pub(super) reflection_srv: &'a ID3D11ShaderResourceView,
     pub(super) reflection_cube_srv: &'a ID3D11ShaderResourceView,
+    pub(super) hdr_copy_srv: &'a ID3D11ShaderResourceView,
+    pub(super) view_pos_srv: &'a ID3D11ShaderResourceView,
+    pub(super) light_diff_srv: &'a ID3D11ShaderResourceView,
+    pub(super) light_spec_srv: &'a ID3D11ShaderResourceView,
     pub(super) rs_cull_back: &'a ID3D11RasterizerState,
     pub(super) rs_cull_none: &'a ID3D11RasterizerState,
     pub(super) rs_wireframe: &'a ID3D11RasterizerState,
+}
+
+pub(super) fn bind_chara_dummy_vbs(
+    ctx: &ID3D11DeviceContext,
+    dummy_vb_white: &ID3D11Buffer,
+    dummy_vb_zero: &ID3D11Buffer,
+) {
+    let dummy_zero_strides = [0u32, 0u32];
+    let dummy_zero_offsets = [0u32, 0u32];
+    let dummy_bufs = [Some(dummy_vb_white.clone()), Some(dummy_vb_zero.clone())];
+    // SAFETY: Slots 3 and 4 each hold a retained dummy VB with zero stride and zero offset.
+    unsafe {
+        ctx.IASetVertexBuffers(
+            3,
+            2,
+            Some(dummy_bufs.as_ptr()),
+            Some(dummy_zero_strides.as_ptr()),
+            Some(dummy_zero_offsets.as_ptr()),
+        );
+    }
 }
 
 fn resolve_cb<'a>(
@@ -47,6 +72,8 @@ fn resolve_cb<'a>(
         CharaCbRole::Camera => pctx.cb_camera,
         CharaCbRole::Common => pctx.cb_common,
         CharaCbRole::PbrCommon => pctx.cb_pbr_common,
+        CharaCbRole::AmbientParam => pctx.cb_ambient_single,
+        CharaCbRole::ScreenParam => &res.cb_screen_param,
         CharaCbRole::Material => mat_cb,
         CharaCbRole::MaterialDynamic => &res.cb_mat_dynamic,
         CharaCbRole::Instance => &res.cb_instance,
@@ -132,6 +159,10 @@ fn bind_ps_srvs_and_samplers(pctx: &CharaPassCtx<'_>, mat: &PreparedCharaMateria
                     CharaPsSysSrvRole::Dither => pctx.dither_srv,
                     CharaPsSysSrvRole::ReflectionArray => pctx.reflection_srv,
                     CharaPsSysSrvRole::ReflectionCube => pctx.reflection_cube_srv,
+                    CharaPsSysSrvRole::FinalColor => pctx.hdr_copy_srv,
+                    CharaPsSysSrvRole::ViewPosition => pctx.view_pos_srv,
+                    CharaPsSysSrvRole::LightDiffuse => pctx.light_diff_srv,
+                    CharaPsSysSrvRole::LightSpecular => pctx.light_spec_srv,
                 };
                 srvs[s] = Some(srv.clone());
             }
@@ -315,10 +346,15 @@ impl Renderer {
             cb_camera: &self.scratch.cb_camera,
             cb_common: &self.scratch.cb_common,
             cb_pbr_common: &self.scratch.cb_pbr_common,
+            cb_ambient_single: &self.scratch.cb_ambient_single,
             spm_srv: &self.states.spm_srv,
             dither_srv: &self.states.sys_tex.dither,
             reflection_srv: &self.scene_gpu.reflection_srv,
             reflection_cube_srv: &self.scene_gpu.reflection_cube_srv,
+            hdr_copy_srv: &self.gpu.targets.hdr_copy_srv,
+            view_pos_srv: &self.gpu.targets.view_pos_srv,
+            light_diff_srv: &self.gpu.targets.light_diff_srv,
+            light_spec_srv: &self.gpu.targets.light_spec_srv,
             rs_cull_back: &self.states.raster.cull_back,
             rs_cull_none: &self.states.raster.cull_none,
             rs_wireframe: &self.states.raster.wireframe,

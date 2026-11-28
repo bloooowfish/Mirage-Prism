@@ -225,6 +225,9 @@ pub(super) fn gc_gpu_cache_if_needed(renderer: &mut Renderer, max_tex_bytes: usi
         }
     }
     renderer.vfx.collect_active_texture_paths(&mut active_texs);
+    if let Some(chara) = renderer.scene_gpu.characters.as_ref() {
+        chara.collect_pinned_asset_paths(&mut active_mdls, &mut active_mtrls, &mut active_texs);
+    }
 
     let mdl_refs: HashSet<&str> = active_mdls.iter().map(String::as_str).collect();
     let mtrl_refs: HashSet<(&str, bool, bool)> = active_mtrls

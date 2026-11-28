@@ -11,6 +11,7 @@ pub(in crate::renderer) struct ShadowDepthPass<'a> {
     pub instances: &'a ID3D11Buffer,
     pub scratch: &'a mut [f32],
     pub batches: &'a [PreparedBatch],
+    pub characters: Option<&'a mut crate::renderer::character::CharacterGpuRuntime>,
     pub show_furniture: bool,
 }
 
@@ -54,6 +55,11 @@ impl ShadowDepthPass<'_> {
     ) -> Result<()> {
         collect_light_candidate_batches(self.batches, entry, self.show_furniture, filter, indices);
         let cand_len = indices.len();
+        let has_chara_casters = filter != CasterFilter::StaticOnly
+            && self
+                .characters
+                .as_deref()
+                .is_some_and(|c| c.has_shadow_casters());
         if clear_depth {
             // SAFETY: target_dsv is a writable depth view belonging to this context's device.
             unsafe {
@@ -61,7 +67,7 @@ impl ShadowDepthPass<'_> {
                     .ClearDepthStencilView(target_dsv, D3D11_CLEAR_DEPTH.0, 1.0, 0);
             }
         }
-        if cand_len == 0 {
+        if cand_len == 0 && !has_chara_casters {
             return Ok(());
         }
 
@@ -102,36 +108,66 @@ impl ShadowDepthPass<'_> {
         } else {
             std::slice::from_ref(&entry.light_dir)
         };
-        let mut cache = ShadowBindCache::default();
-        let mut state = ShadowFaceState {
-            ctx: self.ctx,
-            shaders: self.shaders,
-            rs_shadow_back: self.back,
-            rs_shadow_none: self.two_sided,
-            cb_instancing: self.instances,
-            instance_scratch: self.scratch,
-            batches: self.batches,
-            show_furniture: self.show_furniture,
-            entry,
-            filter,
-            cand_len,
+        let mut result = if cand_len > 0 {
+            let mut cache = ShadowBindCache::default();
+            let mut state = ShadowFaceState {
+                ctx: self.ctx,
+                shaders: self.shaders,
+                rs_shadow_back: self.back,
+                rs_shadow_none: self.two_sided,
+                cb_instancing: self.instances,
+                instance_scratch: self.scratch,
+                batches: self.batches,
+                show_furniture: self.show_furniture,
+                entry,
+                filter,
+                cand_len,
+            };
+            let bg_res = directions
+                .iter()
+                .enumerate()
+                .try_for_each(|(face, &direction)| {
+                    let viewport = shadow_tile_viewport(entry.kind, face, entry.tile_size);
+                    let view = shadow_look_at_rh_dir(entry.light_pos, direction, entry.light_up);
+                    render_depth_face(
+                        &mut state,
+                        &mut cache,
+                        viewport,
+                        view,
+                        &entry.face_frustums[face],
+                        indices,
+                    )
+                });
+            cache.finish(self.ctx, self.shaders);
+            bg_res
+        } else {
+            Ok(())
         };
-        let result = directions
-            .iter()
-            .enumerate()
-            .try_for_each(|(face, &direction)| {
-                let viewport = shadow_tile_viewport(entry.kind, face, entry.tile_size);
-                let view = shadow_look_at_rh_dir(entry.light_pos, direction, entry.light_up);
-                render_depth_face(
-                    &mut state,
-                    &mut cache,
-                    viewport,
-                    view,
-                    &entry.face_frustums[face],
-                    indices,
-                )
-            });
-        cache.finish(self.ctx, self.shaders);
+        if result.is_ok()
+            && has_chara_casters
+            && let Some(chara) = self.characters.as_deref_mut()
+        {
+            result = directions
+                .iter()
+                .enumerate()
+                .try_for_each(|(face, &direction)| {
+                    let viewport = shadow_tile_viewport(entry.kind, face, entry.tile_size);
+                    let view = shadow_look_at_rh_dir(entry.light_pos, direction, entry.light_up);
+                    chara
+                        .draw_shadow_face(&crate::renderer::character::CharaShadowFaceParams {
+                            device: self.device,
+                            ctx: self.ctx,
+                            cb_shadow_proj: self.projection,
+                            rs_cull_back: self.back,
+                            rs_cull_none: self.two_sided,
+                            viewport,
+                            light_view: view,
+                            frustum: &entry.face_frustums[face],
+                            is_local_shadow: true,
+                        })
+                        .map(|_| ())
+                });
+        }
         // SAFETY: A null depth view and zero color views release the current output bindings.
         unsafe {
             self.ctx.OMSetRenderTargets(None, None);

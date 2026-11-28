@@ -16,7 +16,7 @@ use crate::renderer::gpu_cache::create_immutable_buffer;
 use crate::renderer::shaders::ShaderCache;
 use crate::scene::character::material_plan::{
     CharaDrawStage, build_colorset_table_halfs, classify_chara_shader, mesh_has_flow_tangent,
-    select_chara_opaque_pass,
+    select_chara_pass_for_stage,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +24,8 @@ pub(super) enum CharaCbRole {
     Camera,
     Common,
     PbrCommon,
+    AmbientParam,
+    ScreenParam,
     Material,
     MaterialDynamic,
     Instance,
@@ -41,6 +43,8 @@ impl CharaCbRole {
             "g_CameraParameter" => Self::Camera,
             "g_CommonParameter" => Self::Common,
             "g_PbrParameterCommon" => Self::PbrCommon,
+            "g_AmbientParam" => Self::AmbientParam,
+            "g_ScreenParameter" => Self::ScreenParam,
             "g_MaterialParameter" => Self::Material,
             "g_MaterialParameterDynamic" => Self::MaterialDynamic,
             "g_InstanceParameter" => Self::Instance,
@@ -80,6 +84,10 @@ pub(super) enum CharaPsSysSrvRole {
     Dither,
     ReflectionArray,
     ReflectionCube,
+    FinalColor,
+    ViewPosition,
+    LightDiffuse,
+    LightSpecular,
 }
 
 impl CharaPsSysSrvRole {
@@ -91,14 +99,34 @@ impl CharaPsSysSrvRole {
             "g_SamplerReflection" | "g_SamplerCubeMap" | "g_SamplerEnvMap" => {
                 Some(Self::ReflectionCube)
             }
+            "g_SamplerFinalColor" => Some(Self::FinalColor),
+            "g_SamplerViewPosition" => Some(Self::ViewPosition),
+            "g_SamplerLightDiffuse" => Some(Self::LightDiffuse),
+            "g_SamplerLightSpecular" => Some(Self::LightSpecular),
             _ => None,
         }
     }
 }
 
+/// Optional alpha-cutout normal-map binding used by hair & thin-card character shadows.
+#[derive(Clone)]
+pub(super) struct CharaShadowCutout {
+    pub(super) srv: ID3D11ShaderResourceView,
+    pub(super) sampler: ID3D11SamplerState,
+    pub(super) use_alpha_channel: bool,
+    pub(super) threshold: f32,
+}
+
+/// Retail `.mtrl` constant ID for shadow-pass inward normal push (`cb0[18].w * 0.01`, e.g. `0.35` on `skin.shpk`).
+const MAT_PARAM_SHADOW_OFFSET: u32 = 0x5351_646E;
+
 /// Prepared GPU binding record for one mesh + material pair of a character part.
 pub(super) struct PreparedCharaMaterial {
     pub(super) stage: CharaDrawStage,
+    pub(super) mtrl_path: String,
+    pub(super) texture_paths: Vec<String>,
+    pub(super) shadow_cutout: Option<CharaShadowCutout>,
+    pub(super) shadow_normal_offset: f32,
     pub(super) vs: ID3D11VertexShader,
     pub(super) ps: ID3D11PixelShader,
     pub(super) input_layout: ID3D11InputLayout,
@@ -164,7 +192,17 @@ fn bind_material_samplers(
             // CRITICAL: g_SamplerIndex (s1) is also reused by character.shpk for discrete
             // g_SamplerTable lookups; MUST use POINT filtering to prevent row/SPM interpolation!
             res.get_point_sampler(device, u, v)?
-        } else if decl.name == "g_SamplerTable" || decl.name == "g_SamplerSphereMap" {
+        } else if decl.name == "g_SamplerGBuffer" {
+            res.get_point_sampler(device, 2, 2)?
+        } else if matches!(
+            decl.name.as_str(),
+            "g_SamplerTable"
+                | "g_SamplerSphereMap"
+                | "g_SamplerFinalColor"
+                | "g_SamplerReflectionArray"
+                | "g_SkySampler"
+                | "g_FogWeightLutSampler"
+        ) {
             linear_clamp.clone()
         } else if decl.name == "g_SamplerTileOrb" || decl.name == "g_SamplerTileNormal" {
             linear_wrap.clone()
@@ -183,6 +221,8 @@ fn bind_material_samplers(
 struct BoundCharaTextures {
     ps_srvs: [Option<ID3D11ShaderResourceView>; 16],
     ps_sys_srvs: Vec<(u32, CharaPsSysSrvRole)>,
+    texture_paths: Vec<String>,
+    normal_srv: Option<ID3D11ShaderResourceView>,
     max_slot: u32,
 }
 
@@ -196,6 +236,8 @@ fn bind_material_textures(
 ) -> Result<BoundCharaTextures> {
     let mut ps_srvs: [Option<ID3D11ShaderResourceView>; 16] = Default::default();
     let mut ps_sys_srvs = Vec::new();
+    let mut texture_paths = Vec::new();
+    let mut normal_srv = None;
     let mut max_slot = 0u32;
 
     for decl in decls {
@@ -225,6 +267,10 @@ fn bind_material_textures(
                 ps_srvs[slot] = Some(res.sphere_d_array.clone());
                 continue;
             }
+            "g_SkySampler" | "g_FogWeightLutSampler" => {
+                ps_srvs[slot] = Some(res.black_2d_srv.clone());
+                continue;
+            }
             _ => {}
         }
         if let Some(role) = CharaPsSysSrvRole::from_name(&decl.name)
@@ -238,7 +284,15 @@ fn bind_material_textures(
             let idx = usize::from(ms.texture_index);
             if let Some(tex_path) = mtrl.texture_paths.get(idx) {
                 let flags = mtrl.texture_flags.get(idx).copied().unwrap_or(0);
-                if let Some(srv) = res.get_or_load_texture(device, assets, tex_path, flags)? {
+                if let Some((resolved_path, srv)) =
+                    res.get_or_load_texture(device, assets, tex_path, flags)?
+                {
+                    if !texture_paths.contains(&resolved_path) {
+                        texture_paths.push(resolved_path);
+                    }
+                    if decl.name == "g_SamplerNormal" {
+                        normal_srv = Some(srv.clone());
+                    }
                     ps_srvs[slot] = Some(srv);
                 }
             }
@@ -250,6 +304,8 @@ fn bind_material_textures(
     Ok(BoundCharaTextures {
         ps_srvs,
         ps_sys_srvs,
+        texture_paths,
+        normal_srv,
         max_slot,
     })
 }
@@ -279,21 +335,24 @@ pub(super) fn prepare_chara_material(
     let mtrl = MtrlFile::parse(&mtrl_bytes)
         .with_context(|| format!("Parsing character MTRL {}", req.mtrl_path))?;
     let stage = classify_chara_shader(&mtrl.shpk_name);
-    if stage == CharaDrawStage::ForwardGlass {
-        // Forward glass/transparency pass lands in M2 (`PASS_BG_GLASS`).
-        return Ok(None);
-    }
 
     let shpk_path = shpk_full_path(&mtrl.shpk_name);
     shaders.load_shpk(assets, &shpk_path)?;
     let has_flow = mesh_has_flow_tangent(req.mesh_elements);
+    let alpha_test = (mtrl.material_flags & 0x10) != 0;
 
-    let (pass, vs_cbs, vs_texs, ps_cbs, ps_sams, ps_texs, cb_bytes) = {
+    let (pass, vs_cbs, vs_texs, ps_cbs, ps_sams, ps_texs, cb_bytes, shadow_normal_offset) = {
         let pkg = shaders
             .get_shpk(&shpk_path)
             .ok_or_else(|| anyhow!("Missing character shpk {shpk_path}"))?;
-        let Some(pass) = select_chara_opaque_pass(pkg, req.skinned, has_flow, &mtrl.shader_keys)
-        else {
+        let Some(pass) = select_chara_pass_for_stage(
+            pkg,
+            stage,
+            req.skinned,
+            has_flow,
+            alpha_test,
+            &mtrl.shader_keys,
+        ) else {
             return Ok(None);
         };
         let Some(vs_stage) = pkg.vertex_shaders.get(pass.vs_index as usize) else {
@@ -303,6 +362,18 @@ pub(super) fn prepare_chara_material(
             return Ok(None);
         };
         let cb = pkg.build_material_cb(&mtrl.constants, &mtrl.shader_values);
+        let shadow_normal_offset = pkg
+            .material_params
+            .iter()
+            .find(|p| p.id == MAT_PARAM_SHADOW_OFFSET && p.byte_size >= 4)
+            .and_then(|p| {
+                let start = usize::from(p.byte_offset);
+                cb.get(start..start + 4)
+                    .and_then(|s| s.try_into().ok())
+                    .map(f32::from_le_bytes)
+            })
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map_or(0.0, |v| (v * 0.01).clamp(0.0, 0.05));
         (
             pass,
             vs_stage.cbs.clone(),
@@ -311,6 +382,7 @@ pub(super) fn prepare_chara_material(
             ps_stage.samplers.clone(),
             ps_stage.textures.clone(),
             cb,
+            shadow_normal_offset,
         )
     };
 
@@ -351,12 +423,49 @@ pub(super) fn prepare_chara_material(
     let BoundCharaTextures {
         ps_srvs,
         ps_sys_srvs,
+        texture_paths,
+        normal_srv,
         max_slot: max_srv_slot,
     } = bind_material_textures(device, assets, res, &mtrl, &ps_texs, colorset_srv.as_ref())?;
 
-    let two_sided = (mtrl.material_flags & 0x01) == 0 || (mtrl.material_flags & 0x10) != 0;
+    let shpk_lower = mtrl.shpk_name.to_ascii_lowercase();
+    let is_hair = shpk_lower.ends_with("hair.shpk");
+    let is_alpha_card = stage == CharaDrawStage::OpaqueGBuffer && (mtrl.material_flags & 0x10) != 0;
+    let shadow_cutout = if (is_hair || is_alpha_card)
+        && let Some(srv) = normal_srv
+    {
+        let cb_thresh = padded_cb
+            .get(12..16)
+            .and_then(|s| s.try_into().ok())
+            .map_or(0.5, f32::from_le_bytes);
+        let sampler = ps_sams
+            .iter()
+            .find(|s| s.name == "g_SamplerNormal")
+            .and_then(|s| ps_samplers.get(usize::from(s.slot)).cloned().flatten())
+            .unwrap_or_else(|| req.linear_wrap.clone());
+        Some(CharaShadowCutout {
+            srv,
+            sampler,
+            use_alpha_channel: is_hair,
+            threshold: if cb_thresh.is_finite() {
+                cb_thresh.clamp(0.1, 0.95).max(0.5)
+            } else {
+                0.5
+            },
+        })
+    } else {
+        None
+    };
+
+    // Retail bit 0 (`0x01`) enables backface culling; bit 4 (`0x10`) is alpha-test/card mode, NOT two-sided.
+    // Hair & glass meshes carry explicit back-facing inner shells whose inverted normals corrupt shading if unculled.
+    let two_sided = (mtrl.material_flags & 0x01) == 0;
     Ok(Some(PreparedCharaMaterial {
         stage,
+        mtrl_path: req.mtrl_path.to_string(),
+        texture_paths,
+        shadow_cutout,
+        shadow_normal_offset,
         vs,
         ps,
         input_layout,

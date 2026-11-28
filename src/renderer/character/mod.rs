@@ -4,12 +4,14 @@
 //! Lazily initialized ONLY when >= 1 character exists so scenes without characters incur
 //! zero GPU allocations, zero CPU pose work, and zero draw calls.
 
+mod glass;
 mod materials;
 mod overlay;
 mod passes;
 mod resources;
+mod shadow;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU64;
 
 use anyhow::{Context, Result, anyhow};
@@ -18,8 +20,9 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Buffer;
 
 use self::materials::{CharaMaterialRequest, PreparedCharaMaterial, prepare_chara_material};
 use self::resources::CharaSystemResources;
+pub(in crate::renderer) use self::shadow::CharaShadowFaceParams;
 use crate::assets::GameAssets;
-use crate::assets::mdl::{RawMesh, RawSubmesh};
+use crate::assets::mdl::{RawMesh, RawSubmesh, RawVertexElement};
 use crate::assets::skeleton::{JointMatrix3x4, MAX_SKIN_JOINTS};
 use crate::renderer::Renderer;
 use crate::scene::character::assemble::{
@@ -34,8 +37,10 @@ use crate::scene::character::spec::{
 };
 
 pub(in crate::renderer::character) struct PreparedCharaMeshDraw {
+    pub(in crate::renderer::character) mdl_path: String,
     pub(in crate::renderer::character) vb: ID3D11Buffer,
     pub(in crate::renderer::character) ib: ID3D11Buffer,
+    pub(in crate::renderer::character) mesh_elements: Vec<RawVertexElement>,
     pub(in crate::renderer::character) vertex_buffer_offsets: [u32; 3],
     pub(in crate::renderer::character) vertex_buffer_strides: [u8; 3],
     pub(in crate::renderer::character) vertex_stream_count: u8,
@@ -43,6 +48,7 @@ pub(in crate::renderer::character) struct PreparedCharaMeshDraw {
     pub(in crate::renderer::character) skinned: bool,
     pub(in crate::renderer::character) mdl_bone_names: Vec<String>,
     pub(in crate::renderer::character) bone_table: Vec<u16>,
+    pub(in crate::renderer::character) pbd_deform: Option<HashMap<String, Mat4>>,
     pub(in crate::renderer::character) mat: PreparedCharaMaterial,
 }
 
@@ -110,31 +116,81 @@ impl CharacterGpuRuntime {
     ) {
         let actor = &self.actors[actor_idx];
         let draw = &actor.draws[draw_idx];
-        actor.rig.pack_view_space_joint_palette(
+        actor.rig.pack_view_space_joint_palette_deformed(
             curr_wv,
             &actor.bone_skin_map,
             &draw.mdl_bone_names,
             &draw.bone_table,
+            draw.pbd_deform.as_ref(),
             &mut self.joint_scratch_curr,
         );
-        actor.rig.pack_view_space_joint_palette(
+        actor.rig.pack_view_space_joint_palette_deformed(
             prev_wv,
             &actor.bone_skin_map,
             &draw.mdl_bone_names,
             &draw.bone_table,
+            draw.pbd_deform.as_ref(),
             &mut self.joint_scratch_prev,
         );
         self.joint_scratch_curr.truncate(MAX_SKIN_JOINTS);
         self.joint_scratch_prev.truncate(MAX_SKIN_JOINTS);
     }
+
+    pub(super) fn pack_draw_joints_single(
+        &mut self,
+        actor_idx: usize,
+        draw_idx: usize,
+        view_world: Mat4,
+    ) {
+        let actor = &self.actors[actor_idx];
+        let draw = &actor.draws[draw_idx];
+        actor.rig.pack_view_space_joint_palette_deformed(
+            view_world,
+            &actor.bone_skin_map,
+            &draw.mdl_bone_names,
+            &draw.bone_table,
+            draw.pbd_deform.as_ref(),
+            &mut self.joint_scratch_curr,
+        );
+        self.joint_scratch_curr.truncate(MAX_SKIN_JOINTS);
+    }
+
+    /// Collects all model, material, and texture paths currently referenced by live characters
+    /// so `GpuCache` GC retains shared assets.
+    pub(in crate::renderer) fn collect_pinned_asset_paths(
+        &self,
+        active_mdls: &mut HashSet<String>,
+        active_mtrls: &mut HashSet<(String, bool, bool)>,
+        active_texs: &mut HashSet<String>,
+    ) {
+        for actor in &self.actors {
+            for draw in &actor.draws {
+                active_mdls.insert(draw.mdl_path.clone());
+                active_mtrls.insert((draw.mat.mtrl_path.clone(), false, false));
+                for tex in &draw.mat.texture_paths {
+                    active_texs.insert(tex.clone());
+                }
+            }
+        }
+    }
 }
 
-/// Computes the bitmask of `atr_*v_a..j` variant attributes hidden by an IMC `attribute_mask`.
-fn imc_hidden_attr_bits(attributes: &[String], imc_attr_mask: u16) -> u32 {
+/// Computes the bitmask of `.mdl` attributes hidden by either an IMC `attribute_mask`
+/// (`atr_*v_a..j` variant flags) or cross-slot `.eqp` hidden attribute names (`atr_hiz`, `atr_sne`,
+/// `atr_ude`, `atr_hij`, `atr_kam`, `atr_mim`, etc.).
+fn compute_hidden_attr_bits(
+    attributes: &[String],
+    imc_attr_mask: u16,
+    eqp_hidden_attrs: &[String],
+) -> u32 {
     let mut hidden = 0u32;
     for (idx, name) in attributes.iter().enumerate() {
         if idx >= 32 {
             break;
+        }
+        if eqp_hidden_attrs.iter().any(|h| h == name) {
+            hidden |= 1u32 << idx;
+            continue;
         }
         let bytes = name.as_bytes();
         if bytes.len() >= 4
@@ -225,7 +281,18 @@ fn prepare_actor_parts(
             min_b = min_b.min(bmin);
             max_b = max_b.max(bmax);
         }
-        let hidden_bits = imc_hidden_attr_bits(&attributes, part.attribute_mask);
+        let hidden_bits =
+            compute_hidden_attr_bits(&attributes, part.attribute_mask, &part.hidden_attrs);
+        let part_pbd_deform = part
+            .source_race_code
+            .filter(|&src| plan.race_code != 0 && src != plan.race_code)
+            .and_then(|src| {
+                res.est_tables
+                    .pbd
+                    .as_ref()
+                    .map(|pbd| pbd.compute_deformer(plan.race_code, src))
+            })
+            .filter(|m| !m.is_empty());
 
         for mesh in &meshes {
             let index_spans = visible_mesh_index_spans(mesh, &submeshes, hidden_bits);
@@ -257,8 +324,10 @@ fn prepare_actor_parts(
                 continue;
             };
             draws.push(PreparedCharaMeshDraw {
+                mdl_path: part.mdl_path.clone(),
                 vb: vb.clone(),
                 ib: ib.clone(),
+                mesh_elements: mesh.elements.clone(),
                 vertex_buffer_offsets: mesh.vertex_buffer_offsets,
                 vertex_buffer_strides: mesh.vertex_buffer_strides,
                 vertex_stream_count: mesh.vertex_stream_count,
@@ -266,6 +335,7 @@ fn prepare_actor_parts(
                 skinned,
                 mdl_bone_names: bone_names.clone(),
                 bone_table,
+                pbd_deform: part_pbd_deform.clone(),
                 mat,
             });
         }
@@ -304,7 +374,7 @@ impl Renderer {
         let built = (|| -> Result<LiveCharacterActor> {
             let plan = assemble_character(
                 assets,
-                &rt.res.est_tables,
+                &mut rt.res.est_tables,
                 rt.res.cmp.as_ref(),
                 &spec.appearance,
             )
@@ -377,12 +447,19 @@ impl Renderer {
         let handle = self.ensure_character_runtime(assets)?.alloc_handle();
         let actor = self.build_live_actor(assets, handle, spec)?;
         let bounds = actor.bounds;
+        let cast_bounds = (actor.visible && actor.cast_shadows).then_some(bounds.world_aabb);
         let rt = self
             .scene_gpu
             .characters
             .as_mut()
             .ok_or_else(|| anyhow!("Character runtime missing"))?;
         rt.actors.push(actor);
+        if cast_bounds.is_some() {
+            self.scene_gpu.cached_dir_shadow = None;
+            self.scene_gpu
+                .shadow_changes
+                .caster(None, None, cast_bounds);
+        }
         Ok((handle, bounds))
     }
 
@@ -397,7 +474,7 @@ impl Renderer {
         appearance: &CharacterAppearanceSpec,
         anim: &CharacterAnimSpec,
     ) -> Result<CharacterBounds> {
-        let (world, visible, cast_shadows, user_tag) = {
+        let (world, visible, cast_shadows, user_tag, prev_bounds) = {
             let rt = self
                 .scene_gpu
                 .characters
@@ -413,6 +490,7 @@ impl Renderer {
                 existing.visible,
                 existing.cast_shadows,
                 existing.user_tag,
+                (existing.visible && existing.cast_shadows).then_some(existing.bounds.world_aabb),
             )
         };
         // Atomic prepare-then-publish: if preparation fails, existing actor stays intact.
@@ -426,10 +504,17 @@ impl Renderer {
         };
         let replacement = self.build_live_actor(assets, handle, &spec)?;
         let bounds = replacement.bounds;
+        let next_bounds = (visible && cast_shadows).then_some(bounds.world_aabb);
         if let Some(rt) = self.scene_gpu.characters.as_mut()
             && let Some(slot) = rt.actors.iter_mut().find(|a| a.handle == handle)
         {
             *slot = replacement;
+        }
+        if prev_bounds.is_some() || next_bounds.is_some() {
+            self.scene_gpu.cached_dir_shadow = None;
+            self.scene_gpu
+                .shadow_changes
+                .caster(None, prev_bounds, next_bounds);
         }
         Ok(bounds)
     }
@@ -442,11 +527,22 @@ impl Renderer {
         let Some(rt) = self.scene_gpu.characters.as_mut() else {
             return false;
         };
+        let prev_bounds = rt
+            .actors
+            .iter()
+            .find(|a| a.handle == handle && a.visible && a.cast_shadows)
+            .map(|a| a.bounds.world_aabb);
         let before = rt.actors.len();
         rt.actors.retain(|a| a.handle != handle);
         let removed = rt.actors.len() != before;
         if rt.actors.is_empty() {
             self.scene_gpu.has_chara_stencil = false;
+        }
+        if prev_bounds.is_some() {
+            self.scene_gpu.cached_dir_shadow = None;
+            self.scene_gpu
+                .shadow_changes
+                .caster(None, prev_bounds, None);
         }
         removed
     }
@@ -461,15 +557,28 @@ impl Renderer {
         world: Mat4,
         teleport: bool,
     ) -> Option<CharacterBounds> {
-        let rt = self.scene_gpu.characters.as_mut()?;
-        let actor = rt.actors.iter_mut().find(|a| a.handle == handle)?;
-        actor.world = world;
-        if teleport {
-            actor.prev_world = world;
+        let (bounds, prev_cast, next_cast) = {
+            let rt = self.scene_gpu.characters.as_mut()?;
+            let actor = rt.actors.iter_mut().find(|a| a.handle == handle)?;
+            let prev_cast =
+                (actor.visible && actor.cast_shadows).then_some(actor.bounds.world_aabb);
+            actor.world = world;
+            if teleport {
+                actor.prev_world = world;
+            }
+            let scaled = actor.scaled_world();
+            actor.bounds = actor.bounds.with_world(scaled);
+            let next_cast =
+                (actor.visible && actor.cast_shadows).then_some(actor.bounds.world_aabb);
+            (actor.bounds, prev_cast, next_cast)
+        };
+        if prev_cast.is_some() || next_cast.is_some() {
+            self.scene_gpu.cached_dir_shadow = None;
+            self.scene_gpu
+                .shadow_changes
+                .caster(None, prev_cast, next_cast);
         }
-        let scaled = actor.scaled_world();
-        actor.bounds = actor.bounds.with_world(scaled);
-        Some(actor.bounds)
+        Some(bounds)
     }
 
     #[cfg_attr(
@@ -477,10 +586,16 @@ impl Renderer {
         expect(dead_code, reason = "Public core character lifecycle API wired in M4")
     )]
     pub fn set_character_visible(&mut self, handle: CharacterActorHandle, visible: bool) {
-        if let Some(rt) = self.scene_gpu.characters.as_mut()
-            && let Some(actor) = rt.actors.iter_mut().find(|a| a.handle == handle)
-        {
+        let shadow_change = self.scene_gpu.characters.as_mut().and_then(|rt| {
+            let actor = rt.actors.iter_mut().find(|a| a.handle == handle)?;
+            let prev = (actor.visible && actor.cast_shadows).then_some(actor.bounds.world_aabb);
             actor.visible = visible;
+            let next = (actor.visible && actor.cast_shadows).then_some(actor.bounds.world_aabb);
+            (prev != next).then_some((prev, next))
+        });
+        if let Some((prev, next)) = shadow_change {
+            self.scene_gpu.cached_dir_shadow = None;
+            self.scene_gpu.shadow_changes.caster(None, prev, next);
         }
     }
 
@@ -563,5 +678,67 @@ impl Renderer {
     #[cfg(test)]
     pub(crate) fn has_chara_stencil(&self) -> bool {
         self.scene_gpu.has_chara_stencil
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct PinnedCharaAssets {
+    pub(crate) mdls: HashSet<String>,
+    pub(crate) mtrls: HashSet<(String, bool, bool)>,
+    pub(crate) texs: HashSet<String>,
+}
+
+#[cfg(test)]
+pub(crate) struct CharaDrawDiag {
+    pub(crate) mdl_path: String,
+    pub(crate) mtrl_path: String,
+    pub(crate) stage: crate::scene::character::material_plan::CharaDrawStage,
+    pub(crate) total_indices: u32,
+    pub(crate) has_pbd_deform: bool,
+}
+
+#[cfg(test)]
+impl Renderer {
+    pub(crate) fn character_pinned_assets(&self) -> PinnedCharaAssets {
+        let mut out = PinnedCharaAssets {
+            mdls: HashSet::new(),
+            mtrls: HashSet::new(),
+            texs: HashSet::new(),
+        };
+        if let Some(rt) = self.scene_gpu.characters.as_ref() {
+            rt.collect_pinned_asset_paths(&mut out.mdls, &mut out.mtrls, &mut out.texs);
+        }
+        out
+    }
+
+    pub(crate) fn character_draw_diagnostics(
+        &self,
+        handle: CharacterActorHandle,
+    ) -> Vec<CharaDrawDiag> {
+        let Some(rt) = self.scene_gpu.characters.as_ref() else {
+            return Vec::new();
+        };
+        let Some(actor) = rt.actors.iter().find(|a| a.handle == handle) else {
+            return Vec::new();
+        };
+        actor
+            .draws
+            .iter()
+            .map(|d| CharaDrawDiag {
+                mdl_path: d.mdl_path.clone(),
+                mtrl_path: d.mat.mtrl_path.clone(),
+                stage: d.mat.stage,
+                total_indices: d.index_spans.iter().map(|&(_, c)| c).sum(),
+                has_pbd_deform: d.pbd_deform.is_some(),
+            })
+            .collect()
+    }
+
+    pub(crate) fn character_base_bone_count(&self, handle: CharacterActorHandle) -> usize {
+        self.scene_gpu
+            .characters
+            .as_ref()
+            .and_then(|rt| rt.actors.iter().find(|a| a.handle == handle))
+            .map_or(0, |a| a.rig.base.bones.len())
     }
 }

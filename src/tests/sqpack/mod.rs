@@ -1,5 +1,6 @@
 mod apricot;
 mod catalog;
+mod chara_m2_parse;
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 mod client;
 mod effect_origin;

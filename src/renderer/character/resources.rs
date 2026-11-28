@@ -41,6 +41,7 @@ use crate::assets::chara::stm::StmFile;
 use crate::assets::mdl::{RawMdl, RawMesh, RawSubmesh};
 use crate::assets::skeleton::{JointMatrix3x4, MAX_SKIN_JOINTS};
 use crate::assets::tex::RawTex;
+use crate::renderer::character::shadow::CharaShadowShaders;
 use crate::renderer::d3d_helpers::create_dynamic_cb;
 use crate::renderer::gpu_cache::{
     create_1x1_bgra_srv, create_2d_srv, create_aniso_sampler, create_immutable_buffer,
@@ -76,6 +77,7 @@ pub(super) struct CharaSystemResources {
     pub(super) sphere_d_array: ID3D11ShaderResourceView,
     pub(super) transparent_tex: ID3D11ShaderResourceView,
     pub(super) white_srv: ID3D11ShaderResourceView,
+    pub(super) black_2d_srv: ID3D11ShaderResourceView,
     pub(super) flat_normal_srv: ID3D11ShaderResourceView,
     pub(super) mid_spec_srv: ID3D11ShaderResourceView,
     pub(super) default_colorset_srv: ID3D11ShaderResourceView,
@@ -87,6 +89,7 @@ pub(super) struct CharaSystemResources {
     pub(super) cb_mat_dynamic: ID3D11Buffer,
     pub(super) cb_conn_vertex: ID3D11Buffer,
     pub(super) cb_world_view: ID3D11Buffer,
+    pub(super) cb_screen_param: ID3D11Buffer,
     pub(super) cb_zero: ID3D11Buffer,
     pub(super) joint_buf_curr: ID3D11Buffer,
     pub(super) joint_srv_curr: ID3D11ShaderResourceView,
@@ -95,6 +98,7 @@ pub(super) struct CharaSystemResources {
     pub(super) ds_overlay: ID3D11DepthStencilState,
     pub(super) bs_overlay_tattoo: ID3D11BlendState,
     pub(super) bs_overlay_occlusion: ID3D11BlendState,
+    pub(super) shadow: CharaShadowShaders,
     pub(super) cmp: Option<HumanCmp>,
     pub(super) stm_gud: Option<StmFile>,
     pub(super) stm_legacy: Option<StmFile>,
@@ -531,6 +535,7 @@ impl CharaSystemResources {
             .unwrap_or(create_1x1_bgra_srv(device, [0, 0, 0, 0])?);
 
         let white_srv = create_1x1_bgra_srv(device, [255, 255, 255, 255])?;
+        let black_2d_srv = create_1x1_bgra_srv(device, [0, 0, 0, 255])?;
         let flat_normal_srv = create_1x1_bgra_srv(device, [255, 128, 128, 255])?;
         let mid_spec_srv = create_1x1_bgra_srv(device, [0, 128, 128, 255])?;
         let default_colorset_srv = create_colorset_srv(device, &[0u16; COLORSET_HALF_COUNT])?;
@@ -564,6 +569,7 @@ impl CharaSystemResources {
             sphere_d_array,
             transparent_tex,
             white_srv,
+            black_2d_srv,
             flat_normal_srv,
             mid_spec_srv,
             default_colorset_srv,
@@ -575,6 +581,7 @@ impl CharaSystemResources {
             cb_mat_dynamic: create_dynamic_cb(device, 16)?,
             cb_conn_vertex: create_dynamic_cb(device, 16)?,
             cb_world_view: create_dynamic_cb(device, 96)?,
+            cb_screen_param: create_dynamic_cb(device, 48)?,
             cb_zero,
             joint_buf_curr,
             joint_srv_curr,
@@ -583,6 +590,7 @@ impl CharaSystemResources {
             ds_overlay: create_overlay_ds(device)?,
             bs_overlay_tattoo: create_overlay_tattoo_bs(device)?,
             bs_overlay_occlusion: create_overlay_occlusion_bs(device)?,
+            shadow: CharaShadowShaders::new(device)?,
             cmp,
             stm_gud,
             stm_legacy,
@@ -646,7 +654,7 @@ impl CharaSystemResources {
         assets: &mut GameAssets,
         tex_path: &str,
         tex_flags: u16,
-    ) -> Result<Option<ID3D11ShaderResourceView>> {
+    ) -> Result<Option<(String, ID3D11ShaderResourceView)>> {
         if tex_path.is_empty() {
             return Ok(None);
         }
@@ -656,7 +664,7 @@ impl CharaSystemResources {
             })
             .unwrap_or_else(|| tex_path.to_string());
         if let Some(srv) = self.textures.get(&resolved_key) {
-            return Ok(Some(srv.clone()));
+            return Ok(Some((resolved_key, srv.clone())));
         }
         let Some(bytes) = assets.try_read_uncached(&resolved_key) else {
             return Ok(None);
@@ -664,8 +672,8 @@ impl CharaSystemResources {
         let Some(srv) = create_2d_tex_srv_from_bytes(device, &resolved_key, &bytes)? else {
             return Ok(None);
         };
-        self.textures.insert(resolved_key, srv.clone());
-        Ok(Some(srv))
+        self.textures.insert(resolved_key.clone(), srv.clone());
+        Ok(Some((resolved_key, srv)))
     }
 
     pub(super) fn get_aniso_sampler(

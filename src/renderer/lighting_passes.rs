@@ -423,6 +423,7 @@ impl Renderer {
                 self.gpu.ctx.PSSetShaderResources(0, Some(&[None]));
             }
         }
+        let _ = self.draw_character_dir_shadow(shadow_view, &shadow_frustum)?;
         Ok(())
     }
 

@@ -103,12 +103,41 @@ impl CharacterRig {
 
     /// Packs view-space `JointMatrix3x4` (`View * ModelWorld * SkinMatrix`) for one mesh's
     /// `bone_table`, padded with `JointMatrix3x4::from_mat4(view_world)` to `max(table.len(), 256)`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "Non-deformed convenience wrapper verified by rig unit tests"
+        )
+    )]
     pub fn pack_view_space_joint_palette(
         &self,
         view_world: Mat4,
         bone_skin_map: &HashMap<String, Mat4>,
         mdl_bone_names: &[String],
         bone_table: &[u16],
+        out: &mut Vec<JointMatrix3x4>,
+    ) {
+        self.pack_view_space_joint_palette_deformed(
+            view_world,
+            bone_skin_map,
+            mdl_bone_names,
+            bone_table,
+            None,
+            out,
+        );
+    }
+
+    /// Packs view-space `JointMatrix3x4` (`View * ModelWorld * SkinMatrix * PbdDeformer`) for one
+    /// mesh's `bone_table`, applying optional per-bone `.pbd` PreBoneDeformer matrices for racial
+    /// gear fallback (`source_race != target_race`).
+    pub fn pack_view_space_joint_palette_deformed(
+        &self,
+        view_world: Mat4,
+        bone_skin_map: &HashMap<String, Mat4>,
+        mdl_bone_names: &[String],
+        bone_table: &[u16],
+        pbd_deform: Option<&HashMap<String, Mat4>>,
         out: &mut Vec<JointMatrix3x4>,
     ) {
         let _ = &self.base;
@@ -119,12 +148,18 @@ impl CharacterRig {
             out.reserve(target - out.capacity());
         }
         for &mdl_bone_idx in bone_table {
-            let skin_mat = mdl_bone_names
-                .get(usize::from(mdl_bone_idx))
+            let bone_name = mdl_bone_names.get(usize::from(mdl_bone_idx));
+            let skin_mat = bone_name
                 .and_then(|name| bone_skin_map.get(name))
                 .copied()
                 .unwrap_or(Mat4::IDENTITY);
-            out.push(JointMatrix3x4::from_mat4(view_world * skin_mat));
+            let deform_mat = pbd_deform
+                .and_then(|map| bone_name.and_then(|name| map.get(name)))
+                .copied()
+                .unwrap_or(Mat4::IDENTITY);
+            out.push(JointMatrix3x4::from_mat4(
+                view_world * skin_mat * deform_mat,
+            ));
         }
         out.resize(target, fallback_joint);
     }

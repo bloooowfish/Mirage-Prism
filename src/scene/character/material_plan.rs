@@ -9,7 +9,9 @@ use crate::assets::chara::color_set::{COLORSET_HALF_COUNT, ColorSetData, ColorSe
 use crate::assets::chara::stm::StmFile;
 use crate::assets::mdl::RawVertexElement;
 use crate::assets::mtrl::MtrlFile;
-use crate::assets::shpk::{NodePass, PASS_G_OPAQUE, ShpkPackage};
+use crate::assets::shpk::{
+    NodePass, PASS_BG_GLASS, PASS_G_OPAQUE, PASS_SEMITRANSPARENCY, ShpkPackage,
+};
 
 /// Standard character G-Buffer / Forward subview tuple `[xiv_crc("Default"), xiv_crc("SUB_VIEW_MAIN")]`.
 pub const CHARA_SUBVIEW_MAIN: [u32; 2] = [0xB18F_E63D, 0xF43B_2F35];
@@ -23,9 +25,11 @@ pub const SCENE_VAL_SKINNING_SKINNED: u32 = 0x9C14_C8E9;
 pub const SCENE_KEY_FLOW_TANGENT: u32 = 0xCD14_84E7;
 pub const SCENE_VAL_FLOW_TANGENT_ON: u32 = 0x2601_F093;
 
-/// Secondary lighting/LOD variant key used as fallback for `hair.shpk` nodes.
-const SCENE_KEY_DCFC: u32 = 0xDCFC_844E;
-const SCENE_VAL_DCFC_ALT: u32 = 0x59C4_E6DB;
+/// Character `SceneKey` enabling PS alpha-test (`discard_nz` against `cb0[0].w`) when
+/// `(mtrl.material_flags & 0x10) != 0` (verified on `character.shpk` PS[28], `characterlegacy.shpk`
+/// PS[24], `skin.shpk` PS[30], and `hair.shpk` which requires it unconditionally).
+const SCENE_KEY_ALPHA_TEST: u32 = 0xDCFC_844E;
+const SCENE_VAL_ALPHA_TEST_ON: u32 = 0x59C4_E6DB;
 
 /// Character `g_InstanceParameter` constant buffer (176 bytes, RDEF-verified across all 16
 /// `character*.shpk` packages). Note: `iris_param[0]` MUST be non-zero `[1, 1, 1, 0]` or
@@ -193,42 +197,50 @@ pub fn build_chara_scene_overrides(skinned: bool, has_flow_tangent: bool) -> Vec
     ov
 }
 
-/// Selects the exact `PASS_G_OPAQUE` (`0x03AC862E`) `NodePass` for a character shader using
-/// `CHARA_SUBVIEW_MAIN` (`[0xB18FE63D, 0xF43B2F35]`) with clean fallbacks for `hair.shpk`
-/// (`0xDCFC844E -> 0x59C4E6DB`) and rigid/non-flow variants.
+/// Selects the exact `PASS_G_OPAQUE` (`0x03AC862E`) or `PASS_BG_GLASS` (`0xC885BBD3`) `NodePass`
+/// for a character shader stage using `CHARA_SUBVIEW_MAIN` (`[0xB18FE63D, 0xF43B2F35]`).
+/// When `alpha_test` is true (`(mtrl.material_flags & 0x10) != 0`), prefers the alpha-test variant
+/// (`0xDCFC844E -> 0x59C4E6DB`) first so alpha-cutout layers (e.g. `m0966` eyelid shadow shell,
+/// fur/lace cards) discard cleanly instead of writing opaque black into the G-Buffer.
 #[must_use]
-pub fn select_chara_opaque_pass(
+pub fn select_chara_pass_for_stage(
     pkg: &ShpkPackage,
+    stage: CharaDrawStage,
     skinned: bool,
     has_flow_tangent: bool,
+    alpha_test: bool,
     mtrl_keys: &[(u32, u32)],
 ) -> Option<NodePass> {
     let base = build_chara_scene_overrides(skinned, has_flow_tangent);
-    let mut with_dcfc = base.clone();
-    with_dcfc.push((SCENE_KEY_DCFC, SCENE_VAL_DCFC_ALT));
+    let mut with_alpha = base.clone();
+    with_alpha.push((SCENE_KEY_ALPHA_TEST, SCENE_VAL_ALPHA_TEST_ON));
+    let no_flow = build_chara_scene_overrides(skinned, false);
+    let mut no_flow_alpha = no_flow.clone();
+    no_flow_alpha.push((SCENE_KEY_ALPHA_TEST, SCENE_VAL_ALPHA_TEST_ON));
 
-    let attempts = [
-        base,
-        with_dcfc,
-        build_chara_scene_overrides(skinned, false),
-        vec![
-            (
-                SCENE_KEY_SKINNING,
-                if skinned {
-                    SCENE_VAL_SKINNING_SKINNED
-                } else {
-                    SCENE_VAL_SKINNING_RIGID
-                },
-            ),
-            (SCENE_KEY_DCFC, SCENE_VAL_DCFC_ALT),
-        ],
-    ];
-    for ov in &attempts {
-        if let Some(pass) = pkg.select_pass_by_id(ov, mtrl_keys, PASS_G_OPAQUE) {
+    let attempts = if alpha_test {
+        [with_alpha, no_flow_alpha, base, no_flow]
+    } else {
+        // Keep `with_alpha` fallback for `hair.shpk`, whose nodes only exist with ALPHA_TEST_ON.
+        [base, with_alpha, no_flow, no_flow_alpha]
+    };
+    let pass_ids: &[u32] = match stage {
+        CharaDrawStage::ForwardGlass => &[PASS_BG_GLASS, PASS_SEMITRANSPARENCY],
+        CharaDrawStage::OpaqueGBuffer
+        | CharaDrawStage::OverlayTattoo
+        | CharaDrawStage::OverlayOcclusion => &[PASS_G_OPAQUE],
+    };
+    for &pass_id in pass_ids {
+        for ov in &attempts {
+            if let Some(pass) = pkg.select_pass_by_id(ov, mtrl_keys, pass_id) {
+                return Some(pass);
+            }
+        }
+        if let Some(pass) = pkg.select_pass_by_id(&[], mtrl_keys, pass_id) {
             return Some(pass);
         }
     }
-    pkg.select_pass_by_id(&[], mtrl_keys, PASS_G_OPAQUE)
+    None
 }
 
 /// Builds the 8×32 `RGBA16F` (`[u16; 1024]`) colorset payload for `g_SamplerTable` from an `.mtrl`,
@@ -248,10 +260,12 @@ pub fn build_colorset_table_halfs(
     if stain0 == 0 && stain1 == 0 {
         return Some(cs.base_table);
     }
-    let stm = match cs.format {
-        ColorSetFormat::Dawntrail32x8 => stm_gud,
-        ColorSetFormat::Legacy16x4 => stm_legacy,
-    };
+    let use_legacy_stm = cs.format == ColorSetFormat::Legacy16x4
+        || mtrl
+            .shpk_name
+            .to_ascii_lowercase()
+            .ends_with("characterlegacy.shpk");
+    let stm = if use_legacy_stm { stm_legacy } else { stm_gud };
     Some(match stm {
         Some(table) => cs.apply_stains(table, stain0, stain1),
         None => cs.base_table,

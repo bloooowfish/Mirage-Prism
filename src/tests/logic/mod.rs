@@ -3,6 +3,7 @@ mod camera;
 mod capture;
 mod catalog;
 mod chara_assets;
+mod chara_m2_parse;
 mod dxbc;
 mod editor_kernel;
 mod editor_ui_vm;

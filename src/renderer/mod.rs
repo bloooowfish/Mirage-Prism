@@ -594,6 +594,7 @@ impl Renderer {
                     instances: &self.scratch.cb_instancing,
                     scratch: &mut self.scratch.instance_scratch,
                     batches: &self.scene_gpu.batches,
+                    characters: self.scene_gpu.characters.as_mut(),
                     show_furniture: options.show_furniture,
                 },
             )?;

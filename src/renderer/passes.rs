@@ -1119,6 +1119,9 @@ impl Renderer {
             )?;
             self.scratch.last_draw_calls += self.scratch.transparent_draws;
         }
+        let chara_glass_draws = self.render_character_glass_pass(frame)?;
+        self.scratch.transparent_draws += chara_glass_draws;
+        self.scratch.last_draw_calls += chara_glass_draws;
         self.profile_end(ProfilePass::Transparent);
 
         // 7d. ADDITIVE LIGHTSHAFT PASS (window sunbeams -> HDR)

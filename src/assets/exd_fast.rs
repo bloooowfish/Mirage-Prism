@@ -110,6 +110,18 @@ fn be_u32(b: &[u8], off: usize) -> Result<u32> {
     Ok(u32::from_be_bytes(arr))
 }
 
+fn be_u64(b: &[u8], off: usize) -> Result<u64> {
+    let arr: [u8; 8] = b
+        .get(off..off + 8)
+        .context("EXH/EXD EOF (u64)")?
+        .try_into()?;
+    Ok(u64::from_be_bytes(arr))
+}
+
+fn be_f32(b: &[u8], off: usize) -> Result<f32> {
+    Ok(f32::from_bits(be_u32(b, off)?))
+}
+
 fn le_u16(b: &[u8], off: usize) -> Result<u16> {
     let arr: [u8; 2] = b
         .get(off..off + 2)
@@ -244,6 +256,29 @@ impl<'a> ExdRowView<'a> {
             0x05 => i32::from(be_u16(self.page, off).unwrap_or(0)),
             0x06 | 0x07 => be_u32(self.page, off).unwrap_or(0) as i32,
             _ => 0,
+        }
+    }
+
+    pub fn u64(&self, idx: usize) -> u64 {
+        let Some(c) = self.col(idx) else { return 0 };
+        let off = self.row_off + usize::from(c.offset);
+        match c.data_type {
+            0x02 | 0x03 => u64::from(self.page.get(off).copied().unwrap_or(0)),
+            0x04 | 0x05 => u64::from(be_u16(self.page, off).unwrap_or(0)),
+            0x06 | 0x07 => u64::from(be_u32(self.page, off).unwrap_or(0)),
+            0x0A..=0x0C => be_u64(self.page, off).unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    pub fn f32(&self, idx: usize) -> f32 {
+        let Some(c) = self.col(idx) else {
+            return 0.0;
+        };
+        let off = self.row_off + usize::from(c.offset);
+        match c.data_type {
+            0x09 => be_f32(self.page, off).unwrap_or(0.0),
+            _ => 0.0,
         }
     }
 
@@ -386,7 +421,152 @@ pub fn read_sheet_rows(
     Ok(lang)
 }
 
-fn pick_sheet_lang(exh: &ExhHeaderInfo, preferred: ExhLang) -> ExhLang {
+/// Iterates all `(row_id, subrow_id, view)` entries in an EXDF page for a subrow sheet
+/// (`exh.row_kind == 2`, e.g. `HousingEmploymentNpcList`).
+pub fn iter_exd_page_subrows(
+    exh: &ExhHeaderInfo,
+    page: &[u8],
+    mut visit: impl FnMut(u32, u16, ExdRowView<'_>),
+) -> Result<()> {
+    if exh.row_kind != 2 {
+        bail!(
+            "fast EXD subrow reader expects subrow sheet (kind={})",
+            exh.row_kind
+        );
+    }
+    if page.len() < 0x20 || &page[0..4] != b"EXDF" {
+        bail!("Invalid EXDF subrow page header");
+    }
+    let offset_table_bytes = usize::try_from(be_u32(page, 0x08)?)?;
+    let row_size = usize::from(exh.row_size);
+    let subrow_stride = 2usize
+        .checked_add(row_size)
+        .context("EXD subrow stride overflow")?;
+    let mut off = 0x20usize;
+    let end = (0x20 + offset_table_bytes).min(page.len());
+    while off + 8 <= end {
+        let row_id = be_u32(page, off)?;
+        let sec_off = usize::try_from(be_u32(page, off + 4)?)?;
+        if sec_off + 6 <= page.len() {
+            let data_size = usize::try_from(be_u32(page, sec_off)?)?;
+            let subrow_count = usize::from(be_u16(page, sec_off + 4)?);
+            let data_start = sec_off + 6;
+            let data_end = data_start.saturating_add(data_size).min(page.len());
+            for sub_idx in 0..subrow_count {
+                let entry_off = data_start + sub_idx * subrow_stride;
+                let row_off = entry_off + 2;
+                if row_off + row_size > data_end {
+                    break;
+                }
+                let subrow_id = be_u16(page, entry_off)?;
+                visit(row_id, subrow_id, ExdRowView { exh, page, row_off });
+            }
+        }
+        off += 8;
+    }
+    Ok(())
+}
+
+/// Reads all pages of a subrow Excel sheet (`exh.row_kind == 2`), invoking `visit(row_id, subrow_id, view)`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "Consumed by M2-B/M3 EXD readers")
+)]
+pub fn read_sheet_subrows(
+    fast: &FastSqPack,
+    pool: &mut SqPackReaderPool,
+    sheet: &str,
+    preferred_lang: ExhLang,
+    mut visit: impl FnMut(u32, u16, ExdRowView<'_>),
+) -> Result<ExhLang> {
+    let exh = read_exh(fast, pool, sheet)?;
+    let lang = pick_sheet_lang(&exh, preferred_lang);
+    let lower = sheet.to_ascii_lowercase();
+    for page_def in &exh.pages {
+        let path = format!("exd/{lower}_{}{}.exd", page_def.start_id, lang.exd_suffix());
+        let Ok(page) = fast.read_with_pool(&path, pool) else {
+            continue;
+        };
+        iter_exd_page_subrows(&exh, &page, &mut visit)?;
+    }
+    Ok(lang)
+}
+
+/// Returns the EXH page definition whose ID range can contain `target_row_id`.
+#[must_use]
+pub fn find_page_for_row(exh: &ExhHeaderInfo, target_row_id: u32) -> Option<ExhPage> {
+    let idx = exh
+        .pages
+        .partition_point(|p| p.start_id <= target_row_id)
+        .checked_sub(1)?;
+    exh.pages.get(idx).copied()
+}
+
+/// Binary-searches a single-row (`row_kind == 1`) EXDF page for `target_row_id`.
+pub fn find_exd_page_row<T>(
+    exh: &ExhHeaderInfo,
+    page: &[u8],
+    target_row_id: u32,
+    visit: impl FnOnce(ExdRowView<'_>) -> T,
+) -> Result<Option<T>> {
+    if exh.row_kind != 1 {
+        bail!(
+            "fast EXD single-row lookup expects single-row sheet (kind={})",
+            exh.row_kind
+        );
+    }
+    if page.len() < 0x20 || &page[0..4] != b"EXDF" {
+        bail!("Invalid EXDF page header");
+    }
+    let offset_table_bytes = usize::try_from(be_u32(page, 0x08)?)?;
+    let end = (0x20 + offset_table_bytes).min(page.len());
+    let entry_count = end.saturating_sub(0x20) / 8;
+
+    let mut lo = 0usize;
+    let mut hi = entry_count;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let off = 0x20 + mid * 8;
+        let row_id = be_u32(page, off)?;
+        match row_id.cmp(&target_row_id) {
+            std::cmp::Ordering::Less => lo = mid + 1,
+            std::cmp::Ordering::Greater => hi = mid,
+            std::cmp::Ordering::Equal => {
+                let sec_off = usize::try_from(be_u32(page, off + 4)?)?;
+                let row_off = sec_off + 6;
+                if row_off + usize::from(exh.row_size) > page.len() {
+                    return Ok(None);
+                }
+                return Ok(Some(visit(ExdRowView { exh, page, row_off })));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Reads only the single EXD page containing `target_row_id` and decodes that row.
+pub fn read_sheet_row<T>(
+    fast: &FastSqPack,
+    pool: &mut SqPackReaderPool,
+    sheet: &str,
+    preferred_lang: ExhLang,
+    target_row_id: u32,
+    visit: impl FnOnce(ExdRowView<'_>) -> T,
+) -> Result<Option<T>> {
+    let exh = read_exh(fast, pool, sheet)?;
+    let Some(page_def) = find_page_for_row(&exh, target_row_id) else {
+        return Ok(None);
+    };
+    let lang = pick_sheet_lang(&exh, preferred_lang);
+    let lower = sheet.to_ascii_lowercase();
+    let path = format!("exd/{lower}_{}{}.exd", page_def.start_id, lang.exd_suffix());
+    let Ok(page) = fast.read_with_pool(&path, pool) else {
+        return Ok(None);
+    };
+    find_exd_page_row(&exh, &page, target_row_id, visit)
+}
+
+pub fn pick_sheet_lang(exh: &ExhHeaderInfo, preferred: ExhLang) -> ExhLang {
     if exh.languages.contains(&preferred) {
         return preferred;
     }
