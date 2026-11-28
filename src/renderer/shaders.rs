@@ -598,15 +598,16 @@ impl ShaderCache {
 }
 
 pub fn vertex_usage_to_semantic(usage: u8) -> &'static str {
-    // FFXIV swaps HLSL BINORMAL / TANGENT semantics relative to raw MDL usage 5 / 6
+    // Verified against retail 7.58 ffxiv_dx11.exe (0x14021c648) & 330 real MDLs:
+    // usage 5 = TANGENT (hair/cloth anisotropy flow), usage 6 = BINORMAL (primary TBN + .w sign).
     match usage {
         0 => "POSITION",
         1 => "BLENDWEIGHT",
         2 => "BLENDINDICES",
         3 => "NORMAL",
         4 => "TEXCOORD",
-        5 => "BINORMAL",
-        6 => "TANGENT",
+        5 => "TANGENT",
+        6 => "BINORMAL",
         7 => "COLOR",
         _ => "TEXCOORD",
     }

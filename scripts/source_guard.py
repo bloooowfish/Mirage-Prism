@@ -11,6 +11,7 @@ from pathlib import Path
 
 
 BASELINE = "881fe64"
+BOUNDARY_BASELINE = "5f2125c"
 ROOT = Path(__file__).resolve().parents[1]
 GATED_EXPECT_LINTS = frozenset(
     {
@@ -20,6 +21,30 @@ GATED_EXPECT_LINTS = frozenset(
         "undocumented_unsafe_blocks",
     }
 )
+APP_MODS = frozenset(
+    {
+        "editor",
+        "catalog",
+        "db",
+        "window",
+        "ui",
+        "settings",
+        "keybinds",
+        "i18n",
+        "cli",
+        "launch",
+        "game_path",
+        "logging",
+        "debug_compare",
+    }
+)
+FORBIDDEN_CORE_EXT = frozenset({"egui", "libsqlite3_sys"})
+CORE_PREFIXES = ("src/assets/", "src/scene/", "src/renderer/")
+STRICT_ASSETS_PREFIXES = ("src/assets/chara/", "src/assets/anim/")
+STRICT_ASSETS_FILES = frozenset({"src/assets/skeleton.rs"})
+STRICT_SCENE_PREFIXES = ("src/scene/character/",)
+STRICT_RENDERER_PREFIXES = ("src/renderer/character/",)
+STRICT_RENDERER_FORBIDDEN_SUBMODS = frozenset({"live_edit", "editor_overlay"})
 
 
 def git(*args):
@@ -216,23 +241,286 @@ def audit_file(path, text, references):
     return errors
 
 
+def _is_cfg_test_attr(attr_tokens):
+    if len(attr_tokens) < 4 or attr_tokens[0] != "cfg" or attr_tokens[1] != "(":
+        return False
+    inner = attr_tokens[2:-1]
+    for i, tok in enumerate(inner):
+        if tok == "test":
+            if i >= 2 and inner[i - 2:i] == ["not", "("]:
+                continue
+            return True
+    return False
+
+
+def cfg_test_token_mask(words, end):
+    """Return token indices that belong to #[cfg(test)] items."""
+    masked = set()
+    n = len(words)
+    i = 0
+    while i < n:
+        if words[i:i + 2] == ["#", "["] and i + 1 in end:
+            attr_end = end[i + 1]
+            if _is_cfg_test_attr(words[i + 2:attr_end]):
+                j = attr_end + 1
+                while j + 1 < n and words[j:j + 2] == ["#", "["] and j + 1 in end:
+                    j = end[j + 1] + 1
+                k = j
+                while k < n:
+                    if words[k] == "{" and k in end:
+                        item_end = end[k]
+                        masked.update(range(i, item_end + 1))
+                        i = item_end + 1
+                        break
+                    if words[k] == ";":
+                        masked.update(range(i, k + 1))
+                        i = k + 1
+                        break
+                    k += 1
+                else:
+                    i = attr_end + 1
+                continue
+            i = attr_end + 1
+            continue
+        i += 1
+    return masked
+
+
+def _expand_use_tree(words, start, limit, prefix=()):
+    results = []
+    i = start
+    cur = list(prefix)
+    while i < limit:
+        tok = words[i]
+        if tok == "{":
+            depth = 1
+            j = i + 1
+            while j < limit and depth > 0:
+                if words[j] == "{":
+                    depth += 1
+                elif words[j] == "}":
+                    depth -= 1
+                j += 1
+            results.extend(_expand_use_tree(words, i + 1, j - 1, tuple(cur)))
+            i = j
+            if i < limit and words[i] == ",":
+                i += 1
+            cur = list(prefix)
+        elif tok == ",":
+            if cur and cur != list(prefix):
+                results.append((tuple(cur), i - 1))
+            cur = list(prefix)
+            i += 1
+        elif tok == "as":
+            if cur:
+                results.append((tuple(cur), i - 1))
+            i += 2
+            cur = list(prefix)
+            if i < limit and words[i] == ",":
+                i += 1
+        elif tok == ":":
+            i += 2 if i + 1 < limit and words[i + 1] == ":" else 1
+        elif tok == "self":
+            if cur:
+                results.append((tuple(cur), i))
+            i += 1
+            if i < limit and words[i] == "as":
+                i += 2
+            cur = list(prefix)
+        else:
+            cur.append(tok)
+            i += 1
+    if cur and cur != list(prefix):
+        results.append((tuple(cur), limit - 1))
+    return results
+
+
+def _collect_prod_paths(words, positions, end):
+    """Extract all production (non-#[cfg(test)]) use-trees and inline module paths."""
+    masked = cfg_test_token_mask(words, end)
+    use_tokens = set()
+    paths = []
+    n = len(words)
+    i = 0
+    while i < n:
+        if i in masked:
+            i += 1
+            continue
+        if words[i] == "use" and (i == 0 or words[i - 1] != "#"):
+            j = i + 1
+            while j < n and words[j] != ";":
+                j += 1
+            if j < n:
+                use_tokens.update(range(i, j + 1))
+                for segs, tok_idx in _expand_use_tree(words, i + 1, j):
+                    if segs:
+                        paths.append((segs, positions[tok_idx]))
+                i = j + 1
+                continue
+        if words[i:i + 2] == ["extern", "crate"] and i + 2 < n and words[i + 2].isidentifier():
+            paths.append(((words[i + 2],), positions[i + 2]))
+            i += 3
+            continue
+        i += 1
+
+    i = 0
+    while i < n:
+        if i in masked or i in use_tokens:
+            i += 1
+            continue
+        tok = words[i]
+        if (
+            tok in ("crate", "super", "egui", "libsqlite3_sys", "windows")
+            and i + 3 < n
+            and words[i + 1:i + 3] == [":", ":"]
+            and (i == 0 or words[i - 1] not in (":", "."))
+        ):
+            segs = [tok]
+            k = i + 1
+            while k + 2 < n and words[k:k + 2] == [":", ":"] and words[k + 2].isidentifier():
+                segs.append(words[k + 2])
+                k += 2
+            if len(segs) >= 2:
+                paths.append((tuple(segs), positions[i]))
+            i = k
+            continue
+        i += 1
+    return paths
+
+
+def _strict_zone(path):
+    if path in STRICT_ASSETS_FILES or path.startswith(STRICT_ASSETS_PREFIXES):
+        return "strict-assets"
+    if path.startswith(STRICT_SCENE_PREFIXES):
+        return "strict-scene"
+    if path.startswith(STRICT_RENDERER_PREFIXES):
+        return "strict-renderer"
+    return None
+
+
+def _is_test_only_file(path):
+    return path.endswith("/tests.rs") or path.endswith("_tests.rs")
+
+
+def boundary_findings(path, text):
+    """Return (hard_violations, ratcheted_couplings) for core files under src/{assets,scene,renderer}."""
+    if not path.startswith(CORE_PREFIXES) or _is_test_only_file(path):
+        return [], []
+    words, positions = rust_tokens(text)
+    end = delimiters(words)
+    paths = _collect_prod_paths(words, positions, end)
+    zone = _strict_zone(path)
+    hard = []
+    ratcheted = []
+
+    for segs, line in paths:
+        root = segs[0]
+        if root in FORBIDDEN_CORE_EXT:
+            hard.append((f"forbidden core dependency `{root}`", line))
+            continue
+
+        if zone == "strict-assets":
+            if root == "crate" and len(segs) >= 2 and segs[1] in (APP_MODS | {"scene", "renderer"}):
+                hard.append((f"strict-assets boundary violation `crate::{segs[1]}`", line))
+            elif root == "windows":
+                hard.append(("strict-assets boundary violation `windows`", line))
+            continue
+
+        if zone == "strict-scene":
+            if root == "crate" and len(segs) >= 2 and segs[1] in (APP_MODS | {"renderer"}):
+                hard.append((f"strict-scene boundary violation `crate::{segs[1]}`", line))
+            elif root == "windows":
+                hard.append(("strict-scene boundary violation `windows`", line))
+            continue
+
+        if zone == "strict-renderer":
+            if root == "crate" and len(segs) >= 2 and segs[1] in APP_MODS:
+                hard.append((f"strict-renderer boundary violation `crate::{segs[1]}`", line))
+            elif (
+                root == "crate"
+                and len(segs) >= 3
+                and segs[1] == "renderer"
+                and segs[2] in STRICT_RENDERER_FORBIDDEN_SUBMODS
+            ):
+                hard.append((f"strict-renderer boundary violation `crate::renderer::{segs[2]}`", line))
+            elif root == "super" and len(segs) >= 2 and segs[1] in STRICT_RENDERER_FORBIDDEN_SUBMODS:
+                hard.append((f"strict-renderer boundary violation `super::{segs[1]}`", line))
+            elif segs[:3] == ("windows", "Win32", "UI"):
+                hard.append(("strict-renderer boundary violation `windows::Win32::UI`", line))
+            continue
+
+        # Legacy core files under src/{assets,scene,renderer}/**: ratchet existing coupling.
+        if root == "crate" and len(segs) >= 2:
+            second = segs[1]
+            if second in APP_MODS:
+                ratcheted.append((("boundary", f"crate::{second}"), line))
+            elif path.startswith("src/assets/") and second in ("scene", "renderer"):
+                ratcheted.append((("boundary", f"crate::{second}"), line))
+            elif path.startswith("src/scene/") and second == "renderer":
+                ratcheted.append((("boundary", "crate::renderer"), line))
+        elif segs[:3] == ("windows", "Win32", "UI"):
+            ratcheted.append((("boundary", "windows::Win32::UI"), line))
+
+    return hard, ratcheted
+
+
+def audit_boundary(path, text, boundary_refs):
+    hard, ratcheted = boundary_findings(path, text)
+    errors = [f"line {line}: {msg}" for msg, line in hard]
+    if not ratcheted:
+        return errors
+    reported = set()
+    for revision, sources in boundary_refs:
+        prior = sources.get(path, "")
+        if text == prior:
+            continue
+        _, prior_ratcheted = boundary_findings(path, prior) if prior else ([], [])
+        for (_, target), line in rule_excess(ratcheted, prior_ratcheted):
+            if (target, line) not in reported:
+                errors.append(
+                    f"line {line}: new core boundary coupling to `{target}` (vs {revision})"
+                )
+                reported.add((target, line))
+    return errors
+
+
 def main():
-    baseline = snapshot(BASELINE)
-    references = [(BASELINE, baseline)]
-    if git("rev-parse", "HEAD") != git("rev-parse", BASELINE):
-        references.append(("HEAD", snapshot("HEAD")))
+    snapshots = {BASELINE: snapshot(BASELINE)}
+    references = [(BASELINE, snapshots[BASELINE])]
+    head_sha = git("rev-parse", "HEAD")
+    baseline_sha = git("rev-parse", BASELINE)
+    if head_sha != baseline_sha:
+        snapshots["HEAD"] = snapshot("HEAD")
+        references.append(("HEAD", snapshots["HEAD"]))
         references.append(("HEAD^", snapshot("HEAD^")))
+
+    boundary_sha = git("rev-parse", BOUNDARY_BASELINE)
+    if boundary_sha == head_sha and "HEAD" in snapshots:
+        boundary_snap = snapshots["HEAD"]
+    else:
+        boundary_snap = snapshot(BOUNDARY_BASELINE)
+    boundary_refs = [(BOUNDARY_BASELINE, boundary_snap)]
+    if head_sha != boundary_sha:
+        head_snap = snapshots.get("HEAD") or snapshot("HEAD")
+        boundary_refs.append(("HEAD", head_snap))
+
     paths = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "src")
     checked, errors = 0, []
     for path in sorted(set(paths.decode().split("\0"))):
         current = ROOT / path
         if path.endswith(".rs") and current.is_file():
             checked += 1
-            for issue in audit_file(path, current.read_text(encoding="utf-8"), references):
+            text = current.read_text(encoding="utf-8")
+            for issue in audit_file(path, text, references):
+                errors.append(f"{path}: {issue}")
+            for issue in audit_boundary(path, text, boundary_refs):
                 errors.append(f"{path}: {issue}")
     for error in errors:
         print(error)
-    print(f"Rust guardrails: {checked} files; {len(errors)} violations (baseline {BASELINE})")
+    print(
+        f"Rust guardrails: {checked} files; {len(errors)} violations "
+        f"(baseline {BASELINE}, boundary {BOUNDARY_BASELINE})"
+    )
     return bool(errors)
 
 

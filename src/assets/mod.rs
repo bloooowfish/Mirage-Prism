@@ -14,7 +14,9 @@ use physis::{Language, Platform};
 
 use crate::scene::ids::ExteriorFixtureKind;
 
+pub mod anim;
 pub mod avfx;
+pub mod chara;
 pub mod env;
 pub mod exd_fast;
 pub mod icon_loader;

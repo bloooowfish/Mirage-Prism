@@ -1,5 +1,13 @@
 mod builder;
 pub(crate) mod capture_room;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "M1-B core character DTOs and bounds helpers; wired to Renderer in M1 Wave 2"
+    )
+)]
+pub mod character;
 pub mod collision;
 mod estate;
 pub(crate) mod exterior;
@@ -383,6 +391,7 @@ pub const PLACEHOLDER_LOCAL_MAX: Vec3 = Vec3::new(0.32, 0.64, 0.32);
 
 pub struct Scene {
     pub draw_items: Vec<DrawItem>,
+    pub characters: Vec<character::CharacterSpawnSpec>,
     pub point_lights: Vec<SceneLight>,
     pub vfx_instances: Vec<VfxInstance>,
     pub fixture_mounts: Vec<FixtureMount>,

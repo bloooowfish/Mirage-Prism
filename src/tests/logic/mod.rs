@@ -2,6 +2,7 @@ mod camera;
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 mod capture;
 mod catalog;
+mod chara_assets;
 mod dxbc;
 mod editor_kernel;
 mod editor_ui_vm;

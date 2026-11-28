@@ -23,10 +23,22 @@ pub enum MeshCategory {
     CrestChange,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RawSubmesh {
+    pub index_offset: u32,
+    pub index_count: u32,
+    pub attribute_index_mask: u32,
+    pub bone_start_index: u16,
+    pub bone_count: u16,
+}
+
 #[derive(Clone, Debug)]
-#[expect(
-    dead_code,
-    reason = "Keep the complete LOD0 mesh record for asset inspection and GPU layout checks."
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Keep the complete LOD0 mesh record for asset inspection and GPU layout checks."
+    )
 )]
 pub struct RawMesh {
     pub mesh_index: usize,
@@ -34,6 +46,8 @@ pub struct RawMesh {
     pub vertex_count: u16,
     pub index_count: u32,
     pub material_index: u16,
+    pub submesh_index: u16,
+    pub submesh_count: u16,
     pub bone_table_index: u16,
     pub start_index: u32,
     pub vertex_buffer_offsets: [u32; 3],
@@ -70,30 +84,11 @@ pub struct RawMdl {
         )
     )]
     pub model_clip_distance: f32,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Scene metadata uses RawMdl::parse_meta_only; tests inspect full RawMdl material names."
-        )
-    )]
     pub material_names: Vec<String>,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "The binding-pose parity tests use MDL bone names and tables."
-        )
-    )]
     pub bone_names: Vec<String>,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "The binding-pose parity tests use MDL bone names and tables."
-        )
-    )]
     pub bone_tables: Vec<Vec<u16>>,
+    pub attributes: Vec<String>,
+    pub submeshes: Vec<RawSubmesh>,
     pub meshes: Vec<RawMesh>,
     pub lod0_vb: Vec<u8>,
     pub lod0_ib: Vec<u8>,
@@ -476,9 +471,24 @@ impl RawMdl {
         }
         pos += mesh_count * 36;
 
-        // Skip attributes, terrain_shadow_meshes, submeshes, terrain_shadow_submeshes
+        let mut attributes = Vec::with_capacity(attribute_count);
+        for a in 0..attribute_count {
+            let off = read_u32(data, pos + a * 4)? as usize;
+            attributes.push(read_cstr(strings, off).trim().to_string());
+        }
         pos += attribute_count * 4;
         pos += terrain_shadow_mesh_count * 20;
+        let mut submeshes = Vec::with_capacity(submesh_count);
+        for s in 0..submesh_count {
+            let soff = pos + s * 16;
+            submeshes.push(RawSubmesh {
+                index_offset: read_u32(data, soff)?,
+                index_count: read_u32(data, soff + 4)?,
+                attribute_index_mask: read_u32(data, soff + 8)?,
+                bone_start_index: read_u16(data, soff + 12)?,
+                bone_count: read_u16(data, soff + 14)?,
+            });
+        }
         pos += submesh_count * 16;
         pos += terrain_shadow_submesh_count * 12;
 
@@ -581,6 +591,8 @@ impl RawMdl {
                 continue;
             }
             let material_index = read_u16(data, mpos + 8)?;
+            let submesh_index = read_u16(data, mpos + 10)?;
+            let submesh_count = read_u16(data, mpos + 12)?;
             let bone_table_index = read_u16(data, mpos + 14)?;
             let start_index = read_u32(data, mpos + 16)?;
             let vertex_buffer_offsets = [
@@ -618,6 +630,8 @@ impl RawMdl {
                 vertex_count,
                 index_count,
                 material_index,
+                submesh_index,
+                submesh_count,
                 bone_table_index,
                 start_index,
                 vertex_buffer_offsets,
@@ -640,6 +654,8 @@ impl RawMdl {
             material_names,
             bone_names,
             bone_tables,
+            attributes,
+            submeshes,
             meshes,
             lod0_vb,
             lod0_ib,

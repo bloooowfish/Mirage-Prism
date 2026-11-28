@@ -13,6 +13,7 @@ pub struct MtrlSampler {
 pub struct MtrlFile {
     pub shpk_name: String,
     pub texture_paths: Vec<String>,
+    pub texture_flags: Vec<u16>,
     pub shader_keys: Vec<(u32, u32)>,
     pub constants: Vec<(u32, usize, usize)>,
     pub samplers: Vec<MtrlSampler>,
@@ -20,6 +21,7 @@ pub struct MtrlFile {
     pub material_flags: u32,
     pub has_additional_data: bool,
     pub data_flags: u32,
+    pub data_set: Vec<u8>,
 }
 
 impl MtrlFile {
@@ -37,9 +39,11 @@ impl MtrlFile {
 
         let mut pos = 16usize;
         let mut tex_offsets = Vec::with_capacity(tex_count);
+        let mut texture_flags = Vec::with_capacity(tex_count);
         for _ in 0..tex_count {
-            // u16 offset + u16 flags
+            // u16 offset + u16 flags (bit 15 = IsDX11 `--` prefix)
             tex_offsets.push(read_u16(data, pos)? as usize);
+            texture_flags.push(read_u16(data, pos + 2)?);
             pos += 4;
         }
         // Skip UV sets and Color sets (4 bytes each)
@@ -66,6 +70,10 @@ impl MtrlFile {
             0
         };
         pos += additional_size;
+        let data_set = data
+            .get(pos..pos + data_set_size)
+            .ok_or_else(|| anyhow::anyhow!("MTRL data_set EOF"))?
+            .to_vec();
         pos += data_set_size;
         if pos + 12 > data.len() {
             bail!("MTRL data_set_size / header EOF");
@@ -112,6 +120,7 @@ impl MtrlFile {
         Ok(Self {
             shpk_name,
             texture_paths,
+            texture_flags,
             shader_keys,
             constants,
             samplers,
@@ -119,6 +128,7 @@ impl MtrlFile {
             material_flags,
             has_additional_data,
             data_flags,
+            data_set,
         })
     }
 }

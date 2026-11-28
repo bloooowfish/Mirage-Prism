@@ -280,6 +280,9 @@ impl Renderer {
                 options,
             )?;
         }
+        if self.scene_gpu.characters.is_some() {
+            frame_draws += self.render_character_gbuffer_passes(frame, &rtvs)?;
+        }
         self.scratch.last_draw_calls = frame_draws;
 
         unbind_ps_srvs(&self.gpu.ctx);

@@ -292,6 +292,7 @@ impl<'a> SceneBuilder<'a> {
         shell_collision.refresh_bounds();
         Scene {
             draw_items: self.draw_items,
+            characters: Vec::new(),
             point_lights: self.point_lights,
             vfx_instances: self.vfx_instances,
             fixture_mounts: self.fixture_mounts,

@@ -88,6 +88,7 @@ pub(super) struct SceneGpuData {
     pub(super) animated_batches: Vec<usize>,
     pub(super) animated_lights: Vec<usize>,
     pub(super) live_edit: Option<live_edit::LiveEditRuntime>,
+    pub(super) characters: Option<character::CharacterGpuRuntime>,
 }
 
 pub(super) fn load_light_gobos(

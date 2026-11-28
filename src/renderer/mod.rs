@@ -12,6 +12,7 @@ use scratch::PassFrameScratch;
 mod animation;
 mod batches;
 pub mod camera;
+pub mod character;
 pub mod culling;
 mod d3d_helpers;
 pub(crate) mod editor_overlay;
@@ -377,7 +378,7 @@ impl Renderer {
         load_timer.profile_mut().hiz_scratch_ms = load_timer.lap();
         let load_profile = load_timer.finish();
         load_profile.log_initialization(&stats);
-        Ok(Self {
+        Self {
             gpu: gpu_targets,
             states,
             history: FrameClockAndHistory::new(),
@@ -410,6 +411,7 @@ impl Renderer {
                 animated_batches,
                 animated_lights,
                 live_edit,
+                characters: None,
             },
             scratch,
             ssr,
@@ -426,7 +428,8 @@ impl Renderer {
             profiler: None,
             load_profile,
             stats,
-        })
+        }
+        .spawn_initial_characters(assets, &scene.characters)
     }
 
     pub fn transparent_draws(&self) -> usize {
