@@ -1339,9 +1339,9 @@ fn draw_game_install_card(
             ui.add(
                 egui::Label::new(
                     RichText::new(lang.pick(
-                        "글로벌 7.x 클라이언트 기준으로 개발·검증됩니다. 한국/중국/대만 7.x 클라이언트도 지원하며 누락된 가구는 플레이스홀더로 표시됩니다.",
-                        "Built against Global 7.x; KR/CN/TW 7.x clients are also supported (missing items render as placeholders).",
-                        "グローバル版7.x基準で開発。韓国/中国/台湾版7.xも利用でき、未収録家具はプレースホルダーで表示されます。",
+                        "클라이언트 차이에 따라 누락된 가구 등은 플레이스홀더로 표시됩니다.",
+                        "Furnishings missing due to client differences are displayed as placeholders.",
+                        "クライアントの違いにより存在しない調度品などはプレースホルダーとして表示されます。",
                     ))
                     .small()
                     .color(GLASS_MUTED),
@@ -1922,7 +1922,10 @@ fn draw_keybind_editor_card(
         };
         ui.add(egui::Label::new(RichText::new(help).small().color(GLASS_MUTED)).wrap());
 
-        for group in ShortcutGroup::ALL {
+        for (group_idx, group) in ShortcutGroup::ALL.into_iter().enumerate() {
+            if group_idx > 0 {
+                ui.add_space(sp::M);
+            }
             theme::hairline(ui);
             ui.label(
                 RichText::new(group.label(lang))
@@ -1939,6 +1942,7 @@ fn draw_keybind_editor_card(
             }
         }
 
+        ui.add_space(sp::M);
         theme::hairline(ui);
         let mouse_note = lang.pick(
             "고정 마우스·보조 조작: 우클릭 드래그 시점 회전 · Alt+좌클릭 궤도 · 중클릭 패닝 · Shift 카메라 3× 가속 · Alt+휠 앞뒤/높이 · Ctrl+Shift+Z 다시 실행 · Esc 취소",
@@ -1951,69 +1955,19 @@ fn draw_keybind_editor_card(
     });
 }
 
-fn draw_keybind_row(
-    ui: &mut egui::Ui,
-    idx: usize,
-    action: ShortcutAction,
-    state: &mut EditorUiState,
-    actions: &mut UiActions,
-    lang: UiLanguage,
-) {
-    let row_fill = if idx % 2 == 1 {
-        GLASS_SECTION_BG.gamma_multiply(0.7)
-    } else {
-        Color32::TRANSPARENT
-    };
-    let label = action.label(lang);
-
-    Frame::new()
-        .fill(row_fill)
-        .corner_radius(CornerRadius::same(radius::CTRL))
-        .inner_margin(Margin::symmetric(sp::M as i8, sp::S as i8))
-        .show(ui, |ui| {
-            let row_w = ui.available_width().max(150.0);
-            ui.set_width(row_w);
-            if row_w < 360.0 {
-                ui.add(egui::Label::new(RichText::new(label).color(GLASS_TEXT)).wrap());
-                ui.add_space(sp::XS);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = sp::S;
-                    draw_keybind_row_controls(ui, action, state, actions);
-                });
-            } else {
-                let controls_w = (row_w * 0.48).clamp(156.0, 216.0).floor();
-                let desc_w = (row_w - controls_w - sp::M).max(80.0);
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = sp::M;
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(desc_w, 0.0),
-                        Layout::top_down(Align::LEFT),
-                        |ui| {
-                            ui.set_min_width(desc_w);
-                            ui.set_max_width(desc_w);
-                            ui.add(egui::Label::new(RichText::new(label).color(GLASS_TEXT)).wrap());
-                        },
-                    );
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(controls_w, 0.0),
-                        Layout::right_to_left(Align::Center),
-                        |ui| {
-                            ui.set_min_width(controls_w);
-                            ui.set_max_width(controls_w);
-                            draw_keybind_row_controls(ui, action, state, actions);
-                        },
-                    );
-                });
-            }
-        });
+struct KeycapLayout {
+    galley: std::sync::Arc<egui::Galley>,
+    fg: Color32,
+    size: Vec2,
+    is_capturing: bool,
+    is_default: bool,
 }
 
-fn draw_keybind_row_controls(
-    ui: &mut egui::Ui,
+fn prepare_keycap_layout(
+    ui: &egui::Ui,
     action: ShortcutAction,
-    state: &mut EditorUiState,
-    actions: &mut UiActions,
-) {
+    state: &EditorUiState,
+) -> KeycapLayout {
     let lang = state.ui_lang;
     let is_capturing = state.capturing_keybind == Some(action);
     let current = state.keybinds.combo(action);
@@ -2039,9 +1993,96 @@ fn draw_keybind_row_controls(
         (galley.size().x + sp::XL).ceil().max(min_w),
         (galley.size().y + 6.0).round().max(theme::control_h(ui)),
     );
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    KeycapLayout {
+        galley,
+        fg,
+        size,
+        is_capturing,
+        is_default,
+    }
+}
+
+fn draw_keybind_row(
+    ui: &mut egui::Ui,
+    idx: usize,
+    action: ShortcutAction,
+    state: &mut EditorUiState,
+    actions: &mut UiActions,
+    lang: UiLanguage,
+) {
+    let row_fill = if idx % 2 == 1 {
+        GLASS_SECTION_BG.gamma_multiply(0.7)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let label = action.label(lang);
+    let label_font = text_font(ui, TextStyle::Body);
+
+    Frame::new()
+        .fill(row_fill)
+        .corner_radius(CornerRadius::same(radius::CTRL))
+        .inner_margin(Margin::symmetric(sp::M as i8, sp::S as i8))
+        .show(ui, |ui| {
+            let row_w = ui.available_width().max(150.0);
+            ui.set_width(row_w);
+            let keycap = prepare_keycap_layout(ui, action, state);
+            let ctrl_h = theme::control_h(ui).max(keycap.size.y);
+            if row_w < 360.0 {
+                ui.add(egui::Label::new(RichText::new(label).color(GLASS_TEXT)).wrap());
+                ui.add_space(sp::XS);
+                let (_, controls_rect) = ui.allocate_space(Vec2::new(row_w, ctrl_h));
+                let mut ctrl_ui = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt(("mp_kb_row", action))
+                        .max_rect(controls_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
+                ctrl_ui.spacing_mut().item_spacing.x = sp::S;
+                draw_keybind_row_controls(&mut ctrl_ui, action, keycap, state, actions);
+            } else {
+                let controls_w = (row_w * 0.48).clamp(156.0, 216.0).floor();
+                let desc_w = (row_w - controls_w - sp::M).max(80.0);
+                let label_galley =
+                    ui.painter()
+                        .layout(label.to_owned(), label_font, GLASS_TEXT, desc_w);
+                let row_h = ctrl_h.max(label_galley.size().y).ceil();
+                let (_, row_rect) = ui.allocate_space(Vec2::new(row_w, row_h));
+                let desc_rect = Rect::from_min_size(row_rect.min, Vec2::new(desc_w, row_h));
+                let controls_rect = Rect::from_min_max(
+                    Pos2::new(row_rect.right() - controls_w, row_rect.top()),
+                    row_rect.max,
+                );
+                ui.painter().galley(
+                    Pos2::new(
+                        desc_rect.left(),
+                        desc_rect.center().y - label_galley.size().y * 0.5,
+                    ),
+                    label_galley,
+                    GLASS_TEXT,
+                );
+                let mut ctrl_ui = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt(("mp_kb_row", action))
+                        .max_rect(controls_rect)
+                        .layout(Layout::right_to_left(Align::Center)),
+                );
+                ctrl_ui.spacing_mut().item_spacing.x = sp::S;
+                draw_keybind_row_controls(&mut ctrl_ui, action, keycap, state, actions);
+            }
+        });
+}
+
+fn draw_keybind_row_controls(
+    ui: &mut egui::Ui,
+    action: ShortcutAction,
+    keycap: KeycapLayout,
+    state: &mut EditorUiState,
+    actions: &mut UiActions,
+) {
+    let lang = state.ui_lang;
+    let (rect, resp) = ui.allocate_exact_size(keycap.size, Sense::click());
     let cr = CornerRadius::same(radius::CTRL);
-    let (fill, stroke) = if is_capturing {
+    let (fill, stroke) = if keycap.is_capturing {
         (GLASS_ACCENT_TINT, Stroke::new(1.5, GLASS_ACCENT))
     } else if resp.hovered() {
         (GLASS_FILL_HOVER, Stroke::new(1.0, GLASS_HAIRLINE))
@@ -2053,15 +2094,19 @@ fn draw_keybind_row_controls(
     painter.rect_stroke(rect, cr, stroke, egui::StrokeKind::Inside);
     painter.galley(
         Pos2::new(
-            rect.center().x - galley.size().x * 0.5,
-            rect.center().y - galley.size().y * 0.5,
+            rect.center().x - keycap.galley.size().x * 0.5,
+            rect.center().y - keycap.galley.size().y * 0.5,
         ),
-        galley,
-        fg,
+        keycap.galley,
+        keycap.fg,
     );
 
     if resp.clicked() {
-        state.capturing_keybind = if is_capturing { None } else { Some(action) };
+        state.capturing_keybind = if keycap.is_capturing {
+            None
+        } else {
+            Some(action)
+        };
     } else if resp.secondary_clicked() {
         state.capturing_keybind = None;
         actions
@@ -2069,7 +2114,7 @@ fn draw_keybind_row_controls(
             .push(EditorUiCommand::ClearKeyBinding(action));
     }
 
-    if !is_default
+    if !keycap.is_default
         && theme::icon_btn(
             ui,
             IconKind::Undo,

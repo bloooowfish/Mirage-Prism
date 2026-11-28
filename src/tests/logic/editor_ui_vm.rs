@@ -6652,3 +6652,649 @@ fn top_bar_shows_rotate_and_axis_labels_and_single_stepper_stays_world() {
         "single-object +/- stepper must use CoordSpace::World even in Item Axis mode: {step_cmds:?}"
     );
 }
+
+fn collect_filled_rects(shapes: &[egui::epaint::ClippedShape]) -> Vec<(Rect, Color32)> {
+    fn visit(shape: &egui::epaint::Shape, out: &mut Vec<(Rect, Color32)>) {
+        match shape {
+            egui::epaint::Shape::Vec(list) => {
+                for s in list {
+                    visit(s, out);
+                }
+            }
+            egui::epaint::Shape::Rect(rect_shape) if rect_shape.fill != Color32::TRANSPARENT => {
+                out.push((rect_shape.rect, rect_shape.fill));
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in shapes {
+        visit(&clipped.shape, &mut out);
+    }
+    out
+}
+
+fn collect_path_bounds(shapes: &[egui::epaint::ClippedShape]) -> Vec<Rect> {
+    fn visit(shape: &egui::epaint::Shape, out: &mut Vec<Rect>) {
+        match shape {
+            egui::epaint::Shape::Vec(list) => {
+                for s in list {
+                    visit(s, out);
+                }
+            }
+            egui::epaint::Shape::Path(path) if !path.points.is_empty() => {
+                out.push(path.visual_bounding_rect());
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in shapes {
+        visit(&clipped.shape, &mut out);
+    }
+    out
+}
+
+fn render_options_modal_shapes(
+    egui_ctx: &egui::Context,
+    ui_state: &mut EditorUiState,
+    screen: Rect,
+    events: Vec<egui::Event>,
+    session: &EditorSession,
+    repo: &PresetRepository,
+    atlas: &mut IconAtlasCache,
+) -> Vec<egui::epaint::ClippedShape> {
+    let mut options = RenderOptions::default();
+    let mut camera = Camera::default();
+    let mut limit_inactive_fps = true;
+    let mut wheel_mode = WheelMode::FlySpeed;
+    let catalog_state = CatalogLoadState::Idle;
+    let mut last_shapes = Vec::new();
+    let mut pending_events = events;
+
+    ui_state.options_modal_open = true;
+    for pass in 0..2u64 {
+        let out = egui_ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                events: std::mem::take(&mut pending_events),
+                ..Default::default()
+            },
+            |ctx| {
+                let data = EditorUiContext {
+                    session,
+                    repo,
+                    designs: &[],
+                    placement_hint: None,
+                    catalog: None,
+                    catalog_state: &catalog_state,
+                    icon_atlas: atlas,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: 1 + pass,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Select,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings::default(),
+                    active_ghost: None,
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    validation: None,
+                    show_validation_highlights: true,
+                    auto_attach_wall_mounted: true,
+                    dpi_scale: 1.0,
+                    status_toast: None,
+                    gizmo_overlay: None,
+                };
+                crate::ui::apply_editor_visuals(ctx);
+                apply_font_size_to_context(ctx, ui_state.font_size_px);
+                let mut actions = UiActions::default();
+                let mut opt_args = OptionsModalArgs {
+                    display: OptionsDisplayInfo {
+                        width: screen.width() as u32,
+                        height: screen.height() as u32,
+                        is_borderless: true,
+                        effective_ppp: 1.0,
+                    },
+                    camera: &mut camera,
+                    options: &mut options,
+                    limit_inactive_fps: &mut limit_inactive_fps,
+                    wheel_mode: &mut wheel_mode,
+                    locks: SyncUiLocks::default(),
+                    actions: &mut actions,
+                };
+                draw_options_modal(ctx, ui_state, &data, &mut opt_args);
+            },
+        );
+        last_shapes = out.shapes;
+    }
+    last_shapes
+}
+
+#[derive(Debug)]
+struct KeybindGeometryMetrics {
+    header_to_first_row_gap: Option<f32>,
+    camera_step_01: f32,
+    camera_step_12: f32,
+    max_label_keycap_dy: f32,
+    max_zebra_label_dy: f32,
+    max_reset_icon_dy: f32,
+    checked_rows: usize,
+    checked_zebra_actions: Vec<crate::keybinds::ShortcutAction>,
+    checked_reset_icons: usize,
+}
+
+struct KeybindRenderShapes<'a> {
+    texts: &'a [(String, Rect, Rect)],
+    rects: &'a [(Rect, Color32)],
+    paths: &'a [Rect],
+}
+
+fn assert_keybind_zebra_bg(
+    rects: &[(Rect, Color32)],
+    label_rect: Rect,
+    keycap_text_rect: Rect,
+    keycap_box: Rect,
+    label_text: &str,
+    tag: &str,
+) -> f32 {
+    let zebra_fill = crate::ui::editor::theme::GLASS_SECTION_BG.gamma_multiply(0.7);
+    let zebra_bg = rects
+        .iter()
+        .filter(|(r, fill)| {
+            *fill == zebra_fill
+                && r.width() >= 250.0
+                && r.left() <= label_rect.left()
+                && r.right() >= keycap_box.right()
+        })
+        .map(|(r, _)| *r)
+        .min_by(|a, b| {
+            let da = (a.center().y - label_rect.center().y).abs();
+            let db = (b.center().y - label_rect.center().y).abs();
+            da.total_cmp(&db)
+        })
+        .unwrap_or_else(|| panic!("{tag}: missing zebra background rect for {label_text:?}"));
+
+    let z_label_dy = (zebra_bg.center().y - label_rect.center().y).abs();
+    let z_keycap_dy = (zebra_bg.center().y - keycap_text_rect.center().y).abs();
+    assert!(
+        z_label_dy <= 2.0 && z_keycap_dy <= 2.0,
+        "{tag} [{label_text}]: zebra bg cy={:.2} vs label cy={:.2} (dy={z_label_dy:.2}) / keycap cy={:.2} (dy={z_keycap_dy:.2})",
+        zebra_bg.center().y,
+        label_rect.center().y,
+        keycap_text_rect.center().y
+    );
+    assert!(
+        zebra_bg.top() <= label_rect.top() + 0.5 && label_rect.bottom() <= zebra_bg.bottom() + 0.5,
+        "{tag} [{label_text}]: label {label_rect:?} extends outside zebra bg {zebra_bg:?}"
+    );
+    assert!(
+        zebra_bg.top() <= keycap_box.top() + 0.5 && keycap_box.bottom() <= zebra_bg.bottom() + 0.5,
+        "{tag} [{label_text}]: keycap box {keycap_box:?} extends outside zebra bg {zebra_bg:?}"
+    );
+    z_label_dy.max(z_keycap_dy)
+}
+
+fn assert_keybind_reset_icon(
+    paths: &[Rect],
+    label_rect: Rect,
+    keycap_box: Rect,
+    label_text: &str,
+    tag: &str,
+) -> f32 {
+    let mut icon_bounds: Option<Rect> = None;
+    let mut path_count = 0usize;
+    for &pr in paths {
+        let c = pr.center();
+        if c.x >= keycap_box.left() - 36.0
+            && c.x <= keycap_box.left()
+            && (c.y - label_rect.center().y).abs() <= 18.0
+        {
+            path_count += 1;
+            icon_bounds = Some(match icon_bounds {
+                Some(acc) => acc.union(pr),
+                None => pr,
+            });
+        }
+    }
+    let icon_rect = icon_bounds.unwrap_or_else(|| {
+        panic!("{tag} [{label_text}]: missing Undo reset icon for modified keybind")
+    });
+    assert!(
+        path_count >= 2,
+        "{tag} [{label_text}]: expected Undo icon paths >= 2, got {path_count}"
+    );
+    let dy = (icon_rect.center().y - label_rect.center().y).abs();
+    assert!(
+        dy <= 1.5,
+        "{tag} [{label_text}]: reset icon cy={:.2} vs label cy={:.2} (delta={dy:.2} > 1.5)",
+        icon_rect.center().y,
+        label_rect.center().y
+    );
+    dy
+}
+
+fn assert_keybind_row_geometry(
+    action: crate::keybinds::ShortcutAction,
+    idx_in_group: usize,
+    ui_state: &EditorUiState,
+    rendered: &KeybindRenderShapes<'_>,
+    tag: &str,
+) -> (Rect, Rect, f32, Option<f32>, Option<f32>) {
+    let label_text = action.label(ui_state.ui_lang);
+    let key_text = ui_state
+        .keybinds
+        .combo(action)
+        .map_or_else(|| "-".to_owned(), |c| c.display_label());
+    let keycap_fill = crate::ui::editor::theme::GLASS_FILL_SUBTLE;
+
+    let (_, label_rect, label_clip) = *rendered
+        .texts
+        .iter()
+        .find(|(t, _, _)| t == label_text)
+        .unwrap_or_else(|| panic!("{tag}: missing keybind label {label_text:?}"));
+
+    let keycap_boxes: Vec<Rect> = rendered
+        .rects
+        .iter()
+        .filter(|(r, fill)| *fill == keycap_fill && r.width() >= 86.0 && r.height() >= 18.0)
+        .map(|(r, _)| *r)
+        .collect();
+
+    let (keycap_text_rect, keycap_box) = rendered
+        .texts
+        .iter()
+        .filter(|(t, r, _)| t == &key_text && r.left() >= label_rect.right() - 1.0)
+        .filter_map(|(_, r, _)| {
+            keycap_boxes
+                .iter()
+                .copied()
+                .find(|box_r| box_r.contains(r.center()))
+                .map(|box_r| (*r, box_r))
+        })
+        .min_by(|(a, _), (b, _)| {
+            let da = (a.center().y - label_rect.center().y).abs();
+            let db = (b.center().y - label_rect.center().y).abs();
+            da.total_cmp(&db)
+        })
+        .unwrap_or_else(|| panic!("{tag}: missing keycap {key_text:?} for action {label_text:?}"));
+
+    let label_keycap_dy = (label_rect.center().y - keycap_text_rect.center().y).abs();
+    assert!(
+        label_keycap_dy <= 1.5,
+        "{tag} [{label_text}]: label cy={:.2} vs keycap text cy={:.2} (delta={label_keycap_dy:.2} > 1.5)",
+        label_rect.center().y,
+        keycap_text_rect.center().y
+    );
+    let box_dy = (label_rect.center().y - keycap_box.center().y).abs();
+    assert!(
+        box_dy <= 1.5,
+        "{tag} [{label_text}]: label cy={:.2} vs keycap box cy={:.2} (delta={box_dy:.2} > 1.5)",
+        label_rect.center().y,
+        keycap_box.center().y
+    );
+
+    // `egui::Frame` only paints its background rect when the row intersects the scroll viewport.
+    let row_visible = label_clip.intersects(label_rect) && label_clip.intersects(keycap_box);
+    let zebra_dy = (idx_in_group % 2 == 1 && row_visible).then(|| {
+        assert_keybind_zebra_bg(
+            rendered.rects,
+            label_rect,
+            keycap_text_rect,
+            keycap_box,
+            label_text,
+            tag,
+        )
+    });
+    let reset_dy = (ui_state.keybinds.combo(action) != Some(action.default_combo())).then(|| {
+        assert_keybind_reset_icon(rendered.paths, label_rect, keycap_box, label_text, tag)
+    });
+
+    (
+        label_rect,
+        keycap_box,
+        label_keycap_dy.max(box_dy),
+        zebra_dy,
+        reset_dy,
+    )
+}
+
+fn assert_keybind_tab_geometry(
+    shapes: &[egui::epaint::ClippedShape],
+    ui_state: &EditorUiState,
+    tag: &str,
+) -> KeybindGeometryMetrics {
+    use crate::keybinds::{ShortcutAction, ShortcutGroup};
+
+    let lang = ui_state.ui_lang;
+    let texts = collect_rendered_texts(shapes);
+    let rects = collect_filled_rects(shapes);
+    let paths = collect_path_bounds(shapes);
+
+    let cam_header_text = ShortcutGroup::Camera.label(lang);
+    let cam_header = texts
+        .iter()
+        .find(|(t, _, _)| t == cam_header_text)
+        .map(|(_, r, _)| *r);
+
+    let mut header_to_first_row_gap = None;
+    let mut camera_step_01 = 0.0f32;
+    let mut camera_step_12 = 0.0f32;
+    let mut max_label_keycap_dy = 0.0f32;
+    let mut max_zebra_label_dy = 0.0f32;
+    let mut max_reset_icon_dy = 0.0f32;
+    let mut checked_rows = 0usize;
+    let mut checked_zebra_actions = Vec::new();
+    let mut checked_reset_icons = 0usize;
+
+    let rendered = KeybindRenderShapes {
+        texts: &texts,
+        rects: &rects,
+        paths: &paths,
+    };
+    for group in ShortcutGroup::ALL {
+        let group_actions: Vec<ShortcutAction> = ShortcutAction::ALL
+            .into_iter()
+            .filter(|a| a.group() == group)
+            .collect();
+        let mut row_rects: Vec<(Rect, Rect)> = Vec::with_capacity(group_actions.len());
+        for (idx, &action) in group_actions.iter().enumerate() {
+            let (lbl_r, box_r, lk_dy, z_dy, rst_dy) =
+                assert_keybind_row_geometry(action, idx, ui_state, &rendered, tag);
+            checked_rows += 1;
+            max_label_keycap_dy = max_label_keycap_dy.max(lk_dy);
+            if let Some(dy) = z_dy {
+                checked_zebra_actions.push(action);
+                max_zebra_label_dy = max_zebra_label_dy.max(dy);
+            }
+            if let Some(dy) = rst_dy {
+                checked_reset_icons += 1;
+                max_reset_icon_dy = max_reset_icon_dy.max(dy);
+            }
+            row_rects.push((lbl_r, box_r));
+        }
+
+        if group == ShortcutGroup::Camera {
+            if let Some(header_rect) = cam_header {
+                let first_top = row_rects[0].0.top().min(row_rects[0].1.top());
+                let gap = first_top - header_rect.bottom();
+                assert!(
+                    (0.0..24.0).contains(&gap),
+                    "{tag}: camera header bottom={:.2} to first row top={:.2} gap={gap:.2} must be in [0, 24)",
+                    header_rect.bottom(),
+                    first_top
+                );
+                header_to_first_row_gap = Some(gap);
+            }
+            camera_step_01 = row_rects[1].0.center().y - row_rects[0].0.center().y;
+            camera_step_12 = row_rects[2].0.center().y - row_rects[1].0.center().y;
+            assert!(
+                (camera_step_01 - camera_step_12).abs() <= 2.0,
+                "{tag}: camera row steps must be uniform (step01={camera_step_01:.2}, step12={camera_step_12:.2})"
+            );
+        }
+
+        let mut prev_single_step: Option<f32> = None;
+        for pair in row_rects.windows(2) {
+            let step = pair[1].0.center().y - pair[0].0.center().y;
+            assert!(
+                step > 18.0 && step <= 48.0,
+                "{tag} ({group:?}): row center step={step:.2} must be in (18, 48]"
+            );
+            if (pair[0].0.height() - pair[1].0.height()).abs() <= 1.0 && pair[0].0.height() <= 24.0
+            {
+                if let Some(prev) = prev_single_step {
+                    assert!(
+                        (step - prev).abs() <= 2.0,
+                        "{tag} ({group:?}): non-uniform row steps {prev:.2} vs {step:.2}"
+                    );
+                }
+                prev_single_step = Some(step);
+            } else {
+                prev_single_step = None;
+            }
+        }
+    }
+
+    KeybindGeometryMetrics {
+        header_to_first_row_gap,
+        camera_step_01,
+        camera_step_12,
+        max_label_keycap_dy,
+        max_zebra_label_dy,
+        max_reset_icon_dy,
+        checked_rows,
+        checked_zebra_actions,
+        checked_reset_icons,
+    }
+}
+
+fn assert_interface_tab_client_copy(
+    fonts: &egui::FontDefinitions,
+    session: &EditorSession,
+    repo: &PresetRepository,
+    atlas: &mut IconAtlasCache,
+) {
+    let expected_copy = [
+        (
+            UiLanguage::Ko,
+            "클라이언트 차이에 따라 누락된 가구 등은 플레이스홀더로 표시됩니다.",
+        ),
+        (
+            UiLanguage::En,
+            "Furnishings missing due to client differences are displayed as placeholders.",
+        ),
+        (
+            UiLanguage::Ja,
+            "クライアントの違いにより存在しない調度品などはプレースホルダーとして表示されます。",
+        ),
+    ];
+    let modal_screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    for (lang, expected_notice) in expected_copy {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(fonts.clone());
+        let mut ui_state = EditorUiState::new();
+        ui_state.ui_lang = lang;
+        ui_state.options_tab = OptionsTab::Interface;
+
+        let shapes = render_options_modal_shapes(
+            &ctx,
+            &mut ui_state,
+            modal_screen,
+            Vec::new(),
+            session,
+            repo,
+            atlas,
+        );
+        let texts = collect_rendered_texts(&shapes);
+        assert!(
+            texts
+                .iter()
+                .all(|(t, _, _)| !t.contains("7.x") && !t.contains("7.58")),
+            "Interface tab ({lang:?}) must not render '7.x' or '7.58' version copy: {:?}",
+            texts
+                .iter()
+                .filter(|(t, _, _)| t.contains("7.x") || t.contains("7.58"))
+                .map(|(t, _, _)| t.as_str())
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            texts.iter().any(|(t, _, _)| t == expected_notice),
+            "Interface tab ({lang:?}) missing expected placeholder copy {expected_notice:?}"
+        );
+    }
+}
+
+struct KeybindLayoutCase {
+    size: Vec2,
+    font_px: f32,
+    lang: UiLanguage,
+    modified: bool,
+}
+
+fn assert_keybind_layout_scroll_case(
+    case: &KeybindLayoutCase,
+    expected_zebra_actions: &std::collections::BTreeSet<crate::keybinds::ShortcutAction>,
+    fonts: &egui::FontDefinitions,
+    session: &EditorSession,
+    repo: &PresetRepository,
+    atlas: &mut IconAtlasCache,
+) {
+    use std::collections::BTreeSet;
+
+    use crate::keybinds::{KeyCombo, ShortcutAction};
+
+    let screen = Rect::from_min_size(Pos2::ZERO, case.size);
+    let ctx = egui::Context::default();
+    ctx.set_fonts(fonts.clone());
+    let mut ui_state = EditorUiState::new();
+    ui_state.ui_lang = case.lang;
+    ui_state.set_font_size_px(case.font_px);
+    ui_state.options_tab = OptionsTab::CameraControls;
+    if case.modified {
+        ui_state.keybinds.bindings.insert(
+            ShortcutAction::CameraForward,
+            Some(KeyCombo::bare(b'I' as u16)),
+        );
+        ui_state.keybinds.bindings.insert(
+            ShortcutAction::SavePresetAs,
+            Some(KeyCombo::ctrl_shift(b'K' as u16)),
+        );
+    }
+
+    let tag = format!(
+        "keybind-layout {:.0}x{:.0}@{:.0}px {:?} modified={}",
+        case.size.x, case.size.y, case.font_px, case.lang, case.modified
+    );
+    let scroll_hover = Pos2::new(screen.center().x + 80.0, screen.center().y);
+    let mut verified_zebras = BTreeSet::new();
+    let mut peak_lk_dy = 0.0f32;
+    let mut peak_zebra_dy = 0.0f32;
+    let mut peak_reset_dy = 0.0f32;
+    let mut first_metrics = None;
+    let mut measured_header_gap = None;
+
+    for scroll_step in 0..12 {
+        let events = if scroll_step == 0 {
+            vec![egui::Event::PointerMoved(scroll_hover)]
+        } else {
+            vec![
+                egui::Event::PointerMoved(scroll_hover),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -220.0),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let shapes =
+            render_options_modal_shapes(&ctx, &mut ui_state, screen, events, session, repo, atlas);
+        let metrics = assert_keybind_tab_geometry(&shapes, &ui_state, &tag);
+        assert_eq!(metrics.checked_rows, ShortcutAction::ALL.len());
+        if let Some(gap) = metrics.header_to_first_row_gap {
+            assert!(gap < 24.0);
+            measured_header_gap.get_or_insert(gap);
+        }
+        assert!((metrics.camera_step_01 - metrics.camera_step_12).abs() <= 2.0);
+        assert!(metrics.max_label_keycap_dy <= 1.5);
+        assert!(metrics.max_zebra_label_dy <= 2.0);
+        assert!(metrics.max_reset_icon_dy <= 1.5);
+        if case.modified {
+            assert_eq!(metrics.checked_reset_icons, 2);
+        }
+        peak_lk_dy = peak_lk_dy.max(metrics.max_label_keycap_dy);
+        peak_zebra_dy = peak_zebra_dy.max(metrics.max_zebra_label_dy);
+        peak_reset_dy = peak_reset_dy.max(metrics.max_reset_icon_dy);
+        verified_zebras.extend(metrics.checked_zebra_actions.iter().copied());
+        if first_metrics.is_none() {
+            first_metrics = Some(metrics);
+        }
+    }
+
+    let header_gap = measured_header_gap
+        .unwrap_or_else(|| panic!("{tag}: camera header never became visible while scrolling"));
+    assert_eq!(
+        &verified_zebras, expected_zebra_actions,
+        "{tag}: every odd zebra row across all 5 groups must be scrolled into view and verified"
+    );
+    let first = first_metrics.expect("at least one scroll frame");
+    println!(
+        "[{tag}] header_gap={header_gap:.2}pt cam_steps=({:.2},{:.2})pt max_label_keycap_dy={peak_lk_dy:.2}pt max_zebra_dy={peak_zebra_dy:.2}pt max_reset_dy={peak_reset_dy:.2}pt zebras={}/{}",
+        first.camera_step_01,
+        first.camera_step_12,
+        verified_zebras.len(),
+        expected_zebra_actions.len()
+    );
+}
+
+#[test]
+fn quick_no_assets_options_modal_keybind_alignment_and_client_copy() {
+    use std::collections::BTreeSet;
+
+    use crate::keybinds::{ShortcutAction, ShortcutGroup};
+
+    let (_tmp, repo, session) = setup_test_session("options_keybind_and_copy");
+    let mut atlas = IconAtlasCache::new();
+    let fonts = build_ui_font_definitions();
+
+    assert_interface_tab_client_copy(&fonts, &session, &repo, &mut atlas);
+
+    let expected_zebra_actions: BTreeSet<ShortcutAction> = ShortcutGroup::ALL
+        .into_iter()
+        .flat_map(|g| {
+            ShortcutAction::ALL
+                .into_iter()
+                .filter(move |a| a.group() == g)
+                .enumerate()
+                .filter_map(|(i, a)| (i % 2 == 1).then_some(a))
+        })
+        .collect();
+
+    let cases = [
+        KeybindLayoutCase {
+            size: Vec2::new(1920.0, 1080.0),
+            font_px: 14.0,
+            lang: UiLanguage::Ko,
+            modified: false,
+        },
+        KeybindLayoutCase {
+            size: Vec2::new(1920.0, 1080.0),
+            font_px: 14.0,
+            lang: UiLanguage::Ko,
+            modified: true,
+        },
+        KeybindLayoutCase {
+            size: Vec2::new(1280.0, 720.0),
+            font_px: 14.0,
+            lang: UiLanguage::Ko,
+            modified: true,
+        },
+        KeybindLayoutCase {
+            size: Vec2::new(680.0, 760.0),
+            font_px: 14.0,
+            lang: UiLanguage::En,
+            modified: true,
+        },
+        KeybindLayoutCase {
+            size: Vec2::new(1920.0, 1080.0),
+            font_px: 14.0,
+            lang: UiLanguage::Ja,
+            modified: false,
+        },
+        KeybindLayoutCase {
+            size: Vec2::new(1920.0, 1080.0),
+            font_px: 20.0,
+            lang: UiLanguage::Ko,
+            modified: true,
+        },
+    ];
+    for case in &cases {
+        assert_keybind_layout_scroll_case(
+            case,
+            &expected_zebra_actions,
+            &fonts,
+            &session,
+            &repo,
+            &mut atlas,
+        );
+    }
+}

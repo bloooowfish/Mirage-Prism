@@ -677,9 +677,9 @@ fn draw_path_section(ui: &mut egui::Ui, state: &mut OnboardingState) {
 
         ui.add_space(sp::S);
         let baseline_note = lang.pick(
-            "Mirage Prism은 글로벌 7.x 클라이언트를 기준으로 개발·검증됩니다. 한국/중국/대만 7.x 클라이언트도 사용할 수 있으며, 클라이언트에 없는 가구는 원본 데이터를 보존한 채 플레이스홀더로 표시됩니다.",
-            "Mirage Prism is developed and verified on the Global 7.x client. KR/CN/TW 7.x clients also work; furnishings missing from a local client are preserved cleanly and shown as placeholders.",
-            "Mirage Prismはグローバル版7.xを基準に開発されています。韓国/中国/台湾版7.xも利用でき、未収録の家具は元のデータを保持したままプレースホルダーとして表示されます。",
+            "클라이언트 차이에 따라 누락된 가구 등은 플레이스홀더로 표시됩니다.",
+            "Furnishings missing due to client differences are displayed as placeholders.",
+            "クライアントの違いにより存在しない調度品などはプレースホルダーとして表示されます。",
         );
         ui.add(
             egui::Label::new(RichText::new(baseline_note).small().color(GLASS_MUTED)).wrap(),
