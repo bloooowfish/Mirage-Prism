@@ -1,3 +1,4 @@
+mod animation;
 mod apricot;
 mod catalog;
 mod chara_m2_parse;

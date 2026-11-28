@@ -13,6 +13,7 @@ mod shadow;
 
 use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU64;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow};
 use glam::{Mat4, Vec3};
@@ -22,6 +23,7 @@ use self::materials::{CharaMaterialRequest, PreparedCharaMaterial, prepare_chara
 use self::resources::CharaSystemResources;
 pub(in crate::renderer) use self::shadow::CharaShadowFaceParams;
 use crate::assets::GameAssets;
+use crate::assets::anim::pap::PapFile;
 use crate::assets::mdl::{RawMesh, RawSubmesh, RawVertexElement};
 use crate::assets::skeleton::{JointMatrix3x4, MAX_SKIN_JOINTS};
 use crate::renderer::Renderer;
@@ -30,11 +32,21 @@ use crate::scene::character::assemble::{
 };
 use crate::scene::character::bounds::ray_character_bounds;
 use crate::scene::character::material_plan::CharacterActorCbPlan;
+use crate::scene::character::pose::{
+    PoseScratch, evaluate_clip_pose, resolve_default_idle_candidates, wrap_loop_time,
+};
 use crate::scene::character::rig::CharacterRig;
 use crate::scene::character::spec::{
     CharacterActorHandle, CharacterAnimSpec, CharacterAppearanceSpec, CharacterBounds,
     CharacterRayHit, CharacterSpawnSpec,
 };
+
+#[derive(Clone)]
+pub(in crate::renderer::character) struct ResolvedCharaClip {
+    pub(in crate::renderer::character) pap: Arc<PapFile>,
+    pub(in crate::renderer::character) clip_index: usize,
+    pub(in crate::renderer::character) pap_char_id: u32,
+}
 
 pub(in crate::renderer::character) struct PreparedCharaMeshDraw {
     pub(in crate::renderer::character) mdl_path: String,
@@ -55,15 +67,22 @@ pub(in crate::renderer::character) struct PreparedCharaMeshDraw {
 pub(in crate::renderer::character) struct LiveCharacterActor {
     pub(in crate::renderer::character) handle: CharacterActorHandle,
     pub(in crate::renderer::character) user_tag: u64,
+    pub(in crate::renderer::character) appearance: CharacterAppearanceSpec,
     pub(in crate::renderer::character) world: Mat4,
     pub(in crate::renderer::character) prev_world: Mat4,
     pub(in crate::renderer::character) effective_scale: f32,
     pub(in crate::renderer::character) visible: bool,
     pub(in crate::renderer::character) cast_shadows: bool,
     pub(in crate::renderer::character) anim: CharacterAnimSpec,
+    pub(in crate::renderer::character) resolved_clip: Option<ResolvedCharaClip>,
+    pub(in crate::renderer::character) bind_local_aabb: (Vec3, Vec3),
     pub(in crate::renderer::character) bounds: CharacterBounds,
     pub(in crate::renderer::character) rig: CharacterRig,
     pub(in crate::renderer::character) bone_skin_map: HashMap<String, Mat4>,
+    pub(in crate::renderer::character) prev_bone_skin_map: HashMap<String, Mat4>,
+    pub(in crate::renderer::character) last_eval_sample_time: Option<f32>,
+    pub(in crate::renderer::character) pose_initialized: bool,
+    pub(in crate::renderer::character) teleported_this_frame: bool,
     pub(in crate::renderer::character) cb_plan: CharacterActorCbPlan,
     pub(in crate::renderer::character) draws: Vec<PreparedCharaMeshDraw>,
 }
@@ -82,6 +101,7 @@ impl LiveCharacterActor {
 pub(crate) struct CharacterGpuRuntime {
     pub(in crate::renderer::character) res: CharaSystemResources,
     pub(in crate::renderer::character) actors: Vec<LiveCharacterActor>,
+    pub(in crate::renderer::character) pose_scratch: PoseScratch,
     pub(in crate::renderer::character) joint_scratch_curr: Vec<JointMatrix3x4>,
     pub(in crate::renderer::character) joint_scratch_prev: Vec<JointMatrix3x4>,
     next_handle: u64,
@@ -95,6 +115,7 @@ impl CharacterGpuRuntime {
         Ok(Self {
             res: CharaSystemResources::new(device, assets)?,
             actors: Vec::new(),
+            pose_scratch: PoseScratch::new(),
             joint_scratch_curr: Vec::with_capacity(MAX_SKIN_JOINTS),
             joint_scratch_prev: Vec::with_capacity(MAX_SKIN_JOINTS),
             next_handle: 1,
@@ -126,7 +147,7 @@ impl CharacterGpuRuntime {
         );
         actor.rig.pack_view_space_joint_palette_deformed(
             prev_wv,
-            &actor.bone_skin_map,
+            &actor.prev_bone_skin_map,
             &draw.mdl_bone_names,
             &draw.bone_table,
             draw.pbd_deform.as_ref(),
@@ -343,7 +364,185 @@ fn prepare_actor_parts(
     Ok((draws, min_b, max_b))
 }
 
+fn select_clip_index(pap: &PapFile, clip_name: Option<&str>) -> Option<usize> {
+    let chosen = pap.select_resident_idle_clip(clip_name)?;
+    let ptr = std::ptr::from_ref(chosen);
+    pap.clips.iter().position(|c| std::ptr::eq(c, ptr))
+}
+
+fn resolve_actor_clip(
+    assets: &mut GameAssets,
+    res: &mut CharaSystemResources,
+    appearance: &CharacterAppearanceSpec,
+    anim: &CharacterAnimSpec,
+) -> Option<ResolvedCharaClip> {
+    let (explicit_path, clip_name) = match anim {
+        CharacterAnimSpec::BindPose => return None,
+        CharacterAnimSpec::LoopClip {
+            pap_path,
+            clip_name,
+            ..
+        }
+        | CharacterAnimSpec::SampleAt {
+            pap_path,
+            clip_name,
+            ..
+        } => (pap_path.as_deref(), clip_name.as_deref()),
+    };
+    if let Some(path) = explicit_path.filter(|s| !s.is_empty()) {
+        let pap = res.get_or_load_pap(assets, path)?;
+        let clip_index = select_clip_index(&pap, clip_name)?;
+        let pap_char_id = pap.source_char_id();
+        return Some(ResolvedCharaClip {
+            pap,
+            clip_index,
+            pap_char_id,
+        });
+    }
+    let candidates = res
+        .plt
+        .as_ref()
+        .map(|plt| resolve_default_idle_candidates(appearance, plt))
+        .unwrap_or_default();
+    for cand in candidates {
+        let Some(pap) = res.get_or_load_pap(assets, &cand) else {
+            continue;
+        };
+        if let Some(clip_index) = select_clip_index(&pap, clip_name) {
+            let pap_char_id = pap.source_char_id();
+            return Some(ResolvedCharaClip {
+                pap,
+                clip_index,
+                pap_char_id,
+            });
+        }
+    }
+    None
+}
+
+fn sync_skin_map_no_alloc(dst: &mut HashMap<String, Mat4>, src: &HashMap<String, Mat4>) {
+    if dst.len() == src.len() && dst.keys().all(|k| src.contains_key(k)) {
+        for (k, v) in dst.iter_mut() {
+            if let Some(&m) = src.get(k) {
+                *v = m;
+            }
+        }
+    } else {
+        dst.clear();
+        dst.reserve(src.len());
+        for (k, &m) in src {
+            dst.insert(k.clone(), m);
+        }
+    }
+}
+
+fn n_hara_model_shift(rig: &CharacterRig, skin_map: &HashMap<String, Mat4>) -> Vec3 {
+    let Some(&idx) = rig.base.bone_name_to_index.get("n_hara") else {
+        return Vec3::ZERO;
+    };
+    let Some(skin) = skin_map.get("n_hara") else {
+        return Vec3::ZERO;
+    };
+    let bind_pos = rig.base.bones[idx].model_bind.w_axis.truncate();
+    let shift = skin.transform_point3(bind_pos) - bind_pos;
+    if shift.is_finite() { shift } else { Vec3::ZERO }
+}
+
+fn evaluate_actor_pose(
+    actor: &mut LiveCharacterActor,
+    anim_time_sec: f32,
+    reset_vel: bool,
+    scratch: &mut PoseScratch,
+) -> Option<((Vec3, Vec3), (Vec3, Vec3))> {
+    let snap_prev = !actor.pose_initialized || reset_vel || actor.teleported_this_frame;
+    let Some(resolved) = actor.resolved_clip.as_ref() else {
+        if snap_prev {
+            sync_skin_map_no_alloc(&mut actor.prev_bone_skin_map, &actor.bone_skin_map);
+            actor.pose_initialized = true;
+            actor.teleported_this_frame = false;
+        }
+        return None;
+    };
+    let clip = resolved.pap.clips.get(resolved.clip_index)?;
+    let sample_t = match actor.anim {
+        CharacterAnimSpec::BindPose => return None,
+        CharacterAnimSpec::LoopClip {
+            speed,
+            phase_offset_sec,
+            ..
+        } => wrap_loop_time(anim_time_sec, speed, phase_offset_sec, clip.spline.duration),
+        CharacterAnimSpec::SampleAt { time_sec, .. } => {
+            if time_sec.is_finite() {
+                time_sec.clamp(0.0, clip.spline.duration.max(0.0))
+            } else {
+                0.0
+            }
+        }
+    };
+
+    if actor.pose_initialized
+        && actor
+            .last_eval_sample_time
+            .is_some_and(|prev| (prev - sample_t).abs() < 1e-6)
+    {
+        sync_skin_map_no_alloc(&mut actor.prev_bone_skin_map, &actor.bone_skin_map);
+        actor.teleported_this_frame = false;
+        return None;
+    }
+
+    let prev_world_aabb = actor.bounds.world_aabb;
+    if !snap_prev {
+        std::mem::swap(&mut actor.prev_bone_skin_map, &mut actor.bone_skin_map);
+    }
+    evaluate_clip_pose(&actor.rig, resolved.pap_char_id, clip, sample_t, scratch);
+    sync_skin_map_no_alloc(&mut actor.bone_skin_map, &scratch.skin_map);
+    if snap_prev {
+        sync_skin_map_no_alloc(&mut actor.prev_bone_skin_map, &actor.bone_skin_map);
+    }
+
+    let shift = n_hara_model_shift(&actor.rig, &actor.bone_skin_map);
+    let (bmin, bmax) = actor.bind_local_aabb;
+    let anim_min = bmin.min(bmin + shift);
+    let anim_max = bmax.max(bmax + shift);
+    actor.bounds = CharacterBounds::from_local_aabb(anim_min, anim_max, actor.scaled_world());
+    actor.last_eval_sample_time = Some(sample_t);
+    actor.pose_initialized = true;
+    actor.teleported_this_frame = false;
+    Some((prev_world_aabb, actor.bounds.world_aabb))
+}
+
 impl Renderer {
+    /// Evaluates active animated characters once per frame using a shared zero-alloc `PoseScratch`
+    /// before local shadow baking, G-Buffer, directional shadow, and glass passes.
+    /// Zero work when `self.scene_gpu.characters` is `None`.
+    pub(in crate::renderer) fn evaluate_character_poses(
+        &mut self,
+        anim_time_sec: f32,
+        reset_vel: bool,
+    ) {
+        let Some(rt) = self.scene_gpu.characters.as_mut() else {
+            return;
+        };
+        let mut any_shadow_pose_changed = false;
+        for actor in &mut rt.actors {
+            if !actor.visible {
+                continue;
+            }
+            if let Some((prev_aabb, next_aabb)) =
+                evaluate_actor_pose(actor, anim_time_sec, reset_vel, &mut rt.pose_scratch)
+                && actor.cast_shadows
+            {
+                self.scene_gpu
+                    .shadow_changes
+                    .caster(None, Some(prev_aabb), Some(next_aabb));
+                any_shadow_pose_changed = true;
+            }
+        }
+        if any_shadow_pose_changed {
+            self.scene_gpu.anim_motion_epoch = self.scene_gpu.anim_motion_epoch.wrapping_add(1);
+        }
+    }
+
     fn ensure_character_runtime(
         &mut self,
         assets: &mut GameAssets,
@@ -389,6 +588,9 @@ impl Renderer {
             }
             let mut bone_skin_map = HashMap::new();
             rig.evaluate_bind_pose(&mut bone_skin_map);
+            let prev_bone_skin_map = bone_skin_map.clone();
+            let resolved_clip =
+                resolve_actor_clip(assets, &mut rt.res, &spec.appearance, &spec.anim);
 
             let (draws, min_b, max_b) = prepare_actor_parts(
                 &self.gpu.device,
@@ -405,20 +607,28 @@ impl Renderer {
             } else {
                 CharacterBounds::from_fallback_height(1.7, 0.35, scaled_world)
             };
+            let bind_local_aabb = bounds.local_aabb;
             let cb_plan =
                 CharacterActorCbPlan::from_customize(rt.res.cmp.as_ref(), &plan.customize);
             Ok(LiveCharacterActor {
                 handle,
                 user_tag: spec.user_tag,
+                appearance: spec.appearance.clone(),
                 world: spec.world,
                 prev_world: spec.world,
                 effective_scale: plan.effective_scale,
                 visible: spec.visible,
                 cast_shadows: spec.cast_shadows,
                 anim: spec.anim.clone(),
+                resolved_clip,
+                bind_local_aabb,
                 bounds,
                 rig,
                 bone_skin_map,
+                prev_bone_skin_map,
+                last_eval_sample_time: None,
+                pose_initialized: false,
+                teleported_this_frame: false,
                 cb_plan,
                 draws,
             })
@@ -565,6 +775,7 @@ impl Renderer {
             actor.world = world;
             if teleport {
                 actor.prev_world = world;
+                actor.teleported_this_frame = true;
             }
             let scaled = actor.scaled_world();
             actor.bounds = actor.bounds.with_world(scaled);
@@ -605,21 +816,46 @@ impl Renderer {
     )]
     pub fn set_character_anim(
         &mut self,
-        _assets: &mut GameAssets,
+        assets: &mut GameAssets,
         handle: CharacterActorHandle,
         anim: &CharacterAnimSpec,
     ) -> Result<()> {
-        let rt = self
-            .scene_gpu
-            .characters
-            .as_mut()
-            .ok_or_else(|| anyhow!("Character handle {handle:?} not found"))?;
-        let actor = rt
-            .actors
-            .iter_mut()
-            .find(|a| a.handle == handle)
-            .ok_or_else(|| anyhow!("Character handle {handle:?} not found"))?;
-        actor.anim = anim.clone();
+        let shadow_bounds = {
+            let rt = self
+                .scene_gpu
+                .characters
+                .as_mut()
+                .ok_or_else(|| anyhow!("Character handle {handle:?} not found"))?;
+            let idx = rt
+                .actors
+                .iter()
+                .position(|a| a.handle == handle)
+                .ok_or_else(|| anyhow!("Character handle {handle:?} not found"))?;
+            let appearance = rt.actors[idx].appearance.clone();
+            let resolved_clip = resolve_actor_clip(assets, &mut rt.res, &appearance, anim);
+            let actor = &mut rt.actors[idx];
+            let prev_bounds =
+                (actor.visible && actor.cast_shadows).then_some(actor.bounds.world_aabb);
+            actor.anim = anim.clone();
+            actor.resolved_clip = resolved_clip;
+            actor.last_eval_sample_time = None;
+            actor.pose_initialized = false;
+            if actor.resolved_clip.is_none() {
+                actor.rig.evaluate_bind_pose(&mut actor.bone_skin_map);
+                sync_skin_map_no_alloc(&mut actor.prev_bone_skin_map, &actor.bone_skin_map);
+                let (bmin, bmax) = actor.bind_local_aabb;
+                actor.bounds = CharacterBounds::from_local_aabb(bmin, bmax, actor.scaled_world());
+            }
+            let next_bounds =
+                (actor.visible && actor.cast_shadows).then_some(actor.bounds.world_aabb);
+            (prev_bounds, next_bounds)
+        };
+        if shadow_bounds.0.is_some() || shadow_bounds.1.is_some() {
+            self.scene_gpu.cached_dir_shadow = None;
+            self.scene_gpu
+                .shadow_changes
+                .caster(None, shadow_bounds.0, shadow_bounds.1);
+        }
         Ok(())
     }
 
@@ -740,5 +976,33 @@ impl Renderer {
             .as_ref()
             .and_then(|rt| rt.actors.iter().find(|a| a.handle == handle))
             .map_or(0, |a| a.rig.base.bones.len())
+    }
+
+    pub(crate) fn character_active_clip_info(
+        &self,
+        handle: CharacterActorHandle,
+    ) -> Option<(String, u32, f32)> {
+        let rt = self.scene_gpu.characters.as_ref()?;
+        let actor = rt.actors.iter().find(|a| a.handle == handle)?;
+        let resolved = actor.resolved_clip.as_ref()?;
+        let clip = resolved.pap.clips.get(resolved.clip_index)?;
+        Some((
+            clip.name.clone(),
+            resolved.pap_char_id,
+            clip.spline.duration,
+        ))
+    }
+
+    pub(crate) fn character_bone_model_pos(
+        &self,
+        handle: CharacterActorHandle,
+        bone_name: &str,
+    ) -> Option<Vec3> {
+        let rt = self.scene_gpu.characters.as_ref()?;
+        let actor = rt.actors.iter().find(|a| a.handle == handle)?;
+        let &idx = actor.rig.base.bone_name_to_index.get(bone_name)?;
+        let skin = actor.bone_skin_map.get(bone_name)?;
+        let bind_pos = actor.rig.base.bones[idx].model_bind.w_axis.truncate();
+        Some(skin.transform_point3(bind_pos))
     }
 }

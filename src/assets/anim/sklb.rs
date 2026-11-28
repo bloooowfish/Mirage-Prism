@@ -31,10 +31,6 @@ pub struct BoneTrs {
 }
 
 impl BoneTrs {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Used in M3 PAP animation track evaluation")
-    )]
     pub const IDENTITY: Self = Self {
         translation: Vec3::ZERO,
         rotation: Quat::IDENTITY,
@@ -52,19 +48,8 @@ impl BoneTrs {
 pub struct SkeletonBone {
     pub name: String,
     pub parent_index: i16,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Used in M3 PAP animation local TRS blending")
-    )]
     pub local_bind_trs: BoneTrs,
     pub local_bind: Mat4,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Preserved for M2/M3 retargeting and bind-pose inspection"
-        )
-    )]
     pub model_bind: Mat4,
     pub inv_bind: Mat4,
 }
@@ -80,10 +65,6 @@ pub struct SkeletonMapper {
 #[derive(Clone, Debug)]
 pub struct SkeletonAsset {
     pub version: SklbVersion,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Used in M3 redirected PAP mapper lookup")
-    )]
     pub character_id: u32,
     pub connect_bone_index: Option<u16>,
     pub connect_bone_ids: [u16; 4],
@@ -141,10 +122,6 @@ impl SkeletonAsset {
     }
 
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Used in M3 redirected PAP retargeting")
-    )]
     pub fn mapper_for_source(&self, source_char_id: u32) -> Option<&SkeletonMapper> {
         self.mappers
             .iter()

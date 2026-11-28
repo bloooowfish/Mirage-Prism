@@ -1,8 +1,10 @@
 pub mod assemble;
 pub mod bounds;
 pub mod material_plan;
+pub mod pose;
 pub mod rig;
 pub mod spec;
+pub mod spline_eval;
 
 #[expect(
     unused_imports,

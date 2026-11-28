@@ -123,10 +123,6 @@ pub struct HkObject {
 
 impl HkObject {
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Used in M3 PAP animation class dispatch")
-    )]
     pub fn type_name(&self) -> &str {
         &self.type_name
     }
@@ -147,19 +143,11 @@ impl HkObject {
     }
 
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Used in M3 hkaSplineCompressedAnimation parsing")
-    )]
     pub fn get_f32(&self, field: &str) -> Option<f32> {
         self.get(field)?.as_f32()
     }
 
     #[must_use]
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Used in M3 hkaSplineCompressedAnimation parsing")
-    )]
     pub fn get_bytes(&self, field: &str) -> Option<&[u8]> {
         self.get(field)?.as_bytes()
     }

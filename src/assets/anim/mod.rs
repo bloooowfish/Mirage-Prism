@@ -1,4 +1,7 @@
+pub mod pap;
+pub mod plt;
 pub mod sklb;
+pub mod spline;
 pub mod tagfile;
 
 use anyhow::{Result, bail};

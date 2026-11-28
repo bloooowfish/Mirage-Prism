@@ -740,6 +740,9 @@ impl Renderer {
         self.sync_active_weather(options.weather_id);
         self.scene_gpu
             .update_animated_instances(anim_t, anim_reset_vel, options);
+        if self.scene_gpu.characters.is_some() {
+            self.evaluate_character_poses(anim_t, anim_reset_vel);
+        }
         let dt_sec = (elapsed_sec - self.history.prev_elapsed_sec).clamp(0.001, 0.1);
         self.scratch
             .update_pbr_time(&self.gpu.ctx, elapsed_sec, self.history.prev_elapsed_sec)?;

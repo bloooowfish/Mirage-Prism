@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use bytemuck::cast_slice;
@@ -33,6 +34,8 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 
 use crate::assets::GameAssets;
+use crate::assets::anim::pap::PapFile;
+use crate::assets::anim::plt::{PAPLOADTABLE_PATH, PapLoadTable};
 use crate::assets::anim::sklb::SkeletonAsset;
 use crate::assets::chara::cmp::HumanCmp;
 use crate::assets::chara::color_set::{COLORSET_COLS, COLORSET_HALF_COUNT, COLORSET_ROWS};
@@ -102,9 +105,11 @@ pub(super) struct CharaSystemResources {
     pub(super) cmp: Option<HumanCmp>,
     pub(super) stm_gud: Option<StmFile>,
     pub(super) stm_legacy: Option<StmFile>,
+    pub(super) plt: Option<PapLoadTable>,
     pub(super) est_tables: CharaAssemblyTables,
     pub(super) skeletons: HashMap<String, SkeletonAsset>,
     pub(super) models: HashMap<String, CharaGpuModel>,
+    paps: HashMap<String, Option<Arc<PapFile>>>,
     textures: HashMap<String, ID3D11ShaderResourceView>,
     aniso_samplers: HashMap<(u8, u8), ID3D11SamplerState>,
     point_samplers: HashMap<(u8, u8), ID3D11SamplerState>,
@@ -553,6 +558,9 @@ impl CharaSystemResources {
         let stm_legacy = assets
             .try_read_bytes(STM_LEGACY_PATH)
             .and_then(|b| StmFile::parse(&b).ok());
+        let plt = assets
+            .try_read_bytes(PAPLOADTABLE_PATH)
+            .and_then(|b| PapLoadTable::parse(&b).ok());
         let est_tables = CharaAssemblyTables::load(assets);
 
         let cb_zero = create_immutable_buffer(
@@ -594,9 +602,11 @@ impl CharaSystemResources {
             cmp,
             stm_gud,
             stm_legacy,
+            plt,
             est_tables,
             skeletons: HashMap::new(),
             models: HashMap::new(),
+            paps: HashMap::new(),
             textures: HashMap::new(),
             aniso_samplers: HashMap::new(),
             point_samplers: HashMap::new(),
@@ -721,5 +731,24 @@ impl CharaSystemResources {
             .with_context(|| format!("Parsing character SKLB {sklb_path}"))?;
         self.skeletons.insert(sklb_path.to_string(), skel.clone());
         Ok(skel)
+    }
+
+    /// Loads and caches an immutable `.pap` animation package by lowercase path so multiple
+    /// actors sharing a resident idle `.pap` decode Havok Tagfile v3 only once.
+    pub(super) fn get_or_load_pap(
+        &mut self,
+        assets: &mut GameAssets,
+        pap_path: &str,
+    ) -> Option<Arc<PapFile>> {
+        let key = pap_path.to_ascii_lowercase();
+        if let Some(cached) = self.paps.get(&key) {
+            return cached.clone();
+        }
+        let parsed = assets
+            .try_read_uncached(&key)
+            .and_then(|b| PapFile::parse(&b).ok())
+            .map(Arc::new);
+        self.paps.insert(key, parsed.clone());
+        parsed
     }
 }
