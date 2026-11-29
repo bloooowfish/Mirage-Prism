@@ -448,6 +448,57 @@ fn verify_tier3_fixtures_and_rebuild(
     Ok(())
 }
 
+fn find_lightshaft_furniture_catalog_id(assets: &mut GameAssets) -> u16 {
+    let mut candidates: Vec<(u16, String)> = assets
+        .furniture
+        .iter()
+        .filter(|(_, entry)| entry.employment_npc_list_id().is_none() && entry.model_key > 0)
+        .map(|(&cat_id, entry)| (cat_id, entry.sgb_path()))
+        .collect();
+    candidates.sort_unstable_by_key(|(cat_id, _)| *cat_id);
+
+    let mut nested = Vec::new();
+    for (cat_id, sgb_path) in candidates {
+        let Some(bytes) = assets.try_read_bytes(&sgb_path) else {
+            continue;
+        };
+        nested.clear();
+        if crate::catalog::sgb_scan::scan_sgb_bytes(&bytes, &mut nested).has_lightshaft {
+            return cat_id;
+        }
+    }
+    panic!("expected at least one 7.58 furniture item with a lightshaft mesh");
+}
+
+fn project_px(view_proj: glam::Mat4, world: Vec3, viewport: [f32; 2]) -> [f32; 2] {
+    let c = view_proj * world.extend(1.0);
+    let ndc_x = c.x / c.w;
+    let ndc_y = c.y / c.w;
+    [
+        (ndc_x * 0.5 + 0.5) * viewport[0],
+        (0.5 - ndc_y * 0.5) * viewport[1],
+    ]
+}
+
+fn spawn_test_spec(id: ObjectId, catalog_id: u16, pos: [f32; 3], rot: f32) -> ObjectBuildSpec {
+    ObjectBuildSpec {
+        id,
+        scope: ZoneScope::Interior,
+        catalog_id,
+        world: Transform3D {
+            pos,
+            rotation_rad: rot,
+        }
+        .to_mat4(),
+        stain: 0,
+        material_item_key: 0,
+        object_data: FurnitureObjectData::default(),
+        sgb_state: 0,
+        hidden: false,
+        vfx_disabled: false,
+    }
+}
+
 fn verify_marquee_depth_occlusion(
     renderer: &mut Renderer,
     assets: &mut GameAssets,
@@ -457,29 +508,63 @@ fn verify_marquee_depth_occlusion(
     sub_floor_id: ObjectId,
     catalog_id: u16,
 ) -> Result<()> {
+    let wall_hit = renderer
+        .surface_raycast_front_face(
+            assets,
+            &PickRay {
+                origin: Vec3::new(0.0, 1.2, 0.0),
+                dir: -Vec3::Z,
+            },
+            &[],
+            false,
+        )
+        .expect("interior back wall hit");
+    let (v_min, v_max) = renderer
+        .owner_world_aabb(SceneOwner::Placed(visible_id))
+        .expect("visible_id AABB");
+    let rotated_half_depth = ((v_max.x - v_min.x).hypot(v_max.z - v_min.z)) * 0.5;
+    let tight_z = wall_hit.world_pos.z - rotated_half_depth - 0.08;
+
     let behind_wall_id = ObjectId::new(100).expect("non-zero ObjectId");
-    let behind_spec = ObjectBuildSpec {
-        id: behind_wall_id,
-        scope: ZoneScope::Interior,
-        catalog_id,
-        world: Transform3D {
-            pos: [0.0, 0.5, -12.0],
-            rotation_rad: 0.0,
-        }
-        .to_mat4(),
-        stain: 0,
-        material_item_key: 0,
-        object_data: FurnitureObjectData::default(),
-        sgb_state: 0,
-        hidden: false,
-        vfx_disabled: false,
-    };
+    let tight_behind_id = ObjectId::new(101).expect("non-zero ObjectId");
+    let shaft_win_id = ObjectId::new(102).expect("non-zero ObjectId");
+    let shaft_cat = find_lightshaft_furniture_catalog_id(assets);
+
     renderer.apply_scene_deltas(
         assets,
-        &[SceneDelta::AddObject(Box::new(behind_spec))],
+        &[
+            SceneDelta::AddObject(Box::new(spawn_test_spec(
+                behind_wall_id,
+                catalog_id,
+                [0.0, 0.5, wall_hit.world_pos.z - 6.0],
+                0.0,
+            ))),
+            SceneDelta::AddObject(Box::new(spawn_test_spec(
+                tight_behind_id,
+                catalog_id,
+                [0.0, 0.5, tight_z],
+                std::f32::consts::FRAC_PI_4,
+            ))),
+            // Place near camera so old +-4.5m lightshaft culling inflation would catch every drag.
+            SceneDelta::AddObject(Box::new(spawn_test_spec(
+                shaft_win_id,
+                shaft_cat,
+                [-3.0, 1.5, 3.0],
+                0.0,
+            ))),
+        ],
         None,
     )?;
     renderer.render(camera, options)?;
+
+    let (shaft_min, shaft_max) = renderer
+        .owner_world_aabb(SceneOwner::Placed(shaft_win_id))
+        .expect("lightshaft window handle AABB");
+    let shaft_diag = (shaft_max - shaft_min).length();
+    assert!(
+        shaft_diag < 6.5,
+        "handle AABB must exclude +-4.5m lightshaft inflation; got diag={shaft_diag}"
+    );
 
     let viewport = [256.0f32, 144.0];
     let view_proj = camera.projection_matrix(viewport[0] / viewport[1]) * camera.view_matrix();
@@ -489,13 +574,34 @@ fn verify_marquee_depth_occlusion(
         "visible room item must remain selected by marquee; got {visible:?}"
     );
     assert!(
-        !visible.contains(&behind_wall_id),
-        "item behind back wall must be occluded in normal marquee selection; got {visible:?}"
+        !visible.contains(&behind_wall_id) && !visible.contains(&tight_behind_id),
+        "items behind back wall must be occluded in normal marquee selection; got {visible:?}"
     );
     assert!(
         !visible.contains(&sub_floor_id),
         "item beneath floor must be occluded in normal marquee selection; got {visible:?}"
     );
+
+    // Small drag over bare upper-left back wall away from visible_id must select nothing.
+    let bare_wall = renderer.marquee_select(view_proj, [44.0, 22.0], [76.0, 54.0], viewport, true);
+    assert!(
+        bare_wall.is_empty(),
+        "small marquee on bare wall must select 0 objects; got {bare_wall:?}"
+    );
+
+    // Small drag centered directly over visible_id selects only visible_id.
+    let (v_min, v_max) = renderer
+        .owner_world_aabb(SceneOwner::Placed(visible_id))
+        .expect("visible_id AABB");
+    let v_px = project_px(view_proj, (v_min + v_max) * 0.5, viewport);
+    let over_item = renderer.marquee_select(
+        view_proj,
+        [v_px[0] - 12.0, v_px[1] - 12.0],
+        [v_px[0] + 12.0, v_px[1] + 12.0],
+        viewport,
+        true,
+    );
+    assert_eq!(over_item, vec![visible_id]);
 
     // Wireframe mode (`debug_mode == 7`) bypasses opaque depth culling and falls back to frustum.
     let wireframe_opts = RenderOptions {
@@ -511,10 +617,20 @@ fn verify_marquee_depth_occlusion(
 
     renderer.apply_scene_deltas(
         assets,
-        &[SceneDelta::RemoveObject {
-            scope: ZoneScope::Interior,
-            id: behind_wall_id,
-        }],
+        &[
+            SceneDelta::RemoveObject {
+                scope: ZoneScope::Interior,
+                id: behind_wall_id,
+            },
+            SceneDelta::RemoveObject {
+                scope: ZoneScope::Interior,
+                id: tight_behind_id,
+            },
+            SceneDelta::RemoveObject {
+                scope: ZoneScope::Interior,
+                id: shaft_win_id,
+            },
+        ],
         None,
     )?;
     renderer.render(camera, options)?;

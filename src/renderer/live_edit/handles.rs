@@ -147,14 +147,22 @@ pub(crate) fn recompute_handle_aabb(handle: &mut ObjectGpuHandle, batches: &[Pre
     let mut bmin = Vec3::splat(f32::INFINITY);
     let mut bmax = Vec3::splat(f32::NEG_INFINITY);
     for iref in &handle.instances {
-        if let Some(inst) = batches
-            .get(iref.batch_idx)
-            .and_then(|b| b.instances.get(iref.inst_idx))
-            && inst.aabb_min.is_finite()
-            && inst.aabb_max.is_finite()
-        {
-            bmin = bmin.min(inst.aabb_min);
-            bmax = bmax.max(inst.aabb_max);
+        let Some(batch) = batches.get(iref.batch_idx) else {
+            continue;
+        };
+        let Some(inst) = batch.instances.get(iref.inst_idx) else {
+            continue;
+        };
+        if batch.is_lightshaft || !inst.base_visible || inst.always_visible {
+            continue;
+        }
+        let Some((lmin, lmax)) = inst.local_bounds else {
+            continue;
+        };
+        let (imin, imax) = transform_aabb(lmin, lmax, inst.world, 0.0);
+        if imin.is_finite() && imax.is_finite() {
+            bmin = bmin.min(imin);
+            bmax = bmax.max(imax);
         }
     }
     handle.world_aabb = (bmin, bmax);

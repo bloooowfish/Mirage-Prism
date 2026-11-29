@@ -1,6 +1,6 @@
-pub(crate) mod depth_readback;
 pub(crate) mod fixtures;
 pub(crate) mod handles;
+pub(crate) mod marquee_gpu;
 pub(crate) mod pick_cache;
 pub(crate) mod splice;
 pub(crate) mod tier1;
@@ -70,7 +70,7 @@ pub(crate) struct LiveEditRuntime {
     pub(crate) gpu: GpuCache,
     pub(crate) index: LiveHandleIndex,
     pub(crate) pick_cache: PickMeshCache,
-    pub(crate) depth_readback: depth_readback::DepthReadbackCache,
+    pub(crate) marquee_gpu: Option<marquee_gpu::MarqueeGpuPicker>,
     pub(crate) mdl_meta_cache: HashMap<String, MdlQuickMeta>,
     pub(crate) catalog_radius_cache: HashMap<(ZoneScope, u16), f32>,
     pub(crate) light_clips: LightClipTable,
@@ -164,7 +164,7 @@ impl LiveEditRuntime {
             gpu,
             index,
             pick_cache: PickMeshCache::new(),
-            depth_readback: depth_readback::DepthReadbackCache::default(),
+            marquee_gpu: None,
             mdl_meta_cache: scene.mdl_meta_cache.clone(),
             catalog_radius_cache: HashMap::new(),
             light_clips: scene.light_clips.clone(),
@@ -794,38 +794,72 @@ impl Renderer {
             return selected;
         }
 
-        let Some(depth_vp) = self
+        let Some((view, proj)) = self
             .history
-            .matching_depth_view_proj(view_proj, show_furniture)
+            .matching_depth_view_and_proj(view_proj, show_furniture)
         else {
             return selected;
         };
         let full_size = [self.gpu.targets.width, self.gpu.targets.height];
-        let Some(bounds) = crate::renderer::culling::depth_vis::marquee_pixel_bounds(
-            rect_min_px,
-            rect_max_px,
-            viewport_size,
-            full_size,
-        ) else {
+        let Some(bounds) =
+            marquee_gpu::marquee_pixel_bounds(rect_min_px, rect_max_px, viewport_size, full_size)
+        else {
             return Vec::new();
         };
         let Some(rt) = self.scene_gpu.live_edit.as_mut() else {
             return selected;
         };
-        if let Some(depth_vis) = rt.depth_readback.read_marquee_depth(
-            &self.gpu.device,
-            &self.gpu.ctx,
-            &self.gpu.targets.depth_copy_tex,
+        if rt.marquee_gpu.is_none() {
+            match marquee_gpu::MarqueeGpuPicker::new(&self.gpu.device) {
+                Ok(picker) => rt.marquee_gpu = Some(picker),
+                Err(_) => {
+                    tracing::warn!(
+                        target: "mirage_prism::renderer::d3d11",
+                        operation = "marquee_gpu_init",
+                        "Falling back to frustum marquee selection"
+                    );
+                    return selected;
+                }
+            }
+        }
+        let Some(picker) = rt.marquee_gpu.as_mut() else {
+            return selected;
+        };
+        let pass_ctx = marquee_gpu::MarqueeGpuContext {
+            device: &self.gpu.device,
+            ctx: &self.gpu.ctx,
+            depth_dsv: &self.gpu.targets.depth_dsv,
+            depth_copy_srv: &self.gpu.targets.depth_copy_srv,
+            bs_opaque: &self.states.bs_opaque,
+            linear_wrap: &self.states.linear_wrap,
             full_size,
             bounds,
-            depth_vp,
+            view,
+            proj,
+        };
+        match picker.filter_visible_candidates(
+            &pass_ctx,
+            &selected,
+            &rt.index.handles,
+            &self.scene_gpu.batches,
+            self.scene_gpu.characters.as_mut(),
         ) {
-            selected.retain(|&id| {
-                rt.index
-                    .handles
-                    .get(&SceneOwner::Placed(id))
-                    .is_some_and(|h| depth_vis.is_aabb_visible(h.world_aabb.0, h.world_aabb.1))
-            });
+            Ok(flags) if flags.len() == selected.len() => {
+                let mut idx = 0usize;
+                selected.retain(|_| {
+                    let keep = flags[idx];
+                    idx += 1;
+                    keep
+                });
+            }
+            Ok(_) => {}
+            Err(_) => {
+                tracing::warn!(
+                    target: "mirage_prism::renderer::d3d11",
+                    operation = "marquee_gpu_filter",
+                    "GPU marquee visibility pass failed; falling back to frustum selection"
+                );
+            }
         }
         selected
     }

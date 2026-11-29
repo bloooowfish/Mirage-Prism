@@ -311,11 +311,13 @@ impl RawMdl {
 
         let mut bounds_min = Vec3::splat(f32::INFINITY);
         let mut bounds_max = Vec3::splat(f32::NEG_INFINITY);
+        let mut shaft_bounds_min = Vec3::splat(f32::INFINITY);
+        let mut shaft_bounds_max = Vec3::splat(f32::NEG_INFINITY);
         let mut mesh_material_indices = Vec::new();
         for mi in 0..mesh_count {
-            if classify_lod0_mesh(mi, lod0_main, lod0_water, extra).is_none() {
+            let Some(category) = classify_lod0_mesh(mi, lod0_main, lod0_water, extra) else {
                 continue;
-            }
+            };
             let mpos = meshes_pos + mi * 36;
             let vertex_count = read_u16(data, mpos)?;
             let index_count = read_u32(data, mpos + 4)?;
@@ -337,20 +339,30 @@ impl RawMdl {
                 .get(mi)
                 .context("Missing vertex declaration for mesh")?;
             if let Some(el) = pos_el {
+                let (dst_min, dst_max) = if category == MeshCategory::LightShaft {
+                    (&mut shaft_bounds_min, &mut shaft_bounds_max)
+                } else {
+                    (&mut bounds_min, &mut bounds_max)
+                };
                 accumulate_mesh_bounds(
                     lod0_vb,
                     el,
                     vertex_count,
                     vb_offsets,
                     vb_strides,
-                    &mut bounds_min,
-                    &mut bounds_max,
+                    dst_min,
+                    dst_max,
                 )?;
             }
         }
         if !bounds_min.is_finite() {
-            bounds_min = Vec3::splat(-0.5);
-            bounds_max = Vec3::splat(0.5);
+            if shaft_bounds_min.is_finite() && shaft_bounds_max.is_finite() {
+                bounds_min = shaft_bounds_min;
+                bounds_max = shaft_bounds_max;
+            } else {
+                bounds_min = Vec3::splat(-0.5);
+                bounds_max = Vec3::splat(0.5);
+            }
         }
         Ok(RawMdlMeta {
             bg_change_material_index,
@@ -578,6 +590,8 @@ impl RawMdl {
 
         let mut bounds_min = Vec3::splat(f32::INFINITY);
         let mut bounds_max = Vec3::splat(f32::NEG_INFINITY);
+        let mut shaft_bounds_min = Vec3::splat(f32::INFINITY);
+        let mut shaft_bounds_max = Vec3::splat(f32::NEG_INFINITY);
         let mut meshes = Vec::new();
 
         for mi in 0..mesh_count {
@@ -611,16 +625,22 @@ impl RawMdl {
                 .cloned()
                 .context("Missing vertex declaration for mesh")?;
 
-            // Accumulate local bounds from Position element
+            // Accumulate local bounds from Position element (keeping LightShaft geometry separate
+            // so imitation-window light rays do not inflate object selection bounds).
             if let Some(&pos_el) = elements.iter().find(|e| e.vertex_usage == 0) {
+                let (dst_min, dst_max) = if category == MeshCategory::LightShaft {
+                    (&mut shaft_bounds_min, &mut shaft_bounds_max)
+                } else {
+                    (&mut bounds_min, &mut bounds_max)
+                };
                 accumulate_mesh_bounds(
                     &lod0_vb,
                     pos_el,
                     vertex_count,
                     vertex_buffer_offsets,
                     vertex_buffer_strides,
-                    &mut bounds_min,
-                    &mut bounds_max,
+                    dst_min,
+                    dst_max,
                 )?;
             }
 
@@ -642,8 +662,13 @@ impl RawMdl {
         }
 
         if !bounds_min.is_finite() {
-            bounds_min = Vec3::splat(-0.5);
-            bounds_max = Vec3::splat(0.5);
+            if shaft_bounds_min.is_finite() && shaft_bounds_max.is_finite() {
+                bounds_min = shaft_bounds_min;
+                bounds_max = shaft_bounds_max;
+            } else {
+                bounds_min = Vec3::splat(-0.5);
+                bounds_max = Vec3::splat(0.5);
+            }
         }
 
         Ok(Self {

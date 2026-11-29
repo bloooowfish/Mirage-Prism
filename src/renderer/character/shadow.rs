@@ -28,7 +28,7 @@ use crate::renderer::d3d_helpers::{
 };
 use crate::renderer::shaders::{compile_hlsl, vertex_type_to_dxgi};
 use crate::renderer::types::SHADOW_MAP_SIZE;
-use crate::scene::character::material_plan::CharaDrawStage;
+use crate::scene::character::{CharacterActorHandle, material_plan::CharaDrawStage};
 
 /// Minimum inward normal push (meters) for directional CSM (matches retail `skin.shpk` `0.35 * 0.01`).
 const DIR_MIN_NORMAL_OFFSET: f32 = 0.0035;
@@ -637,6 +637,123 @@ impl CharacterGpuRuntime {
         }
         Ok(submitted)
     }
+
+    /// Draws candidate characters into the bound marquee visibility UAV with zero normal bias so
+    /// every visible pixel matches the rendered G-buffer depth surface.
+    pub(in crate::renderer) fn draw_visibility_pass(
+        &mut self,
+        params: &CharaVisibilityPassParams<'_>,
+        candidates: &[(CharacterActorHandle, u32)],
+    ) -> Result<()> {
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        let zero_bias = [0.0f32; 4];
+        update_dynamic_buffer(params.ctx, &self.res.shadow.cb_bias, cast_slice(&zero_bias))?;
+        // SAFETY: Caller has bound `depth_dsv`, marquee UAV `u0`, viewport, scissor rect, `ds_disabled`,
+        // and PS `t0 = depth_copy_srv`. `cb_proj`, `cb_bias`, `joint_srv_curr`, `ps_chara`, and `cb_cand`
+        // belong to `params.device`.
+        unsafe {
+            params
+                .ctx
+                .IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            params.ctx.VSSetConstantBuffers(
+                0,
+                Some(&[
+                    Some(params.cb_proj.clone()),
+                    Some(self.res.shadow.cb_bias.clone()),
+                ]),
+            );
+            params
+                .ctx
+                .VSSetShaderResources(0, Some(&[Some(self.res.joint_srv_curr.clone())]));
+            params.ctx.PSSetShader(params.ps_chara, None);
+            params
+                .ctx
+                .PSSetConstantBuffers(0, Some(&[Some(params.cb_cand.clone())]));
+        }
+
+        for &(handle, cand_idx) in candidates {
+            let Some(actor_idx) = self
+                .actors
+                .iter()
+                .position(|a| a.handle == handle && a.visible)
+            else {
+                continue;
+            };
+            let cand_data: [u32; 4] = [cand_idx, 0, 0, 0];
+            update_dynamic_buffer(params.ctx, params.cb_cand, cast_slice(&cand_data))?;
+            let view_world = params.view * self.actors[actor_idx].scaled_world();
+            let draw_count = self.actors[actor_idx].draws.len();
+
+            for draw_idx in 0..draw_count {
+                let skinned = self.actors[actor_idx].draws[draw_idx].skinned;
+                let elements = self.actors[actor_idx].draws[draw_idx].mesh_elements.clone();
+                let Some(layout) =
+                    self.res
+                        .shadow
+                        .get_or_create_layout(params.device, skinned, &elements)?
+                else {
+                    continue;
+                };
+                if skinned {
+                    self.pack_draw_joints_single(actor_idx, draw_idx, view_world);
+                    update_dynamic_buffer(
+                        params.ctx,
+                        &self.res.joint_buf_curr,
+                        cast_slice(&self.joint_scratch_curr),
+                    )?;
+                } else {
+                    let rigid_joint = [JointMatrix3x4::from_mat4(view_world)];
+                    update_dynamic_buffer(
+                        params.ctx,
+                        &self.res.joint_buf_curr,
+                        cast_slice(&rigid_joint),
+                    )?;
+                }
+
+                let draw = &self.actors[actor_idx].draws[draw_idx];
+                bind_shadow_streams(params.ctx, &layout, draw);
+                let rs = if draw.mat.two_sided {
+                    params.rs_none
+                } else {
+                    params.rs_back
+                };
+                let vs = if skinned {
+                    &self.res.shadow.skinned_vs
+                } else {
+                    &self.res.shadow.rigid_vs
+                };
+                // SAFETY: Input layout, VB/IB, VS/PS, joint SRV, and marquee UAV are validly bound.
+                unsafe {
+                    params.ctx.RSSetState(rs);
+                    params.ctx.VSSetShader(vs, None);
+                    for &(start_index, index_count) in &draw.index_spans {
+                        params.ctx.DrawIndexed(index_count, start_index, 0);
+                    }
+                }
+            }
+        }
+
+        // SAFETY: Clear temporary VS/PS bindings before transitioning away from the marquee pass.
+        unsafe {
+            params.ctx.VSSetShaderResources(0, Some(&[None]));
+            params.ctx.VSSetConstantBuffers(1, Some(&[None]));
+            params.ctx.PSSetConstantBuffers(0, Some(&[None]));
+        }
+        Ok(())
+    }
+}
+
+pub(in crate::renderer) struct CharaVisibilityPassParams<'a> {
+    pub device: &'a ID3D11Device,
+    pub ctx: &'a ID3D11DeviceContext,
+    pub view: Mat4,
+    pub cb_proj: &'a ID3D11Buffer,
+    pub cb_cand: &'a ID3D11Buffer,
+    pub ps_chara: &'a ID3D11PixelShader,
+    pub rs_back: &'a ID3D11RasterizerState,
+    pub rs_none: &'a ID3D11RasterizerState,
 }
 
 impl Renderer {

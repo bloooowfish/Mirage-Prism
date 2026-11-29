@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Buffer;
 use self::materials::{CharaMaterialRequest, PreparedCharaMaterial, prepare_chara_material};
 use self::pose_runtime::{ResolvedCharaClip, resolve_actor_clip, sync_skin_map_no_alloc};
 use self::resources::CharaSystemResources;
-pub(in crate::renderer) use self::shadow::CharaShadowFaceParams;
+pub(in crate::renderer) use self::shadow::{CharaShadowFaceParams, CharaVisibilityPassParams};
 use crate::assets::GameAssets;
 use crate::assets::mdl::RawVertexElement;
 use crate::assets::skeleton::{JointMatrix3x4, MAX_SKIN_JOINTS};

@@ -92,11 +92,11 @@ impl FrameClockAndHistory {
         self.last_depth_valid = false;
     }
 
-    pub(super) fn matching_depth_view_proj(
+    pub(super) fn matching_depth_view_and_proj(
         &self,
         view_proj: Mat4,
         show_furniture: bool,
-    ) -> Option<Mat4> {
+    ) -> Option<(Mat4, Mat4)> {
         if !self.last_depth_valid || self.last_depth_show_furniture != show_furniture {
             return None;
         }
@@ -109,7 +109,7 @@ impl FrameClockAndHistory {
         if !mat4_cols_close(rendered_un, view_proj, 1e-3) {
             return None;
         }
-        Some(proj * view)
+        Some((view, proj))
     }
 
     pub(super) fn animation_time(

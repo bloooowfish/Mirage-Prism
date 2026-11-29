@@ -1,4 +1,3 @@
-pub(crate) mod depth_vis;
 pub(crate) mod light_volume;
 
 use anyhow::{Context, Result, anyhow};
