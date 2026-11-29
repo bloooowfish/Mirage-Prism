@@ -427,6 +427,16 @@ fn verify_tier3_fixtures_and_rebuild(
         occluded.first_shell_hit
     );
 
+    verify_marquee_depth_occlusion(
+        renderer,
+        assets,
+        camera,
+        options,
+        id1,
+        sub_floor_id,
+        initial_input.objects[0].catalog_id,
+    )?;
+
     renderer.apply_scene_deltas(
         assets,
         &[SceneDelta::RemoveObject {
@@ -435,6 +445,79 @@ fn verify_tier3_fixtures_and_rebuild(
         }],
         None,
     )?;
+    Ok(())
+}
+
+fn verify_marquee_depth_occlusion(
+    renderer: &mut Renderer,
+    assets: &mut GameAssets,
+    camera: &Camera,
+    options: RenderOptions,
+    visible_id: ObjectId,
+    sub_floor_id: ObjectId,
+    catalog_id: u16,
+) -> Result<()> {
+    let behind_wall_id = ObjectId::new(100).expect("non-zero ObjectId");
+    let behind_spec = ObjectBuildSpec {
+        id: behind_wall_id,
+        scope: ZoneScope::Interior,
+        catalog_id,
+        world: Transform3D {
+            pos: [0.0, 0.5, -12.0],
+            rotation_rad: 0.0,
+        }
+        .to_mat4(),
+        stain: 0,
+        material_item_key: 0,
+        object_data: FurnitureObjectData::default(),
+        sgb_state: 0,
+        hidden: false,
+        vfx_disabled: false,
+    };
+    renderer.apply_scene_deltas(
+        assets,
+        &[SceneDelta::AddObject(Box::new(behind_spec))],
+        None,
+    )?;
+    renderer.render(camera, options)?;
+
+    let viewport = [256.0f32, 144.0];
+    let view_proj = camera.projection_matrix(viewport[0] / viewport[1]) * camera.view_matrix();
+    let visible = renderer.marquee_select(view_proj, [0.0, 0.0], viewport, viewport, true);
+    assert!(
+        visible.contains(&visible_id),
+        "visible room item must remain selected by marquee; got {visible:?}"
+    );
+    assert!(
+        !visible.contains(&behind_wall_id),
+        "item behind back wall must be occluded in normal marquee selection; got {visible:?}"
+    );
+    assert!(
+        !visible.contains(&sub_floor_id),
+        "item beneath floor must be occluded in normal marquee selection; got {visible:?}"
+    );
+
+    // Wireframe mode (`debug_mode == 7`) bypasses opaque depth culling and falls back to frustum.
+    let wireframe_opts = RenderOptions {
+        debug_mode: 7,
+        ..options
+    };
+    renderer.render(camera, wireframe_opts)?;
+    let wireframe = renderer.marquee_select(view_proj, [0.0, 0.0], viewport, viewport, true);
+    assert!(
+        wireframe.contains(&behind_wall_id),
+        "behind_wall_id must sit inside the camera frustum / wireframe marquee; got {wireframe:?}"
+    );
+
+    renderer.apply_scene_deltas(
+        assets,
+        &[SceneDelta::RemoveObject {
+            scope: ZoneScope::Interior,
+            id: behind_wall_id,
+        }],
+        None,
+    )?;
+    renderer.render(camera, options)?;
     Ok(())
 }
 

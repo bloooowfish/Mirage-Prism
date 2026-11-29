@@ -16,6 +16,8 @@ pub(super) struct FrameClockAndHistory {
     pub(super) anim_time_sec: f32,
     pub(super) last_wall_elapsed_sec: Option<f32>,
     pub(super) prev_enable_sgb_anim: bool,
+    pub(super) last_depth_valid: bool,
+    pub(super) last_depth_show_furniture: bool,
 }
 
 impl FrameClockAndHistory {
@@ -45,6 +47,8 @@ impl FrameClockAndHistory {
             anim_time_sec: 0.0,
             last_wall_elapsed_sec: None,
             prev_enable_sgb_anim: true,
+            last_depth_valid: false,
+            last_depth_show_furniture: true,
         }
     }
 }
@@ -81,9 +85,31 @@ impl FrameClockAndHistory {
         self.prev_jitter = [0.0, 0.0];
         self.prev_waving_bytes = None;
         self.frame_index = 0;
+        self.last_depth_valid = false;
     }
     pub(super) fn discard_incomplete_frame(&mut self) {
         self.force_camera_cut = true;
+        self.last_depth_valid = false;
+    }
+
+    pub(super) fn matching_depth_view_proj(
+        &self,
+        view_proj: Mat4,
+        show_furniture: bool,
+    ) -> Option<Mat4> {
+        if !self.last_depth_valid || self.last_depth_show_furniture != show_furniture {
+            return None;
+        }
+        let (Some(view), Some(proj), Some(proj_un)) =
+            (self.prev_view, self.prev_proj, self.prev_proj_unjittered)
+        else {
+            return None;
+        };
+        let rendered_un = proj_un * view;
+        if !mat4_cols_close(rendered_un, view_proj, 1e-3) {
+            return None;
+        }
+        Some(proj * view)
     }
 
     pub(super) fn animation_time(
@@ -135,7 +161,16 @@ impl FrameClockAndHistory {
         self.prev_cam_forward = frame.camera.forward();
         self.prev_elapsed_sec = frame.elapsed_sec;
         self.frame_index = self.frame_index.wrapping_add(1);
+        self.last_depth_valid = frame.options.debug_mode != 7;
+        self.last_depth_show_furniture = frame.options.show_furniture;
     }
+}
+
+fn mat4_cols_close(a: Mat4, b: Mat4, tol: f32) -> bool {
+    (a.x_axis - b.x_axis).abs().max_element() <= tol
+        && (a.y_axis - b.y_axis).abs().max_element() <= tol
+        && (a.z_axis - b.z_axis).abs().max_element() <= tol
+        && (a.w_axis - b.w_axis).abs().max_element() <= tol
 }
 #[cfg(test)]
 mod tests {

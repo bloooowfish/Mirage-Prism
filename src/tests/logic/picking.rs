@@ -6,7 +6,8 @@ use crate::editor::picking::{
     BVH_TRIANGLE_THRESHOLD, OCCLUSION_DEPTH_EPS, PickHit, PickInstance, PickMesh, PickRay,
     marquee_select, pick_sorted, pick_viewport_sorted, ray_aabb, ray_triangle, surface_raycast,
 };
-use crate::renderer::camera::Camera;
+use crate::renderer::camera::{Camera, halton_jitter_ndc};
+use crate::renderer::culling::depth_vis::{DepthVisibilityBuffer, marquee_pixel_bounds};
 use crate::scene::ids::{FixtureSlot, ObjectId, SceneOwner};
 
 fn obj(id: u64) -> ObjectId {
@@ -538,6 +539,160 @@ fn marquee_select_handles_inside_outside_occluded_behind_and_spanning() {
     // Reversed drag corners (bottom-right to top-left) produce the exact same selection.
     let reversed = marquee_select(vp, rect_max, rect_min, viewport, &instances);
     assert_eq!(reversed, selected);
+}
+
+fn synth_depth_vis_buffer(
+    depth_vp: Mat4,
+    full_size: [u32; 2],
+    bounds: [u32; 4],
+    hit_world_for_pixel: impl Fn(u32, u32, Vec3, Vec3) -> Option<Vec3>,
+) -> DepthVisibilityBuffer {
+    let [x0, y0, x1, y1] = bounds;
+    let [full_w, full_h] = full_size;
+    let inv_vp = depth_vp.inverse();
+    let mut depths = Vec::with_capacity(((x1 - x0) * (y1 - y0)) as usize);
+    for py in y0..y1 {
+        let ndc_y = 1.0 - ((py as f32 + 0.5) / full_h as f32) * 2.0;
+        for px in x0..x1 {
+            let ndc_x = ((px as f32 + 0.5) / full_w as f32) * 2.0 - 1.0;
+            let near_h = inv_vp * Vec4::new(ndc_x, ndc_y, 1.0, 1.0);
+            let far_h = inv_vp * Vec4::new(ndc_x, ndc_y, 0.01, 1.0);
+            let p_near = near_h.truncate() / near_h.w;
+            let p_far = far_h.truncate() / far_h.w;
+            let dir = (p_far - p_near).normalize();
+            let z_ndc = match hit_world_for_pixel(px, py, p_near, dir) {
+                Some(hit) => {
+                    let clip = depth_vp * hit.extend(1.0);
+                    let raw = (clip.z / clip.w).clamp(0.0, 1.0);
+                    (raw * 16_777_215.0).round() / 16_777_215.0
+                }
+                None => 0.0,
+            };
+            depths.push(z_ndc);
+        }
+    }
+    DepthVisibilityBuffer::new(depths, bounds, full_size, depth_vp)
+        .expect("synthetic DepthVisibilityBuffer must build cleanly")
+}
+
+fn world_x_at_pixel_edge(cam: &Camera, aspect: f32, target_px_x: f32, full_w: u32, z: f32) -> f32 {
+    let vp = cam.projection_matrix(aspect) * cam.view_matrix();
+    let inv_vp = vp.inverse();
+    let ndc_x = (target_px_x / full_w as f32) * 2.0 - 1.0;
+    let near_h = inv_vp * Vec4::new(ndc_x, 0.0, 1.0, 1.0);
+    let far_h = inv_vp * Vec4::new(ndc_x, 0.0, 0.01, 1.0);
+    let p_near = near_h.truncate() / near_h.w;
+    let p_far = far_h.truncate() / far_h.w;
+    let t = (z - p_near.z) / (p_far.z - p_near.z);
+    p_near.x + (p_far.x - p_near.x) * t
+}
+
+#[test]
+fn depth_vis_bounds_and_flat_partial_occlusion() {
+    let full = [320u32, 180];
+    assert_eq!(
+        marquee_pixel_bounds([1200.0, 600.0], [200.0, 100.0], [1280.0, 720.0], full),
+        Some([50, 25, 300, 150])
+    );
+    assert_eq!(
+        marquee_pixel_bounds([160.0, 90.0], [160.0, 90.0], [320.0, 180.0], full),
+        Some([160, 90, 161, 91])
+    );
+    assert_eq!(
+        marquee_pixel_bounds([-20.0, 10.0], [-1.0, 50.0], [320.0, 180.0], full),
+        None
+    );
+
+    let cam = Camera::look_at(Vec3::new(0.0, 1.5, 10.0), Vec3::new(0.0, 1.5, 0.0));
+    let vp = cam.projection_matrix(16.0 / 9.0) * cam.view_matrix();
+    let bounds = [60, 20, 260, 160];
+
+    // Wall at z = 2.0 covering the whole view; separate half-partition on left (x <= 0.0) at z = 5.0.
+    let wall_vis = synth_depth_vis_buffer(vp, full, bounds, |_px, _py, origin, dir| {
+        if dir.z.abs() > 1e-6 {
+            let t_wall = (2.0 - origin.z) / dir.z;
+            let t_part = (5.0 - origin.z) / dir.z;
+            if t_part > 0.0 {
+                let hp = origin + dir * t_part;
+                if hp.x <= 0.0 {
+                    return Some(hp);
+                }
+            }
+            if t_wall > 0.0 {
+                return Some(origin + dir * t_wall);
+            }
+        }
+        None
+    });
+
+    // In front of wall (or transparent placeholder sitting flush in front of wall).
+    assert!(wall_vis.is_aabb_visible(Vec3::new(0.2, 1.0, 2.0), Vec3::new(0.8, 2.0, 2.8)));
+    // Completely behind main wall z = 2.0.
+    assert!(!wall_vis.is_aabb_visible(Vec3::new(0.2, 1.0, -3.0), Vec3::new(0.8, 2.0, -1.0)));
+    // Mostly behind x <= 0.0 partition at z = 5.0, peeking out on x > 0.0 -> visible.
+    assert!(wall_vis.is_aabb_visible(Vec3::new(-1.0, 1.0, 3.0), Vec3::new(0.4, 2.0, 4.0)));
+    // Strictly behind x <= 0.0 partition at z = 5.0 -> occluded.
+    assert!(!wall_vis.is_aabb_visible(Vec3::new(-2.0, 1.0, 3.0), Vec3::new(-0.3, 2.0, 4.0)));
+}
+
+#[test]
+fn depth_vis_rejects_slanted_wall_and_1px_edge_false_positives() {
+    let full = [320u32, 180];
+    let cam = Camera::look_at(Vec3::new(0.0, 1.5, 10.0), Vec3::new(0.0, 1.5, 0.0));
+    let vp = cam.projection_matrix(16.0 / 9.0) * cam.view_matrix();
+    let bounds = [0, 0, 320, 180];
+
+    // Slanted wall: z_wall(x) = 4.0 - 0.75 * x (nearer on left at z > 5, farther on right at z = 1).
+    let slanted = synth_depth_vis_buffer(vp, full, bounds, |_px, _py, origin, dir| {
+        let denom = dir.z + 0.75 * dir.x;
+        if denom.abs() > 1e-6 {
+            let t = (4.0 - origin.z - 0.75 * origin.x) / denom;
+            if t > 0.0 {
+                return Some(origin + dir * t);
+            }
+        }
+        None
+    });
+    // Box sits at x in [-2.5, -1.5], z in [3.0, 4.0]: strictly behind slanted wall (z_wall >= 5.125),
+    // yet closer than the wall's far right edge (z = 1.0). Per-pixel ray-AABB must reject it.
+    assert!(!slanted.is_aabb_visible(Vec3::new(-2.5, 1.0, 3.0), Vec3::new(-1.5, 2.0, 4.0)));
+
+    // Wall covers pixels <= 220 (center <= 220.5) at z = 5.0; background is at z = -10.0.
+    let edge_vis = synth_depth_vis_buffer(vp, full, bounds, |px, _py, origin, dir| {
+        let target_z = if px <= 220 { 5.0 } else { -10.0 };
+        let t = (target_z - origin.z) / dir.z;
+        (t > 0.0).then(|| origin + dir * t)
+    });
+    // Right side (x > 0): front face z=3.0 projects further right than back face z=1.0, so bounding
+    // bmax.x at pixel 220.1 on the front face keeps the whole AABB strictly inside px <= 220.1.
+    let x_left = world_x_at_pixel_edge(&cam, 16.0 / 9.0, 190.0, full[0], 3.0);
+    let x_right = world_x_at_pixel_edge(&cam, 16.0 / 9.0, 220.1, full[0], 3.0);
+    assert!(!edge_vis.is_aabb_visible(Vec3::new(x_left, 1.0, 1.0), Vec3::new(x_right, 2.0, 3.0)));
+}
+
+#[test]
+fn depth_vis_handles_spanning_near_plane_and_taa_jitter() {
+    let full = [320u32, 180];
+    let cam = Camera::look_at(Vec3::new(0.0, 1.5, 10.0), Vec3::new(0.0, 1.5, 0.0));
+    let jitter = halton_jitter_ndc(3, full[0] as f32, full[1] as f32);
+    let jitter_vp = cam.projection_matrix_jittered(16.0 / 9.0, jitter) * cam.view_matrix();
+    let bounds = [110, 50, 210, 130];
+
+    let flat_z = |z_plane: f32| {
+        synth_depth_vis_buffer(jitter_vp, full, bounds, move |_px, _py, origin, dir| {
+            let t = (z_plane - origin.z) / dir.z;
+            (t > 0.0).then(|| origin + dir * t)
+        })
+    };
+
+    // Spanning bar whose corners sit outside the marquee box.
+    let span_min = Vec3::new(-12.0, 1.4, 3.0);
+    let span_max = Vec3::new(12.0, 1.6, 3.2);
+    assert!(flat_z(-2.0).is_aabb_visible(span_min, span_max));
+    assert!(!flat_z(5.0).is_aabb_visible(span_min, span_max));
+
+    // AABB straddling the camera near plane in front of a distant wall.
+    assert!(flat_z(-5.0).is_aabb_visible(Vec3::new(-0.5, 1.0, 9.5), Vec3::new(0.5, 2.0, 10.5)));
 }
 
 #[test]

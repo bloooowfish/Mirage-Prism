@@ -1,3 +1,4 @@
+pub(crate) mod depth_readback;
 pub(crate) mod fixtures;
 pub(crate) mod handles;
 pub(crate) mod pick_cache;
@@ -69,6 +70,7 @@ pub(crate) struct LiveEditRuntime {
     pub(crate) gpu: GpuCache,
     pub(crate) index: LiveHandleIndex,
     pub(crate) pick_cache: PickMeshCache,
+    pub(crate) depth_readback: depth_readback::DepthReadbackCache,
     pub(crate) mdl_meta_cache: HashMap<String, MdlQuickMeta>,
     pub(crate) catalog_radius_cache: HashMap<(ZoneScope, u16), f32>,
     pub(crate) light_clips: LightClipTable,
@@ -162,6 +164,7 @@ impl LiveEditRuntime {
             gpu,
             index,
             pick_cache: PickMeshCache::new(),
+            depth_readback: depth_readback::DepthReadbackCache::default(),
             mdl_meta_cache: scene.mdl_meta_cache.clone(),
             catalog_radius_cache: HashMap::new(),
             light_clips: scene.light_clips.clone(),
@@ -525,6 +528,9 @@ impl Renderer {
         if self.scene_gpu.live_edit.is_none() || deltas.is_empty() {
             return Ok(());
         }
+        if deltas.iter().any(delta_invalidates_depth) {
+            self.history.last_depth_valid = false;
+        }
         if deltas
             .iter()
             .any(|delta| matches!(delta, SceneDelta::RebuildShell { .. }))
@@ -734,9 +740,12 @@ impl Renderer {
         )
     }
 
-    /// Screen-space box/marquee selection over all visible `SceneOwner::Placed(id)` bounds.
+    /// Screen-space box/marquee selection over visible `SceneOwner::Placed(id)` bounds,
+    /// filtering against the rendered Reverse-Z depth buffer to exclude items occluded behind
+    /// walls, floors, partitions, or other opaque surfaces (falling back to frustum selection when
+    /// no matching depth frame exists or in wireframe mode).
     pub fn marquee_select(
-        &self,
+        &mut self,
         view_proj: Mat4,
         rect_min_px: [f32; 2],
         rect_max_px: [f32; 2],
@@ -746,38 +755,91 @@ impl Renderer {
         if !show_furniture {
             return Vec::new();
         }
-        let Some(rt) = self.scene_gpu.live_edit.as_ref() else {
-            return Vec::new();
-        };
-        let instances: Vec<PickInstance> = rt
-            .index
-            .handles
-            .iter()
-            .filter_map(|(&owner, handle)| {
-                if !matches!(owner, SceneOwner::Placed(_))
-                    || handle.editor_hidden
-                    || !handle.has_valid_bounds()
-                {
-                    return None;
-                }
-                Some(PickInstance {
-                    owner,
-                    world: handle.owner_world,
-                    inv_world: safe_inverse(handle.owner_world),
-                    world_aabb: handle.world_aabb,
-                    mesh_id: 0,
-                    pickable: true,
-                    two_sided: true,
-                    occludes_placed: false,
+        let mut selected = {
+            let Some(rt) = self.scene_gpu.live_edit.as_ref() else {
+                return Vec::new();
+            };
+            let instances: Vec<PickInstance> = rt
+                .index
+                .handles
+                .iter()
+                .filter_map(|(&owner, handle)| {
+                    if !matches!(owner, SceneOwner::Placed(_))
+                        || handle.editor_hidden
+                        || !handle.has_valid_bounds()
+                    {
+                        return None;
+                    }
+                    Some(PickInstance {
+                        owner,
+                        world: handle.owner_world,
+                        inv_world: safe_inverse(handle.owner_world),
+                        world_aabb: handle.world_aabb,
+                        mesh_id: 0,
+                        pickable: true,
+                        two_sided: true,
+                        occludes_placed: false,
+                    })
                 })
-            })
-            .collect();
-        marquee_select(
-            view_proj,
+                .collect();
+            marquee_select(
+                view_proj,
+                rect_min_px,
+                rect_max_px,
+                viewport_size,
+                &instances,
+            )
+        };
+        if selected.is_empty() {
+            return selected;
+        }
+
+        let Some(depth_vp) = self
+            .history
+            .matching_depth_view_proj(view_proj, show_furniture)
+        else {
+            return selected;
+        };
+        let full_size = [self.gpu.targets.width, self.gpu.targets.height];
+        let Some(bounds) = crate::renderer::culling::depth_vis::marquee_pixel_bounds(
             rect_min_px,
             rect_max_px,
             viewport_size,
-            &instances,
-        )
+            full_size,
+        ) else {
+            return Vec::new();
+        };
+        let Some(rt) = self.scene_gpu.live_edit.as_mut() else {
+            return selected;
+        };
+        if let Some(depth_vis) = rt.depth_readback.read_marquee_depth(
+            &self.gpu.device,
+            &self.gpu.ctx,
+            &self.gpu.targets.depth_copy_tex,
+            full_size,
+            bounds,
+            depth_vp,
+        ) {
+            selected.retain(|&id| {
+                rt.index
+                    .handles
+                    .get(&SceneOwner::Placed(id))
+                    .is_some_and(|h| depth_vis.is_aabb_visible(h.world_aabb.0, h.world_aabb.1))
+            });
+        }
+        selected
     }
+}
+
+fn delta_invalidates_depth(delta: &SceneDelta) -> bool {
+    matches!(
+        delta,
+        SceneDelta::AddObject(_)
+            | SceneDelta::ReplaceObject(_)
+            | SceneDelta::RemoveObject { .. }
+            | SceneDelta::SetTransform { .. }
+            | SceneDelta::SetHidden { .. }
+            | SceneDelta::SetFixtureStyle { .. }
+            | SceneDelta::RebuildShell { .. }
+    )
 }
