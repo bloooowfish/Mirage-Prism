@@ -3,7 +3,9 @@ use glam::{Mat4, Vec3, Vec4};
 use crate::assets::GameAssets;
 use crate::renderer::Renderer;
 use crate::renderer::culling::transform_aabb;
-use crate::renderer::dynamic_scene::handles::{recompute_batch_bounds, recompute_handle_aabb};
+use crate::renderer::dynamic_scene::handles::{
+    merge_bounds, recompute_batch_bounds, recompute_handle_aabb,
+};
 use crate::renderer::types::BatchInstance;
 use crate::scene::{OwnerTag, SceneLight};
 
@@ -192,16 +194,20 @@ pub(super) fn apply_set_transform(
     };
     if let Some(ch) = character_handle
         && let Some(bounds) = renderer.set_character_transform(ch, new_world, teleport)
-        && let Some(rt) = renderer.scene_gpu.dynamic_scene.as_mut()
-        && let Some(handle) = rt.index.handles.get_mut(&owner)
     {
-        if has_instances && handle.has_valid_bounds() {
-            handle.world_aabb = (
-                handle.world_aabb.0.min(bounds.world_aabb.0),
-                handle.world_aabb.1.max(bounds.world_aabb.1),
-            );
-        } else {
-            handle.world_aabb = bounds.world_aabb;
+        let char_local = renderer
+            .character_owner_local_aabb(ch)
+            .unwrap_or(bounds.local_aabb);
+        if let Some(rt) = renderer.scene_gpu.dynamic_scene.as_mut()
+            && let Some(handle) = rt.index.handles.get_mut(&owner)
+        {
+            if has_instances && handle.has_valid_bounds() {
+                handle.world_aabb = merge_bounds(handle.world_aabb, bounds.world_aabb);
+                handle.local_aabb = merge_bounds(handle.local_aabb, char_local);
+            } else {
+                handle.world_aabb = bounds.world_aabb;
+                handle.local_aabb = char_local;
+            }
         }
     }
     if teleport {

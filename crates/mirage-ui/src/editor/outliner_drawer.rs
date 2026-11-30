@@ -566,11 +566,7 @@ fn draw_validation_footer_badge(
 ) {
     let scope = data.session.active_scope();
     let (kind, fg, bg) = if report.has_errors() {
-        let count = if report.error_object_count > 0 {
-            report.error_object_count
-        } else {
-            report.total_errors
-        };
+        let count = report.summary_violation_count();
         (
             ValidationBadgeKind::Error(count),
             GLASS_DANGER,

@@ -1122,11 +1122,7 @@ impl EditorRuntime {
             });
         self.ui_state.set_recovery_prompt(recovery);
         if self.cached_validation.has_errors() {
-            let count = if self.cached_validation.error_object_count > 0 {
-                self.cached_validation.error_object_count
-            } else {
-                self.cached_validation.total_errors
-            };
+            let count = self.cached_validation.summary_violation_count();
             let mut msg = format_opened_with_violations_toast(
                 self.ui_state.ui_lang,
                 &name,

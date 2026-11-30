@@ -10,8 +10,9 @@ use crate::catalog::types::{
 };
 use crate::editor::document::{PlacedObject, PresetDocument, PresetId, Transform3D};
 use crate::editor::validation::{
-    SpecialCapKind, ValidationIssueKind, ValidationSeverity, pile_rects_overlap_2d,
-    special_category_cap, validate_objects, validate_preset, validate_single_candidate,
+    SpecialCapKind, ValidationIssue, ValidationIssueKind, ValidationSeverity,
+    pile_rects_overlap_2d, special_category_cap, validate_objects, validate_preset,
+    validate_single_candidate,
 };
 use crate::housing_scene::ids::{HouseSize, HousingDistrict, ObjectId, ZoneScope};
 use crate::scene::collision::ShellCollisionData;
@@ -530,30 +531,6 @@ fn slot_caps_and_special_category_caps_match_758() {
         assert_eq!(special_category_cap(size, SpecialCapKind::ChocoboStable), 1);
     }
 
-    // 151 items in Apartment -> item #151 gets TotalSlotLimitExceeded Error
-    let mut doc = PresetDocument::new_blank(
-        PresetId::new("cap-test").unwrap(),
-        "Cap Test".to_owned(),
-        HouseSize::Apartment,
-        HousingDistrict::Mist,
-        1,
-    );
-    for i in 1..=151u64 {
-        doc.interior
-            .furniture
-            .push(make_placed(i, 1, [0.0, 0.0, 0.0], 0.0));
-    }
-    let rep = validate_preset(&doc, ZoneScope::Interior, None, None);
-    assert_eq!(rep.error_object_count, 1);
-    assert_eq!(
-        rep.severity_for(ObjectId::new(150).unwrap()),
-        ValidationSeverity::Ok
-    );
-    assert_eq!(
-        rep.severity_for(ObjectId::new(151).unwrap()),
-        ValidationSeverity::Error
-    );
-
     // Special category cap: 5 aquariums in Apartment (limit 4) + 2 orchestrions (limit 1)
     let catalog = HousingCatalog::from_furniture_and_pile_limits(
         vec![
@@ -589,10 +566,63 @@ fn slot_caps_and_special_category_caps_match_758() {
         None,
     );
     assert_eq!(cap_rep.error_object_count, 2);
+    assert_eq!(cap_rep.summary_violation_count(), 2);
     assert_eq!(cap_rep.severity_for(objs[3].id), ValidationSeverity::Ok);
     assert_eq!(cap_rep.severity_for(objs[4].id), ValidationSeverity::Error);
     assert_eq!(cap_rep.severity_for(objs[5].id), ValidationSeverity::Ok);
     assert_eq!(cap_rep.severity_for(objs[6].id), ValidationSeverity::Error);
+}
+
+#[test]
+fn total_slot_limit_is_global_only_even_with_per_object_error() {
+    let mut doc = PresetDocument::new_blank(
+        PresetId::new("cap-test").unwrap(),
+        "Cap Test".to_owned(),
+        HouseSize::Apartment,
+        HousingDistrict::Mist,
+        1,
+    );
+    for i in 1..=151u64 {
+        doc.interior
+            .furniture
+            .push(make_placed(i, 1, [0.0, 0.0, 0.0], 0.0));
+    }
+    let rep = validate_preset(&doc, ZoneScope::Interior, None, None);
+    assert!(rep.has_errors());
+    assert_eq!(rep.error_object_count, 0);
+    assert!(rep.per_object.is_empty());
+    assert_eq!(
+        rep.global_issues,
+        vec![ValidationIssue {
+            severity: ValidationSeverity::Error,
+            kind: ValidationIssueKind::TotalSlotLimitExceeded {
+                used: 151,
+                limit: 150,
+            },
+        }]
+    );
+    assert_eq!(
+        rep.severity_for(ObjectId::new(150).unwrap()),
+        ValidationSeverity::Ok
+    );
+    assert_eq!(
+        rep.severity_for(ObjectId::new(151).unwrap()),
+        ValidationSeverity::Ok
+    );
+    assert_eq!(rep.summary_violation_count(), 1);
+
+    doc.interior.furniture[0].transform.pos = [500.0, 0.0, 0.0];
+    let combined = validate_preset(&doc, ZoneScope::Interior, None, None);
+    assert_eq!(combined.error_object_count, 1);
+    assert_eq!(combined.summary_violation_count(), 2);
+    assert_eq!(
+        combined.severity_for(ObjectId::new(1).unwrap()),
+        ValidationSeverity::Error
+    );
+    assert_eq!(
+        combined.severity_for(ObjectId::new(151).unwrap()),
+        ValidationSeverity::Ok
+    );
 }
 
 #[test]

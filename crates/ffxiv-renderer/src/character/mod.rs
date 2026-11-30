@@ -59,6 +59,7 @@ pub(crate) struct PublishedCharacterMeta {
     pub(crate) user_tag: u64,
     pub(crate) handle: CharacterActorHandle,
     pub(crate) bounds: CharacterBounds,
+    pub(crate) owner_local_aabb: (Vec3, Vec3),
     pub(crate) world: Mat4,
     pub(crate) hidden: bool,
 }
@@ -109,6 +110,13 @@ impl LiveCharacterActor {
 
     pub(in crate::character) fn scaled_prev_world(&self) -> Mat4 {
         self.prev_world * Mat4::from_scale(Vec3::splat(self.effective_scale))
+    }
+
+    pub(in crate::character) fn owner_local_aabb(&self) -> (Vec3, Vec3) {
+        (
+            self.bounds.local_aabb.0 * self.effective_scale,
+            self.bounds.local_aabb.1 * self.effective_scale,
+        )
     }
 }
 
@@ -435,6 +443,7 @@ impl Renderer {
                 user_tag: a.user_tag,
                 handle: a.handle,
                 bounds: a.bounds,
+                owner_local_aabb: a.owner_local_aabb(),
                 world: a.world,
                 hidden: !a.visible,
             })
@@ -462,8 +471,9 @@ impl Renderer {
     pub(crate) fn publish_prepared_character(
         &mut self,
         mut prepared: PreparedLiveCharacterActor,
-    ) -> (CharacterActorHandle, CharacterBounds) {
+    ) -> (CharacterActorHandle, CharacterBounds, (Vec3, Vec3)) {
         let bounds = prepared.actor.bounds;
+        let owner_local_aabb = prepared.actor.owner_local_aabb();
         let next_cast =
             (prepared.actor.visible && prepared.actor.cast_shadows).then_some(bounds.world_aabb);
         let (handle, prev_cast) = {
@@ -492,7 +502,7 @@ impl Renderer {
                 .shadow_changes
                 .caster(None, prev_cast, next_cast);
         }
-        (handle, bounds)
+        (handle, bounds, owner_local_aabb)
     }
 
     /// Prepares all character actors for a full shell rebuild without mutating live actors.
@@ -533,10 +543,12 @@ impl Renderer {
         for mut item in prepared {
             let handle = rt.alloc_handle();
             item.actor.handle = handle;
+            let owner_local_aabb = item.actor.owner_local_aabb();
             published.push(PublishedCharacterMeta {
                 user_tag: item.actor.user_tag,
                 handle,
                 bounds: item.actor.bounds,
+                owner_local_aabb,
                 world: item.actor.world,
                 hidden: !item.actor.visible,
             });
@@ -741,6 +753,17 @@ impl Renderer {
             .iter()
             .find(|a| a.handle == handle)
             .map(|a| a.bounds)
+    }
+
+    pub(crate) fn character_owner_local_aabb(
+        &self,
+        handle: CharacterActorHandle,
+    ) -> Option<(Vec3, Vec3)> {
+        let rt = self.scene_gpu.characters.as_ref()?;
+        rt.actors
+            .iter()
+            .find(|a| a.handle == handle)
+            .map(LiveCharacterActor::owner_local_aabb)
     }
 
     pub fn raycast_characters(&self, origin: Vec3, dir: Vec3) -> Vec<CharacterRayHit> {

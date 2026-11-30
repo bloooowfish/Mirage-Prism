@@ -14,8 +14,8 @@ use crate::renderer::character::{PreparedLiveCharacterActor, PublishedCharacterM
 use crate::renderer::culling::transform_aabb;
 use crate::renderer::d3d_helpers::{dxbc_ps_output_count, dxbc_ps_uses_discard};
 use crate::renderer::dynamic_scene::handles::{
-    BatchKey, BatchMeta, InstanceRef, LightRef, OwnerGpuHandle, recompute_batch_bounds,
-    recompute_handle_aabb, safe_inverse,
+    BatchKey, BatchMeta, InstanceRef, LightRef, OwnerGpuHandle, merge_bounds,
+    recompute_batch_bounds, recompute_handle_aabb, safe_inverse,
 };
 use crate::renderer::gpu_cache::{CbRole, GpuMaterial, GpuModel};
 use crate::renderer::omni_shadow::local_shadow_two_sided;
@@ -1120,15 +1120,14 @@ fn publish_owner_patch(
     }
     recompute_handle_aabb(&mut handle, &renderer.scene_gpu.batches);
     if let Some(prepared_char) = character {
-        let (ch, bounds) = renderer.publish_prepared_character(prepared_char);
+        let (ch, bounds, owner_local) = renderer.publish_prepared_character(prepared_char);
         handle.character_handle = Some(ch);
         if handle.instances.is_empty() || !handle.has_valid_bounds() {
             handle.world_aabb = bounds.world_aabb;
+            handle.local_aabb = owner_local;
         } else {
-            handle.world_aabb = (
-                handle.world_aabb.0.min(bounds.world_aabb.0),
-                handle.world_aabb.1.max(bounds.world_aabb.1),
-            );
+            handle.world_aabb = merge_bounds(handle.world_aabb, bounds.world_aabb);
+            handle.local_aabb = merge_bounds(handle.local_aabb, owner_local);
         }
     }
     if !handle.has_valid_bounds()
@@ -1137,6 +1136,15 @@ fn publish_owner_patch(
         && built.bounds_min.x <= built.bounds_max.x
     {
         handle.world_aabb = (built.bounds_min, built.bounds_max);
+        let local = transform_aabb(
+            built.bounds_min,
+            built.bounds_max,
+            safe_inverse(owner_world),
+            0.0,
+        );
+        if local.0.is_finite() && local.1.is_finite() {
+            handle.local_aabb = local;
+        }
     }
     if !handle.editor_hidden && handle.has_valid_bounds() {
         renderer

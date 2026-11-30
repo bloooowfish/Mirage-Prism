@@ -43,7 +43,8 @@ use crate::renderer::Renderer;
 use crate::renderer::batches::InitialBatchMeta;
 use crate::renderer::character::PublishedCharacterMeta;
 use crate::renderer::dynamic_scene::handles::{
-    BatchMeta, DynamicHandleIndex, OwnerGpuHandle, recompute_handle_aabb, safe_inverse,
+    BatchMeta, DynamicHandleIndex, OwnerGpuHandle, merge_bounds, recompute_handle_aabb,
+    safe_inverse,
 };
 use crate::renderer::gpu_cache::GpuCache;
 use crate::renderer::types::PreparedBatch;
@@ -188,11 +189,10 @@ pub(super) fn register_character_handles(
         handle.editor_hidden = meta.hidden;
         if handle.instances.is_empty() || !handle.has_valid_bounds() {
             handle.world_aabb = meta.bounds.world_aabb;
+            handle.local_aabb = meta.owner_local_aabb;
         } else {
-            handle.world_aabb = (
-                handle.world_aabb.0.min(meta.bounds.world_aabb.0),
-                handle.world_aabb.1.max(meta.bounds.world_aabb.1),
-            );
+            handle.world_aabb = merge_bounds(handle.world_aabb, meta.bounds.world_aabb);
+            handle.local_aabb = merge_bounds(handle.local_aabb, meta.owner_local_aabb);
         }
     }
 }
@@ -324,6 +324,21 @@ impl Renderer {
             .and_then(|rt| rt.index.handles.get(&owner))
             .filter(|h| h.has_valid_bounds())
             .map(|h| h.world_aabb)
+    }
+
+    pub fn owner_obb(&self, owner: OwnerTag) -> Option<(Mat4, Vec3, Vec3)> {
+        let handle = self
+            .scene_gpu
+            .dynamic_scene
+            .as_ref()
+            .and_then(|rt| rt.index.handles.get(&owner))?;
+        if handle.has_valid_local_bounds() {
+            Some((handle.owner_world, handle.local_aabb.0, handle.local_aabb.1))
+        } else if handle.has_valid_bounds() {
+            Some((Mat4::IDENTITY, handle.world_aabb.0, handle.world_aabb.1))
+        } else {
+            None
+        }
     }
 
     pub fn owner_instance_count(&self, owner: OwnerTag) -> usize {

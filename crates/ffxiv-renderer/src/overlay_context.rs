@@ -71,6 +71,17 @@ impl<'a> OverlayRenderContext<'a> {
             .map(|h| h.world_aabb)
     }
 
+    pub fn owner_obb(&self, owner: OwnerTag) -> Option<(Mat4, Vec3, Vec3)> {
+        let handle = self.dynamic_scene.index.handles.get(&owner)?;
+        if handle.has_valid_local_bounds() {
+            Some((handle.owner_world, handle.local_aabb.0, handle.local_aabb.1))
+        } else if handle.has_valid_bounds() {
+            Some((Mat4::IDENTITY, handle.world_aabb.0, handle.world_aabb.1))
+        } else {
+            None
+        }
+    }
+
     pub fn owner_is_hidden(&self, owner: OwnerTag) -> bool {
         self.dynamic_scene
             .index

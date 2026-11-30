@@ -88,8 +88,25 @@ def imported_names(data):
     return names
 
 
+def pe_subsystem(data):
+    def read(fmt, offset):
+        return struct.unpack_from("<" + fmt, data, offset)
+
+    if data[:2] != b"MZ":
+        raise ValueError("Missing DOS header")
+    pe, = read("I", 0x3C)
+    if data[pe:pe + 4] != b"PE\0\0":
+        raise ValueError("Missing PE signature")
+    opt = pe + 24
+    subsystem, = read("H", opt + 68)
+    return subsystem
+
+
 def main(exe):
     data = exe.read_bytes()
+    subsystem = pe_subsystem(data)
+    if subsystem != 2:
+        raise ValueError(f"Expected IMAGE_SUBSYSTEM_WINDOWS_GUI (2), got {subsystem}")
     imports = imported_names(data)
     bad_imports = sorted(imports.intersection(DEBUG_IMPORTS))
     lower = data.lower()

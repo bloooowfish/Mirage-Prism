@@ -3904,6 +3904,120 @@ fn validation_hud_inspector_outliner_and_options_zero_clip_matrix() {
 }
 
 #[test]
+fn global_slot_limit_only_hides_per_object_blame_and_keeps_summary_badge() {
+    let (_tmp, repo, mut session) = setup_test_session("global_slot_limit_ui");
+    let (id1, _) = session
+        .spawn_object(10, 1010, Transform3D::default(), 100)
+        .expect("spawn 1");
+    session.select(&[id1], SelectionMode::Replace, true);
+
+    let report = ValidationReport {
+        per_object: Default::default(),
+        global_issues: vec![ValidationIssue {
+            severity: ValidationSeverity::Error,
+            kind: ValidationIssueKind::TotalSlotLimitExceeded {
+                used: 151,
+                limit: 150,
+            },
+        }],
+        error_object_count: 0,
+        total_errors: 1,
+    };
+
+    let outliner = OutlinerDrawerState {
+        filter: OutlinerFilter::Issues,
+        ..OutlinerDrawerState::default()
+    };
+    let rows = build_outliner_rows(
+        &outliner,
+        &session.document.interior.furniture,
+        &[],
+        ZoneScope::Interior,
+        None,
+        Some(&report),
+    );
+    assert!(
+        rows.is_empty(),
+        "Global slot limit alone must not mark any single item under OutlinerFilter::Issues"
+    );
+
+    let tip = format_report_summary_tooltip(
+        &report,
+        true,
+        UiLanguage::Ko,
+        None,
+        ZoneScope::Interior,
+        &session.document,
+    );
+    assert!(tip.contains("151") && tip.contains("150"));
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let mut ui_state = EditorUiState::new();
+    ui_state.ui_lang = UiLanguage::Ko;
+    ui_state.right_dock_open = true;
+    ui_state.right_tab = RightDockTab::Scene;
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut last_shapes = Vec::new();
+    for pass in 1..=2u64 {
+        let out = ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |egui_ctx| {
+                crate::ui::apply_editor_visuals(egui_ctx);
+                let mut data = EditorUiContext {
+                    session: &session,
+                    repo: &repo,
+                    designs: &[],
+                    placement_hint: None,
+                    catalog: None,
+                    catalog_state: &catalog_state,
+                    icon_atlas: &mut atlas,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: pass,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Move,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings::default(),
+                    active_ghost: None,
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    validation: Some(&report),
+                    show_validation_highlights: true,
+                    auto_attach_wall_mounted: true,
+                    dpi_scale: 1.0,
+                    status_toast: None,
+                    gizmo_overlay: None,
+                };
+                let mut cmds = Vec::new();
+                let _ = draw_floating_hud_measured(
+                    egui_ctx,
+                    &mut ui_state,
+                    &mut data,
+                    &mut cmds,
+                    |_| {},
+                    None,
+                );
+            },
+        );
+        last_shapes = out.shapes;
+    }
+    let texts = collect_rendered_texts(&last_shapes);
+    assert!(
+        !texts.iter().any(|(t, _, _)| t.contains("배치 규칙 위반")),
+        "Inspector must not show per-item Placement Rule Violation card for global slot overflow"
+    );
+    assert!(
+        texts.iter().any(|(t, _, _)| t == "1" || t == "✕1"),
+        "Footer validation badge must still report global slot overflow count '1'"
+    );
+}
+
+#[test]
 fn exterior_drawer_without_catalog_or_stored_section_smoke() {
     let (_tmp, repo, mut session) = setup_test_session("ext_ui");
     session.document.shell.size = HouseSize::Large;

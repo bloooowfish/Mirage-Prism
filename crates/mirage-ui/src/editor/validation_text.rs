@@ -141,11 +141,7 @@ pub fn format_report_summary_tooltip(
     let header = if report.error_object_count == 0 && report.global_issues.is_empty() {
         lang.t("validation.summary.passed").to_owned()
     } else {
-        let count = if report.error_object_count > 0 {
-            report.error_object_count
-        } else {
-            report.total_errors
-        };
+        let count = report.summary_violation_count();
         let count_str = count.to_string();
         lang.tf("validation.summary.violations", &[("count", &count_str)])
     };

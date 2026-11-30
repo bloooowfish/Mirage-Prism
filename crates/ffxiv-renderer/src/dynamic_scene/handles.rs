@@ -52,6 +52,7 @@ pub struct OwnerGpuHandle {
     pub(crate) lights: Vec<LightRef>,
     pub(crate) character_handle: Option<CharacterActorHandle>,
     pub(crate) has_vfx: bool,
+    pub local_aabb: (Vec3, Vec3),
     pub world_aabb: (Vec3, Vec3),
     pub(crate) editor_hidden: bool,
     pub(crate) vfx_disabled: bool,
@@ -68,6 +69,7 @@ impl OwnerGpuHandle {
             lights: Vec::new(),
             character_handle: None,
             has_vfx: false,
+            local_aabb: (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
             world_aabb: (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
             editor_hidden: false,
             vfx_disabled: false,
@@ -82,9 +84,24 @@ impl OwnerGpuHandle {
     }
 
     pub fn has_valid_bounds(&self) -> bool {
-        self.world_aabb.0.is_finite()
-            && self.world_aabb.1.is_finite()
-            && self.world_aabb.0.x <= self.world_aabb.1.x
+        valid_bounds(self.world_aabb)
+    }
+
+    pub fn has_valid_local_bounds(&self) -> bool {
+        valid_bounds(self.local_aabb)
+    }
+}
+
+fn valid_bounds(bounds: (Vec3, Vec3)) -> bool {
+    bounds.0.is_finite() && bounds.1.is_finite() && bounds.0.x <= bounds.1.x
+}
+
+pub(crate) fn merge_bounds(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> (Vec3, Vec3) {
+    match (valid_bounds(a), valid_bounds(b)) {
+        (true, true) => (a.0.min(b.0), a.1.max(b.1)),
+        (true, false) => a,
+        (false, true) => b,
+        (false, false) => (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
     }
 }
 
@@ -136,7 +153,19 @@ pub(crate) fn recompute_batch_bounds(batch: &mut PreparedBatch) {
 }
 
 pub fn recompute_handle_aabb(handle: &mut OwnerGpuHandle, batches: &[PreparedBatch]) {
+    recompute_handle_bounds(handle, |bi, ii| {
+        let batch = batches.get(bi)?;
+        let inst = batch.instances.get(ii)?;
+        Some((batch.is_lightshaft, inst))
+    });
+}
+
+fn recompute_handle_bounds<'a>(
+    handle: &mut OwnerGpuHandle,
+    resolve_instance: impl Fn(usize, usize) -> Option<(bool, &'a BatchInstance)>,
+) {
     if let Some((pmin, pmax)) = handle.placeholder_local_bounds {
+        handle.local_aabb = (pmin, pmax);
         handle.world_aabb = transform_aabb(pmin, pmax, handle.owner_world, 0.0);
         return;
     }
@@ -145,14 +174,14 @@ pub fn recompute_handle_aabb(handle: &mut OwnerGpuHandle, batches: &[PreparedBat
     }
     let mut bmin = Vec3::splat(f32::INFINITY);
     let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+    let mut lmin_acc = Vec3::splat(f32::INFINITY);
+    let mut lmax_acc = Vec3::splat(f32::NEG_INFINITY);
+    let mut inv_owner: Option<Mat4> = None;
     for iref in &handle.instances {
-        let Some(batch) = batches.get(iref.batch_idx) else {
+        let Some((is_lightshaft, inst)) = resolve_instance(iref.batch_idx, iref.inst_idx) else {
             continue;
         };
-        let Some(inst) = batch.instances.get(iref.inst_idx) else {
-            continue;
-        };
-        if batch.is_lightshaft || !inst.base_visible || inst.always_visible {
+        if is_lightshaft || !inst.base_visible || inst.always_visible {
             continue;
         }
         let Some((lmin, lmax)) = inst.local_bounds else {
@@ -163,8 +192,20 @@ pub fn recompute_handle_aabb(handle: &mut OwnerGpuHandle, batches: &[PreparedBat
             bmin = bmin.min(imin);
             bmax = bmax.max(imax);
         }
+        let inst_local = if inst.is_animated {
+            let inv = *inv_owner.get_or_insert_with(|| safe_inverse(handle.owner_world));
+            inv * inst.world
+        } else {
+            iref.local_in_owner
+        };
+        let (olmin, olmax) = transform_aabb(lmin, lmax, inst_local, 0.0);
+        if olmin.is_finite() && olmax.is_finite() {
+            lmin_acc = lmin_acc.min(olmin);
+            lmax_acc = lmax_acc.max(olmax);
+        }
     }
     handle.world_aabb = (bmin, bmax);
+    handle.local_aabb = (lmin_acc, lmax_acc);
 }
 
 impl DynamicHandleIndex {
@@ -418,5 +459,84 @@ impl DynamicHandleIndex {
             recompute_handle_aabb(handle, batches);
         }
         self.next_synth_owner_id = max_furn_id.saturating_add(1).max(0x4000_0000);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::f32::consts::FRAC_PI_4;
+
+    use glam::{Mat4, Quat, Vec3};
+
+    use super::*;
+
+    fn test_batch_instance(
+        owner: OwnerTag,
+        world: Mat4,
+        local_bounds: (Vec3, Vec3),
+    ) -> BatchInstance {
+        BatchInstance {
+            world,
+            prev_world: world,
+            root_world: world,
+            stain_linear: [1.0, 1.0, 1.0],
+            is_furniture: true,
+            receives_room_brightness: true,
+            owner_furniture_id: None,
+            owner,
+            is_chandelier: false,
+            cast_dir_shadow: true,
+            cast_omni_shadow: true,
+            clip_distance: 0.0,
+            emissive_enabled: false,
+            base_emissive_enabled: false,
+            object_behavior: None,
+            shaft_light: None,
+            obset_emissive_weight: 0.0,
+            emissive_override: [0.0; 4],
+            base_visible: true,
+            editor_hidden: false,
+            shadow_dynamic: false,
+            visible: true,
+            local_bounds: Some(local_bounds),
+            aabb_min: Vec3::ZERO,
+            aabb_max: Vec3::ZERO,
+            always_visible: false,
+            is_animated: false,
+            anim_list_slot: None,
+            anim_seed: 0,
+            anim_chain: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn quick_no_assets_recompute_handle_aabb_keeps_tight_local_bounds_under_rotation() {
+        let owner = OwnerTag(42);
+        let owner_world = Mat4::from_rotation_translation(
+            Quat::from_rotation_y(FRAC_PI_4),
+            Vec3::new(3.0, 0.5, -2.0),
+        );
+        let local_bounds = (Vec3::new(-1.0, 0.0, -0.2), Vec3::new(1.0, 1.0, 0.2));
+        let inst = test_batch_instance(owner, owner_world, local_bounds);
+
+        let mut handle = OwnerGpuHandle::new(owner_world, None);
+        handle.instances.push(InstanceRef {
+            batch_idx: 0,
+            inst_idx: 0,
+            local_in_owner: Mat4::IDENTITY,
+            local_root_in_owner: Mat4::IDENTITY,
+            default_stain_linear: [1.0, 1.0, 1.0],
+        });
+
+        recompute_handle_bounds(&mut handle, |_, _| Some((false, &inst)));
+
+        assert!(handle.has_valid_local_bounds());
+        assert!((handle.local_aabb.0 - local_bounds.0).length() < 1e-5);
+        assert!((handle.local_aabb.1 - local_bounds.1).length() < 1e-5);
+
+        let world_ext = handle.world_aabb.1 - handle.world_aabb.0;
+        let expected_xz = std::f32::consts::FRAC_1_SQRT_2 * (2.0 + 0.4);
+        assert!((world_ext.x - expected_xz).abs() < 1e-4);
+        assert!((world_ext.z - expected_xz).abs() < 1e-4);
     }
 }

@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod cli;
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 mod debug_compare;
@@ -52,7 +54,29 @@ fn resolve_headless_game_dir(args: &CliArgs, settings: &settings::AppSettings) -
     args.game_dir.clone()
 }
 
+#[cfg(not(debug_assertions))]
+fn attach_parent_console_if_cli() {
+    use windows::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE,
+    };
+
+    if std::env::args_os().len() <= 1 {
+        return;
+    }
+    let has_valid_handle = |kind| {
+        // SAFETY: Querying standard output/error handles has no pointer preconditions.
+        unsafe { GetStdHandle(kind) }.is_ok_and(|h| !h.is_invalid() && !h.0.is_null())
+    };
+    if has_valid_handle(STD_OUTPUT_HANDLE) || has_valid_handle(STD_ERROR_HANDLE) {
+        return;
+    }
+    // SAFETY: Attaching to the parent terminal console is safe when neither stdout nor stderr is redirected.
+    let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
 fn main() -> Result<()> {
+    #[cfg(not(debug_assertions))]
+    attach_parent_console_if_cli();
     let args = parse_args(std::env::args().skip(1))?;
     let mode = if args.benchmark.is_some() {
         "benchmark"

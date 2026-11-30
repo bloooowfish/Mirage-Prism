@@ -765,17 +765,20 @@ fn verify_ghost_and_light_passes(
     let mut top_batch = PrimitiveBatcher::default();
     emit_hover_brackets(
         &mut depth_batch,
+        glam::Mat4::IDENTITY,
         Vec3::new(-0.5, 0.0, -0.5),
         Vec3::new(0.5, 1.0, 0.5),
     );
     emit_colored_brackets(
         &mut depth_batch,
+        glam::Mat4::IDENTITY,
         Vec3::new(-1.5, 0.0, -0.5),
         Vec3::new(-0.7, 0.9, 0.5),
         [238, 78, 78, 235],
     );
     emit_colored_brackets(
         &mut depth_batch,
+        glam::Mat4::IDENTITY,
         Vec3::new(0.7, 0.0, -0.5),
         Vec3::new(1.5, 0.9, 0.5),
         [245, 184, 64, 210],

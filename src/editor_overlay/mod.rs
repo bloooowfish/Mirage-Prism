@@ -274,13 +274,13 @@ fn emit_validation_brackets(
         if ctx.owner_is_hidden(tag) {
             continue;
         }
-        let Some((bmin, bmax)) = ctx.owner_world_aabb(tag) else {
+        let Some((world, lmin, lmax)) = ctx.owner_obb(tag) else {
             continue;
         };
-        if (bmax - bmin).length_squared() <= 1e-8 {
+        if (lmax - lmin).length_squared() <= 1e-8 {
             continue;
         }
-        emit_colored_brackets(batcher, bmin, bmax, VALIDATION_ERROR_BRACKET_COLOR);
+        emit_colored_brackets(batcher, world, lmin, lmax, VALIDATION_ERROR_BRACKET_COLOR);
     }
 }
 
@@ -536,9 +536,9 @@ fn render_overlay_passes(
     {
         let tag = hovered.to_owner_tag();
         if !ctx.owner_is_hidden(tag)
-            && let Some((bmin, bmax)) = ctx.owner_world_aabb(tag)
+            && let Some((world, lmin, lmax)) = ctx.owner_obb(tag)
         {
-            emit_hover_brackets(&mut overlay.depth_batcher, bmin, bmax);
+            emit_hover_brackets(&mut overlay.depth_batcher, world, lmin, lmax);
         }
     }
     emit_missing_placeholders(ctx, frame, &mut overlay.depth_batcher);

@@ -145,15 +145,26 @@ impl PrimitiveBatcher {
         }
     }
 
-    pub(crate) fn push_wire_aabb_brackets(&mut self, bmin: Vec3, bmax: Vec3, color: [u8; 4]) {
-        if !bmin.is_finite() || !bmax.is_finite() {
+    pub(crate) fn push_wire_obb_brackets(
+        &mut self,
+        world: Mat4,
+        lmin: Vec3,
+        lmax: Vec3,
+        color: [u8; 4],
+    ) {
+        if !world.is_finite() || !lmin.is_finite() || !lmax.is_finite() {
             return;
         }
-        let ext = (bmax - bmin).max(Vec3::splat(0.02));
+        let bmin = lmin.min(lmax);
+        let bmax = lmin.max(lmax);
+        let local_ext = (bmax - bmin).max(Vec3::splat(0.02));
+        let sx_len = world.x_axis.truncate().length().max(1e-4);
+        let sy_len = world.y_axis.truncate().length().max(1e-4);
+        let sz_len = world.z_axis.truncate().length().max(1e-4);
         let arm = Vec3::new(
-            (ext.x * 0.24).clamp(0.03, 0.22),
-            (ext.y * 0.24).clamp(0.03, 0.22),
-            (ext.z * 0.24).clamp(0.03, 0.22),
+            (local_ext.x * sx_len * 0.24).clamp(0.03, 0.22) / sx_len,
+            (local_ext.y * sy_len * 0.24).clamp(0.03, 0.22) / sy_len,
+            (local_ext.z * sz_len * 0.24).clamp(0.03, 0.22) / sz_len,
         );
         for ix in 0..2 {
             for iy in 0..2 {
@@ -166,9 +177,22 @@ impl PrimitiveBatcher {
                         if iy == 0 { bmin.y } else { bmax.y },
                         if iz == 0 { bmin.z } else { bmax.z },
                     );
-                    self.push_line(c, c + Vec3::X * (sx * arm.x), color);
-                    self.push_line(c, c + Vec3::Y * (sy * arm.y), color);
-                    self.push_line(c, c + Vec3::Z * (sz * arm.z), color);
+                    let wc = world.transform_point3(c);
+                    self.push_line(
+                        wc,
+                        world.transform_point3(c + Vec3::X * (sx * arm.x)),
+                        color,
+                    );
+                    self.push_line(
+                        wc,
+                        world.transform_point3(c + Vec3::Y * (sy * arm.y)),
+                        color,
+                    );
+                    self.push_line(
+                        wc,
+                        world.transform_point3(c + Vec3::Z * (sz * arm.z)),
+                        color,
+                    );
                 }
             }
         }
@@ -410,3 +434,63 @@ float4 PSMain(VSOut i) : SV_Target {
     return float4(rgb, i.color.a);
 }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use std::f32::consts::FRAC_PI_4;
+
+    use glam::{Mat4, Quat, Vec3};
+
+    use super::PrimitiveBatcher;
+
+    #[test]
+    fn quick_no_assets_obb_brackets_follow_rotation() {
+        let lmin = Vec3::new(-1.0, 0.0, -0.2);
+        let lmax = Vec3::new(1.0, 1.0, 0.2);
+        let color = [175, 232, 255, 225];
+
+        let mut id_batch = PrimitiveBatcher::default();
+        id_batch.push_wire_obb_brackets(Mat4::IDENTITY, lmin, lmax, color);
+        assert_eq!(id_batch.lines.len(), 48);
+        assert!(id_batch.lines.iter().all(|v| v.color == color));
+
+        let world = Mat4::from_rotation_translation(
+            Quat::from_rotation_y(FRAC_PI_4),
+            Vec3::new(2.0, 0.5, -1.0),
+        );
+        let mut rot_batch = PrimitiveBatcher::default();
+        rot_batch.push_wire_obb_brackets(world, lmin, lmax, color);
+        assert_eq!(rot_batch.lines.len(), 48);
+
+        let local_corners = [
+            Vec3::new(lmin.x, lmin.y, lmin.z),
+            Vec3::new(lmin.x, lmin.y, lmax.z),
+            Vec3::new(lmin.x, lmax.y, lmin.z),
+            Vec3::new(lmin.x, lmax.y, lmax.z),
+            Vec3::new(lmax.x, lmin.y, lmin.z),
+            Vec3::new(lmax.x, lmin.y, lmax.z),
+            Vec3::new(lmax.x, lmax.y, lmin.z),
+            Vec3::new(lmax.x, lmax.y, lmax.z),
+        ];
+        let expected_axes = [
+            world.x_axis.truncate().normalize(),
+            world.y_axis.truncate().normalize(),
+            world.z_axis.truncate().normalize(),
+        ];
+
+        for (corner_idx, &lc) in local_corners.iter().enumerate() {
+            let expected_wc = world.transform_point3(lc);
+            let base = corner_idx * 6;
+            for (axis_idx, &expected_axis) in expected_axes.iter().enumerate() {
+                let p0 = Vec3::from_array(rot_batch.lines[base + axis_idx * 2].pos);
+                let p1 = Vec3::from_array(rot_batch.lines[base + axis_idx * 2 + 1].pos);
+                assert!((p0 - expected_wc).length() < 1e-5);
+                let dir = (p1 - p0).normalize();
+                assert!(
+                    dir.dot(expected_axis).abs() > 0.9999,
+                    "corner {corner_idx} axis {axis_idx} dir {dir:?} not aligned with {expected_axis:?}",
+                );
+            }
+        }
+    }
+}

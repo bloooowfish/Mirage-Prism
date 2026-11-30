@@ -114,6 +114,21 @@ impl ValidationReport {
         self.total_errors > 0
     }
 
+    pub fn summary_violation_count(&self) -> usize {
+        let unattributed_global = self
+            .global_issues
+            .iter()
+            .filter(|issue| {
+                issue.severity == ValidationSeverity::Error
+                    && !self
+                        .per_object
+                        .values()
+                        .any(|v| v.issues.iter().any(|oi| oi.kind == issue.kind))
+            })
+            .count();
+        self.error_object_count + unattributed_global
+    }
+
     fn record_object(
         &mut self,
         id: ObjectId,
@@ -233,11 +248,8 @@ pub fn validate_objects(
         };
         report.global_issues.push(ValidationIssue {
             severity: ValidationSeverity::Error,
-            kind: kind.clone(),
+            kind,
         });
-        for obj in objects.iter().skip(slot_limit) {
-            report.record_object(obj.id, ValidationSeverity::Error, kind.clone());
-        }
     }
 
     let mut special_buckets: HashMap<SpecialCapKind, Vec<ObjectId>> = HashMap::new();
