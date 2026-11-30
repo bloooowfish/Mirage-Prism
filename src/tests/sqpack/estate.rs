@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 
 use crate::assets::GameAssets;
 use crate::housing_scene::InteriorOverrides;
-use crate::tests::{database::Fixture, fixtures::game_dir};
+use crate::tests::fixtures::game_dir;
+use mirage_housing::test_fixtures::Fixture;
 
 #[test]
 fn estate_fixture_resolves_four_indoor_cases() {

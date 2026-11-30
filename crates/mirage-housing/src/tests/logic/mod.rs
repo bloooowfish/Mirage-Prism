@@ -1,0 +1,10 @@
+mod editor_kernel;
+mod fixtures;
+mod gizmo;
+mod i18n_locales;
+mod m4_integration;
+mod preset_repo;
+mod preset_schema;
+mod sgb_directory;
+mod shell_collision;
+mod validation;

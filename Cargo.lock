@@ -412,6 +412,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "mirage-housing"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "ffxiv-assets",
+ "ffxiv-scene",
+ "glam",
+ "libsqlite3-sys",
+ "physis",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tracing",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "mirage-prism"
 version = "0.1.0"
 dependencies = [
@@ -424,6 +441,8 @@ dependencies = [
  "glam",
  "half",
  "libsqlite3-sys",
+ "mirage-housing",
+ "mirage-ui",
  "physis",
  "png",
  "serde",
@@ -434,6 +453,18 @@ dependencies = [
  "unicode-normalization",
  "windows",
  "windows-version",
+]
+
+[[package]]
+name = "mirage-ui"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "ffxiv-assets",
+ "ffxiv-scene",
+ "glam",
+ "mirage-housing",
+ "serde_json",
 ]
 
 [[package]]

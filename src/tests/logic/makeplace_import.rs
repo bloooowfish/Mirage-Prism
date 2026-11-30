@@ -131,7 +131,7 @@ fn private_input_error(case: &str, marker: &str) -> anyhow::Error {
 
 #[test]
 fn private_input_values_are_absent_from_session_and_fatal_files() {
-    use crate::tests::logic::preset_repo::TempDir;
+    use mirage_housing::test_fixtures::TempDir;
     use std::fs;
     use std::process::Command;
 

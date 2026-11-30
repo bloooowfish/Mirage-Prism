@@ -176,7 +176,11 @@ pub(super) fn overlay(
     }
 
     let furniture_was_visible = state.options.show_furniture;
-    let ui_actions = render_ui_pass(state, renderer, window, dpi_scale, timing)?;
+    let crate::ui::ShellUiActions {
+        ui: ui_actions,
+        #[cfg(any(debug_assertions, feature = "debug-compare"))]
+        comparison,
+    } = render_ui_pass(state, renderer, window, dpi_scale, timing)?;
     for &(before, after) in &ui_actions.render_edits {
         record_user_render_edit(state, renderer, assets, before.options, after.options, true);
         if (before.raw_hfov_deg - after.raw_hfov_deg).abs() > 1e-4 || before.hfov != after.hfov {
@@ -202,7 +206,7 @@ pub(super) fn overlay(
     window.apply_cursor_icon(ui_actions.platform.cursor_icon);
 
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
-    handle_debug_compare_request(state, renderer, window, ui_actions.comparison);
+    handle_debug_compare_request(state, renderer, window, comparison);
 
     if !window.messages.closing.get()
         && let Some(cmd) = ui_actions.window_cmd
@@ -266,7 +270,7 @@ fn render_ui_pass(
     window: &NativeWindow,
     dpi_scale: f32,
     timing: OverlayFrameTiming,
-) -> Result<crate::ui::UiActions> {
+) -> Result<crate::ui::ShellUiActions> {
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     let draw_calls = renderer.last_draw_calls();
     #[cfg(any(debug_assertions, feature = "debug-compare"))]

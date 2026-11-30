@@ -1,0 +1,1510 @@
+use egui::{
+    Align2, Color32, CornerRadius, PopupCloseBehavior, Pos2, Rect, RichText, Sense, Stroke,
+    StrokeKind, Vec2,
+};
+
+use crate::catalog::types::renovation_row_size;
+use crate::housing_scene::ids::HouseSize;
+use crate::i18n::UiLanguage;
+use mirage_housing::editor::document::PresetId;
+use mirage_housing::editor::repo::{PresetQuery, PresetSort, PresetSummary, TrashEntry};
+
+use super::icons::{IconKind, paint_icon};
+use super::theme::{self, ButtonTone};
+use super::{
+    ALL_DISTRICTS, DEFAULT_FONT_SIZE_PX, EditorUiCommand, EditorUiContext, EditorUiState,
+    PendingUnsavedAction, district_label, house_size_label, house_size_short,
+};
+
+const WIDE_PRESETS_THRESHOLD: f32 = 640.0;
+
+pub fn draw_presets_drawer(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let lang = state.ui_lang;
+    let wide = ui.available_width() >= WIDE_PRESETS_THRESHOLD;
+    if wide {
+        draw_wide_presets_toolbar(ui, state, data, commands);
+    } else {
+        ui.label(
+            RichText::new(lang.t("presets.title"))
+                .strong()
+                .color(theme::GLASS_TEXT),
+        );
+        ui.add_space(theme::sp::S);
+        draw_preset_action_buttons(ui, state, data, commands);
+    }
+
+    if !wide {
+        ui.add_space(theme::sp::S);
+        draw_preset_filters(ui, state);
+    }
+    theme::hairline(ui);
+
+    if state.presets.trash_needs_refresh {
+        state.presets.trash_cache = data.repo.list_trash().unwrap_or_default();
+        state.presets.trash_needs_refresh = false;
+    }
+
+    let query = PresetQuery {
+        text: state.presets.search.clone(),
+        size: state.presets.size_filter,
+        district: None,
+        tag: None,
+        scope: None,
+        sort: state.presets.sort,
+    };
+    let summaries: Vec<PresetSummary> = data.repo.list(&query).into_iter().cloned().collect();
+
+    let panel_px = super::panel_font_size_px(state.font_size_px);
+    let trash_cache_id = egui::Id::new("mp_presets_trash_measured_h");
+    let cached_trash_h = ui.data(|d| d.get_temp::<(bool, f32)>(trash_cache_id));
+    let trash_reserve = match cached_trash_h {
+        Some((was_open, h)) if was_open == state.presets.trash_open && h.is_finite() => {
+            h.clamp(20.0, 260.0)
+        }
+        _ if state.presets.trash_open => (160.0 + panel_px).round(),
+        _ => (22.0 + panel_px).round(),
+    };
+    let list_max_h = (ui.available_height() - trash_reserve).max(68.0);
+
+    if summaries.is_empty() {
+        draw_presets_empty_state(ui, state, list_max_h, lang);
+    } else {
+        theme::VScroll::new("mp_presets_list_scroll")
+            .max_height(list_max_h)
+            .auto_shrink([false, false])
+            .hover_gate(true)
+            .show(ui, |ui| {
+                if wide {
+                    draw_preset_cards_grid(ui, state, data, &summaries, commands);
+                } else {
+                    for summary in &summaries {
+                        draw_preset_card(ui, state, data, summary, commands);
+                        ui.add_space(theme::sp::S);
+                    }
+                }
+            });
+    }
+
+    let y_before = ui.cursor().top();
+    theme::hairline(ui);
+    draw_trash_section(ui, state, data, commands);
+    let measured_h = (ui.cursor().top() - y_before).max(0.0);
+    ui.data_mut(|d| d.insert_temp(trash_cache_id, (state.presets.trash_open, measured_h)));
+    if (measured_h - trash_reserve).abs() > 1.0 {
+        ui.ctx().request_repaint();
+    }
+}
+
+fn draw_presets_empty_state(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    list_max_h: f32,
+    lang: UiLanguage,
+) {
+    let has_filter = !state.presets.search.is_empty() || state.presets.size_filter.is_some();
+    let (icon, msg, action) = if has_filter {
+        (
+            IconKind::Search,
+            lang.t("presets.empty_filtered"),
+            Some(lang.t("presets.clear_filter")),
+        )
+    } else {
+        (IconKind::Presets, lang.t("presets.empty_none"), None)
+    };
+    let avail_w = ui.available_width();
+    let mut clear_clicked = false;
+    ui.allocate_ui(Vec2::new(avail_w, list_max_h), |ui| {
+        ui.set_max_width(avail_w);
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        clear_clicked = theme::empty_state(ui, icon, msg, action);
+    });
+    if clear_clicked && has_filter {
+        state.presets.search.clear();
+        state.presets.size_filter = None;
+    }
+}
+
+fn draw_preset_action_buttons(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(theme::sp::S, theme::sp::S);
+        draw_preset_action_buttons_inline(ui, state, data, commands);
+    });
+}
+
+fn draw_preset_action_buttons_inline(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let lang = state.ui_lang;
+    if theme::toned_button(
+        ui,
+        lang.t("presets.new_btn"),
+        ButtonTone::Primary,
+        false,
+        true,
+    )
+    .clicked()
+    {
+        request_or_prompt_unsaved(state, data, PendingUnsavedAction::NewPreset, commands);
+    }
+
+    if draw_import_json_button(ui, lang).clicked() {
+        request_or_prompt_unsaved(state, data, PendingUnsavedAction::ImportJson, commands);
+    }
+}
+
+fn draw_import_json_button(ui: &mut egui::Ui, lang: UiLanguage) -> egui::Response {
+    let label = lang.t("presets.import_btn");
+    let tip = lang.t("presets.import_tip");
+    let h = theme::control_h(ui);
+    let font = ui
+        .style()
+        .text_styles
+        .get(&egui::TextStyle::Button)
+        .cloned()
+        .unwrap_or_else(|| egui::FontId::proportional(DEFAULT_FONT_SIZE_PX));
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, theme::GLASS_TEXT);
+    let icon_side = (h * 0.60).clamp(10.0, 15.0);
+    let icon_w = icon_side + theme::sp::S;
+    let w = (theme::sp::L * 2.0 + icon_w + galley.size().x).ceil();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+
+    let (bg, fg) = if resp.is_pointer_button_down_on() {
+        (theme::GLASS_FILL_PRESSED, Color32::WHITE)
+    } else if resp.hovered() {
+        (theme::GLASS_FILL_HOVER, Color32::WHITE)
+    } else {
+        (theme::GLASS_FILL_SUBTLE, theme::GLASS_TEXT)
+    };
+    let cr = CornerRadius::same(theme::radius::CTRL);
+    let painter = ui.painter();
+    painter.rect_filled(rect, cr, bg);
+    if resp.has_focus() {
+        painter.rect_stroke(
+            rect,
+            cr,
+            Stroke::new(1.5, theme::GLASS_ACCENT),
+            StrokeKind::Outside,
+        );
+    }
+
+    let mut cursor_x = rect.left() + theme::sp::L;
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(cursor_x + icon_side * 0.5, rect.center().y),
+        Vec2::splat(icon_side),
+    );
+    paint_icon(painter, icon_rect, IconKind::Import, fg);
+    cursor_x += icon_w;
+    painter.galley(
+        Pos2::new(cursor_x, rect.center().y - galley.size().y * 0.5),
+        galley,
+        fg,
+    );
+    resp.on_hover_text(tip)
+}
+
+fn draw_wide_presets_toolbar(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let lang = state.ui_lang;
+    let avail_w = ui.available_width();
+    let panel_px = super::panel_font_size_px(state.font_size_px);
+    let ctrl_h = theme::control_h(ui);
+    let scale = (panel_px / super::panel_font_size_px(DEFAULT_FONT_SIZE_PX)).max(1.0);
+    let single_line = avail_w >= (800.0 * scale);
+
+    ui.allocate_ui_with_layout(
+        Vec2::new(avail_w, ctrl_h),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().interact_size.y = ctrl_h;
+            ui.spacing_mut().item_spacing.x = theme::sp::M;
+            draw_preset_action_buttons_inline(ui, state, data, commands);
+            paint_vertical_hairline(ui, ctrl_h);
+
+            let sort_w = (84.0 * scale).round().clamp(78.0, 118.0);
+            let chips_reserve = if single_line {
+                (236.0 * scale).ceil()
+            } else {
+                0.0
+            };
+            let rem_w = ui.available_width();
+            let search_w = (rem_w - sort_w - chips_reserve - theme::sp::XL).clamp(80.0, 220.0);
+            ui.scope(|ui| {
+                theme::apply_recessed_input_visuals(ui);
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.presets.search)
+                        .desired_width(search_w)
+                        .hint_text(lang.t("presets.search_hint")),
+                );
+            });
+            draw_preset_sort_combo(ui, state, sort_w);
+
+            if single_line {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    draw_size_filter_chips(ui, state);
+                });
+            }
+        },
+    );
+
+    if !single_line {
+        ui.add_space(theme::sp::S);
+        ui.horizontal_wrapped(|ui| {
+            draw_size_filter_chips(ui, state);
+        });
+    }
+}
+
+fn paint_vertical_hairline(ui: &mut egui::Ui, h: f32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, (h - 4.0).max(10.0)), Sense::hover());
+    ui.painter().line_segment(
+        [
+            Pos2::new(rect.center().x, rect.top()),
+            Pos2::new(rect.center().x, rect.bottom()),
+        ],
+        Stroke::new(1.0, theme::GLASS_HAIRLINE),
+    );
+}
+
+fn draw_preset_cards_grid(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    summaries: &[PresetSummary],
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let inner_w = ui.available_width();
+    let cols = if inner_w >= 940.0 { 3 } else { 2 };
+    let gap = theme::sp::M;
+    let card_w = ((inner_w - gap * (cols as f32 - 1.0)) / cols as f32)
+        .floor()
+        .max(80.0);
+
+    for chunk in summaries.chunks(cols) {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for summary in chunk {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(card_w, 0.0),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(card_w);
+                        ui.set_max_width(card_w);
+                        draw_preset_card(ui, state, data, summary, commands);
+                    },
+                );
+            }
+        });
+        ui.add_space(theme::sp::S);
+    }
+}
+
+fn draw_preset_filters(ui: &mut egui::Ui, state: &mut EditorUiState) {
+    let lang = state.ui_lang;
+    let ctrl_h = theme::control_h(ui);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().interact_size.y = ctrl_h;
+        let avail = ui.available_width();
+        let sort_w = (avail * 0.34).clamp(64.0, 108.0);
+        let search_w = (avail - sort_w - theme::sp::XL).max(56.0);
+        ui.scope(|ui| {
+            theme::apply_recessed_input_visuals(ui);
+            ui.add(
+                egui::TextEdit::singleline(&mut state.presets.search)
+                    .desired_width(search_w)
+                    .hint_text(lang.t("presets.search_hint")),
+            );
+        });
+        draw_preset_sort_combo(ui, state, sort_w);
+    });
+
+    ui.add_space(theme::sp::S);
+    ui.horizontal_wrapped(|ui| {
+        draw_size_filter_chips(ui, state);
+    });
+}
+
+fn draw_preset_sort_combo(ui: &mut egui::Ui, state: &mut EditorUiState, sort_w: f32) {
+    let lang = state.ui_lang;
+    egui::ComboBox::from_id_salt("mp_preset_sort")
+        .width(sort_w)
+        .truncate()
+        .selected_text(preset_sort_label(lang, state.presets.sort))
+        .show_ui(ui, |ui| {
+            for sort in [
+                PresetSort::UpdatedDesc,
+                PresetSort::NameAsc,
+                PresetSort::SizeAsc,
+                PresetSort::ObjectCountDesc,
+            ] {
+                ui.selectable_value(&mut state.presets.sort, sort, preset_sort_label(lang, sort));
+            }
+        });
+}
+
+fn draw_size_filter_chips(ui: &mut egui::Ui, state: &mut EditorUiState) {
+    let lang = state.ui_lang;
+    let all_lbl = lang.t("presets.filter_all");
+    let items: [(Option<HouseSize>, &str, &str); 6] = [
+        (None, all_lbl, ""),
+        (
+            Some(HouseSize::Small),
+            house_size_short(HouseSize::Small),
+            house_size_label(lang, HouseSize::Small),
+        ),
+        (
+            Some(HouseSize::Medium),
+            house_size_short(HouseSize::Medium),
+            house_size_label(lang, HouseSize::Medium),
+        ),
+        (
+            Some(HouseSize::Large),
+            house_size_short(HouseSize::Large),
+            house_size_label(lang, HouseSize::Large),
+        ),
+        (
+            Some(HouseSize::Apartment),
+            house_size_short(HouseSize::Apartment),
+            house_size_label(lang, HouseSize::Apartment),
+        ),
+        (
+            Some(HouseSize::FcRoom),
+            house_size_short(HouseSize::FcRoom),
+            house_size_label(lang, HouseSize::FcRoom),
+        ),
+    ];
+    theme::segmented(ui, &mut state.presets.size_filter, &items);
+}
+
+fn preset_sort_label(lang: UiLanguage, sort: PresetSort) -> &'static str {
+    match sort {
+        PresetSort::UpdatedDesc => lang.t("presets.sort_recent"),
+        PresetSort::NameAsc => lang.t("presets.sort_name"),
+        PresetSort::SizeAsc => lang.t("presets.sort_size"),
+        PresetSort::ObjectCountDesc => lang.t("presets.sort_items"),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PresetCardFlags {
+    is_active: bool,
+    is_dirty: bool,
+    show_actions: bool,
+    more_menu_id: egui::Id,
+}
+
+fn draw_preset_card(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    summary: &PresetSummary,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let lang = state.ui_lang;
+    let is_active = data.session.document.meta.id == summary.id;
+    let is_dirty = is_active && data.session.is_dirty();
+    let is_renaming = state.presets.renaming_id.as_ref() == Some(&summary.id);
+    let is_confirming_delete = state.presets.confirm_delete_id.as_ref() == Some(&summary.id);
+
+    let rect_id = egui::Id::new(("mp_preset_card_rect", &summary.id));
+    let more_menu_id = egui::Id::new(("mp_preset_more_menu", &summary.id));
+    let prev_hovered = ui
+        .data(|d| d.get_temp::<Rect>(rect_id))
+        .is_some_and(|r| theme::row_hovered_in_scroll(ui, r));
+    let more_open = ui.memory(|m| m.is_popup_open(more_menu_id));
+    let show_actions = is_active || prev_hovered || more_open;
+
+    let frame = if is_active {
+        theme::selected_section_frame()
+    } else {
+        theme::section_frame()
+    };
+
+    let frame_resp = frame.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = theme::sp::XS;
+
+        if is_renaming {
+            draw_inline_rename_row(ui, state, &summary.id, commands);
+        } else {
+            let flags = PresetCardFlags {
+                is_active,
+                is_dirty,
+                show_actions: show_actions && !is_confirming_delete,
+                more_menu_id,
+            };
+            draw_preset_title_and_actions(ui, state, data, summary, flags, commands);
+        }
+
+        if is_confirming_delete {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::sp::S;
+                if theme::toned_button(
+                    ui,
+                    lang.t("presets.confirm_delete"),
+                    ButtonTone::Danger,
+                    false,
+                    true,
+                )
+                .clicked()
+                {
+                    commands.push(EditorUiCommand::SoftDeletePreset(summary.id.clone()));
+                    state.presets.confirm_delete_id = None;
+                    state.presets.trash_needs_refresh = true;
+                }
+                if theme::toned_button(
+                    ui,
+                    lang.t("presets.cancel"),
+                    ButtonTone::Secondary,
+                    false,
+                    true,
+                )
+                .clicked()
+                {
+                    state.presets.confirm_delete_id = None;
+                }
+            });
+        } else {
+            let count_str = summary.interior_count.to_string();
+            let meta_line = lang.tf(
+                "presets.card_meta",
+                &[
+                    ("size", house_size_short(summary.size)),
+                    ("district", district_label(lang, summary.district)),
+                    ("count", &count_str),
+                ],
+            );
+            ui.add(
+                egui::Label::new(RichText::new(meta_line).small().color(theme::GLASS_MUTED))
+                    .truncate(),
+            );
+        }
+    });
+
+    let card_rect = frame_resp.response.rect;
+    ui.data_mut(|d| d.insert_temp(rect_id, card_rect));
+    if is_active {
+        theme::paint_left_accent_bar(ui.painter(), card_rect, theme::GLASS_ACCENT);
+    }
+}
+
+fn draw_preset_title_and_actions(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    summary: &PresetSummary,
+    flags: PresetCardFlags,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let lang = state.ui_lang;
+    let ctrl_h = theme::control_h(ui);
+    let actions_w = if flags.show_actions {
+        ctrl_h * 4.0 + theme::sp::XS * 3.0 + theme::sp::S
+    } else {
+        0.0
+    };
+    let dirty_w = if flags.is_dirty { 12.0 } else { 0.0 };
+
+    ui.allocate_ui_with_layout(
+        Vec2::new(ui.available_width(), ctrl_h),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = theme::sp::XS;
+            let title_max_w = (ui.available_width() - actions_w - dirty_w).max(40.0);
+
+            let open_clicked = ui
+                .allocate_ui_with_layout(
+                    Vec2::new(title_max_w, ctrl_h),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        draw_clickable_preset_title(
+                            ui,
+                            &summary.name,
+                            flags.is_active,
+                            flags.is_dirty,
+                            lang,
+                            ctrl_h,
+                        )
+                    },
+                )
+                .inner;
+
+            if open_clicked && !flags.is_active {
+                request_or_prompt_unsaved(
+                    state,
+                    data,
+                    PendingUnsavedAction::OpenPreset(summary.id.clone()),
+                    commands,
+                );
+            }
+
+            if flags.show_actions {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = theme::sp::XS;
+                    draw_preset_more_menu(ui, state, summary, flags.more_menu_id);
+
+                    if theme::icon_btn(
+                        ui,
+                        IconKind::Trash,
+                        ButtonTone::Danger,
+                        true,
+                        lang.t("presets.delete"),
+                    )
+                    .clicked()
+                    {
+                        state.presets.confirm_delete_id = Some(summary.id.clone());
+                        state.presets.renaming_id = None;
+                    }
+
+                    if theme::icon_btn(
+                        ui,
+                        IconKind::Export,
+                        ButtonTone::Ghost,
+                        true,
+                        lang.t("presets.export_json"),
+                    )
+                    .clicked()
+                    {
+                        commands.push(EditorUiCommand::ExportJsonFile {
+                            preset_id: Some(summary.id.clone()),
+                        });
+                    }
+
+                    if theme::icon_btn(
+                        ui,
+                        IconKind::Duplicate,
+                        ButtonTone::Ghost,
+                        true,
+                        lang.t("presets.duplicate"),
+                    )
+                    .clicked()
+                    {
+                        commands.push(EditorUiCommand::DuplicatePreset(summary.id.clone()));
+                    }
+                });
+            }
+        },
+    );
+}
+
+fn draw_clickable_preset_title(
+    ui: &mut egui::Ui,
+    name: &str,
+    is_active: bool,
+    is_dirty: bool,
+    lang: UiLanguage,
+    ctrl_h: f32,
+) -> bool {
+    let row_hovered = theme::row_hovered_in_scroll(ui, ui.max_rect());
+    if !is_active && row_hovered {
+        let icon_side = (ctrl_h * 0.54).clamp(9.0, 12.0);
+        let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(icon_side), Sense::hover());
+        paint_icon(
+            ui.painter(),
+            icon_rect,
+            IconKind::ChevronRight,
+            theme::GLASS_ACCENT,
+        );
+    }
+
+    let label = egui::Label::new(RichText::new(name).strong().color(theme::GLASS_TEXT))
+        .truncate()
+        .selectable(false)
+        .sense(if is_active {
+            Sense::hover()
+        } else {
+            Sense::click()
+        });
+    let resp = ui.add(label);
+
+    if !is_active && (resp.hovered() || resp.has_focus()) {
+        let y = resp.rect.bottom() - 1.0;
+        ui.painter().line_segment(
+            [
+                Pos2::new(resp.rect.left(), y),
+                Pos2::new(resp.rect.right(), y),
+            ],
+            Stroke::new(1.0, theme::GLASS_TEXT_DIM),
+        );
+    }
+
+    if is_dirty {
+        let (dot_rect, dot_resp) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+        ui.painter()
+            .circle_filled(dot_rect.center(), 3.0, theme::GLASS_AMBER);
+        dot_resp.on_hover_text(lang.t("presets.unsaved_dot_tip"));
+    }
+
+    let clicked = resp.clicked();
+    let _ = resp.on_hover_ui(|ui| {
+        if is_active {
+            ui.label(name);
+        } else {
+            ui.label(lang.tf("presets.click_to_open_tip", &[("name", name)]));
+        }
+    });
+    clicked
+}
+
+fn draw_preset_more_menu(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    summary: &PresetSummary,
+    more_menu_id: egui::Id,
+) {
+    let lang = state.ui_lang;
+    let more_resp = theme::icon_btn(
+        ui,
+        IconKind::MoreHoriz,
+        ButtonTone::Ghost,
+        true,
+        lang.t("presets.more_actions"),
+    );
+    if more_resp.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(more_menu_id));
+    }
+    egui::popup_below_widget(
+        ui,
+        more_menu_id,
+        &more_resp,
+        PopupCloseBehavior::CloseOnClickOutside,
+        |ui| {
+            ui.set_min_width(136.0);
+            if draw_popup_menu_row(ui, IconKind::Presets, lang.t("presets.rename")).clicked() {
+                state.presets.renaming_id = Some(summary.id.clone());
+                state.presets.rename_buffer = summary.name.clone();
+                state.presets.confirm_delete_id = None;
+                ui.memory_mut(|m| m.close_popup());
+            }
+        },
+    );
+}
+
+fn draw_popup_menu_row(ui: &mut egui::Ui, icon: IconKind, label: &str) -> egui::Response {
+    let h = theme::control_h(ui);
+    let w = ui.available_width().max(110.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let (bg, fg) = if resp.is_pointer_button_down_on() {
+        (theme::GLASS_FILL_PRESSED, Color32::WHITE)
+    } else if resp.hovered() {
+        (theme::GLASS_FILL_HOVER, theme::GLASS_TEXT)
+    } else {
+        (Color32::TRANSPARENT, theme::GLASS_TEXT)
+    };
+    let cr = CornerRadius::same(theme::radius::CTRL);
+    let painter = ui.painter();
+    if bg != Color32::TRANSPARENT {
+        painter.rect_filled(rect, cr, bg);
+    }
+    let icon_side = (h * 0.62).clamp(10.0, 16.0);
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(
+            rect.left() + theme::sp::M + icon_side * 0.5,
+            rect.center().y,
+        ),
+        Vec2::splat(icon_side),
+    );
+    paint_icon(painter, icon_rect, icon, fg);
+    let font = ui
+        .style()
+        .text_styles
+        .get(&egui::TextStyle::Button)
+        .cloned()
+        .unwrap_or_else(|| egui::FontId::proportional(DEFAULT_FONT_SIZE_PX));
+    let galley = painter.layout_no_wrap(label.to_owned(), font, fg);
+    let text_x = icon_rect.right() + theme::sp::M;
+    let text_clip = Rect::from_min_max(
+        Pos2::new(text_x, rect.top() + 1.0),
+        Pos2::new(
+            (rect.right() - theme::sp::S).max(text_x),
+            rect.bottom() - 1.0,
+        ),
+    );
+    painter.with_clip_rect(text_clip).galley(
+        Pos2::new(text_x, rect.center().y - galley.size().y * 0.5),
+        galley,
+        fg,
+    );
+    resp
+}
+
+fn draw_inline_rename_row(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    id: &PresetId,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let lang = state.ui_lang;
+    let btn_side = theme::control_h(ui);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::sp::S;
+        let resp = ui
+            .scope(|ui| {
+                theme::apply_recessed_input_visuals(ui);
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.presets.rename_buffer)
+                        .desired_width((ui.available_width() - btn_side * 2.0 - 16.0).max(64.0)),
+                )
+            })
+            .inner;
+        let commit = (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+            || theme::icon_btn(
+                ui,
+                IconKind::Check,
+                ButtonTone::Primary,
+                true,
+                lang.t("presets.apply_rename_tip"),
+            )
+            .clicked();
+        if commit {
+            let trimmed = state.presets.rename_buffer.trim().to_owned();
+            if !trimmed.is_empty() {
+                commands.push(EditorUiCommand::RenamePreset {
+                    id: id.clone(),
+                    new_name: trimmed,
+                });
+            }
+            state.presets.renaming_id = None;
+        }
+        if theme::icon_btn(
+            ui,
+            IconKind::Close,
+            ButtonTone::Secondary,
+            true,
+            lang.t("presets.cancel"),
+        )
+        .clicked()
+            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            state.presets.renaming_id = None;
+        }
+    });
+}
+
+fn draw_trash_section(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let lang = state.ui_lang;
+    let was_open = state.presets.trash_open;
+    let header_label = if state.presets.trash_cache.is_empty() {
+        lang.t("presets.trash").to_owned()
+    } else {
+        let count_str = state.presets.trash_cache.len().to_string();
+        lang.tf("presets.trash_count", &[("count", &count_str)])
+    };
+
+    let bar_h = theme::control_h(ui);
+    let bar_w = ui.available_width().max(80.0);
+    let (bar_rect, bar_resp) = ui.allocate_exact_size(Vec2::new(bar_w, bar_h), Sense::click());
+    let cr = CornerRadius::same(theme::radius::CTRL);
+    let painter = ui.painter();
+    if bar_resp.hovered() {
+        painter.rect_filled(bar_rect, cr, theme::GLASS_ROW_HOVER);
+    }
+    let icon_side = (bar_h * 0.62).clamp(10.0, 16.0);
+    let fg = if bar_resp.hovered() || was_open {
+        theme::GLASS_TEXT
+    } else {
+        theme::GLASS_TEXT_DIM
+    };
+    let trash_rect = Rect::from_center_size(
+        Pos2::new(
+            bar_rect.left() + theme::sp::S + icon_side * 0.5,
+            bar_rect.center().y,
+        ),
+        Vec2::splat(icon_side),
+    );
+    paint_icon(painter, trash_rect, IconKind::Trash, fg);
+
+    let font = ui
+        .style()
+        .text_styles
+        .get(&egui::TextStyle::Body)
+        .cloned()
+        .unwrap_or_else(|| egui::FontId::proportional(DEFAULT_FONT_SIZE_PX));
+    let galley = painter.layout_no_wrap(header_label, font, fg);
+    let text_x = trash_rect.right() + theme::sp::M;
+    painter.galley(
+        Pos2::new(text_x, bar_rect.center().y - galley.size().y * 0.5),
+        galley,
+        fg,
+    );
+
+    let chevron = if was_open {
+        IconKind::ChevronDown
+    } else {
+        IconKind::ChevronRight
+    };
+    let chevron_side = (bar_h * 0.55).clamp(9.0, 14.0);
+    let chevron_rect = Rect::from_center_size(
+        Pos2::new(
+            bar_rect.right() - theme::sp::S - chevron_side * 0.5,
+            bar_rect.center().y,
+        ),
+        Vec2::splat(chevron_side),
+    );
+    paint_icon(painter, chevron_rect, chevron, theme::GLASS_MUTED);
+
+    if bar_resp.clicked() {
+        state.presets.trash_open = !was_open;
+    }
+
+    if state.presets.trash_open {
+        if !was_open || state.presets.trash_needs_refresh {
+            state.presets.trash_cache = data.repo.list_trash().unwrap_or_default();
+            state.presets.trash_needs_refresh = false;
+        }
+        ui.add_space(theme::sp::S);
+        draw_trash_body(ui, state, commands);
+    }
+}
+
+fn draw_trash_body(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let lang = state.ui_lang;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::sp::S;
+        if theme::toned_button(
+            ui,
+            lang.t("presets.trash_refresh"),
+            ButtonTone::Secondary,
+            false,
+            true,
+        )
+        .clicked()
+        {
+            state.presets.trash_needs_refresh = true;
+        }
+        if !state.presets.trash_cache.is_empty() {
+            if state.presets.confirm_empty_trash {
+                if theme::toned_button(
+                    ui,
+                    lang.t("presets.trash_confirm_empty"),
+                    ButtonTone::Danger,
+                    false,
+                    true,
+                )
+                .clicked()
+                {
+                    commands.push(EditorUiCommand::EmptyTrash);
+                    state.presets.confirm_empty_trash = false;
+                    state.presets.trash_needs_refresh = true;
+                }
+                if theme::toned_button(
+                    ui,
+                    lang.t("presets.cancel"),
+                    ButtonTone::Secondary,
+                    false,
+                    true,
+                )
+                .clicked()
+                {
+                    state.presets.confirm_empty_trash = false;
+                }
+            } else if theme::toned_button(
+                ui,
+                lang.t("presets.trash_empty_btn"),
+                ButtonTone::Secondary,
+                false,
+                true,
+            )
+            .clicked()
+            {
+                state.presets.confirm_empty_trash = true;
+            }
+        }
+    });
+
+    if state.presets.trash_cache.is_empty() {
+        ui.add_space(theme::sp::S);
+        ui.colored_label(theme::GLASS_MUTED, lang.t("presets.trash_empty_msg"));
+        return;
+    }
+
+    ui.add_space(theme::sp::S);
+    let row_h = theme::row_h(ui);
+    let entries: Vec<TrashEntry> = state.presets.trash_cache.clone();
+    theme::VScroll::new("mp_trash_scroll")
+        .max_height(120.0)
+        .show(ui, |ui| {
+            for entry in entries {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = theme::sp::S;
+                    let text_w = (ui.available_width() - 120.0).max(60.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(text_w, row_h),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "[{}] {}",
+                                        house_size_short(entry.size),
+                                        entry.name
+                                    ))
+                                    .small()
+                                    .color(theme::GLASS_TEXT),
+                                )
+                                .truncate(),
+                            );
+                        },
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = theme::sp::S;
+                        if theme::toned_button(
+                            ui,
+                            lang.t("presets.trash_purge"),
+                            ButtonTone::Danger,
+                            false,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            commands.push(EditorUiCommand::PurgeTrashEntry {
+                                size: entry.size,
+                                file_name: entry.file_name.clone(),
+                            });
+                            state.presets.trash_needs_refresh = true;
+                        }
+                        if theme::toned_button(
+                            ui,
+                            lang.t("presets.trash_restore"),
+                            ButtonTone::Secondary,
+                            false,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            commands.push(EditorUiCommand::RestoreTrashEntry {
+                                size: entry.size,
+                                file_name: entry.file_name.clone(),
+                            });
+                            state.presets.trash_needs_refresh = true;
+                        }
+                    });
+                });
+            }
+        });
+}
+
+fn request_or_prompt_unsaved(
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    action: PendingUnsavedAction,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    if data.session.is_dirty() {
+        state.prompt_unsaved(action);
+        return;
+    }
+    match action {
+        PendingUnsavedAction::RestoreRecovery(id) => {
+            commands.push(EditorUiCommand::RestoreRecovery(id))
+        }
+        PendingUnsavedAction::NewPreset => {
+            let shell = &data.session.document.shell;
+            state.open_new_preset_modal(shell.size, shell.district);
+        }
+        PendingUnsavedAction::OpenPreset(id) => {
+            commands.push(EditorUiCommand::OpenPreset(id));
+        }
+        PendingUnsavedAction::ImportJson => {
+            commands.push(EditorUiCommand::ImportJsonFile);
+        }
+        PendingUnsavedAction::CloseApp => {
+            commands.push(EditorUiCommand::ResolveUnsaved {
+                action: PendingUnsavedAction::CloseApp,
+                save_first: false,
+            });
+        }
+    }
+}
+
+pub fn draw_modals(
+    ctx: &egui::Context,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    if state.new_preset_modal.open {
+        draw_new_preset_modal(ctx, state, data, commands);
+    }
+    if state.save_as_modal.open {
+        draw_save_as_modal(ctx, state, commands);
+    }
+    if state.unsaved_prompt.is_some() {
+        draw_unsaved_modal(ctx, state, data, commands);
+    }
+    if state.pending_size_change.is_some() {
+        draw_size_change_confirm_modal(ctx, state, data, commands);
+    }
+    if state.quit_confirm_open {
+        draw_quit_confirm_modal(ctx, state, commands);
+    }
+}
+
+fn draw_new_preset_modal(
+    ctx: &egui::Context,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let lang = state.ui_lang;
+    egui::Window::new(lang.t("presets.new_modal_title"))
+        .id(egui::Id::new("mp_modal_new_preset"))
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .collapsible(false)
+        .resizable(false)
+        .frame(theme::modal_frame())
+        .show(ctx, |ui| {
+            super::apply_panel_compact_style(ui.style_mut(), state.font_size_px);
+            theme::apply_recessed_input_visuals(ui);
+            ui.set_min_width(340.0);
+            egui::Grid::new("mp_new_preset_grid")
+                .num_columns(2)
+                .spacing([theme::sp::L, theme::sp::L])
+                .show(ui, |ui| {
+                    ui.label(lang.t("presets.new_modal_name"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.new_preset_modal.name)
+                            .desired_width(210.0),
+                    );
+                    ui.end_row();
+
+                    ui.label(lang.t("presets.new_modal_size"));
+                    egui::ComboBox::from_id_salt("mp_new_size")
+                        .width(210.0)
+                        .truncate()
+                        .selected_text(house_size_label(lang, state.new_preset_modal.size))
+                        .show_ui(ui, |ui| {
+                            for size in HouseSize::ALL {
+                                ui.selectable_value(
+                                    &mut state.new_preset_modal.size,
+                                    size,
+                                    house_size_label(lang, size),
+                                );
+                            }
+                        });
+                    let modal_size = state.new_preset_modal.size;
+                    let reno_id = state.new_preset_modal.renovation_row_id;
+                    if reno_id != 0 {
+                        let valid = data
+                            .catalog
+                            .and_then(|c| c.renovations.iter().find(|r| r.row_id == reno_id))
+                            .map_or_else(
+                                || renovation_row_size(reno_id) == Some(modal_size),
+                                |r| r.matches_size(modal_size),
+                            );
+                        if !valid {
+                            state.new_preset_modal.renovation_row_id = 0;
+                        }
+                    }
+                    ui.end_row();
+
+                    ui.label(lang.t("presets.new_modal_district"));
+                    egui::ComboBox::from_id_salt("mp_new_district")
+                        .width(210.0)
+                        .truncate()
+                        .selected_text(district_label(lang, state.new_preset_modal.district))
+                        .show_ui(ui, |ui| {
+                            for dist in ALL_DISTRICTS {
+                                ui.selectable_value(
+                                    &mut state.new_preset_modal.district,
+                                    dist,
+                                    district_label(lang, dist),
+                                );
+                            }
+                        });
+                    ui.end_row();
+
+                    ui.label(lang.t("presets.new_modal_renovation"));
+                    if state.new_preset_modal.size.is_single_room() {
+                        state.new_preset_modal.renovation_row_id = 0;
+                        ui.colored_label(
+                            theme::GLASS_MUTED,
+                            lang.t("presets.new_modal_single_room"),
+                        );
+                    } else {
+                        draw_renovation_combo(
+                            ui,
+                            "mp_new_reno",
+                            state.new_preset_modal.size,
+                            &mut state.new_preset_modal.renovation_row_id,
+                            data.catalog,
+                            lang,
+                        );
+                    }
+                    ui.end_row();
+                });
+
+            ui.add_space(theme::sp::L);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = theme::sp::M;
+                    let valid = !state.new_preset_modal.name.trim().is_empty();
+                    if theme::toned_button(
+                        ui,
+                        lang.t("presets.create"),
+                        ButtonTone::Primary,
+                        false,
+                        valid,
+                    )
+                    .clicked()
+                    {
+                        commands.push(EditorUiCommand::CreateBlankPreset {
+                            name: state.new_preset_modal.name.trim().to_owned(),
+                            size: state.new_preset_modal.size,
+                            district: state.new_preset_modal.district,
+                            renovation_row_id: state.new_preset_modal.renovation_row_id,
+                        });
+                        state.new_preset_modal.open = false;
+                    }
+                    if theme::toned_button(
+                        ui,
+                        lang.t("presets.cancel"),
+                        ButtonTone::Secondary,
+                        false,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        state.new_preset_modal.open = false;
+                    }
+                });
+            });
+        });
+}
+
+fn draw_renovation_combo(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    size: HouseSize,
+    row_id: &mut u16,
+    catalog: Option<&crate::catalog::HousingCatalog>,
+    lang: UiLanguage,
+) {
+    let default_lbl = lang.t("presets.renovation_default");
+    let selected_text = if *row_id == 0 {
+        default_lbl.to_owned()
+    } else {
+        catalog
+            .and_then(|c| c.renovations.iter().find(|r| r.row_id == *row_id))
+            .map(|r| format!("#{}: {}", r.row_id, r.name))
+            .unwrap_or_else(|| {
+                let id_str = row_id.to_string();
+                lang.tf("presets.renovation_fallback", &[("id", &id_str)])
+            })
+    };
+    egui::ComboBox::from_id_salt(id_salt)
+        .width(210.0)
+        .truncate()
+        .selected_text(selected_text)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(row_id, 0, default_lbl);
+            if let Some(cat) = catalog {
+                for r in cat.renovations_for_size(size) {
+                    ui.selectable_value(row_id, r.row_id, format!("#{}: {}", r.row_id, r.name));
+                }
+            } else {
+                for id in (1..=21u16).filter(|&id| renovation_row_size(id) == Some(size)) {
+                    let id_str = id.to_string();
+                    ui.selectable_value(
+                        row_id,
+                        id,
+                        lang.tf("presets.renovation_fallback", &[("id", &id_str)]),
+                    );
+                }
+            }
+        });
+}
+
+fn draw_save_as_modal(
+    ctx: &egui::Context,
+    state: &mut EditorUiState,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let lang = state.ui_lang;
+    egui::Window::new(lang.t("presets.save_as_title"))
+        .id(egui::Id::new("mp_modal_save_as"))
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .collapsible(false)
+        .resizable(false)
+        .frame(theme::modal_frame())
+        .show(ctx, |ui| {
+            super::apply_panel_compact_style(ui.style_mut(), state.font_size_px);
+            theme::apply_recessed_input_visuals(ui);
+            ui.set_min_width(300.0);
+            ui.label(lang.t("presets.save_as_name_label"));
+            ui.add(egui::TextEdit::singleline(&mut state.save_as_modal.name).desired_width(280.0));
+            ui.add_space(theme::sp::L);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = theme::sp::M;
+                    let valid = !state.save_as_modal.name.trim().is_empty();
+                    if theme::toned_button(
+                        ui,
+                        lang.t("presets.save"),
+                        ButtonTone::Primary,
+                        false,
+                        valid,
+                    )
+                    .clicked()
+                    {
+                        commands.push(EditorUiCommand::SavePresetAs {
+                            new_name: state.save_as_modal.name.trim().to_owned(),
+                        });
+                        state.save_as_modal.open = false;
+                    }
+                    if theme::toned_button(
+                        ui,
+                        lang.t("presets.cancel"),
+                        ButtonTone::Secondary,
+                        false,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        state.save_as_modal.open = false;
+                    }
+                });
+            });
+        });
+}
+
+fn draw_unsaved_modal(
+    ctx: &egui::Context,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let Some(pending) = state.unsaved_prompt.clone() else {
+        return;
+    };
+    let lang = state.ui_lang;
+    let prompt_line = unsaved_prompt_line(lang, &pending);
+    let dirty_msg = lang.tf(
+        "presets.unsaved_dirty_msg",
+        &[("name", data.session.document.meta.name.as_str())],
+    );
+
+    egui::Window::new(lang.t("presets.unsaved_modal_title"))
+        .id(egui::Id::new("mp_modal_unsaved"))
+        .order(egui::Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .collapsible(false)
+        .resizable(false)
+        .frame(theme::modal_frame())
+        .show(ctx, |ui| {
+            super::apply_panel_compact_style(ui.style_mut(), state.font_size_px);
+            ui.set_min_width(340.0);
+            ui.colored_label(theme::GLASS_AMBER, dirty_msg);
+            ui.label(prompt_line);
+            ui.add_space(theme::sp::XL);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = theme::sp::M;
+                    if theme::toned_button(
+                        ui,
+                        lang.t("presets.save_and_continue"),
+                        ButtonTone::Primary,
+                        false,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        commands.push(EditorUiCommand::ResolveUnsaved {
+                            action: pending.clone(),
+                            save_first: true,
+                        });
+                        state.unsaved_prompt = None;
+                    }
+                    let dont_save_btn = egui::Button::new(
+                        RichText::new(lang.t("presets.dont_save")).color(theme::GLASS_WARN_TEXT),
+                    )
+                    .fill(theme::GLASS_FILL_SUBTLE)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(theme::radius::CTRL))
+                    .min_size(Vec2::new(0.0, theme::control_h(ui)));
+                    if ui.add(dont_save_btn).clicked() {
+                        commands.push(EditorUiCommand::ResolveUnsaved {
+                            action: pending.clone(),
+                            save_first: false,
+                        });
+                        state.unsaved_prompt = None;
+                    }
+                    if theme::toned_button(
+                        ui,
+                        lang.t("presets.cancel"),
+                        ButtonTone::Secondary,
+                        false,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        state.unsaved_prompt = None;
+                    }
+                });
+            });
+        });
+}
+
+fn unsaved_prompt_line(lang: UiLanguage, pending: &PendingUnsavedAction) -> &'static str {
+    match pending {
+        PendingUnsavedAction::CloseApp => lang.t("presets.unsaved_prompt_close"),
+        PendingUnsavedAction::RestoreRecovery(_) => {
+            lang.t("presets.unsaved_prompt_restore_recovery")
+        }
+        PendingUnsavedAction::NewPreset => lang.t("presets.unsaved_prompt_new_preset"),
+        PendingUnsavedAction::OpenPreset(_) => lang.t("presets.unsaved_prompt_open_preset"),
+        PendingUnsavedAction::ImportJson => lang.t("presets.unsaved_prompt_import_json"),
+    }
+}
+
+fn draw_quit_confirm_modal(
+    ctx: &egui::Context,
+    state: &mut EditorUiState,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let lang = state.ui_lang;
+    egui::Window::new(lang.t("presets.quit_modal_title"))
+        .id(egui::Id::new("mp_modal_quit_confirm"))
+        .order(egui::Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .collapsible(false)
+        .resizable(false)
+        .frame(theme::modal_frame())
+        .show(ctx, |ui| {
+            super::apply_panel_compact_style(ui.style_mut(), state.font_size_px);
+            ui.set_min_width(300.0);
+            ui.label(lang.t("presets.quit_modal_body"));
+            ui.add_space(theme::sp::XL);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = theme::sp::M;
+                    if theme::toned_button(
+                        ui,
+                        lang.t("presets.quit_confirm"),
+                        ButtonTone::Danger,
+                        false,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        commands.push(EditorUiCommand::ConfirmQuitApp);
+                        state.quit_confirm_open = false;
+                    }
+                    if theme::toned_button(
+                        ui,
+                        lang.t("presets.cancel"),
+                        ButtonTone::Secondary,
+                        false,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        state.quit_confirm_open = false;
+                    }
+                });
+            });
+        });
+}
+
+fn draw_size_change_confirm_modal(
+    ctx: &egui::Context,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let Some((next_size, district)) = state.pending_size_change else {
+        return;
+    };
+    let lang = state.ui_lang;
+    let cur_size = data.session.document.shell.size;
+    let transition = format!(
+        "{} -> {}",
+        house_size_label(lang, cur_size),
+        house_size_label(lang, next_size)
+    );
+    let undo_key = state.keybinds.label(crate::keybinds::ShortcutAction::Undo);
+    let warn_body = if undo_key.is_empty() {
+        lang.t("presets.size_change_warn_no_key").to_owned()
+    } else {
+        lang.tf("presets.size_change_warn", &[("key", &undo_key)])
+    };
+
+    egui::Window::new(lang.t("presets.size_change_modal_title"))
+        .id(egui::Id::new("mp_modal_size_change_confirm"))
+        .order(egui::Order::Foreground)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .collapsible(false)
+        .resizable(false)
+        .frame(theme::modal_frame())
+        .show(ctx, |ui| {
+            super::apply_panel_compact_style(ui.style_mut(), state.font_size_px);
+            ui.set_min_width(340.0);
+            ui.set_max_width(420.0);
+            ui.label(
+                RichText::new(transition)
+                    .strong()
+                    .color(theme::GLASS_ACCENT),
+            );
+            ui.add_space(theme::sp::M);
+            ui.add(egui::Label::new(RichText::new(warn_body).color(theme::GLASS_AMBER)).wrap());
+            ui.add_space(theme::sp::XL);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = theme::sp::M;
+                    if theme::toned_button(
+                        ui,
+                        lang.t("presets.size_change_confirm"),
+                        ButtonTone::Danger,
+                        false,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        commands.push(EditorUiCommand::ConfirmHouseSizeReset {
+                            size: next_size,
+                            district,
+                        });
+                        state.pending_size_change = None;
+                    }
+                    if theme::toned_button(
+                        ui,
+                        lang.t("presets.cancel"),
+                        ButtonTone::Secondary,
+                        false,
+                        true,
+                    )
+                    .clicked()
+                    {
+                        state.pending_size_change = None;
+                    }
+                });
+            });
+        });
+}

@@ -1,3 +1,4 @@
+pub use crate::editor::modes::{EditTool, GhostState, GizmoHandle, WorkspaceMode};
 use crate::housing_scene::ids::ObjectId;
 use crate::settings::WheelMode;
 
@@ -12,21 +13,6 @@ pub enum CaptureMode {
     None,
     ClientVisible,
     LockedLook,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum WorkspaceMode {
-    View,
-    #[default]
-    Edit,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum EditTool {
-    Select,
-    #[default]
-    Move,
-    Rotate,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -51,24 +37,6 @@ impl MouseBtn {
             Self::Middle => 1 << 2,
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GhostState {
-    pub yaw_rad: f32,
-    pub elev_y: f32,
-    pub surface_snap: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GizmoHandle {
-    AxisX,
-    AxisY,
-    AxisZ,
-    PlaneXY,
-    PlaneXZ,
-    PlaneYZ,
-    RotateYaw,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

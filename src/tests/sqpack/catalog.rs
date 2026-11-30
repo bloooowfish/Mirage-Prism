@@ -238,9 +238,9 @@ fn assert_renovations(catalog: &HousingCatalog) {
         let _ = &reno.description;
     }
     for sz in [
-        crate::HouseSize::Small,
-        crate::HouseSize::Medium,
-        crate::HouseSize::Large,
+        crate::housing_scene::ids::HouseSize::Small,
+        crate::housing_scene::ids::HouseSize::Medium,
+        crate::housing_scene::ids::HouseSize::Large,
     ] {
         assert_eq!(
             catalog.renovations_for_size(sz).count(),
@@ -319,9 +319,9 @@ fn assert_vases_and_presets(catalog: &HousingCatalog) {
         crate::housing_scene::ids::HousingDistrict::Empyreum,
     ] {
         for size in [
-            crate::HouseSize::Small,
-            crate::HouseSize::Medium,
-            crate::HouseSize::Large,
+            crate::housing_scene::ids::HouseSize::Small,
+            crate::housing_scene::ids::HouseSize::Medium,
+            crate::housing_scene::ids::HouseSize::Large,
         ] {
             let ext = catalog.default_exterior_for(district, size);
             assert!(

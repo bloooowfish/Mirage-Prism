@@ -20,9 +20,7 @@ use redact::RedactionConfig;
 use rotation::{SessionFiles, SyncKind};
 use tracing_subscriber::{EnvFilter, Registry, layer::SubscriberExt, reload};
 
-pub(crate) use error::{
-    ClassifiedError, InputContext, InputDiagnostic, error_kind, hresult, report_input_error,
-};
+pub(crate) use error::{ClassifiedError, error_kind, hresult, report_input_error};
 pub(crate) use operation::{operation, operation_path, original_error};
 
 pub(crate) fn cli_error(error: anyhow::Error) -> anyhow::Error {

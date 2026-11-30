@@ -6,7 +6,7 @@ use glam::Vec3;
 use crate::renderer::camera::{Camera, HFOV_MAX_DEG, HFOV_MIN_DEG};
 use crate::renderer::{GtaoQuality, OutputLutMode, SsrQuality};
 
-pub const DEFAULT_GAME_DIR: &str = r"D:\SquareEnix\FINAL FANTASY XIV - A Realm Reborn\game";
+pub use crate::game_path::DEFAULT_GAME_DIR;
 pub const DEFAULT_DB_PATH: &str = r"E:\FF14\Repos\PrivateTest\Foundation\world.db";
 
 #[derive(Debug)]

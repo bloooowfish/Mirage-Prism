@@ -292,7 +292,7 @@ fn window_state_error(code: WIN32_ERROR) -> anyhow::Error {
         return fault.into();
     }
     fault
-        .with_hresult(windows::core::HRESULT::from_win32(code.0))
+        .with_hresult_raw(windows::core::HRESULT::from_win32(code.0).0)
         .into()
 }
 

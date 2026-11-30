@@ -1,11 +1,11 @@
 use std::fs;
 use std::time::{Duration, Instant};
 
-use super::preset_repo::TempDir;
 use crate::editor::repo::PresetRepository;
 use crate::housing_scene::ids::{HouseSize, HousingDistrict};
 use crate::window::autosave::{AutosaveEvent, AutosaveTracker};
 use crate::window::recovery_state::{DeviceLoss, SceneRecovery};
+use mirage_housing::test_fixtures::TempDir;
 
 #[test]
 fn failed_autosave_waits_for_each_deadline_and_recovers_the_current_document() -> anyhow::Result<()>

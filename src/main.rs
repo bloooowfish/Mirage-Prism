@@ -1,34 +1,11 @@
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "contains Phase 2 exterior and catalog lookup helpers verified by unit tests"
-    )
-)]
-mod catalog;
 mod cli;
-mod db;
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 mod debug_compare;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "contains Phase 2 exterior and editor domain helpers verified by unit tests"
-    )
-)]
-mod editor;
 mod editor_overlay;
-mod game_path;
-mod housing_assets;
 mod housing_live;
-mod housing_scene;
-mod i18n;
-mod keybinds;
 mod launch;
 mod logging;
 mod screenshot;
-mod settings;
 #[cfg(test)]
 mod tests;
 mod ui;
@@ -40,6 +17,10 @@ use ffxiv_assets as assets;
 use ffxiv_assets::diag;
 use ffxiv_renderer as renderer;
 use ffxiv_scene as scene;
+use mirage_housing::{
+    catalog, db, diagnostics, editor, game_path, housing_assets, housing_scene, i18n, keybinds,
+    settings,
+};
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -49,12 +30,11 @@ use anyhow::{Context, Result};
 
 use crate::assets::GameAssets;
 use crate::cli::{CliArgs, default_camera, parse_args};
-use crate::db::find_estate_full;
 use crate::editor::document::{AtmosphereSettings, PresetDocument, PresetId};
 use crate::editor::makeplace::PresetInput;
-use crate::editor::repo::{PresetRepository, current_unix_seconds, resolve_presets_root};
-use crate::editor::scene_adapter::preset_from_full_estate;
-use crate::housing_scene::ids::{HouseSize, HousingDistrict};
+use crate::editor::repo::{
+    PresetRepository, current_unix_seconds, initial_estate_or_blank, resolve_presets_root,
+};
 use crate::housing_scene::{InteriorOverrides, TableCustomOptions};
 use crate::launch::{LaunchRenderOverrides, PreviewOverrides};
 use crate::renderer::{GtaoQuality, RenderOptions, Renderer, RendererConfig};
@@ -230,34 +210,6 @@ fn load_initial_interactive_preset(
         return load_preset_from_spec(spec, repo, assets, lang);
     }
     initial_estate_or_blank(repo, db_ref, args.estate_id, current_unix_seconds())
-}
-
-fn initial_estate_or_blank(
-    repo: &PresetRepository,
-    db_ref: Option<&Path>,
-    estate_id: i64,
-    now_unix: u64,
-) -> Result<PresetDocument> {
-    if let Some(db_path) = db_ref {
-        if let Some(full) = find_estate_full(db_path, estate_id)? {
-            let name = if full.estate_name.trim().is_empty() {
-                format!("Estate {}", full.estate.land_ident)
-            } else {
-                full.estate_name.clone()
-            };
-            let id = repo.allocate_unique_id(&name);
-            return Ok(preset_from_full_estate(&full, id, None, now_unix));
-        }
-        tracing::warn!(target: "mirage_prism::startup", estate_id, "Estate missing; starting blank preset");
-    }
-    let id = repo.allocate_unique_id("Untitled Preset");
-    Ok(PresetDocument::new_blank(
-        id,
-        "Untitled Preset".to_owned(),
-        HouseSize::Large,
-        HousingDistrict::LavenderBeds,
-        now_unix,
-    ))
 }
 
 fn build_table_scene(args: &CliArgs, assets: &mut GameAssets) -> Result<Scene> {

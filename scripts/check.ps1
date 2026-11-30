@@ -11,8 +11,8 @@ if ($SkipFormatForC0a -and $Mode -ne 'full') {
 }
 
 $AppPackage = 'mirage-prism'
-# Layered rendering core crates (lowest first).
-$CorePackages = @('ffxiv-assets', 'ffxiv-scene', 'ffxiv-renderer')
+# Workspace library crates (layered lowest first); each is clippy-checked standalone in full mode.
+$LibPackages = @('ffxiv-assets', 'ffxiv-scene', 'ffxiv-renderer', 'mirage-housing', 'mirage-ui')
 
 function Invoke-Gate([string]$Name, [scriptblock]$Command) {
     Write-Host "[$Name]"
@@ -76,10 +76,10 @@ try {
     } else {
         Invoke-Gate 'clippy all features' { cargo clippy --locked --workspace --all-targets --all-features -- -D warnings }
         Invoke-Gate 'clippy release' { cargo clippy --locked --workspace --all-targets --release -- -D warnings }
-        # Each core crate on its own: no workspace feature unification (test-hooks stays off
+        # Each library crate on its own: no workspace feature unification (test-hooks stays off
         # for the crate under test, and each lower layer must build without its dependents).
-        foreach ($core in $CorePackages) {
-            Invoke-Gate "clippy $core standalone" { cargo clippy --locked -p $core --all-targets -- -D warnings }
+        foreach ($lib in $LibPackages) {
+            Invoke-Gate "clippy $lib standalone" { cargo clippy --locked -p $lib --all-targets -- -D warnings }
         }
         Invoke-Gate 'tests all features' { cargo test --locked --workspace --all-targets --all-features }
         Invoke-Gate 'tests release' { cargo test --locked --workspace --release }

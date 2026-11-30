@@ -84,11 +84,49 @@ LEGACY_LAYOUT_PREFIXES = ("crates/ffxiv-render-core/", "")
 
 # Workspace manifest invariants.
 CORE_PACKAGES = frozenset(CORE_LAYERS)
+APP_LIB_PACKAGES = frozenset({"mirage-housing", "mirage-ui"})
+WORKSPACE_LIB_PACKAGES = CORE_PACKAGES | APP_LIB_PACKAGES
 APP_PACKAGE = "mirage-prism"
+APP_LIB_FORBIDDEN_DEPS = {
+    "mirage-housing": frozenset(
+        {
+            "windows",
+            "egui",
+            "ffxiv-renderer",
+            "mirage-ui",
+            APP_PACKAGE,
+            "png",
+            "tracing-subscriber",
+            "windows-version",
+        }
+    ),
+    "mirage-ui": frozenset(
+        {
+            "windows",
+            "ffxiv-renderer",
+            "libsqlite3-sys",
+            APP_PACKAGE,
+            "png",
+            "tracing-subscriber",
+            "windows-version",
+        }
+    ),
+}
+APP_LIB_SRC_FORBIDDEN = {
+    "crates/mirage-housing/src/": frozenset({"windows", "egui", "ffxiv_renderer", "mirage_ui", "mirage_prism"}),
+    "crates/mirage-ui/src/": frozenset({"windows", "ffxiv_renderer", "libsqlite3_sys", "mirage_prism"}),
+}
+APP_LIB_EXACT_LEGACY = {
+    "crates/mirage-housing/src/icon_loader.rs": "src/ui/icon_loader.rs",
+    "crates/mirage-housing/src/ui_prefs.rs": "src/ui/editor/ui_prefs.rs",
+    "crates/mirage-ui/src/lib.rs": "src/ui/mod.rs",
+}
 CORE_FORBIDDEN_DEPS = frozenset(
     {
         "egui",
         "libsqlite3-sys",
+        "mirage-housing",
+        "mirage-ui",
         APP_PACKAGE,
         "png",
         "serde",
@@ -162,17 +200,35 @@ def core_relative(path):
     return None
 
 
+def app_lib_legacy_candidates(path):
+    """Return ordered legacy paths for files moved into `mirage-housing` or `mirage-ui`."""
+    if path in APP_LIB_EXACT_LEGACY:
+        return [APP_LIB_EXACT_LEGACY[path]]
+    if path.startswith("crates/mirage-housing/src/"):
+        rest = path[len("crates/mirage-housing/src/"):]
+        if rest != "lib.rs":
+            return ["src/" + rest]
+    if path.startswith("crates/mirage-ui/src/"):
+        rest = path[len("crates/mirage-ui/src/"):]
+        if rest.startswith("tests/"):
+            return ["src/" + rest]
+        if rest != "lib.rs":
+            return ["src/ui/" + rest]
+    return []
+
+
 def legacy_map(current_paths):
     """Map moved files to the unique prior paths whose ratchet budget they inherit."""
     claimed = set(current_paths)
     mapping = {}
     for path in sorted(current_paths):
         zone = core_relative(path)
-        if zone is None:
-            continue
+        if zone is not None:
+            raw_candidates = [layout + zone for layout in LEGACY_LAYOUT_PREFIXES]
+        else:
+            raw_candidates = app_lib_legacy_candidates(path)
         candidates = []
-        for layout in LEGACY_LAYOUT_PREFIXES:
-            prior = layout + zone
+        for prior in raw_candidates:
             if prior != path and prior not in claimed:
                 claimed.add(prior)
                 candidates.append(prior)
@@ -623,6 +679,15 @@ def boundary_findings(path, text, core_crate=None):
 
 
 def audit_boundary(path, text, boundary_refs, legacy=None):
+    for prefix, forbidden in APP_LIB_SRC_FORBIDDEN.items():
+        if path.startswith(prefix) and not _is_test_only_file(path):
+            words, positions = rust_tokens(text)
+            end = delimiters(words)
+            return [
+                f"line {line}: forbidden `{segs[0]}` dependency in `{prefix.split('/')[1]}`"
+                for segs, line in _collect_prod_paths(words, positions, end)
+                if segs[0] in forbidden
+            ]
     rel = core_relative(path)
     crate_info = core_crate_of(path)
     core_crate = crate_info[0] if crate_info else None
@@ -745,10 +810,19 @@ def audit_manifests():
             for feature in _dependency_features(spec, workspace_deps, dep_name):
                 if feature in RELEASE_ONLY_OFF_FEATURES:
                     errors.append(f"{where}: [dependencies] {dep_name} enables `{feature}`")
-        if name in CORE_PACKAGES:
+        if name in WORKSPACE_LIB_PACKAGES:
             crate_types = set(manifest.get("lib", {}).get("crate-type", ["rlib"]))
             if not crate_types <= {"rlib", "lib"}:
-                errors.append(f"{where}: core library must stay a static rlib")
+                errors.append(f"{where}: workspace library must stay a static rlib")
+            if "build" in package or (member / "build.rs").exists():
+                errors.append(f"{where}: workspace library crate must not have a build script")
+        if name in APP_LIB_FORBIDDEN_DEPS:
+            forbidden = APP_LIB_FORBIDDEN_DEPS[name]
+            for table in _dependency_tables(manifest):
+                for dep_name in table:
+                    if dep_name in forbidden:
+                        errors.append(f"{where}: forbidden dependency `{dep_name}` in `{name}`")
+        if name in CORE_PACKAGES:
             allowed_core = set(CORE_LAYERS[:CORE_LAYERS.index(name)]) if name in CORE_LAYERS else set()
             for table in _dependency_tables(manifest):
                 for dep_name, spec in table.items():
@@ -762,8 +836,6 @@ def audit_manifests():
                         for feature in _dependency_features(spec, workspace_deps, dep_name):
                             if feature.startswith(CORE_FORBIDDEN_WINDOWS_FEATURES):
                                 errors.append(f"{where}: forbidden core windows feature `{feature}`")
-            if "build" in package or (member / "build.rs").exists():
-                errors.append(f"{where}: core crate must not have a build script")
     return errors, crate_roots, members
 
 

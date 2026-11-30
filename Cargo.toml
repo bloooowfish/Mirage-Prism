@@ -1,6 +1,13 @@
 [workspace]
 resolver = "3"
-members = [".", "crates/ffxiv-assets", "crates/ffxiv-scene", "crates/ffxiv-renderer"]
+members = [
+    ".",
+    "crates/ffxiv-assets",
+    "crates/ffxiv-scene",
+    "crates/ffxiv-renderer",
+    "crates/mirage-housing",
+    "crates/mirage-ui",
+]
 
 [workspace.package]
 version = "0.1.0"
@@ -56,6 +63,8 @@ egui.workspace = true
 ffxiv-assets = { path = "crates/ffxiv-assets" }
 ffxiv-renderer = { path = "crates/ffxiv-renderer" }
 ffxiv-scene = { path = "crates/ffxiv-scene" }
+mirage-housing = { path = "crates/mirage-housing" }
+mirage-ui = { path = "crates/mirage-ui" }
 glam.workspace = true
 half.workspace = true
 libsqlite3-sys.workspace = true
@@ -103,6 +112,7 @@ features = [
 ffxiv-assets = { path = "crates/ffxiv-assets", features = ["test-hooks"] }
 ffxiv-renderer = { path = "crates/ffxiv-renderer", features = ["test-hooks"] }
 ffxiv-scene = { path = "crates/ffxiv-scene", features = ["test-hooks"] }
+mirage-housing = { path = "crates/mirage-housing", features = ["test-hooks"] }
 
 [dev-dependencies.windows]
 workspace = true

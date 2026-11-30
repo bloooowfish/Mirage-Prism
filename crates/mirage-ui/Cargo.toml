@@ -1,0 +1,26 @@
+[package]
+name = "mirage-ui"
+version.workspace = true
+edition.workspace = true
+description = "Mirage Prism pure egui editor panels, drawers, theme and ViewModels (zero Win32/D3D11)"
+publish = false
+
+[lib]
+# Must stay a static Rust library so release_audit.py inspects one self-contained PE.
+crate-type = ["rlib"]
+
+[dependencies]
+egui.workspace = true
+ffxiv-assets = { path = "../ffxiv-assets" }
+ffxiv-scene = { path = "../ffxiv-scene" }
+glam.workspace = true
+mirage-housing = { path = "../mirage-housing" }
+
+[dev-dependencies]
+ffxiv-assets = { path = "../ffxiv-assets", features = ["test-hooks"] }
+ffxiv-scene = { path = "../ffxiv-scene", features = ["test-hooks"] }
+mirage-housing = { path = "../mirage-housing", features = ["test-hooks"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true
