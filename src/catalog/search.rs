@@ -3,7 +3,7 @@ use crate::catalog::types::{
     CatalogRole, FurnitureEntry, FurnitureSubTags, MaterialChoiceEntry, PlacementCategory,
     SpecialBehavior, StainEntry,
 };
-use crate::scene::ids::ZoneScope;
+use crate::housing_scene::ids::ZoneScope;
 use unicode_normalization::UnicodeNormalization;
 
 const HANGUL_SYLLABLE_BASE: u32 = 0xAC00;

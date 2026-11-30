@@ -4,7 +4,7 @@ use std::f32::consts::PI;
 use glam::{Vec2, Vec3};
 
 use crate::editor::document::{PlacedObject, PresetDocument, Transform3D, normalize_yaw};
-use crate::scene::ids::{ObjectId, ZoneScope};
+use crate::housing_scene::ids::{ObjectId, ZoneScope};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Axis {

@@ -20,7 +20,7 @@ use crate::editor::interchange::{decode_json_text_bytes, read_preset_json_file};
 use crate::editor::makeplace::{
     decode_rmp_custom_design_value, is_rmp_custom_design_root, peek_rmp_custom_design_name,
 };
-use crate::scene::ids::ZoneScope;
+use crate::housing_scene::ids::ZoneScope;
 
 pub const CUSTOM_DESIGN_SCHEMA_VERSION: u32 = 1;
 pub const DESIGNS_DIR_NAME: &str = "designs";

@@ -1,4 +1,4 @@
-use crate::scene::ids::ObjectId;
+use crate::housing_scene::ids::ObjectId;
 use crate::settings::WheelMode;
 
 /// Pointer movement threshold distinguishing clicks/cancels from drags/marquees.

@@ -1,15 +1,12 @@
-[package]
-name = "mirage-prism"
+[workspace]
+resolver = "3"
+members = [".", "crates/ffxiv-render-core"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
-description = "Mirage Prism — Standalone Rust D3D11 FFXIV 7.58 housing renderer"
 
-[features]
-# Local development A/B comparison tools (FFXIV camera read-only sync & reference PNG overlay).
-# Always disabled in default `--release` builds (`cargo build --release`).
-debug-compare = []
-
-[dependencies]
+[workspace.dependencies]
 anyhow = "1"
 bytemuck = { version = "1.25", features = ["derive"] }
 egui = "0.31.1"
@@ -24,10 +21,54 @@ sha2 = "0.10"
 tracing = { version = "0.1", default-features = false, features = ["std", "release_max_level_debug"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "registry", "std"] }
 unicode-normalization = "0.1"
+windows = "0.62"
 windows-version = "0.1.7"
 
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+unfulfilled_lint_expectations = "warn"
+
+[workspace.lints.clippy]
+too_many_arguments = "warn"
+too_many_lines = "warn"
+cognitive_complexity = "warn"
+large_types_passed_by_value = "warn"
+undocumented_unsafe_blocks = "warn"
+dbg_macro = "deny"
+todo = "warn"
+unimplemented = "warn"
+
+[package]
+name = "mirage-prism"
+version.workspace = true
+edition.workspace = true
+description = "Mirage Prism — Standalone Rust D3D11 FFXIV 7.58 housing renderer"
+
+[features]
+# Local development A/B comparison tools (FFXIV camera read-only sync & reference PNG overlay).
+# Always disabled in default `--release` builds (`cargo build --release`).
+debug-compare = []
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+egui.workspace = true
+ffxiv-render-core = { path = "crates/ffxiv-render-core" }
+glam.workspace = true
+half.workspace = true
+libsqlite3-sys.workspace = true
+physis.workspace = true
+png.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+unicode-normalization.workspace = true
+windows-version.workspace = true
+
 [dependencies.windows]
-version = "0.62"
+workspace = true
 features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
@@ -55,20 +96,13 @@ features = [
     "Win32_UI_WindowsAndMessaging",
 ]
 
+[dev-dependencies]
+# White-box inspection hooks are compiled only for test targets; never for the default binary.
+ffxiv-render-core = { path = "crates/ffxiv-render-core", features = ["test-hooks"] }
+
 [dev-dependencies.windows]
-version = "0.62"
+workspace = true
 features = ["Win32_System_StationsAndDesktops", "Win32_Security"]
 
-[lints.rust]
-unsafe_op_in_unsafe_fn = "warn"
-unfulfilled_lint_expectations = "warn"
-
-[lints.clippy]
-too_many_arguments = "warn"
-too_many_lines = "warn"
-cognitive_complexity = "warn"
-large_types_passed_by_value = "warn"
-undocumented_unsafe_blocks = "warn"
-dbg_macro = "deny"
-todo = "warn"
-unimplemented = "warn"
+[lints]
+workspace = true

@@ -10,7 +10,7 @@ use crate::editor::document::{
     ObjectGroup, PRESET_FORMAT_TAG, PRESET_SCHEMA_VERSION, PlacedObject, PresetDocument, PresetId,
     PresetMetadata, PresetSource, Transform3D, normalize_yaw, sanitize_finite,
 };
-use crate::scene::ids::{
+use crate::housing_scene::ids::{
     ExteriorEntrance, ExteriorFixtureKind, ExteriorSurroundings, GroupId, HouseSize,
     HousingDistrict, ObjectId, ZoneScope,
 };

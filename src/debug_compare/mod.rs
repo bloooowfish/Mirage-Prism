@@ -473,7 +473,7 @@ impl DebugCompareState {
         let game_path = out_dir.join(&game_file);
         let app_path = out_dir.join(&app_file);
 
-        renderer.save_png(&app_path)?;
+        crate::screenshot::save_renderer_png(renderer, &app_path)?;
         capture::save_rgba_png(&game_path, game.width, game.height, &game.rgba)?;
 
         let (_, _, _, app_w, app_h) = renderer.present_ui_targets();

@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 use super::{MAX_UNDO_DEPTH, MERGE_WINDOW_MS};
 use crate::editor::command::EditTransaction;
 use crate::editor::selection::SelectionSnapshot;
-use crate::scene::ids::ZoneScope;
+use crate::housing_scene::ids::ZoneScope;
 
 fn index(scope: ZoneScope) -> usize {
     match scope {

@@ -9,8 +9,8 @@ use crate::editor::shell_collision::{
     ShellCollisionStatus, check_shell_fixture_collision, compute_item_collision_radius,
     plan_design_shell_snap, resolve_forced_shell_snap,
 };
+use crate::housing_scene::ids::{HouseSize, SceneOwner, ZoneScope};
 use crate::scene::collision::ShellCollisionData;
-use crate::scene::ids::{HouseSize, SceneOwner, ZoneScope};
 
 fn tri(v0: Vec3, v1: Vec3, v2: Vec3, material: u64) -> PcbTriangle {
     PcbTriangle {
@@ -93,10 +93,10 @@ fn build_exterior_yard_with_house_box() -> ShellCollisionData {
         Vec3::new(12.0, 0.0, -12.0),
         PCB_MAT_FLOOR | PCB_MAT_OBSTACLE,
     );
-    out.append_world_triangles(SceneOwner::Shell, &floor_tris);
+    out.append_world_triangles(crate::scene::OwnerTag::WORLD, &floor_tris);
     // House building solid volume covering [-4, 4] x [0, 6] x [-10, -2] with outward normals.
     out.append_analytic_box(
-        SceneOwner::Shell,
+        crate::scene::OwnerTag::WORLD,
         Mat4::IDENTITY,
         Vec3::new(-4.0, 0.0, -10.0),
         Vec3::new(4.0, 6.0, -2.0),
@@ -244,11 +244,11 @@ fn stage2_flat_floor_without_wall_clearance_only_returns_verified_positions() {
 
 #[test]
 fn stage2_last_placeable_fixture_removal_restores_original_fallback_bounds() {
-    use crate::scene::ids::FixtureSlot;
+    use crate::housing_scene::ids::FixtureSlot;
     let mut shell = ShellCollisionData::default();
-    let fixture = SceneOwner::Fixture(FixtureSlot::InteriorDoor);
+    let fixture = SceneOwner::Fixture(FixtureSlot::InteriorDoor).to_owner_tag();
     shell.append_world_triangles(
-        SceneOwner::Shell,
+        crate::scene::OwnerTag::WORLD,
         &[tri(Vec3::ZERO, Vec3::Y, Vec3::Z, PCB_MAT_OBSTACLE)],
     );
     shell.append_world_triangles(fixture, &[tri(Vec3::ZERO, Vec3::X, Vec3::Z, PCB_MAT_FLOOR)]);
@@ -269,7 +269,7 @@ fn stage2_rejected_drag_restores_floating_and_colliding_members_selection_and_pe
     use crate::editor::delta::SceneDelta;
     use crate::editor::document::{PlacedObject, Transform3D};
     use crate::editor::selection::SelectionMode;
-    use crate::scene::ids::ObjectId;
+    use crate::housing_scene::ids::ObjectId;
     use std::collections::HashSet;
 
     let mut session = EditorSession::default();
@@ -704,23 +704,24 @@ fn shell_collision_analytic_primitives_and_replace_owner() {
         Vec3::new(4.0, 0.0, -4.0),
         PCB_MAT_FLOOR | PCB_MAT_TABLETOP,
     );
-    shell.append_world_triangles(SceneOwner::Shell, &base_floor);
+    shell.append_world_triangles(crate::scene::OwnerTag::WORLD, &base_floor);
     shell.append_analytic_cylinder(
-        SceneOwner::Fixture(crate::scene::ids::FixtureSlot::InteriorDoor),
+        SceneOwner::Fixture(crate::housing_scene::ids::FixtureSlot::InteriorDoor).to_owner_tag(),
         Mat4::from_translation(Vec3::new(0.0, 1.0, 0.0)),
         0.5,
         1.0,
         PCB_MAT_OBSTACLE,
     );
     shell.append_analytic_sphere(
-        SceneOwner::Shell,
+        crate::scene::OwnerTag::WORLD,
         Mat4::from_translation(Vec3::new(2.0, 0.5, 2.0)),
         0.4,
         PCB_MAT_OBSTACLE,
     );
     shell.finalize_bounds(Vec3::new(-4.0, 0.0, -4.0), Vec3::new(4.0, 2.0, 4.0));
 
-    let door_owner = SceneOwner::Fixture(crate::scene::ids::FixtureSlot::InteriorDoor);
+    let door_owner =
+        SceneOwner::Fixture(crate::housing_scene::ids::FixtureSlot::InteriorDoor).to_owner_tag();
     assert!(
         shell
             .raycast(Vec3::new(0.0, 1.0, 2.0), Vec3::NEG_Z, 5.0, PCB_MAT_OBSTACLE)

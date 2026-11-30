@@ -2,7 +2,7 @@ use glam::Mat4;
 
 use crate::db::{FurnitureObjectData, StoredHouseExterior, StoredHouseInterior};
 use crate::editor::document::{AtmosphereSettings, PlacedObject, Transform3D};
-use crate::scene::ids::{ExteriorFixtureKind, FixtureSlot, ObjectId, ZoneScope};
+use crate::housing_scene::ids::{ExteriorFixtureKind, FixtureSlot, ObjectId, ZoneScope};
 
 /// Full build specification for a single placed item spliced in or out of `SceneGpuData`.
 #[derive(Clone, Debug, PartialEq)]

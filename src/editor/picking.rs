@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 
-use crate::scene::ids::{ObjectId, SceneOwner};
+use crate::housing_scene::ids::{ObjectId, SceneOwner};
 
 /// Triangle count strictly above which [`PickMesh`] builds a [`FlatBvh`].
 pub const BVH_TRIANGLE_THRESHOLD: usize = 256;

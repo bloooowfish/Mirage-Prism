@@ -1,4 +1,3 @@
-mod assets;
 #[cfg_attr(
     not(test),
     expect(
@@ -19,19 +18,27 @@ mod debug_compare;
     )
 )]
 mod editor;
+mod editor_overlay;
 mod game_path;
+mod housing_assets;
+mod housing_live;
+mod housing_scene;
 mod i18n;
 mod keybinds;
 mod launch;
 mod logging;
-mod renderer;
-mod scene;
+mod screenshot;
 mod settings;
 #[cfg(test)]
 mod tests;
 mod ui;
 mod window;
 
+// The rendering core lives in the workspace library crate; keep crate::{assets, diag,
+// renderer, scene} paths stable for the application modules.
+use ffxiv_render_core::{assets, diag, renderer, scene};
+
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -44,10 +51,11 @@ use crate::editor::document::{AtmosphereSettings, PresetDocument, PresetId};
 use crate::editor::makeplace::PresetInput;
 use crate::editor::repo::{PresetRepository, current_unix_seconds, resolve_presets_root};
 use crate::editor::scene_adapter::preset_from_full_estate;
+use crate::housing_scene::ids::{HouseSize, HousingDistrict};
+use crate::housing_scene::{InteriorOverrides, TableCustomOptions};
 use crate::launch::{LaunchRenderOverrides, PreviewOverrides};
-use crate::renderer::{GtaoQuality, RenderOptions, Renderer};
-use crate::scene::ids::{HouseSize, HousingDistrict};
-use crate::scene::{InteriorOverrides, Scene, TableCustomOptions};
+use crate::renderer::{GtaoQuality, RenderOptions, Renderer, RendererConfig};
+use crate::scene::Scene;
 
 fn resolve_headless_game_dir(args: &CliArgs, settings: &settings::AppSettings) -> PathBuf {
     if args.game_dir_explicit || args.game_dir.is_dir() {
@@ -79,11 +87,38 @@ fn main() -> Result<()> {
     result.map_err(logging::cli_error)
 }
 
+fn log_assets_opened(assets: &mut GameAssets, game_dir: &Path) {
+    logging::mark_stage("assets_ready");
+    if !tracing::enabled!(target: "mirage_prism::assets::sqpack", tracing::Level::INFO) {
+        return;
+    }
+    let languages = assets.available_languages();
+    let mut version = String::new();
+    let valid_version = std::fs::File::open(game_dir.join("ffxivgame.ver"))
+        .and_then(|file| file.take(65).read_to_string(&mut version))
+        .is_ok_and(|bytes| bytes < 65)
+        && !version.trim().is_empty()
+        && version
+            .trim()
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b == b'.');
+    tracing::info!(
+        target: "mirage_prism::assets::sqpack",
+        stage = "assets_ready",
+        path = %game_dir.display(),
+        game_version = valid_version.then(|| version.trim()),
+        languages = (!languages.is_empty())
+            .then(|| game_path::format_languages_summary(&languages))
+            .as_deref(),
+        "Primary game assets opened"
+    );
+}
+
 fn open_game_assets(dir: &Path) -> Result<GameAssets> {
     let mut assets = logging::operation_path("game_assets_open", dir, || {
         GameAssets::open(dir).with_context(|| format!("Opening game assets at {}", dir.display()))
     })?;
-    assets.log_opened(dir);
+    log_assets_opened(&mut assets, dir);
     Ok(assets)
 }
 
@@ -230,7 +265,7 @@ fn build_table_scene(args: &CliArgs, assets: &mut GameAssets) -> Result<Scene> {
         aquarium_water: args.aquarium_water,
         sgb_state: args.sgb_state.unwrap_or_default(),
     };
-    Scene::build_table_only(assets, args.catalog, args.stain, &custom)
+    crate::housing_scene::build_table_only(assets, args.catalog, args.stain, &custom)
 }
 
 fn prepare_headless_scene(
@@ -245,7 +280,10 @@ fn prepare_headless_scene(
         let repo = open_preset_repository(args)?;
         let doc = load_preset_from_spec(spec, &repo, assets, None)?;
         (
-            Scene::build_from_input(assets, &preview.scene_input(&doc, !args.empty_room))?,
+            crate::housing_scene::build_from_input(
+                assets,
+                &preview.scene_input(&doc, !args.empty_room),
+            )?,
             Some(doc.atmosphere),
         )
     } else {
@@ -256,7 +294,7 @@ fn prepare_headless_scene(
             door_stain: args.door_stain,
         };
         (
-            Scene::build_estate(
+            crate::housing_scene::build_estate(
                 assets,
                 db_ref,
                 args.estate_id,
@@ -299,7 +337,17 @@ fn run_headless(
     if let Some(bench_frames) = args.benchmark {
         let frames = bench_frames.max(1);
         let mut renderer = logging::operation("renderer_create", || {
-            Renderer::new(None, args.width, args.height, assets, &scene)
+            Renderer::new_with_config(
+                None,
+                args.width,
+                args.height,
+                assets,
+                &scene,
+                RendererConfig {
+                    diag: Some(&logging::AppDiagSink),
+                    ..Default::default()
+                },
+            )
         })?;
         let total_load_ms = t_start.elapsed().as_secs_f64() * 1000.0;
         print_renderer_stats(&renderer, total_load_ms);
@@ -324,7 +372,17 @@ fn run_headless(
 
     if let Some(out_png) = &args.screenshot {
         let mut renderer = logging::operation("renderer_create", || {
-            Renderer::new(None, args.width, args.height, assets, &scene)
+            Renderer::new_with_config(
+                None,
+                args.width,
+                args.height,
+                assets,
+                &scene,
+                RendererConfig {
+                    diag: Some(&logging::AppDiagSink),
+                    ..Default::default()
+                },
+            )
         })?;
         let total_load_ms = t_start.elapsed().as_secs_f64() * 1000.0;
         print_renderer_stats(&renderer, total_load_ms);
@@ -345,7 +403,9 @@ fn run_headless(
             Ok(())
         })?;
         renderer.set_synthetic_elapsed(None);
-        logging::operation_path("screenshot_write", out_png, || renderer.save_png(out_png))?;
+        logging::operation_path("screenshot_write", out_png, || {
+            screenshot::save_renderer_png(&renderer, out_png)
+        })?;
         #[cfg(any(debug_assertions, feature = "debug-compare"))]
         if let Some(adapted) = renderer.captured_adapt_lum(&options) {
             println!("[screenshot] adapt_lum_r={adapted:.7}");
@@ -372,7 +432,7 @@ fn prepare_interactive_scene(
     let scene = if args.table_only {
         build_table_scene(args, assets)?
     } else {
-        Scene::build_from_input(assets, &preview.scene_input(initial_preset, true))?
+        crate::housing_scene::build_from_input(assets, &preview.scene_input(initial_preset, true))?
     };
     let mut options = build_interactive_render_options(args, &scene, app_settings);
     let authored = if args.table_only {

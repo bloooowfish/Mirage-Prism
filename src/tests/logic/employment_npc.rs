@@ -5,10 +5,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use egui::{RawInput, Rect, TextureId, Vec2};
 
-use crate::assets::housing_npc::{
-    EmploymentNpcListTable, EmploymentNpcSubrow, ResolvedEmploymentNpcEntry, clean_race_label,
-    deterministic_idle_phase, resolve_enpc_in_list,
-};
 use crate::catalog::CatalogLoadState;
 use crate::catalog::HousingCatalog;
 use crate::catalog::employment_npc::{
@@ -22,7 +18,11 @@ use crate::editor::document::{PlacedObject, PresetDocument, PresetId, Transform3
 use crate::editor::makeplace::{decode_preset_json, encode_makeplace_json};
 use crate::editor::repo::PresetRepository;
 use crate::editor::transforms::{CoordSpace, SnapSettings};
-use crate::scene::ids::{HouseSize, HousingDistrict, ZoneScope};
+use crate::housing_assets::npc::{
+    EmploymentNpcListTable, EmploymentNpcSubrow, ResolvedEmploymentNpcEntry, clean_race_label,
+    deterministic_idle_phase, resolve_enpc_in_list,
+};
+use crate::housing_scene::ids::{HouseSize, HousingDistrict, ZoneScope};
 use crate::ui::editor::inspector_panel::{build_npc_permit_custom_data_cmd, draw_inspector_panel};
 use crate::ui::editor::{EditorUiCommand, EditorUiContext, EditorUiState};
 use crate::ui::icon_atlas::IconAtlasCache;

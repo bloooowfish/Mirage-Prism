@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use crate::assets::GameAssets;
-use crate::scene::{InteriorOverrides, Scene};
+use crate::housing_scene::InteriorOverrides;
 use crate::tests::{database::Fixture, fixtures::game_dir};
 
 #[test]
@@ -9,7 +9,7 @@ fn estate_fixture_resolves_four_indoor_cases() {
     let db = Fixture::new();
     let mut assets = GameAssets::open(game_dir()).expect("open local SqPack");
     let mut build = |id| {
-        Scene::build_estate(
+        crate::housing_scene::build_estate(
             &mut assets,
             Some(&db.0),
             id,
@@ -48,7 +48,8 @@ fn estate_fixture_resolves_four_indoor_cases() {
 #[test]
 fn outdoor_territory_override_loads_ward_environment() {
     use crate::{
-        assets::env::load_zone_environment, db::load_estate, scene::resolve_estate_territory,
+        assets::env::load_zone_environment, db::load_estate,
+        housing_scene::resolve_estate_territory,
     };
     use physis::{Platform, ReadableFile, lgb::Lgb};
     let db = Fixture::new();

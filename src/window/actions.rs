@@ -143,8 +143,8 @@ pub(super) fn apply(
             if (speed_after - speed_before).abs() > 1e-4 {
                 state.settings.camera.move_speed = speed_after;
                 let lang = state.editor.ui_state.ui_lang;
-                let is_exterior =
-                    state.editor.session.active_scope() == crate::scene::ids::ZoneScope::Exterior;
+                let is_exterior = state.editor.session.active_scope()
+                    == crate::housing_scene::ids::ZoneScope::Exterior;
                 let speed_str = format!("{speed_after:.1}");
                 let msg = if is_exterior {
                     let eff =

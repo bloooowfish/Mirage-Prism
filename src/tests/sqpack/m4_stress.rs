@@ -13,13 +13,17 @@ use crate::editor::document::{PresetId, Transform3D};
 use crate::editor::picking::PickRay;
 use crate::editor::repo::PresetRepository;
 use crate::editor::scene_adapter::{SceneInput, preset_from_full_estate};
+use crate::editor_overlay::{
+    EditorOverlayFrame, EditorOverlayRenderer, GhostPreviewSpec, GhostVisualStatus,
+    render_editor_overlay,
+};
+use crate::housing_live::HousingLiveRuntime;
+use crate::housing_live::pick_cache::PICK_CACHE_MAX_BYTES;
+use crate::housing_scene::ids::{FixtureSlot, HouseSize, ObjectId, SceneOwner, ZoneScope};
+use crate::housing_scene::resolve_shell_territory;
 use crate::renderer::camera::Camera;
-use crate::renderer::editor_overlay::{EditorOverlayFrame, GhostPreviewSpec, GhostVisualStatus};
-use crate::renderer::live_edit::pick_cache::PICK_CACHE_MAX_BYTES;
 use crate::renderer::{RenderOptions, Renderer};
 use crate::scene::Scene;
-use crate::scene::ids::{FixtureSlot, HouseSize, ObjectId, SceneOwner, ZoneScope};
-use crate::scene::resolve_shell_territory;
 use crate::tests::fixtures::{db_path, game_dir};
 use crate::window::arbitration::EditTool;
 
@@ -70,14 +74,16 @@ fn find_valid_interior_fixtures(
     assets: &mut GameAssets,
     input: &SceneInput,
 ) -> ValidInteriorFixtures {
+    let housing =
+        crate::housing_assets::HousingAssetTables::load(assets).expect("load housing asset tables");
     let find_mat = |cat: u8, avoid: u32| -> u32 {
-        let mut ids: Vec<u32> = assets
+        let mut ids: Vec<u32> = housing
             .interior_fixtures
             .iter()
             .filter(|&(&id, e)| {
                 e.category == cat
                     && e.model_key > 0
-                    && assets
+                    && housing
                         .interior_fixture_mtrl(id, cat)
                         .is_some_and(|p| assets.exists(&p))
             })
@@ -93,13 +99,13 @@ fn find_valid_interior_fixtures(
     let walls = find_mat(9, input.interior.ground_walls);
     let floor = find_mat(10, input.interior.ground_floor);
 
-    let mut chand_ids: Vec<u32> = assets
+    let mut chand_ids: Vec<u32> = housing
         .interior_fixtures
         .iter()
         .filter(|&(&id, e)| {
             e.category == 11
                 && e.model_key > 0
-                && assets
+                && housing
                     .interior_chandelier_sgb(id)
                     .is_some_and(|p| assets.exists(&p))
         })
@@ -113,7 +119,7 @@ fn find_valid_interior_fixtures(
         .or_else(|| chand_ids.into_iter().next())
         .expect("expected valid chandelier HousingInterior fixture");
 
-    let mut ext_ids: Vec<(u32, u8)> = assets
+    let mut ext_ids: Vec<(u32, u8)> = housing
         .exterior_fixtures
         .iter()
         .filter(|&(_, e)| e.category == 3 || e.category == 4)
@@ -124,9 +130,9 @@ fn find_valid_interior_fixtures(
     let mut valid_windows = Vec::new();
     let mut valid_doors = Vec::new();
     for (id, cat) in ext_ids {
-        if cat == 3 && assets.interior_window_sgb(id).is_some() {
+        if cat == 3 && housing.interior_window_sgb(assets, id).is_some() {
             valid_windows.push(id);
-        } else if cat == 4 && assets.interior_door_sgb(id).is_some() {
+        } else if cat == 4 && housing.interior_door_sgb(assets, id).is_some() {
             valid_doors.push(id);
         }
     }
@@ -153,11 +159,13 @@ fn find_valid_interior_fixtures(
 }
 
 fn collect_churn_catalog_ids(assets: &GameAssets, input: &SceneInput, scene: &Scene) -> Vec<u16> {
+    let housing =
+        crate::housing_assets::HousingAssetTables::load(assets).expect("load housing asset tables");
     let id_to_cat: HashMap<ObjectId, u16> =
         input.objects.iter().map(|o| (o.id, o.catalog_id)).collect();
     let existing: HashSet<u16> = id_to_cat.values().copied().collect();
     let is_valid_furn = |cat_id: u16| -> bool {
-        assets.furniture.get(&cat_id).is_some_and(|e| {
+        housing.furniture.get(&cat_id).is_some_and(|e| {
             e.employment_npc_list_id().is_none() && e.model_key > 0 && assets.exists(&e.sgb_path())
         })
     };
@@ -182,11 +190,19 @@ fn collect_churn_catalog_ids(assets: &GameAssets, input: &SceneInput, scene: &Sc
     };
 
     // 1. Light-bearing mansion objects -> stresses free_light_slots + omni_shadows eviction.
-    let light_owners: Vec<SceneOwner> = scene.point_lights.iter().map(|l| l.owner).collect();
+    let light_owners: Vec<SceneOwner> = scene
+        .point_lights
+        .iter()
+        .filter_map(|l| SceneOwner::from_owner_tag(l.owner))
+        .collect();
     push_from_owners(light_owners, 5);
 
     // 2. VFX-bearing mansion objects -> stresses VfxRenderer tombstones & free_parent_anims.
-    let vfx_owners: Vec<SceneOwner> = scene.vfx_instances.iter().map(|v| v.owner).collect();
+    let vfx_owners: Vec<SceneOwner> = scene
+        .vfx_instances
+        .iter()
+        .filter_map(|v| SceneOwner::from_owner_tag(v.owner))
+        .collect();
     push_from_owners(vfx_owners, 5);
 
     // 3. Animated mansion objects -> stresses animated_batch_instances swap_remove back-pointers.
@@ -194,12 +210,12 @@ fn collect_churn_catalog_ids(assets: &GameAssets, input: &SceneInput, scene: &Sc
         .draw_items
         .iter()
         .filter(|d| !d.anim_chain.is_empty() || d.object_behavior.is_some())
-        .map(|d| d.owner)
+        .filter_map(|d| SceneOwner::from_owner_tag(d.owner))
         .collect();
     push_from_owners(anim_owners, 4);
 
     // 4. Fresh catalog IDs not in estate 34000003 -> stresses free_batch_slots + GpuCache loads.
-    let mut fresh: Vec<(u16, u16)> = assets
+    let mut fresh: Vec<(u16, u16)> = housing
         .furniture
         .iter()
         .filter(|&(&cat_id, e)| {
@@ -259,25 +275,49 @@ fn build_edit_overlay(
     }
 }
 
+struct StressGpu {
+    renderer: Renderer,
+    live: HousingLiveRuntime,
+    overlay: Option<EditorOverlayRenderer>,
+}
+
+impl StressGpu {
+    fn render_overlay(
+        &mut self,
+        assets: &mut GameAssets,
+        camera: &Camera,
+        frame: &EditorOverlayFrame,
+    ) -> Result<()> {
+        render_editor_overlay(
+            &mut self.overlay,
+            &mut self.renderer,
+            self.live.housing_assets(),
+            assets,
+            camera,
+            frame,
+        )
+    }
+}
+
 fn render_with_overlay_pair(
-    renderer: &mut Renderer,
+    gpu: &mut StressGpu,
     assets: &mut GameAssets,
     camera: &Camera,
     options: RenderOptions,
     edit_frame: &EditorOverlayFrame,
 ) -> Result<()> {
-    renderer.render(camera, options)?;
-    renderer.render_editor_overlay(assets, camera, edit_frame)?;
+    gpu.renderer.render(camera, options)?;
+    gpu.render_overlay(assets, camera, edit_frame)?;
     let view_frame = EditorOverlayFrame::default();
     assert!(!view_frame.active);
-    renderer.render(camera, options)?;
-    renderer.render_editor_overlay(assets, camera, &view_frame)?;
+    gpu.renderer.render(camera, options)?;
+    gpu.render_overlay(assets, camera, &view_frame)?;
     Ok(())
 }
 
 fn ray_aimed_at_owner(renderer: &Renderer, owner: SceneOwner) -> PickRay {
     let (bmin, bmax) = renderer
-        .owner_world_aabb(owner)
+        .owner_world_aabb(owner.to_owner_tag())
         .expect("target placed object must have valid world AABB");
     let center = (bmin + bmax) * 0.5;
     let extent = (bmax - bmin).length().max(0.5);
@@ -289,7 +329,7 @@ fn ray_aimed_at_owner(renderer: &Renderer, owner: SceneOwner) -> PickRay {
 }
 
 fn run_drag_and_tier1_churn(
-    renderer: &mut Renderer,
+    gpu: &mut StressGpu,
     assets: &mut GameAssets,
     camera: &Camera,
     options: RenderOptions,
@@ -302,7 +342,8 @@ fn run_drag_and_tier1_churn(
 
     // 15 cycles of BeginDrag -> 5x SetTransform -> EndDrag with Edit & View overlay renders.
     for cycle in 0..15u32 {
-        renderer.apply_scene_deltas(
+        gpu.live.apply_scene_deltas(
+            &mut gpu.renderer,
             assets,
             &[SceneDelta::BeginDrag {
                 scope: ZoneScope::Interior,
@@ -321,7 +362,8 @@ fn run_drag_and_tier1_churn(
                 ],
                 rotation_rad: base_tf.rotation_rad + 0.05 * step as f32,
             };
-            renderer.apply_scene_deltas(
+            gpu.live.apply_scene_deltas(
+                &mut gpu.renderer,
                 assets,
                 &[SceneDelta::SetTransform {
                     scope: ZoneScope::Interior,
@@ -340,12 +382,13 @@ fn run_drag_and_tier1_churn(
                     EditTool::Move,
                     None,
                 );
-                renderer.render(camera, options)?;
-                renderer.render_editor_overlay(assets, camera, &edit_frame)?;
+                gpu.renderer.render(camera, options)?;
+                gpu.render_overlay(assets, camera, &edit_frame)?;
             }
         }
 
-        renderer.apply_scene_deltas(
+        gpu.live.apply_scene_deltas(
+            &mut gpu.renderer,
             assets,
             &[SceneDelta::EndDrag {
                 scope: ZoneScope::Interior,
@@ -367,15 +410,16 @@ fn run_drag_and_tier1_churn(
             None,
         );
         if cycle % 3 == 0 {
-            render_with_overlay_pair(renderer, assets, camera, options, &overlay)?;
+            render_with_overlay_pair(gpu, assets, camera, options, &overlay)?;
         } else {
-            renderer.render(camera, options)?;
-            renderer.render_editor_overlay(assets, camera, &overlay)?;
+            gpu.renderer.render(camera, options)?;
+            gpu.render_overlay(assets, camera, &overlay)?;
         }
     }
 
     // Restore original transform with teleport flag so object returns cleanly to mansion layout.
-    renderer.apply_scene_deltas(
+    gpu.live.apply_scene_deltas(
+        &mut gpu.renderer,
         assets,
         &[SceneDelta::SetTransform {
             scope: ZoneScope::Interior,
@@ -386,10 +430,24 @@ fn run_drag_and_tier1_churn(
         None,
     )?;
 
+    verify_stain_and_visibility_churn(gpu, assets, camera, options, target_id)
+}
+
+fn verify_stain_and_visibility_churn(
+    gpu: &mut StressGpu,
+    assets: &mut GameAssets,
+    camera: &Camera,
+    options: RenderOptions,
+    target_id: ObjectId,
+) -> Result<()> {
+    let target_owner = SceneOwner::Placed(target_id);
+    let target_tag = target_owner.to_owner_tag();
+
     // Stain dye + undye (0) parity + SetHidden toggle + pick_ray visibility verification.
-    let pre_count = renderer.owner_instance_count(target_owner);
+    let pre_count = gpu.renderer.owner_instance_count(target_tag);
     assert!(pre_count > 0);
-    renderer.apply_scene_deltas(
+    gpu.live.apply_scene_deltas(
+        &mut gpu.renderer,
         assets,
         &[
             SceneDelta::SetStain {
@@ -405,8 +463,9 @@ fn run_drag_and_tier1_churn(
         ],
         None,
     )?;
-    renderer.render(camera, options)?;
-    renderer.apply_scene_deltas(
+    gpu.renderer.render(camera, options)?;
+    gpu.live.apply_scene_deltas(
+        &mut gpu.renderer,
         assets,
         &[SceneDelta::SetStain {
             scope: ZoneScope::Interior,
@@ -415,17 +474,18 @@ fn run_drag_and_tier1_churn(
         }],
         None,
     )?;
-    renderer.render(camera, options)?;
-    assert_eq!(renderer.owner_instance_count(target_owner), pre_count);
+    gpu.renderer.render(camera, options)?;
+    assert_eq!(gpu.renderer.owner_instance_count(target_tag), pre_count);
 
-    let ray = ray_aimed_at_owner(renderer, target_owner);
-    let visible_hits = renderer.pick_ray(assets, &ray, false);
+    let ray = ray_aimed_at_owner(&gpu.renderer, target_owner);
+    let visible_hits = gpu.live.pick_ray(&gpu.renderer, assets, &ray, false);
     assert!(
         visible_hits.iter().any(|h| h.owner == target_owner),
         "visible placed object must be hit by pick_ray"
     );
 
-    renderer.apply_scene_deltas(
+    gpu.live.apply_scene_deltas(
+        &mut gpu.renderer,
         assets,
         &[SceneDelta::SetHidden {
             scope: ZoneScope::Interior,
@@ -434,14 +494,15 @@ fn run_drag_and_tier1_churn(
         }],
         None,
     )?;
-    renderer.render(camera, options)?;
-    let hidden_hits = renderer.pick_ray(assets, &ray, false);
+    gpu.renderer.render(camera, options)?;
+    let hidden_hits = gpu.live.pick_ray(&gpu.renderer, assets, &ray, false);
     assert!(
         hidden_hits.iter().all(|h| h.owner != target_owner),
         "hidden placed object must not be hit by pick_ray"
     );
 
-    renderer.apply_scene_deltas(
+    gpu.live.apply_scene_deltas(
+        &mut gpu.renderer,
         assets,
         &[SceneDelta::SetHidden {
             scope: ZoneScope::Interior,
@@ -450,8 +511,8 @@ fn run_drag_and_tier1_churn(
         }],
         None,
     )?;
-    renderer.render(camera, options)?;
-    let restored_hits = renderer.pick_ray(assets, &ray, false);
+    gpu.renderer.render(camera, options)?;
+    let restored_hits = gpu.live.pick_ray(&gpu.renderer, assets, &ray, false);
     assert!(
         restored_hits.iter().any(|h| h.owner == target_owner),
         "unhidden placed object must be hit by pick_ray again"
@@ -460,7 +521,7 @@ fn run_drag_and_tier1_churn(
 }
 
 fn run_tier2_add_replace_remove_churn(
-    renderer: &mut Renderer,
+    gpu: &mut StressGpu,
     assets: &mut GameAssets,
     camera: &Camera,
     options: RenderOptions,
@@ -473,6 +534,7 @@ fn run_tier2_add_replace_remove_churn(
     for cycle in 0..20usize {
         let temp_id = ObjectId::new(100_000 + cycle as u64).expect("non-zero ObjectId");
         let temp_owner = SceneOwner::Placed(temp_id);
+        let temp_tag = temp_owner.to_owner_tag();
         let cat_a = catalog_ids[cycle % catalog_ids.len()];
         let cat_b = catalog_ids[(cycle + 1) % catalog_ids.len()];
         let pos = Vec3::new(
@@ -497,20 +559,21 @@ fn run_tier2_add_replace_remove_churn(
             vfx_disabled: false,
         };
 
-        renderer.apply_scene_deltas(
+        gpu.live.apply_scene_deltas(
+            &mut gpu.renderer,
             assets,
             &[SceneDelta::AddObject(Box::new(base_spec.clone()))],
             None,
         )?;
-        let added_count = renderer.owner_instance_count(temp_owner);
+        let added_count = gpu.renderer.owner_instance_count(temp_tag);
         if added_count > 0 {
             verified_non_empty += 1;
-            let ray = ray_aimed_at_owner(renderer, temp_owner);
-            let _ = renderer.pick_ray(assets, &ray, false);
+            let ray = ray_aimed_at_owner(&gpu.renderer, temp_owner);
+            let _ = gpu.live.pick_ray(&gpu.renderer, assets, &ray, false);
             assert!(
-                renderer.pick_cache_bytes() <= PICK_CACHE_MAX_BYTES,
+                gpu.live.pick_cache_bytes() <= PICK_CACHE_MAX_BYTES,
                 "PickMeshCache exceeded 16 MiB cap: {}",
-                renderer.pick_cache_bytes()
+                gpu.live.pick_cache_bytes()
             );
         }
 
@@ -522,8 +585,8 @@ fn run_tier2_add_replace_remove_churn(
             EditTool::Move,
             Some(cat_b),
         );
-        renderer.render(camera, options)?;
-        renderer.render_editor_overlay(assets, camera, &edit_frame)?;
+        gpu.renderer.render(camera, options)?;
+        gpu.render_overlay(assets, camera, &edit_frame)?;
 
         // ReplaceObject toggling sgb_state (0 -> 1) + stain + alternate catalog model.
         let replace_spec = ObjectBuildSpec {
@@ -532,15 +595,17 @@ fn run_tier2_add_replace_remove_churn(
             sgb_state: 1,
             ..base_spec
         };
-        renderer.apply_scene_deltas(
+        gpu.live.apply_scene_deltas(
+            &mut gpu.renderer,
             assets,
             &[SceneDelta::ReplaceObject(Box::new(replace_spec))],
             None,
         )?;
-        renderer.render(camera, options)?;
+        gpu.renderer.render(camera, options)?;
 
         // RemoveObject -> must release instances/lights/VFX tombstones with zero handle leak.
-        renderer.apply_scene_deltas(
+        gpu.live.apply_scene_deltas(
+            &mut gpu.renderer,
             assets,
             &[SceneDelta::RemoveObject {
                 scope: ZoneScope::Interior,
@@ -549,18 +614,18 @@ fn run_tier2_add_replace_remove_churn(
             None,
         )?;
         assert_eq!(
-            renderer.owner_instance_count(temp_owner),
+            gpu.renderer.owner_instance_count(temp_tag),
             0,
             "removed temp object {temp_id:?} must have 0 instances"
         );
         assert!(
-            renderer.owner_world_aabb(temp_owner).is_none(),
+            gpu.renderer.owner_world_aabb(temp_tag).is_none(),
             "removed temp object {temp_id:?} must not leave a stale handle AABB"
         );
         if cycle % 4 == 0 {
             let view_frame = EditorOverlayFrame::default();
-            renderer.render(camera, options)?;
-            renderer.render_editor_overlay(assets, camera, &view_frame)?;
+            gpu.renderer.render(camera, options)?;
+            gpu.render_overlay(assets, camera, &view_frame)?;
         }
         temp_ids.push(temp_id);
     }
@@ -570,21 +635,15 @@ fn run_tier2_add_replace_remove_churn(
         "expected most churned catalog items to splice non-empty geometry, got {verified_non_empty}/20"
     );
     for temp_id in temp_ids {
-        assert_eq!(
-            renderer.owner_instance_count(SceneOwner::Placed(temp_id)),
-            0
-        );
-        assert!(
-            renderer
-                .owner_world_aabb(SceneOwner::Placed(temp_id))
-                .is_none()
-        );
+        let tag = SceneOwner::Placed(temp_id).to_owner_tag();
+        assert_eq!(gpu.renderer.owner_instance_count(tag), 0);
+        assert!(gpu.renderer.owner_world_aabb(tag).is_none());
     }
     Ok(())
 }
 
 fn run_tier3_fixtures_and_renovation_rebuild(
-    renderer: &mut Renderer,
+    gpu: &mut StressGpu,
     assets: &mut GameAssets,
     camera: &Camera,
     options: RenderOptions,
@@ -593,7 +652,8 @@ fn run_tier3_fixtures_and_renovation_rebuild(
     sample_id: ObjectId,
 ) -> Result<()> {
     // Tier 3 hot-swaps: GroundWalls, GroundFloor, GroundChandelier, InteriorWindow, InteriorDoor.
-    renderer.apply_scene_deltas(
+    gpu.live.apply_scene_deltas(
+        &mut gpu.renderer,
         assets,
         &[
             SceneDelta::SetFixtureStyle {
@@ -640,7 +700,7 @@ fn run_tier3_fixtures_and_renovation_rebuild(
         EditTool::Select,
         None,
     );
-    render_with_overlay_pair(renderer, assets, camera, options, &overlay)?;
+    render_with_overlay_pair(gpu, assets, camera, options, &overlay)?;
 
     // Tier 3 RebuildShell: switch renovation to a different Large interior territory, then restore.
     let alt_renovation = if initial_input.territory_id == 344 {
@@ -654,35 +714,38 @@ fn run_tier3_fixtures_and_renovation_rebuild(
         None,
         ZoneScope::Interior,
         HouseSize::Large,
-        crate::scene::ids::HousingDistrict::LavenderBeds,
+        crate::housing_scene::ids::HousingDistrict::LavenderBeds,
         alt_renovation,
     );
     assert_ne!(switched_input.territory_id, initial_input.territory_id);
 
-    renderer.apply_scene_deltas(
+    let sample_tag = SceneOwner::Placed(sample_id).to_owner_tag();
+    gpu.live.apply_scene_deltas(
+        &mut gpu.renderer,
         assets,
         &[SceneDelta::RebuildShell {
             reason: ShellRebuildReason::RenovationChanged,
         }],
         Some(&switched_input),
     )?;
-    render_with_overlay_pair(renderer, assets, camera, options, &overlay)?;
+    render_with_overlay_pair(gpu, assets, camera, options, &overlay)?;
     assert!(
-        renderer.owner_instance_count(SceneOwner::Placed(sample_id)) > 0,
+        gpu.renderer.owner_instance_count(sample_tag) > 0,
         "placed mansion object must survive renovation RebuildShell"
     );
 
     // Restore original mansion renovation shell.
-    renderer.apply_scene_deltas(
+    gpu.live.apply_scene_deltas(
+        &mut gpu.renderer,
         assets,
         &[SceneDelta::RebuildShell {
             reason: ShellRebuildReason::RenovationChanged,
         }],
         Some(initial_input),
     )?;
-    render_with_overlay_pair(renderer, assets, camera, options, &overlay)?;
+    render_with_overlay_pair(gpu, assets, camera, options, &overlay)?;
     assert!(
-        renderer.owner_instance_count(SceneOwner::Placed(sample_id)) > 0,
+        gpu.renderer.owner_instance_count(sample_tag) > 0,
         "placed mansion object must survive restore RebuildShell"
     );
     Ok(())
@@ -696,15 +759,20 @@ fn select_drag_targets(
     let rich_owners: HashSet<SceneOwner> = scene
         .point_lights
         .iter()
-        .map(|l| l.owner)
-        .chain(scene.vfx_instances.iter().map(|v| v.owner))
+        .filter_map(|l| SceneOwner::from_owner_tag(l.owner))
+        .chain(
+            scene
+                .vfx_instances
+                .iter()
+                .filter_map(|v| SceneOwner::from_owner_tag(v.owner)),
+        )
         .collect();
     let mut indexed_objs: Vec<(bool, ObjectId, Transform3D)> = input
         .objects
         .iter()
         .filter(|o| {
-            let owner = SceneOwner::Placed(o.id);
-            renderer.owner_instance_count(owner) > 0 && renderer.owner_world_aabb(owner).is_some()
+            let tag = SceneOwner::Placed(o.id).to_owner_tag();
+            renderer.owner_instance_count(tag) > 0 && renderer.owner_world_aabb(tag).is_some()
         })
         .map(|o| {
             (
@@ -770,13 +838,20 @@ fn sqpack_m4_595_object_mansion_live_edit_stress_and_stability() -> Result<()> {
     assets.drop_excel_reader();
 
     let initial_input = SceneInput::from_preset(&reloaded);
-    let scene = Scene::build_from_input(&mut assets, &initial_input)?;
+    let scene = crate::housing_scene::build_from_input(&mut assets, &initial_input)?;
     let churn_catalogs = collect_churn_catalog_ids(&assets, &initial_input, &scene);
-    let mut renderer =
+    let live = HousingLiveRuntime::new(&assets, &scene)?;
+    let renderer =
         Renderer::new_interactive(None, STRESS_WIDTH, STRESS_HEIGHT, &mut assets, &scene)?;
-    assert!(renderer.is_live_edit_enabled());
+    assert!(renderer.is_dynamic_scene_enabled());
+    let mut gpu = StressGpu {
+        renderer,
+        live,
+        overlay: None,
+    };
 
-    let (target_id, target_tf, hover_id) = select_drag_targets(&renderer, &initial_input, &scene);
+    let (target_id, target_tf, hover_id) =
+        select_drag_targets(&gpu.renderer, &initial_input, &scene);
     let options = RenderOptions {
         is_indoor: true,
         light_level: initial_input.light_level,
@@ -785,11 +860,11 @@ fn sqpack_m4_595_object_mansion_live_edit_stress_and_stability() -> Result<()> {
         ..RenderOptions::default()
     };
     let camera = Camera::look_at(Vec3::new(0.0, 3.2, 8.5), Vec3::new(0.0, 1.0, 0.0));
-    renderer.render(&camera, options)?;
+    gpu.renderer.render(&camera, options)?;
 
     // 3. Tier 1 drag/transform/stain/hidden churn + Edit/View overlay passes.
     run_drag_and_tier1_churn(
-        &mut renderer,
+        &mut gpu,
         &mut assets,
         &camera,
         options,
@@ -800,7 +875,7 @@ fn sqpack_m4_595_object_mansion_live_edit_stress_and_stability() -> Result<()> {
 
     // 4. Tier 2 Add/Replace(sgb_state)/Remove churn across 20 cycles (lights + VFX + anim + fresh).
     run_tier2_add_replace_remove_churn(
-        &mut renderer,
+        &mut gpu,
         &mut assets,
         &camera,
         options,
@@ -809,7 +884,7 @@ fn sqpack_m4_595_object_mansion_live_edit_stress_and_stability() -> Result<()> {
     )?;
 
     // Exercise live overlay + target resize mid-session.
-    renderer.resize(320, 180)?;
+    gpu.renderer.resize(320, 180)?;
     let resize_overlay = build_edit_overlay(
         &camera,
         SceneOwner::Placed(target_id),
@@ -818,19 +893,13 @@ fn sqpack_m4_595_object_mansion_live_edit_stress_and_stability() -> Result<()> {
         EditTool::Move,
         None,
     );
-    render_with_overlay_pair(
-        &mut renderer,
-        &mut assets,
-        &camera,
-        options,
-        &resize_overlay,
-    )?;
-    renderer.resize(STRESS_WIDTH, STRESS_HEIGHT)?;
+    render_with_overlay_pair(&mut gpu, &mut assets, &camera, options, &resize_overlay)?;
+    gpu.renderer.resize(STRESS_WIDTH, STRESS_HEIGHT)?;
 
     // 5. Tier 3 all 5 interior fixture hot-swaps + renovation RebuildShell switch & restore.
     let valid_fixtures = find_valid_interior_fixtures(&mut assets, &initial_input);
     run_tier3_fixtures_and_renovation_rebuild(
-        &mut renderer,
+        &mut gpu,
         &mut assets,
         &camera,
         options,
@@ -840,8 +909,10 @@ fn sqpack_m4_595_object_mansion_live_edit_stress_and_stability() -> Result<()> {
     )?;
 
     // 6. Final pick_ray hit check + PickMeshCache cap + GPU synchronization.
-    let final_ray = ray_aimed_at_owner(&renderer, SceneOwner::Placed(target_id));
-    let final_hits = renderer.pick_ray(&mut assets, &final_ray, false);
+    let final_ray = ray_aimed_at_owner(&gpu.renderer, SceneOwner::Placed(target_id));
+    let final_hits = gpu
+        .live
+        .pick_ray(&gpu.renderer, &mut assets, &final_ray, false);
     assert!(
         final_hits
             .iter()
@@ -849,10 +920,10 @@ fn sqpack_m4_595_object_mansion_live_edit_stress_and_stability() -> Result<()> {
         "final pick_ray must hit surviving mansion object after full stress suite; got {final_hits:?}"
     );
     assert!(
-        renderer.pick_cache_bytes() > 0 && renderer.pick_cache_bytes() <= PICK_CACHE_MAX_BYTES,
+        gpu.live.pick_cache_bytes() > 0 && gpu.live.pick_cache_bytes() <= PICK_CACHE_MAX_BYTES,
         "PickMeshCache must remain populated within 16 MiB cap: {}",
-        renderer.pick_cache_bytes()
+        gpu.live.pick_cache_bytes()
     );
-    renderer.finish_gpu()?;
+    gpu.renderer.finish_gpu()?;
     Ok(())
 }

@@ -4,40 +4,19 @@ use crate::assets::GameAssets;
 use crate::editor::delta::{ObjectBuildSpec, SceneDelta};
 use crate::editor::document::{PlacedObject, PresetDocument, Transform3D};
 use crate::editor::scene_adapter::SceneInput;
+use crate::housing_live::HousingLiveRuntime;
+use crate::housing_scene::ids::{HouseSize, SceneOwner, ZoneScope};
 use crate::renderer::Renderer;
-use crate::scene::Scene;
-use crate::scene::ids::{HouseSize, SceneOwner, ZoneScope};
 use crate::tests::fixtures::game_dir;
 
 fn owner_effects(renderer: &Renderer, owner: SceneOwner) -> (Vec<f32>, [usize; 4]) {
-    let lights = renderer
-        .scene_gpu
-        .scene_lights
-        .iter()
-        .filter(|l| l.owner == owner)
-        .map(|l| l.position.y)
-        .collect();
-    let vfx = &renderer.vfx;
-    (
-        lights,
-        [
-            vfx.parent_anims
-                .iter()
-                .filter(|p| p.alive && p.owner == owner)
-                .count(),
-            vfx.model_draws.iter().filter(|d| d.owner == owner).count(),
-            vfx.quad_emitters
-                .iter()
-                .filter(|d| d.owner == owner)
-                .count(),
-            vfx.decal_draws.iter().filter(|d| d.owner == owner).count(),
-        ],
-    )
+    renderer.owner_effect_snapshot(owner.to_owner_tag())
 }
 
 fn compare_appearance_edit(
     assets: &mut GameAssets,
     renderer: &mut Renderer,
+    live: &mut HousingLiveRuntime,
     doc: &PresetDocument,
 ) -> Result<()> {
     use crate::editor::EditorSession;
@@ -60,8 +39,11 @@ fn compare_appearance_edit(
         vec![op],
     )?;
     assert!(matches!(deltas.as_slice(), [SceneDelta::ReplaceObject(_)]));
-    renderer.apply_scene_deltas(assets, &deltas, None)?;
-    let scene = Scene::build_from_input(assets, &SceneInput::from_preset(&session.document))?;
+    live.apply_scene_deltas(renderer, assets, &deltas, None)?;
+    let scene = crate::housing_scene::build_from_input(
+        assets,
+        &SceneInput::from_preset(&session.document),
+    )?;
     let fresh = Renderer::new_interactive(None, 80, 48, assets, &scene)?;
     let owner = SceneOwner::Placed(row.id);
     let (after, slots) = owner_effects(renderer, owner);
@@ -76,7 +58,7 @@ fn compare_appearance_edit(
     );
     fresh.finish_gpu()?;
     let restored = session.undo()?;
-    renderer.apply_scene_deltas(assets, &restored, None)
+    live.apply_scene_deltas(renderer, assets, &restored, None)
 }
 
 #[test]
@@ -103,7 +85,8 @@ fn stage3_retained_low_effects_follow_the_next_animation_frame() -> Result<()> {
         },
         ..Default::default()
     });
-    let mut scene = Scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
+    let mut scene =
+        crate::housing_scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
     let track = AnimChainStep {
         base_pos: [0.0; 3],
         base_rot: [0.0; 3],
@@ -132,17 +115,18 @@ fn stage3_retained_low_effects_follow_the_next_animation_frame() -> Result<()> {
         visibility: None,
         vfx_active: None,
     };
+    let tag = owner.to_owner_tag();
     let light = scene
         .point_lights
         .iter_mut()
-        .find(|l| l.owner == owner)
+        .find(|l| l.owner == tag)
         .expect("low light retained");
     light.anim_chain = vec![track.clone()];
     light.root_world = light.world;
     let vfx = scene
         .vfx_instances
         .iter_mut()
-        .find(|v| v.owner == owner)
+        .find(|v| v.owner == tag)
         .expect("low VFX retained");
     vfx.anim_chain = vec![track];
     vfx.root_world = vfx.world;
@@ -152,53 +136,23 @@ fn stage3_retained_low_effects_follow_the_next_animation_frame() -> Result<()> {
         ..Default::default()
     };
     for (time, below) in [(0.0, true), (1.0, false)] {
-        renderer
-            .scene_gpu
-            .update_animated_instances(time, false, options);
-        renderer.vfx.update_animated_transforms(time, 12.0, true);
-        let light = renderer
-            .scene_gpu
-            .scene_lights
-            .iter()
-            .find(|l| l.owner == owner)
-            .unwrap();
-        let parent = renderer
-            .vfx
-            .parent_anims
-            .iter()
-            .find(|p| p.owner == owner && p.alive)
-            .unwrap();
-        assert_eq!(light.position.y < -12.0, below);
-        assert_eq!(parent.cur_eff_world.w_axis.y < -12.0, below);
+        renderer.step_animated_effects_for_test(time, options);
+        let state = renderer.owner_first_effect_state(tag);
+        assert_eq!(state.light_y < -12.0, below);
+        assert_eq!(state.vfx_y < -12.0, below);
     }
-    let light_idx = renderer
-        .scene_gpu
-        .scene_lights
-        .iter()
-        .position(|l| l.owner == owner)
-        .unwrap();
-    let parent_idx = renderer
-        .vfx
-        .parent_anims
-        .iter()
-        .position(|p| p.owner == owner && p.alive)
-        .unwrap();
-    let light_root = renderer.scene_gpu.scene_lights[light_idx].root_world;
-    let effect_root = renderer.vfx.parent_anims[parent_idx].root_world;
+    let (light_root, effect_root) = renderer.owner_first_effect_roots(tag);
     for (time, valid) in [(2.0, false), (3.0, true)] {
         let invalid = glam::Mat4::from_cols_array(&[f32::NAN; 16]);
-        renderer.scene_gpu.scene_lights[light_idx].root_world =
-            if valid { light_root } else { invalid };
-        renderer.vfx.parent_anims[parent_idx].root_world =
-            if valid { effect_root } else { invalid };
-        renderer
-            .scene_gpu
-            .update_animated_instances(time, false, options);
-        renderer.vfx.update_animated_transforms(time, 12.0, true);
-        let light = &renderer.scene_gpu.scene_lights[light_idx];
-        let parent = &renderer.vfx.parent_anims[parent_idx];
-        assert!(light.world.is_finite() && parent.cur_eff_world.is_finite());
-        assert_eq!((light.visible, parent.visible), (valid, valid));
+        renderer.set_owner_first_effect_roots(
+            tag,
+            if valid { light_root } else { invalid },
+            if valid { effect_root } else { invalid },
+        );
+        renderer.step_animated_effects_for_test(time, options);
+        let state = renderer.owner_first_effect_state(tag);
+        assert!(state.light_finite && state.vfx_finite);
+        assert_eq!((state.light_visible, state.vfx_visible), (valid, valid));
     }
     renderer.finish_gpu()
 }
@@ -214,7 +168,9 @@ fn stage3_move_replace_spawn_and_full_build_preserve_owner_effects_at_depth() ->
     let mut doc = PresetDocument::default();
     doc.shell.size = HouseSize::Small;
     doc.shell.territory_override = Some(342);
-    let mut scene = Scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
+    let mut scene =
+        crate::housing_scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
+    let mut live = HousingLiveRuntime::new(&assets, &scene)?;
     let mut renderer = Renderer::new_interactive(None, 80, 48, &mut assets, &scene)?;
     for catalog_id in [766, 1194, 111] {
         let id = doc.allocate_object_id();
@@ -225,7 +181,8 @@ fn stage3_move_replace_spawn_and_full_build_preserve_owner_effects_at_depth() ->
         };
         let mut spec = ObjectBuildSpec::from_placed(ZoneScope::Interior, &obj);
         let owner = SceneOwner::Placed(id);
-        renderer.apply_scene_deltas(
+        live.apply_scene_deltas(
+            &mut renderer,
             &mut assets,
             &[SceneDelta::AddObject(Box::new(spec.clone()))],
             None,
@@ -241,7 +198,8 @@ fn stage3_move_replace_spawn_and_full_build_preserve_owner_effects_at_depth() ->
                 pos: [0.0, y, 0.0],
                 rotation_rad: 0.0,
             };
-            renderer.apply_scene_deltas(
+            live.apply_scene_deltas(
+                &mut renderer,
                 &mut assets,
                 &[
                     SceneDelta::SetTransform {
@@ -278,7 +236,7 @@ fn stage3_move_replace_spawn_and_full_build_preserve_owner_effects_at_depth() ->
                     SceneDelta::AddObject(Box::new(spec.clone())),
                 ],
             ] {
-                renderer.apply_scene_deltas(&mut assets, &deltas, None)?;
+                live.apply_scene_deltas(&mut renderer, &mut assets, &deltas, None)?;
                 let (lights, next_slots) = owner_effects(&renderer, owner);
                 assert_eq!(next_slots, slots, "VFX rebuild {catalog_id} at {y}");
                 assert_eq!(
@@ -292,7 +250,10 @@ fn stage3_move_replace_spawn_and_full_build_preserve_owner_effects_at_depth() ->
                 transform,
                 ..obj.clone()
             }];
-            scene = Scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
+            scene = crate::housing_scene::build_from_input(
+                &mut assets,
+                &SceneInput::from_preset(&doc),
+            )?;
             let fresh = Renderer::new_interactive(None, 80, 48, &mut assets, &scene)?;
             let (fresh_lights, fresh_slots) = owner_effects(&fresh, owner);
             assert_eq!(fresh_lights.len(), moved.len());
@@ -304,9 +265,10 @@ fn stage3_move_replace_spawn_and_full_build_preserve_owner_effects_at_depth() ->
             );
             assert_eq!(fresh_slots, slots);
             fresh.finish_gpu()?;
-            compare_appearance_edit(&mut assets, &mut renderer, &doc)?;
+            compare_appearance_edit(&mut assets, &mut renderer, &mut live, &doc)?;
         }
-        renderer.apply_scene_deltas(
+        live.apply_scene_deltas(
+            &mut renderer,
             &mut assets,
             &[SceneDelta::RemoveObject {
                 scope: ZoneScope::Interior,

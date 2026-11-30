@@ -11,12 +11,16 @@ use crate::editor::delta::{ObjectBuildSpec, SceneDelta};
 use crate::editor::document::{PlacedObject, PresetDocument, Transform3D};
 use crate::editor::picking::PickRay;
 use crate::editor::scene_adapter::SceneInput;
+use crate::editor_overlay::{
+    EditorOverlayFrame, EditorOverlayRenderer, GhostPreviewSpec, GhostVisualStatus,
+    render_editor_overlay,
+};
+use crate::housing_live::HousingLiveRuntime;
+use crate::housing_scene::ids::{HouseSize, ObjectId, SceneOwner, ZoneScope};
 use crate::renderer::camera::Camera;
-use crate::renderer::editor_overlay::{EditorOverlayFrame, GhostPreviewSpec, GhostVisualStatus};
 use crate::renderer::{RenderOptions, Renderer};
 use crate::scene::character::ghost_mesh::bake_character_ghost_mesh;
-use crate::scene::ids::{HouseSize, ObjectId, SceneOwner, ZoneScope};
-use crate::scene::{LightFalloffType, Scene, SceneLight, SceneLightShape};
+use crate::scene::{LightFalloffType, OwnerTag, SceneLight, SceneLightShape};
 use crate::tests::fixtures::game_dir;
 
 const FRAME_W: u32 = 768;
@@ -62,7 +66,7 @@ fn make_fill_light(pos: Vec3, intensity: f32, range: f32) -> SceneLight {
         specular_enabled: true,
         bg_shadow_enabled: true,
         from_furniture: true,
-        owner: SceneOwner::Shell,
+        owner: OwnerTag::WORLD,
         owner_furniture_id: None,
         is_chandelier: false,
         base_visible: true,
@@ -120,7 +124,7 @@ fn render_and_save(
 ) -> Vec<u8> {
     renderer.render(camera, options).expect("render m4 frame");
     renderer.finish_gpu().expect("finish_gpu");
-    renderer.save_png(png_path).expect("save m4 png");
+    crate::screenshot::save_renderer_png(renderer, png_path).expect("save m4 png");
     read_png_rgba(png_path)
 }
 
@@ -141,16 +145,23 @@ fn count_diff_pixels(a: &[u8], b: &[u8], x_range: std::ops::Range<usize>, thresh
     changed
 }
 
+struct M4Gpu {
+    renderer: Renderer,
+    live: HousingLiveRuntime,
+    overlay: Option<EditorOverlayRenderer>,
+}
+
 fn verify_picking_and_marquee(
-    renderer: &mut Renderer,
+    gpu: &mut M4Gpu,
     assets: &mut GameAssets,
     camera: &Camera,
     ids: &[ObjectId],
 ) {
     for &id in ids {
         let owner = SceneOwner::Placed(id);
-        let (bmin, bmax) = renderer
-            .owner_world_aabb(owner)
+        let (bmin, bmax) = gpu
+            .renderer
+            .owner_world_aabb(owner.to_owner_tag())
             .expect("NPC has valid world_aabb");
         assert!(bmin.is_finite() && bmax.is_finite() && bmax.y > bmin.y + 0.25);
         let center = (bmin + bmax) * 0.5;
@@ -158,13 +169,17 @@ fn verify_picking_and_marquee(
             origin: Vec3::new(center.x, center.y, center.z + 3.5),
             dir: Vec3::NEG_Z,
         };
-        let pick = renderer.pick_viewport_ray(assets, &ray, true);
+        let pick = gpu
+            .live
+            .pick_viewport_ray(&gpu.renderer, assets, &ray, true);
         assert_eq!(
             pick.placed_hits.first().map(|h| h.owner),
             Some(owner),
             "pick_viewport_ray must hit NPC {id:?} at center {center:?}"
         );
-        let hidden_pick = renderer.pick_viewport_ray(assets, &ray, false);
+        let hidden_pick = gpu
+            .live
+            .pick_viewport_ray(&gpu.renderer, assets, &ray, false);
         assert!(
             hidden_pick.placed_hits.is_empty(),
             "show_furniture=false must skip NPC picking"
@@ -173,7 +188,8 @@ fn verify_picking_and_marquee(
 
     let aspect = (FRAME_W as f32) / (FRAME_H as f32);
     let vp = camera.projection_matrix(aspect) * camera.view_matrix();
-    let selected = renderer.marquee_select(
+    let selected = gpu.live.marquee_select(
+        &mut gpu.renderer,
         vp,
         [0.0, 0.0],
         [FRAME_W as f32, FRAME_H as f32],
@@ -189,12 +205,13 @@ fn verify_picking_and_marquee(
 }
 
 fn verify_tier1_transform_and_hidden(
-    renderer: &mut Renderer,
+    gpu: &mut M4Gpu,
     assets: &mut GameAssets,
     id: ObjectId,
     orig_pos: [f32; 3],
 ) {
     let owner = SceneOwner::Placed(id);
+    let tag = owner.to_owner_tag();
     let moved_pos = [orig_pos[0] + 0.15, orig_pos[1] + 0.25, orig_pos[2] + 0.90];
     let delta_move = SceneDelta::SetTransform {
         scope: ZoneScope::Interior,
@@ -206,8 +223,8 @@ fn verify_tier1_transform_and_hidden(
         teleport: true,
     };
     let t0 = Instant::now();
-    renderer
-        .apply_scene_deltas(assets, &[delta_move], None)
+    gpu.live
+        .apply_scene_deltas(&mut gpu.renderer, assets, &[delta_move], None)
         .expect("Tier-1 SetTransform on NPC");
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     assert!(
@@ -215,7 +232,10 @@ fn verify_tier1_transform_and_hidden(
         "Tier-1 NPC SetTransform took {elapsed_ms:.3}ms (budget < 5ms)"
     );
 
-    let (bmin, bmax) = renderer.owner_world_aabb(owner).expect("moved NPC bounds");
+    let (bmin, bmax) = gpu
+        .renderer
+        .owner_world_aabb(tag)
+        .expect("moved NPC bounds");
     let center = (bmin + bmax) * 0.5;
     assert!(
         (center.z - moved_pos[2]).abs() < 0.35 && (bmin.y - moved_pos[1]).abs() < 0.5,
@@ -225,7 +245,9 @@ fn verify_tier1_transform_and_hidden(
         origin: Vec3::new(center.x, center.y, center.z + 2.5),
         dir: Vec3::NEG_Z,
     };
-    let pick_new = renderer.pick_viewport_ray(assets, &ray_new, true);
+    let pick_new = gpu
+        .live
+        .pick_viewport_ray(&gpu.renderer, assets, &ray_new, true);
     assert_eq!(
         pick_new.placed_hits.first().map(|h| h.owner),
         Some(owner),
@@ -233,8 +255,9 @@ fn verify_tier1_transform_and_hidden(
     );
 
     // Tier-1 SetHidden hides NPC from picking, then unhiding restores it.
-    renderer
+    gpu.live
         .apply_scene_deltas(
+            &mut gpu.renderer,
             assets,
             &[SceneDelta::SetHidden {
                 scope: ZoneScope::Interior,
@@ -244,14 +267,17 @@ fn verify_tier1_transform_and_hidden(
             None,
         )
         .expect("Tier-1 SetHidden(true)");
-    let pick_hidden = renderer.pick_viewport_ray(assets, &ray_new, true);
+    let pick_hidden = gpu
+        .live
+        .pick_viewport_ray(&gpu.renderer, assets, &ray_new, true);
     assert!(
         !pick_hidden.placed_hits.iter().any(|h| h.owner == owner),
         "hidden NPC must not be pickable"
     );
 
-    renderer
+    gpu.live
         .apply_scene_deltas(
+            &mut gpu.renderer,
             assets,
             &[
                 SceneDelta::SetHidden {
@@ -275,14 +301,30 @@ fn verify_tier1_transform_and_hidden(
 }
 
 fn verify_ghost_and_collision_radius(
-    renderer: &mut Renderer,
+    gpu: &mut M4Gpu,
     assets: &mut GameAssets,
     camera: &Camera,
     options: RenderOptions,
     mat_spec: &CharacterSpawnSpecAlias,
 ) {
-    let (verts, indices) = renderer
-        .inspect_ghost_baked_mesh_counts(assets, ZoneScope::Interior, 243)
+    if gpu.overlay.is_none() {
+        let (device, _, _, width, height) = gpu.renderer.present_ui_targets();
+        gpu.overlay = Some(
+            EditorOverlayRenderer::new(device, width, height)
+                .expect("create overlay renderer for M4 ghost test"),
+        );
+    }
+    let (verts, indices) = gpu
+        .overlay
+        .as_mut()
+        .expect("overlay initialized")
+        .inspect_ghost_baked_mesh_counts(
+            &mut gpu.renderer,
+            gpu.live.housing_assets(),
+            assets,
+            ZoneScope::Interior,
+            243,
+        )
         .expect("ghost mesh inspection")
         .expect("cat=243 permit must produce a baked ghost mesh");
     assert!(
@@ -290,7 +332,12 @@ fn verify_ghost_and_collision_radius(
         "unexpected ghost mesh counts for cat=243: verts={verts}, indices={indices}"
     );
 
-    let radius = renderer.resolve_catalog_collision_radius(assets, ZoneScope::Interior, 243);
+    let radius = gpu.live.resolve_catalog_collision_radius(
+        &mut gpu.renderer,
+        assets,
+        ZoneScope::Interior,
+        243,
+    );
     let expected = bake_character_ghost_mesh(assets, &mat_spec.appearance)
         .expect("bake cat=243 ghost mesh")
         .bounds
@@ -312,19 +359,25 @@ fn verify_ghost_and_collision_radius(
         }],
         ..EditorOverlayFrame::default()
     };
-    renderer
+    gpu.renderer
         .render(camera, options)
         .expect("render frame before NPC placement ghost");
-    renderer
-        .render_editor_overlay(assets, camera, &overlay)
-        .expect("render NPC placement ghost overlay");
-    renderer.finish_gpu().expect("finish_gpu after ghost");
+    render_editor_overlay(
+        &mut gpu.overlay,
+        &mut gpu.renderer,
+        gpu.live.housing_assets(),
+        assets,
+        camera,
+        &overlay,
+    )
+    .expect("render NPC placement ghost overlay");
+    gpu.renderer.finish_gpu().expect("finish_gpu after ghost");
 }
 
 type CharacterSpawnSpecAlias = crate::scene::character::CharacterSpawnSpec;
 
 fn verify_variant_swap(
-    renderer: &mut Renderer,
+    gpu: &mut M4Gpu,
     assets: &mut GameAssets,
     camera: &Camera,
     options: RenderOptions,
@@ -333,7 +386,7 @@ fn verify_variant_swap(
     all_ids: [ObjectId; 5],
 ) {
     let [id_mat, id_namazu, ..] = all_ids;
-    let bg_batch_sig_before = renderer.bg_batch_instance_counts();
+    let bg_batch_sig_before = gpu.renderer.bg_batch_instance_counts();
     let swap_deltas = vec![
         SceneDelta::ReplaceObject(Box::new(ObjectBuildSpec {
             id: id_mat,
@@ -374,23 +427,23 @@ fn verify_variant_swap(
             vfx_disabled: false,
         })),
     ];
-    renderer
-        .apply_scene_deltas(assets, &swap_deltas, None)
+    gpu.live
+        .apply_scene_deltas(&mut gpu.renderer, assets, &swap_deltas, None)
         .expect("Tier-2 NPC variant ReplaceObject");
-    assert_eq!(renderer.character_count(), 5);
+    assert_eq!(gpu.renderer.character_count(), 5);
     assert_eq!(
         bg_batch_sig_before,
-        renderer.bg_batch_instance_counts(),
+        gpu.renderer.bg_batch_instance_counts(),
         "NPC ReplaceObject must cause 0 BG batch rebuilds"
     );
 
     let img_after = render_and_save(
-        renderer,
+        &mut gpu.renderer,
         camera,
         options,
         &out_dir.join("m4_after_variant_swap.png"),
     );
-    assert!(renderer.has_chara_stencil());
+    assert!(gpu.renderer.has_chara_stencil());
     let total_diff = count_diff_pixels(img_before, &img_after, 0..(FRAME_W as usize), 15);
     let left_half_diff = count_diff_pixels(img_before, &img_after, 0..((FRAME_W / 2) as usize), 15);
     assert!(
@@ -447,14 +500,15 @@ fn character_m4_employment_npcs_end_to_end() {
         .push(placed_permit(id_node, 733, [2.0, 0.0, 0.0], None));
 
     let input = SceneInput::from_preset(&doc);
-    let mut scene = Scene::build_from_input(&mut assets, &input).expect("build M4 scene");
+    let mut scene =
+        crate::housing_scene::build_from_input(&mut assets, &input).expect("build M4 scene");
     assert_eq!(scene.characters.len(), 5, "all 5 permits must spawn NPCs");
     for &id in &all_ids {
         assert!(
             !scene
                 .draw_items
                 .iter()
-                .any(|d| d.owner == SceneOwner::Placed(id)),
+                .any(|d| d.owner == SceneOwner::Placed(id).to_owner_tag()),
             "permit proxy SGB for {id:?} must stay suppressed"
         );
     }
@@ -463,36 +517,42 @@ fn character_m4_employment_npcs_end_to_end() {
         .point_lights
         .push(make_fill_light(Vec3::new(0.2, 2.25, 2.5), 3.2, 10.0));
 
-    let mut renderer = Renderer::new_interactive(None, FRAME_W, FRAME_H, &mut assets, &scene)
+    let live = HousingLiveRuntime::new(&assets, &scene).expect("HousingLiveRuntime (M4)");
+    let renderer = Renderer::new_interactive(None, FRAME_W, FRAME_H, &mut assets, &scene)
         .expect("Renderer::new_interactive (M4)");
     assert_eq!(renderer.character_count(), 5);
+    let mut gpu = M4Gpu {
+        renderer,
+        live,
+        overlay: None,
+    };
 
     let options = m4_render_options();
     let camera = Camera::look_at(Vec3::new(0.0, 1.45, 4.35), Vec3::new(0.0, 0.85, 0.0));
-    renderer.set_synthetic_elapsed(Some(0.25));
+    gpu.renderer.set_synthetic_elapsed(Some(0.25));
 
     // 1. Render initial 5-NPC room lineup.
     let img_before = render_and_save(
-        &mut renderer,
+        &mut gpu.renderer,
         &camera,
         options,
         &out_dir.join("m4_employment_npcs_room.png"),
     );
     assert!(
-        renderer.has_chara_stencil(),
+        gpu.renderer.has_chara_stencil(),
         "5 visible NPCs must set has_chara_stencil"
     );
 
     // 2. Verify 3D picking & marquee selection across all 5 NPCs.
-    verify_picking_and_marquee(&mut renderer, &mut assets, &camera, &all_ids);
+    verify_picking_and_marquee(&mut gpu, &mut assets, &camera, &all_ids);
 
     // 3. Verify Tier-1 SetTransform (<5ms) + SetHidden on Allagan Resupply Node.
-    verify_tier1_transform_and_hidden(&mut renderer, &mut assets, id_node, [2.0, 0.0, 0.0]);
+    verify_tier1_transform_and_hidden(&mut gpu, &mut assets, id_node, [2.0, 0.0, 0.0]);
 
     // 4. Verify Tier-2 ReplaceObject variant swaps (Material Supplier Hyur M -> Au Ra F;
     //    Namazu Regular -> Festive) with ZERO BG batch rebuilds.
     verify_variant_swap(
-        &mut renderer,
+        &mut gpu,
         &mut assets,
         &camera,
         options,
@@ -502,13 +562,7 @@ fn character_m4_employment_npcs_end_to_end() {
     );
 
     // 5. Verify baked placement ghost mesh + collision radius for cat=243.
-    verify_ghost_and_collision_radius(
-        &mut renderer,
-        &mut assets,
-        &camera,
-        options,
-        &mat_spec_initial,
-    );
+    verify_ghost_and_collision_radius(&mut gpu, &mut assets, &camera, options, &mat_spec_initial);
 
     // 6. Remove all 5 NPCs via SceneDelta::RemoveObject and assert stencil clears.
     let remove_deltas: Vec<SceneDelta> = all_ids
@@ -518,16 +572,16 @@ fn character_m4_employment_npcs_end_to_end() {
             id,
         })
         .collect();
-    renderer
-        .apply_scene_deltas(&mut assets, &remove_deltas, None)
+    gpu.live
+        .apply_scene_deltas(&mut gpu.renderer, &mut assets, &remove_deltas, None)
         .expect("RemoveObject all 5 NPCs");
-    assert_eq!(renderer.character_count(), 0);
-    renderer
+    assert_eq!(gpu.renderer.character_count(), 0);
+    gpu.renderer
         .render(&camera, options)
         .expect("render after removing all NPCs");
-    renderer.finish_gpu().expect("finish_gpu after remove");
+    gpu.renderer.finish_gpu().expect("finish_gpu after remove");
     assert!(
-        !renderer.has_chara_stencil(),
+        !gpu.renderer.has_chara_stencil(),
         "removing all NPCs must clear has_chara_stencil"
     );
 }

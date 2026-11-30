@@ -7,9 +7,8 @@ use physis::{Platform, ReadableFile};
 use crate::assets::GameAssets;
 use crate::editor::document::PresetDocument;
 use crate::editor::scene_adapter::SceneInput;
-use crate::scene::Scene;
-use crate::scene::exterior::extract_sgb_option_marker_transform;
-use crate::scene::ids::{
+use crate::housing_scene::exterior::extract_sgb_option_marker_transform;
+use crate::housing_scene::ids::{
     ExteriorEntrance, ExteriorFixtureKind as Part, ExteriorSurroundings, FixtureSlot, HouseSize,
     HousingDistrict, ZoneScope,
 };
@@ -55,23 +54,24 @@ fn stage4_real_wall_and_roof_markers_survive_and_place_both_decorations() -> Res
     input.exterior_entrance = ExteriorEntrance::FrontCenter;
     input.exterior.walls_id = 3677;
     input.exterior.above_door_banner_id = 2082;
-    input.exterior.roof_id = *assets
+    let housing = crate::housing_assets::HousingAssetTables::load(&assets)?;
+    input.exterior.roof_id = *housing
         .exterior_fixtures
         .iter()
         .find(|(_, r)| r.path == roof_path)
         .expect("installed roof")
         .0;
-    input.exterior.roof_fixture_id = *assets
+    input.exterior.roof_fixture_id = *housing
         .exterior_fixtures
         .iter()
         .filter(|(_, r)| r.category == Part::RoofDecor.exd_category() && assets.exists(&r.path))
         .min_by_key(|(id, _)| **id)
         .expect("installed roof decoration")
         .0;
-    let scene = Scene::build_from_input(&mut assets, &input)?;
+    let scene = crate::housing_scene::build_from_input(&mut assets, &input)?;
+    let mounts = crate::housing_scene::fixture_mounts(&scene);
     let mount = |kind| {
-        scene
-            .fixture_mounts
+        mounts
             .iter()
             .find(|m| m.slot == FixtureSlot::Exterior(kind))
             .unwrap()

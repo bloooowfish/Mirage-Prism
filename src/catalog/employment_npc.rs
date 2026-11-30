@@ -6,12 +6,12 @@ use std::sync::Arc;
 use anyhow::Result;
 
 use crate::assets::exd_fast::ExhLang;
-use crate::assets::housing_npc::{
+use crate::assets::{FastSqPack, SqPackReaderPool};
+use crate::db::EmploymentNpcVariant;
+use crate::housing_assets::npc::{
     EmploymentNpcSubrow, read_employment_npc_lists_fast, read_employment_npc_races_fast,
     resolve_enpc_in_list,
 };
-use crate::assets::{FastSqPack, SqPackReaderPool};
-use crate::db::EmploymentNpcVariant;
 
 /// One concrete gender/appearance choice within a permit race/style option.
 #[derive(Clone, Debug, PartialEq, Eq)]

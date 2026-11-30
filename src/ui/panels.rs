@@ -1,9 +1,9 @@
 use crate::assets::env::WeatherCatalog;
+use crate::housing_scene::ids::ZoneScope;
 use crate::i18n::UiLanguage;
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 use crate::renderer::camera::Camera;
 use crate::renderer::{OutputLutMode, RenderOptions};
-use crate::scene::ids::ZoneScope;
 
 #[cfg(any(debug_assertions, feature = "debug-compare"))]
 use super::UiRenderContext;

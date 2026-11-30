@@ -17,12 +17,12 @@ use crate::editor::interchange::{
 };
 use crate::editor::picking::PickRay;
 use crate::editor::repo::current_unix_seconds;
+use crate::housing_scene::ids::{
+    ExteriorSurroundings, GroupId, HouseSize, HousingDistrict, ObjectId, SceneOwner, ZoneScope,
+};
 use crate::i18n::UiLanguage;
 use crate::renderer::camera::Camera;
 use crate::renderer::{RenderOptions, Renderer};
-use crate::scene::ids::{
-    ExteriorSurroundings, GroupId, HouseSize, HousingDistrict, ObjectId, SceneOwner, ZoneScope,
-};
 use crate::settings::{AppSettings, DisplayModeSetting};
 use crate::ui::editor::{EditorUiCommand, PendingUnsavedAction, ShoppingListFormat};
 use crate::ui::{UiOverlay, WindowCommand};
@@ -579,7 +579,7 @@ impl EditorRuntime {
             self.show_warning_toast(furniture_zone_changed_toast(lang));
             return;
         }
-        if let Err(err) = self.validate_placement_row(scope, catalog_id, item_id, env.assets) {
+        if let Err(err) = self.validate_placement_row(scope, catalog_id, item_id) {
             tracing::error!(target: "mirage_prism::editor::commands", operation = "placement_validate", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
             self.show_warning_toast(lang.t("cmd.placement_invalid_furniture"));
             return;
@@ -842,12 +842,7 @@ impl EditorRuntime {
                 let scope = self.session.active_scope();
                 if let Err(err) = design.require_scope(scope).and_then(|()| {
                     design.items.iter().try_for_each(|item| {
-                        self.validate_placement_row(
-                            scope,
-                            item.catalog_id,
-                            item.item_id,
-                            env.assets,
-                        )
+                        self.validate_placement_row(scope, item.catalog_id, item.item_id)
                     })
                 }) {
                     tracing::error!(target: "mirage_prism::editor::commands", operation = "design_validate", error_kind = crate::logging::error_kind(&err), "Editor operation failed");
@@ -2009,7 +2004,7 @@ impl EditorRuntime {
         {
             return;
         }
-        match crate::scene::ward_terrain::discover_ward_plots(assets, district) {
+        match crate::housing_scene::ward_terrain::discover_ward_plots(assets, district) {
             Ok(plots) if !plots.is_empty() => {
                 self.ui_state.ward_plots_cache.insert(district, plots);
             }
@@ -2084,8 +2079,14 @@ impl EditorRuntime {
                             origin: Vec3::new(px, py + 0.2, pz),
                             dir: -Vec3::Y,
                         };
-                        env.renderer
-                            .surface_raycast(env.assets, &ray, &exclude, env.options.show_furniture)
+                        self.live
+                            .surface_raycast(
+                                env.renderer,
+                                env.assets,
+                                &ray,
+                                &exclude,
+                                env.options.show_furniture,
+                            )
                             .map(|h| h.world_pos.y)
                     })
                     .unwrap_or(0.0)
@@ -2094,8 +2095,9 @@ impl EditorRuntime {
                     origin: Vec3::new(px, py + 0.05, pz),
                     dir: -Vec3::Y,
                 };
-                env.renderer
+                self.live
                     .surface_raycast(
+                        env.renderer,
                         env.assets,
                         &primary_ray,
                         &exclude,
@@ -2107,8 +2109,9 @@ impl EditorRuntime {
                             origin: Vec3::new(px, py.max(0.0) + 4.0, pz),
                             dir: -Vec3::Y,
                         };
-                        env.renderer
+                        self.live
                             .surface_raycast(
+                                env.renderer,
                                 env.assets,
                                 &fallback_ray,
                                 &exclude,
@@ -2477,7 +2480,7 @@ pub(super) fn reposition_camera_for_scope(camera: &mut Camera, scope: ZoneScope,
 mod tests {
     use super::*;
     use crate::editor::document::{PresetDocument, Transform3D};
-    use crate::scene::ids::HousingDistrict;
+    use crate::housing_scene::ids::HousingDistrict;
 
     #[test]
     fn batch_flag_patches_and_delete_skip_locked_with_localized_toast() {

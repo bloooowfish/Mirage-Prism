@@ -7,7 +7,7 @@ use crate::editor::repo::{
     PresetMetadataPatch, PresetQuery, PresetRepository, PresetSort, current_unix_seconds,
     resolve_presets_root,
 };
-use crate::scene::ids::{HouseSize, HousingDistrict, ZoneScope};
+use crate::housing_scene::ids::{HouseSize, HousingDistrict, ZoneScope};
 
 pub(super) struct TempDir(PathBuf);
 

@@ -3,11 +3,10 @@ use std::sync::Arc;
 
 use anyhow::Result;
 
-use crate::assets::exd_fast::{
-    ExhLang, RawItemRow, detect_available_languages, read_housing_items_parallel, read_sheet_rows,
-};
+use crate::assets::exd_fast::{ExhLang, detect_available_languages, read_sheet_rows};
 use crate::assets::{FastSqPack, SqPackReaderPool};
 use crate::catalog::employment_npc::{EmploymentNpcRaceOption, load_employment_npc_catalog};
+use crate::catalog::item_reader::{RawItemRow, read_housing_items_parallel};
 use crate::catalog::search::{
     extract_hangul_chosung, fold_text, infer_furniture_sub_tags_for_langs, sort_stains,
 };
@@ -19,7 +18,7 @@ use crate::catalog::types::{
     RenovationEntry, SpecialBehavior, StainEntry, renovation_row_size,
 };
 use crate::catalog::{HousingCatalog, select_alias_language, select_default_language};
-use crate::scene::ids::{HouseSize, ZoneScope};
+use crate::housing_scene::ids::{HouseSize, ZoneScope};
 
 const CUSTOM_TALK_INTERACTIVE_SWITCH: u32 = 721_037;
 

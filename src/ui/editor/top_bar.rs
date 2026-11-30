@@ -3,9 +3,9 @@ use egui::{
 };
 
 use crate::editor::transforms::{CoordSpace, SnapSettings};
+use crate::housing_scene::ids::ZoneScope;
 use crate::i18n::UiLanguage;
 use crate::keybinds::{KeyBindings, ShortcutAction};
-use crate::scene::ids::ZoneScope;
 use crate::window::arbitration::EditTool;
 
 use super::icons::{IconKind, dropdown_label_button, dropdown_title_button, icon_button};

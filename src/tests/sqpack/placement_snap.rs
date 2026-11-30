@@ -1,8 +1,8 @@
 use super::*;
 use crate::editor::designs::{PlacementTarget, build_design_from_objects};
 use crate::editor::document::PresetId;
+use crate::housing_scene::ids::HousingDistrict;
 use crate::scene::collision::ShellCollisionData;
-use crate::scene::ids::HousingDistrict;
 use crate::ui::editor::EditorUiCommand;
 use crate::window::editor_bridge::CommandDispatchEnv;
 
@@ -97,11 +97,12 @@ fn stage2_sqpack_failed_placement_preserves_new_ghost_and_restores_both_drag_too
         game_dir().display()
     );
     let mut assets = GameAssets::open(game_dir())?;
-    let catalog_id = *assets
+    let housing = crate::housing_assets::HousingAssetTables::load(&assets)?;
+    let catalog_id = *housing
         .yard_objects
         .keys()
         .filter(|&&id| {
-            assets
+            housing
                 .yard_object_sgb_path(id)
                 .is_some_and(|p| assets.exists(&p))
         })
@@ -124,7 +125,8 @@ fn stage2_sqpack_failed_placement_preserves_new_ghost_and_restores_both_drag_too
                 ..Default::default()
             });
     }
-    let mut scene = Scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
+    let mut scene =
+        crate::housing_scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
     // A plot range disjoint from the exterior's allowed |y| <= 7.0m vertical range has no valid placement.
     scene.shell_collision = ShellCollisionData::default();
     scene

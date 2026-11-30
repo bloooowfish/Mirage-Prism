@@ -5,12 +5,12 @@ use anyhow::{Result, bail};
 use glam::Mat4;
 
 use crate::assets::GameAssets;
-use crate::assets::housing_npc::EmploymentNpcListTable;
 use crate::db::EmploymentNpcVariant;
+use crate::housing_assets::npc::EmploymentNpcListTable;
 use crate::scene::character::assemble::resolve_enpc_appearance_and_timeline;
 use crate::scene::character::spec::{CharacterAnimSpec, CharacterSpawnSpec};
 
-pub use crate::assets::housing_npc::deterministic_idle_phase;
+pub use crate::housing_assets::npc::deterministic_idle_phase;
 
 /// Builds a generic live-idle `CharacterSpawnSpec` for an `ENpcBase` row ID with its retail
 /// `ENpcBase.col[0]` (`+0xBC`) standing idle `ActionTimeline` and a deterministic per-actor idle

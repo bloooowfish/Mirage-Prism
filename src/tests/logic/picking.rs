@@ -6,9 +6,9 @@ use crate::editor::picking::{
     BVH_TRIANGLE_THRESHOLD, OCCLUSION_DEPTH_EPS, PickHit, PickInstance, PickMesh, PickRay,
     marquee_select, pick_sorted, pick_viewport_sorted, ray_aabb, ray_triangle, surface_raycast,
 };
+use crate::housing_scene::ids::{FixtureSlot, ObjectId, SceneOwner};
 use crate::renderer::camera::Camera;
-use crate::renderer::live_edit::marquee_gpu::marquee_pixel_bounds;
-use crate::scene::ids::{FixtureSlot, ObjectId, SceneOwner};
+use crate::renderer::dynamic_scene::marquee_gpu::marquee_pixel_bounds;
 
 fn obj(id: u64) -> ObjectId {
     ObjectId::new(id).expect("non-zero test ObjectId")

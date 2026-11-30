@@ -1,6 +1,6 @@
 use super::*;
 use crate::editor::document::ExteriorSection;
-use crate::scene::ids::{ExteriorSurroundings, WardPlotMeta};
+use crate::housing_scene::ids::{ExteriorSurroundings, WardPlotMeta};
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]

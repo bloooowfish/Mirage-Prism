@@ -1,5 +1,5 @@
 use super::EditFixture;
-use crate::renderer::live_edit::test_failures::device_lost_error;
+use crate::renderer::dynamic_scene::test_failures::device_lost_error;
 use crate::window::{device_recovery, recovery_state::SceneRecovery};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;

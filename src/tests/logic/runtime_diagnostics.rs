@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use super::preset_repo::TempDir;
 use crate::editor::repo::PresetRepository;
-use crate::scene::ids::{HouseSize, HousingDistrict};
+use crate::housing_scene::ids::{HouseSize, HousingDistrict};
 use crate::window::autosave::{AutosaveEvent, AutosaveTracker};
 use crate::window::recovery_state::{DeviceLoss, SceneRecovery};
 

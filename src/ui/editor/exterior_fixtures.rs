@@ -5,11 +5,11 @@ use egui::{Color32, CornerRadius, PopupCloseBehavior, Pos2, RichText, Sense, Vec
 use crate::catalog::types::FixtureSlotKind;
 use crate::db::StoredHouseExterior;
 use crate::editor::document::EstateShellConfig;
-use crate::i18n::UiLanguage;
-use crate::scene::ids::{
+use crate::housing_scene::ids::{
     ExteriorEntrance, ExteriorFixtureKind, ExteriorSurroundings, HouseSize, HousingDistrict,
     WardPlotMeta,
 };
+use crate::i18n::UiLanguage;
 
 use super::dye_picker::{DyePickerEnv, DyeSearchSlot, draw_stain_swatch_square_popover};
 use super::fixtures_drawer::{

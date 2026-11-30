@@ -32,7 +32,6 @@ use super::autosave::{AutosaveEvent, AutosaveTracker};
 use super::clipboard;
 use super::drag::{DragState, End};
 use super::recovery_state::SceneRecovery;
-use crate::assets::icon_loader::decode_icon_rgba8;
 use crate::assets::pcb::PCB_MAT_WALL;
 use crate::assets::tex::downscale_box_premul;
 use crate::assets::{GameAssets, SqPackReaderPool};
@@ -57,22 +56,68 @@ use crate::editor::validation::{
     validate_single_candidate,
 };
 use crate::editor::{BudgetStatus, EditorSession};
+use crate::editor_overlay::{
+    EditorOverlayFrame, EditorOverlayRenderer, GhostPreviewSpec, GhostVisualStatus,
+};
+use crate::housing_assets::HousingAssetTables;
+use crate::housing_live::HousingLiveRuntime;
+use crate::housing_scene::ids::{ObjectId, SceneOwner, ZoneScope};
 use crate::i18n::UiLanguage;
 use crate::renderer::camera::Camera;
-use crate::renderer::editor_overlay::{EditorOverlayFrame, GhostPreviewSpec, GhostVisualStatus};
 use crate::renderer::{RenderOptions, Renderer};
-use crate::scene::ids::{ObjectId, SceneOwner, ZoneScope};
 use crate::settings::AppSettings;
 use crate::ui::UiOverlay;
 use crate::ui::editor::{
     EditorUiState, GizmoOverlayState, PendingUnsavedAction, RecoveryPromptState, RightDockTab,
 };
 use crate::ui::icon_atlas::{ICON_SIZE, IconAtlasCache};
+use crate::ui::icon_loader::decode_icon_rgba8;
 
 const MAX_ICON_UPLOADS_PER_FRAME: usize = 6;
 const ICON_UPLOAD_BUDGET_US: u64 = 1_500;
 const TOAST_TTL_SECS: u64 = 4;
 const TOAST_WARNING_TTL_SECS: u64 = 7;
+
+fn sync_live_deltas(
+    live: &mut HousingLiveRuntime,
+    preview: &crate::launch::PreviewOverrides,
+    document: &PresetDocument,
+    renderer: &mut Renderer,
+    assets: &mut GameAssets,
+    options: &mut RenderOptions,
+    deltas: &[SceneDelta],
+) -> Result<()> {
+    if deltas.is_empty() {
+        return Ok(());
+    }
+    let needs_rebuild = deltas
+        .iter()
+        .any(|d| matches!(d, SceneDelta::RebuildShell { .. }));
+    let rebuild_input = needs_rebuild.then(|| preview.scene_input(document, true));
+    let deltas = preview.live_deltas(
+        deltas,
+        document.shell.size.is_single_room(),
+        renderer.weather_catalog(),
+        renderer.default_weather_id(),
+    );
+    live.apply_scene_deltas(renderer, assets, &deltas, rebuild_input.as_ref())?;
+    let pending = live.take_pending_atmosphere();
+    if needs_rebuild {
+        options.is_indoor = renderer.is_indoor_housing();
+        preview.apply_atmosphere(
+            document.atmosphere,
+            renderer.weather_catalog(),
+            renderer.default_weather_id(),
+            options,
+        );
+    } else if let Some(atmo) = pending {
+        options.light_level = atmo.light_level;
+        options.enable_housing_ssao = atmo.enable_ssao;
+        options.eorzea_hour = atmo.eorzea_hour;
+        options.weather_id = atmo.weather_id.unwrap_or(renderer.default_weather_id());
+    }
+    Ok(())
+}
 
 pub(super) struct GizmoDragSession {
     pub tx_id: u64,
@@ -106,6 +151,8 @@ pub(super) struct EditorRuntime {
     pub catalog_loader: CatalogLoader,
     pub extra_sqpacks: Vec<(std::path::PathBuf, Arc<crate::assets::FastSqPack>)>,
     pub catalog: Option<Arc<HousingCatalog>>,
+    pub(in crate::window) live: HousingLiveRuntime,
+    overlay: Option<EditorOverlayRenderer>,
     pending_preset: Option<preset_import::PendingPreset>,
     excel_dropped: bool,
     pub arbitrator: InputArbitrator,
@@ -191,6 +238,15 @@ impl EditorRuntime {
         let designs = design_repo.list(Some(session.active_scope()));
         let mut autosave = AutosaveTracker::default();
         autosave.reset(session.history.current_revision());
+        let housing_assets = HousingAssetTables::load(assets).unwrap_or_else(|err| {
+            tracing::warn!(
+                target: "mirage_prism::catalog",
+                error_kind = crate::logging::error_kind(&err),
+                "Failed loading housing asset tables for editor runtime"
+            );
+            HousingAssetTables::default()
+        });
+        let live = HousingLiveRuntime::from_tables_and_mounts(housing_assets, Vec::new());
         let mut arbitrator = InputArbitrator::new(WorkspaceMode::Edit);
         arbitrator.set_wheel_mode(settings.camera.wheel_mode);
 
@@ -207,6 +263,8 @@ impl EditorRuntime {
             catalog_loader,
             extra_sqpacks,
             catalog: None,
+            live,
+            overlay: None,
             pending_preset: None,
             excel_dropped: false,
             arbitrator,
@@ -533,14 +591,17 @@ impl EditorRuntime {
         scope: ZoneScope,
         catalog_id: u16,
         item_id: u32,
-        assets: &GameAssets,
     ) -> Result<()> {
-        let expected = assets.housing_item_id(scope, catalog_id).or_else(|| {
-            self.catalog
-                .as_ref()?
-                .furniture_by_catalog(scope, catalog_id)
-                .map(|f| f.item_id)
-        });
+        let expected = self
+            .live
+            .housing_assets()
+            .housing_item_id(scope, catalog_id)
+            .or_else(|| {
+                self.catalog
+                    .as_ref()?
+                    .furniture_by_catalog(scope, catalog_id)
+                    .map(|f| f.item_id)
+            });
         anyhow::ensure!(
             expected.is_some(),
             "No {scope:?} catalogue entry #{catalog_id} (item {item_id})"
@@ -669,44 +730,76 @@ impl EditorRuntime {
         drag_ghosts
     }
 
+    pub(in crate::window) fn resize_overlay(
+        &mut self,
+        device: &windows::Win32::Graphics::Direct3D11::ID3D11Device,
+        width: u32,
+        height: u32,
+    ) -> Result<()> {
+        if let Some(overlay) = self.overlay.as_mut() {
+            overlay.resize(device, width, height)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::window) fn render_overlay(
+        &mut self,
+        renderer: &mut Renderer,
+        assets: &mut GameAssets,
+        camera: &Camera,
+        frame: &EditorOverlayFrame,
+    ) -> Result<()> {
+        crate::editor_overlay::render_editor_overlay(
+            &mut self.overlay,
+            renderer,
+            self.live.housing_assets(),
+            assets,
+            camera,
+            frame,
+        )
+    }
+
+    pub(in crate::window) fn reset_graphics_for_new_device(&mut self, scene: &crate::scene::Scene) {
+        self.overlay = None;
+        self.live
+            .set_fixture_mounts(crate::housing_scene::fixture_mounts(scene));
+    }
+
     fn sync_scene_deltas(
-        &self,
+        &mut self,
         document: &PresetDocument,
         renderer: &mut Renderer,
         assets: &mut GameAssets,
         options: &mut RenderOptions,
         deltas: &[SceneDelta],
     ) -> Result<()> {
-        if deltas.is_empty() {
-            return Ok(());
-        }
-        let needs_rebuild = deltas
-            .iter()
-            .any(|d| matches!(d, SceneDelta::RebuildShell { .. }));
-        let rebuild_input = needs_rebuild.then(|| self.preview.scene_input(document, true));
-        let deltas = self.preview.live_deltas(
+        sync_live_deltas(
+            &mut self.live,
+            &self.preview,
+            document,
+            renderer,
+            assets,
+            options,
             deltas,
-            document.shell.size.is_single_room(),
-            renderer.weather_catalog(),
-            renderer.default_weather_id(),
-        );
-        renderer.apply_scene_deltas(assets, &deltas, rebuild_input.as_ref())?;
-        let pending = renderer.take_pending_atmosphere();
-        if needs_rebuild {
-            options.is_indoor = renderer.is_indoor_housing();
-            self.preview.apply_atmosphere(
-                document.atmosphere,
-                renderer.weather_catalog(),
-                renderer.default_weather_id(),
-                options,
-            );
-        } else if let Some(atmo) = pending {
-            options.light_level = atmo.light_level;
-            options.enable_housing_ssao = atmo.enable_ssao;
-            options.eorzea_hour = atmo.eorzea_hour;
-            options.weather_id = atmo.weather_id.unwrap_or(renderer.default_weather_id());
-        }
-        Ok(())
+        )
+    }
+
+    fn sync_session_deltas(
+        &mut self,
+        renderer: &mut Renderer,
+        assets: &mut GameAssets,
+        options: &mut RenderOptions,
+        deltas: &[SceneDelta],
+    ) -> Result<()> {
+        sync_live_deltas(
+            &mut self.live,
+            &self.preview,
+            &self.session.document,
+            renderer,
+            assets,
+            options,
+            deltas,
+        )
     }
 
     pub(super) fn set_workspace_mode(&mut self, next: WorkspaceMode, ctx: &mut ViewportEnv<'_>) {
@@ -810,37 +903,34 @@ impl EditorRuntime {
                 continue;
             }
             processed.push(id);
-            let Some(obj) = self
+            let Some((obj_pos, obj_rot, obj_catalog_id)) = self
                 .session
                 .document
                 .scope_objects(ZoneScope::Interior)
                 .iter()
-                .find(|o| o.id == id && !o.locked)
+                .find(|o| o.id == id && !o.locked && o.group_id.is_none())
+                .map(|o| (o.transform.pos, o.transform.rotation_rad, o.catalog_id))
             else {
                 continue;
             };
-            if obj.group_id.is_some() {
-                continue;
-            }
             let is_wall = catalog
-                .furniture_by_catalog(ZoneScope::Interior, obj.catalog_id)
+                .furniture_by_catalog(ZoneScope::Interior, obj_catalog_id)
                 .is_some_and(|e| e.category == PlacementCategory::WallMounted);
             if !is_wall {
                 continue;
             }
             let exclude = [SceneOwner::Placed(id)];
-            let pos = Vec3::from_array(obj.transform.pos);
-            let snapped = compute_nearby_wall_snap(
-                pos,
-                obj.transform.rotation_rad,
-                WALL_AUTO_ATTACH_MAX_DIST,
-                |origin, dir| {
+            let pos = Vec3::from_array(obj_pos);
+            let snapped =
+                compute_nearby_wall_snap(pos, obj_rot, WALL_AUTO_ATTACH_MAX_DIST, |origin, dir| {
                     let shell_hit = renderer
                         .shell_collision()
                         .raycast_front_face(origin, dir, WALL_AUTO_ATTACH_MAX_DIST, PCB_MAT_WALL)
                         .map(|h| (h.point, h.normal, h.distance));
-                    let mesh_hit = renderer
+                    let mesh_hit = self
+                        .live
                         .surface_raycast_front_face(
+                            renderer,
                             assets,
                             &PickRay { origin, dir },
                             &exclude,
@@ -856,14 +946,13 @@ impl EditorRuntime {
                         (None, Some(b)) => Some(b),
                         (None, None) => None,
                     }
-                },
-            );
+                });
             if let Some(next_tf) = snapped
                 && !self
                     .check_object_shell_collision(
                         renderer,
                         ZoneScope::Interior,
-                        obj.catalog_id,
+                        obj_catalog_id,
                         next_tf,
                     )
                     .is_colliding()
@@ -969,7 +1058,7 @@ impl EditorRuntime {
         prepare_preset_for_switch(prev_scope, &mut doc, self.catalog.as_deref());
         let next_scope = doc.shell.active_scope;
         let input = self.preview.scene_input(&doc, true);
-        if let Err(err) = env.renderer.rebuild_shell(env.assets, &input) {
+        if let Err(err) = self.live.rebuild_shell(env.renderer, env.assets, &input) {
             self.reject_scene_edit(err);
             return false;
         }
@@ -1014,7 +1103,8 @@ impl EditorRuntime {
             .furniture
             .iter()
             .filter(|obj| {
-                env.assets
+                self.live
+                    .housing_assets()
                     .housing_item_id(ZoneScope::Interior, obj.catalog_id)
                     .is_none()
             })
@@ -1023,7 +1113,8 @@ impl EditorRuntime {
                 ext.furniture
                     .iter()
                     .filter(|obj| {
-                        env.assets
+                        self.live
+                            .housing_assets()
                             .housing_item_id(ZoneScope::Exterior, obj.catalog_id)
                             .is_none()
                     })
@@ -1116,7 +1207,7 @@ impl EditorRuntime {
             }
         };
         if let Err(err) = payload.objects.iter().try_for_each(|obj| {
-            self.validate_placement_row(payload.source_scope, obj.catalog_id, obj.item_id, assets)
+            self.validate_placement_row(payload.source_scope, obj.catalog_id, obj.item_id)
         }) {
             crate::logging::report_input_error("clipboard_paste", &err);
             self.show_warning_toast(self.ui_state.ui_lang.t("bridge.clipboard_paste_invalid"));
@@ -1142,7 +1233,8 @@ impl EditorRuntime {
         let mut bmax = Vec3::splat(f32::NEG_INFINITY);
         let mut found = false;
         for &id in ids {
-            if let Some((mn, mx)) = renderer.owner_world_aabb(SceneOwner::Placed(id)) {
+            if let Some((mn, mx)) = renderer.owner_world_aabb(SceneOwner::Placed(id).to_owner_tag())
+            {
                 bmin = bmin.min(mn);
                 bmax = bmax.max(mx);
                 found = true;
@@ -1356,7 +1448,7 @@ mod recovery_tests;
 mod tests {
     use super::*;
     use crate::editor::document::PresetId;
-    use crate::scene::ids::{HouseSize, HousingDistrict};
+    use crate::housing_scene::ids::{HouseSize, HousingDistrict};
 
     #[test]
     fn prepare_preset_for_switch_preserves_exterior_unless_single_room() {

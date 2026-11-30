@@ -42,7 +42,7 @@ use crate::editor::transforms::{
     AlignMode, Axis, CoordSpace, RotationPivot, SnapSettings, align_objects, distribute_objects,
     mirror_objects, rotate_objects, translate_objects,
 };
-use crate::scene::ids::{GroupId, ObjectId, ZoneScope};
+use crate::housing_scene::ids::{GroupId, ObjectId, ZoneScope};
 
 pub const HARD_SAFETY_MAX_OBJECTS: usize = 4096;
 
@@ -730,7 +730,7 @@ impl EditorSession {
 
     pub fn set_exterior_entrance(
         &mut self,
-        entrance: crate::scene::ids::ExteriorEntrance,
+        entrance: crate::housing_scene::ids::ExteriorEntrance,
         now_ms: u64,
     ) -> Result<Vec<SceneDelta>> {
         self.history.execute(
@@ -745,7 +745,7 @@ impl EditorSession {
 
     pub fn set_exterior_surroundings(
         &mut self,
-        surroundings: crate::scene::ids::ExteriorSurroundings,
+        surroundings: crate::housing_scene::ids::ExteriorSurroundings,
         now_ms: u64,
     ) -> Result<Vec<SceneDelta>> {
         self.history.execute(
@@ -760,8 +760,8 @@ impl EditorSession {
 
     pub fn reset_for_house_size(
         &mut self,
-        size: crate::scene::ids::HouseSize,
-        district: crate::scene::ids::HousingDistrict,
+        size: crate::housing_scene::ids::HouseSize,
+        district: crate::housing_scene::ids::HousingDistrict,
         now_ms: u64,
     ) -> Result<Vec<SceneDelta>> {
         let deltas = self.history.execute(

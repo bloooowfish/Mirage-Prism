@@ -1,5 +1,5 @@
 use crate::db::StoredHouseInterior;
-use crate::scene::InteriorOverrides;
+use crate::housing_scene::InteriorOverrides;
 
 #[test]
 fn indoor_fixture_packet_values_and_preview_overrides() {

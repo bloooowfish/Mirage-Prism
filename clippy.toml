@@ -2,3 +2,6 @@ too-many-arguments-threshold = 7
 too-many-lines-threshold = 150
 cognitive-complexity-threshold = 30
 type-complexity-threshold = 250
+# Workspace library crates export their API. Keep linting exported items exactly as the
+# former single binary crate did (e.g. large_types_passed_by_value, wrong_self_convention).
+avoid-breaking-exported-api = false

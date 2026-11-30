@@ -7,15 +7,17 @@ use crate::editor::delta::{ObjectBuildSpec, SceneDelta, ShellRebuildReason};
 use crate::editor::document::{AtmosphereSettings, Transform3D};
 use crate::editor::picking::PickRay;
 use crate::editor::scene_adapter::{SceneInput, SceneInputObject};
+use crate::housing_assets::HousingAssetTables;
+use crate::housing_live::HousingLiveRuntime;
+use crate::housing_live::pick_cache::PICK_CACHE_MAX_BYTES;
+use crate::housing_scene::ids::{FixtureSlot, HouseSize, ObjectId, SceneOwner, ZoneScope};
 use crate::renderer::camera::Camera;
-use crate::renderer::live_edit::pick_cache::PICK_CACHE_MAX_BYTES;
 use crate::renderer::{RenderOptions, Renderer};
-use crate::scene::Scene;
-use crate::scene::ids::{FixtureSlot, HouseSize, ObjectId, SceneOwner, ZoneScope};
 use crate::tests::fixtures::game_dir;
 
 fn pick_two_valid_furniture_catalog_ids(assets: &GameAssets) -> (u16, u16) {
-    let mut entries: Vec<(u16, u16, String)> = assets
+    let housing = HousingAssetTables::load(assets).expect("load housing tables");
+    let mut entries: Vec<(u16, u16, String)> = housing
         .furniture
         .iter()
         .filter(|(_, entry)| entry.employment_npc_list_id().is_none() && entry.model_key > 0)
@@ -36,13 +38,14 @@ fn pick_two_valid_furniture_catalog_ids(assets: &GameAssets) -> (u16, u16) {
 }
 
 fn find_valid_wall_fixture(assets: &GameAssets) -> u32 {
-    let mut ids: Vec<u32> = assets
+    let housing = HousingAssetTables::load(assets).expect("load housing tables");
+    let mut ids: Vec<u32> = housing
         .interior_fixtures
         .iter()
         .filter(|&(&id, e)| {
             e.category == 9
                 && e.model_key > 0
-                && assets
+                && housing
                     .interior_fixture_mtrl(id, 9)
                     .is_some_and(|p| assets.exists(&p))
         })
@@ -55,13 +58,14 @@ fn find_valid_wall_fixture(assets: &GameAssets) -> u32 {
 }
 
 fn find_valid_chandelier_fixture(assets: &GameAssets) -> u32 {
-    let mut ids: Vec<u32> = assets
+    let housing = HousingAssetTables::load(assets).expect("load housing tables");
+    let mut ids: Vec<u32> = housing
         .interior_fixtures
         .iter()
         .filter(|&(&id, e)| {
             e.category == 11
                 && e.model_key > 0
-                && assets
+                && housing
                     .interior_chandelier_sgb(id)
                     .is_some_and(|p| assets.exists(&p))
         })
@@ -75,6 +79,7 @@ fn find_valid_chandelier_fixture(assets: &GameAssets) -> u32 {
 
 fn verify_tier1_and_picking(
     renderer: &mut Renderer,
+    live: &mut HousingLiveRuntime,
     assets: &mut GameAssets,
     camera: &Camera,
     options: &mut RenderOptions,
@@ -84,7 +89,8 @@ fn verify_tier1_and_picking(
         pos: [1.2, 0.0, -0.8],
         rotation_rad: 0.65,
     };
-    renderer.apply_scene_deltas(
+    live.apply_scene_deltas(
+        renderer,
         assets,
         &[
             SceneDelta::BeginDrag {
@@ -102,7 +108,8 @@ fn verify_tier1_and_picking(
     )?;
     renderer.render(camera, *options)?;
 
-    renderer.apply_scene_deltas(
+    live.apply_scene_deltas(
+        renderer,
         assets,
         &[
             SceneDelta::EndDrag {
@@ -128,7 +135,7 @@ fn verify_tier1_and_picking(
         ],
         None,
     )?;
-    let atmo = renderer
+    let atmo = live
         .take_pending_atmosphere()
         .expect("UpdateAtmosphere should record pending settings");
     assert_eq!(atmo.light_level, 2);
@@ -136,7 +143,7 @@ fn verify_tier1_and_picking(
     renderer.render(camera, *options)?;
 
     let (bmin, bmax) = renderer
-        .owner_world_aabb(SceneOwner::Placed(id1))
+        .owner_world_aabb(SceneOwner::Placed(id1).to_owner_tag())
         .expect("moved item must have valid world AABB");
     let center = (bmin + bmax) * 0.5;
     let ray_origin = center + Vec3::new(0.0, 3.0, 3.0);
@@ -144,25 +151,27 @@ fn verify_tier1_and_picking(
         origin: ray_origin,
         dir: (center - ray_origin).normalize(),
     };
-    let hits = renderer.pick_ray(assets, &pick_ray, false);
+    let hits = live.pick_ray(renderer, assets, &pick_ray, false);
     assert!(
         hits.iter().any(|h| h.owner == SceneOwner::Placed(id1)),
         "pick_ray must hit moved Placed(id1); got {hits:?}"
     );
     assert!(
-        renderer.pick_cache_bytes() > 0 && renderer.pick_cache_bytes() <= PICK_CACHE_MAX_BYTES,
+        live.pick_cache_bytes() > 0 && live.pick_cache_bytes() <= PICK_CACHE_MAX_BYTES,
         "PickMeshCache must lazily populate within 16 MiB cap: {}",
-        renderer.pick_cache_bytes()
+        live.pick_cache_bytes()
     );
 
-    let surface_hit = renderer.surface_raycast(assets, &pick_ray, &[], options.show_furniture);
+    let surface_hit =
+        live.surface_raycast(renderer, assets, &pick_ray, &[], options.show_furniture);
     assert!(
         surface_hit.is_some(),
         "surface_raycast must hit scene geometry"
     );
 
     let view_proj = camera.projection_matrix(256.0 / 144.0) * camera.view_matrix();
-    let marquee_ids = renderer.marquee_select(
+    let marquee_ids = live.marquee_select(
+        renderer,
         view_proj,
         [0.0, 0.0],
         [256.0, 144.0],
@@ -173,9 +182,10 @@ fn verify_tier1_and_picking(
         marquee_ids.contains(&id1),
         "full-viewport marquee must include visible Placed(id1)"
     );
-    verify_global_furniture_visibility(renderer, assets, camera, *options, &pick_ray, id1)?;
+    verify_global_furniture_visibility(renderer, live, assets, camera, *options, &pick_ray, id1)?;
 
-    renderer.apply_scene_deltas(
+    live.apply_scene_deltas(
+        renderer,
         assets,
         &[SceneDelta::SetHidden {
             scope: ZoneScope::Interior,
@@ -185,14 +195,15 @@ fn verify_tier1_and_picking(
         None,
     )?;
     renderer.render(camera, *options)?;
-    let hidden_hits = renderer.pick_ray(assets, &pick_ray, false);
+    let hidden_hits = live.pick_ray(renderer, assets, &pick_ray, false);
     assert!(
         hidden_hits
             .iter()
             .all(|h| h.owner != SceneOwner::Placed(id1)),
         "hidden item must not be picked"
     );
-    renderer.apply_scene_deltas(
+    live.apply_scene_deltas(
+        renderer,
         assets,
         &[SceneDelta::SetHidden {
             scope: ZoneScope::Interior,
@@ -207,6 +218,7 @@ fn verify_tier1_and_picking(
 
 fn verify_global_furniture_visibility(
     renderer: &mut Renderer,
+    live: &mut HousingLiveRuntime,
     assets: &mut GameAssets,
     camera: &Camera,
     mut options: RenderOptions,
@@ -216,28 +228,29 @@ fn verify_global_furniture_visibility(
     let viewport = [256.0, 144.0];
     let view_proj = camera.projection_matrix(viewport[0] / viewport[1]) * camera.view_matrix();
     let owner = SceneOwner::Placed(placed);
-    let shell_front = renderer
-        .surface_raycast_front_face(assets, ray, &[owner], true)
+    let shell_front = live
+        .surface_raycast_front_face(renderer, assets, ray, &[owner], true)
         .expect("room front face behind the placed item");
     for show_furniture in [true, false, true] {
         options.show_furniture = show_furniture;
         renderer.render(camera, options)?;
-        let clicked = renderer.pick_viewport_ray(assets, ray, options.show_furniture);
+        let clicked = live.pick_viewport_ray(renderer, assets, ray, options.show_furniture);
         let shell = clicked
             .first_shell_hit
             .expect("room surface behind the item");
-        let marquee = renderer.marquee_select(
+        let marquee = live.marquee_select(
+            renderer,
             view_proj,
             [0.0, 0.0],
             viewport,
             viewport,
             options.show_furniture,
         );
-        let snap = renderer
-            .surface_raycast(assets, ray, &[], options.show_furniture)
+        let snap = live
+            .surface_raycast(renderer, assets, ray, &[], options.show_furniture)
             .expect("snap surface");
         let wall_probe =
-            renderer.surface_raycast_front_face(assets, ray, &[], options.show_furniture);
+            live.surface_raycast_front_face(renderer, assets, ray, &[], options.show_furniture);
         assert_eq!(
             (
                 clicked.placed_hits.iter().any(|hit| hit.owner == owner),
@@ -257,6 +270,7 @@ fn verify_global_furniture_visibility(
 
 fn verify_tier2_splice(
     renderer: &mut Renderer,
+    live: &mut HousingLiveRuntime,
     assets: &mut GameAssets,
     camera: &Camera,
     options: RenderOptions,
@@ -280,13 +294,15 @@ fn verify_tier2_splice(
         hidden: false,
         vfx_disabled: false,
     };
-    renderer.apply_scene_deltas(
+    let tag2 = SceneOwner::Placed(id2).to_owner_tag();
+    live.apply_scene_deltas(
+        renderer,
         assets,
         &[SceneDelta::AddObject(Box::new(add_spec.clone()))],
         None,
     )?;
     assert!(
-        renderer.owner_instance_count(SceneOwner::Placed(id2)) > 0,
+        renderer.owner_instance_count(tag2) > 0,
         "AddObject must splice new instances into SceneGpuData"
     );
     renderer.render(camera, options)?;
@@ -297,15 +313,17 @@ fn verify_tier2_splice(
         sgb_state: 1,
         ..add_spec
     };
-    renderer.apply_scene_deltas(
+    live.apply_scene_deltas(
+        renderer,
         assets,
         &[SceneDelta::ReplaceObject(Box::new(replace_spec))],
         None,
     )?;
-    assert!(renderer.owner_instance_count(SceneOwner::Placed(id2)) > 0);
+    assert!(renderer.owner_instance_count(tag2) > 0);
     renderer.render(camera, options)?;
 
-    renderer.apply_scene_deltas(
+    live.apply_scene_deltas(
+        renderer,
         assets,
         &[SceneDelta::RemoveObject {
             scope: ZoneScope::Interior,
@@ -313,13 +331,14 @@ fn verify_tier2_splice(
         }],
         None,
     )?;
-    assert_eq!(renderer.owner_instance_count(SceneOwner::Placed(id2)), 0);
+    assert_eq!(renderer.owner_instance_count(tag2), 0);
     renderer.render(camera, options)?;
     Ok(())
 }
 
 fn verify_tier3_fixtures_and_rebuild(
     renderer: &mut Renderer,
+    live: &mut HousingLiveRuntime,
     assets: &mut GameAssets,
     camera: &Camera,
     options: RenderOptions,
@@ -328,7 +347,9 @@ fn verify_tier3_fixtures_and_rebuild(
 ) -> Result<()> {
     let (wall_fixture_id, chandelier_fixture_id) = fixtures;
     let id1 = initial_input.objects[0].id;
-    renderer.apply_scene_deltas(
+    let tag1 = SceneOwner::Placed(id1).to_owner_tag();
+    live.apply_scene_deltas(
+        renderer,
         assets,
         &[
             SceneDelta::SetFixtureStyle {
@@ -357,7 +378,8 @@ fn verify_tier3_fixtures_and_rebuild(
         ground_chandelier: chandelier_fixture_id,
         ..StoredHouseInterior::default()
     };
-    renderer.apply_scene_deltas(
+    live.apply_scene_deltas(
+        renderer,
         assets,
         &[SceneDelta::RebuildShell {
             reason: ShellRebuildReason::DistrictChanged,
@@ -365,12 +387,12 @@ fn verify_tier3_fixtures_and_rebuild(
         Some(&rebuilt_input),
     )?;
     renderer.render(camera, options)?;
-    assert!(renderer.owner_instance_count(SceneOwner::Placed(id1)) > 0);
+    assert!(renderer.owner_instance_count(tag1) > 0);
 
-    renderer.rebuild_shell(assets, initial_input)?;
+    live.rebuild_shell(renderer, assets, initial_input)?;
     renderer.render(camera, options)?;
     let (rb_min, rb_max) = renderer
-        .owner_world_aabb(SceneOwner::Placed(id1))
+        .owner_world_aabb(tag1)
         .expect("id1 AABB after rebuild_shell");
     let rb_center = (rb_min + rb_max) * 0.5;
     let rb_origin = rb_center + Vec3::new(0.0, 2.5, 2.5);
@@ -378,7 +400,7 @@ fn verify_tier3_fixtures_and_rebuild(
         origin: rb_origin,
         dir: (rb_center - rb_origin).normalize(),
     };
-    let rb_hits = renderer.pick_ray(assets, &rb_ray, false);
+    let rb_hits = live.pick_ray(renderer, assets, &rb_ray, false);
     assert!(
         rb_hits.iter().any(|h| h.owner == SceneOwner::Placed(id1)),
         "pick_ray must still hit Placed(id1) after warm RebuildShell; got {rb_hits:?}"
@@ -403,14 +425,24 @@ fn verify_tier3_fixtures_and_rebuild(
         hidden: false,
         vfx_disabled: false,
     };
-    renderer.apply_scene_deltas(assets, &[SceneDelta::AddObject(Box::new(sub_spec))], None)?;
+    live.apply_scene_deltas(
+        renderer,
+        assets,
+        &[SceneDelta::AddObject(Box::new(sub_spec))],
+        None,
+    )?;
     renderer.render(camera, options)?;
 
     let down_through_floor = PickRay {
         origin: Vec3::new(0.0, 2.0, 0.0),
         dir: -Vec3::Y,
     };
-    let occluded = renderer.pick_viewport_ray(assets, &down_through_floor, options.show_furniture);
+    let occluded = live.pick_viewport_ray(
+        renderer,
+        assets,
+        &down_through_floor,
+        options.show_furniture,
+    );
     assert!(
         occluded
             .placed_hits
@@ -428,16 +460,16 @@ fn verify_tier3_fixtures_and_rebuild(
     );
 
     verify_marquee_depth_occlusion(
-        renderer,
+        (renderer, live),
         assets,
         camera,
         options,
-        id1,
-        sub_floor_id,
+        (id1, sub_floor_id),
         initial_input.objects[0].catalog_id,
     )?;
 
-    renderer.apply_scene_deltas(
+    live.apply_scene_deltas(
+        renderer,
         assets,
         &[SceneDelta::RemoveObject {
             scope: ZoneScope::Interior,
@@ -449,7 +481,8 @@ fn verify_tier3_fixtures_and_rebuild(
 }
 
 fn find_lightshaft_furniture_catalog_id(assets: &mut GameAssets) -> u16 {
-    let mut candidates: Vec<(u16, String)> = assets
+    let housing = HousingAssetTables::load(assets).expect("load housing tables");
+    let mut candidates: Vec<(u16, String)> = housing
         .furniture
         .iter()
         .filter(|(_, entry)| entry.employment_npc_list_id().is_none() && entry.model_key > 0)
@@ -500,16 +533,16 @@ fn spawn_test_spec(id: ObjectId, catalog_id: u16, pos: [f32; 3], rot: f32) -> Ob
 }
 
 fn verify_marquee_depth_occlusion(
-    renderer: &mut Renderer,
+    (renderer, live): (&mut Renderer, &mut HousingLiveRuntime),
     assets: &mut GameAssets,
     camera: &Camera,
     options: RenderOptions,
-    visible_id: ObjectId,
-    sub_floor_id: ObjectId,
+    (visible_id, sub_floor_id): (ObjectId, ObjectId),
     catalog_id: u16,
 ) -> Result<()> {
-    let wall_hit = renderer
+    let wall_hit = live
         .surface_raycast_front_face(
+            renderer,
             assets,
             &PickRay {
                 origin: Vec3::new(0.0, 1.2, 0.0),
@@ -519,8 +552,9 @@ fn verify_marquee_depth_occlusion(
             false,
         )
         .expect("interior back wall hit");
+    let visible_tag = SceneOwner::Placed(visible_id).to_owner_tag();
     let (v_min, v_max) = renderer
-        .owner_world_aabb(SceneOwner::Placed(visible_id))
+        .owner_world_aabb(visible_tag)
         .expect("visible_id AABB");
     let rotated_half_depth = ((v_max.x - v_min.x).hypot(v_max.z - v_min.z)) * 0.5;
     let tight_z = wall_hit.world_pos.z - rotated_half_depth - 0.08;
@@ -530,7 +564,8 @@ fn verify_marquee_depth_occlusion(
     let shaft_win_id = ObjectId::new(102).expect("non-zero ObjectId");
     let shaft_cat = find_lightshaft_furniture_catalog_id(assets);
 
-    renderer.apply_scene_deltas(
+    live.apply_scene_deltas(
+        renderer,
         assets,
         &[
             SceneDelta::AddObject(Box::new(spawn_test_spec(
@@ -558,7 +593,7 @@ fn verify_marquee_depth_occlusion(
     renderer.render(camera, options)?;
 
     let (shaft_min, shaft_max) = renderer
-        .owner_world_aabb(SceneOwner::Placed(shaft_win_id))
+        .owner_world_aabb(SceneOwner::Placed(shaft_win_id).to_owner_tag())
         .expect("lightshaft window handle AABB");
     let shaft_diag = (shaft_max - shaft_min).length();
     assert!(
@@ -568,7 +603,7 @@ fn verify_marquee_depth_occlusion(
 
     let viewport = [256.0f32, 144.0];
     let view_proj = camera.projection_matrix(viewport[0] / viewport[1]) * camera.view_matrix();
-    let visible = renderer.marquee_select(view_proj, [0.0, 0.0], viewport, viewport, true);
+    let visible = live.marquee_select(renderer, view_proj, [0.0, 0.0], viewport, viewport, true);
     assert!(
         visible.contains(&visible_id),
         "visible room item must remain selected by marquee; got {visible:?}"
@@ -583,7 +618,14 @@ fn verify_marquee_depth_occlusion(
     );
 
     // Small drag over bare upper-left back wall away from visible_id must select nothing.
-    let bare_wall = renderer.marquee_select(view_proj, [44.0, 22.0], [76.0, 54.0], viewport, true);
+    let bare_wall = live.marquee_select(
+        renderer,
+        view_proj,
+        [44.0, 22.0],
+        [76.0, 54.0],
+        viewport,
+        true,
+    );
     assert!(
         bare_wall.is_empty(),
         "small marquee on bare wall must select 0 objects; got {bare_wall:?}"
@@ -591,10 +633,11 @@ fn verify_marquee_depth_occlusion(
 
     // Small drag centered directly over visible_id selects only visible_id.
     let (v_min, v_max) = renderer
-        .owner_world_aabb(SceneOwner::Placed(visible_id))
+        .owner_world_aabb(visible_tag)
         .expect("visible_id AABB");
     let v_px = project_px(view_proj, (v_min + v_max) * 0.5, viewport);
-    let over_item = renderer.marquee_select(
+    let over_item = live.marquee_select(
+        renderer,
         view_proj,
         [v_px[0] - 12.0, v_px[1] - 12.0],
         [v_px[0] + 12.0, v_px[1] + 12.0],
@@ -609,13 +652,14 @@ fn verify_marquee_depth_occlusion(
         ..options
     };
     renderer.render(camera, wireframe_opts)?;
-    let wireframe = renderer.marquee_select(view_proj, [0.0, 0.0], viewport, viewport, true);
+    let wireframe = live.marquee_select(renderer, view_proj, [0.0, 0.0], viewport, viewport, true);
     assert!(
         wireframe.contains(&behind_wall_id),
         "behind_wall_id must sit inside the camera frustum / wireframe marquee; got {wireframe:?}"
     );
 
-    renderer.apply_scene_deltas(
+    live.apply_scene_deltas(
+        renderer,
         assets,
         &[
             SceneDelta::RemoveObject {
@@ -645,12 +689,13 @@ fn sqpack_758_live_edit_tier1_tier2_tier3_and_picking() -> Result<()> {
     let mut assets = GameAssets::open(dir)?;
     // Dropping redundant physis SqPackResource must never break live-edit mutations.
     assets.drop_excel_reader();
-    let sample_yard_id = *assets
+    let housing = HousingAssetTables::load(&assets)?;
+    let sample_yard_id = *housing
         .yard_objects
         .keys()
         .next()
         .expect("7.58 HousingYardObject table populated");
-    let yard_sgb = assets
+    let yard_sgb = housing
         .yard_object_sgb_path(sample_yard_id)
         .expect("yard object SGB path");
     assert!(yard_sgb.starts_with("bgcommon/hou/outdoor/general/"));
@@ -672,8 +717,8 @@ fn sqpack_758_live_edit_tier1_tier2_tier3_and_picking() -> Result<()> {
         enable_ssao: true,
         interior: StoredHouseInterior::default(),
         exterior: StoredHouseExterior::default(),
-        exterior_entrance: crate::scene::ids::ExteriorEntrance::FrontCenter,
-        exterior_surroundings: crate::scene::ids::ExteriorSurroundings::FlatStudio,
+        exterior_entrance: crate::housing_scene::ids::ExteriorEntrance::FrontCenter,
+        exterior_surroundings: crate::housing_scene::ids::ExteriorSurroundings::FlatStudio,
         objects: vec![SceneInputObject {
             id: id1,
             catalog_id: catalogs.0,
@@ -690,12 +735,13 @@ fn sqpack_758_live_edit_tier1_tier2_tier3_and_picking() -> Result<()> {
         }],
     };
 
-    let scene = Scene::build_from_input(&mut assets, &initial_input)?;
+    let scene = crate::housing_scene::build_from_input(&mut assets, &initial_input)?;
+    let mut live = HousingLiveRuntime::new(&assets, &scene)?;
     let mut renderer = Renderer::new_interactive(None, 256, 144, &mut assets, &scene)?;
-    assert!(renderer.is_live_edit_enabled());
+    assert!(renderer.is_dynamic_scene_enabled());
     assert!(
-        renderer.owner_instance_count(SceneOwner::Placed(id1)) > 0,
-        "initial placed item must be indexed in LiveEditRuntime"
+        renderer.owner_instance_count(SceneOwner::Placed(id1).to_owner_tag()) > 0,
+        "initial placed item must be indexed in DynamicSceneRuntime"
     );
 
     let mut options = RenderOptions {
@@ -706,10 +752,26 @@ fn sqpack_758_live_edit_tier1_tier2_tier3_and_picking() -> Result<()> {
     let camera = Camera::look_at(Vec3::new(0.0, 2.2, 4.5), Vec3::new(0.0, 0.6, 0.0));
     renderer.render(&camera, options)?;
 
-    verify_tier1_and_picking(&mut renderer, &mut assets, &camera, &mut options, id1)?;
-    verify_tier2_splice(&mut renderer, &mut assets, &camera, options, id2, catalogs)?;
+    verify_tier1_and_picking(
+        &mut renderer,
+        &mut live,
+        &mut assets,
+        &camera,
+        &mut options,
+        id1,
+    )?;
+    verify_tier2_splice(
+        &mut renderer,
+        &mut live,
+        &mut assets,
+        &camera,
+        options,
+        id2,
+        catalogs,
+    )?;
     verify_tier3_fixtures_and_rebuild(
         &mut renderer,
+        &mut live,
         &mut assets,
         &camera,
         options,

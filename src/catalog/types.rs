@@ -1,5 +1,5 @@
 use crate::db::{StoredHouseExterior, StoredHouseInterior};
-use crate::scene::ids::{HouseSize, ZoneScope};
+use crate::housing_scene::ids::{HouseSize, ZoneScope};
 
 /// Authoritative FFXIV placement class derived from `HousingItemCategory` (`12..=17`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -27,7 +27,7 @@ use crate::editor::transforms::{
     AlignMode, Axis, CoordSpace, RotationPivot, SnapSettings, SnapToggleMemory, selection_centroid,
 };
 use crate::editor::{BudgetPolicy, EditorSession, HARD_SAFETY_MAX_OBJECTS};
-use crate::scene::ids::{FixtureSlot, GroupId, HouseSize, HousingDistrict, ZoneScope};
+use crate::housing_scene::ids::{FixtureSlot, GroupId, HouseSize, HousingDistrict, ZoneScope};
 
 fn blank_session(size: HouseSize) -> EditorSession {
     let doc = PresetDocument::new_blank(
@@ -1239,7 +1239,7 @@ fn make_placed_for_design(
     stain: u8,
 ) -> PlacedObject {
     PlacedObject {
-        id: crate::scene::ids::ObjectId::new(raw_id).unwrap(),
+        id: crate::housing_scene::ids::ObjectId::new(raw_id).unwrap(),
         catalog_id,
         item_id,
         transform: Transform3D { pos, rotation_rad },
@@ -1689,9 +1689,9 @@ fn spawn_design_empty_single_item_and_atomic_slot_limit() {
 
 #[test]
 fn exterior_entrance_variants_diff_and_part_path_rules() {
-    use crate::assets::resolve_exterior_part_sgb_variant;
     use crate::editor::delta::diff_exterior_fixtures;
-    use crate::scene::ids::{ExteriorEntrance, ExteriorFixtureKind};
+    use crate::housing_assets::resolve_exterior_part_sgb_variant;
+    use crate::housing_scene::ids::{ExteriorEntrance, ExteriorFixtureKind};
     use std::collections::HashSet;
 
     assert_eq!(
@@ -1795,7 +1795,7 @@ fn exterior_entrance_variants_diff_and_part_path_rules() {
 
 #[test]
 fn reset_for_house_size_wipes_both_scopes_adapts_single_room_and_undo_restores() {
-    use crate::scene::ids::{ExteriorEntrance, ExteriorSurroundings};
+    use crate::housing_scene::ids::{ExteriorEntrance, ExteriorSurroundings};
 
     let mut session = blank_session(HouseSize::Large);
     let (in_id, _) = session
@@ -1929,7 +1929,7 @@ fn reset_for_house_size_wipes_both_scopes_adapts_single_room_and_undo_restores()
 
 #[test]
 fn set_exterior_surroundings_emits_rebuild_clamps_plot_and_roundtrips_undo_redo() {
-    use crate::scene::ids::ExteriorSurroundings;
+    use crate::housing_scene::ids::ExteriorSurroundings;
 
     let mut session = blank_session(HouseSize::Large);
     session.document.shell.active_scope = ZoneScope::Exterior;
@@ -2517,9 +2517,9 @@ fn finish_placement_gesture_queues_wall_attach_only_for_single_ungrouped_move() 
 
     let mut pending = HashSet::new();
     let run_gesture = |session: &mut EditorSession,
-                       pending: &mut HashSet<crate::scene::ids::ObjectId>,
-                       initial: &[(crate::scene::ids::ObjectId, Transform3D)],
-                       moved: Vec<(crate::scene::ids::ObjectId, Transform3D)>,
+                       pending: &mut HashSet<crate::housing_scene::ids::ObjectId>,
+                       initial: &[(crate::housing_scene::ids::ObjectId, Transform3D)],
+                       moved: Vec<(crate::housing_scene::ids::ObjectId, Transform3D)>,
                        now_ms: u64| {
         session
             .history

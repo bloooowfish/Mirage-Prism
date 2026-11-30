@@ -1,13 +1,13 @@
 use glam::{Mat4, Vec3};
 
-use crate::renderer::live_edit::handles::{
-    BatchKey, BatchMeta, InstanceRef, LiveHandleIndex, ObjectGpuHandle, is_wall_or_floor_slot,
-    wall_or_floor_category,
+use crate::housing_live::{is_wall_or_floor_slot, wall_or_floor_category};
+use crate::housing_scene::ids::{ExteriorFixtureKind, FixtureSlot, ObjectId, SceneOwner};
+use crate::renderer::dynamic_scene::handles::{
+    BatchKey, BatchMeta, DynamicHandleIndex, InstanceRef, OwnerGpuHandle,
 };
 use crate::renderer::omni_shadow::{CasterFilter, ShadowChanges};
 use crate::renderer::types::BatchInstance;
-use crate::scene::ids::{ExteriorFixtureKind, FixtureSlot, ObjectId, SceneOwner};
-use crate::scene::{LightFalloffType, SceneLight, SceneLightShape};
+use crate::scene::{LightFalloffType, OwnerTag, SceneLight, SceneLightShape};
 
 fn sample_batch_instance(
     owner: SceneOwner,
@@ -22,7 +22,7 @@ fn sample_batch_instance(
         is_furniture: true,
         receives_room_brightness: true,
         owner_furniture_id: Some(1),
-        owner,
+        owner: owner.to_owner_tag(),
         is_chandelier: false,
         cast_dir_shadow: true,
         cast_omni_shadow: true,
@@ -70,7 +70,7 @@ fn sample_point_light(pos: Vec3, range: f32, owner_furniture_id: Option<u32>) ->
         bg_shadow_enabled: true,
         from_furniture: owner_furniture_id.is_some(),
         owner_furniture_id,
-        owner: SceneOwner::Shell,
+        owner: OwnerTag::WORLD,
         is_chandelier: false,
         base_visible: true,
         base_light_active: true,
@@ -104,18 +104,18 @@ fn sample_batch_meta(mtrl: &str, mdl: &str, mesh_idx: usize) -> BatchMeta {
 
 #[test]
 fn handle_index_swap_remove_back_pointer_patch_and_batch_slot_reuse() {
-    let mut index = LiveHandleIndex::new(50.0);
+    let mut index = DynamicHandleIndex::new(50.0);
     let (bi0, reused0) = index.alloc_batch_slot(sample_batch_meta("a.mtrl", "m.mdl", 0), 0);
     let (bi1, reused1) = index.alloc_batch_slot(sample_batch_meta("b.mtrl", "m.mdl", 1), 1);
     assert_eq!((bi0, reused0), (0, false));
     assert_eq!((bi1, reused1), (1, false));
 
-    let owner_a = SceneOwner::Placed(ObjectId::new(10).unwrap());
-    let owner_b = SceneOwner::Placed(ObjectId::new(20).unwrap());
-    let owner_c = SceneOwner::Placed(ObjectId::new(30).unwrap());
+    let owner_a = SceneOwner::Placed(ObjectId::new(10).unwrap()).to_owner_tag();
+    let owner_b = SceneOwner::Placed(ObjectId::new(20).unwrap()).to_owner_tag();
+    let owner_c = SceneOwner::Placed(ObjectId::new(30).unwrap()).to_owner_tag();
 
     for (owner, inst_idx) in [(owner_a, 0usize), (owner_b, 1), (owner_c, 2)] {
-        let mut h = ObjectGpuHandle::new(Mat4::IDENTITY, Some(inst_idx as u32 + 1));
+        let mut h = OwnerGpuHandle::new(Mat4::IDENTITY, Some(inst_idx as u32 + 1));
         h.instances.push(InstanceRef {
             batch_idx: bi0,
             inst_idx,
@@ -154,7 +154,7 @@ fn handle_index_swap_remove_back_pointer_patch_and_batch_slot_reuse() {
 
 #[test]
 fn light_tombstone_and_free_list_recycle_preserves_indices() {
-    let mut index = LiveHandleIndex::new(50.0);
+    let mut index = DynamicHandleIndex::new(50.0);
     let mut light_alive = Vec::new();
 
     assert_eq!(index.alloc_light_slot(&mut light_alive), (0, false));
@@ -266,12 +266,15 @@ fn fixture_slot_wall_and_floor_classification() {
 #[test]
 fn missing_placeholder_handle_computes_bounds_and_box_pick_mesh_hits() {
     use crate::editor::picking::PickRay;
-    use crate::renderer::live_edit::handles::recompute_handle_aabb;
-    use crate::renderer::live_edit::pick_cache::PickMeshCache;
+    use crate::housing_live::pick_cache::PickMeshCache;
+    use crate::renderer::dynamic_scene::handles::recompute_handle_aabb;
 
     let world = Mat4::from_translation(Vec3::new(3.0, 1.5, -2.0)) * Mat4::from_rotation_y(0.75);
-    let mut handle = ObjectGpuHandle::new(world, None);
-    handle.is_placeholder = true;
+    let mut handle = OwnerGpuHandle::new(world, None);
+    handle.placeholder_local_bounds = Some((
+        crate::housing_scene::PLACEHOLDER_LOCAL_MIN,
+        crate::housing_scene::PLACEHOLDER_LOCAL_MAX,
+    ));
     recompute_handle_aabb(&mut handle, &[]);
     assert!(handle.has_valid_bounds());
     let (bmin, bmax) = handle.world_aabb;

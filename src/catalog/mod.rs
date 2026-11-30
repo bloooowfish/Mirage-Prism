@@ -1,5 +1,6 @@
 pub mod builder;
 pub mod employment_npc;
+pub(crate) mod item_reader;
 pub mod search;
 pub mod sgb_scan;
 pub mod taxonomy;
@@ -24,7 +25,7 @@ use crate::catalog::types::{
     StainEntry,
 };
 use crate::db::{EmploymentNpcVariant, StoredHouseExterior};
-use crate::scene::ids::{ExteriorEntrance, HouseSize, HousingDistrict, ZoneScope};
+use crate::housing_scene::ids::{ExteriorEntrance, HouseSize, HousingDistrict, ZoneScope};
 
 /// Selects the initial game-data language by matching the detected OS language against
 /// the languages installed in the connected FFXIV client, falling back to English (`En`)

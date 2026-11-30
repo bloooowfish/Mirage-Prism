@@ -4,9 +4,9 @@ use crate::editor::EditorSession;
 use crate::editor::command::EditOp;
 use crate::editor::delta::SceneDelta;
 use crate::editor::document::Transform3D;
+use crate::housing_scene::ids::ObjectId;
 use crate::i18n::UiLanguage;
 use crate::renderer::{RenderOptions, Renderer};
-use crate::scene::ids::ObjectId;
 use crate::window::recovery_state::DeviceLoss;
 use anyhow::Result;
 use std::time::{Duration, Instant};
@@ -98,13 +98,16 @@ impl EditorRuntime {
             weather_id: Some(after.weather_id),
             enable_ssao: authored.enable_ssao && preview.allows_housing_ssao(),
         };
-        if let Err(err) =
-            renderer.apply_scene_deltas(assets, &[SceneDelta::UpdateAtmosphere(live)], None)
-        {
+        if let Err(err) = self.live.apply_scene_deltas(
+            renderer,
+            assets,
+            &[SceneDelta::UpdateAtmosphere(live)],
+            None,
+        ) {
             self.reject_scene_edit(err);
             return false;
         }
-        renderer.take_pending_atmosphere();
+        self.live.take_pending_atmosphere();
         if let Some(session) = proposed {
             self.session = session;
         }
@@ -113,7 +116,9 @@ impl EditorRuntime {
     }
 
     pub(super) fn reject_scene_edit(&mut self, error: anyhow::Error) {
-        if crate::renderer::live_edit::is_scene_state_uncertain(&error) {
+        if crate::renderer::dynamic_scene::is_scene_state_uncertain(crate::logging::original_error(
+            &error,
+        )) {
             self.device_lost(error);
         } else {
             tracing::warn!(target: "mirage_prism::editor::commands", error_kind = crate::logging::error_kind(&error), "Scene update failed");
@@ -128,7 +133,7 @@ impl EditorRuntime {
         error: anyhow::Error,
     ) {
         let input = self.preview.scene_input(&self.session.document, true);
-        let restored_immediately = match renderer.rebuild_shell(assets, &input) {
+        let restored_immediately = match self.live.rebuild_shell(renderer, assets, &input) {
             Ok(()) => {
                 tracing::warn!(target: "mirage_prism::renderer::recovery",
                     error_kind = crate::logging::error_kind(&error), "Restored confirmed scene after edit failure");
@@ -161,7 +166,7 @@ impl EditorRuntime {
             return;
         }
         let input = self.preview.scene_input(&self.session.document, true);
-        match renderer.rebuild_shell(assets, &input) {
+        match self.live.rebuild_shell(renderer, assets, &input) {
             Ok(()) => {
                 tracing::info!(target: "mirage_prism::renderer::recovery", elapsed_ms = started.elapsed().as_millis() as u64, "Confirmed scene restored");
                 self.recovery = None;
@@ -178,7 +183,9 @@ impl EditorRuntime {
 
     pub(super) fn schedule_recovery(&mut self, error: &anyhow::Error, retry: Instant) {
         let now = Instant::now();
-        if crate::renderer::live_edit::is_scene_state_uncertain(error) {
+        if crate::renderer::dynamic_scene::is_scene_state_uncertain(crate::logging::original_error(
+            error,
+        )) {
             self.start_device_replacement(DeviceLoss::during("scene_rebuild"), error, now, retry);
         } else if SceneRecovery::schedule_rebuild(&mut self.recovery, now, retry) {
             tracing::warn!(target: "mirage_prism::renderer::recovery", trigger_source = "scene_rebuild",
@@ -195,7 +202,10 @@ impl EditorRuntime {
     ) {
         if let Some(incident) = SceneRecovery::schedule_device(&mut self.recovery, loss, now, due) {
             let removed_reason = loss.removed_reason.or_else(|| {
-                crate::renderer::live_edit::scene_device_removed_reason(error).map(|hr| hr.0)
+                crate::renderer::dynamic_scene::scene_device_removed_reason(
+                    crate::logging::original_error(error),
+                )
+                .map(|hr| hr.0)
             });
             tracing::warn!(target: "mirage_prism::renderer::recovery", incident_id = incident.id,
                 trigger_source = incident.source, trigger_hresult = loss.trigger_hresult,
@@ -272,9 +282,7 @@ impl EditorRuntime {
             .session
             .history
             .preview_gesture(&mut self.session.document, ops)
-            .and_then(|deltas| {
-                self.sync_scene_deltas(&self.session.document, renderer, assets, options, &deltas)
-            });
+            .and_then(|deltas| self.sync_session_deltas(renderer, assets, options, &deltas));
         if let Err(error) = result {
             self.abandon_transform(renderer, assets, error);
         }
@@ -286,7 +294,9 @@ impl EditorRuntime {
         assets: &mut GameAssets,
         error: anyhow::Error,
     ) {
-        if crate::renderer::live_edit::is_scene_state_uncertain(&error) {
+        if crate::renderer::dynamic_scene::is_scene_state_uncertain(crate::logging::original_error(
+            &error,
+        )) {
             self.handle_device_loss(error, DeviceLoss::during("gesture"));
         } else {
             self.restore_gesture_checkpoint();

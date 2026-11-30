@@ -3,9 +3,9 @@ use crate::assets::GameAssets;
 use crate::editor::document::{AtmosphereSettings, PresetDocument};
 use crate::editor::repo::PresetRepository;
 use crate::editor::scene_adapter::SceneInput;
+use crate::housing_scene::ids::HouseSize;
 use crate::launch::PreviewOverrides;
 use crate::renderer::{RenderOptions, Renderer, camera::Camera};
-use crate::scene::{Scene, ids::HouseSize};
 use crate::settings::AppSettings;
 use crate::tests::fixtures::{NATIVE_WINDOW_TEST, game_dir};
 use crate::ui::UiOverlay;
@@ -113,7 +113,7 @@ fn verify_slider(state: &mut WindowState, renderer: &mut Renderer, assets: &mut 
                             #[cfg(any(debug_assertions, feature = "debug-compare"))]
                             camera: &state.camera,
                             options: &mut state.options,
-                            active_scope: crate::scene::ids::ZoneScope::Interior,
+                            active_scope: crate::housing_scene::ids::ZoneScope::Interior,
                             locks: SyncUiLocks::default(),
                             ui_lang: crate::i18n::UiLanguage::En,
                         },
@@ -207,7 +207,8 @@ fn stage2_view_keys_and_slider_author_only_their_field_and_preview_frames_stay_c
         weather_id: Some(8),
         enable_ssao: true,
     };
-    let scene = Scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
+    let scene =
+        crate::housing_scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
     let mut renderer = Renderer::new_interactive(None, 480, 320, &mut assets, &scene)?;
     let _class = NATIVE_WINDOW_TEST.lock().unwrap_or_else(|e| e.into_inner());
     let mut window = NativeWindow::create_with_mode(480, 320, false, (480, 320))?;

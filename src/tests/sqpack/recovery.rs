@@ -41,7 +41,6 @@ fn stage2_recovery_prompt_counts_the_outdoor_furniture_before_any_edit() -> anyh
 fn stage2_dirty_recovery_requires_a_decision_and_keeps_the_restored_copy_on_disk()
 -> anyhow::Result<()> {
     use crate::editor::scene_adapter::SceneInput;
-    use crate::scene::Scene;
     use crate::ui::editor::EditorUiCommand;
     let mut assets = GameAssets::open(crate::tests::fixtures::game_dir())?;
     let root = std::env::temp_dir().join(format!(
@@ -78,7 +77,8 @@ fn stage2_dirty_recovery_requires_a_decision_and_keeps_the_restored_copy_on_disk
         }
     }
     repo.write_autosave(&draft, 100)?;
-    let scene = Scene::build_from_input(&mut assets, &SceneInput::from_preset(&saved))?;
+    let scene =
+        crate::housing_scene::build_from_input(&mut assets, &SceneInput::from_preset(&saved))?;
     let mut renderer = Renderer::new_interactive(None, 256, 144, &mut assets, &scene)?;
     let mut ui = UiOverlay::new(renderer.present_ui_targets().0)?;
     let mut settings = AppSettings::default();

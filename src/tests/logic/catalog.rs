@@ -1,5 +1,4 @@
 use crate::assets::exd_fast::{ExhLang, decode_sestring_plain, parse_exh};
-use crate::assets::icon_loader::{icon_hr1_path, icon_sd_path};
 use crate::assets::tex::{
     DecodedRgba8, RawTex, decode_tex_mip0_premul_rgba8, downscale_box_premul,
 };
@@ -17,12 +16,13 @@ use crate::catalog::{
     CatalogLoadState, CatalogLoader, select_alias_language, select_default_language,
     select_default_language_for_locale,
 };
+use crate::housing_scene::ids::{HouseSize, HousingDistrict, ZoneScope};
 use crate::i18n::{
     UiLanguage, catalog_sort_label, district_label, game_lang_from_win32_lang_id, house_size_label,
     placement_filter_label, resolve_initial_game_language, role_label, shade_group_label,
     special_filter_label,
 };
-use crate::scene::ids::{HouseSize, HousingDistrict, ZoneScope};
+use crate::ui::icon_loader::{icon_hr1_path, icon_sd_path};
 
 struct FurnitureSpec<'a> {
     catalog_id: u16,
@@ -82,10 +82,10 @@ fn make_furniture(spec: FurnitureSpec<'_>) -> FurnitureEntry {
 
 #[test]
 fn multi_client_language_merge_and_text_overlay_preserve_primary_fallbacks() {
-    use crate::assets::exd_fast::RawItemRow;
     use crate::catalog::builder::{
         RawStain, merge_available_languages, overlay_item_names, overlay_stain_names,
     };
+    use crate::catalog::item_reader::RawItemRow;
     use std::collections::HashMap;
 
     let merged = merge_available_languages(

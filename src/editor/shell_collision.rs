@@ -3,8 +3,8 @@ use glam::Vec3;
 use super::placement_bounds::{INTERIOR_SPHERE_RADIUS, PlacementBounds, clamp_to_interior_sphere};
 use crate::catalog::types::PlacementCategory;
 use crate::editor::document::Transform3D;
+use crate::housing_scene::ids::{HouseSize, ZoneScope};
 use crate::scene::collision::ShellCollisionData;
-use crate::scene::ids::{HouseSize, ZoneScope};
 
 /// Fallback horizontal collision radius when an item's local bounds are unavailable.
 pub const DEFAULT_ITEM_COLLISION_RADIUS: f32 = 0.25;

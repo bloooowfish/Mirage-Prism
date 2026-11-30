@@ -78,6 +78,9 @@ pub(crate) fn hresult(error: &anyhow::Error) -> Option<windows::core::HRESULT> {
     if let Some(err) = error.downcast_ref::<windows::core::Error>() {
         return Some(err.code());
     }
+    if let Some(err) = error.downcast_ref::<crate::diag::CoreError>() {
+        return err.hresult().map(windows::core::HRESULT);
+    }
     match error.downcast_ref::<ClassifiedError>()?.code {
         Some(DiagnosticCode::Hresult(code)) => Some(code),
         _ => None,
@@ -140,6 +143,9 @@ pub(crate) fn error_kind(error: &anyhow::Error) -> &'static str {
             _ => "game_data_error",
         };
     }
+    if let Some(err) = error.downcast_ref::<crate::diag::CoreError>() {
+        return err.kind();
+    }
     if let Some(err) = error.downcast_ref::<ClassifiedError>() {
         return err.kind;
     }
@@ -157,13 +163,19 @@ pub(super) struct ErrorReport {
 impl ErrorReport {
     pub fn new(operation: &'static str, err: &anyhow::Error) -> Self {
         let err = super::original_error(err);
-        let detail = err.downcast_ref::<InputContext>().map_or(
-            InputDiagnostic {
-                operation,
-                kind: error_kind(err),
-                field: None,
-                index: None,
-                item_id: None,
+        let detail = err.downcast_ref::<InputContext>().map_or_else(
+            || {
+                let op = err
+                    .downcast_ref::<crate::diag::CoreError>()
+                    .and_then(|c| c.operation())
+                    .unwrap_or(operation);
+                InputDiagnostic {
+                    operation: op,
+                    kind: error_kind(err),
+                    field: None,
+                    index: None,
+                    item_id: None,
+                }
             },
             |c| c.detail,
         );

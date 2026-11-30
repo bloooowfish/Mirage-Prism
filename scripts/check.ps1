@@ -10,6 +10,9 @@ if ($SkipFormatForC0a -and $Mode -ne 'full') {
     throw '-SkipFormatForC0a applies only to the initial full gate.'
 }
 
+$AppPackage = 'mirage-prism'
+$CorePackage = 'ffxiv-render-core'
+
 function Invoke-Gate([string]$Name, [scriptblock]$Command) {
     Write-Host "[$Name]"
     & $Command
@@ -19,7 +22,7 @@ function Invoke-Gate([string]$Name, [scriptblock]$Command) {
 }
 
 function Invoke-SingleFixtureTest([string]$TestName, [switch]$Ignored) {
-    $testArgs = @('test', '--locked', '--all-features', '--bin', 'mirage-prism', $TestName, '--', '--exact', '--nocapture')
+    $testArgs = @('test', '--locked', '--all-features', '-p', $AppPackage, '--bin', $AppPackage, $TestName, '--', '--exact', '--nocapture')
     if ($Ignored) { $testArgs += '--ignored' }
     $lines = @(& cargo @testArgs)
     $exitCode = $LASTEXITCODE
@@ -36,17 +39,23 @@ function Invoke-QuickTests {
     try {
         $env:MIRAGE_GAME_DIR = Join-Path $missing 'game'
         $env:MIRAGE_DB_PATH = Join-Path $missing 'world.db'
-        Invoke-Gate 'logic without installed assets' { cargo test --locked --all-features tests::logic:: }
-        Invoke-Gate 'pure portions of retail suites' { cargo test --locked --all-features quick_no_assets_ }
-        Invoke-Gate 'database with temporary fixtures' { cargo test --locked --all-features tests::database:: }
+        # Unit-test targets of every workspace member (library + binary); integration tests
+        # under tests/ need the built executable and run only in the full gate.
+        Invoke-Gate 'logic without installed assets' { cargo test --locked --workspace --all-features --lib --bins tests::logic:: }
+        Invoke-Gate 'pure portions of retail suites' { cargo test --locked --workspace --all-features --lib --bins quick_no_assets_ }
+        Invoke-Gate 'database with temporary fixtures' { cargo test --locked --workspace --all-features --lib --bins tests::database:: }
     } finally {
         $env:MIRAGE_GAME_DIR = $oldGame
         $env:MIRAGE_DB_PATH = $oldDb
     }
 }
 
-Push-Location -LiteralPath (Split-Path -Parent $PSScriptRoot)
+$RepoRoot = Split-Path -Parent $PSScriptRoot
+Push-Location -LiteralPath $RepoRoot
+$oldClippyConf = $env:CLIPPY_CONF_DIR
 try {
+    # One workspace-root clippy.toml governs every member; ignore any ambient override.
+    $env:CLIPPY_CONF_DIR = $RepoRoot
     $python = (Get-Command python -CommandType Application -ErrorAction Stop).Source
     if ($Mode -eq 'full') {
         Invoke-Gate 'required retail, estate, client and D3D11 fixtures' {
@@ -59,15 +68,17 @@ try {
         Invoke-Gate 'fmt' { cargo fmt --all -- --check }
     }
     Invoke-Gate 'source guardrails' { & $python "$PSScriptRoot/source_guard.py" }
-    Invoke-Gate 'clippy dev' { cargo clippy --locked --all-targets -- -D warnings }
+    Invoke-Gate 'clippy dev' { cargo clippy --locked --workspace --all-targets -- -D warnings }
 
     if ($Mode -eq 'quick') {
         Invoke-QuickTests
     } else {
-        Invoke-Gate 'clippy all features' { cargo clippy --locked --all-targets --all-features -- -D warnings }
-        Invoke-Gate 'clippy release' { cargo clippy --locked --all-targets --release -- -D warnings }
-        Invoke-Gate 'tests all features' { cargo test --locked --all-targets --all-features }
-        Invoke-Gate 'tests release' { cargo test --locked --release }
+        Invoke-Gate 'clippy all features' { cargo clippy --locked --workspace --all-targets --all-features -- -D warnings }
+        Invoke-Gate 'clippy release' { cargo clippy --locked --workspace --all-targets --release -- -D warnings }
+        # The core crate on its own: no workspace feature unification (test-hooks stays off).
+        Invoke-Gate 'clippy core standalone' { cargo clippy --locked -p $CorePackage --all-targets -- -D warnings }
+        Invoke-Gate 'tests all features' { cargo test --locked --workspace --all-targets --all-features }
+        Invoke-Gate 'tests release' { cargo test --locked --workspace --release }
         if ($env:MIRAGE_MAKEPLACE_SAVES) {
             Invoke-Gate 'user-supplied MakePlace library (read only)' {
                 Invoke-SingleFixtureTest 'tests::sqpack::housing::sqpack_installed_makeplace_library_resolves_without_writes' -Ignored
@@ -77,10 +88,17 @@ try {
         }
 
         Write-Host '[default release build]'
-        $messages = @(cargo build --locked --release --bin mirage-prism --message-format=json-render-diagnostics)
+        # Build only the application binary so no other member or dev-dependency feature
+        # (for example the core crate's test-hooks) can unify into the audited executable.
+        $messages = @(cargo build --locked --release -p $AppPackage --bin $AppPackage --message-format=json-render-diagnostics)
         if ($LASTEXITCODE -ne 0) { throw "Release build failed (exit $LASTEXITCODE)." }
-        $binaries = @($messages | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object {
-            $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'mirage-prism' -and
+        $parsed = @($messages | ForEach-Object { $_ | ConvertFrom-Json })
+        $hooked = @($parsed | Where-Object {
+            $_.reason -eq 'compiler-artifact' -and $_.features -contains 'test-hooks'
+        })
+        if ($hooked.Count -ne 0) { throw 'Default release build enabled the test-hooks feature.' }
+        $binaries = @($parsed | Where-Object {
+            $_.reason -eq 'compiler-artifact' -and $_.target.name -eq $AppPackage -and
             $_.target.kind -contains 'bin' -and $_.executable
         })
         if ($binaries.Count -ne 1) { throw 'Expected one default release executable from Cargo.' }
@@ -89,5 +107,6 @@ try {
     }
     Write-Host "Passed $Mode gate."
 } finally {
+    $env:CLIPPY_CONF_DIR = $oldClippyConf
     Pop-Location
 }

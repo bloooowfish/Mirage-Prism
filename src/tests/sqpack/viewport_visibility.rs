@@ -7,7 +7,6 @@ use super::*;
 use crate::editor::document::{PlacedObject, PresetDocument};
 use crate::editor::repo::PresetRepository;
 use crate::editor::scene_adapter::SceneInput;
-use crate::scene::Scene;
 use crate::settings::AppSettings;
 use crate::tests::fixtures::game_dir;
 use crate::window::arbitration::EditTool;
@@ -87,10 +86,9 @@ fn verify_viewport(
         let before = editor.repo.root().join("before.png");
         let after = editor.repo.root().join("after.png");
         ctx.renderer.render(ctx.camera, *ctx.options)?;
-        ctx.renderer.save_png(&before)?;
-        ctx.renderer
-            .render_editor_overlay(ctx.assets, ctx.camera, &frame)?;
-        ctx.renderer.save_png(&after)?;
+        crate::screenshot::save_renderer_png(ctx.renderer, &before)?;
+        editor.render_overlay(ctx.renderer, ctx.assets, ctx.camera, &frame)?;
+        crate::screenshot::save_renderer_png(ctx.renderer, &after)?;
         assert_eq!(
             std::fs::read(before)? != std::fs::read(after)?,
             visible,
@@ -144,7 +142,8 @@ fn sqpack_758_viewport_visibility_matches_mouse_input_and_editor_overlays() -> R
         game_dir().display()
     );
     let mut assets = GameAssets::open(game_dir())?;
-    let (&catalog_id, _) = assets
+    let housing = crate::housing_assets::HousingAssetTables::load(&assets)?;
+    let (&catalog_id, _) = housing
         .furniture
         .iter()
         .filter(|(_, row)| {
@@ -165,10 +164,11 @@ fn sqpack_758_viewport_visibility_matches_mouse_input_and_editor_overlays() -> R
             ..Default::default()
         });
     }
-    let scene = Scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
+    let scene =
+        crate::housing_scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
     let mut renderer = Renderer::new_interactive(None, 256, 144, &mut assets, &scene)?;
     let (min, max) = renderer
-        .owner_world_aabb(SceneOwner::Placed(ids[0]))
+        .owner_world_aabb(SceneOwner::Placed(ids[0]).to_owner_tag())
         .expect("placed model");
     let target = (min + max) * 0.5;
     let mut camera = Camera::look_at(target + Vec3::new(0.0, 3.0, 3.0), target);
@@ -192,6 +192,9 @@ fn sqpack_758_viewport_visibility_matches_mouse_input_and_editor_overlays() -> R
     std::fs::create_dir(&root)?;
     let repo = PresetRepository::open(root.clone())?;
     let mut editor = EditorRuntime::new(&assets, repo, doc, 256, 144, &AppSettings::default());
+    editor
+        .live
+        .set_fixture_mounts(crate::housing_scene::fixture_mounts(&scene));
     verify_viewport(
         &mut editor,
         &mut ViewportEnv {
@@ -223,7 +226,8 @@ fn stage2_sqpack_context_switch_publishes_ghost_and_hit_reset_only_on_success() 
     let mut doc = PresetDocument::default();
     doc.shell.size = HouseSize::Small;
     doc.shell.territory_override = Some(342);
-    let scene = Scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
+    let scene =
+        crate::housing_scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
     let mut renderer = Renderer::new_interactive(None, 176, 96, &mut assets, &scene)?;
     let _class = crate::tests::fixtures::NATIVE_WINDOW_TEST
         .lock()
@@ -314,7 +318,7 @@ fn verify_pointer_transition(
     dispatch: &mut impl FnMut(&mut EditorRuntime, crate::ui::editor::EditorUiCommand),
     other: &crate::editor::document::PresetId,
 ) -> Result<(bool, bool, bool)> {
-    use crate::scene::ids::ZoneScope;
+    use crate::housing_scene::ids::ZoneScope;
     use crate::ui::editor::EditorUiCommand;
     let arm = || EditorUiCommand::ArmPlacementGhost {
         scope: ZoneScope::Interior,
@@ -384,7 +388,7 @@ fn verify_design_history_and_resume(
 ) -> Result<()> {
     use crate::editor::designs::build_design_from_objects;
     use crate::editor::document::PresetId;
-    use crate::scene::ids::ZoneScope;
+    use crate::housing_scene::ids::ZoneScope;
     use crate::ui::editor::EditorUiCommand;
     let obj = PlacedObject {
         catalog_id: 1,

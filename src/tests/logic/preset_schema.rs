@@ -8,11 +8,11 @@ use crate::editor::document::{
     PRESET_SCHEMA_VERSION, PlacedObject, PresetDocument, PresetId, PresetSource, Transform3D,
     normalize_yaw,
 };
-use crate::scene::ids::{
+use crate::housing_scene::ids::{
     ExteriorFixtureKind, FixtureSlot, GroupId, HouseSize, HousingDistrict, ObjectId, SceneOwner,
     ZoneScope,
 };
-use crate::scene::resolve_shell_territory;
+use crate::housing_scene::resolve_shell_territory;
 
 fn sample_placed_object(id: u64, group_id: Option<GroupId>) -> PlacedObject {
     PlacedObject {
@@ -134,8 +134,8 @@ fn preset_document_v1_json_round_trip_and_exterior_omission() {
             above_door_banner_stain: 17,
             fence_stain: 18,
         },
-        entrance: crate::scene::ids::ExteriorEntrance::FrontCenter,
-        surroundings: crate::scene::ids::ExteriorSurroundings::FlatStudio,
+        entrance: crate::housing_scene::ids::ExteriorEntrance::FrontCenter,
+        surroundings: crate::housing_scene::ids::ExteriorSurroundings::FlatStudio,
         plot_index: Some(29),
         furniture: vec![sample_placed_object(yard_oid.0.get(), Some(yard_gid))],
         groups: vec![ObjectGroup {

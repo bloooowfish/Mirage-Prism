@@ -9,8 +9,8 @@ use egui::{
 use crate::catalog::HousingCatalog;
 use crate::catalog::search::fold_text;
 use crate::catalog::types::StainEntry;
+use crate::housing_scene::ids::ExteriorFixtureKind;
 use crate::i18n::{UiLanguage, shade_group_label as i18n_shade_group_label};
-use crate::scene::ids::ExteriorFixtureKind;
 
 use super::icons::{IconKind, icon_text_full_width_button, paint_icon};
 use super::theme::{self, ButtonTone};

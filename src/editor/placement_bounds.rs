@@ -1,7 +1,7 @@
 use glam::Vec3;
 
+use crate::housing_scene::ids::{HouseSize, ZoneScope};
 use crate::scene::collision::ShellCollisionData;
-use crate::scene::ids::{HouseSize, ZoneScope};
 
 const EXTERIOR_HEIGHT: f32 = 7.0;
 pub(super) const INTERIOR_SPHERE_RADIUS: f32 = 50.0;

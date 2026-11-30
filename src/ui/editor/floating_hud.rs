@@ -1,8 +1,8 @@
 use egui::{Align2, Color32, CornerRadius, Frame, Margin, Pos2, Rect, RichText, Stroke, Vec2};
 
 use crate::catalog::types::CatalogRole;
+use crate::housing_scene::ids::ZoneScope;
 use crate::i18n::{UiLanguage, role_label};
-use crate::scene::ids::ZoneScope;
 use crate::window::arbitration::WorkspaceMode;
 
 use super::icons::{IconKind, icon_text_full_width_button, role_icon_kind, selectable_icon_button};

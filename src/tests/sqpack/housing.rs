@@ -2,9 +2,9 @@ use crate::assets::GameAssets;
 use crate::assets::mdl::RawMdl;
 use crate::assets::mtrl::MtrlFile;
 use crate::db::load_estate;
-use crate::scene::InteriorOverrides;
+use crate::housing_scene::InteriorOverrides;
+use crate::housing_scene::TableCustomOptions;
 use crate::scene::Scene;
-use crate::scene::TableCustomOptions;
 use crate::tests::fixtures::db_path;
 use crate::tests::fixtures::game_dir;
 use std::collections::HashSet;
@@ -99,7 +99,7 @@ fn estate_34000003_scene_resolution() {
     }
 
     let mut assets = GameAssets::open(game).expect("open GameAssets");
-    let scene = Scene::build_estate(
+    let scene = crate::housing_scene::build_estate(
         &mut assets,
         Some(db),
         34_000_003,
@@ -188,7 +188,7 @@ fn envb_eorzea_time_and_light_level_table() {
     let dir = game_dir();
     let db = db_path();
     let mut assets = GameAssets::open(dir).unwrap();
-    let scene = Scene::build_estate(
+    let scene = crate::housing_scene::build_estate(
         &mut assets,
         Some(db),
         34_000_003,
@@ -233,7 +233,7 @@ fn avfx_parse_estate_34000003() {
         db.display()
     );
     let mut assets = GameAssets::open(dir).unwrap();
-    let scene = Scene::build_estate(
+    let scene = crate::housing_scene::build_estate(
         &mut assets,
         Some(db),
         34_000_003,
@@ -288,7 +288,7 @@ fn faerie_door_light_range_rate_and_cone() {
         db.display()
     );
     let mut assets = GameAssets::open(dir).unwrap();
-    let scene = Scene::build_estate(
+    let scene = crate::housing_scene::build_estate(
         &mut assets,
         Some(db),
         34_000_003,
@@ -336,7 +336,7 @@ fn r9_local_light_intensity_sq_and_range() {
         db.display()
     );
     let mut assets = GameAssets::open(game).expect("open GameAssets");
-    let scene = Scene::build_estate(
+    let scene = crate::housing_scene::build_estate(
         &mut assets,
         Some(db),
         34_000_003,
@@ -452,17 +452,19 @@ fn r13_db_enable_ssao() {
 #[test]
 fn vendor_permit_keeps_placement_identity_and_catalog_preview() {
     let mut assets = GameAssets::open(game_dir()).expect("open retail SqPack");
+    let housing = crate::housing_assets::HousingAssetTables::load(&assets)
+        .expect("load housing asset tables");
     assert_eq!(
-        assets
+        housing
             .furniture
             .values()
             .filter(|entry| entry.employment_npc_list_id().is_some())
             .count(),
         37
     );
-    assert_eq!(assets.furniture[&686].employment_npc_list_id(), Some(10));
+    assert_eq!(housing.furniture[&686].employment_npc_list_id(), Some(10));
     assert!(
-        assets
+        housing
             .furniture
             .values()
             .any(|entry| entry.usage_type == 15 && entry.employment_npc_list_id().is_none())
@@ -474,7 +476,7 @@ fn vendor_permit_keeps_placement_identity_and_catalog_preview() {
         .iter()
         .position(|row| row.catalog_id == 686)
         .expect("reference estate has a junkmonger permit");
-    let scene = Scene::build_estate(
+    let scene = crate::housing_scene::build_estate(
         &mut assets,
         Some(db_path()),
         34_000_003,
@@ -492,7 +494,7 @@ fn vendor_permit_keeps_placement_identity_and_catalog_preview() {
     );
     // The next placed item keeps its DB row index after the proxy is omitted.
     let next = &placement.furniture[permit_index + 1];
-    let next_preview = Scene::build_table_only(
+    let next_preview = crate::housing_scene::build_table_only(
         &mut assets,
         Some(next.catalog_id),
         next.stain,
@@ -507,8 +509,13 @@ fn vendor_permit_keeps_placement_identity_and_catalog_preview() {
                 .any(|p| p.mdl_path == item.mdl_path)
     }));
 
-    let preview =
-        Scene::build_table_only(&mut assets, Some(686), 0, &TableCustomOptions::default()).unwrap();
+    let preview = crate::housing_scene::build_table_only(
+        &mut assets,
+        Some(686),
+        0,
+        &TableCustomOptions::default(),
+    )
+    .unwrap();
     assert!(
         preview
             .draw_items
@@ -520,7 +527,7 @@ fn vendor_permit_keeps_placement_identity_and_catalog_preview() {
 #[test]
 fn indoor_fixtures_keep_shell_models_and_authored_door_dye() {
     let mut assets = GameAssets::open(game_dir()).expect("open retail SqPack");
-    let scene = Scene::build_estate(
+    let scene = crate::housing_scene::build_estate(
         &mut assets,
         Some(db_path()),
         34_000_003,
@@ -559,8 +566,10 @@ fn indoor_fixtures_keep_shell_models_and_authored_door_dye() {
 
 #[test]
 fn housing_exterior_pathless_window_and_door_variants_resolve() {
-    let mut assets = GameAssets::open(game_dir()).expect("open retail SqPack");
-    let common: Vec<_> = assets
+    let assets = GameAssets::open(game_dir()).expect("open retail SqPack");
+    let housing = crate::housing_assets::HousingAssetTables::load(&assets)
+        .expect("load housing asset tables");
+    let common: Vec<_> = housing
         .exterior_fixtures
         .iter()
         .filter_map(|(&id, entry)| {
@@ -573,12 +582,18 @@ fn housing_exterior_pathless_window_and_door_variants_resolve() {
     let mut doors = 0;
     for (id, category) in common {
         if category == 3 {
-            assert!(assets.interior_window_sgb(id).is_some(), "window {id}");
+            assert!(
+                housing.interior_window_sgb(&assets, id).is_some(),
+                "window {id}"
+            );
             windows += 1;
         } else {
-            assert!(assets.interior_door_sgb(id).is_some(), "door {id}");
             assert!(
-                assets.interior_door_back_sgb(id).is_some(),
+                housing.interior_door_sgb(&assets, id).is_some(),
+                "door {id}"
+            );
+            assert!(
+                housing.interior_door_back_sgb(&assets, id).is_some(),
                 "back door {id}"
             );
             doors += 1;
@@ -586,20 +601,20 @@ fn housing_exterior_pathless_window_and_door_variants_resolve() {
     }
     assert_eq!((windows, doors), (19, 19));
     assert!(
-        assets
-            .interior_window_sgb(2564)
+        housing
+            .interior_window_sgb(&assets, 2564)
             .unwrap()
             .ends_with("com_ci_wid0001.sgb")
     );
     assert!(
-        assets
-            .interior_door_sgb(516)
+        housing
+            .interior_door_sgb(&assets, 516)
             .unwrap()
             .ends_with("com_ci_dor0001.sgb")
     );
     assert!(
-        assets
-            .interior_door_back_sgb(516)
+        housing
+            .interior_door_back_sgb(&assets, 516)
             .unwrap()
             .ends_with("com_cb_dor0001.sgb")
     );
@@ -616,20 +631,22 @@ fn r15_interior_window_door_style_and_stain() {
         db.display()
     );
     let mut assets = GameAssets::open(game).expect("open GameAssets");
+    let housing = crate::housing_assets::HousingAssetTables::load(&assets)
+        .expect("load housing asset tables");
     assert!(
-        !assets.exterior_fixtures.is_empty(),
+        !housing.exterior_fixtures.is_empty(),
         "expected HousingExterior fixtures"
     );
-    let win_sgb = assets
-        .interior_window_sgb(2569)
+    let win_sgb = housing
+        .interior_window_sgb(&assets, 2569)
         .expect("expected interior window SGB for 2569");
     assert!(win_sgb.contains("_ci_"), "win_sgb={win_sgb}");
-    let dor_sgb = assets
-        .interior_door_sgb(519)
+    let dor_sgb = housing
+        .interior_door_sgb(&assets, 519)
         .expect("expected interior door SGB for 519");
     assert!(dor_sgb.contains("_ci_"), "dor_sgb={dor_sgb}");
-    let dor_back_sgb = assets
-        .interior_door_back_sgb(519)
+    let dor_back_sgb = housing
+        .interior_door_back_sgb(&assets, 519)
         .expect("expected interior door back SGB for 519");
     assert!(dor_back_sgb.contains("_cb_"), "dor_back_sgb={dor_back_sgb}");
 
@@ -639,8 +656,9 @@ fn r15_interior_window_door_style_and_stain() {
         door_style: Some(519),
         door_stain: Some(41),
     };
-    let scene = Scene::build_estate(&mut assets, Some(db), 34_000_003, true, None, &ov, 0)
-        .expect("build styled estate 34000003");
+    let scene =
+        crate::housing_scene::build_estate(&mut assets, Some(db), 34_000_003, true, None, &ov, 0)
+            .expect("build styled estate 34000003");
     let win_items: Vec<_> = scene
         .draw_items
         .iter()
@@ -654,7 +672,7 @@ fn r15_interior_window_door_style_and_stain() {
         .collect();
     assert!(!dor_items.is_empty(), "expected styled dyed door items");
 
-    let f1i3_scene = Scene::build_estate(
+    let f1i3_scene = crate::housing_scene::build_estate(
         &mut assets,
         Some(db),
         34_000_003,
@@ -683,7 +701,7 @@ fn r15_custom_material_and_aquarium_parse() {
     );
     let mut assets = GameAssets::open(game).expect("open GameAssets");
 
-    let painting = Scene::build_table_only(
+    let painting = crate::housing_scene::build_table_only(
         &mut assets,
         Some(1538),
         0,
@@ -703,7 +721,7 @@ fn r15_custom_material_and_aquarium_parse() {
         "expected custom painting MTRL override for cat 1538 key 1358"
     );
 
-    let vase = Scene::build_table_only(
+    let vase = crate::housing_scene::build_table_only(
         &mut assets,
         Some(220),
         0,
@@ -720,15 +738,17 @@ fn r15_custom_material_and_aquarium_parse() {
         "expected custom child flower MDL han_f4_m0101 in vase cat 220 key 1"
     );
 
-    let fish_sgb = assets
-        .resolve_aquarium_fish_sgb(2)
+    let housing = crate::housing_assets::HousingAssetTables::load(&assets)
+        .expect("load housing asset tables");
+    let fish_sgb = housing
+        .resolve_aquarium_fish_sgb(&assets, 2)
         .expect("resolve AquariumFish row 2");
     assert!(
         fish_sgb.ends_with("fsh_sm_m0040.sgb"),
         "expected fsh_sm_m0040.sgb, got {fish_sgb}"
     );
 
-    let aqua = Scene::build_table_only(
+    let aqua = crate::housing_scene::build_table_only(
         &mut assets,
         Some(456),
         0,
@@ -774,7 +794,7 @@ fn h1i3_resolves_lcb_for_shell_windows_and_floor_chandeliers() {
     use glam::Vec3;
 
     let mut assets = GameAssets::open(game_dir()).unwrap();
-    let scene = Scene::build_estate(
+    let scene = crate::housing_scene::build_estate(
         &mut assets,
         Some(db_path()),
         34_000_003,
@@ -817,7 +837,7 @@ fn h1i3_resolves_lcb_for_shell_windows_and_floor_chandeliers() {
 fn retail_758_pile_limit_sheet_and_shell_pcb_collision() {
     use crate::assets::pcb::{PCB_MAT_FLOOR, PCB_MAT_TABLETOP, PCB_MAT_WALL};
     use crate::catalog::HousingCatalog;
-    use crate::scene::ids::ZoneScope;
+    use crate::housing_scene::ids::ZoneScope;
     use glam::Vec3;
 
     assert!(
@@ -852,7 +872,7 @@ fn retail_758_pile_limit_sheet_and_shell_pcb_collision() {
     );
 
     // Build h1i3 interior shell and confirm real PCB floor + wall triangles are collected.
-    let scene = Scene::build_estate(
+    let scene = crate::housing_scene::build_estate(
         &mut assets,
         None,
         0,
@@ -915,13 +935,15 @@ fn sqpack_exterior_studio_scenes_build_all_entrances_cleanly() {
     use crate::assets::pcb::PCB_MAT_FLOOR;
     use crate::db::{StoredHouseExterior, StoredHouseInterior};
     use crate::editor::scene_adapter::SceneInput;
-    use crate::scene::ids::{ExteriorEntrance, ExteriorFixtureKind, HouseSize, ZoneScope};
+    use crate::housing_scene::ids::{ExteriorEntrance, ExteriorFixtureKind, HouseSize, ZoneScope};
 
     let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
+    let housing = crate::housing_assets::HousingAssetTables::load(&assets)
+        .expect("load housing asset tables");
     assert!(
-        assets.exterior_fixtures.len() >= 300,
+        housing.exterior_fixtures.len() >= 300,
         "expected all HousingExterior entries loaded (got {})",
-        assets.exterior_fixtures.len()
+        housing.exterior_fixtures.len()
     );
 
     // Check all 14 real S/M/L entrance variants parse cleanly with active built state + fences
@@ -942,18 +964,19 @@ fn sqpack_exterior_studio_scenes_build_all_entrances_cleanly() {
                 interior: StoredHouseInterior::default(),
                 exterior: StoredHouseExterior::default(),
                 exterior_entrance: entrance,
-                exterior_surroundings: crate::scene::ids::ExteriorSurroundings::FlatStudio,
+                exterior_surroundings: crate::housing_scene::ids::ExteriorSurroundings::FlatStudio,
                 objects: Vec::new(),
             };
-            let scene = Scene::build_from_input(&mut assets, &input)
+            let scene = crate::housing_scene::build_from_input(&mut assets, &input)
                 .unwrap_or_else(|e| panic!("exterior studio {size:?} {entrance:?}: {e:#}"));
+            let mounts = crate::housing_scene::fixture_mounts(&scene);
             assert!(!scene.env.is_indoor_housing);
             assert!(
                 !scene.draw_items.is_empty(),
                 "expected exterior draw items for {size:?} {entrance:?}"
             );
             assert!(
-                !scene.fixture_mounts.is_empty(),
+                !mounts.is_empty(),
                 "expected exterior FixtureMounts for {size:?} {entrance:?}"
             );
             assert!(
@@ -973,8 +996,10 @@ fn sqpack_exterior_studio_scenes_build_all_entrances_cleanly() {
                 "expected yard toti floor collision for {size:?} {entrance:?}"
             );
             assert!(
-                scene.fixture_mounts.iter().any(|m| m.slot
-                    == crate::scene::ids::FixtureSlot::Exterior(ExteriorFixtureKind::Fence)),
+                mounts.iter().any(|m| m.slot
+                    == crate::housing_scene::ids::FixtureSlot::Exterior(
+                        ExteriorFixtureKind::Fence
+                    )),
                 "expected fence mounts for {size:?} {entrance:?}"
             );
         }
@@ -986,7 +1011,7 @@ fn sqpack_ward_terrain_tera_parses_all_five_districts() {
     use crate::assets::tera::{
         TerrainTera, bgplate_dir_from_territory_bg, terrain_tera_path_from_territory_bg,
     };
-    use crate::scene::ids::HousingDistrict;
+    use crate::housing_scene::ids::HousingDistrict;
 
     assert!(
         game_dir().exists(),
@@ -1038,8 +1063,8 @@ fn sqpack_ward_terrain_tera_parses_all_five_districts() {
 
 #[test]
 fn sqpack_ward_discover_plots_returns_sixty_plots_for_all_districts() {
-    use crate::scene::ids::{HouseSize, HousingDistrict};
-    use crate::scene::ward_terrain::discover_ward_plots;
+    use crate::housing_scene::ids::{HouseSize, HousingDistrict};
+    use crate::housing_scene::ward_terrain::discover_ward_plots;
 
     assert!(
         game_dir().exists(),
@@ -1083,7 +1108,7 @@ fn sqpack_ward_discover_plots_returns_sixty_plots_for_all_districts() {
 fn sqpack_ward_surroundings_scene_builds_with_empty_neighbor_plots() {
     use crate::db::{StoredHouseExterior, StoredHouseInterior};
     use crate::editor::scene_adapter::SceneInput;
-    use crate::scene::ids::{
+    use crate::housing_scene::ids::{
         ExteriorEntrance, ExteriorSurroundings, HouseSize, HousingDistrict, ZoneScope,
     };
     use glam::Vec3;
@@ -1121,7 +1146,8 @@ fn sqpack_ward_surroundings_scene_builds_with_empty_neighbor_plots() {
         exterior_surroundings: ExteriorSurroundings::FlatStudio,
         objects: Vec::new(),
     };
-    let flat_scene = Scene::build_from_input(&mut assets, &flat_input).expect("build FlatStudio");
+    let flat_scene =
+        crate::housing_scene::build_from_input(&mut assets, &flat_input).expect("build FlatStudio");
     assert!(
         flat_scene
             .env
@@ -1134,16 +1160,16 @@ fn sqpack_ward_surroundings_scene_builds_with_empty_neighbor_plots() {
 
 fn assert_ward_scene_case(
     assets: &mut GameAssets,
-    district: crate::scene::ids::HousingDistrict,
+    district: crate::housing_scene::ids::HousingDistrict,
     plot_number: u8,
-    size: crate::scene::ids::HouseSize,
+    size: crate::housing_scene::ids::HouseSize,
 ) {
     use crate::assets::pcb::PCB_MAT_FLOOR;
     use crate::db::{StoredHouseExterior, StoredHouseInterior};
     use crate::editor::scene_adapter::SceneInput;
-    use crate::scene::ids::{
+    use crate::housing_scene::ids::{
         ExteriorEntrance, ExteriorFixtureKind, ExteriorSurroundings, FixtureSlot, HousingDistrict,
-        SceneOwner, ZoneScope,
+        ZoneScope,
     };
     use glam::Vec3;
 
@@ -1163,7 +1189,7 @@ fn assert_ward_scene_case(
         },
         objects: Vec::new(),
     };
-    let scene = Scene::build_from_input(assets, &input)
+    let scene = crate::housing_scene::build_from_input(assets, &input)
         .unwrap_or_else(|e| panic!("ward scene {district:?} #{plot_number}: {e:#}"));
 
     assert!(!scene.env.is_indoor_housing);
@@ -1182,7 +1208,7 @@ fn assert_ward_scene_case(
     let prop_draws = scene
         .draw_items
         .iter()
-        .filter(|d| d.owner == SceneOwner::Shell && !d.mdl_path.contains("/bgplate/"))
+        .filter(|d| d.owner == crate::scene::OwnerTag::WORLD && !d.mdl_path.contains("/bgplate/"))
         .count();
     assert!(
         prop_draws >= 200,
@@ -1193,7 +1219,7 @@ fn assert_ward_scene_case(
         .draw_items
         .iter()
         .filter(|d| {
-            d.owner == SceneOwner::Shell
+            d.owner == crate::scene::OwnerTag::WORLD
                 && d.mdl_path.contains("/hou/")
                 && (d.mdl_path.contains("toti")
                     || d.mdl_path.contains("_grd")
@@ -1208,7 +1234,7 @@ fn assert_ward_scene_case(
         .draw_items
         .iter()
         .filter(|d| {
-            d.owner == SceneOwner::Shell
+            d.owner == crate::scene::OwnerTag::WORLD
                 && d.mdl_path.contains("/hou/dyna/")
                 && (d.mdl_path.contains("_rof")
                     || d.mdl_path.contains("_wal")
@@ -1233,21 +1259,20 @@ fn assert_ward_scene_case(
             .any(|d| d.mdl_path.contains("_blank")),
         "vacant plot _blank mesh must not leak into ward scene"
     );
+    let mounts = crate::housing_scene::fixture_mounts(&scene);
     assert!(
-        scene
-            .fixture_mounts
+        mounts
             .iter()
             .any(|m| m.slot == FixtureSlot::Exterior(ExteriorFixtureKind::Roof)),
         "expected user Roof mount"
     );
     assert!(
-        scene
-            .fixture_mounts
+        mounts
             .iter()
             .any(|m| m.slot == FixtureSlot::Exterior(ExteriorFixtureKind::Fence)),
         "expected user Fence mounts"
     );
-    for mount in &scene.fixture_mounts {
+    for mount in &mounts {
         let p = mount.world.w_axis.truncate();
         assert!(
             p.length() < 40.0,
@@ -1299,8 +1324,8 @@ fn assert_ward_scene_case(
 fn sqpack_exterior_wall_roof_type68_locators_place_signboard_and_roof_decor() {
     use crate::db::{StoredHouseExterior, StoredHouseInterior};
     use crate::editor::scene_adapter::SceneInput;
-    use crate::scene::exterior::extract_sgb_option_marker_transform;
-    use crate::scene::ids::{
+    use crate::housing_scene::exterior::extract_sgb_option_marker_transform;
+    use crate::housing_scene::ids::{
         ExteriorEntrance, ExteriorFixtureKind, ExteriorSurroundings, FixtureSlot, HouseSize,
         HousingDistrict, ZoneScope,
     };
@@ -1358,9 +1383,10 @@ fn sqpack_exterior_wall_roof_type68_locators_place_signboard_and_roof_decor() {
         exterior_surroundings: ExteriorSurroundings::FlatStudio,
         objects: Vec::new(),
     };
-    let scene = Scene::build_from_input(&mut assets, &input).expect("build Sukiya scene");
-    let signboard_mount = scene
-        .fixture_mounts
+    let scene =
+        crate::housing_scene::build_from_input(&mut assets, &input).expect("build Sukiya scene");
+    let mounts = crate::housing_scene::fixture_mounts(&scene);
+    let signboard_mount = mounts
         .iter()
         .find(|m| m.slot == FixtureSlot::Exterior(ExteriorFixtureKind::Signboard))
         .expect("Signboard mount present");
@@ -1376,10 +1402,10 @@ fn sqpack_meadow_studio_builds_terrain_and_forest_cleanly() {
     use crate::assets::pcb::PCB_MAT_FLOOR;
     use crate::db::{StoredHouseExterior, StoredHouseInterior};
     use crate::editor::scene_adapter::SceneInput;
-    use crate::scene::ids::{
+    use crate::housing_scene::ids::{
         ExteriorEntrance, ExteriorSurroundings, HouseSize, HousingDistrict, ZoneScope,
     };
-    use crate::scene::meadow::MEADOW_TERRAIN_MDL_PATH;
+    use crate::housing_scene::meadow::MEADOW_TERRAIN_MDL_PATH;
 
     assert!(
         game_dir().exists(),
@@ -1401,7 +1427,7 @@ fn sqpack_meadow_studio_builds_terrain_and_forest_cleanly() {
             exterior_surroundings: ExteriorSurroundings::MeadowStudio,
             objects: Vec::new(),
         };
-        let scene = Scene::build_from_input(&mut assets, &input)
+        let scene = crate::housing_scene::build_from_input(&mut assets, &input)
             .unwrap_or_else(|e| panic!("meadow studio {size:?}: {e:#}"));
         assert!(!scene.env.is_indoor_housing);
         let raw_terrain = scene
@@ -1453,7 +1479,7 @@ fn sqpack_meadow_studio_builds_terrain_and_forest_cleanly() {
 fn sqpack_envb_rain_and_snow_timelines_and_studio_weather_availability() {
     use crate::db::{StoredHouseExterior, StoredHouseInterior};
     use crate::editor::scene_adapter::SceneInput;
-    use crate::scene::ids::{
+    use crate::housing_scene::ids::{
         ExteriorEntrance, ExteriorSurroundings, HouseSize, HousingDistrict, ZoneScope,
     };
 
@@ -1476,7 +1502,8 @@ fn sqpack_envb_rain_and_snow_timelines_and_studio_weather_availability() {
         exterior_surroundings: ExteriorSurroundings::MeadowStudio,
         objects: Vec::new(),
     };
-    let mut scene = Scene::build_from_input(&mut assets, &input).expect("build MeadowStudio");
+    let mut scene =
+        crate::housing_scene::build_from_input(&mut assets, &input).expect("build MeadowStudio");
     assert!(
         scene.weather_catalog.supports(7),
         "MeadowStudio must expose Rain (7)"
@@ -1523,7 +1550,7 @@ fn sqpack_makeplace_json_roundtrip_with_real_catalog() {
     use crate::catalog::types::FixtureSlotKind;
     use crate::editor::document::{PlacedObject, PresetDocument, PresetId, Transform3D};
     use crate::editor::interchange::{decode_preset_json, encode_preset_json};
-    use crate::scene::ids::{HouseSize, HousingDistrict, ZoneScope};
+    use crate::housing_scene::ids::{HouseSize, HousingDistrict, ZoneScope};
 
     assert!(
         game_dir().exists(),
@@ -1624,10 +1651,10 @@ fn sqpack_shell_collision_geometry_interior_and_exterior() {
         ShellCollisionCheckInput, ShellCollisionReason, ShellCollisionStatus,
         check_shell_fixture_collision, resolve_forced_shell_snap,
     };
-    use crate::scene::ids::{
+    use crate::housing_scene::ids::{
         ExteriorEntrance, ExteriorSurroundings, HouseSize, HousingDistrict, ZoneScope,
     };
-    use crate::scene::resolve_shell_territory;
+    use crate::housing_scene::resolve_shell_territory;
     use glam::Vec3;
 
     assert!(
@@ -1660,7 +1687,8 @@ fn sqpack_shell_collision_geometry_interior_and_exterior() {
             exterior_surroundings: ExteriorSurroundings::FlatStudio,
             objects: Vec::new(),
         };
-        let scene = Scene::build_from_input(&mut assets, &input).expect("build interior");
+        let scene =
+            crate::housing_scene::build_from_input(&mut assets, &input).expect("build interior");
         let sc = &scene.shell_collision;
         assert!(!sc.is_empty(), "empty collision for interior {size:?}");
         assert!(sc.has_placeable_bounds);
@@ -1720,7 +1748,7 @@ fn sqpack_shell_collision_geometry_interior_and_exterior() {
         walls_id: 3677,
         ..StoredHouseExterior::default()
     };
-    let ward_scene = Scene::build_from_input(
+    let ward_scene = crate::housing_scene::build_from_input(
         &mut assets,
         &SceneInput {
             territory_id: HousingDistrict::Mist.ward_territory_id(),
@@ -1749,7 +1777,7 @@ fn assert_exterior_ward_server_limits(sc: &crate::scene::collision::ShellCollisi
         ShellCollisionCheckInput, ShellCollisionReason, ShellCollisionStatus,
         check_shell_fixture_collision, resolve_forced_shell_snap,
     };
-    use crate::scene::ids::{HouseSize, ZoneScope};
+    use crate::housing_scene::ids::{HouseSize, ZoneScope};
     use glam::Vec3;
 
     assert!(
@@ -1822,7 +1850,7 @@ fn sqpack_interior_retail_50m_sphere_matches_live_probe() {
         ShellCollisionCheckInput, ShellCollisionReason, ShellCollisionStatus,
         check_shell_fixture_collision, resolve_forced_shell_snap,
     };
-    use crate::scene::ids::{ExteriorEntrance, ExteriorSurroundings, HouseSize, ZoneScope};
+    use crate::housing_scene::ids::{ExteriorEntrance, ExteriorSurroundings, HouseSize, ZoneScope};
     use glam::Vec3;
 
     assert!(
@@ -1832,7 +1860,7 @@ fn sqpack_interior_retail_50m_sphere_matches_live_probe() {
     );
     let mut assets = GameAssets::open(game_dir()).expect("open SqPack");
     for (size, tid) in [(HouseSize::Medium, 283u16), (HouseSize::Large, 344u16)] {
-        let scene = Scene::build_from_input(
+        let scene = crate::housing_scene::build_from_input(
             &mut assets,
             &SceneInput {
                 territory_id: tid,
@@ -1927,7 +1955,7 @@ fn sqpack_exterior_map_range_and_retail_item_radii() {
         ShellCollisionCheckInput, ShellCollisionStatus, check_shell_fixture_collision,
         resolve_forced_shell_snap,
     };
-    use crate::scene::ids::{
+    use crate::housing_scene::ids::{
         ExteriorEntrance, ExteriorSurroundings, HouseSize, HousingDistrict, ZoneScope,
     };
     use glam::Vec3;
@@ -1949,14 +1977,17 @@ fn sqpack_exterior_map_range_and_retail_item_radii() {
         (6_600u32, 0.2505f32),
         (33_294u32, 0.5485f32),
     ];
+    let housing = crate::housing_assets::HousingAssetTables::load(&assets)
+        .expect("load housing asset tables");
     let mut cache: HashMap<String, crate::scene::MdlQuickMeta> = HashMap::new();
     for (item_id, expected_r) in expected_radii {
         let cid = catalog
             .furniture_by_item_id(ZoneScope::Exterior, item_id)
             .expect("outdoor catalog item")
             .catalog_id;
-        let r = Scene::resolve_retail_collision_radius(
+        let r = crate::housing_scene::resolve_retail_collision_radius(
             &mut assets,
+            &housing,
             &mut cache,
             ZoneScope::Exterior,
             cid,
@@ -1986,7 +2017,7 @@ fn sqpack_exterior_map_range_and_retail_item_radii() {
             ext.walls_id = pick(FixtureSlotKind::ExteriorWall);
             ext.fence_id = pick(FixtureSlotKind::Fence);
         }
-        let scene = Scene::build_from_input(
+        let scene = crate::housing_scene::build_from_input(
             &mut assets,
             &SceneInput {
                 territory_id: HousingDistrict::Mist.ward_territory_id(),
@@ -2060,7 +2091,9 @@ fn sqpack_remakeplace_partial_exterior_and_stargazing_deck_diagnostics() {
     use crate::catalog::HousingCatalog;
     use crate::editor::interchange::decode_preset_json;
     use crate::editor::scene_adapter::SceneInput;
-    use crate::scene::ids::{ExteriorFixtureKind, FixtureSlot, HouseSize, SceneOwner, ZoneScope};
+    use crate::housing_scene::ids::{
+        ExteriorFixtureKind, FixtureSlot, HouseSize, SceneOwner, ZoneScope,
+    };
 
     assert!(
         game_dir().exists(),
@@ -2095,14 +2128,15 @@ fn sqpack_remakeplace_partial_exterior_and_stargazing_deck_diagnostics() {
     assert!(ext.fixtures.windows_id > 0, "Hingan Window missing");
 
     partial_doc.shell.active_scope = ZoneScope::Exterior;
-    let scene = Scene::build_from_input(&mut assets, &SceneInput::from_preset(&partial_doc))
-        .expect("build exterior scene");
+    let scene =
+        crate::housing_scene::build_from_input(&mut assets, &SceneInput::from_preset(&partial_doc))
+            .expect("build exterior scene");
     for expected_kind in [
         ExteriorFixtureKind::Roof,
         ExteriorFixtureKind::Wall,
         ExteriorFixtureKind::Fence,
     ] {
-        let slot = SceneOwner::Fixture(FixtureSlot::Exterior(expected_kind));
+        let slot = SceneOwner::Fixture(FixtureSlot::Exterior(expected_kind)).to_owner_tag();
         assert!(scene.draw_items.iter().any(|d| d.owner == slot));
     }
 
@@ -2161,18 +2195,25 @@ fn assert_stargazing_deck_exterior_collision(
         ShellCollisionCheckInput, ShellCollisionReason, ShellCollisionStatus,
         check_shell_fixture_collision, resolve_forced_shell_snap,
     };
-    use crate::scene::ids::{HouseSize, ZoneScope};
+    use crate::housing_scene::ids::{HouseSize, ZoneScope};
     use glam::Vec3;
     use std::collections::HashMap;
 
+    let housing =
+        crate::housing_assets::HousingAssetTables::load(assets).expect("load housing asset tables");
     let mut cache: HashMap<String, crate::scene::MdlQuickMeta> = HashMap::new();
     let cid = catalog
         .furniture_by_item_id(ZoneScope::Exterior, 41832)
         .unwrap()
         .catalog_id;
-    let stargazing_r =
-        Scene::resolve_retail_collision_radius(assets, &mut cache, ZoneScope::Exterior, cid)
-            .expect("Stargazing Deck collision radius");
+    let stargazing_r = crate::housing_scene::resolve_retail_collision_radius(
+        assets,
+        &housing,
+        &mut cache,
+        ZoneScope::Exterior,
+        cid,
+    )
+    .expect("Stargazing Deck collision radius");
     assert!((stargazing_r - 2.5).abs() < 1e-3);
     assert!(
         scene
@@ -2224,11 +2265,11 @@ fn sqpack_all_ward_plots_have_server_map_range_and_shirogane_p1_matches_retail_p
         ShellCollisionCheckInput, ShellCollisionReason, ShellCollisionStatus,
         check_shell_fixture_collision,
     };
-    use crate::scene::ids::{
+    use crate::housing_scene::ids::{
         ExteriorEntrance, ExteriorSurroundings, HouseSize, HousingDistrict, ZoneScope,
     };
+    use crate::housing_scene::ward_terrain::{extract_ward_plots_from_lgb, load_plot_map_range};
     use crate::scene::load_territory_lgb_bytes;
-    use crate::scene::ward_terrain::{extract_ward_plots_from_lgb, load_plot_map_range};
     use glam::Vec3;
 
     assert!(
@@ -2265,7 +2306,7 @@ fn sqpack_all_ward_plots_have_server_map_range_and_shirogane_p1_matches_retail_p
         }
     }
 
-    let scene = Scene::build_from_input(
+    let scene = crate::housing_scene::build_from_input(
         &mut assets,
         &SceneInput {
             territory_id: HousingDistrict::Shirogane.ward_territory_id(),
@@ -2338,7 +2379,7 @@ fn sqpack_mirage_prism_export_is_rmp_compatible_without_extension_metadata() {
     use crate::editor::document::{PlacedObject, PresetDocument, PresetId, Transform3D};
     use crate::editor::interchange::decode_preset_json;
     use crate::editor::repo::{PresetMetadataPatch, PresetRepository};
-    use crate::scene::ids::{ExteriorEntrance, HouseSize, HousingDistrict, ZoneScope};
+    use crate::housing_scene::ids::{ExteriorEntrance, HouseSize, HousingDistrict, ZoneScope};
 
     assert!(
         game_dir().exists(),
@@ -2491,7 +2532,7 @@ fn sqpack_installed_makeplace_library_resolves_without_writes() {
     use crate::assets::GameAssets;
     use crate::catalog::HousingCatalog;
     use crate::editor::makeplace::PresetInput;
-    use crate::scene::ids::ZoneScope;
+    use crate::housing_scene::ids::ZoneScope;
     use std::{fs, path::PathBuf};
     let dir = PathBuf::from(
         std::env::var_os("MIRAGE_MAKEPLACE_SAVES").expect("set MIRAGE_MAKEPLACE_SAVES"),
@@ -2590,4 +2631,73 @@ fn sqpack_installed_makeplace_custom_designs_resolve_without_writes() {
     eprintln!("MakePlace Custom designs: files={count}, resolved items={total_items}");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     assert!(count > 0);
+}
+
+#[test]
+fn r18_aquarium_move_path_sqpack() {
+    use crate::scene::{AnimEvalContext, eval_anim_chain};
+
+    let game = game_dir();
+    assert!(
+        game.exists(),
+        "Required fixture missing: {}",
+        game.display()
+    );
+    let mut assets = GameAssets::open(game).expect("open GameAssets");
+    let housing =
+        crate::housing_assets::HousingAssetTables::load(&assets).expect("load housing tables");
+    let (&aq_cat, _) = housing
+        .furniture
+        .iter()
+        .find(|(_, e)| e.model_key == 456)
+        .expect("Aquarium row");
+    let aq_scene = crate::housing_scene::build_table_only(
+        &mut assets,
+        Some(aq_cat),
+        0,
+        &TableCustomOptions {
+            aquarium_fish: vec![2],
+            aquarium_trim: 1,
+            aquarium_water: 1,
+            ..Default::default()
+        },
+    )
+    .expect("build Tier 4 Aquarium");
+    let fish_item = aq_scene
+        .draw_items
+        .iter()
+        .find(|d| d.anim_chain.iter().any(|s| s.move_path.is_some()))
+        .expect("expected Aquarium fish DrawItem with MovePathTrack");
+    let p0 = eval_anim_chain(
+        fish_item.root_world,
+        &fish_item.anim_chain,
+        AnimEvalContext {
+            time_sec: 0.0,
+            ..Default::default()
+        },
+        true,
+        true,
+        true,
+    )
+    .world
+    .w_axis
+    .truncate();
+    let p5 = eval_anim_chain(
+        fish_item.root_world,
+        &fish_item.anim_chain,
+        AnimEvalContext {
+            time_sec: 5.0,
+            ..Default::default()
+        },
+        true,
+        true,
+        true,
+    )
+    .world
+    .w_axis
+    .truncate();
+    assert!(
+        p0.distance(p5) > 0.2,
+        "expected Aquarium fish to swim along MovePathTrack over 5s: p0={p0:?}, p5={p5:?}"
+    );
 }

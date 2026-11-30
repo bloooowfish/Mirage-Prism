@@ -71,6 +71,26 @@ pub(super) fn into_original(err: anyhow::Error) -> anyhow::Error {
     }
 }
 
+pub(super) fn enter(name: &'static str) -> Option<&'static str> {
+    CURRENT.replace(Some(name))
+}
+
+pub(super) fn exit(previous: Option<&'static str>) {
+    CURRENT.set(previous);
+}
+
+pub(super) fn wrap_err(name: &'static str, original: anyhow::Error) -> anyhow::Error {
+    if original.is::<Failure>() {
+        original
+    } else {
+        anyhow::Error::new(Failure {
+            original,
+            name,
+            path: None,
+        })
+    }
+}
+
 pub(crate) fn operation<T>(name: &'static str, task: impl FnOnce() -> Result<T>) -> Result<T> {
     scoped(name, None, task)
 }

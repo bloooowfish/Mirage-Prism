@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 use crate::catalog::HousingCatalog;
 use crate::editor::designs::{CustomDesign, build_design_from_objects};
 use crate::editor::document::{PlacedObject, PresetId, Transform3D};
-use crate::scene::ids::{ObjectId, ZoneScope};
+use crate::housing_scene::ids::{ObjectId, ZoneScope};
 
 use super::furniture_import::{
     FurnitureImportCtx, item_material, item_stain, resolve_entry_by_name,

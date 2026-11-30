@@ -1,4 +1,10 @@
-"""Enforce lint, expect, and unsafe safety ratchets against the baseline commit."""
+"""Enforce lint, expect, and unsafe safety ratchets against the baseline commit.
+
+The repository is a Cargo workspace. Every member's Rust sources are scanned, files moved
+out of the former single crate keep their grandfathered budget through LEGACY_PATH_PREFIXES,
+and workspace manifests are checked so lint inheritance, configuration discovery, core
+dependency purity, and release feature isolation cannot silently regress.
+"""
 
 import bisect
 import io
@@ -6,6 +12,7 @@ import re
 import subprocess
 import sys
 import tarfile
+import tomllib
 from collections import Counter
 from pathlib import Path
 
@@ -36,15 +43,54 @@ APP_MODS = frozenset(
         "game_path",
         "logging",
         "debug_compare",
+        "editor_overlay",
+        "housing_assets",
+        "housing_live",
+        "housing_scene",
+        "screenshot",
     }
 )
-FORBIDDEN_CORE_EXT = frozenset({"egui", "libsqlite3_sys"})
+FORBIDDEN_CORE_EXT = frozenset({"egui", "libsqlite3_sys", "mirage_prism"})
+# Core-crate source roots. Paths inside are normalized to the historical `src/...` layout
+# so the zone rules below apply unchanged to the extracted rendering core.
+CORE_CRATE_SRC = ("crates/ffxiv-render-core/src/",)
 CORE_PREFIXES = ("src/assets/", "src/scene/", "src/renderer/")
 STRICT_ASSETS_PREFIXES = ("src/assets/chara/", "src/assets/anim/")
 STRICT_ASSETS_FILES = frozenset({"src/assets/skeleton.rs"})
 STRICT_SCENE_PREFIXES = ("src/scene/character/",)
 STRICT_RENDERER_PREFIXES = ("src/renderer/character/",)
 STRICT_RENDERER_FORBIDDEN_SUBMODS = frozenset({"live_edit", "editor_overlay"})
+# Files moved out of the original crate keep the prior path's grandfathered budget. Each
+# prior path is claimed at most once, and never when it still exists in the working tree.
+LEGACY_PATH_PREFIXES = (("crates/ffxiv-render-core/src/", "src/"),)
+
+# Workspace manifest invariants.
+CORE_PACKAGES = frozenset({"ffxiv-render-core"})
+APP_PACKAGE = "mirage-prism"
+CORE_FORBIDDEN_DEPS = frozenset({"egui", "libsqlite3-sys", APP_PACKAGE})
+CORE_FORBIDDEN_WINDOWS_FEATURES = ("Win32_UI", "Win32_System_Diagnostics", "Win32_Storage_Xps")
+RELEASE_ONLY_OFF_FEATURES = frozenset({"debug-compare", "test-hooks"})
+MEMBER_LOCAL_CONFIGS = ("clippy.toml", ".clippy.toml", "rustfmt.toml", ".rustfmt.toml")
+REQUIRED_WORKSPACE_LINTS = {
+    "rust": {"unsafe_op_in_unsafe_fn": "warn", "unfulfilled_lint_expectations": "warn"},
+    "clippy": {
+        "too_many_arguments": "warn",
+        "too_many_lines": "warn",
+        "cognitive_complexity": "warn",
+        "large_types_passed_by_value": "warn",
+        "undocumented_unsafe_blocks": "warn",
+        "dbg_macro": "deny",
+        "todo": "warn",
+        "unimplemented": "warn",
+    },
+}
+LINT_LEVELS = {"allow": 0, "expect": 0, "warn": 1, "deny": 2, "forbid": 3}
+CLIPPY_CONF_MAX = {
+    "too-many-arguments-threshold": 7,
+    "too-many-lines-threshold": 150,
+    "cognitive-complexity-threshold": 30,
+    "type-complexity-threshold": 250,
+}
 
 
 def git(*args):
@@ -52,12 +98,38 @@ def git(*args):
 
 
 def snapshot(revision):
-    archive = git("archive", "--format=tar", revision, "src")
+    # Archive the whole tree: older revisions predate `crates/`, and git archive rejects
+    # pathspecs that match nothing. Only Rust sources are retained.
+    archive = git("archive", "--format=tar", revision)
     with tarfile.open(fileobj=io.BytesIO(archive)) as files:
         return {
             entry.name: files.extractfile(entry).read().decode("utf-8")
-            for entry in files if entry.isfile() and entry.name.endswith(".rs")
+            for entry in files
+            if entry.isfile() and entry.name.endswith(".rs") and not entry.name.startswith("target/")
         }
+
+
+def legacy_map(current_paths):
+    """Map moved files to the unique prior path whose ratchet budget they inherit."""
+    claimed = set(current_paths)
+    mapping = {}
+    for path in sorted(current_paths):
+        for new, old in LEGACY_PATH_PREFIXES:
+            if path.startswith(new):
+                prior = old + path[len(new):]
+                if prior not in claimed:
+                    claimed.add(prior)
+                    mapping[path] = prior
+                break
+    return mapping
+
+
+def prior_source(sources, path, legacy):
+    """Return the reference text for `path`, following its legacy path when it moved."""
+    if path in sources:
+        return sources[path]
+    old = legacy.get(path)
+    return sources.get(old, "") if old else ""
 
 
 def formatted(text):
@@ -211,12 +283,12 @@ def rule_excess(current, prior):
     return excess
 
 
-def audit_file(path, text, references):
+def audit_file(path, text, references, legacy=None, crate_roots=frozenset({"src/main.rs", "src/lib.rs"})):
     errors = []
     rules = None
     reported = set()
     for revision, sources in references:
-        prior = sources.get(path, "")
+        prior = prior_source(sources, path, legacy or {})
         if text == prior:
             continue
         if rules is None:
@@ -233,7 +305,7 @@ def audit_file(path, text, references):
                 detail = " requires an adjacent // SAFETY: explanation" if kind == "unsafe" else ""
                 errors.append(f"line {line}: new or modified {kind}{detail} (vs {revision})")
                 reported.add((kind, line))
-    if path in ("src/main.rs", "src/lib.rs"):
+    if path in crate_roots:
         root_rules = source_rules(text) if rules is None else rules
         for (kind, _, _), line in root_rules:
             if kind == "inner allow(dead_code)" and (kind, line) not in reported:
@@ -379,7 +451,7 @@ def _collect_prod_paths(words, positions, end):
             k = i + 1
             while k + 2 < n and words[k:k + 2] == [":", ":"] and words[k + 2].isidentifier():
                 segs.append(words[k + 2])
-                k += 2
+                k += 3
             if len(segs) >= 2:
                 paths.append((tuple(segs), positions[i]))
             i = k
@@ -399,12 +471,29 @@ def _strict_zone(path):
 
 
 def _is_test_only_file(path):
-    return path.endswith("/tests.rs") or path.endswith("_tests.rs")
+    return (
+        path.endswith("/tests.rs")
+        or path.endswith("_tests.rs")
+        or path.startswith("src/tests/")
+        or "/tests/" in path
+    )
 
 
-def boundary_findings(path, text):
-    """Return (hard_violations, ratcheted_couplings) for core files under src/{assets,scene,renderer}."""
-    if not path.startswith(CORE_PREFIXES) or _is_test_only_file(path):
+def core_relative(path):
+    """Return the crate-relative `src/...` path for a core-crate file, else None."""
+    for prefix in CORE_CRATE_SRC:
+        if path.startswith(prefix):
+            return "src/" + path[len(prefix):]
+    return None
+
+
+def boundary_findings(path, text, in_core_crate=False):
+    """Return (hard_violations, ratcheted_couplings) for rendering-core production files.
+
+    `path` is crate-relative (`src/...`). Inside the extracted core crate every non-test file
+    is core; the historical `src/{assets,scene,renderer}` prefixes still select the zones.
+    """
+    if not (in_core_crate or path.startswith(CORE_PREFIXES)) or _is_test_only_file(path):
         return [], []
     words, positions = rust_tokens(text)
     end = delimiters(words)
@@ -464,17 +553,20 @@ def boundary_findings(path, text):
     return hard, ratcheted
 
 
-def audit_boundary(path, text, boundary_refs):
-    hard, ratcheted = boundary_findings(path, text)
+def audit_boundary(path, text, boundary_refs, legacy=None):
+    rel = core_relative(path)
+    in_core = rel is not None
+    zone_path = rel if in_core else path
+    hard, ratcheted = boundary_findings(zone_path, text, in_core)
     errors = [f"line {line}: {msg}" for msg, line in hard]
     if not ratcheted:
         return errors
     reported = set()
     for revision, sources in boundary_refs:
-        prior = sources.get(path, "")
+        prior = prior_source(sources, path, legacy or {})
         if text == prior:
             continue
-        _, prior_ratcheted = boundary_findings(path, prior) if prior else ([], [])
+        _, prior_ratcheted = boundary_findings(zone_path, prior, in_core) if prior else ([], [])
         for (_, target), line in rule_excess(ratcheted, prior_ratcheted):
             if (target, line) not in reported:
                 errors.append(
@@ -484,7 +576,139 @@ def audit_boundary(path, text, boundary_refs):
     return errors
 
 
+def load_toml(path):
+    with open(path, "rb") as handle:
+        return tomllib.load(handle)
+
+
+def workspace_members(manifest):
+    """Resolve `[workspace].members` (literal paths or trailing `/*` globs) to directories."""
+    members = []
+    for entry in manifest.get("workspace", {}).get("members", ["."]):
+        if entry.endswith("/*"):
+            base = ROOT / entry[:-2]
+            members.extend(sorted(p for p in base.iterdir() if (p / "Cargo.toml").is_file()))
+        else:
+            members.append((ROOT / entry).resolve())
+    return members
+
+
+def crate_root_files(member_dir, manifest):
+    """Crate root sources (lib/bin) of one member, as repository-relative POSIX paths."""
+    roots = set()
+    lib = manifest.get("lib", {})
+    candidates = [member_dir / lib.get("path", "src/lib.rs"), member_dir / "src/main.rs"]
+    candidates += [member_dir / b["path"] for b in manifest.get("bin", []) if "path" in b]
+    bin_dir = member_dir / "src/bin"
+    if bin_dir.is_dir():
+        candidates += sorted(bin_dir.glob("*.rs")) + sorted(bin_dir.glob("*/main.rs"))
+    for candidate in candidates:
+        if candidate.is_file():
+            roots.add(candidate.resolve().relative_to(ROOT).as_posix())
+    return roots
+
+
+def _dependency_tables(manifest):
+    tables = [manifest.get(k, {}) for k in ("dependencies", "dev-dependencies", "build-dependencies")]
+    for target in manifest.get("target", {}).values():
+        tables += [target.get(k, {}) for k in ("dependencies", "dev-dependencies", "build-dependencies")]
+    return tables
+
+
+def _dependency_features(spec, workspace_deps, name):
+    features = []
+    if isinstance(spec, dict):
+        features += spec.get("features", [])
+        if spec.get("workspace"):
+            inherited = workspace_deps.get(name, {})
+            if isinstance(inherited, dict):
+                features += inherited.get("features", [])
+    return features
+
+
+def audit_manifests():
+    """Check workspace-level invariants that keep every ratchet active in every member."""
+    errors = []
+    root_manifest = load_toml(ROOT / "Cargo.toml")
+    workspace = root_manifest.get("workspace")
+    if workspace is None:
+        return ["Cargo.toml: missing [workspace]"], set(), [ROOT]
+    workspace_deps = workspace.get("dependencies", {})
+    lints = workspace.get("lints", {})
+    for tool, required in REQUIRED_WORKSPACE_LINTS.items():
+        for lint, level in required.items():
+            have = lints.get(tool, {}).get(lint)
+            have = have.get("level") if isinstance(have, dict) else have
+            if LINT_LEVELS.get(have, -1) < LINT_LEVELS[level]:
+                errors.append(f"Cargo.toml: [workspace.lints.{tool}] {lint} must be at least {level!r}")
+
+    clippy_conf = load_toml(ROOT / "clippy.toml")
+    for key, limit in CLIPPY_CONF_MAX.items():
+        if clippy_conf.get(key, limit + 1) > limit:
+            errors.append(f"clippy.toml: {key} must be <= {limit}")
+    if clippy_conf.get("avoid-breaking-exported-api", True) is not False:
+        errors.append("clippy.toml: avoid-breaking-exported-api must be false for library members")
+
+    members = workspace_members(root_manifest)
+    crate_roots = set()
+    for member in members:
+        rel = member.relative_to(ROOT).as_posix() if member != ROOT else "."
+        manifest_path = member / "Cargo.toml"
+        if not manifest_path.is_file():
+            errors.append(f"{rel}: workspace member without Cargo.toml")
+            continue
+        manifest = load_toml(manifest_path)
+        package = manifest.get("package", {})
+        name = package.get("name", rel)
+        where = f"{rel}/Cargo.toml"
+        crate_roots |= crate_root_files(member, manifest)
+        if manifest.get("lints", {}).get("workspace") is not True:
+            errors.append(f"{where}: [lints] workspace = true is required")
+        if member != ROOT:
+            for config in MEMBER_LOCAL_CONFIGS:
+                if (member / config).exists():
+                    errors.append(f"{rel}/{config}: member-local config shadows the workspace root")
+        default_features = set(manifest.get("features", {}).get("default", []))
+        for feature in sorted(default_features & RELEASE_ONLY_OFF_FEATURES):
+            errors.append(f"{where}: `{feature}` must not be a default feature")
+        for dep_name, spec in manifest.get("dependencies", {}).items():
+            for feature in _dependency_features(spec, workspace_deps, dep_name):
+                if feature in RELEASE_ONLY_OFF_FEATURES:
+                    errors.append(f"{where}: [dependencies] {dep_name} enables `{feature}`")
+        if name in CORE_PACKAGES:
+            crate_types = set(manifest.get("lib", {}).get("crate-type", ["rlib"]))
+            if not crate_types <= {"rlib", "lib"}:
+                errors.append(f"{where}: core library must stay a static rlib")
+            for table in _dependency_tables(manifest):
+                for dep_name, spec in table.items():
+                    if dep_name in CORE_FORBIDDEN_DEPS:
+                        errors.append(f"{where}: forbidden core dependency `{dep_name}`")
+                    if dep_name == "windows":
+                        for feature in _dependency_features(spec, workspace_deps, dep_name):
+                            if feature.startswith(CORE_FORBIDDEN_WINDOWS_FEATURES):
+                                errors.append(f"{where}: forbidden core windows feature `{feature}`")
+            if "build" in package or (member / "build.rs").exists():
+                errors.append(f"{where}: core crate must not have a build script")
+    return errors, crate_roots, members
+
+
+def source_paths(members):
+    """All tracked or unignored Rust sources inside workspace members."""
+    listed = git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    member_prefixes = sorted(
+        {"" if m == ROOT else m.relative_to(ROOT).as_posix() + "/" for m in members}
+    )
+    paths = set()
+    for path in listed.decode().split("\0"):
+        if path.endswith(".rs") and not path.startswith("target/"):
+            if any(path.startswith(prefix) for prefix in member_prefixes):
+                paths.add(path)
+    return sorted(paths)
+
+
 def main():
+    manifest_errors, crate_roots, members = audit_manifests()
+
     snapshots = {BASELINE: snapshot(BASELINE)}
     references = [(BASELINE, snapshots[BASELINE])]
     head_sha = git("rev-parse", "HEAD")
@@ -504,21 +728,21 @@ def main():
         head_snap = snapshots.get("HEAD") or snapshot("HEAD")
         boundary_refs.append(("HEAD", head_snap))
 
-    paths = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "src")
-    checked, errors = 0, []
-    for path in sorted(set(paths.decode().split("\0"))):
-        current = ROOT / path
-        if path.endswith(".rs") and current.is_file():
-            checked += 1
-            text = current.read_text(encoding="utf-8")
-            for issue in audit_file(path, text, references):
-                errors.append(f"{path}: {issue}")
-            for issue in audit_boundary(path, text, boundary_refs):
-                errors.append(f"{path}: {issue}")
+    paths = [p for p in source_paths(members) if (ROOT / p).is_file()]
+    legacy = legacy_map(paths)
+    checked, errors = 0, list(manifest_errors)
+    for path in paths:
+        checked += 1
+        text = (ROOT / path).read_text(encoding="utf-8")
+        for issue in audit_file(path, text, references, legacy, crate_roots):
+            errors.append(f"{path}: {issue}")
+        for issue in audit_boundary(path, text, boundary_refs, legacy):
+            errors.append(f"{path}: {issue}")
     for error in errors:
         print(error)
     print(
-        f"Rust guardrails: {checked} files; {len(errors)} violations "
+        f"Rust guardrails: {checked} files in {len(members)} workspace members "
+        f"({len(legacy)} legacy-mapped); {len(errors)} violations "
         f"(baseline {BASELINE}, boundary {BOUNDARY_BASELINE})"
     )
     return bool(errors)

@@ -28,8 +28,8 @@ use crate::editor::scene_adapter::SceneInput;
 use crate::editor::selection::SelectionMode;
 use crate::editor::transforms::{AlignMode, Axis, CoordSpace, RotationPivot};
 use crate::editor::{BudgetPolicy, EditorSession};
+use crate::housing_scene::ids::{HouseSize, HousingDistrict, ObjectId, SceneOwner, ZoneScope};
 use crate::renderer::camera::Camera;
-use crate::scene::ids::{HouseSize, HousingDistrict, ObjectId, SceneOwner, ZoneScope};
 
 struct TempDir(PathBuf);
 
@@ -91,8 +91,8 @@ fn populate_rich_exterior(doc: &mut PresetDocument) {
     let yard_obj3 = doc.allocate_object_id();
     doc.exterior = Some(ExteriorSection {
         fixtures: sample_exterior_fixtures(),
-        entrance: crate::scene::ids::ExteriorEntrance::FrontCenter,
-        surroundings: crate::scene::ids::ExteriorSurroundings::FlatStudio,
+        entrance: crate::housing_scene::ids::ExteriorEntrance::FrontCenter,
+        surroundings: crate::housing_scene::ids::ExteriorSurroundings::FlatStudio,
         plot_index: Some(15),
         furniture: vec![
             PlacedObject {
@@ -617,8 +617,8 @@ fn run_exterior_edit_chain(session: &mut EditorSession) {
     assert!(matches!(
         d_fix.as_slice(),
         [SceneDelta::SetFixtureStain {
-            slot: crate::scene::ids::FixtureSlot::Exterior(
-                crate::scene::ids::ExteriorFixtureKind::Roof
+            slot: crate::housing_scene::ids::FixtureSlot::Exterior(
+                crate::housing_scene::ids::ExteriorFixtureKind::Roof
             ),
             stain: 99,
         }]

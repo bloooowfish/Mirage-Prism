@@ -214,7 +214,7 @@ fn backup_failure_does_not_replace_legacy_settings() {
 
 #[test]
 fn resolving_old_ids_preserves_both_scopes_order_and_unavailable_ids() {
-    use crate::scene::ids::ZoneScope::{Exterior, Interior};
+    use crate::housing_scene::ids::ZoneScope::{Exterior, Interior};
     use crate::ui::editor::ui_prefs::{FurnitureFavorite, FurnitureFavorites};
 
     let key = |scope, catalog_id| FurnitureFavorite { scope, catalog_id };

@@ -8,8 +8,8 @@ use crate::catalog::search::fold_text;
 use crate::catalog::types::{FixtureSlotKind, renovation_row_size};
 use crate::db::StoredHouseInterior;
 use crate::editor::document::EstateShellConfig;
+use crate::housing_scene::ids::{HouseSize, ZoneScope};
 use crate::i18n::UiLanguage;
-use crate::scene::ids::{HouseSize, ZoneScope};
 
 use super::dye_picker::{DyePickerEnv, DyeSearchSlot, draw_stain_swatch_square_popover};
 use super::icons::dropdown_box_button;

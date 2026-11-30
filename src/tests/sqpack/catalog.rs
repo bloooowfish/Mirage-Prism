@@ -2,7 +2,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::assets::exd_fast::{ExhLang, detect_available_languages};
-use crate::assets::icon_loader::decode_icon_rgba8;
 use crate::assets::tex::downscale_box_premul;
 use crate::assets::{FastSqPack, GameAssets};
 use crate::catalog::search::{CatalogQuery, CatalogSort};
@@ -10,8 +9,9 @@ use crate::catalog::types::{CatalogRole, FixtureSlotKind, FurnitureSubTags, Spec
 use crate::catalog::{
     CatalogLoadState, CatalogLoader, HousingCatalog, select_alias_language, select_default_language,
 };
-use crate::scene::ids::ZoneScope;
+use crate::housing_scene::ids::ZoneScope;
 use crate::tests::fixtures::game_dir;
+use crate::ui::icon_loader::decode_icon_rgba8;
 
 fn poll_loader_ready(
     loader: &mut CatalogLoader,
@@ -312,11 +312,11 @@ fn assert_vases_and_presets(catalog: &HousingCatalog) {
             .is_some()
     );
     for district in [
-        crate::scene::ids::HousingDistrict::Mist,
-        crate::scene::ids::HousingDistrict::LavenderBeds,
-        crate::scene::ids::HousingDistrict::Goblet,
-        crate::scene::ids::HousingDistrict::Shirogane,
-        crate::scene::ids::HousingDistrict::Empyreum,
+        crate::housing_scene::ids::HousingDistrict::Mist,
+        crate::housing_scene::ids::HousingDistrict::LavenderBeds,
+        crate::housing_scene::ids::HousingDistrict::Goblet,
+        crate::housing_scene::ids::HousingDistrict::Shirogane,
+        crate::housing_scene::ids::HousingDistrict::Empyreum,
     ] {
         for size in [
             crate::HouseSize::Small,

@@ -201,6 +201,23 @@ impl InteractiveLaunch {
     }
 }
 
+fn create_interactive_renderer(
+    window: &NativeWindow,
+    assets: &mut GameAssets,
+    scene: &Scene,
+) -> Result<Renderer> {
+    let (init_w, init_h) = window.client_size();
+    let config = crate::renderer::RendererConfig {
+        enable_dynamic_scene: true,
+        window_dpi: Some(window.dpi()),
+        diag: Some(&crate::logging::AppDiagSink),
+    };
+    crate::logging::operation("renderer_create", || {
+        Renderer::new_with_config(Some(window.hwnd), init_w, init_h, assets, scene, config)
+            .context("Failed creating windowed D3D11 Renderer")
+    })
+}
+
 pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
     let mut window = crate::logging::operation("window_create", || launch.create_window())?;
     let InteractiveLaunch {
@@ -222,12 +239,9 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         ..
     } = launch;
     let start_borderless = window.is_borderless();
-    let hwnd = window.hwnd;
     let (init_w, init_h) = window.client_size();
-    let mut renderer = crate::logging::operation("renderer_create", || {
-        Renderer::new_interactive(Some(hwnd), init_w, init_h, &mut assets, &scene)
-            .context("Failed creating windowed D3D11 Renderer")
-    })?;
+    let mut renderer = create_interactive_renderer(&window, &mut assets, &scene)?;
+    let initial_mounts = crate::housing_scene::fixture_mounts(&scene);
     // Reclaim CPU scene memory immediately after GPU upload completes.
     drop(scene);
 
@@ -239,6 +253,7 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
     let debug_compare = DebugCompareState::new(&ui_device, debug_init)?;
 
     let mut editor = EditorRuntime::new(&assets, repo, initial_preset, init_w, init_h, &settings);
+    editor.live.set_fixture_mounts(initial_mounts);
     editor.ui_state.active_game_dir = active_game_dir;
 
     editor.preview = preview;
@@ -306,7 +321,10 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
         }
         if let Some((w, h)) = window.messages.resize.take() {
             if !crate::logging::operation("frame_resize", || {
-                let resized = renderer.resize(w, h);
+                let resized = renderer.resize(w, h).and_then(|()| {
+                    let device = renderer.present_ui_targets().0;
+                    state.editor.resize_overlay(device, w, h)
+                });
                 device_recovery::check_frame_result(&mut state, &renderer, resized)
             })? {
                 continue;

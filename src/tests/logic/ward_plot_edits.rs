@@ -1,6 +1,6 @@
 use super::*;
 use crate::editor::document::ExteriorSection;
-use crate::scene::ids::{ExteriorSurroundings, WardPlotMeta};
+use crate::housing_scene::ids::{ExteriorSurroundings, WardPlotMeta};
 
 #[test]
 fn stage2_ward_drawer_commits_only_the_clicked_plot_across_undo_and_redo() {

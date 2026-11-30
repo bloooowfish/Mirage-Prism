@@ -6,7 +6,7 @@ use super::EditorSession;
 use super::command::EditOp;
 use super::delta::SceneDelta;
 use super::document::Transform3D;
-use crate::scene::ids::ObjectId;
+use crate::housing_scene::ids::ObjectId;
 
 impl EditorSession {
     /// Both transform tools finish through this path. None discards all previews.

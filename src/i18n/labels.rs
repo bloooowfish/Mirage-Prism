@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use crate::catalog::search::{CatalogSort, SpecialFilter};
 use crate::catalog::types::{CatalogRole, PlacementCategory};
-use crate::scene::ids::{HouseSize, HousingDistrict};
+use crate::housing_scene::ids::{HouseSize, HousingDistrict};
 
 use super::UiLanguage;
 

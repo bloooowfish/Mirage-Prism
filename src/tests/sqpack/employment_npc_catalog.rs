@@ -9,20 +9,20 @@ use crate::assets::anim::sklb::SkeletonAsset;
 use crate::assets::chara::cmp::HumanCmp;
 use crate::assets::chara::paths::dx11_prefixed_texture_path;
 use crate::assets::exd_fast::ExhLang;
-use crate::assets::housing_npc::{EmploymentNpcListTable, load_employment_npc_lists};
 use crate::assets::mdl::RawMdl;
 use crate::assets::mtrl::MtrlFile;
 use crate::catalog::HousingCatalog;
 use crate::catalog::types::SpecialBehavior;
 use crate::db::EmploymentNpcVariant;
 use crate::editor::npc_spec::{build_character_spawn_for_enpc, build_character_spawn_for_permit};
+use crate::housing_assets::npc::{EmploymentNpcListTable, load_employment_npc_lists};
+use crate::housing_scene::ids::ZoneScope;
 use crate::scene::character::assemble::{
     AssembledCharacterPlan, AssembledPartPlan, CharaAssemblyTables, assemble_character,
     resolve_part_material_paths,
 };
 use crate::scene::character::pose::{base_sklb_path_for_char_id, resolve_anim_candidates};
 use crate::scene::character::spec::{CharacterAnimSpec, CharacterAppearanceSpec};
-use crate::scene::ids::ZoneScope;
 use crate::tests::fixtures::game_dir;
 
 struct AuditCaches {

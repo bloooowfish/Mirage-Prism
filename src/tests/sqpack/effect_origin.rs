@@ -8,10 +8,10 @@ use crate::assets::GameAssets;
 use crate::assets::light_clip::LightClipTable;
 use crate::editor::document::{PlacedObject, PresetDocument};
 use crate::editor::scene_adapter::SceneInput;
-use crate::scene::ids::{
+use crate::housing_scene::FixtureMount;
+use crate::housing_scene::ids::{
     ExteriorSurroundings, FixtureSlot, HouseSize, HousingDistrict, SceneOwner, ZoneScope,
 };
-use crate::scene::{FixtureMount, Scene};
 use crate::tests::fixtures::game_dir;
 
 fn interior(territory: u16) -> PresetDocument {
@@ -43,9 +43,10 @@ fn stage3_low_furniture_keeps_its_lights_and_vfx_in_full_builds() -> Result<()> 
         for o in &mut doc.interior.furniture {
             o.transform.pos[1] = y;
         }
-        let scene = Scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
+        let scene =
+            crate::housing_scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
         for (o, (catalog_id, lights, vfx)) in doc.interior.furniture.iter().zip(expected) {
-            let owner = SceneOwner::Placed(o.id);
+            let owner = SceneOwner::Placed(o.id).to_owner_tag();
             let counts = (
                 scene
                     .point_lights
@@ -72,11 +73,12 @@ fn stage3_low_fixture_mount_and_invalid_matrix_are_independent() -> Result<()> {
         game_dir().display()
     );
     let mut assets = GameAssets::open(game_dir())?;
+    let housing = crate::housing_assets::HousingAssetTables::load(&assets)?;
     let slot = FixtureSlot::GroundChandelier;
     let mount = FixtureMount {
         slot,
         world: Mat4::IDENTITY,
-        default_sgb: assets.furniture[&766].sgb_path(),
+        default_sgb: housing.furniture[&766].sgb_path(),
         is_chandelier: true,
         is_door_back: false,
         layer_name: "fixture".into(),
@@ -92,8 +94,18 @@ fn stage3_low_fixture_mount_and_invalid_matrix_are_independent() -> Result<()> {
             world: Mat4::from_translation(Vec3::Y * -20.0),
             ..mount.clone()
         };
-        let scene =
-            Scene::build_fixture_mounts(&mut assets, &clips, &mut cache, slot, 0, 0, &[bad, low])?;
+        let scene = crate::housing_scene::build_fixture_mounts(
+            &mut assets,
+            &housing,
+            &clips,
+            &mut cache,
+            crate::housing_scene::FixtureMountRequest {
+                slot,
+                fixture_id: 0,
+                stain: 0,
+                mounts: &[bad, low],
+            },
+        )?;
         assert_eq!(
             (scene.point_lights.len(), scene.vfx_instances.len()),
             (1, 1)
@@ -133,8 +145,10 @@ fn stage3_indoor_capture_room_and_ordinary_bg018_doors_have_distinct_sources() -
         let is_capture = layer.objects.iter().any(|o| matches!(&o.data,
             LayerEntryData::BgPart(bg) if bg.asset_path.value == "bgcommon/hou/common/envroom/bgparts/env_room.mdl"));
         assert_eq!(is_capture, matches!(territory, 284 | 1251));
-        let scene =
-            Scene::build_from_input(&mut assets, &SceneInput::from_preset(&interior(territory)))?;
+        let scene = crate::housing_scene::build_from_input(
+            &mut assets,
+            &SceneInput::from_preset(&interior(territory)),
+        )?;
         println!(
             "indoor={territory} draws={} lights={} vfx={} BG_018_doors={}",
             scene.draw_items.len(),
@@ -167,9 +181,11 @@ fn stage3_indoor_capture_room_and_ordinary_bg018_doors_have_distinct_sources() -
                 .unwrap();
             let pos = Vec3::from(source.transform.translation);
             assert!(
-                scene.point_lights.iter().all(
-                    |l| l.owner != SceneOwner::Shell || l.position.distance_squared(pos) > 1e-6
-                )
+                scene
+                    .point_lights
+                    .iter()
+                    .all(|l| l.owner != crate::scene::OwnerTag::WORLD
+                        || l.position.distance_squared(pos) > 1e-6)
             );
             assert!(
                 scene
@@ -315,16 +331,16 @@ fn stage3_ward_shell_keeps_ordinary_low_effects() -> Result<()> {
             district,
             plot_number,
         };
-        let scene = Scene::build_from_input(&mut assets, &input)?;
+        let scene = crate::housing_scene::build_from_input(&mut assets, &input)?;
         let lights = scene
             .point_lights
             .iter()
-            .filter(|l| l.owner == SceneOwner::Shell)
+            .filter(|l| l.owner == crate::scene::OwnerTag::WORLD)
             .collect::<Vec<_>>();
         let vfx = scene
             .vfx_instances
             .iter()
-            .filter(|v| v.owner == SceneOwner::Shell)
+            .filter(|v| v.owner == crate::scene::OwnerTag::WORLD)
             .collect::<Vec<_>>();
         let low = (
             lights.iter().filter(|l| l.position.y < -12.0).count(),

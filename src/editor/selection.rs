@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::editor::document::PresetDocument;
-use crate::scene::ids::{GroupId, ObjectId, ZoneScope};
+use crate::housing_scene::ids::{GroupId, ObjectId, ZoneScope};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelectionMode {

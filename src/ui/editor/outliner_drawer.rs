@@ -14,8 +14,8 @@ use crate::editor::EditorSession;
 use crate::editor::document::{ObjectGroup, PlacedObject, group_subtree_ids};
 use crate::editor::selection::SelectionMode;
 use crate::editor::validation::{ValidationReport, ValidationSeverity};
+use crate::housing_scene::ids::{GroupId, ObjectId, ZoneScope};
 use crate::i18n::UiLanguage;
-use crate::scene::ids::{GroupId, ObjectId, ZoneScope};
 
 use super::dye_picker::stain_color32;
 use super::icons::{IconKind, paint_icon};

@@ -13,8 +13,8 @@ use crate::editor::validation::{
     SpecialCapKind, ValidationIssueKind, ValidationSeverity, pile_rects_overlap_2d,
     special_category_cap, validate_objects, validate_preset, validate_single_candidate,
 };
+use crate::housing_scene::ids::{HouseSize, HousingDistrict, ObjectId, ZoneScope};
 use crate::scene::collision::ShellCollisionData;
-use crate::scene::ids::{HouseSize, HousingDistrict, ObjectId, ZoneScope};
 
 fn push_pcb_node(
     buf: &mut Vec<u8>,

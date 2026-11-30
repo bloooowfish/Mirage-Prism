@@ -248,6 +248,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ffxiv-render-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "glam",
+ "half",
+ "physis",
+ "sha2",
+ "tracing",
+ "windows",
+]
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -377,6 +391,7 @@ dependencies = [
  "anyhow",
  "bytemuck",
  "egui",
+ "ffxiv-render-core",
  "glam",
  "half",
  "libsqlite3-sys",

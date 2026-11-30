@@ -1,7 +1,7 @@
 use glam::Vec3;
 
 use crate::catalog::sgb_scan::scan_sgb_bytes;
-use crate::scene::exterior::extract_sgb_option_marker_transform as marker;
+use crate::housing_scene::exterior::extract_sgb_option_marker_transform as marker;
 use crate::scene::extract_light_post_color_flags as light_flags;
 use crate::scene::sgb::extract_shared_group_overrides as overrides;
 

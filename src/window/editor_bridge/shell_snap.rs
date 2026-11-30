@@ -13,9 +13,9 @@ use crate::editor::shell_collision::{
     DEFAULT_ITEM_COLLISION_RADIUS, ShellCollisionCheckInput, ShellCollisionStatus,
     check_shell_fixture_collision, plan_design_shell_snap, resolve_forced_shell_snap,
 };
-use crate::renderer::editor_overlay::{GhostPreviewSpec, GhostVisualStatus};
+use crate::editor_overlay::{GhostPreviewSpec, GhostVisualStatus};
+use crate::housing_scene::ids::{ObjectId, ZoneScope};
 use crate::renderer::{RenderOptions, Renderer};
-use crate::scene::ids::{ObjectId, ZoneScope};
 
 impl EditorRuntime {
     pub(super) fn item_category(&self, scope: ZoneScope, catalog_id: u16) -> PlacementCategory {
@@ -39,7 +39,8 @@ impl EditorRuntime {
         catalog_id: u16,
         tf: Transform3D,
     ) -> ShellCollisionStatus {
-        let radius = renderer
+        let radius = self
+            .live
             .cached_catalog_collision_radius(scope, catalog_id)
             .unwrap_or(DEFAULT_ITEM_COLLISION_RADIUS);
         let input = ShellCollisionCheckInput {
@@ -85,37 +86,46 @@ impl EditorRuntime {
     }
 
     pub(super) fn prewarm_catalog_radius(
-        &self,
+        &mut self,
         renderer: &mut Renderer,
         assets: &mut GameAssets,
         scope: ZoneScope,
         catalog_id: u16,
     ) {
         if catalog_id != 0 {
-            let _ = renderer.resolve_catalog_collision_radius(assets, scope, catalog_id);
+            let _ = self
+                .live
+                .resolve_catalog_collision_radius(renderer, assets, scope, catalog_id);
         }
     }
 
     pub(super) fn prewarm_radii_for_objects(
-        &self,
+        &mut self,
         renderer: &mut Renderer,
         assets: &mut GameAssets,
         scope: ZoneScope,
         ids: &[ObjectId],
     ) {
         let mut seen = HashSet::new();
-        let objects = self.session.document.scope_objects(scope);
-        for &id in ids {
-            if let Some(obj) = objects.iter().find(|o| o.id == id)
-                && seen.insert(obj.catalog_id)
-            {
-                self.prewarm_catalog_radius(renderer, assets, scope, obj.catalog_id);
-            }
+        let catalog_ids: Vec<u16> = {
+            let objects = self.session.document.scope_objects(scope);
+            ids.iter()
+                .filter_map(|&id| {
+                    objects
+                        .iter()
+                        .find(|o| o.id == id)
+                        .map(|o| o.catalog_id)
+                        .filter(|&cid| seen.insert(cid))
+                })
+                .collect()
+        };
+        for catalog_id in catalog_ids {
+            self.prewarm_catalog_radius(renderer, assets, scope, catalog_id);
         }
     }
 
     pub(super) fn prewarm_radii_for_design(
-        &self,
+        &mut self,
         renderer: &mut Renderer,
         assets: &mut GameAssets,
         scope: ZoneScope,
@@ -130,7 +140,7 @@ impl EditorRuntime {
     }
 
     pub(super) fn snap_transform_if_colliding(
-        &self,
+        &mut self,
         renderer: &mut Renderer,
         assets: &mut GameAssets,
         scope: ZoneScope,
@@ -138,7 +148,9 @@ impl EditorRuntime {
         tf: Transform3D,
         anchor_hint: Option<Vec3>,
     ) -> Option<(Transform3D, bool)> {
-        let radius = renderer.resolve_catalog_collision_radius(assets, scope, catalog_id);
+        let radius = self
+            .live
+            .resolve_catalog_collision_radius(renderer, assets, scope, catalog_id);
         let input = ShellCollisionCheckInput {
             pos: Vec3::from_array(tf.pos),
             yaw_rad: tf.rotation_rad,
@@ -156,25 +168,38 @@ impl EditorRuntime {
     }
 
     fn snap_multi_entries_rigidly(
-        &self,
+        &mut self,
         renderer: &mut Renderer,
         assets: &mut GameAssets,
         scope: ZoneScope,
         entries: &[(ObjectId, Transform3D)],
         anchor: Vec3,
     ) -> Option<Vec<(ObjectId, Transform3D)>> {
-        let objects = self.session.document.scope_objects(scope);
         let size = self.session.document.shell.size;
-        let mut inputs = Vec::with_capacity(entries.len());
-        for &(id, tf) in entries {
-            let object = objects.iter().find(|obj| obj.id == id && !obj.locked)?;
+        let items: Vec<(Transform3D, u16, PlacementCategory)> = {
+            let objects = self.session.document.scope_objects(scope);
+            let mut out = Vec::with_capacity(entries.len());
+            for &(id, tf) in entries {
+                let object = objects.iter().find(|obj| obj.id == id && !obj.locked)?;
+                out.push((
+                    tf,
+                    object.catalog_id,
+                    self.item_category(scope, object.catalog_id),
+                ));
+            }
+            out
+        };
+        let mut inputs = Vec::with_capacity(items.len());
+        for (tf, catalog_id, category) in items {
             inputs.push(ShellCollisionCheckInput {
                 pos: tf.pos.into(),
                 yaw_rad: tf.rotation_rad,
                 scope,
                 size,
-                category: self.item_category(scope, object.catalog_id),
-                radius: renderer.resolve_catalog_collision_radius(assets, scope, object.catalog_id),
+                category,
+                radius: self
+                    .live
+                    .resolve_catalog_collision_radius(renderer, assets, scope, catalog_id),
             });
         }
         let snapped = plan_design_shell_snap(&inputs, renderer.shell_collision(), anchor)?;
@@ -188,7 +213,7 @@ impl EditorRuntime {
     }
 
     fn snap_entries_if_colliding(
-        &self,
+        &mut self,
         renderer: &mut Renderer,
         assets: &mut GameAssets,
         scope: ZoneScope,
@@ -203,16 +228,23 @@ impl EditorRuntime {
             let anchor = anchor_sum / (entries.len() as f32);
             return self.snap_multi_entries_rigidly(renderer, assets, scope, entries, anchor);
         }
-        let objects = self.session.document.scope_objects(scope);
-        entries
-            .iter()
-            .map(|&(id, tf)| {
+        let items: Vec<(ObjectId, Transform3D, u16)> = {
+            let objects = self.session.document.scope_objects(scope);
+            let mut out = Vec::with_capacity(entries.len());
+            for &(id, tf) in entries {
                 let object = objects.iter().find(|obj| obj.id == id && !obj.locked)?;
+                out.push((id, tf, object.catalog_id));
+            }
+            out
+        };
+        items
+            .into_iter()
+            .map(|(id, tf, catalog_id)| {
                 let (corrected, _) = self.snap_transform_if_colliding(
                     renderer,
                     assets,
                     scope,
-                    object.catalog_id,
+                    catalog_id,
                     tf,
                     anchors.get(&id).copied(),
                 )?;
@@ -222,29 +254,43 @@ impl EditorRuntime {
     }
 
     fn plan_gesture_corrections(
-        &self,
+        &mut self,
         renderer: &mut Renderer,
         assets: &mut GameAssets,
         initial: &[(ObjectId, Transform3D)],
     ) -> Option<Vec<(ObjectId, Transform3D)>> {
         let scope = self.session.active_scope();
-        let objects = self.session.document.scope_objects(scope);
-        let by_id: HashMap<_, _> = objects.iter().map(|obj| (obj.id, obj)).collect();
-        if initial
-            .iter()
-            .all(|(id, start)| by_id.get(id).is_some_and(|obj| obj.transform == *start))
-        {
+        let (unchanged, multi_plan, single_items) = {
+            let objects = self.session.document.scope_objects(scope);
+            let by_id: HashMap<_, _> = objects.iter().map(|obj| (obj.id, obj)).collect();
+            if initial
+                .iter()
+                .all(|(id, start)| by_id.get(id).is_some_and(|obj| obj.transform == *start))
+            {
+                (true, None, Vec::new())
+            } else if initial.len() > 1 {
+                let mut entries = Vec::with_capacity(initial.len());
+                let mut anchor_sum = Vec3::ZERO;
+                for &(id, start) in initial {
+                    let object = by_id.get(&id).filter(|o| !o.locked)?;
+                    entries.push((id, object.transform));
+                    anchor_sum += Vec3::from_array(start.pos);
+                }
+                let anchor = anchor_sum / (initial.len() as f32);
+                (false, Some((entries, anchor)), Vec::new())
+            } else {
+                let mut singles = Vec::with_capacity(initial.len());
+                for &(id, start) in initial {
+                    let object = by_id.get(&id).filter(|o| !o.locked)?;
+                    singles.push((id, object.catalog_id, object.transform, start));
+                }
+                (false, None, singles)
+            }
+        };
+        if unchanged {
             return Some(Vec::new());
         }
-        if initial.len() > 1 {
-            let mut entries = Vec::with_capacity(initial.len());
-            let mut anchor_sum = Vec3::ZERO;
-            for &(id, start) in initial {
-                let object = by_id.get(&id).filter(|o| !o.locked)?;
-                entries.push((id, object.transform));
-                anchor_sum += Vec3::from_array(start.pos);
-            }
-            let anchor = anchor_sum / (initial.len() as f32);
+        if let Some((entries, anchor)) = multi_plan {
             let snapped =
                 self.snap_multi_entries_rigidly(renderer, assets, scope, &entries, anchor)?;
             return Some(
@@ -258,14 +304,13 @@ impl EditorRuntime {
             );
         }
         let mut corrections = Vec::new();
-        for &(id, start) in initial {
-            let object = by_id.get(&id).filter(|o| !o.locked)?;
+        for (id, catalog_id, current_tf, start) in single_items {
             let (tf, corrected) = self.snap_transform_if_colliding(
                 renderer,
                 assets,
                 scope,
-                object.catalog_id,
-                object.transform,
+                catalog_id,
+                current_tf,
                 Some(start.pos.into()),
             )?;
             if corrected {
@@ -296,9 +341,7 @@ impl EditorRuntime {
         let result = self
             .session
             .finish_placement_gesture(initial, &mut pending_attach, plan, now)
-            .and_then(|deltas| {
-                self.sync_scene_deltas(&self.session.document, renderer, assets, options, &deltas)
-            });
+            .and_then(|deltas| self.sync_session_deltas(renderer, assets, options, &deltas));
         match result {
             Ok(()) => {
                 self.gesture_checkpoint = None;
@@ -359,7 +402,7 @@ impl EditorRuntime {
     }
 
     pub(super) fn resolve_design_spawn_transforms(
-        &self,
+        &mut self,
         renderer: &mut Renderer,
         assets: &mut GameAssets,
         design: &CustomDesign,
@@ -368,23 +411,29 @@ impl EditorRuntime {
         camera_pos: Vec3,
     ) -> Option<Vec<Transform3D>> {
         let scope = self.session.active_scope();
-        let inputs = design
+        let size = self.session.document.shell.size;
+        let items: Vec<(Transform3D, u16, PlacementCategory)> = design
             .items
             .iter()
             .map(|item| {
-                let tf = instantiate_design_item_transform(item, anchor, yaw_rad);
-                ShellCollisionCheckInput {
-                    pos: tf.pos.into(),
-                    yaw_rad: tf.rotation_rad,
-                    scope,
-                    size: self.session.document.shell.size,
-                    category: self.item_category(scope, item.catalog_id),
-                    radius: renderer.resolve_catalog_collision_radius(
-                        assets,
-                        scope,
-                        item.catalog_id,
-                    ),
-                }
+                (
+                    instantiate_design_item_transform(item, anchor, yaw_rad),
+                    item.catalog_id,
+                    self.item_category(scope, item.catalog_id),
+                )
+            })
+            .collect();
+        let inputs = items
+            .into_iter()
+            .map(|(tf, catalog_id, category)| ShellCollisionCheckInput {
+                pos: tf.pos.into(),
+                yaw_rad: tf.rotation_rad,
+                scope,
+                size,
+                category,
+                radius: self
+                    .live
+                    .resolve_catalog_collision_radius(renderer, assets, scope, catalog_id),
             })
             .collect::<Vec<_>>();
         plan_design_shell_snap(&inputs, renderer.shell_collision(), camera_pos)

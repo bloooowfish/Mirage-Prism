@@ -6,8 +6,8 @@ use egui::{
 use crate::catalog::types::renovation_row_size;
 use crate::editor::document::PresetId;
 use crate::editor::repo::{PresetQuery, PresetSort, PresetSummary, TrashEntry};
+use crate::housing_scene::ids::HouseSize;
 use crate::i18n::UiLanguage;
-use crate::scene::ids::HouseSize;
 
 use super::icons::{IconKind, paint_icon};
 use super::theme::{self, ButtonTone};

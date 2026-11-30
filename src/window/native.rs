@@ -417,6 +417,10 @@ impl NativeWindow {
         self.messages.dpi_scale.get()
     }
 
+    pub(super) fn dpi(&self) -> u32 {
+        (self.dpi_scale() * 96.0).round().max(1.0) as u32
+    }
+
     pub(super) fn sync_ime(&mut self, ime: Option<egui::output::IMEOutput>, ppp: f32) {
         let want_enabled = ime.is_some();
         if self.ime_enabled != Some(want_enabled) {

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::assets::{FastSqPack, SqPackReaderPool, normalize_path, read_i32};
 use crate::catalog::types::{SgbSwitchSpec, SwitchPolarity};
-use crate::scene::ids::ZoneScope;
+use crate::housing_scene::ids::ZoneScope;
 use crate::scene::sgb::{TimelineNameKind, find_scn1_chunk, inspect_timeline_slot};
 
 const ASSET_TYPE_BG_PART: i32 = 1;

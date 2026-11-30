@@ -6,8 +6,8 @@ use super::placement_bounds::PlacementBounds;
 use crate::catalog::HousingCatalog;
 use crate::catalog::types::{FurnitureEntry, HousingPileLimitRow, SpecialBehavior};
 use crate::editor::document::{PlacedObject, PresetDocument};
+use crate::housing_scene::ids::{HouseSize, ObjectId, ZoneScope};
 use crate::scene::collision::ShellCollisionData;
-use crate::scene::ids::{HouseSize, ObjectId, ZoneScope};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ValidationSeverity {

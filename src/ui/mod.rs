@@ -1,6 +1,7 @@
 mod d3d_backend;
 pub(crate) mod editor;
 pub(crate) mod icon_atlas;
+pub mod icon_loader;
 pub(crate) mod input;
 pub(crate) mod panels;
 

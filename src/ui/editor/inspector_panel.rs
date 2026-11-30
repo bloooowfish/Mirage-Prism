@@ -14,8 +14,8 @@ use crate::editor::document::{PlacedObject, Transform3D, normalize_yaw};
 use crate::editor::selection::SelectionGroupSummary;
 use crate::editor::transforms::{AlignMode, Axis, CoordSpace, RotationPivot};
 use crate::editor::validation::ValidationIssue;
+use crate::housing_scene::ids::{ObjectId, ZoneScope};
 use crate::i18n::{UiLanguage, placement_filter_label};
-use crate::scene::ids::{ObjectId, ZoneScope};
 
 use super::dye_picker::{DyePickerEnv, DyeSearchSlot, draw_stain_swatch_popover};
 use super::icons::{

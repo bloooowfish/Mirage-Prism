@@ -12,11 +12,11 @@ use crate::editor::gizmo::{
 use crate::editor::picking::PickRay;
 use crate::editor::selection::{SelectionMode, SelectionState};
 use crate::editor::transforms::{selection_centroid, snap_position, snap_yaw};
-use crate::renderer::camera::{Camera, MOVE_SPEED_MAX, MOVE_SPEED_MIN, MOVE_SPEED_STEP};
-use crate::renderer::{RenderOptions, Renderer};
-use crate::scene::ids::{
+use crate::housing_scene::ids::{
     ExteriorSurroundings, FixtureSlot, HouseSize, ObjectId, SceneOwner, ZoneScope,
 };
+use crate::renderer::camera::{Camera, MOVE_SPEED_MAX, MOVE_SPEED_MIN, MOVE_SPEED_STEP};
+use crate::renderer::{RenderOptions, Renderer};
 use crate::ui::UiOverlay;
 use crate::ui::editor::fixtures_drawer::floors_for_size;
 use crate::ui::editor::{BottomDockTab, EditorUiState, FixtureFloorTab};
@@ -350,9 +350,9 @@ impl EditorRuntime {
         let Some(ray) = PickRay::from_screen_px(inv_vp, px, size) else {
             return (None, None);
         };
-        let pick = ctx
-            .renderer
-            .pick_viewport_ray(ctx.assets, &ray, ctx.options.show_furniture);
+        let pick =
+            self.live
+                .pick_viewport_ray(ctx.renderer, ctx.assets, &ray, ctx.options.show_furniture);
         self.last_click_hits = pick
             .placed_hits
             .iter()
@@ -400,9 +400,9 @@ impl EditorRuntime {
             self.hovered_owner = None;
             return;
         };
-        let pick = ctx
-            .renderer
-            .pick_viewport_ray(ctx.assets, &ray, ctx.options.show_furniture);
+        let pick =
+            self.live
+                .pick_viewport_ray(ctx.renderer, ctx.assets, &ray, ctx.options.show_furniture);
         self.hovered_owner = pick.placed_hits.first().map(|h| h.owner);
     }
 
@@ -486,9 +486,14 @@ impl EditorRuntime {
         self.active_marquee = None;
         let prev = self.session.selection.ordered_ids().to_vec();
         let (vp, _, size) = self.viewport_matrices(ctx.camera);
-        let ids =
-            ctx.renderer
-                .marquee_select(vp, start_px, end_px, size, ctx.options.show_furniture);
+        let ids = self.live.marquee_select(
+            ctx.renderer,
+            vp,
+            start_px,
+            end_px,
+            size,
+            ctx.options.show_furniture,
+        );
         let mode = if mods.ctrl {
             SelectionMode::Toggle
         } else if mods.shift {
@@ -699,8 +704,8 @@ impl EditorRuntime {
         };
         let elev_y = ghost.elev_y + self.ghost_elev_y;
         let hit_pos = if ghost.surface_snap {
-            renderer
-                .surface_raycast(assets, &ray, &[], show_furniture)
+            self.live
+                .surface_raycast(renderer, assets, &ray, &[], show_furniture)
                 .map(|h| h.world_pos)
                 .or_else(|| solve_plane_drag(&ray, Vec3::new(0.0, elev_y, 0.0), Vec3::Y))
         } else {

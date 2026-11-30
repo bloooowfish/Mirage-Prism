@@ -2,7 +2,7 @@ use super::{
     EditOp, EditorSession, HouseSize, HousingDistrict, Transform3D, ZoneScope, blank_session,
 };
 use crate::editor::document::{ExteriorSection, PlacedObject};
-use crate::scene::ids::{ExteriorEntrance, ObjectId};
+use crate::housing_scene::ids::{ExteriorEntrance, ObjectId};
 
 fn run_ops(session: &mut EditorSession, ops: Vec<EditOp>) -> anyhow::Result<()> {
     session.history.execute(

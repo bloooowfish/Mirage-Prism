@@ -2,7 +2,7 @@ use super::{CommandDispatchEnv, EditorRuntime, commands};
 use crate::editor::EditorSession;
 use crate::editor::delta::SceneDelta;
 use crate::editor::document::EstateShellConfig;
-use crate::scene::ids::{ExteriorSurroundings, ZoneScope};
+use crate::housing_scene::ids::{ExteriorSurroundings, ZoneScope};
 use crate::window::drag::End;
 use anyhow::Result;
 

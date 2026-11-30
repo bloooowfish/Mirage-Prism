@@ -4,10 +4,10 @@ use crate::editor::document::{
     PresetDocument, PresetId, PresetMetadata, PresetSource, Transform3D, normalize_yaw,
     sanitize_finite,
 };
-use crate::scene::ids::{
+use crate::housing_scene::ids::{
     ExteriorEntrance, ExteriorSurroundings, HouseSize, HousingDistrict, ObjectId, ZoneScope,
 };
-use crate::scene::resolve_shell_territory;
+use crate::housing_scene::resolve_shell_territory;
 
 /// Unified scene build input bridged from either a `PresetDocument` or legacy `EstateData`.
 #[derive(Clone, Debug, PartialEq)]

@@ -1,9 +1,9 @@
 use crate::assets::env::{WeatherCatalog, WeatherOption};
 use crate::editor::document::AtmosphereSettings;
 use crate::editor::document::{PlacedObject, PresetDocument};
+use crate::housing_scene::ids::{ObjectId, ZoneScope};
 use crate::launch::PreviewOverrides;
 use crate::renderer::RenderOptions;
-use crate::scene::ids::{ObjectId, ZoneScope};
 use crate::settings::AppSettings;
 
 fn args(flags: &[&str]) -> crate::cli::CliArgs {
@@ -186,7 +186,7 @@ fn authored_weather_and_time_use_the_same_rules_on_open_and_rebuild() {
 #[test]
 fn warm_edits_and_cold_projection_agree_on_explicit_zero_and_fixtures() {
     use crate::editor::delta::{ObjectBuildSpec, SceneDelta};
-    use crate::scene::ids::{FixtureSlot, HouseSize};
+    use crate::housing_scene::ids::{FixtureSlot, HouseSize};
     let mut doc = PresetDocument::default();
     doc.interior.furniture.push(PlacedObject {
         id: ObjectId::new(4).unwrap(),
@@ -406,7 +406,7 @@ fn stage5_launch_render_and_preview_overrides_preserve_unedited_cli_flags() {
     let projected = preview.scene_input(&doc, true);
     assert_eq!(
         projected.territory_id,
-        crate::scene::resolve_shell_territory(
+        crate::housing_scene::resolve_shell_territory(
             None,
             doc.shell.active_scope,
             doc.shell.size,

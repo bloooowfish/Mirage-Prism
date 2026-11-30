@@ -7,7 +7,7 @@ use crate::editor::command::{EditOp, EditTransaction, MergeKey, apply_op};
 use crate::editor::delta::SceneDelta;
 use crate::editor::document::PresetDocument;
 use crate::editor::selection::{SelectionSnapshot, SelectionState};
-use crate::scene::ids::ZoneScope;
+use crate::housing_scene::ids::ZoneScope;
 
 pub const MAX_UNDO_DEPTH: usize = 200;
 const MERGE_WINDOW_MS: u64 = 500;

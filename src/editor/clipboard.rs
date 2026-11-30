@@ -4,7 +4,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use crate::editor::document::{ObjectGroup, PlacedObject, PresetDocument};
-use crate::scene::ids::{GroupId, ObjectId, ZoneScope};
+use crate::housing_scene::ids::{GroupId, ObjectId, ZoneScope};
 
 pub const CLIPBOARD_FORMAT: &str = "mirage-prism-clipboard-v1";
 

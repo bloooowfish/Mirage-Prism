@@ -6,7 +6,7 @@ use crate::db::{list_estates, load_estate, load_estate_full};
 use crate::editor::document::PresetId;
 use crate::editor::repo::PresetRepository;
 use crate::editor::scene_adapter::{SceneInput, preset_from_full_estate};
-use crate::scene::ids::{HouseSize, HousingDistrict, ZoneScope};
+use crate::housing_scene::ids::{HouseSize, HousingDistrict, ZoneScope};
 use libsqlite3_sys as sqlite;
 
 pub(super) struct Fixture(pub(super) PathBuf);
@@ -223,7 +223,7 @@ fn indoor_scope_keeps_both_extreme_placed_pages() {
 
 #[test]
 fn indoor_territories_follow_apartment_district_and_house_renovation() {
-    use crate::scene::resolve_estate_territory;
+    use crate::housing_scene::resolve_estate_territory;
     let fixture = Fixture::new();
     let mut row = load_estate(&fixture.0, 2).unwrap().estate;
     row.interior.renovation_row_id = 18;

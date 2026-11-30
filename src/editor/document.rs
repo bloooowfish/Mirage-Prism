@@ -5,7 +5,7 @@ use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::db::{FurnitureObjectData, StoredHouseExterior, StoredHouseInterior};
-use crate::scene::ids::{
+use crate::housing_scene::ids::{
     ExteriorEntrance, ExteriorSurroundings, GroupId, HouseSize, HousingDistrict, ObjectId,
     ZoneScope,
 };

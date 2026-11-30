@@ -4,12 +4,9 @@ use crate::editor::document::{PlacedObject, PresetDocument};
 use crate::editor::repo::PresetRepository;
 use crate::editor::scene_adapter::SceneInput;
 use crate::editor::selection::SelectionMode;
-use crate::renderer::live_edit::test_failures::{FailurePoint, fail_next};
+use crate::housing_scene::ids::{HouseSize, ObjectId, SceneOwner};
+use crate::renderer::dynamic_scene::test_failures::{FailurePoint, fail_next};
 use crate::renderer::{RenderOptions, Renderer, camera::Camera};
-use crate::scene::{
-    Scene,
-    ids::{HouseSize, ObjectId, SceneOwner},
-};
 use crate::settings::AppSettings;
 use crate::tests::fixtures::game_dir;
 use crate::ui::{UiOverlay, editor::EditorUiCommand};
@@ -56,7 +53,8 @@ impl EditFixture {
             object.transform.pos[0] = x;
             doc.interior.furniture.push(object);
         }
-        let scene = Scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
+        let scene =
+            crate::housing_scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
         let renderer = Renderer::new_interactive(hwnd, 160, 96, &mut assets, &scene)?;
         let ui = UiOverlay::new(renderer.present_ui_targets().0)?;
         let settings = AppSettings::default();
@@ -68,6 +66,9 @@ impl EditFixture {
         let directory = FixtureDirectory(root.clone());
         let repo = PresetRepository::open(root)?;
         let mut editor = EditorRuntime::new(&assets, repo, doc, 160, 96, &settings);
+        editor
+            .live
+            .set_fixture_mounts(crate::housing_scene::fixture_mounts(&scene));
         let ids = editor
             .session
             .document
@@ -79,7 +80,9 @@ impl EditFixture {
         editor.session.select(&ids, SelectionMode::Replace, true);
         for id in &ids {
             assert!(
-                renderer.owner_world_aabb(SceneOwner::Placed(*id)).is_some(),
+                renderer
+                    .owner_world_aabb(SceneOwner::Placed(*id).to_owner_tag())
+                    .is_some(),
                 "live fixture must contain each selected owner"
             );
         }
@@ -138,7 +141,8 @@ impl EditFixture {
             .map(|o| {
                 (
                     o.id,
-                    self.renderer.owner_world_aabb(SceneOwner::Placed(o.id)),
+                    self.renderer
+                        .owner_world_aabb(SceneOwner::Placed(o.id).to_owner_tag()),
                 )
             })
             .collect()
@@ -172,7 +176,7 @@ fn stage3_incremental_command_and_redo_publish_cpu_only_after_every_gpu_delta_su
     assert_eq!(f.owners(), original_owners);
     assert!(
         f.renderer
-            .owner_world_aabb(SceneOwner::Placed(staged_id))
+            .owner_world_aabb(SceneOwner::Placed(staged_id).to_owner_tag())
             .is_none()
     );
     assert_eq!(f.options, options);
@@ -196,7 +200,7 @@ fn stage3_incremental_command_and_redo_publish_cpu_only_after_every_gpu_delta_su
     assert_eq!(recovery.document, applied);
     assert!(
         f.renderer
-            .owner_world_aabb(SceneOwner::Placed(staged_id))
+            .owner_world_aabb(SceneOwner::Placed(staged_id).to_owner_tag())
             .is_some()
     );
     f.command(EditorUiCommand::Undo);
@@ -210,7 +214,7 @@ fn stage3_incremental_command_and_redo_publish_cpu_only_after_every_gpu_delta_su
     assert_eq!(f.owners(), original_owners);
     assert!(
         f.renderer
-            .owner_world_aabb(SceneOwner::Placed(staged_id))
+            .owner_world_aabb(SceneOwner::Placed(staged_id).to_owner_tag())
             .is_none()
     );
     f.command(EditorUiCommand::Redo);
@@ -433,7 +437,11 @@ fn stage3_device_recovery_builds_new_renderer_and_ui_for_the_same_window_and_rev
     assert_eq!(state.editor.session.history.current_revision(), rev);
     assert_eq!(state.editor.session.document, saved);
     for (id, bounds) in before {
-        assert_eq!(f.renderer.owner_world_aabb(SceneOwner::Placed(id)), bounds);
+        assert_eq!(
+            f.renderer
+                .owner_world_aabb(SceneOwner::Placed(id).to_owner_tag()),
+            bounds
+        );
     }
     f.renderer.render(&state.camera, state.options)?;
     crate::window::frame::overlay(
@@ -614,7 +622,7 @@ fn stage5_device_loss_clears_ghost_and_shell_undo_preserves_selection() -> Resul
     assert_eq!(selected.len(), 2);
 
     f.command(EditorUiCommand::ArmPlacementGhost {
-        scope: crate::scene::ids::ZoneScope::Interior,
+        scope: crate::housing_scene::ids::ZoneScope::Interior,
         catalog_id: 1,
         item_id: 6601,
     });
@@ -654,7 +662,7 @@ fn opening_external_rmp_preset_preserves_out_of_bounds_without_auto_snap_and_war
     let indoor_item = catalog
         .furniture
         .iter()
-        .find(|e| e.domain == crate::scene::ids::ZoneScope::Interior)
+        .find(|e| e.domain == crate::housing_scene::ids::ZoneScope::Interior)
         .expect("sqpack must provide an indoor furniture entry");
     let tmp_path = f._directory.0.join("external_rmp.json");
     let rmp_json = format!(
@@ -717,7 +725,7 @@ fn seed_scope_matrix_presets_and_rmp_file(
     crate::editor::document::PresetId,
     std::path::PathBuf,
 )> {
-    use crate::scene::ids::ZoneScope;
+    use crate::housing_scene::ids::ZoneScope;
 
     let indoor_item = catalog
         .furniture
@@ -739,7 +747,7 @@ fn seed_scope_matrix_presets_and_rmp_file(
         crate::editor::document::PresetId::new("ext-saved")?,
         "Ext Saved".to_owned(),
         HouseSize::Large,
-        crate::scene::ids::HousingDistrict::Mist,
+        crate::housing_scene::ids::HousingDistrict::Mist,
         1_700_000_060,
     );
     ext_saved_doc.shell.active_scope = ZoneScope::Exterior;
@@ -751,7 +759,7 @@ fn seed_scope_matrix_presets_and_rmp_file(
         crate::editor::document::PresetId::new("apt-room")?,
         "Apt Room".to_owned(),
         HouseSize::Apartment,
-        crate::scene::ids::HousingDistrict::Mist,
+        crate::housing_scene::ids::HousingDistrict::Mist,
         1_700_000_070,
     );
     f.editor
@@ -797,7 +805,7 @@ fn verify_sukiya_lock_and_scope_matrix(
     ext_saved_id: &crate::editor::document::PresetId,
     apt_id: &crate::editor::document::PresetId,
 ) {
-    use crate::scene::ids::ZoneScope;
+    use crate::housing_scene::ids::ZoneScope;
 
     // Independent interior Window/Door edits stay locked while Sukiya-zukuri is active.
     let mut bad_int = f.editor.session.document.interior.fixtures.clone();
@@ -817,7 +825,7 @@ fn verify_sukiya_lock_and_scope_matrix(
 
     // Dyeing the united exterior syncs interior window/door stain atomically and undoes together.
     let mut dyed = sukiya_ext.clone();
-    for kind in crate::scene::ids::ExteriorFixtureKind::ALL {
+    for kind in crate::housing_scene::ids::ExteriorFixtureKind::ALL {
         dyed.set_part_stain(kind, 31);
     }
     f.command(EditorUiCommand::SetExteriorFixtures {
@@ -853,7 +861,7 @@ fn verify_sukiya_lock_and_scope_matrix(
 
 #[test]
 fn preset_load_preserves_view_scope_and_syncs_united_exterior_window_door() -> Result<()> {
-    use crate::scene::ids::ZoneScope;
+    use crate::housing_scene::ids::ZoneScope;
 
     assert!(
         game_dir().is_dir(),

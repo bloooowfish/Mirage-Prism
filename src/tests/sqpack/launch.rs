@@ -4,7 +4,7 @@ use crate::assets::GameAssets;
 use crate::cli::parse_args;
 use crate::editor::document::{PlacedObject, PresetDocument, PresetId};
 use crate::editor::repo::PresetRepository;
-use crate::scene::ids::{HouseSize, HousingDistrict, ObjectId, SceneOwner};
+use crate::housing_scene::ids::{HouseSize, HousingDistrict, ObjectId, SceneOwner};
 use crate::settings::{AppSettings, load_or_migrate_settings, save_settings};
 use crate::tests::fixtures::game_dir;
 
@@ -74,7 +74,7 @@ fn preset_launch_entry_points_preserve_disk_and_share_effective_atmosphere() -> 
     assert!(
         interactive
             .owner_worlds
-            .contains_key(&SceneOwner::Placed(owner))
+            .contains_key(&SceneOwner::Placed(owner).to_owner_tag())
     );
     assert!(
         !options.show_furniture
@@ -86,7 +86,11 @@ fn preset_launch_entry_points_preserve_disk_and_share_effective_atmosphere() -> 
     assert_eq!(options.eorzea_hour, 12.0);
     assert_eq!(options.max_fps, 144);
     let (empty, headless) = crate::prepare_headless_scene(&args, &mut assets)?;
-    assert!(!empty.owner_worlds.contains_key(&SceneOwner::Placed(owner)));
+    assert!(
+        !empty
+            .owner_worlds
+            .contains_key(&SceneOwner::Placed(owner).to_owner_tag())
+    );
     assert!(!empty.draw_items.is_empty());
     assert_eq!(
         (headless.weather_id, headless.eorzea_hour),
@@ -95,7 +99,11 @@ fn preset_launch_entry_points_preserve_disk_and_share_effective_atmosphere() -> 
     let unmodified = parse_args(base.into_iter().map(str::to_owned))?;
     assert!(crate::interactive_camera(&unmodified, &prefs.camera).is_retail_default_fov());
     let (normal, normal_opts) = crate::prepare_headless_scene(&unmodified, &mut assets)?;
-    assert!(normal.owner_worlds.contains_key(&SceneOwner::Placed(owner)));
+    assert!(
+        normal
+            .owner_worlds
+            .contains_key(&SceneOwner::Placed(owner).to_owner_tag())
+    );
     assert_eq!(normal_opts.eorzea_hour, 3.5);
     assert!(
         normal_opts.show_furniture
@@ -126,12 +134,10 @@ fn table_preview_and_db_empty_room_keep_separate_scene_builders() -> Result<()> 
         .map(str::to_owned),
     )?;
     let (table, _) = crate::prepare_headless_scene(&table_args, &mut assets)?;
-    assert!(
-        table
-            .draw_items
-            .iter()
-            .any(|draw| matches!(draw.owner, SceneOwner::Placed(_)))
-    );
+    assert!(table.draw_items.iter().any(|draw| matches!(
+        SceneOwner::from_owner_tag(draw.owner),
+        Some(SceneOwner::Placed(_))
+    )));
     let db = crate::tests::fixtures::db_path();
     assert!(db.is_file(), "expected DB fixture {}", db.display());
     let db_args = parse_args(

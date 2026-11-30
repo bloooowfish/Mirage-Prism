@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::path::Path;
 use std::ptr;
 
@@ -8,8 +8,18 @@ use anyhow::{Context, Result, bail};
 use libsqlite3_sys as sqlite;
 use serde::{Deserialize, Serialize};
 
-use crate::assets::cstr_to_string;
-use crate::scene::ids::ExteriorFixtureKind;
+use crate::housing_scene::ids::ExteriorFixtureKind;
+
+/// Safe wrapper for converting an optional SQLite C string pointer.
+unsafe fn cstr_to_string(ptr: *const std::os::raw::c_char) -> String {
+    if ptr.is_null() {
+        return String::new();
+    }
+    // SAFETY: The caller supplies a live NUL-terminated SQLite column until the next step or finalize.
+    unsafe { CStr::from_ptr(ptr) }
+        .to_string_lossy()
+        .into_owned()
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

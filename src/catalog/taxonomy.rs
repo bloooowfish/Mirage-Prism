@@ -1,7 +1,7 @@
 use crate::assets::exd_fast::ExhLang;
 use crate::catalog::search::{fold_text, infer_furniture_sub_tags_for_langs};
 use crate::catalog::types::{CatalogRole, FurnitureSubTags, PlacementCategory, SpecialBehavior};
-use crate::scene::ids::ZoneScope;
+use crate::housing_scene::ids::ZoneScope;
 
 const S: u16 = CatalogRole::Structure.bit();
 const W: u16 = CatalogRole::WindowsDrapes.bit();

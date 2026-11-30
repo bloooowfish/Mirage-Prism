@@ -8,8 +8,8 @@ use anyhow::{Context, Result, bail};
 use crate::catalog::HousingCatalog;
 use crate::editor::document::PresetDocument;
 use crate::editor::makeplace::{decode_preset_json as decode_mp_or_legacy, encode_makeplace_json};
+use crate::housing_scene::ids::ZoneScope;
 use crate::i18n::UiLanguage;
-use crate::scene::ids::ZoneScope;
 
 /// Decodes preset JSON bytes saved in UTF-8 (with or without BOM) or UTF-16LE/BE
 /// (such as ReMakePlace/UE saves that write UTF-16LE BOM when non-ASCII names appear).

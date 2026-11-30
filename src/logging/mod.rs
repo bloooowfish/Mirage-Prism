@@ -135,6 +135,26 @@ pub(crate) fn mark_stage(name: &'static str) {
     }
 }
 
+pub(crate) struct AppDiagSink;
+
+impl crate::diag::CoreDiagSink for AppDiagSink {
+    fn mark_stage(&self, stage: &'static str) {
+        mark_stage(stage);
+    }
+
+    fn enter_operation(&self, operation: &'static str) -> Option<&'static str> {
+        operation::enter(operation)
+    }
+
+    fn exit_operation(&self, previous: Option<&'static str>) {
+        operation::exit(previous);
+    }
+
+    fn wrap_operation_err(&self, operation: &'static str, err: anyhow::Error) -> anyhow::Error {
+        operation::wrap_err(operation, err)
+    }
+}
+
 pub(crate) fn init(mode: &'static str) -> LogGuard {
     let Some((dir, files)) = open_files(&candidates()) else {
         let _ = writeln!(

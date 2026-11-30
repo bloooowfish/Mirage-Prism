@@ -6,12 +6,12 @@ use crate::assets::exd_fast::ExhLang;
 use crate::catalog::search::{CatalogQuery, CatalogSort, SpecialFilter};
 use crate::catalog::types::{CatalogRole, FurnitureEntry, PlacementCategory, SpecialBehavior};
 use crate::catalog::{CatalogLoadState, HousingCatalog};
+use crate::housing_scene::ids::ZoneScope;
 use crate::i18n::{
     UiLanguage, catalog_sort_label as i18n_catalog_sort_label,
     placement_filter_label as i18n_placement_filter_label, role_label as i18n_role_label,
     special_filter_label as i18n_special_filter_label,
 };
-use crate::scene::ids::ZoneScope;
 
 use super::icons::{IconKind, icon_text_full_width_button, paint_icon, selectable_icon_button};
 use super::theme::{self, ButtonTone, Thumb};

@@ -24,18 +24,18 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 
 use crate::assets::mdl::RawVertexElement;
-use crate::renderer::camera::Camera;
-use crate::renderer::editor_overlay::ghost::GhostMeshDraw;
-use crate::renderer::editor_overlay::light_helpers::emit_light_helpers;
-use crate::renderer::editor_overlay::outline::{
+use crate::editor_overlay::ghost::GhostMeshDraw;
+use crate::editor_overlay::light_helpers::emit_light_helpers;
+use crate::editor_overlay::outline::{
     OutlineBatchDraw, OutlineDrawCtx, OutlinePass, emit_colored_brackets, emit_hover_brackets,
 };
-use crate::renderer::editor_overlay::primitives::PrimitiveBatcher;
-use crate::renderer::editor_overlay::{
+use crate::editor_overlay::primitives::PrimitiveBatcher;
+use crate::editor_overlay::{
     EditorOverlayFrame, EditorOverlayRenderer, GhostVisualStatus, emit_marquee_ndc,
 };
+use crate::housing_scene::ids::{ObjectId, SceneOwner};
+use crate::renderer::camera::Camera;
 use crate::renderer::shaders::ShaderCache;
-use crate::scene::ids::{ObjectId, SceneOwner};
 use crate::scene::{LightFalloffType, SceneLight, SceneLightShape};
 
 struct TestGpuHarness {
@@ -440,7 +440,7 @@ fn sample_scene_light(shape: SceneLightShape, pos: Vec3, owner: SceneOwner) -> S
         specular_enabled: true,
         bg_shadow_enabled: false,
         from_furniture: true,
-        owner,
+        owner: owner.to_owner_tag(),
         owner_furniture_id: None,
         is_chandelier: false,
         base_visible: true,

@@ -7,7 +7,6 @@ use super::{
 };
 use crate::assets::GameAssets;
 use crate::renderer::Renderer;
-use crate::scene::Scene;
 use crate::ui::UiOverlay;
 use anyhow::Result;
 use std::time::Instant;
@@ -121,8 +120,19 @@ fn replace_device(
         .editor
         .preview
         .scene_input(&state.editor.session.document, true);
-    let scene = Scene::build_from_input(assets, &input)?;
-    let next = Renderer::new_interactive(Some(window.hwnd), w, h, assets, &scene)?;
+    let scene = crate::housing_scene::build_from_input(assets, &input)?;
+    let next = Renderer::new_with_config(
+        Some(window.hwnd),
+        w,
+        h,
+        assets,
+        &scene,
+        crate::renderer::RendererConfig {
+            enable_dynamic_scene: true,
+            window_dpi: Some(window.dpi()),
+            diag: Some(&crate::logging::AppDiagSink),
+        },
+    )?;
     let device = next.present_ui_targets().0;
     let mut ui = UiOverlay::new(device)?;
     ui.visible = state.ui.visible;
@@ -139,6 +149,7 @@ fn replace_device(
     state.debug_compare.restore_graphics(device)?;
     state.ui = ui;
     state.editor.icon_atlas = Default::default();
+    state.editor.reset_graphics_for_new_device(&scene);
     state.editor.last_viewport_size = [w, h];
     *renderer = next;
     Ok(())

@@ -1,7 +1,7 @@
 use super::{FurnitureSpec, PlacementCategory, SpecialBehavior, make_furniture};
 use crate::catalog::HousingCatalog;
 use crate::editor::interchange::{decode_preset_json, encode_preset_json};
-use crate::scene::ids::{ExteriorEntrance, HouseSize, HousingDistrict, ZoneScope};
+use crate::housing_scene::ids::{ExteriorEntrance, HouseSize, HousingDistrict, ZoneScope};
 use std::f32::consts::PI;
 
 use serde_json::{Value, json};

@@ -11,7 +11,7 @@ use crate::editor::document::{
     ObjectGroup, PlacedObject, PresetDocument, Transform3D,
 };
 use crate::editor::selection::SelectionSnapshot;
-use crate::scene::ids::{
+use crate::housing_scene::ids::{
     ExteriorEntrance, ExteriorFixtureKind, ExteriorSurroundings, FixtureSlot, GroupId, HouseSize,
     HousingDistrict, ObjectId, ZoneScope,
 };

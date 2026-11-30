@@ -1,6 +1,6 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
-use crate::scene::ids::ObjectId;
+use crate::housing_scene::ids::ObjectId;
 use crate::settings::WheelMode;
 use crate::window::arbitration::{
     ArbitrationEffect, ArbitrationEvent, CLICK_CYCLE_RADIUS_PX, CaptureMode, DRAG_THRESHOLD_PX,

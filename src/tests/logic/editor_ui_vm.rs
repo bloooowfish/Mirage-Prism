@@ -26,10 +26,10 @@ use crate::editor::validation::{
     ObjectValidation, SpecialCapKind, ValidationIssue, ValidationIssueKind, ValidationReport,
     ValidationSeverity,
 };
+use crate::housing_scene::ids::{GroupId, HouseSize, HousingDistrict, ObjectId, ZoneScope};
 use crate::i18n::UiLanguage;
 use crate::renderer::RenderOptions;
 use crate::renderer::camera::Camera;
-use crate::scene::ids::{GroupId, HouseSize, HousingDistrict, ObjectId, ZoneScope};
 use crate::settings::WheelMode;
 use crate::ui::editor::catalog_drawer::{
     CATALOG_GRID_SPACING, CatalogLangChoices, CatalogTileFlags, catalog_grid_columns,
@@ -4524,7 +4524,7 @@ fn house_size_change_opens_confirm_modal_and_confirm_emits_reset() {
 
 #[test]
 fn exterior_surroundings_ward_picker_defaults_to_matching_size_plot() {
-    use crate::scene::ids::{ExteriorSurroundings, WardPlotMeta};
+    use crate::housing_scene::ids::{ExteriorSurroundings, WardPlotMeta};
 
     let (_tmp, repo, mut session) = setup_test_session("ext_ward_picker");
     session.document.shell.size = HouseSize::Large;
@@ -5441,7 +5441,9 @@ fn interior_window_door_locks_when_united_exterior_is_active() {
 fn shell_or_fixture_click_opens_fixtures_tab_without_hijacking_deselect() {
     use glam::Vec3;
 
-    use crate::scene::ids::{ExteriorFixtureKind, ExteriorSurroundings, FixtureSlot, SceneOwner};
+    use crate::housing_scene::ids::{
+        ExteriorFixtureKind, ExteriorSurroundings, FixtureSlot, SceneOwner,
+    };
     use crate::window::{apply_shell_click_to_ui_state, classify_shell_click_hit};
 
     let bounds = (Vec3::new(-15.0, -2.0, -15.0), Vec3::new(15.0, 12.0, 15.0));

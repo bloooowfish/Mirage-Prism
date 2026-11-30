@@ -35,11 +35,11 @@ use crate::editor::repo::{PresetRepository, PresetSort, TrashEntry};
 use crate::editor::selection::SelectionMode;
 use crate::editor::transforms::{AlignMode, Axis, CoordSpace, RotationPivot, SnapSettings};
 use crate::editor::validation::ValidationReport;
-use crate::i18n::{UiLanguage, detect_system_ui_language};
-use crate::scene::ids::{
+use crate::housing_scene::ids::{
     ExteriorEntrance, ExteriorFixtureKind, ExteriorSurroundings, GroupId, HouseSize,
     HousingDistrict, ObjectId, WardPlotMeta, ZoneScope,
 };
+use crate::i18n::{UiLanguage, detect_system_ui_language};
 use crate::settings::WheelMode;
 use crate::ui::icon_atlas::IconAtlasCache;
 use crate::window::arbitration::{EditTool, GhostState, WorkspaceMode};

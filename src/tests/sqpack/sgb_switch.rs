@@ -1,5 +1,6 @@
 use crate::assets::GameAssets;
-use crate::scene::{Scene, TableCustomOptions, sgb_timeline::evaluate_layout_timelines};
+use crate::housing_scene::TableCustomOptions;
+use crate::scene::sgb_timeline::evaluate_layout_timelines;
 use crate::tests::fixtures::game_dir;
 
 #[test]
@@ -28,7 +29,7 @@ fn housing_switches_follow_authored_slots_and_member_controls() {
         assert_eq!(placed.visibility, authored.visibility, "model {model}");
     }
     for catalog in [1153u16, 10] {
-        let scene = Scene::build_table_only(
+        let scene = crate::housing_scene::build_table_only(
             &mut assets,
             Some(catalog),
             0,
@@ -40,13 +41,14 @@ fn housing_switches_follow_authored_slots_and_member_controls() {
             "catalog {catalog} initially emitted VFX"
         );
     }
+    let housing = crate::housing_assets::HousingAssetTables::load(&assets).unwrap();
     for model in [72, 73, 1157, 1304, 1094] {
-        let catalog = assets
+        let catalog = housing
             .furniture
             .iter()
             .find_map(|(&id, entry)| (entry.model_key == model).then_some(id))
             .unwrap_or_else(|| panic!("no housing catalog entry for model {model}"));
-        let scene = Scene::build_table_only(
+        let scene = crate::housing_scene::build_table_only(
             &mut assets,
             Some(catalog),
             0,
@@ -99,7 +101,7 @@ fn switch_spec_dedup_c082_and_c059_triggers_drive_vfx() {
     assert_eq!(sentinel.alt_slice(), &[1, 2, 3]);
 
     for catalog in [10u16, 285] {
-        let off_scene = Scene::build_table_only(
+        let off_scene = crate::housing_scene::build_table_only(
             &mut assets,
             Some(catalog),
             0,
@@ -110,7 +112,7 @@ fn switch_spec_dedup_c082_and_c059_triggers_drive_vfx() {
             off_scene.vfx_instances.iter().all(|v| !v.visible),
             "catalog {catalog} should keep VFX off at sgb_state=0"
         );
-        let on_scene = Scene::build_table_only(
+        let on_scene = crate::housing_scene::build_table_only(
             &mut assets,
             Some(catalog),
             0,
@@ -127,9 +129,13 @@ fn switch_spec_dedup_c082_and_c059_triggers_drive_vfx() {
     }
 
     // Queen's Rest (cat=1127) toggles igene_1026cu.avfx via C082 subId 6 (off) <-> 5 (on).
-    let queens_off =
-        Scene::build_table_only(&mut assets, Some(1127), 0, &TableCustomOptions::default())
-            .unwrap();
+    let queens_off = crate::housing_scene::build_table_only(
+        &mut assets,
+        Some(1127),
+        0,
+        &TableCustomOptions::default(),
+    )
+    .unwrap();
     assert!(
         !queens_off
             .vfx_instances
@@ -137,7 +143,7 @@ fn switch_spec_dedup_c082_and_c059_triggers_drive_vfx() {
             .any(|v| v.visible && v.asset_path.contains("igene_1026cu")),
         "Queen's Rest should keep igene_1026cu off at sgb_state=0"
     );
-    let queens_on = Scene::build_table_only(
+    let queens_on = crate::housing_scene::build_table_only(
         &mut assets,
         Some(1127),
         0,
@@ -226,7 +232,7 @@ fn sm2_lamps_c104_monitors_and_holodisplay_toggle_scenes_properly() {
     assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).unwrap();
     let build = |assets: &mut GameAssets, catalog: u16, sgb_state: u8| {
-        Scene::build_table_only(
+        crate::housing_scene::build_table_only(
             assets,
             Some(catalog),
             0,

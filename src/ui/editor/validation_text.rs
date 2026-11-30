@@ -3,8 +3,8 @@ use crate::editor::document::PresetDocument;
 use crate::editor::validation::{
     SpecialCapKind, ValidationIssue, ValidationIssueKind, ValidationReport, ValidationSeverity,
 };
+use crate::housing_scene::ids::ZoneScope;
 use crate::i18n::UiLanguage;
-use crate::scene::ids::ZoneScope;
 
 use super::resolve_object_name;
 

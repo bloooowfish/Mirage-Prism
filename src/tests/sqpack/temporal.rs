@@ -5,18 +5,27 @@ use crate::assets::GameAssets;
 use crate::editor::delta::{ObjectBuildSpec, SceneDelta};
 use crate::editor::document::{PlacedObject, PresetDocument, Transform3D};
 use crate::editor::scene_adapter::SceneInput;
+use crate::housing_live::HousingLiveRuntime;
+use crate::housing_scene::ids::{HouseSize, ZoneScope};
 use crate::renderer::Renderer;
 use crate::renderer::camera::Camera;
-use crate::scene::Scene;
-use crate::scene::ids::{HouseSize, ZoneScope};
 use crate::tests::fixtures::game_dir;
 
-fn fixture(with_water: bool) -> Result<(GameAssets, Renderer, PresetDocument, Camera)> {
+fn fixture(
+    with_water: bool,
+) -> Result<(
+    GameAssets,
+    Renderer,
+    HousingLiveRuntime,
+    PresetDocument,
+    Camera,
+)> {
     let mut assets = GameAssets::open(game_dir())?;
+    let housing = crate::housing_assets::HousingAssetTables::load(&assets)?;
     let mut doc = PresetDocument::default();
     doc.shell.size = HouseSize::Small;
     doc.shell.territory_override = Some(342);
-    let catalog_id = assets
+    let catalog_id = housing
         .furniture
         .iter()
         .filter(|(_, row)| row.model_key == 1 && assets.exists(&row.sgb_path()))
@@ -44,10 +53,12 @@ fn fixture(with_water: bool) -> Result<(GameAssets, Renderer, PresetDocument, Ca
             ..Default::default()
         });
     }
-    let scene = Scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
+    let scene =
+        crate::housing_scene::build_from_input(&mut assets, &SceneInput::from_preset(&doc))?;
+    let live = HousingLiveRuntime::new(&assets, &scene)?;
     let renderer = Renderer::new_interactive(None, 160, 96, &mut assets, &scene)?;
     let camera = Camera::look_at(Vec3::new(0.0, 4.0, 9.0), Vec3::ZERO);
-    Ok((assets, renderer, doc, camera))
+    Ok((assets, renderer, live, doc, camera))
 }
 
 #[test]
@@ -57,7 +68,7 @@ fn stage3_water_static_edits_reject_fast_and_late_occlusion_results() -> Result<
         "Required fixture missing: {}",
         game_dir().display()
     );
-    let (mut assets, mut renderer, doc, camera) = fixture(true)?;
+    let (mut assets, mut renderer, mut live, doc, camera) = fixture(true)?;
     assert!(renderer.stage3_water_draw_wanted(&camera, false));
     renderer.stage3_check_pending_water_query(&camera)?;
     let scope = ZoneScope::Interior;
@@ -117,7 +128,7 @@ fn stage3_water_static_edits_reject_fast_and_late_occlusion_results() -> Result<
                 "{label}: no Hi-Z"
             );
         }
-        renderer.apply_scene_deltas(&mut assets, &[change], None)?;
+        live.apply_scene_deltas(&mut renderer, &mut assets, &[change], None)?;
         renderer.finish_gpu()?;
         renderer.stage3_read_water_probe(&camera, false);
         assert!(renderer.stage3_water_draw_wanted(&camera, false));
@@ -141,7 +152,7 @@ fn stage3_ao_disabled_or_velocity_only_frames_cold_start_each_depth_source() -> 
         "Required fixture missing: {}",
         game_dir().display()
     );
-    let (_, mut renderer, _, camera) = fixture(false)?;
+    let (_, mut renderer, _, _, camera) = fixture(false)?;
     for wet in [false, true] {
         renderer.stage3_reset_ao();
         assert_eq!(renderer.stage3_ao(&camera, 0, true, wet)?, "pack");
@@ -171,7 +182,7 @@ fn stage3_ao_failed_constants_keep_last_output_and_restart_cold() -> Result<()> 
         "Required fixture missing: {}",
         game_dir().display()
     );
-    let (_, mut renderer, _, camera) = fixture(false)?;
+    let (_, mut renderer, _, _, camera) = fixture(false)?;
     assert_eq!(renderer.stage3_ao(&camera, 0, true, true)?, "pack");
     renderer.stage3_fail_ao(&camera, 1)?;
     assert_eq!(
@@ -194,7 +205,7 @@ fn stage3_ao_camera_cut_and_resize_start_with_a_cold_frame() -> Result<()> {
         "Required fixture missing: {}",
         game_dir().display()
     );
-    let (_, mut renderer, _, start) = fixture(false)?;
+    let (_, mut renderer, _, _, start) = fixture(false)?;
     let options = RenderOptions {
         enable_gtao: true,
         enable_taa: true,

@@ -6,8 +6,9 @@ use crate::db::StoredHouseInterior;
 use crate::editor::delta::SceneDelta;
 use crate::editor::document::{AtmosphereSettings, PresetDocument};
 use crate::editor::scene_adapter::SceneInput;
+use crate::housing_scene::ids::FixtureSlot;
+use crate::housing_scene::resolve_shell_territory;
 use crate::renderer::{GtaoQuality, RenderOptions, SsrQuality};
-use crate::scene::{ids::FixtureSlot, resolve_shell_territory};
 use crate::settings::AppSettings;
 
 /// Per-launch values used to build the preview. The editable document keeps its authored values.

@@ -1,10 +1,8 @@
 use crate::assets::GameAssets;
 use anyhow::{Context, Result, ensure};
+use ffxiv_render_core::test_fixtures::COMMON_SPM_758_SHA256;
 use sha2::{Digest, Sha256};
 use std::path::Path;
-
-pub(super) const COMMON_SPM_758_SHA256: &str =
-    "aeeb81fb268e95b5262724f06fef5e537abca52b0d93ebac3ba25b161ca55a5f";
 
 pub(super) fn open_game(game: &Path) -> Result<GameAssets> {
     ensure!(
@@ -63,9 +61,14 @@ fn stage4_full_profile_opens_retail_assets_estate_and_graphics() -> Result<()> {
     check_estate(db)?;
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     check_client(game)?;
+    use crate::housing_scene::TableCustomOptions;
     use crate::renderer::{RenderOptions, Renderer, camera::Camera};
-    use crate::scene::{Scene, TableCustomOptions};
-    let scene = Scene::build_table_only(&mut assets, Some(766), 0, &TableCustomOptions::default())?;
+    let scene = crate::housing_scene::build_table_only(
+        &mut assets,
+        Some(766),
+        0,
+        &TableCustomOptions::default(),
+    )?;
     ensure!(
         !scene.draw_items.is_empty(),
         "missing 7.58 catalog fixture 766"

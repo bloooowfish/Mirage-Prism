@@ -18,7 +18,7 @@ use crate::editor::interchange::encode_preset_json;
 use crate::editor::makeplace::PresetInput;
 #[cfg(test)]
 use crate::editor::scene_adapter::preset_from_full_estate;
-use crate::scene::ids::{HouseSize, HousingDistrict, ZoneScope};
+use crate::housing_scene::ids::{HouseSize, HousingDistrict, ZoneScope};
 
 mod recovery;
 

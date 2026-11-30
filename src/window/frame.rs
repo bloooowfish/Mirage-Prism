@@ -56,7 +56,7 @@ pub(super) fn update_input(
 
     if allow_manual_cam && state.window_active && allows_wasd {
         let is_exterior =
-            state.editor.session.active_scope() == crate::scene::ids::ZoneScope::Exterior;
+            state.editor.session.active_scope() == crate::housing_scene::ids::ZoneScope::Exterior;
         let camera_keys = state.settings.keybinds.camera_keys();
         let moved = super::input::update_camera_input(
             window.hwnd,
@@ -104,7 +104,7 @@ pub(super) fn save_requested(state: &mut WindowState, renderer: &Renderer, scree
         ));
         #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
         let out_file = screenshot_dir.join(format!("shot-{ts}.png"));
-        if let Err(err) = renderer.save_png(&out_file) {
+        if let Err(err) = crate::screenshot::save_renderer_png(renderer, &out_file) {
             tracing::error!(target: "mirage_prism::window",
                 operation = "screenshot_write", error_kind = crate::logging::error_kind(&err),
                 "Screenshot write failed");
@@ -155,7 +155,9 @@ pub(super) fn overlay(
             state
                 .editor
                 .build_overlay_frame(&state.camera, renderer, state.options.show_furniture);
-        renderer.render_editor_overlay(assets, &state.camera, &overlay_frame)?;
+        state
+            .editor
+            .render_overlay(renderer, assets, &state.camera, &overlay_frame)?;
     }
 
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
