@@ -42,7 +42,7 @@ pub(super) fn placed_switch_state(
     // to disagree on the same member, rather than treating arbitrary indexed actions as switches.
     let named = matches!(
         (timeline_name(bytes, first), timeline_name(bytes, second)),
-        (Some(b"off"), Some(b"on")) | (Some(b"on"), Some(b"off"))
+        (Some(b"off" | b"of"), Some(b"on")) | (Some(b"on"), Some(b"off" | b"of"))
     );
     if named {
         return Some(a);
@@ -52,10 +52,21 @@ pub(super) fn placed_switch_state(
         x.iter()
             .any(|(id, state)| y.get(id).is_some_and(|other| other != state))
     };
+    let opposite_u8 = |x: &HashMap<u32, u8>, y: &HashMap<u32, u8>| {
+        x.iter()
+            .any(|(id, state)| y.get(id).is_some_and(|other| other != state))
+    };
+    let opposite_u32 = |x: &HashMap<u32, u32>, y: &HashMap<u32, u32>| {
+        x.iter()
+            .any(|(id, state)| y.get(id).is_some_and(|other| other != state))
+    };
     (opposite(&a.light_active, &b.light_active)
         || opposite(&a.vfx_active, &b.vfx_active)
-        || opposite(&a.visibility, &b.visibility))
-    .then_some(a)
+        || opposite(&a.visibility, &b.visibility)
+        || opposite_u8(&a.vfx_trigger, &b.vfx_trigger)
+        || opposite_u32(&a.child_sub_id, &b.child_sub_id)
+        || a.emissive_off != b.emissive_off)
+        .then_some(a)
 }
 
 fn timeline_name(bytes: &[u8], tp: usize) -> Option<&[u8]> {

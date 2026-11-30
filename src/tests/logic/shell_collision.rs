@@ -7,7 +7,7 @@ use crate::catalog::types::PlacementCategory;
 use crate::editor::shell_collision::{
     DEFAULT_ITEM_COLLISION_RADIUS, ShellCollisionCheckInput, ShellCollisionReason,
     ShellCollisionStatus, check_shell_fixture_collision, compute_item_collision_radius,
-    resolve_forced_shell_snap,
+    plan_design_shell_snap, resolve_forced_shell_snap,
 };
 use crate::scene::collision::ShellCollisionData;
 use crate::scene::ids::{HouseSize, SceneOwner, ZoneScope};
@@ -743,5 +743,46 @@ fn shell_collision_analytic_primitives_and_replace_owner() {
         shell
             .raycast(Vec3::new(2.0, 2.0, 2.0), Vec3::NEG_Y, 5.0, PCB_MAT_OBSTACLE)
             .is_some()
+    );
+}
+
+#[test]
+fn plan_design_shell_snap_keeps_rigid_offsets_across_two_axes_and_rejects_oversize_design() {
+    let mut shell = ShellCollisionData::default();
+    shell.add_plot_range(Mat4::IDENTITY, Vec3::new(3.0, 20.0, 3.0));
+
+    let make_input = |pos: Vec3| ShellCollisionCheckInput {
+        pos,
+        yaw_rad: 0.0,
+        scope: ZoneScope::Exterior,
+        size: HouseSize::Small,
+        category: PlacementCategory::OutdoorFurnishing,
+        radius: 0.25,
+    };
+
+    // Two items placed near a corner so X overflows on item 0 and Z overflows on item 1.
+    let p0 = Vec3::new(3.2, 0.0, 2.0);
+    let p1 = Vec3::new(2.0, 0.0, 3.3);
+    let shifted = plan_design_shell_snap(&[make_input(p0), make_input(p1)], &shell, Vec3::ZERO)
+        .expect("multi-axis corner overshoot should resolve via rigid translation");
+    let offset = Vec3::from_array(shifted[1].pos) - Vec3::from_array(shifted[0].pos);
+    assert!(
+        (offset - (p1 - p0)).length() < 1e-4,
+        "rigid snap distorted relative offset: got {offset:?}, expected {:?}",
+        p1 - p0
+    );
+
+    // Design spanning 7.0m exceeds 6.0m plot width: must return None instead of crushing layout.
+    let wide = plan_design_shell_snap(
+        &[
+            make_input(Vec3::new(-3.5, 0.0, 0.0)),
+            make_input(Vec3::new(3.5, 0.0, 0.0)),
+        ],
+        &shell,
+        Vec3::ZERO,
+    );
+    assert!(
+        wide.is_none(),
+        "oversize design should fail rigid snap rather than collapsing members together: {wide:?}"
     );
 }

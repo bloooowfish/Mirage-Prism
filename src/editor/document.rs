@@ -328,6 +328,27 @@ impl Default for ObjectGroup {
     }
 }
 
+/// Returns `root` plus all descendant group IDs in `groups`, safely bounded against cycles.
+pub fn group_subtree_ids(groups: &[ObjectGroup], root: GroupId) -> HashSet<GroupId> {
+    let mut subtree = HashSet::new();
+    subtree.insert(root);
+    for _ in 0..groups.len() {
+        let mut added = false;
+        for g in groups {
+            if let Some(pid) = g.parent_id
+                && subtree.contains(&pid)
+                && subtree.insert(g.id)
+            {
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    subtree
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CameraBookmark {

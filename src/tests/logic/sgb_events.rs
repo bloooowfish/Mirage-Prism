@@ -109,6 +109,7 @@ fn placed_switches_resolve_authored_slot_ids_at_frame_zero() {
 fn all_delayed_boolean_channels_change_at_the_authored_time() {
     let cases: &[(&[u8; 4], u32, bool)] = &[
         (b"C019", 0, false),
+        (b"C104", 0, false),
         (b"C109", 0, false),
         (b"C110", 0, false),
         (b"C058", 0, true),
@@ -126,7 +127,7 @@ fn all_delayed_boolean_channels_change_at_the_authored_time() {
                     && !tl.initial.vfx_active.contains_key(&ID)
             );
             let track = match tag {
-                b"C019" => tracks.visibility.as_ref(),
+                b"C019" | b"C104" => tracks.visibility.as_ref(),
                 b"C109" => tracks.light_active.as_ref(),
                 b"C110" => tracks.emissive.as_ref(),
                 _ => tracks.vfx_active.as_ref(),
@@ -172,4 +173,8 @@ fn initial_keys_and_explicit_non_autoplay_states_keep_their_own_semantics() {
         forced.tracks[&ID].visibility.as_ref().unwrap().keys,
         [(1.0, false)]
     );
+    let c104_forced = timeline(&[(b"C104", 9, 0)], false, false, 1);
+    assert_eq!(c104_forced.initial.visibility.get(&ID), Some(&false));
+    let c104_loop = timeline(&[(b"C104", 9, 0)], true, false, 1);
+    assert!(!c104_loop.initial.visibility.contains_key(&ID));
 }

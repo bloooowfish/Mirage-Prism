@@ -39,7 +39,8 @@ use crate::ui::{UiOverlay, WindowCommand};
 use self::editor_bridge::EditorRuntime;
 #[cfg(test)]
 pub(crate) use self::editor_bridge::{
-    apply_shell_click_to_ui_state, classify_shell_click_hit, format_save_toast, step_fly_speed,
+    apply_shell_click_to_ui_state, classify_shell_click_hit, format_save_toast,
+    has_viewport_highlight_error, step_fly_speed,
 };
 #[cfg(test)]
 pub(crate) use self::title::format_clean_title;

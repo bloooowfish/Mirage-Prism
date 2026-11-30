@@ -107,6 +107,7 @@ fn make_entry(
         has_sgb_light: false,
         has_lightshaft: false,
         has_vfx: false,
+        sgb_switch: Default::default(),
         special,
         pile_limit_id,
         dye_count: 1,

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use egui::{
@@ -11,7 +11,7 @@ use crate::catalog::HousingCatalog;
 use crate::catalog::search::fold_text;
 use crate::catalog::types::PlacementCategory;
 use crate::editor::EditorSession;
-use crate::editor::document::{ObjectGroup, PlacedObject};
+use crate::editor::document::{ObjectGroup, PlacedObject, group_subtree_ids};
 use crate::editor::selection::SelectionMode;
 use crate::editor::validation::{ValidationReport, ValidationSeverity};
 use crate::i18n::UiLanguage;
@@ -57,16 +57,38 @@ pub(crate) struct OutlinerCacheKey {
     pub catalog_sig: Option<(ExhLang, usize)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OutlinerRowAnchor {
+    Group(GroupId),
+    Object(ObjectId),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OutlinerRow {
     Group {
         group_idx: usize,
         member_ids: Vec<ObjectId>,
+        total_members: usize,
+        all_hidden: bool,
     },
     Object {
         obj_idx: usize,
         indented: bool,
     },
+}
+
+pub(crate) struct GroupRowMeta<'a> {
+    pub group: &'a ObjectGroup,
+    pub member_ids: &'a [ObjectId],
+    pub total_members: usize,
+    pub all_hidden: bool,
+}
+
+pub(crate) struct OutlinerRangeCtx<'a> {
+    pub rows: &'a [OutlinerRow],
+    pub objects: &'a [PlacedObject],
+    pub groups: &'a [ObjectGroup],
+    pub row_idx: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -288,15 +310,7 @@ fn draw_outliner_row_list(
     let scope = data.session.active_scope();
     let objects = data.session.document.scope_objects(scope);
     let groups = data.session.document.scope_groups(scope);
-    let visible_obj_ids: Vec<ObjectId> = rows
-        .iter()
-        .filter_map(|r| match r {
-            OutlinerRow::Object { obj_idx, .. } => Some(objects[*obj_idx].id),
-            OutlinerRow::Group { .. } => None,
-        })
-        .collect();
     let row_h = outliner_row_height(font_size);
-    let lang = state.ui_lang;
 
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = OUTLINER_ROW_SPACING_Y;
@@ -305,28 +319,35 @@ fn draw_outliner_row_list(
             .auto_shrink([false, false])
             .hover_gate(true)
             .show_rows(ui, row_h, rows.len(), |ui, range| {
-                for row in &rows[range] {
+                let start = range.start;
+                for (offset, row) in rows[range].iter().enumerate() {
+                    let range_ctx = OutlinerRangeCtx {
+                        rows,
+                        objects,
+                        groups,
+                        row_idx: start + offset,
+                    };
                     match row {
                         OutlinerRow::Group {
                             group_idx,
                             member_ids,
+                            total_members,
+                            all_hidden,
                         } => {
-                            draw_group_row(
-                                ui,
-                                &groups[*group_idx],
+                            let meta = GroupRowMeta {
+                                group: &groups[*group_idx],
                                 member_ids,
-                                font_size,
-                                lang,
-                                data,
-                                commands,
-                            );
+                                total_members: *total_members,
+                                all_hidden: *all_hidden,
+                            };
+                            draw_group_row(ui, &meta, Some(&range_ctx), state, data, commands);
                         }
                         OutlinerRow::Object { obj_idx, indented } => {
                             draw_object_row(
                                 ui,
                                 &objects[*obj_idx],
                                 *indented,
-                                &visible_obj_ids,
+                                Some(&range_ctx),
                                 state,
                                 data,
                                 commands,
@@ -956,14 +977,27 @@ pub(crate) fn build_outliner_rows(
         if matched.is_empty() && (!group_matches || outliner.filter != OutlinerFilter::All) {
             continue;
         }
-        let all_members: Vec<ObjectId> = objects
-            .iter()
-            .filter(|o| o.group_id == Some(group.id) && !o.hidden)
-            .map(|o| o.id)
-            .collect();
+        let subtree_ids = group_subtree_ids(groups, group.id);
+        let mut total_members = 0usize;
+        let mut visible_members: Vec<ObjectId> = Vec::new();
+        for o in objects {
+            if o.group_id.is_some_and(|gid| subtree_ids.contains(&gid)) {
+                total_members += 1;
+                if !o.hidden {
+                    visible_members.push(o.id);
+                }
+            }
+        }
+        let all_hidden = if total_members > 0 {
+            visible_members.is_empty()
+        } else {
+            group.hidden
+        };
         rows.push(OutlinerRow::Group {
             group_idx: g_idx,
-            member_ids: all_members,
+            member_ids: visible_members,
+            total_members,
+            all_hidden,
         });
         if !group.collapsed || !query.is_empty() || outliner.filter == OutlinerFilter::Issues {
             for obj_idx in matched {
@@ -1114,20 +1148,74 @@ fn paint_state_indicator(ui: &mut egui::Ui, kind: IconKind, side: f32) {
     paint_icon(ui.painter(), icon_rect, kind, theme::GLASS_TEXT_DIM);
 }
 
-pub(crate) fn draw_group_row(
-    ui: &mut egui::Ui,
-    group: &ObjectGroup,
-    member_ids: &[ObjectId],
-    font_size_px: f32,
-    lang: UiLanguage,
+fn handle_group_row_clicks(
+    resp: &egui::Response,
+    ui: &egui::Ui,
+    row: &GroupRowMeta<'_>,
+    range_ctx: Option<&OutlinerRangeCtx<'_>>,
+    state: &mut EditorUiState,
     data: &EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    let any_selected = member_ids
+    if !resp.clicked() {
+        return;
+    }
+    let gid = row.group.id;
+    let mods = ui.input(|i| i.modifiers);
+    if mods.shift
+        && let Some(ctx) = range_ctx
+        && let Some(anchor) = state.outliner.anchor()
+        && let Some(range_ids) = collect_outliner_range_ids(ctx, anchor)
+    {
+        commands.push(EditorUiCommand::SelectObjects {
+            ids: range_ids,
+            mode: SelectionMode::Add,
+            drill_down: true,
+        });
+        state.outliner.set_group_anchor(gid);
+        return;
+    }
+    if row.member_ids.is_empty() {
+        return;
+    }
+    let mode = if mods.ctrl || mods.command {
+        let all_selected = row
+            .member_ids
+            .iter()
+            .all(|id| data.session.selection.contains(*id));
+        if all_selected {
+            SelectionMode::Remove
+        } else {
+            SelectionMode::Add
+        }
+    } else {
+        SelectionMode::Replace
+    };
+    commands.push(EditorUiCommand::SelectObjects {
+        ids: row.member_ids.to_vec(),
+        mode,
+        drill_down: true,
+    });
+    state.outliner.set_group_anchor(gid);
+}
+
+pub(crate) fn draw_group_row(
+    ui: &mut egui::Ui,
+    row: &GroupRowMeta<'_>,
+    range_ctx: Option<&OutlinerRangeCtx<'_>>,
+    state: &mut EditorUiState,
+    data: &EditorUiContext<'_>,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let group = row.group;
+    let any_selected = row
+        .member_ids
         .iter()
         .any(|id| data.session.selection.contains(*id));
-    let row_h = outliner_row_height(font_size_px);
-    let btn_side = (row_h - 2.0).clamp(16.0, 24.0);
+    let font_size = active_outliner_font_size(ui, state.font_size_px);
+    let row_h = outliner_row_height(font_size);
+    let btn_side = (row_h - 2.0).clamp(18.0, 24.0);
+    let lang = state.ui_lang;
 
     ui.allocate_ui_with_layout(
         Vec2::new(ui.available_width(), row_h),
@@ -1175,7 +1263,7 @@ pub(crate) fn draw_group_row(
                     .circle_filled(dot_rect.center(), 4.0, Color32::from_rgb(r, g, b));
             }
 
-            let state_count = usize::from(group.hidden) + usize::from(group.locked);
+            let state_count = usize::from(row.all_hidden) + usize::from(group.locked);
             let trailing_pad = ui.spacing().item_spacing.x + theme::sp::S;
             let right_reserve = trailing_pad
                 + if row_hovered {
@@ -1186,39 +1274,35 @@ pub(crate) fn draw_group_row(
                     0.0
                 };
             let title_w = (ui.available_width() - right_reserve).max(40.0);
-            let title = format!("{} ({})", group.name, member_ids.len());
-            let title_col = if group.hidden {
+            let title = format!("{} ({})", group.name, row.total_members);
+            let title_col = if row.all_hidden {
                 GLASS_MUTED
             } else if any_selected || row_hovered {
                 GLASS_TEXT
             } else {
                 theme::GLASS_TEXT_DIM
             };
-            let title_resp = ui
-                .allocate_ui_with_layout(
-                    Vec2::new(title_w, btn_side),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&title).small().strong().color(title_col),
-                            )
-                            .truncate()
-                            .selectable(false)
-                            .sense(Sense::click()),
-                        )
-                    },
-                )
-                .inner;
-            if title_resp.clicked() && !member_ids.is_empty() {
-                commands.push(EditorUiCommand::SelectObjects {
-                    ids: member_ids.to_vec(),
-                    mode: SelectionMode::Replace,
-                    drill_down: true,
-                });
-            }
+            let (title_rect, title_resp) =
+                ui.allocate_exact_size(Vec2::new(title_w, btn_side), Sense::click());
+            let title_font = TextStyle::Small.resolve(ui.style());
+            ui.painter().with_clip_rect(title_rect).text(
+                Pos2::new(title_rect.left(), title_rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                &title,
+                title_font,
+                title_col,
+            );
+            handle_group_row_clicks(&title_resp, ui, row, range_ctx, state, data, commands);
 
-            draw_group_row_trailing(ui, group, row_hovered, btn_side, lang, commands);
+            draw_group_row_trailing(
+                ui,
+                group,
+                row.all_hidden,
+                row_hovered,
+                btn_side,
+                lang,
+                commands,
+            );
         },
     );
 }
@@ -1226,6 +1310,7 @@ pub(crate) fn draw_group_row(
 fn draw_group_row_trailing(
     ui: &mut egui::Ui,
     group: &ObjectGroup,
+    all_hidden: bool,
     row_hovered: bool,
     btn_side: f32,
     lang: UiLanguage,
@@ -1270,14 +1355,14 @@ fn draw_group_row_trailing(
             }
             if theme::icon_btn(
                 ui,
-                if group.hidden {
+                if all_hidden {
                     IconKind::EyeOff
                 } else {
                     IconKind::Eye
                 },
                 ButtonTone::Ghost,
                 true,
-                if group.hidden {
+                if all_hidden {
                     lang.t("outliner.group_show_tip")
                 } else {
                     lang.t("outliner.group_hide_tip")
@@ -1287,14 +1372,14 @@ fn draw_group_row_trailing(
             {
                 commands.push(EditorUiCommand::ToggleGroupHidden {
                     id: group.id,
-                    hidden: !group.hidden,
+                    hidden: !all_hidden,
                 });
             }
         } else {
             if group.locked {
                 paint_state_indicator(ui, IconKind::Lock, btn_side);
             }
-            if group.hidden {
+            if all_hidden {
                 paint_state_indicator(ui, IconKind::EyeOff, btn_side);
             }
         }
@@ -1305,7 +1390,7 @@ pub(crate) fn draw_object_row(
     ui: &mut egui::Ui,
     obj: &PlacedObject,
     indented: bool,
-    visible_obj_ids: &[ObjectId],
+    range_ctx: Option<&OutlinerRangeCtx<'_>>,
     state: &mut EditorUiState,
     data: &mut EditorUiContext<'_>,
     commands: &mut Vec<EditorUiCommand>,
@@ -1415,7 +1500,7 @@ pub(crate) fn draw_object_row(
                 text_col,
             );
 
-            handle_row_selection_clicks(&resp, ui, obj.id, visible_obj_ids, state, commands);
+            handle_row_selection_clicks(&resp, ui, obj.id, range_ctx, state, commands);
             if severity != ValidationSeverity::Ok {
                 let doc = &data.session.document;
                 let catalog = data.catalog;
@@ -1446,7 +1531,7 @@ fn handle_row_selection_clicks(
     resp: &egui::Response,
     ui: &egui::Ui,
     id: ObjectId,
-    visible_obj_ids: &[ObjectId],
+    range_ctx: Option<&OutlinerRangeCtx<'_>>,
     state: &mut EditorUiState,
     commands: &mut Vec<EditorUiCommand>,
 ) {
@@ -1459,15 +1544,16 @@ fn handle_row_selection_clicks(
     }
     let mods = ui.input(|i| i.modifiers);
     if mods.shift
-        && let Some(anchor) = state.outliner.last_clicked_id
-        && let Some(range_ids) = collect_range_ids(visible_obj_ids, anchor, id)
+        && let Some(ctx) = range_ctx
+        && let Some(anchor) = state.outliner.anchor()
+        && let Some(range_ids) = collect_outliner_range_ids(ctx, anchor)
     {
         commands.push(EditorUiCommand::SelectObjects {
             ids: range_ids,
             mode: SelectionMode::Add,
             drill_down: true,
         });
-        state.outliner.last_clicked_id = Some(id);
+        state.outliner.set_object_anchor(id);
         return;
     }
     let mode = if mods.ctrl || mods.command {
@@ -1480,18 +1566,67 @@ fn handle_row_selection_clicks(
         mode,
         drill_down: true,
     });
-    state.outliner.last_clicked_id = Some(id);
+    state.outliner.set_object_anchor(id);
 }
 
-fn collect_range_ids(
-    visible: &[ObjectId],
-    anchor: ObjectId,
-    target: ObjectId,
+fn find_anchor_row_idx(ctx: &OutlinerRangeCtx<'_>, anchor: OutlinerRowAnchor) -> Option<usize> {
+    match anchor {
+        OutlinerRowAnchor::Group(gid) => ctx.rows.iter().position(|row| {
+            matches!(
+                row,
+                OutlinerRow::Group { group_idx, .. } if ctx.groups[*group_idx].id == gid
+            )
+        }),
+        OutlinerRowAnchor::Object(oid) => ctx
+            .rows
+            .iter()
+            .position(|row| {
+                matches!(
+                    row,
+                    OutlinerRow::Object { obj_idx, .. } if ctx.objects[*obj_idx].id == oid
+                )
+            })
+            .or_else(|| {
+                ctx.rows.iter().position(|row| {
+                    matches!(
+                        row,
+                        OutlinerRow::Group { member_ids, .. } if member_ids.contains(&oid)
+                    )
+                })
+            }),
+    }
+}
+
+fn collect_outliner_range_ids(
+    ctx: &OutlinerRangeCtx<'_>,
+    anchor: OutlinerRowAnchor,
 ) -> Option<Vec<ObjectId>> {
-    let a = visible.iter().position(|&x| x == anchor)?;
-    let b = visible.iter().position(|&x| x == target)?;
+    let a = find_anchor_row_idx(ctx, anchor)?;
+    let b = ctx.row_idx;
+    if b >= ctx.rows.len() {
+        return None;
+    }
     let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-    Some(visible[lo..=hi].to_vec())
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for row in &ctx.rows[lo..=hi] {
+        match row {
+            OutlinerRow::Group { member_ids, .. } => {
+                for &id in member_ids {
+                    if seen.insert(id) {
+                        out.push(id);
+                    }
+                }
+            }
+            OutlinerRow::Object { obj_idx, .. } => {
+                let id = ctx.objects[*obj_idx].id;
+                if seen.insert(id) {
+                    out.push(id);
+                }
+            }
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 fn measure_trash_badge_width(ui: &egui::Ui, count: usize, btn_side: f32) -> f32 {

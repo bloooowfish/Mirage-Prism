@@ -808,29 +808,54 @@ fn makeplace_to_document(
     fallback_name: Option<&str>,
     catalog: Option<&HousingCatalog>,
 ) -> Result<PresetDocument> {
-    let ext = layout_ext(layout, fallback_name, catalog)?;
+    let mut ext = layout_ext(layout, fallback_name, catalog)?;
 
     let mut next_id = ext.next_object_id.max(1);
-    let next_grp = ext.next_group_id.max(1);
+    let max_existing_grp = ext
+        .interior_groups
+        .iter()
+        .chain(ext.exterior.iter().flat_map(|e| e.groups.iter()))
+        .map(|g| g.id.0.get())
+        .max()
+        .unwrap_or(0);
+    let mut next_grp = ext
+        .next_group_id
+        .max(max_existing_grp.saturating_add(1))
+        .max(1);
+
     let mut interior_furniture = Vec::with_capacity(layout.interior_furniture.len());
-    import_furniture_list(
-        &layout.interior_furniture,
-        ZoneScope::Interior,
-        layout.interior_scale,
-        catalog,
-        &mut next_id,
-        &mut interior_furniture,
-    )?;
+    let mut interior_groups = ext.interior_groups;
+    {
+        let mut ctx = FurnitureImportCtx {
+            scope: ZoneScope::Interior,
+            inv_scale: FurnitureImportCtx::inv_scale_for(layout.interior_scale),
+            catalog,
+            next_id: &mut next_id,
+            next_group_id: &mut next_grp,
+            out: &mut interior_furniture,
+            groups: &mut interior_groups,
+        };
+        import_furniture_list(&layout.interior_furniture, &mut ctx, None)?;
+    }
 
     let mut exterior_furniture = Vec::with_capacity(layout.exterior_furniture.len());
-    import_furniture_list(
-        &layout.exterior_furniture,
-        ZoneScope::Exterior,
-        layout.exterior_scale,
-        catalog,
-        &mut next_id,
-        &mut exterior_furniture,
-    )?;
+    let mut exterior_groups = ext
+        .exterior
+        .as_mut()
+        .map(|ee| std::mem::take(&mut ee.groups))
+        .unwrap_or_default();
+    {
+        let mut ctx = FurnitureImportCtx {
+            scope: ZoneScope::Exterior,
+            inv_scale: FurnitureImportCtx::inv_scale_for(layout.exterior_scale),
+            catalog,
+            next_id: &mut next_id,
+            next_group_id: &mut next_grp,
+            out: &mut exterior_furniture,
+            groups: &mut exterior_groups,
+        };
+        import_furniture_list(&layout.exterior_furniture, &mut ctx, None)?;
+    }
 
     let exterior = if let Some(ee) = ext.exterior {
         Some(ExteriorSection {
@@ -839,11 +864,12 @@ fn makeplace_to_document(
             surroundings: ee.surroundings,
             plot_index: ee.plot_index,
             furniture: exterior_furniture,
-            groups: ee.groups,
+            groups: exterior_groups,
         })
-    } else if !exterior_furniture.is_empty() {
+    } else if !exterior_furniture.is_empty() || !exterior_groups.is_empty() {
         Some(ExteriorSection {
             furniture: exterior_furniture,
+            groups: exterior_groups,
             ..ExteriorSection::default()
         })
     } else {
@@ -859,7 +885,7 @@ fn makeplace_to_document(
         interior: InteriorSection {
             fixtures: ext.interior_fixtures,
             furniture: interior_furniture,
-            groups: ext.interior_groups,
+            groups: interior_groups,
         },
         exterior,
         cameras: ext.cameras,
@@ -868,8 +894,12 @@ fn makeplace_to_document(
     })
 }
 
+mod custom_design;
+pub(crate) use custom_design::{
+    decode_rmp_custom_design_value, is_rmp_custom_design_root, peek_rmp_custom_design_name,
+};
 mod furniture_import;
-use furniture_import::{import_furniture_list, parse_mp_hex_rgb};
+use furniture_import::{FurnitureImportCtx, import_furniture_list, parse_mp_hex_rgb};
 
 fn resolve_fixture_id_from_mp(
     fix: &MpFixture,

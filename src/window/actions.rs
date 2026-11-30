@@ -647,15 +647,24 @@ fn handle_edit_global_binding(
                 .paste_from_clipboard(window.hwnd, renderer, assets, &mut state.options);
         }
         ShortcutAction::GroupSelection => {
-            let n = state.editor.session.document.next_group_id;
+            let index_str = state
+                .editor
+                .session
+                .document
+                .next_group_id
+                .max(1)
+                .to_string();
+            let name = state
+                .editor
+                .ui_state
+                .ui_lang
+                .tf("inspector.default_group_name", &[("index", &index_str)]);
             super::frame::dispatch_editor_commands(
                 state,
                 window,
                 renderer,
                 assets,
-                vec![EditorUiCommand::GroupSelected {
-                    name: format!("Group {n}"),
-                }],
+                vec![EditorUiCommand::GroupSelected { name }],
             );
         }
         ShortcutAction::UngroupSelection => super::frame::dispatch_editor_commands(

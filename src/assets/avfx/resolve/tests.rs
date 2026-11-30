@@ -1,6 +1,16 @@
 use super::*;
 use crate::assets::avfx::ParsedAvfx;
 
+fn tl_root(emit_idx: usize, binder: Option<usize>, timeline_mask: u32) -> TimelineRoot {
+    TimelineRoot {
+        emit_idx,
+        binder,
+        timeline_mask,
+        start_frame: 0,
+        end_frame: None,
+    }
+}
+
 fn link(target: usize) -> EmitItemLink {
     EmitItemLink {
         target_idx: target,
@@ -41,7 +51,7 @@ impl crate::tests::logic::regressions::AvfxInstances {
         a.position[0] = 11.;
         let mut b = AvfxBinder::default();
         b.position[0] = 22.;
-        let roots = [(0, Some(0)), (1, Some(1))];
+        let roots = [tl_root(0, Some(0), 1), tl_root(1, Some(1), 1)];
         let instances = resolve_particle_instances(&defs, &emitters, &roots, &[a, b]);
         assert_eq!(instances.len(), 4);
         let results: Vec<_> = instances
@@ -98,7 +108,11 @@ impl crate::tests::logic::regressions::AvfxInstances {
     }
     pub(crate) fn child_with_a_timeline_entry_keeps_each_callers_binder() {
         let emits = [emit(0.0, &[1], &[]), emit(0.0, &[], &[0])];
-        let roots = [(0, Some(0)), (1, Some(1)), (1, Some(2))];
+        let roots = [
+            tl_root(0, Some(0), 1),
+            tl_root(1, Some(1), 1),
+            tl_root(1, Some(2), 1),
+        ];
         let binders: Vec<_> = (0..3)
             .map(|i| AvfxBinder {
                 position: [i as f32, 0., 0.],
@@ -134,4 +148,41 @@ fn nested_particle_color_follows_its_actual_link_path() {
     emits[0].emit_links[0].color_inheritance = ColorInheritance::None;
     let resolved = resolve_particle_instances(&defs, &emits, &[], &[]);
     assert_eq!(resolved[0].parent_colors.len(), 1);
+}
+
+#[test]
+fn continuous_parent_flattens_finite_child_burst_and_preserves_looping_child() {
+    use crate::assets::avfx::AvfxCurve1;
+
+    let mut parent = emit(0., &[1], &[]);
+    parent.params.emitter_variety = 3;
+    parent.params.create_interval = AvfxCurve1 {
+        keys: vec![(0., 3.)],
+        ..Default::default()
+    };
+    parent.emit_links[0].spawn_on_start = false;
+
+    let mut child = emit(0., &[], &[0, 1]);
+    child.ptcl_links[0].spawn_on_start = true;
+    child.ptcl_links[1].spawn_on_start = true;
+
+    let finite_def = AvfxParticleDesc {
+        life_frames: 24.,
+        ..Default::default()
+    };
+    let looping_def = AvfxParticleDesc {
+        life_frames: 200.,
+        loop_start_frames: 0.,
+        loop_end_frames: 200.,
+        ..Default::default()
+    };
+    let defs = vec![Some(finite_def), Some(looping_def)];
+    let resolved =
+        resolve_particle_instances(&defs, &[parent, child], &[tl_root(0, None, 1 << 2)], &[]);
+    assert_eq!(resolved.len(), 2);
+    assert!(!resolved[0].spawn_on_start);
+    assert_eq!(resolved[0].emit.emitter_variety, 3);
+    assert_eq!(resolved[0].timeline_mask, 1 << 2);
+    assert!(resolved[1].spawn_on_start);
+    assert_eq!(resolved[1].timeline_mask, 1 << 2);
 }

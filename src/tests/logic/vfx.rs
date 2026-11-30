@@ -300,3 +300,110 @@ fn prewarmed_infinite_startup_particle_stays_anchored_without_buoyancy() {
     assert_eq!(pool.particles[0].vel_local, Vec3::ZERO);
     assert_eq!(pool.particles[0].pos_local, Vec3::ZERO);
 }
+
+#[test]
+fn rbdt_quad_basis_covers_retail_billboard_modes() {
+    use crate::assets::avfx::AvfxParticleDesc;
+    use crate::renderer::vfx::motion::{QuadCameraBasis, quad_basis};
+    use glam::{Mat4, Vec3};
+
+    let cam = QuadCameraBasis {
+        camera_pos: Vec3::new(0.0, 2.0, 5.0),
+        cam_right: Vec3::X,
+        cam_up: Vec3::Y,
+        cam_true_up: Vec3::new(0.0, 0.928_476_7, 0.371_390_67).normalize(),
+    };
+    let tilted = Mat4::from_rotation_x(std::f32::consts::FRAC_PI_4);
+
+    // RBDT=5: screen-aligned (cam_right, cam_true_up) regardless of world_mat rotation
+    let d5 = AvfxParticleDesc {
+        rot_base_dir: 5,
+        ..Default::default()
+    };
+    let (r5, u5) = quad_basis(&d5, tilted, Vec3::ZERO, Vec3::ZERO, &cam);
+    assert!((r5 - cam.cam_right).length() < 1e-4);
+    assert!((u5 - cam.cam_true_up).length() < 1e-4);
+
+    // RBDT=6 / 10: camera-facing towards camera_pos
+    for rbdt in [6, 10] {
+        let desc = AvfxParticleDesc {
+            rot_base_dir: rbdt,
+            ..Default::default()
+        };
+        let center = Vec3::new(0.0, 1.0, 0.0);
+        let (r, u) = quad_basis(&desc, tilted, center, Vec3::ZERO, &cam);
+        let normal = r.cross(u).normalize();
+        let to_cam = (cam.camera_pos - center).normalize();
+        assert!(normal.dot(to_cam) > 0.99, "RBDT={rbdt} normal={normal:?}");
+    }
+
+    // RBDT=4 / 8: world Y-axis cylindrical billboard
+    for rbdt in [4, 8] {
+        let desc = AvfxParticleDesc {
+            rot_base_dir: rbdt,
+            ..Default::default()
+        };
+        let (r, u) = quad_basis(&desc, tilted, Vec3::ZERO, Vec3::ZERO, &cam);
+        assert!((u - Vec3::Y).length() < 1e-4, "RBDT={rbdt} up={u:?}");
+        assert!(r.y.abs() < 1e-4, "RBDT={rbdt} right={r:?}");
+    }
+
+    // RBDT=9: local Y-axis cylindrical billboard aligns up to tilted emitter Y
+    let d9 = AvfxParticleDesc {
+        rot_base_dir: 9,
+        ..Default::default()
+    };
+    let (r9, u9) = quad_basis(&d9, tilted, Vec3::ZERO, Vec3::ZERO, &cam);
+    assert!((u9 - tilted.y_axis.truncate().normalize()).length() < 1e-4);
+    assert!(r9.dot(u9).abs() < 1e-4);
+
+    // RBDT=0: follows local axes of world_mat
+    let d0 = AvfxParticleDesc::default();
+    let (r0, u0) = quad_basis(&d0, tilted, Vec3::ZERO, Vec3::ZERO, &cam);
+    assert!((r0 - Vec3::X).length() < 1e-4);
+    assert!((u0 - tilted.y_axis.truncate().normalize()).length() < 1e-4);
+}
+
+#[test]
+fn non_smpl_quad_keeps_authored_rotation_and_scale_without_synthetic_spin() {
+    use crate::assets::avfx::{AvfxParticleDesc, AvfxParticleKind};
+    use crate::renderer::vfx::motion::{QuadCameraBasis, quad_basis};
+    use crate::renderer::vfx::sim::EmitterPoolState;
+    use glam::{Mat4, Vec3};
+
+    let mut desc = AvfxParticleDesc {
+        kind: AvfxParticleKind::Quad,
+        rot_base_dir: 2,
+        spawn_on_start: true,
+        emit_count: 1,
+        life_frames: -1.0,
+        ..Default::default()
+    };
+    desc.rot_curves[0].keys = vec![(0.0, std::f32::consts::FRAC_PI_2)];
+
+    let mut pool = EmitterPoolState::new_prewarmed(&desc, 1, 91);
+    for _ in 0..600 {
+        pool.step_one_tick(&desc);
+    }
+    assert_eq!(pool.particles.len(), 1);
+    let p = &pool.particles[0];
+    assert_eq!(p.rot, Vec3::ZERO);
+    assert_eq!(p.ang_vel, Vec3::ZERO);
+    assert!((p.scale_mul - 1.0).abs() < 1e-6);
+
+    let frame = p.authored_frame(&desc);
+    let rot = Vec3::new(
+        desc.rot_curves[0].eval(frame, 0.0) + p.rot.x,
+        desc.rot_curves[1].eval(frame, 0.0) + p.rot.y,
+        desc.rot_curves[2].eval(frame, 0.0) + p.rot.z,
+    );
+    let cam = QuadCameraBasis {
+        camera_pos: Vec3::new(0.0, 2.0, 5.0),
+        cam_right: Vec3::X,
+        cam_up: Vec3::Y,
+        cam_true_up: Vec3::Y,
+    };
+    let (right, up) = quad_basis(&desc, Mat4::IDENTITY, Vec3::ZERO, rot, &cam);
+    assert!((right - Vec3::X).length() < 1e-5, "right={right:?}");
+    assert!((up - Vec3::Z).length() < 1e-5, "up={up:?}");
+}

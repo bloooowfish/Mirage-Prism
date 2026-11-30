@@ -3,7 +3,7 @@ mod decal_particle;
 mod eval;
 mod live;
 mod material;
-mod motion;
+pub(crate) mod motion;
 pub mod native_apricot;
 mod prepare;
 mod shader;

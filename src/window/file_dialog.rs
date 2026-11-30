@@ -9,9 +9,10 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_OVERWRITEPROMPT,
-    FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileDialog,
-    IFileOpenDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+    FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR,
+    FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog,
+    IFileDialog, IFileOpenDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName,
+    SIGDN_FILESYSPATH,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -167,6 +168,69 @@ pub fn open_file_dialog(
     configure_title_and_folder(&dialog, title, initial_dir);
     configure_filters(&dialog, filters);
     show_and_extract_path(&dialog, hwnd)
+}
+
+pub fn open_files_dialog(
+    hwnd: Option<HWND>,
+    title: &str,
+    filters: &[FileFilter<'_>],
+    initial_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    let Ok(_com) = ComInitGuard::enter() else {
+        return Vec::new();
+    };
+    // SAFETY: COM STA is initialized by ComInitGuard and dropped only after all COM objects drop.
+    let Ok(dialog) = (unsafe {
+        CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
+    }) else {
+        return Vec::new();
+    };
+    // SAFETY: Queries current options on the live IFileOpenDialog instance.
+    let Ok(opts) = (unsafe { dialog.GetOptions() }) else {
+        return Vec::new();
+    };
+    // SAFETY: Applies multi-select, existing-file, and filesystem restrictions before showing the dialog.
+    if unsafe {
+        dialog.SetOptions(
+            opts | FOS_ALLOWMULTISELECT
+                | FOS_FILEMUSTEXIST
+                | FOS_PATHMUSTEXIST
+                | FOS_FORCEFILESYSTEM
+                | FOS_NOCHANGEDIR,
+        )
+    }
+    .is_err()
+    {
+        return Vec::new();
+    }
+    configure_title_and_folder(&dialog, title, initial_dir);
+    configure_filters(&dialog, filters);
+    // SAFETY: Show runs synchronously with the optional owner HWND on the STA UI thread.
+    if unsafe { dialog.Show(hwnd) }.is_err() {
+        return Vec::new();
+    }
+    // SAFETY: Retrieves the multi-selection IShellItemArray from the completed dialog.
+    let Ok(items) = (unsafe { dialog.GetResults() }) else {
+        return Vec::new();
+    };
+    // SAFETY: Queries the item count in the returned IShellItemArray.
+    let Ok(count) = (unsafe { items.GetCount() }) else {
+        return Vec::new();
+    };
+    let mut paths = Vec::with_capacity(count as usize);
+    for idx in 0..count {
+        // SAFETY: idx is strictly less than GetCount() on this valid IShellItemArray.
+        let Ok(item) = (unsafe { items.GetItemAt(idx) }) else {
+            continue;
+        };
+        // SAFETY: GetDisplayName allocates a CoTaskMem UTF-16 path freed by CoTaskPwstr on Drop.
+        if let Ok(raw) = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }
+            && let Some(path) = CoTaskPwstr(raw).into_path_buf()
+        {
+            paths.push(path);
+        }
+    }
+    paths
 }
 
 pub fn save_file_dialog(

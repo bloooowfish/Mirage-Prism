@@ -3,13 +3,15 @@ mod links;
 use super::model::parse_modl_chunk;
 use super::{
     AvfxBinder, AvfxBlendMode, AvfxCurve1, AvfxCurve3, AvfxDistortionBinding, AvfxEmitterParams,
-    AvfxFresnel, AvfxGeomData, AvfxNormalBinding, AvfxPaletteBinding, AvfxParticleDesc,
+    AvfxFresnel, AvfxGeomData, AvfxModel, AvfxNormalBinding, AvfxPaletteBinding, AvfxParticleDesc,
     AvfxParticleKind, AvfxReflectionBinding, AvfxSimpleParticle, AvfxTexBinding, AvfxUvSet,
     ParsedAvfx, bucket_from_avfx_layer,
 };
 use links::{parse_312b_item_links, split_emit_link_tables};
 
-use super::resolve::{EmitItemLink, EmitTransform, ParsedEmit, resolve_particle_instances};
+use super::resolve::{
+    EmitItemLink, EmitTransform, ParsedEmit, TimelineRoot, resolve_particle_instances,
+};
 
 /// Decodes an FFXIV `.avfx` chunk container into textures, embedded 3D `Modl` meshes, and animated emitters.
 pub fn parse_avfx(data: &[u8]) -> ParsedAvfx {
@@ -71,6 +73,7 @@ fn walk_avfx_root(data: &[u8], start: usize, end: usize, out: &mut ParsedAvfx) {
     let mut raw_emits: Vec<(usize, usize)> = Vec::new();
     let mut raw_binds: Vec<(usize, usize)> = Vec::new();
     let mut raw_tmlns: Vec<(usize, usize)> = Vec::new();
+    let mut raw_schds: Vec<(usize, usize)> = Vec::new();
     let mut default_draw_layer = 0i32;
     let mut pos = start;
     while pos + 8 <= end {
@@ -107,6 +110,7 @@ fn walk_avfx_root(data: &[u8], start: usize, end: usize, out: &mut ParsedAvfx) {
             "Emit" => raw_emits.push((payload_start, payload_end)),
             "Bind" => raw_binds.push((payload_start, payload_end)),
             "TmLn" => raw_tmlns.push((payload_start, payload_end)),
+            "Schd" => raw_schds.push((payload_start, payload_end)),
             "RvPx" => assign_opt_f32(&mut out.revised_pos[0], data, payload_start),
             "RvPy" => assign_opt_f32(&mut out.revised_pos[1], data, payload_start),
             "RvPz" => assign_opt_f32(&mut out.revised_pos[2], data, payload_start),
@@ -132,25 +136,11 @@ fn walk_avfx_root(data: &[u8], start: usize, end: usize, out: &mut ParsedAvfx) {
         out.binders.push(parse_bind_chunk(data, bs, be));
     }
 
-    let mut roots = Vec::new();
-    for (ts, te) in raw_tmlns {
-        let (bn_no, items) = parse_tmln_chunk(data, ts, te);
-        if bn_no >= 0 {
-            out.timeline_binders.push(bn_no);
-        }
-        for (item_bn, item_em) in items {
-            let eff_bn = if item_bn >= 0 { item_bn } else { bn_no };
-            if item_em >= 0 {
-                let ei = item_em as usize;
-                let binder = usize::try_from(eff_bn)
-                    .ok()
-                    .filter(|&i| i < out.binders.len());
-                if ei < raw_emits.len() && !roots.contains(&(ei, binder)) {
-                    roots.push((ei, binder));
-                }
-            }
-        }
+    for (ss, se) in raw_schds {
+        out.trigger_timelines = parse_schd_chunk(data, ss, se);
     }
+
+    let roots = collect_timeline_roots(data, raw_tmlns, raw_emits.len(), out);
 
     let mut raw_parsed: Vec<Option<AvfxParticleDesc>> = Vec::with_capacity(raw_ptcls.len());
     for (ps, pe) in raw_ptcls {
@@ -181,20 +171,170 @@ fn walk_avfx_root(data: &[u8], start: usize, end: usize, out: &mut ParsedAvfx) {
         &roots,
         &out.binders,
     ));
+    populate_emit_models(out);
+}
+
+struct TimelineItem {
+    bn_no: i32,
+    em_no: i32,
+    start_frame: i32,
+    end_frame: i32,
+}
+
+struct ParsedTimeline {
+    bn_no: i32,
+    loop_start: i32,
+    loop_end: i32,
+    items: Vec<TimelineItem>,
+}
+
+fn collect_timeline_roots(
+    data: &[u8],
+    raw_tmlns: Vec<(usize, usize)>,
+    emit_count: usize,
+    out: &mut ParsedAvfx,
+) -> Vec<TimelineRoot> {
+    let parsed_tmlns: Vec<ParsedTimeline> = raw_tmlns
+        .into_iter()
+        .map(|(ts, te)| parse_tmln_chunk(data, ts, te))
+        .collect();
+    let any_persistent = parsed_tmlns
+        .iter()
+        .any(|tl| tl.loop_end > tl.loop_start || tl.items.iter().any(|it| it.end_frame < 0));
+    let mut roots: Vec<TimelineRoot> = Vec::new();
+    for (tl_idx, tl) in parsed_tmlns.into_iter().enumerate() {
+        out.timeline_is_kill.push(tl.items.is_empty());
+        let tl_bit = if tl_idx < 32 { 1u32 << tl_idx } else { 0 };
+        if tl.bn_no >= 0 {
+            out.timeline_binders.push(tl.bn_no);
+        }
+        let finite_tl = any_persistent && tl.loop_end <= tl.loop_start;
+        for item in tl.items {
+            let eff_bn = if item.bn_no >= 0 {
+                item.bn_no
+            } else {
+                tl.bn_no
+            };
+            if item.em_no < 0 {
+                continue;
+            }
+            let ei = item.em_no as usize;
+            let binder = usize::try_from(eff_bn)
+                .ok()
+                .filter(|&i| i < out.binders.len());
+            if ei >= emit_count {
+                continue;
+            }
+            let item_end = (finite_tl && item.end_frame >= 0).then_some(item.end_frame);
+            if let Some(existing) = roots
+                .iter_mut()
+                .find(|r| r.emit_idx == ei && r.binder == binder)
+            {
+                existing.timeline_mask |= tl_bit;
+                existing.start_frame = existing.start_frame.min(item.start_frame);
+                existing.end_frame = match (existing.end_frame, item_end) {
+                    (None, _) | (_, None) => None,
+                    (Some(a), Some(b)) => Some(a.max(b)),
+                };
+            } else {
+                roots.push(TimelineRoot {
+                    emit_idx: ei,
+                    binder,
+                    timeline_mask: tl_bit,
+                    start_frame: item.start_frame,
+                    end_frame: item_end,
+                });
+            }
+        }
+    }
+    roots
+}
+
+fn populate_emit_models(out: &mut ParsedAvfx) {
     for desc in &mut out.particles {
+        if let Ok(mi) = usize::try_from(desc.emit.model_index)
+            && let Some(m) = out.models.get(mi)
+        {
+            copy_model_emit_points(
+                m,
+                &mut desc.emit.model_positions,
+                &mut desc.emit.model_normals,
+            );
+        }
         if let Some(smpl) = desc.simple.as_mut()
             && let Ok(mi) = usize::try_from(smpl.inject_model_index)
             && let Some(m) = out.models.get(mi)
         {
-            if !m.emit_vertices.is_empty() {
-                smpl.inject_positions.clone_from(&m.emit_vertices);
-                smpl.inject_normals.clone_from(&m.emit_normals);
-            } else if !m.vertices.is_empty() {
-                smpl.inject_positions = m.vertices.iter().map(|v| v.pos).collect();
-                smpl.inject_normals = m.vertices.iter().map(|v| v.normal).collect();
-            }
+            copy_model_emit_points(m, &mut smpl.inject_positions, &mut smpl.inject_normals);
         }
     }
+}
+
+fn copy_model_emit_points(
+    model: &AvfxModel,
+    out_positions: &mut Vec<[f32; 3]>,
+    out_normals: &mut Vec<[f32; 3]>,
+) {
+    if !model.emit_vertices.is_empty() {
+        out_positions.clone_from(&model.emit_vertices);
+        out_normals.clone_from(&model.emit_normals);
+    } else if !model.vertices.is_empty() {
+        *out_positions = model.vertices.iter().map(|v| v.pos).collect();
+        *out_normals = model.vertices.iter().map(|v| v.normal).collect();
+    }
+}
+
+fn parse_schd_chunk(data: &[u8], start: usize, end: usize) -> Vec<Option<usize>> {
+    const RECORD_LEN: usize = 36;
+    let mut last_trgr: Option<(usize, usize)> = None;
+    let mut pos = start;
+    while pos + 8 <= end {
+        let tag = decode_tag(&data[pos..pos + 4]);
+        let sz_i = read_i32_le(data, pos + 4).unwrap_or(0);
+        if sz_i < 0 {
+            break;
+        }
+        let sz = sz_i as usize;
+        let ps = pos + 8;
+        let pe = (ps + sz).min(end);
+        let next_pos = ps.saturating_add((sz + 3) & !3);
+        if tag.as_str() == "Trgr" {
+            last_trgr = Some((ps, pe));
+        }
+        if next_pos <= pos {
+            break;
+        }
+        pos = next_pos;
+    }
+    let Some((tps, tpe)) = last_trgr else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut off = tps;
+    while off + RECORD_LEN <= tpe {
+        let mut enabled = true;
+        let mut tl_no = -1i32;
+        let mut p = off;
+        let rend = off + RECORD_LEN;
+        while p + 8 <= rend {
+            let tag = decode_tag(&data[p..p + 4]);
+            let sz = read_i32_le(data, p + 4).unwrap_or(0).max(0) as usize;
+            let sps = p + 8;
+            let snext = sps.saturating_add((sz + 3) & !3);
+            match tag.as_str() {
+                "bEna" | "bEnb" => enabled = read_i32_le(data, sps).unwrap_or(1) != 0,
+                "TlNo" => tl_no = read_i32_le(data, sps).unwrap_or(-1),
+                _ => {}
+            }
+            if snext <= p {
+                break;
+            }
+            p = snext;
+        }
+        out.push(enabled.then(|| usize::try_from(tl_no).ok()).flatten());
+        off += RECORD_LEN;
+    }
+    out
 }
 
 fn parse_bind_chunk(data: &[u8], start: usize, end: usize) -> AvfxBinder {
@@ -267,8 +407,10 @@ fn parse_bind_chunk(data: &[u8], start: usize, end: usize) -> AvfxBinder {
     out
 }
 
-fn parse_tmln_chunk(data: &[u8], start: usize, end: usize) -> (i32, Vec<(i32, i32)>) {
+fn parse_tmln_chunk(data: &[u8], start: usize, end: usize) -> ParsedTimeline {
     let mut bn_no = -1i32;
+    let mut loop_start = 0i32;
+    let mut loop_end = 0i32;
     let mut last_item: Option<(usize, usize)> = None;
     let mut pos = start;
     while pos + 8 <= end {
@@ -283,6 +425,8 @@ fn parse_tmln_chunk(data: &[u8], start: usize, end: usize) -> (i32, Vec<(i32, i3
         let next_pos = ps.saturating_add((sz + 3) & !3);
         match tag.as_str() {
             "BnNo" => bn_no = read_i32_le(data, ps).unwrap_or(-1),
+            "LpSt" => loop_start = read_i32_le(data, ps).unwrap_or(0),
+            "LpEd" => loop_end = read_i32_le(data, ps).unwrap_or(0),
             "Item" => last_item = Some((ps, pe)),
             _ => {}
         }
@@ -299,6 +443,8 @@ fn parse_tmln_chunk(data: &[u8], start: usize, end: usize) -> (i32, Vec<(i32, i3
             let mut enabled = true;
             let mut item_bn = -1i32;
             let mut item_em = -1i32;
+            let mut start_frame = 0i32;
+            let mut end_frame = -1i32;
             let mut p = off;
             let rend = off + RECORD_LEN;
             while p + 8 <= rend {
@@ -310,6 +456,8 @@ fn parse_tmln_chunk(data: &[u8], start: usize, end: usize) -> (i32, Vec<(i32, i3
                     "bEna" => enabled = read_i32_le(data, sps).unwrap_or(1) != 0,
                     "BdNo" => item_bn = read_i32_le(data, sps).unwrap_or(-1),
                     "EmNo" => item_em = read_i32_le(data, sps).unwrap_or(-1),
+                    "StTm" => start_frame = read_i32_le(data, sps).unwrap_or(0),
+                    "EdTm" => end_frame = read_i32_le(data, sps).unwrap_or(-1),
                     _ => {}
                 }
                 if snext <= p {
@@ -318,12 +466,22 @@ fn parse_tmln_chunk(data: &[u8], start: usize, end: usize) -> (i32, Vec<(i32, i3
                 p = snext;
             }
             if enabled && item_em >= 0 {
-                items.push((item_bn, item_em));
+                items.push(TimelineItem {
+                    bn_no: item_bn,
+                    em_no: item_em,
+                    start_frame,
+                    end_frame,
+                });
             }
             off += RECORD_LEN;
         }
     }
-    (bn_no, items)
+    ParsedTimeline {
+        bn_no,
+        loop_start,
+        loop_end,
+        items,
+    }
 }
 
 fn assign_opt_f32(dst: &mut f32, data: &[u8], off: usize) {
@@ -828,6 +986,11 @@ fn parse_emit_chunk(
                     match stag.as_str() {
                         "DivX" => params.div_x = read_i32_le(data, sps).unwrap_or(1).max(1),
                         "DivY" => params.div_y = read_i32_le(data, sps).unwrap_or(1).max(1),
+                        "MdNo" | "MNO" => {
+                            params.model_index = read_index_any(data, sps, spe - sps)
+                                .and_then(|v| i32::try_from(v).ok())
+                                .unwrap_or(-1);
+                        }
                         "Rad" | "Rads" => params.radius = parse_curve_1(data, sps, spe),
                         "Len" => params.length = parse_curve_1(data, sps, spe),
                         "IjS" => params.inject_speed = parse_curve_1(data, sps, spe),
@@ -1317,6 +1480,7 @@ fn parse_ptcl_chunk(
         simple: if use_simple { parsed_simple } else { None },
         binder_index: None,
         binder_offset: [0.0; 3],
+        timeline_mask: 0,
     })
 }
 

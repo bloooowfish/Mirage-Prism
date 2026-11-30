@@ -2360,3 +2360,219 @@ fn snap_toggle_memory_preserves_custom_steps_and_history_lists_recent_labels() {
         session.history.redo_label().unwrap()
     );
 }
+
+#[test]
+fn group_merge_detach_and_empty_group_cleanup_are_atomic_and_undoable() {
+    let mut session = blank_session(HouseSize::Small);
+    let mut ids = Vec::new();
+    for i in 0..5u16 {
+        let (id, _) = session
+            .spawn_object(
+                i + 1,
+                700 + u32::from(i),
+                Transform3D::default(),
+                u64::from(i) + 1,
+            )
+            .unwrap();
+        ids.push(id);
+    }
+    let [a, b, c, d, e] = [ids[0], ids[1], ids[2], ids[3], ids[4]];
+
+    // Ungroup on ungrouped selection is a clean no-op (no undo record).
+    session.select(&[a, b], SelectionMode::Replace, true);
+    let rev_before = session.history.current_revision();
+    session.ungroup_selected(10).unwrap();
+    assert_eq!(session.history.current_revision(), rev_before);
+
+    // Grouping ungrouped {a, b} creates Group A; repeating group on {a, b} is a no-op.
+    let gid_a = session
+        .group_selected("Group A".into(), 11)
+        .unwrap()
+        .unwrap();
+    let rev_after_a = session.history.current_revision();
+    assert_eq!(
+        session.group_selected("Dup".into(), 12).unwrap(),
+        Some(gid_a)
+    );
+    assert_eq!(session.history.current_revision(), rev_after_a);
+    assert_eq!(session.document.interior.groups.len(), 1);
+
+    // Merging Group A + ungrouped c absorbs c into Group A, keeping Group A's name/id.
+    session.select(&[a, b, c], SelectionMode::Replace, true);
+    assert_eq!(
+        session.group_selected("Ignored".into(), 13).unwrap(),
+        Some(gid_a)
+    );
+    assert_eq!(session.document.interior.groups.len(), 1);
+    assert_eq!(session.document.interior.groups[0].name, "Group A");
+    assert_eq!(session.document.interior.furniture[2].group_id, Some(gid_a));
+    session.undo().unwrap();
+    assert_eq!(session.document.interior.furniture[2].group_id, None);
+    session.redo().unwrap();
+    assert_eq!(session.document.interior.furniture[2].group_id, Some(gid_a));
+
+    // Create Group B on {d, e}, then merge Group A + Group B into Group A and remove emptied Group B.
+    session.select(&[d, e], SelectionMode::Replace, true);
+    let gid_b = session
+        .group_selected("Group B".into(), 14)
+        .unwrap()
+        .unwrap();
+    assert_eq!(session.document.interior.groups.len(), 2);
+    session.select(&[a, b, c, d, e], SelectionMode::Replace, true);
+    assert_eq!(
+        session.group_selected("Ignored".into(), 15).unwrap(),
+        Some(gid_a)
+    );
+    assert_eq!(session.document.interior.groups.len(), 1);
+    assert!(
+        session
+            .document
+            .interior
+            .furniture
+            .iter()
+            .all(|o| o.group_id == Some(gid_a))
+    );
+    session.undo().unwrap();
+    assert_eq!(session.document.interior.groups.len(), 2);
+    assert_eq!(session.document.interior.furniture[3].group_id, Some(gid_b));
+    assert_eq!(session.document.interior.furniture[4].group_id, Some(gid_b));
+
+    // Ungrouping Group A + Group B together clears all memberships and deletes BOTH groups.
+    session.select(&[a, b, c, d, e], SelectionMode::Replace, true);
+    session.ungroup_selected(16).unwrap();
+    assert!(session.document.interior.groups.is_empty());
+    assert!(
+        session
+            .document
+            .interior
+            .furniture
+            .iter()
+            .all(|o| o.group_id.is_none())
+    );
+    session.undo().unwrap();
+    assert_eq!(session.document.interior.groups.len(), 2);
+
+    // Drill-down select {a} inside Group A ({a, b, c}) -> ungroup detaches only `a`.
+    session.select(&[a], SelectionMode::Replace, true);
+    session.ungroup_selected(17).unwrap();
+    assert_eq!(session.document.interior.furniture[0].group_id, None);
+    assert_eq!(session.document.interior.furniture[1].group_id, Some(gid_a));
+    assert_eq!(session.document.interior.furniture[2].group_id, Some(gid_a));
+    assert_eq!(session.document.interior.groups.len(), 2);
+}
+
+#[test]
+fn group_selected_clears_hidden_when_merging_visible_object_into_hidden_group() {
+    let mut session = blank_session(HouseSize::Small);
+    let (a, _) = session
+        .spawn_object(1, 710, Transform3D::default(), 1)
+        .unwrap();
+    let (b, _) = session
+        .spawn_object(2, 711, Transform3D::default(), 2)
+        .unwrap();
+    let (visible, _) = session
+        .spawn_object(3, 712, Transform3D::default(), 3)
+        .unwrap();
+
+    session.select(&[a, b], SelectionMode::Replace, true);
+    let gid = session
+        .group_selected("Hidden Group".into(), 10)
+        .unwrap()
+        .unwrap();
+    // Stale `group.hidden == true` (e.g. from legacy saved state) while member `a` is visible.
+    session.document.interior.furniture[1].hidden = true;
+    session.document.interior.groups[0].hidden = true;
+
+    // Merging visible object `visible` with visible member `a` clears stale `group.hidden`.
+    session.select(&[a, visible], SelectionMode::Replace, true);
+    assert_eq!(
+        session.group_selected("Ignored".into(), 11).unwrap(),
+        Some(gid)
+    );
+    assert!(!session.document.interior.groups[0].hidden);
+    assert_eq!(session.document.interior.furniture[2].group_id, Some(gid));
+
+    session.undo().unwrap();
+    assert!(session.document.interior.groups[0].hidden);
+    assert_eq!(session.document.interior.furniture[2].group_id, None);
+}
+
+#[test]
+fn finish_placement_gesture_queues_wall_attach_only_for_single_ungrouped_move() {
+    use std::collections::HashSet;
+
+    let mut session = blank_session(HouseSize::Small);
+    let (a, _) = session
+        .spawn_object(1, 720, Transform3D::default(), 1)
+        .unwrap();
+    let (b, _) = session
+        .spawn_object(2, 721, Transform3D::default(), 2)
+        .unwrap();
+    let (free, _) = session
+        .spawn_object(3, 722, Transform3D::default(), 3)
+        .unwrap();
+
+    session.select(&[a, b], SelectionMode::Replace, true);
+    session.group_selected("Piano".into(), 10).unwrap().unwrap();
+
+    let mut pending = HashSet::new();
+    let run_gesture = |session: &mut EditorSession,
+                       pending: &mut HashSet<crate::scene::ids::ObjectId>,
+                       initial: &[(crate::scene::ids::ObjectId, Transform3D)],
+                       moved: Vec<(crate::scene::ids::ObjectId, Transform3D)>,
+                       now_ms: u64| {
+        session
+            .history
+            .begin_gesture("Move", &session.selection)
+            .unwrap();
+        session
+            .history
+            .preview_gesture(
+                &mut session.document,
+                vec![EditOp::SetTransforms {
+                    scope: ZoneScope::Interior,
+                    entries: moved,
+                    teleport: false,
+                }],
+            )
+            .unwrap();
+        session
+            .finish_placement_gesture(initial, pending, Some(vec![]), now_ms)
+            .unwrap();
+    };
+    let tf_at = |x: f32, y: f32| Transform3D {
+        pos: [x, y, 0.0],
+        rotation_rad: 0.0,
+    };
+
+    // 1) Multi-item / group drag must NOT queue wall auto-attach.
+    run_gesture(
+        &mut session,
+        &mut pending,
+        &[(a, Transform3D::default()), (b, Transform3D::default())],
+        vec![(a, tf_at(0.0, 1.0)), (b, tf_at(1.0, 1.0))],
+        20,
+    );
+    assert!(pending.is_empty());
+
+    // 2) Single grouped member move (via Outliner drill-down) must NOT queue wall auto-attach.
+    let a_start = session.document.interior.furniture[0].transform;
+    run_gesture(
+        &mut session,
+        &mut pending,
+        &[(a, a_start)],
+        vec![(a, tf_at(0.2, 1.0))],
+        30,
+    );
+    assert!(pending.is_empty());
+
+    // 3) Single ungrouped move DOES queue wall auto-attach.
+    run_gesture(
+        &mut session,
+        &mut pending,
+        &[(free, Transform3D::default())],
+        vec![(free, tf_at(0.5, 1.0))],
+        40,
+    );
+    assert_eq!(pending, HashSet::from([free]));
+}

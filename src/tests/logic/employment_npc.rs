@@ -69,6 +69,7 @@ fn mock_permit_entry(
         has_sgb_light: false,
         has_lightshaft: false,
         has_vfx: false,
+        sgb_switch: Default::default(),
         special: SpecialBehavior::NpcPermit { npc_list_id },
         pile_limit_id: 0,
         dye_count: 0,

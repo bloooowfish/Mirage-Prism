@@ -539,6 +539,7 @@ impl SceneBuilder<'_> {
         let base_vfx_active = sgb_initial
             .and_then(|s| s.vfx_active.get(&obj.instance_id).copied())
             .unwrap_or(vfx.active);
+        let vfx_trigger = sgb_initial.and_then(|s| s.vfx_trigger.get(&obj.instance_id).copied());
         if (!step_base_vis && !has_vis_track) || (!base_vfx_active && !has_vfx_track) {
             return Ok(());
         }
@@ -595,6 +596,7 @@ impl SceneBuilder<'_> {
                 visible: eval_active && !vfx_hidden,
                 editor_hidden: vfx_hidden,
                 anim_seed,
+                vfx_trigger,
                 anim_chain: child_chain_owned,
             });
         }

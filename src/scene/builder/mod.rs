@@ -21,7 +21,7 @@ use crate::scene::lighting::{
     is_chandelier_layer,
 };
 use crate::scene::sgb::{
-    SgbTimelineData, evaluate_layout_timelines, extract_sgb_default_stain,
+    SgbTimelineData, evaluate_layout_timelines_with_sub_id, extract_sgb_default_stain,
     extract_shared_group_overrides,
 };
 use crate::scene::{
@@ -121,7 +121,7 @@ pub(super) struct SceneBuilder<'a> {
     mdl_meta_cache: MetaCacheRef<'a>,
     mdl_mesh_materials: HashMap<String, Vec<u16>>,
     procedural_models: HashMap<String, RawMdl>,
-    sgb_cache: HashMap<(String, u8, bool), CachedSgb>,
+    sgb_cache: HashMap<(String, u8, Option<u32>, bool), CachedSgb>,
     bounds_min: Vec3,
     bounds_max: Vec3,
     pub(super) shell_collision: ShellCollisionData,
@@ -720,6 +720,7 @@ impl<'a> SceneBuilder<'a> {
                 parent_root_world: None,
                 parent_anim_chain: &[],
                 ctrl_mask: ChildControllerMask::default(),
+                forced_sub_id: None,
                 is_furniture: false,
                 collect_collision: true,
                 receives_room_brightness: !matches!(slot, FixtureSlot::Exterior(_)),
@@ -841,7 +842,12 @@ impl<'a> SceneBuilder<'a> {
         // Apply global `--sgb-state` only at the root SGB so nested child SGBs keep auto-play timelines.
         let eff_sgb_state = if depth == 0 { custom.sgb_state } else { 0 };
         let placed_root = depth == 0 && inherited.is_furniture;
-        let cache_key = (sgb_path.clone(), eff_sgb_state, placed_root);
+        let cache_key = (
+            sgb_path.clone(),
+            eff_sgb_state,
+            inherited.forced_sub_id,
+            placed_root,
+        );
         if !self.sgb_cache.contains_key(&cache_key) {
             let bytes = self
                 .assets
@@ -851,7 +857,12 @@ impl<'a> SceneBuilder<'a> {
                 .map_err(|e| anyhow!("Failed parsing SGB {sgb_path}: {e:?}"))?;
             let default_stain_id = extract_sgb_default_stain(&bytes);
             let flags = extract_light_post_color_flags(&bytes);
-            let timelines = evaluate_layout_timelines(&bytes, eff_sgb_state, placed_root);
+            let timelines = evaluate_layout_timelines_with_sub_id(
+                &bytes,
+                eff_sgb_state,
+                inherited.forced_sub_id,
+                placed_root,
+            );
             let member_overrides = extract_shared_group_overrides(&bytes);
             self.sgb_cache.insert(
                 cache_key.clone(),

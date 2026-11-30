@@ -155,6 +155,38 @@ impl EditorRuntime {
         Some((snapped, true))
     }
 
+    fn snap_multi_entries_rigidly(
+        &self,
+        renderer: &mut Renderer,
+        assets: &mut GameAssets,
+        scope: ZoneScope,
+        entries: &[(ObjectId, Transform3D)],
+        anchor: Vec3,
+    ) -> Option<Vec<(ObjectId, Transform3D)>> {
+        let objects = self.session.document.scope_objects(scope);
+        let size = self.session.document.shell.size;
+        let mut inputs = Vec::with_capacity(entries.len());
+        for &(id, tf) in entries {
+            let object = objects.iter().find(|obj| obj.id == id && !obj.locked)?;
+            inputs.push(ShellCollisionCheckInput {
+                pos: tf.pos.into(),
+                yaw_rad: tf.rotation_rad,
+                scope,
+                size,
+                category: self.item_category(scope, object.catalog_id),
+                radius: renderer.resolve_catalog_collision_radius(assets, scope, object.catalog_id),
+            });
+        }
+        let snapped = plan_design_shell_snap(&inputs, renderer.shell_collision(), anchor)?;
+        Some(
+            entries
+                .iter()
+                .zip(snapped)
+                .map(|(&(id, _), tf)| (id, tf))
+                .collect(),
+        )
+    }
+
     fn snap_entries_if_colliding(
         &self,
         renderer: &mut Renderer,
@@ -163,6 +195,14 @@ impl EditorRuntime {
         entries: &[(ObjectId, Transform3D)],
         anchors: &HashMap<ObjectId, Vec3>,
     ) -> Option<Vec<(ObjectId, Transform3D)>> {
+        if entries.len() > 1 {
+            let anchor_sum: Vec3 = entries
+                .iter()
+                .map(|(id, tf)| anchors.get(id).copied().unwrap_or_else(|| tf.pos.into()))
+                .sum();
+            let anchor = anchor_sum / (entries.len() as f32);
+            return self.snap_multi_entries_rigidly(renderer, assets, scope, entries, anchor);
+        }
         let objects = self.session.document.scope_objects(scope);
         entries
             .iter()
@@ -195,6 +235,27 @@ impl EditorRuntime {
             .all(|(id, start)| by_id.get(id).is_some_and(|obj| obj.transform == *start))
         {
             return Some(Vec::new());
+        }
+        if initial.len() > 1 {
+            let mut entries = Vec::with_capacity(initial.len());
+            let mut anchor_sum = Vec3::ZERO;
+            for &(id, start) in initial {
+                let object = by_id.get(&id).filter(|o| !o.locked)?;
+                entries.push((id, object.transform));
+                anchor_sum += Vec3::from_array(start.pos);
+            }
+            let anchor = anchor_sum / (initial.len() as f32);
+            let snapped =
+                self.snap_multi_entries_rigidly(renderer, assets, scope, &entries, anchor)?;
+            return Some(
+                entries
+                    .into_iter()
+                    .zip(snapped)
+                    .filter_map(|((_, current), (id, next))| {
+                        (next != current).then_some((id, next))
+                    })
+                    .collect(),
+            );
         }
         let mut corrections = Vec::new();
         for &(id, start) in initial {

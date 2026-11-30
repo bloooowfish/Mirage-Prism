@@ -6,10 +6,12 @@ use egui::{
 use crate::catalog::HousingCatalog;
 use crate::catalog::search::fold_text;
 use crate::catalog::types::{
-    AquariumFishCatalogEntry, FurnitureEntry, MaterialChoiceEntry, SpecialBehavior,
+    AquariumFishCatalogEntry, FurnitureEntry, MaterialChoiceEntry, SgbSwitchSpec, SpecialBehavior,
+    SwitchPolarity,
 };
 use crate::db::EmploymentNpcVariant;
 use crate::editor::document::{PlacedObject, Transform3D, normalize_yaw};
+use crate::editor::selection::SelectionGroupSummary;
 use crate::editor::transforms::{AlignMode, Axis, CoordSpace, RotationPivot};
 use crate::editor::validation::ValidationIssue;
 use crate::i18n::{UiLanguage, placement_filter_label};
@@ -703,7 +705,20 @@ fn draw_single_header_card(
         });
 
         ui.add_space(sp::S);
-        draw_single_quick_action_strip(ui, obj, is_locked, state, commands);
+        let single_group = SelectionGroupSummary::from_selection(
+            &data.session.document,
+            data.session.active_scope(),
+            &[obj.id],
+        );
+        let group_btns = group_action_buttons(&single_group, false);
+        draw_single_quick_action_strip(
+            ui,
+            obj,
+            is_locked,
+            group_btns.ungroup_tip_key,
+            state,
+            commands,
+        );
 
         if entry.is_none() && data.catalog.is_some() {
             ui.add_space(sp::S);
@@ -727,6 +742,7 @@ fn draw_single_quick_action_strip(
     ui: &mut egui::Ui,
     obj: &PlacedObject,
     is_locked: bool,
+    ungroup_tip_key: Option<&'static str>,
     state: &EditorUiState,
     commands: &mut Vec<EditorUiCommand>,
 ) {
@@ -806,6 +822,21 @@ fn draw_single_quick_action_strip(
                 .clicked()
                 {
                     commands.push(EditorUiCommand::DuplicateSelected);
+                }
+                if let Some(tip_key) = ungroup_tip_key
+                    && theme::icon_btn(
+                        ui,
+                        IconKind::Ungroup,
+                        ButtonTone::Ghost,
+                        true,
+                        &kb.hint_suffix(
+                            crate::keybinds::ShortcutAction::UngroupSelection,
+                            lang.t(tip_key),
+                        ),
+                    )
+                    .clicked()
+                {
+                    commands.push(EditorUiCommand::UngroupSelected);
                 }
             });
         },
@@ -996,16 +1027,14 @@ fn draw_single_special_card(
 ) {
     let lang = state.ui_lang;
     let special = entry.map(|e| e.special).unwrap_or(SpecialBehavior::None);
-    let has_vfx_card = entry.is_some_and(|e| e.has_vfx) || obj.vfx_disabled;
-    if has_vfx_card {
-        draw_single_vfx_card(ui, obj, is_locked, lang, commands);
-        ui.add_space(sp::S);
-    }
+    let switch_spec = entry.map(|e| e.sgb_switch).unwrap_or_default();
+    let has_switch =
+        switch_spec.has_switch() || matches!(special, SpecialBehavior::InteractiveSwitch);
+    let has_vfx = entry.is_some_and(|e| e.has_vfx) || obj.vfx_disabled;
     let has_specific = matches!(
         special,
         SpecialBehavior::Aquarium { .. }
             | SpecialBehavior::MaterialSlot { .. }
-            | SpecialBehavior::InteractiveSwitch
             | SpecialBehavior::NpcPermit { .. }
     );
 
@@ -1019,9 +1048,6 @@ fn draw_single_special_card(
                 SpecialBehavior::MaterialSlot { vase_kind } => {
                     draw_material_slot_editor(ui, obj, vase_kind, state, data, commands);
                 }
-                SpecialBehavior::InteractiveSwitch => {
-                    draw_interactive_switch_editor(ui, obj, lang, commands);
-                }
                 SpecialBehavior::NpcPermit { npc_list_id } => {
                     draw_npc_permit_editor(ui, obj, npc_list_id, state, data, commands);
                 }
@@ -1030,73 +1056,176 @@ fn draw_single_special_card(
         });
         ui.add_space(sp::S);
     }
-
-    theme::section_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        egui::CollapsingHeader::new(
-            RichText::new(lang.t("inspector.advanced_state"))
-                .small()
-                .strong()
-                .color(GLASS_MUTED),
-        )
-        .id_salt("mp_insp_adv_sgb")
-        .default_open(false)
-        .show(ui, |ui| {
-            ui.add_space(sp::S);
-            let ctrl_h = theme::control_h(ui);
-            ui.add_enabled_ui(!is_locked, |ui| {
-                theme::apply_recessed_input_visuals(ui);
-                let mut sgb_state = obj.sgb_state;
-                ui.horizontal(|ui| {
-                    ui.colored_label(GLASS_MUTED, lang.t("inspector.state_id"));
-                    let drag_w = ui.available_width().max(56.0);
-                    if ui
-                        .add_sized(
-                            Vec2::new(drag_w, ctrl_h),
-                            egui::DragValue::new(&mut sgb_state).range(0..=15),
-                        )
-                        .changed()
-                    {
-                        commands.push(EditorUiCommand::SetObjectCustomData {
-                            id: obj.id,
-                            material_item_key: obj.material_item_key,
-                            sgb_state,
-                            object_data: Box::new(obj.object_data.clone()),
-                        });
-                    }
-                });
-            });
+    if has_switch || has_vfx {
+        theme::section_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            draw_state_and_effects_card(ui, obj, entry, is_locked, lang, commands);
         });
+    }
+}
+
+/// Computes the next `sgb_state` for a quick interactive switch toggle (`0 <-> alt_state`).
+#[must_use]
+pub(crate) const fn next_binary_switch_state(current_state: u8, spec: SgbSwitchSpec) -> u8 {
+    let alt = if spec.alt_count > 0 {
+        spec.alt_states[0]
+    } else {
+        2
+    };
+    if current_state == alt { 0 } else { alt }
+}
+
+/// Resolves the localized label key and active pill highlight for a binary switch button.
+#[must_use]
+pub(crate) const fn binary_switch_button_state(
+    sgb_state: u8,
+    spec: SgbSwitchSpec,
+    special: SpecialBehavior,
+) -> (&'static str, bool) {
+    let alt = if spec.alt_count > 0 {
+        spec.alt_states[0]
+    } else {
+        2
+    };
+    let is_alt = sgb_state == alt;
+    if matches!(special, SpecialBehavior::Food) {
+        if is_alt {
+            ("inspector.switch_state_empty", true)
+        } else {
+            ("inspector.switch_state_default", false)
+        }
+    } else {
+        match spec.polarity {
+            SwitchPolarity::OffToOn => {
+                if is_alt {
+                    ("inspector.switch_state_on", true)
+                } else {
+                    ("inspector.switch_state_off", false)
+                }
+            }
+            SwitchPolarity::OnToOff => {
+                if is_alt {
+                    ("inspector.switch_state_off", false)
+                } else {
+                    ("inspector.switch_state_on", true)
+                }
+            }
+            SwitchPolarity::Toggle => {
+                if is_alt {
+                    ("inspector.switch_state_alt", true)
+                } else {
+                    ("inspector.switch_state_default", false)
+                }
+            }
+        }
+    }
+}
+
+fn emit_sgb_state_command(obj: &PlacedObject, next_state: u8, commands: &mut Vec<EditorUiCommand>) {
+    commands.push(EditorUiCommand::SetObjectCustomData {
+        id: obj.id,
+        material_item_key: obj.material_item_key,
+        sgb_state: next_state,
+        object_data: Box::new(obj.object_data.clone()),
     });
 }
 
-fn draw_interactive_switch_editor(
+fn draw_multi_state_switch(
     ui: &mut egui::Ui,
     obj: &PlacedObject,
+    alt_states: &[u8],
     lang: UiLanguage,
     commands: &mut Vec<EditorUiCommand>,
 ) {
-    theme::section_header(ui, None, lang.t("inspector.interactive_switch"), |_| {});
-    ui.add_space(sp::XS + 1.0);
-    let is_alt = obj.sgb_state > 0;
-    let label = if is_alt {
-        lang.t("inspector.switch_state_on")
-    } else {
-        lang.t("inspector.switch_state_default")
-    };
-    let tip = lang.t("inspector.switch_toggle_tip");
-    if theme::toned_button(ui, label, ButtonTone::Secondary, is_alt, true)
-        .on_hover_text(tip)
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(sp::XS, sp::XS);
+        let default_lbl = lang.t("inspector.switch_default_option");
+        if theme::toned_button(
+            ui,
+            default_lbl,
+            ButtonTone::Secondary,
+            obj.sgb_state == 0,
+            true,
+        )
         .clicked()
-    {
-        let next_state = if is_alt { 0 } else { 1 };
-        commands.push(EditorUiCommand::SetObjectCustomData {
-            id: obj.id,
-            material_item_key: obj.material_item_key,
-            sgb_state: next_state,
-            object_data: Box::new(obj.object_data.clone()),
-        });
-    }
+            && obj.sgb_state != 0
+        {
+            emit_sgb_state_command(obj, 0, commands);
+        }
+        for (i, &state_idx) in alt_states.iter().enumerate() {
+            let idx_str = (i + 1).to_string();
+            let lbl = lang.tf("inspector.switch_state_option", &[("index", &idx_str)]);
+            if theme::toned_button(
+                ui,
+                &lbl,
+                ButtonTone::Secondary,
+                obj.sgb_state == state_idx,
+                true,
+            )
+            .clicked()
+                && obj.sgb_state != state_idx
+            {
+                emit_sgb_state_command(obj, state_idx, commands);
+            }
+        }
+    });
+}
+
+fn draw_state_and_effects_card(
+    ui: &mut egui::Ui,
+    obj: &PlacedObject,
+    entry: Option<&FurnitureEntry>,
+    is_locked: bool,
+    lang: UiLanguage,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let special = entry.map(|e| e.special).unwrap_or(SpecialBehavior::None);
+    let switch_spec = entry.map(|e| e.sgb_switch).unwrap_or_default();
+    let has_switch =
+        switch_spec.has_switch() || matches!(special, SpecialBehavior::InteractiveSwitch);
+    let has_vfx = entry.is_some_and(|e| e.has_vfx) || obj.vfx_disabled;
+    let title = match (has_switch, has_vfx) {
+        (true, true) => lang.t("inspector.state_and_effects"),
+        (true, false) => lang.t("inspector.interactive_switch"),
+        (false, true) => lang.t("inspector.effects"),
+        (false, false) => return,
+    };
+    theme::section_header(ui, None, title, |_| {});
+    ui.add_space(sp::XS + 1.0);
+    ui.add_enabled_ui(!is_locked, |ui| {
+        if has_switch {
+            if switch_spec.alt_count >= 2 {
+                draw_multi_state_switch(ui, obj, switch_spec.alt_slice(), lang, commands);
+            } else {
+                let (label_key, active) =
+                    binary_switch_button_state(obj.sgb_state, switch_spec, special);
+                let label = lang.t(label_key);
+                let tip = lang.t("inspector.switch_toggle_tip");
+                if theme::toned_button(ui, label, ButtonTone::Secondary, active, true)
+                    .on_hover_text(tip)
+                    .clicked()
+                {
+                    let next_state = next_binary_switch_state(obj.sgb_state, switch_spec);
+                    emit_sgb_state_command(obj, next_state, commands);
+                }
+            }
+            if has_vfx {
+                ui.add_space(sp::XS + 1.0);
+            }
+        }
+        if has_vfx {
+            let mut vfx_enabled = !obj.vfx_disabled;
+            if ui
+                .checkbox(&mut vfx_enabled, lang.t("inspector.show_effects"))
+                .changed()
+            {
+                commands.push(EditorUiCommand::SetObjectsVfxDisabled {
+                    ids: vec![obj.id],
+                    vfx_disabled: !vfx_enabled,
+                });
+            }
+        }
+    });
 }
 
 /// Builds a `SetObjectCustomData` command updating `npc_variant` when the requested `(race_id, gender)`
@@ -1235,32 +1364,6 @@ fn draw_npc_permit_editor(
     {
         commands.push(cmd);
     }
-}
-
-fn draw_single_vfx_card(
-    ui: &mut egui::Ui,
-    obj: &PlacedObject,
-    is_locked: bool,
-    lang: UiLanguage,
-    commands: &mut Vec<EditorUiCommand>,
-) {
-    theme::section_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        theme::section_header(ui, None, lang.t("inspector.effects"), |_| {});
-        ui.add_space(sp::XS + 1.0);
-        ui.add_enabled_ui(!is_locked, |ui| {
-            let mut vfx_enabled = !obj.vfx_disabled;
-            if ui
-                .checkbox(&mut vfx_enabled, lang.t("inspector.show_effects"))
-                .changed()
-            {
-                commands.push(EditorUiCommand::SetObjectsVfxDisabled {
-                    ids: vec![obj.id],
-                    vfx_disabled: !vfx_enabled,
-                });
-            }
-        });
-    });
 }
 
 fn draw_material_slot_editor(
@@ -1764,6 +1867,49 @@ fn draw_choice_row(
     .inner
 }
 
+/// Visibility and tooltip keys for Inspector group/ungroup buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GroupActionButtons {
+    pub group_tip_key: Option<&'static str>,
+    pub ungroup_tip_key: Option<&'static str>,
+}
+
+/// Computes which group/ungroup action buttons should be shown for the active selection.
+#[must_use]
+pub(crate) fn group_action_buttons(
+    summary: &SelectionGroupSummary,
+    is_multi_select: bool,
+) -> GroupActionButtons {
+    let group_tip_key = if is_multi_select && summary.can_group() {
+        Some(if summary.selected_groups.is_empty() {
+            "inspector.group_selection_tip"
+        } else {
+            "inspector.merge_group_selection_tip"
+        })
+    } else {
+        None
+    };
+    let ungroup_tip_key = summary
+        .can_ungroup()
+        .then_some(if summary.is_partial_group_selection {
+            "inspector.detach_from_group_tip"
+        } else {
+            "inspector.ungroup_selection_tip"
+        });
+    GroupActionButtons {
+        group_tip_key,
+        ungroup_tip_key,
+    }
+}
+
+struct MultiHeaderMeta {
+    count: usize,
+    locked_count: usize,
+    has_editable: bool,
+    next_group_id: u64,
+    group_btns: GroupActionButtons,
+}
+
 fn draw_multi_inspector(
     ui: &mut egui::Ui,
     state: &mut EditorUiState,
@@ -1776,12 +1922,22 @@ fn draw_multi_inspector(
         .session
         .selection
         .partition_editable(&data.session.document, scope);
+    let group_summary = SelectionGroupSummary::from_selection(
+        &data.session.document,
+        scope,
+        data.session.selection.ordered_ids(),
+    );
+    let group_btns = group_action_buttons(&group_summary, true);
 
     draw_multi_header_card(
         ui,
-        count,
-        locked_count,
-        !editable_ids.is_empty(),
+        MultiHeaderMeta {
+            count,
+            locked_count,
+            has_editable: !editable_ids.is_empty(),
+            next_group_id: data.session.document.next_group_id.max(1),
+            group_btns,
+        },
         state,
         commands,
     );
@@ -1796,12 +1952,17 @@ fn draw_multi_inspector(
 
 fn draw_multi_header_card(
     ui: &mut egui::Ui,
-    count: usize,
-    locked_count: usize,
-    has_editable: bool,
+    meta: MultiHeaderMeta,
     state: &mut EditorUiState,
     commands: &mut Vec<EditorUiCommand>,
 ) {
+    let MultiHeaderMeta {
+        count,
+        locked_count,
+        has_editable,
+        next_group_id,
+        group_btns,
+    } = meta;
     let lang = state.ui_lang;
     theme::section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -1823,33 +1984,36 @@ fn draw_multi_header_card(
             |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = sp::XS + 1.0;
-                    if theme::icon_btn(
-                        ui,
-                        IconKind::Group,
-                        ButtonTone::Ghost,
-                        true,
-                        &state.keybinds.hint_suffix(
-                            crate::keybinds::ShortcutAction::GroupSelection,
-                            lang.t("inspector.group_selection_tip"),
-                        ),
-                    )
-                    .clicked()
+                    if let Some(tip_key) = group_btns.group_tip_key
+                        && theme::icon_btn(
+                            ui,
+                            IconKind::Group,
+                            ButtonTone::Ghost,
+                            true,
+                            &state.keybinds.hint_suffix(
+                                crate::keybinds::ShortcutAction::GroupSelection,
+                                lang.t(tip_key),
+                            ),
+                        )
+                        .clicked()
                     {
+                        let index_str = next_group_id.to_string();
                         commands.push(EditorUiCommand::GroupSelected {
-                            name: lang.tf("inspector.default_group_name", &[("count", &count_str)]),
+                            name: lang.tf("inspector.default_group_name", &[("index", &index_str)]),
                         });
                     }
-                    if theme::icon_btn(
-                        ui,
-                        IconKind::Ungroup,
-                        ButtonTone::Ghost,
-                        true,
-                        &state.keybinds.hint_suffix(
-                            crate::keybinds::ShortcutAction::UngroupSelection,
-                            lang.t("inspector.ungroup_selection_tip"),
-                        ),
-                    )
-                    .clicked()
+                    if let Some(tip_key) = group_btns.ungroup_tip_key
+                        && theme::icon_btn(
+                            ui,
+                            IconKind::Ungroup,
+                            ButtonTone::Ghost,
+                            true,
+                            &state.keybinds.hint_suffix(
+                                crate::keybinds::ShortcutAction::UngroupSelection,
+                                lang.t(tip_key),
+                            ),
+                        )
+                        .clicked()
                     {
                         commands.push(EditorUiCommand::UngroupSelected);
                     }

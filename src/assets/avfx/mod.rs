@@ -212,6 +212,11 @@ pub struct AvfxEmitterParams {
     pub(crate) color: std::sync::Arc<EmitterColor>,
     pub start_frame: f32,
     pub create_prob: f32,
+    pub model_index: i32,
+    pub model_positions: Vec<[f32; 3]>,
+    pub model_normals: Vec<[f32; 3]>,
+    pub timeline_start_frame: f32,
+    pub timeline_end_frame: Option<f32>,
 }
 
 impl Default for AvfxEmitterParams {
@@ -242,6 +247,11 @@ impl Default for AvfxEmitterParams {
             color: Default::default(),
             start_frame: 0.0,
             create_prob: 100.0,
+            model_index: -1,
+            model_positions: Vec::new(),
+            model_normals: Vec::new(),
+            timeline_start_frame: 0.0,
+            timeline_end_frame: None,
         }
     }
 }
@@ -587,6 +597,7 @@ pub struct AvfxParticleDesc {
     pub simple: Option<AvfxSimpleParticle>,
     pub binder_index: Option<usize>,
     pub binder_offset: [f32; 3],
+    pub timeline_mask: u32,
 }
 
 impl Default for AvfxParticleDesc {
@@ -659,6 +670,7 @@ impl Default for AvfxParticleDesc {
             simple: None,
             binder_index: None,
             binder_offset: [0.0; 3],
+            timeline_mask: 0,
         }
     }
 }
@@ -670,6 +682,8 @@ pub struct ParsedAvfx {
     pub particles: Vec<AvfxParticleDesc>,
     pub binders: Vec<AvfxBinder>,
     pub timeline_binders: Vec<i32>,
+    pub trigger_timelines: Vec<Option<usize>>,
+    pub timeline_is_kill: Vec<bool>,
     pub sub_emitter_links: usize,
     pub link_warnings: Vec<String>,
     pub revised_pos: [f32; 3],
@@ -686,6 +700,8 @@ impl Default for ParsedAvfx {
             particles: Vec::new(),
             binders: Vec::new(),
             timeline_binders: Vec::new(),
+            trigger_timelines: Vec::new(),
+            timeline_is_kill: Vec::new(),
             sub_emitter_links: 0,
             link_warnings: Vec::new(),
             revised_pos: [0.0; 3],
@@ -699,5 +715,35 @@ impl Default for ParsedAvfx {
 impl ParsedAvfx {
     pub fn prepared_particles(&self) -> impl Iterator<Item = &AvfxParticleDesc> {
         self.particles.iter().take(64)
+    }
+
+    #[must_use]
+    pub fn particles_for_trigger(&self, trigger: Option<u8>) -> Vec<&AvfxParticleDesc> {
+        let Some(tr) = trigger else {
+            return self.prepared_particles().collect();
+        };
+        if tr <= 1 {
+            return Vec::new();
+        }
+        let Some(tl_idx) = self
+            .trigger_timelines
+            .get(usize::from(tr))
+            .copied()
+            .flatten()
+        else {
+            return self.prepared_particles().collect();
+        };
+        if self.timeline_is_kill.get(tl_idx).copied().unwrap_or(false) {
+            return Vec::new();
+        }
+        if tl_idx >= 32 || self.particles.iter().all(|p| p.timeline_mask == 0) {
+            return self.prepared_particles().collect();
+        }
+        let bit = 1u32 << tl_idx;
+        self.particles
+            .iter()
+            .filter(|p| (p.timeline_mask & bit) != 0)
+            .take(64)
+            .collect()
     }
 }

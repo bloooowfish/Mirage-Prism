@@ -31,10 +31,15 @@ impl EditorSession {
                 )?;
             }
             self.history.commit_gesture(&self.selection, now_ms)?;
-            let objects = self.document.scope_objects(scope);
-            for &(id, start) in initial {
-                if objects.iter().any(|o| o.id == id && o.transform != start) {
-                    pending_attach.insert(id);
+            if initial.len() == 1 {
+                let objects = self.document.scope_objects(scope);
+                for &(id, start) in initial {
+                    if objects
+                        .iter()
+                        .any(|o| o.id == id && o.group_id.is_none() && o.transform != start)
+                    {
+                        pending_attach.insert(id);
+                    }
                 }
             }
         } else {

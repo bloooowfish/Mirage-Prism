@@ -47,54 +47,58 @@ impl ShellCollisionStatus {
     }
 }
 
-/// Preserve a design's relative layout when a shared translation fits every item.
-/// Otherwise each item needs a verified individual position before the design can be placed.
+/// Preserve a design's relative layout by shifting all members rigidly across up to 4 shell-snap passes.
+/// Returns `None` if any colliding member cannot snap or no shared rigid shift keeps every member clear.
 pub(crate) fn plan_design_shell_snap(
     inputs: &[ShellCollisionCheckInput],
     shell: &ShellCollisionData,
     anchor: Vec3,
 ) -> Option<Vec<Transform3D>> {
-    let mut individual = Vec::with_capacity(inputs.len());
-    let mut largest_delta = Vec3::ZERO;
-    for &input in inputs {
-        let raw = Transform3D {
-            pos: input.pos.to_array(),
-            rotation_rad: input.yaw_rad,
-        };
-        if !check_shell_fixture_collision(input, shell).is_colliding() {
-            individual.push(Some(raw));
-            continue;
-        }
-        let verified = resolve_forced_shell_snap(input, shell, Some(anchor));
-        if let Some(tf) = verified {
-            let delta = Vec3::from_array(tf.pos) - input.pos;
-            if delta.length_squared() > largest_delta.length_squared() {
-                largest_delta = delta;
+    let mut total_delta = Vec3::ZERO;
+    for _ in 0..4 {
+        let mut step_delta = Vec3::ZERO;
+        let mut any_colliding = false;
+        for &input in inputs {
+            let candidate = ShellCollisionCheckInput {
+                pos: input.pos + total_delta,
+                ..input
+            };
+            if !check_shell_fixture_collision(candidate, shell).is_colliding() {
+                continue;
+            }
+            any_colliding = true;
+            let verified = resolve_forced_shell_snap(candidate, shell, Some(anchor))?;
+            let delta = Vec3::from_array(verified.pos) - candidate.pos;
+            if delta.length_squared() > step_delta.length_squared() {
+                step_delta = delta;
             }
         }
-        individual.push(verified);
-    }
-    if largest_delta != Vec3::ZERO {
-        let shifted: Option<Vec<_>> = inputs
-            .iter()
-            .map(|&input| {
-                let candidate = ShellCollisionCheckInput {
-                    pos: input.pos + largest_delta,
-                    ..input
-                };
-                (!check_shell_fixture_collision(candidate, shell).is_colliding()).then_some(
-                    Transform3D {
-                        pos: candidate.pos.to_array(),
-                        rotation_rad: candidate.yaw_rad,
-                    },
-                )
-            })
-            .collect();
-        if shifted.is_some() {
-            return shifted;
+        if !any_colliding {
+            return Some(shifted_design_transforms(inputs, total_delta));
         }
+        if step_delta == Vec3::ZERO {
+            return None;
+        }
+        total_delta += step_delta;
     }
-    individual.into_iter().collect()
+    let all_clear = inputs.iter().all(|&input| {
+        let candidate = ShellCollisionCheckInput {
+            pos: input.pos + total_delta,
+            ..input
+        };
+        !check_shell_fixture_collision(candidate, shell).is_colliding()
+    });
+    all_clear.then(|| shifted_design_transforms(inputs, total_delta))
+}
+
+fn shifted_design_transforms(inputs: &[ShellCollisionCheckInput], delta: Vec3) -> Vec<Transform3D> {
+    inputs
+        .iter()
+        .map(|&input| Transform3D {
+            pos: (input.pos + delta).to_array(),
+            rotation_rad: input.yaw_rad,
+        })
+        .collect()
 }
 
 /// Retail `ffxiv_dx11.exe` `sub_14072F530` collision radius: `fminf(half_x, half_z)`.

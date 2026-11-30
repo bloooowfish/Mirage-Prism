@@ -63,6 +63,7 @@ fn make_furniture(spec: FurnitureSpec<'_>) -> FurnitureEntry {
         has_sgb_light: false,
         has_lightshaft: false,
         has_vfx: false,
+        sgb_switch: Default::default(),
         special: spec.special,
         pile_limit_id: 0,
         dye_count: spec.dye_count,

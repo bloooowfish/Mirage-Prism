@@ -111,6 +111,42 @@ pub(super) fn eval_emitter_world(
         )
 }
 
+fn model_billboard_basis(
+    rot_base_dir: i32,
+    origin: Vec3,
+    inst_world: Mat4,
+    camera_pos: Vec3,
+    cam_right: Vec3,
+    cam_true_up: Vec3,
+) -> (Vec3, Vec3, Vec3) {
+    let screen_z = cam_right.cross(cam_true_up).normalize_or(Vec3::Z);
+    match rot_base_dir {
+        4 | 8 => {
+            let to_cam = camera_pos - origin;
+            let z = Vec3::new(to_cam.x, 0.0, to_cam.z).normalize_or(screen_z);
+            let y = Vec3::Y;
+            let x = y.cross(z).normalize_or(cam_right);
+            (x, y, z)
+        }
+        5 => (cam_right, cam_true_up, screen_z),
+        9 => {
+            let axis_y = inst_world.y_axis.truncate().normalize_or(Vec3::Y);
+            let to_cam = (camera_pos - origin).normalize_or(screen_z);
+            let x = axis_y
+                .cross(to_cam)
+                .normalize_or(inst_world.x_axis.truncate().normalize_or(cam_right));
+            let z = x.cross(axis_y).normalize_or(to_cam);
+            (x, axis_y, z)
+        }
+        _ => {
+            let z = (camera_pos - origin).normalize_or(screen_z);
+            let x = cam_true_up.cross(z).normalize_or(cam_right);
+            let y = z.cross(x).normalize_or(cam_true_up);
+            (x, y, z)
+        }
+    }
+}
+
 pub(super) fn eval_model_world(
     desc: &AvfxParticleDesc,
     inst_world: Mat4,
@@ -129,24 +165,19 @@ pub(super) fn eval_model_world(
     let sy = desc.scl_curves[1].eval(frame, 1.0).abs().clamp(0.02, 8.0);
     let sz = desc.scl_curves[2].eval(frame, 1.0).abs().clamp(0.02, 8.0);
     match desc.rot_base_dir {
-        4 | 6 | 10 => {
+        4 | 5 | 6 | 8 | 9 | 10 => {
             let origin = (inst_world * Vec4::new(px, py, pz, 1.0)).truncate();
             let psx = inst_world.x_axis.truncate().length().max(1e-4);
             let psy = inst_world.y_axis.truncate().length().max(1e-4);
             let psz = inst_world.z_axis.truncate().length().max(1e-4);
-            let (x_axis, y_axis, z_axis) = if desc.rot_base_dir == 4 {
-                let to_cam = camera_pos - origin;
-                let z = Vec3::new(to_cam.x, 0.0, to_cam.z).normalize_or(Vec3::Z);
-                let y = Vec3::Y;
-                let x = y.cross(z).normalize_or(Vec3::X);
-                (x, y, z)
-            } else {
-                let z = (camera_pos - origin)
-                    .normalize_or(cam_right.cross(cam_true_up).normalize_or(Vec3::Z));
-                let x = cam_true_up.cross(z).normalize_or(cam_right);
-                let y = z.cross(x).normalize_or(cam_true_up);
-                (x, y, z)
-            };
+            let (x_axis, y_axis, z_axis) = model_billboard_basis(
+                desc.rot_base_dir,
+                origin,
+                inst_world,
+                camera_pos,
+                cam_right,
+                cam_true_up,
+            );
             let bb_rot = Mat4::from_cols(
                 x_axis.extend(0.0),
                 y_axis.extend(0.0),

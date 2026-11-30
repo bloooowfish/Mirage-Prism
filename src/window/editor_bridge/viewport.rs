@@ -10,7 +10,7 @@ use crate::editor::gizmo::{
     GizmoBasis, hit_test_gizmo_2d, solve_axis_drag, solve_plane_drag, solve_yaw_drag,
 };
 use crate::editor::picking::PickRay;
-use crate::editor::selection::SelectionMode;
+use crate::editor::selection::{SelectionMode, SelectionState};
 use crate::editor::transforms::{selection_centroid, snap_position, snap_yaw};
 use crate::renderer::camera::{Camera, MOVE_SPEED_MAX, MOVE_SPEED_MIN, MOVE_SPEED_STEP};
 use crate::renderer::{RenderOptions, Renderer};
@@ -419,6 +419,7 @@ impl EditorRuntime {
         }
         let prev = self.session.selection.ordered_ids().to_vec();
         let shell_hit = self.last_click_shell_hit.take();
+        let scope = self.session.active_scope();
         match op {
             PickSelectOp::Clear => self.session.selection.clear(),
             PickSelectOp::Replace => {
@@ -438,7 +439,22 @@ impl EditorRuntime {
             }
             PickSelectOp::Toggle => {
                 if let Some(id) = hit {
-                    self.session.select(&[id], SelectionMode::Toggle, false);
+                    let expanded = SelectionState::expand_with_groups(
+                        &self.session.document,
+                        scope,
+                        &[id],
+                        false,
+                    );
+                    let mode = if !expanded.is_empty()
+                        && expanded
+                            .iter()
+                            .all(|&member| self.session.selection.contains(member))
+                    {
+                        SelectionMode::Remove
+                    } else {
+                        SelectionMode::Add
+                    };
+                    self.session.select(&expanded, mode, true);
                 }
             }
             PickSelectOp::Add => {

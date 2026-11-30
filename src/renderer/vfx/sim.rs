@@ -145,13 +145,19 @@ impl EmitterPoolState {
             }
         } else {
             // Pre-seed immediately and warm up so frame 0 / `--frames N` enters steady flow.
-            state.spawn_burst(desc, 1);
+            if desc.emit.timeline_start_frame <= 0.0 {
+                state.spawn_burst(desc, 1);
+            }
             let life_ticks = (effective_life * 2.0).round().clamp(30.0, 240.0) as u32;
             let warmup_ticks = life_ticks.max(90);
             for _ in 0..warmup_ticks {
                 state.step_one_tick(desc);
             }
-            if state.particles.is_empty() {
+            let expired_timeline = desc
+                .emit
+                .timeline_end_frame
+                .is_some_and(|end| state.emitter_age_frames >= end);
+            if state.particles.is_empty() && !expired_timeline {
                 state.spawn_burst(desc, 1);
             }
         }
@@ -317,6 +323,14 @@ impl EmitterPoolState {
             return;
         }
         self.particles.retain(|p| p.age_sec < p.life_sec);
+        if desc
+            .emit
+            .timeline_end_frame
+            .is_some_and(|end| self.emitter_age_frames >= end)
+            || self.emitter_age_frames < desc.emit.timeline_start_frame
+        {
+            return;
+        }
 
         let (interval, burst) = if let Some(smpl) = &desc.simple {
             let iv = (smpl.create_interval.max(1.0) + smpl.create_interval_rand * self.next_unit())
@@ -503,7 +517,30 @@ impl EmitterPoolState {
                     let d = Vec3::new(cos_a, 0.35, sin_a).normalize_or(Vec3::Y);
                     (pos, d)
                 }
-                // Point / Model
+                // Model (`EVT=5`): emit from `Modl.VEmt` vertices + normals (e.g. Shower Stand steam)
+                5 if !desc.emit.model_positions.is_empty() => {
+                    let count = desc.emit.model_positions.len();
+                    let idx = ((r0 * count as f32) as usize).min(count - 1);
+                    let pos = Vec3::from_array(desc.emit.model_positions[idx]);
+                    let normal = desc
+                        .emit
+                        .model_normals
+                        .get(idx)
+                        .copied()
+                        .map(Vec3::from_array)
+                        .unwrap_or(Vec3::Y)
+                        .normalize_or(Vec3::Y);
+                    let d = if cone_angle > 1e-4 {
+                        let perp = normal.any_orthonormal_vector();
+                        let bitan = normal.cross(perp);
+                        let (st, ct) = (cone_angle * r2).sin_cos();
+                        (normal * ct + (perp * cos_a + bitan * sin_a) * st).normalize_or(Vec3::Y)
+                    } else {
+                        normal
+                    };
+                    (pos, d)
+                }
+                // Point / fallback
                 _ => {
                     let pos = if rad > 1e-4 {
                         Vec3::new(cos_a * ring_r, (r2 - 0.5) * rad * 0.35, sin_a * ring_r)
@@ -524,6 +561,7 @@ impl EmitterPoolState {
                 && vel.length_squared() < 1e-5
                 && !self.has_ptcl_pos_curve
                 && rad < 1e-4
+                && desc.emit.model_positions.is_empty()
             {
                 vel = Vec3::new((r0 - 0.5) * 0.08, 0.14 + r1 * 0.10, (r2 - 0.5) * 0.08);
             }
@@ -542,6 +580,13 @@ impl EmitterPoolState {
             let spawn_order = self.next_spawn_order;
             self.next_spawn_order = self.next_spawn_order.saturating_add(1);
 
+            let scale_mul =
+                if desc.spawn_on_start || !matches!(desc.kind, AvfxParticleKind::Billboard) {
+                    1.0
+                } else {
+                    (0.88 + 0.24 * r2).clamp(0.5, 1.5)
+                };
+
             self.particles.push(SimulatedParticle {
                 age_sec: 0.0,
                 emitter_frame_at_birth: self.emitter_age_frames,
@@ -549,8 +594,8 @@ impl EmitterPoolState {
                 pos_local: spawn_pos,
                 vel_local: vel,
                 rot: Vec3::ZERO,
-                ang_vel: Vec3::new(0.0, 0.0, (r1 - 0.5) * 0.6),
-                scale_mul: (0.88 + 0.24 * r2).clamp(0.5, 1.5),
+                ang_vel: Vec3::ZERO,
+                scale_mul,
                 seed,
                 spawn_order,
                 trail,

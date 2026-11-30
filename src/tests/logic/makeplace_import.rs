@@ -289,9 +289,14 @@ fn imports_external_makeplace_json_with_cm_scale_and_attachments() {
     assert_eq!(doc.shell.size, HouseSize::Small);
     assert_eq!(doc.shell.district, HousingDistrict::LavenderBeds);
     assert_eq!(doc.interior.furniture.len(), 2);
+    assert_eq!(doc.interior.groups.len(), 1);
+    let gid = doc.interior.groups[0].id;
+    assert_eq!(doc.interior.groups[0].name, format!("Group {}", gid.0));
+    assert_eq!(doc.next_group_id, gid.0.get() + 1);
 
     let f0 = &doc.interior.furniture[0];
     assert_eq!(f0.item_id, 28901);
+    assert_eq!(f0.group_id, Some(gid));
     assert!((f0.transform.pos[0] - 1.5).abs() < 1e-4);
     assert!((f0.transform.pos[1] - 3.0).abs() < 1e-4);
     assert!((f0.transform.pos[2] - (-2.5)).abs() < 1e-4);
@@ -299,9 +304,107 @@ fn imports_external_makeplace_json_with_cm_scale_and_attachments() {
 
     let f1 = &doc.interior.furniture[1];
     assert_eq!(f1.item_id, 31002);
+    assert_eq!(f1.group_id, Some(gid));
     assert!((f1.transform.pos[0] - (-1.0)).abs() < 1e-4);
     assert!((f1.transform.pos[1] - 0.5).abs() < 1e-4);
     assert!((f1.transform.pos[2] - 2.0).abs() < 1e-4);
+}
+
+#[test]
+fn external_makeplace_attachments_preserve_groups_and_ignore_singleton_design_names() {
+    let raw = json!({
+        "houseSize": "Medium",
+        "interiorScale": 100.0,
+        "exteriorScale": 1.0,
+        "interiorFurniture": [
+            {
+                "itemId": 28901,
+                "properties": { "designName": "Cafe Corner" },
+                "attachments": [
+                    {
+                        "itemId": 101,
+                        "attachments": [
+                            { "itemId": 31002, "attachments": [] }
+                        ]
+                    }
+                ]
+            },
+            {
+                "itemId": 101,
+                "properties": { "designName": "Design" },
+                "attachments": [
+                    { "itemId": 31002, "attachments": [] }
+                ]
+            },
+            {
+                "itemId": 28901,
+                "properties": { "designName": "Design" },
+                "attachments": [
+                    { "itemId": 101, "attachments": [] }
+                ]
+            },
+            {
+                "itemId": 101,
+                "properties": { "designName": "barstuhl" },
+                "attachments": []
+            }
+        ],
+        "exteriorFurniture": [
+            {
+                "itemId": 102,
+                "properties": { "designName": "Yard Cluster" },
+                "attachments": [
+                    { "itemId": 6600, "attachments": [] }
+                ]
+            }
+        ]
+    })
+    .to_string();
+
+    let doc = decode_preset_json(&raw, Some("RmpGroups"), Some(&catalog())).unwrap();
+    assert_eq!(doc.interior.furniture.len(), 8);
+    assert_eq!(doc.interior.groups.len(), 3);
+    assert_eq!(doc.interior.groups[0].name, "Cafe Corner");
+    assert_eq!(doc.interior.groups[1].name, "Design");
+    assert_eq!(doc.interior.groups[2].name, "Design");
+
+    let [g0, g1, g2] = [
+        doc.interior.groups[0].id,
+        doc.interior.groups[1].id,
+        doc.interior.groups[2].id,
+    ];
+    assert_ne!(g0, g1);
+    assert_ne!(g1, g2);
+    // Nested attachment inherits the same group as its parent/root attachment.
+    assert_eq!(doc.interior.furniture[0].group_id, Some(g0));
+    assert_eq!(doc.interior.furniture[1].group_id, Some(g0));
+    assert_eq!(doc.interior.furniture[2].group_id, Some(g0));
+    // Two separate "Design" blocks produce two distinct groups.
+    assert_eq!(doc.interior.furniture[3].group_id, Some(g1));
+    assert_eq!(doc.interior.furniture[4].group_id, Some(g1));
+    assert_eq!(doc.interior.furniture[5].group_id, Some(g2));
+    assert_eq!(doc.interior.furniture[6].group_id, Some(g2));
+    // Single item with designName but empty attachments stays ungrouped.
+    assert_eq!(doc.interior.furniture[7].group_id, None);
+
+    let ext = doc.exterior.as_ref().expect("exterior present");
+    assert_eq!(ext.groups.len(), 1);
+    assert_eq!(ext.groups[0].name, "Yard Cluster");
+    let g_ext = ext.groups[0].id;
+    assert!(g_ext != g0 && g_ext != g1 && g_ext != g2);
+    assert_eq!(ext.furniture[0].group_id, Some(g_ext));
+    assert_eq!(ext.furniture[1].group_id, Some(g_ext));
+    assert_eq!(doc.next_group_id, g_ext.0.get() + 1);
+
+    let encoded = encode_preset_json(&doc, Some(&catalog())).unwrap();
+    let roundtrip = decode_preset_json(&encoded, None, Some(&catalog())).unwrap();
+    assert_eq!(roundtrip.interior.groups, doc.interior.groups);
+    assert_eq!(
+        roundtrip.exterior.as_ref().unwrap().groups,
+        doc.exterior.as_ref().unwrap().groups
+    );
+    assert_eq!(roundtrip.interior.furniture, doc.interior.furniture);
+    assert_eq!(roundtrip.next_group_id, doc.next_group_id);
 }
 
 #[test]
@@ -476,4 +579,198 @@ fn cross_size_united_exterior_resolves_and_syncs_interior_window_door() {
     );
     assert_eq!(doc_b.interior.fixtures.window_style, 103);
     assert_eq!(doc_b.interior.fixtures.door_style, 104);
+}
+
+fn encode_utf16_le_bom(text: &str) -> Vec<u8> {
+    let mut bytes = vec![0xFFu8, 0xFEu8];
+    for u in text.encode_utf16() {
+        bytes.extend_from_slice(&u.to_le_bytes());
+    }
+    bytes
+}
+
+fn unique_temp_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("mirage_prism_{tag}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn custom_design_catalog() -> HousingCatalog {
+    use super::fold_text;
+    use crate::catalog::types::{MaterialChoiceEntry, StainEntry};
+    let mut cat = catalog();
+    cat.stains.push(StainEntry {
+        id: 12,
+        shade: 1,
+        sub_order: 1,
+        item_id: 5729,
+        srgb: [0x2B, 0x29, 0x23],
+        linear_rgb: [0.02, 0.02, 0.015],
+        is_metallic: false,
+        is_housing_applicable: true,
+        name: "Soot Black".to_owned(),
+        alias_name: String::new(),
+        name_folded: fold_text("Soot Black"),
+        alias_folded: String::new(),
+        chosung: String::new(),
+    });
+    cat.material_choices.push(MaterialChoiceEntry {
+        vase_flower_row_id: 77,
+        sub_id: 0,
+        flower_kind: 0,
+        color_idx: 0,
+        item_id: 22530,
+        icon_id: 0,
+        preview_picture_icon_id: None,
+        name: "Solid-brick Interior Wall".to_owned(),
+        alias_name: String::new(),
+        name_folded: fold_text("Solid-brick Interior Wall"),
+        alias_folded: String::new(),
+        chosung: String::new(),
+    });
+    cat
+}
+
+#[test]
+fn rmp_custom_design_import_handles_utf16le_legacy_props_exterior_and_native() {
+    use crate::editor::designs::DesignRepository;
+    use crate::editor::document::PresetId;
+
+    let cat = custom_design_catalog();
+    let dir = unique_temp_dir("rmp_custom_import");
+    let repo = DesignRepository::open(&dir);
+
+    // 1. UTF-16 LE BOM + scale 100 + designName + color + material + nested attachments.
+    let utf16_src = dir.join("Cafe Counter.json");
+    let rmp_json = json!({
+        "name": "Wooden Loft",
+        "itemId": 28901,
+        "transform": { "location": [100.0, 200.0, 300.0], "rotation": [0.0, 0.0, 0.70710677, 0.70710677], "scale": [1.0, 1.0, 1.0] },
+        "properties": { "designName": "Cafe Counter", "scale": 100, "color": "2B292300", "material": { "name": "Solid-brick Interior Wall", "itemId": 22530 } },
+        "attachments": [{
+            "name": "Mounted Vase",
+            "itemId": 31002,
+            "transform": { "location": [300.0, 400.0, 50.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0] },
+            "properties": { "color": "2B2923FF" },
+            "attachments": [{
+                "name": "Chair",
+                "itemId": 101,
+                "transform": { "location": [200.0, 300.0, 150.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0] },
+                "properties": {},
+                "attachments": []
+            }]
+        }]
+    })
+    .to_string();
+    std::fs::write(&utf16_src, encode_utf16_le_bom(&rmp_json)).unwrap();
+    let d1 = repo.import_design_file(&utf16_src, &cat, 5_000).unwrap();
+    assert_eq!(d1.name, "Cafe Counter");
+    assert_eq!(d1.scope, ZoneScope::Interior);
+    assert_eq!(d1.items.len(), 3);
+    assert_eq!(d1.items[0].stain, 12);
+    assert_eq!(d1.items[0].material_item_key, 77);
+    assert_eq!(d1.items[1].stain, 12);
+    // Relative anchor is avg_x=2.0, min_y=0.5, avg_z=3.0 -> root rel_pos = [-1.0, 2.5, -1.0].
+    assert!((d1.items[0].rel_pos[0] - (-1.0)).abs() < 1e-4);
+    assert!((d1.items[0].rel_pos[1] - 2.5).abs() < 1e-4);
+    assert!((d1.items[0].rel_pos[2] - (-1.0)).abs() < 1e-4);
+
+    // 2. Legacy array properties (Open_Window.json style) + exterior auto-detection + house rejection.
+    let legacy_src = dir.join("Open_Window.json");
+    let legacy_json = json!({
+        "itemId": 102,
+        "transform": { "location": [100.0, 200.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0] },
+        "properties": [{"key": "DesignName", "value": "Yard Feature"}, {"key": "Scale", "value": "100"}, {"key": "Color", "value": "2B2923FF"}],
+        "attachments": [{
+            "itemId": 6600,
+            "transform": { "location": [300.0, 200.0, 100.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0] },
+            "properties": []
+        }]
+    })
+    .to_string();
+    std::fs::write(&legacy_src, legacy_json).unwrap();
+    let d2 = repo.import_design_file(&legacy_src, &cat, 6_000).unwrap();
+    assert_eq!(d2.name, "Yard Feature");
+    assert_eq!(d2.scope, ZoneScope::Exterior);
+    assert_eq!(d2.items[0].stain, 12);
+
+    // 3. Re-importing native design allocates new unique ID; house layout is rejected.
+    let native_path = repo.root().join(format!("{}.json", d1.id.as_str()));
+    let d3 = repo.import_design_file(&native_path, &cat, 7_000).unwrap();
+    assert_ne!(d3.id, d1.id);
+    assert_ne!(d3.id, PresetId::default());
+    let house_src = dir.join("house.json");
+    std::fs::write(
+        &house_src,
+        r#"{"houseSize":"Small","interiorFurniture":[]}"#,
+    )
+    .unwrap();
+    assert!(repo.import_design_file(&house_src, &cat, 8_000).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn rmp_custom_design_drop_in_auto_recognizes_without_mutating_source() {
+    use crate::editor::designs::DesignRepository;
+
+    let cat = custom_design_catalog();
+    let dir = unique_temp_dir("rmp_custom_dropin");
+    let repo = DesignRepository::open(&dir);
+    std::fs::create_dir_all(repo.root()).unwrap();
+
+    let drop_a = repo.root().join("Garden upon stair.json");
+    let raw_a = encode_utf16_le_bom(
+        &json!({
+            "itemId": 28901,
+            "transform": { "location": [100.0, 100.0, 0.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0] },
+            "properties": { "designName": "Garden upon stair", "scale": 100 },
+            "attachments": []
+        })
+        .to_string(),
+    );
+    std::fs::write(&drop_a, &raw_a).unwrap();
+
+    let drop_b = repo.root().join("Open_Window.json");
+    let raw_b = json!({
+        "itemId": 31002,
+        "transform": { "location": [50.0, 50.0, 100.0], "rotation": [0.0, 0.0, 0.0, 1.0], "scale": [1.0, 1.0, 1.0] },
+        "properties": [{"key": "DesignName", "value": "Vanzel Open Window"}, {"key": "Scale", "value": "100"}],
+        "attachments": []
+    })
+    .to_string()
+    .into_bytes();
+    std::fs::write(&drop_b, &raw_b).unwrap();
+
+    let list = repo.list_with_catalog(Some(ZoneScope::Interior), Some(&cat));
+    assert_eq!(list.len(), 2);
+    let a_summary = list
+        .iter()
+        .find(|s| s.name == "Garden upon stair")
+        .expect("dropped UTF-16LE RMP design listed");
+    let b_summary = list
+        .iter()
+        .find(|s| s.name == "Vanzel Open Window")
+        .expect("dropped legacy RMP design listed");
+
+    // Source files stay byte-identical when listed or loaded.
+    let loaded_a = repo.load_with_catalog(&a_summary.id, Some(&cat)).unwrap();
+    assert_eq!(loaded_a.items.len(), 1);
+    assert_eq!(std::fs::read(&drop_a).unwrap(), raw_a);
+    assert_eq!(std::fs::read(&drop_b).unwrap(), raw_b);
+
+    // Renaming migrates dropped file into native `<id>.json` and removes old filename; delete cleans up.
+    repo.rename_with_catalog(&a_summary.id, "Renamed Garden", Some(&cat), 90)
+        .unwrap();
+    assert!(!drop_a.exists());
+    assert!(
+        repo.root()
+            .join(format!("{}.json", a_summary.id.as_str()))
+            .exists()
+    );
+    repo.delete(&b_summary.id).unwrap();
+    assert!(!drop_b.exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -295,6 +295,27 @@ fn r20_waterfall_avfx_parse_and_fresnel() {
         "ColE.A=1 must map to center cb4[3], got {}",
         center[3]
     );
+
+    let trough = &parsed.particles[9];
+    assert_eq!(
+        trough.kind,
+        crate::assets::avfx::AvfxParticleKind::Quad,
+        "igene_0967_y1 Ptcl[9] must be Quad"
+    );
+    assert!(
+        trough.spawn_on_start,
+        "igene_0967_y1 Ptcl[9] must spawn_on_start"
+    );
+    let mut pool =
+        crate::renderer::vfx::sim::EmitterPoolState::new_prewarmed(trough, trough.count, 967);
+    for _ in 0..600 {
+        pool.step_one_tick(trough);
+    }
+    assert_eq!(pool.particles.len(), 1);
+    let p = &pool.particles[0];
+    assert_eq!(p.rot, glam::Vec3::ZERO);
+    assert_eq!(p.ang_vel, glam::Vec3::ZERO);
+    assert!((p.scale_mul - 1.0).abs() < 1e-6);
 }
 
 #[test]
@@ -593,4 +614,107 @@ fn retail_apricot_housing_clock_fields() {
         }
         assert_eq!(panel.bri_curve.eval(30., 1.), brightness);
     }
+}
+
+#[test]
+fn retail_message_book_sparkles_persist_and_shower_steam_uses_model_vertices() {
+    use crate::assets::avfx::parse_avfx;
+    use crate::renderer::vfx::sim::EmitterPoolState;
+
+    let dir = game_dir();
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
+    let mut assets = GameAssets::open(dir).unwrap();
+
+    let msgbook = parse_avfx(
+        &assets
+            .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_0010_u.avfx")
+            .unwrap(),
+    );
+    let finite_sparkles: Vec<_> = msgbook
+        .particles
+        .iter()
+        .filter(|d| d.life_frames >= 0.0)
+        .collect();
+    assert!(
+        finite_sparkles.len() >= 2,
+        "Message Book Stand AVFX must resolve finite sparkle particles"
+    );
+    for desc in finite_sparkles {
+        assert!(!desc.spawn_on_start, "flattened sparkle must be continuous");
+        assert!(
+            !desc.emit.create_interval.keys.is_empty(),
+            "flattened sparkle must inherit continuous CrI from parent emitter"
+        );
+    }
+    for desc in &msgbook.particles {
+        let mut pool = EmitterPoolState::new(desc, 1, 1);
+        for _ in 0..150 {
+            pool.step_one_tick(desc);
+        }
+        assert!(
+            !pool.particles.is_empty(),
+            "Message Book Stand particle must remain alive past 0.8s (150 frames)"
+        );
+    }
+
+    let shower = parse_avfx(
+        &assets
+            .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_0285_y.avfx")
+            .unwrap(),
+    );
+    let steam = shower
+        .particles
+        .iter()
+        .find(|p| p.emit.emitter_variety == 5)
+        .expect("Shower Stand AVFX must include EVT=5 model emitter");
+    assert!(steam.emit.model_index >= 0);
+    assert!(
+        steam.emit.model_positions.iter().any(|pos| pos[1] > 1.0),
+        "EVT=5 steam must populate elevated Modl.VEmt vertices"
+    );
+    assert_eq!(steam.rot_base_dir, 5);
+    let mut steam_pool = EmitterPoolState::new(steam, 1, 7);
+    for _ in 0..10 {
+        steam_pool.step_one_tick(steam);
+    }
+    assert!(
+        steam_pool.particles.iter().any(|p| p.pos_local.y > 0.5),
+        "spawned EVT=5 steam must originate at elevated model vertices, not (0,0,0)"
+    );
+
+    let holo = parse_avfx(
+        &assets
+            .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene1397b_y.avfx")
+            .unwrap(),
+    );
+    let boot_flashes: Vec<_> = holo
+        .particles
+        .iter()
+        .filter(|d| d.emit.emitter_variety == 5 && d.emit.model_index >= 10)
+        .collect();
+    assert_eq!(boot_flashes.len(), 2);
+    for flash in boot_flashes {
+        assert!(
+            flash.emit.timeline_end_frame.is_some_and(|end| end <= 10.0),
+            "Holodisplay boot-flash quad must carry finite TmLn.Item EdTm: {:?}",
+            flash.emit.timeline_end_frame
+        );
+        let pool = EmitterPoolState::new_prewarmed(flash, 1, 1);
+        assert!(
+            pool.particles.is_empty(),
+            "Holodisplay boot-flash quad must expire cleanly during warmup"
+        );
+    }
+    let steady_panels = holo
+        .particles
+        .iter()
+        .filter(|d| {
+            matches!(
+                d.kind,
+                crate::assets::avfx::AvfxParticleKind::Model { model_index, .. }
+                    if model_index == 12 || model_index == 9
+            )
+        })
+        .count();
+    assert!(steady_panels >= 2);
 }

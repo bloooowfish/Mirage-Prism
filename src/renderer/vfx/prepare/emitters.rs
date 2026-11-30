@@ -324,7 +324,12 @@ impl SceneEmitters {
                 parent_anim_idx,
                 cached,
             };
-            for (ei, desc) in cached.parsed.prepared_particles().enumerate() {
+            for (ei, desc) in cached
+                .parsed
+                .particles_for_trigger(inst.vfx_trigger)
+                .into_iter()
+                .enumerate()
+            {
                 scene.append_emitter(&mut io, &info, ei, desc, &mut tr_cube_cache)?;
             }
             // Only retained emitter records need a parent; an empty particle pool can still spawn later.
@@ -475,15 +480,7 @@ impl SceneEmitters {
             * Vec4::new(desc.offset[0], desc.offset[1], desc.offset[2], 1.0))
         .truncate();
         let spawn_count = desc.count.max(desc.emit_count).clamp(1, 8);
-        let area_pad = desc
-            .simple
-            .as_ref()
-            .map_or(0.0, |s| s.area[0].max(s.area[1]).max(s.area[2]) + 1.0);
-        let ptcl_scale = desc.scale[0].max(desc.scale[1]).clamp(0.1, 8.0);
-        let bound_radius =
-            (inst_scale_x.max(inst_scale_y) * ptcl_scale.max(2.0) * 1.5 + 1.5 + area_pad)
-                .max(ptcl_scale * 0.75)
-                .max(1.5);
+        let bound_radius = quad_bound_radius(desc, inst_scale_x, inst_scale_y);
         let pool = EmitterPoolState::new_prewarmed(desc, spawn_count, seed);
         self.quad_emitters.push(VfxQuadEmitter {
             owner: inst.owner,
@@ -577,4 +574,26 @@ fn decal_scale(desc: &AvfxParticleDesc) -> Option<(bool, f32)> {
     };
     let scale_mul = desc.geom.width.eval(0.0, base_mul).abs().clamp(0.1, 16.0);
     Some((gbuffer_decal, scale_mul))
+}
+
+fn quad_bound_radius(desc: &AvfxParticleDesc, inst_scale_x: f32, inst_scale_y: f32) -> f32 {
+    let area_pad = desc
+        .simple
+        .as_ref()
+        .map_or(0.0, |s| s.area[0].max(s.area[1]).max(s.area[2]) + 1.0);
+    let ptcl_scale = desc.scale[0].max(desc.scale[1]).clamp(0.1, 8.0);
+    let emit_model_extent = desc
+        .emit
+        .model_positions
+        .iter()
+        .map(|p| Vec3::from_array(*p).length_squared())
+        .fold(0.0f32, f32::max)
+        .sqrt()
+        * inst_scale_x.max(inst_scale_y);
+    (inst_scale_x.max(inst_scale_y) * ptcl_scale.max(2.0) * 1.5
+        + 1.5
+        + area_pad
+        + emit_model_extent)
+        .max(ptcl_scale * 0.75)
+        .max(1.5)
 }

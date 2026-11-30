@@ -3,7 +3,7 @@ use crate::renderer::vfx::eval::{
     compute_particle_tint_rgba, compute_tint_rgba, eval_dist_power, eval_emitter_world,
     eval_life_frame,
 };
-use crate::renderer::vfx::motion::{eval_quad_motion, eval_sim_particle_quad};
+use crate::renderer::vfx::motion::{QuadCameraBasis, eval_quad_motion, eval_sim_particle_quad};
 use crate::renderer::vfx::native_apricot::{ApricotPowderVertex, ApricotShapeVertex};
 use crate::renderer::vfx::shader::MAX_QUAD_VERTS;
 use crate::renderer::vfx::shapes::{
@@ -191,6 +191,7 @@ fn append_shape_billboards(
     let VfxFrame {
         level_scale,
         elapsed_sec,
+        camera_pos,
         cam_up,
         cam_true_up,
         cam_right,
@@ -219,23 +220,16 @@ fn append_shape_billboards(
     if verts.len() + count * verts_per_inst > MAX_QUAD_VERTS {
         return;
     }
+    let cam = QuadCameraBasis {
+        camera_pos,
+        cam_right,
+        cam_up,
+        cam_true_up,
+    };
     if em.pool.is_persistent {
-        let quad_up = if em.desc.kind == AvfxParticleKind::Windmill {
-            cam_true_up
-        } else {
-            cam_up
-        };
         for sub_i in 0..em.count {
-            let (center, right, up, _spin_z, flicker, sx, sy) = eval_quad_motion(
-                em,
-                sub_i,
-                frame,
-                elapsed_sec,
-                base_sx,
-                base_sy,
-                cam_right,
-                quad_up,
-            );
+            let (center, right, up, _spin_z, flicker, sx, sy) =
+                eval_quad_motion(em, sub_i, frame, elapsed_sec, base_sx, base_sy, &cam);
             push_shape_quad(
                 verts,
                 &em.desc,
@@ -257,7 +251,7 @@ fn append_shape_billboards(
     } else {
         for p in &em.pool.particles {
             let (p_frame, p_fade, center, right, up, _spin_z, sx, sy) =
-                eval_sim_particle_quad(em, p, emit_world, cam_right, cam_up);
+                eval_sim_particle_quad(em, p, emit_world, &cam);
             let mut p_col = compute_particle_tint_rgba(
                 &em.desc,
                 em.pool.parent_tint(&em.desc, em.tint_rgba, Some(p)),
@@ -286,6 +280,7 @@ fn append_powder(
     let VfxFrame {
         level_scale,
         elapsed_sec,
+        camera_pos,
         cam_up,
         cam_true_up,
         cam_right,
@@ -317,22 +312,15 @@ fn append_powder(
     }
     let start_vert = verts.len() as u32;
     if em.pool.is_persistent {
-        let quad_up = if em.desc.kind == AvfxParticleKind::Windmill {
-            cam_true_up
-        } else {
-            cam_up
+        let cam = QuadCameraBasis {
+            camera_pos,
+            cam_right,
+            cam_up,
+            cam_true_up,
         };
         for sub_i in 0..em.count {
-            let (center, _right, _up, spin_z, flicker, sx, sy) = eval_quad_motion(
-                em,
-                sub_i,
-                frame,
-                elapsed_sec,
-                base_sx,
-                base_sy,
-                cam_right,
-                quad_up,
-            );
+            let (center, _right, _up, spin_z, flicker, sx, sy) =
+                eval_quad_motion(em, sub_i, frame, elapsed_sec, base_sx, base_sy, &cam);
             push_powder_quad(
                 verts,
                 &em.desc,
@@ -350,9 +338,15 @@ fn append_powder(
             );
         }
     } else {
+        let cam = QuadCameraBasis {
+            camera_pos,
+            cam_right,
+            cam_up,
+            cam_true_up,
+        };
         for p in &em.pool.particles {
             let (p_frame, p_fade, center, _r, _u, spin_z, sx, sy) =
-                eval_sim_particle_quad(em, p, emit_world, cam_right, cam_up);
+                eval_sim_particle_quad(em, p, emit_world, &cam);
             let mut p_col = compute_particle_tint_rgba(
                 &em.desc,
                 em.pool.parent_tint(&em.desc, em.tint_rgba, Some(p)),

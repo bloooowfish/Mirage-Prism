@@ -1,5 +1,5 @@
 use crate::editor::designs::PlacementTarget;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use glam::Vec3;
 use windows::Win32::Foundation::HWND;
@@ -11,7 +11,7 @@ use crate::editor::EditorSession;
 use crate::editor::command::{EditOp, MergeKey, ObjectFlagsPatch};
 use crate::editor::delta::SceneDelta;
 use crate::editor::designs::build_design_from_objects;
-use crate::editor::document::{PlacedObject, PresetDocument, PresetId};
+use crate::editor::document::{PlacedObject, PresetDocument, PresetId, group_subtree_ids};
 use crate::editor::interchange::{
     build_shopping_list, export_shopping_csv_for_lang, export_shopping_markdown_for_lang,
 };
@@ -29,7 +29,7 @@ use crate::ui::{UiOverlay, WindowCommand};
 use crate::window::arbitration::{ArbitrationEvent, GhostState};
 use crate::window::drag::DragState;
 use crate::window::file_dialog::{
-    FileFilter, open_file_dialog, pick_folder_dialog, save_file_dialog,
+    FileFilter, open_file_dialog, open_files_dialog, pick_folder_dialog, save_file_dialog,
 };
 
 pub(in crate::window) struct CommandDispatchEnv<'a> {
@@ -124,6 +124,7 @@ impl EditorRuntime {
                 self.handle_workspace_and_catalog_cmd(cmd, env);
             }
             EditorUiCommand::SaveCustomDesign { .. }
+            | EditorUiCommand::ImportCustomDesigns
             | EditorUiCommand::OverwriteCustomDesign(_)
             | EditorUiCommand::RenameCustomDesign { .. }
             | EditorUiCommand::DeleteCustomDesign(_)
@@ -652,9 +653,15 @@ impl EditorRuntime {
         let now_ms = now_unix.saturating_mul(1000);
         match cmd {
             EditorUiCommand::SaveCustomDesign { name } => self.save_custom_design(name, now_ms),
+            EditorUiCommand::ImportCustomDesigns => self.import_custom_designs(now_ms, env.hwnd),
             EditorUiCommand::OverwriteCustomDesign(id) => self.overwrite_custom_design(id, now_ms),
             EditorUiCommand::RenameCustomDesign { id, new_name } => {
-                match self.design_repo.rename(&id, &new_name, now_unix) {
+                match self.design_repo.rename_with_catalog(
+                    &id,
+                    &new_name,
+                    self.catalog.as_deref(),
+                    now_unix,
+                ) {
                     Ok(updated) => {
                         if let Some(armed) = self
                             .placement_target
@@ -697,6 +704,63 @@ impl EditorRuntime {
         }
     }
 
+    fn import_custom_designs(&mut self, now_ms: u64, hwnd: HWND) {
+        let lang = self.ui_state.ui_lang;
+        let Some(catalog) = self.catalog.as_deref() else {
+            self.show_warning_toast(lang.t("cmd.design_import_catalog_loading"));
+            return;
+        };
+        let filters = [FileFilter {
+            label: lang.t("cmd.design_import_filter"),
+            pattern: "*.json",
+        }];
+        let title = lang.t("cmd.design_import_title");
+        let paths = open_files_dialog(Some(hwnd), title, &filters, None);
+        if paths.is_empty() {
+            return;
+        }
+        let mut imported = 0usize;
+        let mut failed = 0usize;
+        let mut last_design = None;
+        for path in &paths {
+            match self.design_repo.import_design_file(path, catalog, now_ms) {
+                Ok(design) => {
+                    imported += 1;
+                    last_design = Some(design);
+                }
+                Err(err) => {
+                    failed += 1;
+                    crate::logging::report_input_error("custom_design_import", &err);
+                }
+            }
+        }
+        if imported > 0 {
+            self.refresh_designs();
+        }
+        if imported == 1
+            && failed == 0
+            && let Some(design) = last_design
+        {
+            let count = design.items.len().to_string();
+            self.show_toast(lang.tf(
+                "cmd.design_imported_one",
+                &[("name", &design.name), ("count", &count)],
+            ));
+        } else if imported > 0 && failed == 0 {
+            let count = imported.to_string();
+            self.show_toast(lang.tf("cmd.design_imported_many", &[("count", &count)]));
+        } else if imported > 0 {
+            let imp_str = imported.to_string();
+            let fail_str = failed.to_string();
+            self.show_warning_toast(lang.tf(
+                "cmd.design_imported_partial",
+                &[("imported", &imp_str), ("failed", &fail_str)],
+            ));
+        } else {
+            self.show_warning_toast(lang.t("cmd.design_import_failed"));
+        }
+    }
+
     fn save_custom_design(&mut self, name: String, now_ms: u64) {
         let lang = self.ui_state.ui_lang;
         let objects = self.selected_objects_in_scope();
@@ -736,10 +800,13 @@ impl EditorRuntime {
             self.show_toast(lang.t("cmd.design_select_to_overwrite"));
             return;
         }
-        match self
-            .design_repo
-            .overwrite_items(&id, self.session.active_scope(), &objects, now_ms)
-        {
+        match self.design_repo.overwrite_items_with_catalog(
+            &id,
+            self.session.active_scope(),
+            &objects,
+            self.catalog.as_deref(),
+            now_ms,
+        ) {
             Ok(updated) => {
                 if self
                     .placement_target
@@ -767,7 +834,10 @@ impl EditorRuntime {
 
     fn arm_design_ghost(&mut self, id: PresetId, env: &mut CommandDispatchEnv<'_>) {
         let lang = self.ui_state.ui_lang;
-        match self.design_repo.load(&id) {
+        match self
+            .design_repo
+            .load_with_catalog(&id, self.catalog.as_deref())
+        {
             Ok(design) => {
                 let scope = self.session.active_scope();
                 if let Err(err) = design.require_scope(scope).and_then(|()| {
@@ -1388,24 +1458,8 @@ impl EditorRuntime {
                 }
             }
             EditorUiCommand::UnhideAll => {
-                let patches: Vec<ObjectFlagsPatch> = self
-                    .session
-                    .document
-                    .scope_objects(scope)
-                    .iter()
-                    .filter(|o| o.hidden)
-                    .map(|o| ObjectFlagsPatch {
-                        id: o.id,
-                        locked: None,
-                        hidden: Some(false),
-                        vfx_disabled: None,
-                        label: None,
-                        group_id: None,
-                    })
-                    .collect();
-                if !patches.is_empty() {
-                    self.apply_object_flag_patches(patches, "Unhide all", None, false, env);
-                }
+                let ops = build_unhide_all_ops(&self.session.document, scope);
+                self.execute_flag_and_group_ops(ops, "Unhide all", None, false, env);
             }
             _ => {}
         }
@@ -1445,6 +1499,23 @@ impl EditorRuntime {
         env: &mut CommandDispatchEnv<'_>,
     ) {
         let scope = self.session.active_scope();
+        let mut ops = sync_group_hidden_ops(&self.session.document, scope, &entries);
+        ops.insert(0, EditOp::SetEditorFlags { scope, entries });
+        self.execute_flag_and_group_ops(ops, label, merge_key, prune_selection, env);
+    }
+
+    fn execute_flag_and_group_ops(
+        &mut self,
+        ops: Vec<EditOp>,
+        label: &str,
+        merge_key: Option<MergeKey>,
+        prune_selection: bool,
+        env: &mut CommandDispatchEnv<'_>,
+    ) {
+        if ops.is_empty() {
+            return;
+        }
+        let scope = self.session.active_scope();
         let now_ms = self.now_ms();
         self.edit_scene(env.renderer, env.assets, env.options, |session| {
             let deltas = session.history.execute(
@@ -1453,10 +1524,11 @@ impl EditorRuntime {
                 label,
                 merge_key,
                 now_ms,
-                vec![EditOp::SetEditorFlags { scope, entries }],
+                ops,
             )?;
             if prune_selection {
                 session.selection.prune(&session.document, scope);
+                session.history.set_last_selection_after(&session.selection);
             }
             Ok(deltas)
         });
@@ -1501,55 +1573,12 @@ impl EditorRuntime {
         &mut self,
         gid: GroupId,
         hidden: bool,
-        now_ms: u64,
+        _now_ms: u64,
         env: &mut CommandDispatchEnv<'_>,
     ) {
         let scope = self.session.active_scope();
-        let Some(mut group) = self
-            .session
-            .document
-            .scope_groups(scope)
-            .iter()
-            .find(|g| g.id == gid)
-            .cloned()
-        else {
-            return;
-        };
-        group.hidden = hidden;
-        let patches: Vec<ObjectFlagsPatch> = self
-            .session
-            .document
-            .scope_objects(scope)
-            .iter()
-            .filter(|o| o.group_id == Some(gid))
-            .map(|o| ObjectFlagsPatch {
-                id: o.id,
-                locked: None,
-                hidden: Some(hidden),
-                vfx_disabled: None,
-                label: None,
-                group_id: None,
-            })
-            .collect();
-        let mut ops = vec![EditOp::UpsertGroup { scope, group }];
-        if !patches.is_empty() {
-            ops.push(EditOp::SetEditorFlags {
-                scope,
-                entries: patches,
-            });
-        }
-        self.edit_scene(env.renderer, env.assets, env.options, |session| {
-            let deltas = session.history.execute(
-                &mut session.document,
-                &session.selection,
-                "Toggle group visibility",
-                None,
-                now_ms,
-                ops,
-            )?;
-            session.selection.prune(&session.document, scope);
-            Ok(deltas)
-        });
+        let ops = build_toggle_group_hidden_ops(&self.session.document, scope, gid, hidden);
+        self.execute_flag_and_group_ops(ops, "Toggle group visibility", None, true, env);
     }
 
     fn toggle_group_locked(&mut self, gid: GroupId, locked: bool, now_ms: u64) {
@@ -2159,6 +2188,136 @@ fn build_flag_patches(
         .collect()
 }
 
+fn sync_group_hidden_ops(
+    doc: &PresetDocument,
+    scope: ZoneScope,
+    patches: &[ObjectFlagsPatch],
+) -> Vec<EditOp> {
+    let patched_hidden: HashMap<ObjectId, bool> = patches
+        .iter()
+        .filter_map(|p| p.hidden.map(|h| (p.id, h)))
+        .collect();
+    if patched_hidden.is_empty() {
+        return Vec::new();
+    }
+    let groups = doc.scope_groups(scope);
+    let objects = doc.scope_objects(scope);
+    let mut touched_direct_groups = HashSet::new();
+    for obj in objects {
+        if patched_hidden.contains_key(&obj.id)
+            && let Some(gid) = obj.group_id
+        {
+            touched_direct_groups.insert(gid);
+        }
+    }
+    let mut ops = Vec::new();
+    for group in groups {
+        let subtree = group_subtree_ids(groups, group.id);
+        if subtree.is_disjoint(&touched_direct_groups) {
+            continue;
+        }
+        let mut member_count = 0usize;
+        let mut all_hidden = true;
+        for obj in objects {
+            if obj.group_id.is_some_and(|gid| subtree.contains(&gid)) {
+                member_count += 1;
+                let post_hidden = patched_hidden.get(&obj.id).copied().unwrap_or(obj.hidden);
+                if !post_hidden {
+                    all_hidden = false;
+                }
+            }
+        }
+        if member_count > 0 && group.hidden != all_hidden {
+            let mut next = group.clone();
+            next.hidden = all_hidden;
+            ops.push(EditOp::UpsertGroup { scope, group: next });
+        }
+    }
+    ops
+}
+
+fn build_toggle_group_hidden_ops(
+    doc: &PresetDocument,
+    scope: ZoneScope,
+    gid: GroupId,
+    hidden: bool,
+) -> Vec<EditOp> {
+    let groups = doc.scope_groups(scope);
+    if !groups.iter().any(|g| g.id == gid) {
+        return Vec::new();
+    }
+    let subtree = group_subtree_ids(groups, gid);
+    let patches: Vec<ObjectFlagsPatch> = doc
+        .scope_objects(scope)
+        .iter()
+        .filter(|o| o.group_id.is_some_and(|g| subtree.contains(&g)) && o.hidden != hidden)
+        .map(|o| ObjectFlagsPatch {
+            id: o.id,
+            locked: None,
+            hidden: Some(hidden),
+            vfx_disabled: None,
+            label: None,
+            group_id: None,
+        })
+        .collect();
+
+    let mut ops = Vec::new();
+    let mut updated_ids = HashSet::new();
+    for g in groups {
+        if subtree.contains(&g.id) && g.hidden != hidden {
+            let mut next = g.clone();
+            next.hidden = hidden;
+            updated_ids.insert(next.id);
+            ops.push(EditOp::UpsertGroup { scope, group: next });
+        }
+    }
+    for op in sync_group_hidden_ops(doc, scope, &patches) {
+        if let EditOp::UpsertGroup { group, .. } = &op
+            && updated_ids.insert(group.id)
+        {
+            ops.push(op);
+        }
+    }
+    if !patches.is_empty() {
+        ops.push(EditOp::SetEditorFlags {
+            scope,
+            entries: patches,
+        });
+    }
+    ops
+}
+
+fn build_unhide_all_ops(doc: &PresetDocument, scope: ZoneScope) -> Vec<EditOp> {
+    let mut ops = Vec::new();
+    let patches: Vec<ObjectFlagsPatch> = doc
+        .scope_objects(scope)
+        .iter()
+        .filter(|o| o.hidden)
+        .map(|o| ObjectFlagsPatch {
+            id: o.id,
+            locked: None,
+            hidden: Some(false),
+            vfx_disabled: None,
+            label: None,
+            group_id: None,
+        })
+        .collect();
+    if !patches.is_empty() {
+        ops.push(EditOp::SetEditorFlags {
+            scope,
+            entries: patches,
+        });
+    }
+    for g in doc.scope_groups(scope) {
+        if g.hidden {
+            let mut next = g.clone();
+            next.hidden = false;
+            ops.push(EditOp::UpsertGroup { scope, group: next });
+        }
+    }
+    ops
+}
+
 fn partition_delete_targets(
     doc: &PresetDocument,
     scope: ZoneScope,
@@ -2461,5 +2620,167 @@ mod tests {
             trash_emptied_toast(UiLanguage::Ja, 2),
             "ゴミ箱を空にしました (2件削除)"
         );
+    }
+
+    fn setup_group_hidden_test_session() -> (EditorSession, ObjectId, ObjectId, GroupId, ZoneScope)
+    {
+        use crate::editor::selection::SelectionMode;
+
+        let doc = PresetDocument::new_blank(
+            PresetId::new("grp_hide_test").expect("valid id"),
+            "Group Hide Test".to_owned(),
+            HouseSize::Medium,
+            HousingDistrict::Mist,
+            0,
+        );
+        let mut session = EditorSession::new(doc);
+        let (a1, _) = session
+            .spawn_object(1, 101, Transform3D::default(), 1)
+            .unwrap();
+        let (a2, _) = session
+            .spawn_object(2, 102, Transform3D::default(), 2)
+            .unwrap();
+        session.select(&[a1, a2], SelectionMode::Replace, true);
+        let gid = session
+            .group_selected("Group A".into(), 3)
+            .unwrap()
+            .unwrap();
+        let scope = session.active_scope();
+        (session, a1, a2, gid, scope)
+    }
+
+    #[test]
+    fn group_hidden_toggle_and_unhide_all_round_trip() {
+        let (mut session, a1, a2, gid, scope) = setup_group_hidden_test_session();
+
+        // 1. Toggle group hidden ON -> group + members hidden + 2 SetHidden deltas; Undo restores.
+        let hide_ops = build_toggle_group_hidden_ops(&session.document, scope, gid, true);
+        let deltas = session
+            .history
+            .execute(
+                &mut session.document,
+                &session.selection,
+                "Toggle group visibility",
+                None,
+                10,
+                hide_ops,
+            )
+            .unwrap();
+        session.selection.prune(&session.document, scope);
+        assert!(session.document.interior.groups[0].hidden);
+        assert!(session.document.interior.furniture.iter().all(|o| o.hidden));
+        assert!(session.selection.is_empty());
+        assert_eq!(
+            deltas,
+            vec![
+                SceneDelta::SetHidden {
+                    scope,
+                    id: a1,
+                    hidden: true,
+                },
+                SceneDelta::SetHidden {
+                    scope,
+                    id: a2,
+                    hidden: true,
+                },
+            ]
+        );
+        session.undo().unwrap();
+        assert!(!session.document.interior.groups[0].hidden);
+        assert!(
+            session
+                .document
+                .interior
+                .furniture
+                .iter()
+                .all(|o| !o.hidden)
+        );
+
+        // 2. Toggle group hidden ON again, then UnhideAll resets both members and group.hidden.
+        let hide_ops = build_toggle_group_hidden_ops(&session.document, scope, gid, true);
+        session
+            .history
+            .execute(
+                &mut session.document,
+                &session.selection,
+                "Toggle group visibility",
+                None,
+                11,
+                hide_ops,
+            )
+            .unwrap();
+        let unhide_ops = build_unhide_all_ops(&session.document, scope);
+        session
+            .history
+            .execute(
+                &mut session.document,
+                &session.selection,
+                "Unhide all",
+                None,
+                12,
+                unhide_ops,
+            )
+            .unwrap();
+        assert!(!session.document.interior.groups[0].hidden);
+        assert!(
+            session
+                .document
+                .interior
+                .furniture
+                .iter()
+                .all(|o| !o.hidden)
+        );
+    }
+
+    #[test]
+    fn group_hidden_syncs_with_object_visibility_toggles() {
+        let (mut session, a1, a2, _gid, scope) = setup_group_hidden_test_session();
+
+        // Hiding all members via SetObjectsHidden sets group.hidden = true; showing one clears it.
+        let hide_all_patches =
+            build_flag_patches(&session.document, scope, &[a1, a2], Some(true), None, None);
+        let mut ops = sync_group_hidden_ops(&session.document, scope, &hide_all_patches);
+        ops.insert(
+            0,
+            EditOp::SetEditorFlags {
+                scope,
+                entries: hide_all_patches,
+            },
+        );
+        session
+            .history
+            .execute(
+                &mut session.document,
+                &session.selection,
+                "Hide items",
+                None,
+                13,
+                ops,
+            )
+            .unwrap();
+        assert!(session.document.interior.groups[0].hidden);
+
+        let show_one_patches =
+            build_flag_patches(&session.document, scope, &[a1], Some(false), None, None);
+        let mut ops = sync_group_hidden_ops(&session.document, scope, &show_one_patches);
+        ops.insert(
+            0,
+            EditOp::SetEditorFlags {
+                scope,
+                entries: show_one_patches,
+            },
+        );
+        session
+            .history
+            .execute(
+                &mut session.document,
+                &session.selection,
+                "Toggle visibility",
+                None,
+                14,
+                ops,
+            )
+            .unwrap();
+        assert!(!session.document.interior.groups[0].hidden);
     }
 }

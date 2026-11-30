@@ -36,6 +36,22 @@ impl EmitTransform {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct TimelineRoot {
+    pub(super) emit_idx: usize,
+    pub(super) binder: Option<usize>,
+    pub(super) timeline_mask: u32,
+    pub(super) start_frame: i32,
+    pub(super) end_frame: Option<i32>,
+}
+
+#[derive(Clone)]
+struct ParentSpawnDriver {
+    emit: AvfxEmitterParams,
+    count: u8,
+    create_prob: f32,
+}
+
 #[derive(Clone)]
 struct Parent {
     colors: Vec<ParentColorSource>,
@@ -44,6 +60,10 @@ struct Parent {
     life: Option<f32>,
     variation: u32,
     binder: Option<usize>,
+    timeline_mask: u32,
+    timeline_start_frame: f32,
+    timeline_end_frame: Option<f32>,
+    spawn_driver: Option<ParentSpawnDriver>,
 }
 
 impl Parent {
@@ -92,24 +112,45 @@ impl Resolver<'_> {
             instance.emit_offset = e.static_tf.pos;
             instance.emit_rot = e.static_tf.rot;
             instance.emit_scale = e.static_tf.scale;
-            instance.emit = e.params.clone();
             instance.parent_colors = parent.colors_for(&e.params, link.color_inheritance);
-            instance.emit.start_frame = parent.start + link.start_frame;
-            instance.emit.create_prob = link.create_prob;
             instance.emit_override_life = link.override_life.or(parent.life);
             instance.emit_override_variation = if link.override_life.is_some() {
                 link.override_variation
             } else {
                 parent.variation
             };
-            instance.spawn_on_start = link.spawn_on_start;
             instance.initial_age_frames = link.start_frame;
-            instance.emit_count = link.count;
             instance.binder_index = parent.binder;
             instance.binder_offset = parent
                 .binder
                 .and_then(|i| self.binders.get(i))
                 .map_or([0.0; 3], |b| b.position);
+            instance.timeline_mask = parent.timeline_mask;
+            let eff_life = instance.emit_override_life.unwrap_or(def.life_frames);
+            let non_looping_finite =
+                eff_life >= 0.0 && def.loop_end_frames <= def.loop_start_frames;
+            // Flatten continuous parent emitter -> immediate finite child emitter burst chains
+            // (e.g. Message Book Stand sparkles) so the simulation keeps re-spawning them.
+            if let Some(driver) = parent
+                .spawn_driver
+                .as_ref()
+                .filter(|_| link.spawn_on_start && def.simple.is_none() && non_looping_finite)
+            {
+                instance.emit = driver.emit.clone();
+                instance.emit.start_frame = parent.start + link.start_frame;
+                instance.emit.create_prob =
+                    (driver.create_prob * link.create_prob / 100.0).clamp(0.0, 100.0);
+                instance.spawn_on_start = false;
+                instance.emit_count = driver.count.saturating_mul(link.count.max(1));
+            } else {
+                instance.emit = e.params.clone();
+                instance.emit.start_frame = parent.start + link.start_frame;
+                instance.emit.create_prob = link.create_prob;
+                instance.spawn_on_start = link.spawn_on_start;
+                instance.emit_count = link.count;
+            }
+            instance.emit.timeline_start_frame = parent.timeline_start_frame;
+            instance.emit.timeline_end_frame = parent.timeline_end_frame;
             if self.first[link.target_idx].is_none() {
                 self.first[link.target_idx] = Some(instance);
             } else {
@@ -117,11 +158,21 @@ impl Resolver<'_> {
             }
         }
         let world = parent.world * e.static_tf.matrix();
+        let parent_continuous = !e.params.create_interval.keys.is_empty();
         for link in e
             .emit_links
             .iter()
             .filter(|l| l.enabled && l.target_idx < self.emits.len())
         {
+            let spawn_driver = if parent_continuous && !link.spawn_on_start {
+                Some(ParentSpawnDriver {
+                    emit: e.params.clone(),
+                    count: link.count.max(1),
+                    create_prob: link.create_prob,
+                })
+            } else {
+                parent.spawn_driver.clone()
+            };
             self.walk(
                 link.target_idx,
                 Parent {
@@ -135,6 +186,10 @@ impl Resolver<'_> {
                         parent.variation
                     },
                     binder: parent.binder,
+                    timeline_mask: parent.timeline_mask,
+                    timeline_start_frame: parent.timeline_start_frame,
+                    timeline_end_frame: parent.timeline_end_frame,
+                    spawn_driver,
                 },
                 path,
             );
@@ -148,7 +203,7 @@ impl Resolver<'_> {
 pub(super) fn resolve_particle_instances(
     definitions: &[Option<AvfxParticleDesc>],
     emits: &[ParsedEmit],
-    timeline_roots: &[(usize, Option<usize>)],
+    timeline_roots: &[TimelineRoot],
     binders: &[AvfxBinder],
 ) -> Vec<AvfxParticleDesc> {
     let mut is_child = vec![false; emits.len()];
@@ -167,8 +222,14 @@ pub(super) fn resolve_particle_instances(
     }
     let mut roots = timeline_roots.to_owned();
     for (node, child) in is_child.into_iter().enumerate() {
-        if !child && !roots.iter().any(|(i, _)| *i == node) {
-            roots.push((node, None));
+        if !child && !roots.iter().any(|r| r.emit_idx == node) {
+            roots.push(TimelineRoot {
+                emit_idx: node,
+                binder: None,
+                timeline_mask: 0,
+                start_frame: 0,
+                end_frame: None,
+            });
         }
     }
     roots.sort_unstable();
@@ -180,17 +241,21 @@ pub(super) fn resolve_particle_instances(
         first: vec![None; definitions.len()],
         extra: Vec::new(),
     };
-    for &(node, binder) in &roots {
-        if node < emits.len() {
+    for &root in &roots {
+        if root.emit_idx < emits.len() {
             resolver.walk(
-                node,
+                root.emit_idx,
                 Parent {
                     colors: Vec::new(),
                     world: Mat4::IDENTITY,
                     start: 0.,
                     life: None,
                     variation: 0,
-                    binder,
+                    binder: root.binder,
+                    timeline_mask: root.timeline_mask,
+                    timeline_start_frame: root.start_frame.max(0) as f32,
+                    timeline_end_frame: root.end_frame.map(|v| v as f32),
+                    spawn_driver: None,
                 },
                 &mut Vec::new(),
             );

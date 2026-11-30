@@ -123,6 +123,28 @@ impl SelectionState {
         }
     }
 
+    /// Returns the outermost valid ancestor group for `id`, or `None` if ungrouped.
+    pub fn root_group_of(doc: &PresetDocument, scope: ZoneScope, id: ObjectId) -> Option<GroupId> {
+        let obj = doc.scope_objects(scope).iter().find(|o| o.id == id)?;
+        let gid = obj.group_id?;
+        let groups = doc.scope_groups(scope);
+        groups.iter().any(|g| g.id == gid).then_some(())?;
+        let mut cur = gid;
+        for _ in 0..=groups.len() {
+            if let Some(parent) = groups
+                .iter()
+                .find(|g| g.id == cur)
+                .and_then(|g| g.parent_id)
+                && groups.iter().any(|g| g.id == parent)
+            {
+                cur = parent;
+            } else {
+                break;
+            }
+        }
+        Some(cur)
+    }
+
     /// Expands `seed` to include siblings in the same group (or root group) unless `drill_down` is true.
     pub fn expand_with_groups(
         doc: &PresetDocument,
@@ -134,27 +156,10 @@ impl SelectionState {
             return seed.to_vec();
         }
         let objects = doc.scope_objects(scope);
-        let groups = doc.scope_groups(scope);
-        let top_group = |mut gid: GroupId| -> GroupId {
-            let mut steps = 0usize;
-            while steps <= groups.len() {
-                if let Some(parent) = groups
-                    .iter()
-                    .find(|g| g.id == gid)
-                    .and_then(|g| g.parent_id)
-                {
-                    gid = parent;
-                    steps += 1;
-                } else {
-                    break;
-                }
-            }
-            gid
-        };
         let mut target_roots = HashSet::new();
         for &id in seed {
-            if let Some(gid) = objects.iter().find(|o| o.id == id).and_then(|o| o.group_id) {
-                target_roots.insert(top_group(gid));
+            if let Some(root) = Self::root_group_of(doc, scope, id) {
+                target_roots.insert(root);
             }
         }
         if target_roots.is_empty() {
@@ -163,9 +168,9 @@ impl SelectionState {
         let mut out = seed.to_vec();
         let mut seen: HashSet<ObjectId> = seed.iter().copied().collect();
         for obj in objects {
-            if let Some(gid) = obj.group_id
-                && target_roots.contains(&top_group(gid))
-                && !obj.hidden
+            if !obj.hidden
+                && let Some(root) = Self::root_group_of(doc, scope, obj.id)
+                && target_roots.contains(&root)
                 && seen.insert(obj.id)
             {
                 out.push(obj.id);
@@ -217,5 +222,64 @@ impl SelectionState {
             }
         }
         (editable, skipped_locked)
+    }
+}
+
+/// Summary of group memberships within an object selection.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SelectionGroupSummary {
+    /// Distinct existing `GroupId`s present among selected objects (in selection order).
+    pub selected_groups: Vec<GroupId>,
+    /// Number of selected objects belonging to an existing group.
+    pub grouped_count: usize,
+    /// Number of selected objects not belonging to any existing group.
+    pub ungrouped_count: usize,
+    /// True when at least one selected group still has unselected members remaining in `scope`.
+    pub is_partial_group_selection: bool,
+}
+
+impl SelectionGroupSummary {
+    /// Summarizes group memberships and partial-group selection state for `selected_ids`.
+    pub fn from_selection(
+        doc: &PresetDocument,
+        scope: ZoneScope,
+        selected_ids: &[ObjectId],
+    ) -> Self {
+        let objects = doc.scope_objects(scope);
+        let valid_groups: HashSet<GroupId> = doc.scope_groups(scope).iter().map(|g| g.id).collect();
+        let selected_set: HashSet<ObjectId> = selected_ids.iter().copied().collect();
+        let mut out = Self::default();
+        for &id in selected_ids {
+            let Some(obj) = objects.iter().find(|o| o.id == id) else {
+                continue;
+            };
+            if let Some(gid) = obj.group_id
+                && valid_groups.contains(&gid)
+            {
+                out.grouped_count += 1;
+                if !out.selected_groups.contains(&gid) {
+                    out.selected_groups.push(gid);
+                }
+            } else {
+                out.ungrouped_count += 1;
+            }
+        }
+        out.is_partial_group_selection = out.selected_groups.iter().any(|&gid| {
+            objects
+                .iter()
+                .any(|o| o.group_id == Some(gid) && !selected_set.contains(&o.id))
+        });
+        out
+    }
+
+    /// Returns true when grouping/merging the selection creates a new group or changes membership.
+    pub fn can_group(&self) -> bool {
+        self.grouped_count + self.ungrouped_count >= 2
+            && !(self.ungrouped_count == 0 && self.selected_groups.len() == 1)
+    }
+
+    /// Returns true when at least one selected object currently belongs to a group.
+    pub const fn can_ungroup(&self) -> bool {
+        self.grouped_count > 0
     }
 }

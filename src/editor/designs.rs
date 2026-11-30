@@ -1,15 +1,24 @@
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::UNIX_EPOCH;
 
 use anyhow::{Context, Result, anyhow, bail};
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 
+use crate::catalog::HousingCatalog;
 use crate::db::FurnitureObjectData;
 use crate::editor::document::{
     PlacedObject, PresetId, Transform3D, normalize_yaw, sanitize_finite,
+};
+use crate::editor::interchange::{decode_json_text_bytes, read_preset_json_file};
+use crate::editor::makeplace::{
+    decode_rmp_custom_design_value, is_rmp_custom_design_root, peek_rmp_custom_design_name,
 };
 use crate::scene::ids::ZoneScope;
 
@@ -255,10 +264,19 @@ impl DesignRepository {
     }
 
     pub fn list(&self, scope: Option<ZoneScope>) -> Vec<DesignSummary> {
+        self.list_with_catalog(scope, None)
+    }
+
+    pub fn list_with_catalog(
+        &self,
+        scope: Option<ZoneScope>,
+        catalog: Option<&HousingCatalog>,
+    ) -> Vec<DesignSummary> {
         let Ok(entries) = fs::read_dir(&self.root) else {
             return Vec::new();
         };
-        let mut out = Vec::new();
+        let mut native_paths = Vec::new();
+        let mut other_paths = Vec::new();
         for ent in entries.flatten() {
             let path = ent.path();
             if !path.is_file() {
@@ -270,9 +288,25 @@ impl DesignRepository {
             if !name.ends_with(DESIGN_EXT) || name.contains(".tmp.") {
                 continue;
             }
-            let Ok(design) = read_and_validate_design(&path) else {
+            let is_native_name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|stem| PresetId::new(stem).is_ok());
+            if is_native_name {
+                native_paths.push(path);
+            } else {
+                other_paths.push(path);
+            }
+        }
+        let mut seen_ids = HashSet::new();
+        let mut out = Vec::new();
+        for path in native_paths.into_iter().chain(other_paths) {
+            let Ok(design) = read_and_validate_design(&path, catalog) else {
                 continue;
             };
+            if !seen_ids.insert(design.id.clone()) {
+                continue;
+            }
             if scope.is_none_or(|s| design.scope == s) {
                 out.push(design.summary());
             }
@@ -286,10 +320,49 @@ impl DesignRepository {
         out
     }
 
-    pub fn load(&self, id: &PresetId) -> Result<CustomDesign> {
+    fn resolve_design_path(&self, id: &PresetId) -> Result<PathBuf> {
         PresetId::new(id.as_str())?;
-        let path = self.design_path(id);
-        read_and_validate_design(&path)
+        let native = self.design_path(id);
+        if native.exists() {
+            return Ok(native);
+        }
+        if let Ok(entries) = fs::read_dir(&self.root) {
+            for ent in entries.flatten() {
+                let path = ent.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if !name.ends_with(DESIGN_EXT) || name.contains(".tmp.") {
+                    continue;
+                }
+                let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+                if deterministic_rmp_design_id(stem) == *id
+                    && let Ok(raw) = fs::read(&path)
+                    && let Ok(text) = decode_json_text_bytes(&raw)
+                    && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text)
+                    && is_rmp_custom_design_root(&map)
+                {
+                    return Ok(path);
+                }
+            }
+        }
+        Ok(native)
+    }
+
+    pub fn load(&self, id: &PresetId) -> Result<CustomDesign> {
+        self.load_with_catalog(id, None)
+    }
+
+    pub fn load_with_catalog(
+        &self,
+        id: &PresetId,
+        catalog: Option<&HousingCatalog>,
+    ) -> Result<CustomDesign> {
+        let path = self.resolve_design_path(id)?;
+        read_and_validate_design(&path, catalog)
     }
 
     pub fn save(&self, design: &CustomDesign) -> Result<PathBuf> {
@@ -301,14 +374,28 @@ impl DesignRepository {
     }
 
     pub fn rename(&self, id: &PresetId, new_name: &str, now_unix: u64) -> Result<CustomDesign> {
+        self.rename_with_catalog(id, new_name, None, now_unix)
+    }
+
+    pub fn rename_with_catalog(
+        &self,
+        id: &PresetId,
+        new_name: &str,
+        catalog: Option<&HousingCatalog>,
+        now_unix: u64,
+    ) -> Result<CustomDesign> {
         let trimmed = new_name.trim();
         if trimmed.is_empty() {
             bail!("Custom design name cannot be empty");
         }
-        let mut design = self.load(id)?;
+        let source_path = self.resolve_design_path(id)?;
+        let mut design = read_and_validate_design(&source_path, catalog)?;
         design.name = trimmed.to_owned();
         design.updated_at_unix = now_unix;
-        self.save(&design)?;
+        let saved_path = self.save(&design)?;
+        if source_path != saved_path {
+            let _ = fs::remove_file(&source_path);
+        }
         Ok(design)
     }
 
@@ -319,18 +406,32 @@ impl DesignRepository {
         objects: &[PlacedObject],
         now_ms: u64,
     ) -> Result<CustomDesign> {
-        let existing = self.load(id)?;
+        self.overwrite_items_with_catalog(id, scope, objects, None, now_ms)
+    }
+
+    pub fn overwrite_items_with_catalog(
+        &self,
+        id: &PresetId,
+        scope: ZoneScope,
+        objects: &[PlacedObject],
+        catalog: Option<&HousingCatalog>,
+        now_ms: u64,
+    ) -> Result<CustomDesign> {
+        let source_path = self.resolve_design_path(id)?;
+        let existing = read_and_validate_design(&source_path, catalog)?;
         existing.require_scope(scope)?;
         let mut updated =
             build_design_from_objects(existing.id, existing.name, existing.scope, objects, now_ms)?;
         updated.created_at_unix = existing.created_at_unix;
-        self.save(&updated)?;
+        let saved_path = self.save(&updated)?;
+        if source_path != saved_path {
+            let _ = fs::remove_file(&source_path);
+        }
         Ok(updated)
     }
 
     pub fn delete(&self, id: &PresetId) -> Result<()> {
-        PresetId::new(id.as_str())?;
-        let path = self.design_path(id);
+        let path = self.resolve_design_path(id)?;
         fs::remove_file(&path).with_context(|| {
             format!(
                 "Deleting custom design '{}' at {}",
@@ -338,6 +439,47 @@ impl DesignRepository {
                 path.display()
             )
         })
+    }
+
+    pub fn import_design_file(
+        &self,
+        src_path: &Path,
+        catalog: &HousingCatalog,
+        now_ms: u64,
+    ) -> Result<CustomDesign> {
+        let raw = read_preset_json_file(src_path)?;
+        let root: Value = serde_json::from_str(&raw)
+            .with_context(|| format!("Parsing custom design JSON {}", src_path.display()))?;
+        let obj = root.as_object().with_context(|| {
+            format!(
+                "Custom design root must be an object: {}",
+                src_path.display()
+            )
+        })?;
+        let fallback_stem = src_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("design");
+
+        let design = if is_rmp_custom_design_root(obj) {
+            let name = peek_rmp_custom_design_name(&root, fallback_stem);
+            let id = self.allocate_unique_id(&name);
+            decode_rmp_custom_design_value(&root, id, fallback_stem, now_ms, catalog)?
+        } else if obj.contains_key("schema_version") && obj.contains_key("items") {
+            let mut parsed: CustomDesign = serde_json::from_value(root)
+                .with_context(|| format!("Parsing custom design {}", src_path.display()))?;
+            parsed.id = self.allocate_unique_id(&parsed.name);
+            parsed.updated_at_unix = now_ms / 1000;
+            parsed.validate_and_sanitize()?;
+            parsed
+        } else {
+            bail!(
+                "Unsupported custom design schema in {} (expected ReMakePlace Custom JSON or Mirage Prism Design JSON)",
+                src_path.display()
+            );
+        };
+        self.save(&design)?;
+        Ok(design)
     }
 
     fn design_path(&self, id: &PresetId) -> PathBuf {
@@ -358,10 +500,47 @@ fn validate_design_header(schema_version: u32, id: &PresetId, item_count: usize)
     Ok(())
 }
 
-fn read_and_validate_design(path: &Path) -> Result<CustomDesign> {
+pub(crate) fn deterministic_rmp_design_id(file_stem: &str) -> PresetId {
+    if let Ok(exact) = PresetId::new(file_stem) {
+        return exact;
+    }
+    let digest = Sha256::digest(file_stem.as_bytes());
+    let mut hash8 = String::with_capacity(8);
+    for b in &digest[..4] {
+        hash8.push_str(&format!("{b:02x}"));
+    }
+    PresetId::from_name_slug(file_stem, Some(&hash8))
+}
+
+fn file_mtime_unix(path: &Path) -> u64 {
+    fs::metadata(path)
+        .ok()
+        .and_then(|meta| meta.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn read_and_validate_design(path: &Path, catalog: Option<&HousingCatalog>) -> Result<CustomDesign> {
     let raw =
         fs::read(path).with_context(|| format!("Reading custom design {}", path.display()))?;
-    let mut design: CustomDesign = serde_json::from_slice(&raw)
+    let text = decode_json_text_bytes(&raw)
+        .with_context(|| format!("Decoding custom design {}", path.display()))?;
+    let root: Value = serde_json::from_str(&text)
+        .with_context(|| format!("Parsing custom design {}", path.display()))?;
+    if root.as_object().is_some_and(is_rmp_custom_design_root) {
+        let Some(cat) = catalog else {
+            bail!("Housing catalog is required to load ReMakePlace custom design");
+        };
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("design");
+        let id = deterministic_rmp_design_id(stem);
+        let now_ms = file_mtime_unix(path).saturating_mul(1000);
+        return decode_rmp_custom_design_value(&root, id, stem, now_ms, cat);
+    }
+    let mut design: CustomDesign = serde_json::from_value(root)
         .with_context(|| format!("Parsing custom design {}", path.display()))?;
     design.validate_and_sanitize()?;
     anyhow::ensure!(

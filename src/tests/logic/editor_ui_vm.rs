@@ -46,9 +46,9 @@ use crate::ui::editor::floating_hud::{FloatingHudRects, draw_floating_hud_measur
 use crate::ui::editor::icons::{IconKind, paint_icon, role_icon_kind};
 use crate::ui::editor::options_modal::{OptionsDisplayInfo, OptionsModalArgs, draw_options_modal};
 use crate::ui::editor::outliner_drawer::{
-    OUTLINER_ROW_SPACING_Y, OutlinerLayoutRects, OutlinerRow, RowActionTarget, build_outliner_rows,
-    compute_row_action_target, draw_group_row, draw_object_row, draw_outliner_drawer_measured,
-    outliner_row_height, sort_object_indices_with,
+    GroupRowMeta, OUTLINER_ROW_SPACING_Y, OutlinerLayoutRects, OutlinerRow, RowActionTarget,
+    build_outliner_rows, compute_row_action_target, draw_group_row, draw_object_row,
+    draw_outliner_drawer_measured, outliner_row_height, sort_object_indices_with,
 };
 use crate::ui::editor::ui_prefs::{
     MAX_FAVORITE_FURNITURE, MAX_FAVORITE_STAINS, UiPreferences, load_ui_prefs, prefs_path,
@@ -654,6 +654,7 @@ fn mock_furniture_entry(catalog_id: u16, name: &str) -> FurnitureEntry {
         has_sgb_light: false,
         has_lightshaft: false,
         has_vfx: false,
+        sgb_switch: Default::default(),
         special: SpecialBehavior::None,
         pile_limit_id: 0,
         dye_count: 1,
@@ -897,21 +898,19 @@ fn virtualized_row_heights_match_show_rows_stride() {
                     measured[1] = ui
                         .scope(|ui| {
                             ui.spacing_mut().item_spacing.y = OUTLINER_ROW_SPACING_Y;
-                            draw_group_row(
-                                ui,
-                                &group,
-                                &[id1],
-                                px,
-                                UiLanguage::Ko,
-                                &data,
-                                &mut cmds,
-                            );
+                            let group_meta = GroupRowMeta {
+                                group: &group,
+                                member_ids: &[id1],
+                                total_members: 1,
+                                all_hidden: false,
+                            };
+                            draw_group_row(ui, &group_meta, None, &mut ui_state, &data, &mut cmds);
                             for _ in 1..rows {
                                 draw_object_row(
                                     ui,
                                     &obj1,
                                     true,
-                                    &[id1],
+                                    None,
                                     &mut ui_state,
                                     &mut data,
                                     &mut cmds,
@@ -3269,6 +3268,102 @@ fn designs_drawer_crud_ui_zero_clip() {
             }
         }
     }
+}
+
+#[test]
+fn designs_drawer_import_button_emits_command_even_without_selection() {
+    use crate::ui::editor::designs_drawer::draw_designs_drawer;
+
+    let (_tmp, repo, mut session) = setup_test_session("designs_import_btn");
+    session.selection.clear();
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let fonts = build_ui_font_definitions();
+    let ctx = egui::Context::default();
+    ctx.set_fonts(fonts);
+    let mut ui_state = EditorUiState::new();
+    ui_state.ui_lang = UiLanguage::Ko;
+    ui_state.set_font_size_px(14.0);
+    let container = Rect::from_min_size(Pos2::ZERO, Vec2::new(760.0, 260.0));
+
+    let run_once = |ui_st: &mut EditorUiState,
+                    atl: &mut IconAtlasCache,
+                    events: Vec<egui::Event>|
+     -> Vec<EditorUiCommand> {
+        let mut cmds = Vec::new();
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(container),
+                events,
+                ..Default::default()
+            },
+            |egui_ctx| {
+                crate::ui::apply_editor_visuals(egui_ctx);
+                apply_font_size_to_context(egui_ctx, 14.0);
+                let mut data = EditorUiContext {
+                    session: &session,
+                    repo: &repo,
+                    designs: &[],
+                    placement_hint: None,
+                    catalog: None,
+                    catalog_state: &catalog_state,
+                    icon_atlas: atl,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: 1,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Select,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings::default(),
+                    active_ghost: None,
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    validation: None,
+                    show_validation_highlights: true,
+                    auto_attach_wall_mounted: true,
+                    dpi_scale: 1.0,
+                    status_toast: None,
+                    gizmo_overlay: None,
+                };
+                egui::CentralPanel::default().show(egui_ctx, |ui| {
+                    draw_designs_drawer(ui, ui_st, &mut data, &mut cmds);
+                });
+            },
+        );
+        cmds
+    };
+
+    let _ = run_once(&mut ui_state, &mut atlas, Vec::new());
+    let y = 18.0;
+    let mut emitted = false;
+    let mut x = 220.0;
+    while x < 700.0 {
+        let pos = Pos2::new(x, y);
+        let cmds = run_once(
+            &mut ui_state,
+            &mut atlas,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        if cmds.contains(&EditorUiCommand::ImportCustomDesigns) {
+            emitted = true;
+            break;
+        }
+        x += 12.0;
+    }
+    assert!(emitted, "expected ImportCustomDesigns click emission");
 }
 
 const fn expect_ui_text(
@@ -5929,7 +6024,7 @@ fn outliner_d4_hover_buttons_emit_batch_and_single_commands() {
                         ui,
                         &objs[0],
                         false,
-                        &[id1, id2, id3],
+                        None,
                         &mut ui_state,
                         &mut data,
                         &mut cmds,
@@ -5938,7 +6033,7 @@ fn outliner_d4_hover_buttons_emit_batch_and_single_commands() {
                         ui,
                         &objs[2],
                         false,
-                        &[id1, id2, id3],
+                        None,
                         &mut ui_state,
                         &mut data,
                         &mut cmds,
@@ -7500,4 +7595,779 @@ fn quick_no_assets_camera_move_speed_slider_steps_by_one() {
         visited, expected,
         "dragging move speed slider must visit every 1.0 integer step from 1 to 40"
     );
+}
+
+#[test]
+fn interactive_switch_toggle_uses_alt_state_and_one_slot_trigger() {
+    use crate::catalog::types::{SgbSwitchSpec, SpecialBehavior, SwitchPolarity};
+    use crate::ui::editor::inspector_panel::{
+        binary_switch_button_state, next_binary_switch_state,
+    };
+
+    let off_to_on = SgbSwitchSpec {
+        alt_count: 1,
+        alt_states: [2, 0, 0, 0, 0, 0, 0, 0],
+        polarity: SwitchPolarity::OffToOn,
+    };
+    assert_eq!(next_binary_switch_state(0, off_to_on), 2);
+    assert_eq!(next_binary_switch_state(2, off_to_on), 0);
+    assert_eq!(next_binary_switch_state(1, off_to_on), 2);
+    assert_eq!(
+        binary_switch_button_state(0, off_to_on, SpecialBehavior::None),
+        ("inspector.switch_state_off", false)
+    );
+    assert_eq!(
+        binary_switch_button_state(2, off_to_on, SpecialBehavior::None),
+        ("inspector.switch_state_on", true)
+    );
+
+    let on_to_off_holo = SgbSwitchSpec {
+        alt_count: 1,
+        alt_states: [2, 0, 0, 0, 0, 0, 0, 0],
+        polarity: SwitchPolarity::OnToOff,
+    };
+    assert_eq!(
+        binary_switch_button_state(0, on_to_off_holo, SpecialBehavior::None),
+        ("inspector.switch_state_on", true)
+    );
+    assert_eq!(
+        binary_switch_button_state(2, on_to_off_holo, SpecialBehavior::None),
+        ("inspector.switch_state_off", false)
+    );
+    assert_eq!(
+        binary_switch_button_state(1, on_to_off_holo, SpecialBehavior::None),
+        ("inspector.switch_state_on", true)
+    );
+
+    let on_to_off_lamp = SgbSwitchSpec {
+        alt_count: 1,
+        alt_states: [1, 0, 0, 0, 0, 0, 0, 0],
+        polarity: SwitchPolarity::OnToOff,
+    };
+    assert_eq!(next_binary_switch_state(0, on_to_off_lamp), 1);
+    assert_eq!(next_binary_switch_state(1, on_to_off_lamp), 0);
+    assert_eq!(next_binary_switch_state(2, on_to_off_lamp), 1);
+    assert_eq!(
+        binary_switch_button_state(0, on_to_off_lamp, SpecialBehavior::None),
+        ("inspector.switch_state_on", true)
+    );
+    assert_eq!(
+        binary_switch_button_state(1, on_to_off_lamp, SpecialBehavior::None),
+        ("inspector.switch_state_off", false)
+    );
+    assert_eq!(
+        binary_switch_button_state(2, on_to_off_lamp, SpecialBehavior::None),
+        ("inspector.switch_state_on", true)
+    );
+
+    assert_eq!(
+        binary_switch_button_state(0, on_to_off_holo, SpecialBehavior::Food),
+        ("inspector.switch_state_default", false)
+    );
+    assert_eq!(
+        binary_switch_button_state(2, on_to_off_holo, SpecialBehavior::Food),
+        ("inspector.switch_state_empty", true)
+    );
+
+    let toggle = SgbSwitchSpec {
+        alt_count: 1,
+        alt_states: [2, 0, 0, 0, 0, 0, 0, 0],
+        polarity: SwitchPolarity::Toggle,
+    };
+    assert_eq!(
+        binary_switch_button_state(0, toggle, SpecialBehavior::None),
+        ("inspector.switch_state_default", false)
+    );
+    assert_eq!(
+        binary_switch_button_state(2, toggle, SpecialBehavior::None),
+        ("inspector.switch_state_alt", true)
+    );
+
+    let one_slot = SgbSwitchSpec {
+        alt_count: 1,
+        alt_states: [1, 0, 0, 0, 0, 0, 0, 0],
+        polarity: SwitchPolarity::OffToOn,
+    };
+    assert_eq!(next_binary_switch_state(0, one_slot), 1);
+    assert_eq!(next_binary_switch_state(1, one_slot), 0);
+    assert_eq!(next_binary_switch_state(2, one_slot), 1);
+}
+
+#[test]
+fn group_action_buttons_and_viewport_drill_down_match_selection_states() {
+    use crate::editor::selection::{SelectionGroupSummary, SelectionState};
+    use crate::ui::editor::inspector_panel::{GroupActionButtons, group_action_buttons};
+
+    let (_tmp, _repo, mut session) = setup_test_session("grp_ui");
+    let mut ids = Vec::new();
+    for i in 0..5u16 {
+        let (id, _) = session
+            .spawn_object(
+                i + 1,
+                900 + u32::from(i),
+                Transform3D::default(),
+                u64::from(i) + 1,
+            )
+            .expect("spawn");
+        ids.push(id);
+    }
+    let [a1, a2, b1, b2, free] = [ids[0], ids[1], ids[2], ids[3], ids[4]];
+    session.select(&[a1, a2], SelectionMode::Replace, true);
+    session.group_selected("A".into(), 10).unwrap();
+    session.select(&[b1, b2], SelectionMode::Replace, true);
+    session.group_selected("B".into(), 11).unwrap();
+
+    let scope = session.active_scope();
+    let btns = |doc: &crate::editor::document::PresetDocument, sel: &[ObjectId], multi| {
+        let s = SelectionGroupSummary::from_selection(doc, scope, sel);
+        group_action_buttons(&s, multi)
+    };
+    assert_eq!(
+        btns(&session.document, &[free], false),
+        GroupActionButtons {
+            group_tip_key: None,
+            ungroup_tip_key: None
+        }
+    );
+    assert_eq!(
+        btns(&session.document, &[b1, free], true),
+        GroupActionButtons {
+            group_tip_key: Some("inspector.merge_group_selection_tip"),
+            ungroup_tip_key: Some("inspector.detach_from_group_tip"),
+        }
+    );
+    assert_eq!(
+        btns(&session.document, &[a1, a2], true),
+        GroupActionButtons {
+            group_tip_key: None,
+            ungroup_tip_key: Some("inspector.ungroup_selection_tip"),
+        }
+    );
+    assert_eq!(
+        btns(&session.document, &[a1], false),
+        GroupActionButtons {
+            group_tip_key: None,
+            ungroup_tip_key: Some("inspector.detach_from_group_tip"),
+        }
+    );
+    assert_eq!(
+        btns(&session.document, &[a1, a2, free], true),
+        GroupActionButtons {
+            group_tip_key: Some("inspector.merge_group_selection_tip"),
+            ungroup_tip_key: Some("inspector.ungroup_selection_tip"),
+        }
+    );
+    assert_eq!(
+        btns(&session.document, &[a1, a2, b1, b2], true),
+        GroupActionButtons {
+            group_tip_key: Some("inspector.merge_group_selection_tip"),
+            ungroup_tip_key: Some("inspector.ungroup_selection_tip"),
+        }
+    );
+    assert_eq!(
+        btns(&session.document, &[a1, b1], true),
+        GroupActionButtons {
+            group_tip_key: Some("inspector.merge_group_selection_tip"),
+            ungroup_tip_key: Some("inspector.detach_from_group_tip"),
+        }
+    );
+
+    // Viewport selection never drills down (`drill_down = false` always expands full root group);
+    // Outliner selection (`drill_down = true`) can still select an individual member.
+    session.selection.clear();
+    assert_eq!(
+        SelectionState::expand_with_groups(&session.document, scope, &[a1], false),
+        vec![a1, a2]
+    );
+    session.select(&[a1], SelectionMode::Replace, false);
+    assert_eq!(session.selection.ordered_ids(), &[a1, a2]);
+    session.select(&[a1], SelectionMode::Replace, true);
+    assert_eq!(session.selection.ordered_ids(), &[a1]);
+    assert_eq!(
+        SelectionState::expand_with_groups(&session.document, scope, &[a2], false),
+        vec![a2, a1]
+    );
+
+    // Ungrouped multi-select & orphan group_id fallback.
+    let orphan_gid = GroupId::new(999).expect("non-zero");
+    session.document.interior.furniture[4].group_id = Some(orphan_gid);
+    let (free2, _) = session
+        .spawn_object(6, 906, Transform3D::default(), 12)
+        .unwrap();
+    assert_eq!(
+        btns(&session.document, &[free, free2], true),
+        GroupActionButtons {
+            group_tip_key: Some("inspector.group_selection_tip"),
+            ungroup_tip_key: None,
+        }
+    );
+}
+
+struct OutlinerDrawerTestHarness {
+    ctx: egui::Context,
+    catalog_state: CatalogLoadState,
+    atlas: IconAtlasCache,
+    ui_state: EditorUiState,
+    inner: Rect,
+}
+
+impl OutlinerDrawerTestHarness {
+    fn new(inner: Rect) -> Self {
+        let mut ui_state = EditorUiState::new();
+        ui_state.set_font_size_px(14.0);
+        Self {
+            ctx: egui::Context::default(),
+            catalog_state: CatalogLoadState::Idle,
+            atlas: IconAtlasCache::new(),
+            ui_state,
+            inner,
+        }
+    }
+
+    fn run_frame(
+        &mut self,
+        repo: &PresetRepository,
+        session: &EditorSession,
+        modifiers: egui::Modifiers,
+        events: Vec<egui::Event>,
+    ) -> (Rect, Vec<EditorUiCommand>) {
+        use crate::ui::editor::outliner_drawer::draw_outliner_drawer_measured;
+
+        let mut cmds = Vec::new();
+        let mut list_rect = Rect::NOTHING;
+        let _ = self.ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 420.0))),
+                modifiers,
+                events,
+                ..Default::default()
+            },
+            |egui_ctx| {
+                apply_font_size_to_context(egui_ctx, 14.0);
+                let mut data = EditorUiContext {
+                    session,
+                    repo,
+                    designs: &[],
+                    placement_hint: None,
+                    catalog: None,
+                    catalog_state: &self.catalog_state,
+                    icon_atlas: &mut self.atlas,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: 1,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Select,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings::default(),
+                    active_ghost: None,
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    validation: None,
+                    show_validation_highlights: true,
+                    auto_attach_wall_mounted: true,
+                    dpi_scale: 1.0,
+                    status_toast: None,
+                    gizmo_overlay: None,
+                };
+                egui::CentralPanel::default().show(egui_ctx, |ui| {
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(self.inner)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    crate::ui::editor::apply_panel_compact_style(child.style_mut(), 14.0);
+                    let m = draw_outliner_drawer_measured(
+                        &mut child,
+                        &mut self.ui_state,
+                        &mut data,
+                        &mut cmds,
+                    );
+                    list_rect = m.list;
+                });
+            },
+        );
+        (list_rect, cmds)
+    }
+
+    fn click_row(
+        &mut self,
+        repo: &PresetRepository,
+        session: &mut EditorSession,
+        list_rect: Rect,
+        row_idx: usize,
+        modifiers: egui::Modifiers,
+    ) -> Vec<EditorUiCommand> {
+        let row_h = outliner_row_height(14.0);
+        let step_y = row_h + OUTLINER_ROW_SPACING_Y;
+        let pos = Pos2::new(
+            list_rect.left() + 70.0,
+            list_rect.top() + row_h * 0.5 + step_y * row_idx as f32,
+        );
+        let (_, cmds) = self.run_frame(
+            repo,
+            session,
+            modifiers,
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers,
+                },
+            ],
+        );
+        for cmd in &cmds {
+            if let EditorUiCommand::SelectObjects {
+                ids,
+                mode,
+                drill_down,
+            } = cmd
+            {
+                session.select(ids, *mode, *drill_down);
+            }
+        }
+        cmds
+    }
+
+    fn find_eye_toggle(
+        &mut self,
+        repo: &PresetRepository,
+        session: &EditorSession,
+    ) -> EditorUiCommand {
+        let (list_rect, _) = self.run_frame(repo, session, egui::Modifiers::NONE, Vec::new());
+        let row_h = outliner_row_height(14.0);
+        let btn_side = (row_h - 2.0).clamp(18.0, 24.0);
+        let group_y = list_rect.top() + row_h * 0.5;
+        let _ = self.run_frame(
+            repo,
+            session,
+            egui::Modifiers::NONE,
+            vec![egui::Event::PointerMoved(Pos2::new(
+                list_rect.left() + 60.0,
+                group_y,
+            ))],
+        );
+        let mut x = list_rect.right() - 8.0;
+        while x > list_rect.right() - (btn_side * 4.5 + 24.0) {
+            let pos = Pos2::new(x, group_y);
+            let (_, cmds) = self.run_frame(
+                repo,
+                session,
+                egui::Modifiers::NONE,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            if let Some(cmd) = cmds
+                .into_iter()
+                .find(|c| matches!(c, EditorUiCommand::ToggleGroupHidden { .. }))
+            {
+                return cmd;
+            }
+            x -= btn_side * 0.5;
+        }
+        panic!("Expected ToggleGroupHidden hit on group Eye button");
+    }
+}
+
+#[test]
+fn outliner_group_hide_toggle_uses_effective_visibility_and_keeps_total_count() {
+    let (_tmp, repo, mut session) = setup_test_session("outliner_group_hide");
+    let (id1, _) = session
+        .spawn_object(1, 1001, Transform3D::default(), 10)
+        .unwrap();
+    let (id2, _) = session
+        .spawn_object(2, 1002, Transform3D::default(), 11)
+        .unwrap();
+    session.select(&[id1, id2], SelectionMode::Replace, true);
+    let gid = session
+        .group_selected("Group A".into(), 12)
+        .unwrap()
+        .unwrap();
+    session.document.interior.groups[0].collapsed = true;
+
+    let mut harness = OutlinerDrawerTestHarness::new(Rect::from_min_size(
+        Pos2::new(10.0, 10.0),
+        Vec2::new(260.0, 300.0),
+    ));
+
+    assert_eq!(
+        harness.find_eye_toggle(&repo, &session),
+        EditorUiCommand::ToggleGroupHidden {
+            id: gid,
+            hidden: true,
+        }
+    );
+
+    // Hide all members + group.hidden -> cached row still tracks total_members == 2 and all_hidden == true.
+    for obj in &mut session.document.interior.furniture {
+        obj.hidden = true;
+    }
+    session.document.interior.groups[0].hidden = true;
+    let rows = build_outliner_rows(
+        &harness.ui_state.outliner,
+        &session.document.interior.furniture,
+        &session.document.interior.groups,
+        ZoneScope::Interior,
+        None,
+        None,
+    );
+    assert_eq!(
+        rows,
+        vec![OutlinerRow::Group {
+            group_idx: 0,
+            member_ids: Vec::new(),
+            total_members: 2,
+            all_hidden: true,
+        }]
+    );
+    // Invalidate cache by clearing cached_key (mimicking revision bump)
+    harness.ui_state.outliner.cached_key = None;
+    assert_eq!(
+        harness.find_eye_toggle(&repo, &session),
+        EditorUiCommand::ToggleGroupHidden {
+            id: gid,
+            hidden: false,
+        }
+    );
+
+    // Stale group.hidden == true while a member is visible -> Eye treats group as visible and hides it.
+    session.document.interior.furniture[0].hidden = false;
+    harness.ui_state.outliner.cached_key = None;
+    assert_eq!(
+        harness.find_eye_toggle(&repo, &session),
+        EditorUiCommand::ToggleGroupHidden {
+            id: gid,
+            hidden: true,
+        }
+    );
+}
+
+#[test]
+fn outliner_group_ctrl_and_shift_multi_select() {
+    let (_tmp, repo, mut session) = setup_test_session("outliner_group_multi");
+    let mut ids = Vec::new();
+    for i in 0..7u16 {
+        let (id, _) = session
+            .spawn_object(
+                i + 1,
+                1200 + u32::from(i),
+                Transform3D::default(),
+                u64::from(i) + 1,
+            )
+            .unwrap();
+        ids.push(id);
+    }
+    let [a1, a2, b1, b2, c1, c2, u1] = [ids[0], ids[1], ids[2], ids[3], ids[4], ids[5], ids[6]];
+    for (pair, name, ts) in [
+        (&[a1, a2][..], "Group A", 10),
+        (&[b1, b2][..], "Group B", 11),
+        (&[c1, c2][..], "Group C", 12),
+    ] {
+        session.select(pair, SelectionMode::Replace, true);
+        session.group_selected(name.into(), ts).unwrap().unwrap();
+    }
+    for g in &mut session.document.interior.groups {
+        g.collapsed = true;
+    }
+    session.selection.clear();
+
+    let mut harness = OutlinerDrawerTestHarness::new(Rect::from_min_size(
+        Pos2::new(10.0, 10.0),
+        Vec2::new(260.0, 320.0),
+    ));
+    let (list_rect, _) = harness.run_frame(&repo, &session, egui::Modifiers::NONE, Vec::new());
+
+    let ctrl = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..Default::default()
+    };
+    let shift = egui::Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+
+    // Row 0 = Group A, Row 1 = Group B, Row 2 = Group C, Row 3 = u1.
+    // 1. Plain click Group A -> Replace with [a1, a2]
+    let cmds = harness.click_row(&repo, &mut session, list_rect, 0, egui::Modifiers::NONE);
+    assert!(
+        cmds.contains(&EditorUiCommand::SelectObjects {
+            ids: vec![a1, a2],
+            mode: SelectionMode::Replace,
+            drill_down: true,
+        }),
+        "step 1 got {cmds:?}"
+    );
+
+    // 2. Ctrl+click Group B -> Add [b1, b2]
+    let cmds = harness.click_row(&repo, &mut session, list_rect, 1, ctrl);
+    assert!(
+        cmds.contains(&EditorUiCommand::SelectObjects {
+            ids: vec![b1, b2],
+            mode: SelectionMode::Add,
+            drill_down: true,
+        }),
+        "step 2 got {cmds:?}"
+    );
+    assert_eq!(session.selection.ordered_ids(), &[a1, a2, b1, b2]);
+
+    // 3. Ctrl+click Group A when all selected -> Remove [a1, a2]
+    let cmds = harness.click_row(&repo, &mut session, list_rect, 0, ctrl);
+    assert!(
+        cmds.contains(&EditorUiCommand::SelectObjects {
+            ids: vec![a1, a2],
+            mode: SelectionMode::Remove,
+            drill_down: true,
+        }),
+        "step 3 got {cmds:?}"
+    );
+    assert_eq!(session.selection.ordered_ids(), &[b1, b2]);
+
+    // 4. Ctrl+click Group A when only subset [a1] is selected -> Add [a1, a2] (not toggle!)
+    session.select(&[a1], SelectionMode::Replace, true);
+    let cmds = harness.click_row(&repo, &mut session, list_rect, 0, ctrl);
+    assert!(
+        cmds.contains(&EditorUiCommand::SelectObjects {
+            ids: vec![a1, a2],
+            mode: SelectionMode::Add,
+            drill_down: true,
+        }),
+        "step 4 got {cmds:?}"
+    );
+    assert_eq!(session.selection.ordered_ids(), &[a1, a2]);
+
+    // 5. Shift+click Group C from Group A across collapsed Group B -> Add [a1, a2, b1, b2, c1, c2]
+    let cmds = harness.click_row(&repo, &mut session, list_rect, 2, shift);
+    assert!(
+        cmds.contains(&EditorUiCommand::SelectObjects {
+            ids: vec![a1, a2, b1, b2, c1, c2],
+            mode: SelectionMode::Add,
+            drill_down: true,
+        }),
+        "step 5 got {cmds:?}"
+    );
+    assert_eq!(session.selection.ordered_ids(), &[a1, a2, b1, b2, c1, c2]);
+
+    // 6. Plain click Group A, Shift+click ungrouped object u1 (row 3) -> selects A + B + C + u1
+    harness.click_row(&repo, &mut session, list_rect, 0, egui::Modifiers::NONE);
+    let cmds = harness.click_row(&repo, &mut session, list_rect, 3, shift);
+    assert!(
+        cmds.contains(&EditorUiCommand::SelectObjects {
+            ids: vec![a1, a2, b1, b2, c1, c2, u1],
+            mode: SelectionMode::Add,
+            drill_down: true,
+        }),
+        "step 6 got {cmds:?}"
+    );
+
+    // 7. Reverse: plain click u1 (row 3), Shift+click Group B (row 1) -> selects B + C + u1
+    harness.click_row(&repo, &mut session, list_rect, 3, egui::Modifiers::NONE);
+    let cmds = harness.click_row(&repo, &mut session, list_rect, 1, shift);
+    assert!(
+        cmds.contains(&EditorUiCommand::SelectObjects {
+            ids: vec![b1, b2, c1, c2, u1],
+            mode: SelectionMode::Add,
+            drill_down: true,
+        }),
+        "step 7 got {cmds:?}"
+    );
+}
+
+#[test]
+fn inspector_group_button_uses_sequential_creation_order_names() {
+    use crate::ui::editor::inspector_panel::draw_inspector_panel;
+
+    let (_tmp, repo, mut session) = setup_test_session("inspector_seq_group_names");
+    let mut ids = Vec::new();
+    for i in 0..9u16 {
+        let (id, _) = session
+            .spawn_object(
+                i + 1,
+                1400 + u32::from(i),
+                Transform3D::default(),
+                u64::from(i) + 1,
+            )
+            .unwrap();
+        ids.push(id);
+    }
+
+    let inner = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(280.0, 420.0));
+    let ctx = egui::Context::default();
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut ui_state = EditorUiState::new();
+    ui_state.set_font_size_px(14.0);
+    ui_state.ui_lang = UiLanguage::Ko;
+
+    let run_inspector = |sess: &EditorSession,
+                         ui_st: &mut EditorUiState,
+                         atl: &mut IconAtlasCache,
+                         events: Vec<egui::Event>|
+     -> Vec<EditorUiCommand> {
+        let mut cmds = Vec::new();
+        let _ = ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 500.0))),
+                events,
+                ..Default::default()
+            },
+            |egui_ctx| {
+                apply_font_size_to_context(egui_ctx, 14.0);
+                let mut data = EditorUiContext {
+                    session: sess,
+                    repo: &repo,
+                    designs: &[],
+                    placement_hint: None,
+                    catalog: None,
+                    catalog_state: &catalog_state,
+                    icon_atlas: atl,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: 1,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Select,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings::default(),
+                    active_ghost: None,
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    validation: None,
+                    show_validation_highlights: true,
+                    auto_attach_wall_mounted: true,
+                    dpi_scale: 1.0,
+                    status_toast: None,
+                    gizmo_overlay: None,
+                };
+                egui::CentralPanel::default().show(egui_ctx, |ui| {
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(inner)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    crate::ui::editor::apply_panel_compact_style(child.style_mut(), 14.0);
+                    draw_inspector_panel(&mut child, ui_st, &mut data, &mut cmds);
+                });
+            },
+        );
+        cmds
+    };
+
+    let mut click_group_button = |sess: &mut EditorSession, ui_st: &mut EditorUiState| -> String {
+        let _ = run_inspector(sess, ui_st, &mut atlas, Vec::new());
+        let x = inner.left() + 15.0;
+        let mut y = inner.top() + 36.0;
+        while y < inner.top() + 140.0 {
+            let pos = Pos2::new(x, y);
+            let cmds = run_inspector(
+                sess,
+                ui_st,
+                &mut atlas,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            if let Some(EditorUiCommand::GroupSelected { name }) = cmds
+                .into_iter()
+                .find(|c| matches!(c, EditorUiCommand::GroupSelected { .. }))
+            {
+                return name;
+            }
+            y += 6.0;
+        }
+        panic!("Expected GroupSelected command when clicking multi-inspector Group button");
+    };
+
+    // 3 items -> "그룹 1", 2 items -> "그룹 2", 4 items -> "그룹 3" (sequential regardless of count).
+    for (slice, expected) in [
+        (&ids[0..3], "그룹 1"),
+        (&ids[3..5], "그룹 2"),
+        (&ids[5..9], "그룹 3"),
+    ] {
+        session.select(slice, SelectionMode::Replace, true);
+        let name = click_group_button(&mut session, &mut ui_state);
+        assert_eq!(name, expected);
+        session.group_selected(name, 100).unwrap().unwrap();
+    }
+
+    ui_state.ui_lang = UiLanguage::En;
+    let (extra_a, _) = session
+        .spawn_object(20, 1420, Transform3D::default(), 200)
+        .unwrap();
+    let (extra_b, _) = session
+        .spawn_object(21, 1421, Transform3D::default(), 201)
+        .unwrap();
+    session.select(&[extra_a, extra_b], SelectionMode::Replace, true);
+    let en_name = click_group_button(&mut session, &mut ui_state);
+    assert_eq!(en_name, "Group 4");
+}
+
+#[test]
+fn has_viewport_highlight_error_excludes_slot_limit_only() {
+    use crate::editor::validation::{
+        ObjectValidation, SpecialCapKind, ValidationIssueKind, ValidationSeverity,
+    };
+    use crate::window::has_viewport_highlight_error;
+
+    let mut slot_only = ObjectValidation::default();
+    slot_only.push(
+        ValidationSeverity::Error,
+        ValidationIssueKind::TotalSlotLimitExceeded {
+            used: 205,
+            limit: 200,
+        },
+    );
+    assert_eq!(slot_only.worst, ValidationSeverity::Error);
+    assert!(!has_viewport_highlight_error(&slot_only));
+
+    let mut special_cap = ObjectValidation::default();
+    special_cap.push(
+        ValidationSeverity::Error,
+        ValidationIssueKind::SpecialCategoryCapExceeded {
+            kind: SpecialCapKind::Aquarium,
+            used: 11,
+            limit: 10,
+        },
+    );
+    assert!(has_viewport_highlight_error(&special_cap));
+
+    let mut mixed = slot_only.clone();
+    mixed.push(
+        ValidationSeverity::Error,
+        ValidationIssueKind::SpecialCategoryCapExceeded {
+            kind: SpecialCapKind::Aquarium,
+            used: 11,
+            limit: 10,
+        },
+    );
+    assert!(has_viewport_highlight_error(&mixed));
 }

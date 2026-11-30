@@ -110,6 +110,9 @@ impl SceneBuilder<'_> {
             format!("{}:{}", tag_prefix, obj.name.value)
         };
         let nested_overrides = child_sg_overrides.get(&obj.instance_id).cloned();
+        let forced_sub_id = ctx
+            .timelines
+            .and_then(|t| t.initial.child_sub_id.get(&obj.instance_id).copied());
         let child_ctrl_mask = ChildControllerMask {
             allow_rotation: sg.initial_rotation_state != RotationState::Stopped,
             allow_transform: sg.initial_transform_state != TransformState::Stop,
@@ -130,6 +133,7 @@ impl SceneBuilder<'_> {
                     parent_anim_chain: &child_chain_owned,
                     parent_root_world: eff_root_world,
                     ctrl_mask: child_ctrl_mask,
+                    forced_sub_id,
                     ..ctx.inherited
                 },
                 nested_overrides.as_ref(),

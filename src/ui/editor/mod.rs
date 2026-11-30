@@ -394,8 +394,30 @@ pub struct OutlinerDrawerState {
     pub filter: OutlinerFilter,
     pub sort: OutlinerSort,
     pub last_clicked_id: Option<ObjectId>,
+    pub last_clicked_group: Option<GroupId>,
     pub(crate) cached_key: Option<outliner_drawer::OutlinerCacheKey>,
     pub(crate) cached_rows: Vec<outliner_drawer::OutlinerRow>,
+}
+
+impl OutlinerDrawerState {
+    pub(crate) fn anchor(&self) -> Option<outliner_drawer::OutlinerRowAnchor> {
+        if let Some(gid) = self.last_clicked_group {
+            Some(outliner_drawer::OutlinerRowAnchor::Group(gid))
+        } else {
+            self.last_clicked_id
+                .map(outliner_drawer::OutlinerRowAnchor::Object)
+        }
+    }
+
+    pub(crate) fn set_group_anchor(&mut self, id: GroupId) {
+        self.last_clicked_group = Some(id);
+        self.last_clicked_id = None;
+    }
+
+    pub(crate) fn set_object_anchor(&mut self, id: ObjectId) {
+        self.last_clicked_id = Some(id);
+        self.last_clicked_group = None;
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -514,6 +536,7 @@ impl Default for EditorUiState {
 impl EditorUiState {
     pub(crate) fn clear_scene_targets(&mut self) {
         self.outliner.last_clicked_id = None;
+        self.outliner.last_clicked_group = None;
         self.outliner.cached_key = None;
         self.outliner.cached_rows.clear();
         self.inspector.active_single_drag = None;
@@ -921,6 +944,7 @@ pub enum EditorUiCommand {
     SaveCustomDesign {
         name: String,
     },
+    ImportCustomDesigns,
     OverwriteCustomDesign(PresetId),
     RenameCustomDesign {
         id: PresetId,

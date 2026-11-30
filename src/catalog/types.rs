@@ -208,7 +208,50 @@ pub struct HousingPileLimitRow {
     pub compat: [bool; 5],
 }
 
+/// Semantic presentation mode for a binary (`alt_count == 1`) SGB switch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SwitchPolarity {
+    /// Generic default <-> alternate state (doors, VFX swaps, animations, sound triggers).
+    #[default]
+    Toggle,
+    /// `sgb_state == 0` is Off; activating `primary_alt_state()` turns it On.
+    OffToOn,
+    /// `sgb_state == 0` is On; activating `primary_alt_state()` turns it Off.
+    OnToOff,
+}
+
 /// Unified indoor (`HousingFurniture`) and outdoor (`HousingYardObject`) catalog item.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SgbSwitchSpec {
+    /// Number of distinct non-default `sgb_state` choices (`0` = none, `1` = binary toggle, `2+` = multi-state).
+    pub alt_count: u8,
+    /// Distinct non-default `sgb_state` values (`1..=16`) in slot order.
+    pub alt_states: [u8; 8],
+    /// Semantic polarity for binary switches (`alt_count == 1`).
+    pub polarity: SwitchPolarity,
+}
+
+impl SgbSwitchSpec {
+    #[inline]
+    pub const fn has_switch(self) -> bool {
+        self.alt_count > 0
+    }
+
+    #[inline]
+    pub fn alt_slice(&self) -> &[u8] {
+        &self.alt_states[..usize::from(self.alt_count).min(self.alt_states.len())]
+    }
+
+    #[inline]
+    pub const fn primary_alt_state(self) -> u8 {
+        if self.alt_count > 0 {
+            self.alt_states[0]
+        } else {
+            0
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct FurnitureEntry {
     pub domain: ZoneScope,
@@ -222,6 +265,7 @@ pub struct FurnitureEntry {
     pub has_sgb_light: bool,
     pub has_lightshaft: bool,
     pub has_vfx: bool,
+    pub sgb_switch: SgbSwitchSpec,
     pub special: SpecialBehavior,
     /// Row index into `HousingPileLimit` (`0` = no pile limit; `1..=5` = restricted footprint).
     pub pile_limit_id: u8,

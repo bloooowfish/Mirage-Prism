@@ -1032,6 +1032,7 @@ fn build_single_furniture_entry(
         has_sgb_light: flags.has_sgb_light,
         has_lightshaft: flags.has_lightshaft,
         has_vfx: flags.has_vfx,
+        sgb_switch: flags.sgb_switch,
         special: spec.special,
         pile_limit_id: spec.pile_limit_id,
         dye_count: item.dye_count,

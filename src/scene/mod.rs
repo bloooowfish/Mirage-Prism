@@ -343,6 +343,7 @@ pub struct VfxInstance {
     pub visible: bool,
     pub editor_hidden: bool,
     pub anim_seed: u64,
+    pub vfx_trigger: Option<u8>,
     pub anim_chain: Vec<AnimChainStep>,
 }
 

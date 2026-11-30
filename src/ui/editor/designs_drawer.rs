@@ -154,14 +154,23 @@ fn draw_designs_toolbar(
         });
     let measured_save_w = ui
         .painter()
-        .layout_no_wrap(save_lbl.clone(), btn_font, theme::GLASS_TEXT)
+        .layout_no_wrap(save_lbl.clone(), btn_font.clone(), theme::GLASS_TEXT)
+        .size()
+        .x
+        .ceil()
+        + theme::sp::L * 2.0;
+    let import_lbl = lang.t("designs.import_btn");
+    let measured_import_w = ui
+        .painter()
+        .layout_no_wrap(import_lbl.to_owned(), btn_font, theme::GLASS_TEXT)
         .size()
         .x
         .ceil()
         + theme::sp::L * 2.0;
 
     let mut submit_save = false;
-    let stacked = avail_w < measured_save_w + 320.0;
+    let mut trigger_import = false;
+    let stacked = avail_w < measured_save_w + measured_import_w + 320.0;
 
     ui.scope(|ui| {
         theme::apply_recessed_input_visuals(ui);
@@ -182,10 +191,23 @@ fn draw_designs_toolbar(
                 },
             );
             ui.add_space(theme::sp::S);
-            ui.add(
-                egui::TextEdit::singleline(&mut state.designs.search)
-                    .desired_width((avail_w - theme::sp::XL).max(80.0))
-                    .hint_text(search_hint),
+            ui.allocate_ui_with_layout(
+                Vec2::new(avail_w, ctrl_h),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_max_width(avail_w);
+                    ui.spacing_mut().item_spacing.x = theme::sp::M;
+                    let import_w = measured_import_w.min((avail_w * 0.38).max(70.0));
+                    let search_w = (avail_w - import_w - theme::sp::XL - theme::sp::M).max(80.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.designs.search)
+                            .desired_width(search_w)
+                            .hint_text(search_hint),
+                    );
+                    if draw_import_design_button(ui, import_lbl, lang).clicked() {
+                        trigger_import = true;
+                    }
+                },
             );
         } else {
             ui.allocate_ui_with_layout(
@@ -194,11 +216,16 @@ fn draw_designs_toolbar(
                 |ui| {
                     ui.set_max_width(avail_w);
                     ui.spacing_mut().item_spacing.x = theme::sp::M;
-                    let search_w = ((avail_w - measured_save_w) * 0.34).clamp(110.0, 190.0);
-                    let name_w = (avail_w - measured_save_w - search_w - 36.0).max(100.0);
+                    let search_w = ((avail_w - measured_save_w - measured_import_w) * 0.34)
+                        .clamp(110.0, 190.0);
+                    let name_w = (avail_w - measured_save_w - measured_import_w - search_w - 48.0)
+                        .max(100.0);
                     submit_save = draw_new_design_input(ui, state, name_w, name_hint, sel_count);
                     if draw_save_selection_button(ui, &save_lbl, sel_count > 0, lang).clicked() {
                         submit_save = true;
+                    }
+                    if draw_import_design_button(ui, import_lbl, lang).clicked() {
+                        trigger_import = true;
                     }
                     ui.add(
                         egui::TextEdit::singleline(&mut state.designs.search)
@@ -215,6 +242,14 @@ fn draw_designs_toolbar(
         commands.push(EditorUiCommand::SaveCustomDesign { name });
         state.designs.new_name.clear();
     }
+    if trigger_import {
+        commands.push(EditorUiCommand::ImportCustomDesigns);
+    }
+}
+
+fn draw_import_design_button(ui: &mut egui::Ui, label: &str, lang: UiLanguage) -> egui::Response {
+    theme::toned_button(ui, label, ButtonTone::Secondary, false, true)
+        .on_hover_text(lang.t("designs.import_tip"))
 }
 
 fn draw_new_design_input(

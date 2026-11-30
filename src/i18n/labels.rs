@@ -117,7 +117,9 @@ const HISTORY_LABEL_KEYS: &[(&str, &str)] = &[
     ("Mirror furniture", "history.mirror_furniture"),
     ("Dye furniture", "history.dye_furniture"),
     ("Group furniture", "history.group_furniture"),
+    ("Merge into group", "history.merge_group"),
     ("Ungroup furniture", "history.ungroup_furniture"),
+    ("Remove from group", "history.detach_from_group"),
     ("Update item state", "history.update_item_state"),
     (
         "Change interior fixtures",

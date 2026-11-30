@@ -22,6 +22,8 @@ pub mod shell_collision;
 pub mod transforms;
 pub mod validation;
 
+use std::collections::{HashMap, HashSet};
+
 use anyhow::{Result, bail};
 
 use crate::db::{FurnitureObjectData, StoredHouseExterior, StoredHouseInterior};
@@ -35,7 +37,7 @@ use crate::editor::document::{
     AtmosphereSettings, EstateShellConfig, ObjectGroup, PlacedObject, PresetDocument, Transform3D,
 };
 use crate::editor::history::UndoHistory;
-use crate::editor::selection::{SelectionMode, SelectionState};
+use crate::editor::selection::{SelectionGroupSummary, SelectionMode, SelectionState};
 use crate::editor::transforms::{
     AlignMode, Axis, CoordSpace, RotationPivot, SnapSettings, align_objects, distribute_objects,
     mirror_objects, rotate_objects, translate_objects,
@@ -505,45 +507,100 @@ impl EditorSession {
     }
 
     pub fn group_selected(&mut self, name: String, now_ms: u64) -> Result<Option<GroupId>> {
+        if self.history.gesture_active() {
+            bail!("Cannot group while gesture is active");
+        }
         let scope = self.active_scope();
         let ids = self.selection.ordered_ids().to_vec();
         if ids.is_empty() {
             return Ok(None);
         }
-        let mut reserved = self.document.reserve_ids();
-        let gid = reserved.allocate_group_id();
-        let group = ObjectGroup {
-            id: gid,
-            name,
-            ..ObjectGroup::default()
+        let summary = SelectionGroupSummary::from_selection(&self.document, scope, &ids);
+        if summary.ungrouped_count == 0 && summary.selected_groups.len() == 1 {
+            return Ok(Some(summary.selected_groups[0]));
+        }
+
+        let mut reserved = None;
+        let (target_gid, created_group, history_label) =
+            if let Some(&existing_gid) = summary.selected_groups.first() {
+                (existing_gid, None, "Merge into group")
+            } else {
+                let mut res = self.document.reserve_ids();
+                let gid = res.allocate_group_id();
+                let group = ObjectGroup {
+                    id: gid,
+                    name,
+                    ..ObjectGroup::default()
+                };
+                reserved = Some(res);
+                (gid, Some(group), "Group furniture")
+            };
+
+        let objects = self.document.scope_objects(scope);
+        let mut patches = Vec::new();
+        let mut reassigned = HashMap::new();
+        for &id in &ids {
+            if let Some(obj) = objects.iter().find(|o| o.id == id)
+                && obj.group_id != Some(target_gid)
+            {
+                reassigned.insert(id, Some(target_gid));
+                patches.push(ObjectFlagsPatch {
+                    id,
+                    locked: None,
+                    hidden: None,
+                    vfx_disabled: None,
+                    label: None,
+                    group_id: Some(Some(target_gid)),
+                });
+            }
+        }
+        if created_group.is_none() && patches.is_empty() {
+            return Ok(Some(target_gid));
+        }
+
+        let emptied = collect_emptied_groups(&self.document, scope, &reassigned, Some(target_gid));
+        let target_has_visible = objects.iter().any(|o| {
+            let post_gid = reassigned.get(&o.id).copied().unwrap_or(o.group_id);
+            post_gid == Some(target_gid) && !o.hidden
+        });
+        let unhide_target_group = if created_group.is_none() && target_has_visible {
+            self.document
+                .scope_groups(scope)
+                .iter()
+                .find(|g| g.id == target_gid && g.hidden)
+                .cloned()
+                .map(|mut g| {
+                    g.hidden = false;
+                    g
+                })
+        } else {
+            None
         };
-        let patches = ids
-            .into_iter()
-            .map(|id| ObjectFlagsPatch {
-                id,
-                locked: None,
-                hidden: None,
-                vfx_disabled: None,
-                label: None,
-                group_id: Some(Some(gid)),
-            })
-            .collect();
+        let mut ops = Vec::new();
+        if let Some(group) = created_group.or(unhide_target_group) {
+            ops.push(EditOp::UpsertGroup { scope, group });
+        }
+        if !patches.is_empty() {
+            ops.push(EditOp::SetEditorFlags {
+                scope,
+                entries: patches,
+            });
+        }
+        for gid in emptied {
+            ops.push(EditOp::RemoveGroup { scope, id: gid });
+        }
         let _ = self.history.execute(
             &mut self.document,
             &self.selection,
-            "Group furniture",
+            history_label,
             None,
             now_ms,
-            vec![
-                EditOp::UpsertGroup { scope, group },
-                EditOp::SetEditorFlags {
-                    scope,
-                    entries: patches,
-                },
-            ],
+            ops,
         )?;
-        reserved.commit(&mut self.document);
-        Ok(Some(gid))
+        if let Some(res) = reserved {
+            res.commit(&mut self.document);
+        }
+        Ok(Some(target_gid))
     }
 
     pub fn ungroup_selected(&mut self, now_ms: u64) -> Result<()> {
@@ -552,27 +609,47 @@ impl EditorSession {
         if ids.is_empty() {
             return Ok(());
         }
-        let patches = ids
-            .into_iter()
-            .map(|id| ObjectFlagsPatch {
-                id,
-                locked: None,
-                hidden: None,
-                vfx_disabled: None,
-                label: None,
-                group_id: Some(None),
-            })
-            .collect();
+        let objects = self.document.scope_objects(scope);
+        let mut patches = Vec::new();
+        let mut reassigned = HashMap::new();
+        for &id in &ids {
+            if let Some(obj) = objects.iter().find(|o| o.id == id)
+                && obj.group_id.is_some()
+            {
+                reassigned.insert(id, None);
+                patches.push(ObjectFlagsPatch {
+                    id,
+                    locked: None,
+                    hidden: None,
+                    vfx_disabled: None,
+                    label: None,
+                    group_id: Some(None),
+                });
+            }
+        }
+        if patches.is_empty() {
+            return Ok(());
+        }
+        let emptied = collect_emptied_groups(&self.document, scope, &reassigned, None);
+        let label = if emptied.is_empty() {
+            "Remove from group"
+        } else {
+            "Ungroup furniture"
+        };
+        let mut ops = vec![EditOp::SetEditorFlags {
+            scope,
+            entries: patches,
+        }];
+        for gid in emptied {
+            ops.push(EditOp::RemoveGroup { scope, id: gid });
+        }
         let _ = self.history.execute(
             &mut self.document,
             &self.selection,
-            "Ungroup furniture",
+            label,
             None,
             now_ms,
-            vec![EditOp::SetEditorFlags {
-                scope,
-                entries: patches,
-            }],
+            ops,
         )?;
         Ok(())
     }
@@ -765,4 +842,59 @@ impl EditorSession {
         }
         Ok(())
     }
+}
+
+fn collect_emptied_groups(
+    doc: &PresetDocument,
+    scope: ZoneScope,
+    reassigned: &HashMap<ObjectId, Option<GroupId>>,
+    keep_gid: Option<GroupId>,
+) -> Vec<GroupId> {
+    let groups = doc.scope_groups(scope);
+    let valid_groups: HashSet<GroupId> = groups.iter().map(|g| g.id).collect();
+    let objects = doc.scope_objects(scope);
+
+    let mut candidates = HashSet::new();
+    let mut member_counts: HashMap<GroupId, usize> = HashMap::new();
+    for obj in objects {
+        if reassigned.contains_key(&obj.id)
+            && let Some(old_gid) = obj.group_id
+            && Some(old_gid) != keep_gid
+            && valid_groups.contains(&old_gid)
+        {
+            candidates.insert(old_gid);
+        }
+        let post_gid = reassigned.get(&obj.id).copied().unwrap_or(obj.group_id);
+        if let Some(gid) = post_gid
+            && valid_groups.contains(&gid)
+        {
+            *member_counts.entry(gid).or_insert(0) += 1;
+        }
+    }
+
+    let mut removed = HashSet::new();
+    loop {
+        let mut changed = false;
+        for &gid in &candidates {
+            if removed.contains(&gid) || member_counts.get(&gid).copied().unwrap_or(0) > 0 {
+                continue;
+            }
+            let has_surviving_child = groups
+                .iter()
+                .any(|g| g.id != gid && !removed.contains(&g.id) && g.parent_id == Some(gid));
+            if !has_surviving_child {
+                removed.insert(gid);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    groups
+        .iter()
+        .filter(|g| removed.contains(&g.id))
+        .map(|g| g.id)
+        .collect()
 }

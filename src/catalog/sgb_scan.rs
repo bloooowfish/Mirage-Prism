@@ -2,8 +2,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::assets::{FastSqPack, SqPackReaderPool, normalize_path, read_i32};
+use crate::catalog::types::{SgbSwitchSpec, SwitchPolarity};
 use crate::scene::ids::ZoneScope;
-use crate::scene::sgb::find_scn1_chunk;
+use crate::scene::sgb::{TimelineNameKind, find_scn1_chunk, inspect_timeline_slot};
 
 const ASSET_TYPE_BG_PART: i32 = 1;
 const ASSET_TYPE_LIGHT: i32 = 3;
@@ -18,6 +19,7 @@ pub struct SgbLightFlags {
     pub has_sgb_light: bool,
     pub has_lightshaft: bool,
     pub has_vfx: bool,
+    pub sgb_switch: SgbSwitchSpec,
 }
 
 impl SgbLightFlags {
@@ -32,6 +34,172 @@ impl SgbLightFlags {
             has_sgb_light: self.has_sgb_light || other.has_sgb_light,
             has_lightshaft: self.has_lightshaft || other.has_lightshaft,
             has_vfx: self.has_vfx || other.has_vfx,
+            sgb_switch: self.sgb_switch,
+        }
+    }
+}
+
+fn count_bool_transitions(a: &HashMap<u32, bool>, b: &HashMap<u32, bool>) -> (usize, usize) {
+    let mut off_to_on = 0usize;
+    let mut on_to_off = 0usize;
+    for (id, &va) in a {
+        if let Some(&vb) = b.get(id)
+            && va != vb
+        {
+            if vb {
+                off_to_on += 1;
+            } else {
+                on_to_off += 1;
+            }
+        }
+    }
+    (off_to_on, on_to_off)
+}
+
+fn classify_binary_switch(
+    data: &[u8],
+    scn: usize,
+    state_mode: i32,
+    first: (u8, u8),
+    second: (u8, u8),
+) -> (u8, SwitchPolarity) {
+    let (Some(tl0), Some(tl1)) = (
+        inspect_timeline_slot(data, scn, first.1),
+        inspect_timeline_slot(data, scn, second.1),
+    ) else {
+        return (second.0, SwitchPolarity::Toggle);
+    };
+    let (l_on, l_off) = count_bool_transitions(&tl0.light, &tl1.light);
+    let (e_on, e_off) = count_bool_transitions(&tl0.emissive, &tl1.emissive);
+    let (v_on, v_off) = count_bool_transitions(&tl0.vfx, &tl1.vfx);
+    let le_on = l_on + e_on;
+    let le_off = l_off + e_off;
+
+    // `state_mode != 1` (notably `state_mode == 2` lamps/orchestrions) leave lights/emissives
+    // active by default (`sgb_state == 0`), so toggling targets `slots[0]` (`off`) instead.
+    if state_mode != 1
+        && !tl0.auto_play
+        && !tl1.auto_play
+        && le_on > 0
+        && le_off == 0
+        && v_on == 0
+        && v_off == 0
+    {
+        return (first.0, SwitchPolarity::OnToOff);
+    }
+
+    let alt = second.0;
+    let power_on = le_on + v_on;
+    let power_off = le_off + v_off;
+    let polarity = if power_on > 0 && power_off == 0 {
+        SwitchPolarity::OffToOn
+    } else if power_off > 0 && power_on == 0 {
+        SwitchPolarity::OnToOff
+    } else if power_on > 0 && power_off > 0 {
+        SwitchPolarity::Toggle
+    } else if (tl0.name_kind, tl1.name_kind) == (TimelineNameKind::On, TimelineNameKind::Off) {
+        SwitchPolarity::OnToOff
+    } else {
+        let (vis_on, vis_off) = count_bool_transitions(&tl0.visibility, &tl1.visibility);
+        if vis_on > 0
+            && vis_off == 0
+            && (tl0.name_kind, tl1.name_kind) == (TimelineNameKind::Off, TimelineNameKind::On)
+        {
+            SwitchPolarity::OffToOn
+        } else {
+            SwitchPolarity::Toggle
+        }
+    };
+    (alt, polarity)
+}
+
+/// Detects interactive timeline state slots in an SGB `SCN1` header.
+///
+/// - 1 non-zero slot with `autoPlay == 0`: single trigger (`0 <-> slot`).
+/// - 2 distinct non-zero slots: binary switch (`0 <-> alt_slot`) with inferred polarity.
+/// - 3+ distinct non-zero slots: deduplicated non-zero slot indices (`1..=16`) in slot order.
+pub fn detect_sgb_switch_spec(data: &[u8]) -> SgbSwitchSpec {
+    let Some(scn) = find_scn1_chunk(data) else {
+        return SgbSwitchSpec::default();
+    };
+    let Some(scn_base) = scn.checked_add(8) else {
+        return SgbSwitchSpec::default();
+    };
+    let Some(off_act) = scn.checked_add(0x28).and_then(|o| read_i32(data, o).ok()) else {
+        return SgbSwitchSpec::default();
+    };
+    if off_act <= 0 {
+        return SgbSwitchSpec::default();
+    }
+    let Some(act) = usize::try_from(off_act)
+        .ok()
+        .and_then(|d| scn_base.checked_add(d))
+    else {
+        return SgbSwitchSpec::default();
+    };
+    if act.saturating_add(28) > data.len() {
+        return SgbSwitchSpec::default();
+    }
+    let state_mode = read_i32(data, act + 24).unwrap_or(0);
+    let mode3_slots = [data[act + 1], data[act + 2]];
+    let slots: &[u8] = if state_mode == 3 {
+        &mode3_slots
+    } else {
+        &data[act + 5..act + 21]
+    };
+    let mut distinct: Vec<(u8, u8)> = Vec::with_capacity(slots.len());
+    for (i, &sub_id) in slots.iter().enumerate() {
+        if sub_id != 0 && !distinct.iter().any(|&(_, sid)| sid == sub_id) {
+            distinct.push((u8::try_from(i + 1).unwrap_or(16), sub_id));
+        }
+    }
+    match distinct.len() {
+        0 => SgbSwitchSpec::default(),
+        1 => {
+            if let Some(summary) = inspect_timeline_slot(data, scn, distinct[0].1)
+                && !summary.auto_play
+            {
+                let mut alt_states = [0u8; 8];
+                alt_states[0] = distinct[0].0;
+                let has_power_on = summary.light.values().any(|&v| v)
+                    || summary.emissive.values().any(|&v| v)
+                    || summary.vfx.values().any(|&v| v);
+                let polarity = if has_power_on {
+                    SwitchPolarity::OffToOn
+                } else {
+                    SwitchPolarity::Toggle
+                };
+                SgbSwitchSpec {
+                    alt_count: 1,
+                    alt_states,
+                    polarity,
+                }
+            } else {
+                SgbSwitchSpec::default()
+            }
+        }
+        2 => {
+            let (alt_state, polarity) =
+                classify_binary_switch(data, scn, state_mode, distinct[0], distinct[1]);
+            let mut alt_states = [0u8; 8];
+            alt_states[0] = alt_state;
+            SgbSwitchSpec {
+                alt_count: 1,
+                alt_states,
+                polarity,
+            }
+        }
+        n => {
+            let count = n.min(8);
+            let mut alt_states = [0u8; 8];
+            for (slot, &(state_idx, _)) in alt_states.iter_mut().zip(distinct.iter().take(count)) {
+                *slot = state_idx;
+            }
+            SgbSwitchSpec {
+                alt_count: count as u8,
+                alt_states,
+                polarity: SwitchPolarity::Toggle,
+            }
         }
     }
 }
@@ -39,7 +207,10 @@ impl SgbLightFlags {
 /// Scans an in-memory `SGB1` buffer without heap-allocating layer trees, reporting direct
 /// `Light` entries, `"lightshaft"` asset paths, and optional nested `SharedGroup` paths.
 pub fn scan_sgb_bytes(data: &[u8], nested_sgbs: &mut Vec<String>) -> SgbLightFlags {
-    let mut flags = SgbLightFlags::default();
+    let mut flags = SgbLightFlags {
+        sgb_switch: detect_sgb_switch_spec(data),
+        ..SgbLightFlags::default()
+    };
     let Some(scn) = find_scn1_chunk(data) else {
         return flags;
     };

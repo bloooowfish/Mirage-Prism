@@ -101,6 +101,7 @@ pub(super) struct EditorRuntime {
     pub repo: PresetRepository,
     pub design_repo: DesignRepository,
     pub designs: Vec<DesignSummary>,
+    designs_tab_was_open: bool,
     pub placement_target: Option<PlacementTarget>,
     pub catalog_loader: CatalogLoader,
     pub extra_sqpacks: Vec<(std::path::PathBuf, Arc<crate::assets::FastSqPack>)>,
@@ -201,6 +202,7 @@ impl EditorRuntime {
             repo,
             design_repo,
             designs,
+            designs_tab_was_open: false,
             placement_target: None,
             catalog_loader,
             extra_sqpacks,
@@ -335,11 +337,18 @@ impl EditorRuntime {
                 .favorite_furniture
                 .resolve_legacy(|scope, id| cat.furniture_by_catalog(scope, id).is_some());
             self.catalog = Some(Arc::clone(cat));
+            self.refresh_designs();
             if !self.excel_dropped {
                 assets.drop_excel_reader();
                 self.excel_dropped = true;
             }
         }
+        let designs_open = self.ui_state.bottom_dock_open
+            && self.ui_state.bottom_tab == crate::ui::editor::BottomDockTab::Designs;
+        if designs_open && !self.designs_tab_was_open {
+            self.refresh_designs();
+        }
+        self.designs_tab_was_open = designs_open;
         self.tick_autosave();
     }
 
@@ -487,7 +496,7 @@ impl EditorRuntime {
                 if selected_owners.contains(&owner) {
                     continue;
                 }
-                if val.worst == ValidationSeverity::Error {
+                if has_viewport_highlight_error(val) {
                     error_owners.push(owner);
                 }
             }
@@ -545,7 +554,9 @@ impl EditorRuntime {
     }
 
     pub(super) fn refresh_designs(&mut self) {
-        self.designs = self.design_repo.list(Some(self.session.active_scope()));
+        self.designs = self
+            .design_repo
+            .list_with_catalog(Some(self.session.active_scope()), self.catalog.as_deref());
     }
 
     fn build_ghost_overlay_specs(
@@ -777,6 +788,15 @@ impl EditorRuntime {
         {
             return;
         }
+        // Keep relative layout of multi-item selections intact instead of re-snapping members to walls.
+        if prev_selected.len() > 1 {
+            for &id in prev_selected {
+                if !self.session.selection.contains(id) {
+                    self.moved_ids_pending_wall_attach.remove(&id);
+                }
+            }
+            return;
+        }
         let Some(catalog) = self.catalog.as_ref() else {
             return;
         };
@@ -799,6 +819,9 @@ impl EditorRuntime {
             else {
                 continue;
             };
+            if obj.group_id.is_some() {
+                continue;
+            }
             let is_wall = catalog
                 .furniture_by_catalog(ZoneScope::Interior, obj.catalog_id)
                 .is_some_and(|e| e.category == PlacementCategory::WallMounted);
@@ -1147,18 +1170,24 @@ impl EditorRuntime {
     }
 }
 
-fn ghost_status_from_validation(
+/// Exclude slot-limit overflow from 3D viewport red boxes; HUD/Outliner/Inspector still report it.
+pub(crate) fn has_viewport_highlight_error(
     val: &crate::editor::validation::ObjectValidation,
-    budget_over_limit: bool,
-) -> GhostVisualStatus {
-    let has_hard_error = val.issues.iter().any(|issue| {
+) -> bool {
+    val.issues.iter().any(|issue| {
         issue.severity == ValidationSeverity::Error
             && !matches!(
                 issue.kind,
                 ValidationIssueKind::TotalSlotLimitExceeded { .. }
             )
-    });
-    if has_hard_error {
+    })
+}
+
+fn ghost_status_from_validation(
+    val: &crate::editor::validation::ObjectValidation,
+    budget_over_limit: bool,
+) -> GhostVisualStatus {
+    if has_viewport_highlight_error(val) {
         return GhostVisualStatus::Invalid;
     }
     let over_limit = budget_over_limit

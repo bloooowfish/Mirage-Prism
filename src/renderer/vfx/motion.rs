@@ -1,14 +1,82 @@
-use crate::assets::avfx::AvfxParticleKind;
+use crate::assets::avfx::{AvfxParticleDesc, AvfxParticleKind};
 use crate::renderer::vfx::VfxQuadEmitter;
 use crate::renderer::vfx::sim::{SimulatedParticle, eval_ptcl_pos_offset};
 use glam::{EulerRot, Mat4, Vec3, Vec4};
+
+#[derive(Clone, Copy)]
+pub(crate) struct QuadCameraBasis {
+    pub(crate) camera_pos: Vec3,
+    pub(crate) cam_right: Vec3,
+    pub(crate) cam_up: Vec3,
+    pub(crate) cam_true_up: Vec3,
+}
+
+/// Computes world-space quad `(right, up)` axes from retail `RBDT` billboard mode and local Euler angles.
+pub(crate) fn quad_basis(
+    desc: &AvfxParticleDesc,
+    world_mat: Mat4,
+    center: Vec3,
+    rot_euler: Vec3,
+    cam: &QuadCameraBasis,
+) -> (Vec3, Vec3) {
+    let screen_z = cam.cam_right.cross(cam.cam_true_up).normalize_or(Vec3::Z);
+    let (rx, ry, rz) = (rot_euler.x, rot_euler.y, rot_euler.z);
+    let bb_axes = match desc.rot_base_dir {
+        // World Y-axis cylindrical billboard
+        4 | 8 => {
+            let to_cam = cam.camera_pos - center;
+            let z = Vec3::new(to_cam.x, 0.0, to_cam.z).normalize_or(screen_z);
+            let y = Vec3::Y;
+            let x = y.cross(z).normalize_or(cam.cam_right);
+            Some((x, y, z))
+        }
+        // Screen-aligned billboard
+        5 => Some((cam.cam_right, cam.cam_true_up, screen_z)),
+        // Camera billboard (facing camera position)
+        6 | 10 => {
+            let z = (cam.camera_pos - center).normalize_or(screen_z);
+            let x = cam.cam_true_up.cross(z).normalize_or(cam.cam_right);
+            let y = z.cross(x).normalize_or(cam.cam_true_up);
+            Some((x, y, z))
+        }
+        // Local Y-axis cylindrical billboard
+        9 => {
+            let axis_y = world_mat.y_axis.truncate().normalize_or(Vec3::Y);
+            let to_cam = (cam.camera_pos - center).normalize_or(screen_z);
+            let x = axis_y
+                .cross(to_cam)
+                .normalize_or(world_mat.x_axis.truncate().normalize_or(cam.cam_right));
+            let z = x.cross(axis_y).normalize_or(to_cam);
+            Some((x, axis_y, z))
+        }
+        _ => None,
+    };
+    if let Some((x_axis, y_axis, z_axis)) = bb_axes {
+        let bb_rot = Mat4::from_cols(
+            x_axis.extend(0.0),
+            y_axis.extend(0.0),
+            z_axis.extend(0.0),
+            Vec4::W,
+        );
+        let q_mat = bb_rot * Mat4::from_euler(EulerRot::YXZ, ry, rx, rz);
+        (
+            q_mat.x_axis.truncate().normalize_or(cam.cam_right),
+            q_mat.y_axis.truncate().normalize_or(cam.cam_true_up),
+        )
+    } else {
+        let q_mat = world_mat * Mat4::from_euler(EulerRot::YXZ, ry, rx, rz);
+        (
+            q_mat.x_axis.truncate().normalize_or(Vec3::X),
+            q_mat.y_axis.truncate().normalize_or(Vec3::Y),
+        )
+    }
+}
 
 pub(super) fn eval_sim_particle_quad(
     em: &VfxQuadEmitter,
     p: &SimulatedParticle,
     emit_world: Mat4,
-    cam_right: Vec3,
-    cam_up: Vec3,
+    cam: &QuadCameraBasis,
 ) -> (f32, f32, Vec3, Vec3, Vec3, f32, f32, f32) {
     let frac = (p.age_sec / p.life_sec.max(0.05)).clamp(0.0, 1.0);
     let (p_frame, p_fade, base_sx, base_sy) = if let Some(smpl) = &em.desc.simple {
@@ -32,20 +100,12 @@ pub(super) fn eval_sim_particle_quad(
     let mut spin_z = 0.0f32;
     let (right, up) = match em.desc.kind {
         AvfxParticleKind::Quad => {
-            if em.desc.rot_base_dir == 6 {
-                let rz_e = em.desc.rot_curves[2].eval(p_frame, 0.0) + p.rot.z;
-                let (s, c) = rz_e.sin_cos();
-                (cam_right * c + cam_up * s, cam_up * c - cam_right * s)
-            } else {
-                let rx_e = em.desc.rot_curves[0].eval(p_frame, 0.0) + p.rot.x;
-                let ry_e = em.desc.rot_curves[1].eval(p_frame, 0.0) + p.rot.y;
-                let rz_e = em.desc.rot_curves[2].eval(p_frame, 0.0) + p.rot.z;
-                let q_mat = emit_world * Mat4::from_euler(EulerRot::YXZ, ry_e, rx_e, rz_e);
-                (
-                    q_mat.x_axis.truncate().normalize_or(Vec3::X),
-                    q_mat.y_axis.truncate().normalize_or(Vec3::Y),
-                )
-            }
+            let rot = Vec3::new(
+                em.desc.rot_curves[0].eval(p_frame, 0.0) + p.rot.x,
+                em.desc.rot_curves[1].eval(p_frame, 0.0) + p.rot.y,
+                em.desc.rot_curves[2].eval(p_frame, 0.0) + p.rot.z,
+            );
+            quad_basis(&em.desc, emit_world, center, rot, cam)
         }
         AvfxParticleKind::Windmill => {
             spin_z = p.rot.z
@@ -56,22 +116,21 @@ pub(super) fn eval_sim_particle_quad(
                     .map(|u| u.rot.eval(p_frame, 0.0))
                     .unwrap_or(0.0);
             let (s, c) = spin_z.sin_cos();
-            (cam_right * c + cam_up * s, cam_up * c - cam_right * s)
+            (
+                cam.cam_right * c + cam.cam_true_up * s,
+                cam.cam_true_up * c - cam.cam_right * s,
+            )
         }
         _ => {
             if em.desc.simple.is_some() {
                 spin_z = p.rot.z;
             }
-            (cam_right, cam_up)
+            (cam.cam_right, cam.cam_up)
         }
     };
     (p_frame, p_fade, center, right, up, spin_z, sx, sy)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "remediation: group the existing per-shape geometry inputs"
-)]
 pub(super) fn eval_quad_motion(
     em: &VfxQuadEmitter,
     sub_i: u8,
@@ -79,8 +138,7 @@ pub(super) fn eval_quad_motion(
     elapsed_sec: f32,
     base_sx: f32,
     base_sy: f32,
-    cam_right: Vec3,
-    cam_up: Vec3,
+    cam: &QuadCameraBasis,
 ) -> (Vec3, Vec3, Vec3, f32, f32, f32, f32) {
     let p = em.phase + f32::from(sub_i) * 1.91;
     let steady_windmill = em.count == 1 && em.desc.kind == AvfxParticleKind::Windmill;
@@ -111,20 +169,12 @@ pub(super) fn eval_quad_motion(
     let mut spin_z = 0.0f32;
     let (right, up) = match em.desc.kind {
         AvfxParticleKind::Quad => {
-            if em.desc.rot_base_dir == 6 {
-                let rz_e = em.desc.rot_curves[2].eval(frame, 0.0);
-                let (s, c) = rz_e.sin_cos();
-                (cam_right * c + cam_up * s, cam_up * c - cam_right * s)
-            } else {
-                let rx_e = em.desc.rot_curves[0].eval(frame, 0.0);
-                let ry_e = em.desc.rot_curves[1].eval(frame, 0.0);
-                let rz_e = em.desc.rot_curves[2].eval(frame, 0.0);
-                let q_mat = em.inst_world * Mat4::from_euler(EulerRot::YXZ, ry_e, rx_e, rz_e);
-                (
-                    q_mat.x_axis.truncate().normalize_or(Vec3::X),
-                    q_mat.y_axis.truncate().normalize_or(Vec3::Y),
-                )
-            }
+            let rot = Vec3::new(
+                em.desc.rot_curves[0].eval(frame, 0.0),
+                em.desc.rot_curves[1].eval(frame, 0.0),
+                em.desc.rot_curves[2].eval(frame, 0.0),
+            );
+            quad_basis(&em.desc, em.inst_world, center, rot, cam)
         }
         AvfxParticleKind::Windmill => {
             spin_z = em.desc.rot_curves[2].eval(frame, 0.0)
@@ -134,9 +184,12 @@ pub(super) fn eval_quad_motion(
                     .map(|u| u.rot.eval(frame, 0.0))
                     .unwrap_or(0.0);
             let (s, c) = spin_z.sin_cos();
-            (cam_right * c + cam_up * s, cam_up * c - cam_right * s)
+            (
+                cam.cam_right * c + cam.cam_true_up * s,
+                cam.cam_true_up * c - cam.cam_right * s,
+            )
         }
-        _ => (cam_right, cam_up),
+        _ => (cam.cam_right, cam.cam_up),
     };
     let sx = base_sx * (0.95 + 0.05 * flicker);
     let sy = base_sy * flicker;

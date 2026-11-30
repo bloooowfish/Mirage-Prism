@@ -13,26 +13,52 @@ impl FurnitureFailure {
     }
 }
 
+pub(super) struct FurnitureImportCtx<'a> {
+    pub scope: ZoneScope,
+    pub inv_scale: f32,
+    pub catalog: Option<&'a HousingCatalog>,
+    pub next_id: &'a mut u64,
+    pub next_group_id: &'a mut u64,
+    pub out: &'a mut Vec<PlacedObject>,
+    pub groups: &'a mut Vec<ObjectGroup>,
+}
+
+impl FurnitureImportCtx<'_> {
+    pub(super) fn inv_scale_for(layout_scale: f32) -> f32 {
+        if layout_scale.is_finite() && layout_scale > 1e-5 {
+            layout_scale.recip()
+        } else {
+            1.0
+        }
+    }
+}
+
+fn attachment_group_name(item: &MpFurniture, gid: GroupId) -> String {
+    let custom = item
+        .properties
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("designname"))
+        .and_then(|(_, v)| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match custom {
+        Some(name) => name.to_owned(),
+        None => format!("Group {}", gid.0),
+    }
+}
+
 pub(super) fn import_furniture_list(
     items: &[MpFurniture],
-    scope: ZoneScope,
-    layout_scale: f32,
-    catalog: Option<&HousingCatalog>,
-    next_id: &mut u64,
-    out: &mut Vec<PlacedObject>,
+    ctx: &mut FurnitureImportCtx<'_>,
+    inherited_group: Option<GroupId>,
 ) -> Result<()> {
-    let inv_scale = if layout_scale.is_finite() && layout_scale > 1e-5 {
-        layout_scale.recip()
-    } else {
-        1.0
-    };
     for (index, item) in items.iter().enumerate() {
-        let object =
-            import_single(item, scope, inv_scale, catalog, next_id).map_err(|failure| {
+        let mut object = import_single(item, ctx.scope, ctx.inv_scale, ctx.catalog, ctx.next_id)
+            .map_err(|failure| {
                 let context = InputContext::new(
                     format!(
-                        "{scope:?} furniture[{index}] itemId={} name={:?}",
-                        item.item_id, item.name
+                        "{:?} furniture[{index}] itemId={} name={:?}",
+                        ctx.scope, item.item_id, item.name
                     ),
                     InputDiagnostic {
                         operation: "preset_resolve",
@@ -44,17 +70,34 @@ pub(super) fn import_furniture_list(
                 );
                 failure.error.context(context)
             })?;
-        out.push(object);
+        let child_group = if let Some(parent_gid) = inherited_group {
+            if object.group_id.is_none() {
+                object.group_id = Some(parent_gid);
+            }
+            object.group_id
+        } else if !item.attachments.is_empty() {
+            let group_gid = if let Some(existing_gid) = object.group_id {
+                existing_gid
+            } else {
+                let raw_gid = (*ctx.next_group_id).max(1);
+                let gid = GroupId::new(raw_gid).context("Invalid zero group ID")?;
+                *ctx.next_group_id = raw_gid.saturating_add(1);
+                ctx.groups.push(ObjectGroup {
+                    id: gid,
+                    name: attachment_group_name(item, gid),
+                    ..ObjectGroup::default()
+                });
+                object.group_id = Some(gid);
+                gid
+            };
+            Some(group_gid)
+        } else {
+            None
+        };
+        ctx.out.push(object);
         if !item.attachments.is_empty() {
-            import_furniture_list(
-                &item.attachments,
-                scope,
-                layout_scale,
-                catalog,
-                next_id,
-                out,
-            )
-            .with_context(|| format!("{scope:?} furniture[{index}].attachments"))?;
+            import_furniture_list(&item.attachments, ctx, child_group)
+                .with_context(|| format!("{:?} furniture[{index}].attachments", ctx.scope))?;
         }
     }
     Ok(())
@@ -72,17 +115,12 @@ pub(super) fn parse_mp_hex_rgb(raw: &str) -> Option<[u8; 3]> {
     ])
 }
 
-fn resolve_entry<'a>(
-    item: &MpFurniture,
+pub(super) fn resolve_entry_by_name<'a>(
+    name: &str,
     scope: ZoneScope,
     cat: &'a HousingCatalog,
 ) -> Result<&'a FurnitureEntry> {
-    if item.item_id != 0 {
-        return cat
-            .furniture_by_item_id(scope, item.item_id)
-            .with_context(|| format!("Unrecognized {scope:?} itemId {}", item.item_id));
-    }
-    let name = item.name.trim();
+    let name = name.trim();
     let mut matches = cat.furniture_matching_name(scope, name);
     let entry = matches
         .next()
@@ -94,7 +132,20 @@ fn resolve_entry<'a>(
     Ok(entry)
 }
 
-fn item_stain(value: Option<&Value>, cat: &HousingCatalog) -> Result<u8> {
+fn resolve_entry<'a>(
+    item: &MpFurniture,
+    scope: ZoneScope,
+    cat: &'a HousingCatalog,
+) -> Result<&'a FurnitureEntry> {
+    if item.item_id != 0 {
+        return cat
+            .furniture_by_item_id(scope, item.item_id)
+            .with_context(|| format!("Unrecognized {scope:?} itemId {}", item.item_id));
+    }
+    resolve_entry_by_name(&item.name, scope, cat)
+}
+
+pub(super) fn item_stain(value: Option<&Value>, cat: &HousingCatalog) -> Result<u8> {
     let Some(value) = value else { return Ok(0) };
     if value.as_str() == Some("") {
         return Ok(0);
@@ -117,7 +168,7 @@ fn asset_token(name: &str) -> String {
         .collect()
 }
 
-fn item_material(value: Option<&Value>, cat: &HousingCatalog) -> Result<u16> {
+pub(super) fn item_material(value: Option<&Value>, cat: &HousingCatalog) -> Result<u16> {
     let Some(value) = value else { return Ok(0) };
     let find_name = |name: &str| -> Result<&MaterialChoiceEntry> {
         let token = asset_token(name);

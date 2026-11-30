@@ -30,6 +30,7 @@ fn fixture(path: &str, owner: SceneOwner) -> VfxInstance {
         visible: false,
         editor_hidden: false,
         anim_seed: 5,
+        vfx_trigger: None,
         anim_chain: vec![AnimChainStep {
             base_pos: [0.0; 3],
             base_rot: [0.0; 3],
