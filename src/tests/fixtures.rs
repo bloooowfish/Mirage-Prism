@@ -2,7 +2,7 @@ use crate::cli::DEFAULT_DB_PATH;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-pub(crate) use ffxiv_render_core::test_fixtures::game_dir;
+pub(crate) use ffxiv_assets::test_fixtures::game_dir;
 
 pub(crate) static NATIVE_WINDOW_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
 

@@ -11,7 +11,8 @@ if ($SkipFormatForC0a -and $Mode -ne 'full') {
 }
 
 $AppPackage = 'mirage-prism'
-$CorePackage = 'ffxiv-render-core'
+# Layered rendering core crates (lowest first).
+$CorePackages = @('ffxiv-assets', 'ffxiv-scene', 'ffxiv-renderer')
 
 function Invoke-Gate([string]$Name, [scriptblock]$Command) {
     Write-Host "[$Name]"
@@ -75,8 +76,11 @@ try {
     } else {
         Invoke-Gate 'clippy all features' { cargo clippy --locked --workspace --all-targets --all-features -- -D warnings }
         Invoke-Gate 'clippy release' { cargo clippy --locked --workspace --all-targets --release -- -D warnings }
-        # The core crate on its own: no workspace feature unification (test-hooks stays off).
-        Invoke-Gate 'clippy core standalone' { cargo clippy --locked -p $CorePackage --all-targets -- -D warnings }
+        # Each core crate on its own: no workspace feature unification (test-hooks stays off
+        # for the crate under test, and each lower layer must build without its dependents).
+        foreach ($core in $CorePackages) {
+            Invoke-Gate "clippy $core standalone" { cargo clippy --locked -p $core --all-targets -- -D warnings }
+        }
         Invoke-Gate 'tests all features' { cargo test --locked --workspace --all-targets --all-features }
         Invoke-Gate 'tests release' { cargo test --locked --workspace --release }
         if ($env:MIRAGE_MAKEPLACE_SAVES) {
@@ -89,7 +93,7 @@ try {
 
         Write-Host '[default release build]'
         # Build only the application binary so no other member or dev-dependency feature
-        # (for example the core crate's test-hooks) can unify into the audited executable.
+        # (for example the core crates' test-hooks) can unify into the audited executable.
         $messages = @(cargo build --locked --release -p $AppPackage --bin $AppPackage --message-format=json-render-diagnostics)
         if ($LASTEXITCODE -ne 0) { throw "Release build failed (exit $LASTEXITCODE)." }
         $parsed = @($messages | ForEach-Object { $_ | ConvertFrom-Json })

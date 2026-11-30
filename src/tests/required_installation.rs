@@ -1,6 +1,6 @@
 use crate::assets::GameAssets;
 use anyhow::{Context, Result, ensure};
-use ffxiv_render_core::test_fixtures::COMMON_SPM_758_SHA256;
+use ffxiv_assets::test_fixtures::COMMON_SPM_758_SHA256;
 use sha2::{Digest, Sha256};
 use std::path::Path;
 

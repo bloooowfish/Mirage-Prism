@@ -1,0 +1,30 @@
+[package]
+name = "ffxiv-scene"
+version.workspace = true
+edition.workspace = true
+description = "FFXIV 7.58 CPU scene evaluation, SGB timelines, collision and character assembly"
+publish = false
+
+[lib]
+# Must stay a static Rust library so release_audit.py inspects one self-contained PE.
+crate-type = ["rlib"]
+
+[features]
+# White-box inspection hooks for downstream test suites. Enabled only through
+# [dev-dependencies]; never part of `default` or the release binary.
+test-hooks = []
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+ffxiv-assets = { path = "../ffxiv-assets" }
+glam.workspace = true
+half.workspace = true
+physis.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+ffxiv-assets = { path = "../ffxiv-assets", features = ["test-hooks"] }
+
+[lints]
+workspace = true

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = [".", "crates/ffxiv-render-core"]
+members = [".", "crates/ffxiv-assets", "crates/ffxiv-scene", "crates/ffxiv-renderer"]
 
 [workspace.package]
 version = "0.1.0"
@@ -53,7 +53,9 @@ debug-compare = []
 anyhow.workspace = true
 bytemuck.workspace = true
 egui.workspace = true
-ffxiv-render-core = { path = "crates/ffxiv-render-core" }
+ffxiv-assets = { path = "crates/ffxiv-assets" }
+ffxiv-renderer = { path = "crates/ffxiv-renderer" }
+ffxiv-scene = { path = "crates/ffxiv-scene" }
 glam.workspace = true
 half.workspace = true
 libsqlite3-sys.workspace = true
@@ -98,7 +100,9 @@ features = [
 
 [dev-dependencies]
 # White-box inspection hooks are compiled only for test targets; never for the default binary.
-ffxiv-render-core = { path = "crates/ffxiv-render-core", features = ["test-hooks"] }
+ffxiv-assets = { path = "crates/ffxiv-assets", features = ["test-hooks"] }
+ffxiv-renderer = { path = "crates/ffxiv-renderer", features = ["test-hooks"] }
+ffxiv-scene = { path = "crates/ffxiv-scene", features = ["test-hooks"] }
 
 [dev-dependencies.windows]
 workspace = true

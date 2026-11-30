@@ -34,9 +34,12 @@ mod tests;
 mod ui;
 mod window;
 
-// The rendering core lives in the workspace library crate; keep crate::{assets, diag,
+// The rendering core lives in the workspace library crates; keep crate::{assets, diag,
 // renderer, scene} paths stable for the application modules.
-use ffxiv_render_core::{assets, diag, renderer, scene};
+use ffxiv_assets as assets;
+use ffxiv_assets::diag;
+use ffxiv_renderer as renderer;
+use ffxiv_scene as scene;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

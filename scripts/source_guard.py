@@ -1,7 +1,7 @@
 """Enforce lint, expect, and unsafe safety ratchets against the baseline commit.
 
 The repository is a Cargo workspace. Every member's Rust sources are scanned, files moved
-out of the former single crate keep their grandfathered budget through LEGACY_PATH_PREFIXES,
+out of the former single crate keep their grandfathered budget through LEGACY_LAYOUT_PREFIXES,
 and workspace manifests are checked so lint inheritance, configuration discovery, core
 dependency purity, and release feature isolation cannot silently regress.
 """
@@ -53,21 +53,51 @@ APP_MODS = frozenset(
 FORBIDDEN_CORE_EXT = frozenset({"egui", "libsqlite3_sys", "mirage_prism"})
 # Core-crate source roots. Paths inside are normalized to the historical `src/...` layout
 # so the zone rules below apply unchanged to the extracted rendering core.
-CORE_CRATE_SRC = ("crates/ffxiv-render-core/src/",)
+#
+# Each core crate's `src/` maps onto the historical module of the former single crate:
+# `lib.rs` is that module's `mod.rs`, `src/tests/` stays `src/tests/`, and a few crate-root
+# files keep their own historical location.
+CORE_CRATES = {
+    "crates/ffxiv-assets/src/": ("ffxiv-assets", "assets"),
+    "crates/ffxiv-scene/src/": ("ffxiv-scene", "scene"),
+    "crates/ffxiv-renderer/src/": ("ffxiv-renderer", "renderer"),
+}
+CORE_CRATE_ROOT_FILES = {
+    "crates/ffxiv-assets/src/diag.rs": "src/diag.rs",
+    "crates/ffxiv-assets/src/test_fixtures.rs": "src/test_fixtures.rs",
+}
 CORE_PREFIXES = ("src/assets/", "src/scene/", "src/renderer/")
 STRICT_ASSETS_PREFIXES = ("src/assets/chara/", "src/assets/anim/")
 STRICT_ASSETS_FILES = frozenset({"src/assets/skeleton.rs"})
 STRICT_SCENE_PREFIXES = ("src/scene/character/",)
 STRICT_RENDERER_PREFIXES = ("src/renderer/character/",)
 STRICT_RENDERER_FORBIDDEN_SUBMODS = frozenset({"live_edit", "editor_overlay"})
-# Files moved out of the original crate keep the prior path's grandfathered budget. Each
-# prior path is claimed at most once, and never when it still exists in the working tree.
-LEGACY_PATH_PREFIXES = (("crates/ffxiv-render-core/src/", "src/"),)
+# Layered core crates: each may reference only lower layers (by crate name or alias path).
+CORE_LAYERS = ("ffxiv-assets", "ffxiv-scene", "ffxiv-renderer")
+CORE_CRATE_IDENT = {name: name.replace("-", "_") for name in CORE_LAYERS}
+CORE_CRATE_MODULE = {"ffxiv-assets": "assets", "ffxiv-scene": "scene", "ffxiv-renderer": "renderer"}
+NO_WINDOWS_CORE = frozenset({"ffxiv-assets", "ffxiv-scene"})
+# Files moved out of the original crate keep the prior path's grandfathered budget, trying
+# each historical layout in order (Milestone 1 workspace crate, then the original crate).
+# Each prior path is claimed at most once, and never while it still exists in the tree.
+LEGACY_LAYOUT_PREFIXES = ("crates/ffxiv-render-core/", "")
 
 # Workspace manifest invariants.
-CORE_PACKAGES = frozenset({"ffxiv-render-core"})
+CORE_PACKAGES = frozenset(CORE_LAYERS)
 APP_PACKAGE = "mirage-prism"
-CORE_FORBIDDEN_DEPS = frozenset({"egui", "libsqlite3-sys", APP_PACKAGE})
+CORE_FORBIDDEN_DEPS = frozenset(
+    {
+        "egui",
+        "libsqlite3-sys",
+        APP_PACKAGE,
+        "png",
+        "serde",
+        "serde_json",
+        "tracing-subscriber",
+        "unicode-normalization",
+        "windows-version",
+    }
+)
 CORE_FORBIDDEN_WINDOWS_FEATURES = ("Win32_UI", "Win32_System_Diagnostics", "Win32_Storage_Xps")
 RELEASE_ONLY_OFF_FEATURES = frozenset({"debug-compare", "test-hooks"})
 MEMBER_LOCAL_CONFIGS = ("clippy.toml", ".clippy.toml", "rustfmt.toml", ".rustfmt.toml")
@@ -109,27 +139,56 @@ def snapshot(revision):
         }
 
 
+def core_crate_of(path):
+    """Return (package, historical module) for a core-crate source path, else None."""
+    for prefix, info in CORE_CRATES.items():
+        if path.startswith(prefix):
+            return info
+    return None
+
+
+def core_relative(path):
+    """Return the historical single-crate `src/...` path for a core-crate file, else None."""
+    if path in CORE_CRATE_ROOT_FILES:
+        return CORE_CRATE_ROOT_FILES[path]
+    for prefix, (_, module) in CORE_CRATES.items():
+        if path.startswith(prefix):
+            rest = path[len(prefix):]
+            if rest.startswith("tests/"):
+                return "src/" + rest
+            if rest == "lib.rs":
+                return f"src/{module}/mod.rs"
+            return f"src/{module}/{rest}"
+    return None
+
+
 def legacy_map(current_paths):
-    """Map moved files to the unique prior path whose ratchet budget they inherit."""
+    """Map moved files to the unique prior paths whose ratchet budget they inherit."""
     claimed = set(current_paths)
     mapping = {}
     for path in sorted(current_paths):
-        for new, old in LEGACY_PATH_PREFIXES:
-            if path.startswith(new):
-                prior = old + path[len(new):]
-                if prior not in claimed:
-                    claimed.add(prior)
-                    mapping[path] = prior
-                break
+        zone = core_relative(path)
+        if zone is None:
+            continue
+        candidates = []
+        for layout in LEGACY_LAYOUT_PREFIXES:
+            prior = layout + zone
+            if prior != path and prior not in claimed:
+                claimed.add(prior)
+                candidates.append(prior)
+        if candidates:
+            mapping[path] = candidates
     return mapping
 
 
 def prior_source(sources, path, legacy):
-    """Return the reference text for `path`, following its legacy path when it moved."""
+    """Return the reference text for `path`, following its legacy paths when it moved."""
     if path in sources:
         return sources[path]
-    old = legacy.get(path)
-    return sources.get(old, "") if old else ""
+    for old in legacy.get(path, ()):
+        if old in sources:
+            return sources[old]
+    return ""
 
 
 def formatted(text):
@@ -442,7 +501,10 @@ def _collect_prod_paths(words, positions, end):
             continue
         tok = words[i]
         if (
-            tok in ("crate", "super", "egui", "libsqlite3_sys", "windows")
+            (
+                tok in ("crate", "super", "egui", "libsqlite3_sys", "windows", "mirage_prism")
+                or tok in CORE_CRATE_IDENT.values()
+            )
             and i + 3 < n
             and words[i + 1:i + 3] == [":", ":"]
             and (i == 0 or words[i - 1] not in (":", "."))
@@ -479,21 +541,14 @@ def _is_test_only_file(path):
     )
 
 
-def core_relative(path):
-    """Return the crate-relative `src/...` path for a core-crate file, else None."""
-    for prefix in CORE_CRATE_SRC:
-        if path.startswith(prefix):
-            return "src/" + path[len(prefix):]
-    return None
-
-
-def boundary_findings(path, text, in_core_crate=False):
+def boundary_findings(path, text, core_crate=None):
     """Return (hard_violations, ratcheted_couplings) for rendering-core production files.
 
-    `path` is crate-relative (`src/...`). Inside the extracted core crate every non-test file
-    is core; the historical `src/{assets,scene,renderer}` prefixes still select the zones.
+    `path` is the historical single-crate path (`src/...`). Inside an extracted core crate
+    every non-test file is core; the historical `src/{assets,scene,renderer}` prefixes still
+    select the zones, and the crate layering (`assets -> scene -> renderer`) is enforced.
     """
-    if not (in_core_crate or path.startswith(CORE_PREFIXES)) or _is_test_only_file(path):
+    if not (core_crate or path.startswith(CORE_PREFIXES)) or _is_test_only_file(path):
         return [], []
     words, positions = rust_tokens(text)
     end = delimiters(words)
@@ -501,11 +556,25 @@ def boundary_findings(path, text, in_core_crate=False):
     zone = _strict_zone(path)
     hard = []
     ratcheted = []
+    higher_crates, higher_mods = set(), set()
+    if core_crate in CORE_LAYERS:
+        above = CORE_LAYERS[CORE_LAYERS.index(core_crate) + 1:]
+        higher_crates = {CORE_CRATE_IDENT[name] for name in above}
+        higher_mods = {CORE_CRATE_MODULE[name] for name in above}
 
     for segs, line in paths:
         root = segs[0]
         if root in FORBIDDEN_CORE_EXT:
             hard.append((f"forbidden core dependency `{root}`", line))
+            continue
+        if root in higher_crates:
+            hard.append((f"core layer violation `{root}` in {core_crate}", line))
+            continue
+        if root == "crate" and len(segs) >= 2 and segs[1] in higher_mods:
+            hard.append((f"core layer violation `crate::{segs[1]}` in {core_crate}", line))
+            continue
+        if root == "windows" and core_crate in NO_WINDOWS_CORE:
+            hard.append((f"`windows` in CPU-only core crate {core_crate}", line))
             continue
 
         if zone == "strict-assets":
@@ -555,9 +624,10 @@ def boundary_findings(path, text, in_core_crate=False):
 
 def audit_boundary(path, text, boundary_refs, legacy=None):
     rel = core_relative(path)
-    in_core = rel is not None
-    zone_path = rel if in_core else path
-    hard, ratcheted = boundary_findings(zone_path, text, in_core)
+    crate_info = core_crate_of(path)
+    core_crate = crate_info[0] if crate_info else None
+    zone_path = rel if rel is not None else path
+    hard, ratcheted = boundary_findings(zone_path, text, core_crate)
     errors = [f"line {line}: {msg}" for msg, line in hard]
     if not ratcheted:
         return errors
@@ -566,7 +636,7 @@ def audit_boundary(path, text, boundary_refs, legacy=None):
         prior = prior_source(sources, path, legacy or {})
         if text == prior:
             continue
-        _, prior_ratcheted = boundary_findings(zone_path, prior, in_core) if prior else ([], [])
+        _, prior_ratcheted = boundary_findings(zone_path, prior, core_crate) if prior else ([], [])
         for (_, target), line in rule_excess(ratcheted, prior_ratcheted):
             if (target, line) not in reported:
                 errors.append(
@@ -679,11 +749,16 @@ def audit_manifests():
             crate_types = set(manifest.get("lib", {}).get("crate-type", ["rlib"]))
             if not crate_types <= {"rlib", "lib"}:
                 errors.append(f"{where}: core library must stay a static rlib")
+            allowed_core = set(CORE_LAYERS[:CORE_LAYERS.index(name)]) if name in CORE_LAYERS else set()
             for table in _dependency_tables(manifest):
                 for dep_name, spec in table.items():
                     if dep_name in CORE_FORBIDDEN_DEPS:
                         errors.append(f"{where}: forbidden core dependency `{dep_name}`")
+                    if dep_name in CORE_PACKAGES and dep_name not in allowed_core:
+                        errors.append(f"{where}: core layer violation, `{name}` must not depend on `{dep_name}`")
                     if dep_name == "windows":
+                        if name in NO_WINDOWS_CORE:
+                            errors.append(f"{where}: CPU-only core crate must not depend on `windows`")
                         for feature in _dependency_features(spec, workspace_deps, dep_name):
                             if feature.startswith(CORE_FORBIDDEN_WINDOWS_FEATURES):
                                 errors.append(f"{where}: forbidden core windows feature `{feature}`")

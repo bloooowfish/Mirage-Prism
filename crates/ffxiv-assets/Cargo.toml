@@ -1,0 +1,26 @@
+[package]
+name = "ffxiv-assets"
+version.workspace = true
+edition.workspace = true
+description = "FFXIV 7.58 SqPack, Excel and asset format parsers (CPU only)"
+publish = false
+
+[lib]
+# Must stay a static Rust library so release_audit.py inspects one self-contained PE.
+crate-type = ["rlib"]
+
+[features]
+# White-box inspection hooks for downstream test suites. Enabled only through
+# [dev-dependencies]; never part of `default` or the release binary.
+test-hooks = []
+
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+half.workspace = true
+physis.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

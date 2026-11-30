@@ -248,7 +248,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ffxiv-render-core"
+name = "ffxiv-assets"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -256,9 +256,36 @@ dependencies = [
  "glam",
  "half",
  "physis",
+ "tracing",
+]
+
+[[package]]
+name = "ffxiv-renderer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "ffxiv-assets",
+ "ffxiv-scene",
+ "glam",
+ "half",
+ "physis",
  "sha2",
  "tracing",
  "windows",
+]
+
+[[package]]
+name = "ffxiv-scene"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "ffxiv-assets",
+ "glam",
+ "half",
+ "physis",
+ "tracing",
 ]
 
 [[package]]
@@ -391,7 +418,9 @@ dependencies = [
  "anyhow",
  "bytemuck",
  "egui",
- "ffxiv-render-core",
+ "ffxiv-assets",
+ "ffxiv-renderer",
+ "ffxiv-scene",
  "glam",
  "half",
  "libsqlite3-sys",
