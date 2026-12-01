@@ -422,6 +422,40 @@ fn r21_waterfall_simple_particles_and_retail_glare_shcds() {
 }
 
 #[test]
+fn r21b_incense_and_waterfall_root_lighting_spfr_and_smpl_flags() {
+    use crate::assets::avfx::parse_avfx;
+
+    let dir = game_dir();
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
+    let mut assets = GameAssets::open(dir).expect("open GameAssets");
+
+    let wf_bytes = assets
+        .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_1078f1.avfx")
+        .expect("read igene_1078f1.avfx");
+    let wf = parse_avfx(&wf_bytes);
+    assert!((wf.soft_particle_fade_range - 0.05).abs() < 1e-3);
+    assert!((wf.particles[3].soft_particle_fade_range - 0.05).abs() < 1e-3);
+    assert!((wf.particles[4].soft_particle_fade_range - 0.05).abs() < 1e-3);
+    let s3 = wf.particles[3]
+        .simple
+        .as_ref()
+        .expect("igene_1078f1 Ptcl[3] Smpl");
+    assert!(s3.create_new);
+    assert_eq!(s3.inject_pos_type, 1);
+
+    let incense_bytes = assets
+        .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_0452_y.avfx")
+        .expect("read igene_0452_y.avfx");
+    let incense = parse_avfx(&incense_bytes);
+    assert_eq!(incense.dir_light_source_type, 0);
+    assert_eq!(incense.point_light1_source, 0);
+    assert_eq!(incense.point_light2_source, 0);
+    assert!((incense.soft_particle_fade_range - 0.40).abs() < 1e-3);
+    assert!(incense.particles[0].dir_light_enabled);
+    assert!(!incense.particles[0].point_light_enabled);
+}
+
+#[test]
 fn quick_no_assets_avfx_apricot_tcct_tcat_and_jellyfish_waterfall_parse() {
     use crate::renderer::vfx::native_apricot::{
         APRICOT_KEY_COLOR2_AOP, APRICOT_KEY_COLOR2_COP, APRICOT_VAL_COLOR2_AOP_MAX,

@@ -1,3 +1,4 @@
+use crate::assets::avfx::AvfxParticleDesc;
 use crate::renderer::vfx::eval::NativeModelDraw;
 use crate::renderer::vfx::motion::to_sqrt_rgb3;
 use crate::renderer::vfx::native_apricot::{
@@ -6,13 +7,34 @@ use crate::renderer::vfx::native_apricot::{
 };
 use crate::renderer::vfx::submit_native::VfxFrame;
 use crate::renderer::vfx::submit_native::bindings::{
-    bind_apricot_shader_and_resources, build_apricot_request, pick_nearest_point_lights,
-    update_apricot_common_instance_cbs, update_cb,
+    bind_apricot_shader_and_resources, build_apricot_request, pick_nearest_vfx_lights,
+    sync_document_spfr, update_apricot_common_instance_cbs, update_cb,
 };
 use crate::renderer::vfx::{VfxModelDraw, VfxRenderer};
 use anyhow::Result;
 use glam::{Vec3, Vec4};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
+
+/// Resolves `g_PS_ModelLightParameters[0]` ambient (sqrt space) from retail root `DLST`.
+/// Retail `sub_1403EEA30`: `DLST == 0` uses flat `(1, 1, 1)` ambient; `1 | 2` use scene ambient.
+pub(super) fn resolve_model_light_ambient(
+    dir_light_source_type: u8,
+    ambient_sqrt: [f32; 3],
+) -> [f32; 3] {
+    if dir_light_source_type == 0 {
+        [1.0, 1.0, 1.0]
+    } else {
+        ambient_sqrt
+    }
+}
+
+/// Computes active point-light slot count (`0..=2`) from `point_light_enabled` and root `PL1S`/`PL2S`.
+pub(super) fn max_model_point_lights(desc: &AvfxParticleDesc) -> u8 {
+    if !desc.point_light_enabled {
+        return 0;
+    }
+    u8::from(desc.point_light1_source != 0) + u8::from(desc.point_light2_source != 0)
+}
 
 impl VfxRenderer {
     pub(super) fn submit_models(&mut self, pass: &VfxFrame) -> Result<usize> {
@@ -27,9 +49,7 @@ impl VfxRenderer {
             hdr_copy_srv,
             reflection_cube_srv,
             adapted_lum_srv,
-            scene_lights,
             ambient_lin,
-            dir_toward_surface,
             dir_col_lin,
             point_clamp,
             linear_clamp,
@@ -40,6 +60,7 @@ impl VfxRenderer {
         if !self.model_evals_scratch.is_empty() {
             let ambient_sqrt = to_sqrt_rgb3(ambient_lin);
             let dir_col_sqrt_base = to_sqrt_rgb3(dir_col_lin);
+            let mut last_spfr: Option<f32> = None;
             // SAFETY: The bound layout and buffers belong to this device; the slices remain valid during the calls.
             unsafe {
                 ctx.IASetInputLayout(&self.native_apricot.model_layout);
@@ -54,6 +75,12 @@ impl VfxRenderer {
                 } = self.model_evals_scratch[i];
                 let md = &self.model_draws[md_idx];
                 self.bind_model_geometry(pass, md);
+                sync_document_spfr(
+                    pass,
+                    &self.native_apricot,
+                    md.desc.soft_particle_fade_range,
+                    &mut last_spfr,
+                )?;
                 update_apricot_common_instance_cbs(
                     ctx,
                     &self.native_apricot,
@@ -75,40 +102,13 @@ impl VfxRenderer {
                 } else {
                     ApricotShpkKind::Model
                 };
-                let (pt0, pt1, pt_cnt) = if !md.is_light_model && md.desc.point_light_enabled {
-                    pick_nearest_point_lights(scene_lights, world_origin)
-                } else {
-                    (None, None, 0)
-                };
-                if md.is_light_model {
-                    let dcol = if md.desc.dir_light_enabled {
-                        dir_col_lin
-                    } else {
-                        [0.0; 3]
-                    };
-                    update_cb(
-                        ctx,
-                        &self.native_apricot.cb_ps_shading,
-                        &pack_apricot_shading_params(ambient_lin, dcol, dir_toward_surface),
-                    )?;
-                } else {
-                    let dcol_sq = if md.desc.dir_light_enabled {
-                        dir_col_sqrt_base
-                    } else {
-                        [0.0; 3]
-                    };
-                    update_cb(
-                        ctx,
-                        &self.native_apricot.cb_ps_model_light,
-                        &pack_apricot_model_light_params(
-                            ambient_sqrt,
-                            dir_toward_surface,
-                            dcol_sq,
-                            pt0,
-                            pt1,
-                        ),
-                    )?;
-                }
+                let pt_cnt = self.upload_model_lighting(
+                    pass,
+                    md,
+                    world_origin,
+                    ambient_sqrt,
+                    dir_col_sqrt_base,
+                )?;
 
                 let req = build_apricot_request(
                     &md.desc,
@@ -154,6 +154,59 @@ impl VfxRenderer {
             }
         }
         Ok(draws)
+    }
+
+    fn upload_model_lighting(
+        &self,
+        pass: &VfxFrame,
+        md: &VfxModelDraw,
+        world_origin: Vec3,
+        ambient_sqrt: [f32; 3],
+        dir_col_sqrt_base: [f32; 3],
+    ) -> Result<u8> {
+        let max_pts = max_model_point_lights(&md.desc);
+        let (pt0, pt1, pt_cnt) = if !md.is_light_model && max_pts > 0 {
+            pick_nearest_vfx_lights(pass.scene_lights, world_origin, max_pts)
+        } else {
+            (None, None, 0)
+        };
+        if md.is_light_model {
+            let amb = if md.desc.dir_light_source_type == 0 {
+                [1.0, 1.0, 1.0]
+            } else {
+                pass.ambient_lin
+            };
+            let dcol = if md.desc.dir_light_enabled {
+                pass.dir_col_lin
+            } else {
+                [0.0; 3]
+            };
+            update_cb(
+                pass.ctx,
+                &self.native_apricot.cb_ps_shading,
+                &pack_apricot_shading_params(amb, dcol, pass.dir_toward_surface),
+            )?;
+        } else {
+            let model_amb_sqrt =
+                resolve_model_light_ambient(md.desc.dir_light_source_type, ambient_sqrt);
+            let dcol_sq = if md.desc.dir_light_enabled {
+                dir_col_sqrt_base
+            } else {
+                [0.0; 3]
+            };
+            update_cb(
+                pass.ctx,
+                &self.native_apricot.cb_ps_model_light,
+                &pack_apricot_model_light_params(
+                    model_amb_sqrt,
+                    pass.dir_toward_surface,
+                    dcol_sq,
+                    pt0,
+                    pt1,
+                ),
+            )?;
+        }
+        Ok(pt_cnt)
     }
     fn upload_model_specific(
         &self,
@@ -248,5 +301,37 @@ impl VfxRenderer {
             );
             ctx.IASetIndexBuffer(&md.mesh.ib, DXGI_FORMAT_R16_UINT, 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{max_model_point_lights, resolve_model_light_ambient};
+    use crate::assets::avfx::AvfxParticleDesc;
+
+    #[test]
+    fn resolve_model_light_ambient_switches_on_dlst() {
+        let env_amb = [0.22, 0.25, 0.30];
+        assert_eq!(resolve_model_light_ambient(0, env_amb), [1.0, 1.0, 1.0]);
+        assert_eq!(resolve_model_light_ambient(1, env_amb), env_amb);
+        assert_eq!(resolve_model_light_ambient(2, env_amb), env_amb);
+    }
+
+    #[test]
+    fn max_model_point_lights_gates_on_enable_and_root_sources() {
+        let mut desc = AvfxParticleDesc::default();
+        assert_eq!(max_model_point_lights(&desc), 0);
+
+        desc.point_light_enabled = true;
+        assert_eq!(max_model_point_lights(&desc), 0);
+
+        desc.point_light1_source = 1;
+        assert_eq!(max_model_point_lights(&desc), 1);
+
+        desc.point_light2_source = 2;
+        assert_eq!(max_model_point_lights(&desc), 2);
+
+        desc.point_light_enabled = false;
+        assert_eq!(max_model_point_lights(&desc), 0);
     }
 }

@@ -407,3 +407,192 @@ fn non_smpl_quad_keeps_authored_rotation_and_scale_without_synthetic_spin() {
     assert!((right - Vec3::X).length() < 1e-5, "right={right:?}");
     assert!((up - Vec3::Z).length() < 1e-5, "up={up:?}");
 }
+
+#[test]
+fn smpl_eval_scale_uses_power_curve_sc() {
+    use crate::assets::avfx::AvfxSimpleParticle;
+
+    let smpl = AvfxSimpleParticle {
+        scale_begin: [0.0, 2.0],
+        scale_end: [1.0, 6.0],
+        scale_curve: 0.5,
+        ..Default::default()
+    };
+    let mid = smpl.eval_scale(0.25);
+    assert!((mid[0] - 0.5).abs() < 1e-5, "expected 0.5, got {}", mid[0]);
+    assert!((mid[1] - 4.0).abs() < 1e-5, "expected 4.0, got {}", mid[1]);
+
+    let quad = AvfxSimpleParticle {
+        scale_begin: [0.0, 0.0],
+        scale_end: [1.0, 4.0],
+        scale_curve: 2.0,
+        ..Default::default()
+    };
+    let q = quad.eval_scale(0.5);
+    assert!((q[0] - 0.25).abs() < 1e-5, "expected 0.25, got {}", q[0]);
+    assert!((q[1] - 1.0).abs() < 1e-5, "expected 1.0, got {}", q[1]);
+}
+
+#[test]
+fn smpl_sample_simple_injection_covers_sidt_0_to_5_and_sipt_radial() {
+    use crate::assets::avfx::AvfxSimpleParticle;
+    use crate::renderer::vfx::sim::sample_simple_injection;
+    use glam::Vec3;
+
+    let mut smpl = AvfxSimpleParticle {
+        area: [2.0, 2.0, 2.0],
+        inject_rad: [0.0, std::f32::consts::FRAC_PI_2],
+        inject_pos_type: 0,
+        inject_dir_type: 0,
+        inject_positions: vec![[1.0, 2.0, 3.0]],
+        inject_normals: vec![[0.0, 0.0, -2.0]],
+        ..Default::default()
+    };
+
+    // SIDT=0: uniform unit sphere (u=0.5 -> equator y=0)
+    let (_, d0) = sample_simple_injection(&smpl, [0.5, 0.5, 0.5], [0.5, 0.0], 0);
+    assert!(d0.y.abs() < 1e-5 && (d0.length() - 1.0).abs() < 1e-5);
+
+    // SIDT=1 + SIPT=0: polar cone using cos-lerp (u=0.5 -> y=0.5) & radial offset along dir
+    smpl.inject_dir_type = 1;
+    let (p1, d1) = sample_simple_injection(&smpl, [0.5, 0.0, 0.0], [0.5, 0.0], 0);
+    assert!(
+        (d1.y - 0.5).abs() < 1e-5,
+        "cos-lerp y expected 0.5, got {}",
+        d1.y
+    );
+    let expected_p1 = Vec3::new(1.0, 2.0, 3.0) + d1 * Vec3::splat(2.0) * 0.5;
+    assert!((p1 - expected_p1).length() < 1e-5, "radial pos={p1:?}");
+
+    // SIDT=2/3/4: +X, +Y, +Z axes
+    smpl.inject_dir_type = 2;
+    assert_eq!(
+        sample_simple_injection(&smpl, [0.5; 3], [0.0; 2], 0).1,
+        Vec3::X
+    );
+    smpl.inject_dir_type = 3;
+    assert_eq!(
+        sample_simple_injection(&smpl, [0.5; 3], [0.0; 2], 0).1,
+        Vec3::Y
+    );
+    smpl.inject_dir_type = 4;
+    assert_eq!(
+        sample_simple_injection(&smpl, [0.5; 3], [0.0; 2], 0).1,
+        Vec3::Z
+    );
+
+    // SIDT=5: model vertex normal (normalized)
+    smpl.inject_dir_type = 5;
+    let (p5, d5) = sample_simple_injection(&smpl, [0.5; 3], [0.0; 2], 0);
+    assert!((p5 - Vec3::new(1.0, 2.0, 3.0)).length() < 1e-5);
+    assert!((d5 - Vec3::NEG_Z).length() < 1e-5, "d5={d5:?}");
+}
+
+#[test]
+fn smpl_bcrn_false_terminates_finitely_and_uses_separate_srx_sry() {
+    use crate::assets::avfx::{AvfxParticleDesc, AvfxSimpleParticle};
+    use crate::renderer::vfx::sim::EmitterPoolState;
+
+    let smpl = AvfxSimpleParticle {
+        create_count: 4,
+        create_interval: 1.0,
+        create_interval_count: 2,
+        create_new: false,
+        life_frames: 6.0,
+        scale_rand_x: [0.5, 0.5],
+        scale_rand_y: [2.0, 2.0],
+        ..Default::default()
+    };
+    let desc = AvfxParticleDesc {
+        simple: Some(smpl),
+        ..Default::default()
+    };
+
+    let mut pool = EmitterPoolState::new(&desc, 1, 42);
+    assert_eq!(pool.particles.len(), 1);
+    assert!((pool.particles[0].scale_mul - 0.5).abs() < 1e-5);
+    assert!((pool.particles[0].scale_mul_y - 2.0).abs() < 1e-5);
+
+    let mut max_spawn_order = 0u64;
+    for _ in 0..8 {
+        pool.step_one_tick(&desc);
+        for p in &pool.particles {
+            max_spawn_order = max_spawn_order.max(p.spawn_order);
+        }
+    }
+    assert!(
+        max_spawn_order < 4,
+        "bCrN=false must never exceed CCnt=4 spawns, got order {max_spawn_order}"
+    );
+    for _ in 0..60 {
+        pool.step_one_tick(&desc);
+    }
+    assert!(
+        pool.particles.is_empty(),
+        "bCrN=false pool must stay empty once finite particles die"
+    );
+}
+
+#[test]
+fn smpl_bcrn_true_fills_ccnt_via_inplace_respawn_and_bsrl_links_xy_scale() {
+    use crate::assets::avfx::{AvfxParticleDesc, AvfxSimpleParticle};
+    use crate::renderer::vfx::sim::EmitterPoolState;
+
+    let smpl = AvfxSimpleParticle {
+        create_count: 16,
+        create_interval: 2.0,
+        create_interval_count: 1,
+        create_new: true,
+        life_frames: 6.0,
+        scale_rand_x: [0.6, 1.4],
+        scale_rand_y: [2.5, 2.5],
+        scale_rand_link: true,
+        ..Default::default()
+    };
+    let desc = AvfxParticleDesc {
+        simple: Some(smpl),
+        ..Default::default()
+    };
+
+    let mut pool = EmitterPoolState::new(&desc, 1, 77);
+    assert_eq!(
+        pool.particles.len(),
+        16,
+        "bCrN=true must fill full CCnt=16 pool even when CrIL/CrI < CCnt"
+    );
+    for _ in 0..120 {
+        pool.step_one_tick(&desc);
+    }
+    assert_eq!(pool.particles.len(), 16);
+    for p in &pool.particles {
+        assert!(
+            (p.scale_mul_y - p.scale_mul).abs() < 1e-6,
+            "bSRL=true must link scale_mul_y to scale_mul"
+        );
+    }
+}
+
+#[test]
+fn pack_apricot_document_params_preserves_small_spfr_down_to_001() {
+    use crate::renderer::vfx::native_apricot::pack_apricot_document_params;
+
+    let doc_05 = pack_apricot_document_params(
+        1920.0,
+        1080.0,
+        0.05,
+        [1.0; 4],
+        [0.0; 4],
+        [0.1, 100.0, 0.0, 1.0],
+    );
+    assert!((doc_05[0][3] - 0.05).abs() < 1e-6);
+
+    let doc_01 = pack_apricot_document_params(
+        1920.0,
+        1080.0,
+        0.001,
+        [1.0; 4],
+        [0.0; 4],
+        [0.1, 100.0, 0.0, 1.0],
+    );
+    assert!((doc_01[0][3] - 0.01).abs() < 1e-6);
+}

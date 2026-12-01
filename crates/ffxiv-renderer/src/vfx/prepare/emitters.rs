@@ -576,16 +576,25 @@ fn decal_scale(desc: &AvfxParticleDesc) -> Option<(bool, f32)> {
     Some((gbuffer_decal, scale_mul))
 }
 
-fn quad_bound_radius(desc: &AvfxParticleDesc, inst_scale_x: f32, inst_scale_y: f32) -> f32 {
+pub(crate) fn quad_bound_radius(
+    desc: &AvfxParticleDesc,
+    inst_scale_x: f32,
+    inst_scale_y: f32,
+) -> f32 {
     let area_pad = desc
         .simple
         .as_ref()
         .map_or(0.0, |s| s.area[0].max(s.area[1]).max(s.area[2]) + 1.0);
     let ptcl_scale = desc.scale[0].max(desc.scale[1]).clamp(0.1, 8.0);
+    let simple_positions = desc
+        .simple
+        .as_ref()
+        .map_or(&[][..], |s| s.inject_positions.as_slice());
     let emit_model_extent = desc
         .emit
         .model_positions
         .iter()
+        .chain(simple_positions.iter())
         .map(|p| Vec3::from_array(*p).length_squared())
         .fold(0.0f32, f32::max)
         .sqrt()
@@ -596,4 +605,26 @@ fn quad_bound_radius(desc: &AvfxParticleDesc, inst_scale_x: f32, inst_scale_y: f
         + emit_model_extent)
         .max(ptcl_scale * 0.75)
         .max(1.5)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quad_bound_radius;
+    use crate::assets::avfx::{AvfxParticleDesc, AvfxSimpleParticle};
+
+    #[test]
+    fn quad_bound_radius_includes_simple_inject_positions() {
+        let base_desc = AvfxParticleDesc {
+            simple: Some(AvfxSimpleParticle::default()),
+            ..Default::default()
+        };
+        let mut model_desc = base_desc.clone();
+        model_desc.simple.as_mut().unwrap().inject_positions = vec![[0.0, 6.0, 0.0]];
+        let r_base = quad_bound_radius(&base_desc, 1.0, 1.0);
+        let r_model = quad_bound_radius(&model_desc, 1.0, 1.0);
+        assert!(
+            (r_model - (r_base + 6.0)).abs() < 1e-4,
+            "expected simple inject_positions extent (+6.0): base={r_base}, model={r_model}"
+        );
+    }
 }

@@ -131,3 +131,102 @@ fn two_retail_emitters_keep_independent_curves_for_shared_particles() {
     }
     assert_eq!(parsed.sub_emitter_links, 0);
 }
+
+fn encode_chunk(tag: &str, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + payload.len().next_multiple_of(4));
+    let mut hdr = [0u8; 4];
+    for (i, b) in tag.bytes().rev().take(4).enumerate() {
+        hdr[i] = b;
+    }
+    out.extend_from_slice(&hdr);
+    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(payload);
+    while out.len() % 4 != 0 {
+        out.push(0);
+    }
+    out
+}
+
+#[test]
+fn synthetic_root_lighting_spfr_and_smpl_bcrn_sipt_parse() {
+    let build_avfx = |pl1s: i32, pl2s: i32| {
+        let mut tc1 = Vec::new();
+        tc1.extend_from_slice(&encode_chunk("bEna", &1i32.to_le_bytes()));
+        tc1.extend_from_slice(&encode_chunk("TxNo", &0i32.to_le_bytes()));
+
+        let mut data_block = Vec::new();
+        // 1-byte bool encoding used by retail `Data.bLgt`
+        data_block.extend_from_slice(&encode_chunk("bLgt", &[1u8]));
+
+        let mut smpl = Vec::new();
+        smpl.extend_from_slice(&encode_chunk("CCnt", &12i32.to_le_bytes()));
+        smpl.extend_from_slice(&encode_chunk("bCrN", &[0u8]));
+        smpl.extend_from_slice(&encode_chunk("SIPT", &1i32.to_le_bytes()));
+        smpl.extend_from_slice(&encode_chunk("SIDT", &5i32.to_le_bytes()));
+        smpl.extend_from_slice(&encode_chunk("SC", &0.5f32.to_le_bytes()));
+
+        let mut ptcl = Vec::new();
+        ptcl.extend_from_slice(&encode_chunk("PrVT", &1i32.to_le_bytes()));
+        ptcl.extend_from_slice(&encode_chunk("bSCt", &1i32.to_le_bytes()));
+        ptcl.extend_from_slice(&encode_chunk("DsSp", &1i32.to_le_bytes()));
+        ptcl.extend_from_slice(&encode_chunk("TC1", &tc1));
+        ptcl.extend_from_slice(&encode_chunk("Data", &data_block));
+        ptcl.extend_from_slice(&encode_chunk("Smpl", &smpl));
+
+        let mut body = Vec::new();
+        body.extend_from_slice(&encode_chunk("DLST", &2i32.to_le_bytes()));
+        body.extend_from_slice(&encode_chunk("PL1S", &pl1s.to_le_bytes()));
+        body.extend_from_slice(&encode_chunk("PL2S", &pl2s.to_le_bytes()));
+        body.extend_from_slice(&encode_chunk("SPFR", &0.05f32.to_le_bytes()));
+        body.extend_from_slice(&encode_chunk("Tex", b"vfx/test.atex\0"));
+        body.extend_from_slice(&encode_chunk("Ptcl", &ptcl));
+        encode_chunk("AVFX", &body)
+    };
+
+    let lit = super::parse_avfx(&build_avfx(1, 0));
+    assert_eq!(lit.dir_light_source_type, 2);
+    assert_eq!(lit.point_light1_source, 1);
+    assert_eq!(lit.point_light2_source, 0);
+    assert!((lit.soft_particle_fade_range - 0.05).abs() < 1e-6);
+    assert_eq!(lit.particles.len(), 1);
+    let p = &lit.particles[0];
+    assert!(p.dir_light_enabled);
+    assert!(p.point_light_enabled);
+    assert_eq!(p.dir_light_source_type, 2);
+    assert_eq!(p.point_light1_source, 1);
+    assert_eq!(p.point_light2_source, 0);
+    assert!((p.soft_particle_fade_range - 0.05).abs() < 1e-6);
+    let s = p.simple.as_ref().expect("expected Smpl");
+    assert!(!s.create_new);
+    assert_eq!(s.inject_pos_type, 1);
+    assert_eq!(s.inject_dir_type, 5);
+
+    let no_pl = super::parse_avfx(&build_avfx(0, 0));
+    assert!(no_pl.particles[0].dir_light_enabled);
+    assert!(
+        !no_pl.particles[0].point_light_enabled,
+        "PL1S=0 && PL2S=0 must keep point_light_enabled=false even when bLgt=1"
+    );
+}
+
+#[test]
+fn retail_incense_and_waterfall_root_lighting_and_spfr() {
+    let incense = super::parse_avfx(&read_effect("igene_0452_y"));
+    assert_eq!(incense.dir_light_source_type, 0);
+    assert_eq!(incense.point_light1_source, 0);
+    assert_eq!(incense.point_light2_source, 0);
+    assert!((incense.soft_particle_fade_range - 0.40).abs() < 1e-3);
+    assert!(incense.particles[0].dir_light_enabled);
+    assert!(!incense.particles[0].point_light_enabled);
+    assert_eq!(incense.particles[0].dir_light_source_type, 0);
+
+    let waterfall = super::parse_avfx(&read_effect("igene_1078f1"));
+    assert!((waterfall.soft_particle_fade_range - 0.05).abs() < 1e-3);
+    let s3 = waterfall.particles[3]
+        .simple
+        .as_ref()
+        .expect("igene_1078f1 Ptcl[3] Smpl");
+    assert!(s3.create_new);
+    assert!(s3.scale_rand_link);
+    assert_eq!(s3.inject_pos_type, 1);
+}

@@ -101,27 +101,13 @@ impl Renderer {
             }
         }
         let env_level = 0.1 + 0.9 * level_scale;
-        let ambient_lin =
-            if self.scene_gpu.env.is_indoor_housing && eval_env.extra_ambient_intensity > 1e-4 {
-                let e_sq = eval_env.extra_ambient_intensity.powi(2) * env_level;
-                [
-                    (eval_env.extra_ambient_rgb[0] * e_sq).max(0.01),
-                    (eval_env.extra_ambient_rgb[1] * e_sq).max(0.01),
-                    (eval_env.extra_ambient_rgb[2] * e_sq).max(0.01),
-                ]
-            } else {
-                let amb_scale_sq = eval_env.ambient_scale.powi(2) * env_level;
-                [
-                    (eval_env.amb_sh_r[3].max(0.0) * amb_scale_sq).max(0.04),
-                    (eval_env.amb_sh_g[3].max(0.0) * amb_scale_sq).max(0.04),
-                    (eval_env.amb_sh_b[3].max(0.0) * amb_scale_sq).max(0.04),
-                ]
-            };
-        let dir_col_lin = if self.scene_gpu.territory_id != 0 {
-            [0.12, 0.12, 0.12]
-        } else {
-            eval_env.dir_light_color_sq
-        };
+        let amb_scale_sq = eval_env.ambient_scale.powi(2) * env_level;
+        let ambient_lin = [
+            (eval_env.amb_sh_r[3].max(0.0) * amb_scale_sq).max(0.04),
+            (eval_env.amb_sh_g[3].max(0.0) * amb_scale_sq).max(0.04),
+            (eval_env.amb_sh_b[3].max(0.0) * amb_scale_sq).max(0.04),
+        ];
+        let dir_col_lin = eval_env.dir_light_color_sq;
         let dir_toward_surface = -eval_env.sun_dir;
         let hdr_scale = self.post.current_hdr_scale();
         let dof_lut_override = options

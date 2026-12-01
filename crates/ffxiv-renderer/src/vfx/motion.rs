@@ -96,7 +96,7 @@ pub(super) fn eval_sim_particle_quad(
     let local = p.pos_local + ptcl_off;
     let center = (emit_world * Vec4::new(local.x, local.y, local.z, 1.0)).truncate();
     let sx = (base_sx * em.inst_scale_x * p.scale_mul).clamp(0.02, 10.0);
-    let sy = (base_sy * em.inst_scale_y * p.scale_mul).clamp(0.02, 10.0);
+    let sy = (base_sy * em.inst_scale_y * p.scale_mul_y).clamp(0.02, 10.0);
     let mut spin_z = 0.0f32;
     let (right, up) = match em.desc.kind {
         AvfxParticleKind::Quad => {

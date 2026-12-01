@@ -362,6 +362,7 @@ pub struct AvfxSimpleParticle {
     pub create_interval: f32,
     pub create_interval_rand: f32,
     pub create_interval_count: u8,
+    pub create_new: bool,
     pub life_frames: f32,
     pub area: [f32; 3],
     pub vel_damp: [f32; 3],
@@ -371,11 +372,14 @@ pub struct AvfxSimpleParticle {
     pub scale_curve: f32,
     pub scale_rand_x: [f32; 2],
     pub scale_rand_y: [f32; 2],
+    /// `bSRL`: link Y random scale multiplier to X random scale multiplier.
+    pub scale_rand_link: bool,
     pub rot_begin_z: f32,
     pub rot_add_z: f32,
     pub rot_vel_z: f32,
     pub vel_min: f32,
     pub vel_max: f32,
+    pub inject_pos_type: i32,
     pub inject_dir_type: i32,
     pub inject_rad: [f32; 2],
     pub inject_model_index: i32,
@@ -395,6 +399,7 @@ impl Default for AvfxSimpleParticle {
             create_interval: 2.0,
             create_interval_rand: 0.0,
             create_interval_count: 1,
+            create_new: true,
             life_frames: 30.0,
             area: [0.0; 3],
             vel_damp: [1.0; 3],
@@ -404,11 +409,13 @@ impl Default for AvfxSimpleParticle {
             scale_curve: 0.5,
             scale_rand_x: [1.0, 1.0],
             scale_rand_y: [1.0, 1.0],
+            scale_rand_link: false,
             rot_begin_z: 0.0,
             rot_add_z: 0.0,
             rot_vel_z: 0.0,
             vel_min: 0.0,
             vel_max: 0.0,
+            inject_pos_type: 0,
             inject_dir_type: 0,
             inject_rad: [0.0, 0.0],
             inject_model_index: -1,
@@ -451,9 +458,10 @@ impl AvfxSimpleParticle {
         self.colors[3]
     }
 
-    /// Interpolates simple-particle half-extent `[SBX/Y] -> [SEX/Y]` with normalized age `frac`.
+    /// Interpolates simple-particle extent `[SBX/Y] -> [SEX/Y]` with `frac.powf(SC)` (`sub_1403F99B0`).
     pub fn eval_scale(&self, frac: f32) -> [f32; 2] {
-        let u = frac.clamp(0.0, 1.0);
+        let clamped = frac.clamp(0.0, 1.0);
+        let u = clamped.powf(self.scale_curve.max(0.0));
         [
             self.scale_begin[0] + (self.scale_end[0] - self.scale_begin[0]) * u,
             self.scale_begin[1] + (self.scale_end[1] - self.scale_begin[1]) * u,
@@ -551,9 +559,13 @@ pub struct AvfxParticleDesc {
     pub additive: bool,
     pub apply_tonemap: bool,
     pub soft_particle: bool,
+    pub soft_particle_fade_range: f32,
     pub cull_mode: u8,
     pub dir_light_enabled: bool,
     pub point_light_enabled: bool,
+    pub dir_light_source_type: u8,
+    pub point_light1_source: u8,
+    pub point_light2_source: u8,
     pub depth_offset: f32,
     pub depth_test: bool,
     pub depth_write: bool,
@@ -624,9 +636,13 @@ impl Default for AvfxParticleDesc {
             additive: false,
             apply_tonemap: false,
             soft_particle: false,
+            soft_particle_fade_range: 0.25,
             cull_mode: 0,
             dir_light_enabled: false,
             point_light_enabled: false,
+            dir_light_source_type: 0,
+            point_light1_source: 0,
+            point_light2_source: 0,
             depth_offset: 0.0,
             depth_test: true,
             depth_write: false,
@@ -686,6 +702,14 @@ pub struct ParsedAvfx {
     pub revised_rot: [f32; 3],
     pub revised_scale: [f32; 3],
     pub revised_color: [f32; 3],
+    /// Root `SPFR`: soft-particle fade distance in meters (default 0.25 m).
+    pub soft_particle_fade_range: f32,
+    /// Root `DLST`: directional light source type (`0` = global/flat ambient, `1` = doc, `2` = env).
+    pub dir_light_source_type: u8,
+    /// Root `PL1S`: point light 1 source type (`0` = off, `1..=4` = enabled).
+    pub point_light1_source: u8,
+    /// Root `PL2S`: point light 2 source type (`0` = off, `1..=4` = enabled).
+    pub point_light2_source: u8,
 }
 
 impl Default for ParsedAvfx {
@@ -704,6 +728,10 @@ impl Default for ParsedAvfx {
             revised_rot: [0.0; 3],
             revised_scale: [1.0, 1.0, 1.0],
             revised_color: [1.0, 1.0, 1.0],
+            soft_particle_fade_range: 0.25,
+            dir_light_source_type: 0,
+            point_light1_source: 0,
+            point_light2_source: 0,
         }
     }
 }

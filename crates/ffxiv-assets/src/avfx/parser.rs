@@ -1,13 +1,13 @@
 mod links;
+mod particle;
+mod simple;
 
 use super::model::parse_modl_chunk;
 use super::{
-    AvfxBinder, AvfxBlendMode, AvfxCurve1, AvfxCurve3, AvfxDistortionBinding, AvfxEmitterParams,
-    AvfxFresnel, AvfxGeomData, AvfxModel, AvfxNormalBinding, AvfxPaletteBinding, AvfxParticleDesc,
-    AvfxParticleKind, AvfxReflectionBinding, AvfxSimpleParticle, AvfxTexBinding, AvfxUvSet,
-    ParsedAvfx, bucket_from_avfx_layer,
+    AvfxBinder, AvfxCurve1, AvfxCurve3, AvfxEmitterParams, AvfxModel, AvfxParticleDesc, ParsedAvfx,
 };
 use links::{parse_312b_item_links, split_emit_link_tables};
+use particle::{ParticleRootContext, parse_col_block, parse_ptcl_chunk};
 
 use super::resolve::{
     EmitItemLink, EmitTransform, ParsedEmit, TimelineRoot, resolve_particle_instances,
@@ -35,12 +35,12 @@ pub(super) fn read_i32_le(data: &[u8], off: usize) -> Option<i32> {
     Some(i32::from_le_bytes(b))
 }
 
-fn read_u16_le(data: &[u8], off: usize) -> Option<u16> {
+pub(super) fn read_u16_le(data: &[u8], off: usize) -> Option<u16> {
     let b: [u8; 2] = data.get(off..off + 2)?.try_into().ok()?;
     Some(u16::from_le_bytes(b))
 }
 
-fn read_f32_le(data: &[u8], off: usize) -> Option<f32> {
+pub(super) fn read_f32_le(data: &[u8], off: usize) -> Option<f32> {
     let b: [u8; 4] = data.get(off..off + 4)?.try_into().ok()?;
     let v = f32::from_le_bytes(b);
     v.is_finite().then_some(v)
@@ -56,13 +56,25 @@ fn read_f32_or_i32_le(data: &[u8], off: usize) -> Option<f32> {
     }
 }
 
-fn read_index_any(data: &[u8], ps: usize, sz: usize) -> Option<usize> {
+pub(super) fn read_index_any(data: &[u8], ps: usize, sz: usize) -> Option<usize> {
     if sz >= 4 {
         read_i32_le(data, ps).and_then(|v| (v >= 0).then_some(v as usize))
     } else if sz >= 2 {
         read_u16_le(data, ps).map(usize::from)
     } else if sz >= 1 {
         data.get(ps).copied().map(usize::from)
+    } else {
+        None
+    }
+}
+
+pub(super) fn read_bool_any(data: &[u8], ps: usize, sz: usize) -> Option<bool> {
+    if sz >= 4 {
+        read_i32_le(data, ps).map(|v| v != 0)
+    } else if sz >= 2 {
+        read_u16_le(data, ps).map(|v| v != 0)
+    } else if sz >= 1 {
+        data.get(ps).copied().map(|v| v != 0)
     } else {
         None
     }
@@ -93,6 +105,28 @@ fn walk_avfx_root(data: &[u8], start: usize, end: usize, out: &mut ParsedAvfx) {
         match tag.as_str() {
             "AVFX" => walk_avfx_root(data, payload_start, payload_end, out),
             "DwLy" => default_draw_layer = read_i32_le(data, payload_start).unwrap_or(0),
+            "DLST" => {
+                out.dir_light_source_type = read_index_any(data, payload_start, sz)
+                    .and_then(|v| u8::try_from(v).ok())
+                    .unwrap_or(0);
+            }
+            "PL1S" => {
+                out.point_light1_source = read_index_any(data, payload_start, sz)
+                    .and_then(|v| u8::try_from(v).ok())
+                    .unwrap_or(0);
+            }
+            "PL2S" => {
+                out.point_light2_source = read_index_any(data, payload_start, sz)
+                    .and_then(|v| u8::try_from(v).ok())
+                    .unwrap_or(0);
+            }
+            "SPFR" => {
+                if let Some(v) = read_f32_le(data, payload_start)
+                    && v >= 0.0
+                {
+                    out.soft_particle_fade_range = v;
+                }
+            }
             "Tex" => {
                 let raw = &data[payload_start..payload_end];
                 let end_nul = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
@@ -142,16 +176,18 @@ fn walk_avfx_root(data: &[u8], start: usize, end: usize, out: &mut ParsedAvfx) {
 
     let roots = collect_timeline_roots(data, raw_tmlns, raw_emits.len(), out);
 
+    let ptcl_ctx = ParticleRootContext {
+        textures: &out.textures,
+        model_count: out.models.len(),
+        default_draw_layer,
+        dir_light_source_type: out.dir_light_source_type,
+        point_light1_source: out.point_light1_source,
+        point_light2_source: out.point_light2_source,
+        soft_particle_fade_range: out.soft_particle_fade_range,
+    };
     let mut raw_parsed: Vec<Option<AvfxParticleDesc>> = Vec::with_capacity(raw_ptcls.len());
     for (ps, pe) in raw_ptcls {
-        raw_parsed.push(parse_ptcl_chunk(
-            data,
-            ps,
-            pe,
-            &out.textures,
-            out.models.len(),
-            default_draw_layer,
-        ));
+        raw_parsed.push(parse_ptcl_chunk(data, ps, pe, &ptcl_ctx));
     }
 
     let parsed_emits: Vec<ParsedEmit> = raw_emits
@@ -490,7 +526,7 @@ fn assign_opt_f32(dst: &mut f32, data: &[u8], off: usize) {
     }
 }
 
-fn parse_curve_1(data: &[u8], start: usize, end: usize) -> AvfxCurve1 {
+pub(super) fn parse_curve_1(data: &[u8], start: usize, end: usize) -> AvfxCurve1 {
     let mut out = AvfxCurve1::default();
     let mut pos = start;
     while pos + 8 <= end {
@@ -529,7 +565,7 @@ fn parse_curve_1(data: &[u8], start: usize, end: usize) -> AvfxCurve1 {
     out
 }
 
-fn parse_curve_3(data: &[u8], start: usize, end: usize) -> AvfxCurve3 {
+pub(super) fn parse_curve_3(data: &[u8], start: usize, end: usize) -> AvfxCurve3 {
     let mut out = AvfxCurve3::default();
     let mut pos = start;
     while pos + 8 <= end {
@@ -570,7 +606,7 @@ fn parse_curve_3(data: &[u8], start: usize, end: usize) -> AvfxCurve3 {
     out
 }
 
-fn parse_axis_curves(data: &[u8], start: usize, end: usize) -> [AvfxCurve1; 3] {
+pub(super) fn parse_axis_curves(data: &[u8], start: usize, end: usize) -> [AvfxCurve1; 3] {
     let mut out: [AvfxCurve1; 3] = Default::default();
     let mut act = 0i32;
     let mut pos = start;
@@ -620,226 +656,7 @@ fn parse_axis_curves(data: &[u8], start: usize, end: usize) -> [AvfxCurve1; 3] {
     out
 }
 
-fn parse_uvset_chunk(data: &[u8], start: usize, end: usize) -> AvfxUvSet {
-    let mut out = AvfxUvSet::default();
-    let mut pos = start;
-    while pos + 8 <= end {
-        let tag = decode_tag(&data[pos..pos + 4]);
-        let sz_i = read_i32_le(data, pos + 4).unwrap_or(0);
-        if sz_i < 0 {
-            break;
-        }
-        let sz = sz_i as usize;
-        let ps = pos + 8;
-        let pe = (ps + sz).min(end);
-        let next_pos = ps.saturating_add((sz + 3) & !3);
-        match tag.as_str() {
-            "Scl" => {
-                let axes = parse_axis_curves(data, ps, pe);
-                out.scale_x = axes[0].clone();
-                out.scale_y = axes[1].clone();
-            }
-            "Scr" => {
-                let axes = parse_axis_curves(data, ps, pe);
-                out.scroll_x = axes[0].clone();
-                out.scroll_y = axes[1].clone();
-            }
-            "Rot" => out.rot = parse_curve_1(data, ps, pe),
-            _ => {}
-        }
-        if next_pos <= pos {
-            break;
-        }
-        pos = next_pos;
-    }
-    out
-}
-
-fn parse_tex_binding(data: &[u8], start: usize, end: usize) -> AvfxTexBinding {
-    let mut out = AvfxTexBinding::default();
-    let mut tx_no: Option<usize> = None;
-    let mut tlst_no: Option<usize> = None;
-    let mut pos = start;
-    while pos + 8 <= end {
-        let tag = decode_tag(&data[pos..pos + 4]);
-        let sz_i = read_i32_le(data, pos + 4).unwrap_or(0);
-        if sz_i < 0 {
-            break;
-        }
-        let sz = sz_i as usize;
-        let ps = pos + 8;
-        let pe = (ps + sz).min(end);
-        let next_pos = ps.saturating_add((sz + 3) & !3);
-        match tag.as_str() {
-            "bEna" => out.enabled = read_i32_le(data, ps).unwrap_or(0) != 0,
-            "bUSC" => out.use_screen_copy = read_i32_le(data, ps).unwrap_or(0) != 0,
-            "bC2A" => out.color_to_alpha = read_i32_le(data, ps).unwrap_or(0) != 0,
-            "UvSN" => out.uv_set = read_i32_le(data, ps).unwrap_or(0).max(0) as usize,
-            "TCCT" => out.color_op = read_i32_le(data, ps).unwrap_or(0),
-            "TCAT" => out.alpha_op = read_i32_le(data, ps).unwrap_or(0),
-            "TBUT" => out.wrap_u = read_i32_le(data, ps).unwrap_or(0).clamp(0, 2) as u8,
-            "TBVT" => out.wrap_v = read_i32_le(data, ps).unwrap_or(0).clamp(0, 2) as u8,
-            "TxNo" => {
-                if let Some(idx) = read_i32_le(data, ps)
-                    && idx >= 0
-                {
-                    tx_no = Some(idx as usize);
-                }
-            }
-            "TLst" => {
-                if tlst_no.is_none() && ps < pe && data[ps] != 0xFF {
-                    tlst_no = Some(usize::from(data[ps]));
-                }
-            }
-            _ => {}
-        }
-        if next_pos <= pos {
-            break;
-        }
-        pos = next_pos;
-    }
-    if let Some(idx) = tx_no.or(tlst_no) {
-        out.tex_index = idx;
-    } else if !out.use_screen_copy {
-        out.enabled = false;
-    }
-    out
-}
-
-fn parse_td_binding(data: &[u8], start: usize, end: usize) -> AvfxDistortionBinding {
-    let mut out = AvfxDistortionBinding::default();
-    let mut tx_no = -1i32;
-    let mut pos = start;
-    while pos + 8 <= end {
-        let tag = decode_tag(&data[pos..pos + 4]);
-        let sz_i = read_i32_le(data, pos + 4).unwrap_or(0);
-        if sz_i < 0 {
-            break;
-        }
-        let sz = sz_i as usize;
-        let ps = pos + 8;
-        let pe = (ps + sz).min(end);
-        let next_pos = ps.saturating_add((sz + 3) & !3);
-        match tag.as_str() {
-            "bEna" => out.enabled = read_i32_le(data, ps).unwrap_or(0) != 0,
-            "bT1" | "bDT1" => out.affect_t1 = read_i32_le(data, ps).unwrap_or(0) != 0,
-            "bT2" | "bDT2" => out.affect_t2 = read_i32_le(data, ps).unwrap_or(0) != 0,
-            "bT3" | "bDT3" => out.affect_t3 = read_i32_le(data, ps).unwrap_or(0) != 0,
-            "bT4" | "bDT4" => out.affect_t4 = read_i32_le(data, ps).unwrap_or(0) != 0,
-            "UvSN" => out.uv_set = read_i32_le(data, ps).unwrap_or(0).max(0) as usize,
-            "TBUT" => out.wrap_u = read_i32_le(data, ps).unwrap_or(0).clamp(0, 2) as u8,
-            "TBVT" => out.wrap_v = read_i32_le(data, ps).unwrap_or(0).clamp(0, 2) as u8,
-            "TxNo" => tx_no = read_i32_le(data, ps).unwrap_or(-1),
-            "DPow" => out.power = parse_curve_1(data, ps, pe),
-            _ => {}
-        }
-        if next_pos <= pos {
-            break;
-        }
-        pos = next_pos;
-    }
-    if tx_no >= 0 {
-        out.tex_index = tx_no as usize;
-    } else {
-        out.enabled = false;
-    }
-    out
-}
-
-fn parse_tn_binding(data: &[u8], start: usize, end: usize) -> AvfxNormalBinding {
-    let mut out = AvfxNormalBinding::default();
-    let mut tx_no = -1i32;
-    let mut pos = start;
-    while pos + 8 <= end {
-        let tag = decode_tag(&data[pos..pos + 4]);
-        let sz = read_i32_le(data, pos + 4).unwrap_or(0).max(0) as usize;
-        let ps = pos + 8;
-        let pe = (ps + sz).min(end);
-        let next_pos = ps.saturating_add((sz + 3) & !3);
-        match tag.as_str() {
-            "bEna" => out.enabled = read_i32_le(data, ps).unwrap_or(0) != 0,
-            "UvSN" => out.uv_set = read_i32_le(data, ps).unwrap_or(0).max(0) as usize,
-            "TBUT" => out.wrap_u = read_i32_le(data, ps).unwrap_or(0).clamp(0, 2) as u8,
-            "TBVT" => out.wrap_v = read_i32_le(data, ps).unwrap_or(0).clamp(0, 2) as u8,
-            "TxNo" => tx_no = read_i32_le(data, ps).unwrap_or(-1),
-            "NPow" => out.power = parse_curve_1(data, ps, pe),
-            _ => {}
-        }
-        if next_pos <= pos {
-            break;
-        }
-        pos = next_pos;
-    }
-    if tx_no >= 0 {
-        out.tex_index = tx_no as usize;
-    } else {
-        out.enabled = false;
-    }
-    out
-}
-
-fn parse_tr_binding(data: &[u8], start: usize, end: usize) -> AvfxReflectionBinding {
-    let mut out = AvfxReflectionBinding::default();
-    let mut tx_no = -1i32;
-    let mut pos = start;
-    while pos + 8 <= end {
-        let tag = decode_tag(&data[pos..pos + 4]);
-        let sz = read_i32_le(data, pos + 4).unwrap_or(0).max(0) as usize;
-        let ps = pos + 8;
-        let pe = (ps + sz).min(end);
-        let next_pos = ps.saturating_add((sz + 3) & !3);
-        match tag.as_str() {
-            "bEna" => out.enabled = read_i32_le(data, ps).unwrap_or(0) != 0,
-            "bUSC" => out.use_screen_copy = read_i32_le(data, ps).unwrap_or(0) != 0,
-            "TCCT" => out.color_op = read_i32_le(data, ps).unwrap_or(0),
-            "TxNo" => tx_no = read_i32_le(data, ps).unwrap_or(-1),
-            "Rate" => out.rate = parse_curve_1(data, ps, pe),
-            _ => {}
-        }
-        if next_pos <= pos {
-            break;
-        }
-        pos = next_pos;
-    }
-    if tx_no >= 0 {
-        out.tex_index = tx_no as usize;
-    } else if !out.use_screen_copy {
-        out.enabled = false;
-    }
-    out
-}
-
-fn parse_tp_binding(data: &[u8], start: usize, end: usize) -> AvfxPaletteBinding {
-    let mut out = AvfxPaletteBinding::default();
-    let mut tx_no = -1i32;
-    let mut pos = start;
-    while pos + 8 <= end {
-        let tag = decode_tag(&data[pos..pos + 4]);
-        let sz = read_i32_le(data, pos + 4).unwrap_or(0).max(0) as usize;
-        let ps = pos + 8;
-        let pe = (ps + sz).min(end);
-        let next_pos = ps.saturating_add((sz + 3) & !3);
-        match tag.as_str() {
-            "bEna" => out.enabled = read_i32_le(data, ps).unwrap_or(0) != 0,
-            "TBT" => out.border_type = read_i32_le(data, ps).unwrap_or(0).clamp(0, 2) as u8,
-            "TxNo" => tx_no = read_i32_le(data, ps).unwrap_or(-1),
-            "POff" => out.offset = parse_curve_1(data, ps, pe),
-            _ => {}
-        }
-        if next_pos <= pos {
-            break;
-        }
-        pos = next_pos;
-    }
-    if tx_no >= 0 {
-        out.tex_index = tx_no as usize;
-    } else {
-        out.enabled = false;
-    }
-    out
-}
-
-fn parse_life_frames(data: &[u8], start: usize, end: usize) -> f32 {
+pub(super) fn parse_life_frames(data: &[u8], start: usize, end: usize) -> f32 {
     let mut pos = start;
     while pos + 8 <= end {
         let tag = decode_tag(&data[pos..pos + 4]);
@@ -859,72 +676,6 @@ fn parse_life_frames(data: &[u8], start: usize, end: usize) -> f32 {
         pos = next_pos;
     }
     -1.0
-}
-
-fn parse_color_variation(
-    data: &[u8],
-    start: usize,
-    end: usize,
-) -> Option<Box<super::ColorVariation>> {
-    let mut variation = None;
-    for (tag, ps, pe) in color_children(data, start, end) {
-        if let Some(channel) = ["RanR", "RanG", "RanB", "RanA"]
-            .iter()
-            .position(|k| *k == tag)
-        {
-            let mode = color_children(data, ps, pe)
-                .find_map(|(k, p, _)| (k == "RanT").then(|| read_i32_le(data, p).unwrap_or(0)))
-                .unwrap_or(0);
-            if (0..=5).contains(&mode) {
-                let random =
-                    variation.get_or_insert_with(|| Box::new(super::ColorVariation::default()));
-                random.channels[channel] = Some((mode as u8, parse_curve_1(data, ps, pe)));
-            }
-        }
-    }
-    variation
-}
-
-fn color_children(
-    data: &[u8],
-    mut start: usize,
-    end: usize,
-) -> impl Iterator<Item = (String, usize, usize)> + '_ {
-    std::iter::from_fn(move || {
-        if start + 8 > end {
-            return None;
-        }
-        let len = usize::try_from(read_i32_le(data, start + 4)?).ok()?;
-        let tag = decode_tag(data.get(start..start + 4)?);
-        let payload = start + 8;
-        let stop = payload.checked_add(len)?;
-        if stop > end {
-            return None;
-        }
-        start = payload.checked_add((len + 3) & !3)?;
-        Some((tag, payload, stop))
-    })
-}
-
-fn parse_col_block(
-    data: &[u8],
-    start: usize,
-    end: usize,
-) -> (AvfxCurve3, AvfxCurve1, AvfxCurve1, AvfxCurve1) {
-    let mut rgb = AvfxCurve3::default();
-    let mut alpha = AvfxCurve1::default();
-    let mut scla = AvfxCurve1::default();
-    let mut bri = AvfxCurve1::default();
-    for (tag, ps, pe) in color_children(data, start, end) {
-        match tag.as_str() {
-            "RGB" => rgb = parse_curve_3(data, ps, pe),
-            "A" => alpha = parse_curve_1(data, ps, pe),
-            "SclA" => scla = parse_curve_1(data, ps, pe),
-            "Bri" => bri = parse_curve_1(data, ps, pe),
-            _ => {}
-        }
-    }
-    (rgb, alpha, scla, bri)
 }
 
 fn parse_emit_chunk(
@@ -1071,500 +822,6 @@ fn parse_emit_chunk(
         ptcl_links,
         emit_links,
     }
-}
-
-#[expect(
-    clippy::too_many_lines,
-    clippy::cognitive_complexity,
-    reason = "remediation: the retail particle tag decoder covers bindings and geometry variants"
-)]
-fn parse_ptcl_chunk(
-    data: &[u8],
-    start: usize,
-    end: usize,
-    textures: &[String],
-    model_count: usize,
-    default_draw_layer: i32,
-) -> Option<AvfxParticleDesc> {
-    let mut prvt = 0i32;
-    let mut rmt = 0i32;
-    let mut depth_offset = 0.0f32;
-    let mut draw_layer = default_draw_layer;
-    let mut has_draw_layer = false;
-    let mut rot_base_dir = 0i32;
-    let mut windmill_uv_type = 0i32;
-    let mut lp_st = 0i32;
-    let mut lp_ed = 0i32;
-    let mut life_frames = -1.0f32;
-    let mut ptcl_gravity = AvfxCurve1::default();
-    let mut ptcl_air_resistance = AvfxCurve1::default();
-    let mut pos_curves: [AvfxCurve1; 3] = Default::default();
-    let mut rot_curves: [AvfxCurve1; 3] = Default::default();
-    let mut scl_curves: [AvfxCurve1; 3] = Default::default();
-    let mut col_rgb = AvfxCurve3::default();
-    let mut col_a = AvfxCurve1::default();
-    let mut col_scla = AvfxCurve1::default();
-    let mut bri_curve = AvfxCurve1::default();
-    let mut model_index: Option<usize> = None;
-    let mut fresnel = AvfxFresnel::default();
-    let mut geom = AvfxGeomData::default();
-    let mut uv_sets = Vec::new();
-    let mut tc1 = AvfxTexBinding::default();
-    let mut tc2 = AvfxTexBinding::default();
-    let mut tc3 = AvfxTexBinding::default();
-    let mut tc4 = AvfxTexBinding::default();
-    let mut td = AvfxDistortionBinding::default();
-    let mut tn = AvfxNormalBinding::default();
-    let mut tr = AvfxReflectionBinding::default();
-    let mut tp = AvfxPaletteBinding::default();
-    let mut apply_tonemap = false;
-    let mut color_variation = None;
-    let mut soft_particle = false;
-    let mut depth_write = false;
-    let mut depth_test = true;
-    let mut cull_mode = 0u8;
-    let mut dir_light_enabled = false;
-    let mut point_light_enabled = false;
-    let mut gbuffer_decal = false;
-    let mut use_simple = false;
-    let mut parsed_simple: Option<AvfxSimpleParticle> = None;
-    let mut scaling_scale = 1.0f32;
-    let mut ring_fan = 1.0f32;
-
-    let mut pos = start;
-    while pos + 8 <= end {
-        let tag = decode_tag(&data[pos..pos + 4]);
-        let sz_i = read_i32_le(data, pos + 4)?;
-        if sz_i < 0 {
-            break;
-        }
-        let sz = sz_i as usize;
-        let ps = pos + 8;
-        let pe = (ps + sz).min(end);
-        let next_pos = ps.saturating_add((sz + 3) & !3);
-
-        match tag.as_str() {
-            "PrVT" => prvt = read_i32_le(data, ps).unwrap_or(0),
-            "RMT" => rmt = read_i32_le(data, ps).unwrap_or(0),
-            "RBDT" => rot_base_dir = read_i32_le(data, ps).unwrap_or(0),
-            "CulT" => {
-                cull_mode = match read_i32_le(data, ps).unwrap_or(0) {
-                    1 => 1,
-                    2 => 2,
-                    _ => 0, // 0 = None, 3 = Max/None (double-sided sheets)
-                };
-            }
-            "bATM" => apply_tonemap = read_i32_le(data, ps).unwrap_or(0) != 0,
-            "DsDt" => depth_test = read_i32_le(data, ps).unwrap_or(1) != 0,
-            "DsDw" => depth_write = read_i32_le(data, ps).unwrap_or(0) != 0,
-            "DsSp" => soft_particle = read_i32_le(data, ps).unwrap_or(0) != 0,
-            "bSCt" => use_simple = read_i32_le(data, ps).unwrap_or(0) != 0,
-            "Smpl" => parsed_simple = Some(parse_smpl_chunk(data, ps, pe)),
-            "DpOf" => depth_offset = read_f32_le(data, ps).unwrap_or(0.0),
-            "DrLy" | "PrLy" => {
-                if let Some(dl) = read_i32_le(data, ps)
-                    && (!has_draw_layer || dl != 0)
-                {
-                    draw_layer = dl;
-                    has_draw_layer = true;
-                }
-            }
-            "LpSt" => lp_st = read_i32_le(data, ps).unwrap_or(0),
-            "LpEd" => lp_ed = read_i32_le(data, ps).unwrap_or(0),
-            "Life" => life_frames = parse_life_frames(data, ps, pe),
-            "Gra" => ptcl_gravity = parse_curve_1(data, ps, pe),
-            "ARs" => ptcl_air_resistance = parse_curve_1(data, ps, pe),
-            "Pos" => pos_curves = parse_axis_curves(data, ps, pe),
-            "Rot" => rot_curves = parse_axis_curves(data, ps, pe),
-            "Scl" => scl_curves = parse_axis_curves(data, ps, pe),
-            "Col" => {
-                (col_rgb, col_a, col_scla, bri_curve) = parse_col_block(data, ps, pe);
-                color_variation = parse_color_variation(data, ps, pe);
-            }
-            "UvSt" => uv_sets.push(parse_uvset_chunk(data, ps, pe)),
-            "TC1" => tc1 = parse_tex_binding(data, ps, pe),
-            "TC2" => tc2 = parse_tex_binding(data, ps, pe),
-            "TC3" => tc3 = parse_tex_binding(data, ps, pe),
-            "TC4" => tc4 = parse_tex_binding(data, ps, pe),
-            "TD" => td = parse_td_binding(data, ps, pe),
-            "TN" => tn = parse_tn_binding(data, ps, pe),
-            "TR" => tr = parse_tr_binding(data, ps, pe),
-            "TP" => tp = parse_tp_binding(data, ps, pe),
-            "Data" => {
-                let mut sp = ps;
-                while sp + 8 <= pe {
-                    let stag = decode_tag(&data[sp..sp + 4]);
-                    let ssz_i = read_i32_le(data, sp + 4).unwrap_or(0);
-                    if ssz_i < 0 {
-                        break;
-                    }
-                    let ssz = ssz_i as usize;
-                    let sps = sp + 8;
-                    let spe = (sps + ssz).min(pe);
-                    let snext = sps.saturating_add((ssz + 3) & !3);
-                    match stag.as_str() {
-                        "MdNo" | "MNO" => {
-                            if let Some(mi) = read_index_any(data, sps, ssz) {
-                                model_index = Some(mi);
-                            }
-                        }
-                        "WUvT" => windmill_uv_type = read_i32_le(data, sps).unwrap_or(0),
-                        "bLgt" => {
-                            let v = read_i32_le(data, sps).unwrap_or(0) != 0;
-                            dir_light_enabled |= v;
-                            point_light_enabled |= v;
-                        }
-                        "DLT" => dir_light_enabled |= read_i32_le(data, sps).unwrap_or(0) != 0,
-                        "PLT" => point_light_enabled |= read_i32_le(data, sps).unwrap_or(0) != 0,
-                        "DDTT" => gbuffer_decal = read_i32_le(data, sps).unwrap_or(0) != 0,
-                        "SS" => {
-                            if let Some(v) = read_f32_le(data, sps)
-                                && v > 0.0
-                            {
-                                scaling_scale = v.clamp(0.05, 16.0);
-                            }
-                        }
-                        "RF" => {
-                            if let Some(v) = read_f32_le(data, sps) {
-                                ring_fan = v.clamp(0.05, std::f32::consts::TAU);
-                            }
-                        }
-                        "FrsT" => fresnel.fresnel_type = read_i32_le(data, sps).unwrap_or(0),
-                        "FrC" => fresnel.exp_curve = parse_curve_1(data, sps, spe),
-                        "ColB" | "CEI" => {
-                            let (rgb, a, _, _) = parse_col_block(data, sps, spe);
-                            if stag == "ColB" {
-                                fresnel.col_begin_rgb = rgb.clone();
-                                fresnel.col_begin_a = a.clone();
-                            }
-                            geom.col_begin_rgb = rgb;
-                            geom.col_begin_a = a;
-                        }
-                        "ColE" | "CEO" => {
-                            let (rgb, a, _, _) = parse_col_block(data, sps, spe);
-                            if stag == "ColE" {
-                                fresnel.col_end_rgb = rgb.clone();
-                                fresnel.col_end_a = a.clone();
-                            }
-                            geom.col_end_rgb = rgb;
-                            geom.col_end_a = a;
-                        }
-                        "PnC" => {
-                            geom.point_count =
-                                read_i32_le(data, sps).unwrap_or(16).clamp(2, 64) as u16;
-                        }
-                        "bSpl" => geom.spline = read_i32_le(data, sps).unwrap_or(0) != 0,
-                        "bLcl" => geom.local = read_i32_le(data, sps).unwrap_or(0) != 0,
-                        "Wd" | "Wdt" | "WID" => geom.width = parse_curve_1(data, sps, spe),
-                        "WdB" | "WB" => geom.width_begin = parse_curve_1(data, sps, spe),
-                        "WdC" => geom.width_center = parse_curve_1(data, sps, spe),
-                        "WdE" => geom.width_end = parse_curve_1(data, sps, spe),
-                        "Len" => geom.length = parse_curve_1(data, sps, spe),
-                        "Sft" => geom.soft_random = parse_curve_1(data, sps, spe),
-                        "PCnU" => {
-                            geom.disc_parts_u =
-                                read_i32_le(data, sps).unwrap_or(1).clamp(1, 16) as u16;
-                        }
-                        "PCnV" => {
-                            geom.disc_parts_v =
-                                read_i32_le(data, sps).unwrap_or(24).clamp(4, 64) as u16;
-                        }
-                        "Ang" => geom.disc_angle = parse_curve_1(data, sps, spe),
-                        "RB" => geom.disc_radius_begin = parse_curve_1(data, sps, spe),
-                        "RE" => geom.disc_radius_end = parse_curve_1(data, sps, spe),
-                        "HBI" => geom.disc_hbi = parse_curve_1(data, sps, spe),
-                        "HEI" => geom.disc_hei = parse_curve_1(data, sps, spe),
-                        "HBO" => geom.disc_hbo = parse_curve_1(data, sps, spe),
-                        _ => {}
-                    }
-                    if snext <= sp {
-                        break;
-                    }
-                    sp = snext;
-                }
-            }
-            _ => {}
-        }
-
-        if next_pos <= pos {
-            break;
-        }
-        pos = next_pos;
-    }
-
-    let has_any_tex = tc1.enabled
-        || tc2.enabled
-        || tc3.enabled
-        || tc4.enabled
-        || tn.enabled
-        || tr.enabled
-        || tp.enabled
-        || (matches!(prvt, 5 | 13)
-            && model_index.is_some()
-            && (fresnel.fresnel_type != 0 || prvt == 13))
-        || matches!(prvt, 3 | 4 | 6 | 11 | 12);
-    if !has_any_tex {
-        return None;
-    }
-
-    let chosen_tex = if tc1.enabled && tc1.use_screen_copy {
-        String::new()
-    } else if tc1.enabled {
-        textures.get(tc1.tex_index).cloned()?
-    } else if tc2.enabled {
-        textures.get(tc2.tex_index).cloned()?
-    } else if tc3.enabled {
-        textures.get(tc3.tex_index).cloned().unwrap_or_default()
-    } else {
-        String::new()
-    };
-    let tc2_texture_path = tc2
-        .enabled
-        .then(|| textures.get(tc2.tex_index).cloned())
-        .flatten();
-    let tc3_texture_path = tc3
-        .enabled
-        .then(|| textures.get(tc3.tex_index).cloned())
-        .flatten();
-    let tc4_texture_path = tc4
-        .enabled
-        .then(|| textures.get(tc4.tex_index).cloned())
-        .flatten();
-    let td_texture_path = td
-        .enabled
-        .then(|| textures.get(td.tex_index).cloned())
-        .flatten();
-    let tn_texture_path = tn
-        .enabled
-        .then(|| textures.get(tn.tex_index).cloned())
-        .flatten();
-    let tr_texture_path = if tr.enabled && !tr.use_screen_copy {
-        textures.get(tr.tex_index).cloned()
-    } else {
-        None
-    };
-    let tp_texture_path = tp
-        .enabled
-        .then(|| textures.get(tp.tex_index).cloned())
-        .flatten();
-
-    let kind = match prvt {
-        2 => AvfxParticleKind::Windmill,
-        3 => AvfxParticleKind::Line,
-        4 => AvfxParticleKind::Laser,
-        5 | 13 => match model_index {
-            Some(mi) if mi < model_count => AvfxParticleKind::Model {
-                model_index: mi,
-                is_light_model: prvt == 13,
-            },
-            _ => return None,
-        },
-        6 => AvfxParticleKind::Polyline,
-        8 => AvfxParticleKind::Quad,
-        10 => AvfxParticleKind::Decal {
-            gbuffer_decal,
-            scaling_scale: scaling_scale.to_bits(),
-        },
-        11 => AvfxParticleKind::DecalRing {
-            scaling_scale: scaling_scale.to_bits(),
-            ring_fan: ring_fan.to_bits(),
-        },
-        12 => AvfxParticleKind::Disc,
-        _ => AvfxParticleKind::Billboard,
-    };
-
-    let scale = [
-        scl_curves[0].mean_or(0.22).abs().clamp(0.05, 4.0),
-        scl_curves[1].mean_or(0.22).abs().clamp(0.05, 4.0),
-    ];
-    let offset = [
-        pos_curves[0].mean_or(0.0).clamp(-3.0, 3.0),
-        pos_curves[1].mean_or(0.0).clamp(-3.0, 3.0),
-        pos_curves[2].mean_or(0.0).clamp(-3.0, 3.0),
-    ];
-    let c0 = col_rgb.eval(0.0, [1.0, 0.94, 0.85]);
-    let color = [
-        c0[0].clamp(0.0, 2.0),
-        c0[1].clamp(0.0, 2.0),
-        c0[2].clamp(0.0, 2.0),
-    ];
-    let brightness = bri_curve.mean_or(1.0).clamp(0.05, 12.0);
-    let blend_kind = AvfxBlendMode::from_rmt(rmt);
-    let additive = matches!(blend_kind, AvfxBlendMode::Additive | AvfxBlendMode::Screen);
-    let loop_end_frames = if lp_ed > lp_st { lp_ed as f32 } else { 0.0 };
-    let count = match kind {
-        AvfxParticleKind::Model { .. }
-        | AvfxParticleKind::Decal { .. }
-        | AvfxParticleKind::DecalRing { .. } => 1,
-        AvfxParticleKind::Windmill => {
-            if life_frames <= 1.0 && parsed_simple.is_none() {
-                1
-            } else {
-                3
-            }
-        }
-        _ => {
-            if prvt == 1 {
-                3
-            } else {
-                1
-            }
-        }
-    };
-
-    Some(AvfxParticleDesc {
-        kind,
-        texture_path: chosen_tex,
-        tc2_texture_path,
-        tc3_texture_path,
-        tc4_texture_path,
-        td_texture_path,
-        tn_texture_path,
-        tr_texture_path,
-        tp_texture_path,
-        tc1,
-        tc2,
-        tc3,
-        tc4,
-        td,
-        tn,
-        tr,
-        tp,
-        uv_sets,
-        scale,
-        offset,
-        color,
-        brightness,
-        additive,
-        apply_tonemap,
-        soft_particle,
-        cull_mode,
-        dir_light_enabled,
-        point_light_enabled,
-        depth_offset,
-        depth_test,
-        depth_write,
-        draw_layer,
-        render_bucket: bucket_from_avfx_layer(draw_layer),
-        rot_base_dir,
-        windmill_uv_type,
-        count,
-        blend_mode: rmt,
-        blend_kind,
-        fresnel,
-        life_frames,
-        loop_end_frames,
-        ptcl_gravity,
-        ptcl_air_resistance,
-        pos_curves,
-        rot_curves,
-        scl_curves,
-        col_rgb,
-        col_a,
-        col_scla,
-        bri_curve,
-        emit_count: 1,
-        parent_colors: Vec::new(),
-        color_variation,
-        spawn_on_start: false,
-        initial_age_frames: 0.,
-        loop_start_frames: lp_st.max(0) as f32,
-        emit_parent: glam::Mat4::IDENTITY,
-        emit_offset: [0.0; 3],
-        emit_rot: [0.0; 3],
-        emit_scale: [1.0, 1.0, 1.0],
-        emit_override_life: None,
-        emit_override_variation: 0,
-        emit: AvfxEmitterParams::default(),
-        geom,
-        simple: if use_simple { parsed_simple } else { None },
-        binder_index: None,
-        binder_offset: [0.0; 3],
-        timeline_mask: 0,
-    })
-}
-
-fn parse_smpl_chunk(data: &[u8], start: usize, end: usize) -> AvfxSimpleParticle {
-    let mut out = AvfxSimpleParticle::default();
-    let mut pos = start;
-    while pos + 8 <= end {
-        let tag = decode_tag(&data[pos..pos + 4]);
-        let sz_i = read_i32_le(data, pos + 4).unwrap_or(0);
-        if sz_i < 0 {
-            break;
-        }
-        let sz = sz_i as usize;
-        let ps = pos + 8;
-        let pe = (ps + sz).min(end);
-        let next_pos = ps.saturating_add((sz + 3) & !3);
-        match tag.as_str() {
-            "CCnt" => out.create_count = read_i32_le(data, ps).unwrap_or(16).clamp(1, 48) as u16,
-            "CrI" => out.create_interval = read_i32_le(data, ps).unwrap_or(2).max(1) as f32,
-            "CrIR" => out.create_interval_rand = read_i32_le(data, ps).unwrap_or(0).max(0) as f32,
-            "CrIC" => {
-                out.create_interval_count = read_i32_le(data, ps).unwrap_or(1).clamp(1, 8) as u8;
-            }
-            "CrIL" => {
-                out.life_frames = (read_i32_le(data, ps).unwrap_or(30) as f32).clamp(2.0, 300.0);
-            }
-            "CrAX" => out.area[0] = read_f32_le(data, ps).unwrap_or(0.0).abs().clamp(0.0, 16.0),
-            "CrAY" => out.area[1] = read_f32_le(data, ps).unwrap_or(0.0).abs().clamp(0.0, 16.0),
-            "CrAZ" => out.area[2] = read_f32_le(data, ps).unwrap_or(0.0).abs().clamp(0.0, 16.0),
-            "CAX" => out.vel_damp[0] = read_f32_le(data, ps).unwrap_or(1.0).clamp(0.0, 1.0),
-            "CAY" => out.vel_damp[1] = read_f32_le(data, ps).unwrap_or(1.0).clamp(0.0, 1.0),
-            "CAZ" => out.vel_damp[2] = read_f32_le(data, ps).unwrap_or(1.0).clamp(0.0, 1.0),
-            "CGX" => out.gravity[0] = read_f32_le(data, ps).unwrap_or(0.0).clamp(-2.0, 2.0),
-            "CGY" => out.gravity[1] = read_f32_le(data, ps).unwrap_or(0.0).clamp(-2.0, 2.0),
-            "CGZ" => out.gravity[2] = read_f32_le(data, ps).unwrap_or(0.0).clamp(-2.0, 2.0),
-            "SBX" => {
-                out.scale_begin[0] = read_f32_le(data, ps).unwrap_or(0.1).abs().clamp(0.0, 8.0)
-            }
-            "SBY" => {
-                out.scale_begin[1] = read_f32_le(data, ps).unwrap_or(0.1).abs().clamp(0.0, 8.0)
-            }
-            "SEX" => out.scale_end[0] = read_f32_le(data, ps).unwrap_or(0.2).abs().clamp(0.0, 8.0),
-            "SEY" => out.scale_end[1] = read_f32_le(data, ps).unwrap_or(0.2).abs().clamp(0.0, 8.0),
-            "SC" => out.scale_curve = read_f32_le(data, ps).unwrap_or(0.5).clamp(0.0, 4.0),
-            "SRX0" => out.scale_rand_x[0] = read_f32_le(data, ps).unwrap_or(1.0).clamp(0.1, 4.0),
-            "SRX1" => out.scale_rand_x[1] = read_f32_le(data, ps).unwrap_or(1.0).clamp(0.1, 4.0),
-            "SRY0" => out.scale_rand_y[0] = read_f32_le(data, ps).unwrap_or(1.0).clamp(0.1, 4.0),
-            "SRY1" => out.scale_rand_y[1] = read_f32_le(data, ps).unwrap_or(1.0).clamp(0.1, 4.0),
-            "RBZ" => out.rot_begin_z = read_f32_le(data, ps).unwrap_or(0.0),
-            "RAZ" => out.rot_add_z = read_f32_le(data, ps).unwrap_or(0.0),
-            "RVZ" => out.rot_vel_z = read_f32_le(data, ps).unwrap_or(0.0),
-            "VMin" => out.vel_min = read_f32_le(data, ps).unwrap_or(0.0).clamp(-2.0, 2.0),
-            "VMax" => out.vel_max = read_f32_le(data, ps).unwrap_or(0.0).clamp(-2.0, 2.0),
-            "SIDT" => out.inject_dir_type = read_i32_le(data, ps).unwrap_or(0),
-            "IRD0" => out.inject_rad[0] = read_f32_le(data, ps).unwrap_or(0.0),
-            "IRD1" => out.inject_rad[1] = read_f32_le(data, ps).unwrap_or(0.0),
-            "IJMN" => out.inject_model_index = read_i32_le(data, ps).unwrap_or(-1),
-            "UvCU" => out.uv_cell_u = read_i32_le(data, ps).unwrap_or(1).clamp(1, 16) as u8,
-            "UvCV" => out.uv_cell_v = read_i32_le(data, ps).unwrap_or(1).clamp(1, 16) as u8,
-            "UvIv" => out.uv_interval = (read_i32_le(data, ps).unwrap_or(1) as f32).max(1.0),
-            "Cols" if pe.saturating_sub(ps) >= 16 => {
-                for i in 0..4 {
-                    let b = ps + i * 4;
-                    out.colors[i] = [
-                        f32::from(data[b]) / 255.0,
-                        f32::from(data[b + 1]) / 255.0,
-                        f32::from(data[b + 2]) / 255.0,
-                        f32::from(data[b + 3]) / 255.0,
-                    ];
-                }
-            }
-            "Frms" if pe.saturating_sub(ps) >= 8 => {
-                for i in 0..4 {
-                    out.frames[i] = f32::from(read_u16_le(data, ps + i * 2).unwrap_or(0));
-                }
-            }
-            _ => {}
-        }
-        if next_pos <= pos {
-            break;
-        }
-        pos = next_pos;
-    }
-    out
 }
 
 #[cfg(test)]
