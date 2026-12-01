@@ -18,7 +18,7 @@ from pathlib import Path
 
 
 BASELINE = "881fe64"
-BOUNDARY_BASELINE = "5f2125c"
+BOUNDARY_BASELINE = "d6d0eff"
 ROOT = Path(__file__).resolve().parents[1]
 GATED_EXPECT_LINTS = frozenset(
     {
