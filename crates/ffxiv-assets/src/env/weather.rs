@@ -3,8 +3,7 @@ use super::lighting_keys::{
 };
 use super::{
     AmbSlotData, ColorFilterKey, DAY_SECONDS, FakeSpecularKey, FogKey, GlobalLightingKey,
-    LightShaftKey, PrecipitationKey, ToneMapKey, WetnessKey, WindKey, ZoneEnvironment,
-    ZoneWeatherPreset,
+    LightShaftKey, PrecipitationKey, ToneMapKey, WindKey, ZoneEnvironment, ZoneWeatherPreset,
 };
 use physis::envb::Envb;
 use physis::envs::EnvTimelineElement;
@@ -44,7 +43,6 @@ pub fn apply_envb_for_weather(
     env.fog_keys.extend(collected.fog_keys);
     env.wind_keys.extend(collected.wind_keys);
     env.glare.extend(collected.glare);
-    env.wetness_keys.extend(collected.wetness_keys);
     env.lightshaft_keys.extend(collected.lightshaft_keys);
     env.rain_keys.extend(collected.rain_keys);
     env.snow_keys.extend(collected.snow_keys);
@@ -192,7 +190,6 @@ impl ZoneEnvironment {
         self.fog_keys = preset.fog_keys.clone();
         self.wind_keys = preset.wind_keys.clone();
         self.glare.clone_from(&preset.glare);
-        self.wetness_keys = preset.wetness_keys.clone();
         self.lightshaft_keys = preset.lightshaft_keys.clone();
         self.rain_keys = preset.rain_keys.clone();
         self.snow_keys = preset.snow_keys.clone();
@@ -259,10 +256,9 @@ fn collect_timeline_element(data: &EnvTimelineElement, out: &mut ZoneWeatherPres
             collect_vertical_fog(list, &mut out.fog_keys);
         }
         EnvTimelineElement::Wind(list) => collect_wind(list, &mut out.wind_keys),
-        EnvTimelineElement::Wetness(list) => {
-            collect_wetness(list, &mut out.wetness_keys);
-            out.glare.collect_surface(list);
-        }
+        // Retail `sub_140080DA0` (`0x140081004`): ENVB `idx=8` is strictly Glare, never Wetness;
+        // world wetness derives from ENVB `idx=3` (`Rain` `+0x04` density) in `evaluate.rs`.
+        EnvTimelineElement::Wetness(list) => out.glare.collect_surface(list),
         EnvTimelineElement::Starfield(list) => out.glare.collect_sky(list),
         EnvTimelineElement::Rain(list) => collect_precipitation(list, &mut out.rain_keys),
         EnvTimelineElement::Snow(list) => collect_precipitation(list, &mut out.snow_keys),
@@ -294,9 +290,6 @@ fn sort_preset_keys(preset: &mut ZoneWeatherPreset) {
         .wind_keys
         .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
     preset
-        .wetness_keys
-        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-    preset
         .lightshaft_keys
         .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
     preset
@@ -320,8 +313,6 @@ fn sort_env_keys(env: &mut ZoneEnvironment) {
     env.fog_keys
         .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
     env.wind_keys
-        .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-    env.wetness_keys
         .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
     env.lightshaft_keys
         .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
@@ -598,26 +589,6 @@ fn collect_wind(list: &[physis::envs::Wind], out: &mut Vec<WindKey>) {
             min_strength: min_s,
             max_strength: max_s,
             wavelength,
-        });
-    }
-}
-
-fn collect_wetness(list: &[physis::envs::Wetness], out: &mut Vec<WetnessKey>) {
-    for wt in list {
-        let w0 = if wt.world_wetness_parameter0.is_finite() {
-            wt.world_wetness_parameter0.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let w1 = if wt.world_wetness_parameter1.is_finite() {
-            wt.world_wetness_parameter1.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        out.push(WetnessKey {
-            time_sec: wt.time.rem_euclid(DAY_SECONDS),
-            world_wetness_0: w0,
-            world_wetness_1: w1,
         });
     }
 }

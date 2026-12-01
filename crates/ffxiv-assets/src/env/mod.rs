@@ -9,7 +9,7 @@ mod weather;
 
 use std::collections::BTreeMap;
 
-pub use evaluate::compute_retail_sun_moon_dir;
+pub use evaluate::{compute_retail_sun_moon_dir, evaluate_world_wetness};
 use glam::Vec3;
 pub use glare::GlareTimeline;
 pub use glare::{glare_merge_weight_x, normalized_glare};
@@ -153,13 +153,6 @@ pub struct WindKey {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct WetnessKey {
-    pub time_sec: f32,
-    pub world_wetness_0: f32,
-    pub world_wetness_1: f32,
-}
-
-#[derive(Clone, Copy, Debug)]
 pub struct LightShaftKey {
     pub time_sec: f32,
     pub color_rgb: [f32; 3],
@@ -280,7 +273,6 @@ pub struct ZoneWeatherPreset {
     pub fog_keys: Vec<FogKey>,
     pub wind_keys: Vec<WindKey>,
     pub glare: GlareTimeline,
-    pub wetness_keys: Vec<WetnessKey>,
     pub lightshaft_keys: Vec<LightShaftKey>,
     pub rain_keys: Vec<PrecipitationKey>,
     pub snow_keys: Vec<PrecipitationKey>,
@@ -446,7 +438,6 @@ pub struct ZoneEnvironment {
     pub fog_keys: Vec<FogKey>,
     pub wind_keys: Vec<WindKey>,
     pub glare: GlareTimeline,
-    pub wetness_keys: Vec<WetnessKey>,
     pub lightshaft_keys: Vec<LightShaftKey>,
     pub rain_keys: Vec<PrecipitationKey>,
     pub snow_keys: Vec<PrecipitationKey>,
@@ -506,7 +497,6 @@ impl Default for ZoneEnvironment {
             fog_keys: Vec::new(),
             wind_keys: Vec::new(),
             glare: GlareTimeline::default(),
-            wetness_keys: Vec::new(),
             lightshaft_keys: Vec::new(),
             rain_keys: Vec::new(),
             snow_keys: Vec::new(),

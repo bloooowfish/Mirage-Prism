@@ -439,6 +439,7 @@ fn sample_scene_light(shape: SceneLightShape, pos: Vec3, owner: SceneOwner) -> S
         flat_skew_rad: [0.0; 2],
         specular_enabled: true,
         bg_shadow_enabled: false,
+        char_shadow_enabled: false,
         from_furniture: true,
         owner: owner.to_owner_tag(),
         owner_furniture_id: None,

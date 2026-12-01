@@ -131,15 +131,19 @@ impl RasterizerStates {
             0.02,
             2.0,
         )?;
+        // Retail `ShadowManager` (`0x14028C960:21,29`, `0x1402BC870:1976-2016`, `0x140238500`):
+        // local shadow maps use `D16_UNORM` with `CULL_NONE` when bias is active,
+        // `DepthBias = 6` (`lerp(0.0001, 0.002, ...)` FP16 * 65536 for `dist <= 40m`),
+        // `DepthBiasClamp = 100.0`, and `SlopeScaledDepthBias = 4.0`.
         let rs_omni_shadow_back = create_rasterizer_state(
             device,
             D3D11_FILL_SOLID,
-            D3D11_CULL_BACK,
+            D3D11_CULL_NONE,
             true,
             false,
-            150,
-            0.005,
-            0.75,
+            super::omni_shadow::LOCAL_SHADOW_DEPTH_BIAS_NEAR_D16,
+            100.0,
+            4.0,
         )?;
         let rs_omni_shadow_none = create_rasterizer_state(
             device,
@@ -147,9 +151,9 @@ impl RasterizerStates {
             D3D11_CULL_NONE,
             true,
             false,
-            150,
-            0.005,
-            0.75,
+            super::omni_shadow::LOCAL_SHADOW_DEPTH_BIAS_NEAR_D16,
+            100.0,
+            4.0,
         )?;
         Ok(Self {
             cull_back: rs_cull_back,

@@ -1,7 +1,7 @@
 use super::curves::{lerp, lerp3, lerp4, sample_cyclic};
 use super::{
     AmbKeyframe, ColorFilterKey, FakeSpecularKey, FogKey, GlobalLightingKey, LightShaftKey,
-    PrecipitationKey, ToneMapKey, WetnessKey, WindKey, ZoneEnvironment,
+    PrecipitationKey, ToneMapKey, WindKey, ZoneEnvironment,
 };
 use glam::Vec3;
 
@@ -211,22 +211,6 @@ impl ZoneEnvironment {
             (dir, strength, wavelength)
         } else {
             (Vec3::new(0.866, 0.0, 0.5).normalize_or(Vec3::X), 0.35, 10.0)
-        }
-    }
-
-    pub(super) fn wetness(&self, time_sec: f32) -> (f32, f32) {
-        if !self.wetness_keys.is_empty() {
-            let wt = sample_cyclic(&self.wetness_keys, time_sec, |a, b, t| WetnessKey {
-                time_sec: 0.0,
-                world_wetness_0: lerp(a.world_wetness_0, b.world_wetness_0, t),
-                world_wetness_1: lerp(a.world_wetness_1, b.world_wetness_1, t),
-            });
-            (
-                wt.world_wetness_0.clamp(0.0, 1.0),
-                wt.world_wetness_1.clamp(0.0, 1.0),
-            )
-        } else {
-            (0.0, 0.0)
         }
     }
 

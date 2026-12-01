@@ -167,6 +167,7 @@ pub(super) fn convert_light(
         flat_skew_rad: light.flat_light_skew_angle,
         specular_enabled: light.enable_specular_highlights,
         bg_shadow_enabled: light.enable_bg_part_shadows,
+        char_shadow_enabled: light.enable_character_shadows,
         from_furniture,
         owner: OwnerTag::WORLD,
         owner_furniture_id,

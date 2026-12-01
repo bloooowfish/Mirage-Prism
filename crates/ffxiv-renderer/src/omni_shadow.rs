@@ -5,9 +5,12 @@ pub use bank::ShadowChanges;
 pub(super) use bank::{OmniShadowBank, ShadowScene};
 pub(super) use submission::ShadowDepthPass;
 mod selection;
-#[cfg(test)]
-pub use selection::rank_shadow_candidates;
 pub use selection::step_shadow_fade;
+#[cfg(test)]
+pub use selection::{
+    DEFAULT_MAX_DYNAMIC_LOCAL_SHADOWS, light_includes_furniture_casters, light_signed_distance,
+    meets_retail_shadow_intensity_cutoff, rank_shadow_candidates, select_dynamic_shadow_slots,
+};
 
 #[cfg(any(test, feature = "test-hooks"))]
 pub mod test_hooks {
@@ -47,7 +50,7 @@ use windows::Win32::Graphics::Direct3D11::{
     ID3D11RasterizerState, ID3D11ShaderResourceView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_TYPELESS,
+    DXGI_FORMAT_D16_UNORM, DXGI_FORMAT_R16_TYPELESS, DXGI_FORMAT_R16_UINT, DXGI_FORMAT_R16_UNORM,
     DXGI_SAMPLE_DESC,
 };
 
@@ -65,12 +68,17 @@ use windows::core::Interface;
 pub const MAX_OMNI_SHADOWS: usize = 20;
 pub const SHADOW_FADE_DURATION_SEC: f32 = 0.4;
 pub const MAX_LOCAL_SHADOW_DISTANCE: f32 = 200.0;
+/// Retail `ShadowManager::UpdateShadows` (`0x1402BC870:1976-2016`, `0x140238500`):
+/// indoor (`cam_dist <= 40m`) `D16_UNORM` hardware rasterizer `DepthBias` = `6` ULPs.
+pub const LOCAL_SHADOW_DEPTH_BIAS_NEAR_D16: i32 = 6;
 const OMNI_ATLAS_PRIMARY_SIZE: u32 = 2048;
 const OMNI_TILE_PRIMARY_SIZE: u32 = 1024;
 const OMNI_ATLAS_SECONDARY_SIZE: u32 = 1024;
 const OMNI_TILE_SECONDARY_SIZE: u32 = 512;
-const SPOT_SHADOW_SIZE: u32 = 1024;
-const PLANE_SHADOW_SIZE: u32 = 512;
+// Retail `RTM+352` (2x2 4096^2 @ High = 2048/slot) & `RTM+560` (8x2 8192x2048 @ High = 1024/slot):
+// single-face `Spot` and `Plane` slots occupy the full Tier-0 (`2048`) or Tier-1 (`1024`) slot.
+const SINGLE_FACE_PRIMARY_SIZE: u32 = 2048;
+const SINGLE_FACE_SECONDARY_SIZE: u32 = 1024;
 
 /// 4 unit face directions for regular tetrahedral omnidirectional shadow mapping,
 /// aligned with retail `-omni_shadow_index_table.tex` channels `(R=0, G=1, B=2, A=3)`.
@@ -115,6 +123,20 @@ pub struct BakedLocalShadow {
     pub far: f32,
     pub owner_furniture_id: Option<u32>,
     pub is_chandelier: bool,
+    pub include_furniture_casters: bool,
+}
+
+/// Retail `ShadowManager::UpdateShadows` (`0x1402BC870:1976-2016`, `0x140238500`):
+/// computes uniform `D16_UNORM` rasterizer `DepthBias` from camera distance (`<= 40m -> 6`, `>= 400m -> 131`).
+pub fn local_shadow_depth_bias_d16(cam_dist: f32) -> i32 {
+    let t = if cam_dist.is_finite() {
+        ((cam_dist - 40.0) / 360.0).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let bias_f = 0.0001 + (0.002 - 0.0001) * t;
+    let half_rounded = half::f16::from_f32(bias_f).to_f32();
+    (half_rounded * 65_536.0) as i32
 }
 
 /// Native regular BG and replacement meshes feed this material selector to
@@ -351,6 +373,7 @@ fn create_omni_shadow_entry(
         far,
         owner_furniture_id: l.owner_furniture_id,
         is_chandelier: l.is_chandelier,
+        include_furniture_casters: true,
     }
 }
 
@@ -360,6 +383,11 @@ fn create_spot_shadow_entry(
     l: &SceneLight,
     tier0_slot: Option<usize>,
 ) -> BakedLocalShadow {
+    let shadow_size = if tier0_slot.is_some() {
+        SINGLE_FACE_PRIMARY_SIZE
+    } else {
+        SINGLE_FACE_SECONDARY_SIZE
+    };
     let (dsv, srv) = target;
     let (near, far) = compute_shadow_near_far(l);
     let outer_deg = (l.spot_angle_deg + l.spot_cone_falloff_deg.max(0.0)).clamp(15.0, 150.0);
@@ -375,7 +403,7 @@ fn create_spot_shadow_entry(
     let vp = proj * view;
     let mut face_world_to_atlas = [Mat4::IDENTITY; 4];
     face_world_to_atlas[0] = tex_bias * vp;
-    let inset = 1.5 / SPOT_SHADOW_SIZE as f32;
+    let inset = 1.5 / shadow_size as f32;
     let mut face_uv_minmax = [[0.0f32; 4]; 4];
     face_uv_minmax[0] = [inset, inset, 1.0 - inset, 1.0 - inset];
     let mut face_frustums = [Frustum {
@@ -390,12 +418,12 @@ fn create_spot_shadow_entry(
         fade: 0.0,
         dsv,
         srv,
-        tile_size: SPOT_SHADOW_SIZE,
+        tile_size: shadow_size,
         resolution: [
-            SPOT_SHADOW_SIZE as f32,
-            SPOT_SHADOW_SIZE as f32,
-            1.0 / SPOT_SHADOW_SIZE as f32,
-            1.0 / SPOT_SHADOW_SIZE as f32,
+            shadow_size as f32,
+            shadow_size as f32,
+            1.0 / shadow_size as f32,
+            1.0 / shadow_size as f32,
         ],
         face_world_to_atlas,
         face_uv_minmax,
@@ -409,6 +437,7 @@ fn create_spot_shadow_entry(
         far,
         owner_furniture_id: l.owner_furniture_id,
         is_chandelier: l.is_chandelier,
+        include_furniture_casters: true,
     }
 }
 
@@ -425,6 +454,11 @@ fn create_plane_shadow_entry(
     tier0_slot: Option<usize>,
     env: &EvaluatedEnv,
 ) -> BakedLocalShadow {
+    let shadow_size = if tier0_slot.is_some() {
+        SINGLE_FACE_PRIMARY_SIZE
+    } else {
+        SINGLE_FACE_SECONDARY_SIZE
+    };
     let (dsv, srv) = target;
     let (near, far) = compute_shadow_near_far(l);
     let half_extent = plane_shadow_half_extent(l.plane_extents, l.spot_cone_falloff_deg);
@@ -450,7 +484,7 @@ fn create_plane_shadow_entry(
     let vp = proj * view;
     let mut face_world_to_atlas = [Mat4::IDENTITY; 4];
     face_world_to_atlas[0] = tex_bias * vp;
-    let inset = 1.5 / PLANE_SHADOW_SIZE as f32;
+    let inset = 1.5 / shadow_size as f32;
     let mut face_uv_minmax = [[0.0f32; 4]; 4];
     face_uv_minmax[0] = [inset, inset, 1.0 - inset, 1.0 - inset];
     let mut face_frustums = [Frustum {
@@ -465,12 +499,12 @@ fn create_plane_shadow_entry(
         fade: 0.0,
         dsv,
         srv,
-        tile_size: PLANE_SHADOW_SIZE,
+        tile_size: shadow_size,
         resolution: [
-            PLANE_SHADOW_SIZE as f32,
-            PLANE_SHADOW_SIZE as f32,
-            1.0 / PLANE_SHADOW_SIZE as f32,
-            1.0 / PLANE_SHADOW_SIZE as f32,
+            shadow_size as f32,
+            shadow_size as f32,
+            1.0 / shadow_size as f32,
+            1.0 / shadow_size as f32,
         ],
         face_world_to_atlas,
         face_uv_minmax,
@@ -484,6 +518,7 @@ fn create_plane_shadow_entry(
         far,
         owner_furniture_id: l.owner_furniture_id,
         is_chandelier: l.is_chandelier,
+        include_furniture_casters: true,
     }
 }
 
@@ -493,12 +528,14 @@ fn create_depth_target(
     device: &ID3D11Device,
     size: u32,
 ) -> Result<(ID3D11DepthStencilView, ID3D11ShaderResourceView)> {
+    // Retail `sub_1402D9D30` / `sub_140218340:110-118` (`0x5140`): local shadow depth targets
+    // use `R16_TYPELESS` with `D16_UNORM` DSV and `R16_UNORM` SRV.
     let desc = D3D11_TEXTURE2D_DESC {
         Width: size,
         Height: size,
         MipLevels: 1,
         ArraySize: 1,
-        Format: DXGI_FORMAT_R32_TYPELESS,
+        Format: DXGI_FORMAT_R16_TYPELESS,
         SampleDesc: DXGI_SAMPLE_DESC {
             Count: 1,
             Quality: 0,
@@ -516,7 +553,7 @@ fn create_depth_target(
     let tex = tex.unwrap();
 
     let mut dsv_desc = D3D11_DEPTH_STENCIL_VIEW_DESC {
-        Format: DXGI_FORMAT_D32_FLOAT,
+        Format: DXGI_FORMAT_D16_UNORM,
         ViewDimension: D3D11_DSV_DIMENSION_TEXTURE2D,
         ..Default::default()
     };
@@ -528,7 +565,7 @@ fn create_depth_target(
     }
 
     let mut srv_desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
-        Format: DXGI_FORMAT_R32_FLOAT,
+        Format: DXGI_FORMAT_R16_UNORM,
         ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2D,
         ..Default::default()
     };
@@ -721,7 +758,7 @@ pub(super) fn collect_light_candidate_batches(
                 && inst.cast_omni_shadow
                 && filter.matches_instance(inst)
                 && !should_exclude_self_shadow(entry.owner_furniture_id, inst.owner_furniture_id)
-                && (show_furniture || !inst.is_furniture)
+                && ((show_furniture && entry.include_furniture_casters) || !inst.is_furniture)
         });
         if has_caster {
             out.push(bi);
@@ -783,7 +820,7 @@ pub(super) fn render_depth_face(
                 && inst.cast_omni_shadow
                 && filter.matches_instance(inst)
                 && !should_exclude_self_shadow(entry.owner_furniture_id, inst.owner_furniture_id)
-                && (state.show_furniture || !inst.is_furniture)
+                && ((state.show_furniture && entry.include_furniture_casters) || !inst.is_furniture)
                 && (inst.always_visible
                     || light_frustum.intersects_aabb(inst.aabb_min, inst.aabb_max))
             {

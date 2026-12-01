@@ -56,6 +56,7 @@ impl ShadowDepthPass<'_> {
         collect_light_candidate_batches(self.batches, entry, self.show_furniture, filter, indices);
         let cand_len = indices.len();
         let has_chara_casters = filter != CasterFilter::StaticOnly
+            && entry.include_furniture_casters
             && self
                 .characters
                 .as_deref()
@@ -182,7 +183,7 @@ fn copy_dsv_depth(
     src_dsv: &ID3D11DepthStencilView,
 ) -> Result<()> {
     // SAFETY: Both DSVs belong to this device, are unbound from OM targets, and wrap
-    // identically formatted and sized R32_TYPELESS depth textures.
+    // identically formatted and sized R16_TYPELESS depth textures.
     unsafe {
         let dst = dst_dsv.GetResource()?;
         let src = src_dsv.GetResource()?;

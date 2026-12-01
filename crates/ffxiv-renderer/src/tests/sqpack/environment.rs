@@ -228,6 +228,11 @@ fn r9_tonemap_lut_1024_and_envb_params() {
     assert!((noon.fake_specular_colors[0][0] - ((229.0f32 / 255.0) * 0.05).powi(2)).abs() < 1e-5);
     assert!((noon.fake_specular_colors[0][1] - ((242.0f32 / 255.0) * 0.05).powi(2)).abs() < 1e-5);
     assert!((noon.fake_specular_colors[0][2] - ((255.0f32 / 255.0) * 0.05).powi(2)).abs() < 1e-5);
+    assert_eq!(
+        (noon.wetness_0, noon.wetness_1),
+        (0.0, 1.0),
+        "indoor housing must ignore ENVB idx=8 glare values and stay dry"
+    );
 }
 
 #[test]
@@ -338,6 +343,8 @@ fn zone_env_s1h1_runtime_weather_switching() {
     assert_eq!(env.active_weather_id, 2);
 
     let fair_noon = env.evaluate(12.0);
+    assert_eq!(fair_noon.wetness_0, 0.0);
+    assert_eq!(fair_noon.wetness_1, 1.0);
     assert!(env.select_weather(7), "switching Fair -> Rain must succeed");
     assert_eq!(env.active_weather_id, 7);
     let rain_noon = env.evaluate(12.0);

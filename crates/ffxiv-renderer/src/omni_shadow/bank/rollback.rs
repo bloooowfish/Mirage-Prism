@@ -81,6 +81,7 @@ fn light(index: usize) -> SceneLight {
         flat_skew_rad: [0.0; 2],
         specular_enabled: true,
         bg_shadow_enabled: true,
+        char_shadow_enabled: true,
         from_furniture: false,
         owner_furniture_id: Some(index as u32),
         owner: crate::scene::OwnerTag::WORLD,

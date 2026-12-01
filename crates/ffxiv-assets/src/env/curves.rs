@@ -1,6 +1,6 @@
 use super::{
     AmbKeyframe, ColorFilterKey, DAY_SECONDS, EvaluatedEnv, FakeSpecularKey, FogKey,
-    GlobalLightingKey, LightShaftKey, PrecipitationKey, ToneMapKey, WetnessKey, WindKey,
+    GlobalLightingKey, LightShaftKey, PrecipitationKey, ToneMapKey, WindKey,
 };
 
 pub(super) fn blend_evaluated_env(dst: &mut EvaluatedEnv, src: &EvaluatedEnv, t: f32) {
@@ -134,12 +134,6 @@ impl TimedKey for FogKey {
 }
 
 impl TimedKey for WindKey {
-    fn time_sec(&self) -> f32 {
-        self.time_sec
-    }
-}
-
-impl TimedKey for WetnessKey {
     fn time_sec(&self) -> f32 {
         self.time_sec
     }

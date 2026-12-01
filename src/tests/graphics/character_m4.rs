@@ -65,6 +65,7 @@ fn make_fill_light(pos: Vec3, intensity: f32, range: f32) -> SceneLight {
         flat_skew_rad: [0.0, 0.0],
         specular_enabled: true,
         bg_shadow_enabled: true,
+        char_shadow_enabled: true,
         from_furniture: true,
         owner: OwnerTag::WORLD,
         owner_furniture_id: None,
