@@ -423,7 +423,7 @@ impl PassFrameScratch {
             cb_omni_shadow: create_dynamic_cb(device, 672)?,
             cb_ambient_array: create_dynamic_cb(device, 12352)?,
             cb_ambient_single: create_dynamic_cb(device, 160)?,
-            cb_ambient_extra_water: create_immutable_buffer(device, &[0u8; 64], cb_bind, 0, 0)?,
+            cb_ambient_extra_water: create_dynamic_cb(device, 64)?,
             cb_bg_ambient: create_immutable_buffer(
                 device,
                 cast_slice(&[0.005f32, 0.005, 0.005, 10.0]),

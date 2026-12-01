@@ -895,3 +895,128 @@ fn write_ambient_volume(
     rows[base + 10] = [inv_range[1], inv_range[2], priority, f32::from_bits(shape)];
     rows[base + 11] = [1.0, ssao_mask, 0.0, 0.0];
 }
+
+/// Packs the 64-byte (`4 * float4`) `g_AmbientExtra` constant buffer (`cb_ambient_extra_water`)
+/// consumed by `water.shpk` (`PS[2]/PS[5]/PS[6]`), matching retail `sub_140074D90:1146-1213` ->
+/// `sub_1402705C0:375-404`:
+/// - `row 0`: `[view_dir.x, view_dir.y, view_dir.z, 0.75 (Sun) | 0.25 (Moon)]`
+/// - `row 1`: `[color.r, color.g, color.b, 6.0 (Sun) | 3.0 (Moon)]` (`[0; 3]` indoors)
+/// - `row 2`: `[5.0, 1500.0, -4.0, -1499.0]` (Sun/indoor) or `[5.0, 750.0, -4.0, -749.0]` (Moon)
+/// - `row 3`: `[1.0 - 0.5 * dir_world.y^2, 0.0, 0.0, 0.0]`
+pub fn pack_ambient_extra_water(view: Mat4, eval_env: &EvaluatedEnv) -> [u8; 64] {
+    let dir_world = eval_env.sun_dir.normalize_or(Vec3::Y);
+    let dir_view = (view * Vec4::from((dir_world, 0.0)))
+        .truncate()
+        .normalize_or(Vec3::Y);
+    let has_key_light = eval_env.key_light_intensity > 1e-6
+        && eval_env.dir_light_color_sq.iter().any(|&c| c > 1e-9);
+    // Retail keeps Sun specular parameters (v282 = 1) with zeroed color when neither sun nor moon
+    // emits light (e.g., indoor housing where sun = moon = 0).
+    let use_sun = eval_env.is_day || !has_key_light;
+    let color = if has_key_light {
+        [
+            eval_env.dir_light_color_sq[0].max(0.0),
+            eval_env.dir_light_color_sq[1].max(0.0),
+            eval_env.dir_light_color_sq[2].max(0.0),
+        ]
+    } else {
+        [0.0; 3]
+    };
+    let rows: [[f32; 4]; 4] = [
+        [
+            dir_view.x,
+            dir_view.y,
+            dir_view.z,
+            if use_sun { 0.75 } else { 0.25 },
+        ],
+        [
+            color[0],
+            color[1],
+            color[2],
+            if use_sun { 6.0 } else { 3.0 },
+        ],
+        if use_sun {
+            [5.0, 1500.0, -4.0, -1499.0]
+        } else {
+            [5.0, 750.0, -4.0, -749.0]
+        },
+        [1.0 - 0.5 * dir_world.y * dir_world.y, 0.0, 0.0, 0.0],
+    ];
+    let mut out = [0u8; 64];
+    out.copy_from_slice(cast_slice(&rows));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    mod logic {
+        use super::super::pack_ambient_extra_water;
+        use crate::assets::env::ZoneEnvironment;
+        use bytemuck::cast_slice;
+        use glam::{Mat4, Vec3};
+
+        fn unpack_rows(bytes: &[u8; 64]) -> [[f32; 4]; 4] {
+            let floats: &[f32] = cast_slice(bytes);
+            [
+                [floats[0], floats[1], floats[2], floats[3]],
+                [floats[4], floats[5], floats[6], floats[7]],
+                [floats[8], floats[9], floats[10], floats[11]],
+                [floats[12], floats[13], floats[14], floats[15]],
+            ]
+        }
+
+        #[test]
+        fn ambient_extra_water_sun_params_and_view_transform() {
+            let mut env = ZoneEnvironment::default().evaluate(12.0);
+            env.is_day = true;
+            env.sun_dir = Vec3::new(0.0, 0.6, 0.8);
+            env.key_light_intensity = 1.2;
+            env.dir_light_color_sq = [0.9, 0.8, 0.6];
+
+            // Rotate +Z into +X around Y (90 deg CCW): (0, 0.6, 0.8) -> (0.8, 0.6, 0).
+            let view = Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
+            let rows = unpack_rows(&pack_ambient_extra_water(view, &env));
+
+            assert!((rows[0][0] - 0.8).abs() < 1e-5);
+            assert!((rows[0][1] - 0.6).abs() < 1e-5);
+            assert!(rows[0][2].abs() < 1e-5);
+            assert_eq!(rows[0][3], 0.75);
+            assert_eq!(rows[1], [0.9, 0.8, 0.6, 6.0]);
+            assert_eq!(rows[2], [5.0, 1500.0, -4.0, -1499.0]);
+            assert!((rows[3][0] - (1.0 - 0.5 * 0.36)).abs() < 1e-6);
+            assert_eq!(&rows[3][1..4], &[0.0, 0.0, 0.0]);
+        }
+
+        #[test]
+        fn ambient_extra_water_moon_params() {
+            let mut env = ZoneEnvironment::default().evaluate(0.0);
+            env.is_day = false;
+            env.sun_dir = Vec3::new(0.0, 0.5, -0.866_025_4);
+            env.key_light_intensity = 0.4;
+            env.dir_light_color_sq = [0.12, 0.16, 0.24];
+
+            let rows = unpack_rows(&pack_ambient_extra_water(Mat4::IDENTITY, &env));
+
+            assert_eq!(rows[0][3], 0.25);
+            assert_eq!(rows[1], [0.12, 0.16, 0.24, 3.0]);
+            assert_eq!(rows[2], [5.0, 750.0, -4.0, -749.0]);
+            assert!((rows[3][0] - 0.875).abs() < 1e-5);
+        }
+
+        #[test]
+        fn ambient_extra_water_indoor_zeros_color_and_uses_sun_params() {
+            let mut env = ZoneEnvironment::default().evaluate(0.0);
+            env.is_day = false;
+            env.sun_dir = Vec3::Y;
+            env.key_light_intensity = 0.0;
+            env.dir_light_color_sq = [0.0; 3];
+
+            let rows = unpack_rows(&pack_ambient_extra_water(Mat4::IDENTITY, &env));
+
+            assert_eq!(rows[0], [0.0, 1.0, 0.0, 0.75]);
+            assert_eq!(rows[1], [0.0, 0.0, 0.0, 6.0]);
+            assert_eq!(rows[2], [5.0, 1500.0, -4.0, -1499.0]);
+            assert!((rows[3][0] - 0.5).abs() < 1e-6);
+        }
+    }
+}
