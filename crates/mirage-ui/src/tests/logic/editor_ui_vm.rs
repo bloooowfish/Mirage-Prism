@@ -724,6 +724,7 @@ fn scoped_role_filter_and_exterior_hud_rail_ignore_incompatible_roles() {
         vec![],
     );
     let mut state = EditorUiState::new();
+    state.ui_lang = UiLanguage::Ko;
     state.set_font_size_px(14.0);
     state.bottom_dock_open = true;
     state.bottom_tab = BottomDockTab::Catalog;
