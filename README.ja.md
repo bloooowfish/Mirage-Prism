@@ -11,11 +11,13 @@ FFXIVのゲーム内ハウジング表現をできる限り忠実に再現する
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
 [![Build](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 
-<!--
-![Mirage Prism - 室内および庭のハウジングエディター](assets/screenshots/preview.png)
--->
-
 </div>
+
+| FFXIV | Mirage Prism |
+| :---: | :---: |
+| ![FFXIV](assets/preview/01-pond-game.webp) | ![Mirage Prism](assets/preview/01-pond-app.webp) |
+
+<p align="center"><a href="PREVIEW.md">その他の比較スクリーンショットを見る →</a></p>
 
 ## 概要
 

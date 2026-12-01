@@ -11,11 +11,13 @@ A standalone Direct3D 11 housing simulator / editor that aims to reproduce in-ga
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
 [![Build](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 
-<!--
-![Mirage Prism - Interior/Exterior Housing Editor](assets/screenshots/preview.png)
--->
-
 </div>
+
+| FFXIV | Mirage Prism |
+| :---: | :---: |
+| ![FFXIV](assets/preview/01-pond-game.webp) | ![Mirage Prism](assets/preview/01-pond-app.webp) |
+
+<p align="center"><a href="PREVIEW.md">View more comparison screenshots →</a></p>
 
 ## Overview
 
