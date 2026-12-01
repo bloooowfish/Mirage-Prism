@@ -82,6 +82,12 @@ impl<'a> ObjectAnimation<'a> {
         let node_visibility = node_track.and_then(|nt| nt.visibility.clone());
         let node_vfx_active = node_track.and_then(|nt| nt.vfx_active.clone());
 
+        let node_door_open = if matches!(obj.data, LayerEntryData::BgPart(_)) {
+            node_track.and_then(|nt| nt.door_open)
+        } else {
+            None
+        };
+
         let node_move_path = bound_move_path(obj, ctx, hook);
 
         let step_has_anim = !node_tmfc_tracks.is_empty()
@@ -89,6 +95,7 @@ impl<'a> ObjectAnimation<'a> {
             || filtered_rot_ctrl.is_some()
             || node_clock.is_some()
             || filtered_color_ctrl.is_some()
+            || node_door_open.is_some()
             || node_move_path.is_some()
             || node_emissive.is_some()
             || node_light_active.is_some()
@@ -110,6 +117,7 @@ impl<'a> ObjectAnimation<'a> {
                 rotation_ctrl: filtered_rot_ctrl,
                 clock_hand: node_clock,
                 color_ctrl: filtered_color_ctrl,
+                door_open: node_door_open,
                 move_path: node_move_path,
                 emissive: node_emissive,
                 light_active: node_light_active,

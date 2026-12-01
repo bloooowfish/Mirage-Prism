@@ -4,7 +4,9 @@ use std::sync::Arc;
 use crate::assets::{FastSqPack, SqPackReaderPool, normalize_path, read_i32};
 use crate::catalog::types::{SgbSwitchSpec, SwitchPolarity};
 use crate::housing_scene::ids::ZoneScope;
-use crate::scene::sgb::{TimelineNameKind, find_scn1_chunk, inspect_timeline_slot};
+use crate::scene::sgb::{
+    TimelineNameKind, find_scn1_chunk, inspect_timeline_slot, sgb_has_door_controller,
+};
 
 const ASSET_TYPE_BG_PART: i32 = 1;
 const ASSET_TYPE_LIGHT: i32 = 3;
@@ -154,7 +156,19 @@ pub fn detect_sgb_switch_spec(data: &[u8]) -> SgbSwitchSpec {
         }
     }
     match distinct.len() {
-        0 => SgbSwitchSpec::default(),
+        0 => {
+            if sgb_has_door_controller(data) {
+                let mut alt_states = [0u8; 8];
+                alt_states[0] = 1;
+                SgbSwitchSpec {
+                    alt_count: 1,
+                    alt_states,
+                    polarity: SwitchPolarity::ClosedToOpen,
+                }
+            } else {
+                SgbSwitchSpec::default()
+            }
+        }
         1 => {
             if let Some(summary) = inspect_timeline_slot(data, scn, distinct[0].1)
                 && !summary.auto_play

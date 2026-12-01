@@ -274,3 +274,68 @@ impl SgColorController {
         Some([rgb[0], rgb[1], rgb[2], 1.0])
     }
 }
+
+/// Retail Type 1 `SGDoorActionController` open-state leaf transform delta.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SgDoorOpenPose {
+    pub delta_pos: [f32; 3],
+    pub delta_rot: Quat,
+}
+
+impl SgDoorOpenPose {
+    /// Builds an open-state delta transform from a retail `ctrl_type == 1` descriptor.
+    pub fn from_descriptor(
+        door_type: i32,
+        axis: i32,
+        max_rotation: f32,
+        max_translation: f32,
+        is_secondary_leaf: bool,
+    ) -> Option<Self> {
+        match door_type {
+            0 => {
+                if !max_rotation.is_finite() || max_rotation.abs() <= 1e-6 {
+                    return None;
+                }
+                let angle = if is_secondary_leaf {
+                    -max_rotation
+                } else {
+                    max_rotation
+                };
+                let delta_rot = match axis {
+                    0 => Quat::from_rotation_x(angle),
+                    1 => Quat::from_rotation_y(angle),
+                    2 => Quat::from_rotation_z(angle),
+                    _ => return None,
+                };
+                Some(Self {
+                    delta_pos: [0.0; 3],
+                    delta_rot,
+                })
+            }
+            1 => {
+                if !max_translation.is_finite() || max_translation.abs() <= 1e-6 {
+                    return None;
+                }
+                let dx = if is_secondary_leaf {
+                    max_translation
+                } else {
+                    -max_translation
+                };
+                Some(Self {
+                    delta_pos: [dx, 0.0, 0.0],
+                    delta_rot: Quat::IDENTITY,
+                })
+            }
+            2 => {
+                if !max_translation.is_finite() || max_translation.abs() <= 1e-6 {
+                    return None;
+                }
+                Some(Self {
+                    delta_pos: [0.0, max_translation, 0.0],
+                    delta_rot: Quat::IDENTITY,
+                })
+            }
+            _ => None,
+        }
+    }
+}

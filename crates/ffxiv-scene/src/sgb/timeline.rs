@@ -17,6 +17,7 @@ pub struct TmfcTrack {
     pub start_sec: f32,
     pub duration_sec: f32,
     pub loop_anim: bool,
+    pub hold_end_pose: bool,
     /// Bitmask from `C013.placement`: bit 0 = pos, bit 1 = rot, bit 2 = scale.
     pub channel_mask: u8,
     pub pos: [Vec<TmfcKeyframe>; 3],
@@ -30,6 +31,7 @@ impl Default for TmfcTrack {
             start_sec: 0.0,
             duration_sec: 0.0,
             loop_anim: false,
+            hold_end_pose: false,
             channel_mask: 0x07,
             pos: Default::default(),
             rot_deg: Default::default(),
@@ -74,17 +76,23 @@ impl TmfcTrack {
         fallback_rot_rad: [f32; 3],
         fallback_scale: [f32; 3],
     ) -> ([f32; 3], [f32; 3], [f32; 3]) {
-        if elapsed_sec + 1e-5 < self.start_sec {
+        if !self.hold_end_pose && elapsed_sec + 1e-5 < self.start_sec {
             return (fallback_pos, fallback_rot_rad, fallback_scale);
         }
-        let mut t = (elapsed_sec - self.start_sec).max(0.0);
-        if self.duration_sec > 1e-4 {
-            if self.loop_anim {
-                t = t.rem_euclid(self.duration_sec);
+        let t = if self.hold_end_pose {
+            self.duration_sec.max(self.max_time_sec())
+        } else {
+            let local = (elapsed_sec - self.start_sec).max(0.0);
+            if self.duration_sec > 1e-4 {
+                if self.loop_anim {
+                    local.rem_euclid(self.duration_sec)
+                } else {
+                    local.min(self.duration_sec)
+                }
             } else {
-                t = t.min(self.duration_sec);
+                local
             }
-        }
+        };
         let p = if (self.channel_mask & 0x01) != 0 {
             [
                 eval_curve(&self.pos[0], t, fallback_pos[0]),
@@ -380,6 +388,7 @@ impl InstanceTracks {
                     let mut track = raw.clone();
                     track.start_sec = f32::from(time) / 30.0;
                     track.loop_anim = settings.loop_anim;
+                    track.hold_end_pose = settings.forced_state && !settings.loop_anim;
                     track.channel_mask = if placement > 0 {
                         (placement as u8) & 0x07
                     } else {

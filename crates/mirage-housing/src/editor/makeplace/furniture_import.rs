@@ -1,5 +1,5 @@
 use super::*;
-use crate::catalog::types::{FurnitureEntry, MaterialChoiceEntry};
+use crate::catalog::types::{FurnitureEntry, MaterialChoiceEntry, SwitchPolarity};
 use crate::logging::{InputContext, InputDiagnostic};
 
 struct FurnitureFailure {
@@ -253,18 +253,35 @@ fn import_single(
         .filter(|e| e.catalog_id != 0)
         .map(|e| e.catalog_id);
     let mut preserved_label: Option<String> = None;
-    let (catalog_id, item_id, stain, material_item_key) = if let (Some(id), Some(ext)) =
+    let mut sgb_state = ext.as_ref().map_or(0, |e| e.sgb_state);
+    let (catalog_id, item_id, stain, material_item_key) = if let (Some(id), Some(ext_ref)) =
         (resolved_id, ext.as_ref())
     {
-        (id, item.item_id, ext.stain, ext.material_item_key)
+        let entry = catalog.and_then(|cat| {
+            cat.furniture_by_catalog(scope, id).or_else(|| {
+                (item.item_id != 0)
+                    .then(|| cat.furniture_by_item_id(scope, item.item_id))
+                    .flatten()
+            })
+        });
+        let (stain, material_item_key) = if let Some(cat) = catalog {
+            let stain = reconcile_item_stain(item, ext_ref.stain, cat)?;
+            let mat = reconcile_item_material(item, ext_ref.material_item_key, cat)?;
+            (stain, mat)
+        } else {
+            (ext_ref.stain, ext_ref.material_item_key)
+        };
+        sgb_state = reconcile_item_door_state(item, entry, sgb_state);
+        (id, item.item_id, stain, material_item_key)
     } else {
         let cat = catalog
             .context("Housing catalog is required for MakePlace items")
             .map_err(FurnitureFailure::at("catalog"))?;
-        if item.item_id != 0
+        let (entry, cid, iid, stain, mat) = if item.item_id != 0
             && let Some(entry) = cat.furniture_by_item_id(scope, item.item_id)
         {
             (
+                Some(entry),
                 entry.catalog_id,
                 entry.item_id,
                 item_stain(item.properties.get("color"), cat)
@@ -279,6 +296,7 @@ fn import_single(
                 preserved_label = Some(name.to_owned());
             }
             (
+                None,
                 0,
                 item.item_id,
                 item_stain(item.properties.get("color"), cat).unwrap_or(0),
@@ -287,6 +305,7 @@ fn import_single(
         } else {
             let entry = resolve_entry(item, scope, cat).map_err(FurnitureFailure::at("name"))?;
             (
+                Some(entry),
                 entry.catalog_id,
                 entry.item_id,
                 item_stain(item.properties.get("color"), cat)
@@ -294,7 +313,9 @@ fn import_single(
                 item_material(item.properties.get("material"), cat)
                     .map_err(FurnitureFailure::at("material"))?,
             )
-        }
+        };
+        sgb_state = reconcile_item_door_state(item, entry, 0);
+        (cid, iid, stain, mat)
     };
     let ext = ext.unwrap_or_default();
     let label = if ext.label.trim().is_empty() {
@@ -314,7 +335,7 @@ fn import_single(
         transform: standard_transform(item, inv_scale, ext.transform),
         stain,
         material_item_key,
-        sgb_state: ext.sgb_state,
+        sgb_state,
         object_data: ext.object_data,
         group_id: ext.group_id,
         locked: ext.locked,
@@ -322,4 +343,59 @@ fn import_single(
         vfx_disabled: ext.vfx_disabled,
         label,
     })
+}
+
+fn reconcile_item_stain(
+    item: &MpFurniture,
+    ext_stain: u8,
+    cat: &HousingCatalog,
+) -> Result<u8, FurnitureFailure> {
+    let Some(color_val) = item.properties.get("color") else {
+        return Ok(ext_stain);
+    };
+    let expected = stain_to_mp_hex(ext_stain, Some(cat));
+    if color_val
+        .as_str()
+        .is_some_and(|raw| raw.trim().eq_ignore_ascii_case(&expected))
+    {
+        return Ok(ext_stain);
+    }
+    item_stain(Some(color_val), cat).map_err(FurnitureFailure::at("color"))
+}
+
+fn reconcile_item_material(
+    item: &MpFurniture,
+    ext_material: u16,
+    cat: &HousingCatalog,
+) -> Result<u16, FurnitureFailure> {
+    let Some(mat_val) = item.properties.get("material") else {
+        return Ok(ext_material);
+    };
+    let parsed = item_material(Some(mat_val), cat).map_err(FurnitureFailure::at("material"))?;
+    Ok(if parsed != ext_material {
+        parsed
+    } else {
+        ext_material
+    })
+}
+
+fn reconcile_item_door_state(
+    item: &MpFurniture,
+    entry: Option<&FurnitureEntry>,
+    default_state: u8,
+) -> u8 {
+    let Some(is_open) = item.properties.get("isOpen").and_then(Value::as_bool) else {
+        return default_state;
+    };
+    let Some(e) = entry else {
+        return default_state;
+    };
+    if e.sgb_switch.polarity != SwitchPolarity::ClosedToOpen {
+        return default_state;
+    }
+    if is_open {
+        e.sgb_switch.primary_alt_state()
+    } else {
+        0
+    }
 }

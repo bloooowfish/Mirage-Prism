@@ -1173,6 +1173,13 @@ pub(crate) const fn binary_switch_button_state(
         }
     } else {
         match spec.polarity {
+            SwitchPolarity::ClosedToOpen => {
+                if is_alt {
+                    ("inspector.switch_state_open", true)
+                } else {
+                    ("inspector.switch_state_closed", false)
+                }
+            }
             SwitchPolarity::OffToOn => {
                 if is_alt {
                     ("inspector.switch_state_on", true)

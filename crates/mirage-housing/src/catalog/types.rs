@@ -211,9 +211,11 @@ pub struct HousingPileLimitRow {
 /// Semantic presentation mode for a binary (`alt_count == 1`) SGB switch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SwitchPolarity {
-    /// Generic default <-> alternate state (doors, VFX swaps, animations, sound triggers).
+    /// Generic default <-> alternate state (VFX swaps, animations, sound triggers).
     #[default]
     Toggle,
+    /// `sgb_state == 0` is Closed; activating `primary_alt_state()` opens the door/gate.
+    ClosedToOpen,
     /// `sgb_state == 0` is Off; activating `primary_alt_state()` turns it On.
     OffToOn,
     /// `sgb_state == 0` is On; activating `primary_alt_state()` turns it Off.

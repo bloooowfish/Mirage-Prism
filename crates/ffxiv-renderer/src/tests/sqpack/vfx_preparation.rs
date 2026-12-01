@@ -40,6 +40,7 @@ fn fixture(path: &str, owner: OwnerTag) -> VfxInstance {
             rotation_ctrl: None,
             clock_hand: None,
             color_ctrl: None,
+            door_open: None,
             move_path: None,
             emissive: None,
             light_active: None,

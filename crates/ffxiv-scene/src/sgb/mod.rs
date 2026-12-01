@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 pub use controllers::*;
 pub use move_path::MovePathTrack;
 pub use parser::{extract_sgb_default_stain, extract_shared_group_overrides};
-pub use parser::{find_scn1_chunk, sgb_receives_room_brightness};
+pub use parser::{find_scn1_chunk, sgb_has_door_controller, sgb_receives_room_brightness};
 use parser::{parse_action_controllers, resolve_state_sub_id};
 use timeline::apply_timeline;
 pub use timeline::{BoolTrack, TmfcKeyframe, TmfcTrack};
@@ -34,6 +34,7 @@ pub struct DynamicNodeTrack {
     pub rotation_ctrl: Option<SgRotationController>,
     pub clock_hand: Option<SgClockHand>,
     pub color_ctrl: Option<SgColorController>,
+    pub door_open: Option<SgDoorOpenPose>,
     pub emissive: Option<BoolTrack>,
     pub light_active: Option<BoolTrack>,
     pub visibility: Option<BoolTrack>,
@@ -48,6 +49,7 @@ impl DynamicNodeTrack {
             || self.rotation_ctrl.is_some()
             || self.clock_hand.is_some()
             || self.color_ctrl.is_some()
+            || self.door_open.is_some()
             || self.emissive.is_some()
             || self.light_active.is_some()
             || self.visibility.is_some()
@@ -108,7 +110,7 @@ fn evaluate_sgb_timelines_inner(
     }
 
     if collect_tracks {
-        parse_action_controllers(sgb_bytes, scn, &mut out);
+        parse_action_controllers(sgb_bytes, scn, state_index, &mut out);
     }
 
     let Ok(off_tl) = read_i32(sgb_bytes, scn + 0x18) else {

@@ -1,6 +1,7 @@
 use super::{
-    SgClockHand, SgColorController, SgColorTimer, SgRotationController, SgTransformController,
-    SgTransformTimer, SgbTimelineData, TmfcKeyframe, TmfcTrack, sg_frames_to_sec,
+    SgClockHand, SgColorController, SgColorTimer, SgDoorOpenPose, SgRotationController,
+    SgTransformController, SgTransformTimer, SgbTimelineData, TmfcKeyframe, TmfcTrack,
+    sg_frames_to_sec,
 };
 use crate::assets::{read_f32, read_i32, read_u8, read_u16, read_u32};
 use std::collections::HashMap;
@@ -32,42 +33,128 @@ pub fn find_scn1_chunk(sgb_bytes: &[u8]) -> Option<usize> {
     None
 }
 
-/// Parses retail `SGActionController` pointer table (`ffxiv_dx11.exe` `0x14070468b..0x1407046d0`):
-/// `scn_base + *(i32*)(scn_base + 0x20)` -> `act + *(i32*)(act + 0x20)` -> `arr` + `cnt`.
-pub(super) fn parse_action_controllers(data: &[u8], scn: usize, out: &mut SgbTimelineData) {
-    let scn_base = scn + 8;
-    let Ok(off_act) = read_i32(data, scn_base + 0x20) else {
-        return;
-    };
+fn action_controller_table(data: &[u8], scn: usize) -> Option<(usize, usize)> {
+    let scn_base = scn.checked_add(8)?;
+    let off_act = read_i32(data, scn_base + 0x20).ok()?;
     if off_act <= 0 {
-        return;
+        return None;
     }
-    let Some(act) = scn_base.checked_add_signed(off_act as isize) else {
-        return;
-    };
+    let act = scn_base.checked_add_signed(off_act as isize)?;
     if act + 0x24 > data.len() {
-        return;
+        return None;
     }
-    let Ok(lh_off) = read_i32(data, act + 0x20) else {
-        return;
-    };
+    let lh_off = read_i32(data, act + 0x20).ok()?;
     if lh_off <= 0 {
-        return;
+        return None;
     }
-    let Some(lh) = act.checked_add_signed(lh_off as isize) else {
-        return;
-    };
+    let lh = act.checked_add_signed(lh_off as isize)?;
     let (Ok(arr_off), Ok(ctrl_cnt)) = (read_i32(data, lh), read_i32(data, lh + 4)) else {
-        return;
+        return None;
     };
     if ctrl_cnt <= 0 {
-        return;
+        return None;
     }
-    let Some(arr) = lh.checked_add_signed(arr_off as isize) else {
+    let arr = lh.checked_add_signed(arr_off as isize)?;
+    Some((arr, (ctrl_cnt as usize).min(64)))
+}
+
+fn read_door_controller_params(data: &[u8], desc: usize) -> Option<(i32, i32, f32, f32)> {
+    if desc + 0x30 > data.len() {
+        return None;
+    }
+    let door_type = read_i32(data, desc + 0x14).unwrap_or(-1);
+    let max_rotation = read_f32(data, desc + 0x1C).unwrap_or(0.0);
+    let max_translation = read_f32(data, desc + 0x20).unwrap_or(0.0);
+    let axis = read_i32(data, desc + 0x2C).unwrap_or(1);
+    Some((door_type, axis, max_rotation, max_translation))
+}
+
+fn parse_door_controller(data: &[u8], desc: usize, out: &mut SgbTimelineData) {
+    let Some((door_type, axis, max_rotation, max_translation)) =
+        read_door_controller_params(data, desc)
+    else {
+        return;
+    };
+    for (off, is_secondary) in [
+        (0x10usize, false),
+        (0x11, true),
+        (0x26, false),
+        (0x27, true),
+    ] {
+        let tid = u32::from(read_u8(data, desc + off).unwrap_or(0));
+        if tid != 0
+            && let Some(pose) = SgDoorOpenPose::from_descriptor(
+                door_type,
+                axis,
+                max_rotation,
+                max_translation,
+                is_secondary,
+            )
+        {
+            out.tracks.entry(tid).or_default().door_open = Some(pose);
+        }
+    }
+}
+
+/// Returns `true` when the `.sgb` contains an enabled Type 1 `SGDoorActionController` descriptor
+/// referencing at least one non-zero `BgPart` leaf ID with a valid open-state transform.
+pub fn sgb_has_door_controller(data: &[u8]) -> bool {
+    let Some(scn) = find_scn1_chunk(data) else {
+        return false;
+    };
+    let Some((arr, count)) = action_controller_table(data, scn) else {
+        return false;
+    };
+    for ci in 0..count {
+        let Ok(d_off) = read_i32(data, arr + ci * 4) else {
+            break;
+        };
+        let Some(desc) = arr.checked_add_signed(d_off as isize) else {
+            continue;
+        };
+        if desc + 0x30 > data.len()
+            || read_i32(data, desc).ok() != Some(1)
+            || read_u8(data, desc + 4).unwrap_or(0) == 0
+        {
+            continue;
+        }
+        let Some((door_type, axis, max_rotation, max_translation)) =
+            read_door_controller_params(data, desc)
+        else {
+            continue;
+        };
+        let has_leaf = [0x10usize, 0x11, 0x26, 0x27]
+            .into_iter()
+            .any(|off| read_u8(data, desc + off).unwrap_or(0) != 0);
+        if has_leaf
+            && SgDoorOpenPose::from_descriptor(
+                door_type,
+                axis,
+                max_rotation,
+                max_translation,
+                false,
+            )
+            .is_some()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Parses retail `SGActionController` pointer table (`ffxiv_dx11.exe` `0x14070468b..0x1407046d0`):
+/// `scn_base + *(i32*)(scn_base + 0x20)` -> `act + *(i32*)(act + 0x20)` -> `arr` + `cnt`.
+pub(super) fn parse_action_controllers(
+    data: &[u8],
+    scn: usize,
+    state_index: u8,
+    out: &mut SgbTimelineData,
+) {
+    let Some((arr, count)) = action_controller_table(data, scn) else {
         return;
     };
 
-    for ci in 0..(ctrl_cnt as usize).min(64) {
+    for ci in 0..count {
         let Ok(d_off) = read_i32(data, arr + ci * 4) else {
             break;
         };
@@ -85,6 +172,10 @@ pub(super) fn parse_action_controllers(data: &[u8], scn: usize, out: &mut SgbTim
             continue;
         }
         match ctrl_type {
+            // Type 1: SGDoorActionController
+            1 if state_index > 0 && desc + 0x30 <= data.len() => {
+                parse_door_controller(data, desc, out);
+            }
             // Type 2: SGRotationActionController
             2 if desc + 0x20 <= data.len() => {
                 let target_id = u32::from(read_u8(data, desc + 0x10).unwrap_or(0));

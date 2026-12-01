@@ -109,6 +109,7 @@ fn stage3_retained_low_effects_follow_the_next_animation_frame() -> Result<()> {
         rotation_ctrl: None,
         clock_hand: None,
         color_ctrl: None,
+        door_open: None,
         move_path: None,
         emissive: None,
         light_active: None,

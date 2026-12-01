@@ -774,3 +774,242 @@ fn rmp_custom_design_drop_in_auto_recognizes_without_mutating_source() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn remakeplace_reexport_overrides_stale_root_mirage_prism_metadata() {
+    use super::fold_text;
+    use crate::catalog::types::{FixtureEntry, FixtureSlotKind, StainEntry};
+    use crate::editor::document::{
+        ExteriorSection, ObjectGroup, PlacedObject, PresetDocument, PresetId, Transform3D,
+    };
+    use crate::housing_scene::ids::GroupId;
+
+    let mut cat = catalog();
+    cat.stains.push(StainEntry {
+        id: 5,
+        shade: 1,
+        sub_order: 1,
+        item_id: 5729,
+        srgb: [0x11, 0x22, 0x33],
+        linear_rgb: [0.01, 0.02, 0.03],
+        is_metallic: false,
+        is_housing_applicable: true,
+        name: "Test Blue".to_owned(),
+        alias_name: String::new(),
+        name_folded: fold_text("Test Blue"),
+        alias_folded: String::new(),
+        chosung: String::new(),
+    });
+    for (domain, kind, id, item_id, name) in [
+        (
+            ZoneScope::Interior,
+            FixtureSlotKind::InteriorWall,
+            10,
+            1001,
+            "Old Wall",
+        ),
+        (
+            ZoneScope::Interior,
+            FixtureSlotKind::InteriorWall,
+            11,
+            1002,
+            "New Wall",
+        ),
+        (
+            ZoneScope::Exterior,
+            FixtureSlotKind::Roof,
+            20,
+            2001,
+            "Old Roof",
+        ),
+        (
+            ZoneScope::Exterior,
+            FixtureSlotKind::Roof,
+            21,
+            2002,
+            "New Roof",
+        ),
+    ] {
+        cat.fixtures.push(FixtureEntry {
+            domain,
+            kind,
+            fixture_id: id,
+            item_id,
+            plot_size: None,
+            united_part_ids: None,
+            dye_count: 1,
+            icon_id: 0,
+            name: name.to_owned(),
+            alias_name: String::new(),
+            name_folded: fold_text(name),
+            alias_folded: String::new(),
+            chosung: String::new(),
+        });
+    }
+
+    let mut doc = PresetDocument::new_blank(
+        PresetId::new("rmp-reconcile").unwrap(),
+        "Rmp Reconcile".to_owned(),
+        HouseSize::Small,
+        HousingDistrict::Mist,
+        1_700_000_000,
+    );
+    doc.shell.renovation_row_id = 5;
+    doc.atmosphere.light_level = 1;
+    doc.interior.fixtures.ground_walls = 10;
+    doc.interior.groups.push(ObjectGroup {
+        id: GroupId::new(1).unwrap(),
+        name: "Group 1".to_owned(),
+        ..ObjectGroup::default()
+    });
+    doc.next_group_id = 2;
+    let gid = doc.interior.groups[0].id;
+    let oid = doc.allocate_object_id();
+    doc.interior.furniture.push(PlacedObject {
+        id: oid,
+        catalog_id: 1,
+        item_id: 101,
+        transform: Transform3D {
+            pos: [1.0, 0.0, 2.0],
+            rotation_rad: 0.0,
+        },
+        stain: 5,
+        group_id: Some(gid),
+        ..PlacedObject::default()
+    });
+    let mut ext = ExteriorSection::default();
+    ext.fixtures.roof_id = 20;
+    doc.exterior = Some(ext);
+
+    // 1. Native round-trip stays 100% lossless with or without catalog.
+    let encoded_native = encode_preset_json(&doc, Some(&cat)).unwrap();
+    assert_eq!(
+        decode_preset_json(&encoded_native, None, Some(&cat)).unwrap(),
+        doc
+    );
+    assert_eq!(
+        decode_preset_json(&encoded_native, None, None).unwrap(),
+        doc
+    );
+
+    // 2. Simulate ReMakePlacePlugin ExportLayout: keeps root properties.miragePrism, strips item miragePrism, edits layout.
+    let mut val: Value = serde_json::from_str(&encoded_native).unwrap();
+    val["houseSize"] = json!("Medium");
+    val["lightLevel"] = json!(0.2);
+    val["properties"]["entranceLayout"] = json!("Right");
+    val["interiorFixture"] = json!([
+        {"type": "District", "name": "Shirogane", "level": "", "itemId": 0},
+        {"type": "Wall", "name": "New Wall", "level": "Ground Floor", "itemId": 1002}
+    ]);
+    val["exteriorFixture"] = json!([
+        {"type": "Roof", "name": "New Roof", "level": "", "itemId": 2002}
+    ]);
+    let item_obj = val["interiorFurniture"][0].as_object_mut().unwrap();
+    item_obj["transform"]["location"] = json!([4.0, 5.0, 1.0]);
+    let props = item_obj["properties"].as_object_mut().unwrap();
+    props.remove("miragePrism");
+    props.insert("color".to_owned(), json!(""));
+
+    let imported = decode_preset_json(&val.to_string(), None, Some(&cat)).unwrap();
+    assert_eq!(imported.shell.size, HouseSize::Medium);
+    assert_eq!(imported.shell.district, HousingDistrict::Shirogane);
+    assert_eq!(imported.shell.renovation_row_id, 0);
+    assert_eq!(imported.atmosphere.light_level, 4);
+    assert_eq!(imported.interior.fixtures.ground_walls, 11);
+    assert!(imported.interior.groups.is_empty());
+    assert_eq!(imported.exterior.as_ref().unwrap().fixtures.roof_id, 21);
+    assert_eq!(
+        imported.exterior.as_ref().unwrap().entrance,
+        ExteriorEntrance::FrontRight
+    );
+    assert_eq!(
+        imported.interior.furniture[0].transform.pos,
+        [4.0, 1.0, 5.0]
+    );
+    assert_eq!(imported.interior.furniture[0].stain, 0);
+}
+
+#[test]
+fn is_open_property_roundtrips_for_doors_and_consumed_is_ignored() {
+    use crate::catalog::types::{SgbSwitchSpec, SwitchPolarity};
+    use crate::editor::document::{PlacedObject, PresetDocument, PresetId, Transform3D};
+
+    let mut door = make_furniture(FurnitureSpec {
+        catalog_id: 20,
+        item_id: 20739,
+        name: "Paper Partition",
+        category: PlacementCategory::Floor,
+        alias: "",
+        special: SpecialBehavior::None,
+        dye_count: 1,
+        sort_key: 1,
+    });
+    door.sgb_switch = SgbSwitchSpec {
+        alt_count: 1,
+        alt_states: [1, 0, 0, 0, 0, 0, 0, 0],
+        polarity: SwitchPolarity::ClosedToOpen,
+    };
+    let cat = HousingCatalog::from_furniture_and_pile_limits(vec![door], vec![]);
+
+    let mut doc = PresetDocument::new_blank(
+        PresetId::new("door-open-test").unwrap(),
+        "Door Test".to_owned(),
+        HouseSize::Small,
+        HousingDistrict::Mist,
+        0,
+    );
+    let open_id = doc.allocate_object_id();
+    doc.interior.furniture.push(PlacedObject {
+        id: open_id,
+        catalog_id: 20,
+        item_id: 20739,
+        transform: Transform3D::default(),
+        sgb_state: 1,
+        ..PlacedObject::default()
+    });
+    let closed_id = doc.allocate_object_id();
+    doc.interior.furniture.push(PlacedObject {
+        id: closed_id,
+        catalog_id: 20,
+        item_id: 20739,
+        transform: Transform3D::default(),
+        sgb_state: 0,
+        ..PlacedObject::default()
+    });
+
+    let exported = encode_preset_json(&doc, Some(&cat)).unwrap();
+    let val: Value = serde_json::from_str(&exported).unwrap();
+    assert_eq!(
+        val["interiorFurniture"][0]["properties"]["isOpen"],
+        json!(true)
+    );
+    assert!(
+        val["interiorFurniture"][1]["properties"]
+            .get("isOpen")
+            .is_none()
+    );
+    assert!(
+        val["interiorFurniture"][0]["properties"]
+            .get("consumed")
+            .is_none()
+    );
+
+    // External MakePlace item with isOpen=true and consumed=true: isOpen opens door, consumed is ignored.
+    let ext_raw = json!({
+        "houseSize": "Small",
+        "interiorFurniture": [
+            {"itemId": 20739, "properties": {"isOpen": true, "consumed": true}},
+            {"itemId": 20739, "properties": {"consumed": true}}
+        ]
+    })
+    .to_string();
+    let ext_doc = decode_preset_json(&ext_raw, None, Some(&cat)).unwrap();
+    assert_eq!(ext_doc.interior.furniture[0].sgb_state, 1);
+    assert_eq!(ext_doc.interior.furniture[1].sgb_state, 0);
+
+    // External override sets isOpen=false over stale miragePrism.sgb_state=1.
+    let mut overridden = val.clone();
+    overridden["interiorFurniture"][0]["properties"]["isOpen"] = json!(false);
+    let overridden_doc = decode_preset_json(&overridden.to_string(), None, Some(&cat)).unwrap();
+    assert_eq!(overridden_doc.interior.furniture[0].sgb_state, 0);
+}

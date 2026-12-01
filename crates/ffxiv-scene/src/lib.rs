@@ -43,7 +43,7 @@ pub use self::owner::OwnerTag;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use self::sgb_timeline::extract_sgb_default_stain;
 use self::sgb_timeline::{
-    BoolTrack, MovePathTrack, SgClockHand, SgColorController, SgRotationController,
+    BoolTrack, MovePathTrack, SgClockHand, SgColorController, SgDoorOpenPose, SgRotationController,
     SgTransformController, TmfcTrack,
 };
 use crate::assets::GameAssets;
@@ -94,6 +94,7 @@ pub struct AnimChainStep {
     pub rotation_ctrl: Option<SgRotationController>,
     pub clock_hand: Option<SgClockHand>,
     pub color_ctrl: Option<SgColorController>,
+    pub door_open: Option<SgDoorOpenPose>,
     pub move_path: Option<MovePathTrack>,
     pub emissive: Option<BoolTrack>,
     pub light_active: Option<BoolTrack>,
@@ -125,7 +126,7 @@ pub fn eval_anim_chain(
         let mut s = step.base_scale;
 
         for track in &step.tmfc_tracks {
-            if ctx.time_sec + 1e-5 >= track.start_sec {
+            if track.hold_end_pose || ctx.time_sec + 1e-5 >= track.start_sec {
                 (p, r, s) = track.eval(ctx.time_sec, p, r, s);
             }
         }
@@ -180,6 +181,10 @@ pub fn eval_anim_chain(
                     light_color_is_scalar = true;
                 }
             }
+        }
+        if let Some(door) = &step.door_open {
+            pos += Vec3::from(door.delta_pos);
+            rot *= door.delta_rot;
         }
 
         world *= Mat4::from_scale_rotation_translation(scale, rot, pos);

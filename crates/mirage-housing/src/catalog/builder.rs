@@ -15,7 +15,8 @@ use crate::catalog::taxonomy::{RoleClassifyInput, classify_furniture_roles};
 use crate::catalog::types::{
     AquariumFishCatalogEntry, AquariumTrimEntry, DistrictDefaultPreset, FixtureEntry,
     FixtureSlotKind, FurnitureEntry, HousingPileLimitRow, MaterialChoiceEntry, PlacementCategory,
-    RenovationEntry, SpecialBehavior, StainEntry, renovation_row_size,
+    RenovationEntry, SgbSwitchSpec, SpecialBehavior, StainEntry, SwitchPolarity,
+    renovation_row_size,
 };
 use crate::catalog::{HousingCatalog, select_alias_language, select_default_language};
 use crate::housing_scene::ids::{HouseSize, ZoneScope};
@@ -980,6 +981,37 @@ struct RawFurnitureSpec {
     allow_storeroom: bool,
 }
 
+fn is_door_furniture_name(name: &str, lang: ExhLang) -> bool {
+    if lang != ExhLang::En {
+        return false;
+    }
+    let lc = name.trim().to_ascii_lowercase();
+    lc.ends_with(" door") || lc.ends_with(" gate")
+}
+
+fn refine_door_switch_polarity(
+    spec: &RawFurnitureSpec,
+    name: &str,
+    active_lang: ExhLang,
+    alias_name: &str,
+    alias_lang: Option<ExhLang>,
+    mut sw: SgbSwitchSpec,
+) -> SgbSwitchSpec {
+    if sw.alt_count != 1 || sw.polarity != SwitchPolarity::Toggle {
+        return sw;
+    }
+    let is_retail_timeline_door = matches!(
+        (spec.domain, spec.model_key),
+        (ZoneScope::Interior, 974 | 1143)
+    );
+    let is_en_door = is_door_furniture_name(name, active_lang)
+        || alias_lang.is_some_and(|lang| is_door_furniture_name(alias_name, lang));
+    if is_retail_timeline_door || is_en_door {
+        sw.polarity = SwitchPolarity::ClosedToOpen;
+    }
+    sw
+}
+
 fn build_single_furniture_entry(
     spec: RawFurnitureSpec,
     lookup: &ItemLookup<'_>,
@@ -995,6 +1027,14 @@ fn build_single_furniture_entry(
         .get(&(spec.domain, spec.model_key))
         .copied()
         .unwrap_or_default();
+    let sgb_switch = refine_door_switch_polarity(
+        &spec,
+        &name,
+        lookup.active_lang,
+        &alias_name,
+        lookup.alias_lang,
+        flags.sgb_switch,
+    );
     let sub_tags = infer_furniture_sub_tags_for_langs(
         &name,
         lookup.active_lang,
@@ -1028,7 +1068,7 @@ fn build_single_furniture_entry(
         has_sgb_light: flags.has_sgb_light,
         has_lightshaft: flags.has_lightshaft,
         has_vfx: flags.has_vfx,
-        sgb_switch: flags.sgb_switch,
+        sgb_switch,
         special: spec.special,
         pile_limit_id: spec.pile_limit_id,
         dye_count: item.dye_count,

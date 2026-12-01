@@ -306,3 +306,168 @@ fn sm2_lamps_c104_monitors_and_holodisplay_toggle_scenes_properly() {
     assert!(holo_off.vfx_instances.iter().all(|v| !v.visible));
     assert!(holo_off.draw_items.iter().all(|d| !d.emissive_enabled));
 }
+
+#[test]
+fn retail_door_controllers_and_timeline_doors_open_cleanly() {
+    use crate::assets::exd_fast::ExhLang;
+    use crate::catalog::HousingCatalog;
+    use crate::catalog::sgb_scan::detect_sgb_switch_spec;
+    use crate::catalog::types::SwitchPolarity;
+    use crate::game_path::open_fast_sqpack;
+
+    let dir = game_dir();
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
+    let mut assets = GameAssets::open(dir).unwrap();
+    let fast = open_fast_sqpack(dir).unwrap();
+    let catalog = HousingCatalog::build_from_sqpack(&fast, Some(ExhLang::En)).unwrap();
+
+    let find_by_item = |item_id: u32| {
+        catalog
+            .furniture
+            .iter()
+            .find(|e| e.item_id == item_id)
+            .unwrap_or_else(|| panic!("missing retail door item {item_id}"))
+    };
+
+    // Structural Type 1 detection works directly from SGB bytes (both indoor & outdoor).
+    for item_id in [
+        20739u32, // Paper Partition (sliding)
+        9732,     // Oriental Partition (sliding)
+        48135,    // Minimalist Partition Door (hinged single)
+        37361,    // Swinging-door Counter (hinged double)
+        37363,    // Trick Bookshelf Partition (hinged double)
+        37401,    // Garden Gate (outdoor hinged double)
+    ] {
+        let entry = find_by_item(item_id);
+        let raw_spec = detect_sgb_switch_spec(&assets.read_bytes(&entry.sgb_path()).unwrap());
+        assert_eq!(raw_spec.alt_count, 1, "door item {item_id}: {raw_spec:?}");
+        assert_eq!(raw_spec.primary_alt_state(), 1, "door item {item_id}");
+        assert_eq!(
+            raw_spec.polarity,
+            SwitchPolarity::ClosedToOpen,
+            "door item {item_id}"
+        );
+        assert_eq!(
+            entry.sgb_switch, raw_spec,
+            "catalog spec mismatch for {item_id}"
+        );
+    }
+
+    // Timeline-driven doors are classified ClosedToOpen with alt_state=2; non-door Toggle stays Toggle.
+    for item_id in [38579u32, 30404] {
+        let entry = find_by_item(item_id);
+        assert_eq!(entry.sgb_switch.alt_count, 1, "timeline door {item_id}");
+        assert_eq!(
+            entry.sgb_switch.primary_alt_state(),
+            2,
+            "timeline door {item_id}"
+        );
+        assert_eq!(entry.sgb_switch.polarity, SwitchPolarity::ClosedToOpen);
+    }
+    for m in [271u16, 1430] {
+        let non_door = catalog
+            .furniture
+            .iter()
+            .find(|e| e.model_key == m)
+            .expect("non-door toggle model");
+        assert_eq!(non_door.sgb_switch.polarity, SwitchPolarity::Toggle);
+    }
+
+    let build_pair = |assets: &mut GameAssets, item_id: u32, open_state: u8| {
+        let cat_id = find_by_item(item_id).catalog_id;
+        let closed = crate::housing_scene::build_table_only(
+            assets,
+            Some(cat_id),
+            0,
+            &TableCustomOptions::default(),
+        )
+        .unwrap();
+        let open = crate::housing_scene::build_table_only(
+            assets,
+            Some(cat_id),
+            0,
+            &TableCustomOptions {
+                sgb_state: open_state,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        (closed, open)
+    };
+
+    let motion_stats = |closed: &crate::scene::Scene, open: &crate::scene::Scene| {
+        let mut max_pos = 0.0f32;
+        let mut max_rot = 0.0f32;
+        let mut fixed_count = 0usize;
+        assert_eq!(closed.draw_items.len(), open.draw_items.len());
+        for (c, o) in closed.draw_items.iter().zip(open.draw_items.iter()) {
+            let (cs, cr, ct) = c.world.to_scale_rotation_translation();
+            let (os, or, ot) = o.world.to_scale_rotation_translation();
+            let _ = (cs, os);
+            let dp = (ot - ct).length();
+            let dr = cr.angle_between(or);
+            max_pos = max_pos.max(dp);
+            max_rot = max_rot.max(dr);
+            if dp < 1e-4 && dr < 1e-4 {
+                fixed_count += 1;
+            }
+        }
+        (max_pos, max_rot, fixed_count)
+    };
+
+    // Hinged single door (Minimalist Partition Door) & hinged double doors (Swinging-door Counter, Trick Bookshelf)
+    for item_id in [48135u32, 37361, 37363] {
+        let (closed, open) = build_pair(&mut assets, item_id, 1);
+        let (_, max_rot, fixed_count) = motion_stats(&closed, &open);
+        assert!(
+            max_rot > 1.0,
+            "door {item_id} leaf should rotate open (max_rot={max_rot})"
+        );
+        assert!(
+            fixed_count >= 1,
+            "door {item_id} frame should remain stationary"
+        );
+    }
+
+    // Sliding door (Paper Partition, 1.75 m local X slide)
+    let (paper_c, paper_o) = build_pair(&mut assets, 20739, 1);
+    let (paper_dp, _, paper_fixed) = motion_stats(&paper_c, &paper_o);
+    assert!(
+        (paper_dp - 1.75).abs() < 0.02,
+        "Paper Partition should slide ~1.75 m, got {paper_dp}"
+    );
+    assert!(
+        paper_fixed >= 1,
+        "Paper Partition frame must stay stationary"
+    );
+
+    // Timeline TMFC door (Gaol Partition Door, -120 deg = 2.094 rad hold-end open pose at t=0)
+    let (gaol_c, gaol_o) = build_pair(&mut assets, 38579, 2);
+    let (_, gaol_rot, gaol_fixed) = motion_stats(&gaol_c, &gaol_o);
+    assert!(
+        (gaol_rot - 120.0f32.to_radians()).abs() < 0.05,
+        "Gaol Partition Door should rotate ~120 deg when open, got {gaol_rot}"
+    );
+    assert!(
+        gaol_fixed >= 1,
+        "Gaol Partition Door frame must stay stationary"
+    );
+
+    // Timeline visibility-swap door (Factory Automatic Door)
+    let (fac_c, fac_o) = build_pair(&mut assets, 30404, 2);
+    let visible_paths = |scene: &crate::scene::Scene| -> std::collections::BTreeSet<String> {
+        scene
+            .draw_items
+            .iter()
+            .filter(|d| d.visible)
+            .map(|d| d.mdl_path.clone())
+            .collect()
+    };
+    let closed_paths = visible_paths(&fac_c);
+    let open_paths = visible_paths(&fac_o);
+    assert!(
+        closed_paths.difference(&open_paths).next().is_some()
+            && open_paths.difference(&closed_paths).next().is_some(),
+        "Factory Automatic Door should swap open/closed meshes: closed={closed_paths:?} open={open_paths:?}"
+    );
+}

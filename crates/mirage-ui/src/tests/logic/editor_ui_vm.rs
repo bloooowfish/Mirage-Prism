@@ -7601,6 +7601,38 @@ fn interactive_switch_toggle_uses_alt_state_and_one_slot_trigger() {
     assert_eq!(next_binary_switch_state(0, one_slot), 1);
     assert_eq!(next_binary_switch_state(1, one_slot), 0);
     assert_eq!(next_binary_switch_state(2, one_slot), 1);
+
+    let door_ctrl = SgbSwitchSpec {
+        alt_count: 1,
+        alt_states: [1, 0, 0, 0, 0, 0, 0, 0],
+        polarity: SwitchPolarity::ClosedToOpen,
+    };
+    assert_eq!(next_binary_switch_state(0, door_ctrl), 1);
+    assert_eq!(next_binary_switch_state(1, door_ctrl), 0);
+    assert_eq!(
+        binary_switch_button_state(0, door_ctrl, SpecialBehavior::None),
+        ("inspector.switch_state_closed", false)
+    );
+    assert_eq!(
+        binary_switch_button_state(1, door_ctrl, SpecialBehavior::None),
+        ("inspector.switch_state_open", true)
+    );
+
+    let door_tl = SgbSwitchSpec {
+        alt_count: 1,
+        alt_states: [2, 0, 0, 0, 0, 0, 0, 0],
+        polarity: SwitchPolarity::ClosedToOpen,
+    };
+    assert_eq!(next_binary_switch_state(0, door_tl), 2);
+    assert_eq!(next_binary_switch_state(2, door_tl), 0);
+    assert_eq!(
+        binary_switch_button_state(0, door_tl, SpecialBehavior::None),
+        ("inspector.switch_state_closed", false)
+    );
+    assert_eq!(
+        binary_switch_button_state(2, door_tl, SpecialBehavior::None),
+        ("inspector.switch_state_open", true)
+    );
 }
 
 #[test]
