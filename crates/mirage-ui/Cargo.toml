@@ -2,6 +2,7 @@
 name = "mirage-ui"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "Mirage Prism pure egui editor panels, drawers, theme and ViewModels (zero Win32/D3D11)"
 publish = false
 

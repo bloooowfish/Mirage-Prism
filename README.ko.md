@@ -1,41 +1,53 @@
+<div align="center">
+
 # Mirage Prism
 
-[English](README.md) | 한국어
+[English](README.md) | 한국어 | [日本語](README.ja.md)
 
-순수 Rust와 Direct3D 11로 작성된 독립 실행형 **파이널 판타지 XIV(FFXIV)** 하우징 시뮬레이터·레이아웃 에디터입니다. **ReMakePlace / ReMakePlacePlugin** JSON 프리셋과 왕복 호환됩니다.
+FFXIV 인게임 하우징 표현을 최대한 그대로 재현하는 것을 목표로 한 독립 실행형 Direct3D 11 하우징 시뮬레이터 / 에디터입니다.
+
+[![Download Latest Release](https://img.shields.io/badge/Download-Latest_Release-2ea44f?style=for-the-badge&logo=github)](../../releases/latest)
+
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
+<!-- [![Build](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml) -->
 
 <!--
 ![Mirage Prism — 실내/실외 하우징 에디터](assets/screenshots/preview.png)
 -->
 
-## 주요 기능
+</div>
 
-- **실시간 Direct3D 11 FFXIV 렌더링**: 로컬 FFXIV 7.x `sqpack` 데이터를 읽기 전용으로 불러와 PBR 셰이딩, 태양/로컬 그림자, 점광원·스포트라이트, GTAO, 실시간 반사(SSR), 글레어(Bloom), 네이티브 AVFX 파티클, 가구/문 애니메이션, 에오르제아 시간·날씨·조도 변화를 표현합니다.
-- **실내·실외 통합 편집**: 소형·중형·대형 주택과 아파트·부대 개인실을 지원하며, 층별 벽지·바닥·천장 조명·창문·출입문, 내장 스타일(리노베이션), 개별/일체형 외벽, 초원·평지 스튜디오 및 실제 주거 구역 번지 환경을 전환할 수 있습니다.
-- **정밀 배치 및 레이아웃 도구**: 기즈모 이동·회전, 그리드·각도·바닥·벽면 자동 스냅(전역 토글 지원), 다중 선택, 그룹화, 정렬·균등 분배·대칭, 조합 가구 디자인 저장/불러오기, 배치 규칙 검사, 쇼핑 리스트(CSV / Markdown) 내보내기를 제공합니다.
-- **특수 가구·상호작용 지원**: 가구 염색, 칸막이 벽지·그림 액자·꽃병·어탁, 수조(테두리·수질·물고기), 고용 NPC, 상호작용 스위치, 문 여닫기 상태를 편집할 수 있습니다.
-- **ReMakePlace / ReMakePlacePlugin 호환**: MakePlace / ReMakePlace JSON 레이아웃 왕복 불러오기·저장(인게임 플러그인 편집 결과 반영 포함)과 ReMakePlace 조합 가구 가져오기를 지원합니다.
-- **다국어 지원**: 한국어·영어·일본어 UI를 지원하며, 다른 지역 FFXIV 클라이언트를 추가 연결해 타 언어 가구·염료 이름으로도 검색할 수 있습니다.
+## 소개
+
+Mirage Prism은 사용자가 보유한 클라이언트 데이터를 사용해 인게임에 가까운 하우징 화면을 오프라인에서 미리 보고 설계할 수 있도록 만든 하우징 툴입니다.
+
+- **FFXIV 인게임 표현 재현**: 로컬 클라이언트 데이터를 기반으로 인게임에 가까운 조명, 그림자, 이펙트, 날씨와 시간대, 가구 및 문 애니메이션을 재현합니다.
+- **실내 및 실외 통합 편집**: 소형, 중형, 대형 주택과 아파트, 부대 개인실, 내장재 및 외장재, 리노베이션 스타일, 마당과 주거 구역 배경까지 한 곳에서 꾸밀 수 있습니다.
+- **배치 도구 및 특수 가구 지원**: 기즈모, 스냅(벽면 자동 부착 전역 토글 포함), 그룹화, 정렬, 조합 가구, 배치 규칙 검사, 쇼핑 리스트와 더불어 염색, 벽지 및 액자, 수조, 고용 NPC, 스위치, 문 여닫기 상태를 편집할 수 있습니다.
+- **`ReMakePlacePlugin` 중심 연동**: 인게임 **ReMakePlacePlugin**으로 의도한 배치 그대로 적용하고 다시 불러오는 왕복 호환성에 중점을 두었습니다.
+- **다국어 지원**: 한국어, 영어, 일본어 UI를 지원하며, 다른 지역 클라이언트 폴더를 추가해 타 언어 가구와 염료 이름으로도 검색할 수 있습니다.
 
 ## 실행 환경 및 빠른 시작
 
 ### 실행 환경
 
 - **운영체제**: Windows 10 / 11 (x64)
-- **GPU**: Direct3D 11 지원 그래픽 카드
 - **게임 데이터**: 로컬 **FINAL FANTASY XIV 7.x (황금의 유산)** 이상 설치본
-  - Mirage Prism은 저작권이 있는 게임 파일을 포함하거나 재배포하지 않으며, `sqpack/`을 읽기 전용으로만 참조하고 게임 클라이언트에 인젝션하거나 메모리를 변조하지 않습니다.
+  - Mirage Prism은 저작권이 있는 게임 파일을 포함하거나 재배포하지 않으며, 로컬 파일을 읽기 전용으로만 읽고 게임 클라이언트에 인젝션하거나 메모리를 변조하지 않습니다.
+  - **7.58(2026.11.03.0000.0000)** 에서 테스트 되었습니다.
 
 ### 시작하기
 
-1. **GitHub Releases**에서 최신 배포본 압축 파일을 받아 원하는 폴더에 풉니다.
-2. `mirage-prism.exe`를 실행한 뒤 초기 설정에서 FFXIV 설치 경로(`game/` 또는 상위 설치 폴더)를 지정합니다.
-3. 프리셋을 불러오거나 빈 하우스에서 배치를 시작합니다.
+1. [**GitHub Releases**](../../releases/latest)에서 최신 배포본 압축 파일을 받아 원하는 폴더에 풉니다.
+2. `mirage-prism.exe`를 실행하고 초기 설정에서 FFXIV 설치 경로(`game/` 또는 상위 설치 폴더)를 지정합니다.
+3. 프리셋을 열거나 빈 하우스에서 배치를 시작합니다.
 
-### ReMakePlacePlugin 연동 흐름
+### `ReMakePlace` 호환 범위
 
-- **Mirage Prism → 인게임**: Mirage Prism에서 레이아웃을 JSON으로 저장·내보낸 뒤 `ReMakePlacePlugin`의 `ImportLayout`으로 불러옵니다.
-- **인게임 → Mirage Prism**: 인게임에서 배치를 수정하고 `ReMakePlacePlugin`에서 `ExportLayout`으로 저장한 뒤 Mirage Prism에서 다시 열면, 위치·회전·내외장재·크기·염색·재질·문 여닫기 변경 사항이 그대로 반영됩니다.
+Mirage Prism은 **`ReMakePlacePlugin`**과의 높은 호환성(앱에서 보이는 대로 인게임에 배치되고, 인게임에서 수정 후 내보낸 레이아웃을 그대로 다시 읽는 것)을 핵심 목표로 합니다. **ReMakePlace 데스크톱 앱**과의 1:1 기능 및 표현 일치까지는 목표로 하지 않으며, 공유 JSON 포맷과 커스텀 디자인 불러오기 수준에서 최선 호환을 유지합니다.
+
+- **Mirage Prism → 인게임**: Mirage Prism에서 레이아웃 JSON을 저장하거나 내보낸 뒤 `ReMakePlacePlugin`의 `ImportLayout`으로 불러옵니다.
+- **인게임 → Mirage Prism**: 인게임에서 수정한 뒤 `ReMakePlacePlugin`의 `ExportLayout`으로 저장해 Mirage Prism에서 다시 열면 위치, 회전, 내외장재, 크기, 염색, 재질, 문 여닫기 변경 사항이 자동으로 반영됩니다.
 
 ## 소스 코드 빌드
 
@@ -43,48 +55,32 @@
 
 - Windows x64 환경 및 Rust 툴체인 (`edition = 2024`)
 
-### 빌드 및 실행
-
 ```powershell
-# 릴리즈 바이너리 빌드 (GUI 서브시스템)
+# 릴리즈 바이너리 빌드
 cargo build --release
 
-# 에디터 창 실행
+# 실행
 .\target\release\mirage-prism.exe
-
-# 특정 프리셋 바로 열기 / 오프스크린 스크린샷 촬영
-.\target\release\mirage-prism.exe --preset presets\sample.json
-.\target\release\mirage-prism.exe --size 1280x720 --screenshot capture.png
 ```
-
-자주 쓰는 CLI 옵션(전체 목록은 `--help`):
-
-- `--game <path>`: `sqpack/`을 포함한 FFXIV 게임 디렉터리 지정
-- `--preset <id_or_path>`: 프리셋 ID 또는 MakePlace/Mirage JSON 경로 지정
-- `--presets-dir <path>`: 프리셋 디렉터리 재정의 (기본값: `<exe_dir>/presets`)
-- `--size <WxH>`: 창·렌더 해상도 지정 (기본값: `1280x720`)
-- `--screenshot <png>`: 오프스크린 렌더링 후 PNG 저장하고 종료
-- `--benchmark <N>`: 동기화된 오프스크린 `N`프레임 측정 후 타이밍 리포트 출력
-- `-h`, `--help`: 전체 CLI 옵션 표시
 
 ### 워크스페이스 구조
 
 | 크레이트 | 경로 | 역할 |
 |---|---|---|
 | `ffxiv-assets` | `crates/ffxiv-assets/` | CPU 전용 SqPack, Excel, 셰이더, 환경, VFX, 캐릭터 에셋 파서 |
-| `ffxiv-scene` | `crates/ffxiv-scene/` | CPU 전용 씬 IR, SGB 타임라인·컨트롤러, 충돌, 카메라/렌더 DTO |
+| `ffxiv-scene` | `crates/ffxiv-scene/` | CPU 전용 씬 IR, SGB 타임라인 및 컨트롤러, 충돌, 카메라/렌더 DTO |
 | `ffxiv-renderer` | `crates/ffxiv-renderer/` | Direct3D 11 디퍼드, GTAO, SSR, 그림자, VFX, 후처리 렌더러 |
-| `mirage-housing` | `crates/mirage-housing/` | 하우징 카탈로그, 에디터 커널, SQLite 리더, MakePlace/RMP 코덱, 설정·다국어 |
+| `mirage-housing` | `crates/mirage-housing/` | 하우징 카탈로그, 에디터 커널, SQLite 리더, MakePlace/RMP 코덱, 설정 및 다국어 |
 | `mirage-ui` | `crates/mirage-ui/` | 순수 `egui` HUD, 패널, 드로어, 테마, 아이콘 아틀라스 |
-| `mirage-prism` | `src/` | Win32 창/D3D11 호스트, CLI 진입점, 오버레이 연동, 라이브 브리지 |
+| `mirage-prism` | `src/` | Win32 창/D3D11 호스트, 런처, 오버레이 연동, 라이브 브리지 |
 
 ### 검증 게이트
 
 ```powershell
-# 빠른 검증 (포맷, 소스 가드레일, dev clippy, 게임/DB 불필요 로직·임시 SQLite 테스트)
+# 빠른 검증 (포맷, 소스 가드레일, dev clippy, 게임/DB 불필요 로직 및 임시 SQLite 테스트)
 .\scripts\check.ps1 -Mode quick
 
-# 전체 릴리즈 게이트 (전체 clippy 매트릭스, 로컬 에셋 포함 전체/릴리즈 테스트, 릴리즈 PE 감사)
+# 전체 릴리즈 게이트 (전체 clippy 매트릭스, 로컬 에셋 포함 전체 및 릴리즈 테스트, 릴리즈 PE 감사)
 .\scripts\check.ps1 -Mode full
 ```
 
@@ -98,7 +94,7 @@ cargo build --release
 
 ## 크레딧 및 서드파티 라이선스
 
-Mirage Prism은 아래 오픈소스 라이브러리를 직접 사용합니다.
+Mirage Prism은 아래 오픈소스 라이브러리를 기반으로 작성되었습니다.
 
 | 프로젝트 | 저작자 / 업스트림 | 라이선스 | 역할 |
 |---|---|---|---|
@@ -116,19 +112,19 @@ Mirage Prism은 아래 오픈소스 라이브러리를 직접 사용합니다.
 | [sha2](https://github.com/RustCrypto/hashes) | RustCrypto contributors | `MIT OR Apache-2.0` | SHA-256 체크섬 검증 |
 | [unicode-normalization](https://github.com/unicode-rs/unicode-normalization) | unicode-rs contributors | `(MIT OR Apache-2.0) AND Unicode-3.0` | 유니코드 텍스트 정규화 |
 
-### 생태계 감사의 글
+### 감사의 글
 
-- JSON 레이아웃 및 커스텀 디자인 포맷 상호운용성을 제공한 **ReMakePlace / ReMakePlacePlugin** 및 원작 **MakePlace**에 감사드립니다.
-- 클라이언트 데이터 구조 참고 자료가 된 **FFXIVClientStructs** 및 FFXIV 오픈소스 커뮤니티에 감사드립니다.
+- **MakePlace / ReMakePlace 및 ReMakePlacePlugin** — FFXIV 하우징 시뮬레이션 생태계를 개척해 주시고, 인게임 배치 연동을 위해 호환 대상으로 삼은 JSON 레이아웃 포맷을 설계하고 유지해 주신 데 감사드립니다.
+- **FFXIVClientStructs** 및 FFXIV 오픈소스 커뮤니티 — 클라이언트 데이터 구조 연구와 포맷 문서화에 감사드립니다.
 
 ## 라이선스 및 면책 고지
 
 ### 라이선스
 
-Mirage Prism은 유일한 카피레프트 의존성으로 [Physis](https://github.com/redstrate/Physis)(`GPL-3.0-or-later`)를 링크하며, 이에 맞춰 GPLv3 호환 라이선스(`GPL-3.0-or-later` 또는 `AGPL-3.0-or-later`)로 배포될 예정입니다. 공개 릴리즈 전 루트 `LICENSE` 파일을 확정해 추가할 예정입니다.
+Mirage Prism은 유일한 카피레프트 의존성인 [Physis](https://github.com/redstrate/Physis)(`GPL-3.0-or-later`)에 맞춰 **GNU General Public License v3.0 이상**(`GPL-3.0-or-later`)으로 배포됩니다. 전문은 [LICENSE](LICENSE)를 참고하세요.
 
 ### 면책 고지
 
 `FINAL FANTASY XIV © SQUARE ENIX`
 
-Mirage Prism은 독립적인 비공식 오프라인 하우징 시뮬레이터·에디터이며 Square Enix Co., Ltd.와 제휴하거나 보증을 받지 않았습니다. 본 저장소와 릴리즈에는 저작권이 있는 게임 에셋이 포함되지 않으며, 기본 릴리즈 빌드는 사용자가 보유한 로컬 파일만 읽고 실행 중인 게임 프로세스에 접근하거나 이를 수정하지 않습니다.
+Mirage Prism은 독립적인 비공식 오프라인 하우징 시뮬레이터 및 에디터이며 Square Enix Co., Ltd.와 제휴하거나 보증을 받지 않았습니다. 본 저장소와 릴리즈에는 저작권이 있는 게임 에셋이 포함되지 않으며, 기본 릴리즈 빌드는 사용자가 보유한 로컬 파일만 읽고 실행 중인 게임 프로세스에 접근하거나 이를 수정하지 않습니다.

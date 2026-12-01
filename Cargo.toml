@@ -12,6 +12,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 anyhow = "1"
@@ -49,6 +50,7 @@ unimplemented = "warn"
 name = "mirage-prism"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "Mirage Prism — Standalone Rust D3D11 FFXIV 7.58 housing renderer"
 
 [features]
