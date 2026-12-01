@@ -9,7 +9,7 @@ FFXIV 인게임 하우징 표현을 최대한 그대로 재현하는 것을 목�
 [![Download Latest Release](https://img.shields.io/badge/Download-Latest_Release-2ea44f?style=for-the-badge&logo=github)](../../releases/latest)
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
-<!-- [![Build](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml) -->
+[![Build](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 
 <!--
 ![Mirage Prism — 실내/실외 하우징 에디터](assets/screenshots/preview.png)

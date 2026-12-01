@@ -1,0 +1,141 @@
+name: Release
+run-name: Release ${{ github.ref_name }}
+
+on:
+  push:
+    tags:
+      - '*.*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build, Audit & Publish Release (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.ref }}
+
+      - name: Validate release tag
+        id: version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:GITHUB_REF_NAME
+          if ($version -notmatch '^\d+\.\d+\.\d+\.\d+$') {
+            throw "Release tag must be a four-part numeric version (e.g. 7.5.8.0): $version"
+          }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "version=$version"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace quick gate
+        shell: pwsh
+        run: .\scripts\check.ps1 -Mode quick
+
+      - name: Clippy standalone library crates
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CLIPPY_CONF_DIR = "${{ github.workspace }}"
+          foreach ($lib in @('ffxiv-assets', 'ffxiv-scene', 'ffxiv-renderer', 'mirage-housing', 'mirage-ui')) {
+            Write-Host "[clippy $lib standalone]"
+            cargo clippy --locked -p $lib --all-targets -- -D warnings
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Run CLI logging integration tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test --locked --test logging_cli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build isolated default release executable and audit PE
+        id: build
+        shell: pwsh
+        env:
+          MIRAGE_PRISM_BUILD_ID: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $messages = @(cargo build --locked --release -p mirage-prism --bin mirage-prism --message-format=json-render-diagnostics)
+          if ($LASTEXITCODE -ne 0) { throw "Release build failed (exit $LASTEXITCODE)." }
+          $parsed = @($messages | ForEach-Object { $_ | ConvertFrom-Json })
+          $forbidden = @($parsed | Where-Object {
+            $_.reason -eq 'compiler-artifact' -and (
+              ($_.features -contains 'test-hooks') -or ($_.features -contains 'debug-compare')
+            )
+          })
+          if ($forbidden.Count -ne 0) {
+            throw 'Default release build enabled test-hooks or debug-compare.'
+          }
+          $binaries = @($parsed | Where-Object {
+            $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'mirage-prism' -and
+            $_.target.kind -contains 'bin' -and $_.executable
+          })
+          if ($binaries.Count -ne 1) {
+            throw 'Expected exactly one default release executable from Cargo.'
+          }
+          $exe = $binaries[0].executable
+          python .\scripts\release_audit.py $exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "exe=$exe"
+
+      - name: Package release archive
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+          AUDITED_EXE: ${{ steps.build.outputs.exe }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:RELEASE_VERSION
+          $zipName = "mirage-prism-$version-windows-x64.zip"
+
+          $stage = Join-Path ([System.IO.Path]::GetTempPath()) "mirage-stage-$version-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
+          if (Test-Path -LiteralPath $stage) { Remove-Item -Recurse -Force -LiteralPath $stage }
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          New-Item -ItemType Directory -Path 'dist' -Force | Out-Null
+
+          try {
+            foreach ($item in @(
+              $env:AUDITED_EXE,
+              'LICENSE',
+              'README.md',
+              'README.ko.md',
+              'README.ja.md'
+            )) {
+              if (-not (Test-Path -LiteralPath $item)) {
+                throw "Missing release artifact: $item"
+              }
+              Copy-Item -LiteralPath $item -Destination $stage -Force
+            }
+
+            $zipPath = Join-Path (Resolve-Path -LiteralPath 'dist') $zipName
+            Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zipPath -Force
+            $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            Set-Content -LiteralPath 'dist\SHA256SUMS.txt' -Value "$hash  $zipName" -Encoding Ascii
+          } finally {
+            if (Test-Path -LiteralPath $stage) { Remove-Item -Recurse -Force -LiteralPath $stage }
+          }
+
+      - name: Create GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = $env:RELEASE_VERSION
+          $zipPath = "dist\mirage-prism-$version-windows-x64.zip"
+          gh release create $version $zipPath 'dist\SHA256SUMS.txt' --repo $env:GITHUB_REPOSITORY --verify-tag --title "Mirage Prism $version" --generate-notes --latest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

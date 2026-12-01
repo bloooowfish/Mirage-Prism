@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Build & Verify (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace quick gate
+        shell: pwsh
+        run: .\scripts\check.ps1 -Mode quick
+
+      - name: Clippy standalone library crates
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:CLIPPY_CONF_DIR = "${{ github.workspace }}"
+          foreach ($lib in @('ffxiv-assets', 'ffxiv-scene', 'ffxiv-renderer', 'mirage-housing', 'mirage-ui')) {
+            Write-Host "[clippy $lib standalone]"
+            cargo clippy --locked -p $lib --all-targets -- -D warnings
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Run CLI logging integration tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test --locked --test logging_cli
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build isolated default release executable and audit PE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $messages = @(cargo build --locked --release -p mirage-prism --bin mirage-prism --message-format=json-render-diagnostics)
+          if ($LASTEXITCODE -ne 0) { throw "Release build failed (exit $LASTEXITCODE)." }
+          $parsed = @($messages | ForEach-Object { $_ | ConvertFrom-Json })
+          $forbidden = @($parsed | Where-Object {
+            $_.reason -eq 'compiler-artifact' -and (
+              ($_.features -contains 'test-hooks') -or ($_.features -contains 'debug-compare')
+            )
+          })
+          if ($forbidden.Count -ne 0) {
+            throw 'Default release build enabled test-hooks or debug-compare.'
+          }
+          $binaries = @($parsed | Where-Object {
+            $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'mirage-prism' -and
+            $_.target.kind -contains 'bin' -and $_.executable
+          })
+          if ($binaries.Count -ne 1) {
+            throw 'Expected exactly one default release executable from Cargo.'
+          }
+          $exe = $binaries[0].executable
+          python .\scripts\release_audit.py $exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

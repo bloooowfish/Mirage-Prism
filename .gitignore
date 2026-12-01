@@ -1,4 +1,7 @@
 /target/
 /captures/
 /docs/
+/logs/
+**/__pycache__/
+*.py[cod]
 *.pdb

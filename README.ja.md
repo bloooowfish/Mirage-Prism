@@ -9,7 +9,7 @@ FFXIVのゲーム内ハウジング表現をできる限り忠実に再現する
 [![Download Latest Release](https://img.shields.io/badge/Download-Latest_Release-2ea44f?style=for-the-badge&logo=github)](../../releases/latest)
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
-<!-- [![Build](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml) -->
+[![Build](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 
 <!--
 ![Mirage Prism - 室内および庭のハウジングエディター](assets/screenshots/preview.png)

@@ -9,7 +9,7 @@ A standalone Direct3D 11 housing simulator / editor that aims to reproduce in-ga
 [![Download Latest Release](https://img.shields.io/badge/Download-Latest_Release-2ea44f?style=for-the-badge&logo=github)](../../releases/latest)
 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue?style=flat-square)](LICENSE)
-<!-- [![Build](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml) -->
+[![Build](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
 
 <!--
 ![Mirage Prism - Interior/Exterior Housing Editor](assets/screenshots/preview.png)
