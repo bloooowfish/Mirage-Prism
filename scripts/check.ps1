@@ -57,7 +57,7 @@ $oldClippyConf = $env:CLIPPY_CONF_DIR
 try {
     # One workspace-root clippy.toml governs every member; ignore any ambient override.
     $env:CLIPPY_CONF_DIR = $RepoRoot
-    $python = (Get-Command python -CommandType Application -ErrorAction Stop).Source
+    $python = (Get-Command python -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     if ($Mode -eq 'full') {
         Invoke-Gate 'required retail, estate, client and D3D11 fixtures' {
             Invoke-SingleFixtureTest 'tests::required_installation::stage4_full_profile_opens_retail_assets_estate_and_graphics'
