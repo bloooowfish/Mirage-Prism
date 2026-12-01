@@ -41,6 +41,7 @@ pub enum IconKind {
     Fixtures,
     Presets,
     Designs,
+    WallSnap,
     RoleStructure,
     RoleWindowsDrapes,
     RoleLighting,
@@ -205,6 +206,7 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Co
         IconKind::Fixtures => paint_fixtures(painter, &c),
         IconKind::Presets => paint_presets(painter, &c, color),
         IconKind::Designs => paint_designs(painter, &c, color),
+        IconKind::WallSnap => paint_wall_snap(painter, &c),
         IconKind::RoleStructure => paint_role_structure(painter, &c),
         IconKind::RoleWindowsDrapes => paint_role_windows(painter, &c),
         IconKind::RoleLighting => paint_role_lighting(painter, &c, color),
@@ -813,6 +815,15 @@ fn paint_drop_to_floor(painter: &egui::Painter, c: &IconCanvas) {
     painter.line_segment([c.pt(0.50, 0.14), c.pt(0.50, 0.64)], c.stroke);
     c.path(painter, &[(0.28, 0.44), (0.50, 0.66), (0.72, 0.44)], false);
     painter.line_segment([c.pt(0.16, 0.84), c.pt(0.84, 0.84)], c.stroke);
+}
+
+fn paint_wall_snap(painter: &egui::Painter, c: &IconCanvas) {
+    painter.line_segment([c.pt(0.16, 0.50), c.pt(0.64, 0.50)], c.stroke);
+    c.path(painter, &[(0.48, 0.34), (0.64, 0.50), (0.48, 0.66)], false);
+    painter.line_segment([c.pt(0.78, 0.16), c.pt(0.78, 0.84)], c.stroke);
+    for y in [0.24, 0.46, 0.68] {
+        painter.line_segment([c.pt(0.78, y), c.pt(0.88, y + 0.08)], c.stroke);
+    }
 }
 
 fn paint_rotate(painter: &egui::Painter, c: &IconCanvas, cw: bool) {

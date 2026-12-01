@@ -14,7 +14,7 @@ use crate::housing_scene::ids::{GroupId, ObjectId, ZoneScope};
 use crate::i18n::UiLanguage;
 use mirage_housing::editor::EditorSession;
 use mirage_housing::editor::document::{ObjectGroup, PlacedObject, group_subtree_ids};
-use mirage_housing::editor::selection::SelectionMode;
+use mirage_housing::editor::selection::{SelectionMode, SelectionState};
 use mirage_housing::editor::validation::{ValidationReport, ValidationSeverity};
 
 use super::dye_picker::stain_color32;
@@ -229,6 +229,9 @@ fn draw_outliner_drawer_impl(
     );
     list_ui.set_clip_rect(ui.clip_rect().intersect(list_slot));
     let list = if rows.is_empty() {
+        state.outliner.suppress_next_auto_scroll = false;
+        state.outliner.last_seen_primary = data.session.selection.primary();
+        state.outliner.last_seen_scope = Some(scope);
         draw_outliner_empty_state(&mut list_ui, state, list_h, lang)
     } else {
         draw_outliner_row_list(
@@ -298,6 +301,67 @@ fn draw_outliner_empty_state(
     rect
 }
 
+pub(crate) fn compute_centered_scroll_offset(
+    row_idx: usize,
+    row_count: usize,
+    row_h: f32,
+    row_spacing_y: f32,
+    viewport_h: f32,
+) -> f32 {
+    if row_count == 0 || row_idx >= row_count || !viewport_h.is_finite() || viewport_h <= 0.0 {
+        return 0.0;
+    }
+    let stride = row_h + row_spacing_y;
+    let total_h = (row_count as f32 * stride - row_spacing_y).max(0.0);
+    let max_offset = (total_h - viewport_h).max(0.0);
+    let row_center = row_idx as f32 * stride + row_h * 0.5;
+    (row_center - viewport_h * 0.5).clamp(0.0, max_offset)
+}
+
+fn find_row_idx_for_object(
+    rows: &[OutlinerRow],
+    objects: &[PlacedObject],
+    groups: &[ObjectGroup],
+    target: ObjectId,
+) -> Option<usize> {
+    if let Some(idx) = rows.iter().position(|row| {
+        matches!(
+            row,
+            OutlinerRow::Object { obj_idx, .. } if objects[*obj_idx].id == target
+        )
+    }) {
+        return Some(idx);
+    }
+    let target_gid = objects
+        .iter()
+        .find(|obj| obj.id == target)
+        .and_then(|obj| obj.group_id)?;
+    rows.iter().position(|row| {
+        matches!(
+            row,
+            OutlinerRow::Group { group_idx, .. }
+                if group_subtree_ids(groups, groups[*group_idx].id).contains(&target_gid)
+        )
+    })
+}
+
+pub(crate) fn find_selected_row_idx(
+    rows: &[OutlinerRow],
+    objects: &[PlacedObject],
+    groups: &[ObjectGroup],
+    selection: &SelectionState,
+) -> Option<usize> {
+    if let Some(primary) = selection.primary()
+        && let Some(idx) = find_row_idx_for_object(rows, objects, groups, primary)
+    {
+        return Some(idx);
+    }
+    selection
+        .ordered_ids()
+        .iter()
+        .find_map(|&id| find_row_idx_for_object(rows, objects, groups, id))
+}
+
 fn draw_outliner_row_list(
     ui: &mut egui::Ui,
     rows: &[OutlinerRow],
@@ -312,12 +376,34 @@ fn draw_outliner_row_list(
     let groups = data.session.document.scope_groups(scope);
     let row_h = outliner_row_height(font_size);
 
+    let suppress = std::mem::take(&mut state.outliner.suppress_next_auto_scroll);
+    let current_primary = data.session.selection.primary();
+    let selection_changed = current_primary != state.outliner.last_seen_primary
+        || state.outliner.last_seen_scope != Some(scope);
+    state.outliner.last_seen_primary = current_primary;
+    state.outliner.last_seen_scope = Some(scope);
+
+    let scroll_offset = if selection_changed && !suppress && current_primary.is_some() {
+        find_selected_row_idx(rows, objects, groups, &data.session.selection).map(|row_idx| {
+            compute_centered_scroll_offset(
+                row_idx,
+                rows.len(),
+                row_h,
+                OUTLINER_ROW_SPACING_Y,
+                list_h,
+            )
+        })
+    } else {
+        None
+    };
+
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = OUTLINER_ROW_SPACING_Y;
         theme::VScroll::new("mp_outliner_scroll")
             .max_height(list_h)
             .auto_shrink([false, false])
             .hover_gate(true)
+            .vertical_scroll_offset(scroll_offset)
             .show_rows(ui, row_h, rows.len(), |ui, range| {
                 let start = range.start;
                 for (offset, row) in rows[range].iter().enumerate() {
@@ -1168,6 +1254,7 @@ fn handle_group_row_clicks(
             mode: SelectionMode::Add,
             drill_down: true,
         });
+        state.outliner.suppress_next_auto_scroll = true;
         state.outliner.set_group_anchor(gid);
         return;
     }
@@ -1192,6 +1279,7 @@ fn handle_group_row_clicks(
         mode,
         drill_down: true,
     });
+    state.outliner.suppress_next_auto_scroll = true;
     state.outliner.set_group_anchor(gid);
 }
 
@@ -1549,6 +1637,7 @@ fn handle_row_selection_clicks(
             mode: SelectionMode::Add,
             drill_down: true,
         });
+        state.outliner.suppress_next_auto_scroll = true;
         state.outliner.set_object_anchor(id);
         return;
     }
@@ -1562,6 +1651,7 @@ fn handle_row_selection_clicks(
         mode,
         drill_down: true,
     });
+    state.outliner.suppress_next_auto_scroll = true;
     state.outliner.set_object_anchor(id);
 }
 

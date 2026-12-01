@@ -11,11 +11,11 @@ use egui::{Color32, FontFamily, FontId, Pos2, RawInput, Rect, TextStyle, Texture
 
 use crate::assets::env::WeatherCatalog;
 use crate::assets::exd_fast::ExhLang;
-use crate::catalog::CatalogLoadState;
 use crate::catalog::search::{CatalogQuery, CatalogSort, fold_text, search_furniture};
 use crate::catalog::types::{
     CatalogRole, FurnitureEntry, PlacementCategory, SpecialBehavior, StainEntry,
 };
+use crate::catalog::{CatalogLoadState, HousingCatalog};
 use crate::housing_scene::ids::{GroupId, HouseSize, HousingDistrict, ObjectId, ZoneScope};
 use crate::i18n::UiLanguage;
 use crate::scene::camera::Camera;
@@ -34,11 +34,12 @@ use crate::ui::editor::dye_picker::{
 use crate::ui::editor::fixtures_drawer::{draw_fixtures_drawer, floors_for_size};
 use crate::ui::editor::floating_hud::{FloatingHudRects, draw_floating_hud_measured};
 use crate::ui::editor::icons::{IconKind, paint_icon, role_icon_kind};
+use crate::ui::editor::inspector_panel::draw_inspector_panel;
 use crate::ui::editor::options_modal::{OptionsDisplayInfo, OptionsModalArgs, draw_options_modal};
 use crate::ui::editor::outliner_drawer::{
     GroupRowMeta, OUTLINER_ROW_SPACING_Y, OutlinerLayoutRects, OutlinerRow, RowActionTarget,
-    build_outliner_rows, compute_row_action_target, draw_group_row, draw_object_row,
-    draw_outliner_drawer_measured, outliner_row_height, sort_object_indices_with,
+    build_outliner_rows, compute_centered_scroll_offset, compute_row_action_target, draw_group_row,
+    draw_object_row, draw_outliner_drawer_measured, outliner_row_height, sort_object_indices_with,
 };
 use crate::ui::editor::ui_prefs::{
     MAX_FAVORITE_FURNITURE, MAX_FAVORITE_STAINS, UiPreferences, load_ui_prefs, prefs_path,
@@ -104,7 +105,7 @@ fn drawer_switching_and_collapsing_invariants() {
     assert!(!state.bottom_dock_open);
     assert_eq!(state.right_tab, RightDockTab::Scene);
     assert!(state.right_dock_open);
-    assert!(!state.inspector_expanded);
+    assert!(!state.inspector_collapsed);
 
     // Toggling catalog from startup default opens catalog overlay without disturbing right HUD
     state.toggle_tab(LeftDrawerTab::Catalog);
@@ -971,6 +972,7 @@ fn all_vector_icons_paint_cleanly() {
         IconKind::Fixtures,
         IconKind::Presets,
         IconKind::Designs,
+        IconKind::WallSnap,
         IconKind::RoleStructure,
         IconKind::RoleWindowsDrapes,
         IconKind::RoleLighting,
@@ -1886,7 +1888,7 @@ fn headless_dock_layout_states_and_split_inspector_smoke() {
             session.select(&[id1], SelectionMode::Replace, true);
             ui_state.select_bottom_tab(BottomDockTab::Catalog);
             ui_state.select_right_tab(RightDockTab::Scene);
-            ui_state.inspector_expanded = false;
+            ui_state.inspector_collapsed = false;
             let (vp, hud) = run_dock_layout_measured(
                 &egui_ctx,
                 screen,
@@ -1898,7 +1900,7 @@ fn headless_dock_layout_states_and_split_inspector_smoke() {
             );
             assert_eq!(vp, screen);
             assert!(hud.outliner_card.is_some());
-            assert!(hud.inspector_card.is_some());
+            let split_insp = hud.inspector_card.expect("split inspector visible");
             assert!(hud.bottom_overlay.is_some());
             assert_floating_hud_disjoint(
                 &hud,
@@ -1907,7 +1909,7 @@ fn headless_dock_layout_states_and_split_inspector_smoke() {
                 &format!("{tag} split+catalog"),
             );
 
-            ui_state.inspector_expanded = true;
+            ui_state.inspector_collapsed = true;
             let (vp, hud) = run_dock_layout_measured(
                 &egui_ctx,
                 screen,
@@ -1918,16 +1920,22 @@ fn headless_dock_layout_states_and_split_inspector_smoke() {
                 11,
             );
             assert_eq!(vp, screen);
-            assert!(hud.outliner_card.is_none());
-            assert!(hud.inspector_card.is_some());
+            assert!(hud.outliner_card.is_some());
+            let collapsed_insp = hud.inspector_card.expect("collapsed inspector visible");
+            assert!(
+                collapsed_insp.height() < split_insp.height() - 40.0,
+                "{tag} collapsed: expected {} < {}",
+                collapsed_insp.height(),
+                split_insp.height()
+            );
             assert_floating_hud_disjoint(
                 &hud,
                 screen,
                 BottomDockTab::Catalog,
-                &format!("{tag} expanded"),
+                &format!("{tag} collapsed"),
             );
 
-            ui_state.inspector_expanded = false;
+            ui_state.inspector_collapsed = false;
             ui_state.select_right_tab(RightDockTab::Atmosphere);
             let (vp, hud) = run_dock_layout_measured(
                 &egui_ctx,
@@ -2336,9 +2344,9 @@ fn auto_height_inspector_fits_content_and_debug_bar_stays_disjoint() {
                 );
             }
 
-            // Expanded single-object inspector also auto-fits content without dangling empty glass.
-            ui_state.inspector_expanded = true;
-            let exp_hud = run_hud_with_debug_frames(
+            // Collapsed single-object inspector keeps Outliner visible and shrinks to header-only height.
+            ui_state.inspector_collapsed = true;
+            let col_hud = run_hud_with_debug_frames(
                 &egui_ctx,
                 screen,
                 &mut ui_state,
@@ -2346,25 +2354,24 @@ fn auto_height_inspector_fits_content_and_debug_bar_stays_disjoint() {
                 &repo,
                 &mut atlas,
             );
+            assert!(col_hud.outliner_card.is_some());
             assert_floating_hud_disjoint(
-                &exp_hud,
+                &col_hud,
                 screen,
                 ui_state.bottom_tab,
-                &format!("{tag} expanded"),
+                &format!("{tag} collapsed"),
             );
-            let exp_insp = exp_hud.inspector_card.expect("expanded inspector visible");
-            let exp_max = screen.bottom() - exp_insp.top() - 12.0;
-            if font_px <= 14.5 {
-                assert!(
-                    exp_insp.height() < exp_max - 20.0,
-                    "{tag} expanded: inspector ({}) failed to auto-shrink below max ({exp_max})",
-                    exp_insp.height()
-                );
-            }
+            let col_insp = col_hud.inspector_card.expect("collapsed inspector visible");
+            assert!(
+                col_insp.height() < insp.height() - 40.0,
+                "{tag} collapsed: height {} should be header-only below expanded height {}",
+                col_insp.height(),
+                insp.height()
+            );
 
             // Pinned empty inspector stays compact (no giant blank card).
             session.selection.clear();
-            ui_state.inspector_expanded = false;
+            ui_state.inspector_collapsed = false;
             ui_state.inspector_pinned = true;
             let empty_hud = run_hud_with_debug_frames(
                 &egui_ctx,
@@ -7791,6 +7798,71 @@ impl OutlinerDrawerTestHarness {
         (list_rect, cmds)
     }
 
+    fn run_frame_texts(
+        &mut self,
+        repo: &PresetRepository,
+        session: &EditorSession,
+        modifiers: egui::Modifiers,
+        events: Vec<egui::Event>,
+    ) -> (Rect, Vec<EditorUiCommand>, Vec<(String, Rect, Rect)>) {
+        use crate::ui::editor::outliner_drawer::draw_outliner_drawer_measured;
+
+        let mut cmds = Vec::new();
+        let mut list_rect = Rect::NOTHING;
+        let out = self.ctx.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 420.0))),
+                modifiers,
+                events,
+                ..Default::default()
+            },
+            |egui_ctx| {
+                apply_font_size_to_context(egui_ctx, 14.0);
+                let mut data = EditorUiContext {
+                    session,
+                    repo,
+                    designs: &[],
+                    placement_hint: None,
+                    catalog: None,
+                    catalog_state: &self.catalog_state,
+                    icon_atlas: &mut self.atlas,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: 1,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Select,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings::default(),
+                    active_ghost: None,
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    validation: None,
+                    show_validation_highlights: true,
+                    auto_attach_wall_mounted: true,
+                    dpi_scale: 1.0,
+                    status_toast: None,
+                    gizmo_overlay: None,
+                };
+                egui::CentralPanel::default().show(egui_ctx, |ui| {
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(self.inner)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    crate::ui::editor::apply_panel_compact_style(child.style_mut(), 14.0);
+                    let m = draw_outliner_drawer_measured(
+                        &mut child,
+                        &mut self.ui_state,
+                        &mut data,
+                        &mut cmds,
+                    );
+                    list_rect = m.list;
+                });
+            },
+        );
+        let texts = collect_rendered_texts(&out.shapes);
+        (list_rect, cmds, texts)
+    }
+
     fn click_row(
         &mut self,
         repo: &PresetRepository,
@@ -8232,4 +8304,623 @@ fn inspector_group_button_uses_sequential_creation_order_names() {
     session.select(&[extra_a, extra_b], SelectionMode::Replace, true);
     let en_name = click_group_button(&mut session, &mut ui_state);
     assert_eq!(en_name, "Group 4");
+}
+
+#[test]
+fn outliner_height_stays_unchanged_when_selecting_object() {
+    let (_tmp, repo, mut session) = setup_test_session("outliner_fixed_h");
+    let (id1, _) = session
+        .spawn_object(10, 1010, Transform3D::default(), 100)
+        .unwrap();
+    let mut atlas = IconAtlasCache::new();
+    let fonts = build_ui_font_definitions();
+
+    for (res_w, res_h) in [(1280.0f32, 720.0f32), (1920.0, 1080.0)] {
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(res_w, res_h));
+        for font_px in [14.0f32, 20.0f32] {
+            let egui_ctx = egui::Context::default();
+            egui_ctx.set_fonts(fonts.clone());
+            let mut ui_state = EditorUiState::new();
+            ui_state.set_font_size_px(font_px);
+
+            session.selection.clear();
+            let (_, hud_unsel) = run_dock_layout_measured(
+                &egui_ctx,
+                screen,
+                &mut ui_state,
+                &session,
+                &repo,
+                &mut atlas,
+                1,
+            );
+            let out_unsel = hud_unsel.outliner_card.expect("outliner when unselected");
+            assert!(hud_unsel.inspector_card.is_none());
+
+            session.select(&[id1], SelectionMode::Replace, true);
+            let (_, hud_sel) = run_dock_layout_measured(
+                &egui_ctx,
+                screen,
+                &mut ui_state,
+                &session,
+                &repo,
+                &mut atlas,
+                2,
+            );
+            let out_sel = hud_sel.outliner_card.expect("outliner when selected");
+            let insp_sel = hud_sel.inspector_card.expect("inspector when selected");
+            assert!(
+                (out_sel.height() - out_unsel.height()).abs() < 1e-3,
+                "{res_w}x{res_h}@{font_px}: outliner height shrank from {} to {}",
+                out_unsel.height(),
+                out_sel.height()
+            );
+            assert!(
+                insp_sel.top() > out_sel.bottom() && insp_sel.bottom() <= screen.bottom(),
+                "{res_w}x{res_h}@{font_px}: inspector overlapped or clipped"
+            );
+        }
+    }
+}
+
+fn find_rendered_text_y(texts: &[(String, Rect, Rect)], needle: &str) -> Option<f32> {
+    texts
+        .iter()
+        .find(|(t, rect, clip)| t == needle && clip.intersects(*rect))
+        .map(|(_, rect, _)| rect.center().y)
+}
+
+#[test]
+fn outliner_auto_scrolls_selected_object_to_middle_without_fighting_manual_scroll() {
+    let row_h = outliner_row_height(14.0);
+    assert_eq!(
+        compute_centered_scroll_offset(0, 80, row_h, 1.0, 220.0),
+        0.0
+    );
+    let mid_expected = compute_centered_scroll_offset(50, 80, row_h, 1.0, 220.0);
+    let stride = row_h + 1.0;
+    assert!(((50.0 * stride + row_h * 0.5) - (mid_expected + 110.0)).abs() < 1e-3);
+    assert!(compute_centered_scroll_offset(79, 80, row_h, 1.0, 220.0) >= mid_expected);
+
+    let (_tmp, repo, mut session) = setup_test_session("outliner_auto_scroll");
+    let mut ids = Vec::with_capacity(80);
+    for idx in 0..80 {
+        let (id, _) = session
+            .spawn_object(10, 1010, Transform3D::default(), 100 + idx)
+            .unwrap();
+        session.document.interior.furniture[idx as usize].label = format!("Obj {idx:02}");
+        ids.push(id);
+    }
+    session.selection.clear();
+
+    let mut harness =
+        OutlinerDrawerTestHarness::new(Rect::from_min_size(Pos2::ZERO, Vec2::new(260.0, 340.0)));
+    harness.ctx.set_fonts(build_ui_font_definitions());
+
+    // Frame 1: unselected -> starts at top.
+    let (list_rect, _, texts1) =
+        harness.run_frame_texts(&repo, &session, egui::Modifiers::NONE, Vec::new());
+    assert!(find_rendered_text_y(&texts1, "Obj 00").is_some());
+    assert!(find_rendered_text_y(&texts1, "Obj 50").is_none());
+
+    // Frame 2: externally selecting Obj 50 centers it in the visible list viewport.
+    session.select(&[ids[50]], SelectionMode::Replace, true);
+    let (_, _, texts2) =
+        harness.run_frame_texts(&repo, &session, egui::Modifiers::NONE, Vec::new());
+    let y50 = find_rendered_text_y(&texts2, "Obj 50").expect("Obj 50 scrolled into view");
+    assert!(
+        (y50 - list_rect.center().y).abs() <= row_h,
+        "Obj 50 y={y50} should be centered near {}",
+        list_rect.center().y
+    );
+
+    // Frame 3: manual scroll back to top must NOT snap back while selection is unchanged.
+    let wheel_up = vec![
+        egui::Event::PointerMoved(list_rect.center()),
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, 5000.0),
+            modifiers: egui::Modifiers::NONE,
+        },
+    ];
+    let _ = harness.run_frame_texts(&repo, &session, egui::Modifiers::NONE, wheel_up);
+    let (_, _, texts3) =
+        harness.run_frame_texts(&repo, &session, egui::Modifiers::NONE, Vec::new());
+    assert!(find_rendered_text_y(&texts3, "Obj 00").is_some());
+    assert!(find_rendered_text_y(&texts3, "Obj 50").is_none());
+
+    // Frame 4: in-outliner selection click suppresses auto-scroll once, then clears flag.
+    harness.ui_state.outliner.suppress_next_auto_scroll = true;
+    session.select(&[ids[70]], SelectionMode::Replace, true);
+    let (_, _, texts4) =
+        harness.run_frame_texts(&repo, &session, egui::Modifiers::NONE, Vec::new());
+    assert!(!harness.ui_state.outliner.suppress_next_auto_scroll);
+    assert!(find_rendered_text_y(&texts4, "Obj 00").is_some());
+    assert!(find_rendered_text_y(&texts4, "Obj 70").is_none());
+
+    // Frame 5: subsequent external selection of Obj 65 centers Obj 65.
+    session.select(&[ids[65]], SelectionMode::Replace, true);
+    let (_, _, texts5) =
+        harness.run_frame_texts(&repo, &session, egui::Modifiers::NONE, Vec::new());
+    let y65 = find_rendered_text_y(&texts5, "Obj 65").expect("Obj 65 scrolled into view");
+    assert!(
+        (y65 - list_rect.center().y).abs() <= row_h,
+        "Obj 65 y={y65} should be centered near {}",
+        list_rect.center().y
+    );
+}
+
+#[test]
+fn outliner_auto_scroll_centers_collapsed_group_for_selected_member() {
+    let (_tmp, repo, mut session) = setup_test_session("outliner_scroll_group");
+    let mut ids = Vec::with_capacity(60);
+    for idx in 0..60 {
+        let (id, _) = session
+            .spawn_object(10, 1010, Transform3D::default(), 200 + idx)
+            .unwrap();
+        session.document.interior.furniture[idx as usize].label = format!("Item {idx:02}");
+        ids.push(id);
+    }
+    session.select(&ids[40..44], SelectionMode::Replace, true);
+    session
+        .group_selected("Target Collapsed Group".to_owned(), 300)
+        .unwrap()
+        .unwrap();
+    session.document.interior.groups[0].collapsed = true;
+    session.selection.clear();
+
+    let mut harness =
+        OutlinerDrawerTestHarness::new(Rect::from_min_size(Pos2::ZERO, Vec2::new(260.0, 340.0)));
+    harness.ctx.set_fonts(build_ui_font_definitions());
+    let (list_rect, _, _) =
+        harness.run_frame_texts(&repo, &session, egui::Modifiers::NONE, Vec::new());
+
+    // Select an ungrouped item near the bottom first so group #0 is off-screen, then select member.
+    session.select(&[ids[58]], SelectionMode::Replace, true);
+    let (_, _, texts_bottom) =
+        harness.run_frame_texts(&repo, &session, egui::Modifiers::NONE, Vec::new());
+    assert!(find_rendered_text_y(&texts_bottom, "Target Collapsed Group (4)").is_none());
+
+    session.select(&[ids[42]], SelectionMode::Replace, true);
+    let (_, _, texts_group) =
+        harness.run_frame_texts(&repo, &session, egui::Modifiers::NONE, Vec::new());
+    let y_group = find_rendered_text_y(&texts_group, "Target Collapsed Group (4)")
+        .expect("collapsed group scrolled into view");
+    assert!(y_group >= list_rect.top() && y_group <= list_rect.bottom());
+}
+
+fn run_single_inspector_pass(
+    ctx: &egui::Context,
+    session: &EditorSession,
+    repo: &PresetRepository,
+    catalog: Option<&HousingCatalog>,
+    ui_state: &mut EditorUiState,
+    auto_attach_wall_mounted: bool,
+    events: Vec<egui::Event>,
+) -> (Vec<EditorUiCommand>, Vec<(String, Rect, Rect)>) {
+    let inner = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(260.0, 420.0));
+    let catalog_state = CatalogLoadState::Idle;
+    let mut atlas = IconAtlasCache::new();
+    let mut cmds = Vec::new();
+    let out = ctx.run(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 500.0))),
+            events,
+            ..Default::default()
+        },
+        |egui_ctx| {
+            apply_font_size_to_context(egui_ctx, ui_state.font_size_px);
+            let mut data = EditorUiContext {
+                session,
+                repo,
+                designs: &[],
+                placement_hint: None,
+                catalog,
+                catalog_state: &catalog_state,
+                icon_atlas: &mut atlas,
+                icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                frame_index: 1,
+                mode: WorkspaceMode::Edit,
+                tool: EditTool::Select,
+                coord_space: CoordSpace::World,
+                snap: SnapSettings::default(),
+                active_ghost: None,
+                show_light_helpers: false,
+                show_snap_grid: false,
+                validation: None,
+                show_validation_highlights: true,
+                auto_attach_wall_mounted,
+                dpi_scale: 1.0,
+                status_toast: None,
+                gizmo_overlay: None,
+            };
+            egui::CentralPanel::default().show(egui_ctx, |ui| {
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(inner)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                crate::ui::editor::apply_panel_compact_style(
+                    child.style_mut(),
+                    ui_state.font_size_px,
+                );
+                draw_inspector_panel(&mut child, ui_state, &mut data, &mut cmds);
+            });
+        },
+    );
+    (cmds, collect_rendered_texts(&out.shapes))
+}
+
+#[test]
+fn inspector_collapse_button_toggles_body_without_hiding_outliner() {
+    let (_tmp, repo, mut session) = setup_test_session("inspector_collapse");
+    let (id, _) = session
+        .spawn_object(10, 10_010, Transform3D::default(), 10)
+        .unwrap();
+    session.select(&[id], SelectionMode::Replace, true);
+
+    let egui_ctx = egui::Context::default();
+    egui_ctx.set_fonts(build_ui_font_definitions());
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0));
+    let mut ui_state = EditorUiState::new();
+    ui_state.ui_lang = UiLanguage::Ko;
+    ui_state.set_font_size_px(14.0);
+    let mut atlas = IconAtlasCache::new();
+
+    let open_hud = run_hud_with_debug_frames(
+        &egui_ctx,
+        screen,
+        &mut ui_state,
+        &session,
+        &repo,
+        &mut atlas,
+    );
+    let open_out = open_hud.outliner_card.expect("outliner visible");
+    let open_insp = open_hud.inspector_card.expect("inspector visible");
+
+    // Collapse button sits first in right_to_left Sides header (far right of header row).
+    let catalog_state = CatalogLoadState::Idle;
+    let click_hud = |pos: Pos2, ui_st: &mut EditorUiState, atl: &mut IconAtlasCache| {
+        let _ = egui_ctx.run(
+            RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ctx| {
+                crate::ui::apply_editor_visuals(ctx);
+                apply_font_size_to_context(ctx, ui_st.font_size_px);
+                let mut data = EditorUiContext {
+                    session: &session,
+                    repo: &repo,
+                    designs: &[],
+                    placement_hint: None,
+                    catalog: None,
+                    catalog_state: &catalog_state,
+                    icon_atlas: atl,
+                    icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                    frame_index: 3,
+                    mode: WorkspaceMode::Edit,
+                    tool: EditTool::Move,
+                    coord_space: CoordSpace::World,
+                    snap: SnapSettings::default(),
+                    active_ghost: None,
+                    show_light_helpers: false,
+                    show_snap_grid: false,
+                    validation: None,
+                    show_validation_highlights: true,
+                    auto_attach_wall_mounted: true,
+                    dpi_scale: 1.0,
+                    status_toast: None,
+                    gizmo_overlay: None,
+                };
+                let mut cmds = Vec::new();
+                let _ = draw_floating_hud_measured(ctx, ui_st, &mut data, &mut cmds, |_| {}, None);
+            },
+        );
+    };
+
+    for dx in [18.0f32, 24.0, 14.0, 28.0] {
+        if ui_state.inspector_collapsed {
+            break;
+        }
+        click_hud(
+            Pos2::new(open_insp.right() - dx, open_insp.top() + 20.0),
+            &mut ui_state,
+            &mut atlas,
+        );
+    }
+    assert!(ui_state.inspector_collapsed && !ui_state.inspector_pinned);
+
+    let col_hud = run_hud_with_debug_frames(
+        &egui_ctx,
+        screen,
+        &mut ui_state,
+        &session,
+        &repo,
+        &mut atlas,
+    );
+    let col_out = col_hud.outliner_card.expect("outliner remains visible");
+    let col_insp = col_hud
+        .inspector_card
+        .expect("collapsed inspector header visible");
+    assert!((col_out.height() - open_out.height()).abs() < 0.5);
+    assert!(col_insp.height() < open_insp.height() - 40.0);
+
+    for dx in [18.0f32, 24.0, 14.0, 28.0] {
+        if !ui_state.inspector_collapsed {
+            break;
+        }
+        click_hud(
+            Pos2::new(col_insp.right() - dx, col_insp.top() + 20.0),
+            &mut ui_state,
+            &mut atlas,
+        );
+    }
+    assert!(!ui_state.inspector_collapsed);
+}
+
+#[test]
+fn inspector_wall_snap_toggle_only_shown_for_wall_mounted_and_emits_global_command() {
+    let mut wall_entry = mock_furniture_entry(51, "Flagstone Steps");
+    wall_entry.item_id = 36_100;
+    wall_entry.category = PlacementCategory::WallMounted;
+    let mut floor_entry = mock_furniture_entry(52, "Blank Partition");
+    floor_entry.item_id = 36_200;
+    floor_entry.category = PlacementCategory::Floor;
+    let catalog =
+        HousingCatalog::from_furniture_and_pile_limits(vec![wall_entry, floor_entry], vec![]);
+
+    let (_tmp, repo, mut session) = setup_test_session("inspector_wall_snap");
+    let (wall_id, _) = session
+        .spawn_object(51, 36_100, Transform3D::default(), 1)
+        .unwrap();
+    let (floor_id, _) = session
+        .spawn_object(52, 36_200, Transform3D::default(), 2)
+        .unwrap();
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let mut ui_state = EditorUiState::new();
+    ui_state.ui_lang = UiLanguage::Ko;
+    ui_state.set_font_size_px(14.0);
+
+    // Select wall-mounted item and click top-right wall-snap toggle while currently ON.
+    session.select(&[wall_id], SelectionMode::Replace, true);
+    let _ = run_single_inspector_pass(
+        &ctx,
+        &session,
+        &repo,
+        Some(&catalog),
+        &mut ui_state,
+        true,
+        Vec::new(),
+    );
+
+    let mut emitted_off = false;
+    'scan_wall: for y in (42..80).step_by(4) {
+        for x in (225..265).step_by(4) {
+            let pos = Pos2::new(x as f32, y as f32);
+            let (cmds, _) = run_single_inspector_pass(
+                &ctx,
+                &session,
+                &repo,
+                Some(&catalog),
+                &mut ui_state,
+                true,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            if cmds
+                .iter()
+                .any(|c| matches!(c, EditorUiCommand::SetAutoAttachWallMounted(false)))
+            {
+                emitted_off = true;
+                break 'scan_wall;
+            }
+        }
+    }
+    assert!(
+        emitted_off,
+        "clicking wall-snap button should emit SetAutoAttachWallMounted(false)"
+    );
+
+    // Clicking again while OFF must re-enable it.
+    let mut emitted_on = false;
+    for y in (42..80).step_by(4) {
+        for x in (225..265).step_by(4) {
+            let pos = Pos2::new(x as f32, y as f32);
+            let (cmds, _) = run_single_inspector_pass(
+                &ctx,
+                &session,
+                &repo,
+                Some(&catalog),
+                &mut ui_state,
+                false,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            if cmds
+                .iter()
+                .any(|c| matches!(c, EditorUiCommand::SetAutoAttachWallMounted(true)))
+            {
+                emitted_on = true;
+            }
+        }
+    }
+    assert!(
+        emitted_on,
+        "clicking wall-snap button while OFF should emit SetAutoAttachWallMounted(true)"
+    );
+
+    // For a Floor item, scanning that top-right corner must never emit SetAutoAttachWallMounted.
+    session.select(&[floor_id], SelectionMode::Replace, true);
+    for y in (42..80).step_by(6) {
+        for x in (225..265).step_by(6) {
+            let pos = Pos2::new(x as f32, y as f32);
+            let (cmds, _) = run_single_inspector_pass(
+                &ctx,
+                &session,
+                &repo,
+                Some(&catalog),
+                &mut ui_state,
+                true,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            assert!(
+                !cmds
+                    .iter()
+                    .any(|c| matches!(c, EditorUiCommand::SetAutoAttachWallMounted(_))),
+                "floor item must not render wall-snap quick toggle"
+            );
+        }
+    }
+}
+
+#[test]
+fn inspector_header_displays_unique_item_id_and_official_korean_categories() {
+    let mut e_wall = mock_furniture_entry(10, "Flagstone Steps");
+    e_wall.item_id = 38_123;
+    e_wall.category = PlacementCategory::WallMounted;
+
+    let mut e_floor = mock_furniture_entry(11, "Blank Partition");
+    e_floor.item_id = 10_011;
+    e_floor.category = PlacementCategory::Floor;
+
+    let mut e_tabletop = mock_furniture_entry(12, "Chronometer");
+    e_tabletop.item_id = 28_456;
+    e_tabletop.category = PlacementCategory::Tabletop;
+
+    let mut e_rug = mock_furniture_entry(13, "Hope Rug");
+    e_rug.item_id = 28_789;
+    e_rug.category = PlacementCategory::Rug;
+
+    let mut e_yard = mock_furniture_entry(14, "Stone Lantern");
+    e_yard.domain = ZoneScope::Exterior;
+    e_yard.item_id = 29_001;
+    e_yard.category = PlacementCategory::OutdoorFurnishing;
+
+    let catalog = HousingCatalog::from_furniture_and_pile_limits(
+        vec![e_wall, e_floor, e_tabletop, e_rug, e_yard],
+        vec![],
+    );
+
+    let (_tmp, repo, mut session) = setup_test_session("inspector_item_id");
+    let (id_wall, _) = session
+        .spawn_object(10, 38_123, Transform3D::default(), 1)
+        .unwrap();
+    // Spawn with item_id == 0 to verify fallback to catalog entry.item_id.
+    let (id_floor, _) = session
+        .spawn_object(11, 0, Transform3D::default(), 2)
+        .unwrap();
+    let (id_tabletop, _) = session
+        .spawn_object(12, 28_456, Transform3D::default(), 3)
+        .unwrap();
+    let (id_rug, _) = session
+        .spawn_object(13, 28_789, Transform3D::default(), 4)
+        .unwrap();
+    let _ = session.switch_active_scope(ZoneScope::Exterior);
+    let (id_yard, _) = session
+        .spawn_object(14, 29_001, Transform3D::default(), 5)
+        .unwrap();
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let mut ui_state = EditorUiState::new();
+    ui_state.ui_lang = UiLanguage::Ko;
+    ui_state.set_font_size_px(14.0);
+
+    let _ = session.switch_active_scope(ZoneScope::Interior);
+    for (id, expected) in [
+        (id_wall, "#38123 · 벽걸이"),
+        (id_floor, "#10011 · 일반 가구"),
+        (id_tabletop, "#28456 · 탁상 소품"),
+        (id_rug, "#28789 · 깔개"),
+    ] {
+        session.select(&[id], SelectionMode::Replace, true);
+        let (_, texts) = run_single_inspector_pass(
+            &ctx,
+            &session,
+            &repo,
+            Some(&catalog),
+            &mut ui_state,
+            true,
+            Vec::new(),
+        );
+        assert!(
+            texts.iter().any(|(t, _, _)| t == expected),
+            "expected caption `{expected}`, got {:?}",
+            texts.iter().map(|(t, _, _)| t.as_str()).collect::<Vec<_>>()
+        );
+    }
+
+    let _ = session.switch_active_scope(ZoneScope::Exterior);
+    session.select(&[id_yard], SelectionMode::Replace, true);
+    let (_, texts) = run_single_inspector_pass(
+        &ctx,
+        &session,
+        &repo,
+        Some(&catalog),
+        &mut ui_state,
+        true,
+        Vec::new(),
+    );
+    assert!(
+        texts.iter().any(|(t, _, _)| t == "#29001 · 정원용품"),
+        "expected outdoor caption `#29001 · 정원용품`, got {:?}",
+        texts.iter().map(|(t, _, _)| t.as_str()).collect::<Vec<_>>()
+    );
 }

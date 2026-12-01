@@ -715,6 +715,7 @@ pub struct VScroll {
     max_height: f32,
     auto_shrink: [bool; 2],
     hover_gate: bool,
+    vertical_scroll_offset: Option<f32>,
 }
 
 impl VScroll {
@@ -724,6 +725,7 @@ impl VScroll {
             max_height: f32::INFINITY,
             auto_shrink: [true, true],
             hover_gate: false,
+            vertical_scroll_offset: None,
         }
     }
 
@@ -739,6 +741,11 @@ impl VScroll {
 
     pub fn hover_gate(mut self, enabled: bool) -> Self {
         self.hover_gate = enabled;
+        self
+    }
+
+    pub fn vertical_scroll_offset(mut self, offset: Option<f32>) -> Self {
+        self.vertical_scroll_offset = offset;
         self
     }
 
@@ -804,11 +811,14 @@ impl VScroll {
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
 
-        let area = egui::ScrollArea::vertical()
+        let mut area = egui::ScrollArea::vertical()
             .id_salt(self.id_salt)
             .max_height(self.max_height)
             .auto_shrink(self.auto_shrink)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        if let Some(offset_y) = self.vertical_scroll_offset {
+            area = area.vertical_scroll_offset(offset_y);
+        }
         let mut output = run_area(area, &mut content_ui);
 
         let inner = content_ui.min_rect();

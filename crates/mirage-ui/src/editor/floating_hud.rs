@@ -5,7 +5,7 @@ use crate::housing_scene::ids::ZoneScope;
 use crate::i18n::{UiLanguage, role_label};
 use mirage_housing::editor::modes::WorkspaceMode;
 
-use super::icons::{IconKind, icon_text_full_width_button, role_icon_kind, selectable_icon_button};
+use super::icons::{IconKind, role_icon_kind, selectable_icon_button};
 use super::theme::{self, ButtonTone};
 use super::{
     BottomDockTab, DebugTabDrawer, EditorUiCommand, EditorUiContext, EditorUiState, GLASS_ACCENT,
@@ -203,48 +203,23 @@ fn compute_right_hud_slots(
         };
     }
 
-    if show_inspector && state.inspector_expanded {
-        let insp_max_h = (screen.bottom() - top_y - HUD_BOTTOM_MARGIN).max(160.0);
-        let insp_rect = Rect::from_min_size(
-            Pos2::new(right_card_left, top_y),
-            Vec2::new(right_w, insp_max_h),
-        );
-        return RightHudSlots {
-            right_card_left,
-            outliner_rect: None,
-            inspector_max_rect: Some(insp_rect),
-            right_panel_rect: None,
-        };
-    }
-
-    if show_inspector {
-        let max_out_h = (screen.bottom() - top_y - 220.0).max(150.0);
-        let out_h = (screen_h * 0.40).clamp(200.0, 300.0).min(max_out_h);
-        let out_rect =
-            Rect::from_min_size(Pos2::new(right_card_left, top_y), Vec2::new(right_w, out_h));
-        let insp_top = out_rect.bottom() + HUD_CARD_GAP;
-        let insp_max_h = (screen.bottom() - insp_top - HUD_BOTTOM_MARGIN).max(160.0);
-        let insp_rect = Rect::from_min_size(
-            Pos2::new(right_card_left, insp_top),
-            Vec2::new(right_w, insp_max_h),
-        );
-        return RightHudSlots {
-            right_card_left,
-            outliner_rect: Some(out_rect),
-            inspector_max_rect: Some(insp_rect),
-            right_panel_rect: None,
-        };
-    }
-
-    let out_h = (screen_h * 0.48)
-        .clamp(220.0, 364.0)
-        .min((screen.bottom() - top_y - 24.0).max(140.0));
+    let avail_h = (screen.bottom() - top_y - HUD_BOTTOM_MARGIN).max(140.0);
+    let max_out_h = (avail_h - 160.0 - HUD_CARD_GAP).max(150.0);
+    let out_h = (screen_h * 0.48).clamp(220.0, 364.0).min(max_out_h);
     let out_rect =
         Rect::from_min_size(Pos2::new(right_card_left, top_y), Vec2::new(right_w, out_h));
+    let inspector_max_rect = show_inspector.then(|| {
+        let insp_top = out_rect.bottom() + HUD_CARD_GAP;
+        let insp_max_h = (screen.bottom() - insp_top - HUD_BOTTOM_MARGIN).max(160.0);
+        Rect::from_min_size(
+            Pos2::new(right_card_left, insp_top),
+            Vec2::new(right_w, insp_max_h),
+        )
+    });
     RightHudSlots {
         right_card_left,
         outliner_rect: Some(out_rect),
-        inspector_max_rect: None,
+        inspector_max_rect,
         right_panel_rect: None,
     }
 }
@@ -712,30 +687,9 @@ fn draw_right_scene_cards(
             insp_max.width(),
             insp_max.height(),
             panel_frame(),
-            |ui, max_inner_h| {
+            |ui, _max_inner_h| {
                 super::apply_panel_compact_style(ui.style_mut(), font_size_px);
-                let lang = state.ui_lang;
-                if state.inspector_expanded {
-                    let start_y = ui.cursor().top();
-                    if icon_text_full_width_button(
-                        ui,
-                        false,
-                        IconKind::ChevronLeft,
-                        lang.t("hud.inspector.show_outliner"),
-                        GLASS_ACCENT,
-                        lang.t("hud.inspector.show_outliner_tip"),
-                    )
-                    .clicked()
-                    {
-                        state.inspector_expanded = false;
-                    }
-                    ui.add_space(4.0);
-                    let top_used = (ui.cursor().top() - start_y).max(0.0);
-                    let rem_h = (max_inner_h - top_used).max(80.0);
-                    inspector_panel::draw_inspector_panel_bounded(ui, state, data, rem_h, commands);
-                } else {
-                    inspector_panel::draw_inspector_panel(ui, state, data, commands);
-                }
+                inspector_panel::draw_inspector_panel(ui, state, data, commands);
             },
         );
         rects.inspector_card = Some(rendered);

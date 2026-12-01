@@ -6,8 +6,8 @@ use egui::{
 use crate::catalog::HousingCatalog;
 use crate::catalog::search::fold_text;
 use crate::catalog::types::{
-    AquariumFishCatalogEntry, FurnitureEntry, MaterialChoiceEntry, SgbSwitchSpec, SpecialBehavior,
-    SwitchPolarity,
+    AquariumFishCatalogEntry, FurnitureEntry, MaterialChoiceEntry, PlacementCategory,
+    SgbSwitchSpec, SpecialBehavior, SwitchPolarity,
 };
 use crate::db::EmploymentNpcVariant;
 use crate::housing_scene::ids::{ObjectId, ZoneScope};
@@ -490,18 +490,21 @@ pub fn draw_inspector_panel_bounded(
             ui.strong(lang.t("inspector.title"));
         },
         |ui| {
-            let (exp_icon, exp_tip) = if state.inspector_expanded {
-                (IconKind::ChevronDown, lang.t("inspector.split_view_tip"))
+            let (col_icon, col_tone, col_tip) = if state.inspector_collapsed {
+                (
+                    IconKind::ChevronDown,
+                    ButtonTone::Primary,
+                    lang.t("inspector.expand_tip"),
+                )
             } else {
-                (IconKind::ChevronUp, lang.t("inspector.expand_full_tip"))
+                (
+                    IconKind::ChevronUp,
+                    ButtonTone::Ghost,
+                    lang.t("inspector.collapse_tip"),
+                )
             };
-            let exp_tone = if state.inspector_expanded {
-                ButtonTone::Primary
-            } else {
-                ButtonTone::Ghost
-            };
-            if theme::icon_btn(ui, exp_icon, exp_tone, true, exp_tip).clicked() {
-                state.inspector_expanded = !state.inspector_expanded;
+            if theme::icon_btn(ui, col_icon, col_tone, true, col_tip).clicked() {
+                state.inspector_collapsed = !state.inspector_collapsed;
             }
             let (pin_icon, pin_tone, pin_tip) = if state.inspector_pinned {
                 (
@@ -521,6 +524,11 @@ pub fn draw_inspector_panel_bounded(
             }
         },
     );
+    if state.inspector_collapsed {
+        state.inspector.active_single_drag = None;
+        state.inspector.active_multi_drag = None;
+        return;
+    }
     theme::hairline(ui);
 
     let esc_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
@@ -654,6 +662,62 @@ fn is_object_effectively_locked(
         .any(|g| g.id == gid && g.locked)
 }
 
+fn format_single_header_caption(
+    obj: &PlacedObject,
+    entry: Option<&FurnitureEntry>,
+    lang: UiLanguage,
+) -> (String, Option<String>) {
+    let resolved_item_id = if obj.item_id != 0 {
+        obj.item_id
+    } else {
+        entry.map_or(0, |e| e.item_id)
+    };
+    let id_text = if resolved_item_id != 0 {
+        format!("#{resolved_item_id}")
+    } else {
+        format!("#{}", obj.catalog_id)
+    };
+    let caption = if let Some(e) = entry {
+        let cat = placement_filter_label(lang, Some(e.category));
+        format!("{id_text} · {cat}")
+    } else {
+        id_text
+    };
+    let detail_tip = (resolved_item_id != 0 && obj.catalog_id != 0).then(|| {
+        lang.tf(
+            "inspector.id_detail_tip",
+            &[
+                ("item_id", &resolved_item_id.to_string()),
+                ("catalog_id", &obj.catalog_id.to_string()),
+            ],
+        )
+    });
+    (caption, detail_tip)
+}
+
+fn draw_wall_snap_quick_toggle(
+    ui: &mut egui::Ui,
+    lang: UiLanguage,
+    auto_attach_wall_mounted: bool,
+    commands: &mut Vec<EditorUiCommand>,
+) {
+    let tone = if auto_attach_wall_mounted {
+        ButtonTone::Primary
+    } else {
+        ButtonTone::Ghost
+    };
+    let tip = if auto_attach_wall_mounted {
+        lang.t("inspector.wall_snap_on_tip")
+    } else {
+        lang.t("inspector.wall_snap_off_tip")
+    };
+    if theme::icon_btn(ui, IconKind::WallSnap, tone, true, tip).clicked() {
+        commands.push(EditorUiCommand::SetAutoAttachWallMounted(
+            !auto_attach_wall_mounted,
+        ));
+    }
+}
+
 fn draw_single_header_card(
     ui: &mut egui::Ui,
     obj: &PlacedObject,
@@ -664,9 +728,10 @@ fn draw_single_header_card(
     commands: &mut Vec<EditorUiCommand>,
 ) {
     let lang = state.ui_lang;
+    let is_wall_mounted = entry.is_some_and(|e| e.category == PlacementCategory::WallMounted);
     theme::section_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
             ui.spacing_mut().item_spacing.x = sp::M;
             let icon_id = entry.map_or(0, |e| e.icon_id);
             draw_icon_tile(
@@ -684,24 +749,36 @@ fn draw_single_header_card(
                     .map(|e| e.name.as_str())
                     .unwrap_or_else(|| lang.t("inspector.unknown_item"))
             };
-            let caption = if let Some(e) = entry {
-                let cat = placement_filter_label(lang, Some(e.category));
-                format!("#{} · {cat}", obj.catalog_id)
-            } else if obj.catalog_id == 0 && obj.item_id != 0 {
-                format!("Item #{}", obj.item_id)
+            let (caption, caption_tip) = format_single_header_caption(obj, entry, lang);
+            let wall_btn_w = if is_wall_mounted {
+                theme::icon_btn_side(ui) + sp::M
             } else {
-                format!("#{}", obj.catalog_id)
+                0.0
             };
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.add(
-                    egui::Label::new(RichText::new(title).strong().color(GLASS_TEXT)).truncate(),
-                )
-                .on_hover_text(title);
-                ui.add(
-                    egui::Label::new(RichText::new(caption).small().color(GLASS_MUTED)).truncate(),
-                );
-            });
+            let text_col_w = (ui.available_width() - wall_btn_w).max(24.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(text_col_w, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.set_width(text_col_w);
+                    ui.add(
+                        egui::Label::new(RichText::new(title).strong().color(GLASS_TEXT))
+                            .truncate(),
+                    )
+                    .on_hover_text(title);
+                    let cap_resp = ui.add(
+                        egui::Label::new(RichText::new(caption).small().color(GLASS_MUTED))
+                            .truncate(),
+                    );
+                    if let Some(tip) = caption_tip.as_deref() {
+                        cap_resp.on_hover_text(tip);
+                    }
+                },
+            );
+            if is_wall_mounted {
+                draw_wall_snap_quick_toggle(ui, lang, data.auto_attach_wall_mounted, commands);
+            }
         });
 
         ui.add_space(sp::S);
