@@ -31,6 +31,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::core::s;
 
 use super::shader::MAX_QUAD_VERTS;
+use crate::assets::avfx::AvfxParticleKind;
 use crate::assets::shpk::{NodePass, ShpkPackage};
 use crate::assets::{FastSqPack, GameAssets};
 use crate::renderer::d3d_helpers::{create_dynamic_cb, create_rt_target, dxbc_ps_output_count};
@@ -65,9 +66,19 @@ pub const APRICOT_KEY_UV0_SCREEN: u32 = 0x4B77_C38D;
 pub const APRICOT_VAL_UV0_SCREEN_OFF: u32 = 0x692C_A241;
 pub const APRICOT_VAL_UV0_SCREEN_ON: u32 = 0x8F47_B02C;
 
-pub const APRICOT_KEY_UV_MODE: u32 = 0xFD7A_2BE9;
-pub const APRICOT_VAL_UV_MODE_DEFAULT: u32 = 0xF00A_5F39;
-pub const APRICOT_VAL_UV_MODE_ACTIVE: u32 = 0xF767_9B20;
+// Retail `0x1428BAAC8..0x1428BAAE8` (`UvSetCount_Table`, `0x1403AACE0`):
+pub const APRICOT_KEY_UV_SET_COUNT: u32 = 0xFD7A_2BE9;
+pub const APRICOT_VAL_UV_SET_COUNT: [u32; 5] = [
+    0xF00A_5F39, // UvSetCount_0
+    0x870D_6FAF, // UvSetCount_1
+    0x1E04_3E15, // UvSetCount_2
+    0x6903_0E83, // UvSetCount_3
+    0xF767_9B20, // UvSetCount_4
+];
+
+// Retail `UvPrecisionType_Table` (`High` = 0.001 int4 UV scaling for `ApricotShapeVertex`):
+pub const APRICOT_KEY_UV_PRECISION: u32 = 0x9A80_A23B;
+pub const APRICOT_VAL_UV_PRECISION_HIGH: u32 = 0x51D7_0427;
 
 pub const APRICOT_KEY_LUMA_ALPHA: u32 = 0x2182_C4CC;
 pub const APRICOT_VAL_LUMA_OFF: u32 = 0x6B6C_B989;
@@ -256,7 +267,42 @@ pub struct ApricotSceneRequest {
     pub palette_en: bool,
     pub dir_light: bool,
     pub point_light_count: u8,
+    pub uv_set_count: u8,
     pub uv_scale_1000: bool,
+}
+
+/// Retail `0x1403AACE0` (`JT1` at `0x1403AB4E8`): `PrVT 1/2 -> 0`, `PrVT 4 -> 1`,
+/// `PrVT 3/5..13 -> Ptcl.UvSN` (clamped `0..=4`).
+pub fn retail_apricot_uv_set_count(kind: AvfxParticleKind, authored_uv_sets: u8) -> u8 {
+    match kind {
+        AvfxParticleKind::Billboard | AvfxParticleKind::Windmill => 0,
+        AvfxParticleKind::Laser => 1,
+        _ => authored_uv_sets.min(4),
+    }
+}
+
+fn effective_uv_set_count(kind: ApricotShpkKind, req: &ApricotSceneRequest) -> usize {
+    let dist_en = req.dist_en && (req.dist_t1 || req.dist_t2 || req.dist_t3 || req.dist_t4);
+    let mut min_used = 0u8;
+    if req.color1_en {
+        min_used = min_used.max(req.color1_uv.min(3) + 1);
+    }
+    if req.color2_en {
+        min_used = min_used.max(req.color2_uv.min(3) + 1);
+    }
+    if req.color3_en {
+        min_used = min_used.max(req.color3_uv.min(3) + 1);
+    }
+    if req.color4_en {
+        min_used = min_used.max(req.color4_uv.min(3) + 1);
+    }
+    if dist_en {
+        min_used = min_used.max(req.dist_uv.min(3) + 1);
+    }
+    if kind == ApricotShpkKind::Model && req.normal_en {
+        min_used = min_used.max(req.normal_uv.min(3) + 1);
+    }
+    usize::from(req.uv_set_count.max(min_used).min(4))
 }
 
 #[expect(
@@ -300,24 +346,20 @@ pub fn build_apricot_scene_keys(
     ));
     hard.push(APRICOT_KEY_LUMA_ALPHA);
 
+    if req.uv_scale_1000 {
+        ov.push((APRICOT_KEY_UV_PRECISION, APRICOT_VAL_UV_PRECISION_HIGH));
+        hard.push(APRICOT_KEY_UV_PRECISION);
+    }
+
     if matches!(
         kind,
         ApricotShpkKind::Model
             | ApricotShpkKind::LightModel
             | ApricotShpkKind::Shape
             | ApricotShpkKind::Decal
-    ) && (c1_en
-        || req.color2_en
-        || req.color3_en
-        || req.color4_en
-        || req.normal_en
-        || req.uv_scale_1000
-        || (kind == ApricotShpkKind::Model && (req.dir_light || req.point_light_count > 0)))
-    {
-        ov.push((APRICOT_KEY_UV_MODE, APRICOT_VAL_UV_MODE_ACTIVE));
-        if kind == ApricotShpkKind::Shape {
-            hard.push(APRICOT_KEY_UV_MODE);
-        }
+    ) {
+        let uv_cnt = effective_uv_set_count(kind, req);
+        ov.push((APRICOT_KEY_UV_SET_COUNT, APRICOT_VAL_UV_SET_COUNT[uv_cnt]));
     }
 
     if kind != ApricotShpkKind::Powder {
@@ -354,6 +396,7 @@ pub fn build_apricot_scene_keys(
                 _ => APRICOT_VAL_COLOR2_COP_MUL,
             };
             ov.push((APRICOT_KEY_COLOR2_COP, cop_val));
+            hard.push(APRICOT_KEY_COLOR2_COP);
             let aop_val = match req.color2_aop {
                 1 => APRICOT_VAL_COLOR2_AOP_MAX,
                 2 => APRICOT_VAL_COLOR2_AOP_MIN,
@@ -361,6 +404,7 @@ pub fn build_apricot_scene_keys(
                 _ => APRICOT_VAL_COLOR2_AOP_MUL,
             };
             ov.push((APRICOT_KEY_COLOR2_AOP, aop_val));
+            hard.push(APRICOT_KEY_COLOR2_AOP);
         }
 
         // Color3 (`TC3` supported on Shape, Model, LightModel, Decal, GBufferDecal)

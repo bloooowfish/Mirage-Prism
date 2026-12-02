@@ -6,6 +6,7 @@ use crate::renderer::vfx::native_apricot::{
     NativeApricotShaders, pack_apricot_document_params, pack_apricot_dof_coc_param,
     pack_apricot_instance_extra, pack_apricot_mat4, pack_apricot_per_instance,
     pack_apricot_ps_parameters, pack_apricot_tonemap_param, pack_apricot_uv_transform,
+    retail_apricot_uv_set_count,
 };
 use crate::renderer::vfx::submit_native::VfxFrame;
 use crate::scene::SceneLight;
@@ -336,6 +337,7 @@ pub(in crate::vfx) fn build_apricot_request(
         palette_en: desc.tp.enabled && extra.tp.is_some(),
         dir_light,
         point_light_count,
+        uv_set_count: retail_apricot_uv_set_count(desc.kind, desc.uv_set_count),
         uv_scale_1000,
     }
 }

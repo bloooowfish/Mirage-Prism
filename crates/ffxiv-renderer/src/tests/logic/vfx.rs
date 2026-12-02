@@ -784,3 +784,82 @@ fn moph_segment_and_vdrw_blend_endpoints_midpoint_and_normals() {
     assert!((u0 - 0.5).abs() < 1e-2);
     assert!((v0 - 0.25).abs() < 1e-2);
 }
+
+#[test]
+fn apricot_uv_set_count_precision_and_color2_hard_keys() {
+    use crate::assets::avfx::AvfxParticleKind;
+    use crate::renderer::vfx::native_apricot::{
+        APRICOT_KEY_COLOR2_AOP, APRICOT_KEY_COLOR2_COP, APRICOT_KEY_UV_PRECISION,
+        APRICOT_KEY_UV_SET_COUNT, APRICOT_VAL_UV_PRECISION_HIGH, APRICOT_VAL_UV_SET_COUNT,
+        ApricotSceneRequest, ApricotShpkKind, build_apricot_scene_keys,
+        retail_apricot_uv_set_count,
+    };
+
+    assert_eq!(
+        retail_apricot_uv_set_count(AvfxParticleKind::Billboard, 3),
+        0
+    );
+    assert_eq!(
+        retail_apricot_uv_set_count(AvfxParticleKind::Windmill, 2),
+        0
+    );
+    assert_eq!(retail_apricot_uv_set_count(AvfxParticleKind::Laser, 3), 1);
+    assert_eq!(retail_apricot_uv_set_count(AvfxParticleKind::Quad, 1), 1);
+    assert_eq!(
+        retail_apricot_uv_set_count(
+            AvfxParticleKind::Model {
+                model_index: 0,
+                is_light_model: false,
+            },
+            3
+        ),
+        3
+    );
+    assert_eq!(retail_apricot_uv_set_count(AvfxParticleKind::Quad, 9), 4);
+
+    // Shape with uv_scale_1000=true pins UvPrecisionType_High in hard and emits UvSetCount_1.
+    let shape_req = ApricotSceneRequest {
+        soft_particle: true,
+        color1_en: true,
+        color2_en: true,
+        color2_cop: 0,
+        color2_aop: 1,
+        uv_set_count: 1,
+        uv_scale_1000: true,
+        ..Default::default()
+    };
+    let (ov, hard) = build_apricot_scene_keys(ApricotShpkKind::Shape, &shape_req);
+    assert!(ov.contains(&(APRICOT_KEY_UV_SET_COUNT, APRICOT_VAL_UV_SET_COUNT[1])));
+    assert!(ov.contains(&(APRICOT_KEY_UV_PRECISION, APRICOT_VAL_UV_PRECISION_HIGH)));
+    assert!(hard.contains(&APRICOT_KEY_UV_PRECISION));
+    assert!(hard.contains(&APRICOT_KEY_COLOR2_COP));
+    assert!(hard.contains(&APRICOT_KEY_COLOR2_AOP));
+    assert!(!hard.contains(&APRICOT_KEY_UV_SET_COUNT));
+
+    // Model with uv_set_count=0 infers minimum required UV count from active channels.
+    let infer_req = ApricotSceneRequest {
+        color1_en: true,
+        color2_en: true,
+        color2_uv: 1,
+        dist_en: true,
+        dist_t2: true,
+        dist_uv: 2,
+        ..Default::default()
+    };
+    let (m_ov, m_hard) = build_apricot_scene_keys(ApricotShpkKind::Model, &infer_req);
+    assert!(m_ov.contains(&(APRICOT_KEY_UV_SET_COUNT, APRICOT_VAL_UV_SET_COUNT[3])));
+    assert!(!m_ov.iter().any(|&(k, _)| k == APRICOT_KEY_UV_PRECISION));
+    assert!(m_hard.contains(&APRICOT_KEY_COLOR2_COP));
+    assert!(m_hard.contains(&APRICOT_KEY_COLOR2_AOP));
+
+    // Powder leaves UvSetCount at package default (UvSetCount_0).
+    let (p_ov, _) = build_apricot_scene_keys(
+        ApricotShpkKind::Powder,
+        &ApricotSceneRequest {
+            color1_en: true,
+            uv_set_count: 2,
+            ..Default::default()
+        },
+    );
+    assert!(!p_ov.iter().any(|&(k, _)| k == APRICOT_KEY_UV_SET_COUNT));
+}

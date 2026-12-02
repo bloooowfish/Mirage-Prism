@@ -566,6 +566,8 @@ pub struct AvfxParticleDesc {
     pub tr: AvfxReflectionBinding,
     pub tp: AvfxPaletteBinding,
     pub uv_sets: Vec<AvfxUvSet>,
+    /// Authored `Ptcl.UvSN` UV set count (`0..=4`), falling back to `uv_sets.len().min(4)`.
+    pub uv_set_count: u8,
     pub scale: [f32; 2],
     pub offset: [f32; 3],
     pub color: [f32; 3],
@@ -647,6 +649,7 @@ impl Default for AvfxParticleDesc {
             tr: AvfxReflectionBinding::default(),
             tp: AvfxPaletteBinding::default(),
             uv_sets: Vec::new(),
+            uv_set_count: 0,
             scale: [0.25, 0.25],
             offset: [0.0; 3],
             color: [1.0, 1.0, 1.0],

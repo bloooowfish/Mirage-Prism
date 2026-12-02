@@ -73,6 +73,7 @@ struct PtclBuilder {
     fresnel: AvfxFresnel,
     geom: AvfxGeomData,
     uv_sets: Vec<AvfxUvSet>,
+    uv_set_count: Option<u8>,
     tc1: AvfxTexBinding,
     tc2: AvfxTexBinding,
     tc3: AvfxTexBinding,
@@ -125,6 +126,7 @@ impl PtclBuilder {
             fresnel: AvfxFresnel::default(),
             geom: AvfxGeomData::default(),
             uv_sets: Vec::new(),
+            uv_set_count: None,
             tc1: AvfxTexBinding::default(),
             tc2: AvfxTexBinding::default(),
             tc3: AvfxTexBinding::default(),
@@ -195,6 +197,11 @@ impl PtclBuilder {
             "DsDw" => self.depth_write = read_bool_any(data, ps, sz).unwrap_or(false),
             "DsSp" => self.soft_particle = read_bool_any(data, ps, sz).unwrap_or(false),
             "bSCt" => self.use_simple = read_bool_any(data, ps, sz).unwrap_or(false),
+            "UvSN" => {
+                if let Some(cnt) = read_index_any(data, ps, sz) {
+                    self.uv_set_count = Some(cnt.min(4) as u8);
+                }
+            }
             "Smpl" => self.parsed_simple = Some(parse_smpl_chunk(data, ps, pe)),
             "DpOf" => self.depth_offset = read_f32_le(data, ps).unwrap_or(0.0),
             "DrLy" | "PrLy" => {
@@ -440,6 +447,10 @@ impl PtclBuilder {
         let point_light_enabled =
             (self.lighting_enabled || self.point_light_flag) && has_root_point_lights;
 
+        let uv_set_count = self
+            .uv_set_count
+            .unwrap_or_else(|| self.uv_sets.len().min(4) as u8);
+
         Some(AvfxParticleDesc {
             kind,
             texture_path: chosen_tex,
@@ -462,6 +473,7 @@ impl PtclBuilder {
             tr: self.tr,
             tp: self.tp,
             uv_sets: self.uv_sets,
+            uv_set_count,
             scale,
             offset,
             color,

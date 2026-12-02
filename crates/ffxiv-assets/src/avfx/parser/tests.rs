@@ -324,3 +324,51 @@ fn synthetic_morph_mdno_moph_and_smpl_flags_parse() {
     assert!((s.pivot[1] + 0.5).abs() < 1e-5);
     assert!((s.rot_init_z - 1.25).abs() < 1e-5);
 }
+
+#[test]
+fn synthetic_ptcl_uvsn_explicit_clamp_and_uv_sets_fallback() {
+    let mut tc1 = Vec::new();
+    tc1.extend_from_slice(&encode_chunk("bEna", &1i32.to_le_bytes()));
+    tc1.extend_from_slice(&encode_chunk("TxNo", &0i32.to_le_bytes()));
+
+    let mut ptcl_explicit = Vec::new();
+    ptcl_explicit.extend_from_slice(&encode_chunk("PrVT", &8i32.to_le_bytes()));
+    ptcl_explicit.extend_from_slice(&encode_chunk("UvSN", &3i32.to_le_bytes()));
+    ptcl_explicit.extend_from_slice(&encode_chunk("TC1", &tc1));
+
+    let mut ptcl_clamped = Vec::new();
+    ptcl_clamped.extend_from_slice(&encode_chunk("PrVT", &8i32.to_le_bytes()));
+    ptcl_clamped.extend_from_slice(&encode_chunk("UvSN", &9i32.to_le_bytes()));
+    ptcl_clamped.extend_from_slice(&encode_chunk("TC1", &tc1));
+
+    let mut ptcl_fallback = Vec::new();
+    ptcl_fallback.extend_from_slice(&encode_chunk("PrVT", &8i32.to_le_bytes()));
+    ptcl_fallback.extend_from_slice(&encode_chunk("UvSt", &[]));
+    ptcl_fallback.extend_from_slice(&encode_chunk("UvSt", &[]));
+    ptcl_fallback.extend_from_slice(&encode_chunk("TC1", &tc1));
+
+    let mut body = Vec::new();
+    body.extend_from_slice(&encode_chunk("Tex", b"vfx/test.atex\0"));
+    body.extend_from_slice(&encode_chunk("Ptcl", &ptcl_explicit));
+    body.extend_from_slice(&encode_chunk("Ptcl", &ptcl_clamped));
+    body.extend_from_slice(&encode_chunk("Ptcl", &ptcl_fallback));
+    let parsed = super::parse_avfx(&encode_chunk("AVFX", &body));
+
+    assert_eq!(parsed.particles.len(), 3);
+    assert_eq!(parsed.particles[0].uv_set_count, 3);
+    assert_eq!(parsed.particles[1].uv_set_count, 4);
+    assert_eq!(parsed.particles[2].uv_set_count, 2);
+}
+
+#[test]
+fn retail_marimo_lamp_uvsn_counts() {
+    let halo = super::parse_avfx(&read_effect("igene_0776au"));
+    assert_eq!(halo.particles.len(), 2);
+    assert_eq!(halo.particles[1].uv_set_count, 1);
+
+    let orb = super::parse_avfx(&read_effect("igene_0776_u"));
+    assert_eq!(orb.particles.len(), 3);
+    assert_eq!(orb.particles[0].uv_set_count, 3);
+    assert_eq!(orb.particles[1].uv_set_count, 3);
+    assert_eq!(orb.particles[2].uv_set_count, 3);
+}

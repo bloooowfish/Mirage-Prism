@@ -756,3 +756,101 @@ fn retail_message_book_sparkles_persist_and_shower_steam_uses_model_vertices() {
         .count();
     assert!(steady_panels >= 2);
 }
+
+#[test]
+fn retail_marimo_lamp_apricot_uvset_exact_shader_hits() {
+    use crate::assets::avfx::parse_avfx;
+    use crate::renderer::vfx::native_apricot::{
+        APRICOT_PASS_0, APRICOT_SHPK_PATHS, ApricotSceneRequest, ApricotShpkKind,
+        build_apricot_scene_keys, retail_apricot_uv_set_count,
+    };
+
+    let dir = game_dir();
+    assert!(dir.exists(), "Required fixture missing: {}", dir.display());
+    let mut assets = GameAssets::open(dir).expect("open GameAssets");
+
+    let req_from_desc = |desc: &crate::assets::avfx::AvfxParticleDesc, uv_scale_1000: bool| {
+        let dist_on = desc.td.enabled
+            && (desc.td.affect_t1 || desc.td.affect_t2 || desc.td.affect_t3 || desc.td.affect_t4);
+        ApricotSceneRequest {
+            blend_enc: desc.blend_kind.shader_key(),
+            soft_particle: desc.soft_particle,
+            color1_en: !desc.texture_path.is_empty(),
+            color1_uv: desc.tc1.uv_set.min(3) as u8,
+            color1_c2a: desc.tc1.color_to_alpha,
+            screen_refract: desc.tc1.use_screen_copy,
+            color2_en: desc.tc2.enabled && desc.tc2_texture_path.is_some(),
+            color2_uv: desc.tc2.uv_set.min(3) as u8,
+            color2_c2a: desc.tc2.color_to_alpha,
+            color2_cop: desc.tc2.color_op,
+            color2_aop: desc.tc2.alpha_op,
+            color3_en: desc.tc3.enabled && desc.tc3_texture_path.is_some(),
+            color3_uv: desc.tc3.uv_set.min(3) as u8,
+            color3_c2a: desc.tc3.color_to_alpha,
+            color3_cop: desc.tc3.color_op,
+            color3_aop: desc.tc3.alpha_op,
+            color4_en: desc.tc4.enabled && desc.tc4_texture_path.is_some(),
+            color4_uv: desc.tc4.uv_set.min(3) as u8,
+            color4_c2a: desc.tc4.color_to_alpha,
+            color4_cop: desc.tc4.color_op,
+            color4_aop: desc.tc4.alpha_op,
+            dist_en: dist_on && desc.td_texture_path.is_some(),
+            dist_uv: desc.td.uv_set.min(3) as u8,
+            dist_t1: desc.td.affect_t1,
+            dist_t2: desc.td.affect_t2,
+            dist_t3: desc.td.affect_t3,
+            dist_t4: desc.td.affect_t4,
+            normal_en: desc.tn.enabled && desc.tn_texture_path.is_some(),
+            normal_uv: desc.tn.uv_set.min(3) as u8,
+            refl_en: desc.tr.enabled,
+            refl_cop: desc.tr.color_op,
+            palette_en: desc.tp.enabled && desc.tp_texture_path.is_some(),
+            dir_light: desc.dir_light_enabled,
+            point_light_count: 0,
+            uv_set_count: retail_apricot_uv_set_count(desc.kind, desc.uv_set_count),
+            uv_scale_1000,
+        }
+    };
+
+    // 1. Marimo Lamp outer halo (`igene_0776au.avfx Ptcl[1]`): exact cost=0 hit on apricot_shape node[3512] (VS[38], PS[2756]).
+    let shape_bytes = assets.read_bytes(APRICOT_SHPK_PATHS[1]).unwrap();
+    let shape_pkg = ShpkPackage::parse(APRICOT_SHPK_PATHS[1], &shape_bytes).unwrap();
+    let halo_avfx = parse_avfx(
+        &assets
+            .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_0776au.avfx")
+            .unwrap(),
+    );
+    let halo_ptcl = &halo_avfx.particles[1];
+    assert_eq!(halo_ptcl.uv_set_count, 1);
+    let halo_req = req_from_desc(halo_ptcl, true);
+    let (halo_ov, halo_hard) = build_apricot_scene_keys(ApricotShpkKind::Shape, &halo_req);
+    let exact_halo_node = shape_pkg
+        .select_node_with_scene_keys(&halo_ov, &[], shape_pkg.subview_defaults)
+        .expect("igene_0776au Ptcl[1] must hit apricot_shape.shpk exact hash table (cost=0)");
+    assert_eq!(exact_halo_node.selector, shape_pkg.nodes[3512].selector);
+    let halo_pass = shape_pkg
+        .select_pass_weighted(&halo_ov, &halo_hard, APRICOT_PASS_0)
+        .expect("PASS_0");
+    assert_eq!((halo_pass.vs_index, halo_pass.ps_index), (38, 2756));
+
+    // 2. Marimo Lamp inner orb (`igene_0776_u.avfx Ptcl[0]`): exact cost=0 hit on apricot_model node[2592] (VS[3], PS[2072]).
+    let model_bytes = assets.read_bytes(APRICOT_SHPK_PATHS[2]).unwrap();
+    let model_pkg = ShpkPackage::parse(APRICOT_SHPK_PATHS[2], &model_bytes).unwrap();
+    let orb_avfx = parse_avfx(
+        &assets
+            .read_bytes("bgcommon/hou/common/vfx_hou_ind1/eff/igene_0776_u.avfx")
+            .unwrap(),
+    );
+    let orb_ptcl = &orb_avfx.particles[0];
+    assert_eq!(orb_ptcl.uv_set_count, 3);
+    let orb_req = req_from_desc(orb_ptcl, false);
+    let (orb_ov, orb_hard) = build_apricot_scene_keys(ApricotShpkKind::Model, &orb_req);
+    let exact_orb_node = model_pkg
+        .select_node_with_scene_keys(&orb_ov, &[], model_pkg.subview_defaults)
+        .expect("igene_0776_u Ptcl[0] must hit apricot_model.shpk exact hash table (cost=0)");
+    assert_eq!(exact_orb_node.selector, model_pkg.nodes[2592].selector);
+    let orb_pass = model_pkg
+        .select_pass_weighted(&orb_ov, &orb_hard, APRICOT_PASS_0)
+        .expect("PASS_0");
+    assert_eq!((orb_pass.vs_index, orb_pass.ps_index), (3, 2072));
+}
