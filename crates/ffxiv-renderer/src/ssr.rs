@@ -1,26 +1,29 @@
 mod params;
+mod water;
 pub use params::{
     pack_general_reflection_param, pack_screen_param, pack_water_instance_matrix,
     pack_water_reflection_param,
 };
+pub use water::WaterSsrFrame;
 
 use anyhow::{Context, Result, anyhow};
+use bytemuck::cast_slice;
 use windows::Win32::Graphics::Direct3D::{
     D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D11_SRV_DIMENSION_TEXTURE2D,
 };
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_DEPTH_STENCIL, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
-    D3D11_BIND_UNORDERED_ACCESS, D3D11_CLEAR_DEPTH, D3D11_CLEAR_STENCIL, D3D11_COMPARISON_ALWAYS,
-    D3D11_COMPARISON_EQUAL, D3D11_COMPARISON_GREATER_EQUAL, D3D11_DEPTH_STENCIL_DESC,
-    D3D11_DEPTH_STENCIL_VIEW_DESC, D3D11_DEPTH_STENCILOP_DESC, D3D11_DEPTH_WRITE_MASK_ALL,
-    D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_DSV_DIMENSION_TEXTURE2D, D3D11_RENDER_TARGET_VIEW_DESC,
-    D3D11_RTV_DIMENSION_TEXTURE2D, D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_STENCIL_OP_KEEP,
-    D3D11_STENCIL_OP_REPLACE, D3D11_TEXTURE2D_DESC, D3D11_UAV_DIMENSION_TEXTURE2D,
-    D3D11_UNORDERED_ACCESS_VIEW_DESC, D3D11_USAGE_DEFAULT, D3D11_VIEWPORT, ID3D11BlendState,
-    ID3D11Buffer, ID3D11ComputeShader, ID3D11DepthStencilState, ID3D11DepthStencilView,
-    ID3D11Device, ID3D11DeviceContext, ID3D11InputLayout, ID3D11PixelShader, ID3D11RasterizerState,
-    ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D,
-    ID3D11UnorderedAccessView, ID3D11VertexShader,
+    D3D11_BIND_UNORDERED_ACCESS, D3D11_BIND_VERTEX_BUFFER, D3D11_CLEAR_DEPTH, D3D11_CLEAR_STENCIL,
+    D3D11_COMPARISON_ALWAYS, D3D11_COMPARISON_EQUAL, D3D11_COMPARISON_GREATER_EQUAL,
+    D3D11_DEPTH_STENCIL_DESC, D3D11_DEPTH_STENCIL_VIEW_DESC, D3D11_DEPTH_STENCILOP_DESC,
+    D3D11_DEPTH_WRITE_MASK_ALL, D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_DSV_DIMENSION_TEXTURE2D,
+    D3D11_RENDER_TARGET_VIEW_DESC, D3D11_RTV_DIMENSION_TEXTURE2D, D3D11_SHADER_RESOURCE_VIEW_DESC,
+    D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_REPLACE, D3D11_TEXTURE2D_DESC,
+    D3D11_UAV_DIMENSION_TEXTURE2D, D3D11_UNORDERED_ACCESS_VIEW_DESC, D3D11_USAGE_DEFAULT,
+    D3D11_VIEWPORT, ID3D11BlendState, ID3D11Buffer, ID3D11ComputeShader, ID3D11DepthStencilState,
+    ID3D11DepthStencilView, ID3D11Device, ID3D11DeviceContext, ID3D11InputLayout,
+    ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState,
+    ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11UnorderedAccessView, ID3D11VertexShader,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_R8G8B8A8_UNORM,
@@ -33,7 +36,7 @@ use crate::assets::shcd::ShcdProgram;
 use crate::renderer::d3d_helpers::{
     create_disabled_ds, create_dynamic_cb, create_rt_target, unbind_ps_srvs, update_dynamic_buffer,
 };
-use crate::renderer::types::SsrQuality;
+use crate::renderer::gpu_cache::create_immutable_buffer;
 
 struct SsrTargets {
     half_w: u32,
@@ -86,6 +89,7 @@ pub struct SsrPipeline {
     cb_water_refl: ID3D11Buffer,
     cb_screen: ID3D11Buffer,
     cb_water_inst: ID3D11Buffer,
+    water_fs_vb: ID3D11Buffer,
 
     ds_disabled: ID3D11DepthStencilState,
     ds_ssr_mask: ID3D11DepthStencilState,
@@ -176,6 +180,13 @@ impl SsrPipeline {
         let cb_water_refl = create_dynamic_cb(device, 144)?;
         let cb_screen = create_dynamic_cb(device, 48)?;
         let cb_water_inst = create_dynamic_cb(device, 64)?;
+        let water_fs_vb = create_immutable_buffer(
+            device,
+            cast_slice(&params::WATER_FS_TRIANGLE_VERTS),
+            D3D11_BIND_VERTEX_BUFFER.0 as u32,
+            0,
+            0,
+        )?;
 
         let ds_disabled = create_disabled_ds(device)?;
         let ds_ssr_mask = create_stencil_write_ds(device, false, D3D11_COMPARISON_ALWAYS)?;
@@ -212,6 +223,7 @@ impl SsrPipeline {
             cb_water_refl,
             cb_screen,
             cb_water_inst,
+            water_fs_vb,
             ds_disabled,
             ds_ssr_mask,
             ds_ssr_raytrace,
@@ -537,190 +549,6 @@ impl SsrPipeline {
             ctx.Draw(3, 0);
             ctx.OMSetRenderTargets(None, None);
             ctx.OMSetBlendState(bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
-        }
-        unbind_ps_srvs(ctx);
-        Ok(())
-    }
-
-    /// Executes Water SSR (`WaterReflectionMask -> WaterRaytracing -> FirstBlurX -> FirstBlurY -> BlurMerge`).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "remediation: group the water reflection pass resources and samplers"
-    )]
-    #[expect(
-        clippy::undocumented_unsafe_blocks,
-        reason = "remediation: document the individual D3D11 bindings when splitting render_water_ssr into draw stages"
-    )]
-    pub fn render_water_ssr(
-        &self,
-        ctx: &ID3D11DeviceContext,
-        quality: SsrQuality,
-        full_w: f32,
-        full_h: f32,
-        comp_layout: &ID3D11InputLayout,
-        comp_vb: &ID3D11Buffer,
-        cb_camera: &ID3D11Buffer,
-        view_pos_srv: &ID3D11ShaderResourceView,
-        hdr_copy_srv: &ID3D11ShaderResourceView,
-        point_clamp: &ID3D11SamplerState,
-        linear_clamp: &ID3D11SamplerState,
-        rs_cull_back: &ID3D11RasterizerState,
-        bs_opaque: &ID3D11BlendState,
-        mut draw_water_geom: impl FnMut(&ID3D11DeviceContext, &ID3D11Buffer) -> Result<()>,
-    ) -> Result<()> {
-        let hw = self.targets.half_w as f32;
-        let hh = self.targets.half_h as f32;
-        let half_vp = viewport(hw, hh);
-        let base_mip = if quality == SsrQuality::High { 0 } else { 1 };
-        let water_cb = pack_water_reflection_param(full_w, full_h, hw, hh, base_mip);
-        update_dynamic_buffer(ctx, &self.cb_water_refl, &water_cb)?;
-        let screen_cb = pack_screen_param(hw, hh);
-        update_dynamic_buffer(ctx, &self.cb_screen, &screen_cb)?;
-
-        let mask_ps = if quality == SsrQuality::High {
-            &self.water_mask_high_ps
-        } else {
-            &self.water_mask_low_ps
-        };
-        let ray_ps = if quality == SsrQuality::High {
-            &self.water_ray_high_ps
-        } else {
-            &self.water_ray_low_ps
-        };
-
-        unbind_ps_srvs(ctx);
-        unsafe {
-            ctx.ClearDepthStencilView(
-                &self.targets.ssr_dsv,
-                D3D11_CLEAR_DEPTH.0 | D3D11_CLEAR_STENCIL.0,
-                0.0,
-                0,
-            );
-            ctx.ClearRenderTargetView(&self.targets.water_ray_rtv, &[0.0; 4]);
-            ctx.ClearRenderTargetView(&self.targets.water_tmp_rtv, &[0.0; 4]);
-            ctx.ClearRenderTargetView(&self.targets.water_blur_rtv, &[0.0; 4]);
-            ctx.RSSetViewports(Some(&[half_vp]));
-            ctx.OMSetBlendState(bs_opaque, Some(&[0.0; 4]), 0xFFFF_FFFF);
-
-            // 1. WaterReflectionMask (writes ssr_dsv depth + stencil Ref 1)
-            ctx.OMSetDepthStencilState(&self.ds_water_refl_mask, 1);
-            ctx.OMSetRenderTargets(
-                Some(&[Some(self.targets.water_tmp_rtv.clone())]),
-                Some(&self.targets.ssr_dsv),
-            );
-            ctx.VSSetShader(&self.water_refl_vs, None);
-            ctx.VSSetConstantBuffers(0, Some(&[Some(cb_camera.clone())]));
-            ctx.PSSetShader(mask_ps, None);
-            ctx.PSSetConstantBuffers(
-                0,
-                Some(&[
-                    Some(cb_camera.clone()),
-                    None,
-                    Some(self.cb_water_refl.clone()),
-                ]),
-            );
-            ctx.PSSetShaderResources(0, Some(&[Some(view_pos_srv.clone())]));
-            ctx.PSSetSamplers(0, Some(&[Some(point_clamp.clone())]));
-        }
-        draw_water_geom(ctx, &self.cb_water_inst)?;
-        unsafe {
-            ctx.OMSetRenderTargets(None, None);
-        }
-        unbind_ps_srvs(ctx);
-
-        // 2. WaterRaytracing (Depth EQUAL + Stencil EQUAL Ref 1 -> water_ray_rtv)
-        unsafe {
-            ctx.OMSetDepthStencilState(&self.ds_water_refl_ray, 1);
-            ctx.OMSetRenderTargets(
-                Some(&[Some(self.targets.water_ray_rtv.clone())]),
-                Some(&self.targets.ssr_dsv),
-            );
-            ctx.VSSetShader(&self.water_refl_vs, None);
-            ctx.VSSetConstantBuffers(0, Some(&[Some(cb_camera.clone())]));
-            ctx.PSSetShader(ray_ps, None);
-            ctx.PSSetConstantBuffers(
-                0,
-                Some(&[
-                    Some(cb_camera.clone()),
-                    None,
-                    Some(self.cb_water_refl.clone()),
-                    Some(self.cb_screen.clone()),
-                ]),
-            );
-            ctx.PSSetShaderResources(
-                0,
-                Some(&[
-                    Some(self.targets.hiz_srv.clone()),
-                    Some(hdr_copy_srv.clone()),
-                ]),
-            );
-            ctx.PSSetSamplers(
-                0,
-                Some(&[Some(point_clamp.clone()), Some(linear_clamp.clone())]),
-            );
-        }
-        draw_water_geom(ctx, &self.cb_water_inst)?;
-        unsafe {
-            ctx.OMSetRenderTargets(None, None);
-        }
-        unbind_ps_srvs(ctx);
-
-        // 3. FirstBlurX -> FirstBlurY -> BlurMerge -> water_tmp_rtv
-        unsafe {
-            ctx.RSSetState(rs_cull_back);
-            ctx.OMSetDepthStencilState(&self.ds_disabled, 0);
-            ctx.IASetInputLayout(comp_layout);
-            let stride = 16u32;
-            let offset = 0u32;
-            ctx.IASetVertexBuffers(
-                0,
-                1,
-                Some(&Some(comp_vb.clone())),
-                Some(&stride),
-                Some(&offset),
-            );
-            ctx.IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
-            ctx.OMSetRenderTargets(Some(&[Some(self.targets.water_tmp_rtv.clone())]), None);
-            ctx.VSSetShader(&self.water_blur1_x_vs, None);
-            ctx.VSSetConstantBuffers(2, Some(&[Some(self.cb_water_refl.clone())]));
-            ctx.PSSetShader(&self.water_blur1_ps, None);
-            ctx.PSSetConstantBuffers(2, Some(&[Some(self.cb_water_refl.clone())]));
-            ctx.PSSetShaderResources(0, Some(&[Some(self.targets.water_ray_srv.clone())]));
-            ctx.PSSetSamplers(0, Some(&[Some(linear_clamp.clone())]));
-            ctx.Draw(3, 0);
-            ctx.OMSetRenderTargets(None, None);
-        }
-        unbind_ps_srvs(ctx);
-
-        unsafe {
-            ctx.OMSetRenderTargets(Some(&[Some(self.targets.water_blur_rtv.clone())]), None);
-            ctx.VSSetShader(&self.water_blur1_y_vs, None);
-            ctx.PSSetShader(&self.water_blur1_ps, None);
-            ctx.PSSetShaderResources(0, Some(&[Some(self.targets.water_tmp_srv.clone())]));
-            ctx.Draw(3, 0);
-            ctx.OMSetRenderTargets(None, None);
-        }
-        unbind_ps_srvs(ctx);
-
-        unsafe {
-            ctx.OMSetRenderTargets(Some(&[Some(self.targets.water_tmp_rtv.clone())]), None);
-            ctx.VSSetShader(&self.water_blur_merge_vs, None);
-            ctx.PSSetShader(&self.water_blur_merge_ps, None);
-            ctx.PSSetConstantBuffers(2, Some(&[Some(self.cb_water_refl.clone())]));
-            ctx.PSSetShaderResources(
-                0,
-                Some(&[
-                    Some(self.targets.water_ray_srv.clone()),
-                    Some(self.targets.water_blur_srv.clone()),
-                ]),
-            );
-            ctx.PSSetSamplers(
-                0,
-                Some(&[Some(linear_clamp.clone()), Some(linear_clamp.clone())]),
-            );
-            ctx.Draw(3, 0);
-            ctx.OMSetRenderTargets(None, None);
         }
         unbind_ps_srvs(ctx);
         Ok(())

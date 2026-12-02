@@ -283,6 +283,7 @@ pub struct SceneLight {
     pub flat_skew_rad: [f32; 2],
     pub specular_enabled: bool,
     pub bg_shadow_enabled: bool,
+    pub char_shadow_enabled: bool,
     pub from_furniture: bool,
     pub owner: OwnerTag,
     pub owner_furniture_id: Option<u32>,

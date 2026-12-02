@@ -749,6 +749,7 @@ mod unit_tests {
             flat_skew_rad: [0.0; 2],
             specular_enabled: true,
             bg_shadow_enabled: false,
+            char_shadow_enabled: false,
             from_furniture: true,
             owner_furniture_id: None,
             owner: crate::scene::OwnerTag::WORLD,

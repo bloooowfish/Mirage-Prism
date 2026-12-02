@@ -362,6 +362,7 @@ pub struct AvfxSimpleParticle {
     pub create_interval: f32,
     pub create_interval_rand: f32,
     pub create_interval_count: u8,
+    pub create_new: bool,
     pub life_frames: f32,
     pub area: [f32; 3],
     pub vel_damp: [f32; 3],
@@ -371,11 +372,23 @@ pub struct AvfxSimpleParticle {
     pub scale_curve: f32,
     pub scale_rand_x: [f32; 2],
     pub scale_rand_y: [f32; 2],
+    /// `bSRL`: link Y random scale multiplier to X random scale multiplier.
+    pub scale_rand_link: bool,
+    /// `bBnP`: bind simple-particle positions to parent (`Ptcl`) world transform.
+    pub bind_parent: bool,
+    /// `bSnP`: inherit parent world scale instead of applying only `Ptcl.Scl`.
+    pub scale_on_parent: bool,
+    /// `bRUV`: randomly mirror U horizontally per particle.
+    pub random_uv_flip: bool,
+    /// `PvtX`/`PvtY`: quad pivot offset in half-extent units (`0.0` = centered).
+    pub pivot: [f32; 2],
+    pub rot_init_z: f32,
     pub rot_begin_z: f32,
     pub rot_add_z: f32,
     pub rot_vel_z: f32,
     pub vel_min: f32,
     pub vel_max: f32,
+    pub inject_pos_type: i32,
     pub inject_dir_type: i32,
     pub inject_rad: [f32; 2],
     pub inject_model_index: i32,
@@ -395,6 +408,7 @@ impl Default for AvfxSimpleParticle {
             create_interval: 2.0,
             create_interval_rand: 0.0,
             create_interval_count: 1,
+            create_new: true,
             life_frames: 30.0,
             area: [0.0; 3],
             vel_damp: [1.0; 3],
@@ -404,11 +418,18 @@ impl Default for AvfxSimpleParticle {
             scale_curve: 0.5,
             scale_rand_x: [1.0, 1.0],
             scale_rand_y: [1.0, 1.0],
+            scale_rand_link: false,
+            bind_parent: true,
+            scale_on_parent: true,
+            random_uv_flip: false,
+            pivot: [0.0, 0.0],
+            rot_init_z: 0.0,
             rot_begin_z: 0.0,
             rot_add_z: 0.0,
             rot_vel_z: 0.0,
             vel_min: 0.0,
             vel_max: 0.0,
+            inject_pos_type: 0,
             inject_dir_type: 0,
             inject_rad: [0.0, 0.0],
             inject_model_index: -1,
@@ -451,9 +472,10 @@ impl AvfxSimpleParticle {
         self.colors[3]
     }
 
-    /// Interpolates simple-particle half-extent `[SBX/Y] -> [SEX/Y]` with normalized age `frac`.
+    /// Interpolates simple-particle extent `[SBX/Y] -> [SEX/Y]` with `frac.powf(SC)` (`sub_1403F99B0`).
     pub fn eval_scale(&self, frac: f32) -> [f32; 2] {
-        let u = frac.clamp(0.0, 1.0);
+        let clamped = frac.clamp(0.0, 1.0);
+        let u = clamped.powf(self.scale_curve.max(0.0));
         [
             self.scale_begin[0] + (self.scale_end[0] - self.scale_begin[0]) * u,
             self.scale_begin[1] + (self.scale_end[1] - self.scale_begin[1]) * u,
@@ -544,6 +566,8 @@ pub struct AvfxParticleDesc {
     pub tr: AvfxReflectionBinding,
     pub tp: AvfxPaletteBinding,
     pub uv_sets: Vec<AvfxUvSet>,
+    /// Authored `Ptcl.UvSN` UV set count (`0..=4`), falling back to `uv_sets.len().min(4)`.
+    pub uv_set_count: u8,
     pub scale: [f32; 2],
     pub offset: [f32; 3],
     pub color: [f32; 3],
@@ -551,9 +575,13 @@ pub struct AvfxParticleDesc {
     pub additive: bool,
     pub apply_tonemap: bool,
     pub soft_particle: bool,
+    pub soft_particle_fade_range: f32,
     pub cull_mode: u8,
     pub dir_light_enabled: bool,
     pub point_light_enabled: bool,
+    pub dir_light_source_type: u8,
+    pub point_light1_source: u8,
+    pub point_light2_source: u8,
     pub depth_offset: f32,
     pub depth_test: bool,
     pub depth_write: bool,
@@ -565,6 +593,10 @@ pub struct AvfxParticleDesc {
     pub blend_mode: i32,
     pub blend_kind: AvfxBlendMode,
     pub fresnel: AvfxFresnel,
+    /// `Data.MdNo` multi-target model indices for `PrVT=5` mesh morphing (`0x1403A2FAB`).
+    pub morph_model_indices: Vec<usize>,
+    /// `Data.Moph` morph-target interpolation curve (`0x1403F04D3..0x1403F0553`).
+    pub morph_curve: AvfxCurve1,
     pub life_frames: f32,
     pub loop_end_frames: f32,
     pub ptcl_gravity: AvfxCurve1,
@@ -617,6 +649,7 @@ impl Default for AvfxParticleDesc {
             tr: AvfxReflectionBinding::default(),
             tp: AvfxPaletteBinding::default(),
             uv_sets: Vec::new(),
+            uv_set_count: 0,
             scale: [0.25, 0.25],
             offset: [0.0; 3],
             color: [1.0, 1.0, 1.0],
@@ -624,9 +657,13 @@ impl Default for AvfxParticleDesc {
             additive: false,
             apply_tonemap: false,
             soft_particle: false,
+            soft_particle_fade_range: 0.25,
             cull_mode: 0,
             dir_light_enabled: false,
             point_light_enabled: false,
+            dir_light_source_type: 0,
+            point_light1_source: 0,
+            point_light2_source: 0,
             depth_offset: 0.0,
             depth_test: true,
             depth_write: false,
@@ -638,6 +675,8 @@ impl Default for AvfxParticleDesc {
             blend_mode: 0,
             blend_kind: AvfxBlendMode::Alpha,
             fresnel: AvfxFresnel::default(),
+            morph_model_indices: Vec::new(),
+            morph_curve: AvfxCurve1::default(),
             life_frames: -1.0,
             loop_end_frames: 0.0,
             ptcl_gravity: AvfxCurve1::default(),
@@ -686,6 +725,14 @@ pub struct ParsedAvfx {
     pub revised_rot: [f32; 3],
     pub revised_scale: [f32; 3],
     pub revised_color: [f32; 3],
+    /// Root `SPFR`: soft-particle fade distance in meters (default 0.25 m).
+    pub soft_particle_fade_range: f32,
+    /// Root `DLST`: directional light source type (`0` = global/flat ambient, `1` = doc, `2` = env).
+    pub dir_light_source_type: u8,
+    /// Root `PL1S`: point light 1 source type (`0` = off, `1..=4` = enabled).
+    pub point_light1_source: u8,
+    /// Root `PL2S`: point light 2 source type (`0` = off, `1..=4` = enabled).
+    pub point_light2_source: u8,
 }
 
 impl Default for ParsedAvfx {
@@ -704,6 +751,10 @@ impl Default for ParsedAvfx {
             revised_rot: [0.0; 3],
             revised_scale: [1.0, 1.0, 1.0],
             revised_color: [1.0, 1.0, 1.0],
+            soft_particle_fade_range: 0.25,
+            dir_light_source_type: 0,
+            point_light1_source: 0,
+            point_light2_source: 0,
         }
     }
 }

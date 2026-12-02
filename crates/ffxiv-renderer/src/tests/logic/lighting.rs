@@ -261,6 +261,7 @@ fn r9_plane_light_skew_and_fade_params() {
         flat_skew_rad: [0.0, 0.0],
         specular_enabled: true,
         bg_shadow_enabled: true,
+        char_shadow_enabled: true,
         from_furniture: false,
         owner: crate::scene::OwnerTag::WORLD,
         owner_furniture_id: None,
@@ -351,6 +352,7 @@ fn r10_omni_shadow_20_slots_fov140_bias() {
         flat_skew_rad: [0.0; 2],
         specular_enabled: true,
         bg_shadow_enabled,
+        char_shadow_enabled: true,
         from_furniture: false,
         owner: crate::scene::OwnerTag::WORLD,
         owner_furniture_id: None,
@@ -453,6 +455,7 @@ fn r10_linelight_capsule_cb() {
         flat_skew_rad: [0.0; 2],
         specular_enabled: false,
         bg_shadow_enabled: true,
+        char_shadow_enabled: true,
         from_furniture: false,
         owner: crate::scene::OwnerTag::WORLD,
         owner_furniture_id: None,
@@ -496,11 +499,12 @@ fn r10_linelight_capsule_cb() {
 #[test]
 fn r14_envb_wind_wetness_lightshaft_and_envspace() {
     use crate::assets::env::{
-        LightShaftKey, WetnessKey, WindKey, ZoneEnvLocation, ZoneEnvSpace, ZoneEnvironment,
+        LightShaftKey, PrecipitationKey, WindKey, ZoneEnvLocation, ZoneEnvSpace, ZoneEnvironment,
     };
     use glam::Vec3;
 
     let env = ZoneEnvironment {
+        is_indoor_housing: false,
         env_map_path: Some("cube_a.tex".to_string()),
         env_locations: vec![
             ZoneEnvLocation {
@@ -543,10 +547,10 @@ fn r14_envb_wind_wetness_lightshaft_and_envspace() {
             max_strength: 0.8,
             wavelength: 12.0,
         }],
-        wetness_keys: vec![WetnessKey {
+        rain_keys: vec![PrecipitationKey {
             time_sec: 43200.0,
-            world_wetness_0: 0.4,
-            world_wetness_1: 0.2,
+            density: 0.4,
+            ..PrecipitationKey::default()
         }],
         lightshaft_keys: vec![LightShaftKey {
             time_sec: 43200.0,
@@ -571,10 +575,119 @@ fn r14_envb_wind_wetness_lightshaft_and_envspace() {
     assert!((eval.wind_dir_world.x - 1.0).abs() < 1e-4);
     assert!((eval.wind_strength - 0.6).abs() < 1e-4);
     assert!((eval.wetness_0 - 0.4).abs() < 1e-4);
-    assert!((eval.wetness_1 - 0.2).abs() < 1e-4);
+    assert!((eval.wetness_1 - 0.8).abs() < 1e-4);
     assert!(eval.lightshaft_present);
     assert!((eval.lightshaft_color[0] - 0.9).abs() < 1e-4);
     assert!((eval.lightshaft_scale - 1.5).abs() < 1e-4);
+
+    let indoor = ZoneEnvironment {
+        is_indoor_housing: true,
+        ..env
+    };
+    let indoor_eval = indoor.evaluate(12.0);
+    assert_eq!(indoor_eval.wetness_0, 0.0);
+    assert_eq!(indoor_eval.wetness_1, 1.0);
+}
+
+#[test]
+fn retail_local_shadow_d16_bias_cutoff_plane_distance_and_dynamic_mask() {
+    use crate::renderer::omni_shadow::{
+        DEFAULT_MAX_DYNAMIC_LOCAL_SHADOWS, LOCAL_SHADOW_DEPTH_BIAS_NEAR_D16, MAX_OMNI_SHADOWS,
+        light_includes_furniture_casters, light_signed_distance, local_shadow_depth_bias_d16,
+        meets_retail_shadow_intensity_cutoff, rank_shadow_candidates, select_dynamic_shadow_slots,
+    };
+    use crate::scene::{LightFalloffType, SceneLight, SceneLightShape};
+    use glam::{Mat4, Vec3};
+
+    assert_eq!(LOCAL_SHADOW_DEPTH_BIAS_NEAR_D16, 6);
+    assert_eq!(local_shadow_depth_bias_d16(0.0), 6);
+    assert_eq!(local_shadow_depth_bias_d16(40.0), 6);
+    assert_eq!(local_shadow_depth_bias_d16(f32::NAN), 6);
+    assert_eq!(local_shadow_depth_bias_d16(220.0), 68);
+    assert_eq!(local_shadow_depth_bias_d16(400.0), 131);
+    assert_eq!(local_shadow_depth_bias_d16(800.0), 131);
+    assert_eq!(DEFAULT_MAX_DYNAMIC_LOCAL_SHADOWS, 20);
+
+    let make = |pos: Vec3, shape: SceneLightShape, max_lin: f32, char_shadow: bool| SceneLight {
+        shape,
+        position: pos,
+        direction: Vec3::Z,
+        world: Mat4::from_translation(pos),
+        root_world: Mat4::from_translation(pos),
+        world_scale: 1.0,
+        base_color_linear: [max_lin; 3],
+        color_linear: [max_lin; 3],
+        intensity: max_lin.sqrt(),
+        falloff_type: LightFalloffType::Linear,
+        range_rate: 1.0,
+        effective_range: 10.0,
+        attenuation_scale: 1.0,
+        spot_angle_deg: 60.0,
+        spot_cone_falloff_deg: 10.0,
+        flat_skew_rad: [0.0; 2],
+        specular_enabled: true,
+        bg_shadow_enabled: true,
+        char_shadow_enabled: char_shadow,
+        from_furniture: true,
+        owner: crate::scene::OwnerTag::WORLD,
+        owner_furniture_id: None,
+        is_chandelier: false,
+        base_visible: true,
+        base_light_active: true,
+        visible: true,
+        editor_hidden: false,
+        anim_seed: 0,
+        anim_chain: Vec::new(),
+        texture_path: None,
+        follows_directional_light: false,
+        ssao_omnishadows: true,
+        shadow_plane_near: 0.1,
+        plane_extents: [4.0, 4.0],
+        clip_bounds: Default::default(),
+    };
+
+    // Retail intensity cutoff (0x14026b1f0:29): max(RGB)*intensity > 0.3 => max(color_linear) > 0.09.
+    let dim = make(Vec3::ZERO, SceneLightShape::Point, 0.29 * 0.29, true);
+    let bright = make(
+        Vec3::new(2.0, 0.0, 0.0),
+        SceneLightShape::Point,
+        0.31 * 0.31,
+        true,
+    );
+    assert!(!meets_retail_shadow_intensity_cutoff(&dim));
+    assert!(meets_retail_shadow_intensity_cutoff(&bright));
+    assert_eq!(rank_shadow_candidates(&[dim, bright], Vec3::ZERO), vec![1]);
+
+    // Retail plane distance (`0x1402C0280`): unsigned >= 0.0 to OBB of extents
+    // `(diag + 2*margin, diag + 2*margin, diag + far_z)` shifted `-diag` along local Z.
+    let flat = make(Vec3::ZERO, SceneLightShape::Flat, 1.0, true);
+    let margin = (flat.spot_cone_falloff_deg / 50.0).max(0.0001);
+    let diag = (4.0_f32 + 2.0 * margin).hypot(4.0 + 2.0 * margin);
+    let hx = 0.5 * diag + margin;
+    assert_eq!(light_signed_distance(&flat, Vec3::new(0.0, 0.0, 5.0)), 0.0);
+    assert_eq!(
+        light_signed_distance(&flat, Vec3::new(0.0, 0.0, -diag)),
+        0.0
+    );
+    assert!((light_signed_distance(&flat, Vec3::new(5.0, 0.0, 5.0)) - (5.0 - hx)).abs() < 1e-5);
+
+    // Retail SM+128 dynamic shadow mask & sub_14028C4D0:76 furniture caster gating.
+    let mut lights = Vec::with_capacity(MAX_OMNI_SHADOWS);
+    let mut layout: [Option<(usize, usize)>; MAX_OMNI_SHADOWS] = [None; MAX_OMNI_SHADOWS];
+    for (i, slot) in layout.iter_mut().enumerate() {
+        // Light 0 has char_shadow=false so it should not consume a dynamic slot.
+        lights.push(make(Vec3::ZERO, SceneLightShape::Point, 1.0, i != 0));
+        *slot = Some((i, i));
+    }
+    let mask8 = select_dynamic_shadow_slots(&layout, &lights, 8);
+    assert!(!mask8[0]);
+    assert!(mask8[1..=8].iter().all(|&b| b));
+    assert!(mask8[9..].iter().all(|&b| !b));
+    // Static-only BG light (char_shadow=false) still includes furniture even when mask is false.
+    assert!(light_includes_furniture_casters(&lights[0], mask8[0]));
+    // Dual-flag light (bg_shadow && char_shadow) includes furniture iff active in SM+128.
+    assert!(light_includes_furniture_casters(&lights[8], mask8[8]));
+    assert!(!light_includes_furniture_casters(&lights[9], mask8[9]));
 }
 
 #[test]
@@ -621,8 +734,9 @@ fn lcb_prefab_keys_match_member_depth_and_housing_fallback() {
 
 #[test]
 fn authored_window_uses_the_padded_diagonal_for_both_shadow_axes() {
+    // Retail `Camera_OmniShadow` (`0x1402654C0..0x1402657F5`): `child[0]` uses `width = diag` (`half = 0.5 * diag`).
     let half_extent = crate::renderer::omni_shadow::plane_shadow_half_extent([0.7, 1.0], 15.0);
-    assert!((half_extent - 1.3_f32.hypot(1.6)).abs() < 1e-6);
+    assert!((half_extent - 0.5 * 1.3_f32.hypot(1.6)).abs() < 1e-6);
 }
 
 #[test]

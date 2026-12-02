@@ -6,8 +6,10 @@ use crate::renderer::vfx::native_apricot::{
     NativeApricotShaders, pack_apricot_document_params, pack_apricot_dof_coc_param,
     pack_apricot_instance_extra, pack_apricot_mat4, pack_apricot_per_instance,
     pack_apricot_ps_parameters, pack_apricot_tonemap_param, pack_apricot_uv_transform,
+    retail_apricot_uv_set_count,
 };
-use crate::scene::{SceneLight, SceneLightShape};
+use crate::renderer::vfx::submit_native::VfxFrame;
+use crate::scene::SceneLight;
 use anyhow::Result;
 use glam::{Mat4, Vec3};
 use windows::Win32::Graphics::Direct3D11::{
@@ -147,7 +149,7 @@ pub(super) fn update_apricot_common_instance_cbs(
             &pack_apricot_document_params(
                 width,
                 height,
-                0.25,
+                desc.soft_particle_fade_range,
                 color_sqrt,
                 [0.0, 0.0, 0.0, 0.0],
                 [cam_near, cam_far, 0.0, 1.0],
@@ -187,16 +189,55 @@ pub(super) fn update_apricot_common_instance_cbs(
     Ok(maps)
 }
 
+pub(super) fn sync_document_spfr(
+    pass: &VfxFrame,
+    native: &NativeApricotShaders,
+    spfr: f32,
+    last_spfr: &mut Option<f32>,
+) -> Result<()> {
+    if last_spfr.is_some_and(|prev| (prev - spfr).abs() <= 1e-5) {
+        return Ok(());
+    }
+    update_cb(
+        pass.ctx,
+        &native.cb_ps_document,
+        &pack_apricot_document_params(
+            pass.width,
+            pass.height,
+            spfr,
+            [1.0, 1.0, 1.0, 1.0],
+            [0.0, 0.0, 0.0, 0.0],
+            [pass.cam_near, pass.cam_far, 0.0, 1.0],
+        ),
+    )?;
+    *last_spfr = Some(spfr);
+    Ok(())
+}
+
 pub(super) type ApricotPointLight = (Vec3, [f32; 3], f32);
 
-pub(super) fn pick_nearest_point_lights(
-    scene_lights: &[SceneLight],
+#[derive(Clone, Copy)]
+struct VfxLightCandidate {
+    visible: bool,
+    position: Vec3,
+    color_linear: [f32; 3],
+    intensity: f32,
+    effective_range: f32,
+}
+
+fn select_nearest_vfx_lights(
+    candidates: impl IntoIterator<Item = VfxLightCandidate>,
     origin: Vec3,
+    max_lights: u8,
 ) -> (Option<ApricotPointLight>, Option<ApricotPointLight>, u8) {
+    let limit = max_lights.min(2);
+    if limit == 0 {
+        return (None, None, 0);
+    }
     let mut best0: Option<(f32, Vec3, [f32; 3], f32)> = None;
     let mut best1: Option<(f32, Vec3, [f32; 3], f32)> = None;
-    for l in scene_lights {
-        if !l.visible || !matches!(l.shape, SceneLightShape::Point | SceneLightShape::Spot) {
+    for l in candidates {
+        if !l.visible {
             continue;
         }
         let max_d = l.effective_range + 4.0;
@@ -211,9 +252,11 @@ pub(super) fn pick_nearest_point_lights(
         ];
         let cand = (d2, l.position, col_sq, l.effective_range);
         if best0.is_none_or(|b| d2 < b.0) {
-            best1 = best0;
+            if limit > 1 {
+                best1 = best0;
+            }
             best0 = Some(cand);
-        } else if best1.is_none_or(|b| d2 < b.0) {
+        } else if limit > 1 && best1.is_none_or(|b| d2 < b.0) {
             best1 = Some(cand);
         }
     }
@@ -222,6 +265,26 @@ pub(super) fn pick_nearest_point_lights(
         best0.map(|x| (x.1, x.2, x.3)),
         best1.map(|x| (x.1, x.2, x.3)),
         cnt,
+    )
+}
+
+/// Selects up to `max_lights` (`0..=2`) nearest scene lights for VFX point lighting.
+/// Retail `sub_1402C03A0` iterates all 4 scene light shapes (`Point`, `Spot`, `Flat`, `Line`).
+pub(super) fn pick_nearest_vfx_lights(
+    scene_lights: &[SceneLight],
+    origin: Vec3,
+    max_lights: u8,
+) -> (Option<ApricotPointLight>, Option<ApricotPointLight>, u8) {
+    select_nearest_vfx_lights(
+        scene_lights.iter().map(|l| VfxLightCandidate {
+            visible: l.visible,
+            position: l.position,
+            color_linear: l.color_linear,
+            intensity: l.intensity,
+            effective_range: l.effective_range,
+        }),
+        origin,
+        max_lights,
     )
 }
 
@@ -274,6 +337,7 @@ pub(in crate::vfx) fn build_apricot_request(
         palette_en: desc.tp.enabled && extra.tp.is_some(),
         dir_light,
         point_light_count,
+        uv_set_count: retail_apricot_uv_set_count(desc.kind, desc.uv_set_count),
         uv_scale_1000,
     }
 }
@@ -432,5 +496,73 @@ pub(super) fn bind_apricot_shader_and_resources(
         if ps_sam_min <= ps_sam_max {
             ctx.PSSetSamplers(ps_sam_min as u32, Some(&ps_sams[ps_sam_min..=ps_sam_max]));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{VfxLightCandidate, select_nearest_vfx_lights};
+    use glam::Vec3;
+
+    #[test]
+    fn select_nearest_vfx_lights_honors_limit_range_and_visibility() {
+        let lights = [
+            VfxLightCandidate {
+                visible: true,
+                position: Vec3::new(2.0, 0.0, 0.0),
+                color_linear: [1.0, 0.25, 0.0],
+                intensity: 4.0,
+                effective_range: 6.0,
+            },
+            VfxLightCandidate {
+                visible: false,
+                position: Vec3::new(0.5, 0.0, 0.0),
+                color_linear: [1.0, 1.0, 1.0],
+                intensity: 4.0,
+                effective_range: 6.0,
+            },
+            VfxLightCandidate {
+                visible: true,
+                position: Vec3::new(1.0, 0.0, 0.0),
+                color_linear: [0.25, 1.0, 0.0],
+                intensity: 1.0,
+                effective_range: 3.0,
+            },
+            VfxLightCandidate {
+                visible: true,
+                position: Vec3::new(50.0, 0.0, 0.0),
+                color_linear: [1.0, 1.0, 1.0],
+                intensity: 1.0,
+                effective_range: 5.0,
+            },
+        ];
+
+        assert_eq!(select_nearest_vfx_lights([], Vec3::ZERO, 2).2, 0);
+        let (_, _, cnt0) = select_nearest_vfx_lights(
+            lights.iter().map(|l| VfxLightCandidate { ..*l }),
+            Vec3::ZERO,
+            0,
+        );
+        assert_eq!(cnt0, 0);
+
+        let (p0, p1, cnt1) = select_nearest_vfx_lights(
+            lights.iter().map(|l| VfxLightCandidate { ..*l }),
+            Vec3::ZERO,
+            1,
+        );
+        assert_eq!(cnt1, 1);
+        assert!(p1.is_none());
+        assert_eq!(p0.unwrap().0, Vec3::new(1.0, 0.0, 0.0));
+
+        let (q0, q1, cnt2) = select_nearest_vfx_lights(
+            lights.iter().map(|l| VfxLightCandidate { ..*l }),
+            Vec3::ZERO,
+            2,
+        );
+        assert_eq!(cnt2, 2);
+        assert_eq!(q0.unwrap().0, Vec3::new(1.0, 0.0, 0.0));
+        assert_eq!(q1.unwrap().0, Vec3::new(2.0, 0.0, 0.0));
+        assert!((q1.unwrap().1[0] - 2.0).abs() < 1e-5);
+        assert!((q1.unwrap().1[1] - 1.0).abs() < 1e-5);
     }
 }

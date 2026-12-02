@@ -1,7 +1,9 @@
 use super::refresh::RefreshQueue;
 use super::selection::{
-    assign_ranked_preserving_fading, rank_visible_shadow_candidates_for_env,
-    rank_visible_shadow_candidates_with_hysteresis,
+    DEFAULT_MAX_DYNAMIC_LOCAL_SHADOWS, assign_ranked_preserving_fading,
+    light_includes_furniture_casters, meets_retail_shadow_intensity_cutoff,
+    rank_visible_shadow_candidates_for_env, rank_visible_shadow_candidates_with_hysteresis,
+    select_dynamic_shadow_slots,
 };
 use super::submission::ShadowWriter;
 use super::*;
@@ -129,6 +131,7 @@ struct Assignment {
     light: usize,
     tier: Option<usize>,
     selected: bool,
+    include_furniture_casters: bool,
     fade: f32,
 }
 
@@ -137,6 +140,7 @@ struct StaticShadowBase {
     spec: TargetSpec,
     light_idx: usize,
     show_furniture: bool,
+    include_furniture_casters: bool,
     light_pos: Vec3,
     light_dir: Vec3,
 }
@@ -146,6 +150,7 @@ impl StaticShadowBase {
         self.spec == spec
             && self.light_idx == entry.light_idx
             && self.show_furniture == show_furniture
+            && self.include_furniture_casters == entry.include_furniture_casters
             && self.light_pos.abs_diff_eq(entry.light_pos, 1e-5)
             && self.light_dir.abs_diff_eq(entry.light_dir, 1e-5)
     }
@@ -169,6 +174,11 @@ impl TargetSpec {
     }
 
     fn for_light(light: &SceneLight, tier: Option<usize>) -> Self {
+        let single_size = if tier.is_some() {
+            SINGLE_FACE_PRIMARY_SIZE
+        } else {
+            SINGLE_FACE_SECONDARY_SIZE
+        };
         match light.shape {
             SceneLightShape::Point | SceneLightShape::Line => Self(
                 BakedShadowKind::Omni,
@@ -178,8 +188,8 @@ impl TargetSpec {
                     OMNI_ATLAS_SECONDARY_SIZE
                 },
             ),
-            SceneLightShape::Spot => Self(BakedShadowKind::Spot, SPOT_SHADOW_SIZE),
-            SceneLightShape::Flat => Self(BakedShadowKind::Plane, PLANE_SHADOW_SIZE),
+            SceneLightShape::Spot => Self(BakedShadowKind::Spot, single_size),
+            SceneLightShape::Flat => Self(BakedShadowKind::Plane, single_size),
         }
     }
 }
@@ -299,6 +309,7 @@ impl OmniShadowBank {
             if scene.lights.get(a.light).is_some_and(|l| {
                 l.visible
                     && l.bg_shadow_enabled
+                    && meets_retail_shadow_intensity_cutoff(l)
                     && (!l.from_furniture || scene.show_furniture)
                     && !is_dormant_window_light(l, scene.env)
             }) {
@@ -417,6 +428,11 @@ impl OmniShadowBank {
     }
 
     fn assign(&mut self, scene: &ShadowScene<'_>, first: bool, full: bool, plane_due: bool) {
+        let dynamic_mask = select_dynamic_shadow_slots(
+            &self.layout,
+            scene.lights,
+            DEFAULT_MAX_DYNAMIC_LOCAL_SHADOWS,
+        );
         // Keep physical slots stable across rank changes. Only the top-four channel follows the rank.
         for (i, target) in self.layout.into_iter().enumerate() {
             let active = target.is_some();
@@ -429,6 +445,10 @@ impl OmniShadowBank {
                     Assignment {
                         tier: (rank < 4).then_some(rank),
                         selected: true,
+                        include_furniture_casters: light_includes_furniture_casters(
+                            &scene.lights[light],
+                            dynamic_mask[i],
+                        ),
                         ..old
                     }
                 }
@@ -441,6 +461,10 @@ impl OmniShadowBank {
                         light,
                         tier: (rank < 4).then_some(rank),
                         selected: true,
+                        include_furniture_casters: light_includes_furniture_casters(
+                            &scene.lights[light],
+                            dynamic_mask[i],
+                        ),
                         fade: if first { 0.0 } else { 1.0 },
                     }
                 }
@@ -455,6 +479,7 @@ impl OmniShadowBank {
                 a.fade = step_shadow_fade(a.fade, false, scene.dt);
                 if a.fade >= 1.0
                     || !l.visible
+                    || !meets_retail_shadow_intensity_cutoff(l)
                     || (l.from_furniture && !scene.show_furniture)
                     || is_dormant_window_light(l, scene.env)
                 {
@@ -470,7 +495,10 @@ impl OmniShadowBank {
                 .as_ref()
                 .is_some_and(|entry| entry.light_idx == a.light);
             let matches = self.slots[i].ready.as_ref().is_some_and(|entry| {
-                entry.light_idx == a.light && (!active || spec == TargetSpec::of(entry))
+                entry.light_idx == a.light
+                    && (!active
+                        || (spec == TargetSpec::of(entry)
+                            && entry.include_furniture_casters == a.include_furniture_casters))
             });
             if active {
                 let full_rebuild = !matches
@@ -585,6 +613,7 @@ impl OmniShadowBank {
             }
         };
         entry.fade = a.fade;
+        entry.include_furniture_casters = a.include_furniture_casters;
 
         // A partially overwritten target remains private on error. The queue keeps its revision for retry.
         let use_static_cache = pass.supports_static_base()
@@ -610,6 +639,7 @@ impl OmniShadowBank {
                     spec,
                     light_idx: entry.light_idx,
                     show_furniture: scene.show_furniture,
+                    include_furniture_casters: entry.include_furniture_casters,
                     light_pos: entry.light_pos,
                     light_dir: entry.light_dir,
                 });

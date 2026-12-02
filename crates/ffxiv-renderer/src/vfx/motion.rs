@@ -72,6 +72,56 @@ pub(crate) fn quad_basis(
     }
 }
 
+/// Evaluates retail `Smpl` world position and full quad extents `(center, sx, sy)`
+/// applying `Ptcl`'s local transform (`Pos`/`Rot`/`Scl`, `bBnP` at `0x1403FB552`)
+/// and `bSnP` scale inheritance (`0x1403FB02E`, `0x1403FCA89`, `0x1403B1580`).
+pub(crate) fn eval_smpl_quad_placement(
+    desc: &AvfxParticleDesc,
+    smpl: &crate::assets::avfx::AvfxSimpleParticle,
+    emit_world: Mat4,
+    inst_scale: [f32; 2],
+    ptcl_frame: f32,
+    p: &SimulatedParticle,
+) -> (Vec3, f32, f32) {
+    let ptcl_off = eval_ptcl_pos_offset(desc, ptcl_frame);
+    let ptcl_rot = Vec3::new(
+        desc.rot_curves[0].eval(ptcl_frame, 0.0),
+        desc.rot_curves[1].eval(ptcl_frame, 0.0),
+        desc.rot_curves[2].eval(ptcl_frame, 0.0),
+    );
+    let ptcl_scl = Vec3::new(
+        desc.scl_curves[0]
+            .eval(ptcl_frame, 1.0)
+            .abs()
+            .clamp(0.01, 10.0),
+        desc.scl_curves[1]
+            .eval(ptcl_frame, 1.0)
+            .abs()
+            .clamp(0.01, 10.0),
+        desc.scl_curves[2]
+            .eval(ptcl_frame, 1.0)
+            .abs()
+            .clamp(0.01, 10.0),
+    );
+    let ptcl_mat = Mat4::from_translation(ptcl_off)
+        * Mat4::from_euler(EulerRot::YXZ, ptcl_rot.y, ptcl_rot.x, ptcl_rot.z)
+        * Mat4::from_scale(ptcl_scl);
+    let center = (emit_world * ptcl_mat).transform_point3(p.pos_local);
+    let frac = (p.age_sec / p.life_sec.max(0.05)).clamp(0.0, 1.0);
+    let bs = smpl.eval_scale(frac);
+    // Retail `0x1403FB02E` (`bSnP!=0`): extracts full `emit_world * ptcl_mat` scale.
+    // Retail `0x1403FCA89` (`bSnP==0`): uses parent (`[rcx+0x200]->vt+0x38`) scale only,
+    // excluding `Ptcl.Scl` so spawning-volume squash does not distort particle quad aspect.
+    let (parent_sx, parent_sy) = if smpl.scale_on_parent {
+        (inst_scale[0] * ptcl_scl.x, inst_scale[1] * ptcl_scl.y)
+    } else {
+        (inst_scale[0], inst_scale[1])
+    };
+    let sx = (bs[0] * 2.0 * parent_sx * p.scale_mul).clamp(0.005, 10.0);
+    let sy = (bs[1] * 2.0 * parent_sy * p.scale_mul_y).clamp(0.005, 10.0);
+    (center, sx, sy)
+}
+
 pub(super) fn eval_sim_particle_quad(
     em: &VfxQuadEmitter,
     p: &SimulatedParticle,
@@ -79,24 +129,28 @@ pub(super) fn eval_sim_particle_quad(
     cam: &QuadCameraBasis,
 ) -> (f32, f32, Vec3, Vec3, Vec3, f32, f32, f32) {
     let frac = (p.age_sec / p.life_sec.max(0.05)).clamp(0.0, 1.0);
-    let (p_frame, p_fade, base_sx, base_sy) = if let Some(smpl) = &em.desc.simple {
+    let (p_frame, p_fade, center, sx, sy) = if let Some(smpl) = &em.desc.simple {
         let lf = smpl.life_frames.max(2.0);
-        let bs = smpl.eval_scale(frac);
-        (frac * lf, 1.0, bs[0] * 2.0, bs[1] * 2.0)
+        let (center, sx, sy) = eval_smpl_quad_placement(
+            &em.desc,
+            smpl,
+            emit_world,
+            [em.inst_scale_x, em.inst_scale_y],
+            em.pool.emitter_age_frames,
+            p,
+        );
+        (frac * lf, 1.0, center, sx, sy)
     } else {
         let pf = p.authored_frame(&em.desc);
-        (
-            pf,
-            1.0,
-            em.desc.scl_curves[0].eval(pf, em.desc.scale[0]).abs(),
-            em.desc.scl_curves[1].eval(pf, em.desc.scale[1]).abs(),
-        )
+        let base_sx = em.desc.scl_curves[0].eval(pf, em.desc.scale[0]).abs();
+        let base_sy = em.desc.scl_curves[1].eval(pf, em.desc.scale[1]).abs();
+        let ptcl_off = eval_ptcl_pos_offset(&em.desc, pf);
+        let local = p.pos_local + ptcl_off;
+        let center = (emit_world * Vec4::new(local.x, local.y, local.z, 1.0)).truncate();
+        let sx = (base_sx * em.inst_scale_x * p.scale_mul).clamp(0.02, 10.0);
+        let sy = (base_sy * em.inst_scale_y * p.scale_mul_y).clamp(0.02, 10.0);
+        (pf, 1.0, center, sx, sy)
     };
-    let ptcl_off = eval_ptcl_pos_offset(&em.desc, p_frame);
-    let local = p.pos_local + ptcl_off;
-    let center = (emit_world * Vec4::new(local.x, local.y, local.z, 1.0)).truncate();
-    let sx = (base_sx * em.inst_scale_x * p.scale_mul).clamp(0.02, 10.0);
-    let sy = (base_sy * em.inst_scale_y * p.scale_mul).clamp(0.02, 10.0);
     let mut spin_z = 0.0f32;
     let (right, up) = match em.desc.kind {
         AvfxParticleKind::Quad => {

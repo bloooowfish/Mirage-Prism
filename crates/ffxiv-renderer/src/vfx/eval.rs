@@ -326,5 +326,81 @@ pub(super) fn append_model_draws(
     }
 }
 
+/// Evaluates retail `Data.Moph` (`0x1403F04D3..0x1403F0553`):
+/// returns adjacent target indices `(idx_a, idx_b)` and blend weight `w` in `[0, 1]`.
+pub(crate) fn eval_morph_segment(
+    curve: &crate::assets::avfx::AvfxCurve1,
+    target_count: usize,
+    frame: f32,
+) -> (usize, usize, f32) {
+    if target_count < 2 {
+        return (0, 0, 0.0);
+    }
+    let val = curve.eval(frame, 0.0);
+    let max_seg = (target_count - 2) as isize;
+    let seg = (val.floor() as isize).clamp(0, max_seg) as usize;
+    let weight = (val - seg as f32).clamp(0.0, 1.0);
+    (seg, seg + 1, weight)
+}
+
+fn blend_f16_quad(a: &[u8], b: &[u8], inv: f32, w: f32, out: &mut Vec<u8>) {
+    for k in 0..4 {
+        let fa = half::f16::from_le_bytes([a[k * 2], a[k * 2 + 1]]).to_f32();
+        let fb = half::f16::from_le_bytes([b[k * 2], b[k * 2 + 1]]).to_f32();
+        out.extend_from_slice(&half::f16::from_f32(fa * inv + fb * w).to_le_bytes());
+    }
+}
+
+/// Linearly blends two retail 36-byte `VDrw` vertex streams into `out`:
+/// `POSITION0` (`4xf16`), `NORMAL0` (`4xu8` UNORM, XYZ re-normalized), `TANGENT0` (`4xu8`),
+/// `COLOR0` (`4xu8`), `TEXCOORD0` (`4xf16`), and `TEXCOORD1` (`4xf16`).
+pub(crate) fn blend_vdrw_vertices(raw_a: &[u8], raw_b: &[u8], weight: f32, out: &mut Vec<u8>) {
+    const STRIDE: usize = 36;
+    let count = raw_a.len().min(raw_b.len()) / STRIDE;
+    out.clear();
+    out.reserve(count * STRIDE);
+    let w = weight.clamp(0.0, 1.0);
+    if w <= 1e-6 {
+        out.extend_from_slice(&raw_a[..count * STRIDE]);
+        return;
+    }
+    if w >= 1.0 - 1e-6 {
+        out.extend_from_slice(&raw_b[..count * STRIDE]);
+        return;
+    }
+    let inv = 1.0 - w;
+    let lerp_u8 = |a: u8, b: u8| -> u8 {
+        (f32::from(a) * inv + f32::from(b) * w)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    for i in 0..count {
+        let o = i * STRIDE;
+        let va = &raw_a[o..o + STRIDE];
+        let vb = &raw_b[o..o + STRIDE];
+        blend_f16_quad(&va[0..8], &vb[0..8], inv, w, out);
+        let na = Vec3::new(
+            f32::from(va[8]) - 127.5,
+            f32::from(va[9]) - 127.5,
+            f32::from(va[10]) - 127.5,
+        );
+        let nb = Vec3::new(
+            f32::from(vb[8]) - 127.5,
+            f32::from(vb[9]) - 127.5,
+            f32::from(vb[10]) - 127.5,
+        );
+        let n = (na * inv + nb * w).normalize_or(Vec3::Y);
+        out.push(((n.x * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8);
+        out.push(((n.y * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8);
+        out.push(((n.z * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8);
+        out.push(lerp_u8(va[11], vb[11]));
+        for k in 12..20 {
+            out.push(lerp_u8(va[k], vb[k]));
+        }
+        blend_f16_quad(&va[20..28], &vb[20..28], inv, w, out);
+        blend_f16_quad(&va[28..36], &vb[28..36], inv, w, out);
+    }
+}
+
 #[cfg(test)]
 mod tests;

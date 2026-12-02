@@ -38,7 +38,7 @@ pub fn pack_apricot_document_params(
             w.max(1.0),
             h.max(1.0),
             1.0 / w.max(1.0),
-            soft_range.max(0.05),
+            soft_range.max(0.01),
         ],
         [w.max(1.0), h.max(1.0), 0.0, 0.0],
         modulate_rgba,

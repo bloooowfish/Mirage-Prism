@@ -358,9 +358,8 @@ fn assemble_cube_views(
     };
     let mut cubes = vec![primary_cube.clone()];
     cubes.extend(valid.map(|(_, cube)| cube));
-    if cubes.len() == 1 {
-        return Ok((primary_array, primary_cube, plan));
-    }
+    // Retail `sub_1404596D0` always runs `CopyEnvLocation.shcd` into the 128x128 8-mip
+    // RGBA16F TextureCubeArray whenever `cube_count >= 1` (including single-probe zones).
     match pack_cube_array(device, ctx, assets, linear_clamp, &cubes) {
         Ok(array) => Ok((array, primary_cube, plan)),
         Err(err) => {

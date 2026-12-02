@@ -143,17 +143,34 @@ fn env_slices_load_real_probe_in_either_order_and_sample_mixed_array() -> Result
             load_multi_cubemap_array_srv(&dev, &ctx, &mut assets, &sampler, &paths)?;
         assert!(plan.has_cubemap());
         assert_eq!((plan.physical(0), plan.physical(1)), (0, 0));
-        // SAFETY: both returned SRVs must retain the actual singleton TEX texture.
+        // SAFETY: the packed array SRV wraps the 128x128 8-mip RGBA16F CopyEnvLocation target,
+        // while `cube` retains the original 256x256 BC7 primary probe.
         unsafe {
             let texture: ID3D11Texture2D = array.GetResource()?.cast()?;
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             texture.GetDesc(&mut desc);
             assert_eq!(
-                (desc.Width, desc.Height, desc.ArraySize, desc.Format),
-                (256, 256, 6, DXGI_FORMAT_BC7_UNORM)
+                (
+                    desc.Width,
+                    desc.Height,
+                    desc.MipLevels,
+                    desc.ArraySize,
+                    desc.Format
+                ),
+                (128, 128, 8, 6, DXGI_FORMAT_R16G16B16A16_FLOAT)
             );
             let second: ID3D11Texture2D = cube.GetResource()?.cast()?;
-            assert_eq!(texture.as_raw(), second.as_raw());
+            let mut cube_desc = D3D11_TEXTURE2D_DESC::default();
+            second.GetDesc(&mut cube_desc);
+            assert_eq!(
+                (
+                    cube_desc.Width,
+                    cube_desc.Height,
+                    cube_desc.ArraySize,
+                    cube_desc.Format
+                ),
+                (256, 256, 6, DXGI_FORMAT_BC7_UNORM)
+            );
         }
     }
     let red = [1., 0., 0., 1.];

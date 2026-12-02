@@ -164,25 +164,25 @@ pub(super) fn push_shape_quad(
     out.extend_from_slice(&[a, b, c, a, c, d]);
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "remediation: group the existing per-shape geometry inputs"
-)]
+pub(super) struct PowderQuad {
+    pub(super) center: Vec3,
+    pub(super) spin_z: f32,
+    pub(super) size: [f32; 2],
+    pub(super) col_sqrt: [f32; 4],
+    pub(super) flip_u: bool,
+}
+
 pub(super) fn push_powder_quad(
     out: &mut Vec<ApricotPowderVertex>,
     desc: &AvfxParticleDesc,
     frame: f32,
-    center: Vec3,
-    spin_z: f32,
-    sx: f32,
-    sy: f32,
-    col_sqrt: [f32; 4],
+    quad: PowderQuad,
 ) {
-    let hx = sx * 0.5;
-    let hy = sy * 0.5;
-    let vcol = to_int4_scaled(col_sqrt);
-    let wc = center.to_array();
-    let rot_xyz = [0.0, 0.0, spin_z];
+    let hx = quad.size[0] * 0.5;
+    let hy = quad.size[1] * 0.5;
+    let vcol = to_int4_scaled(quad.col_sqrt);
+    let wc = quad.center.to_array();
+    let rot_xyz = [0.0, 0.0, quad.spin_z];
     let mk_v = |lx: f32, ly: f32, du: f32, dv: f32| ApricotPowderVertex {
         local_pos: [lx, ly, desc.depth_offset],
         rot_xyz,
@@ -200,10 +200,20 @@ pub(super) fn push_powder_quad(
         }
         return;
     }
-    let v0 = mk_v(-hx, -hy, -0.5, 0.5);
-    let v1 = mk_v(hx, -hy, 0.5, 0.5);
-    let v2 = mk_v(hx, hy, 0.5, -0.5);
-    let v3 = mk_v(-hx, hy, -0.5, -0.5);
+    let [pvtx, pvty] = desc.simple.as_ref().map_or([0.0, 0.0], |s| s.pivot);
+    let x0 = hx * (pvtx - 1.0);
+    let x1 = hx * (pvtx + 1.0);
+    let y0 = hy * (pvty - 1.0);
+    let y1 = hy * (pvty + 1.0);
+    let (u0, u1) = if quad.flip_u {
+        (0.5, -0.5)
+    } else {
+        (-0.5, 0.5)
+    };
+    let v0 = mk_v(x0, y0, u0, 0.5);
+    let v1 = mk_v(x1, y0, u1, 0.5);
+    let v2 = mk_v(x1, y1, u1, -0.5);
+    let v3 = mk_v(x0, y1, u0, -0.5);
     out.extend_from_slice(&[v0, v1, v2, v0, v2, v3]);
 }
 

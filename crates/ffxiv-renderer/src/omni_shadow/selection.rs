@@ -6,7 +6,27 @@ use super::{
 use crate::assets::env::EvaluatedEnv;
 use crate::scene::{SceneLight, SceneLightShape};
 
-/// Computes signed distance from camera to a light's bounding volume for retail `ShadowManager` sorting.
+/// Retail `ShadowManager` (`0x14025E571`, `GetConfigOption(141)` = `ShadowLightValidType`:
+/// `0->8, 1->14, 2->20`): maximum number of local shadow slots active in the dynamic shadow
+/// mask (`SM+0x80`) at High/Maximum preset (`2 -> 20`).
+pub const DEFAULT_MAX_DYNAMIC_LOCAL_SHADOWS: usize = 20;
+
+/// Retail `Light.RegisterWithRenderer` (`0x14026b1f0:29`):
+/// lights enter `ShadowManager+552` only when `max(R, G, B) * intensity > 0.3`.
+const RETAIL_SHADOW_INTENSITY_CUTOFF: f32 = 0.3;
+
+/// Returns whether a light meets retail `Light.RegisterWithRenderer` (`0x14026b1f0:29`)
+/// intensity cutoff (`max(R, G, B) * intensity > 0.3`, equivalent to `max(color_linear) > 0.09`).
+pub fn meets_retail_shadow_intensity_cutoff(l: &SceneLight) -> bool {
+    let max_sq = l.color_linear[0]
+        .max(l.color_linear[1])
+        .max(l.color_linear[2]);
+    max_sq.is_finite() && max_sq > RETAIL_SHADOW_INTENSITY_CUTOFF * RETAIL_SHADOW_INTENSITY_CUTOFF
+}
+
+/// Computes distance from camera to a light's bounding volume for retail `ShadowManager` sorting.
+/// `Flat` (Plane) uses retail `sub_1402BFE10` unsigned box distance (`>= 0.0`);
+/// `Point`/`Spot`/`Line` retain signed distance to preserve continuous bisector ranking.
 pub fn light_signed_distance(l: &SceneLight, cam_pos: Vec3) -> f32 {
     match l.shape {
         SceneLightShape::Point | SceneLightShape::Spot => {
@@ -27,19 +47,55 @@ pub fn light_signed_distance(l: &SceneLight, cam_pos: Vec3) -> f32 {
             let px = l.world.x_axis.truncate().normalize_or(Vec3::X);
             let py = l.world.y_axis.truncate().normalize_or(Vec3::Y);
             let pz = l.world.z_axis.truncate().normalize_or(Vec3::Z);
-            let hx = 0.5 * l.plane_extents[0].max(0.01);
-            let hy = 0.5 * l.plane_extents[1].max(0.01);
-            let hz = 0.5 * l.effective_range.max(0.1);
-            let center = l.position + pz * hz;
+            // Retail `0x1402C0280`: unsigned distance to OBB of extents
+            // `(diag + 2*margin, diag + 2*margin, diag + far_z)` shifted `-diag` along local Z.
+            let margin = (l.spot_cone_falloff_deg / 50.0).max(0.0001);
+            let sx = l.plane_extents[0].max(0.01);
+            let sy = l.plane_extents[1].max(0.01);
+            let diag = (sx + 2.0 * margin).hypot(sy + 2.0 * margin);
+            let far_z = l.effective_range.min(l.clip_bounds.max.z).max(0.1);
+            let hx = 0.5 * diag + margin;
+            let hy = hx;
+            let hz = 0.5 * (diag + far_z);
+            let center = l.position + pz * (0.5 * (far_z - diag));
             let d = cam_pos - center;
             let lx = d.dot(px).abs() - hx;
             let ly = d.dot(py).abs() - hy;
             let lz = d.dot(pz).abs() - hz;
-            let outside = Vec3::new(lx.max(0.0), ly.max(0.0), lz.max(0.0)).length();
-            let inside = lx.max(ly).max(lz).min(0.0);
-            outside + inside
+            Vec3::new(lx.max(0.0), ly.max(0.0), lz.max(0.0)).length()
         }
     }
+}
+
+/// Retail `ShadowManager::UpdateShadows` (`0x1402BC870`): selects up to `max_dynamic` (`8 / 14 / 20`)
+/// nearest ranked slots whose lights have `char_shadow_enabled` (`flags & 0x04`) for `SM+128`.
+pub fn select_dynamic_shadow_slots(
+    layout: &[Option<(usize, usize)>; MAX_OMNI_SHADOWS],
+    lights: &[SceneLight],
+    max_dynamic: usize,
+) -> [bool; MAX_OMNI_SHADOWS] {
+    let mut mask = [false; MAX_OMNI_SHADOWS];
+    let mut candidates: Vec<(usize, usize)> = layout
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, entry)| {
+            let (light_idx, rank) = (*entry)?;
+            let l = lights.get(light_idx)?;
+            l.char_shadow_enabled.then_some((rank, slot))
+        })
+        .collect();
+    candidates.sort_unstable_by_key(|&(rank, slot)| (rank, slot));
+    for (_, slot) in candidates.into_iter().take(max_dynamic) {
+        mask[slot] = true;
+    }
+    mask
+}
+
+/// Retail `sub_14028C4D0:76`: lights with both `bg_shadow_enabled` and `char_shadow_enabled`
+/// (`flags & 0x0C == 0x0C`) never bake `model+563 == 1` housing furniture into the static atlas;
+/// furniture casters render only while the slot is active in the `SM+128` dynamic mask.
+pub fn light_includes_furniture_casters(l: &SceneLight, in_dynamic_mask: bool) -> bool {
+    !(l.bg_shadow_enabled && l.char_shadow_enabled) || in_dynamic_mask
 }
 
 /// Distance hysteresis (meters) applied to previous active/Tier-0 owners during continuous camera
@@ -94,6 +150,7 @@ pub(super) fn rank_visible_shadow_candidates_with_hysteresis(
         .filter_map(|(idx, l)| {
             if !l.visible
                 || !l.bg_shadow_enabled
+                || !meets_retail_shadow_intensity_cutoff(l)
                 || (l.from_furniture && !show_furniture)
                 || env.is_some_and(|e| is_dormant_window_light(l, e))
             {
@@ -232,6 +289,7 @@ mod tests {
             flat_skew_rad: [0.0; 2],
             specular_enabled: false,
             bg_shadow_enabled: true,
+            char_shadow_enabled: true,
             from_furniture: false,
             owner_furniture_id: None,
             owner: crate::scene::OwnerTag::WORLD,

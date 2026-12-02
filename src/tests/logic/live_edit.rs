@@ -68,6 +68,7 @@ fn sample_point_light(pos: Vec3, range: f32, owner_furniture_id: Option<u32>) ->
         flat_skew_rad: [0.0; 2],
         specular_enabled: true,
         bg_shadow_enabled: true,
+        char_shadow_enabled: true,
         from_furniture: owner_furniture_id.is_some(),
         owner_furniture_id,
         owner: OwnerTag::WORLD,

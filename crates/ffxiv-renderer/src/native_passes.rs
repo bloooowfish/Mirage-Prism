@@ -14,6 +14,22 @@ use crate::assets::GameAssets;
 use crate::renderer::gpu_cache::create_immutable_buffer;
 use crate::renderer::shaders::ShaderCache;
 
+/// Retail `ShadowSoftness` (`0xA89D89F0`) 9-tap rotated Poisson-disk PCF (`0x99153FF0`)
+/// pixel shader indices (`[Linear, Quadratic, Cubic]`), matching retail `sub_1402C6A10:169`
+/// and `0x1402C7439` (`1.5 / size` UV inset).
+pub(crate) const POINT_SHADOW_PS_INDICES: [u32; 3] = [266, 271, 276];
+pub(crate) const POINT_SHADOW_NOAO_PS_INDICES: [u32; 3] = [263, 268, 273];
+pub(crate) const SPOT_SHADOW_PS_INDICES: [u32; 3] = [548, 553, 558];
+pub(crate) const SPOT_SHADOW_NOAO_PS_INDICES: [u32; 3] = [545, 550, 555];
+pub(crate) const SPOT_HARD_SHADOW_PS_INDICES: [u32; 3] = [533, 538, 543];
+pub(crate) const SPOT_HARD_SHADOW_NOAO_PS_INDICES: [u32; 3] = [530, 535, 540];
+pub(crate) const PLANE_SHADOW_PS_INDICES: [u32; 3] = [147, 152, 157];
+pub(crate) const PLANE_SHADOW_NOAO_PS_INDICES: [u32; 3] = [144, 149, 154];
+pub(crate) const PLANE_SHADOW_GOBO_PS_INDICES: [u32; 3] = [198, 203, 208];
+pub(crate) const PLANE_SHADOW_GOBO_NOAO_PS_INDICES: [u32; 3] = [195, 200, 205];
+pub(crate) const LINE_SHADOW_PS_INDICES: [u32; 3] = [121, 126, 131];
+pub(crate) const LINE_SHADOW_NOAO_PS_INDICES: [u32; 3] = [118, 123, 128];
+
 pub(super) struct NativePasses {
     pub quad_vb: ID3D11Buffer,
     pub quad_ib: ID3D11Buffer,
@@ -307,6 +323,15 @@ pub(super) fn create_native_passes(
     ];
     let dir_layout = create_pos3_layout(&dir_vs_bc)?;
 
+    let load_ps3 =
+        |shaders: &mut ShaderCache, shpk: &str, idx: [u32; 3]| -> Result<[ID3D11PixelShader; 3]> {
+            Ok([
+                shaders.get_or_create_ps(device, shpk, idx[0])?,
+                shaders.get_or_create_ps(device, shpk, idx[1])?,
+                shaders.get_or_create_ps(device, shpk, idx[2])?,
+            ])
+        };
+
     shaders.load_shpk(assets, "pointlighting.shpk")?;
     let point_vs_bc = shaders
         .get_shpk("pointlighting.shpk")
@@ -322,21 +347,21 @@ pub(super) fn create_native_passes(
         .clone();
     let point_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/pointlighting.shpk", 0)?;
     let point_vol_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/pointlighting.shpk", 2)?;
-    let point_ps = [
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/pointlighting.shpk", 242)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/pointlighting.shpk", 249)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/pointlighting.shpk", 256)?,
-    ];
-    let point_shadow_ps = [
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/pointlighting.shpk", 247)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/pointlighting.shpk", 254)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/pointlighting.shpk", 261)?,
-    ];
-    let point_shadow_noao_ps = [
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/pointlighting.shpk", 243)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/pointlighting.shpk", 250)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/pointlighting.shpk", 257)?,
-    ];
+    let point_ps = load_ps3(
+        shaders,
+        "shader/sm5/shpk/pointlighting.shpk",
+        [242, 249, 256],
+    )?;
+    let point_shadow_ps = load_ps3(
+        shaders,
+        "shader/sm5/shpk/pointlighting.shpk",
+        POINT_SHADOW_PS_INDICES,
+    )?;
+    let point_shadow_noao_ps = load_ps3(
+        shaders,
+        "shader/sm5/shpk/pointlighting.shpk",
+        POINT_SHADOW_NOAO_PS_INDICES,
+    )?;
     let point_layout = create_pos3_layout(&point_vs_bc)?;
     let point_vol_layout = create_pos3_layout(&point_vol_vs_bc)?;
 
@@ -355,36 +380,36 @@ pub(super) fn create_native_passes(
         .clone();
     let spot_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/spotlighting.shpk", 0)?;
     let spot_vol_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/spotlighting.shpk", 2)?;
-    let spot_ps = [
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 467)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 474)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 481)?,
-    ];
-    let spot_shadow_ps = [
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 472)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 479)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 486)?,
-    ];
-    let spot_shadow_noao_ps = [
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 468)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 475)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 482)?,
-    ];
-    let spot_hard_ps = [
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 446)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 453)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 460)?,
-    ];
-    let spot_hard_shadow_ps = [
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 451)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 458)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 465)?,
-    ];
-    let spot_hard_shadow_noao_ps = [
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 447)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 454)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/spotlighting.shpk", 461)?,
-    ];
+    let spot_ps = load_ps3(
+        shaders,
+        "shader/sm5/shpk/spotlighting.shpk",
+        [467, 474, 481],
+    )?;
+    let spot_shadow_ps = load_ps3(
+        shaders,
+        "shader/sm5/shpk/spotlighting.shpk",
+        SPOT_SHADOW_PS_INDICES,
+    )?;
+    let spot_shadow_noao_ps = load_ps3(
+        shaders,
+        "shader/sm5/shpk/spotlighting.shpk",
+        SPOT_SHADOW_NOAO_PS_INDICES,
+    )?;
+    let spot_hard_ps = load_ps3(
+        shaders,
+        "shader/sm5/shpk/spotlighting.shpk",
+        [446, 453, 460],
+    )?;
+    let spot_hard_shadow_ps = load_ps3(
+        shaders,
+        "shader/sm5/shpk/spotlighting.shpk",
+        SPOT_HARD_SHADOW_PS_INDICES,
+    )?;
+    let spot_hard_shadow_noao_ps = load_ps3(
+        shaders,
+        "shader/sm5/shpk/spotlighting.shpk",
+        SPOT_HARD_SHADOW_NOAO_PS_INDICES,
+    )?;
     let spot_layout = create_pos3_layout(&spot_vs_bc)?;
     let spot_vol_layout = create_pos3_layout(&spot_vol_vs_bc)?;
 
@@ -396,36 +421,36 @@ pub(super) fn create_native_passes(
         .bytecode
         .clone();
     let plane_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/planelighting.shpk", 0)?;
-    let plane_ps = [
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 123)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 130)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 137)?,
-    ];
-    let plane_shadow_ps = [
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 128)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 135)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 142)?,
-    ];
-    let plane_shadow_noao_ps = [
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 124)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 131)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 138)?,
-    ];
-    let plane_gobo_ps = [
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 174)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 181)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 188)?,
-    ];
-    let plane_shadow_gobo_ps = [
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 179)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 186)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 193)?,
-    ];
-    let plane_shadow_gobo_noao_ps = [
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 175)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 182)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/planelighting.shpk", 189)?,
-    ];
+    let plane_ps = load_ps3(
+        shaders,
+        "shader/sm5/shpk/planelighting.shpk",
+        [123, 130, 137],
+    )?;
+    let plane_shadow_ps = load_ps3(
+        shaders,
+        "shader/sm5/shpk/planelighting.shpk",
+        PLANE_SHADOW_PS_INDICES,
+    )?;
+    let plane_shadow_noao_ps = load_ps3(
+        shaders,
+        "shader/sm5/shpk/planelighting.shpk",
+        PLANE_SHADOW_NOAO_PS_INDICES,
+    )?;
+    let plane_gobo_ps = load_ps3(
+        shaders,
+        "shader/sm5/shpk/planelighting.shpk",
+        [174, 181, 188],
+    )?;
+    let plane_shadow_gobo_ps = load_ps3(
+        shaders,
+        "shader/sm5/shpk/planelighting.shpk",
+        PLANE_SHADOW_GOBO_PS_INDICES,
+    )?;
+    let plane_shadow_gobo_noao_ps = load_ps3(
+        shaders,
+        "shader/sm5/shpk/planelighting.shpk",
+        PLANE_SHADOW_GOBO_NOAO_PS_INDICES,
+    )?;
     let plane_layout = create_pos3_layout(&plane_vs_bc)?;
 
     shaders.load_shpk(assets, "linelighting.shpk")?;
@@ -437,21 +462,17 @@ pub(super) fn create_native_passes(
         .clone();
     let line_vol_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/linelighting.shpk", 0)?;
     let line_vol_layout = create_pos3_layout(&line_vol_vs_bc)?;
-    let line_ps = [
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/linelighting.shpk", 97)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/linelighting.shpk", 104)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/linelighting.shpk", 111)?,
-    ];
-    let line_shadow_ps = [
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/linelighting.shpk", 102)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/linelighting.shpk", 109)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/linelighting.shpk", 116)?,
-    ];
-    let line_shadow_noao_ps = [
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/linelighting.shpk", 98)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/linelighting.shpk", 105)?,
-        shaders.get_or_create_ps(device, "shader/sm5/shpk/linelighting.shpk", 112)?,
-    ];
+    let line_ps = load_ps3(shaders, "shader/sm5/shpk/linelighting.shpk", [97, 104, 111])?;
+    let line_shadow_ps = load_ps3(
+        shaders,
+        "shader/sm5/shpk/linelighting.shpk",
+        LINE_SHADOW_PS_INDICES,
+    )?;
+    let line_shadow_noao_ps = load_ps3(
+        shaders,
+        "shader/sm5/shpk/linelighting.shpk",
+        LINE_SHADOW_NOAO_PS_INDICES,
+    )?;
 
     shaders.load_shpk(assets, "bg_composite.shpk")?;
     let comp_vs_bc = shaders

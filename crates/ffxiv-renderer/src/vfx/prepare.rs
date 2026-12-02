@@ -169,6 +169,8 @@ impl VfxRenderer {
             shape_verts_scratch: Vec::with_capacity(512),
             powder_ranges_scratch: Vec::with_capacity(128),
             shape_ranges_scratch: Vec::with_capacity(128),
+            morph_vb: None,
+            morph_scratch: Vec::new(),
             decal_cmd_scratch: Vec::with_capacity(64),
             decal_frame: Default::default(),
             emitter_count,

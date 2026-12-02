@@ -3,6 +3,13 @@ use glam::Mat4;
 
 use crate::renderer::camera::write_mat4_rows;
 
+/// Fullscreen triangle (`v0 = [ndc_x, ndc_y, uv_x, uv_y]`) for `WaterReflectionFirstBlur{X,Y}VS`
+/// and `WaterReflectionBlurMergeVS`, which copy `v0.xy` to `SV_Position.xy` and read sample UVs
+/// directly from `v0.zw`. Matches `native_passes::comp_vb` winding (`FrontCounterClockwise = true`).
+pub const WATER_FS_TRIANGLE_VERTS: [f32; 12] = [
+    -1.0, -1.0, 0.0, 1.0, 3.0, -1.0, 2.0, 1.0, -1.0, 3.0, 0.0, -1.0,
+];
+
 /// Packs the 80-byte (`5 * float4`) `g_ReflectionParameter` CB for `Reflection*.shcd`.
 pub fn pack_general_reflection_param(
     w: f32,
@@ -113,4 +120,49 @@ pub fn pack_water_instance_matrix(view: Mat4, world: Mat4) -> [u8; 64] {
     let mut out = [0u8; 64];
     out.copy_from_slice(cast_slice(&rows));
     out
+}
+
+#[cfg(test)]
+mod tests {
+    mod logic {
+        use super::super::{WATER_FS_TRIANGLE_VERTS, pack_water_reflection_param};
+        use bytemuck::cast_slice;
+
+        fn interp_uv(ndc_x: f32, ndc_y: f32) -> (f32, f32) {
+            let v = WATER_FS_TRIANGLE_VERTS;
+            // Barycentric coordinates on (-1,-1), (3,-1), (-1,3).
+            let b1 = (ndc_x - v[0]) / (v[4] - v[0]);
+            let b2 = (ndc_y - v[1]) / (v[9] - v[1]);
+            let b0 = 1.0 - b1 - b2;
+            let u = b0 * v[2] + b1 * v[6] + b2 * v[10];
+            let tv = b0 * v[3] + b1 * v[7] + b2 * v[11];
+            (u, tv)
+        }
+
+        #[test]
+        fn water_fs_triangle_uv_matches_ndc_corners() {
+            for ((ndc_x, ndc_y), (exp_u, exp_v)) in [
+                ((-1.0, 1.0), (0.0, 0.0)),
+                ((1.0, 1.0), (1.0, 0.0)),
+                ((-1.0, -1.0), (0.0, 1.0)),
+                ((1.0, -1.0), (1.0, 1.0)),
+                ((0.0, 0.0), (0.5, 0.5)),
+            ] {
+                let (u, v) = interp_uv(ndc_x, ndc_y);
+                assert!((u - exp_u).abs() < 1e-6, "u mismatch at ({ndc_x}, {ndc_y})");
+                assert!((v - exp_v).abs() < 1e-6, "v mismatch at ({ndc_x}, {ndc_y})");
+            }
+        }
+
+        #[test]
+        fn water_reflection_param_weights_and_mip() {
+            let bytes = pack_water_reflection_param(2560.0, 1440.0, 1280.0, 720.0, 1);
+            let f: &[f32] = cast_slice(&bytes);
+            let weight_sum: f32 = f[20..28].iter().sum();
+            assert!((weight_sum - 0.5).abs() < 1e-6);
+            assert!((f[0] - 1.0 / 1280.0).abs() < 1e-7);
+            assert!((f[1] - 1.0 / 720.0).abs() < 1e-7);
+            assert_eq!(f[32].to_bits(), 1u32);
+        }
+    }
 }

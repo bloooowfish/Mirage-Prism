@@ -4,8 +4,8 @@ use crate::renderer::vfx::native_apricot::{
 };
 use crate::renderer::vfx::submit_native::VfxFrame;
 use crate::renderer::vfx::submit_native::bindings::{
-    bind_apricot_shader_and_resources, build_apricot_request, update_apricot_common_instance_cbs,
-    update_cb,
+    bind_apricot_shader_and_resources, build_apricot_request, sync_document_spfr,
+    update_apricot_common_instance_cbs, update_cb,
 };
 use anyhow::Result;
 use glam::{Mat4, Vec3, Vec4};
@@ -56,6 +56,7 @@ impl VfxRenderer {
                 );
                 ctx.RSSetState(rs_cull_none);
             }
+            let mut last_spfr: Option<f32> = None;
             for i in 0..self.powder_ranges_scratch.len() {
                 let range = self.powder_ranges_scratch[i];
                 let em = &self.quad_emitters[range.em_idx];
@@ -65,6 +66,12 @@ impl VfxRenderer {
                     ctx.OMSetDepthStencilState(self.geometry_depth_state(pass, &em.desc), 0);
                     ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
                 }
+                sync_document_spfr(
+                    pass,
+                    &self.native_apricot,
+                    em.desc.soft_particle_fade_range,
+                    &mut last_spfr,
+                )?;
                 update_apricot_common_instance_cbs(
                     ctx,
                     &self.native_apricot,
@@ -153,6 +160,7 @@ impl VfxRenderer {
                 );
                 ctx.RSSetState(rs_cull_none);
             }
+            let mut last_spfr: Option<f32> = None;
             for i in 0..self.shape_ranges_scratch.len() {
                 let range = self.shape_ranges_scratch[i];
                 let em = &self.quad_emitters[range.em_idx];
@@ -162,6 +170,12 @@ impl VfxRenderer {
                     ctx.OMSetDepthStencilState(self.geometry_depth_state(pass, &em.desc), 0);
                     ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
                 }
+                sync_document_spfr(
+                    pass,
+                    &self.native_apricot,
+                    em.desc.soft_particle_fade_range,
+                    &mut last_spfr,
+                )?;
                 update_apricot_common_instance_cbs(
                     ctx,
                     &self.native_apricot,

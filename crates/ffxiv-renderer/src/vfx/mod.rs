@@ -15,7 +15,7 @@ mod submit_native;
 pub(crate) use live::{PreparedVfxInstances, VfxLiveIo};
 
 #[cfg(test)]
-pub(crate) use eval::compute_particle_tint_rgba;
+pub(crate) use eval::{blend_vdrw_vertices, compute_particle_tint_rgba, eval_morph_segment};
 #[cfg(test)]
 pub(crate) use material::eval_fresnel_params;
 #[cfg(test)]
@@ -85,6 +85,7 @@ struct VfxModelDraw {
     bound_radius: f32,
     is_light_model: bool,
     mesh: VfxGpuMesh,
+    morph_targets: Vec<Vec<u8>>,
     tc1_srv: ID3D11ShaderResourceView,
     extra: VfxExtraTexSrvs,
     desc: AvfxParticleDesc,
@@ -237,6 +238,8 @@ pub struct VfxRenderer {
     shape_verts_scratch: Vec<ApricotShapeVertex>,
     powder_ranges_scratch: Vec<NativeQuadRange>,
     shape_ranges_scratch: Vec<NativeQuadRange>,
+    morph_vb: Option<(ID3D11Buffer, usize)>,
+    morph_scratch: Vec<u8>,
     pub(crate) decal_cmd_scratch: Vec<NativeDecalCmd>,
     decal_frame: decal_budget::DecalFrame,
     pub emitter_count: usize,

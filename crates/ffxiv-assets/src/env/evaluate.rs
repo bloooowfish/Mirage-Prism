@@ -194,7 +194,9 @@ impl ZoneEnvironment {
 
         let (wind_dir_world, wind_strength, wind_wavelength) = self.wind(time_sec);
 
-        let (wetness_0, wetness_1) = self.wetness(time_sec);
+        let rain_key = self.rain(time_sec);
+        let (wetness_0, wetness_1) =
+            evaluate_world_wetness(self.is_indoor_housing, rain_key.density);
 
         let (lightshaft_color, _lightshaft_scale, lightshaft_present) = self.lightshaft(time_sec);
 
@@ -202,11 +204,7 @@ impl ZoneEnvironment {
             if self.is_indoor_housing {
                 (0.0, [0.78, 0.84, 0.92], 0.0, [0.95, 0.97, 1.0], 0.0, 0.0)
             } else {
-                evaluate_precipitation(
-                    self.active_weather_id,
-                    self.rain(time_sec),
-                    self.snow(time_sec),
-                )
+                evaluate_precipitation(self.active_weather_id, rain_key, self.snow(time_sec))
             };
 
         EvaluatedEnv {
@@ -344,6 +342,17 @@ impl ZoneEnvironment {
         }
         out
     }
+}
+
+/// Computes retail `g_WetnessParameter` `cb4[0].xy = [w, 1.0 - 0.5 * w]` from ENVB `idx=3`
+/// `Rain` `+0x04` density (`sub_1400848C0:46-70`, `sub_140074D90:859-997`, `sub_140278DB0:277-298`).
+/// Indoor housing always evaluates dry `(0.0, 1.0)`.
+pub fn evaluate_world_wetness(is_indoor_housing: bool, raw_rain_density: f32) -> (f32, f32) {
+    if is_indoor_housing || !raw_rain_density.is_finite() || raw_rain_density <= 0.0 {
+        return (0.0, 1.0);
+    }
+    let w = raw_rain_density.clamp(0.0, 1.0);
+    (w, 1.0 - 0.5 * w)
 }
 
 fn normalize_rain_density(raw: f32) -> f32 {

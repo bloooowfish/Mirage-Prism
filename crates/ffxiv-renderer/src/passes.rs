@@ -1,5 +1,6 @@
 use crate::renderer::frame_state::FrameInputs;
 mod vfx_dispatch;
+mod water_pass;
 
 use anyhow::{Result, anyhow};
 use glam::Mat4;
@@ -12,11 +13,9 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
 
 use super::Renderer;
-use super::batches::{draw_water_caustics_geometry, draw_water_ssr_geometry};
+use super::batches::draw_water_caustics_geometry;
 use super::d3d_helpers::{unbind_ps_srvs, update_dynamic_buffer};
-use super::params::{
-    pack_ambient_param_array_multi, pack_ambient_param_single, pack_water_parameter_dynamic,
-};
+use super::params::{pack_ambient_param_array_multi, pack_ambient_param_single};
 use super::posteffect::DOF_COC_LUT_RANGE;
 use super::profiler::ProfilePass;
 use super::types::{BatchPass, GtaoQuality, PresentParam, RenderOptions, SsrQuality};
@@ -409,22 +408,23 @@ impl Renderer {
         self.profile_begin(ProfilePass::Gtao);
         let gtao_active = options.enable_gtao && options.gtao_quality != GtaoQuality::Off;
         let active_occlusion_srv = if gtao_active {
-            self.gtao.dispatch(
-                &self.gpu.ctx,
+            let params = crate::gtao::GtaoDispatchParams {
                 camera,
-                &self.scratch.cb_camera,
-                &self.gpu.targets.depth_copy_tex,
-                &self.gpu.targets.depth_copy_srv,
-                &self.gpu.targets.depth_prev_srv,
+                cb_camera: &self.scratch.cb_camera,
+                depth_copy_srv: &self.gpu.targets.depth_copy_srv,
                 has_water,
-                &self.gpu.targets.gbuf_srv[0],
-                &self.gpu.targets.gbuf_srv[3],
-                &self.states.point_clamp,
-                &self.states.linear_clamp,
-                self.history.frame_index,
-                options.enable_taa,
-                options.gtao_quality,
-            )?;
+                normal_srv: &self.gpu.targets.gbuf_srv[0],
+                gbuf3_vel_srv: &self.gpu.targets.gbuf_srv[3],
+                point_clamp: &self.states.point_clamp,
+                linear_mip0_clamp: &self.states.projected_light_sampler,
+                bs_opaque: &self.states.bs_opaque,
+                ds_disabled: &self.states.ds_disabled,
+                rs_cull_none: &self.states.raster.cull_none,
+                frame_index: self.history.frame_index,
+                enable_taa: options.enable_taa,
+                quality: options.gtao_quality,
+            };
+            self.gtao.dispatch(&self.gpu.ctx, &params)?;
             self.gtao.ao_srv().clone()
         } else {
             self.gtao.reset_history();
@@ -506,8 +506,6 @@ impl Renderer {
             sky_vis,
             elapsed_sec,
             vp,
-            w,
-            h,
             options,
             ..
         } = *frame;
@@ -516,17 +514,9 @@ impl Renderer {
             return Ok(());
         }
 
-        unbind_ps_srvs(&self.gpu.ctx);
         let neutral = [127.0 / 255.0, 127.0 / 255.0, 127.0 / 255.0, 1.0 / 255.0];
-        let water_bytes = pack_water_parameter_dynamic(
-            w,
-            h,
-            elapsed_sec,
-            options.ssr_quality != SsrQuality::Off && options.debug_mode == 1,
-            eval_env,
-            level_scale,
-        );
-        update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_water, &water_bytes)?;
+        let ssr_active = options.ssr_quality != SsrQuality::Off && options.debug_mode == 1;
+        self.update_water_frame_cbs(frame, ssr_active)?;
         let env_loc_idx = self.scene_gpu.env.select_env_location_slice(camera.pos) as u32;
         self.update_ambient_single_cb(
             view,
@@ -832,50 +822,7 @@ impl Renderer {
             )?;
 
             if has_water {
-                // SAFETY: Water SSR samples a distinct copy of the full-resolution HDR scene after the
-                // general reflection pass.
-                unsafe {
-                    self.gpu
-                        .ctx
-                        .CopyResource(&self.gpu.targets.hdr_copy_tex, &self.gpu.targets.hdr_tex);
-                }
-                self.bind_dummy_vbs();
-                let batches = &self.scene_gpu.batches;
-                let hiz_occ = &self.scene_gpu.hiz;
-                let active_indices = &mut self.scratch.active_indices_scratch;
-                let rs_back = &self.states.raster.cull_back;
-                let rs_none = &self.states.raster.cull_none;
-                self.ssr.render_water_ssr(
-                    &self.gpu.ctx,
-                    options.ssr_quality,
-                    w,
-                    h,
-                    &self.native.comp_layout,
-                    &self.native.comp_vb,
-                    &self.scratch.cb_camera,
-                    &self.gpu.targets.view_pos_srv,
-                    &self.gpu.targets.hdr_copy_srv,
-                    &self.states.point_clamp,
-                    &self.states.linear_clamp,
-                    &self.states.raster.cull_back,
-                    &self.states.bs_opaque,
-                    |ctx, cb_inst| {
-                        draw_water_ssr_geometry(
-                            ctx,
-                            cb_inst,
-                            batches,
-                            hiz_occ,
-                            active_indices,
-                            rs_back,
-                            rs_none,
-                            frustum,
-                            camera.pos,
-                            use_hiz,
-                            view,
-                            options.show_furniture,
-                        )
-                    },
-                )?;
+                self.render_water_ssr_pass(frame)?;
             }
 
             let full_vp = D3D11_VIEWPORT {
@@ -901,10 +848,7 @@ impl Renderer {
         // 7b. WATER CAUSTICS + WATER PASS (PASS_WATER outputs sqrt-HDR after internal refraction -> bs_opaque)
         self.profile_begin(ProfilePass::Water);
         if has_water {
-            unbind_ps_srvs(&self.gpu.ctx);
-            let water_bytes =
-                pack_water_parameter_dynamic(w, h, elapsed_sec, ssr_active, eval_env, level_scale);
-            update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_water, &water_bytes)?;
+            self.update_water_frame_cbs(frame, ssr_active)?;
             if options.debug_mode == 1 {
                 self.bind_dummy_vbs();
                 let batches = &self.scene_gpu.batches;

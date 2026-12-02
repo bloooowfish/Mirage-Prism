@@ -273,7 +273,7 @@ fn make_weather_test_presets() -> (
     crate::assets::env::ZoneEnvironment,
 ) {
     use crate::assets::env::{
-        AmbKeyframe, FogKey, WetnessKey, WindKey, ZoneEnvironment, ZoneWeatherPreset,
+        AmbKeyframe, FogKey, PrecipitationKey, WindKey, ZoneEnvironment, ZoneWeatherPreset,
     };
 
     let clear_preset = ZoneWeatherPreset {
@@ -293,10 +293,10 @@ fn make_weather_test_presets() -> (
         ambient_sh_g: [0.0, 0.0, 0.0, 0.6],
         ambient_sh_b: [0.0, 0.0, 0.0, 0.6],
         lighting_keys: vec![make_test_lighting_key(2.0, 1.4)],
-        wetness_keys: vec![WetnessKey {
+        rain_keys: vec![PrecipitationKey {
             time_sec: 43_200.0,
-            world_wetness_0: 0.0,
-            world_wetness_1: 0.0,
+            density: 0.0,
+            ..PrecipitationKey::default()
         }],
         wind_keys: vec![WindKey {
             time_sec: 43_200.0,
@@ -330,10 +330,10 @@ fn make_weather_test_presets() -> (
             fog_intensity_0: 0.5,
             ..FogKey::default()
         }],
-        wetness_keys: vec![WetnessKey {
+        rain_keys: vec![PrecipitationKey {
             time_sec: 43_200.0,
-            world_wetness_0: 0.85,
-            world_wetness_1: 0.5,
+            density: 0.85,
+            ..PrecipitationKey::default()
         }],
         wind_keys: vec![WindKey {
             time_sec: 43_200.0,
@@ -379,7 +379,7 @@ fn zone_environment_select_weather_switches_all_channels_and_env_spaces() {
         active_weather_slot: 0,
         active_weather_id: 1,
         lighting_keys: clear_preset.lighting_keys.clone(),
-        wetness_keys: clear_preset.wetness_keys.clone(),
+        rain_keys: clear_preset.rain_keys.clone(),
         wind_keys: clear_preset.wind_keys.clone(),
         weather_presets: vec![clear_preset, rain_preset],
         env_spaces: vec![ZoneEnvSpace {
@@ -422,6 +422,7 @@ fn zone_environment_select_weather_switches_all_channels_and_env_spaces() {
     let rain_eval = zone.evaluate(12.0);
     assert!((rain_eval.key_light_intensity - 0.6).abs() < 1e-4);
     assert!((rain_eval.wetness_0 - 0.85).abs() < 1e-4);
+    assert!((rain_eval.wetness_1 - 0.575).abs() < 1e-4);
     assert!(rain_eval.fog_enabled);
     assert!((zone.env_spaces[0].ambient_sh_r[3] - 0.2).abs() < 1e-4);
     let rain_sub = zone.evaluate_at(12.0, Vec3::ZERO);
@@ -435,8 +436,24 @@ fn zone_environment_select_weather_switches_all_channels_and_env_spaces() {
     let clear_eval = zone.evaluate(12.0);
     assert!((clear_eval.key_light_intensity - 2.0).abs() < 1e-4);
     assert!(clear_eval.wetness_0 < 1e-4);
+    assert!((clear_eval.wetness_1 - 1.0).abs() < 1e-4);
     assert!(!clear_eval.fog_enabled);
     assert!((zone.env_spaces[0].ambient_sh_r[3] - 0.8).abs() < 1e-4);
+}
+
+#[test]
+fn world_wetness_uses_rain_density_and_forces_dry_indoors() {
+    use crate::assets::env::evaluate_world_wetness;
+
+    assert_eq!(evaluate_world_wetness(true, 0.0), (0.0, 1.0));
+    assert_eq!(evaluate_world_wetness(true, 0.85), (0.0, 1.0));
+    assert_eq!(evaluate_world_wetness(false, 0.0), (0.0, 1.0));
+    assert_eq!(evaluate_world_wetness(false, -0.5), (0.0, 1.0));
+    assert_eq!(evaluate_world_wetness(false, f32::NAN), (0.0, 1.0));
+    let (w0, w1) = evaluate_world_wetness(false, 0.6);
+    assert!((w0 - 0.6).abs() < 1e-6);
+    assert!((w1 - 0.7).abs() < 1e-6);
+    assert_eq!(evaluate_world_wetness(false, 2.5), (1.0, 0.5));
 }
 
 #[test]
@@ -559,12 +576,25 @@ fn ambient_masks_are_packed_per_volume_and_global_fallback() {
 
 #[test]
 fn retail_gtao_quality_constants() {
-    use crate::renderer::{GtaoQuality, camera::Camera, gtao::gtao_frame_constants};
+    use crate::renderer::{
+        GtaoQuality,
+        camera::Camera,
+        gtao::{gtao_frame_constants, gtao_half_extent},
+    };
+    assert_eq!(gtao_half_extent(2560, 1440), (1280, 720));
+    assert_eq!(gtao_half_extent(191, 111), (95, 55));
+    assert_eq!(gtao_half_extent(1, 0), (1, 1));
+
+    let (hw, hh) = gtao_half_extent(2560, 1440);
+    let cam = Camera::default();
     for (quality, multiplier) in [(GtaoQuality::Medium, 1.5), (GtaoQuality::High, 3.0)] {
-        let cb = gtao_frame_constants(1920, 1080, &Camera::default(), 0, true, quality);
+        let cb = gtao_frame_constants(hw, hh, &cam, 0, true, quality);
         assert_eq!(cb[0], [1.0, multiplier, 0.43, 5.0]);
         assert_eq!(cb[1][2..], [3.04, 1.5]);
+        assert_eq!(cb[2], [1280.0, 720.0, 1.0 / 1280.0, 1.0 / 720.0]);
         assert_eq!(cb[4][1], 2.48);
+        assert!((cb[4][2] - cb[3][0] / 1280.0).abs() < 1e-6);
+        assert!((cb[4][3] - cb[3][1] / 720.0).abs() < 1e-6);
     }
 }
 

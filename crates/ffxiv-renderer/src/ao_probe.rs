@@ -1,5 +1,8 @@
 use super::*;
 use crate::renderer::{RenderOptions, Renderer};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BIND_CONSTANT_BUFFER, D3D11_BUFFER_DESC, D3D11_USAGE_DEFAULT,
+};
 
 impl Renderer {
     pub fn stage3_reset_ao(&mut self) {
@@ -23,14 +26,20 @@ impl Renderer {
     }
 
     pub fn stage3_bound_depth_is_wet(&self) -> Option<bool> {
-        self.gtao.bound_temporal_depth.as_ref().map(|srv| {
-            if srv == &self.gtao.targets.prev_depth_srv {
-                true
-            } else {
-                assert_eq!(srv, &self.gpu.targets.depth_prev_srv);
-                false
-            }
-        })
+        let prev_idx = 1 - self.gtao.curr_idx;
+        let (expected_hw, expected_hh) =
+            gtao_half_extent(self.gtao.targets.width, self.gtao.targets.height);
+        assert_eq!(
+            (self.gtao.targets.half_width, self.gtao.targets.half_height),
+            (expected_hw, expected_hh)
+        );
+        self.gtao
+            .bound_temporal_depth
+            .as_ref()
+            .map(|(srv, is_wet)| {
+                assert_eq!(srv, &self.gtao.targets.half_depth_srv[prev_idx]);
+                *is_wet
+            })
     }
 
     pub fn stage3_ao(
