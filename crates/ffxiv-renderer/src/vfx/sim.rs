@@ -272,16 +272,29 @@ impl EmitterPoolState {
             p.age_sec += dt;
             if !self.is_persistent {
                 if let Some(smpl) = &desc.simple {
-                    let g_vec = Vec3::from(smpl.gravity) * (VFX_AVFX_FPS * VFX_AVFX_FPS);
-                    p.vel_local += g_vec * dt;
-                    let frames_per_dt = dt * VFX_AVFX_FPS;
+                    // Retail `sub_1403F92F0` advances `Smpl` in fixed 0.1-AVFX-frame substeps
+                    // (`5` per 60Hz tick): `vel *= CA; pos += vel * 0.1;` (damping applies
+                    // per 0.1-frame substep, i.e. `CA^10` per AVFX frame).
+                    // Retail `sub_1403F99B0` adds gravity analytically without damping:
+                    // `+ 0.5 * CG * age_frames^2`. Integrating `CG * (a + 0.05) * 0.1`
+                    // across substeps telescopes identically to `0.5 * CG * age_frames^2`.
+                    const SUBSTEPS: usize = 5;
+                    const SUB_FRAMES: f32 = 0.1;
                     let damp = Vec3::new(
-                        smpl.vel_damp[0].clamp(0.5, 1.0).powf(frames_per_dt),
-                        smpl.vel_damp[1].clamp(0.5, 1.0).powf(frames_per_dt),
-                        smpl.vel_damp[2].clamp(0.5, 1.0).powf(frames_per_dt),
+                        smpl.vel_damp[0].clamp(0.0, 1.0),
+                        smpl.vel_damp[1].clamp(0.0, 1.0),
+                        smpl.vel_damp[2].clamp(0.0, 1.0),
                     );
-                    p.vel_local *= damp;
-                    p.pos_local += p.vel_local * dt;
+                    let g_per_f2 = Vec3::from(smpl.gravity);
+                    let mut age_frames = (p.age_sec - dt).max(0.0) * VFX_AVFX_FPS;
+                    let mut vel_per_frame = p.vel_local / VFX_AVFX_FPS;
+                    for _ in 0..SUBSTEPS {
+                        vel_per_frame *= damp;
+                        p.pos_local += vel_per_frame * SUB_FRAMES
+                            + g_per_f2 * ((age_frames + 0.5 * SUB_FRAMES) * SUB_FRAMES);
+                        age_frames += SUB_FRAMES;
+                    }
+                    p.vel_local = vel_per_frame * VFX_AVFX_FPS;
                     p.rot += p.ang_vel * dt;
                 } else {
                     let p_frame = p.authored_frame(desc);
@@ -479,22 +492,30 @@ impl EmitterPoolState {
         let r_dir = [self.next_unit(), self.next_unit()];
         let r_sx = self.next_unit();
         let r_sy = self.next_unit();
+        let r_rot = self.next_unit();
+        let r_ang = self.next_unit();
         let seed = self.next_u32();
-        let vert_idx = self.next_u32() as usize;
+        let spawn_order = self.next_spawn_order;
+        self.next_spawn_order = self.next_spawn_order.saturating_add(1);
+        // Retail `MODEL_INJECT` (`0x1403E5D89`) cycles `Modl[IJMN].VEmt` vertices round-robin.
+        let vert_idx = spawn_order as usize;
 
-        let (spawn_pos, dir) = sample_simple_injection(smpl, r_pos, r_dir, vert_idx);
+        let (mut spawn_pos, dir) = sample_simple_injection(smpl, r_pos, r_dir, vert_idx);
         let speed = (lo_v + (hi_v - lo_v) * r_speed) * VFX_AVFX_FPS;
         let vel = dir * speed;
-        let rot_z = self.next_unit() * smpl.rot_begin_z;
-        let ang_vel_z = (smpl.rot_add_z + smpl.rot_vel_z) * VFX_AVFX_FPS;
+        if initial_age_sec > 0.0 {
+            let init_f = initial_age_sec * VFX_AVFX_FPS;
+            spawn_pos += vel * initial_age_sec + 0.5 * Vec3::from(smpl.gravity) * (init_f * init_f);
+        }
+        // Retail `SMPL_SPAWN` (`0x1403E6A0D..0x1403E6B87`): `RIZ + [-RBZ, +RBZ]`, `RAZ + [-RVZ, +RVZ]`.
+        let rot_z = smpl.rot_init_z + (r_rot * 2.0 - 1.0) * smpl.rot_begin_z;
+        let ang_vel_z = (smpl.rot_add_z + (r_ang * 2.0 - 1.0) * smpl.rot_vel_z) * VFX_AVFX_FPS;
         let scale_mul = (sx0 + (sx1 - sx0) * r_sx).clamp(0.1, 4.0);
         let scale_mul_y = if smpl.scale_rand_link {
             scale_mul
         } else {
             (sy0 + (sy1 - sy0) * r_sy).clamp(0.1, 4.0)
         };
-        let spawn_order = self.next_spawn_order;
-        self.next_spawn_order = self.next_spawn_order.saturating_add(1);
 
         SimulatedParticle {
             age_sec: initial_age_sec,

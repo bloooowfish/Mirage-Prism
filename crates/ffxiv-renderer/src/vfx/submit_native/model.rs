@@ -1,5 +1,6 @@
 use crate::assets::avfx::AvfxParticleDesc;
-use crate::renderer::vfx::eval::NativeModelDraw;
+use crate::renderer::d3d_helpers::update_dynamic_buffer;
+use crate::renderer::vfx::eval::{NativeModelDraw, blend_vdrw_vertices, eval_morph_segment};
 use crate::renderer::vfx::motion::to_sqrt_rgb3;
 use crate::renderer::vfx::native_apricot::{
     ApricotShpkKind, pack_apricot_model_light_params, pack_apricot_model_specific,
@@ -11,8 +12,12 @@ use crate::renderer::vfx::submit_native::bindings::{
     sync_document_spfr, update_apricot_common_instance_cbs, update_cb,
 };
 use crate::renderer::vfx::{VfxModelDraw, VfxRenderer};
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use glam::{Vec3, Vec4};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BIND_VERTEX_BUFFER, D3D11_BUFFER_DESC, D3D11_CPU_ACCESS_WRITE, D3D11_USAGE_DYNAMIC,
+    ID3D11Buffer, ID3D11Device, ID3D11DeviceContext,
+};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_UINT;
 
 /// Resolves `g_PS_ModelLightParameters[0]` ambient (sqrt space) from retail root `DLST`.
@@ -73,8 +78,9 @@ impl VfxRenderer {
                     color_sqrt,
                     dist_power,
                 } = self.model_evals_scratch[i];
+                let vb = self.resolve_model_vb(device, ctx, md_idx, frame)?;
                 let md = &self.model_draws[md_idx];
-                self.bind_model_geometry(pass, md);
+                self.bind_model_geometry(pass, md, &vb);
                 sync_document_spfr(
                     pass,
                     &self.native_apricot,
@@ -271,7 +277,55 @@ impl VfxRenderer {
 }
 
 impl VfxRenderer {
-    fn bind_model_geometry(&self, pass: &VfxFrame, md: &VfxModelDraw) {
+    fn resolve_model_vb(
+        &mut self,
+        device: &ID3D11Device,
+        ctx: &ID3D11DeviceContext,
+        md_idx: usize,
+        frame: f32,
+    ) -> Result<ID3D11Buffer> {
+        let md = &self.model_draws[md_idx];
+        if md.morph_targets.len() < 2 {
+            return Ok(md.mesh.native_vb.clone());
+        }
+        let (ia, ib, weight) =
+            eval_morph_segment(&md.desc.morph_curve, md.morph_targets.len(), frame);
+        blend_vdrw_vertices(
+            &md.morph_targets[ia],
+            &md.morph_targets[ib],
+            weight,
+            &mut self.morph_scratch,
+        );
+        let needed = self.morph_scratch.len();
+        if self.morph_vb.as_ref().is_none_or(|(_, cap)| *cap < needed) {
+            let cap = needed.next_power_of_two().max(4096);
+            let desc = D3D11_BUFFER_DESC {
+                ByteWidth: cap as u32,
+                Usage: D3D11_USAGE_DYNAMIC,
+                BindFlags: D3D11_BIND_VERTEX_BUFFER.0 as u32,
+                CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+                MiscFlags: 0,
+                StructureByteStride: 0,
+            };
+            let mut buf = None;
+            // SAFETY: The dynamic vertex buffer descriptor requires no initial data and the COM output slot is live.
+            unsafe {
+                device.CreateBuffer(&desc, None, Some(&mut buf))?;
+            }
+            let buf = buf.ok_or_else(|| anyhow!("CreateBuffer (AVFX morph VB) returned null"))?;
+            self.morph_vb = Some((buf, cap));
+        }
+        let vb = self
+            .morph_vb
+            .as_ref()
+            .ok_or_else(|| anyhow!("AVFX morph VB missing"))?
+            .0
+            .clone();
+        update_dynamic_buffer(ctx, &vb, &self.morph_scratch)?;
+        Ok(vb)
+    }
+
+    fn bind_model_geometry(&self, pass: &VfxFrame, md: &VfxModelDraw, vb: &ID3D11Buffer) {
         let VfxFrame {
             ctx,
             rs_cull_front,
@@ -292,13 +346,7 @@ impl VfxRenderer {
             ctx.OMSetBlendState(bs, Some(&[0.0; 4]), 0xFFFF_FFFF);
             let stride = 36u32;
             let offset = 0u32;
-            ctx.IASetVertexBuffers(
-                0,
-                1,
-                Some(&Some(md.mesh.native_vb.clone())),
-                Some(&stride),
-                Some(&offset),
-            );
+            ctx.IASetVertexBuffers(0, 1, Some(&Some(vb.clone())), Some(&stride), Some(&offset));
             ctx.IASetIndexBuffer(&md.mesh.ib, DXGI_FORMAT_R16_UINT, 0);
         }
     }

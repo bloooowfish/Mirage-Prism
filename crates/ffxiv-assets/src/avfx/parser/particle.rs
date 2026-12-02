@@ -68,6 +68,8 @@ struct PtclBuilder {
     col_scla: AvfxCurve1,
     bri_curve: AvfxCurve1,
     model_index: Option<usize>,
+    morph_model_indices: Vec<usize>,
+    morph_curve: AvfxCurve1,
     fresnel: AvfxFresnel,
     geom: AvfxGeomData,
     uv_sets: Vec<AvfxUvSet>,
@@ -118,6 +120,8 @@ impl PtclBuilder {
             col_scla: AvfxCurve1::default(),
             bri_curve: AvfxCurve1::default(),
             model_index: None,
+            morph_model_indices: Vec::new(),
+            morph_curve: AvfxCurve1::default(),
             fresnel: AvfxFresnel::default(),
             geom: AvfxGeomData::default(),
             uv_sets: Vec::new(),
@@ -242,11 +246,30 @@ impl PtclBuilder {
         ssz: usize,
     ) -> bool {
         match tag {
-            "MdNo" | "MNO" => {
+            "MdNo" => {
+                // Retail `0x1403A2FAB`: `PrVT=5` Model `Data.MdNo` stores 1..=8 raw signed-byte
+                // model indices (`i8 >= 0`) for morph targets.
+                let slice = data.get(sps..spe).unwrap_or_default();
+                if self.prvt == 5 && (1..=8).contains(&slice.len()) {
+                    self.morph_model_indices.clear();
+                    for &b in slice {
+                        if b < 0x80 {
+                            self.morph_model_indices.push(usize::from(b));
+                        }
+                    }
+                    if let Some(&first) = self.morph_model_indices.first() {
+                        self.model_index = Some(first);
+                    }
+                } else if let Some(mi) = read_index_any(data, sps, ssz) {
+                    self.model_index = Some(mi);
+                }
+            }
+            "MNO" => {
                 if let Some(mi) = read_index_any(data, sps, ssz) {
                     self.model_index = Some(mi);
                 }
             }
+            "Moph" => self.morph_curve = parse_curve_1(data, sps, spe),
             "WUvT" => self.windmill_uv_type = read_i32_le(data, sps).unwrap_or(0),
             "bLgt" => self.lighting_enabled |= read_bool_any(data, sps, ssz).unwrap_or(false),
             "DLT" => self.dir_light_flag |= read_i32_le(data, sps).unwrap_or(0) != 0,
@@ -464,6 +487,12 @@ impl PtclBuilder {
             blend_mode: self.rmt,
             blend_kind,
             fresnel: self.fresnel,
+            morph_model_indices: self
+                .morph_model_indices
+                .into_iter()
+                .filter(|&mi| mi < ctx.model_count)
+                .collect(),
+            morph_curve: self.morph_curve,
             life_frames: self.life_frames,
             loop_end_frames,
             ptcl_gravity: self.ptcl_gravity,

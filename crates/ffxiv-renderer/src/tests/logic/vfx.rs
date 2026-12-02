@@ -596,3 +596,191 @@ fn pack_apricot_document_params_preserves_small_spfr_down_to_001() {
     );
     assert!((doc_01[0][3] - 0.01).abs() < 1e-6);
 }
+
+#[test]
+fn smpl_substep_damping_and_analytic_gravity_match_retail_arc() {
+    use crate::assets::avfx::{AvfxParticleDesc, AvfxSimpleParticle};
+    use crate::renderer::vfx::sim::EmitterPoolState;
+
+    // Retail `igene_1078f1 Ptcl[3]`: V=0.03/f straight up, CAY=0.99 per 0.1-frame substep, CGY=-0.001/f^2.
+    let smpl = AvfxSimpleParticle {
+        create_count: 1,
+        create_interval: 100.0,
+        create_new: false,
+        life_frames: 40.0,
+        vel_min: 0.03,
+        vel_max: 0.03,
+        vel_damp: [1.0, 0.99, 0.95],
+        gravity: [0.0, -0.001, 0.0],
+        inject_dir_type: 3, // +Y
+        ..Default::default()
+    };
+    let desc = AvfxParticleDesc {
+        simple: Some(smpl),
+        ..Default::default()
+    };
+    let mut pool = EmitterPoolState::new(&desc, 1, 7);
+    assert_eq!(pool.particles.len(), 1);
+    let mut peak_y = 0.0f32;
+    let mut y_at_30f = 0.0f32;
+    for tick in 1..=60 {
+        pool.step_one_tick(&desc);
+        let y = pool.particles[0].pos_local.y;
+        peak_y = peak_y.max(y);
+        if tick == 60 {
+            y_at_30f = y;
+        }
+    }
+    // Retail analytic peak is ~0.140m (old per-tick damping overshot to ~0.43m) and returns below 0 by 30f.
+    assert!(
+        (peak_y - 0.14).abs() < 0.02,
+        "expected retail Smpl arc peak near 0.14m, got {peak_y:.4}"
+    );
+    assert!(
+        y_at_30f < -0.10,
+        "expected undamped 0.5*CG*t^2 to pull particle below origin by frame 30, got {y_at_30f:.4}"
+    );
+
+    // Pure gravity (vel=0) must match exact analytic `0.5 * CG * age_frames^2`.
+    let mut g_desc = desc;
+    g_desc.simple.as_mut().unwrap().vel_min = 0.0;
+    g_desc.simple.as_mut().unwrap().vel_max = 0.0;
+    let mut g_pool = EmitterPoolState::new(&g_desc, 1, 9);
+    for _ in 0..40 {
+        g_pool.step_one_tick(&g_desc);
+    }
+    let expected_g = 0.5 * (-0.001) * 20.0 * 20.0; // 40 ticks = 20 AVFX frames
+    assert!(
+        (g_pool.particles[0].pos_local.y - expected_g).abs() < 1e-4,
+        "got {}, expected {expected_g}",
+        g_pool.particles[0].pos_local.y
+    );
+}
+
+#[test]
+fn smpl_quad_placement_honors_ptcl_scl_and_bsnp() {
+    use crate::assets::avfx::{AvfxCurve1, AvfxParticleDesc, AvfxSimpleParticle};
+    use crate::renderer::vfx::motion::eval_smpl_quad_placement;
+    use crate::renderer::vfx::sim::SimulatedParticle;
+    use glam::{Mat4, Vec3};
+    use std::collections::VecDeque;
+
+    let mut desc = AvfxParticleDesc::default();
+    desc.scl_curves[0] = AvfxCurve1 {
+        keys: vec![(0.0, 0.5)],
+        ..Default::default()
+    };
+    let mut smpl = AvfxSimpleParticle {
+        scale_begin: [0.1, 0.1],
+        scale_end: [0.1, 0.1],
+        scale_on_parent: false,
+        ..Default::default()
+    };
+    let p = SimulatedParticle {
+        age_sec: 0.25,
+        emitter_frame_at_birth: 0.0,
+        life_sec: 1.0,
+        pos_local: Vec3::new(1.0, 0.5, 0.0),
+        vel_local: Vec3::ZERO,
+        rot: Vec3::ZERO,
+        ang_vel: Vec3::ZERO,
+        scale_mul: 1.0,
+        scale_mul_y: 1.0,
+        seed: 1,
+        spawn_order: 0,
+        trail: VecDeque::new(),
+    };
+
+    // bSnP=false: Ptcl.Scl.X=0.5 narrows spawn position X, but keeps quad width at inst_scale (1.0).
+    let (center_off, sx_off, sy_off) =
+        eval_smpl_quad_placement(&desc, &smpl, Mat4::IDENTITY, [1.0, 1.0], 0.0, &p);
+    assert!((center_off.x - 0.5).abs() < 1e-5);
+    assert!((sx_off - 0.2).abs() < 1e-5);
+    assert!((sy_off - 0.2).abs() < 1e-5);
+
+    // bSnP=true: quad width inherits full `inst_scale * ptcl_scl` (0.5).
+    smpl.scale_on_parent = true;
+    let (center_on, sx_on, sy_on) =
+        eval_smpl_quad_placement(&desc, &smpl, Mat4::IDENTITY, [1.0, 1.0], 0.0, &p);
+    assert!((center_on.x - 0.5).abs() < 1e-5);
+    assert!((sx_on - 0.1).abs() < 1e-5);
+    assert!((sy_on - 0.2).abs() < 1e-5);
+}
+
+#[test]
+fn moph_segment_and_vdrw_blend_endpoints_midpoint_and_normals() {
+    use crate::assets::avfx::AvfxCurve1;
+    use crate::renderer::vfx::{blend_vdrw_vertices, eval_morph_segment};
+    use half::f16;
+
+    let curve = AvfxCurve1 {
+        keys: vec![(0.0, 0.0), (10.0, 1.0), (20.0, 2.5)],
+        ..Default::default()
+    };
+    assert_eq!(eval_morph_segment(&curve, 3, 0.0), (0, 1, 0.0));
+    let (a, b, w) = eval_morph_segment(&curve, 3, 5.0);
+    assert_eq!((a, b), (0, 1));
+    assert!((w - 0.5).abs() < 1e-5);
+    let (a2, b2, w2) = eval_morph_segment(&curve, 3, 15.0);
+    assert_eq!((a2, b2), (1, 2));
+    assert!((w2 - 0.75).abs() < 1e-5);
+    // Values beyond `target_count - 1` clamp cleanly to the last segment end.
+    assert_eq!(eval_morph_segment(&curve, 3, 20.0), (1, 2, 1.0));
+
+    let make_vert = |pos: [f32; 4], norm_u8: [u8; 4], col: [u8; 4], uv0: [f32; 4]| -> Vec<u8> {
+        let mut v = Vec::with_capacity(36);
+        for f in pos {
+            v.extend_from_slice(&f16::from_f32(f).to_le_bytes());
+        }
+        v.extend_from_slice(&norm_u8);
+        v.extend_from_slice(&[128, 128, 255, 255]); // tangent
+        v.extend_from_slice(&col);
+        for f in uv0 {
+            v.extend_from_slice(&f16::from_f32(f).to_le_bytes());
+        }
+        for f in [0.0f32; 4] {
+            v.extend_from_slice(&f16::from_f32(f).to_le_bytes());
+        }
+        v
+    };
+    let va = make_vert(
+        [0.0, 0.0, 0.0, 1.0],
+        [255, 128, 128, 255],
+        [0, 100, 200, 255],
+        [0.0, 0.0, 0.0, 0.0],
+    );
+    let vb = make_vert(
+        [2.0, 4.0, -2.0, 1.0],
+        [128, 255, 128, 255],
+        [100, 200, 100, 55],
+        [1.0, 0.5, 0.25, 0.75],
+    );
+
+    let mut out = Vec::new();
+    blend_vdrw_vertices(&va, &vb, 0.0, &mut out);
+    assert_eq!(out, va);
+    blend_vdrw_vertices(&va, &vb, 1.0, &mut out);
+    assert_eq!(out, vb);
+
+    blend_vdrw_vertices(&va, &vb, 0.5, &mut out);
+    assert_eq!(out.len(), 36);
+    let px = f16::from_le_bytes([out[0], out[1]]).to_f32();
+    let py = f16::from_le_bytes([out[2], out[3]]).to_f32();
+    let pz = f16::from_le_bytes([out[4], out[5]]).to_f32();
+    assert!((px - 1.0).abs() < 1e-2);
+    assert!((py - 2.0).abs() < 1e-2);
+    assert!((pz + 1.0).abs() < 1e-2);
+    // Midpoint normal between (+1,0,0) and (0,+1,0) must be re-normalized near (+0.707, +0.707, 0) -> ~218
+    let nx = f32::from(out[8]) / 255.0 * 2.0 - 1.0;
+    let ny = f32::from(out[9]) / 255.0 * 2.0 - 1.0;
+    let nlen = (nx * nx + ny * ny).sqrt();
+    assert!(
+        (nlen - 1.0).abs() < 0.03,
+        "normal must stay unit-length: {nlen}"
+    );
+    assert_eq!(&out[16..20], &[50, 150, 150, 155]);
+    let u0 = f16::from_le_bytes([out[20], out[21]]).to_f32();
+    let v0 = f16::from_le_bytes([out[22], out[23]]).to_f32();
+    assert!((u0 - 0.5).abs() < 1e-2);
+    assert!((v0 - 0.25).abs() < 1e-2);
+}

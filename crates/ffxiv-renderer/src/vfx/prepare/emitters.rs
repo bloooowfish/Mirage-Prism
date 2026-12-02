@@ -401,6 +401,8 @@ impl SceneEmitters {
             if let Some(Some(mesh)) = cached.meshes.get(model_index) {
                 let bound_radius = (axis_max_scale * mesh.local_radius * 2.5 + 1.5).max(1.5);
                 let pool = EmitterPoolState::new_prewarmed(desc, 1, seed);
+                let morph_targets =
+                    collect_morph_targets(cached, desc, model_index, is_light_model);
                 self.model_draws.push(VfxModelDraw {
                     owner: inst.owner,
                     local_in_owner: eff_world,
@@ -410,6 +412,7 @@ impl SceneEmitters {
                     bound_radius,
                     is_light_model,
                     mesh: mesh.clone(),
+                    morph_targets,
                     tc1_srv,
                     extra,
                     desc: desc.clone(),
@@ -553,6 +556,37 @@ impl Placement {
             world_origin,
             axis_max_scale,
         }
+    }
+}
+
+fn collect_morph_targets(
+    cached: &CachedAvfxGpu,
+    desc: &AvfxParticleDesc,
+    model_index: usize,
+    is_light_model: bool,
+) -> Vec<Vec<u8>> {
+    if is_light_model || desc.morph_model_indices.len() < 2 || desc.morph_curve.keys.is_empty() {
+        return Vec::new();
+    }
+    let expected_len = cached
+        .parsed
+        .models
+        .get(model_index)
+        .map_or(0, |m| m.raw_vdrw.len());
+    if expected_len < 36 {
+        return Vec::new();
+    }
+    let targets: Vec<Vec<u8>> = desc
+        .morph_model_indices
+        .iter()
+        .filter_map(|&mi| cached.parsed.models.get(mi))
+        .filter(|m| m.raw_vdrw.len() == expected_len)
+        .map(|m| m.raw_vdrw.clone())
+        .collect();
+    if targets.len() >= 2 {
+        targets
+    } else {
+        Vec::new()
     }
 }
 

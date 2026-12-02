@@ -80,6 +80,18 @@ fn apply_smpl_visual_tag(
         "bSRL" => {
             out.scale_rand_link = read_bool_any(data, ps, pe.saturating_sub(ps)).unwrap_or(false);
         }
+        "bBnP" => {
+            out.bind_parent = read_bool_any(data, ps, pe.saturating_sub(ps)).unwrap_or(true);
+        }
+        "bSnP" => {
+            out.scale_on_parent = read_bool_any(data, ps, pe.saturating_sub(ps)).unwrap_or(true);
+        }
+        "bRUV" => {
+            out.random_uv_flip = read_bool_any(data, ps, pe.saturating_sub(ps)).unwrap_or(false);
+        }
+        "PvtX" => out.pivot[0] = read_f32_le(data, ps).unwrap_or(0.0).clamp(-4.0, 4.0),
+        "PvtY" => out.pivot[1] = read_f32_le(data, ps).unwrap_or(0.0).clamp(-4.0, 4.0),
+        "RIZ" => out.rot_init_z = read_f32_le(data, ps).unwrap_or(0.0),
         "RBZ" => out.rot_begin_z = read_f32_le(data, ps).unwrap_or(0.0),
         "RAZ" => out.rot_add_z = read_f32_le(data, ps).unwrap_or(0.0),
         "RVZ" => out.rot_vel_z = read_f32_le(data, ps).unwrap_or(0.0),

@@ -7,7 +7,7 @@ use crate::renderer::vfx::motion::{QuadCameraBasis, eval_quad_motion, eval_sim_p
 use crate::renderer::vfx::native_apricot::{ApricotPowderVertex, ApricotShapeVertex};
 use crate::renderer::vfx::shader::MAX_QUAD_VERTS;
 use crate::renderer::vfx::shapes::{
-    emit_disc_shape_verts, emit_laser_shape_verts, emit_line_shape_verts,
+    PowderQuad, emit_disc_shape_verts, emit_laser_shape_verts, emit_line_shape_verts,
     emit_polyline_shape_verts, is_shape_emitter, push_powder_quad, push_shape_quad,
 };
 use crate::renderer::vfx::sim::SimulatedParticle;
@@ -325,16 +325,18 @@ fn append_powder(
                 verts,
                 &em.desc,
                 frame,
-                center,
-                spin_z,
-                sx,
-                sy,
-                [
-                    color_sqrt[0] * flicker,
-                    color_sqrt[1] * flicker,
-                    color_sqrt[2] * flicker,
-                    color_sqrt[3] * flicker,
-                ],
+                PowderQuad {
+                    center,
+                    spin_z,
+                    size: [sx, sy],
+                    col_sqrt: [
+                        color_sqrt[0] * flicker,
+                        color_sqrt[1] * flicker,
+                        color_sqrt[2] * flicker,
+                        color_sqrt[3] * flicker,
+                    ],
+                    flip_u: false,
+                },
             );
         }
     } else {
@@ -344,6 +346,7 @@ fn append_powder(
             cam_up,
             cam_true_up,
         };
+        let random_uv_flip = em.desc.simple.as_ref().is_some_and(|s| s.random_uv_flip);
         for p in &em.pool.particles {
             let (p_frame, p_fade, center, _r, _u, spin_z, sx, sy) =
                 eval_sim_particle_quad(em, p, emit_world, &cam);
@@ -360,7 +363,18 @@ fn append_powder(
             if p_col[3] <= 0.005 {
                 continue;
             }
-            push_powder_quad(verts, &em.desc, p_frame, center, spin_z, sx, sy, p_col);
+            push_powder_quad(
+                verts,
+                &em.desc,
+                p_frame,
+                PowderQuad {
+                    center,
+                    spin_z,
+                    size: [sx, sy],
+                    col_sqrt: p_col,
+                    flip_u: random_uv_flip && (p.seed & 1) != 0,
+                },
+            );
         }
     }
     let vert_count = verts.len() as u32 - start_vert;

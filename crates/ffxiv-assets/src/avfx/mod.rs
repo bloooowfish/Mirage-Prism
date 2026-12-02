@@ -374,6 +374,15 @@ pub struct AvfxSimpleParticle {
     pub scale_rand_y: [f32; 2],
     /// `bSRL`: link Y random scale multiplier to X random scale multiplier.
     pub scale_rand_link: bool,
+    /// `bBnP`: bind simple-particle positions to parent (`Ptcl`) world transform.
+    pub bind_parent: bool,
+    /// `bSnP`: inherit parent world scale instead of applying only `Ptcl.Scl`.
+    pub scale_on_parent: bool,
+    /// `bRUV`: randomly mirror U horizontally per particle.
+    pub random_uv_flip: bool,
+    /// `PvtX`/`PvtY`: quad pivot offset in half-extent units (`0.0` = centered).
+    pub pivot: [f32; 2],
+    pub rot_init_z: f32,
     pub rot_begin_z: f32,
     pub rot_add_z: f32,
     pub rot_vel_z: f32,
@@ -410,6 +419,11 @@ impl Default for AvfxSimpleParticle {
             scale_rand_x: [1.0, 1.0],
             scale_rand_y: [1.0, 1.0],
             scale_rand_link: false,
+            bind_parent: true,
+            scale_on_parent: true,
+            random_uv_flip: false,
+            pivot: [0.0, 0.0],
+            rot_init_z: 0.0,
             rot_begin_z: 0.0,
             rot_add_z: 0.0,
             rot_vel_z: 0.0,
@@ -577,6 +591,10 @@ pub struct AvfxParticleDesc {
     pub blend_mode: i32,
     pub blend_kind: AvfxBlendMode,
     pub fresnel: AvfxFresnel,
+    /// `Data.MdNo` multi-target model indices for `PrVT=5` mesh morphing (`0x1403A2FAB`).
+    pub morph_model_indices: Vec<usize>,
+    /// `Data.Moph` morph-target interpolation curve (`0x1403F04D3..0x1403F0553`).
+    pub morph_curve: AvfxCurve1,
     pub life_frames: f32,
     pub loop_end_frames: f32,
     pub ptcl_gravity: AvfxCurve1,
@@ -654,6 +672,8 @@ impl Default for AvfxParticleDesc {
             blend_mode: 0,
             blend_kind: AvfxBlendMode::Alpha,
             fresnel: AvfxFresnel::default(),
+            morph_model_indices: Vec::new(),
+            morph_curve: AvfxCurve1::default(),
             life_frames: -1.0,
             loop_end_frames: 0.0,
             ptcl_gravity: AvfxCurve1::default(),
