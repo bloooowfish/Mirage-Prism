@@ -154,6 +154,7 @@ pub struct MaterialPassBinding {
     pub sys_sampler_slots: Vec<(u32, SysTexRole)>,
     pub ps_srvs: [Option<ID3D11ShaderResourceView>; 16],
     pub ps_samplers: [Option<ID3D11SamplerState>; 16],
+    pub ps_sampler_uv_modes: [Option<(u8, u8)>; 16],
     pub max_srv_slot: u32,
     pub max_sampler_slot: u32,
     pub vs_cbs: Vec<(u32, CbRole)>,
@@ -183,10 +184,12 @@ pub struct GpuMaterial {
     pub sys_sampler_slots: Vec<(u32, SysTexRole)>,
     pub ps_srvs: [Option<ID3D11ShaderResourceView>; 16],
     pub ps_samplers: [Option<ID3D11SamplerState>; 16],
+    pub ps_sampler_uv_modes: [Option<(u8, u8)>; 16],
     pub max_srv_slot: u32,
     pub max_sampler_slot: u32,
     pub cutout_srv: Option<ID3D11ShaderResourceView>,
     pub cutout_sampler: Option<ID3D11SamplerState>,
+    pub cutout_sampler_uv_mode: Option<(u8, u8)>,
     pub vs_cbs: Vec<(u32, CbRole)>,
     pub ps_cbs: Vec<(u32, CbRole)>,
     pub water_g_semi: Option<MaterialPassBinding>,
@@ -200,6 +203,7 @@ pub struct GpuCache {
     pub materials: HashMap<(String, bool, bool), Option<GpuMaterial>>,
     pub textures: HashMap<String, ID3D11ShaderResourceView>,
     pub samplers: HashMap<(u8, u8), ID3D11SamplerState>,
+    pub max_anisotropy: u32,
     pub white_srv: ID3D11ShaderResourceView,
     pub flat_normal_srv: ID3D11ShaderResourceView,
     pub mid_spec_srv: ID3D11ShaderResourceView,
@@ -247,10 +251,55 @@ impl TextureFallbacks {
     }
 }
 
+type CutoutBinding = (
+    Option<ID3D11ShaderResourceView>,
+    Option<ID3D11SamplerState>,
+    Option<(u8, u8)>,
+);
+
+fn extract_cutout_binding(
+    ps_textures_decl: &[StageResource],
+    ps_samplers_decl: &[StageResource],
+    ps_srvs: &[Option<ID3D11ShaderResourceView>; 16],
+    ps_samplers: &[Option<ID3D11SamplerState>; 16],
+    ps_sampler_uv_modes: &[Option<(u8, u8)>; 16],
+) -> CutoutBinding {
+    let color0_tex_decl = ps_textures_decl
+        .iter()
+        .find(|d| d.name == "g_SamplerColorMap0")
+        .or_else(|| {
+            ps_textures_decl
+                .iter()
+                .find(|d| d.name.contains("ColorMap0") || d.name.contains("Color"))
+        });
+    let color0_sam_decl = ps_samplers_decl
+        .iter()
+        .find(|d| d.name == "g_SamplerColorMap0")
+        .or_else(|| {
+            ps_samplers_decl
+                .iter()
+                .find(|d| d.name.contains("ColorMap0") || d.name.contains("Color"))
+        });
+    let c_srv =
+        color0_tex_decl.and_then(|d| ps_srvs.get(usize::from(d.slot)).and_then(|s| s.clone()));
+    let c_samp_slot = color0_sam_decl
+        .or(color0_tex_decl)
+        .map(|d| usize::from(d.slot));
+    let c_samp = color0_sam_decl
+        .and_then(|d| ps_samplers.get(usize::from(d.slot)).and_then(|s| s.clone()))
+        .or_else(|| {
+            color0_tex_decl
+                .and_then(|d| ps_samplers.get(usize::from(d.slot)).and_then(|s| s.clone()))
+        });
+    let c_uv = c_samp_slot.and_then(|slot| ps_sampler_uv_modes.get(slot).copied().flatten());
+    (c_srv, c_samp, c_uv)
+}
+
 type BuiltPassBinding = (
     MaterialPassBinding,
     Option<ID3D11ShaderResourceView>,
     Option<ID3D11SamplerState>,
+    Option<(u8, u8)>,
 );
 
 struct SelectedMaterialPasses {
@@ -629,7 +678,8 @@ impl GpuCache {
         // Flat tangent-space/world-neutral normal: BGRA [255, 128, 128, 255] = RGBA (0.5, 0.5, 1.0, 1.0)
         let flat_normal_srv = create_1x1_bgra_srv(device, [255, 128, 128, 255])?;
         let mid_spec_srv = create_1x1_bgra_srv(device, [128, 128, 128, 255])?;
-        let default_wrap_sampler = create_aniso_sampler(device, 0, 0)?;
+        let max_anisotropy = 16;
+        let default_wrap_sampler = create_aniso_sampler(device, 0, 0, max_anisotropy)?;
 
         let mut samplers = HashMap::new();
         samplers.insert((0, 0), default_wrap_sampler.clone());
@@ -639,6 +689,7 @@ impl GpuCache {
             materials: HashMap::new(),
             textures: HashMap::new(),
             samplers,
+            max_anisotropy,
             white_srv,
             flat_normal_srv,
             mid_spec_srv,
@@ -1104,6 +1155,7 @@ impl GpuCache {
 
         let mut ps_srvs: [Option<ID3D11ShaderResourceView>; 16] = Default::default();
         let mut ps_samplers: [Option<ID3D11SamplerState>; 16] = Default::default();
+        let mut ps_sampler_uv_modes: [Option<(u8, u8)>; 16] = [None; 16];
         let mut max_srv_slot = 0u32;
         let mut max_sampler_slot = 0u32;
         let mut sys_sampler_slots = Vec::new();
@@ -1126,6 +1178,7 @@ impl GpuCache {
                 let v_mode = ((ms.flags >> 2) & 0x3) as u8;
                 let samp = self.get_or_create_sampler(device, u_mode, v_mode)?;
                 ps_samplers[slot] = Some(samp);
+                ps_sampler_uv_modes[slot] = Some((u_mode, v_mode));
                 if ps_srvs[slot].is_none()
                     && let Some(tex_path) = mtrl.texture_paths.get(usize::from(ms.texture_index))
                     && !tex_path.is_empty()
@@ -1136,6 +1189,7 @@ impl GpuCache {
                 }
             } else {
                 ps_samplers[slot] = Some(self.default_wrap_sampler.clone());
+                ps_sampler_uv_modes[slot] = Some((0, 0));
             }
         }
 
@@ -1164,6 +1218,7 @@ impl GpuCache {
                     let u_mode = (ms.flags & 0x3) as u8;
                     let v_mode = ((ms.flags >> 2) & 0x3) as u8;
                     ps_samplers[slot] = Some(self.get_or_create_sampler(device, u_mode, v_mode)?);
+                    ps_sampler_uv_modes[slot] = Some((u_mode, v_mode));
                     max_sampler_slot = max_sampler_slot.max(slot as u32 + 1);
                 }
             }
@@ -1175,40 +1230,21 @@ impl GpuCache {
         for slot in 0..(max_srv_slot as usize) {
             if ps_srvs[slot].is_some() && ps_samplers[slot].is_none() {
                 ps_samplers[slot] = Some(self.default_wrap_sampler.clone());
+                ps_sampler_uv_modes[slot] = Some((0, 0));
                 max_sampler_slot = max_sampler_slot.max(slot as u32 + 1);
             }
         }
 
-        let (cutout_srv, cutout_sampler) = if extract_cutout {
-            let color0_tex_decl = ps_textures_decl
-                .iter()
-                .find(|d| d.name == "g_SamplerColorMap0")
-                .or_else(|| {
-                    ps_textures_decl
-                        .iter()
-                        .find(|d| d.name.contains("ColorMap0") || d.name.contains("Color"))
-                });
-            let color0_sam_decl = ps_samplers_decl
-                .iter()
-                .find(|d| d.name == "g_SamplerColorMap0")
-                .or_else(|| {
-                    ps_samplers_decl
-                        .iter()
-                        .find(|d| d.name.contains("ColorMap0") || d.name.contains("Color"))
-                });
-            let c_srv = color0_tex_decl.and_then(|d| {
-                let slot = usize::from(d.slot);
-                ps_srvs.get(slot).and_then(|s| s.clone())
-            });
-            let c_samp = color0_sam_decl
-                .and_then(|d| ps_samplers.get(usize::from(d.slot)).and_then(|s| s.clone()))
-                .or_else(|| {
-                    color0_tex_decl
-                        .and_then(|d| ps_samplers.get(usize::from(d.slot)).and_then(|s| s.clone()))
-                });
-            (c_srv, c_samp)
+        let (cutout_srv, cutout_sampler, cutout_sampler_uv_mode) = if extract_cutout {
+            extract_cutout_binding(
+                &ps_textures_decl,
+                &ps_samplers_decl,
+                &ps_srvs,
+                &ps_samplers,
+                &ps_sampler_uv_modes,
+            )
         } else {
-            (None, None)
+            (None, None, None)
         };
 
         let binding = MaterialPassBinding {
@@ -1221,6 +1257,7 @@ impl GpuCache {
             sys_sampler_slots,
             ps_srvs,
             ps_samplers,
+            ps_sampler_uv_modes,
             max_srv_slot,
             max_sampler_slot,
             vs_cbs: vs_cbs
@@ -1232,7 +1269,12 @@ impl GpuCache {
                 .map(|c| (u32::from(c.slot), CbRole::from_name(&c.name)))
                 .collect(),
         };
-        Ok(Some((binding, cutout_srv, cutout_sampler)))
+        Ok(Some((
+            binding,
+            cutout_srv,
+            cutout_sampler,
+            cutout_sampler_uv_mode,
+        )))
     }
 
     fn build_material(
@@ -1278,7 +1320,7 @@ impl GpuCache {
             rlr: rlr_pass,
         } = selected;
 
-        let Some((main_bind, cutout_srv, cutout_sampler)) =
+        let Some((main_bind, cutout_srv, cutout_sampler, cutout_sampler_uv_mode)) =
             self.build_pass_binding(device, assets, shaders, &mtrl, &shpk_path, pass, true)?
         else {
             return Ok(None);
@@ -1286,19 +1328,19 @@ impl GpuCache {
         let water_g_semi = match g_semi_pass {
             Some(p) => self
                 .build_pass_binding(device, assets, shaders, &mtrl, &shpk_path, p, false)?
-                .map(|(b, _, _)| b),
+                .map(|(b, _, _, _)| b),
             None => None,
         };
         let water_light_semi = match l_semi_pass {
             Some(p) => self
                 .build_pass_binding(device, assets, shaders, &mtrl, &shpk_path, p, false)?
-                .map(|(b, _, _)| b),
+                .map(|(b, _, _, _)| b),
             None => None,
         };
         let water_rlr = match rlr_pass {
             Some(p) => self
                 .build_pass_binding(device, assets, shaders, &mtrl, &shpk_path, p, false)?
-                .map(|(b, _, _)| b),
+                .map(|(b, _, _, _)| b),
             None => None,
         };
 
@@ -1348,10 +1390,12 @@ impl GpuCache {
             sys_sampler_slots: main_bind.sys_sampler_slots,
             ps_srvs: main_bind.ps_srvs,
             ps_samplers: main_bind.ps_samplers,
+            ps_sampler_uv_modes: main_bind.ps_sampler_uv_modes,
             max_srv_slot: main_bind.max_srv_slot,
             max_sampler_slot: main_bind.max_sampler_slot,
             cutout_srv,
             cutout_sampler,
+            cutout_sampler_uv_mode,
             vs_cbs: main_bind.vs_cbs,
             ps_cbs: main_bind.ps_cbs,
             water_g_semi,
@@ -1375,6 +1419,19 @@ impl GpuCache {
         }
     }
 
+    pub fn set_anisotropy(&mut self, device: &ID3D11Device, max_anisotropy: u32) -> Result<()> {
+        let clamped = max_anisotropy.clamp(1, 16);
+        if self.max_anisotropy == clamped {
+            return Ok(());
+        }
+        self.max_anisotropy = clamped;
+        self.samplers.clear();
+        self.default_wrap_sampler = create_aniso_sampler(device, 0, 0, clamped)?;
+        self.samplers
+            .insert((0, 0), self.default_wrap_sampler.clone());
+        Ok(())
+    }
+
     pub fn get_or_create_sampler(
         &mut self,
         device: &ID3D11Device,
@@ -1385,7 +1442,7 @@ impl GpuCache {
         if let Some(s) = self.samplers.get(&key) {
             return Ok(s.clone());
         }
-        let s = create_aniso_sampler(device, key.0, key.1)?;
+        let s = create_aniso_sampler(device, key.0, key.1, self.max_anisotropy)?;
         self.samplers.insert(key, s.clone());
         Ok(s)
     }

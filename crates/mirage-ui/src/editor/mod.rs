@@ -2,6 +2,7 @@ pub mod catalog_drawer;
 pub mod designs_drawer;
 pub mod dye_picker;
 pub mod exterior_fixtures;
+pub mod ffxiv_cfg_import;
 pub mod fixtures_drawer;
 pub(crate) mod floating_hud;
 mod gizmo_overlay;
@@ -466,6 +467,12 @@ impl Default for InspectorPanelState {
 }
 
 #[derive(Clone, Debug)]
+pub struct FfxivCfgImportUiState {
+    pub plan: mirage_housing::ffxiv_cfg::FfxivCfgImportPlan,
+    pub include_display: bool,
+}
+
+#[derive(Clone, Debug)]
 pub struct EditorUiState {
     pub verbose_logging: bool,
     pub log_dir: Option<&'static std::path::Path>,
@@ -493,6 +500,8 @@ pub struct EditorUiState {
     pub catalog_fav_menu: Option<CatalogFavMenuState>,
     pub options_modal_open: bool,
     pub options_tab: OptionsTab,
+    pub detected_ffxiv_cfgs: Vec<mirage_housing::ffxiv_cfg::DetectedFfxivCfg>,
+    pub ffxiv_cfg_import: Option<FfxivCfgImportUiState>,
     pub quit_confirm_open: bool,
     pub presets: PresetsDrawerState,
     pub catalog: CatalogDrawerState,
@@ -556,6 +565,8 @@ impl EditorUiState {
             catalog_fav_menu: None,
             options_modal_open: false,
             options_tab: OptionsTab::Display,
+            detected_ffxiv_cfgs: Vec::new(),
+            ffxiv_cfg_import: None,
             quit_confirm_open: false,
             presets: PresetsDrawerState {
                 trash_needs_refresh: true,
@@ -859,6 +870,12 @@ pub enum EditorUiCommand {
     PickGameInstallDir,
     PickExtraGameDir,
     RemoveExtraGameDir(std::path::PathBuf),
+    PreviewFfxivCfgPath(std::path::PathBuf),
+    PickFfxivCfgFile,
+    ApplyFfxivCfgImport {
+        include_display: bool,
+    },
+    CancelFfxivCfgImport,
     OpenLogsFolder,
     SetVerboseLogging(bool),
     RestartApp,

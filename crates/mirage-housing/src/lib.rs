@@ -11,6 +11,7 @@ pub mod catalog;
 pub mod db;
 pub mod diagnostics;
 pub mod editor;
+pub mod ffxiv_cfg;
 pub mod game_path;
 pub mod housing_assets;
 pub mod housing_scene;

@@ -94,8 +94,9 @@ pub(crate) use types::PreparedBatch;
 #[cfg(any(test, feature = "test-hooks"))]
 pub use types::encode_instance_sky_vis;
 pub use types::{
-    GtaoQuality, OutputLutMode, RenderOptions, RenderStats, SsrQuality, light_level_scale,
-    sky_visibility_scale,
+    GlareQuality, GtaoQuality, OutputLutMode, RenderOptions, RenderStats, ShadowCascades,
+    ShadowLightLimit, ShadowResolution, ShadowSoftness, SsrQuality, TextureAnisotropy,
+    decode_ffxiv_gamma, encode_ffxiv_gamma, light_level_scale, sky_visibility_scale,
 };
 #[cfg(test)]
 pub use types::{RETAIL_SHADOW_BIAS_PARAM, env_light_level_scale};
@@ -184,6 +185,8 @@ pub struct Renderer {
     vfx: VfxRenderer,
     gpu_sync: gpu_wait::FrameGpuSync,
     profiler: Option<PassProfiler>,
+    active_anisotropy: TextureAnisotropy,
+    aniso_sampler_tables: [Option<[ID3D11SamplerState; 16]>; 3],
     pub load_profile: LoadProfile,
     pub stats: RenderStats,
 }
@@ -457,6 +460,7 @@ impl Renderer {
                 reflection_mapping,
                 shadow_dsvs,
                 shadow_srv,
+                shadow_map_size: SHADOW_MAP_SIZE,
                 hiz,
                 cached_dir_shadow: None,
                 light_flicker_amp,
@@ -479,6 +483,8 @@ impl Renderer {
             vfx,
             gpu_sync,
             profiler: None,
+            active_anisotropy: TextureAnisotropy::X16,
+            aniso_sampler_tables: [None, None, None],
             load_profile,
             stats,
         }
@@ -619,6 +625,64 @@ impl Renderer {
         }
     }
 
+    fn sync_texture_anisotropy(&mut self, target: TextureAnisotropy) -> Result<()> {
+        if target == self.active_anisotropy {
+            return Ok(());
+        }
+        let tier_idx = target.index();
+        if self.aniso_sampler_tables[tier_idx].is_none() {
+            let max_aniso = target.max_anisotropy();
+            let mut table: Vec<ID3D11SamplerState> = Vec::with_capacity(16);
+            for key in 0u8..16 {
+                table.push(crate::renderer::gpu_cache::create_aniso_sampler(
+                    &self.gpu.device,
+                    key >> 2,
+                    key & 0x3,
+                    max_aniso,
+                )?);
+            }
+            let arr: [ID3D11SamplerState; 16] = table
+                .try_into()
+                .map_err(|_| anyhow::anyhow!("aniso table size mismatch"))?;
+            self.aniso_sampler_tables[tier_idx] = Some(arr);
+        }
+        let table = self.aniso_sampler_tables[tier_idx]
+            .as_ref()
+            .expect("aniso table populated");
+        let apply_modes = |samplers: &mut [Option<ID3D11SamplerState>; 16],
+                           modes: &[Option<(u8, u8)>; 16]| {
+            for (dst, mode) in samplers.iter_mut().zip(modes.iter()) {
+                if let Some((u, v)) = *mode {
+                    let idx = usize::from(((u & 0x3) << 2) | (v & 0x3));
+                    *dst = Some(table[idx].clone());
+                }
+            }
+        };
+        for batch in &mut self.scene_gpu.batches {
+            apply_modes(&mut batch.ps_samplers, &batch.ps_sampler_uv_modes);
+            if let Some((u, v)) = batch.cutout_sampler_uv_mode {
+                let idx = usize::from(((u & 0x3) << 2) | (v & 0x3));
+                batch.cutout_sampler = Some(table[idx].clone());
+            }
+            for sub in [
+                batch.water_g_semi.as_mut(),
+                batch.water_light_semi.as_mut(),
+                batch.water_rlr.as_mut(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                apply_modes(&mut sub.ps_samplers, &sub.ps_sampler_uv_modes);
+            }
+        }
+        if let Some(rt) = self.scene_gpu.dynamic_scene.as_mut() {
+            rt.gpu
+                .set_anisotropy(&self.gpu.device, target.max_anisotropy())?;
+        }
+        self.active_anisotropy = target;
+        Ok(())
+    }
+
     fn update_local_shadows(
         &mut self,
         camera: &Camera,
@@ -627,6 +691,11 @@ impl Renderer {
         options: RenderOptions,
     ) -> Result<()> {
         if options.enable_omni_shadows {
+            self.omni_shadows.set_quality(
+                options.shadow_softness,
+                options.shadow_resolution,
+                options.shadow_light_limit.max_dynamic_shadows(),
+            );
             self.omni_shadows.update(
                 ShadowScene {
                     lights: &self.scene_gpu.scene_lights,
@@ -727,6 +796,7 @@ impl Renderer {
 
     fn render_frame(&mut self, camera: &Camera, options: RenderOptions) -> Result<()> {
         self.profile_begin(ProfilePass::FramePrep);
+        self.sync_texture_anisotropy(options.texture_anisotropy)?;
         let w = self.gpu.targets.width as f32;
         let h = self.gpu.targets.height as f32;
         let aspect = w / h;
@@ -812,7 +882,7 @@ impl Renderer {
         let waving_bytes = self.scratch.update_environment_buffers(
             &self.gpu.ctx,
             &eval_env,
-            options.is_indoor,
+            options,
             view,
             elapsed_sec,
             previous_waving,

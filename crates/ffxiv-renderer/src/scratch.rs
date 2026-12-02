@@ -360,7 +360,7 @@ impl PassFrameScratch {
         &self,
         ctx: &ID3D11DeviceContext,
         eval_env: &crate::assets::env::EvaluatedEnv,
-        is_indoor: bool,
+        options: types::RenderOptions,
         view: Mat4,
         elapsed_sec: f32,
         previous: Option<[u8; 48]>,
@@ -368,14 +368,19 @@ impl PassFrameScratch {
         let waving_bytes = params::pack_waving_param(
             eval_env.wind_dir_world,
             eval_env.wind_strength,
-            is_indoor,
+            options.is_indoor,
             view,
             elapsed_sec,
         );
         update_dynamic_buffer(ctx, &self.cb_waving, &waving_bytes)?;
         let prev_waving = previous.unwrap_or(waving_bytes);
         update_dynamic_buffer(ctx, &self.cb_prev_waving, &prev_waving)?;
-        let wetness_bytes = params::pack_wetness_param(eval_env.wetness_0, eval_env.wetness_1);
+        let (wet_0, wet_1) = if options.enable_wet_surfaces {
+            (eval_env.wetness_0, eval_env.wetness_1)
+        } else {
+            (0.0, 0.0)
+        };
+        let wetness_bytes = params::pack_wetness_param(wet_0, wet_1);
         update_dynamic_buffer(ctx, &self.cb_wetness, &wetness_bytes)?;
         Ok(waving_bytes)
     }

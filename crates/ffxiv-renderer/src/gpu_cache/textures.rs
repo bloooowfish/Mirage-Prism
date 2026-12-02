@@ -933,6 +933,7 @@ pub fn create_aniso_sampler(
     device: &ID3D11Device,
     u_mode: u8,
     v_mode: u8,
+    max_anisotropy: u32,
 ) -> Result<ID3D11SamplerState> {
     let desc = D3D11_SAMPLER_DESC {
         Filter: D3D11_FILTER_ANISOTROPIC,
@@ -940,7 +941,7 @@ pub fn create_aniso_sampler(
         AddressV: decode_address_mode(v_mode),
         AddressW: D3D11_TEXTURE_ADDRESS_WRAP,
         MipLODBias: -0.25,
-        MaxAnisotropy: 16,
+        MaxAnisotropy: max_anisotropy.clamp(1, 16),
         ComparisonFunc: D3D11_COMPARISON_NEVER,
         BorderColor: [0.0; 4],
         MinLOD: 0.0,

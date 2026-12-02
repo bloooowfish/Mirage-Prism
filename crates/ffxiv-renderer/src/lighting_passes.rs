@@ -18,13 +18,13 @@ use super::culling::light_volume::{
     CachedLightGeom, DepthSideMode, ScissorProjection, intersect_rects, project_aabb_scissor,
     project_obb_scissor,
 };
-use super::d3d_helpers::{unbind_ps_srvs, update_dynamic_buffer};
+use super::d3d_helpers::{create_shadow_depth_target, unbind_ps_srvs, update_dynamic_buffer};
 use super::params::{
     DirShadowContext, compute_directional_shadow_plan, compute_light_scissor,
     compute_shadow_matrices_from_focus, pack_csm_resolve_param, pack_directional_light_param,
     pack_directional_shadow_param, pack_fake_specular_param, pack_local_light_param_with_slot,
 };
-use super::types::{DIR_SHADOW_CASCADE_COUNT, SHADOW_MAP_SIZE};
+use super::types::{DIR_SHADOW_CASCADE_COUNT, ShadowSoftness};
 use super::{CachedDirShadow, CachedDirShadowCascade, Renderer};
 use crate::renderer::camera::pack_common_parameter_scaled;
 use crate::renderer::omni_shadow::{BakedLocalShadow, BakedShadowKind, pack_omni_shadow_param};
@@ -208,6 +208,15 @@ impl Renderer {
         frame: &FrameInputs<'_>,
         key_dir: Vec3,
     ) -> Result<()> {
+        let target_size = frame.options.shadow_resolution.dir_map_size();
+        if self.scene_gpu.shadow_map_size != target_size {
+            let (shadow_dsvs, shadow_srv) =
+                create_shadow_depth_target(&self.gpu.device, target_size)?;
+            self.scene_gpu.shadow_dsvs = shadow_dsvs;
+            self.scene_gpu.shadow_srv = shadow_srv;
+            self.scene_gpu.shadow_map_size = target_size;
+            self.scene_gpu.cached_dir_shadow = None;
+        }
         let (shadow_from_view, count, fade_start, fade_end) =
             self.update_dir_shadow_cascades(frame, key_dir)?;
         let resolve_bytes = pack_csm_resolve_param(
@@ -215,7 +224,8 @@ impl Renderer {
             count,
             fade_start,
             fade_end,
-            SHADOW_MAP_SIZE,
+            self.scene_gpu.shadow_map_size,
+            frame.options.shadow_softness,
         );
         update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_csm_resolve, &resolve_bytes)?;
         let dir_shadow_bytes = pack_directional_shadow_param(shadow_from_view[0]);
@@ -292,7 +302,8 @@ impl Renderer {
             bounds_max: self.scene_gpu.bounds_max,
             territory_id: self.scene_gpu.territory_id,
             is_indoor_housing: self.scene_gpu.env.is_indoor_housing,
-            map_size: SHADOW_MAP_SIZE,
+            map_size: self.scene_gpu.shadow_map_size,
+            max_cascades: frame.options.shadow_cascades.cascade_count(),
         });
         let show_furniture = frame.options.show_furniture;
         let anim_epoch = self.scene_gpu.anim_motion_epoch;
@@ -301,6 +312,9 @@ impl Renderer {
             .cached_dir_shadow
             .as_ref()
             .map_or([None; DIR_SHADOW_CASCADE_COUNT], |c| c.cascades);
+        for slot in &mut next_cascades[plan.count..] {
+            *slot = None;
+        }
 
         let inv_view = frame.view.inverse();
         let tex_bias = Mat4::from_cols(
@@ -365,11 +379,12 @@ impl Renderer {
         )?;
 
         let shadow_frustum = Frustum::from_view_proj(shadow_proj * shadow_view);
+        let map_size = self.scene_gpu.shadow_map_size as f32;
         let shadow_vp = D3D11_VIEWPORT {
             TopLeftX: 0.0,
             TopLeftY: 0.0,
-            Width: SHADOW_MAP_SIZE as f32,
-            Height: SHADOW_MAP_SIZE as f32,
+            Width: map_size,
+            Height: map_size,
             MinDepth: 0.0,
             MaxDepth: 1.0,
         };
@@ -887,6 +902,7 @@ impl Renderer {
         &self,
         l: &SceneLight,
         is_volume: bool,
+        softness: ShadowSoftness,
         entry: &BakedLocalShadow,
         gobo_srv: Option<ID3D11ShaderResourceView>,
     ) -> LocalLightPipeline<'_> {
@@ -904,10 +920,12 @@ impl Renderer {
                         &self.native.point_vol_vs
                     },
                     ps: match (is_line, noao) {
-                        (true, true) => &self.native.line_shadow_noao_ps[falloff_idx],
-                        (true, false) => &self.native.line_shadow_ps[falloff_idx],
-                        (false, true) => &self.native.point_shadow_noao_ps[falloff_idx],
-                        (false, false) => &self.native.point_shadow_ps[falloff_idx],
+                        (true, true) => self.native.line_shadow_noao_ps.get(softness, falloff_idx),
+                        (true, false) => self.native.line_shadow_ps.get(softness, falloff_idx),
+                        (false, true) => {
+                            self.native.point_shadow_noao_ps.get(softness, falloff_idx)
+                        }
+                        (false, false) => self.native.point_shadow_ps.get(softness, falloff_idx),
                     },
                     layout: if !is_volume {
                         &self.native.point_layout
@@ -931,10 +949,13 @@ impl Renderer {
                     &self.native.spot_vs
                 },
                 ps: match (noao, l.spot_cone_falloff_deg > 1.0) {
-                    (true, true) => &self.native.spot_shadow_noao_ps[falloff_idx],
-                    (true, false) => &self.native.spot_hard_shadow_noao_ps[falloff_idx],
-                    (false, true) => &self.native.spot_shadow_ps[falloff_idx],
-                    (false, false) => &self.native.spot_hard_shadow_ps[falloff_idx],
+                    (true, true) => self.native.spot_shadow_noao_ps.get(softness, falloff_idx),
+                    (true, false) => self
+                        .native
+                        .spot_hard_shadow_noao_ps
+                        .get(softness, falloff_idx),
+                    (false, true) => self.native.spot_shadow_ps.get(softness, falloff_idx),
+                    (false, false) => self.native.spot_hard_shadow_ps.get(softness, falloff_idx),
                 },
                 layout: if is_volume {
                     &self.native.spot_vol_layout
@@ -958,9 +979,11 @@ impl Renderer {
                     LocalLightPipeline {
                         vs,
                         ps: if noao {
-                            &self.native.plane_shadow_gobo_noao_ps[falloff_idx]
+                            self.native
+                                .plane_shadow_gobo_noao_ps
+                                .get(softness, falloff_idx)
                         } else {
-                            &self.native.plane_shadow_gobo_ps[falloff_idx]
+                            self.native.plane_shadow_gobo_ps.get(softness, falloff_idx)
                         },
                         layout,
                         use_shadow_cbs: true,
@@ -974,9 +997,9 @@ impl Renderer {
                     LocalLightPipeline {
                         vs,
                         ps: if noao {
-                            &self.native.plane_shadow_noao_ps[falloff_idx]
+                            self.native.plane_shadow_noao_ps.get(softness, falloff_idx)
                         } else {
-                            &self.native.plane_shadow_ps[falloff_idx]
+                            self.native.plane_shadow_ps.get(softness, falloff_idx)
                         },
                         layout,
                         use_shadow_cbs: true,
@@ -1099,11 +1122,12 @@ impl Renderer {
         &self,
         l: &SceneLight,
         is_volume: bool,
+        softness: ShadowSoftness,
         shadow_entry: Option<&BakedLocalShadow>,
         gobo_srv: Option<ID3D11ShaderResourceView>,
     ) -> LocalLightPipeline<'_> {
         if let Some(entry) = shadow_entry {
-            self.resolve_shadowed_light_pipeline(l, is_volume, entry, gobo_srv)
+            self.resolve_shadowed_light_pipeline(l, is_volume, softness, entry, gobo_srv)
         } else {
             self.resolve_unshadowed_light_pipeline(l, is_volume, gobo_srv)
         }
@@ -1580,7 +1604,13 @@ impl Renderer {
                 .light_gobo_srvs
                 .get(item.light_idx)
                 .and_then(|g| g.clone());
-            let pipe = self.resolve_local_light_pipeline(l, is_volume, shadow_entry, gobo_srv);
+            let pipe = self.resolve_local_light_pipeline(
+                l,
+                is_volume,
+                options.shadow_softness,
+                shadow_entry,
+                gobo_srv,
+            );
             self.bind_local_light_state(bank, item, pipe, &mut cache);
 
             let idx_count = match item.vol_mesh {

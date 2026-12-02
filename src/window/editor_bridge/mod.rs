@@ -250,7 +250,7 @@ impl EditorRuntime {
         let mut arbitrator = InputArbitrator::new(WorkspaceMode::Edit);
         arbitrator.set_wheel_mode(settings.camera.wheel_mode);
 
-        Self {
+        let mut runtime = Self {
             preview: Default::default(),
             session,
             recovery: None,
@@ -298,7 +298,24 @@ impl EditorRuntime {
             active_gesture_ids: Vec::new(),
             active_gesture_initial: Vec::new(),
             moved_ids_pending_wall_attach: HashSet::new(),
+        };
+        runtime.refresh_detected_ffxiv_cfgs();
+        runtime
+    }
+
+    pub(in crate::window) fn refresh_detected_ffxiv_cfgs(&mut self) {
+        let mut game_dirs = Vec::new();
+        if !self.ui_state.active_game_dir.as_os_str().is_empty() {
+            game_dirs.push(self.ui_state.active_game_dir.clone());
         }
+        if let Some(dir) = &self.ui_state.configured_game_dir {
+            game_dirs.push(dir.clone());
+        }
+        for (dir, _) in &self.ui_state.extra_game_dirs {
+            game_dirs.push(dir.clone());
+        }
+        self.ui_state.detected_ffxiv_cfgs =
+            mirage_housing::ffxiv_cfg::discover_ffxiv_cfg_files_in(&[], &game_dirs);
     }
 
     pub(super) fn now_ms(&self) -> u64 {

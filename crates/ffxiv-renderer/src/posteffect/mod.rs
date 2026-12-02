@@ -49,7 +49,7 @@ pub(crate) use self::resources::{POST_HDR_FORMAT, POST_LDR_FORMAT};
 use crate::assets::FastSqPack;
 use crate::assets::env::EvaluatedEnv;
 use crate::renderer::camera::write_mat4_rows;
-use crate::renderer::types::OutputLutMode;
+use crate::renderer::types::{GlareQuality, OutputLutMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PostOutputSlot {
@@ -365,10 +365,11 @@ impl PostEffectPipeline {
         enable_dof: bool,
         dof_focus_dist: f32,
         dof_aperture: f32,
-        enable_bloom: bool,
+        glare_quality: GlareQuality,
         enable_godrays: bool,
         enable_taa: bool,
     ) -> Result<()> {
+        let composite_bloom = glare_quality != GlareQuality::Off;
         let w = self.targets.width as f32;
         let h = self.targets.height as f32;
         self.reset_fullscreen_state(ctx, rs_cull_none, w, h);
@@ -421,15 +422,16 @@ impl PostEffectPipeline {
             cinematic.reset_history();
         }
 
-        if enable_bloom || enable_godrays {
+        if composite_bloom || enable_godrays {
             self.run_view_depth(ctx, depth_copy_srv, point_clamp, cam_near, cam_far)?;
-            let glare_merge_x = crate::assets::env::glare_merge_weight_x(env.glare_inputs);
+            let glare_merge_x = crate::assets::env::glare_merge_weight_x(env.glare_inputs)
+                * glare_quality.merge_scale();
             self.run_bloom(
                 ctx,
                 hdr_rtv,
                 linear_clamp,
                 point_clamp,
-                enable_bloom,
+                composite_bloom,
                 glare_merge_x,
             )?;
             if enable_godrays {
@@ -679,7 +681,11 @@ impl PostEffectPipeline {
             false,
             5.0,
             2.8,
-            enable_bloom,
+            if enable_bloom {
+                GlareQuality::High
+            } else {
+                GlareQuality::Off
+            },
             false,
             enable_taa,
         )?;

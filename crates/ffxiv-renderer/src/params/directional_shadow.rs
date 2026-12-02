@@ -20,6 +20,7 @@ pub(crate) fn pack_csm_resolve_param(
     fade_start: f32,
     fade_end: f32,
     map_size: u32,
+    softness: crate::renderer::types::ShadowSoftness,
 ) -> [u8; 224] {
     let mut rows = [[0.0f32; 4]; 14];
     for (ci, &mat) in shadow_from_view.iter().enumerate() {
@@ -32,7 +33,7 @@ pub(crate) fn pack_csm_resolve_param(
     };
     rows[12] = [fade_start, inv_span, count as f32, 0.06];
     let inv_size = 1.0 / map_size.max(1) as f32;
-    rows[13] = [inv_size, inv_size, 0.0, 0.0];
+    rows[13] = [inv_size, inv_size, softness.index() as f32, 0.0];
     let mut out = [0u8; 224];
     out.copy_from_slice(cast_slice(&rows));
     out
@@ -47,6 +48,7 @@ pub(crate) struct DirShadowContext<'a> {
     pub territory_id: u16,
     pub is_indoor_housing: bool,
     pub map_size: u32,
+    pub max_cascades: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -147,12 +149,13 @@ pub(crate) fn compute_directional_shadow_plan(ctx: &DirShadowContext<'_>) -> Dir
     let tan_y = (ctx.camera.fov_y_rad * 0.5).tan();
     let tan_x = tan_y * ctx.aspect.max(0.01);
     let k2 = tan_x * tan_x + tan_y * tan_y;
+    let active_count = ctx.max_cascades.clamp(1, DIR_SHADOW_CASCADE_COUNT);
     let slices = [
         (ctx.camera.near.max(0.1), 22.0f32, 1.0f32, 0.35f32, 0.25f32),
         (18.0, 62.0, 2.5, 1.0, 0.5),
         (54.0, 150.0, 5.0, 2.0, 1.0),
     ];
-    for (ci, (zn, zf, pad, tol_c, tol_e)) in slices.into_iter().enumerate() {
+    for (ci, (zn, zf, pad, tol_c, tol_e)) in slices.into_iter().take(active_count).enumerate() {
         let z_c = (0.5 * (zn + zf) * (1.0 + k2)).clamp(zn, zf);
         let r2_n = (z_c - zn).powi(2) + zn * zn * k2;
         let r2_f = (zf - z_c).powi(2) + zf * zf * k2;
@@ -171,11 +174,16 @@ pub(crate) fn compute_directional_shadow_plan(ctx: &DirShadowContext<'_>) -> Dir
             cache_tol_ext: tol_e,
         };
     }
+    let (fade_start, fade_end) = match active_count {
+        1 => (18.0, 22.0),
+        2 => (52.0, 62.0),
+        _ => (130.0, 150.0),
+    };
     DirShadowPlan {
-        count: DIR_SHADOW_CASCADE_COUNT,
+        count: active_count,
         cascades,
-        fade_start: 130.0,
-        fade_end: 150.0,
+        fade_start,
+        fade_end,
     }
 }
 
@@ -261,6 +269,7 @@ mod tests {
                 territory_id: 339,
                 is_indoor_housing: false,
                 map_size: 2048,
+                max_cascades: DIR_SHADOW_CASCADE_COUNT,
             });
             assert_eq!(plan.count, DIR_SHADOW_CASCADE_COUNT);
             let mats: Vec<Mat4> = plan.cascades[..plan.count]
@@ -305,6 +314,7 @@ mod tests {
                 territory_id: 339,
                 is_indoor_housing: false,
                 map_size: 2048,
+                max_cascades: DIR_SHADOW_CASCADE_COUNT,
             });
             let covered = plan.cascades[..plan.count].iter().any(|c| {
                 let (sv, sp) =
@@ -338,6 +348,7 @@ mod tests {
             territory_id: 339,
             is_indoor_housing: false,
             map_size: 2048,
+            max_cascades: DIR_SHADOW_CASCADE_COUNT,
         });
 
         let rotated = Camera::look_at(Vec3::new(25.0, 42.0, -18.0), Vec3::new(-4.0, 0.0, 12.0));
@@ -350,6 +361,7 @@ mod tests {
             territory_id: 339,
             is_indoor_housing: false,
             map_size: 2048,
+            max_cascades: DIR_SHADOW_CASCADE_COUNT,
         });
         for i in 0..DIR_SHADOW_CASCADE_COUNT {
             assert_eq!(base_plan.cascades[i].ext, rot_plan.cascades[i].ext);
@@ -382,8 +394,28 @@ mod tests {
             territory_id: 0,
             is_indoor_housing: false,
             map_size: 2048,
+            max_cascades: DIR_SHADOW_CASCADE_COUNT,
         });
         assert_eq!(plan.count, 1);
         assert!(plan.fade_end <= plan.fade_start);
+    }
+
+    #[test]
+    fn outdoor_csm_honors_cascade_count_limit() {
+        let cam = Camera::look_at(Vec3::new(0.0, 3.0, 10.0), Vec3::ZERO);
+        for max_cascades in [1usize, 2, 3] {
+            let plan = compute_directional_shadow_plan(&DirShadowContext {
+                camera: &cam,
+                aspect: 16.0 / 9.0,
+                key_dir: Vec3::new(0.3, 0.9, 0.3).normalize(),
+                bounds_min: Vec3::splat(-18.0),
+                bounds_max: Vec3::splat(18.0),
+                territory_id: 339,
+                is_indoor_housing: false,
+                map_size: 1024,
+                max_cascades,
+            });
+            assert_eq!(plan.count, max_cascades);
+        }
     }
 }

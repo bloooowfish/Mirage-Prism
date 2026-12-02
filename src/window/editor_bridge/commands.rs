@@ -266,6 +266,14 @@ impl EditorRuntime {
             EditorUiCommand::PickGameInstallDir => self.pick_game_install_dir(env),
             EditorUiCommand::PickExtraGameDir => self.pick_extra_game_dir(env),
             EditorUiCommand::RemoveExtraGameDir(path) => self.remove_extra_game_dir(&path, env),
+            EditorUiCommand::PreviewFfxivCfgPath(path) => self.preview_ffxiv_cfg(&path, env),
+            EditorUiCommand::PickFfxivCfgFile => self.pick_ffxiv_cfg_file(env),
+            EditorUiCommand::ApplyFfxivCfgImport { include_display } => {
+                self.apply_ffxiv_cfg_import(include_display, env)
+            }
+            EditorUiCommand::CancelFfxivCfgImport => {
+                self.ui_state.ffxiv_cfg_import = None;
+            }
             EditorUiCommand::OpenLogsFolder => self.open_logs_folder(env.hwnd),
             EditorUiCommand::SetVerboseLogging(verbose) => {
                 self.ui_state.verbose_logging = verbose;
@@ -363,6 +371,7 @@ impl EditorRuntime {
         self.ui_state.wheel_mode = defaults.camera.wheel_mode;
         self.ui_state.keybinds = defaults.keybinds.clone();
         self.ui_state.capturing_keybind = None;
+        self.ui_state.ffxiv_cfg_import = None;
         self.show_validation_highlights = defaults.interface.show_validation_highlights;
         self.auto_attach_wall_mounted = defaults.interface.auto_attach_wall_mounted;
         env.ui
@@ -398,6 +407,7 @@ impl EditorRuntime {
                 env.settings.game_dir = Some(info.game_dir.clone());
                 env.settings.onboarding_completed = true;
                 self.ui_state.configured_game_dir = Some(info.game_dir);
+                self.refresh_detected_ffxiv_cfgs();
                 *env.settings_save_now = true;
                 self.show_toast(lang.t("cmd.game_dir_saved"));
             }
@@ -409,6 +419,99 @@ impl EditorRuntime {
                 self.show_warning_toast(lang.t("cmd.game_dir_sqpack_missing"));
             }
         }
+    }
+
+    fn preview_ffxiv_cfg(&mut self, path: &std::path::Path, env: &CommandDispatchEnv<'_>) {
+        use mirage_housing::ffxiv_cfg::{
+            FfxivCfgEdition, build_ffxiv_cfg_import_plan, load_ffxiv_cfg,
+        };
+        let lang = self.ui_state.ui_lang;
+        match load_ffxiv_cfg(path) {
+            Ok(raw) => {
+                let edition = FfxivCfgEdition::from_path(path);
+                let plan = build_ffxiv_cfg_import_plan(
+                    path,
+                    edition,
+                    &raw,
+                    env.settings.display,
+                    env.settings.graphics,
+                    lang,
+                );
+                self.ui_state.ffxiv_cfg_import = Some(crate::ui::editor::FfxivCfgImportUiState {
+                    plan,
+                    include_display: true,
+                });
+            }
+            Err(err) => {
+                crate::logging::report_input_error("ffxiv_cfg_read", &err);
+                let err_str = err.to_string();
+                self.show_warning_toast(
+                    lang.tf("cmd.ffxiv_cfg_load_failed", &[("error", err_str.as_str())]),
+                );
+            }
+        }
+    }
+
+    fn pick_ffxiv_cfg_file(&mut self, env: &CommandDispatchEnv<'_>) {
+        let lang = self.ui_state.ui_lang;
+        let filters = [FileFilter {
+            label: lang.t("cmd.ffxiv_cfg_filter"),
+            pattern: "*.cfg",
+        }];
+        let title = lang.t("cmd.ffxiv_cfg_dialog_title");
+        let initial_dir = self
+            .ui_state
+            .detected_ffxiv_cfgs
+            .first()
+            .and_then(|d| d.path.parent());
+        if let Some(picked) = open_file_dialog(Some(env.hwnd), title, &filters, initial_dir) {
+            self.preview_ffxiv_cfg(&picked, env);
+        }
+    }
+
+    fn apply_ffxiv_cfg_import(&mut self, include_display: bool, env: &mut CommandDispatchEnv<'_>) {
+        let Some(import_state) = self.ui_state.ffxiv_cfg_import.take() else {
+            return;
+        };
+        let lang = self.ui_state.ui_lang;
+        let before = *env.options;
+        let target_graphics = import_state.plan.target_graphics.sanitized();
+        let prev_housing_ssao = env.settings.graphics.enable_housing_ssao;
+        env.settings.graphics = target_graphics;
+        env.settings.graphics.apply_to_render_options(env.options);
+        if env.settings.graphics.enable_housing_ssao != prev_housing_ssao {
+            self.preview
+                .set_graphics_housing_ssao(env.settings.graphics.enable_housing_ssao);
+        }
+        self.preview.apply_atmosphere(
+            self.session.document.atmosphere,
+            env.renderer.weather_catalog(),
+            env.renderer.default_weather_id(),
+            env.options,
+        );
+
+        let mut applied_count = import_state.plan.graphics_changes.len();
+        if include_display {
+            let target_display = import_state.plan.target_display.sanitized();
+            env.settings.display = target_display;
+            env.options.max_fps = target_display.max_fps;
+            *env.limit_inactive_fps = target_display.limit_inactive_fps;
+            *env.pending_window_cmd = Some(match target_display.mode {
+                DisplayModeSetting::BorderlessWindowed => {
+                    WindowCommand::SetBorderlessFullscreen(true)
+                }
+                DisplayModeSetting::Windowed => WindowCommand::SetWindowedResolution(
+                    target_display.windowed_width,
+                    target_display.windowed_height,
+                ),
+            });
+            applied_count += import_state.plan.display_changes.len();
+        }
+
+        env.cli_render.release_edited_options(before, *env.options);
+        *env.settings_save_now = true;
+        let count_str = applied_count.to_string();
+        self.show_toast(lang.tf("cmd.ffxiv_cfg_applied", &[("count", count_str.as_str())]));
     }
 
     fn pick_extra_game_dir(&mut self, env: &mut CommandDispatchEnv<'_>) {
@@ -449,6 +552,7 @@ impl EditorRuntime {
             .extra_game_dirs
             .push((info.game_dir.clone(), info.languages));
         env.settings.extra_game_dirs.push(info.game_dir);
+        self.refresh_detected_ffxiv_cfgs();
         *env.settings_save_now = true;
         self.reload_catalog(
             env.assets.fast_sqpack(),
@@ -466,6 +570,7 @@ impl EditorRuntime {
         env.settings
             .extra_game_dirs
             .retain(|p| !crate::game_path::paths_same(p, path));
+        self.refresh_detected_ffxiv_cfgs();
         *env.settings_save_now = true;
         self.reload_catalog(
             env.assets.fast_sqpack(),
