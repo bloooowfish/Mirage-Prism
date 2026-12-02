@@ -76,6 +76,7 @@ pub(super) fn update_input(
 }
 
 pub(super) fn save_requested(state: &mut WindowState, renderer: &Renderer, screenshot_dir: &Path) {
+    let lang = state.editor.ui_state.ui_lang;
     #[cfg(any(debug_assertions, feature = "debug-compare"))]
     if state.pair_capture_requested {
         state.pair_capture_requested = false;
@@ -88,6 +89,14 @@ pub(super) fn save_requested(state: &mut WindowState, renderer: &Renderer, scree
             tracing::error!(target: "mirage_prism::window",
                 operation = "comparison_capture", error_kind = crate::logging::error_kind(&err),
                 "Comparison capture failed");
+            state
+                .editor
+                .show_warning_toast(lang.t("actions.screenshot_failed"));
+        } else {
+            state.editor.ui_state.shutter_flash_alpha = 0.45;
+            state
+                .editor
+                .show_toast(lang.tf("actions.screenshot_saved", &[("file", "AB-pair")]));
         }
     }
     if state.screenshot_requested {
@@ -108,6 +117,9 @@ pub(super) fn save_requested(state: &mut WindowState, renderer: &Renderer, scree
             tracing::error!(target: "mirage_prism::window",
                 operation = "screenshot_write", error_kind = crate::logging::error_kind(&err),
                 "Screenshot write failed");
+            state
+                .editor
+                .show_warning_toast(lang.t("actions.screenshot_failed"));
         } else {
             println!("[mirage-prism] saved screenshot: {}", out_file.display());
             #[cfg(any(debug_assertions, feature = "debug-compare"))]
@@ -115,6 +127,14 @@ pub(super) fn save_requested(state: &mut WindowState, renderer: &Renderer, scree
                 "[debug-compare] capture cli: {}",
                 crate::debug_compare::format_compare_cli_args(&state.camera, &state.options)
             );
+            let file_label = out_file
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| out_file.to_string_lossy().into_owned());
+            state.editor.ui_state.shutter_flash_alpha = 0.45;
+            state
+                .editor
+                .show_toast(lang.tf("actions.screenshot_saved", &[("file", file_label.as_str())]));
         }
     }
 }

@@ -251,6 +251,109 @@ fn handle_keybind_capture(
     );
 }
 
+fn format_eorzea_time(hour: f32) -> String {
+    let total_minutes = ((hour.rem_euclid(24.0) * 60.0).round() as u32) % (24 * 60);
+    format!("{:02}:{:02}", total_minutes / 60, total_minutes % 60)
+}
+
+fn handle_atmosphere_hotkey(
+    state: &mut WindowState,
+    renderer: &mut Renderer,
+    assets: &mut GameAssets,
+    vk: VIRTUAL_KEY,
+    repeat: bool,
+    mods: KeyMods,
+) -> bool {
+    if state.editor.ui_state.has_open_modal() {
+        return false;
+    }
+    let mod_arr = [mods.shift, mods.ctrl, mods.alt];
+    let kb = &state.settings.keybinds;
+    let before = state.options;
+
+    if kb.matches(ShortcutAction::TimeEarlier, vk.0, mod_arr)
+        || kb.matches(ShortcutAction::TimeLater, vk.0, mod_arr)
+    {
+        let step = if kb.matches(ShortcutAction::TimeEarlier, vk.0, mod_arr) {
+            -1.0
+        } else {
+            1.0
+        };
+        state.options.eorzea_hour = (before.eorzea_hour + step).rem_euclid(24.0);
+        super::frame::record_user_render_edit(
+            state,
+            renderer,
+            assets,
+            before,
+            state.options,
+            repeat,
+        );
+        if (state.options.eorzea_hour - before.eorzea_hour).abs() > 1e-4 {
+            let lang = state.editor.ui_state.ui_lang;
+            let time_str = format_eorzea_time(state.options.eorzea_hour);
+            state.editor.show_toast(lang.tf(
+                "actions.eorzea_time_changed",
+                &[("time", time_str.as_str())],
+            ));
+        }
+        return true;
+    }
+
+    if repeat {
+        return false;
+    }
+
+    if kb.matches(ShortcutAction::ToggleAtmosphereLights, vk.0, mod_arr) {
+        state.options.light_level = (state.options.light_level + 1) % 6;
+        super::frame::record_user_render_edit(
+            state,
+            renderer,
+            assets,
+            before,
+            state.options,
+            false,
+        );
+        if state.options.light_level != before.light_level {
+            let lang = state.editor.ui_state.ui_lang;
+            let ui_bright = 5u8.saturating_sub(state.options.light_level.min(5));
+            let level_str = ui_bright.to_string();
+            state.editor.show_toast(lang.tf(
+                "actions.light_level_changed",
+                &[("level", level_str.as_str())],
+            ));
+        }
+        return true;
+    }
+
+    if kb.matches(ShortcutAction::CycleTimePreset, vk.0, mod_arr) {
+        const PRESETS: [f32; 4] = [12.0, 17.5, 0.0, 7.0];
+        let idx = PRESETS
+            .iter()
+            .position(|&h| (h - before.eorzea_hour).abs() < 0.6)
+            .map_or(0, |i| (i + 1) % PRESETS.len());
+        state.options.eorzea_hour = PRESETS[idx];
+        super::frame::record_user_render_edit(
+            state,
+            renderer,
+            assets,
+            before,
+            state.options,
+            false,
+        );
+        if (state.options.eorzea_hour - before.eorzea_hour).abs() > 1e-4 {
+            let lang = state.editor.ui_state.ui_lang;
+            let time_str = format_eorzea_time(state.options.eorzea_hour);
+            state.editor.show_toast(lang.tf(
+                "actions.eorzea_time_changed",
+                &[("time", time_str.as_str())],
+            ));
+        }
+        return true;
+    }
+
+    false
+}
+
 fn hotkey(
     state: &mut WindowState,
     window: &NativeWindow,
@@ -263,33 +366,18 @@ fn hotkey(
     if state.ui.wants_keyboard() {
         return;
     }
-    let mod_arr = [mods.shift, mods.ctrl, mods.alt];
-    let kb = &state.settings.keybinds;
-
-    if kb.matches(ShortcutAction::TimeEarlier, vk.0, mod_arr)
-        || kb.matches(ShortcutAction::TimeLater, vk.0, mod_arr)
-    {
-        let step = if kb.matches(ShortcutAction::TimeEarlier, vk.0, mod_arr) {
-            -1.0
-        } else {
-            1.0
-        };
-        let before = state.options;
-        state.options.eorzea_hour = (before.eorzea_hour + step).rem_euclid(24.0);
-        super::frame::record_user_render_edit(
-            state,
-            renderer,
-            assets,
-            before,
-            state.options,
-            repeat,
-        );
+    if handle_atmosphere_hotkey(state, renderer, assets, vk, repeat, mods) {
         return;
     }
     if repeat {
         return;
     }
-    if kb.matches(ShortcutAction::ToggleUiMode, vk.0, mod_arr) {
+    let mod_arr = [mods.shift, mods.ctrl, mods.alt];
+    if state
+        .settings
+        .keybinds
+        .matches(ShortcutAction::ToggleUiMode, vk.0, mod_arr)
+    {
         let next = match state.editor.arbitrator.mode() {
             WorkspaceMode::Edit => WorkspaceMode::View,
             WorkspaceMode::View => WorkspaceMode::Edit,
@@ -390,47 +478,27 @@ fn handle_view_mode_hotkey(
         return true;
     }
 
-    let mod_arr = [mods.shift, mods.ctrl, mods.alt];
-    let before = state.options;
-    let mut handled = false;
-    if state
-        .settings
-        .keybinds
-        .matches(ShortcutAction::ToggleAtmosphereLights, vk.0, mod_arr)
+    #[cfg(any(debug_assertions, feature = "debug-compare"))]
     {
-        state.options.light_level = (state.options.light_level + 1) % 6;
-        handled = true;
-    } else if state
-        .settings
-        .keybinds
-        .matches(ShortcutAction::CycleTimePreset, vk.0, mod_arr)
-    {
-        const PRESETS: [f32; 4] = [12.0, 17.5, 0.0, 7.0];
-        let idx = PRESETS
-            .iter()
-            .position(|&h| (h - state.options.eorzea_hour).abs() < 0.6)
-            .map(|i| (i + 1) % PRESETS.len())
-            .unwrap_or(0);
-        state.options.eorzea_hour = PRESETS[idx];
-        handled = true;
-    } else {
-        #[cfg(any(debug_assertions, feature = "debug-compare"))]
-        if !mods.ctrl && !mods.alt {
-            handled = apply_dev_view_letter_hotkey(state, vk.0 as u8);
+        let before = state.options;
+        let handled = !mods.ctrl && !mods.alt && apply_dev_view_letter_hotkey(state, vk.0 as u8);
+        if handled {
+            super::frame::record_user_render_edit(
+                state,
+                renderer,
+                assets,
+                before,
+                state.options,
+                false,
+            );
         }
+        handled
     }
-
-    if handled {
-        super::frame::record_user_render_edit(
-            state,
-            renderer,
-            assets,
-            before,
-            state.options,
-            false,
-        );
+    #[cfg(not(any(debug_assertions, feature = "debug-compare")))]
+    {
+        let _ = (renderer, assets, mods);
+        false
     }
-    handled
 }
 
 fn handle_edit_mode_hotkey(
@@ -487,8 +555,15 @@ fn handle_edit_mode_hotkey(
         return true;
     }
 
-    // Secondary Windows/creative-app Redo chord (`Ctrl+Shift+Z`) after explicit user bindings.
-    if vk.0 == u16::from(b'Z') && mod_arr == [true, true, false] {
+    // Secondary Redo fallback (`Ctrl+Y` or `Ctrl+Shift+Z`) after explicit user bindings.
+    let secondary_redo = state
+        .settings
+        .keybinds
+        .combo(ShortcutAction::Redo)
+        .is_some()
+        && ((vk.0 == u16::from(b'Y') && mod_arr == [false, true, false])
+            || (vk.0 == u16::from(b'Z') && mod_arr == [true, true, false]));
+    if secondary_redo {
         super::frame::dispatch_editor_commands(
             state,
             window,
