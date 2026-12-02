@@ -6,8 +6,9 @@ use super::{
 use crate::assets::env::EvaluatedEnv;
 use crate::scene::{SceneLight, SceneLightShape};
 
-/// Retail `ShadowManager` (`0x14025DE90:356-365`, `GetConfigOption(141)`: `0->8, 1->14, 2->20`):
-/// maximum number of local shadow slots active in the dynamic shadow mask (`SM+128`) at High preset.
+/// Retail `ShadowManager` (`0x14025E571`, `GetConfigOption(141)` = `ShadowLightValidType`:
+/// `0->8, 1->14, 2->20`): maximum number of local shadow slots active in the dynamic shadow
+/// mask (`SM+0x80`) at High/Maximum preset (`2 -> 20`).
 pub const DEFAULT_MAX_DYNAMIC_LOCAL_SHADOWS: usize = 20;
 
 /// Retail `Light.RegisterWithRenderer` (`0x14026b1f0:29`):
@@ -46,10 +47,17 @@ pub fn light_signed_distance(l: &SceneLight, cam_pos: Vec3) -> f32 {
             let px = l.world.x_axis.truncate().normalize_or(Vec3::X);
             let py = l.world.y_axis.truncate().normalize_or(Vec3::Y);
             let pz = l.world.z_axis.truncate().normalize_or(Vec3::Z);
-            let hx = 0.5 * l.plane_extents[0].max(0.01);
-            let hy = 0.5 * l.plane_extents[1].max(0.01);
-            let hz = 0.5 * l.effective_range.max(0.1);
-            let center = l.position + pz * hz;
+            // Retail `0x1402C0280`: unsigned distance to OBB of extents
+            // `(diag + 2*margin, diag + 2*margin, diag + far_z)` shifted `-diag` along local Z.
+            let margin = (l.spot_cone_falloff_deg / 50.0).max(0.0001);
+            let sx = l.plane_extents[0].max(0.01);
+            let sy = l.plane_extents[1].max(0.01);
+            let diag = (sx + 2.0 * margin).hypot(sy + 2.0 * margin);
+            let far_z = l.effective_range.min(l.clip_bounds.max.z).max(0.1);
+            let hx = 0.5 * diag + margin;
+            let hy = hx;
+            let hz = 0.5 * (diag + far_z);
+            let center = l.position + pz * (0.5 * (far_z - diag));
             let d = cam_pos - center;
             let lx = d.dot(px).abs() - hx;
             let ly = d.dot(py).abs() - hy;

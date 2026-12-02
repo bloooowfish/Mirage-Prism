@@ -79,6 +79,9 @@ const OMNI_TILE_SECONDARY_SIZE: u32 = 512;
 // single-face `Spot` and `Plane` slots occupy the full Tier-0 (`2048`) or Tier-1 (`1024`) slot.
 const SINGLE_FACE_PRIMARY_SIZE: u32 = 2048;
 const SINGLE_FACE_SECONDARY_SIZE: u32 = 1024;
+// UV clamp inset (in atlas texels) matching retail `0x1402C7439` (`1.5 / size`) and the 9-tap
+// rotated Poisson-disk PCF kernel reach (`max_offset = 0.98px + 0.5px` bilinear = `1.48px <= 1.5px`).
+const LOCAL_SHADOW_PCF_UV_INSET_TEXELS: f32 = 1.5;
 
 /// 4 unit face directions for regular tetrahedral omnidirectional shadow mapping,
 /// aligned with retail `-omni_shadow_index_table.tex` channels `(R=0, G=1, B=2, A=3)`.
@@ -324,7 +327,7 @@ fn create_omni_shadow_entry(
     let (near, far) = compute_shadow_near_far(l);
     let fov = TETRA_FOV_DEG.to_radians();
     let proj = perspective_rh_d3d11(fov, 1.0, near, far);
-    let inset = 1.5 / atlas_size as f32;
+    let inset = LOCAL_SHADOW_PCF_UV_INSET_TEXELS / atlas_size as f32;
 
     let mut face_world_to_atlas = [Mat4::IDENTITY; 4];
     let mut face_uv_minmax = [[0.0f32; 4]; 4];
@@ -403,7 +406,7 @@ fn create_spot_shadow_entry(
     let vp = proj * view;
     let mut face_world_to_atlas = [Mat4::IDENTITY; 4];
     face_world_to_atlas[0] = tex_bias * vp;
-    let inset = 1.5 / shadow_size as f32;
+    let inset = LOCAL_SHADOW_PCF_UV_INSET_TEXELS / shadow_size as f32;
     let mut face_uv_minmax = [[0.0f32; 4]; 4];
     face_uv_minmax[0] = [inset, inset, 1.0 - inset, 1.0 - inset];
     let mut face_frustums = [Frustum {
@@ -441,10 +444,11 @@ fn create_spot_shadow_entry(
     }
 }
 
-/// Camera_OmniShadow 7.58 0x140265260 takes the padded diagonal for both half-extents.
+/// Retail `Camera_OmniShadow` (`0x1402654C0..0x1402657F5`): `child[0]` builds
+/// `OrthoRH(width = diag, height = diag, near, far)`, so each half-extent is `0.5 * diag`.
 pub(crate) fn plane_shadow_half_extent([x, y]: [f32; 2], falloff_deg: f32) -> f32 {
     let border = 2.0 * (falloff_deg / 50.0).max(0.0001);
-    (x + border).hypot(y + border)
+    0.5 * (x + border).hypot(y + border)
 }
 
 fn create_plane_shadow_entry(
@@ -484,7 +488,7 @@ fn create_plane_shadow_entry(
     let vp = proj * view;
     let mut face_world_to_atlas = [Mat4::IDENTITY; 4];
     face_world_to_atlas[0] = tex_bias * vp;
-    let inset = 1.5 / shadow_size as f32;
+    let inset = LOCAL_SHADOW_PCF_UV_INSET_TEXELS / shadow_size as f32;
     let mut face_uv_minmax = [[0.0f32; 4]; 4];
     face_uv_minmax[0] = [inset, inset, 1.0 - inset, 1.0 - inset];
     let mut face_frustums = [Frustum {

@@ -658,10 +658,18 @@ fn retail_local_shadow_d16_bias_cutoff_plane_distance_and_dynamic_mask() {
     assert!(meets_retail_shadow_intensity_cutoff(&bright));
     assert_eq!(rank_shadow_candidates(&[dim, bright], Vec3::ZERO), vec![1]);
 
-    // Retail plane distance (sub_1402BFE10): unsigned >= 0.0 inside skewed box.
+    // Retail plane distance (`0x1402C0280`): unsigned >= 0.0 to OBB of extents
+    // `(diag + 2*margin, diag + 2*margin, diag + far_z)` shifted `-diag` along local Z.
     let flat = make(Vec3::ZERO, SceneLightShape::Flat, 1.0, true);
+    let margin = (flat.spot_cone_falloff_deg / 50.0).max(0.0001);
+    let diag = (4.0_f32 + 2.0 * margin).hypot(4.0 + 2.0 * margin);
+    let hx = 0.5 * diag + margin;
     assert_eq!(light_signed_distance(&flat, Vec3::new(0.0, 0.0, 5.0)), 0.0);
-    assert!((light_signed_distance(&flat, Vec3::new(5.0, 0.0, 5.0)) - 3.0).abs() < 1e-5);
+    assert_eq!(
+        light_signed_distance(&flat, Vec3::new(0.0, 0.0, -diag)),
+        0.0
+    );
+    assert!((light_signed_distance(&flat, Vec3::new(5.0, 0.0, 5.0)) - (5.0 - hx)).abs() < 1e-5);
 
     // Retail SM+128 dynamic shadow mask & sub_14028C4D0:76 furniture caster gating.
     let mut lights = Vec::with_capacity(MAX_OMNI_SHADOWS);
@@ -726,8 +734,9 @@ fn lcb_prefab_keys_match_member_depth_and_housing_fallback() {
 
 #[test]
 fn authored_window_uses_the_padded_diagonal_for_both_shadow_axes() {
+    // Retail `Camera_OmniShadow` (`0x1402654C0..0x1402657F5`): `child[0]` uses `width = diag` (`half = 0.5 * diag`).
     let half_extent = crate::renderer::omni_shadow::plane_shadow_half_extent([0.7, 1.0], 15.0);
-    assert!((half_extent - 1.3_f32.hypot(1.6)).abs() < 1e-6);
+    assert!((half_extent - 0.5 * 1.3_f32.hypot(1.6)).abs() < 1e-6);
 }
 
 #[test]
