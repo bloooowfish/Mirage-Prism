@@ -502,7 +502,6 @@ pub struct EditorUiState {
     pub options_tab: OptionsTab,
     pub detected_ffxiv_cfgs: Vec<mirage_housing::ffxiv_cfg::DetectedFfxivCfg>,
     pub ffxiv_cfg_import: Option<FfxivCfgImportUiState>,
-    pub shutter_flash_alpha: f32,
     pub quit_confirm_open: bool,
     pub presets: PresetsDrawerState,
     pub catalog: CatalogDrawerState,
@@ -568,7 +567,6 @@ impl EditorUiState {
             options_tab: OptionsTab::Display,
             detected_ffxiv_cfgs: Vec::new(),
             ffxiv_cfg_import: None,
-            shutter_flash_alpha: 0.0,
             quit_confirm_open: false,
             presets: PresetsDrawerState {
                 trash_needs_refresh: true,
@@ -1097,7 +1095,6 @@ pub fn draw_editor_workspace(
     if data.mode == WorkspaceMode::View {
         let mut commands = Vec::new();
         draw_view_mode_overlay(ctx, viewport_rect, state, data, &mut commands);
-        draw_shutter_flash(ctx, viewport_rect, state);
         return EditorUiOutput {
             commands,
             viewport_rect,
@@ -1123,33 +1120,10 @@ pub fn draw_editor_workspace(
 
     draw_viewport_overlays(ctx, viewport_rect, &hud, state, data, &mut commands);
     presets_drawer::draw_modals(ctx, state, data, &mut commands);
-    draw_shutter_flash(ctx, viewport_rect, state);
 
     EditorUiOutput {
         commands,
         viewport_rect,
-    }
-}
-
-fn draw_shutter_flash(ctx: &egui::Context, viewport_rect: Rect, state: &mut EditorUiState) {
-    if state.shutter_flash_alpha <= 0.0 {
-        return;
-    }
-    let alpha = state.shutter_flash_alpha.clamp(0.0, 1.0);
-    let painter = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Foreground,
-        egui::Id::new("mp_shutter_flash"),
-    ));
-    let alpha_u8 = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
-    painter.rect_filled(
-        viewport_rect,
-        CornerRadius::ZERO,
-        Color32::from_white_alpha(alpha_u8),
-    );
-    let dt = ctx.input(|i| i.predicted_dt).clamp(1.0 / 240.0, 0.1);
-    state.shutter_flash_alpha = (alpha - dt * 2.2).max(0.0);
-    if state.shutter_flash_alpha > 0.0 {
-        ctx.request_repaint();
     }
 }
 

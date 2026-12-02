@@ -93,10 +93,10 @@ pub(super) fn save_requested(state: &mut WindowState, renderer: &Renderer, scree
                 .editor
                 .show_warning_toast(lang.t("actions.screenshot_failed"));
         } else {
-            state.editor.ui_state.shutter_flash_alpha = 0.45;
+            let pair_dir = state.debug_compare.pair_output_dir().display().to_string();
             state
                 .editor
-                .show_toast(lang.tf("actions.screenshot_saved", &[("file", "AB-pair")]));
+                .show_toast(lang.tf("actions.screenshot_saved", &[("file", &pair_dir)]));
         }
     }
     if state.screenshot_requested {
@@ -127,14 +127,10 @@ pub(super) fn save_requested(state: &mut WindowState, renderer: &Renderer, scree
                 "[debug-compare] capture cli: {}",
                 crate::debug_compare::format_compare_cli_args(&state.camera, &state.options)
             );
-            let file_label = out_file
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| out_file.to_string_lossy().into_owned());
-            state.editor.ui_state.shutter_flash_alpha = 0.45;
+            let saved_path = out_file.display().to_string();
             state
                 .editor
-                .show_toast(lang.tf("actions.screenshot_saved", &[("file", file_label.as_str())]));
+                .show_toast(lang.tf("actions.screenshot_saved", &[("file", saved_path.as_str())]));
         }
     }
 }
