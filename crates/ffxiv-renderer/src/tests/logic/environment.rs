@@ -576,12 +576,25 @@ fn ambient_masks_are_packed_per_volume_and_global_fallback() {
 
 #[test]
 fn retail_gtao_quality_constants() {
-    use crate::renderer::{GtaoQuality, camera::Camera, gtao::gtao_frame_constants};
+    use crate::renderer::{
+        GtaoQuality,
+        camera::Camera,
+        gtao::{gtao_frame_constants, gtao_half_extent},
+    };
+    assert_eq!(gtao_half_extent(2560, 1440), (1280, 720));
+    assert_eq!(gtao_half_extent(191, 111), (95, 55));
+    assert_eq!(gtao_half_extent(1, 0), (1, 1));
+
+    let (hw, hh) = gtao_half_extent(2560, 1440);
+    let cam = Camera::default();
     for (quality, multiplier) in [(GtaoQuality::Medium, 1.5), (GtaoQuality::High, 3.0)] {
-        let cb = gtao_frame_constants(1920, 1080, &Camera::default(), 0, true, quality);
+        let cb = gtao_frame_constants(hw, hh, &cam, 0, true, quality);
         assert_eq!(cb[0], [1.0, multiplier, 0.43, 5.0]);
         assert_eq!(cb[1][2..], [3.04, 1.5]);
+        assert_eq!(cb[2], [1280.0, 720.0, 1.0 / 1280.0, 1.0 / 720.0]);
         assert_eq!(cb[4][1], 2.48);
+        assert!((cb[4][2] - cb[3][0] / 1280.0).abs() < 1e-6);
+        assert!((cb[4][3] - cb[3][1] / 720.0).abs() < 1e-6);
     }
 }
 

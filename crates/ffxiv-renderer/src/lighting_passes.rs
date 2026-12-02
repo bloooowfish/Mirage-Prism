@@ -846,7 +846,7 @@ impl Renderer {
                     0,
                     Some(&[
                         Some(self.states.point_clamp.clone()),
-                        Some(self.states.point_clamp.clone()),
+                        Some(self.states.linear_clamp.clone()),
                         Some(self.states.point_clamp.clone()),
                         Some(self.states.point_clamp.clone()),
                         Some(self.states.point_clamp.clone()),
@@ -1296,7 +1296,7 @@ impl Renderer {
                     0,
                     Some(&[
                         Some(self.states.point_clamp.clone()),
-                        Some(self.states.point_clamp.clone()),
+                        Some(self.states.linear_clamp.clone()),
                         Some(self.states.point_clamp.clone()),
                         Some(self.states.point_clamp.clone()),
                         Some(self.states.point_clamp.clone()),
@@ -1506,7 +1506,7 @@ impl Renderer {
                 0,
                 Some(&[
                     Some(self.states.point_clamp.clone()),
-                    Some(self.states.point_clamp.clone()),
+                    Some(self.states.linear_clamp.clone()),
                     Some(self.states.point_clamp.clone()),
                     Some(self.states.point_clamp.clone()),
                     Some(self.states.point_clamp.clone()),

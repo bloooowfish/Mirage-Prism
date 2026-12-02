@@ -408,22 +408,23 @@ impl Renderer {
         self.profile_begin(ProfilePass::Gtao);
         let gtao_active = options.enable_gtao && options.gtao_quality != GtaoQuality::Off;
         let active_occlusion_srv = if gtao_active {
-            self.gtao.dispatch(
-                &self.gpu.ctx,
+            let params = crate::gtao::GtaoDispatchParams {
                 camera,
-                &self.scratch.cb_camera,
-                &self.gpu.targets.depth_copy_tex,
-                &self.gpu.targets.depth_copy_srv,
-                &self.gpu.targets.depth_prev_srv,
+                cb_camera: &self.scratch.cb_camera,
+                depth_copy_srv: &self.gpu.targets.depth_copy_srv,
                 has_water,
-                &self.gpu.targets.gbuf_srv[0],
-                &self.gpu.targets.gbuf_srv[3],
-                &self.states.point_clamp,
-                &self.states.linear_clamp,
-                self.history.frame_index,
-                options.enable_taa,
-                options.gtao_quality,
-            )?;
+                normal_srv: &self.gpu.targets.gbuf_srv[0],
+                gbuf3_vel_srv: &self.gpu.targets.gbuf_srv[3],
+                point_clamp: &self.states.point_clamp,
+                linear_mip0_clamp: &self.states.projected_light_sampler,
+                bs_opaque: &self.states.bs_opaque,
+                ds_disabled: &self.states.ds_disabled,
+                rs_cull_none: &self.states.raster.cull_none,
+                frame_index: self.history.frame_index,
+                enable_taa: options.enable_taa,
+                quality: options.gtao_quality,
+            };
+            self.gtao.dispatch(&self.gpu.ctx, &params)?;
             self.gtao.ao_srv().clone()
         } else {
             self.gtao.reset_history();

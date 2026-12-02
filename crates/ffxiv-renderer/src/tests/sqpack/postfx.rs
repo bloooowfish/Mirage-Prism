@@ -7,6 +7,9 @@ fn shcd_parse_gtao_and_posteffect() {
     assert!(dir.exists(), "Required fixture missing: {}", dir.display());
     let mut assets = GameAssets::open(dir).unwrap();
     let shcds = [
+        "shader/sm5/shcd/CopyVS.shcd",
+        "shader/sm5/shcd/DepthCopyPS.shcd",
+        "shader/sm5/posteffect/DownScaleGBufferNormal.shcd",
         "shader/sm5/compute/GtaoPrefilterDepth.shcd",
         "shader/sm5/compute/GtaoMainPass.shcd",
         "shader/sm5/compute/GtaoDenoise.shcd",
