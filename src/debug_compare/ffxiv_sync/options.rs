@@ -1,5 +1,7 @@
 use crate::assets::env::WeatherCatalog;
-use crate::renderer::{GtaoQuality, RenderOptions, SsrQuality};
+use crate::renderer::{GlareQuality, GtaoQuality, RenderOptions, SsrQuality};
+
+pub use crate::renderer::decode_ffxiv_gamma;
 
 use super::decode::{ClientGraphicsSample, ClientUpscalerInfo, SyncedCameraSample};
 
@@ -31,13 +33,7 @@ pub struct MatchApplyReport {
     pub weather_skipped_unsupported: Option<u16>,
 }
 
-/// Retail 7.58 `GraphicsConfig` Gamma callback (`0x14025eea0`):
-/// converts `GraphicsConfig + 0x0C` (`0..=100`, default `50`) to `ToneAdjust.shcd`
-/// `gamma_power = clamp((1.0 - raw / 100.0) * 0.4 + 0.8, 0.8, 1.2)`.
-pub fn decode_ffxiv_gamma(gamma_raw: u8) -> f32 {
-    let raw = f32::from(gamma_raw.min(100));
-    ((1.0 - raw / 100.0) * 0.4 + 0.8).clamp(0.8, 1.2)
-}
+// Deduplicated retail 7.58 `GraphicsConfig` Gamma helper is re-exported above.
 
 pub fn map_ffxiv_ssao(ssao: u8) -> (bool, GtaoQuality) {
     match ssao {
@@ -405,6 +401,11 @@ pub fn apply_client_options_to_app(
         options.gtao_quality = gtao_quality;
         options.ssr_quality = map_ffxiv_reflection(g.reflection_type);
         options.enable_bloom = g.glare > 0;
+        options.glare_quality = match (g.glare, g.glare_strong) {
+            (0, _) => GlareQuality::Off,
+            (1, false) => GlareQuality::Normal,
+            (_, true) | (2.., _) => GlareQuality::High,
+        };
         options.enable_vignette = g.vignetting;
         options.enable_dof = g.depth_of_field;
         report.applied_count += 6;

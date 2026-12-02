@@ -27,7 +27,6 @@ use crate::renderer::d3d_helpers::{
     create_dynamic_cb, create_rasterizer_state, update_dynamic_buffer,
 };
 use crate::renderer::shaders::{compile_hlsl, vertex_type_to_dxgi};
-use crate::renderer::types::SHADOW_MAP_SIZE;
 use crate::scene::character::{CharacterActorHandle, material_plan::CharaDrawStage};
 
 /// Minimum inward normal push (meters) for directional CSM (matches retail `skin.shpk` `0.35 * 0.01`).
@@ -764,11 +763,12 @@ impl Renderer {
         let Some(mut rt) = self.scene_gpu.characters.take() else {
             return Ok(0);
         };
+        let map_size = self.scene_gpu.shadow_map_size as f32;
         let viewport = D3D11_VIEWPORT {
             TopLeftX: 0.0,
             TopLeftY: 0.0,
-            Width: SHADOW_MAP_SIZE as f32,
-            Height: SHADOW_MAP_SIZE as f32,
+            Width: map_size,
+            Height: map_size,
             MinDepth: 0.0,
             MaxDepth: 1.0,
         };

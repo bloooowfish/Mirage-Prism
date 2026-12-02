@@ -731,7 +731,7 @@ impl CharaSystemResources {
         if let Some(s) = self.aniso_samplers.get(&key) {
             return Ok(s.clone());
         }
-        let s = create_aniso_sampler(device, key.0, key.1)?;
+        let s = create_aniso_sampler(device, key.0, key.1, 16)?;
         self.aniso_samplers.insert(key, s.clone());
         Ok(s)
     }

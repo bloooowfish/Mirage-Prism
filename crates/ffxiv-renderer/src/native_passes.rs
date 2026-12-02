@@ -13,22 +13,59 @@ use windows::core::s;
 use crate::assets::GameAssets;
 use crate::renderer::gpu_cache::create_immutable_buffer;
 use crate::renderer::shaders::ShaderCache;
+use crate::renderer::types::ShadowSoftness;
 
-/// Retail `ShadowSoftness` (`0xA89D89F0`) 9-tap rotated Poisson-disk PCF (`0x99153FF0`)
-/// pixel shader indices (`[Linear, Quadratic, Cubic]`), matching retail `sub_1402C6A10:169`
-/// and `0x1402C7439` (`1.5 / size` UV inset).
+/// Retail `ShadowSoftness` (`0xA89D89F0`) pixel shader index tables (`[Linear, Quadratic, Cubic]`):
+/// - Weak (`0x749F8AB2`): 1-tap `sample_c_lz`
+/// - Strong (`0x99153FF0`): 9-tap rotated Poisson-disk PCF
+/// - Strongest (`0x74FBE677`): 15-tap rotated Poisson-disk PCF (`linelighting` caps at 9-tap)
+pub(crate) const POINT_SHADOW_WEAK_PS_INDICES: [u32; 3] = [247, 254, 261];
+pub(crate) const POINT_SHADOW_WEAK_NOAO_PS_INDICES: [u32; 3] = [243, 250, 257];
 pub(crate) const POINT_SHADOW_PS_INDICES: [u32; 3] = [266, 271, 276];
 pub(crate) const POINT_SHADOW_NOAO_PS_INDICES: [u32; 3] = [263, 268, 273];
+pub(crate) const POINT_SHADOW_STRONGEST_PS_INDICES: [u32; 3] = [281, 286, 291];
+pub(crate) const POINT_SHADOW_STRONGEST_NOAO_PS_INDICES: [u32; 3] = [278, 283, 288];
+
+pub(crate) const SPOT_SHADOW_WEAK_PS_INDICES: [u32; 3] = [472, 479, 486];
+pub(crate) const SPOT_SHADOW_WEAK_NOAO_PS_INDICES: [u32; 3] = [468, 475, 482];
+pub(crate) const SPOT_HARD_SHADOW_WEAK_PS_INDICES: [u32; 3] = [451, 458, 465];
+pub(crate) const SPOT_HARD_SHADOW_WEAK_NOAO_PS_INDICES: [u32; 3] = [447, 454, 461];
 pub(crate) const SPOT_SHADOW_PS_INDICES: [u32; 3] = [548, 553, 558];
 pub(crate) const SPOT_SHADOW_NOAO_PS_INDICES: [u32; 3] = [545, 550, 555];
 pub(crate) const SPOT_HARD_SHADOW_PS_INDICES: [u32; 3] = [533, 538, 543];
 pub(crate) const SPOT_HARD_SHADOW_NOAO_PS_INDICES: [u32; 3] = [530, 535, 540];
+pub(crate) const SPOT_SHADOW_STRONGEST_PS_INDICES: [u32; 3] = [608, 613, 618];
+pub(crate) const SPOT_SHADOW_STRONGEST_NOAO_PS_INDICES: [u32; 3] = [605, 610, 615];
+pub(crate) const SPOT_HARD_SHADOW_STRONGEST_PS_INDICES: [u32; 3] = [593, 598, 603];
+pub(crate) const SPOT_HARD_SHADOW_STRONGEST_NOAO_PS_INDICES: [u32; 3] = [590, 595, 600];
+
+pub(crate) const PLANE_SHADOW_WEAK_PS_INDICES: [u32; 3] = [128, 135, 142];
+pub(crate) const PLANE_SHADOW_WEAK_NOAO_PS_INDICES: [u32; 3] = [124, 131, 138];
+pub(crate) const PLANE_SHADOW_GOBO_WEAK_PS_INDICES: [u32; 3] = [179, 186, 193];
+pub(crate) const PLANE_SHADOW_GOBO_WEAK_NOAO_PS_INDICES: [u32; 3] = [175, 182, 189];
 pub(crate) const PLANE_SHADOW_PS_INDICES: [u32; 3] = [147, 152, 157];
 pub(crate) const PLANE_SHADOW_NOAO_PS_INDICES: [u32; 3] = [144, 149, 154];
 pub(crate) const PLANE_SHADOW_GOBO_PS_INDICES: [u32; 3] = [198, 203, 208];
 pub(crate) const PLANE_SHADOW_GOBO_NOAO_PS_INDICES: [u32; 3] = [195, 200, 205];
+pub(crate) const PLANE_SHADOW_STRONGEST_PS_INDICES: [u32; 3] = [162, 167, 172];
+pub(crate) const PLANE_SHADOW_STRONGEST_NOAO_PS_INDICES: [u32; 3] = [159, 164, 169];
+pub(crate) const PLANE_SHADOW_GOBO_STRONGEST_PS_INDICES: [u32; 3] = [213, 218, 223];
+pub(crate) const PLANE_SHADOW_GOBO_STRONGEST_NOAO_PS_INDICES: [u32; 3] = [210, 215, 220];
+
+pub(crate) const LINE_SHADOW_WEAK_PS_INDICES: [u32; 3] = [102, 109, 116];
+pub(crate) const LINE_SHADOW_WEAK_NOAO_PS_INDICES: [u32; 3] = [98, 105, 112];
 pub(crate) const LINE_SHADOW_PS_INDICES: [u32; 3] = [121, 126, 131];
 pub(crate) const LINE_SHADOW_NOAO_PS_INDICES: [u32; 3] = [118, 123, 128];
+
+pub(crate) struct ShadowSoftnessPs {
+    variants: [[ID3D11PixelShader; 3]; 3],
+}
+
+impl ShadowSoftnessPs {
+    pub fn get(&self, softness: ShadowSoftness, falloff_idx: usize) -> &ID3D11PixelShader {
+        &self.variants[softness.index()][falloff_idx.min(2)]
+    }
+}
 
 pub(super) struct NativePasses {
     pub quad_vb: ID3D11Buffer,
@@ -55,32 +92,32 @@ pub(super) struct NativePasses {
     pub point_vol_vs: ID3D11VertexShader,
     pub point_vol_layout: ID3D11InputLayout,
     pub point_ps: [ID3D11PixelShader; 3],
-    pub point_shadow_ps: [ID3D11PixelShader; 3],
-    pub point_shadow_noao_ps: [ID3D11PixelShader; 3],
+    pub point_shadow_ps: ShadowSoftnessPs,
+    pub point_shadow_noao_ps: ShadowSoftnessPs,
     pub point_layout: ID3D11InputLayout,
     pub spot_vs: ID3D11VertexShader,
     pub spot_vol_vs: ID3D11VertexShader,
     pub spot_vol_layout: ID3D11InputLayout,
     pub spot_ps: [ID3D11PixelShader; 3],
-    pub spot_shadow_ps: [ID3D11PixelShader; 3],
-    pub spot_shadow_noao_ps: [ID3D11PixelShader; 3],
+    pub spot_shadow_ps: ShadowSoftnessPs,
+    pub spot_shadow_noao_ps: ShadowSoftnessPs,
     pub spot_hard_ps: [ID3D11PixelShader; 3],
-    pub spot_hard_shadow_ps: [ID3D11PixelShader; 3],
-    pub spot_hard_shadow_noao_ps: [ID3D11PixelShader; 3],
+    pub spot_hard_shadow_ps: ShadowSoftnessPs,
+    pub spot_hard_shadow_noao_ps: ShadowSoftnessPs,
     pub spot_layout: ID3D11InputLayout,
     pub plane_vs: ID3D11VertexShader,
     pub plane_ps: [ID3D11PixelShader; 3],
-    pub plane_shadow_ps: [ID3D11PixelShader; 3],
-    pub plane_shadow_noao_ps: [ID3D11PixelShader; 3],
+    pub plane_shadow_ps: ShadowSoftnessPs,
+    pub plane_shadow_noao_ps: ShadowSoftnessPs,
     pub plane_gobo_ps: [ID3D11PixelShader; 3],
-    pub plane_shadow_gobo_ps: [ID3D11PixelShader; 3],
-    pub plane_shadow_gobo_noao_ps: [ID3D11PixelShader; 3],
+    pub plane_shadow_gobo_ps: ShadowSoftnessPs,
+    pub plane_shadow_gobo_noao_ps: ShadowSoftnessPs,
     pub plane_layout: ID3D11InputLayout,
     pub line_vol_vs: ID3D11VertexShader,
     pub line_vol_layout: ID3D11InputLayout,
     pub line_ps: [ID3D11PixelShader; 3],
-    pub line_shadow_ps: [ID3D11PixelShader; 3],
-    pub line_shadow_noao_ps: [ID3D11PixelShader; 3],
+    pub line_shadow_ps: ShadowSoftnessPs,
+    pub line_shadow_noao_ps: ShadowSoftnessPs,
     pub comp_vs: ID3D11VertexShader,
     pub comp_ps: ID3D11PixelShader,
     pub comp_layout: ID3D11InputLayout,
@@ -331,6 +368,20 @@ pub(super) fn create_native_passes(
                 shaders.get_or_create_ps(device, shpk, idx[2])?,
             ])
         };
+    let load_soft = |shaders: &mut ShaderCache,
+                     shpk: &str,
+                     weak: [u32; 3],
+                     strong: [u32; 3],
+                     strongest: [u32; 3]|
+     -> Result<ShadowSoftnessPs> {
+        Ok(ShadowSoftnessPs {
+            variants: [
+                load_ps3(shaders, shpk, weak)?,
+                load_ps3(shaders, shpk, strong)?,
+                load_ps3(shaders, shpk, strongest)?,
+            ],
+        })
+    };
 
     shaders.load_shpk(assets, "pointlighting.shpk")?;
     let point_vs_bc = shaders
@@ -352,15 +403,19 @@ pub(super) fn create_native_passes(
         "shader/sm5/shpk/pointlighting.shpk",
         [242, 249, 256],
     )?;
-    let point_shadow_ps = load_ps3(
+    let point_shadow_ps = load_soft(
         shaders,
         "shader/sm5/shpk/pointlighting.shpk",
+        POINT_SHADOW_WEAK_PS_INDICES,
         POINT_SHADOW_PS_INDICES,
+        POINT_SHADOW_STRONGEST_PS_INDICES,
     )?;
-    let point_shadow_noao_ps = load_ps3(
+    let point_shadow_noao_ps = load_soft(
         shaders,
         "shader/sm5/shpk/pointlighting.shpk",
+        POINT_SHADOW_WEAK_NOAO_PS_INDICES,
         POINT_SHADOW_NOAO_PS_INDICES,
+        POINT_SHADOW_STRONGEST_NOAO_PS_INDICES,
     )?;
     let point_layout = create_pos3_layout(&point_vs_bc)?;
     let point_vol_layout = create_pos3_layout(&point_vol_vs_bc)?;
@@ -385,30 +440,38 @@ pub(super) fn create_native_passes(
         "shader/sm5/shpk/spotlighting.shpk",
         [467, 474, 481],
     )?;
-    let spot_shadow_ps = load_ps3(
+    let spot_shadow_ps = load_soft(
         shaders,
         "shader/sm5/shpk/spotlighting.shpk",
+        SPOT_SHADOW_WEAK_PS_INDICES,
         SPOT_SHADOW_PS_INDICES,
+        SPOT_SHADOW_STRONGEST_PS_INDICES,
     )?;
-    let spot_shadow_noao_ps = load_ps3(
+    let spot_shadow_noao_ps = load_soft(
         shaders,
         "shader/sm5/shpk/spotlighting.shpk",
+        SPOT_SHADOW_WEAK_NOAO_PS_INDICES,
         SPOT_SHADOW_NOAO_PS_INDICES,
+        SPOT_SHADOW_STRONGEST_NOAO_PS_INDICES,
     )?;
     let spot_hard_ps = load_ps3(
         shaders,
         "shader/sm5/shpk/spotlighting.shpk",
         [446, 453, 460],
     )?;
-    let spot_hard_shadow_ps = load_ps3(
+    let spot_hard_shadow_ps = load_soft(
         shaders,
         "shader/sm5/shpk/spotlighting.shpk",
+        SPOT_HARD_SHADOW_WEAK_PS_INDICES,
         SPOT_HARD_SHADOW_PS_INDICES,
+        SPOT_HARD_SHADOW_STRONGEST_PS_INDICES,
     )?;
-    let spot_hard_shadow_noao_ps = load_ps3(
+    let spot_hard_shadow_noao_ps = load_soft(
         shaders,
         "shader/sm5/shpk/spotlighting.shpk",
+        SPOT_HARD_SHADOW_WEAK_NOAO_PS_INDICES,
         SPOT_HARD_SHADOW_NOAO_PS_INDICES,
+        SPOT_HARD_SHADOW_STRONGEST_NOAO_PS_INDICES,
     )?;
     let spot_layout = create_pos3_layout(&spot_vs_bc)?;
     let spot_vol_layout = create_pos3_layout(&spot_vol_vs_bc)?;
@@ -426,30 +489,38 @@ pub(super) fn create_native_passes(
         "shader/sm5/shpk/planelighting.shpk",
         [123, 130, 137],
     )?;
-    let plane_shadow_ps = load_ps3(
+    let plane_shadow_ps = load_soft(
         shaders,
         "shader/sm5/shpk/planelighting.shpk",
+        PLANE_SHADOW_WEAK_PS_INDICES,
         PLANE_SHADOW_PS_INDICES,
+        PLANE_SHADOW_STRONGEST_PS_INDICES,
     )?;
-    let plane_shadow_noao_ps = load_ps3(
+    let plane_shadow_noao_ps = load_soft(
         shaders,
         "shader/sm5/shpk/planelighting.shpk",
+        PLANE_SHADOW_WEAK_NOAO_PS_INDICES,
         PLANE_SHADOW_NOAO_PS_INDICES,
+        PLANE_SHADOW_STRONGEST_NOAO_PS_INDICES,
     )?;
     let plane_gobo_ps = load_ps3(
         shaders,
         "shader/sm5/shpk/planelighting.shpk",
         [174, 181, 188],
     )?;
-    let plane_shadow_gobo_ps = load_ps3(
+    let plane_shadow_gobo_ps = load_soft(
         shaders,
         "shader/sm5/shpk/planelighting.shpk",
+        PLANE_SHADOW_GOBO_WEAK_PS_INDICES,
         PLANE_SHADOW_GOBO_PS_INDICES,
+        PLANE_SHADOW_GOBO_STRONGEST_PS_INDICES,
     )?;
-    let plane_shadow_gobo_noao_ps = load_ps3(
+    let plane_shadow_gobo_noao_ps = load_soft(
         shaders,
         "shader/sm5/shpk/planelighting.shpk",
+        PLANE_SHADOW_GOBO_WEAK_NOAO_PS_INDICES,
         PLANE_SHADOW_GOBO_NOAO_PS_INDICES,
+        PLANE_SHADOW_GOBO_STRONGEST_NOAO_PS_INDICES,
     )?;
     let plane_layout = create_pos3_layout(&plane_vs_bc)?;
 
@@ -463,14 +534,18 @@ pub(super) fn create_native_passes(
     let line_vol_vs = shaders.get_or_create_vs(device, "shader/sm5/shpk/linelighting.shpk", 0)?;
     let line_vol_layout = create_pos3_layout(&line_vol_vs_bc)?;
     let line_ps = load_ps3(shaders, "shader/sm5/shpk/linelighting.shpk", [97, 104, 111])?;
-    let line_shadow_ps = load_ps3(
+    let line_shadow_ps = load_soft(
         shaders,
         "shader/sm5/shpk/linelighting.shpk",
+        LINE_SHADOW_WEAK_PS_INDICES,
+        LINE_SHADOW_PS_INDICES,
         LINE_SHADOW_PS_INDICES,
     )?;
-    let line_shadow_noao_ps = load_ps3(
+    let line_shadow_noao_ps = load_soft(
         shaders,
         "shader/sm5/shpk/linelighting.shpk",
+        LINE_SHADOW_WEAK_NOAO_PS_INDICES,
+        LINE_SHADOW_NOAO_PS_INDICES,
         LINE_SHADOW_NOAO_PS_INDICES,
     )?;
 

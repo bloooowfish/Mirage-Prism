@@ -71,16 +71,21 @@ impl Renderer {
         ssr_active: bool,
     ) -> Result<()> {
         unbind_ps_srvs(&self.gpu.ctx);
+        let mut eval_env = frame.eval_env.clone();
+        if !frame.options.enable_wet_surfaces {
+            eval_env.wetness_0 = 0.0;
+            eval_env.wetness_1 = 0.0;
+        }
         let water_bytes = pack_water_parameter_dynamic(
             frame.w,
             frame.h,
             frame.elapsed_sec,
             ssr_active,
-            frame.eval_env,
+            &eval_env,
             frame.level_scale,
         );
         update_dynamic_buffer(&self.gpu.ctx, &self.scratch.cb_water, &water_bytes)?;
-        let ambient_extra_bytes = pack_ambient_extra_water(frame.view, frame.eval_env);
+        let ambient_extra_bytes = pack_ambient_extra_water(frame.view, &eval_env);
         update_dynamic_buffer(
             &self.gpu.ctx,
             &self.scratch.cb_ambient_extra_water,

@@ -26,6 +26,166 @@ pub enum OutputLutMode {
     Tritanopia,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ShadowSoftness {
+    Weak,
+    #[default]
+    Strong,
+    Strongest,
+}
+
+impl ShadowSoftness {
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Weak => 0,
+            Self::Strong => 1,
+            Self::Strongest => 2,
+        }
+    }
+
+    pub const fn pcf_uv_inset_texels(self) -> f32 {
+        match self {
+            Self::Weak => 0.5,
+            Self::Strong => 1.5,
+            Self::Strongest => 2.5,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ShadowResolution {
+    Low,
+    Normal,
+    #[default]
+    High,
+}
+
+impl ShadowResolution {
+    pub const fn dir_map_size(self) -> u32 {
+        match self {
+            Self::Low => 512,
+            Self::Normal => 1024,
+            Self::High => 2048,
+        }
+    }
+
+    pub const fn local_primary_size(self) -> u32 {
+        match self {
+            Self::Low => 512,
+            Self::Normal => 1024,
+            Self::High => 2048,
+        }
+    }
+
+    pub const fn local_secondary_size(self) -> u32 {
+        match self {
+            Self::Low => 256,
+            Self::Normal => 512,
+            Self::High => 1024,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ShadowCascades {
+    Off,
+    Normal,
+    #[default]
+    Best,
+}
+
+impl ShadowCascades {
+    pub const fn cascade_count(self) -> usize {
+        match self {
+            Self::Off => 1,
+            Self::Normal => 2,
+            Self::Best => 3,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum ShadowLightLimit {
+    Low,
+    Normal,
+    #[default]
+    Maximum,
+}
+
+impl ShadowLightLimit {
+    pub const fn max_dynamic_shadows(self) -> usize {
+        match self {
+            Self::Low => 8,
+            Self::Normal => 14,
+            Self::Maximum => 20,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum GlareQuality {
+    Off,
+    Normal,
+    #[default]
+    High,
+}
+
+impl GlareQuality {
+    pub const fn merge_scale(self) -> f32 {
+        match self {
+            Self::Off => 0.0,
+            Self::Normal => 0.55,
+            Self::High => 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TextureAnisotropy {
+    X4,
+    X8,
+    #[default]
+    X16,
+}
+
+impl TextureAnisotropy {
+    pub const fn max_anisotropy(self) -> u32 {
+        match self {
+            Self::X4 => 4,
+            Self::X8 => 8,
+            Self::X16 => 16,
+        }
+    }
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::X4 => 0,
+            Self::X8 => 1,
+            Self::X16 => 2,
+        }
+    }
+}
+
+/// Retail 7.58 `GraphicsConfig` Gamma callback (`0x14025eea0`):
+/// converts `Gamma` (`0..=100`, default `50`) to `ToneAdjust.shcd`
+/// `gamma_power = clamp((1.0 - raw / 100.0) * 0.4 + 0.8, 0.8, 1.2)`.
+pub fn decode_ffxiv_gamma(raw: u8) -> f32 {
+    let clamped = f32::from(raw.min(100));
+    ((1.0 - clamped / 100.0) * 0.4 + 0.8).clamp(0.8, 1.2)
+}
+
+/// Inverse of [`decode_ffxiv_gamma`] mapping `gamma_power` (`0.8..=1.2`) back to `0..=100`.
+pub fn encode_ffxiv_gamma(gamma: f32) -> u8 {
+    let clamped = if gamma.is_finite() {
+        gamma.clamp(0.8, 1.2)
+    } else {
+        1.0
+    };
+    ((1.0 - (clamped - 0.8) / 0.4) * 100.0)
+        .round()
+        .clamp(0.0, 100.0) as u8
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderOptions {
     pub is_indoor: bool,
@@ -38,7 +198,12 @@ pub struct RenderOptions {
     pub ssr_quality: SsrQuality,
     pub enable_shadows: bool,
     pub enable_omni_shadows: bool,
+    pub shadow_softness: ShadowSoftness,
+    pub shadow_resolution: ShadowResolution,
+    pub shadow_cascades: ShadowCascades,
+    pub shadow_light_limit: ShadowLightLimit,
     pub enable_housing_ssao: bool,
+    pub enable_wet_surfaces: bool,
     pub enable_vfx: bool,
     pub legacy_vfx_hlsl: bool,
     pub enable_lightshafts: bool,
@@ -46,6 +211,8 @@ pub struct RenderOptions {
     pub enable_sgb_anim: bool,
     pub sgb_anim_speed: f32,
     pub enable_bloom: bool,
+    pub glare_quality: GlareQuality,
+    pub texture_anisotropy: TextureAnisotropy,
     pub enable_taa: bool,
     pub enable_fxaa: bool,
     pub enable_vignette: bool,
@@ -80,7 +247,12 @@ impl Default for RenderOptions {
             ssr_quality: SsrQuality::High,
             enable_shadows: true,
             enable_omni_shadows: true,
+            shadow_softness: ShadowSoftness::Strong,
+            shadow_resolution: ShadowResolution::High,
+            shadow_cascades: ShadowCascades::Best,
+            shadow_light_limit: ShadowLightLimit::Maximum,
             enable_housing_ssao: true,
+            enable_wet_surfaces: true,
             enable_vfx: true,
             legacy_vfx_hlsl: false,
             enable_lightshafts: true,
@@ -88,6 +260,8 @@ impl Default for RenderOptions {
             enable_sgb_anim: true,
             sgb_anim_speed: 1.0,
             enable_bloom: true,
+            glare_quality: GlareQuality::High,
+            texture_anisotropy: TextureAnisotropy::X16,
             enable_taa: true,
             enable_fxaa: true,
             enable_vignette: false,

@@ -190,7 +190,10 @@ fn resolve_settings_path_handles_portable_presets_parent_and_temp_dirs() {
 
 #[test]
 fn graphics_presets_roundtrip_and_detect_custom_modifications() {
-    use crate::renderer::{GtaoQuality, SsrQuality};
+    use crate::renderer::{
+        GlareQuality, GtaoQuality, ShadowCascades, ShadowLightLimit, ShadowResolution,
+        ShadowSoftness, SsrQuality, TextureAnisotropy,
+    };
     use crate::settings::GraphicsPreset;
 
     let mut default_opts = RenderOptions::default();
@@ -203,13 +206,35 @@ fn graphics_presets_roundtrip_and_detect_custom_modifications() {
         );
     }
 
-    // Verify exact FFXIV 7.58 Dawntrail SystemGraphicPreset Row 2 fidelity.
+    // Verify exact FFXIV 7.58 Dawntrail SystemGraphicPreset fidelity.
     GraphicsPreset::Maximum.apply_to_render_options(&mut default_opts, false);
     assert!(default_opts.enable_taa && !default_opts.enable_fxaa);
     assert!(default_opts.enable_vignette && default_opts.enable_lightshafts);
     assert_eq!(
         (default_opts.gtao_quality, default_opts.ssr_quality),
         (GtaoQuality::High, SsrQuality::High)
+    );
+    assert_eq!(
+        (
+            default_opts.shadow_softness,
+            default_opts.shadow_resolution,
+            default_opts.shadow_cascades,
+            default_opts.shadow_light_limit,
+            default_opts.glare_quality,
+            default_opts.texture_anisotropy,
+            default_opts.enable_wet_surfaces,
+            default_opts.enable_godrays,
+        ),
+        (
+            ShadowSoftness::Strongest,
+            ShadowResolution::High,
+            ShadowCascades::Best,
+            ShadowLightLimit::Normal,
+            GlareQuality::High,
+            TextureAnisotropy::X16,
+            true,
+            true,
+        )
     );
 
     GraphicsPreset::HighDesktop.apply_to_render_options(&mut default_opts, false);
@@ -218,16 +243,78 @@ fn graphics_presets_roundtrip_and_detect_custom_modifications() {
         (GtaoQuality::Medium, SsrQuality::High)
     );
     assert!(default_opts.enable_taa && !default_opts.enable_fxaa);
+    assert_eq!(
+        (
+            default_opts.shadow_resolution,
+            default_opts.shadow_light_limit,
+            default_opts.glare_quality,
+            default_opts.texture_anisotropy,
+        ),
+        (
+            ShadowResolution::High,
+            ShadowLightLimit::Normal,
+            GlareQuality::High,
+            TextureAnisotropy::X8,
+        )
+    );
 
     GraphicsPreset::HighLaptop.apply_to_render_options(&mut default_opts, false);
     assert!(!default_opts.enable_taa && default_opts.enable_fxaa);
     assert!(!default_opts.enable_lightshafts && default_opts.enable_vignette);
+    assert_eq!(
+        (
+            default_opts.shadow_resolution,
+            default_opts.shadow_cascades,
+            default_opts.shadow_light_limit,
+            default_opts.texture_anisotropy,
+        ),
+        (
+            ShadowResolution::High,
+            ShadowCascades::Best,
+            ShadowLightLimit::Normal,
+            TextureAnisotropy::X8,
+        )
+    );
 
     GraphicsPreset::StandardDesktop.apply_to_render_options(&mut default_opts, false);
     assert!(default_opts.enable_fxaa && !default_opts.enable_vignette);
+    assert!(default_opts.enable_wet_surfaces);
+    assert_eq!(
+        (
+            default_opts.shadow_softness,
+            default_opts.shadow_resolution,
+            default_opts.shadow_cascades,
+            default_opts.shadow_light_limit,
+            default_opts.texture_anisotropy,
+        ),
+        (
+            ShadowSoftness::Weak,
+            ShadowResolution::Normal,
+            ShadowCascades::Normal,
+            ShadowLightLimit::Low,
+            TextureAnisotropy::X4,
+        )
+    );
 
     GraphicsPreset::StandardLaptop.apply_to_render_options(&mut default_opts, false);
     assert!(!default_opts.enable_fxaa && default_opts.enable_bloom && default_opts.enable_shadows);
+    assert!(!default_opts.enable_wet_surfaces);
+    assert_eq!(
+        (
+            default_opts.shadow_resolution,
+            default_opts.glare_quality,
+            default_opts.texture_anisotropy,
+        ),
+        (
+            ShadowResolution::Low,
+            GlareQuality::Normal,
+            TextureAnisotropy::X4,
+        )
+    );
+
+    GraphicsPreset::HighDesktop.apply_to_render_options(&mut default_opts, false);
+    default_opts.shadow_softness = ShadowSoftness::Strongest;
+    assert_eq!(GraphicsPreset::detect(&default_opts), None);
 
     GraphicsPreset::HighDesktop.apply_to_render_options(&mut default_opts, false);
     default_opts.enable_vignette = false;
@@ -319,20 +406,32 @@ fn app_settings_defaults_and_json_roundtrip() {
             enable_point_lights: false,
             enable_omni_shadows: false,
             enable_shadows: false,
+            shadow_softness: crate::renderer::ShadowSoftness::Weak,
+            shadow_resolution: crate::renderer::ShadowResolution::Low,
+            shadow_cascades: crate::renderer::ShadowCascades::Off,
+            shadow_light_limit: crate::renderer::ShadowLightLimit::Low,
             enable_gtao: true,
             gtao_quality: GtaoQuality::Medium,
             ssr_quality: SsrQuality::Low,
+            texture_anisotropy: crate::renderer::TextureAnisotropy::X4,
+            enable_wet_surfaces: false,
             enable_taa: false,
             enable_fxaa: false,
             enable_bloom: false,
+            glare_quality: crate::renderer::GlareQuality::Off,
             enable_housing_ssao: false,
             enable_vignette: true,
+            enable_dof: true,
+            enable_godrays: true,
             enable_vfx: false,
             enable_lightshafts: false,
             enable_sgb_anim: false,
             sgb_anim_speed: 1.75,
             enable_light_flicker: true,
             legacy_vfx_hlsl: true,
+            gamma: 0.9,
+            output_lut_mode: crate::renderer::OutputLutMode::Protanopia,
+            output_lut_strength: 0.6,
         },
         interface: InterfaceSettings {
             ui_language: Some(UiLanguage::Ja),
@@ -964,4 +1063,113 @@ fn keybind_vk_constants_match_win32_headers() {
     for &(name, actual, expected) in pairs {
         assert_eq!(actual, expected, "{name} mismatch");
     }
+}
+
+#[test]
+fn legacy_v2_graphics_json_defaults_and_sanitizes_new_fields() {
+    use crate::renderer::{
+        GlareQuality, OutputLutMode, ShadowCascades, ShadowLightLimit, ShadowResolution,
+        ShadowSoftness, TextureAnisotropy,
+    };
+
+    let legacy_json = r#"{
+        "schema_version": 2,
+        "graphics": {
+            "enable_bloom": true,
+            "enable_shadows": false
+        }
+    }"#;
+    let parsed: AppSettings = serde_json::from_str(legacy_json).expect("legacy v2 parses");
+    assert_eq!(parsed.graphics.shadow_softness, ShadowSoftness::Strong);
+    assert_eq!(parsed.graphics.shadow_resolution, ShadowResolution::High);
+    assert_eq!(parsed.graphics.shadow_cascades, ShadowCascades::Best);
+    assert_eq!(
+        parsed.graphics.shadow_light_limit,
+        ShadowLightLimit::Maximum
+    );
+    assert_eq!(parsed.graphics.glare_quality, GlareQuality::High);
+    assert_eq!(parsed.graphics.texture_anisotropy, TextureAnisotropy::X16);
+    assert!(parsed.graphics.enable_wet_surfaces);
+    assert!(!parsed.graphics.enable_dof);
+    assert!(!parsed.graphics.enable_godrays);
+    assert!((parsed.graphics.gamma - 1.0).abs() < 1e-6);
+    assert_eq!(parsed.graphics.output_lut_mode, OutputLutMode::Off);
+
+    // Sanitize clamps gamma & LUT strength and reconciles bloom <-> glare_quality.
+    let mut dirty = GraphicsSettings {
+        enable_bloom: true,
+        glare_quality: GlareQuality::Off,
+        gamma: 5.0,
+        output_lut_strength: -0.5,
+        ..GraphicsSettings::default()
+    }
+    .sanitized();
+    assert!(!dirty.enable_bloom);
+    assert_eq!(dirty.glare_quality, GlareQuality::Off);
+    assert!((dirty.gamma - 1.2).abs() < 1e-6);
+    assert!((dirty.output_lut_strength - 0.0).abs() < 1e-6);
+
+    dirty = GraphicsSettings {
+        enable_bloom: false,
+        glare_quality: GlareQuality::Normal,
+        gamma: f32::NAN,
+        output_lut_strength: 2.0,
+        ..GraphicsSettings::default()
+    }
+    .sanitized();
+    assert!(!dirty.enable_bloom);
+    assert_eq!(dirty.glare_quality, GlareQuality::Off);
+    assert!((dirty.gamma - 1.0).abs() < 1e-6);
+    assert!((dirty.output_lut_strength - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn launch_overrides_and_record_graphics_edit_handle_new_client_settings() {
+    use crate::cli::parse_args;
+    use crate::launch::{LaunchRenderOverrides, record_graphics_edit};
+    use crate::renderer::{GlareQuality, OutputLutMode, ShadowSoftness};
+
+    let cli = parse_args(
+        [
+            "--gamma",
+            "0.85",
+            "--dof",
+            "--godrays",
+            "--output-lut",
+            "p",
+            "--output-lut-strength",
+            "0.5",
+            "--no-bloom",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    )
+    .unwrap();
+    let mut ov = LaunchRenderOverrides::from_cli(&cli);
+    let mut opts = RenderOptions::default();
+    ov.apply_to_options(&mut opts, true);
+    assert!(!opts.enable_bloom);
+    assert_eq!(opts.glare_quality, GlareQuality::Off);
+    assert!(opts.enable_dof);
+    assert!(opts.enable_godrays);
+    assert!((opts.gamma - 0.85).abs() < 1e-4);
+    assert_eq!(opts.output_lut_mode, OutputLutMode::Protanopia);
+    assert!((opts.output_lut_strength - 0.5).abs() < 1e-4);
+
+    let before = opts;
+    let mut after = before;
+    after.gamma = 1.1;
+    after.shadow_softness = ShadowSoftness::Weak;
+    after.glare_quality = GlareQuality::Normal;
+    after.enable_bloom = true;
+    ov.release_edited_options(before, after);
+    assert_eq!(ov.gamma, None);
+    assert!(!ov.no_bloom);
+
+    let mut settings = AppSettings::default();
+    record_graphics_edit(&mut settings, before, after);
+    assert!((settings.graphics.gamma - 1.1).abs() < 1e-4);
+    assert_eq!(settings.graphics.shadow_softness, ShadowSoftness::Weak);
+    assert_eq!(settings.graphics.glare_quality, GlareQuality::Normal);
+    assert!(settings.graphics.enable_bloom);
 }

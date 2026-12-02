@@ -765,3 +765,47 @@ fn lightshaft_param_uses_retail_scroll_rate_and_downward_ray() {
     let (ray, _) = shaft_lighting(true, None, &env).expect("daytime directional shaft");
     assert!(ray.y < 0.0);
 }
+
+#[test]
+fn quality_enums_and_gamma_helpers_match_retail_tiers() {
+    use crate::renderer::{
+        GlareQuality, ShadowCascades, ShadowLightLimit, ShadowResolution, ShadowSoftness,
+        TextureAnisotropy, decode_ffxiv_gamma, encode_ffxiv_gamma,
+    };
+
+    assert_eq!(ShadowResolution::Low.dir_map_size(), 512);
+    assert_eq!(ShadowResolution::Normal.dir_map_size(), 1024);
+    assert_eq!(ShadowResolution::High.dir_map_size(), 2048);
+    assert_eq!(ShadowResolution::Low.local_primary_size(), 512);
+    assert_eq!(ShadowResolution::Normal.local_primary_size(), 1024);
+    assert_eq!(ShadowResolution::High.local_primary_size(), 2048);
+    assert_eq!(ShadowResolution::Low.local_secondary_size(), 256);
+    assert_eq!(ShadowResolution::Normal.local_secondary_size(), 512);
+    assert_eq!(ShadowResolution::High.local_secondary_size(), 1024);
+
+    assert_eq!(ShadowSoftness::Weak.pcf_uv_inset_texels(), 0.5);
+    assert_eq!(ShadowSoftness::Strong.pcf_uv_inset_texels(), 1.5);
+    assert_eq!(ShadowSoftness::Strongest.pcf_uv_inset_texels(), 2.5);
+
+    assert_eq!(ShadowCascades::Off.cascade_count(), 1);
+    assert_eq!(ShadowCascades::Normal.cascade_count(), 2);
+    assert_eq!(ShadowCascades::Best.cascade_count(), 3);
+
+    assert_eq!(ShadowLightLimit::Low.max_dynamic_shadows(), 8);
+    assert_eq!(ShadowLightLimit::Normal.max_dynamic_shadows(), 14);
+    assert_eq!(ShadowLightLimit::Maximum.max_dynamic_shadows(), 20);
+
+    assert_eq!(GlareQuality::Off.merge_scale(), 0.0);
+    assert!((GlareQuality::Normal.merge_scale() - 0.55).abs() < 1e-6);
+    assert_eq!(GlareQuality::High.merge_scale(), 1.0);
+
+    assert_eq!(TextureAnisotropy::X4.max_anisotropy(), 4);
+    assert_eq!(TextureAnisotropy::X8.max_anisotropy(), 8);
+    assert_eq!(TextureAnisotropy::X16.max_anisotropy(), 16);
+
+    for raw in 0..=100u8 {
+        let g = decode_ffxiv_gamma(raw);
+        assert!((0.8..=1.2).contains(&g));
+        assert_eq!(encode_ffxiv_gamma(g), raw);
+    }
+}

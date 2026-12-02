@@ -8,10 +8,16 @@ use crate::keybinds::{KeyBindings, ShortcutAction, ShortcutGroup};
 use crate::scene::camera::{
     Camera, HFOV_MAX_DEG, HFOV_MIN_DEG, MOVE_SPEED_MAX, MOVE_SPEED_MIN, MOVE_SPEED_STEP,
 };
-use crate::scene::render_types::{GtaoQuality, RenderOptions, SsrQuality};
+use crate::scene::render_types::{
+    GlareQuality, GtaoQuality, OutputLutMode, RenderOptions, ShadowCascades, ShadowLightLimit,
+    ShadowResolution, ShadowSoftness, SsrQuality, TextureAnisotropy, decode_ffxiv_gamma,
+    encode_ffxiv_gamma,
+};
 use crate::settings::{GraphicsPreset, WheelMode};
 use crate::ui::panels::SyncUiLocks;
 use crate::ui::{UiActions, WindowCommand};
+
+use super::ffxiv_cfg_import::draw_ffxiv_cfg_import_card;
 
 use super::icons::{IconKind, paint_icon};
 use super::theme::{
@@ -292,7 +298,7 @@ fn draw_modal_body(
             ui.set_max_width(inner_w);
             match state.options_tab {
                 OptionsTab::Display => draw_display_tab(ui, args, lang),
-                OptionsTab::Graphics => draw_graphics_tab(ui, args, lang),
+                OptionsTab::Graphics => draw_graphics_tab(ui, state, args, lang),
                 OptionsTab::Interface => draw_interface_tab(ui, state, data, args, lang),
                 OptionsTab::CameraControls => draw_camera_controls_tab(ui, state, args, lang),
             }
@@ -521,6 +527,7 @@ fn draw_display_tab(ui: &mut egui::Ui, args: &mut OptionsModalArgs<'_>, lang: Ui
     draw_display_status_banner(ui, args.display, lang);
     draw_display_mode_card(ui, args.display, args.actions, lang);
     draw_framerate_card(ui, args, lang);
+    draw_gamma_and_accessibility_card(ui, args.options, lang);
 }
 
 fn draw_display_status_banner(ui: &mut egui::Ui, display: OptionsDisplayInfo, lang: UiLanguage) {
@@ -692,11 +699,126 @@ fn draw_framerate_card(ui: &mut egui::Ui, args: &mut OptionsModalArgs<'_>, lang:
     );
 }
 
-fn draw_graphics_tab(ui: &mut egui::Ui, args: &mut OptionsModalArgs<'_>, lang: UiLanguage) {
+fn draw_gamma_and_accessibility_card(
+    ui: &mut egui::Ui,
+    options: &mut RenderOptions,
+    lang: UiLanguage,
+) {
+    draw_options_section(
+        ui,
+        lang.t("options.display.gamma_accessibility_section"),
+        None,
+        |ui| {
+            let mut gamma_raw = encode_ffxiv_gamma(options.gamma);
+            let value_text = format!("{gamma_raw} ({:.2})", options.gamma);
+            draw_row_header(ui, lang.t("options.display.gamma"), &value_text, true);
+            ui.add_space(3.0);
+            ui.horizontal(|ui| {
+                let reset_w = measure_toned_btn_width(ui, lang.t("options.display.gamma_reset"));
+                let track_w = (ui.available_width() - reset_w - sp::M).max(80.0);
+                ui.scope(|ui| {
+                    ui.spacing_mut().slider_width = track_w;
+                    if ui
+                        .add(egui::Slider::new(&mut gamma_raw, 0..=100).show_value(false))
+                        .on_hover_text(lang.t("options.display.gamma_tip"))
+                        .changed()
+                    {
+                        options.gamma = decode_ffxiv_gamma(gamma_raw);
+                    }
+                });
+                if theme::toned_button(
+                    ui,
+                    lang.t("options.display.gamma_reset"),
+                    ButtonTone::Secondary,
+                    gamma_raw == 50,
+                    true,
+                )
+                .clicked()
+                {
+                    options.gamma = decode_ffxiv_gamma(50);
+                }
+            });
+
+            ui.add_space(sp::L);
+            let filter_label = lang.t("panels.color_filter.label");
+            let label_w = measure_max_label_w(ui, &[filter_label]);
+            theme::labeled_row(ui, filter_label, label_w, |ui, combo_w| {
+                egui::ComboBox::from_id_salt("mp_opt_color_filter")
+                    .width(combo_w.min(230.0))
+                    .selected_text(color_filter_label(options.output_lut_mode, lang))
+                    .show_ui(ui, |ui| {
+                        for mode in [
+                            OutputLutMode::Off,
+                            OutputLutMode::Protanopia,
+                            OutputLutMode::Deuteranopia,
+                            OutputLutMode::Tritanopia,
+                        ] {
+                            ui.selectable_value(
+                                &mut options.output_lut_mode,
+                                mode,
+                                color_filter_label(mode, lang),
+                            );
+                        }
+                    });
+            });
+
+            if options.output_lut_mode != OutputLutMode::Off {
+                ui.add_space(sp::M);
+                let pct = format!("{:.0}%", options.output_lut_strength * 100.0);
+                draw_stacked_slider(
+                    ui,
+                    &mut options.output_lut_strength,
+                    SliderSpec {
+                        label: lang.t("panels.color_filter.range"),
+                        value_text: pct,
+                        min: 0.0,
+                        max: 1.0,
+                        step: 0.05,
+                        enabled: true,
+                        tooltip: "",
+                    },
+                );
+            }
+        },
+    );
+}
+
+fn color_filter_label(mode: OutputLutMode, lang: UiLanguage) -> &'static str {
+    let key = match mode {
+        OutputLutMode::Off => "panels.color_filter.off",
+        OutputLutMode::Protanopia => "panels.color_filter.protanopia",
+        OutputLutMode::Deuteranopia => "panels.color_filter.deuteranopia",
+        OutputLutMode::Tritanopia => "panels.color_filter.tritanopia",
+    };
+    lang.t(key)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AaChoice {
+    Off,
+    Fxaa,
+    Tscmaa,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SsaoChoice {
+    Off,
+    GtaoStandard,
+    GtaoQuality,
+}
+
+fn draw_graphics_tab(
+    ui: &mut egui::Ui,
+    state: &mut EditorUiState,
+    args: &mut OptionsModalArgs<'_>,
+    lang: UiLanguage,
+) {
     draw_graphics_preset_card(ui, args.options, args.locks, lang);
-    draw_render_passes_card(ui, args.options, args.locks, lang);
-    draw_quality_card(ui, args.options, lang);
-    draw_effects_card(ui, args.options, lang);
+    draw_ffxiv_cfg_import_card(ui, state, args.actions, lang);
+    draw_general_graphics_card(ui, args.options, lang);
+    draw_shadows_card(ui, args.options, lang);
+    draw_post_effects_card(ui, args.options, lang);
+    draw_simulator_effects_card(ui, args.options, args.locks, lang);
     draw_advanced_graphics_card(ui, args.options, lang);
 }
 
@@ -739,109 +861,131 @@ fn render_pass_checkbox(ui: &mut egui::Ui, value: &mut bool, label: &str, tip: &
     ui.checkbox(value, label).on_hover_text(tip);
 }
 
-fn draw_render_pass_aa_and_effects(
-    ui: &mut egui::Ui,
-    options: &mut RenderOptions,
-    locks: SyncUiLocks,
-    lang: UiLanguage,
-) {
-    draw_two_col_row(
-        ui,
-        |ui| {
-            render_pass_checkbox(
-                ui,
-                &mut options.enable_gtao,
-                lang.t("options.graphics.ssao"),
-                lang.t("options.graphics.ssao_tip"),
-            );
-        },
-        |ui| {
-            render_pass_checkbox(
-                ui,
-                &mut options.enable_taa,
-                lang.t("options.graphics.taa"),
-                lang.t("options.graphics.taa_tip"),
-            );
-        },
-    );
-    draw_two_col_row(
-        ui,
-        |ui| {
-            render_pass_checkbox(
-                ui,
-                &mut options.enable_fxaa,
-                lang.t("options.graphics.fxaa"),
-                lang.t("options.graphics.fxaa_tip"),
-            );
-        },
-        |ui| {
-            render_pass_checkbox(
-                ui,
-                &mut options.enable_bloom,
-                lang.t("options.graphics.bloom"),
-                lang.t("options.graphics.bloom_tip"),
-            );
-        },
-    );
-    draw_two_col_row(
-        ui,
-        |ui| {
-            ui.add_enabled_ui(!locks.housing_ssao, |ui| {
-                render_pass_checkbox(
-                    ui,
-                    &mut options.enable_housing_ssao,
-                    lang.t("options.graphics.housing_ssao"),
-                    lang.t("options.graphics.housing_ssao_tip"),
-                );
-            });
-        },
-        |ui| {
-            render_pass_checkbox(
-                ui,
-                &mut options.enable_vignette,
-                lang.t("options.graphics.vignette"),
-                lang.t("options.graphics.vignette_tip"),
-            );
-        },
-    );
+fn draw_section_label(ui: &mut egui::Ui, label: &str, tip: &str) {
+    let resp = ui.label(RichText::new(label).small().color(GLASS_MUTED));
+    if !tip.is_empty() {
+        resp.on_hover_text(tip);
+    }
+    ui.add_space(sp::S);
 }
 
-fn draw_render_passes_card(
-    ui: &mut egui::Ui,
-    options: &mut RenderOptions,
-    locks: SyncUiLocks,
-    lang: UiLanguage,
-) {
+fn draw_general_graphics_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLanguage) {
     draw_options_section(ui, lang.t("options.graphics.general_section"), None, |ui| {
-        draw_two_col_row(
+        let current_aa = if options.enable_taa {
+            AaChoice::Tscmaa
+        } else if options.enable_fxaa {
+            AaChoice::Fxaa
+        } else {
+            AaChoice::Off
+        };
+        let mut selected_aa = current_aa;
+        draw_section_label(
             ui,
-            |ui| {
-                render_pass_checkbox(
-                    ui,
-                    &mut options.show_furniture,
-                    lang.t("options.graphics.show_furniture"),
-                    lang.t("options.graphics.show_furniture_tip"),
-                );
-            },
-            |ui| {
-                render_pass_checkbox(
-                    ui,
-                    &mut options.enable_point_lights,
-                    lang.t("options.graphics.local_lights"),
-                    lang.t("options.graphics.local_lights_tip"),
-                );
-            },
+            lang.t("options.graphics.aa_label"),
+            lang.t("options.graphics.taa_tip"),
         );
+        let aa_items = [
+            (AaChoice::Off, lang.t("options.graphics.aa_off"), ""),
+            (
+                AaChoice::Fxaa,
+                lang.t("options.graphics.aa_fxaa"),
+                lang.t("options.graphics.fxaa_tip"),
+            ),
+            (
+                AaChoice::Tscmaa,
+                lang.t("options.graphics.aa_tscmaa"),
+                lang.t("options.graphics.taa_tip"),
+            ),
+        ];
+        if theme::segmented(ui, &mut selected_aa, &aa_items) && selected_aa != current_aa {
+            options.enable_fxaa = selected_aa == AaChoice::Fxaa;
+            options.enable_taa = selected_aa == AaChoice::Tscmaa;
+        }
+
+        ui.add_space(sp::L);
+        draw_section_label(ui, lang.t("options.graphics.anisotropy_label"), "");
+        let aniso_items = [
+            (
+                TextureAnisotropy::X4,
+                lang.t("options.graphics.aniso_4x"),
+                "",
+            ),
+            (
+                TextureAnisotropy::X8,
+                lang.t("options.graphics.aniso_8x"),
+                "",
+            ),
+            (
+                TextureAnisotropy::X16,
+                lang.t("options.graphics.aniso_16x"),
+                "",
+            ),
+        ];
+        theme::segmented(ui, &mut options.texture_anisotropy, &aniso_items);
+
+        ui.add_space(sp::L);
+        let current_ssao = if !options.enable_gtao {
+            SsaoChoice::Off
+        } else if options.gtao_quality == GtaoQuality::Medium {
+            SsaoChoice::GtaoStandard
+        } else {
+            SsaoChoice::GtaoQuality
+        };
+        let mut selected_ssao = current_ssao;
+        draw_section_label(
+            ui,
+            lang.t("options.graphics.ssao_quality"),
+            lang.t("options.graphics.ssao_tip"),
+        );
+        let ssao_items = [
+            (SsaoChoice::Off, lang.t("options.graphics.ssao_off"), ""),
+            (
+                SsaoChoice::GtaoStandard,
+                lang.t("options.graphics.gtao_medium"),
+                "",
+            ),
+            (
+                SsaoChoice::GtaoQuality,
+                lang.t("options.graphics.gtao_high"),
+                "",
+            ),
+        ];
+        if theme::segmented(ui, &mut selected_ssao, &ssao_items) && selected_ssao != current_ssao {
+            options.enable_gtao = selected_ssao != SsaoChoice::Off;
+            if selected_ssao == SsaoChoice::GtaoStandard {
+                options.gtao_quality = GtaoQuality::Medium;
+            } else if selected_ssao == SsaoChoice::GtaoQuality {
+                options.gtao_quality = GtaoQuality::High;
+            }
+        }
+
+        ui.add_space(sp::L);
+        draw_section_label(
+            ui,
+            lang.t("options.graphics.ssr"),
+            lang.t("options.graphics.ssr_tip"),
+        );
+        let ssr_items = [
+            (SsrQuality::Off, lang.t("options.graphics.ssr_off"), ""),
+            (SsrQuality::Low, lang.t("options.graphics.ssr_low"), ""),
+            (SsrQuality::High, lang.t("options.graphics.ssr_high"), ""),
+        ];
+        theme::segmented(ui, &mut options.ssr_quality, &ssr_items);
+
+        ui.add_space(sp::L);
+        render_pass_checkbox(
+            ui,
+            &mut options.enable_wet_surfaces,
+            lang.t("options.graphics.wet_surfaces"),
+            lang.t("options.graphics.wet_surfaces_tip"),
+        );
+    });
+}
+
+fn draw_shadows_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLanguage) {
+    draw_options_section(ui, lang.t("options.graphics.shadows_section"), None, |ui| {
         draw_two_col_row(
             ui,
-            |ui| {
-                render_pass_checkbox(
-                    ui,
-                    &mut options.enable_omni_shadows,
-                    lang.t("options.graphics.local_shadows"),
-                    lang.t("options.graphics.local_shadows_tip"),
-                );
-            },
             |ui| {
                 render_pass_checkbox(
                     ui,
@@ -850,56 +994,171 @@ fn draw_render_passes_card(
                     lang.t("options.graphics.shadows_tip"),
                 );
             },
+            |ui| {
+                render_pass_checkbox(
+                    ui,
+                    &mut options.enable_omni_shadows,
+                    lang.t("options.graphics.local_shadows"),
+                    lang.t("options.graphics.local_shadows_tip"),
+                );
+            },
         );
-        draw_render_pass_aa_and_effects(ui, options, locks, lang);
-    });
-}
 
-fn draw_quality_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLanguage) {
-    draw_options_section(ui, lang.t("options.graphics.quality_section"), None, |ui| {
-        ui.label(
-            RichText::new(lang.t("options.graphics.ssao_quality"))
-                .small()
-                .color(GLASS_MUTED),
-        );
-        ui.add_space(sp::S);
-        let gtao_items = [
-            (GtaoQuality::High, lang.t("options.graphics.gtao_high"), ""),
-            (
-                GtaoQuality::Medium,
-                lang.t("options.graphics.gtao_medium"),
-                "",
-            ),
-        ];
-        ui.add_enabled_ui(options.enable_gtao, |ui| {
-            theme::segmented(ui, &mut options.gtao_quality, &gtao_items);
+        let any_shadows = options.enable_shadows || options.enable_omni_shadows;
+        ui.add_space(sp::M);
+        ui.add_enabled_ui(any_shadows, |ui| {
+            draw_section_label(ui, lang.t("options.graphics.shadow_softness"), "");
+            let softness_items = [
+                (
+                    ShadowSoftness::Weak,
+                    lang.t("options.graphics.shadow_softness_weak"),
+                    "",
+                ),
+                (
+                    ShadowSoftness::Strong,
+                    lang.t("options.graphics.shadow_softness_strong"),
+                    "",
+                ),
+                (
+                    ShadowSoftness::Strongest,
+                    lang.t("options.graphics.shadow_softness_strongest"),
+                    "",
+                ),
+            ];
+            theme::segmented(ui, &mut options.shadow_softness, &softness_items);
+
+            ui.add_space(sp::L);
+            draw_section_label(ui, lang.t("options.graphics.shadow_resolution"), "");
+            let res_items = [
+                (
+                    ShadowResolution::Low,
+                    lang.t("options.graphics.shadow_res_low"),
+                    "",
+                ),
+                (
+                    ShadowResolution::Normal,
+                    lang.t("options.graphics.shadow_res_normal"),
+                    "",
+                ),
+                (
+                    ShadowResolution::High,
+                    lang.t("options.graphics.shadow_res_high"),
+                    "",
+                ),
+            ];
+            theme::segmented(ui, &mut options.shadow_resolution, &res_items);
         });
 
         ui.add_space(sp::L);
-        ui.label(
-            RichText::new(lang.t("options.graphics.ssr"))
-                .small()
-                .color(GLASS_MUTED),
-        )
-        .on_hover_text(lang.t("options.graphics.ssr_tip"));
-        ui.add_space(sp::S);
-        let ssr_items = [
-            (SsrQuality::Off, lang.t("options.graphics.ssr_off"), ""),
-            (SsrQuality::Low, lang.t("options.graphics.ssr_low"), ""),
-            (SsrQuality::High, lang.t("options.graphics.ssr_high"), ""),
-        ];
-        theme::segmented(ui, &mut options.ssr_quality, &ssr_items);
+        ui.add_enabled_ui(options.enable_shadows, |ui| {
+            draw_section_label(ui, lang.t("options.graphics.shadow_cascades"), "");
+            let cascade_items = [
+                (
+                    ShadowCascades::Off,
+                    lang.t("options.graphics.shadow_cascades_off"),
+                    "",
+                ),
+                (
+                    ShadowCascades::Normal,
+                    lang.t("options.graphics.shadow_cascades_normal"),
+                    "",
+                ),
+                (
+                    ShadowCascades::Best,
+                    lang.t("options.graphics.shadow_cascades_best"),
+                    "",
+                ),
+            ];
+            theme::segmented(ui, &mut options.shadow_cascades, &cascade_items);
+        });
+
+        ui.add_space(sp::L);
+        ui.add_enabled_ui(options.enable_omni_shadows, |ui| {
+            draw_section_label(
+                ui,
+                lang.t("options.graphics.shadow_light_limit"),
+                lang.t("options.graphics.shadow_light_limit_tip"),
+            );
+            let limit_items = [
+                (
+                    ShadowLightLimit::Low,
+                    lang.t("options.graphics.shadow_limit_low"),
+                    "",
+                ),
+                (
+                    ShadowLightLimit::Normal,
+                    lang.t("options.graphics.shadow_limit_normal"),
+                    "",
+                ),
+                (
+                    ShadowLightLimit::Maximum,
+                    lang.t("options.graphics.shadow_limit_max"),
+                    "",
+                ),
+            ];
+            theme::segmented(ui, &mut options.shadow_light_limit, &limit_items);
+        });
     });
 }
 
-fn draw_effects_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLanguage) {
+fn draw_post_effects_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLanguage) {
     draw_options_section(ui, lang.t("options.graphics.effects_section"), None, |ui| {
+        draw_section_label(
+            ui,
+            lang.t("options.graphics.glare_label"),
+            lang.t("options.graphics.bloom_tip"),
+        );
+        let mut active_glare = if options.enable_bloom {
+            options.glare_quality
+        } else {
+            GlareQuality::Off
+        };
+        let glare_items = [
+            (GlareQuality::Off, lang.t("options.graphics.glare_off"), ""),
+            (
+                GlareQuality::Normal,
+                lang.t("options.graphics.glare_normal"),
+                "",
+            ),
+            (
+                GlareQuality::High,
+                lang.t("options.graphics.glare_high"),
+                "",
+            ),
+        ];
+        if theme::segmented(ui, &mut active_glare, &glare_items) {
+            options.glare_quality = active_glare;
+            options.enable_bloom = active_glare != GlareQuality::Off;
+        }
+
+        ui.add_space(sp::M);
         draw_two_col_row(
             ui,
             |ui| {
-                ui.checkbox(
-                    &mut options.enable_vfx,
-                    lang.t("options.graphics.furnishing_effects"),
+                render_pass_checkbox(
+                    ui,
+                    &mut options.enable_dof,
+                    lang.t("panels.fx.dof"),
+                    lang.t("panels.fx.dof_tip"),
+                );
+            },
+            |ui| {
+                render_pass_checkbox(
+                    ui,
+                    &mut options.enable_godrays,
+                    lang.t("panels.fx.godrays"),
+                    lang.t("options.graphics.godrays_tip"),
+                );
+            },
+        );
+        draw_two_col_row(
+            ui,
+            |ui| {
+                render_pass_checkbox(
+                    ui,
+                    &mut options.enable_vignette,
+                    lang.t("options.graphics.vignette"),
+                    lang.t("options.graphics.vignette_tip"),
                 );
             },
             |ui| {
@@ -909,41 +1168,94 @@ fn draw_effects_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLan
                 );
             },
         );
-        draw_two_col_row(
-            ui,
-            |ui| {
-                ui.checkbox(
-                    &mut options.enable_sgb_anim,
-                    lang.t("options.graphics.furniture_anim"),
-                );
-            },
-            |ui| {
-                ui.add_enabled(
-                    options.enable_vfx,
-                    egui::Checkbox::new(
-                        &mut options.enable_light_flicker,
-                        lang.t("options.graphics.light_flicker"),
-                    ),
-                );
-            },
-        );
-
-        ui.add_space(6.0);
-        let anim_speed_text = format!("{:.1}×", options.sgb_anim_speed);
-        draw_stacked_slider(
-            ui,
-            &mut options.sgb_anim_speed,
-            SliderSpec {
-                label: lang.t("options.graphics.anim_speed"),
-                value_text: anim_speed_text,
-                min: 0.0,
-                max: 3.0,
-                step: 0.1,
-                enabled: options.enable_sgb_anim,
-                tooltip: "",
-            },
-        );
     });
+}
+
+fn draw_simulator_effects_card(
+    ui: &mut egui::Ui,
+    options: &mut RenderOptions,
+    locks: SyncUiLocks,
+    lang: UiLanguage,
+) {
+    draw_options_section(
+        ui,
+        lang.t("options.graphics.simulator_section"),
+        None,
+        |ui| {
+            draw_two_col_row(
+                ui,
+                |ui| {
+                    render_pass_checkbox(
+                        ui,
+                        &mut options.show_furniture,
+                        lang.t("options.graphics.show_furniture"),
+                        lang.t("options.graphics.show_furniture_tip"),
+                    );
+                },
+                |ui| {
+                    render_pass_checkbox(
+                        ui,
+                        &mut options.enable_point_lights,
+                        lang.t("options.graphics.local_lights"),
+                        lang.t("options.graphics.local_lights_tip"),
+                    );
+                },
+            );
+            draw_two_col_row(
+                ui,
+                |ui| {
+                    ui.add_enabled_ui(!locks.housing_ssao, |ui| {
+                        render_pass_checkbox(
+                            ui,
+                            &mut options.enable_housing_ssao,
+                            lang.t("options.graphics.housing_ssao"),
+                            lang.t("options.graphics.housing_ssao_tip"),
+                        );
+                    });
+                },
+                |ui| {
+                    ui.checkbox(
+                        &mut options.enable_vfx,
+                        lang.t("options.graphics.furnishing_effects"),
+                    );
+                },
+            );
+            draw_two_col_row(
+                ui,
+                |ui| {
+                    ui.checkbox(
+                        &mut options.enable_sgb_anim,
+                        lang.t("options.graphics.furniture_anim"),
+                    );
+                },
+                |ui| {
+                    ui.add_enabled(
+                        options.enable_vfx,
+                        egui::Checkbox::new(
+                            &mut options.enable_light_flicker,
+                            lang.t("options.graphics.light_flicker"),
+                        ),
+                    );
+                },
+            );
+
+            ui.add_space(6.0);
+            let anim_speed_text = format!("{:.1}×", options.sgb_anim_speed);
+            draw_stacked_slider(
+                ui,
+                &mut options.sgb_anim_speed,
+                SliderSpec {
+                    label: lang.t("options.graphics.anim_speed"),
+                    value_text: anim_speed_text,
+                    min: 0.0,
+                    max: 3.0,
+                    step: 0.1,
+                    enabled: options.enable_sgb_anim,
+                    tooltip: "",
+                },
+            );
+        },
+    );
 }
 
 fn draw_advanced_graphics_card(ui: &mut egui::Ui, options: &mut RenderOptions, lang: UiLanguage) {

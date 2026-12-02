@@ -8,7 +8,7 @@ use crate::editor::document::{AtmosphereSettings, PresetDocument};
 use crate::editor::scene_adapter::SceneInput;
 use crate::housing_scene::ids::FixtureSlot;
 use crate::housing_scene::resolve_shell_territory;
-use crate::renderer::{GtaoQuality, RenderOptions, SsrQuality};
+use crate::renderer::{GlareQuality, GtaoQuality, OutputLutMode, RenderOptions, SsrQuality};
 use crate::settings::AppSettings;
 
 /// Per-launch values used to build the preview. The editable document keeps its authored values.
@@ -243,15 +243,14 @@ impl PreviewOverrides {
     }
 }
 
-/// Apply only fields changed by a user control. The effective state can also contain CLI or scene defaults.
-pub fn record_graphics_edit(
-    settings: &mut AppSettings,
+fn record_shadow_and_surface_edits(
+    graphics: &mut crate::settings::GraphicsSettings,
     before: RenderOptions,
     after: RenderOptions,
 ) {
     macro_rules! record {
         ($($field:ident),+ $(,)?) => {
-            $(if before.$field != after.$field { settings.graphics.$field = after.$field; })+
+            $(if before.$field != after.$field { graphics.$field = after.$field; })+
         };
     }
     record!(
@@ -259,21 +258,62 @@ pub fn record_graphics_edit(
         enable_point_lights,
         enable_omni_shadows,
         enable_shadows,
+        shadow_softness,
+        shadow_resolution,
+        shadow_cascades,
+        shadow_light_limit,
         enable_gtao,
         gtao_quality,
         ssr_quality,
+        texture_anisotropy,
+        enable_wet_surfaces,
         enable_taa,
         enable_fxaa,
+    );
+}
+
+fn record_post_and_simulator_edits(
+    graphics: &mut crate::settings::GraphicsSettings,
+    before: RenderOptions,
+    after: RenderOptions,
+) {
+    macro_rules! record {
+        ($($field:ident),+ $(,)?) => {
+            $(if before.$field != after.$field { graphics.$field = after.$field; })+
+        };
+    }
+    record!(
         enable_bloom,
+        glare_quality,
         enable_housing_ssao,
         enable_vignette,
+        enable_dof,
+        enable_godrays,
         enable_vfx,
         enable_lightshafts,
         enable_sgb_anim,
         sgb_anim_speed,
         enable_light_flicker,
-        legacy_vfx_hlsl
+        legacy_vfx_hlsl,
+        gamma,
+        output_lut_mode,
+        output_lut_strength,
     );
+}
+
+/// Apply only fields changed by a user control. The effective state can also contain CLI or scene defaults.
+pub fn record_graphics_edit(
+    settings: &mut AppSettings,
+    before: RenderOptions,
+    after: RenderOptions,
+) {
+    record_shadow_and_surface_edits(&mut settings.graphics, before, after);
+    record_post_and_simulator_edits(&mut settings.graphics, before, after);
+    if before.enable_bloom != after.enable_bloom && !after.enable_bloom {
+        settings.graphics.glare_quality = GlareQuality::Off;
+    } else if before.glare_quality != after.glare_quality {
+        settings.graphics.enable_bloom = after.glare_quality != GlareQuality::Off;
+    }
     if before.max_fps != after.max_fps {
         settings.display.max_fps = after.max_fps;
     }
@@ -300,6 +340,11 @@ pub struct LaunchRenderOverrides {
     pub no_taa: bool,
     pub no_fxaa: bool,
     pub vignette: bool,
+    pub dof: bool,
+    pub godrays: bool,
+    pub gamma: Option<f32>,
+    pub output_lut: Option<OutputLutMode>,
+    pub output_lut_strength: Option<f32>,
     pub max_fps: Option<u32>,
     pub fov_deg: Option<f32>,
 }
@@ -331,6 +376,13 @@ impl LaunchRenderOverrides {
             no_taa: args.no_taa,
             no_fxaa: args.no_fxaa,
             vignette: args.vignette,
+            dof: args.dof,
+            godrays: args.godrays,
+            gamma: args.gamma_explicit.then_some(args.gamma),
+            output_lut: args.output_lut_explicit.then_some(args.output_lut),
+            output_lut_strength: args
+                .output_lut_strength_explicit
+                .then_some(args.output_lut_strength),
             max_fps: args.max_fps_explicit.then_some(args.max_fps),
             fov_deg: args.fov_deg,
         }
@@ -357,10 +409,24 @@ impl LaunchRenderOverrides {
             opts.enable_light_flicker = flicker;
         }
         opts.enable_sgb_anim &= !self.no_sgb_anim;
-        opts.enable_bloom &= !self.no_bloom;
+        if self.no_bloom {
+            opts.enable_bloom = false;
+            opts.glare_quality = GlareQuality::Off;
+        }
         opts.enable_taa &= !self.no_taa;
         opts.enable_fxaa &= !self.no_fxaa;
         opts.enable_vignette |= self.vignette;
+        opts.enable_dof |= self.dof;
+        opts.enable_godrays |= self.godrays;
+        if let Some(gamma) = self.gamma {
+            opts.gamma = gamma;
+        }
+        if let Some(lut) = self.output_lut {
+            opts.output_lut_mode = lut;
+        }
+        if let Some(strength) = self.output_lut_strength {
+            opts.output_lut_strength = strength;
+        }
         if let Some(fps) = self.max_fps {
             opts.max_fps = fps;
         }
@@ -409,7 +475,8 @@ impl LaunchRenderOverrides {
         if before.enable_sgb_anim != after.enable_sgb_anim {
             self.no_sgb_anim = false;
         }
-        if before.enable_bloom != after.enable_bloom {
+        if before.enable_bloom != after.enable_bloom || before.glare_quality != after.glare_quality
+        {
             self.no_bloom = false;
         }
         if before.enable_taa != after.enable_taa {
@@ -420,6 +487,21 @@ impl LaunchRenderOverrides {
         }
         if before.enable_vignette != after.enable_vignette {
             self.vignette = false;
+        }
+        if before.enable_dof != after.enable_dof {
+            self.dof = false;
+        }
+        if before.enable_godrays != after.enable_godrays {
+            self.godrays = false;
+        }
+        if (before.gamma - after.gamma).abs() > 1e-4 {
+            self.gamma = None;
+        }
+        if before.output_lut_mode != after.output_lut_mode {
+            self.output_lut = None;
+        }
+        if (before.output_lut_strength - after.output_lut_strength).abs() > 1e-4 {
+            self.output_lut_strength = None;
         }
         if before.max_fps != after.max_fps {
             self.max_fps = None;

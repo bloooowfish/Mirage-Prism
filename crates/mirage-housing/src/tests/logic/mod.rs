@@ -1,4 +1,5 @@
 mod editor_kernel;
+mod ffxiv_cfg;
 mod fixtures;
 mod gizmo;
 mod i18n_locales;

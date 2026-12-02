@@ -389,7 +389,7 @@ impl ShortcutAction {
             Self::SavePreset => KeyCombo::ctrl(b'S' as u16),
             Self::SavePresetAs => KeyCombo::ctrl_shift(b'S' as u16),
             Self::Undo => KeyCombo::ctrl(b'Z' as u16),
-            Self::Redo => KeyCombo::ctrl(b'Y' as u16),
+            Self::Redo => KeyCombo::ctrl_shift(b'Z' as u16),
             Self::CopySelection => KeyCombo::ctrl(b'C' as u16),
             Self::PasteSelection => KeyCombo::ctrl(b'V' as u16),
             Self::SelectAll => KeyCombo::ctrl(b'A' as u16),
@@ -927,6 +927,14 @@ mod tests {
         assert_eq!(
             partial.combo(ShortcutAction::OpenPresets),
             Some(KeyCombo::ctrl(b'O' as u16))
+        );
+        assert_eq!(
+            ShortcutAction::Undo.default_combo(),
+            KeyCombo::ctrl(b'Z' as u16)
+        );
+        assert_eq!(
+            ShortcutAction::Redo.default_combo(),
+            KeyCombo::ctrl_shift(b'Z' as u16)
         );
     }
 }

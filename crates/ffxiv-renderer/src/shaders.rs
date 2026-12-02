@@ -907,13 +907,36 @@ float cascade_edge(float3 uvw) {
 
 float sample_cascade(uint idx, float3 uvw) {
     float z = saturate(uvw.z);
-    float2 h = m_TexelSize.xy * 0.5;
+    if (m_TexelSize.z < 0.5) {
+        return tShadowArray.SampleCmpLevelZero(sShadowCmp, float3(uvw.xy, (float)idx), z);
+    }
+    if (m_TexelSize.z < 1.5) {
+        float2 h = m_TexelSize.xy * 0.5;
+        float s = 0.0;
+        s += tShadowArray.SampleCmpLevelZero(sShadowCmp, float3(uvw.xy + float2(-h.x, -h.y), (float)idx), z);
+        s += tShadowArray.SampleCmpLevelZero(sShadowCmp, float3(uvw.xy + float2( h.x, -h.y), (float)idx), z);
+        s += tShadowArray.SampleCmpLevelZero(sShadowCmp, float3(uvw.xy + float2(-h.x,  h.y), (float)idx), z);
+        s += tShadowArray.SampleCmpLevelZero(sShadowCmp, float3(uvw.xy + float2( h.x,  h.y), (float)idx), z);
+        return s * 0.25;
+    }
+    static const float2 POISSON9[9] = {
+        float2( 0.000,  0.000),
+        float2(-0.613,  0.341),
+        float2( 0.654,  0.295),
+        float2(-0.184, -0.731),
+        float2( 0.422, -0.588),
+        float2(-0.871, -0.228),
+        float2( 0.205,  0.869),
+        float2(-0.347,  0.805),
+        float2( 0.855, -0.264)
+    };
+    float2 r = m_TexelSize.xy * 1.25;
     float s = 0.0;
-    s += tShadowArray.SampleCmpLevelZero(sShadowCmp, float3(uvw.xy + float2(-h.x, -h.y), (float)idx), z);
-    s += tShadowArray.SampleCmpLevelZero(sShadowCmp, float3(uvw.xy + float2( h.x, -h.y), (float)idx), z);
-    s += tShadowArray.SampleCmpLevelZero(sShadowCmp, float3(uvw.xy + float2(-h.x,  h.y), (float)idx), z);
-    s += tShadowArray.SampleCmpLevelZero(sShadowCmp, float3(uvw.xy + float2( h.x,  h.y), (float)idx), z);
-    return s * 0.25;
+    [unroll]
+    for (uint k = 0; k < 9; ++k) {
+        s += tShadowArray.SampleCmpLevelZero(sShadowCmp, float3(uvw.xy + POISSON9[k] * r, (float)idx), z);
+    }
+    return s * (1.0 / 9.0);
 }
 
 float4 PSMain(float4 pos : SV_Position) : SV_Target {

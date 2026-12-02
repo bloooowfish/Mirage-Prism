@@ -59,7 +59,7 @@ use crate::renderer::PreparedBatch;
 use crate::renderer::camera::write_mat4_rows;
 use crate::renderer::culling::Frustum;
 use crate::renderer::shaders::ShaderCache;
-use crate::renderer::types::BatchInstance;
+use crate::renderer::types::{BatchInstance, ShadowResolution, ShadowSoftness};
 use crate::scene::{SceneLight, SceneLightShape};
 use windows::core::Interface;
 
@@ -71,17 +71,6 @@ pub const MAX_LOCAL_SHADOW_DISTANCE: f32 = 200.0;
 /// Retail `ShadowManager::UpdateShadows` (`0x1402BC870:1976-2016`, `0x140238500`):
 /// indoor (`cam_dist <= 40m`) `D16_UNORM` hardware rasterizer `DepthBias` = `6` ULPs.
 pub const LOCAL_SHADOW_DEPTH_BIAS_NEAR_D16: i32 = 6;
-const OMNI_ATLAS_PRIMARY_SIZE: u32 = 2048;
-const OMNI_TILE_PRIMARY_SIZE: u32 = 1024;
-const OMNI_ATLAS_SECONDARY_SIZE: u32 = 1024;
-const OMNI_TILE_SECONDARY_SIZE: u32 = 512;
-// Retail `RTM+352` (2x2 4096^2 @ High = 2048/slot) & `RTM+560` (8x2 8192x2048 @ High = 1024/slot):
-// single-face `Spot` and `Plane` slots occupy the full Tier-0 (`2048`) or Tier-1 (`1024`) slot.
-const SINGLE_FACE_PRIMARY_SIZE: u32 = 2048;
-const SINGLE_FACE_SECONDARY_SIZE: u32 = 1024;
-// UV clamp inset (in atlas texels) matching retail `0x1402C7439` (`1.5 / size`) and the 9-tap
-// rotated Poisson-disk PCF kernel reach (`max_offset = 0.98px + 0.5px` bilinear = `1.48px <= 1.5px`).
-const LOCAL_SHADOW_PCF_UV_INSET_TEXELS: f32 = 1.5;
 
 /// 4 unit face directions for regular tetrahedral omnidirectional shadow mapping,
 /// aligned with retail `-omni_shadow_index_table.tex` channels `(R=0, G=1, B=2, A=3)`.
@@ -316,18 +305,20 @@ fn create_omni_shadow_entry(
     light_idx: usize,
     l: &SceneLight,
     tier0_slot: Option<usize>,
+    resolution: ShadowResolution,
+    softness: ShadowSoftness,
 ) -> BakedLocalShadow {
-    let primary = tier0_slot.is_some();
-    let (atlas_size, tile_size) = if primary {
-        (OMNI_ATLAS_PRIMARY_SIZE, OMNI_TILE_PRIMARY_SIZE)
+    let atlas_size = if tier0_slot.is_some() {
+        resolution.local_primary_size()
     } else {
-        (OMNI_ATLAS_SECONDARY_SIZE, OMNI_TILE_SECONDARY_SIZE)
+        resolution.local_secondary_size()
     };
+    let tile_size = (atlas_size / 2).max(1);
     let (dsv, srv) = target;
     let (near, far) = compute_shadow_near_far(l);
     let fov = TETRA_FOV_DEG.to_radians();
     let proj = perspective_rh_d3d11(fov, 1.0, near, far);
-    let inset = LOCAL_SHADOW_PCF_UV_INSET_TEXELS / atlas_size as f32;
+    let inset = softness.pcf_uv_inset_texels() / atlas_size as f32;
 
     let mut face_world_to_atlas = [Mat4::IDENTITY; 4];
     let mut face_uv_minmax = [[0.0f32; 4]; 4];
@@ -385,11 +376,13 @@ fn create_spot_shadow_entry(
     light_idx: usize,
     l: &SceneLight,
     tier0_slot: Option<usize>,
+    resolution: ShadowResolution,
+    softness: ShadowSoftness,
 ) -> BakedLocalShadow {
     let shadow_size = if tier0_slot.is_some() {
-        SINGLE_FACE_PRIMARY_SIZE
+        resolution.local_primary_size()
     } else {
-        SINGLE_FACE_SECONDARY_SIZE
+        resolution.local_secondary_size()
     };
     let (dsv, srv) = target;
     let (near, far) = compute_shadow_near_far(l);
@@ -406,7 +399,7 @@ fn create_spot_shadow_entry(
     let vp = proj * view;
     let mut face_world_to_atlas = [Mat4::IDENTITY; 4];
     face_world_to_atlas[0] = tex_bias * vp;
-    let inset = LOCAL_SHADOW_PCF_UV_INSET_TEXELS / shadow_size as f32;
+    let inset = softness.pcf_uv_inset_texels() / shadow_size as f32;
     let mut face_uv_minmax = [[0.0f32; 4]; 4];
     face_uv_minmax[0] = [inset, inset, 1.0 - inset, 1.0 - inset];
     let mut face_frustums = [Frustum {
@@ -456,12 +449,14 @@ fn create_plane_shadow_entry(
     light_idx: usize,
     l: &SceneLight,
     tier0_slot: Option<usize>,
+    quality: (ShadowResolution, ShadowSoftness),
     env: &EvaluatedEnv,
 ) -> BakedLocalShadow {
+    let (resolution, softness) = quality;
     let shadow_size = if tier0_slot.is_some() {
-        SINGLE_FACE_PRIMARY_SIZE
+        resolution.local_primary_size()
     } else {
-        SINGLE_FACE_SECONDARY_SIZE
+        resolution.local_secondary_size()
     };
     let (dsv, srv) = target;
     let (near, far) = compute_shadow_near_far(l);
@@ -488,7 +483,7 @@ fn create_plane_shadow_entry(
     let vp = proj * view;
     let mut face_world_to_atlas = [Mat4::IDENTITY; 4];
     face_world_to_atlas[0] = tex_bias * vp;
-    let inset = LOCAL_SHADOW_PCF_UV_INSET_TEXELS / shadow_size as f32;
+    let inset = softness.pcf_uv_inset_texels() / shadow_size as f32;
     let mut face_uv_minmax = [[0.0f32; 4]; 4];
     face_uv_minmax[0] = [inset, inset, 1.0 - inset, 1.0 - inset];
     let mut face_frustums = [Frustum {

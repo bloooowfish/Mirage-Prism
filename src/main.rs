@@ -583,6 +583,11 @@ fn build_render_options(args: &CliArgs, scene: &Scene) -> RenderOptions {
         enable_sgb_anim: !args.no_sgb_anim,
         sgb_anim_speed: 1.0,
         enable_bloom: !args.no_bloom,
+        glare_quality: if args.no_bloom {
+            renderer::GlareQuality::Off
+        } else {
+            renderer::GlareQuality::High
+        },
         enable_taa: !args.no_taa,
         enable_fxaa: !args.no_fxaa,
         enable_vignette: args.vignette,
@@ -602,6 +607,7 @@ fn build_render_options(args: &CliArgs, scene: &Scene) -> RenderOptions {
         gamma: args.gamma,
         soft_focus: args.soft_focus,
         chromatic_aberration: args.chromatic_aberration,
+        ..RenderOptions::default()
     }
 }
 

@@ -51,7 +51,11 @@ fn verify_keys(
         }
         assert_eq!(
             state.editor.session.document.atmosphere, expected,
-            "View key {vk:#x} must author only its field"
+            "Atmosphere key {vk:#x} must author only its field"
+        );
+        assert!(
+            state.editor.active_toast().is_some(),
+            "Atmosphere key {vk:#x} must show feedback toast"
         );
         assert!(state.editor.session.is_dirty());
         state.editor.session.undo().unwrap();
@@ -281,6 +285,11 @@ fn stage2_view_keys_and_slider_author_only_their_field_and_preview_frames_stay_c
     }
     assert_eq!(state.editor.session.document.atmosphere, authored);
     assert!(!state.editor.session.is_dirty() && !state.editor.session.history.can_undo());
+    verify_keys(&mut state, &window, &mut renderer, &mut assets);
+    state
+        .editor
+        .arbitrator
+        .handle(ArbitrationEvent::SetMode(WorkspaceMode::Edit));
     verify_keys(&mut state, &window, &mut renderer, &mut assets);
     verify_slider(&mut state, &mut renderer, &mut assets);
     renderer.finish_gpu()?;

@@ -255,6 +255,7 @@ pub fn run_interactive(launch: InteractiveLaunch) -> Result<()> {
     let mut editor = EditorRuntime::new(&assets, repo, initial_preset, init_w, init_h, &settings);
     editor.live.set_fixture_mounts(initial_mounts);
     editor.ui_state.active_game_dir = active_game_dir;
+    editor.refresh_detected_ffxiv_cfgs();
 
     editor.preview = preview;
     let effective_ppp = compute_effective_ppp(

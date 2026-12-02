@@ -8,8 +8,10 @@ use crate::renderer::gpu_cache::{CbRole, SysTexRole};
 #[cfg(test)]
 pub use crate::scene::render_types::env_light_level_scale;
 pub use crate::scene::render_types::{
-    GtaoQuality, OutputLutMode, RETAIL_SHADOW_BIAS_PARAM, RenderOptions, RenderStats, SsrQuality,
-    encode_instance_sky_vis, light_level_scale, sky_visibility_scale,
+    GlareQuality, GtaoQuality, OutputLutMode, RETAIL_SHADOW_BIAS_PARAM, RenderOptions, RenderStats,
+    ShadowCascades, ShadowLightLimit, ShadowResolution, ShadowSoftness, SsrQuality,
+    TextureAnisotropy, decode_ffxiv_gamma, encode_ffxiv_gamma, encode_instance_sky_vis,
+    light_level_scale, sky_visibility_scale,
 };
 
 pub(super) const SHADOW_MAP_SIZE: u32 = 2048;
@@ -79,6 +81,7 @@ pub(crate) struct PreparedSubPass {
     pub(crate) ps_srvs: [Option<ID3D11ShaderResourceView>; 16],
     pub(crate) max_srv_slot: u32,
     pub(crate) ps_samplers: [Option<ID3D11SamplerState>; 16],
+    pub(crate) ps_sampler_uv_modes: [Option<(u8, u8)>; 16],
     pub(crate) max_sampler_slot: u32,
     pub(crate) vs_cbs: Vec<(u32, CbRole)>,
     pub(crate) ps_cbs: Vec<(u32, CbRole)>,
@@ -93,6 +96,7 @@ pub struct PreparedBatch {
     pub(crate) shadow_cutout_layout: Option<ID3D11InputLayout>,
     pub(crate) cutout_srv: Option<ID3D11ShaderResourceView>,
     pub(crate) cutout_sampler: Option<ID3D11SamplerState>,
+    pub(crate) cutout_sampler_uv_mode: Option<(u8, u8)>,
     pub(crate) mesh_start_index: u32,
     pub(crate) mesh_index_count: u32,
     pub(crate) vb_offsets: [u32; 3],
@@ -129,6 +133,7 @@ pub struct PreparedBatch {
     pub(crate) ps_srvs: [Option<ID3D11ShaderResourceView>; 16],
     pub(crate) max_srv_slot: u32,
     pub(crate) ps_samplers: [Option<ID3D11SamplerState>; 16],
+    pub(crate) ps_sampler_uv_modes: [Option<(u8, u8)>; 16],
     pub(crate) max_sampler_slot: u32,
     pub(crate) vs_cbs: Vec<(u32, CbRole)>,
     pub(crate) ps_cbs: Vec<(u32, CbRole)>,

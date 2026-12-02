@@ -51,6 +51,7 @@ pub struct CliArgs {
     pub debug_mode: u32,
     pub exposure: f32,
     pub gamma: f32,
+    pub gamma_explicit: bool,
     pub soft_focus: f32,
     pub chromatic_aberration: f32,
     pub no_point_lights: bool,
@@ -79,7 +80,9 @@ pub struct CliArgs {
     pub motion_blur_strength: f32,
     pub godrays: bool,
     pub output_lut: OutputLutMode,
+    pub output_lut_explicit: bool,
     pub output_lut_strength: f32,
+    pub output_lut_strength_explicit: bool,
     pub max_fps: u32,
     pub max_fps_explicit: bool,
     pub eorzea_time: Option<f32>,
@@ -244,6 +247,7 @@ pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<CliArgs> {
         debug_mode: 1,
         exposure: 1.0,
         gamma: 1.0,
+        gamma_explicit: false,
         soft_focus: 0.0,
         chromatic_aberration: 0.0,
         no_point_lights: false,
@@ -272,7 +276,9 @@ pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<CliArgs> {
         motion_blur_strength: 0.5,
         godrays: false,
         output_lut: OutputLutMode::Off,
+        output_lut_explicit: false,
         output_lut_strength: 1.0,
+        output_lut_strength_explicit: false,
         max_fps: 60,
         max_fps_explicit: false,
         eorzea_time: None,
@@ -376,6 +382,7 @@ pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<CliArgs> {
             "--gamma" => {
                 let g: f32 = next("--gamma", &mut it)?.parse()?;
                 args.gamma = g.clamp(0.5, 2.0);
+                args.gamma_explicit = true;
             }
             "--soft-focus" => {
                 let sf: f32 = next("--soft-focus", &mut it)?.parse()?;
@@ -460,10 +467,12 @@ pub fn parse_args(mut it: impl Iterator<Item = String>) -> Result<CliArgs> {
                 } else {
                     bail!("Invalid --output-lut value: {m} (expected off|d|p|t)");
                 };
+                args.output_lut_explicit = true;
             }
             "--output-lut-strength" => {
                 let s: f32 = next("--output-lut-strength", &mut it)?.parse()?;
                 args.output_lut_strength = s.clamp(0.0, 1.0);
+                args.output_lut_strength_explicit = true;
             }
             other => bail!("Unknown CLI flag: {other}"),
         }

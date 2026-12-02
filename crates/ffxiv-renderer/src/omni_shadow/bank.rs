@@ -173,24 +173,18 @@ impl TargetSpec {
         Self(entry.kind, entry.resolution[0] as u32)
     }
 
-    fn for_light(light: &SceneLight, tier: Option<usize>) -> Self {
-        let single_size = if tier.is_some() {
-            SINGLE_FACE_PRIMARY_SIZE
+    fn for_light(light: &SceneLight, tier: Option<usize>, resolution: ShadowResolution) -> Self {
+        let size = if tier.is_some() {
+            resolution.local_primary_size()
         } else {
-            SINGLE_FACE_SECONDARY_SIZE
+            resolution.local_secondary_size()
         };
-        match light.shape {
-            SceneLightShape::Point | SceneLightShape::Line => Self(
-                BakedShadowKind::Omni,
-                if tier.is_some() {
-                    OMNI_ATLAS_PRIMARY_SIZE
-                } else {
-                    OMNI_ATLAS_SECONDARY_SIZE
-                },
-            ),
-            SceneLightShape::Spot => Self(BakedShadowKind::Spot, single_size),
-            SceneLightShape::Flat => Self(BakedShadowKind::Plane, single_size),
-        }
+        let kind = match light.shape {
+            SceneLightShape::Point | SceneLightShape::Line => BakedShadowKind::Omni,
+            SceneLightShape::Spot => BakedShadowKind::Spot,
+            SceneLightShape::Flat => BakedShadowKind::Plane,
+        };
+        Self(kind, size)
     }
 }
 
@@ -202,6 +196,12 @@ pub struct OmniShadowBank {
     refresh: RefreshQueue,
     layout: [Option<(usize, usize)>; MAX_OMNI_SHADOWS],
     has_deferred_candidates: bool,
+    shadow_softness: ShadowSoftness,
+    shadow_resolution: ShadowResolution,
+    max_dynamic_shadows: usize,
+    last_softness: Option<ShadowSoftness>,
+    last_resolution: Option<ShadowResolution>,
+    last_max_dynamic: Option<usize>,
     last_camera: Option<Vec3>,
     last_furniture: Option<bool>,
     last_plane_hour: Option<f32>,
@@ -223,6 +223,12 @@ impl OmniShadowBank {
             refresh: Default::default(),
             layout: [None; MAX_OMNI_SHADOWS],
             has_deferred_candidates: false,
+            shadow_softness: ShadowSoftness::Strong,
+            shadow_resolution: ShadowResolution::High,
+            max_dynamic_shadows: DEFAULT_MAX_DYNAMIC_LOCAL_SHADOWS,
+            last_softness: None,
+            last_resolution: None,
+            last_max_dynamic: None,
             last_camera: None,
             last_furniture: None,
             last_plane_hour: None,
@@ -233,6 +239,17 @@ impl OmniShadowBank {
             #[cfg(any(test, feature = "test-hooks"))]
             last_bake_count: 0,
         }
+    }
+
+    pub fn set_quality(
+        &mut self,
+        softness: ShadowSoftness,
+        resolution: ShadowResolution,
+        max_dynamic_shadows: usize,
+    ) {
+        self.shadow_softness = softness;
+        self.shadow_resolution = resolution;
+        self.max_dynamic_shadows = max_dynamic_shadows;
     }
 
     pub fn suspend(&mut self) {
@@ -320,7 +337,10 @@ impl OmniShadowBank {
     }
 
     pub fn update(&mut self, scene: ShadowScene<'_>, pass: &mut impl ShadowWriter) -> Result<()> {
-        let full = self.last_furniture != Some(scene.show_furniture);
+        let quality_changed = self.last_softness != Some(self.shadow_softness)
+            || self.last_resolution != Some(self.shadow_resolution);
+        let limit_changed = self.last_max_dynamic != Some(self.max_dynamic_shadows);
+        let full = self.last_furniture != Some(scene.show_furniture) || quality_changed;
         let first = self.last_camera.is_none();
         let plane_due = self
             .last_plane_hour
@@ -332,6 +352,7 @@ impl OmniShadowBank {
             .any(|s| s.assignment.is_some_and(|a| !a.selected));
         self.revision = self.revision.wrapping_add(1);
         if full
+            || limit_changed
             || plane_due
             || self.last_camera != Some(scene.camera)
             || !scene.changes.lights.is_empty()
@@ -423,16 +444,16 @@ impl OmniShadowBank {
             self.last_plane_day = Some(scene.env.is_day);
         }
         self.last_furniture = Some(scene.show_furniture);
+        self.last_softness = Some(self.shadow_softness);
+        self.last_resolution = Some(self.shadow_resolution);
+        self.last_max_dynamic = Some(self.max_dynamic_shadows);
         self.last_camera = Some(scene.camera);
         Ok(())
     }
 
     fn assign(&mut self, scene: &ShadowScene<'_>, first: bool, full: bool, plane_due: bool) {
-        let dynamic_mask = select_dynamic_shadow_slots(
-            &self.layout,
-            scene.lights,
-            DEFAULT_MAX_DYNAMIC_LOCAL_SHADOWS,
-        );
+        let dynamic_mask =
+            select_dynamic_shadow_slots(&self.layout, scene.lights, self.max_dynamic_shadows);
         // Keep physical slots stable across rank changes. Only the top-four channel follows the rank.
         for (i, target) in self.layout.into_iter().enumerate() {
             let active = target.is_some();
@@ -488,7 +509,7 @@ impl OmniShadowBank {
                     continue;
                 }
             }
-            let spec = TargetSpec::for_light(l, a.tier);
+            let spec = TargetSpec::for_light(l, a.tier, self.shadow_resolution);
             // Keep the last complete map and its metadata until replacement allocation succeeds.
             let same_light = self.slots[i]
                 .ready
@@ -590,7 +611,7 @@ impl OmniShadowBank {
         scene: &ShadowScene<'_>,
     ) -> Result<()> {
         let light = &scene.lights[a.light];
-        let spec = TargetSpec::for_light(light, a.tier);
+        let spec = TargetSpec::for_light(light, a.tier, self.shadow_resolution);
         let reusable = self.slots[i]
             .ready
             .as_ref()
@@ -606,11 +627,30 @@ impl OmniShadowBank {
             self.acquire_target(pass, spec)?
         };
         let mut entry = match spec.0 {
-            BakedShadowKind::Omni => create_omni_shadow_entry(target, a.light, light, a.tier),
-            BakedShadowKind::Spot => create_spot_shadow_entry(target, a.light, light, a.tier),
-            BakedShadowKind::Plane => {
-                create_plane_shadow_entry(target, a.light, light, a.tier, scene.env)
-            }
+            BakedShadowKind::Omni => create_omni_shadow_entry(
+                target,
+                a.light,
+                light,
+                a.tier,
+                self.shadow_resolution,
+                self.shadow_softness,
+            ),
+            BakedShadowKind::Spot => create_spot_shadow_entry(
+                target,
+                a.light,
+                light,
+                a.tier,
+                self.shadow_resolution,
+                self.shadow_softness,
+            ),
+            BakedShadowKind::Plane => create_plane_shadow_entry(
+                target,
+                a.light,
+                light,
+                a.tier,
+                (self.shadow_resolution, self.shadow_softness),
+                scene.env,
+            ),
         };
         entry.fade = a.fade;
         entry.include_furniture_casters = a.include_furniture_casters;
@@ -706,7 +746,7 @@ pub fn target_spec_for_light(
     light: &SceneLight,
     tier0_slot: Option<usize>,
 ) -> (BakedShadowKind, u32) {
-    let spec = TargetSpec::for_light(light, tier0_slot);
+    let spec = TargetSpec::for_light(light, tier0_slot, ShadowResolution::High);
     (spec.0, spec.1)
 }
 

@@ -18,7 +18,7 @@ use super::d3d_helpers::{unbind_ps_srvs, update_dynamic_buffer};
 use super::params::{pack_ambient_param_array_multi, pack_ambient_param_single};
 use super::posteffect::DOF_COC_LUT_RANGE;
 use super::profiler::ProfilePass;
-use super::types::{BatchPass, GtaoQuality, PresentParam, RenderOptions, SsrQuality};
+use super::types::{BatchPass, GlareQuality, GtaoQuality, PresentParam, RenderOptions, SsrQuality};
 use crate::assets::avfx::ApricotRenderBucket;
 use crate::assets::env::EvaluatedEnv;
 use crate::renderer::camera::{Camera, pack_common_parameter_scaled};
@@ -776,8 +776,15 @@ impl Renderer {
         self.dispatch_vfx_bucket(frame, ApricotRenderBucket::Pass6PostComposite, false)?;
         self.dispatch_vfx_bucket(frame, ApricotRenderBucket::Pass7SkyLayer, false)?;
         self.profile_end(ProfilePass::VfxForward);
+        let effective_glare = if options.enable_bloom {
+            options.glare_quality
+        } else {
+            GlareQuality::Off
+        };
+        let glare_active = effective_glare != GlareQuality::Off;
+
         self.profile_begin(ProfilePass::GlareCapture);
-        if matches!(options.debug_mode, 1 | 7) && (options.enable_bloom || options.enable_godrays) {
+        if matches!(options.debug_mode, 1 | 7) && (glare_active || options.enable_godrays) {
             self.capture_pass7_glare(frame)?;
         }
         self.profile_end(ProfilePass::GlareCapture);
@@ -1198,6 +1205,11 @@ impl Renderer {
         if options.debug_mode == 1 || options.debug_mode == 7 {
             self.profile_begin(ProfilePass::PostPreTonemap);
             let prev_proj_inv = self.history.prev_proj.unwrap_or(proj).inverse();
+            let effective_glare = if options.enable_bloom {
+                options.glare_quality
+            } else {
+                GlareQuality::Off
+            };
             self.post.execute_pre_tonemap(
                 &self.gpu.ctx,
                 &self.gpu.targets.hdr_rtv,
@@ -1222,7 +1234,7 @@ impl Renderer {
                 options.enable_dof,
                 options.dof_focus_dist,
                 options.dof_aperture,
-                options.enable_bloom,
+                effective_glare,
                 options.enable_godrays,
                 options.enable_taa,
             )?;
