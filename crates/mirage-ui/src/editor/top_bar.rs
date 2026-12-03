@@ -860,12 +860,6 @@ pub(crate) fn draw_slot_counter(ui: &mut egui::Ui, lang: UiLanguage, data: &Edit
         tip.push('\n');
         tip.push_str(&lang.tf("topbar.slots.hidden_count", &[("count", &hidden)]));
     }
-    ui.label(
-        RichText::new(text)
-            .small()
-            .strong()
-            .monospace()
-            .color(color),
-    )
-    .on_hover_text(tip);
+    ui.label(RichText::new(text).small().strong().color(color))
+        .on_hover_text(tip);
 }

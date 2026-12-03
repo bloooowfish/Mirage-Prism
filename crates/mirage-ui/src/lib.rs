@@ -156,14 +156,9 @@ fn insert_priority_font(
         list.insert(*next_idx, name.to_owned());
     }
     if let Some(list) = fonts.families.get_mut(&FontFamily::Monospace) {
-        // Keep egui's bundled fixed-width `Hack` font at index 0 for numeric readouts, and insert
-        // CJK/symbol fallbacks immediately after it.
-        let mono_idx = if list.first().map(String::as_str) == Some("Hack") {
-            *next_idx + 1
-        } else {
-            *next_idx
-        };
-        list.insert(mono_idx.min(list.len()), name.to_owned());
+        // Keep the primary UI font (`malgun.ttf` / `YuGothM.ttc[1]`) first so numeric readouts
+        // stay typographically unified; both faces already have tabular (`0`-`9` equal-width) digits.
+        list.insert(*next_idx, name.to_owned());
     }
     *next_idx += 1;
 }

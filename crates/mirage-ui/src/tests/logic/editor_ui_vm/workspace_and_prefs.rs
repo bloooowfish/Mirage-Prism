@@ -568,21 +568,13 @@ fn ui_font_fallback_covers_japanese_korean_and_european_glyphs() {
             .families
             .get(&family)
             .unwrap_or_else(|| panic!("missing font family {family:?}"));
-        let expected: Vec<&str> = if family == FontFamily::Monospace {
-            let mut mono = Vec::with_capacity(expected_prefix.len() + 1);
-            mono.push("Hack");
-            mono.extend(expected_prefix.iter().copied());
-            mono
-        } else {
-            expected_prefix.clone()
-        };
         let actual_prefix: Vec<&str> = list
             .iter()
-            .take(expected.len())
+            .take(expected_prefix.len())
             .map(String::as_str)
             .collect();
         assert_eq!(
-            actual_prefix, expected,
+            actual_prefix, expected_prefix,
             "unexpected priority order in {family:?}"
         );
     }

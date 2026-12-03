@@ -289,17 +289,6 @@ impl TransformDragFlags {
     }
 }
 
-fn draw_mono_drag_value<'a>(ui: &mut egui::Ui, size: Vec2, drag: egui::DragValue<'a>) -> Response {
-    ui.scope(|ui| {
-        let sz = text_style_font(ui, TextStyle::Button).size;
-        ui.style_mut()
-            .text_styles
-            .insert(TextStyle::Button, egui::FontId::monospace(sz));
-        ui.add_sized(size, drag)
-    })
-    .inner
-}
-
 pub(super) fn draw_transform_stepper_table(
     ui: &mut egui::Ui,
     spec: &TransformTableSpec<'_>,
@@ -370,8 +359,7 @@ pub(super) fn draw_transform_stepper_table(
                         .into(),
                     );
                 }
-                let resp = draw_mono_drag_value(
-                    ui,
+                let resp = ui.add_sized(
                     Vec2::new(drag_w, ctrl_h),
                     egui::DragValue::new(&mut pos[idx])
                         .speed(0.02)
@@ -412,8 +400,7 @@ pub(super) fn draw_transform_stepper_table(
                     .into(),
                 );
             }
-            let rot_resp = draw_mono_drag_value(
-                ui,
+            let rot_resp = ui.add_sized(
                 Vec2::new(drag_w, ctrl_h),
                 egui::DragValue::new(yaw_deg)
                     .speed(0.5)
