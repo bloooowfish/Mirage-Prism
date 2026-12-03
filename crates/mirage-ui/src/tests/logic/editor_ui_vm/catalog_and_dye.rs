@@ -990,3 +990,218 @@ fn inspector_dye_flyout_opens_left_stays_open_on_pick_and_closes_on_escape() {
         "Escape should close the inspector dye flyout"
     );
 }
+
+fn build_dense_dye_test_catalog() -> HousingCatalog {
+    let mut catalog = HousingCatalog::from_furniture_and_pile_limits(
+        vec![mock_furniture_entry(1, "Dyeable Lamp")],
+        Vec::new(),
+    );
+    let mut next_id = 1u8;
+    for (shade, count) in [(2u8, 8usize), (4, 12), (5, 12), (6, 12), (7, 12)] {
+        for sub in 0..count {
+            let id = next_id;
+            next_id += 1;
+            catalog.add_test_stain(StainEntry {
+                id,
+                shade,
+                sub_order: sub as u8,
+                item_id: 5700 + u32::from(id),
+                srgb: [235, 235, 235],
+                linear_rgb: [0.83, 0.83, 0.83],
+                is_metallic: false,
+                is_housing_applicable: true,
+                name: format!("염료 {id}"),
+                alias_name: format!("Dye {id}"),
+                name_folded: fold_text(&format!("염료 {id}")),
+                alias_folded: fold_text(&format!("Dye {id}")),
+                chosung: String::new(),
+            });
+        }
+    }
+    catalog
+}
+
+struct FlyoutRects {
+    frames: Vec<Rect>,
+    bars: Vec<Rect>,
+    swatches: Vec<Rect>,
+}
+
+fn collect_flyout_bar_and_swatches(
+    shapes: &[egui::epaint::ClippedShape],
+    insp_left: f32,
+) -> FlyoutRects {
+    fn visit_flyout_rects(shape: &egui::epaint::Shape, insp_left: f32, out: &mut FlyoutRects) {
+        match shape {
+            egui::epaint::Shape::Vec(list) => {
+                for s in list {
+                    visit_flyout_rects(s, insp_left, out);
+                }
+            }
+            egui::epaint::Shape::Rect(r) if r.rect.right() < insp_left => {
+                if r.rect.width() >= 200.0 && r.rect.height() >= 200.0 {
+                    out.frames.push(r.rect);
+                } else if (r.rect.width() - 6.0).abs() < 0.6 && r.rect.height() >= 80.0 {
+                    out.bars.push(r.rect);
+                } else if r.rect.width() >= 19.0
+                    && r.rect.width() <= 26.0
+                    && (r.rect.width() - r.rect.height()).abs() < 1.5
+                    && r.fill.r() >= 120
+                {
+                    out.swatches.push(r.rect);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = FlyoutRects {
+        frames: Vec::new(),
+        bars: Vec::new(),
+        swatches: Vec::new(),
+    };
+    for s in shapes {
+        visit_flyout_rects(&s.shape, insp_left, &mut out);
+    }
+    out
+}
+
+#[test]
+fn dye_flyout_scrollbar_aligns_right_edge_with_swatch_gap() {
+    let catalog = build_dense_dye_test_catalog();
+    let (_tmp, repo, mut session) = setup_test_session("dye_flyout_scroll_align");
+    let (obj_id, _) = session
+        .spawn_object(1, 10_001, Transform3D::default(), 0)
+        .unwrap();
+    session.select(&[obj_id], SelectionMode::Replace, true);
+
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build_ui_font_definitions());
+    let mut ui_state = EditorUiState::new();
+    ui_state.prefs.ui_lang = UiLanguage::Ko;
+    let mut atlas = IconAtlasCache::new();
+
+    for _ in 0..2 {
+        let _ = run_hud_dye_frame(
+            &ctx,
+            &session,
+            &repo,
+            &catalog,
+            &mut ui_state,
+            &mut atlas,
+            Vec::new(),
+        );
+    }
+    let f0 = run_hud_dye_frame(
+        &ctx,
+        &session,
+        &repo,
+        &catalog,
+        &mut ui_state,
+        &mut atlas,
+        Vec::new(),
+    );
+    let insp_rect = f0.rects.inspector_card.expect("inspector visible");
+    let trigger_pos = f0
+        .texts
+        .iter()
+        .find(|(t, r, _)| t == "염색 없음" && insp_rect.contains(r.center()))
+        .map(|(_, r, _)| r.center())
+        .expect("inspector dye trigger");
+
+    let _ = run_hud_dye_frame(
+        &ctx,
+        &session,
+        &repo,
+        &catalog,
+        &mut ui_state,
+        &mut atlas,
+        click_events_at(trigger_pos),
+    );
+    for _ in 0..2 {
+        let _ = run_hud_dye_frame(
+            &ctx,
+            &session,
+            &repo,
+            &catalog,
+            &mut ui_state,
+            &mut atlas,
+            Vec::new(),
+        );
+    }
+
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 800.0));
+    let catalog_state = CatalogLoadState::Idle;
+    let mut cmds = Vec::new();
+    let final_out = ctx.run(
+        RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |egui_ctx| {
+            crate::ui::apply_editor_visuals(egui_ctx);
+            apply_font_size_to_context(egui_ctx, ui_state.prefs.font_size_px);
+            let mut data = EditorUiContext {
+                session: &session,
+                repo: &repo,
+                designs: &[],
+                placement_hint: None,
+                catalog: Some(&catalog),
+                catalog_state: &catalog_state,
+                icon_atlas: &mut atlas,
+                icon_atlas_texture_id: TextureId::User(ICON_ATLAS_USER_ID),
+                frame_index: 10,
+                mode: WorkspaceMode::Edit,
+                tool: EditTool::Move,
+                coord_space: CoordSpace::World,
+                snap: SnapSettings::default(),
+                active_ghost: None,
+                show_light_helpers: false,
+                show_snap_grid: false,
+                validation: None,
+                show_validation_highlights: true,
+                auto_attach_wall_mounted: true,
+                dpi_scale: 1.0,
+                status_toast: None,
+                gizmo_overlay: None,
+            };
+            let _ = draw_floating_hud_measured(
+                egui_ctx,
+                &mut ui_state,
+                &mut data,
+                &mut cmds,
+                |_| {},
+                None,
+            );
+        },
+    );
+
+    let flyout_shapes = collect_flyout_bar_and_swatches(&final_out.shapes, insp_rect.left());
+    let flyout_rect = flyout_shapes
+        .frames
+        .into_iter()
+        .max_by(|a, b| a.area().total_cmp(&b.area()))
+        .expect("flyout frame rect");
+    let bar_rect = flyout_shapes
+        .bars
+        .into_iter()
+        .max_by(|a, b| a.height().total_cmp(&b.height()))
+        .expect("dye palette scrollbar track");
+    let max_swatch_right = flyout_shapes
+        .swatches
+        .into_iter()
+        .map(|r| r.right())
+        .reduce(f32::max)
+        .expect("dye swatches in flyout");
+
+    let swatch_scroll_gap = bar_rect.left() - max_swatch_right;
+    assert!(
+        swatch_scroll_gap >= 8.0,
+        "expected comfortable gap between swatch grid and scrollbar, got {swatch_scroll_gap:.1} (bar={bar_rect:?}, swatch_right={max_swatch_right:.1})"
+    );
+    let inner_right = flyout_rect.right() - 8.0;
+    assert!(
+        (inner_right - bar_rect.right()).abs() <= 2.5,
+        "scrollbar should sit flush with flyout right inner edge ({inner_right:.1} vs bar_right={:.1}, flyout={flyout_rect:?})",
+        bar_rect.right()
+    );
+}

@@ -18,6 +18,7 @@ use super::{DyeFavMenuState, EditorUiState, matches_folded_query};
 
 const SHADE_ORDER: [u8; 8] = [2, 4, 5, 6, 7, 8, 9, 10];
 const SWATCH_COLS: usize = 8;
+const SWATCH_TO_SCROLL_GAP: f32 = 10.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DyeSearchSlot {
@@ -52,6 +53,7 @@ struct SwatchGridCtx<'a> {
     current_stain: u8,
     favorite_stains: &'a [u8],
     suppress_instant_tip: bool,
+    swatch_size: f32,
     lang: UiLanguage,
 }
 
@@ -215,6 +217,7 @@ struct DyePopoverPlacement {
     pos: Pos2,
     pivot: Align2,
     popup_w: f32,
+    swatch_size: f32,
     scroll_max_h: f32,
     is_inspector_flyout: bool,
 }
@@ -222,6 +225,7 @@ struct DyePopoverPlacement {
 struct DyePaletteViewSpec {
     current_stain: u8,
     suppress_instant_tip: bool,
+    swatch_size: f32,
     lang: UiLanguage,
     scroll_max_h: f32,
 }
@@ -230,9 +234,11 @@ fn compute_dye_popover_placement(
     ui: &egui::Ui,
     btn_resp: &egui::Response,
     search_slot: DyeSearchSlot,
+    font_size_px: f32,
 ) -> DyePopoverPlacement {
-    let swatch_size = dye_swatch_size(ui);
-    let popup_w = (SWATCH_COLS as f32 * (swatch_size + theme::sp::S) + 30.0).max(224.0);
+    let swatch_size = dye_swatch_size_for(font_size_px);
+    let grid_w = SWATCH_COLS as f32 * swatch_size + (SWATCH_COLS - 1) as f32 * theme::sp::S;
+    let popup_w = grid_w + SWATCH_TO_SCROLL_GAP + theme::SCROLL_BAR_W;
     let outer_w = popup_w + theme::sp::L * 2.0;
     let screen = ui.ctx().screen_rect();
     let edge = 8.0_f32;
@@ -254,6 +260,7 @@ fn compute_dye_popover_placement(
             pos: Pos2::new(flyout_right, flyout_bottom),
             pivot: Align2::RIGHT_BOTTOM,
             popup_w,
+            swatch_size,
             scroll_max_h,
             is_inspector_flyout: true,
         };
@@ -271,6 +278,7 @@ fn compute_dye_popover_placement(
             pos: Pos2::new(x, btn_resp.rect.top() - 4.0),
             pivot: Align2::LEFT_BOTTOM,
             popup_w,
+            swatch_size,
             scroll_max_h,
             is_inspector_flyout: false,
         }
@@ -280,6 +288,7 @@ fn compute_dye_popover_placement(
             pos: Pos2::new(x, btn_resp.rect.bottom() + 4.0),
             pivot: Align2::LEFT_TOP,
             popup_w,
+            swatch_size,
             scroll_max_h,
             is_inspector_flyout: false,
         }
@@ -372,8 +381,8 @@ fn handle_stain_popover(
         }
     }
 
-    let placement = compute_dye_popover_placement(ui, btn_resp, search_slot);
     let font_size_px = state.prefs.font_size_px;
+    let placement = compute_dye_popover_placement(ui, btn_resp, search_slot, font_size_px);
     let mut picked = None;
     let mut just_opened_fav_menu = false;
     let mut close_requested = false;
@@ -389,14 +398,16 @@ fn handle_stain_popover(
                 .inner_margin(Margin::same(theme::sp::L as i8))
                 .show(area_ui, |ui| {
                     super::apply_panel_compact_style(ui.style_mut(), font_size_px);
+                    ui.set_width(placement.popup_w);
                     ui.set_min_width(placement.popup_w);
-                    ui.set_max_width(placement.popup_w + 16.0);
+                    ui.set_max_width(placement.popup_w);
                     if placement.is_inspector_flyout && draw_flyout_header(ui, lang) {
                         close_requested = true;
                     }
                     let view_spec = DyePaletteViewSpec {
                         current_stain,
                         suppress_instant_tip: state.modals.dye_fav_menu.is_some(),
+                        swatch_size: placement.swatch_size,
                         lang,
                         scroll_max_h: placement.scroll_max_h,
                     };
@@ -551,8 +562,10 @@ fn active_body_font_size(ui: &egui::Ui) -> f32 {
         .unwrap_or(super::DEFAULT_FONT_SIZE_PX)
 }
 
-fn dye_swatch_size(ui: &egui::Ui) -> f32 {
-    (active_body_font_size(ui) * 1.5).round().clamp(18.0, 24.0)
+fn dye_swatch_size_for(font_size_px: f32) -> f32 {
+    (super::panel_font_size_px(font_size_px) * 1.8)
+        .round()
+        .clamp(21.0, 24.0)
 }
 
 fn draw_stain_trigger_button(
@@ -710,11 +723,14 @@ fn draw_dye_palette_contents(
         current_stain: view.current_stain,
         favorite_stains,
         suppress_instant_tip: view.suppress_instant_tip,
+        swatch_size: view.swatch_size,
         lang,
     };
     theme::VScroll::new("mp_dye_palette_scroll")
         .max_height(view.scroll_max_h)
+        .auto_shrink([false, true])
         .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             outcome.merge(draw_palette_scroll_body(ui, cat, &groups, &grid_ctx));
         });
     outcome
@@ -927,7 +943,7 @@ fn draw_swatch_grid(
     grid: &SwatchGridCtx<'_>,
 ) -> PaletteOutcome {
     let mut outcome = PaletteOutcome::default();
-    let swatch_size = dye_swatch_size(ui);
+    let swatch_size = grid.swatch_size;
     for chunk in stain_ids.chunks(SWATCH_COLS) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(theme::sp::S);
