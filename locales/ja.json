@@ -699,7 +699,7 @@
   "options.scale.section": "フォント・UI倍率",
   "options.scale.ui_scale": "UI倍率",
   "options.sidebar.feedback": "フィードバック",
-  "options.sidebar.feedback_tip": "GitHub Issues で不具合報告・フィードバックを送る\nhttps://github.com/bloooowfish/Mirage-Prism/issues",
+  "options.sidebar.feedback_tip": "GitHub Issues で不具合報告・フィードバックを送る",
   "options.title": "設定",
   "options.validation.auto_attach_wall": "壁掛家具の近接時に壁面へ自動吸着 (選択解除時)",
   "options.validation.highlight_violations": "画面上で配置ルール違反を強調表示",

@@ -699,7 +699,7 @@
   "options.scale.section": "글꼴 · 화면 배율",
   "options.scale.ui_scale": "UI 배율",
   "options.sidebar.feedback": "피드백 · 제보",
-  "options.sidebar.feedback_tip": "GitHub에서 버그 제보 및 피드백 보내기\nhttps://github.com/bloooowfish/Mirage-Prism/issues",
+  "options.sidebar.feedback_tip": "GitHub에서 버그 제보 및 피드백 보내기",
   "options.title": "설정",
   "options.validation.auto_attach_wall": "벽걸이 가구 근접 시 벽면 자동 부착 (선택 해제 시)",
   "options.validation.highlight_violations": "화면에서 배치 규칙 위반 강조",

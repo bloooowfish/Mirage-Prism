@@ -699,7 +699,7 @@
   "options.scale.section": "Font & UI Scale",
   "options.scale.ui_scale": "UI Scale",
   "options.sidebar.feedback": "Feedback",
-  "options.sidebar.feedback_tip": "Report bugs or share feedback on GitHub Issues\nhttps://github.com/bloooowfish/Mirage-Prism/issues",
+  "options.sidebar.feedback_tip": "Report bugs or share feedback on GitHub Issues",
   "options.title": "Settings",
   "options.validation.auto_attach_wall": "Auto-attach wall-mounted items to nearby walls (on deselect)",
   "options.validation.highlight_violations": "Highlight placement violations on screen",
